@@ -5,6 +5,13 @@ import Foundation
 /// offline `SpeechAnalyzer` (live microphone or imported local audio/video file).
 /// Stored owner-only inside Application Support (never uploaded, never synced to iCloud).
 public struct VoiceNote: Identifiable, Codable, Equatable, Sendable {
+    public enum ReviewState: String, Codable, Sendable { case pending, saved, dismissed }
+
+    public struct Suggestion: Identifiable, Codable, Equatable, Sendable {
+        public let id: String
+        public var text: String
+        public var state: ReviewState
+    }
     public enum Source: String, Codable, Equatable, Sendable {
         case liveMic
         case importedAudio
@@ -26,6 +33,28 @@ public struct VoiceNote: Identifiable, Codable, Equatable, Sendable {
     public var summary: String?
     public var actionItems: [String]
     public var modelUsed: String?
+    // Absent in notes created before Voice Inbox. Their original action items open as pending.
+    fileprivate var reviews: [String: Suggestion]?
+    public fileprivate(set) var actionSources: [String: String]?
+
+    public var suggestions: [Suggestion] {
+        var seen = Set<String>()
+        var items: [Suggestion] = []
+        for action in actionItems {
+            let id = Self.actionKey(action)
+            guard !id.isEmpty, seen.insert(id).inserted else { continue }
+            items.append(reviews?[id] ?? Suggestion(id: id, text: action, state: .pending))
+        }
+        for saved in (reviews ?? [:]).values.sorted(by: { $0.id < $1.id })
+            where saved.state == .saved && seen.insert(saved.id).inserted {
+            items.append(saved)
+        }
+        return items
+    }
+
+    static func actionKey(_ text: String) -> String {
+        text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
 
     public init(
         id: UUID = UUID(),
@@ -101,14 +130,38 @@ public final class VoiceNotesStore: @unchecked Sendable {
         id: UUID,
         summary: String,
         actionItems: [String],
-        modelUsed: String
+        modelUsed: String,
+        sources: [String: String] = [:]
     ) throws -> [VoiceNote] {
         try lock.withLock {
             var notes = loadLocked()
             guard let idx = notes.firstIndex(where: { $0.id == id }) else { return notes }
             notes[idx].summary = summary
             notes[idx].actionItems = actionItems
+            for (action, quote) in sources where !quote.isEmpty && notes[idx].transcript.range(of: quote, options: .literal) != nil {
+                if notes[idx].actionSources == nil { notes[idx].actionSources = [:] }
+                notes[idx].actionSources?[VoiceNote.actionKey(action)] = quote
+            }
             notes[idx].modelUsed = modelUsed
+            try persistLocked(notes)
+            return notes
+        }
+    }
+
+    /// The saved task is the reviewed suggestion in this note. A second press cannot insert another copy.
+    @discardableResult
+    public func review(noteID: UUID, suggestionID: String, text: String, state: VoiceNote.ReviewState) throws -> [VoiceNote] {
+        try lock.withLock {
+            var notes = loadLocked()
+            guard let index = notes.firstIndex(where: { $0.id == noteID }),
+                  var suggestion = notes[index].suggestions.first(where: { $0.id == suggestionID }),
+                  suggestion.state == .pending else { return notes }
+            let edited = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard state == .dismissed || !edited.isEmpty else { throw CocoaError(.validationMissingMandatoryProperty) }
+            suggestion.text = edited.isEmpty ? suggestion.text : edited
+            suggestion.state = state
+            if notes[index].reviews == nil { notes[index].reviews = [:] }
+            notes[index].reviews?[suggestionID] = suggestion
             try persistLocked(notes)
             return notes
         }
@@ -131,7 +184,7 @@ public final class VoiceNotesStore: @unchecked Sendable {
         guard !trimmed.isEmpty else { return all }
         let terms = trimmed.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
         return all.filter { note in
-            let haystack = ([note.title, note.transcript, note.summary ?? ""] + note.actionItems)
+            let haystack = ([note.title, note.transcript, note.summary ?? ""] + note.suggestions.filter { $0.state != .dismissed }.map(\.text))
                 .joined(separator: "\n")
                 .lowercased()
             return terms.allSatisfy { haystack.contains($0) }
@@ -177,8 +230,8 @@ public enum VoiceNoteSummarizer {
         <2-4 concise sentences capturing key decisions and points>
 
         Action Items:
-        - <action item 1>
-        - <action item 2>
+        - <action item 1> | Source: <short exact quote from transcript>
+        - <action item 2> | Source: <short exact quote from transcript>
         (If there are no action items, write "- None".)
 
         Transcript:
@@ -186,9 +239,9 @@ public enum VoiceNoteSummarizer {
         """
     }
 
-    public static func parse(response: String) -> (summary: String, actionItems: [String]) {
+    public static func parse(response: String) -> (summary: String, actionItems: [String], sources: [String: String]) {
         let trimmed = response.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return ("", []) }
+        guard !trimmed.isEmpty else { return ("", [], [:]) }
 
         let lines = trimmed.components(separatedBy: .newlines)
         var summaryLines: [String] = []
@@ -226,7 +279,14 @@ public enum VoiceNoteSummarizer {
         }
 
         let summary = summaryLines.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        return (summary.isEmpty ? trimmed : summary, actionItems)
+        var sources: [String: String] = [:]
+        let actions = actionItems.map { item in
+            guard let divider = item.range(of: " | Source: ", options: .caseInsensitive) else { return item }
+            let action = String(item[..<divider.lowerBound])
+            sources[action] = item[divider.upperBound...].trimmingCharacters(in: CharacterSet(charactersIn: "“”\" "))
+            return action
+        }
+        return (summary.isEmpty ? trimmed : summary, actions, sources)
     }
 
     private static func cleanBullet(_ line: String) -> String {

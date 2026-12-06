@@ -4,11 +4,18 @@ import os
 /// Where the app keeps its control channel and its single-instance lock: an
 /// owner-only folder in its Application Support folder.
 public enum Places {
+    /// Returns `true` when `bundleIdentifier` identifies Cloak Dev or a scoped dev flavor
+    /// (`sh.regents.cloak.dev` or `sh.regents.cloak.dev.*`), never production `sh.regents.cloak`.
+    public static func isDevBundleIdentifier(_ bundleIdentifier: String?) -> Bool {
+        guard let bundleIdentifier else { return false }
+        return bundleIdentifier == "sh.regents.cloak.dev" || bundleIdentifier.hasPrefix("sh.regents.cloak.dev.")
+    }
+
     /// True when running as the isolated local test flavor (`Cloak Dev.app`,
     /// `sh.regents.cloak.dev`), built via `app/build.sh dev`. Production
     /// (`Cloak.app`, `sh.regents.cloak`) is always false.
     public static let isDev: Bool = {
-        if Bundle.main.bundleIdentifier == "sh.regents.cloak.dev" { return true }
+        if isDevBundleIdentifier(Bundle.main.bundleIdentifier) { return true }
         if ProcessInfo.processInfo.environment["CLOAK_DEV"] == "1" { return true }
         return Bundle.main.bundleURL.path.contains("/Cloak Dev.app")
     }()

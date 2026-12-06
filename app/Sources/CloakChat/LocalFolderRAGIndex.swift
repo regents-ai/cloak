@@ -1,4 +1,5 @@
 import CloakControl
+import Accelerate
 import CoreServices
 import Foundation
 import NaturalLanguage
@@ -171,23 +172,104 @@ public struct MarkdownNoteMetadata: Equatable, Sendable {
 
 /// A single line-cited or page-cited match returned by `LocalFolderRAGIndex`.
 public struct LocalFolderRAGHit: Equatable, Sendable, Identifiable {
-    public var id: String { "\(relativePath)#\(citation)" }
+    public var id: String { "\(sourceURL?.path ?? relativePath)#\(citation)" }
     public let relativePath: String
     /// Exact line range (`L42-L78`) or PDF page (`p.3`) citation.
     public let citation: String
     public let snippet: String
     public let score: Double
+    public let sourceURL: URL?
+    public let passage: String
 
-    public init(relativePath: String, citation: String, snippet: String, score: Double) {
+    public init(relativePath: String, citation: String, snippet: String, score: Double, sourceURL: URL? = nil, passage: String? = nil) {
         self.relativePath = relativePath
         self.citation = citation
         self.snippet = snippet
         self.score = score
+        self.sourceURL = sourceURL
+        self.passage = passage ?? snippet
     }
 
     public var formattedHeader: String {
         citation.isEmpty ? relativePath : "\(relativePath) (\(citation))"
     }
+
+    public var pageIndex: Int? {
+        guard citation.hasPrefix("p."), let page = Int(citation.dropFirst(2).prefix(while: \.isNumber)), page > 0 else { return nil }
+        return page - 1
+    }
+
+    /// Recheck the text at its saved location before highlighting the original.
+    public func sourceRange(in text: String) -> NSRange? {
+        let ns = text as NSString
+        guard !passage.isEmpty else { return nil }
+        if pageIndex != nil {
+            let part = citation.components(separatedBy: " · passage ").dropFirst().first.flatMap(Int.init) ?? 1
+            let passages = LocalFolderRAGIndex.pdfPassageRanges(text)
+            guard part > 0, part <= passages.count else { return nil }
+            let search = NSRange(passages[part - 1], in: text)
+            let found = ns.range(of: passage, options: .literal, range: search)
+            return found.location == NSNotFound ? nil : found
+        }
+        guard citation.hasPrefix("L"), let first = Int(citation.dropFirst().prefix(while: \.isNumber)), first > 0 else { return nil }
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        guard first <= lines.count else { return nil }
+        let last = citation.components(separatedBy: "-L").last.flatMap(Int.init) ?? first
+        guard last >= first, last <= lines.count else { return nil }
+        let range = NSRange(lines[first - 1].startIndex..<lines[last - 1].endIndex, in: text)
+        let found = ns.range(of: passage, options: .literal, range: range)
+        return found.location == NSNotFound ? nil : found
+    }
+}
+
+public enum LocalLibraryOriginal {
+    case pdf(PDFDocument, PDFSelection)
+    case text(String, NSRange)
+
+    public static func read(_ hit: LocalFolderRAGHit, folders: [String]?) -> Self? {
+        guard let url = hit.sourceURL?.standardizedFileURL, LocalFolderRAGIndex.isAllowedFile(url),
+              let data = sourceBytes(url, folders: folders) else { return nil }
+        if let index = hit.pageIndex {
+            guard let pdf = PDFDocument(data: data), let page = pdf.page(at: index), let text = page.string,
+                  let range = hit.sourceRange(in: text), let selection = page.selection(for: range) else { return nil }
+            return .pdf(pdf, selection)
+        }
+        guard let text = String(data: data, encoding: .utf8), let range = hit.sourceRange(in: text) else { return nil }
+        return .text(text, range)
+    }
+
+    // Validate the open descriptor so changing a path between the scope check and extraction
+    // cannot substitute a different file. PDFKit and the text reader use those same bytes.
+    fileprivate static func sourceBytes(_ url: URL, folders: [String]?) -> Data? {
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        var details = stat()
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fstat(fd, &details) == 0, details.st_mode & S_IFMT == S_IFREG,
+              details.st_size > 0, details.st_size <= LocalFolderRAGIndex.maxFileBytes,
+              fcntl(fd, F_GETPATH, &buffer) == 0 else { return nil }
+        let actual = String(decoding: buffer.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        let canonicalActual = LocalFolderRAGIndex.canonicalPath(actual)
+        // Resolve ancestor symlinks (e.g. /tmp -> /private/tmp, /var -> /private/var) without
+        // resolving the leaf file itself, which O_NOFOLLOW already verified is not a symlink.
+        let parentCanonical = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
+        let expected = URL(filePath: parentCanonical).appending(path: url.lastPathComponent).standardizedFileURL.path
+        guard canonicalActual == expected, folders?.contains(where: {
+            let root = LocalFolderRAGIndex.canonicalPath($0)
+            return canonicalActual.hasPrefix(root == "/" ? root : root + "/")
+        }) ?? true,
+        let bytes = try? file.read(upToCount: LocalFolderRAGIndex.maxFileBytes + 1),
+        bytes.count == details.st_size else { return nil }
+        return bytes
+    }
+}
+
+public struct LocalLibraryDocument: Sendable {
+    public let sourceURL: URL
+    public let relativePath: String
+    public fileprivate(set) var passages: [LocalFolderRAGHit]
 }
 
 /// Snapshot of on-disk local RAG index size and coverage for Settings UI.
@@ -204,6 +286,36 @@ public struct LocalFolderRAGStats: Equatable, Sendable {
         self.chunkCount = chunkCount
         self.databaseBytes = databaseBytes
         self.lastIndexedAt = lastIndexedAt
+    }
+}
+
+/// Folder readability result for Library & Settings folder checks.
+public enum LocalFolderAccessStatus: Equatable, Sendable {
+    case readable
+    case missing
+    case notDirectory
+    case permissionDenied(String)
+}
+
+/// Detailed result from indexing approved folders, surfacing missing/unreadable
+/// folders and skipped files without silent failures.
+public struct LocalFolderRAGIndexReport: Equatable, Sendable {
+    public let stats: LocalFolderRAGStats
+    public let missingFolders: [String]
+    public let unreadableFolders: [String]
+    public let unreadableFiles: [String]
+    public let skippedUnsupportedFiles: Int
+
+    public static let empty = LocalFolderRAGIndexReport(
+        stats: .empty,
+        missingFolders: [],
+        unreadableFolders: [],
+        unreadableFiles: [],
+        skippedUnsupportedFiles: 0
+    )
+
+    public var hasAccessIssues: Bool {
+        !missingFolders.isEmpty || !unreadableFolders.isEmpty || !unreadableFiles.isEmpty
     }
 }
 
@@ -253,7 +365,7 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
         "html", "css", "scss", "xml", "csv", "tsv", "sh", "zsh", "bash", "makefile",
     ]
 
-    private static let maxFileBytes = 2 * 1024 * 1024
+    fileprivate static let maxFileBytes = 2 * 1024 * 1024
     private static let maxFilesPerFolder = 4_000
     private static let maxChunksPerFile = 64
     private static let targetChunkChars = 1_100
@@ -262,6 +374,10 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
     private let databaseURL: URL
     private let lock = NSLock()
     private var db: OpaquePointer?
+    public static func isCurrent(hit: LocalFolderRAGHit) -> Bool {
+        LocalLibraryOriginal.read(hit, folders: nil) != nil
+    }
+    private let embedding = NLEmbedding.sentenceEmbedding(for: .english)
 
     public init(databaseURL: URL = LocalFolderRAGIndex.defaultDatabaseURL) {
         self.databaseURL = databaseURL
@@ -296,30 +412,88 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
         return false
     }
 
+    /// Canonical folder path resolving parent/folder symlinks without trailing slash.
+    public static func canonicalPath(_ path: String) -> String {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        return URL(filePath: trimmed).resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    /// Probes whether `path` exists as a directory and is readable without TCC / POSIX denial.
+    public static func probeFolderAccess(_ path: String) -> LocalFolderAccessStatus {
+        let canonical = canonicalPath(path)
+        guard !canonical.isEmpty else { return .missing }
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: canonical, isDirectory: &isDir) else { return .missing }
+        guard isDir.boolValue else { return .notDirectory }
+        do {
+            _ = try fm.contentsOfDirectory(atPath: canonical)
+            return .readable
+        } catch {
+            return .permissionDenied(error.localizedDescription)
+        }
+    }
+
+    /// Incrementally indexes every approved folder and returns detailed coverage & access issues.
+    public func indexReport(folders: [String]) -> LocalFolderRAGIndexReport {
+        refreshReport(folders: folders, replacingScope: true, check: {})
+    }
+
     /// Incrementally indexes every approved folder and prunes removed files/folders.
     @discardableResult
     public func index(folders: [String]) -> LocalFolderRAGStats {
+        refresh(folders: folders, replacingScope: true, check: {})
+    }
+
+    private func refresh(folders: [String], replacingScope: Bool, check: () throws -> Void) rethrows -> LocalFolderRAGStats {
+        try refreshReport(folders: folders, replacingScope: replacingScope, check: check).stats
+    }
+
+    private func refreshReport(folders: [String], replacingScope: Bool, check: () throws -> Void) rethrows -> LocalFolderRAGIndexReport {
         let normalizedRoots = Self.normalizeFolders(folders)
-        return lock.withLock {
+        return try lock.withLock {
+            try check()
             guard ensureOpenLocked() else { return .empty }
             let now = Date.now.timeIntervalSince1970
             let existingMeta = loadFileMetadataLocked()
             var seenPaths: Set<String> = []
+            var missingFolders: [String] = []
+            var unreadableFolders: [String] = []
+            var unreadableFiles: [String] = []
+            var skippedUnsupportedFiles = 0
 
             let fm = FileManager.default
             for rootPath in normalizedRoots {
+                switch Self.probeFolderAccess(rootPath) {
+                case .missing, .notDirectory:
+                    missingFolders.append(rootPath)
+                    continue
+                case .permissionDenied:
+                    unreadableFolders.append(rootPath)
+                    continue
+                case .readable:
+                    break
+                }
                 let rootURL = URL(filePath: rootPath, directoryHint: .isDirectory)
-                guard fm.fileExists(atPath: rootURL.path) else { continue }
                 let rootName = rootURL.lastPathComponent
                 let keys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
                 guard let enumerator = fm.enumerator(
                     at: rootURL,
                     includingPropertiesForKeys: Array(keys),
-                    options: [.skipsHiddenFiles, .skipsPackageDescendants]
-                ) else { continue }
+                    options: [.skipsHiddenFiles, .skipsPackageDescendants],
+                    errorHandler: { url, _ in
+                        unreadableFiles.append(url.lastPathComponent)
+                        return true
+                    }
+                ) else {
+                    unreadableFolders.append(rootPath)
+                    continue
+                }
 
                 var scannedInRoot = 0
                 for case let fileURL as URL in enumerator {
+                    try check()
                     guard let vals = try? fileURL.resourceValues(forKeys: keys) else { continue }
                     if vals.isSymbolicLink == true { continue }
                     if vals.isDirectory == true {
@@ -329,14 +503,26 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
                         continue
                     }
                     guard vals.isRegularFile == true else { continue }
-                    guard Self.isAllowedFile(fileURL) else { continue }
+                    guard Self.isAllowedFile(fileURL) else {
+                        skippedUnsupportedFiles += 1
+                        continue
+                    }
+                    guard fm.isReadableFile(atPath: fileURL.path) else {
+                        unreadableFiles.append(fileURL.lastPathComponent)
+                        continue
+                    }
                     let fileSize = Int64(vals.fileSize ?? 0)
-                    guard fileSize > 0 && fileSize <= Int64(Self.maxFileBytes) else { continue }
+                    guard fileSize > 0 && fileSize <= Int64(Self.maxFileBytes) else {
+                        if fileSize > Int64(Self.maxFileBytes) {
+                            skippedUnsupportedFiles += 1
+                        }
+                        continue
+                    }
 
                     scannedInRoot += 1
                     if scannedInRoot > Self.maxFilesPerFolder { break }
 
-                    let fullPath = fileURL.standardizedFileURL.path
+                    let fullPath = Self.canonicalPath(fileURL.path)
                     seenPaths.insert(fullPath)
                     let mtime = vals.contentModificationDate?.timeIntervalSince1970 ?? 0
                     if let cached = existingMeta[fullPath],
@@ -352,7 +538,8 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
                         relSuffix = fileURL.lastPathComponent
                     }
                     let displayPath = "\(rootName)/\(relSuffix)"
-                    let chunks = Self.extractChunks(from: fileURL)
+                    let chunks = Self.extractChunks(from: fileURL, folder: rootPath)
+                    try check()
                     replaceFileLocked(
                         path: fullPath,
                         rootPath: rootPath,
@@ -365,11 +552,18 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
             }
 
             // Prune deleted files or files belonging to removed folders.
-            for path in existingMeta.keys where !seenPaths.contains(path) {
+            for path in existingMeta.keys where !seenPaths.contains(path)
+                && (replacingScope || normalizedRoots.contains(where: { path.hasPrefix($0 + "/") })) {
                 deleteFileLocked(path: path)
             }
             setMetaLocked(key: "last_indexed_at", value: String(now))
-            return readStatsLocked()
+            return LocalFolderRAGIndexReport(
+                stats: readStatsLocked(),
+                missingFolders: missingFolders,
+                unreadableFolders: unreadableFolders,
+                unreadableFiles: unreadableFiles,
+                skippedUnsupportedFiles: skippedUnsupportedFiles
+            )
         }
     }
 
@@ -385,36 +579,35 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
         includeWikilinkNeighbors: Bool = true
     ) -> [LocalFolderRAGHit] {
         let normalizedRoots = Self.normalizeFolders(folders)
-        guard !normalizedRoots.isEmpty else { return [] }
+        guard !normalizedRoots.isEmpty, limit > 0, maxTotalCharacters > 0 else { return [] }
         let terms = Self.extractQueryTerms(from: query)
         guard !terms.isEmpty else { return [] }
 
         if refreshIndex {
-            _ = index(folders: normalizedRoots)
+            _ = refresh(folders: normalizedRoots, replacingScope: false, check: {})
         }
 
-        let candidates: [(relativePath: String, citation: String, content: String, bm25: Double)] = lock.withLock {
+        let candidates: [Candidate] = lock.withLock {
             guard ensureOpenLocked() else { return [] }
-            return queryFTSLocked(terms: terms, roots: normalizedRoots, candidateLimit: max(limit * 4, 24))
+            let cap = max(limit * 4, 24)
+            let exact = queryFTSLocked(terms: terms, roots: normalizedRoots, candidateLimit: cap)
+            // Identifier lookups must stay exact. A natural-language question can retrieve
+            // passages by meaning even when none of its keywords appear in the document.
+            guard terms.count >= 2, let queryVector = vector(for: query) else { return exact }
+            let semantic = queryVectorsLocked(queryVector, roots: normalizedRoots, limit: cap)
+            var combined = Dictionary(uniqueKeysWithValues: exact.map { ($0.id, $0) })
+            for var candidate in semantic {
+                candidate.bm25 = combined[candidate.id]?.bm25 ?? 0
+                combined[candidate.id] = candidate
+            }
+            return Array(combined.values)
         }
         guard !candidates.isEmpty else { return [] }
-
-        // Hybrid semantic reranking via Apple's on-device NLEmbedding (when available).
-        let embedding = NLEmbedding.sentenceEmbedding(for: .english)
-        let queryText = query.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let scored: [(hit: LocalFolderRAGHit, rawContent: String)] = candidates.map { item in
             // SQLite bm25() returns negative values where more negative == better match.
             let lexicalScore = max(0.05, -item.bm25)
-            var semanticBoost = 0.0
-            if let embedding, !queryText.isEmpty {
-                let sample = String(item.content.prefix(450))
-                let dist = embedding.distance(between: queryText, and: sample, distanceType: .cosine)
-                if dist.isFinite && dist >= 0 && dist <= 2 {
-                    let similarity = max(0.0, 1.0 - (dist / 2.0))
-                    semanticBoost = similarity * 2.5
-                }
-            }
+            let semanticBoost = Double(item.similarity) * 2.5
             let lowerPath = item.relativePath.lowercased()
             var pathBoost = 0.0
             for term in terms where lowerPath.contains(term) {
@@ -437,12 +630,13 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
                 relativePath: item.relativePath,
                 citation: item.citation,
                 snippet: snippet,
-                score: lexicalScore + semanticBoost + pathBoost + metadataBoost
+                score: lexicalScore + semanticBoost + pathBoost + metadataBoost,
+                sourceURL: URL(filePath: item.path), passage: item.content
             )
             return (hit, item.content)
         }.sorted { lhs, rhs in
             if abs(lhs.hit.score - rhs.hit.score) > 0.0001 { return lhs.hit.score > rhs.hit.score }
-            return lhs.hit.relativePath < rhs.hit.relativePath
+            return lhs.hit.id < rhs.hit.id
         }
 
         var selected: [LocalFolderRAGHit] = []
@@ -472,9 +666,9 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
         // Optional 1-hop `[[wikilink]]` neighbor expansion for Obsidian / Markdown vaults.
         if includeWikilinkNeighbors, !wikilinkTargets.isEmpty, selected.count < limit {
             let baseNeighborScore = max(0.05, (selected.last?.score ?? 0.5) * 0.65)
-            let neighbors: [(relativePath: String, citation: String, content: String)] = lock.withLock {
+            let neighbors: [Candidate] = lock.withLock {
                 guard ensureOpenLocked() else { return [] }
-                var found: [(String, String, String)] = []
+                var found: [Candidate] = []
                 for target in wikilinkTargets.prefix(4) {
                     if let note = queryLinkedMarkdownNoteLocked(targetName: target, roots: normalizedRoots) {
                         found.append(note)
@@ -490,7 +684,7 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
                     relativePath: neighbor.relativePath,
                     citation: neighbor.citation,
                     snippet: snippet,
-                    score: baseNeighborScore
+                    score: baseNeighborScore, sourceURL: URL(filePath: neighbor.path), passage: neighbor.content
                 )
                 let cost = hit.formattedHeader.count + hit.snippet.count + 24
                 if usedChars + cost > maxTotalCharacters { break }
@@ -533,54 +727,67 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
         let content: String
     }
 
-    private static func extractChunks(from url: URL) -> [Chunk] {
+    private static func extractChunks(from url: URL, folder: String) -> [Chunk] {
+        guard let data = LocalLibraryOriginal.sourceBytes(url.standardizedFileURL, folders: [folder]) else { return [] }
         if url.pathExtension.lowercased() == "pdf" {
-            return extractPDFChunks(from: url)
+            return extractPDFChunks(from: data)
         }
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
-              !data.isEmpty,
-              !data.prefix(4096).contains(0), // skip binary files containing NUL
+        guard !data.prefix(4096).contains(0), // skip binary files containing NUL
               let text = String(data: data, encoding: .utf8)
         else { return [] }
         return chunkTextByLines(text)
     }
 
-    private static func extractPDFChunks(from url: URL) -> [Chunk] {
-        guard let doc = PDFDocument(url: url), doc.pageCount > 0 else { return [] }
+    private static func extractPDFChunks(from data: Data) -> [Chunk] {
+        guard let doc = PDFDocument(data: data), doc.pageCount > 0 else { return [] }
         var out: [Chunk] = []
-        let cap = min(doc.pageCount, maxChunksPerFile)
-        for idx in 0..<cap {
+        for idx in 0..<doc.pageCount {
             guard let raw = doc.page(at: idx)?.string else { continue }
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            out.append(Chunk(citation: "p.\(idx + 1)", content: String(trimmed.prefix(targetChunkChars * 2))))
+            let passages = pdfPassageRanges(raw)
+            for (part, range) in passages.enumerated() {
+                let citation = passages.count == 1 ? "p.\(idx + 1)" : "p.\(idx + 1) · passage \(part + 1)"
+                out.append(Chunk(citation: citation, content: raw[range].trimmingCharacters(in: .whitespacesAndNewlines)))
+            }
         }
         return out
     }
 
+    /// Preserve the PDF's exact text in each passage so the reader can locate it on the page.
+    fileprivate static func pdfPassageRanges(_ raw: String) -> [Range<String.Index>] {
+        var passages: [Range<String.Index>] = []
+        var start = raw.startIndex
+        while start < raw.endIndex {
+            var end = raw.index(start, offsetBy: targetChunkChars, limitedBy: raw.endIndex) ?? raw.endIndex
+            if end < raw.endIndex {
+                let nearEnd = raw.index(end, offsetBy: -200)
+                if let boundary = raw[nearEnd..<end].lastIndex(where: { $0.isWhitespace }) { end = boundary }
+            }
+            let passage = raw[start..<end].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !passage.isEmpty { passages.append(start..<end) }
+            if end == raw.endIndex { break }
+            start = raw.index(end, offsetBy: -100)
+        }
+        return passages
+    }
+
     private static func chunkTextByLines(_ text: String) -> [Chunk] {
-        let lines = text.components(separatedBy: .newlines)
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         guard !lines.isEmpty else { return [] }
         var chunks: [Chunk] = []
         var idx = 0
         while idx < lines.count && chunks.count < maxChunksPerFile {
             let startLine = idx + 1
-            var buffer = ""
+            var length = 0
             var endIdx = idx
             while endIdx < lines.count {
                 let candidate = lines[endIdx]
-                if !buffer.isEmpty && buffer.count + candidate.count + 1 > targetChunkChars {
+                if endIdx > idx && length + candidate.count + 1 > targetChunkChars {
                     break
                 }
-                if !buffer.isEmpty { buffer.append("\n") }
-                buffer.append(candidate)
+                length += candidate.count + 1
                 endIdx += 1
             }
-            if endIdx == idx {
-                buffer = String(lines[idx].prefix(targetChunkChars))
-                endIdx = idx + 1
-            }
-            let trimmed = buffer.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = text[lines[idx].startIndex..<lines[endIdx - 1].endIndex].trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
                 let endLine = max(startLine, endIdx)
                 let citation = startLine == endLine ? "L\(startLine)" : "L\(startLine)-L\(endLine)"
@@ -659,6 +866,29 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
             db = nil
             return false
         }
+        if scalarIntLocked("PRAGMA user_version") == 0 {
+            // Previously indexed PDFs only held the first part of each page.
+            let upgrade = """
+            BEGIN IMMEDIATE;
+            ALTER TABLE chunks ADD COLUMN embedding BLOB;
+            UPDATE indexed_files SET mtime = -1;
+            PRAGMA user_version = 1;
+            COMMIT;
+            """
+            guard sqlite3_exec(handle, upgrade, nil, nil, nil) == SQLITE_OK else {
+                sqlite3_exec(handle, "ROLLBACK", nil, nil, nil)
+                sqlite3_close_v2(handle)
+                db = nil
+                return false
+            }
+        }
+        if let embedding {
+            let revision = Int(embedding.revision)
+            if scalarIntLocked("SELECT CAST(value AS INTEGER) FROM rag_meta WHERE key='embedding_revision'") != revision {
+                sqlite3_exec(handle, "UPDATE indexed_files SET mtime=-1", nil, nil, nil)
+                setMetaLocked(key: "embedding_revision", value: String(revision))
+            }
+        }
         return true
     }
 
@@ -722,7 +952,7 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
 
         var chunkStmt: OpaquePointer?
         var ftsStmt: OpaquePointer?
-        let chunkSQL = "INSERT INTO chunks(path, root_path, relative_path, citation, content) VALUES (?, ?, ?, ?, ?)"
+        let chunkSQL = "INSERT INTO chunks(path, root_path, relative_path, citation, content, embedding) VALUES (?, ?, ?, ?, ?, ?)"
         let ftsSQL = "INSERT INTO chunks_fts(rowid, relative_path, content) VALUES (?, ?, ?)"
         if sqlite3_prepare_v2(db, chunkSQL, -1, &chunkStmt, nil) == SQLITE_OK,
            sqlite3_prepare_v2(db, ftsSQL, -1, &ftsStmt, nil) == SQLITE_OK {
@@ -734,6 +964,11 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
                 bindText(chunkStmt, index: 3, value: relativePath)
                 bindText(chunkStmt, index: 4, value: chunk.citation)
                 bindText(chunkStmt, index: 5, value: chunk.content)
+                if let embedding = vector(for: chunk.content) {
+                    _ = embedding.withUnsafeBytes { raw in
+                        sqlite3_bind_blob(chunkStmt, 6, raw.baseAddress, Int32(raw.count), unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                    }
+                }
                 if sqlite3_step(chunkStmt) == SQLITE_DONE {
                     let rowID = sqlite3_last_insert_rowid(db)
                     sqlite3_reset(ftsStmt)
@@ -780,19 +1015,105 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
         sqlite3_finalize(delStmt)
     }
 
+    private struct Candidate {
+        let id: Int64
+        let path: String
+        let relativePath: String
+        let citation: String
+        let content: String
+        var similarity: Float
+        var bm25: Double
+
+        init(_ statement: OpaquePointer?, similarity: Float = 0, bm25: Double = 0) {
+            id = sqlite3_column_int64(statement, 0)
+            path = String(cString: sqlite3_column_text(statement, 1))
+            relativePath = String(cString: sqlite3_column_text(statement, 2))
+            citation = String(cString: sqlite3_column_text(statement, 3))
+            content = String(cString: sqlite3_column_text(statement, 4))
+            self.similarity = similarity
+            self.bm25 = bm25
+        }
+    }
+
+    private func vector(for text: String) -> [Float]? {
+        guard let values = embedding?.vector(for: String(text.prefix(Self.targetChunkChars))) else { return nil }
+        let norm = sqrt(vDSP.sumOfSquares(values))
+        return norm.isFinite && norm > 0 ? values.map { Float($0 / norm) } : nil
+    }
+
+    private func queryVectorsLocked(_ query: [Float], roots: [String], limit: Int) -> [Candidate] {
+        let sql = """
+        SELECT id, path, relative_path, citation, content, embedding FROM chunks
+        WHERE \(Self.scope("path", roots)) AND embedding IS NOT NULL
+        """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        for (i, root) in roots.enumerated() { bindText(stmt, index: Int32(i + 1), value: root) }
+        var best: [Candidate] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard sqlite3_column_bytes(stmt, 5) == query.count * MemoryLayout<Float>.stride,
+                  let blob = sqlite3_column_blob(stmt, 5) else { continue }
+            var similarity: Float = 0
+            vDSP_dotpr(query, 1, blob.assumingMemoryBound(to: Float.self), 1, &similarity, vDSP_Length(query.count))
+            guard similarity >= 0.50, best.count < limit || similarity > best[best.count-1].similarity else { continue }
+            let pos = best.firstIndex { $0.similarity < similarity } ?? best.endIndex
+            best.insert(Candidate(stmt, similarity: similarity), at: pos)
+            if best.count > limit { best.removeLast() }
+        }
+        return best
+    }
+
+    /// Includes supported documents whose text could not be extracted; the recipe can report those gaps.
+    public func documents(folders: [String]) -> [LocalLibraryDocument] {
+        documents(folders: folders, check: {})
+    }
+
+    public func documents(folders: [String], check: () throws -> Void) rethrows -> [LocalLibraryDocument] {
+        let roots = Self.normalizeFolders(folders)
+        guard !roots.isEmpty else { return [] }
+        _ = try refresh(folders: roots, replacingScope: false, check: check)
+        return try lock.withLock {
+            try check()
+            let sql = """
+            SELECT f.path, f.relative_path, c.citation, c.content FROM indexed_files AS f
+            LEFT JOIN chunks AS c ON f.path = c.path WHERE \(Self.scope("f.path", roots))
+            ORDER BY f.path, c.id
+            """
+            var stmt: OpaquePointer?
+            defer { sqlite3_finalize(stmt) }
+            guard ensureOpenLocked(), sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+            for (i, root) in roots.enumerated() { bindText(stmt, index: Int32(i + 1), value: root) }
+            var docs: [LocalLibraryDocument] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                try check()
+                let url = URL(filePath: String(cString: sqlite3_column_text(stmt, 0)))
+                let relative = String(cString: sqlite3_column_text(stmt, 1))
+                if docs.last?.sourceURL != url {
+                    docs.append(LocalLibraryDocument(sourceURL: url, relativePath: relative, passages: []))
+                }
+                if let cite = sqlite3_column_text(stmt, 2), let txt = sqlite3_column_text(stmt, 3) {
+                    let passage = String(cString: txt)
+                    docs[docs.count - 1].passages.append(LocalFolderRAGHit(relativePath: relative, citation: String(cString: cite),
+                        snippet: passage, score: 0, sourceURL: url))
+                }
+            }
+            return docs
+        }
+    }
+
     private func queryFTSLocked(
         terms: [String],
         roots: [String],
         candidateLimit: Int
-    ) -> [(relativePath: String, citation: String, content: String, bm25: Double)] {
+    ) -> [Candidate] {
         guard let db, !roots.isEmpty else { return [] }
         let matchExpr = terms.map { "\"\($0.replacingOccurrences(of: "\"", with: ""))\"" }.joined(separator: " OR ")
-        let placeholders = Array(repeating: "?", count: roots.count).joined(separator: ", ")
         let sql = """
-        SELECT c.relative_path, c.citation, c.content, bm25(chunks_fts, 3.0, 1.0) AS rank
+        SELECT c.id, c.path, c.relative_path, c.citation, c.content, bm25(chunks_fts, 3.0, 1.0) AS rank
         FROM chunks_fts
         JOIN chunks c ON c.id = chunks_fts.rowid
-        WHERE chunks_fts MATCH ? AND c.root_path IN (\(placeholders))
+        WHERE chunks_fts MATCH ? AND \(Self.scope("c.path", roots))
         ORDER BY rank
         LIMIT ?
         """
@@ -805,14 +1126,9 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
         }
         sqlite3_bind_int(stmt, Int32(2 + roots.count), Int32(candidateLimit))
 
-        var out: [(String, String, String, Double)] = []
+        var out: [Candidate] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
-            guard let relC = sqlite3_column_text(stmt, 0),
-                  let citC = sqlite3_column_text(stmt, 1),
-                  let contentC = sqlite3_column_text(stmt, 2)
-            else { continue }
-            let rank = sqlite3_column_double(stmt, 3)
-            out.append((String(cString: relC), String(cString: citC), String(cString: contentC), rank))
+            out.append(Candidate(stmt, bm25: sqlite3_column_double(stmt, 5)))
         }
         return out
     }
@@ -823,16 +1139,15 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
     private func queryLinkedMarkdownNoteLocked(
         targetName: String,
         roots: [String]
-    ) -> (relativePath: String, citation: String, content: String)? {
+    ) -> Candidate? {
         guard let db, !roots.isEmpty else { return nil }
         let cleaned = targetName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return nil }
         let stem = cleaned.lowercased().hasSuffix(".md") ? String(cleaned.dropLast(3)) : cleaned
-        let placeholders = Array(repeating: "?", count: roots.count).joined(separator: ", ")
         let sql = """
-        SELECT relative_path, citation, content
+        SELECT id, path, relative_path, citation, content
         FROM chunks
-        WHERE root_path IN (\(placeholders))
+        WHERE \(Self.scope("path", roots))
           AND (
             lower(relative_path) LIKE ? ESCAPE '\\'
             OR lower(relative_path) = ?
@@ -856,12 +1171,15 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
         bindText(stmt, index: base + 1, value: "\(stem.lowercased()).md")
         bindText(stmt, index: base + 2, value: "%/\(escapedStem).markdown")
 
-        guard sqlite3_step(stmt) == SQLITE_ROW,
-              let relC = sqlite3_column_text(stmt, 0),
-              let citC = sqlite3_column_text(stmt, 1),
-              let contentC = sqlite3_column_text(stmt, 2)
-        else { return nil }
-        return (String(cString: relC), String(cString: citC), String(cString: contentC))
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return Candidate(stmt)
+    }
+
+    // A document may first be indexed through a parent grant and later requested through
+    // a narrower project. Check the full path against today's roots, including its separator.
+    private static func scope(_ column: String, _ roots: [String]) -> String {
+        "(" + Array(repeating: "instr(\(column), rtrim(?, '/') || '/') = 1", count: roots.count)
+            .joined(separator: " OR ") + ")"
     }
 
     private func setMetaLocked(key: String, value: String) {
@@ -930,11 +1248,10 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
         var seen: Set<String> = []
         var out: [String] = []
         for raw in folders {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            let standardized = URL(filePath: trimmed).standardizedFileURL.path
-            if seen.insert(standardized).inserted {
-                out.append(standardized)
+            let canonical = canonicalPath(raw)
+            guard !canonical.isEmpty else { continue }
+            if seen.insert(canonical).inserted {
+                out.append(canonical)
             }
         }
         return out

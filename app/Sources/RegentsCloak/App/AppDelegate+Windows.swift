@@ -66,6 +66,10 @@ extension AppDelegate {
         showGeneralSettings(.status)
     }
 
+    func showLocalWorkspace() {
+        localWorkspace.show()
+    }
+
     func showSettings() {
         settings.show()
     }

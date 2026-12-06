@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- **Local AI & Data.** Open Local AI & Data from the menu bar to see local model and chat activity, manage and search your Library with live indexing and permission diagnostics, synthesize streamed answers with clickable Markdown/PDF citations across built-in local models (`vmlx-swift` and `llama.cpp`), review voice notes, or run a recipe.
 - First run is one Welcome page with **Get started** and **Connect apps**. Cloak offers the 3.1 GB starter model first and the larger one once you have an answer.
 - A model download shows the time left and the speed, lets you type your first question while it runs, and sends a Mac notification when the model is ready.
 - An empty chat shows starter prompts, the model's name and its status.

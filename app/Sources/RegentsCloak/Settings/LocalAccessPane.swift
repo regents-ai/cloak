@@ -120,6 +120,14 @@ struct LocalAccessPane: View {
             }
 
             Section {
+                if let project = settings.activeProjectProfile {
+                    HStack(spacing: 6) {
+                        StatusPill("Project: \(project.name)", .ready, symbol: "folder.badge.gearshape")
+                        Text("Library and Local use this project’s folders instead of the list below.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 ApprovedFoldersRows(
                     folders: $settings.localApprovedFolders,
                     emptyText: "No folders yet. Local and the Quick Bar can search text, PDFs and code in folders you add.")
@@ -413,7 +421,7 @@ func pickLocalFolders(
     }
 }
 
-private func abbreviateHomePath(_ path: String) -> String {
+func abbreviateHomePath(_ path: String) -> String {
     let home = FileManager.default.homeDirectoryForCurrentUser.path
     return path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
 }

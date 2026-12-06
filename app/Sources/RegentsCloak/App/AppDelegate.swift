@@ -9,6 +9,7 @@ import IOKit.ps
 import CloakDoor
 import CloakSupervisor
 import os
+import SwiftUI
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -180,6 +181,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return window
     }()
     lazy var credits = AppWindow { CreditsView.window() }
+    lazy var localWorkspace = AppWindow { [unowned self] in
+        let view = LocalWorkspaceView(chat: self.conversations, showChat: self.showChat)
+        let window = ClosingWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 940, height: 680),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Local AI & Data"
+        window.setFrameAutosaveName("Local AI and Data")
+        window.contentViewController = NSHostingController(rootView: view)
+        return window
+    }
 
     lazy var prompt: QuickPrompt = makeQuickPrompt()
     lazy var servicesProvider = CloakServicesProvider { [unowned self] attachedText, autoPrompt in
@@ -316,7 +330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                     let supportsVision = LocalModelCatalog.builtInRecord(for: model.name)?.capabilities.images ?? false
                     let supportsTools = model.engine == .vmlx || model.engine == .nano
-                    let (_, messages, toolsJSON) = AppDelegate.parseOpenAILocalMessages(
+                    let (_, messages, toolsJSON) = LocalOpenAIRequest.parse(
                         from: body,
                         supportsVision: supportsVision,
                         supportsTools: supportsTools

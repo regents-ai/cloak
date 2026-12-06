@@ -1,5 +1,8 @@
 // swift-tools-version: 6.2
 import PackageDescription
+import Foundation
+
+let workspaceAgent = ProcessInfo.processInfo.environment["CLOAK_WORKSPACE_AGENT"] == "1"
 
 let package = Package(
     name: "RegentsCloak",
@@ -10,7 +13,9 @@ let package = Package(
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.8.1"),
         .package(url: "https://github.com/newmean-ai/pii", revision: "6e0d1376dbced7f1173eadd1cda3cbdeb5468a46"),
         .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.18.5", traits: ["TTS"]),
-    ],
+    ] + (workspaceAgent ? [
+        .package(url: "https://github.com/nanocodexyz/nanocode-swift.git", revision: "1e5768ca3a56415b0f4c0a9b8091c89deab56b1e")
+    ] : []),
     targets: [
         .target(name: "CloakControl"),
         .target(
@@ -51,5 +56,12 @@ let package = Package(
                 .product(name: "CloakHost", package: "host"),
                 .product(name: "NewmeanPII", package: "pii"),
             ]),
-    ]
+    ] + (workspaceAgent ? [
+        .executableTarget(
+            name: "cloak-workspace-agent",
+            dependencies: [.product(name: "Nanocode", package: "nanocode-swift")]),
+        .executableTarget(
+            name: "WorkspaceAgentQualification",
+            dependencies: ["CloakDoor", "CloakSupervisor"]),
+    ] : [])
 )

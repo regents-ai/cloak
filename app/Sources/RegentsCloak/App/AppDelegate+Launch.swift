@@ -31,7 +31,7 @@ extension AppDelegate {
             supervisor: supervisor, download: download, settings: .standard,
             door: door,
             indicator: menuBarIndicator,
-            showChat: showChat, showConnectedApps: showAgents, inspectDoorRequest: inspectDoorRequest, showFunds: showFunds, showTour: showTour,
+            showChat: showChat, showConnectedApps: showAgents, showLocalWorkspace: showLocalWorkspace, inspectDoorRequest: inspectDoorRequest, showFunds: showFunds, showTour: showTour,
             showDetails: showDetails, showSettings: showSettings, checkForUpdates: updates.check,
             submitPrompt: { [unowned self] text in
                 conversations.compose(text)

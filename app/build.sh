@@ -54,12 +54,20 @@ if [ -z "$pack_mode" ]; then
 fi
 
 identity=$(plutil -extract identity raw app/release.json)
+if [ -n "$dev" ]; then export CLOAK_WORKSPACE_AGENT=1; else unset CLOAK_WORKSPACE_AGENT; fi
 sign() {
 	codesign -s "$identity" -f -o runtime --timestamp "$@"
 }
 
 worker=llama-worker/.xcode/Build/Products/Release/cloak-rewriter-llama
 vmlx_worker=vmlx-worker/.build/release/cloak-worker-vmlx
+sign_vmlx() {
+	if [ -n "$dev" ]; then
+		sign --identifier sh.regents.cloak.dev.worker-vmlx --entitlements vmlx-worker/cloak-vmlx-dev.entitlements "$1"
+	else
+		sign --entitlements vmlx-worker/cloak-vmlx.entitlements "$1"
+	fi
+}
 vmlx_bundle=vmlx-worker/.build/release/mlx-swift_Cmlx.bundle
 nano_worker=nano-worker/.build/release/cloak-worker-nano
 nano_engine=nano-worker/.build/release/nano
@@ -83,6 +91,13 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/PlugIns" "$app/Contents/Resources/guest" \
 	"$app/Contents/Resources/tor" "$app/Contents/Resources/near" "$app/Contents/Resources/sender" "$app/Contents/Resources/worker"
 cp "$bin/RegentsCloak" "$bin/cloak" "$app/Contents/MacOS/"
+if [ -n "$dev" ]; then
+	mkdir -p "$app/Contents/Helpers" "$app/Contents/Resources/Nanocode-Licenses"
+	cp "$bin/cloak-workspace-agent" "$app/Contents/Helpers/"
+	ditto "$bin/Nanocode_Nanocode.bundle" "$app/Contents/Helpers/Nanocode_Nanocode.bundle"
+	cp app/.build/checkouts/nanocode-swift/LICENSE-APACHE app/.build/checkouts/nanocode-swift/LICENSE-MIT "$app/Contents/Resources/Nanocode-Licenses/"
+	sign "$app/Contents/Helpers/cloak-workspace-agent"
+fi
 ditto "$bin/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
 # SwiftPM's run path is the binary's own folder; the framework is in Frameworks.
 install_name_tool -add_rpath @executable_path/../Frameworks "$app/Contents/MacOS/RegentsCloak"
@@ -91,6 +106,7 @@ if [ -f app/Assets.car ]; then
 	cp app/Assets.car "$app/Contents/Resources/"
 fi
 cp app/Credits.html "$app/Contents/Resources/"
+cp app/ReadinessVoice.m4a "$app/Contents/Resources/"
 cp THIRD_PARTY_NOTICES.md "$app/Contents/Resources/"
 # The release's own notes, which Chat shows once after an update (`ReleaseNotes`).
 cp app/release-notes.md "$app/Contents/Resources/"
@@ -120,7 +136,7 @@ if [ "$pack_mode" = "full" ]; then
 	if [ -f "$vmlx_worker" ] && [ -d "$vmlx_bundle" ]; then
 		ditto "$vmlx_worker" "$app/Contents/Resources/worker/cloak-worker-vmlx"
 		ditto "$vmlx_bundle" "$app/Contents/Resources/worker/mlx-swift_Cmlx.bundle"
-		sign --entitlements vmlx-worker/cloak-vmlx.entitlements "$app/Contents/Resources/worker/cloak-worker-vmlx"
+		sign_vmlx "$app/Contents/Resources/worker/cloak-worker-vmlx"
 	fi
 else
 	rmdir "$app/Contents/Resources/guest" 2>/dev/null || true
@@ -234,7 +250,7 @@ if [ "$pack_mode" = "slim" ]; then
 		mkdir -p "$packs_stage/vmlx/worker/mlx-swift_Cmlx.bundle/Contents/Resources"
 		ditto "$vmlx_worker" "$packs_stage/vmlx/worker/cloak-worker-vmlx"
 		cp "$vmlx_bundle/Contents/Resources/default.metallib" "$packs_stage/vmlx/worker/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib"
-		sign --entitlements vmlx-worker/cloak-vmlx.entitlements "$packs_stage/vmlx/worker/cloak-worker-vmlx"
+		sign_vmlx "$packs_stage/vmlx/worker/cloak-worker-vmlx"
 		vmlx_tmp="$packs_out/vmlx.tar.gz"
 		COPYFILE_DISABLE=1 tar -czf "$vmlx_tmp" -C "$packs_stage/vmlx" \
 			worker/cloak-worker-vmlx \

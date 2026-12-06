@@ -43,6 +43,7 @@ struct RegentsCloakApp: App {
                         .disabled(!AppSettings.standard.securityProfile.allowsZkAPI)
                 }
                 CommandMenu("Cloak") {
+                    Button("Local AI & Data…") { app.showLocalWorkspace() }
                     Button(app.supervisor.phase == .running ? "Pause Cloak" : "Start Cloak") {
                         app.handleWidgetCommand(app.supervisor.phase == .running ? .pause : .start)
                     }

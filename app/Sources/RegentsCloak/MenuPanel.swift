@@ -18,6 +18,7 @@ final class MenuPanelController: NSObject {
     struct Actions {
         let showChat: () -> Void
         let showConnectedApps: () -> Void
+        let showLocalWorkspace: () -> Void
         let inspectDoorRequest: (UUID) -> Void
         let showFunds: () -> Void
         let showTour: () -> Void
@@ -738,6 +739,15 @@ private struct MenuPanelView: View {
                 ) {
                     dismiss()
                     actions.showConnectedApps()
+                }
+                PanelTileButton(
+                    title: "Local AI & Data",
+                    symbol: "books.vertical",
+                    fill: surfaceFill,
+                    stroke: surfaceStroke
+                ) {
+                    dismiss()
+                    actions.showLocalWorkspace()
                 }
             }
             HStack(spacing: 6) {
