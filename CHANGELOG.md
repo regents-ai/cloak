@@ -74,6 +74,7 @@ All notable changes to Cloak are documented in this file.
 - Press **Explain** or **Fix & Polish** in the Windows Quick Bar to ask about the text you copied in one press, as on the Mac.
 - **Scrub Secrets** in the Windows Quick Bar removes secrets from the text you copied and puts the cleaned text back on the clipboard, as on the Mac.
 - With approved folders, press **Search Folders** in the Windows Quick Bar to use them in the answer. The Quick Bar no longer searches your folders unless it is on.
+- In Windows **Local Models**, press **Pause** or **Cancel** while a model downloads. **Continue** picks up a paused download where it stopped, also after restarting Cloak, and **Cancel** deletes what was downloaded after you confirm.
 
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.
 

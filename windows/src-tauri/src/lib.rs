@@ -49,7 +49,7 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
 use thiserror::Error;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use uuid::Uuid;
 
 use crate::contract::{
@@ -172,6 +172,17 @@ pub struct CloakRuntime {
     workspace_runs: recipes::WorkspaceRuns,
     /// Chat turns being answered, by turn id, each with the switch `stop_chat_turn` sets.
     chat_turns: Mutex<HashMap<Uuid, watch::Sender<bool>>>,
+    /// Model downloads under way, by model id, each with the way Pause or Cancel ends it.
+    downloads: Mutex<HashMap<String, oneshot::Sender<DownloadStop>>>,
+}
+
+/// How a model download under way is ended before it finishes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DownloadStop {
+    /// Keeps what has downloaded so far; Download continues from it.
+    Pause,
+    /// Deletes what has downloaded so far.
+    Cancel,
 }
 
 impl CloakRuntime {
@@ -313,6 +324,7 @@ impl CloakRuntime {
             active_tripwire: Mutex::new(None),
             workspace_runs: recipes::WorkspaceRuns::default(),
             chat_turns: Mutex::new(HashMap::new()),
+            downloads: Mutex::new(HashMap::new()),
         }
     }
 
@@ -1444,6 +1456,16 @@ impl CloakRuntime {
 
         let models_dir = default_models_dir(&self.data_dir);
         delete_model_files(&models_dir, trimmed).map_err(|e| AppError::Model(e.to_string()))
+    }
+
+    /// Ends the download of `model_id` under way with `stop`; false when none is under way.
+    fn stop_download(&self, model_id: &str, stop: DownloadStop) -> Result<bool, AppError> {
+        let sender = self
+            .downloads
+            .lock()
+            .map_err(|_| AppError::StateLock)?
+            .remove(model_id.trim());
+        Ok(sender.is_some_and(|tx| tx.send(stop).is_ok()))
     }
 
     pub fn managed_llama_status_dto(&self) -> ManagedLlamaStatusDto {
@@ -4194,14 +4216,27 @@ async fn download_gguf_model(
         .map(|f| f.path.clone())
         .unwrap_or_else(|| trimmed.clone());
 
+    let (stop_tx, stop_rx) = oneshot::channel();
+    {
+        let mut downloads = runtime.downloads.lock().map_err(|_| AppError::StateLock)?;
+        if downloads.contains_key(&spec.id) {
+            return Err(AppError::InvalidInput(format!(
+                "{} is already downloading.",
+                spec.display_name
+            )));
+        }
+        downloads.insert(spec.id.clone(), stop_tx);
+    }
+
+    let already = GgufModelStatusDto::from(&inspect_model_on_disk(&models_dir, spec.clone())).downloaded_bytes;
     let _ = app.emit(
         EVENT_MODEL_DOWNLOAD_PROGRESS,
         ModelDownloadProgressEvent {
             model_id: spec.id.clone(),
             file_name: initial_file.clone(),
-            downloaded_bytes: 0,
+            downloaded_bytes: already,
             total_bytes: spec.total_bytes,
-            percent: 0.0,
+            percent: already as f64 / spec.total_bytes.max(1) as f64 * 100.0,
             phase: "downloading".to_string(),
             message: format!("Starting download of {}…", spec.display_name),
         },
@@ -4217,7 +4252,7 @@ async fn download_gguf_model(
         usize::MAX,
     )));
 
-    let result = download_model_files(&models_dir, &spec, move |prog| {
+    let download = download_model_files(&models_dir, &spec, move |prog| {
         let total = prog.overall_total_bytes.max(1);
         let pct = ((prog.overall_bytes_downloaded as f64) / (total as f64) * 100.0).clamp(0.0, 99.9);
         let should_emit = if let Ok(mut st) = throttle_state.lock() {
@@ -4271,8 +4306,50 @@ async fn download_gguf_model(
                 },
             );
         }
-    })
-    .await;
+    });
+    // Pause and Cancel drop the download, which keeps each `.part` file it was writing.
+    let outcome = tokio::select! {
+        result = download => Ok(result),
+        Ok(stop) = stop_rx => Err(stop),
+    };
+    // This download's receiver is gone now, so a closed sender under its id is its own.
+    if let Ok(mut downloads) = runtime.downloads.lock()
+        && downloads.get(&spec.id).is_some_and(oneshot::Sender::is_closed)
+    {
+        downloads.remove(&spec.id);
+    }
+
+    let result = match outcome {
+        Ok(result) => result,
+        Err(stop) => {
+            if stop == DownloadStop::Cancel {
+                let dir = models_dir.clone();
+                let id = spec.id.clone();
+                tokio::task::spawn_blocking(move || delete_model_files(&dir, &id))
+                    .await
+                    .map_err(|e| AppError::Model(format!("Cancel download worker failed: {e}")))?
+                    .map_err(|e| AppError::Model(e.to_string()))?;
+            }
+            let on_disk = GgufModelStatusDto::from(&inspect_model_on_disk(&models_dir, spec.clone()));
+            let (phase, message) = match stop {
+                DownloadStop::Pause => ("paused", format!("Paused {}", spec.display_name)),
+                DownloadStop::Cancel => ("cancelled", format!("Cancelled {}", spec.display_name)),
+            };
+            let _ = app.emit(
+                EVENT_MODEL_DOWNLOAD_PROGRESS,
+                ModelDownloadProgressEvent {
+                    model_id: spec.id.clone(),
+                    file_name: initial_file,
+                    downloaded_bytes: on_disk.downloaded_bytes,
+                    total_bytes: spec.total_bytes,
+                    percent: on_disk.downloaded_bytes as f64 / spec.total_bytes.max(1) as f64 * 100.0,
+                    phase: phase.to_string(),
+                    message,
+                },
+            );
+            return Ok(on_disk);
+        }
+    };
 
     match result {
         Ok(installed) => {
@@ -4308,6 +4385,26 @@ async fn download_gguf_model(
             Err(AppError::Model(msg))
         }
     }
+}
+
+/// Pauses a model download under way; what has downloaded so far stays for Download to continue
+/// (`ModelDownload.pause()` on the Mac). Answers whether a download was under way.
+#[tauri::command]
+async fn pause_gguf_download(
+    model_id: String,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<bool, AppError> {
+    runtime.stop_download(&model_id, DownloadStop::Pause)
+}
+
+/// Cancels a model download under way and deletes what has downloaded so far
+/// (`ModelDownload.cancel()` on the Mac). Answers whether a download was under way.
+#[tauri::command]
+async fn cancel_gguf_download(
+    model_id: String,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<bool, AppError> {
+    runtime.stop_download(&model_id, DownloadStop::Cancel)
 }
 
 #[tauri::command]
@@ -5153,6 +5250,8 @@ pub fn run() {
             refresh_bridge_transfer_status,
             list_gguf_catalog,
             download_gguf_model,
+            pause_gguf_download,
+            cancel_gguf_download,
             delete_gguf_model,
             get_managed_llama_status,
             start_managed_llama,

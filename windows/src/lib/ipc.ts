@@ -460,6 +460,8 @@ class BrowserMockBackend {
   private stateListeners = new Set<(snap: AppStateSnapshot) => void>();
   private tripwireListeners = new Set<(prompt: TripwirePromptEvent) => void>();
   private downloadListeners = new Set<(ev: ModelDownloadProgressEvent) => void>();
+  /** Model downloads under way, by model id, with how Pause or Cancel ends each. */
+  private downloadStops = new Map<string, "pause" | "cancel" | null>();
   private outgoingListeners = new Set<(sent: SentRequest) => void>();
   private composeListeners = new Set<(text: string) => void>();
   /** Chat turns being answered, by turn id. */
@@ -712,6 +714,7 @@ class BrowserMockBackend {
       },
     ];
 
+    const gib = (gb: number) => Math.round(gb * 1024 ** 3);
     this.ggufCatalog = {
       gpuBackend: "CUDA (NVIDIA RTX)",
       modelsDir: "C:\\Users\\dev\\AppData\\Local\\RegentsCloak\\models",
@@ -732,6 +735,8 @@ class BrowserMockBackend {
           hasVisionMmproj: true,
           recommended: true,
           installed: true,
+          downloadedBytes: gib(8.4),
+          totalBytes: gib(8.4),
           localPath: "C:\\Users\\dev\\AppData\\Local\\RegentsCloak\\models\\Inkling-2-Mini-2.6bpw.gguf",
           sha256Prefix: "7e41c9a0b8f2",
         },
@@ -749,6 +754,8 @@ class BrowserMockBackend {
           hasVisionMmproj: true,
           recommended: false,
           installed: true,
+          downloadedBytes: gib(3.1),
+          totalBytes: gib(3.1),
           localPath: "C:\\Users\\dev\\AppData\\Local\\RegentsCloak\\models\\Qwen3.5-4B-Q4_K_M.gguf",
           sha256Prefix: "a19d83f5e412",
         },
@@ -766,6 +773,8 @@ class BrowserMockBackend {
           hasVisionMmproj: true,
           recommended: false,
           installed: false,
+          downloadedBytes: gib(6.4),
+          totalBytes: gib(16.1),
           localPath: null,
           sha256Prefix: "9c3f14d802a7",
         },
@@ -783,6 +792,8 @@ class BrowserMockBackend {
           hasVisionMmproj: true,
           recommended: false,
           installed: false,
+          downloadedBytes: 0,
+          totalBytes: gib(7.8),
           localPath: null,
           sha256Prefix: "3b72f0a19e4c",
         },
@@ -800,6 +811,8 @@ class BrowserMockBackend {
           hasVisionMmproj: true,
           recommended: false,
           installed: false,
+          downloadedBytes: 0,
+          totalBytes: gib(13.6),
           localPath: null,
           sha256Prefix: "5f18e2b60c91",
         },
@@ -817,6 +830,8 @@ class BrowserMockBackend {
           hasVisionMmproj: true,
           recommended: false,
           installed: false,
+          downloadedBytes: 0,
+          totalBytes: gib(20.4),
           localPath: null,
           sha256Prefix: "8d24c7e13b05",
         },
@@ -2187,44 +2202,60 @@ class BrowserMockBackend {
   async downloadGgufModel(modelId: string): Promise<GgufModelStatusDto> {
     const target = this.ggufCatalog.models.find((m) => m.id === modelId);
     if (!target) throw new Error(`Unknown GGUF model '${modelId}'`);
-    const totalBytes = Math.round(target.downloadGb * 1024 * 1024 * 1024);
-    const steps = [20, 52, 86, 100];
-    for (const pct of steps) {
+    if (this.downloadStops.has(modelId)) throw new Error(`${target.name} is already downloading.`);
+    this.downloadStops.set(modelId, null);
+    const emit = (phase: string, message: string) => {
       const ev: ModelDownloadProgressEvent = {
         modelId,
         fileName: target.filename,
-        downloadedBytes: Math.round((totalBytes * pct) / 100),
-        totalBytes,
-        percent: pct,
-        phase: pct < 100 ? "downloading" : "verifying",
-        message:
-          pct < 100
-            ? `Downloading ${target.filename} (${pct}%)…`
-            : `Verifying SHA-256 checksum for ${target.filename}…`,
+        downloadedBytes: target.downloadedBytes,
+        totalBytes: target.totalBytes,
+        percent: (target.downloadedBytes / target.totalBytes) * 100,
+        phase,
+        message,
       };
       this.downloadListeners.forEach((cb) => cb(ev));
-      await new Promise((r) => window.setTimeout(r, 180));
+    };
+    try {
+      emit("downloading", `Starting download of ${target.name}…`);
+      while (target.downloadedBytes < target.totalBytes) {
+        await new Promise((r) => window.setTimeout(r, 400));
+        const stop = this.downloadStops.get(modelId);
+        if (stop === "pause") {
+          emit("paused", `Paused ${target.name}`);
+          return structuredClone(target);
+        }
+        if (stop === "cancel") {
+          target.downloadedBytes = 0;
+          emit("cancelled", `Cancelled ${target.name}`);
+          return structuredClone(target);
+        }
+        target.downloadedBytes = Math.min(target.totalBytes, target.downloadedBytes + target.totalBytes / 16);
+        emit(
+          target.downloadedBytes < target.totalBytes ? "downloading" : "verifying",
+          `Downloading ${target.name}`
+        );
+      }
+    } finally {
+      this.downloadStops.delete(modelId);
     }
     target.installed = true;
     target.localPath = `${this.ggufCatalog.modelsDir}\\${target.filename}`;
-    this.downloadListeners.forEach((cb) =>
-      cb({
-        modelId,
-        fileName: target.filename,
-        downloadedBytes: totalBytes,
-        totalBytes,
-        percent: 100,
-        phase: "complete",
-        message: `Verified SHA-256 and installed ${target.name}.`,
-      })
-    );
+    emit("complete", `SHA-256 verified · ${target.name} ready to run locally`);
     return structuredClone(target);
+  }
+
+  stopGgufDownload(modelId: string, stop: "pause" | "cancel"): boolean {
+    if (!this.downloadStops.has(modelId)) return false;
+    this.downloadStops.set(modelId, stop);
+    return true;
   }
 
   deleteGgufModel(modelId: string): boolean {
     const target = this.ggufCatalog.models.find((m) => m.id === modelId);
     if (!target) return false;
     target.installed = false;
+    target.downloadedBytes = 0;
     target.localPath = null;
     if (this.managedLlama.running && this.managedLlama.modelId === modelId) {
       this.stopManagedLlama();
@@ -2716,6 +2747,18 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("download_gguf_model", { modelId })
       : mock.downloadGgufModel(modelId),
+
+  /** Pauses a download under way; Download continues it. Answers whether one was under way. */
+  pauseGgufDownload: (modelId: string): Promise<boolean> =>
+    isTauriRuntime()
+      ? invoke("pause_gguf_download", { modelId })
+      : Promise.resolve(mock.stopGgufDownload(modelId, "pause")),
+
+  /** Cancels a download under way and deletes what it fetched. Answers whether one was under way. */
+  cancelGgufDownload: (modelId: string): Promise<boolean> =>
+    isTauriRuntime()
+      ? invoke("cancel_gguf_download", { modelId })
+      : Promise.resolve(mock.stopGgufDownload(modelId, "cancel")),
 
   deleteGgufModel: (modelId: string): Promise<boolean> =>
     isTauriRuntime()

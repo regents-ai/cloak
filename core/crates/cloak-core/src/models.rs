@@ -138,6 +138,8 @@ pub struct InstalledModelStatus {
     pub spec: CatalogModelSpec,
     pub installed: bool,
     pub installed_bytes: u64,
+    /// Bytes of paused or interrupted downloads (`<file>.part`) that Continue picks up.
+    pub partial_bytes: u64,
     pub weights_path: Option<PathBuf>,
     pub mmproj_path: Option<PathBuf>,
 }
@@ -490,12 +492,16 @@ pub fn inspect_model_on_disk(models_dir: &Path, spec: CatalogModelSpec) -> Insta
     let model_dir = installed_model_dir(models_dir, &spec);
 
     let mut installed_bytes = 0u64;
+    let mut partial_bytes = 0u64;
     let mut all_present = !spec.files.is_empty();
     let mut weights_path = None;
     let mut mmproj_path = None;
 
     for file in &spec.files {
         let candidate = model_dir.join(&file.path);
+        if let Ok(meta) = fs::metadata(part_file_path(&candidate)) {
+            partial_bytes = partial_bytes.saturating_add(meta.len());
+        }
         match fs::metadata(&candidate) {
             Ok(meta) if meta.is_file() => {
                 let len = meta.len();
@@ -519,6 +525,7 @@ pub fn inspect_model_on_disk(models_dir: &Path, spec: CatalogModelSpec) -> Insta
         spec,
         installed: all_present,
         installed_bytes,
+        partial_bytes,
         weights_path: if all_present { weights_path } else { None },
         mmproj_path: if all_present { mmproj_path } else { None },
     }
@@ -526,7 +533,9 @@ pub fn inspect_model_on_disk(models_dir: &Path, spec: CatalogModelSpec) -> Insta
 
 /// Downloads all pinned files for `spec` from Hugging Face into `<models_dir>/<spec.id>/`,
 /// streaming each file to `<file>.part`, verifying its exact SHA-256 digest (deleting `.part`
-/// fail-closed on mismatch), and atomically renaming into place.
+/// fail-closed on mismatch), and atomically renaming into place. A `.part` left by a paused or
+/// interrupted download is continued with an HTTP range request (`ModelDownload.swift` on the
+/// Mac); dropping the returned future pauses, keeping each `.part` on disk.
 pub async fn download_model_files<F>(
     models_dir: &Path,
     spec: &CatalogModelSpec,
@@ -594,7 +603,7 @@ where
 
         let part_path = part_file_path(&dest);
         let url = file.download_url(base_url);
-        let result = stream_verified_file(
+        let downloaded = stream_verified_file(
             &client,
             &url,
             &part_path,
@@ -606,30 +615,25 @@ where
             overall_total_bytes,
             &mut progress_cb,
         )
-        .await;
-
-        match result {
-            Ok(downloaded) => {
-                set_owner_only_file_permissions(&part_path)?;
-                #[cfg(windows)]
-                {
-                    if dest.exists() {
-                        let _ = fs::remove_file(&dest);
-                    }
-                }
-                fs::rename(&part_path, &dest)?;
-                completed_bytes = completed_bytes.saturating_add(downloaded);
-            }
-            Err(err) => {
-                let _ = fs::remove_file(&part_path);
-                return Err(err);
+        .await?;
+        set_owner_only_file_permissions(&part_path)?;
+        #[cfg(windows)]
+        {
+            if dest.exists() {
+                let _ = fs::remove_file(&dest);
             }
         }
+        fs::rename(&part_path, &dest)?;
+        completed_bytes = completed_bytes.saturating_add(downloaded);
     }
 
     Ok(inspect_model_on_disk(models_dir, spec.clone()))
 }
 
+/// Streams `url` into `part_path`. Bytes a paused download left there are continued with a
+/// range request when the server answers it (206); a server that sends the whole file (200)
+/// starts it over. A network failure keeps the part for Continue; finished bytes that fail
+/// their SHA-256 or size check are deleted.
 #[allow(clippy::too_many_arguments)]
 async fn stream_verified_file<F>(
     client: &reqwest::Client,
@@ -646,50 +650,62 @@ async fn stream_verified_file<F>(
 where
     F: FnMut(ModelDownloadProgress),
 {
-    let mut resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| ModelError::Download {
+    let progress = |downloaded: u64| ModelDownloadProgress {
+        model_id: model_id.to_string(),
+        file_path: file.path.clone(),
+        file_index,
+        total_files,
+        file_bytes_downloaded: downloaded,
+        file_total_bytes: file.size.max(downloaded),
+        overall_bytes_downloaded: completed_before.saturating_add(downloaded),
+        overall_total_bytes: overall_total_bytes.max(completed_before.saturating_add(downloaded)),
+    };
+    let mut hasher = Sha256::new();
+    let mut downloaded = hash_partial_file(part_path, file.size, &mut hasher)?;
+    if downloaded > 0 {
+        progress_cb(progress(downloaded));
+    }
+
+    if file.size == 0 || downloaded < file.size {
+        let mut request = client.get(url);
+        if downloaded > 0 {
+            request = request.header(reqwest::header::RANGE, format!("bytes={downloaded}-"));
+        }
+        let mut resp = request.send().await.map_err(|e| ModelError::Download {
             path: file.path.clone(),
             detail: e.to_string(),
         })?;
-    if !resp.status().is_success() {
-        return Err(ModelError::Download {
+        if !resp.status().is_success() {
+            return Err(ModelError::Download {
+                path: file.path.clone(),
+                detail: format!("HTTP {}", resp.status()),
+            });
+        }
+        let mut out = if downloaded > 0 && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+            fs::OpenOptions::new().append(true).open(part_path)?
+        } else {
+            hasher = Sha256::new();
+            downloaded = 0;
+            File::create(part_path)?
+        };
+
+        while let Some(chunk) = resp.chunk().await.map_err(|e| ModelError::Download {
             path: file.path.clone(),
-            detail: format!("HTTP {}", resp.status()),
-        });
+            detail: e.to_string(),
+        })? {
+            out.write_all(&chunk)?;
+            hasher.update(&chunk);
+            downloaded = downloaded.saturating_add(chunk.len() as u64);
+            progress_cb(progress(downloaded));
+        }
+        out.flush()?;
+        out.sync_all()?;
     }
-
-    let mut out = File::create(part_path)?;
-    let mut hasher = Sha256::new();
-    let mut downloaded: u64 = 0;
-
-    while let Some(chunk) = resp.chunk().await.map_err(|e| ModelError::Download {
-        path: file.path.clone(),
-        detail: e.to_string(),
-    })? {
-        out.write_all(&chunk)?;
-        hasher.update(&chunk);
-        downloaded = downloaded.saturating_add(chunk.len() as u64);
-        progress_cb(ModelDownloadProgress {
-            model_id: model_id.to_string(),
-            file_path: file.path.clone(),
-            file_index,
-            total_files,
-            file_bytes_downloaded: downloaded,
-            file_total_bytes: file.size.max(downloaded),
-            overall_bytes_downloaded: completed_before.saturating_add(downloaded),
-            overall_total_bytes: overall_total_bytes
-                .max(completed_before.saturating_add(downloaded)),
-        });
-    }
-    out.flush()?;
-    out.sync_all()?;
 
     let digest_hex = hex::encode(hasher.finalize());
     let expected = file.sha256.trim().to_ascii_lowercase();
     if expected.len() != 64 || digest_hex != expected {
+        let _ = fs::remove_file(part_path);
         return Err(ModelError::ChecksumMismatch {
             path: file.path.clone(),
             expected,
@@ -697,6 +713,7 @@ where
         });
     }
     if file.size > 0 && downloaded != file.size {
+        let _ = fs::remove_file(part_path);
         return Err(ModelError::Download {
             path: file.path.clone(),
             detail: format!(
@@ -706,6 +723,27 @@ where
         });
     }
     Ok(downloaded)
+}
+
+/// Hashes the bytes a paused download left in `part_path` and returns how many there are. A
+/// part with no known final size, or longer than the file, is not continued.
+fn hash_partial_file(part_path: &Path, expected_size: u64, hasher: &mut Sha256) -> io::Result<u64> {
+    let Ok(mut part) = File::open(part_path) else {
+        return Ok(0);
+    };
+    let len = part.metadata()?.len();
+    if expected_size == 0 || len > expected_size {
+        return Ok(0);
+    }
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = part.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(len)
 }
 
 fn part_file_path(dest: &Path) -> PathBuf {

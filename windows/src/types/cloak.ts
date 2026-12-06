@@ -560,6 +560,9 @@ export interface GgufModelStatusDto {
   hasVisionMmproj: boolean;
   recommended: boolean;
   installed: boolean;
+  /** Bytes already on this PC, a paused download's included; Download continues after them. */
+  downloadedBytes: number;
+  totalBytes: number;
   localPath: string | null;
   sha256Prefix: string | null;
 }

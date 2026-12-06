@@ -9,12 +9,14 @@ import {
   HardDrive,
   Hash,
   Link2,
+  Pause,
   Play,
   RefreshCw,
   Search,
   Server,
   Square,
   Trash2,
+  X,
 } from "lucide-react";
 import {
   formatRelativeTime,
@@ -66,10 +68,22 @@ function roleLabel(role: string): string {
   }
 }
 
+/** "1.2 of 9.1 GB", as the Mac's download row reads. */
 function formatBytesProgress(downloaded: number, total: number): string {
-  const toGb = (b: number) => (b / (1024 * 1024 * 1024)).toFixed(2);
-  if (total <= 0) return "";
-  return `${toGb(downloaded)} / ${toGb(total)} GB`;
+  const toGb = (b: number) => (b / (1024 * 1024 * 1024)).toFixed(1);
+  return `${toGb(downloaded)} of ${toGb(total)} GB`;
+}
+
+/** The word a download's state shows beside its amount (`DownloadSection.status` on the Mac). */
+function downloadWord(phase: string | undefined): string {
+  switch (phase) {
+    case "verifying":
+      return "Checking";
+    case "paused":
+      return "Paused";
+    default:
+      return "Downloading";
+  }
 }
 
 export function LocalModelsView({
@@ -98,6 +112,7 @@ export function LocalModelsView({
     Record<string, ModelDownloadProgressEvent>
   >({});
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState<GgufModelStatusDto | null>(null);
 
   // RAG folder state
   const [addingFolder, setAddingFolder] = useState(false);
@@ -210,13 +225,32 @@ export function LocalModelsView({
     setDownloadingId(model.id);
     setCatalogError(null);
     try {
-      await cloakIpc.downloadGgufModel(model.id);
-      await refreshCatalogAndRuntime();
-      onAnnounce(`Downloaded and checked ${model.name}`);
+      const result = await cloakIpc.downloadGgufModel(model.id);
+      if (result.installed) onAnnounce(`Downloaded and checked ${model.name}`);
     } catch (err) {
       setCatalogError(String(err));
     } finally {
       setDownloadingId(null);
+      await refreshCatalogAndRuntime();
+    }
+  };
+
+  const handlePauseDownload = async (model: GgufModelStatusDto) => {
+    try {
+      if (await cloakIpc.pauseGgufDownload(model.id)) onAnnounce(`Paused ${model.name}`);
+    } catch (err) {
+      setCatalogError(String(err));
+    }
+  };
+
+  const handleCancelDownload = async () => {
+    const model = cancelling;
+    setCancelling(null);
+    if (!model) return;
+    try {
+      if (await cloakIpc.cancelGgufDownload(model.id)) onAnnounce(`Cancelled ${model.name}`);
+    } catch (err) {
+      setCatalogError(String(err));
     }
   };
 
@@ -355,7 +389,10 @@ export function LocalModelsView({
     const isSelected = !activeExternalServer && state.defaultModel === model.name;
     const isDownloading = downloadingId === model.id;
     const isDeleting = deletingId === model.id;
-    const prog = downloadProgress[model.id];
+    const prog = isDownloading ? downloadProgress[model.id] : undefined;
+    const isPaused = !model.installed && !isDownloading && model.downloadedBytes > 0;
+    const shownBytes = prog?.downloadedBytes ?? model.downloadedBytes;
+    const shownPercent = Math.min(100, (shownBytes / Math.max(model.totalBytes, 1)) * 100);
 
     return (
       <div
@@ -452,66 +489,102 @@ export function LocalModelsView({
                   {isDeleting ? "Deleting…" : "Delete"}
                 </button>
               </>
+            ) : isDownloading ? (
+              <>
+                <button
+                  type="button"
+                  aria-label={`Pause ${model.name}`}
+                  onClick={() => void handlePauseDownload(model)}
+                  className="cloak-btn-secondary inline-flex items-center gap-1"
+                >
+                  <Pause aria-hidden="true" className="h-3 w-3" />
+                  Pause
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Cancel ${model.name}`}
+                  onClick={() => setCancelling(model)}
+                  className="cloak-btn-secondary inline-flex items-center gap-1"
+                >
+                  <X aria-hidden="true" className="h-3.5 w-3.5" />
+                  Cancel
+                </button>
+              </>
             ) : (
-              <button
-                type="button"
-                aria-label={`Download ${model.name}`}
-                disabled={isDownloading || downloadingId !== null}
-                onClick={() => void handleDownloadModel(model)}
-                className="cloak-btn-primary inline-flex items-center gap-1.5"
-              >
-                <Download aria-hidden="true" className="h-3.5 w-3.5" />
-                {isDownloading ? "Downloading…" : "Download"}
-              </button>
+              <>
+                <button
+                  type="button"
+                  aria-label={`${isPaused ? "Continue" : "Download"} ${model.name}`}
+                  disabled={downloadingId !== null}
+                  onClick={() => void handleDownloadModel(model)}
+                  className="cloak-btn-primary inline-flex items-center gap-1.5"
+                >
+                  <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                  {isPaused ? "Continue" : "Download"}
+                </button>
+                {isPaused && (
+                  <button
+                    type="button"
+                    disabled={isDeleting}
+                    aria-label={`Delete ${model.name}`}
+                    onClick={() => void handleDeleteModel(model)}
+                    className="cloak-btn-secondary inline-flex items-center gap-1"
+                  >
+                    <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
+                    {isDeleting ? "Deleting…" : "Delete"}
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>
 
-        {/* Live SHA-256 Streaming Download Progress */}
-        {isDownloading && prog && (
-          <div className="space-y-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11.5px]">
+          {isDownloading || isPaused ? (
+            // The download's progress takes the place of the size line, so the card keeps its height.
             <div
-              className="h-[5px] w-full overflow-hidden rounded-full"
-              style={{ background: "var(--bg-hover)" }}
-              role="progressbar"
-              aria-label={`Downloading ${model.name}`}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={Math.round(prog.percent)}
+              className="flex min-w-[240px] flex-1 items-center gap-3 tabular-nums"
+              style={{ color: "var(--text-secondary)" }}
             >
               <div
-                className="h-full rounded-full transition-[width] duration-150 ease-out"
-                style={{
-                  width: `${Math.min(100, Math.max(0, prog.percent))}%`,
-                  background: "var(--status-green)",
-                }}
-              />
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] tabular-nums">
-              <span style={{ color: "var(--text-secondary)" }}>{prog.message}</span>
-              <span style={{ color: "var(--text-muted)" }}>
-                {formatBytesProgress(prog.downloadedBytes, prog.totalBytes)} ({Math.round(prog.percent)}%)
+                className="h-[5px] flex-1 overflow-hidden rounded-full"
+                style={{ background: "var(--bg-hover)" }}
+                role="progressbar"
+                aria-label={`${downloadWord(isPaused ? "paused" : prog?.phase)} ${model.name}`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(shownPercent)}
+              >
+                <div
+                  className="h-full rounded-full transition-[width] duration-150 ease-out"
+                  style={{
+                    width: `${shownPercent}%`,
+                    background: isPaused ? "var(--text-muted)" : "var(--status-green)",
+                  }}
+                />
+              </div>
+              <span className="shrink-0">
+                {downloadWord(isPaused ? "paused" : prog?.phase)} ·{" "}
+                {formatBytesProgress(shownBytes, model.totalBytes)}
               </span>
             </div>
-          </div>
-        )}
-
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11.5px]">
-          <div
-            className="flex flex-wrap items-center gap-4 tabular-nums"
-            style={{ color: "var(--text-secondary)" }}
-          >
-            <span className="inline-flex items-center gap-1">
-              <HardDrive aria-hidden="true" className="h-3.5 w-3.5" />
-              Download: <strong>{model.downloadGb.toFixed(1)} GB</strong>
-            </span>
-            <span>
-              Memory: <strong>{model.workingMemoryGb.toFixed(1)} GB</strong>
-            </span>
-            <span>
-              Tested context: <strong>{model.testedContext}</strong>
-            </span>
-          </div>
+          ) : (
+            <div
+              className="flex flex-wrap items-center gap-4 tabular-nums"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              <span className="inline-flex items-center gap-1">
+                <HardDrive aria-hidden="true" className="h-3.5 w-3.5" />
+                Download: <strong>{model.downloadGb.toFixed(1)} GB</strong>
+              </span>
+              <span>
+                Memory: <strong>{model.workingMemoryGb.toFixed(1)} GB</strong>
+              </span>
+              <span>
+                Tested context: <strong>{model.testedContext}</strong>
+              </span>
+            </div>
+          )}
 
           <div className="flex flex-wrap gap-1.5">
             {model.hasVisionMmproj && (
@@ -1149,6 +1222,25 @@ export function LocalModelsView({
             </button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={cancelling !== null}
+        title="Cancel download?"
+        onClose={() => setCancelling(null)}
+        maxWidth="max-w-sm"
+      >
+        <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
+          What has downloaded so far is deleted from this PC.
+        </p>
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" className="cloak-btn-secondary" onClick={() => setCancelling(null)}>
+            Keep Downloading
+          </button>
+          <button type="button" className="cloak-btn-danger" onClick={() => void handleCancelDownload()}>
+            Cancel Download
+          </button>
+        </div>
       </Modal>
     </div>
   );

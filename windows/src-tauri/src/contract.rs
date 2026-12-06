@@ -1516,6 +1516,9 @@ pub struct GgufModelStatusDto {
     pub has_vision_mmproj: bool,
     pub recommended: bool,
     pub installed: bool,
+    /// Bytes already on this PC, a paused download's included; Continue picks up after them.
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
     pub local_path: Option<String>,
     pub sha256_prefix: Option<String>,
 }
@@ -1575,6 +1578,8 @@ impl From<&InstalledModelStatus> for GgufModelStatusDto {
             has_vision_mmproj: spec.has_mmproj,
             recommended: spec.id == "inkling-2-mini-2.6",
             installed: status.installed,
+            downloaded_bytes: status.installed_bytes.saturating_add(status.partial_bytes),
+            total_bytes: spec.total_bytes,
             local_path: status
                 .weights_path
                 .as_ref()
