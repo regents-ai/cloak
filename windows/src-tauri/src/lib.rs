@@ -38,7 +38,6 @@ mod win_registry;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -64,11 +63,11 @@ use cloak_core::{
 use cloak_door::{
     CircleCctpAttestation, CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL,
     DoorServer, DoorState, LocalLoopbackClient, LoopbackUpstreamAdapter, ManagedLlamaConfig,
-    ManagedLlamaRuntime, NEAR_KEY_WORDS, NearSidecarClient, SenderSidecarClient, StreamedReply,
-    Tokens, VENICE_KEY_WORDS, VENICE_WALLET_WORDS, ValidatedBridgeExecution, VeniceClient,
-    VeniceCost, VeniceStopKind, ZkApiClient, discover_loopback_servers, fresh_64_hex_identity,
-    is_loopback_url, locate_llama_server, locate_near_sidecar, locate_sender_sidecar,
-    probe_local_tor_socks, shutdown_near_helper, verify_door_connection,
+    ManagedLlamaRuntime, NEAR_KEY_WORDS, NearRoute, NearSidecarClient, SenderSidecarClient,
+    StreamedReply, Tokens, VENICE_KEY_WORDS, VENICE_WALLET_WORDS, ValidatedBridgeExecution,
+    VeniceClient, VeniceCost, VeniceStopKind, ZkApiClient, discover_loopback_servers,
+    fresh_64_hex_identity, is_loopback_url, locate_llama_server, locate_near_sidecar,
+    locate_sender_sidecar, shutdown_near_helper, verify_door_connection,
 };
 use serde_json::{Value, json};
 use tauri::{
@@ -428,6 +427,8 @@ impl CloakRuntime {
         let cloud_settings = Arc::new(Mutex::new(CloudRouteSettings::from_config(&config)));
         let helper = Helper::default();
         let (door_helper, helper_dir) = (Arc::clone(&helper), data_dir.clone());
+        let tor_manager = Arc::new(TorManager::new(&data_dir));
+        let door_tor = Arc::clone(&tor_manager);
         let composite_upstream = Arc::new(
             CompositeUpstreamAdapter::new(
                 Arc::clone(&local_upstream),
@@ -435,6 +436,7 @@ impl CloakRuntime {
                 Arc::clone(&cloud_settings),
             )
             .with_near_client(Arc::new(|| Box::pin(near_client())))
+            .with_cloak_tor(Arc::new(move || door_tor.socks_addr()))
             .with_helper_sender(Arc::new(move || {
                 Box::pin(start_helper(Arc::clone(&door_helper), helper_dir.clone()))
             }))
@@ -499,7 +501,6 @@ impl CloakRuntime {
         let bridge_journal = BridgeTransferJournal::in_data_dir(&data_dir);
         let arc_bridge_journal = ArcBridgeJournal::in_data_dir(&data_dir);
         let managed_llama = Arc::new(ManagedLlamaRuntime::new());
-        let tor_manager = Arc::new(TorManager::new(&data_dir));
         let hyperv_supervisor = Arc::new(HyperVGuestSupervisor::new(&data_dir));
 
         Self {
@@ -574,12 +575,6 @@ impl CloakRuntime {
         if self.load_tempo_deposit().as_ref() == Some(previous) {
             let _ = storage::write_owner_only_atomically(&self.tempo_deposit_path(), b"null");
         }
-    }
-
-    fn active_tor_socks(&self) -> Option<SocketAddr> {
-        self.tor_manager
-            .socks_addr()
-            .or_else(|| probe_local_tor_socks(Duration::from_millis(200)))
     }
 
     /// The chat's Tor identity for a turn to `route`, Venice, Boundless or
@@ -657,7 +652,6 @@ impl CloakRuntime {
         self.guest_tor.vm_stopped();
         let _ = self.hyperv_supervisor.stop();
         let _ = self.tor_manager.stop();
-        self.composite_upstream.set_tor_socks_override(None);
         if let Ok(mut guard) = self.helper.try_lock() {
             *guard = None;
         }
@@ -909,7 +903,7 @@ impl CloakRuntime {
             (guard.has_near_key(), guard.has_venice_key())
         };
         let near_path = locate_near_sidecar();
-        let tor_addr = self.active_tor_socks();
+        let tor_addr = self.tor_manager.socks_addr();
         let cfg = self.door_state.config();
         // The sender "Route through Tor" picks: the Sealed VM's, which this
         // PC can boot, or the helper, which is installed.
@@ -2051,14 +2045,11 @@ impl CloakRuntime {
             session_log::note("tor", format!("the detail: {e:?}"));
             AppError::Runtime(e.to_string())
         })?;
-        self.composite_upstream
-            .set_tor_socks_override(self.tor_manager.socks_addr());
         Ok(self.phase3_runtime_status())
     }
 
     pub fn stop_tor_daemon_internal(&self) -> Phase3RuntimeStatusDto {
         let _ = self.tor_manager.stop();
-        self.composite_upstream.set_tor_socks_override(None);
         self.phase3_runtime_status()
     }
 
@@ -3894,9 +3885,24 @@ async fn answer_chat_turn(
                 g.push(citations_chip(cites.len()));
             }
 
-            match (near_key, near_client().await) {
-                (Some(key), Ok(client)) => {
-                    let client = client.with_tor_socks_override(managed_tor_socks);
+            match (
+                near_key,
+                NearRoute::pick(fw.near_tor, managed_tor_socks),
+                near_client().await,
+            ) {
+                (None, _, _) => CloudReply::failed(
+                    ChatTurnFailure::NotSent,
+                    NEAR_KEY_WORDS.to_string(),
+                    g,
+                    "No NEAR key".to_string(),
+                ),
+                (Some(_), None, _) => CloudReply::failed(
+                    ChatTurnFailure::NotSent,
+                    NEAR_TOR_WORDS.to_string(),
+                    g,
+                    "Tor isn't running".to_string(),
+                ),
+                (Some(key), Some(via), Ok(client)) => {
                     let asked = unless_stopped(&stopped, async {
                         announce_sending();
                         client
@@ -3904,7 +3910,7 @@ async fn answer_chat_turn(
                                 &requested_model,
                                 &key,
                                 &body,
-                                fw.near_tor,
+                                via,
                                 cfg.proof_freshness.seconds(),
                                 false,
                                 fw.near_require_signature,
@@ -3980,13 +3986,7 @@ async fn answer_chat_turn(
                         }
                     }
                 }
-                (None, _) => CloudReply::failed(
-                    ChatTurnFailure::NotSent,
-                    NEAR_KEY_WORDS.to_string(),
-                    g,
-                    "No NEAR key".to_string(),
-                ),
-                (Some(_), Err(err)) => {
+                (Some(_), Some(_), Err(err)) => {
                     note_failure("near", &err);
                     runtime.trust_state.check_stopped(&requested_model, err.code);
                     CloudReply::failed(
@@ -4611,6 +4611,10 @@ impl CloudReply {
 /// The chip under a reply that never left this PC.
 const STAYED_LOCAL: &str = "Stayed on this PC";
 
+/// Said when a NEAR turn would go through Tor while Cloak's Tor isn't running, so
+/// nothing is sent (`RegentsCloakApp.swift:379`).
+const NEAR_TOR_WORDS: &str = "Start Cloak to route NEAR AI through Tor.";
+
 /// The chip under a cloud reply for how it travelled.
 fn transport_chip(via_tor: bool) -> String {
     if via_tor { "Over Tor" } else { "Direct connection" }.to_string()
@@ -5218,8 +5222,9 @@ async fn verify_near_tee(
         })
         .unwrap_or_else(|| DEFAULT_NEAR_MODEL.to_string());
 
-    let tor_socks = runtime.active_tor_socks();
-    if cfg.firewall_snapshot.near_tor && tor_socks.is_none() {
+    let Some(via) =
+        NearRoute::pick(cfg.firewall_snapshot.near_tor, runtime.tor_manager.socks_addr())
+    else {
         return Ok(NearAttestationResultDto {
             ok: false,
             model: target_model,
@@ -5232,10 +5237,10 @@ async fn verify_near_tee(
             hybrid_pqc: false,
             summary: "Tor is stopped. Start Tor to check NEAR hardware through Tor, or turn off Tor for NEAR AI.".to_string(),
         });
-    }
+    };
 
     let client = match near_client().await {
-        Ok(c) => c.with_tor_socks_override(tor_socks),
+        Ok(c) => c,
         Err(err) => {
             note_failure("near", &err);
             runtime.trust_state.check_stopped(&target_model, err.code);
@@ -5255,12 +5260,7 @@ async fn verify_near_tee(
     };
 
     match client
-        .check(
-            &target_model,
-            cfg.firewall_snapshot.near_tor,
-            cfg.proof_freshness.seconds(),
-            false,
-        )
+        .check(&target_model, via, cfg.proof_freshness.seconds(), false)
         .await
     {
         Ok(proof) => {
@@ -5396,7 +5396,6 @@ async fn list_provider_models(
         return Err(AppError::SecurityProfileBlocked(refusal));
     }
     let fw = &cfg.firewall_snapshot;
-    let tor = runtime.tor_manager.socks_addr();
     let listed = match route {
         DoorRoute::Local => {
             return Err(AppError::InvalidInput(
@@ -5404,14 +5403,16 @@ async fn list_provider_models(
             ));
         }
         DoorRoute::Near => {
+            let via = NearRoute::pick(fw.near_tor, runtime.tor_manager.socks_addr()).ok_or_else(
+                || AppError::Runtime("Tor isn't running. Start Tor in Private Cloud.".to_string()),
+            )?;
             near_client()
                 .await
                 .map_err(|err| {
                     note_failure("near", &err);
                     AppError::Runtime(err.message)
                 })?
-                .with_tor_socks_override(tor)
-                .models(fw.near_tor, false)
+                .models(via, false)
                 .await
         }
         DoorRoute::Venice => {

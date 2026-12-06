@@ -21,7 +21,6 @@ use cloak_core::{
 use cloak_door::{
     CloudRouteSettings, CompositeUpstreamAdapter, DoorServer, DoorState, LoopbackUpstreamAdapter,
     SenderSidecarClient, UpstreamAdapter, locate_llama_server, locate_sender_sidecar,
-    probe_local_tor_socks,
 };
 use serde::Serialize;
 
@@ -70,7 +69,7 @@ enum Commands {
     Models(ModelsArgs),
     /// Validate or fetch Relay.link cross-rail bridge quotes across Arc, Base, Tempo, and Ethereum.
     Bridge(BridgeArgs),
-    /// Inspect managed Tor Expert Bundle discovery, loopback SOCKS5 reachability, and cover traffic policy.
+    /// Inspect managed Tor Expert Bundle discovery and cover traffic policy.
     Tor(TorArgs),
     /// Run Windows HCS / Hyper-V sealed NIC-less Linux MicroVM preflight diagnostics.
     Hyperv(HypervArgs),
@@ -332,7 +331,7 @@ struct TorArgs {
 
 #[derive(Debug, Subcommand)]
 enum TorAction {
-    /// Inspect Tor Expert Bundle binary discovery, active SOCKS5 proxy, and zkAPI cover traffic lock.
+    /// Inspect Tor Expert Bundle binary discovery and zkAPI cover traffic lock.
     Status {
         /// Optional custom Cloak data directory.
         #[arg(long)]
@@ -1598,7 +1597,6 @@ fn run_bridge(args: BridgeArgs) -> ExitCode {
 struct TorStatusCliDocument {
     binary_found: bool,
     binary_path: Option<String>,
-    active_socks_addr: Option<String>,
     cover_traffic_locked_on_for_zkapi: bool,
     cover_target_count: usize,
     data_dir: String,
@@ -1609,12 +1607,10 @@ fn run_tor(args: TorArgs) -> ExitCode {
         TorAction::Status { data_dir, json } => {
             let dir = data_dir.unwrap_or_else(storage::default_data_dir);
             let binary = locate_tor_binary();
-            let active_socks = probe_local_tor_socks(Duration::from_millis(250));
             let cover = CoverTrafficPolicy::embedded();
             let doc = TorStatusCliDocument {
                 binary_found: binary.is_some(),
                 binary_path: binary.map(|p| p.to_string_lossy().into_owned()),
-                active_socks_addr: active_socks.map(|a| a.to_string()),
                 cover_traffic_locked_on_for_zkapi: cover.locked_on_for_zkapi(),
                 cover_target_count: cover.target_count(),
                 data_dir: dir.join("tor").to_string_lossy().into_owned(),
@@ -1628,12 +1624,6 @@ fn run_tor(args: TorArgs) -> ExitCode {
                 println!(
                     "Tor Binary:    {}",
                     doc.binary_path.as_deref().unwrap_or("not found")
-                );
-                println!(
-                    "Active SOCKS5: {}",
-                    doc.active_socks_addr
-                        .as_deref()
-                        .unwrap_or("not listening on 127.0.0.1")
                 );
                 println!(
                     "Cover Traffic: {} ({} targets from reference/cover.json)",
@@ -1712,7 +1702,6 @@ fn run_trust(args: TrustArgs) -> ExitCode {
             let exe = std::env::current_exe().ok();
             let executable_sha256 = exe.as_deref().and_then(|p| sha256_file_hex(p).ok());
             let tor_binary = locate_tor_binary();
-            let tor_socks = probe_local_tor_socks(Duration::from_millis(250));
             let catalog = formal_verification_catalog();
             let doc = TrustStatusCliDocument {
                 version: env!("CARGO_PKG_VERSION"),
@@ -1725,7 +1714,7 @@ fn run_trust(args: TrustArgs) -> ExitCode {
                     .title()
                     .to_string(),
                 tor_binary_found: tor_binary.is_some(),
-                tor_socks_addr: tor_socks.map(|a| a.to_string()),
+                tor_socks_addr: None,
                 formal_verification: catalog,
             };
 

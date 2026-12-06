@@ -2938,6 +2938,24 @@ mod tests {
         assert_eq!(state.spend_snapshot().recent_receipts[0].app_id, None);
         assert_eq!(door.reworded(conversation), Some(reworded("hello")));
 
+        // Built-in Agent on Venice (DIEM / account credit) routes through GuestDoor with its own box pass.
+        state.update_config(|cfg| {
+            cfg.venice_pays = VenicePays::Key;
+            cfg.spend_policy.allowed_networks.clear();
+        });
+        let venice_conv = Uuid::new_v4();
+        let venice_pass = door.pass(venice_conv, DoorRoute::Venice);
+        let (status, body) = ask_guest_door(&door, &venice_pass).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(*mock.last_route.lock().unwrap(), Some(DoorRoute::Venice));
+        let venice_receipt = state
+            .all_spend_receipts()
+            .into_iter()
+            .find(|r| r.provider == "venice")
+            .expect("venice agent receipt recorded");
+        assert_eq!(venice_receipt.effective_funding_kind(), SpendFundingKind::AccountCredit);
+        assert_eq!(venice_receipt.network, None);
+
         door.close();
         let reopened = GuestDoor::open(state.clone());
         assert_eq!(ask_guest_door(&reopened, &pass).await.0, StatusCode::UNAUTHORIZED);

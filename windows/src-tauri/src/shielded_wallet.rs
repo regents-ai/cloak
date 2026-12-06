@@ -2548,7 +2548,7 @@ impl ShieldedWalletManager {
         let cfg = runtime.door_state.config();
         let profile = cfg.security_profile();
         let token_tor = cfg.firewall_snapshot.token_tor;
-        let tor_socks = runtime.active_tor_socks();
+        let tor_socks = runtime.tor_manager.socks_addr();
         match resolve_network_policy(profile, token_tor, tor_socks) {
             Ok(policy) => (policy.transport_mode(), tor_socks),
             Err(_) => (TransportModeDto::TorRequiredUnavailable, None),
@@ -2646,7 +2646,7 @@ impl ShieldedWalletManager {
         let cfg = runtime.door_state.config();
         let profile = cfg.security_profile();
         let token_tor = cfg.firewall_snapshot.token_tor;
-        let tor_socks = runtime.active_tor_socks();
+        let tor_socks = runtime.tor_manager.socks_addr();
 
         let (tunnel, test_port, mode) = match config {
             None => (None, None, TransportModeDto::Offline),

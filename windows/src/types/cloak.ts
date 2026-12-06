@@ -445,7 +445,7 @@ export type AgentTaskUpdate = { kind: "step"; step: AgentStep } | { kind: "rewor
 /** A task to run in the Sealed VM, its model requests paid as its chat's are. */
 export interface AgentTaskRequest {
   chatId: string;
-  route: "zkapi" | "tempo";
+  route: "zkapi" | "tempo" | "venice";
   model: string;
   task: string;
 }
