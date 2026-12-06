@@ -18,10 +18,12 @@
 //! - [`models`]: Shared `reference/models.json` catalog, GPU detection, and SHA-256 verified GGUF downloader
 //! - [`tor`]: Managed Tor Expert Bundle supervisor and locked-on `CoverTrafficPolicy`
 //! - [`hyperv_guest`]: Windows HCS / Hyper-V (`AF_HYPERV`) sealed NIC-less Linux MicroVM preflight & supervisor
+//! - [`control`]: `cloak`'s one-line JSON control channel to the running Windows app, over an owner-only named pipe
 
 pub mod agents;
 pub mod attachments;
 pub mod bridge;
+pub mod control;
 pub mod credentials;
 pub mod diagnostics;
 pub mod firewall;

@@ -9,17 +9,17 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand};
 use cloak_core::{
     AgentAutoWirer, BridgeAsset, CloakConfig, CoverTrafficPolicy, CrossRailBridgePolicy,
-    DEFAULT_DOOR_PORT, DetectedCodingTool, DoorRoute, EncryptedCredentialStore, FirewallLevel,
-    GpuBackend, InstalledModelStatus, LocalFolderRagIndex, LocalToolDetector, MCPAuditLogger,
-    MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy, PlatformKind, PrivacyShieldPolicy,
-    ScrubEngine, ScrubSecretHit, SecretStore, SecurityProfile, SpendLedger, SpendPolicy,
-    check_hyperv_preflight, default_models_dir, detect_gpu_backend, format_micro_usd,
-    generate_app_api_key, is_valid_evm_address, locate_tor_binary, scan_installed_models, storage,
+    DEFAULT_DOOR_PORT, DetectedCodingTool, DoorRoute, EncryptedCredentialStore, GpuBackend,
+    InstalledModelStatus, LocalFolderRagIndex, LocalToolDetector, MCPAuditLogger,
+    MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy, PrivacyShieldPolicy, ScrubEngine,
+    ScrubSecretHit, SecretStore, SecurityProfile, SpendLedger, SpendPolicy, check_hyperv_preflight,
+    control, default_models_dir, detect_gpu_backend, generate_app_api_key, is_valid_evm_address,
+    locate_tor_binary, scan_installed_models, storage,
 };
 use cloak_door::{
     CloudRouteSettings, CompositeUpstreamAdapter, DoorServer, DoorState, LoopbackUpstreamAdapter,
-    SenderSidecarClient, UpstreamAdapter, discover_loopback_servers, locate_llama_server,
-    locate_sender_sidecar, probe_local_tor_socks, verify_door_connection,
+    SenderSidecarClient, UpstreamAdapter, locate_llama_server, locate_sender_sidecar,
+    probe_local_tor_socks,
 };
 use serde::Serialize;
 
@@ -38,8 +38,20 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Show local Cloak configuration, firewall posture, spend status, and gateway health.
-    Status(StatusArgs),
+    /// Show the state and what to do next.
+    Status(ControlArgs),
+    /// Start, and wait until it runs.
+    Start(ControlArgs),
+    /// Stop everything and stay paused until started again.
+    Pause(ControlArgs),
+    /// Start again from paused, checking everything first.
+    Resume(ControlArgs),
+    /// Stop everything and be ready to start again.
+    Stop(ControlArgs),
+    /// Run the startup check, then stop again.
+    Verify(ControlArgs),
+    /// Check this PC and every installed part.
+    Doctor(ControlArgs),
     /// Run the localhost-only (127.0.0.1) CloakDoor OpenAI + Anthropic gateway.
     Serve(ServeArgs),
     /// Scrub secrets/PII from stdin or check files and staged Git diffs for leaked credentials.
@@ -63,8 +75,8 @@ enum Commands {
 }
 
 #[derive(Debug, Args)]
-struct StatusArgs {
-    /// Print machine-readable JSON.
+struct ControlArgs {
+    /// Print versioned JSON.
     #[arg(long)]
     json: bool,
 }
@@ -343,7 +355,13 @@ enum HypervAction {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
-        Commands::Status(args) => run_status(args),
+        Commands::Status(args) => run_control(control::Command::Status, args),
+        Commands::Start(args) => run_control(control::Command::Start, args),
+        Commands::Pause(args) => run_control(control::Command::Pause, args),
+        Commands::Resume(args) => run_control(control::Command::Resume, args),
+        Commands::Stop(args) => run_control(control::Command::Stop, args),
+        Commands::Verify(args) => run_control(control::Command::Verify, args),
+        Commands::Doctor(args) => run_control(control::Command::Doctor, args),
         Commands::Serve(args) => run_serve(args),
         Commands::Scrub(args) => run_scrub(args),
         Commands::McpProxy(args) => run_mcp_proxy(args),
@@ -357,108 +375,100 @@ fn main() -> ExitCode {
     }
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct StatusDocument {
-    version: &'static str,
-    platform: PlatformKind,
-    security_profile: SecurityProfile,
-    firewall_level: FirewallLevel,
-    door_port: u16,
-    door_running: bool,
-    door_paused: bool,
-    default_route: DoorRoute,
-    spent_today_micro_usd: u64,
-    ledger_corrupted: bool,
-    detected_agents_count: usize,
-    local_servers_count: usize,
+/// Sends `command` to the running app and prints its answer. Exits 1 when
+/// the command was refused, the app cannot be reached, or Cloak needs
+/// attention.
+fn run_control(command: control::Command, args: ControlArgs) -> ExitCode {
+    let (text, failed) = control_output(control::send(command), args.json);
+    println!("{text}");
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
-fn run_status(args: StatusArgs) -> ExitCode {
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(err) => {
-            eprintln!("cloak status: runtime error: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
-
-    let cfg = CloakConfig::load_or_default(&CloakConfig::default_path());
-    let ledger_path = storage::default_data_dir().join("spend-ledger.json");
-    let ledger = SpendLedger::open(Some(ledger_path), 200);
-    let spend = ledger.snapshot(chrono::Utc::now());
-    let base_url = format!("http://127.0.0.1:{}", cfg.door_port);
-    let openai_url = format!("{base_url}/v1");
-
-    let home = storage::user_home_dir().unwrap_or_else(|| PathBuf::from("."));
-    let detected = LocalToolDetector::detect_installed(&home, &base_url, &openai_url, None, true);
-
-    let (door_check, local_servers) = rt.block_on(async {
-        let check = verify_door_connection(cfg.door_port, None).await;
-        let servers = discover_loopback_servers(Duration::from_millis(600)).await;
-        (check, servers)
-    });
-
-    let doc = StatusDocument {
-        version: env!("CARGO_PKG_VERSION"),
-        platform: PlatformKind::current(),
-        security_profile: cfg.security_profile(),
-        firewall_level: FirewallLevel::detect(&cfg.firewall_snapshot),
-        door_port: cfg.door_port,
-        door_running: door_check.ok,
-        door_paused: cfg.door_paused,
-        default_route: cfg.default_route,
-        spent_today_micro_usd: spend.spent_today_micro_usd,
-        ledger_corrupted: spend.corruption.is_some(),
-        detected_agents_count: detected.len(),
-        local_servers_count: local_servers.len(),
-    };
-
-    if args.json {
-        if let Ok(text) = serde_json::to_string_pretty(&doc) {
-            println!("{text}");
-        }
-    } else {
-        println!("Regents Cloak v{}", doc.version);
-        println!(
-            "Security profile: {} ({})",
-            doc.security_profile.title(),
-            doc.security_profile.as_str()
-        );
-        println!("Firewall posture: {}", doc.firewall_level.title());
-        println!(
-            "CloakDoor: 127.0.0.1:{} ({})",
-            doc.door_port,
-            if doc.door_running {
-                if doc.door_paused {
-                    "running · paused"
-                } else {
-                    "running"
-                }
+/// What `cloak` prints for an answer from the app, and whether it exits 1.
+fn control_output(
+    answer: Result<control::Response, control::ControlError>,
+    json: bool,
+) -> (String, bool) {
+    match answer {
+        Ok(response) => {
+            let failed = response.refusal.is_some()
+                || response.status.state == control::State::NeedsAttention;
+            let text = if json {
+                serde_json::to_string(&response).unwrap_or_default()
             } else {
-                "stopped"
-            }
-        );
-        println!("Default route: {}", doc.default_route.title());
-        println!(
-            "Spend today: {}{}",
-            format_micro_usd(doc.spent_today_micro_usd),
-            if doc.ledger_corrupted {
-                " [LEDGER CORRUPTED — QUARANTINED]"
+                control_text(&response)
+            };
+            (text, failed)
+        }
+        Err(error) => {
+            let text = if json {
+                serde_json::to_string(&ControlErrorDocument::new(&error)).unwrap_or_default()
+            } else if error == control::ControlError::NotRunning {
+                format!("{error}\nOpen Regents Cloak, then try again.")
             } else {
-                ""
-            }
-        );
-        println!(
-            "Detected coding agents: {} · Local loopback AI servers: {}",
-            doc.detected_agents_count, doc.local_servers_count
-        );
+                error.to_string()
+            };
+            (text, true)
+        }
     }
+}
 
-    ExitCode::SUCCESS
+fn control_text(response: &control::Response) -> String {
+    let status = &response.status;
+    let mut lines = Vec::new();
+    if let Some(refusal) = response.refusal {
+        lines.push(refusal.title().to_string());
+    }
+    lines.push(status.state.title().to_string());
+    if let Some(reason) = status.reason {
+        lines.push(reason.title().to_string());
+        lines.push(reason.remedy().to_string());
+    }
+    lines.push(format!("Release: {}", status.release));
+    if let Some(check) = &status.check {
+        let at = check.at.with_timezone(&chrono::Local);
+        lines.push(format!(
+            "Last check: {} at {}",
+            if check.passed { "passed" } else { "failed" },
+            at.format("%-I:%M:%S %p")
+        ));
+    }
+    for finding in response.findings.iter().flatten() {
+        lines.push(format!(
+            "{} {}: {}",
+            if finding.passed { "ok    " } else { "failed" },
+            finding.name,
+            finding.detail
+        ));
+    }
+    lines.join("\n")
+}
+
+/// What `--json` prints when there is no answer from the app.
+#[derive(Serialize)]
+struct ControlErrorDocument {
+    error: &'static str,
+    next_action: control::NextAction,
+    version: u32,
+}
+
+impl ControlErrorDocument {
+    fn new(error: &control::ControlError) -> Self {
+        let error = match error {
+            control::ControlError::NotRunning => "not_running",
+            control::ControlError::Refused => "refused",
+            control::ControlError::Failed(_) => "failed",
+        };
+        Self {
+            error,
+            next_action: control::NextAction::None,
+            version: control::VERSION,
+        }
+    }
 }
 
 fn run_serve(args: ServeArgs) -> ExitCode {
