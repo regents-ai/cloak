@@ -163,9 +163,9 @@ export function ProjectsModal({
             </div>
 
             <div className="space-y-1.5">
-              <p className="text-[12.5px] font-medium">Approved folders (optional)</p>
+              <p className="text-[12.5px] font-medium">Folders</p>
               <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                Leave all unchecked to search every indexed folder.
+                Local AI searches only these folders while this project is active.
               </p>
               {ragFolders.length === 0 ? (
                 <p className="text-[12px]" style={{ color: "var(--text-muted)" }}>
@@ -269,7 +269,7 @@ export function ProjectsModal({
                 className="cloak-input w-full resize-none"
               />
               <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                Stays strictly on this PC — never sent to cloud providers.
+                Stays strictly on this PC. Never sent to cloud providers.
               </p>
             </div>
 
@@ -360,7 +360,7 @@ export function ProjectsModal({
                         {[
                           p.approvedFolders.length > 0
                             ? `${p.approvedFolders.length} folder${p.approvedFolders.length === 1 ? "" : "s"}`
-                            : "All folders",
+                            : "No folders",
                           p.privateTerms ? "Extra private words" : null,
                           p.localNotes ? "Local notes" : null,
                           p.doorModelOverride ? `Model: ${p.doorModelOverride}` : null,

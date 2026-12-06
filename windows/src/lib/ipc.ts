@@ -1227,11 +1227,11 @@ class BrowserMockBackend {
 
   setDoorPort(port: number): AppStateSnapshot {
     if (!Number.isInteger(port) || port < 1024 || port > 65535) {
-      throw new Error("Invalid input: Use a number from 1024 to 65535.");
+      throw new Error("Use a number from 1024 to 65535.");
     }
     // 8080 stands in for a port another app holds.
     if (port === 8080 && port !== this.state.doorPort) {
-      throw new Error("Invalid input: Another app is using this port.");
+      throw new Error("Another app is using this port.");
     }
     this.state.doorPort = port;
     this.state.doorRunning = true;
@@ -1299,7 +1299,7 @@ class BrowserMockBackend {
 
   /** One second of a quiet tone, as WAV bytes, standing in for Windows' voice. */
   async synthesizeSpeech(text: string): Promise<ArrayBuffer> {
-    if (text.trim() === "") throw new Error("Invalid input: There is nothing to read aloud.");
+    if (text.trim() === "") throw new Error("There is nothing to read aloud.");
     await new Promise((resolve) => setTimeout(resolve, 400));
     const rate = 22_050;
     const fade = 1_000;
@@ -1334,7 +1334,7 @@ class BrowserMockBackend {
 
   setChatModel(route: CloudRoute, model: string): AppStateSnapshot {
     const trimmed = model.trim();
-    if (trimmed === "") throw new Error("Invalid input: Pick a model for a cloud provider.");
+    if (trimmed === "") throw new Error("Pick a model for a cloud provider.");
     this.state.chatModels = { ...this.state.chatModels, [route]: trimmed };
     return this.recompute();
   }
@@ -1531,7 +1531,7 @@ class BrowserMockBackend {
   private prepareTurn(request: ChatTurnRequest): BrowserScrub {
     const attached = [request, ...request.history].flatMap((m) => m.attachments.map((file) => file.text));
     if (request.route !== "local" && attached.length > 0) {
-      throw new Error("Invalid input: Attached files stay on this PC. Use them in a Local AI chat.");
+      throw new Error("Attached files stay on this PC. Use them in a Local AI chat.");
     }
     return browserScrub(
       [request.prompt, ...request.history.map((m) => m.content), ...attached].join("\n\n"),
@@ -1550,7 +1550,7 @@ class BrowserMockBackend {
   }
 
   reviewChatTurn(request: ChatTurnRequest): ChatTurnReview {
-    if (request.route === "local") throw new Error("Invalid input: Local AI requests stay on this PC.");
+    if (request.route === "local") throw new Error("Local AI requests stay on this PC.");
     const scrub = this.prepareTurn(request);
     if (this.blocksBeforeSend(request, scrub)) return { state: "blocked", reason: secretBlockReason(scrub) };
     const sent = this.sentRequestFor(request, scrub);
@@ -1618,7 +1618,7 @@ class BrowserMockBackend {
     if (request.route !== "local" && request.reviewed !== undefined) {
       const review = this.reviewChatTurn({ ...request, reviewed: undefined });
       if (review.state !== "ready" || review.fingerprint !== request.reviewed) {
-        throw new Error(`Invalid input: ${REVIEW_CHANGED}`);
+        throw new Error(`${REVIEW_CHANGED}`);
       }
     }
 
@@ -2422,7 +2422,7 @@ class BrowserMockBackend {
     const target = this.ggufCatalog.models.find((m) => m.id === modelId);
     if (!target) throw new Error(`Unknown GGUF model '${modelId}'`);
     const adapter = target.unfiltered;
-    if (!adapter) throw new Error(`Invalid input: ${target.name} has no Unfiltered adapter.`);
+    if (!adapter) throw new Error(`${target.name} has no Unfiltered adapter.`);
     const done = await this.runDownload(
       adapter.id,
       "Unfiltered adapter",
@@ -2852,7 +2852,7 @@ class BrowserMockBackend {
 
   async transcribeVoiceWav(): Promise<string> {
     await new Promise((r) => setTimeout(r, 350));
-    return "Dictated locally on this PC (browser stand-in preview).";
+    return "Dictated on this PC.";
   }
 }
 
@@ -3419,19 +3419,19 @@ export const cloakIpc = {
   getTrustProofsSnapshot: (): Promise<TrustProofsSnapshotDto> =>
     isTauriRuntime()
       ? invoke("get_trust_proofs_snapshot")
-      : Promise.reject(new Error("Trust & Proofs requires the desktop Tauri runtime.")),
+      : Promise.reject(new Error("Trust & Proofs opens in the Windows app.")),
 
   /** Exports all in-memory session cloud receipts as a canonical SHA-256 JSON bundle. */
   exportTrustReceiptBundle: (): Promise<ExportTrustBundleResultDto | null> =>
     isTauriRuntime()
       ? invoke("export_trust_receipt_bundle")
-      : Promise.reject(new Error("Exporting trust receipt bundles requires the desktop runtime.")),
+      : Promise.reject(new Error("Receipts export from the Windows app.")),
 
   /** Opens a file picker and verifies an exported Cloak receipt bundle's SHA-256 integrity. */
   verifyTrustReceiptFile: (): Promise<VerifyReceiptBundleResultDto | null> =>
     isTauriRuntime()
       ? invoke("verify_trust_receipt_file")
-      : Promise.reject(new Error("Verifying receipt files requires the desktop runtime.")),
+      : Promise.reject(new Error("Receipts are checked in the Windows app.")),
 
   /** Sends a live Windows Notification Center test alert and reports actual OS delivery outcome. */
   sendExpiryTestAlert: (): Promise<ExpiryTestAlertResultDto> =>
@@ -3439,7 +3439,7 @@ export const cloakIpc = {
       ? invoke("send_expiry_test_alert")
       : Promise.resolve({
           ok: false,
-          message: "Desktop notification tests require the Windows Tauri runtime.",
+          message: "Test alerts open in the Windows app.",
         }),
 
   onTripwirePrompt: async (

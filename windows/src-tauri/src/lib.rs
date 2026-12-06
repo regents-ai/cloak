@@ -112,7 +112,7 @@ const MIN_DOOR_PORT: u16 = 1024;
 pub enum AppError {
     #[error("Internal state lock poisoned")]
     StateLock,
-    #[error("Invalid input: {0}")]
+    #[error("{0}")]
     InvalidInput(String),
     #[error("Not found: {0}")]
     NotFound(String),
@@ -695,6 +695,7 @@ impl CloakRuntime {
     /// (`AppSettings.restore`, `RegentsCloak/AppSettings.swift:1553`), but the door's
     /// port, which `move_door` changes. Chat's model for each provider but NEAR stays,
     /// as the Mac keeps its Venice and V models, and so does the welcome tour's mark.
+    /// Saved projects stay, as on the Mac; which one is active does not.
     /// The spending limits stay too, so a reset never raises one; the Mac turns them off.
     /// The Quick Bar's shortcut stays as well: `restore_defaults` chooses the default one
     /// first, so the shortcut saved is always the one Windows holds.
@@ -709,6 +710,7 @@ impl CloakRuntime {
                 door_port: cfg.door_port,
                 welcomed: cfg.welcomed,
                 chat_models,
+                project_profiles: std::mem::take(&mut cfg.project_profiles),
                 spend_policy: cfg.spend_policy.clone(),
                 quick_bar_shortcut: cfg.quick_bar_shortcut.take(),
                 ..CloakConfig::default()
@@ -776,6 +778,8 @@ impl CloakRuntime {
         self.search_rag_scoped(query, limit, None)
     }
 
+    /// Searches every approved folder, or with `approved_folders` only those (none when
+    /// the list is empty), as the Mac's `ProjectProfileResolver.effectiveApprovedFolders`.
     pub fn search_rag_scoped(
         &self,
         query: &str,
@@ -783,7 +787,7 @@ impl CloakRuntime {
         approved_folders: Option<&[String]>,
     ) -> Result<Vec<cloak_core::RagHit>, AppError> {
         let guard = self.rag_index.lock().map_err(|_| AppError::StateLock)?;
-        let Some(folders) = approved_folders.filter(|f| !f.is_empty()) else {
+        let Some(folders) = approved_folders else {
             return guard
                 .search(query, limit)
                 .map_err(|e| AppError::Rag(e.to_string()));
@@ -2178,6 +2182,17 @@ async fn reset_spend_ledger(
 }
 
 /// Creates or updates a saved Project Profile (`ProjectProfile.swift`, plan row 25).
+const PROJECT_GONE: &str = "That project is no longer saved.";
+const APP_GONE: &str = "That app is no longer connected.";
+
+/// The id of a project saved on this PC.
+fn saved_project_id(cfg: &CloakConfig, raw: &str) -> Result<Uuid, AppError> {
+    Uuid::parse_str(raw.trim())
+        .ok()
+        .filter(|id| cfg.project_by_id(*id).is_some())
+        .ok_or_else(|| AppError::InvalidInput(PROJECT_GONE.to_string()))
+}
+
 #[tauri::command]
 async fn upsert_project_profile(
     input: ProjectProfileInputDto,
@@ -2197,7 +2212,7 @@ async fn upsert_project_profile(
     }
     let id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => Uuid::parse_str(raw)
-            .map_err(|_| AppError::InvalidInput(format!("Invalid project ID '{raw}'.")))?,
+            .map_err(|_| AppError::InvalidInput(PROJECT_GONE.to_string()))?,
         None => Uuid::new_v4(),
     };
     let now = Utc::now();
@@ -2240,7 +2255,7 @@ async fn delete_project_profile(
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<AppStateSnapshot, AppError> {
     let id = Uuid::parse_str(project_id.trim())
-        .map_err(|_| AppError::InvalidInput(format!("Invalid project ID '{project_id}'.")))?;
+        .map_err(|_| AppError::InvalidInput(PROJECT_GONE.to_string()))?;
     let updated_cfg = runtime.door_state.update_config(|cfg| {
         cfg.project_profiles.retain(|p| p.id != id);
         if cfg.active_project_id == Some(id) {
@@ -2277,14 +2292,7 @@ async fn set_active_project_profile(
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<AppStateSnapshot, AppError> {
     let parsed = match project_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => {
-            let id = Uuid::parse_str(raw)
-                .map_err(|_| AppError::InvalidInput(format!("Invalid project ID '{raw}'.")))?;
-            if runtime.door_state.config().project_by_id(id).is_none() {
-                return Err(AppError::NotFound(format!("Project '{raw}' not found.")));
-            }
-            Some(id)
-        }
+        Some(raw) => Some(saved_project_id(&runtime.door_state.config(), raw)?),
         None => None,
     };
     let updated_cfg = runtime.door_state.update_config(|cfg| {
@@ -2579,7 +2587,7 @@ async fn remove_connected_app(
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<bool, AppError> {
     let uuid = Uuid::parse_str(app_id.trim())
-        .map_err(|_| AppError::InvalidInput(format!("Invalid connected app ID '{app_id}'.")))?;
+        .map_err(|_| AppError::InvalidInput(APP_GONE.to_string()))?;
     let removed = runtime.remove_connected_app_internal(uuid)?;
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
@@ -2594,7 +2602,7 @@ async fn set_app_pinned(
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<(), AppError> {
     let uuid = Uuid::parse_str(app_id.trim())
-        .map_err(|_| AppError::InvalidInput(format!("Invalid connected app ID '{app_id}'.")))?;
+        .map_err(|_| AppError::InvalidInput(APP_GONE.to_string()))?;
     runtime.update_app_policy(uuid, |policy| policy.pinned_to_menu_bar = pinned)?;
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
@@ -2611,7 +2619,7 @@ async fn set_app_paused(
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<(), AppError> {
     let uuid = Uuid::parse_str(app_id.trim())
-        .map_err(|_| AppError::InvalidInput(format!("Invalid connected app ID '{app_id}'.")))?;
+        .map_err(|_| AppError::InvalidInput(APP_GONE.to_string()))?;
     runtime.update_app_policy(uuid, |policy| policy.is_paused = paused)?;
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
@@ -2628,17 +2636,14 @@ async fn set_app_rules(
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<(), AppError> {
     let uuid = Uuid::parse_str(app_id.trim())
-        .map_err(|_| AppError::InvalidInput(format!("Invalid connected app ID '{app_id}'.")))?;
+        .map_err(|_| AppError::InvalidInput(APP_GONE.to_string()))?;
     let project_id = match rules
         .project_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(raw) => Some(
-            Uuid::parse_str(raw)
-                .map_err(|_| AppError::InvalidInput(format!("Invalid project ID '{raw}'.")))?,
-        ),
+        Some(raw) => Some(saved_project_id(&runtime.door_state.config(), raw)?),
         None => None,
     };
     runtime.update_app_policy(uuid, |policy| {
@@ -2840,14 +2845,12 @@ async fn prepare_turn<'r>(
     }
 
     // 3. Optional local SQLite FTS5 RAG retrieval (strictly on-device). A chat
-    //    continued from a local chat never carries local notes. When an active
-    //    project specifies approved folders, RAG hits are scoped to those folders.
+    //    continued from a local chat never carries local notes. An active project
+    //    searches only its own approved folders, and none when it has none.
     let rag_hits = if !request.continued && request.use_rag {
         let rt_rag = Arc::clone(runtime);
         let q = prompt.to_string();
-        let approved = cfg
-            .active_project()
-            .and_then(|p| (!p.approved_folders.is_empty()).then(|| p.approved_folders.clone()));
+        let approved = cfg.active_project().map(|p| p.approved_folders.clone());
         tokio::task::spawn_blocking(move || rt_rag.search_rag_scoped(&q, 4, approved.as_deref()))
             .await
             .ok()
@@ -5562,13 +5565,8 @@ fn pinned_app_cloud(policy: &ConnectedAppPolicy, cfg: &CloakConfig) -> PinnedApp
                 detail: format!("{} fallback", resolved.provider_name()),
             }
         }
-    } else if primary.is_cloud() && !policy.local_only {
-        PinnedAppCloud::Switch {
-            enabled: false,
-            can_switch: false,
-            detail: format!("{} blocked in Settings", primary.provider_name()),
-        }
     } else {
+        // No route the profile allows: the Mac asks for a provider (`needsProvider`).
         PinnedAppCloud::ChooseProvider(
             cloak_core::DoorRoute::ALL
                 .into_iter()
@@ -6565,7 +6563,7 @@ mod tests {
     }
 
     #[test]
-    fn tray_pinned_app_cloud_resolves_fallback_and_blocked_detail() {
+    fn tray_pinned_app_cloud_resolves_fallback_and_asks_for_a_provider() {
         let mut cfg = CloakConfig::default();
         cfg.set_security_profile(cloak_core::SecurityProfile::AnonCloud);
         cfg.smart_auto_failover = false;
@@ -6576,15 +6574,13 @@ mod tests {
             ..Default::default()
         };
 
-        // Primary NEAR blocked under AnonCloud with no allowed fallback.
-        assert_eq!(
+        // Primary NEAR blocked under AnonCloud with no allowed fallback: choose a provider.
+        assert!(matches!(
             pinned_app_cloud(&policy, &cfg),
-            PinnedAppCloud::Switch {
-                enabled: false,
-                can_switch: false,
-                detail: "NEAR blocked in Settings".to_string(),
-            }
-        );
+            PinnedAppCloud::ChooseProvider(routes)
+                if routes.contains(&cloak_core::DoorRoute::Zkapi)
+                    && !routes.contains(&cloak_core::DoorRoute::Near)
+        ));
 
         // Enabling zkAPI as allowed alternative resolves to "zkAPI fallback".
         policy.allowed_alternatives = vec![cloak_core::DoorRoute::Zkapi];

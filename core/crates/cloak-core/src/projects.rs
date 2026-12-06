@@ -75,6 +75,7 @@ impl ProjectProfile {
         self.door_model_override = self.door_model_override.trim().to_string();
         self.local_notes = self
             .local_notes
+            .trim()
             .chars()
             .take(PROJECT_LOCAL_NOTES_LIMIT)
             .collect();
