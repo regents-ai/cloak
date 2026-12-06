@@ -426,6 +426,10 @@ async function run(exe, proofDir) {
     await page().getByRole("button",{name:/Elm\.md/i}).first().click();
     await page().getByRole("region",{name:"Original passage"}).getByText(/60 days of written notice/).waitFor();
     record("The installed Nanocode helper selected the original Elm agreement using the downloaded Qwen3 4B model and bundled engine");
+    await require("./verify-win11-history.cjs").verifySettings({
+      getPage: page, record,
+      restart: async () => { await current.close(); current = await launchInstalled(exe); },
+    });
     if (toolsError) throw toolsError;
     proof.passed = true;
   } catch (error) {

@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { createHash, randomUUID } = require("node:crypto");
 const fs = require("node:fs/promises");
+const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
@@ -314,6 +315,18 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     assert.ok(piece.choices[0].delta.content.trim(), "A streamed answer was empty.");
     proof.checks.push("The gateway refused a request without a model, and answered a streaming app with one piece and an end.");
 
+    // The gateway refuses a message carrying a link to an image, and one over the length limit, before any model is asked.
+    const linked = await askGatewayWith({ model: "cloak-local", messages: [{ role: "user", content: [
+      { type: "text", text: "Describe this." },
+      { type: "image_url", image_url: { url: "https://example.com/picture.png" } },
+    ] }] });
+    assert.equal(linked.status, 400, "A message carrying an image link was not refused: " + linked.body);
+    assert.ok(linked.body.includes("Cloak sends no links."), "A message carrying an image link got another answer: " + linked.body);
+    const overlong = await askGatewayWith({ model: "cloak-local", messages: [{ role: "user", content: "a".repeat(10001) }] });
+    assert.equal(overlong.status, 413, "A message of 10,001 characters was not refused: " + overlong.body);
+    assert.ok(overlong.body.includes("input_too_long"), "A message of 10,001 characters got another answer: " + overlong.body);
+    proof.checks.push("The gateway refused a message carrying an image link and a message of 10,001 characters.");
+
     // Attached files are read on this PC, answered by the local model, and refused on a cloud provider before sending.
     const attachDir = await fs.mkdtemp(path.join(os.tmpdir(), "cloak-qa-attach-"));
     const files = {
@@ -414,4 +427,94 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
   }
 }
 
-module.exports = { verifyHistory };
+// Drives the gateway's port and Restore Defaults in the installed app. Run it last: Restore Defaults forgets every approved folder.
+async function verifySettings({ getPage, restart, record }) {
+  const invoke = (command, args) => getPage().evaluate(
+    ([name, input]) => window.__TAURI_INTERNALS__.invoke(name, input), [command, args]);
+  const refusal = (command, args) => invoke(command, args).then(() => "done", error => String(error));
+  const listen = () => new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve(server));
+  });
+  const close = server => new Promise(resolve => server.close(resolve));
+  const freePort = async () => {
+    const server = await listen();
+    const { port } = server.address();
+    await close(server);
+    return port;
+  };
+  const accepts = port => new Promise(resolve => {
+    const socket = net.connect({ port, host: "127.0.0.1" });
+    socket.once("connect", () => { socket.destroy(); resolve(true); });
+    socket.once("error", () => resolve(false));
+  });
+  const closes = async port => {
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      if (!await accepts(port)) return true;
+      await pause(100);
+    }
+    return false;
+  };
+
+  const before = await invoke("get_app_state");
+  assert.equal(before.doorRunning, true, "The gateway for connected apps is not running.");
+  const home = before.doorPort;
+  const connected = await invoke("create_connected_app", { name: "Cloak QA port app" });
+  // A request that names no model is refused by the gateway itself, so it shows which port answers without a model running.
+  const ask = port => fetch("http://127.0.0.1:" + port + "/v1/chat/completions", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: "Bearer " + connected.oneTimeApiKey },
+    body: JSON.stringify({ messages: [{ role: "user", content: "Reply with the single word OK." }] }),
+  }).then(async answer => answer.status === 400 && (await answer.text()).includes("model is required."), () => false);
+  const answersOn = async port => {
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      if (await ask(port)) return true;
+      await pause(100);
+    }
+    return false;
+  };
+  assert.equal(home, 8742, "The gateway did not start on its default port.");
+  assert.ok(await answersOn(home), "The gateway did not answer on its port.");
+
+  const moved = await freePort();
+  assert.equal((await invoke("set_door_port", { port: moved })).doorPort, moved, "The gateway did not report its new port.");
+  assert.ok(await closes(home), "The gateway still accepted connections on its old port.");
+  assert.ok(await answersOn(moved), "The gateway did not answer on its new port.");
+  const holder = await listen();
+  assert.match(await refusal("set_door_port", { port: holder.address().port }), /Another app is using this port/,
+    "A port another app holds was not refused.");
+  await close(holder);
+  assert.match(await refusal("set_door_port", { port: 80 }), /1024/, "A port below 1024 was not refused.");
+  assert.equal((await invoke("get_app_state")).doorPort, moved, "A refused port change moved the gateway.");
+  assert.ok(await answersOn(moved), "The gateway stopped answering after a refused port change.");
+  await restart();
+  assert.equal((await invoke("get_app_state")).doorPort, moved, "The gateway's port was lost across a restart.");
+  assert.ok(await answersOn(moved), "The gateway did not answer on its saved port after a restart.");
+  record("The gateway moved to another port and answered there, with the old port closed. A port another app held and a port below 1024 were refused with the gateway left where it was, and the new port was still in use after restarting.");
+
+  await invoke("set_venice_all_tiers", { on: true });
+  await invoke("set_proof_freshness", { freshness: "oneHour" });
+  const settings = state => [state.doorPort, state.veniceAllTiers, state.proofFreshness, state.doorModel];
+  assert.deepEqual(settings(await invoke("set_door_model", { model: "cloak-qa/every-app" })),
+    [moved, true, "oneHour", "cloak-qa/every-app"], "Changed settings were not reported.");
+  const savedPick = before.chatModels.zkapi;
+  const folders = (await invoke("list_rag_folders")).length;
+  assert.deepEqual(settings(await invoke("restore_defaults")), [8742, false, "tenMinutes", ""],
+    "Restore Defaults did not put the settings and the port back.");
+  assert.ok(await closes(moved), "The gateway still accepted connections on the port it left.");
+  assert.ok(await answersOn(8742), "The gateway did not answer on its default port.");
+  await restart();
+  const restored = await invoke("get_app_state");
+  assert.deepEqual(settings(restored), [8742, false, "tenMinutes", ""], "Restored settings were lost across a restart.");
+  assert.equal(restored.chatModels.zkapi, savedPick, "Restore Defaults lost the saved model for a provider.");
+  assert.equal(restored.welcomed, true, "Restore Defaults forgot that the welcome tour was shown.");
+  assert.deepEqual(await invoke("list_rag_folders"), [], "Restore Defaults kept an approved folder.");
+  assert.ok((await invoke("list_connected_apps")).some(app => app.id === connected.app.id),
+    "Restore Defaults removed a connected app.");
+  assert.equal(await invoke("remove_connected_app", { appId: connected.app.id }), true);
+  record("Restore Defaults put the port, All tiers, Hardware check and the model for every app back, forgot " + folders
+    + " approved folder(s), and kept the connected app, the saved model for a provider and the welcome. All of it held after restarting.");
+}
+
+module.exports = { verifyHistory, verifySettings };
