@@ -632,8 +632,6 @@ pub struct AppStateSnapshot {
     /// Local wallet Terms of Service & Privacy Policy acceptance (`WalletTermsGate.swift`, row 69).
     pub wallet_terms_accepted: bool,
     pub wallet_terms_accepted_at: Option<String>,
-    /// zkAPI auto-withdraw preference (`zkAPI`, row 74).
-    pub zkapi_auto_withdraw: bool,
     pub spend_snapshot: SpendSnapshot,
     pub spend_policy: SpendPolicyDto,
     pub platform: String,

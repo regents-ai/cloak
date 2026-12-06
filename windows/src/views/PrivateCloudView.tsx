@@ -1384,10 +1384,7 @@ export function PrivateCloudView({
 
         {termsAccepted && profile !== "localOnly" && (
           <ZkApiFundsSection
-            ethAddress={balances?.chains.find((c) => c.id === "ethereum")?.address ?? null}
             vmRunning={phase3Status?.vmState === "running"}
-            autoWithdraw={state.zkapiAutoWithdraw}
-            onStateUpdated={onStateUpdated}
             onBalancesChanged={refreshBalances}
             onShowQr={(title, address, assetHint) => setQrTarget({ title, address, assetHint })}
             onAnnounce={onAnnounce}

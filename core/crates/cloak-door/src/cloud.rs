@@ -26,6 +26,8 @@ pub const DEFAULT_VENICE_BASE_URL: &str = "https://api.venice.ai/api/v1";
 pub const DEFAULT_NEAR_MODEL: &str = "Qwen/Qwen3.8-27B";
 const DEFAULT_TOR_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 const SIDECAR_TIMEOUT: Duration = Duration::from_secs(120);
+const SEALED_VM_WORDS: &str =
+    "zkAPI Anon Inference needs the Sealed VM. Start it in Private Cloud, then try again.";
 
 fn sidecar_filename(stem: &str) -> String {
     #[cfg(windows)]
@@ -1270,16 +1272,10 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     if let Some(sender) = self.current_sender_client() {
                         return sender.list_boundless_models().await;
                     }
-                    let sender_note = match locate_sender_sidecar() {
-                        Some(p) => format!("cloak-sender located at {}", p.display()),
-                        None => "cloak-sender sidecar not yet built or bundled".to_string(),
-                    };
                     Err(DoorFailure::new(
                         StatusCode::PAYMENT_REQUIRED,
                         "tempo_wallet_required",
-                        format!(
-                            "Boundless Tempo MPP requires a funded local Tempo USDC.e wallet and active cloak-sender ({sender_note}). Create or import a Tempo wallet in Funds → Vault."
-                        ),
+                        "Boundless isn't ready. Set up a Tempo wallet with USDC.e in Private Cloud, then send one message in a Boundless chat in Cloak.",
                     ))
                 }
                 DoorRoute::Zkapi => {
@@ -1289,7 +1285,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     Err(DoorFailure::new(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "zkapi_requires_sealed_vm",
-                        "zkAPI Anon Inference requires the sealed NIC-less Hyper-V Linux guest VM to be running. Check Hyper-V preflight and start the zkAPI VM.",
+                        SEALED_VM_WORDS,
                     ))
                 }
             }
@@ -1349,18 +1345,14 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                         return Err(DoorFailure::new(
                             StatusCode::PAYMENT_REQUIRED,
                             "tempo_wallet_required",
-                            "Boundless Tempo MPP requires a funded local Tempo USDC.e wallet. Create or import a Tempo wallet in Funds → Vault.",
+                            "Boundless needs a Tempo wallet with USDC.e. Set one up in Private Cloud, then try again.",
                         ));
                     };
                     let Some(sender) = self.current_sender_client() else {
-                        let sender_note = match locate_sender_sidecar() {
-                            Some(p) => format!("cloak-sender located at {}", p.display()),
-                            None => "cloak-sender sidecar not yet built or bundled".to_string(),
-                        };
                         return Err(DoorFailure::new(
                             StatusCode::SERVICE_UNAVAILABLE,
                             "sender_sidecar_unavailable",
-                            format!("cloak-sender sidecar is not running ({sender_note})."),
+                            "Boundless isn't running yet. Send one message in a Boundless chat in Cloak to start it, then try again.",
                         ));
                     };
                     let deposit = self.load_tempo_deposit();
@@ -1391,7 +1383,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     Err(DoorFailure::new(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "zkapi_requires_sealed_vm",
-                        "zkAPI Anon Inference requires the sealed NIC-less Hyper-V Linux guest VM to be running. Check Hyper-V preflight and start the zkAPI VM.",
+                        SEALED_VM_WORDS,
                     ))
                 }
             }

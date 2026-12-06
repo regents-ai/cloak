@@ -1,27 +1,29 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, Check, Copy, Eye, EyeOff, QrCode, RefreshCw } from "lucide-react";
 import {
   VAULT_WALLET_KIND_META,
   dollarsToCents,
+  ethExact,
+  ethText,
+  ethTextGwei,
   exactUsd,
   parseArcUsd,
+  parseDepositDollars,
   parseTopUpUsd,
-  parseUsdToMicro,
-  type AppStateSnapshot,
+  weiFromEth,
+  zkapiBand,
+  zkapiConfirmBlock,
+  zkapiQuoteDollars,
   type VaultWalletDto,
   type VeniceCreditBalanceDto,
+  type ZkApiQuote,
+  type ZkApiRoute,
   type ZkApiWalletStatusDto,
+  type ZkApiWithdrawalFee,
 } from "../types/cloak";
 import { cloakIpc } from "../lib/ipc";
 import { generateQrMatrix } from "../lib/qr";
-import { Disclosure, Modal, SegmentedControl, StatusPill, Switch } from "./Controls";
-
-const DEPOSIT_TIERS = [
-  { deposit: "$5", estimate: "~300 prompts", models: "Fast & everyday models", note: "Recommended starter" },
-  { deposit: "$10", estimate: "~700 prompts", models: "Everyday + reasoning models", note: "Good weekly balance" },
-  { deposit: "$20", estimate: "~1,500 prompts", models: "All models including frontier", note: "Recommended beta cap" },
-  { deposit: "$50+", estimate: "High volume", models: "All models", note: "Keep balances modest in beta" },
-];
+import { Disclosure, Modal, SegmentedControl, StatusPill } from "./Controls";
 
 // ---------------------------------------------------------------------------
 // Row 70: Wallet QR Code Modal (sharp SVG with 4-module white quiet zone)
@@ -265,369 +267,701 @@ export function PrivateKeyRevealModal({
 }
 
 // ---------------------------------------------------------------------------
-// Rows 72 & 74: zkAPI Deposit, Expiry, Tiers, Withdraw & Send ETH Controls
+// Rows 72, 74, 78 & 79: zkAPI wallet, deposit, expiry, withdrawal and Send ETH
 // ---------------------------------------------------------------------------
 
+/** A zkAPI quote under review, with what it was asked from (`Payer.Review`). */
+type ZkApiReview =
+  | { route: "funding"; quote: ZkApiQuote; microUsd: number }
+  | { route: "withdrawal"; quote: ZkApiQuote }
+  | { route: "return"; quote: ZkApiQuote; to: string; wei: string };
+
+const ZKAPI_STAGE: Record<string, string> = {
+  fee_wait: "Waiting for ETH for the fee.",
+  finalizing: "Waiting for final confirmation.",
+  activating: "Activating the deposit.",
+  failed_finalizing: "The deposit failed on Ethereum. Waiting for finality.",
+};
+
+const ZKAPI_PHASE: Record<string, string> = {
+  waiting_settlement: "Waiting for the last request to settle.",
+  waiting_funds: "Waiting for ETH for the fee.",
+  confirming: "Confirming with the service.",
+  withdrawal_pending: "Sent. Waiting for confirmation.",
+  reverted: "The last withdrawal failed on Ethereum. Get a new quote to try again.",
+};
+
+/** Phases in which a withdrawal is signed again only from a new quote. */
+const REQUOTE_PHASES = ["quoted", "waiting_settlement", "waiting_funds", "reverted"];
+
+const ZKAPI_TIERS = [
+  { deposit: "$5+", hold: "$4.50", tier: "Tier 25", models: "Claude Fable 5.2, GPT-5.6 Terra Pro, GPT-5.6 Sol Pro" },
+  { deposit: "$3+", hold: "$3.00", tier: "Tier 5", models: "Claude Opus 5.5, GPT-5.6 Sol, Qwen 3.8 Max Prime" },
+  { deposit: "$2+", hold: "$2.00", tier: "Tier 3", models: "Claude Sonnet 5.5 (default), GPT-5.6 Terra, Grok 4.7" },
+  { deposit: "$1+", hold: "$1.00", tier: "Tier 1", models: "Claude Haiku 5.5, GPT-5.6 Luna, Gemini 3.8 Flash, DeepSeek V4.1 Flash" },
+];
+
+const ETH_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+
+function digits(text: string | null | undefined): bigint | null {
+  return text && /^\d+$/.test(text) ? BigInt(text) : null;
+}
+
+function countdown(ms: number): string {
+  const seconds = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function sentNote(route: ZkApiRoute, transaction: string | null): string {
+  const what = route === "funding" ? "Deposit" : route === "withdrawal" ? "Withdrawal" : "ETH";
+  return transaction ? `${what} sent. Transaction ${shortHash(transaction)}` : `${what} sent.`;
+}
+
 export function ZkApiFundsSection({
-  ethAddress,
   vmRunning,
-  autoWithdraw,
-  onStateUpdated,
   onBalancesChanged,
   onShowQr,
   onAnnounce,
 }: {
-  ethAddress: string | null;
   vmRunning: boolean;
-  autoWithdraw: boolean;
-  onStateUpdated: (next: AppStateSnapshot) => void;
   onBalancesChanged: () => Promise<unknown>;
   onShowQr: (title: string, address: string, assetHint: string) => void;
   onAnnounce: (msg: string) => void;
 }) {
   const [status, setStatus] = useState<ZkApiWalletStatusDto | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [readStop, setReadStop] = useState<string | null>(null);
+  const [reading, setReading] = useState(false);
+  const [review, setReview] = useState<ZkApiReview | null>(null);
+  const [preview, setPreview] = useState<ZkApiWithdrawalFee | null>(null);
+  const [asking, setAsking] = useState<"quote" | "preview" | "approve" | null>(null);
+  const [depositNote, setDepositNote] = useState<Note | null>(null);
+  const [walletNote, setWalletNote] = useState<Note | null>(null);
+  const [depositText, setDepositText] = useState("");
+  const [depositWrong, setDepositWrong] = useState(false);
+  const [sendOpen, setSendOpen] = useState(false);
+  const [sendTo, setSendTo] = useState("");
+  const [sendAmount, setSendAmount] = useState("");
+  const [sendWrong, setSendWrong] = useState<string | null>(null);
   const [tiersOpen, setTiersOpen] = useState(false);
-  const [depositUsd, setDepositUsd] = useState("10");
-  const [depositQuote, setDepositQuote] = useState<Record<string, unknown> | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
 
-  // Withdraw & Send ETH modals
-  const [showWithdraw, setShowWithdraw] = useState(false);
-  const [withdrawDest, setWithdrawDest] = useState("");
-  const [withdrawFee, setWithdrawFee] = useState<Record<string, unknown> | null>(null);
-  const [withdrawQuote, setWithdrawQuote] = useState<Record<string, unknown> | null>(null);
+  /** Drops a review or preview the read shows is already past (`Payer.pruneStaleReview`). */
+  const prune = (next: ZkApiWalletStatusDto) => {
+    const kind = next.state.kind;
+    if (kind !== "ready" && kind !== "settling") setPreview(null);
+    setReview((current) => {
+      if (!current) return current;
+      if (current.route === "funding") {
+        return kind === "depositing" || kind === "ready" || kind === "settling" ? null : current;
+      }
+      if (current.route === "withdrawal") {
+        const moved = next.state.kind === "withdrawing" && !["quoted", "reverted"].includes(next.state.phase);
+        return moved || kind === "none" || kind === "taken" ? null : current;
+      }
+      return next.wallet.returning.phase === "return_pending" ? null : current;
+    });
+  };
 
-  const [showSendEth, setShowSendEth] = useState(false);
-  const [sendDest, setSendDest] = useState("");
-  const [sendWei, setSendWei] = useState("");
-  const [sendQuote, setSendQuote] = useState<Record<string, unknown> | null>(null);
-
-  const refresh = async () => {
-    setLoading(true);
-    setError(null);
+  const refresh = async (retry = false) => {
+    setReading(true);
     try {
-      setStatus(await cloakIpc.getZkapiWalletStatus());
+      const next = await cloakIpc.getZkapiWalletStatus(retry);
+      setStatus(next);
+      setReadStop(null);
+      prune(next);
     } catch (err) {
-      setError(String(err));
+      setReadStop(fundsErrorText(err));
     } finally {
-      setLoading(false);
+      setReading(false);
     }
   };
 
   useEffect(() => {
-    if (vmRunning) void refresh();
+    if (vmRunning) {
+      void refresh();
+    } else {
+      setStatus(null);
+      setReview(null);
+      setPreview(null);
+      setReadStop(null);
+    }
   }, [vmRunning]);
 
-  const parsedMicros = parseUsdToMicro(depositUsd);
-  const highDeposit = parsedMicros !== null && parsedMicros > 50_000_000;
+  // Reads again every 10 seconds while money is moving or a quote is under
+  // review, 15 after a read that stopped (`Payer.loop`).
+  const moving =
+    status !== null &&
+    (["depositing", "withdrawing", "settling"].includes(status.state.kind) ||
+      status.wallet.returning.phase === "return_pending");
+  const reviewLive = review !== null && review.quote.expiresAt > now && readStop === null;
+  useEffect(() => {
+    if (!vmRunning || (!moving && !reviewLive)) return;
+    const id = window.setTimeout(() => void refresh(), readStop ? 15_000 : 10_000);
+    return () => window.clearTimeout(id);
+  }, [vmRunning, status, readStop, moving, reviewLive]);
 
-  const handleQuoteDeposit = async () => {
-    if (!parsedMicros || parsedMicros <= 0) {
-      setError("Enter a valid USD amount.");
+  // The clock: every second while a timed quote counts down, else every minute for the expiry band.
+  const ticking = review !== null && review.route !== "return";
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), ticking ? 1000 : 60_000);
+    return () => window.clearInterval(id);
+  }, [ticking]);
+
+  const noteFor = (route: ZkApiRoute) => (route === "return" ? setWalletNote : setDepositNote);
+
+  const ask = async (route: ZkApiRoute, make: () => Promise<ZkApiReview>) => {
+    const setNote = noteFor(route);
+    setAsking("quote");
+    setNote(null);
+    setPreview(null);
+    try {
+      setReview(await make());
+      setNow(Date.now());
+    } catch (err) {
+      setNote({ tone: "error", text: fundsErrorText(err) });
+    } finally {
+      setAsking(null);
+    }
+  };
+
+  const quoteDeposit = (microUsd: number) =>
+    ask("funding", async () => ({ route: "funding", quote: await cloakIpc.quoteZkapiDeposit(microUsd), microUsd }));
+  const quoteWithdrawal = () =>
+    ask("withdrawal", async () => ({ route: "withdrawal", quote: await cloakIpc.quoteZkapiWithdrawal() }));
+  const quoteTransfer = (to: string, wei: string) =>
+    ask("return", async () => ({ route: "return", quote: await cloakIpc.quoteZkapiSendEth(to, wei), to, wei }));
+
+  const previewWithdrawal = async () => {
+    setAsking("preview");
+    setDepositNote(null);
+    setPreview(null);
+    try {
+      setPreview(await cloakIpc.estimateZkapiWithdrawalFee());
+    } catch (err) {
+      setDepositNote({ tone: "error", text: fundsErrorText(err) });
+    } finally {
+      setAsking(null);
+    }
+  };
+
+  /** The review's button: approves the quote shown, or once it has expired, asks for a new one (`Payer.confirm`). */
+  const confirm = async (shown: ZkApiReview) => {
+    if (shown.quote.expiresAt <= Date.now()) {
+      if (shown.route === "funding") await quoteDeposit(shown.microUsd);
+      else if (shown.route === "withdrawal") await quoteWithdrawal();
+      else await quoteTransfer(shown.to, shown.wei);
       return;
     }
-    setBusy(true);
-    setError(null);
+    const setNote = noteFor(shown.route);
+    setAsking("approve");
+    setNote(null);
     try {
-      setDepositQuote(await cloakIpc.quoteZkapiDeposit(parsedMicros));
+      const outcome = await cloakIpc.approveZkapiQuote(shown.route, shown.quote.id);
+      if (outcome.outcome === "sent") {
+        setReview((current) => (current?.quote.id === shown.quote.id ? null : current));
+        const text = sentNote(shown.route, outcome.transaction);
+        setNote({ tone: "ok", text });
+        onAnnounce(text);
+        await refresh();
+        void onBalancesChanged().catch(() => undefined);
+      } else {
+        if (outcome.stale) {
+          setReview((current) =>
+            current?.quote.id === shown.quote.id ? { ...current, quote: { ...current.quote, expiresAt: 0 } } : current
+          );
+        }
+        setNote({ tone: "error", text: outcome.message });
+      }
     } catch (err) {
-      setError(String(err));
+      setNote({ tone: "error", text: fundsErrorText(err) });
     } finally {
-      setBusy(false);
+      setAsking(null);
     }
   };
 
-  const handleApproveDeposit = async () => {
-    const quoteId = String(depositQuote?.quote_id ?? depositQuote?.quoteId ?? "");
-    if (!quoteId) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await cloakIpc.approveZkapiDeposit(quoteId);
-      setDepositQuote(null);
-      await refresh();
-      await onBalancesChanged();
-      onAnnounce("zkAPI deposit submitted");
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setBusy(false);
-    }
+  const cancelReview = () => {
+    setReview(null);
+    setPreview(null);
   };
 
-  const openWithdraw = async () => {
-    setShowWithdraw(true);
-    setWithdrawQuote(null);
-    setError(null);
-    try {
-      setWithdrawFee(await cloakIpc.estimateZkapiWithdrawalFee());
-    } catch {
-      setWithdrawFee(null);
-    }
-  };
-
-  const handleQuoteWithdraw = async () => {
-    if (!status?.noteId) {
-      setError("No active zkAPI note to withdraw.");
+  const pressDeposit = () => {
+    const { micros } = parseDepositDollars(depositText);
+    if (micros === null) {
+      setDepositWrong(true);
       return;
     }
-    setBusy(true);
-    setError(null);
-    try {
-      setWithdrawQuote(await cloakIpc.quoteZkapiWithdrawal(withdrawDest.trim(), status.noteId));
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setBusy(false);
-    }
+    setDepositWrong(false);
+    void quoteDeposit(micros);
   };
 
-  const handleApproveWithdraw = async () => {
-    const quoteId = String(withdrawQuote?.quote_id ?? withdrawQuote?.quoteId ?? "");
-    if (!quoteId) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await cloakIpc.approveZkapiWithdrawal(quoteId);
-      setShowWithdraw(false);
-      setWithdrawQuote(null);
-      await refresh();
-      await onBalancesChanged();
-      onAnnounce("zkAPI withdrawal submitted");
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setBusy(false);
+  const reviewSend = () => {
+    const to = sendTo.trim();
+    if (!ETH_ADDRESS.test(to)) {
+      setSendWrong("Enter an Ethereum address: 0x and 40 characters.");
+      return;
     }
+    const wei = weiFromEth(sendAmount);
+    if (wei === null) {
+      setSendWrong("Enter an amount in ETH, such as 0.005.");
+      return;
+    }
+    const balance = status?.wallet.funding.ethBalance ?? "";
+    const held = digits(balance);
+    if (held !== null && BigInt(wei) > held) {
+      setSendWrong("That's more than the balance.");
+      return;
+    }
+    setSendWrong(null);
+    setSendOpen(false);
+    void quoteTransfer(to, wei === balance ? "" : wei);
   };
 
-  const handleQuoteSendEth = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      setSendQuote(await cloakIpc.quoteZkapiSendEth(sendDest.trim(), sendWei.trim()));
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setBusy(false);
+  const wallet = status?.wallet ?? null;
+  const chain = wallet?.view.chain ?? null;
+  const chainBalance = digits(chain?.balanceWei);
+  const chainNote = chain?.note?.status ?? null;
+  // Blocks only from the chain at the latest block read: certain to fail now.
+  const depositBlock = chain ? (chain.paused ? "Paused by operator" : chainNote === "active" ? "One deposit at a time" : null) : null;
+  const withdrawBlock = chain ? (chain.paused ? "Paused by operator" : chainNote !== "active" ? "Nothing to withdraw" : null) : null;
+  const sendBlock = chain
+    ? chainNote === "active"
+      ? "Withdraw active deposit first"
+      : chainBalance === 0n
+        ? "Nothing to send"
+        : null
+    : null;
+  const expiryTs = wallet?.view.wallet.note?.expiryTs ?? null;
+  const band = expiryTs !== null ? zkapiBand(expiryTs, now) : null;
+
+  const pill = (() => {
+    if (!status) return null;
+    switch (status.state.kind) {
+      case "ready":
+        return band === "due" ? <StatusPill tone="red">Expired</StatusPill> : <StatusPill tone="green">Ready</StatusPill>;
+      case "settling":
+        return <StatusPill tone="amber">Settling</StatusPill>;
+      case "depositing":
+        return <StatusPill tone="amber">Depositing</StatusPill>;
+      case "withdrawing":
+        return <StatusPill tone="amber">Withdrawing</StatusPill>;
+      case "taken":
+        return <StatusPill tone="neutral">Closed</StatusPill>;
+      case "failed":
+        return <StatusPill tone="red">Stopped</StatusPill>;
+      case "none":
+        return <StatusPill tone="neutral">None</StatusPill>;
     }
+  })();
+
+  const row = (label: string, value: ReactNode) => (
+    <div className="flex items-baseline justify-between gap-3 text-[12px]">
+      <span style={{ color: "var(--text-secondary)" }}>{label}</span>
+      <span className="min-w-0 truncate text-right tabular-nums">{value}</span>
+    </div>
+  );
+
+  const reviewBlock = (shown: ZkApiReview) => {
+    const { quote } = shown;
+    const timed = shown.route !== "return";
+    const expired = quote.expiresAt <= now;
+    const block = status ? zkapiConfirmBlock(status, shown.route, quote) : null;
+    const cost = (wei: string) => {
+      const eth = ethText(wei);
+      if (!eth) return "Not read";
+      const dollars = zkapiQuoteDollars(quote, wei);
+      return dollars === null ? eth : `${eth}, about ${dollarsToCents(dollars)}`;
+    };
+    const title =
+      shown.route === "funding" ? "Confirm Deposit" : shown.route === "withdrawal" ? "Confirm Withdrawal" : "Confirm Send";
+    const balance = digits(chain?.balanceWei);
+    const total = digits(quote.requiredTotalWei);
+    const fee = digits(quote.requiredFeeWei);
+    const lowGas =
+      shown.route === "funding" && balance !== null && total !== null && fee !== null && balance >= total && balance - total < fee;
+    const busy = asking === "quote" ? "Getting a new quote over Tor…" : asking === "approve" ? "Sending on Ethereum over Tor…" : null;
+    return (
+      <div
+        className="space-y-1.5 rounded-[7px] p-2.5"
+        style={{ background: "var(--bg-card)", border: "1px solid var(--border-strong)" }}
+      >
+        {shown.route === "funding" && (
+          <>
+            {row("Amount", dollarsToCents((quote.inputMicroUsd ?? shown.microUsd) / 1_000_000))}
+            {row("Deposit", ethText(quote.principalWei) ?? "Not read")}
+          </>
+        )}
+        {shown.route === "withdrawal" && row("Amount", ethTextGwei(quote.amount))}
+        {shown.route === "return" && row("Amount", ethText(quote.principalWei) ?? "Not read")}
+        {quote.destination && row("To", <span className="font-mono-cloak" title={quote.destination}>{quote.destination}</span>)}
+        {row("Fee", ethText(quote.requiredFeeWei) ? `Up to ${cost(quote.requiredFeeWei)}` : "Not read")}
+        {row("Total", cost(quote.requiredTotalWei))}
+        <p className="min-h-8 text-[11.5px] leading-4" style={{ color: timed && expired ? "var(--status-amber)" : "var(--text-secondary)" }}>
+          {timed
+            ? expired
+              ? "This 30-second quote expired before you confirmed. Press New Quote for a fresh ETH rate and fee."
+              : `Press ${title} before the timer runs out to sign and send on Ethereum Mainnet.`
+            : null}
+        </p>
+        {lowGas && (
+          <p className="text-[11.5px] leading-4" style={{ color: "var(--status-amber)" }}>
+            Leaves less than one transaction&apos;s gas in your wallet. Keep a small ETH buffer so you can withdraw unused funds before day 30.
+          </p>
+        )}
+        <p className="text-[11.5px] leading-4" style={{ color: "var(--text-secondary)" }}>
+          {shown.route === "funding"
+            ? "Beta: Ethereum Mainnet deposits can't be undone. Untouched zkAPI deposits expire after 30 days, so withdraw unused ETH before day 30."
+            : shown.route === "return"
+              ? "Beta: Ethereum Mainnet sends can't be undone. Check the address and fee before confirming."
+              : "This withdrawal is reserved and zkAPI chats are paused until it completes. Press Confirm Withdrawal to sign and send on Ethereum Mainnet, or Close to finish it later."}
+        </p>
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <span className="text-[12px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
+            {busy ?? (timed ? (expired ? "Quote expired" : `Quote valid for ${countdown(quote.expiresAt - now)}`) : null)}
+          </span>
+          <span className="ml-auto text-[12px]" style={{ color: "var(--text-secondary)" }}>
+            {!expired && block}
+          </span>
+          <button type="button" onClick={cancelReview} className="cloak-btn-secondary">
+            {shown.route === "withdrawal" ? "Close" : "Cancel"}
+          </button>
+          <button
+            type="button"
+            disabled={!expired && block !== null}
+            onClick={() => void confirm(shown)}
+            className="cloak-btn-primary"
+          >
+            {expired ? (timed ? "New Quote" : "Update Fee") : title}
+          </button>
+        </div>
+      </div>
+    );
   };
 
-  const handleApproveSendEth = async () => {
-    const quoteId = String(sendQuote?.quote_id ?? sendQuote?.quoteId ?? "");
-    if (!quoteId) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await cloakIpc.approveZkapiSendEth(quoteId);
-      setShowSendEth(false);
-      setSendQuote(null);
-      await refresh();
-      await onBalancesChanged();
-      onAnnounce("zkAPI ETH transfer submitted");
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setBusy(false);
-    }
+  const previewBlock = (estimate: ZkApiWithdrawalFee) => {
+    const shortfall = digits(estimate.shortfallWei);
+    const block = chain?.paused
+      ? "Paused by operator"
+      : shortfall !== null && shortfall > 0n
+        ? `Your wallet needs at least ${ethText(estimate.shortfallWei, true)} more for gas before a withdrawal can start.`
+        : null;
+    return (
+      <div
+        className="space-y-1.5 rounded-[7px] p-2.5"
+        style={{ background: "var(--bg-card)", border: "1px solid var(--border-strong)" }}
+      >
+        {wallet && row("Amount", ethTextGwei(wallet.withdrawal.privateBalance))}
+        {wallet && row("To", <span className="font-mono-cloak" title={wallet.funding.address}>{wallet.funding.address}</span>)}
+        {row("Estimated Fee", ethText(estimate.feeReserveWei) ? `Up to ${ethText(estimate.feeReserveWei)}` : "Not read")}
+        <p className="min-h-8 text-[11.5px] leading-4" style={{ color: block ? "var(--status-amber)" : "var(--text-secondary)" }}>
+          {block
+            ? `${block} Your deposit still pays for chats.`
+            : "Starting a withdrawal reserves this deposit and pauses zkAPI chats until it completes. Cancel now to keep your deposit active."}
+        </p>
+        <div className="flex items-center justify-end gap-2">
+          <span className="mr-auto text-[12px]" style={{ color: "var(--text-secondary)" }}>
+            {asking === "quote" ? "Preparing the withdrawal over Tor…" : null}
+          </span>
+          <button type="button" onClick={cancelReview} className="cloak-btn-secondary">
+            Cancel
+          </button>
+          <button type="button" disabled={block !== null} onClick={() => void quoteWithdrawal()} className="cloak-btn-primary">
+            Start Withdrawal
+          </button>
+        </div>
+      </div>
+    );
   };
 
-  const toggleAutoWithdraw = async (next: boolean) => {
-    try {
-      const snap = await cloakIpc.setZkapiAutoWithdraw(next);
-      onStateUpdated(snap);
-      onAnnounce(next ? "Auto-withdraw enabled (3 days before expiry)" : "Auto-withdraw turned off");
-    } catch (err) {
-      setError(String(err));
-    }
+  const withdrawRow = (prominent: boolean, previewFirst: boolean) => {
+    if (review?.route === "withdrawal") return reviewBlock(review);
+    if (previewFirst && preview) return previewBlock(preview);
+    return (
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <span className="mr-auto text-[12px]" style={{ color: "var(--text-secondary)" }}>
+          {asking === "preview" ? "Checking the Ethereum gas fee over Tor…" : asking === "quote" ? "Preparing the withdrawal over Tor…" : null}
+        </span>
+        {withdrawBlock && (
+          <span className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+            {withdrawBlock}
+          </span>
+        )}
+        <button
+          type="button"
+          disabled={withdrawBlock !== null}
+          onClick={() => void (previewFirst ? previewWithdrawal() : quoteWithdrawal())}
+          title="Checks the Ethereum gas fee before a withdrawal starts."
+          className={prominent ? "cloak-btn-primary" : "cloak-btn-secondary"}
+        >
+          Withdraw
+        </button>
+      </div>
+    );
   };
+
+  const depositBody = (() => {
+    if (!status || !wallet) return null;
+    const state = status.state;
+    switch (state.kind) {
+      case "none": {
+        const { over50 } = parseDepositDollars(depositText);
+        return (
+          <div className="space-y-2">
+            {row("Active Deposit", "$0.00 · None yet")}
+            <p className="text-[11.5px] leading-4" style={{ color: "var(--text-secondary)" }}>
+              {chainBalance === 0n
+                ? "Send ETH to your wallet above first, then deposit ETH here to unlock unlinkable one-time keys."
+                : "Moves ETH from your wallet above into the zkAPI vault. Chats spend from this deposit using fresh one-time keys, and unused ETH can be withdrawn back to your wallet anytime within 30 days."}
+            </p>
+            {review?.route === "funding" ? (
+              reviewBlock(review)
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {["5", "10", "20"].map((amount) => (
+                    <button
+                      key={amount}
+                      type="button"
+                      onClick={() => {
+                        setDepositText(amount);
+                        setDepositWrong(false);
+                      }}
+                      className="cloak-btn-secondary px-2.5 py-1 text-[12px]"
+                      style={depositText === amount ? { borderColor: "var(--cta-bg)" } : undefined}
+                    >
+                      ${amount}
+                    </button>
+                  ))}
+                  <span className="pl-1 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                    $
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={depositText}
+                    onChange={(e) => {
+                      setDepositText(e.target.value);
+                      setDepositWrong(false);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") pressDeposit();
+                    }}
+                    aria-label="Deposit amount in US dollars"
+                    placeholder="10"
+                    className="cloak-input font-mono-cloak w-[80px]"
+                  />
+                </div>
+                <p className="text-[11.5px] leading-4" style={{ color: "var(--text-secondary)" }}>
+                  Start with $5 to $10: $5 unlocks models up to Tier 25, and $10 or more leaves room for several flagship turns. Keep a little ETH in your wallet for withdrawal gas. Beta: untouched deposits expire after 30 days and can then be claimed by the operator, so withdraw unused ETH before day 30.
+                </p>
+                <p
+                  className="min-h-4 text-[12px] leading-4"
+                  style={{ color: depositWrong ? "var(--status-red)" : "var(--status-amber)" }}
+                >
+                  {depositWrong ? "Enter an amount in dollars, like 10." : over50 ? "Over $50. Deposit only what you'll spend." : null}
+                </p>
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <span className="mr-auto text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                    {asking === "quote" ? "Getting an ETH quote over Tor…" : null}
+                  </span>
+                  {depositBlock && (
+                    <span className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                      {depositBlock}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={depositBlock !== null}
+                    onClick={pressDeposit}
+                    title="Shows what the deposit and Ethereum fee cost in ETH before anything is sent."
+                    className="cloak-btn-primary"
+                  >
+                    Get Deposit Quote
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        );
+      }
+      case "depositing":
+        return (
+          <div className="space-y-1.5">
+            {row("Depositing", wallet.funding.transactionHash ? shortHash(wallet.funding.transactionHash) : "")}
+            <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+              {ZKAPI_STAGE[state.stage] ?? "Sent. Waiting for confirmation."}
+            </p>
+          </div>
+        );
+      case "ready":
+      case "settling":
+        return (
+          <div className="space-y-1.5">
+            {row(
+              "Balance",
+              `${ethTextGwei(wallet.withdrawal.privateBalance)} · ${state.kind === "settling" ? "Settling the last request" : "Ready"}`
+            )}
+            {expiryTs !== null &&
+              row(
+                "Expires",
+                new Date(expiryTs * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
+              )}
+            <p
+              className="min-h-4 text-[12px] leading-4"
+              style={{ color: band === "due" ? "var(--status-red)" : "var(--status-amber)" }}
+            >
+              {expiryTs !== null && band === "near"
+                ? `Expires ${new Date(expiryTs * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" })}. Withdraw before then.`
+                : band === "due"
+                  ? "Expired. Withdraw now."
+                  : null}
+            </p>
+            <p className="text-[11.5px] leading-4" style={{ color: "var(--text-secondary)" }}>
+              After the expiry the service&apos;s operator can claim the deposit, spent or not. Chats spend from this deposit using fresh one-time keys. To add more ETH, withdraw first and make a new deposit.
+            </p>
+            {withdrawRow(band === "near" || band === "due", true)}
+          </div>
+        );
+      case "withdrawing":
+        return (
+          <div className="space-y-1.5">
+            {row("Withdrawing", wallet.withdrawal.transactionHash ? shortHash(wallet.withdrawal.transactionHash) : "")}
+            <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+              {ZKAPI_PHASE[state.phase] ?? "Quoted. Review it to withdraw."}
+            </p>
+            {wallet.withdrawal.destination &&
+              row("To", <span className="font-mono-cloak" title={wallet.withdrawal.destination}>{wallet.withdrawal.destination}</span>)}
+            {REQUOTE_PHASES.includes(state.phase) && withdrawRow(true, false)}
+          </div>
+        );
+      case "taken":
+        return (
+          <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+            This deposit was closed on Ethereum. Any ETH still in the wallet above can still be sent out.
+          </p>
+        );
+      case "failed":
+        return (
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[12px]" style={{ color: "var(--status-red)" }} title={state.phase}>
+              The deposit stopped at a step Cloak can&apos;t continue from.
+            </p>
+            <button type="button" onClick={() => void refresh(true)} className="cloak-btn-secondary">
+              Try Again
+            </button>
+          </div>
+        );
+    }
+  })();
 
   return (
     <div
-      className="rounded-[8px] p-3.5 space-y-3"
+      className="space-y-3 rounded-[8px] p-3.5"
       style={{ background: "var(--bg-card-subtle)", border: "1px solid var(--border-hairline)" }}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <p className="text-[13px] font-semibold">zkAPI Deposit &amp; Expiry</p>
-          {status?.hasNote && (
-            <StatusPill tone={status.expiryBand === "due" ? "red" : status.expiryBand === "near" ? "amber" : "green"}>
-              {status.daysUntilExpiry !== null
-                ? status.daysUntilExpiry <= 0
-                  ? "Expired"
-                  : `${status.daysUntilExpiry}d left`
-                : "Active note"}
-            </StatusPill>
-          )}
+          <p className="text-[13px] font-semibold">zkAPI Deposit</p>
+          {pill}
         </div>
-        <div className="flex items-center gap-1.5">
-          {ethAddress && (
+        <button
+          type="button"
+          disabled={!vmRunning}
+          onClick={() => void refresh()}
+          className="cloak-btn-secondary inline-flex items-center gap-1"
+        >
+          <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${reading ? "animate-spin" : ""}`} />
+          Refresh
+        </button>
+      </div>
+
+      {!vmRunning && (
+        <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+          Start Tor and the Sealed VM to see this wallet.
+        </p>
+      )}
+
+      <NoteLine note={readStop ? { tone: "error", text: readStop } : status?.stop ? { tone: "error", text: status.stop } : null} lines={2} />
+
+      {wallet && (
+        <div className="space-y-2">
+          <p className="text-[12.5px] font-medium">ETH Wallet</p>
+          <div className="flex items-center gap-2">
+            <p className="min-w-0 flex-1 truncate font-mono-cloak text-[11.5px]" title={wallet.funding.address}>
+              {wallet.funding.address}
+            </p>
             <button
               type="button"
-              onClick={() => onShowQr("zkAPI Ethereum Address", ethAddress, "Ethereum Mainnet ETH")}
+              onClick={() => onShowQr("zkAPI ETH Wallet", wallet.funding.address, "Ethereum Mainnet ETH")}
               className="cloak-btn-secondary inline-flex items-center gap-1"
             >
               <QrCode aria-hidden="true" className="h-3.5 w-3.5" />
               QR
             </button>
+          </div>
+          {row("Asset", "ETH · Ethereum Mainnet")}
+          {row("Wallet Balance", ethText(wallet.funding.ethBalance) ?? "Not read")}
+          <p className="text-[11.5px] leading-4" style={{ color: "var(--text-secondary)" }}>
+            Send only ETH on Ethereum Mainnet here, then move it into your zkAPI deposit below.
+          </p>
+          {wallet.returning.phase === "return_pending" &&
+            row("Send Pending", wallet.returning.transactionHash ? shortHash(wallet.returning.transactionHash) : "")}
+          {wallet.returning.phase === "reverted" && (
+            <p className="text-[11.5px] leading-4" style={{ color: "var(--status-amber)" }}>
+              The last ETH send failed on Ethereum. Your balance, less gas, stays in this wallet.
+            </p>
           )}
-          <button
-            type="button"
-            disabled={loading || !vmRunning}
-            onClick={() => void refresh()}
-            className="cloak-btn-secondary inline-flex items-center gap-1"
-          >
-            <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            Refresh
-          </button>
-        </div>
-      </div>
-
-      {ethAddress && (
-        <div className="space-y-1">
-          <p className="text-[11.5px] font-medium" style={{ color: "var(--text-secondary)" }}>
-            Step 1 — Funding address (Ethereum Mainnet ETH)
-          </p>
-          <p className="font-mono-cloak text-[11.5px] break-all" style={{ color: "var(--text-primary)" }}>
-            {ethAddress}
-          </p>
+          {review?.route === "return" ? (
+            reviewBlock(review)
+          ) : (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {sendBlock && (
+                <span className="mr-auto text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                  {sendBlock}
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={sendBlock !== null}
+                onClick={() => {
+                  setSendWrong(null);
+                  setSendOpen(true);
+                }}
+                title="Sends ETH from this wallet to an address you type."
+                className="cloak-btn-secondary"
+              >
+                Send ETH
+              </button>
+            </div>
+          )}
+          <NoteLine note={walletNote} lines={2} />
         </div>
       )}
 
-      {/* Step 2: Deposit presets + custom */}
-      <div className="space-y-2">
-        <p className="text-[11.5px] font-medium" style={{ color: "var(--text-secondary)" }}>
-          Step 2 — Convert ETH into a private zkAPI deposit
-        </p>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {["5", "10", "20"].map((amt) => (
-            <button
-              key={amt}
-              type="button"
-              onClick={() => {
-                setDepositUsd(amt);
-                setDepositQuote(null);
-              }}
-              className="cloak-btn-secondary px-2.5 py-1 text-[12px]"
-              style={depositUsd === amt ? { borderColor: "var(--cta-bg)" } : undefined}
-            >
-              ${amt}
-            </button>
-          ))}
-          <input
-            type="text"
-            inputMode="decimal"
-            value={depositUsd}
-            onChange={(e) => {
-              setDepositUsd(e.target.value);
-              setDepositQuote(null);
-            }}
-            aria-label="zkAPI deposit amount in USD"
-            placeholder="Custom USD"
-            className="cloak-input font-mono-cloak w-[110px]"
-          />
-          <button
-            type="button"
-            disabled={busy || !vmRunning}
-            onClick={() => void handleQuoteDeposit()}
-            className="cloak-btn-primary"
-          >
-            {busy ? "Quoting…" : "Get Quote"}
-          </button>
+      {depositBody && (
+        <div className="space-y-2 pt-2.5" style={{ borderTop: "1px solid var(--border-hairline)" }}>
+          {depositBody}
+          <NoteLine note={depositNote} lines={3} />
         </div>
-        {highDeposit && (
-          <p className="text-[11.5px]" style={{ color: "var(--status-amber)" }}>
-            Beta guidance: keep single deposits at $50 or less.
-          </p>
-        )}
-        {depositQuote && (
-          <div
-            className="rounded-[7px] p-2.5 space-y-2 text-[12px]"
-            style={{ background: "var(--bg-card)", border: "1px solid var(--border-strong)" }}
-          >
-            <p className="font-medium">
-              Quote ready (valid ~30s): {String(depositQuote.amount_eth ?? depositQuote.amountEth ?? "ETH")} · Fee {String(depositQuote.fee_eth ?? depositQuote.feeEth ?? "estimated")}
-            </p>
-            <div className="flex gap-2">
-              <button type="button" disabled={busy} onClick={() => void handleApproveDeposit()} className="cloak-btn-primary">
-                Approve Deposit
-              </button>
-              <button type="button" disabled={busy} onClick={() => setDepositQuote(null)} className="cloak-btn-secondary">
-                Cancel
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
+      )}
 
-      {/* Expiry + Auto-withdraw + Withdraw / Send ETH actions */}
-      <div
-        className="flex flex-wrap items-center justify-between gap-2 pt-2.5"
-        style={{ borderTop: "1px solid var(--border-hairline)" }}
-      >
-        <div>
-          <p className="text-[12.5px] font-medium">Auto-withdraw 3 days before expiry</p>
-          <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-            {status?.activeReminders.length
-              ? `Reminders active: ${status.activeReminders.join(", ")}`
-              : "Protects unspent deposit before a note expires."}
-          </p>
-        </div>
-        <Switch
-          label="Auto-withdraw 3 days before expiry"
-          checked={autoWithdraw}
-          onChange={(v) => void toggleAutoWithdraw(v)}
-        />
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          disabled={!vmRunning || !status?.hasNote}
-          onClick={() => void openWithdraw()}
-          className="cloak-btn-secondary"
-        >
-          Withdraw Deposit…
-        </button>
-        <button
-          type="button"
-          disabled={!vmRunning}
-          onClick={() => {
-            setSendQuote(null);
-            setError(null);
-            setShowSendEth(true);
-          }}
-          className="cloak-btn-secondary"
-        >
-          Send ETH…
-        </button>
-      </div>
-
-      <Disclosure
-        title="Deposit & Model Tiers"
-        subtitle="Estimated prompts per tier"
-        open={tiersOpen}
-        onToggle={() => setTiersOpen((v) => !v)}
-      >
+      <Disclosure title="Tiers" subtitle="What each deposit holds per turn" open={tiersOpen} onToggle={() => setTiersOpen((v) => !v)}>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-[11.5px] tabular-nums">
             <thead>
               <tr style={{ color: "var(--text-muted)" }}>
                 <th className="py-1 pr-3 font-medium">Deposit</th>
-                <th className="py-1 pr-3 font-medium">Estimate</th>
-                <th className="py-1 pr-3 font-medium">Models</th>
-                <th className="py-1 font-medium">Notes</th>
+                <th className="py-1 pr-3 font-medium">Hold</th>
+                <th className="py-1 pr-3 font-medium">Tier</th>
+                <th className="py-1 font-medium">Models</th>
               </tr>
             </thead>
-            <tbody className="divide-y" style={{ borderColor: "var(--border-hairline)" }}>
-              {DEPOSIT_TIERS.map((row) => (
-                <tr key={row.deposit} style={{ borderColor: "var(--border-hairline)" }}>
-                  <td className="py-1.5 pr-3 font-medium">{row.deposit}</td>
-                  <td className="py-1.5 pr-3">{row.estimate}</td>
-                  <td className="py-1.5 pr-3">{row.models}</td>
-                  <td className="py-1.5" style={{ color: "var(--text-secondary)" }}>{row.note}</td>
+            <tbody>
+              {ZKAPI_TIERS.map((tier) => (
+                <tr key={tier.tier} style={{ borderTop: "1px solid var(--border-hairline)" }}>
+                  <td className="py-1.5 pr-3 font-medium">{tier.deposit}</td>
+                  <td className="py-1.5 pr-3">{tier.hold}</td>
+                  <td className="py-1.5 pr-3">{tier.tier}</td>
+                  <td className="py-1.5" style={{ color: "var(--text-secondary)" }}>{tier.models}</td>
                 </tr>
               ))}
             </tbody>
@@ -635,135 +969,65 @@ export function ZkApiFundsSection({
         </div>
       </Disclosure>
 
-      {error && (
-        <p role="alert" className="text-[12px]" style={{ color: "var(--status-red)" }}>
-          {error}
-        </p>
-      )}
-
-      {/* Withdraw Modal */}
-      <Modal
-        open={showWithdraw}
-        title="Withdraw zkAPI Deposit"
-        subtitle="Returns unspent ETH from your active zkAPI note to any 0x address."
-        onClose={() => setShowWithdraw(false)}
-        maxWidth="max-w-md"
-      >
-        <div className="space-y-3 pt-3">
-          {withdrawFee && (
-            <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              Estimated network fee: {String(withdrawFee.fee_eth ?? withdrawFee.fee_wei ?? "calculated at quote")}
-            </p>
-          )}
-          <div className="space-y-1">
-            <label htmlFor="zkapi-wd-dest" className="text-[12.5px] font-medium block">
-              Destination address (0x…)
-            </label>
+      <Modal open={sendOpen} title="Send ETH" onClose={() => setSendOpen(false)} maxWidth="max-w-md">
+        <form
+          className="space-y-3 pt-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            reviewSend();
+          }}
+        >
+          <label className="block space-y-1">
+            <span className="block text-[12.5px] font-medium">To</span>
             <input
-              id="zkapi-wd-dest"
               type="text"
-              value={withdrawDest}
-              onChange={(e) => {
-                setWithdrawDest(e.target.value);
-                setWithdrawQuote(null);
-              }}
+              value={sendTo}
+              onChange={(e) => setSendTo(e.target.value)}
               placeholder="0x…"
+              aria-label="Recipient Ethereum address"
               className="cloak-input font-mono-cloak w-full"
             />
-          </div>
-          {withdrawQuote && (
-            <div
-              className="rounded-[7px] p-2.5 text-[12px] space-y-2"
-              style={{ background: "var(--bg-card-subtle)", border: "1px solid var(--border-strong)" }}
-            >
-              <p>Quote ready for note #{status?.noteId}. Confirm withdrawal to {withdrawDest.trim()}?</p>
-              <button type="button" disabled={busy} onClick={() => void handleApproveWithdraw()} className="cloak-btn-primary">
-                Approve Withdrawal
+          </label>
+          <label className="block space-y-1">
+            <span className="block text-[12.5px] font-medium">Amount</span>
+            <span className="flex items-center gap-2">
+              <input
+                type="text"
+                inputMode="decimal"
+                value={sendAmount}
+                onChange={(e) => setSendAmount(e.target.value)}
+                placeholder="0.0"
+                aria-label="Amount in ETH"
+                className="cloak-input font-mono-cloak w-[160px]"
+              />
+              <span className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                ETH
+              </span>
+              <button
+                type="button"
+                onClick={() => setSendAmount(ethExact(wallet?.funding.ethBalance ?? "") ?? "")}
+                title="All of the balance, less the fee."
+                className="cloak-btn-secondary"
+              >
+                Max
               </button>
-            </div>
-          )}
+            </span>
+          </label>
+          <p className="min-h-4 text-[12px] leading-4" style={{ color: "var(--status-red)" }}>
+            {sendWrong}
+          </p>
+          <p className="text-[11.5px] leading-4" style={{ color: "var(--text-secondary)" }}>
+            Beta: Ethereum Mainnet sends can&apos;t be undone. Check the address before confirming.
+          </p>
           <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setShowWithdraw(false)} className="cloak-btn-secondary">
+            <button type="button" onClick={() => setSendOpen(false)} className="cloak-btn-secondary">
               Cancel
             </button>
-            <button
-              type="button"
-              disabled={busy || !withdrawDest.trim()}
-              onClick={() => void handleQuoteWithdraw()}
-              className="cloak-btn-primary"
-            >
-              Get Quote
+            <button type="submit" className="cloak-btn-primary">
+              Review
             </button>
           </div>
-        </div>
-      </Modal>
-
-      {/* Send ETH Modal */}
-      <Modal
-        open={showSendEth}
-        title="Send zkAPI Funding ETH"
-        subtitle="Transfers un-deposited ETH out of your zkAPI funding wallet."
-        onClose={() => setShowSendEth(false)}
-        maxWidth="max-w-md"
-      >
-        <div className="space-y-3 pt-3">
-          <div className="space-y-1">
-            <label htmlFor="zkapi-send-dest" className="text-[12.5px] font-medium block">
-              Recipient (0x…)
-            </label>
-            <input
-              id="zkapi-send-dest"
-              type="text"
-              value={sendDest}
-              onChange={(e) => {
-                setSendDest(e.target.value);
-                setSendQuote(null);
-              }}
-              placeholder="0x…"
-              className="cloak-input font-mono-cloak w-full"
-            />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="zkapi-send-wei" className="text-[12.5px] font-medium block">
-              Amount (wei)
-            </label>
-            <input
-              id="zkapi-send-wei"
-              type="text"
-              value={sendWei}
-              onChange={(e) => {
-                setSendWei(e.target.value);
-                setSendQuote(null);
-              }}
-              placeholder="e.g. 5000000000000000"
-              className="cloak-input font-mono-cloak w-full"
-            />
-          </div>
-          {sendQuote && (
-            <div
-              className="rounded-[7px] p-2.5 text-[12px] space-y-2"
-              style={{ background: "var(--bg-card-subtle)", border: "1px solid var(--border-strong)" }}
-            >
-              <p>Quote ready. Confirm transfer?</p>
-              <button type="button" disabled={busy} onClick={() => void handleApproveSendEth()} className="cloak-btn-primary">
-                Approve Send
-              </button>
-            </div>
-          )}
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setShowSendEth(false)} className="cloak-btn-secondary">
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={busy || !sendDest.trim() || !sendWei.trim()}
-              onClick={() => void handleQuoteSendEth()}
-              className="cloak-btn-primary"
-            >
-              Get Quote
-            </button>
-          </div>
-        </div>
+        </form>
       </Modal>
     </div>
   );

@@ -359,9 +359,6 @@ pub struct CloakConfig {
     /// RFC 3339 timestamp when local wallet terms were signed (plan row 69).
     #[serde(default)]
     pub wallet_terms_accepted_at: Option<String>,
-    /// Opt-in auto-withdraw reminder/guard 3 days before zkAPI expiry (plan row 72).
-    #[serde(default)]
-    pub zkapi_auto_withdraw: bool,
 }
 
 /// How long a passed NEAR hardware check is used again before NEAR is checked anew: the
@@ -454,7 +451,6 @@ impl Default for CloakConfig {
             local_share_machine_info: false,
             wallet_terms_version: 0,
             wallet_terms_accepted_at: None,
-            zkapi_auto_withdraw: false,
         }
     }
 }

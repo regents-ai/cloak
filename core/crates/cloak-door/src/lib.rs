@@ -47,7 +47,8 @@ pub use server::{
 };
 pub use zkapi::{
     PAY_FRAME_ANSWER, PAY_FRAME_HELD, PAY_MAX_FRAME_BYTES, PAY_VSOCK_PORT, PayAnswerPayload,
-    PayAsk, PayCallPayload, PayConnection, PayEvent, PayFrameClient, PayHeldEvent,
-    PayRequestPayload, PayStream, PayStreamOpener, PayViewPayload, ZkApiClient, read_pay_frame,
-    write_pay_frame,
+    PayAsk, PayCallPayload, PayConnection, PayEvent, PayFrameClient, PayHeldEvent, PayPress,
+    PayQuote, PayRequestPayload, PayRoute, PayStream, PayStreamOpener, PayViewPayload,
+    WithdrawalFeeEstimate, ZkApiClient, ZkApiState, ZkApiWallet, press_stop_words,
+    quote_went_stale, read_pay_frame, read_stop_words, write_pay_frame,
 };

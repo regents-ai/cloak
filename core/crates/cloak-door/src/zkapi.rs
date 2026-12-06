@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use cloak_core::{VSOCK_PORT_PAY, is_valid_evm_address};
 use rand::RngCore;
 use rand::rngs::OsRng;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -156,7 +157,7 @@ impl PayFrameClient {
 
     /// Maps a non-200 `cloak-pay` OpenAI-shaped error answer to CloakDoor's canonical `DoorFailure`
     /// matching `app/Sources/CloakChat/Pay.swift`.
-    pub fn map_error_answer(status: u16, body: &str) -> DoorFailure {
+    pub fn map_error_answer(body: &str) -> DoorFailure {
         let code = serde_json::from_str::<Value>(body)
             .ok()
             .and_then(|v| {
@@ -171,57 +172,50 @@ impl PayFrameClient {
             "funding_required" => DoorFailure::new(
                 StatusCode::PAYMENT_REQUIRED,
                 "funding_required",
-                "No active zkAPI ETH deposit is available. Deposit ETH into zkAPI first.",
+                "Make a zkAPI deposit in Private Cloud, then try again.",
             ),
             "withdrawal_pending" => DoorFailure::new(
                 StatusCode::CONFLICT,
                 "withdrawal_pending",
-                "A zkAPI withdrawal is currently in progress.",
+                "The deposit is being withdrawn, so it can't pay for requests now.",
             ),
             "busy" | "wallet_conflict" => DoorFailure::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "busy",
-                "The zkAPI sealed wallet is busy with another request.",
+                "zkAPI Anon Inference is busy with another request. Try again in a moment.",
             ),
             "invalid_model" => DoorFailure::new(
                 StatusCode::NOT_FOUND,
                 "invalid_model",
-                "zkAPI does not currently serve the requested model.",
+                "The service can't use this model now. Pick another model.",
             ),
             "model_budget_unavailable" => DoorFailure::new(
                 StatusCode::PAYMENT_REQUIRED,
                 "model_budget_unavailable",
-                "The active zkAPI deposit balance is below the temporary hold required for this model tier.",
+                "This model isn't available for your active deposit (balance may be below its temporary hold, or the model is no longer priced). Pick another model, or withdraw and deposit more ETH.",
             ),
             "anonymous_access_failed" | "model_policy_unavailable" => DoorFailure::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "tor_down",
-                "zkAPI could not reach the provider over Tor.",
+                "Tor couldn't reach the zkAPI service (slow or blocked Tor exit). Try again to switch to a fresh Tor circuit.",
             ),
             "invalid_request_error" | "invalid_body" | "invalid_frame" => DoorFailure::new(
                 StatusCode::BAD_REQUEST,
                 "invalid_request_error",
-                "zkAPI rejected the chat request payload.",
+                "The service declined the request.",
             ),
             "upstream_error" | "invalid_upstream_response" | "stream_unavailable" => DoorFailure::new(
                 StatusCode::BAD_GATEWAY,
                 "provider_failed",
-                "The upstream zkAPI provider returned an invalid response.",
+                "The provider or Tor exit failed. The request may have been paid for. Try again for a fresh Tor circuit.",
             ),
             "request_cancelled" => DoorFailure::new(
                 StatusCode::REQUEST_TIMEOUT,
                 "request_cancelled",
-                "The zkAPI request was cancelled before settlement.",
+                "The request was stopped.",
             ),
             // As the Mac's `.failed`, whatever cloak-pay's own status.
-            _ => DoorFailure::new(
-                StatusCode::BAD_GATEWAY,
-                "zkapi_failed",
-                format!(
-                    "zkAPI returned HTTP {status} (code {}).",
-                    if code.is_empty() { "none" } else { &code }
-                ),
-            ),
+            _ => DoorFailure::new(StatusCode::BAD_GATEWAY, "zkapi_failed", FAILED_WORDS),
         }
     }
 }
@@ -391,7 +385,7 @@ impl ZkApiClient {
         if answer.status == 200 {
             Ok(answer.body.into_bytes())
         } else {
-            Err(PayFrameClient::map_error_answer(answer.status, &answer.body))
+            Err(PayFrameClient::map_error_answer(&answer.body))
         }
     }
 
@@ -405,7 +399,7 @@ impl ZkApiClient {
             .exchange(PayAsk::View, payload, |_| {}, std::future::pending())
             .await?;
         if answer.status != 200 {
-            return Err(PayFrameClient::map_error_answer(answer.status, &answer.body));
+            return Err(PayFrameClient::map_error_answer(&answer.body));
         }
         serde_json::from_str(&answer.body).map_err(|_| DoorFailure::invalid_upstream())
     }
@@ -433,96 +427,157 @@ impl ZkApiClient {
         if answer.status == 200 {
             Ok(answer.body.into_bytes())
         } else {
-            Err(PayFrameClient::map_error_answer(answer.status, &answer.body))
+            Err(PayFrameClient::map_error_answer(&answer.body))
         }
     }
 
-    async fn json_money_call(
+    /// One money or wallet route, answered in 2xx and read as `T`
+    /// (`PayQueue.call`). Any other answer is `zkapi_failed`, whose message is
+    /// the Mac's detail: the route, its status and the daemon's reason.
+    async fn call_as<T: DeserializeOwned>(
         &self,
         method: &str,
         path: &str,
         body: Option<Value>,
-    ) -> Result<Value, DoorFailure> {
-        let raw_body = match body {
-            Some(v) => serde_json::to_string(&v)
-                .map_err(|_| DoorFailure::invalid("Failed to serialize zkAPI call body."))?,
-            None => String::new(),
-        };
+    ) -> Result<T, DoorFailure> {
+        let raw_body = body.map(|v| v.to_string()).unwrap_or_default();
         let answer = self.money_call(method, path, &raw_body).await?;
         if !(200..300).contains(&answer.status) {
-            return Err(PayFrameClient::map_error_answer(answer.status, &answer.body));
+            let reason = answer_detail(&answer.body)
+                .map(|reason| format!(": {reason}"))
+                .unwrap_or_default();
+            return Err(money_failure(format!(
+                "{method} {path} answered {}{reason}",
+                answer.status
+            )));
         }
-        if answer.body.trim().is_empty() {
-            return Ok(json!({}));
-        }
-        serde_json::from_str(&answer.body).map_err(|_| DoorFailure::invalid_upstream())
+        serde_json::from_str(&answer.body)
+            .map_err(|_| money_failure(format!("{method} {path}: the answer did not read")))
     }
 
-    /// Quotes a zkAPI ETH deposit (`POST /admin/funding/quote`, plan row 74).
-    pub async fn quote_funding(&self, micro_usd: u64) -> Result<Value, DoorFailure> {
-        if micro_usd < 1_000_000 {
-            return Err(DoorFailure::invalid("Minimum zkAPI deposit is $1.00."));
-        }
-        self.json_money_call("POST", "/admin/funding/quote", Some(json!({ "micro_usd": micro_usd })))
-            .await
+    /// One read of the deposit, the chain at the latest block, the funding
+    /// address, the withdrawal and the leftover ETH (`Payer.refresh`).
+    pub async fn read_wallet(&self) -> Result<ZkApiWallet, DoorFailure> {
+        let view = serde_json::from_value(self.view_deposit(true).await?)
+            .map_err(|_| money_failure("V: the answer did not read".to_string()))?;
+        Ok(ZkApiWallet {
+            view,
+            funding: self.call_as("GET", "/admin/funding/address", None).await?,
+            withdrawal: self.call_as("GET", "/admin/withdrawal", None).await?,
+            returning: self.call_as("GET", "/admin/return", None).await?,
+        })
     }
 
-    /// Approves a quoted zkAPI ETH deposit (`POST /admin/funding/approve`, plan row 74).
-    pub async fn approve_funding(&self, quote_id: &str) -> Result<Value, DoorFailure> {
-        let id = quote_id.trim();
-        if id.is_empty() {
-            return Err(DoorFailure::invalid("Deposit quote id is required."));
-        }
-        self.json_money_call("POST", "/admin/funding/approve", Some(json!({ "quote_id": id })))
-            .await
-    }
-
-    /// Read-only gas/fee estimate before locking a zkAPI withdrawal (`GET /cloak/withdrawal/fee`, plan rows 72 & 78).
-    pub async fn estimate_withdrawal_fee(&self) -> Result<Value, DoorFailure> {
-        self.json_money_call("GET", "/cloak/withdrawal/fee", None).await
-    }
-
-    /// Quotes a zkAPI withdrawal (`POST /admin/withdrawal/quote`, plan row 78).
-    pub async fn quote_withdrawal(
+    /// Reads the wallet, makes the follow calls the read allows, and reads
+    /// again when one of them ended a deposit, a withdrawal or a send
+    /// (`Payer.refresh`, `carryOn`, `refreshAfterTransition`). A state the
+    /// Mac does not go on from gets follow calls only on `retry` (`Payer.retry`),
+    /// which also sends a reverted deposit again with its saved amount. A
+    /// follow call never signs anew. The second value is why the follow
+    /// calls stopped, kept beside the read as the Mac keeps it.
+    pub async fn follow_wallet(
         &self,
-        destination: &str,
-        note_id: u64,
-    ) -> Result<Value, DoorFailure> {
-        if !is_valid_evm_address(destination) {
-            return Err(DoorFailure::invalid("Invalid Ethereum destination address."));
+        retry: bool,
+    ) -> Result<(ZkApiWallet, Option<DoorFailure>), DoorFailure> {
+        let mut wallet = self.read_wallet().await?;
+        if !retry && matches!(wallet.state(), ZkApiState::Failed { .. }) {
+            return Ok((wallet, None));
         }
-        self.json_money_call(
-            "POST",
-            "/admin/withdrawal/quote",
-            Some(json!({ "destination": destination, "note_id": note_id })),
-        )
-        .await
+        match self.carry_on(&mut wallet, retry).await {
+            Ok(true) => Ok((self.read_wallet().await?, None)),
+            Ok(false) => Ok((wallet, None)),
+            Err(stop) => Ok((wallet, Some(stop))),
+        }
     }
 
-    /// Approves a quoted zkAPI withdrawal (`POST /admin/withdrawal/approve`, plan row 78).
-    pub async fn approve_withdrawal(&self, quote_id: &str) -> Result<Value, DoorFailure> {
-        let id = quote_id.trim();
-        if id.is_empty() {
-            return Err(DoorFailure::invalid("Withdrawal quote id is required."));
+    /// The follow calls one read allows, with the amount, destination and
+    /// note the payer saved; true when one of them reached an end.
+    async fn carry_on(
+        &self,
+        wallet: &mut ZkApiWallet,
+        allow_revert_reset: bool,
+    ) -> Result<bool, DoorFailure> {
+        let mut transitioned = false;
+        let funding_moving = |phase: &str| matches!(phase, "deposit_pending" | "confirming");
+        if (funding_moving(&wallet.funding.phase)
+            || (allow_revert_reset && wallet.funding.phase == "reverted"))
+            && let Some(amount) = wallet.funding.amount
+        {
+            let answer: FundingStatus = self
+                .call_as("POST", "/admin/funding/deposit", Some(json!({ "amount": amount })))
+                .await?;
+            transitioned |= answer.phase != wallet.funding.phase && !funding_moving(&answer.phase);
+            wallet.funding = answer;
         }
-        self.json_money_call("POST", "/admin/withdrawal/approve", Some(json!({ "quote_id": id })))
+        let withdrawal_moving = |phase: &str| matches!(phase, "withdrawal_pending" | "confirming");
+        if withdrawal_moving(&wallet.withdrawal.phase)
+            && let (Some(destination), Some(note)) =
+                (wallet.withdrawal.destination.clone(), wallet.withdrawal.note_id)
+        {
+            let answer: WithdrawalStatus = self
+                .call_as(
+                    "POST",
+                    "/admin/withdrawal",
+                    Some(json!({ "destination": destination, "note_id": note })),
+                )
+                .await?;
+            transitioned |=
+                answer.phase != wallet.withdrawal.phase && !withdrawal_moving(&answer.phase);
+            wallet.withdrawal = answer;
+        }
+        if wallet.returning.phase == "return_pending" {
+            let answer: ReturnStatus = self.call_as("POST", "/admin/return", None).await?;
+            transitioned |= answer.phase != "return_pending";
+            wallet.returning = answer;
+        }
+        Ok(transitioned)
+    }
+
+    /// Quotes a deposit of `micro_usd` millionths of a dollar, priced in ETH
+    /// by the payer (`Payer.quoteDeposit`).
+    pub async fn quote_funding(&self, micro_usd: u64) -> Result<PayQuote, DoorFailure> {
+        self.call_as("POST", "/admin/funding/quote", Some(json!({ "micro_usd": micro_usd })))
             .await
     }
 
-    /// Quotes sending ETH from the zkAPI funding wallet (`POST /admin/return/quote`, plan row 79).
-    pub async fn quote_return_eth(
-        &self,
-        destination: &str,
-        amount_wei: &str,
-    ) -> Result<Value, DoorFailure> {
+    /// A read-only estimate of the gas a withdrawal needs; it reserves
+    /// nothing (`Payer.previewWithdrawal`).
+    pub async fn estimate_withdrawal_fee(&self) -> Result<WithdrawalFeeEstimate, DoorFailure> {
+        self.call_as("GET", "/cloak/withdrawal/fee", None).await
+    }
+
+    /// Quotes the withdrawal of the whole deposit to the payer's own funding
+    /// address, never one typed (`Payer.quoteWithdrawal`). A withdrawal that
+    /// reverted names its transaction, so the payer retries it. With no note
+    /// read, nothing is asked.
+    pub async fn quote_withdrawal(&self, wallet: &ZkApiWallet) -> Result<PayQuote, DoorFailure> {
+        let note = wallet
+            .view
+            .wallet
+            .note
+            .as_ref()
+            .map(|note| u64::from(note.note_id))
+            .or(wallet.withdrawal.note_id)
+            .ok_or_else(unread_failure)?;
+        let mut payload = json!({ "destination": wallet.funding.address, "note_id": note });
+        if wallet.withdrawal.phase == "reverted"
+            && let Some(hash) = wallet.withdrawal.transaction_hash.as_deref().filter(|h| !h.is_empty())
+        {
+            payload["retry_transaction_hash"] = json!(hash);
+        }
+        self.call_as("POST", "/admin/withdrawal/quote", Some(payload)).await
+    }
+
+    /// Quotes sending `wei` of the funding address's ETH to `destination`, or
+    /// all of it less the fee when `wei` is empty (`Payer.quoteTransfer`).
+    pub async fn quote_return(&self, destination: &str, wei: &str) -> Result<PayQuote, DoorFailure> {
         if !is_valid_evm_address(destination) {
-            return Err(DoorFailure::invalid("Invalid Ethereum destination address."));
+            return Err(DoorFailure::invalid(ADDRESS_WORDS));
         }
-        let wei = amount_wei.trim();
-        if !wei.is_empty() && !wei.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(DoorFailure::invalid("ETH amount in wei must be digits or empty for max."));
+        if !wei.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(DoorFailure::invalid(AMOUNT_WORDS));
         }
-        self.json_money_call(
+        self.call_as(
             "POST",
             "/admin/return/quote",
             Some(json!({ "destination": destination, "amount_wei": wei })),
@@ -530,14 +585,19 @@ impl ZkApiClient {
         .await
     }
 
-    /// Approves a quoted zkAPI ETH send (`POST /admin/return/approve`, plan row 79).
-    pub async fn approve_return_eth(&self, quote_id: &str) -> Result<Value, DoorFailure> {
-        let id = quote_id.trim();
-        if id.is_empty() {
-            return Err(DoorFailure::invalid("ETH send quote id is required."));
-        }
-        self.json_money_call("POST", "/admin/return/approve", Some(json!({ "quote_id": id })))
-            .await
+    /// Approves a quote the person confirmed; the answer is the route's
+    /// status, read as the Mac reads it, and its transaction once there is
+    /// one (`Payer.confirm`).
+    pub async fn approve(&self, route: PayRoute, quote_id: &str) -> Result<Option<String>, DoorFailure> {
+        let path = format!("/admin/{}/approve", route.name());
+        let body = Some(json!({ "quote_id": quote_id }));
+        Ok(match route {
+            PayRoute::Funding => self.call_as::<FundingStatus>("POST", &path, body).await?.transaction_hash,
+            PayRoute::Withdrawal => {
+                self.call_as::<WithdrawalStatus>("POST", &path, body).await?.transaction_hash
+            }
+            PayRoute::Return => self.call_as::<ReturnStatus>("POST", &path, body).await?.transaction_hash,
+        })
     }
 
     /// One frame's exchange on its own connection. The exchange starts only
@@ -592,6 +652,404 @@ fn fresh_64_hex_identity() -> String {
     let mut bytes = [0u8; 32];
     OsRng.fill_bytes(&mut bytes);
     hex::encode(bytes)
+}
+
+/// The deposit as the payer's wallet and the chain at the latest block show
+/// it: the answer to `V` (`DepositView`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase", deserialize = "snake_case"))]
+pub struct DepositView {
+    pub wallet: DepositWallet,
+    pub chain: Option<DepositChain>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase", deserialize = "snake_case"))]
+pub struct DepositWallet {
+    pub has_note: bool,
+    pub pending_request: bool,
+    pub note: Option<WalletNote>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase", deserialize = "snake_case"))]
+pub struct WalletNote {
+    pub note_id: u32,
+    /// When anyone may send the deposit to the operator, in seconds since 1970.
+    pub expiry_ts: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase", deserialize = "snake_case"))]
+pub struct DepositChain {
+    pub block: u64,
+    pub time: u64,
+    pub paused: bool,
+    /// The funding address's ETH, in wei.
+    pub balance_wei: String,
+    pub note: Option<ChainNote>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase", deserialize = "snake_case"))]
+pub struct ChainNote {
+    /// "uninitialized", "active", "pending_withdrawal" or "closed".
+    pub status: String,
+    pub expiry_ts: u64,
+}
+
+/// The payer's Ethereum address and where its deposit is (`FundingStatus`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase", deserialize = "snake_case"))]
+pub struct FundingStatus {
+    pub address: String,
+    pub chain_id: u64,
+    /// In wei.
+    pub eth_balance: String,
+    /// The saved deposit, in gwei.
+    pub amount: Option<u64>,
+    pub phase: String,
+    pub deposit_stage: Option<String>,
+    pub transaction_hash: Option<String>,
+}
+
+/// The deposit's balance and where its withdrawal is (`WithdrawalStatus`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase", deserialize = "snake_case"))]
+pub struct WithdrawalStatus {
+    pub eth_balance: String,
+    /// What the deposit holds now, in gwei.
+    pub private_balance: u64,
+    pub destination: Option<String>,
+    pub note_id: Option<u64>,
+    pub phase: String,
+    pub transaction_hash: Option<String>,
+}
+
+/// The funding address's ETH and where a send of it is (`ReturnStatus`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase", deserialize = "snake_case"))]
+pub struct ReturnStatus {
+    pub eth_balance: String,
+    pub phase: String,
+    pub destination: Option<String>,
+    pub transaction_hash: Option<String>,
+}
+
+/// The gas a withdrawal needs, read without reserving anything
+/// (`WithdrawalFeeEstimate`). Amounts in wei.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase", deserialize = "snake_case"))]
+pub struct WithdrawalFeeEstimate {
+    pub balance_wei: String,
+    pub gas_limit: u64,
+    pub expected_fee_wei: String,
+    pub required_fee_wei: String,
+    pub fee_reserve_wei: String,
+    pub shortfall_wei: String,
+}
+
+/// What the payer would sign if approved before `expires_at` (`PayQuote`).
+/// Wei amounts are decimal strings; `amount` is in gwei.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase", deserialize = "snake_case"))]
+pub struct PayQuote {
+    /// The dollars asked for, for a deposit quoted from dollars.
+    pub input_micro_usd: Option<u64>,
+    pub id: String,
+    pub kind: String,
+    pub amount: u64,
+    pub destination: Option<String>,
+    pub note_id: Option<u64>,
+    pub principal_wei: String,
+    pub required_fee_wei: String,
+    pub required_total_wei: String,
+    pub shortfall_wei: String,
+    /// In milliseconds since 1970.
+    pub expires_at: i64,
+}
+
+/// The payer's route a quote belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PayRoute {
+    Funding,
+    Withdrawal,
+    Return,
+}
+
+impl PayRoute {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Funding => "funding",
+            Self::Withdrawal => "withdrawal",
+            Self::Return => "return",
+        }
+    }
+}
+
+/// One full read of the zkAPI wallet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZkApiWallet {
+    pub view: DepositView,
+    pub funding: FundingStatus,
+    pub withdrawal: WithdrawalStatus,
+    pub returning: ReturnStatus,
+}
+
+/// Where the deposit is, from one read (`Payer.State`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ZkApiState {
+    /// No deposit: the address can be funded, and a deposit made.
+    None,
+    Depositing { stage: String },
+    Ready,
+    /// The last request's settlement is unfinished.
+    Settling,
+    Withdrawing { phase: String },
+    /// The chain shows the deposit closed, and no withdrawal of ours took it.
+    Taken,
+    /// A phase or stage the Mac does not go on from, as the payer named it.
+    Failed { phase: String },
+}
+
+impl ZkApiWallet {
+    /// The state this read gives (`Payer.state`). Windows does not count the
+    /// requests out, so a request still out reads as settling, as the Mac
+    /// reads one with nothing sending.
+    pub fn state(&self) -> ZkApiState {
+        let (funding, withdrawal) = (&self.funding, &self.withdrawal);
+        match funding.phase.as_str() {
+            "ready" | "waiting_funds" | "active" | "withdrawal_pending" | "return_pending" => {}
+            "approval_pending" | "deposit_pending" | "confirming" => {
+                let stage = funding.deposit_stage.as_deref().unwrap_or("pending");
+                return match stage {
+                    "pending" | "fee_wait" | "finalizing" | "activating" | "failed_finalizing" => {
+                        ZkApiState::Depositing { stage: stage.to_string() }
+                    }
+                    _ => ZkApiState::Failed { phase: stage.to_string() },
+                };
+            }
+            other => return ZkApiState::Failed { phase: other.to_string() },
+        }
+        match withdrawal.phase.as_str() {
+            "no_note" | "ready" | "complete" => {}
+            // Without a saved destination it is only the last request settling.
+            "waiting_settlement" if withdrawal.destination.is_none() => {}
+            "waiting_settlement" | "quoted" | "waiting_funds" | "withdrawal_pending" | "confirming"
+            | "reverted" => {
+                return ZkApiState::Withdrawing { phase: withdrawal.phase.clone() };
+            }
+            other => return ZkApiState::Failed { phase: other.to_string() },
+        }
+        if !self.view.wallet.has_note {
+            return ZkApiState::None;
+        }
+        let closed = self
+            .view
+            .chain
+            .as_ref()
+            .and_then(|chain| chain.note.as_ref())
+            .is_some_and(|note| note.status == "closed");
+        if closed {
+            ZkApiState::Taken
+        } else if self.view.wallet.pending_request {
+            ZkApiState::Settling
+        } else {
+            ZkApiState::Ready
+        }
+    }
+}
+
+const FAILED_WORDS: &str =
+    "zkAPI Anon Inference couldn't complete this over Tor. Wait a moment and try again.";
+const UNREACHABLE_WORDS: &str =
+    "Couldn't reach the zkAPI payment service. Stop and start the Sealed VM, then try again.";
+const ADDRESS_WORDS: &str = "Enter an Ethereum address: 0x and 40 characters.";
+const AMOUNT_WORDS: &str = "Enter an amount in ETH, such as 0.005.";
+
+/// A money or wallet route that answered other than 2xx, or did not read:
+/// the Mac's `.failed`, with its detail.
+fn money_failure(detail: String) -> DoorFailure {
+    DoorFailure::new(StatusCode::BAD_GATEWAY, "zkapi_failed", detail)
+}
+
+/// Withdraw pressed with no note read: nothing was asked (`Payer.Stop.unread`).
+fn unread_failure() -> DoorFailure {
+    DoorFailure::new(
+        StatusCode::CONFLICT,
+        "zkapi_unread",
+        "Cloak hasn't loaded your zkAPI deposit yet, so nothing was sent. Try again.",
+    )
+}
+
+/// The daemon's reason in a money route's error answer, flat or nested,
+/// on one line and at most 160 characters (`PayQueue.answerDetail`).
+fn answer_detail(body: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(body).ok()?;
+    let error = value.get("error")?;
+    let raw = error
+        .as_str()
+        .or_else(|| error.get("message").and_then(Value::as_str))?;
+    let cleaned = raw.replace(['\r', '\n'], " ");
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(if cleaned.chars().count() > 160 {
+        format!("{}…", cleaned.chars().take(160).collect::<String>())
+    } else {
+        cleaned.to_string()
+    })
+}
+
+/// No answer came, in time or before the connection ended (`PayStop.unanswered`).
+fn unanswered(failure: &DoorFailure) -> bool {
+    matches!(failure.code, "pay_stream_closed" | "pay_frame_error" | "provider_failed")
+}
+
+/// What one press asked the payer for: a quote sends nothing; an approve
+/// may have sent a transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayPress {
+    Quote,
+    Approve,
+}
+
+/// What happened to a press and what to do (`Payer.Stop.words`). Only the
+/// daemon's own answers are read for a reason.
+pub fn press_stop_words(press: PayPress, failure: &DoorFailure) -> String {
+    if failure.code == "zkapi_unread" || failure.code == "invalid_request_error" {
+        return failure.message.clone();
+    }
+    let answered = failure.code == "zkapi_failed";
+    let detail = failure.message.to_lowercase();
+    let fallback = if failure.code == "zkapi_unreachable" {
+        UNREACHABLE_WORDS
+    } else {
+        FAILED_WORDS
+    };
+    match press {
+        PayPress::Quote => {
+            if let Some(reason) = answered.then(|| daemon_reason(&detail)).flatten() {
+                format!("Nothing was sent. {reason}")
+            } else if answered && looks_like_rpc_down(&detail) {
+                "Ethereum could not be reached over Tor. Nothing was sent. Wait a moment and try again."
+                    .to_string()
+            } else if unanswered(failure) {
+                "No quote came back over Tor. Nothing was sent. Try again.".to_string()
+            } else {
+                format!("Nothing was sent. {fallback}")
+            }
+        }
+        PayPress::Approve => {
+            if answered
+                && (detail.contains("expired") || (detail.contains("quote") && detail.contains("changed")))
+            {
+                "That 30-second quote changed or expired before it went out. Nothing was sent. Get a new quote to try again."
+                    .to_string()
+            } else if let Some(reason) = answered.then(|| daemon_reason(&detail)).flatten() {
+                reason.to_string()
+            } else if answered && looks_like_rpc_down(&detail) {
+                "Ethereum could not be reached over Tor. Refresh in a moment to check, then try again."
+                    .to_string()
+            } else if unanswered(failure) {
+                "No answer came back over Tor. The transaction may have been sent. Refresh in a moment to check."
+                    .to_string()
+            } else {
+                fallback.to_string()
+            }
+        }
+    }
+}
+
+/// The payer turned the approve away because the quote expired or changed:
+/// the review is then expired at once, so its button asks for a new quote.
+pub fn quote_went_stale(failure: &DoorFailure) -> bool {
+    let detail = failure.message.to_lowercase();
+    failure.code == "zkapi_failed"
+        && detail.contains("quote")
+        && (detail.contains("expired") || detail.contains("changed"))
+}
+
+/// Why a read of the wallet stopped (`PayStop.readWords`). A read sends nothing.
+pub fn read_stop_words(failure: &DoorFailure) -> String {
+    match failure.code {
+        "zkapi_unreachable" => UNREACHABLE_WORDS.to_string(),
+        _ if unanswered(failure) => {
+            "Couldn't load your zkAPI ETH wallet over Tor. Nothing was sent. Try again for a fresh Tor circuit."
+                .to_string()
+        }
+        "funding_required" | "withdrawal_pending" | "busy" | "invalid_model"
+        | "model_budget_unavailable" | "tor_down" | "invalid_request_error" | "request_cancelled" => {
+            failure.message.clone()
+        }
+        _ => "Couldn't load your zkAPI Ethereum balance or deposit status over Tor. Wait a moment and try again."
+            .to_string(),
+    }
+}
+
+/// Non-network refusals the daemon also answers as 502, in plain words
+/// (`specificDaemonReason`).
+fn daemon_reason(lower: &str) -> Option<&'static str> {
+    if lower.contains("active deposit")
+        || lower.contains("active note")
+        || (lower.contains("withdraw") && lower.contains("before"))
+    {
+        return Some("Withdraw your active zkAPI deposit before sending ETH out of this wallet.");
+    }
+    if lower.contains("pending")
+        && ["transaction", "return", "deposit", "withdrawal", "settlement"]
+            .iter()
+            .any(|word| lower.contains(word))
+    {
+        return Some("Wait for your pending transaction or settlement to finish, then try again.");
+    }
+    if ["insufficient", "shortfall", "exceeds balance", "not enough"]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
+        return Some("Not enough ETH in this wallet to cover the amount plus Ethereum Mainnet gas fees.");
+    }
+    if lower.contains("contract") && lower.contains("address") {
+        return Some("Sending to contract addresses isn't supported here. Enter a personal wallet address.");
+    }
+    if lower.contains("self")
+        || lower.contains("same address")
+        || (lower.contains("funding address") && lower.contains("destination"))
+    {
+        return Some("The destination can't be this Cloak wallet.");
+    }
+    if lower.contains("revert") || lower.contains("simulation") {
+        return Some("The transaction would fail on Ethereum Mainnet. Check the balance, address and deposit status.");
+    }
+    if lower.contains("paused") {
+        return Some("Deposits and withdrawals are paused by the zkAPI operator for now.");
+    }
+    None
+}
+
+/// The daemon could not reach Ethereum (`looksLikeRPCUnavailable`).
+fn looks_like_rpc_down(lower: &str) -> bool {
+    [
+        "payment rpc unavailable",
+        "dial tcp",
+        "context deadline exceeded",
+        "connection refused",
+        "eof",
+        "socks5",
+        "tor",
+        "tls handshake timeout",
+        "403",
+        "429",
+        "502 bad gateway",
+        "503",
+        "504",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
 }
 
 #[cfg(test)]
@@ -794,40 +1252,141 @@ mod tests {
         assert_eq!(err2.code, "pay_frame_error");
     }
 
-    #[tokio::test]
-    async fn zkapi_money_calls_validate_addresses_and_route_c_frames() {
-        let addr = spawn_mock_pay_server(|kind, payload, stream| {
-            assert_eq!(kind, PayAsk::Call as u8);
-            let call: PayCallPayload = serde_json::from_slice(&payload).unwrap();
-            let body = match (call.method.as_str(), call.path.as_str()) {
-                ("GET", "/cloak/withdrawal/fee") => r#"{"feeReserveWei":"1000","shortfallWei":"0"}"#,
-                ("POST", "/admin/withdrawal/quote") => r#"{"quote_id":"wq-1","fee_wei":"1000"}"#,
-                ("POST", "/admin/return/quote") => r#"{"quote_id":"rq-1","amount_wei":"5000"}"#,
-                _ => r#"{"ok":true}"#,
+    const FUNDING: &str = "0x1111111111111111111111111111111111111111";
+    const OTHER: &str = "0x2222222222222222222222222222222222222222";
+
+    fn quote_body(id: &str, kind: &str) -> String {
+        json!({
+            "id": id, "kind": kind, "amount": 4_000_000u64, "destination": FUNDING, "note_id": 7,
+            "principal_wei": "4000000000000000", "required_fee_wei": "300000000000000",
+            "required_total_wei": "4300000000000000", "shortfall_wei": "0", "expires_at": 1_795_000_000_000i64
+        })
+        .to_string()
+    }
+
+    /// A fake payer answering every route with real-shaped bodies, and the
+    /// calls it was sent, in order.
+    fn spawn_wallet_payer(
+        funding_phase: &'static str,
+        withdrawal_phase: &'static str,
+    ) -> (SocketAddr, Arc<Mutex<Vec<(String, String, String)>>>) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&calls);
+        let addr = spawn_mock_pay_server(move |kind, payload, stream| {
+            let (status, body) = if kind == b'V' {
+                (200, json!({
+                    "wallet": {"has_note": true, "pending_request": false, "note": {"note_id": 7, "expiry_ts": 1_795_000_000u64}},
+                    "chain": {"block": 1, "time": 1_790_000_000u64, "paused": false, "balance_wei": "5000000000000000",
+                              "note": {"status": "active", "expiry_ts": 1_795_000_000u64}}
+                }).to_string())
+            } else {
+                let call: PayCallPayload = serde_json::from_slice(&payload).unwrap();
+                seen.lock().unwrap().push((call.method.clone(), call.path.clone(), call.body.clone()));
+                match (call.method.as_str(), call.path.as_str()) {
+                    ("GET", "/admin/funding/address") | ("POST", "/admin/funding/deposit") => (200, json!({
+                        "address": FUNDING, "chain_id": 1, "eth_balance": "5000000000000000", "amount": 4_000_000u64,
+                        "phase": funding_phase, "deposit_stage": "finalizing", "transaction_hash": "0xabc"
+                    }).to_string()),
+                    ("GET", "/admin/withdrawal") | ("POST", "/admin/withdrawal") => (200, json!({
+                        "eth_balance": "5000000000000000", "private_balance": 4_000_000u64, "destination": FUNDING,
+                        "note_id": 7, "phase": withdrawal_phase, "transaction_hash": "0xdef"
+                    }).to_string()),
+                    ("GET", "/admin/return") => (200, json!({"eth_balance": "5000000000000000", "phase": "ready"}).to_string()),
+                    ("POST", "/admin/withdrawal/quote") => (200, quote_body("wq-1", "withdrawal")),
+                    ("POST", "/admin/return/quote") => (200, quote_body("rq-1", "return")),
+                    ("POST", "/admin/funding/quote") => (200, quote_body("fq-1", "funding")),
+                    ("POST", "/admin/funding/approve") => (502, json!({"error": "quote expired"}).to_string()),
+                    _ => (404, String::new()),
+                }
             };
-            let ans = serde_json::to_vec(&PayAnswerPayload {
-                status: 200,
-                body: body.to_string(),
-            })
-            .unwrap();
+            let ans = serde_json::to_vec(&PayAnswerPayload { status, body }).unwrap();
             write_pay_frame(stream, PAY_FRAME_ANSWER, &ans).unwrap();
         });
-        let client = ZkApiClient::connect_tcp(addr).unwrap();
-        assert!(client.quote_withdrawal("bad-addr", 1).await.is_err());
-        assert!(client.quote_return_eth("bad-addr", "100").await.is_err());
-        assert!(client.quote_funding(100).await.is_err());
+        (addr, calls)
+    }
 
-        let fee = client.estimate_withdrawal_fee().await.unwrap();
-        assert_eq!(fee["shortfallWei"], "0");
-        let wq = client
-            .quote_withdrawal("0x2222222222222222222222222222222222222222", 7)
-            .await
-            .unwrap();
-        assert_eq!(wq["quote_id"], "wq-1");
-        let rq = client
-            .quote_return_eth("0x2222222222222222222222222222222222222222", "5000")
-            .await
-            .unwrap();
-        assert_eq!(rq["quote_id"], "rq-1");
+    #[tokio::test]
+    async fn a_withdrawal_goes_to_the_funding_address_and_names_a_reverted_transaction() {
+        let (addr, calls) = spawn_wallet_payer("active", "reverted");
+        let client = ZkApiClient::connect_tcp(addr).unwrap();
+        let (wallet, stop) = client.follow_wallet(false).await.unwrap();
+        assert!(stop.is_none());
+        assert_eq!(wallet.state(), ZkApiState::Withdrawing { phase: "reverted".to_string() });
+
+        let quote = client.quote_withdrawal(&wallet).await.unwrap();
+        assert_eq!((quote.id.as_str(), quote.expires_at), ("wq-1", 1_795_000_000_000));
+        let calls = calls.lock().unwrap();
+        let (_, _, body) = calls.iter().find(|(_, path, _)| path == "/admin/withdrawal/quote").unwrap();
+        let sent: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(sent, json!({"destination": FUNDING, "note_id": 7, "retry_transaction_hash": "0xdef"}));
+    }
+
+    #[tokio::test]
+    async fn a_moving_deposit_gets_its_follow_call_with_the_saved_amount() {
+        let (addr, calls) = spawn_wallet_payer("deposit_pending", "no_note");
+        let client = ZkApiClient::connect_tcp(addr).unwrap();
+        let (wallet, _) = client.follow_wallet(false).await.unwrap();
+        assert_eq!(wallet.state(), ZkApiState::Depositing { stage: "finalizing".to_string() });
+        let calls = calls.lock().unwrap();
+        let follow: Vec<_> = calls.iter().filter(|(method, _, _)| method == "POST").collect();
+        assert_eq!(follow.len(), 1);
+        assert_eq!((follow[0].1.as_str(), follow[0].2.as_str()), ("/admin/funding/deposit", r#"{"amount":4000000}"#));
+    }
+
+    #[tokio::test]
+    async fn quotes_read_as_quotes_and_a_stale_approve_is_seen_as_stale() {
+        let (addr, _) = spawn_wallet_payer("active", "ready");
+        let client = ZkApiClient::connect_tcp(addr).unwrap();
+        assert_eq!(client.quote_funding(500_000).await.unwrap().id, "fq-1");
+        assert_eq!(client.quote_return(OTHER, "").await.unwrap().id, "rq-1");
+        assert_eq!(client.quote_return("bad-addr", "100").await.unwrap_err().code, "invalid_request_error");
+        assert_eq!(client.quote_return(OTHER, "1.5").await.unwrap_err().code, "invalid_request_error");
+
+        let stale = client.approve(PayRoute::Funding, "fq-1").await.unwrap_err();
+        assert!(quote_went_stale(&stale));
+        assert!(!quote_went_stale(&DoorFailure::new(StatusCode::BAD_GATEWAY, "zkapi_failed", "POST answered 502: paused")));
+    }
+
+    #[tokio::test]
+    async fn a_withdrawal_with_no_note_read_asks_nothing() {
+        let (addr, calls) = spawn_wallet_payer("active", "ready");
+        let client = ZkApiClient::connect_tcp(addr).unwrap();
+        let (mut wallet, _) = client.follow_wallet(false).await.unwrap();
+        wallet.view.wallet.note = None;
+        wallet.withdrawal.note_id = None;
+        assert_eq!(client.quote_withdrawal(&wallet).await.unwrap_err().code, "zkapi_unread");
+        assert!(!calls.lock().unwrap().iter().any(|(_, path, _)| path == "/admin/withdrawal/quote"));
+    }
+
+    #[test]
+    fn states_follow_the_payer_phases() {
+        let wallet = |funding: &str, stage: Option<&str>, withdrawal: &str, destination: Option<&str>, pending: bool, closed: bool| ZkApiWallet {
+            view: DepositView {
+                wallet: DepositWallet { has_note: true, pending_request: pending, note: None },
+                chain: Some(DepositChain {
+                    block: 1, time: 1, paused: false, balance_wei: "0".to_string(),
+                    note: Some(ChainNote { status: if closed { "closed" } else { "active" }.to_string(), expiry_ts: 1 }),
+                }),
+            },
+            funding: FundingStatus {
+                address: FUNDING.to_string(), chain_id: 1, eth_balance: "0".to_string(), amount: None,
+                phase: funding.to_string(), deposit_stage: stage.map(str::to_string), transaction_hash: None,
+            },
+            withdrawal: WithdrawalStatus {
+                eth_balance: "0".to_string(), private_balance: 0, destination: destination.map(str::to_string),
+                note_id: None, phase: withdrawal.to_string(), transaction_hash: None,
+            },
+            returning: ReturnStatus { eth_balance: "0".to_string(), phase: "ready".to_string(), destination: None, transaction_hash: None },
+        };
+        assert_eq!(wallet("confirming", None, "ready", None, false, false).state(), ZkApiState::Depositing { stage: "pending".to_string() });
+        assert_eq!(wallet("confirming", Some("odd"), "ready", None, false, false).state(), ZkApiState::Failed { phase: "odd".to_string() });
+        assert_eq!(wallet("mystery", None, "ready", None, false, false).state(), ZkApiState::Failed { phase: "mystery".to_string() });
+        assert_eq!(wallet("active", None, "waiting_settlement", None, true, false).state(), ZkApiState::Settling);
+        assert_eq!(
+            wallet("active", None, "waiting_settlement", Some(FUNDING), false, false).state(),
+            ZkApiState::Withdrawing { phase: "waiting_settlement".to_string() }
+        );
+        assert_eq!(wallet("active", None, "complete", None, false, true).state(), ZkApiState::Taken);
+        assert_eq!(wallet("active", None, "ready", None, false, false).state(), ZkApiState::Ready);
     }
 }

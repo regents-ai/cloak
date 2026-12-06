@@ -77,7 +77,12 @@ import type {
   VeniceCreditBalanceDto,
   VeniceTopUpOutcome,
   WireOutcome,
+  ZkApiApproveOutcome,
+  ZkApiQuote,
+  ZkApiRoute,
+  ZkApiWallet,
   ZkApiWalletStatusDto,
+  ZkApiWithdrawalFee,
 } from "../types/cloak";
 import { DOOR_ROUTE_META, routeAllowedInProfile } from "../types/cloak";
 import type { ChatLink, ChatMessage, SavedChat, SavedChats } from "./chatHistory";
@@ -575,7 +580,6 @@ class BrowserMockBackend {
       localShareMachineInfo: false,
       walletTermsAccepted: false,
       walletTermsAcceptedAt: null,
-      zkapiAutoWithdraw: false,
       spendPolicy: {
         enabled: true,
         dailyLimitMicroUsd: 5_000_000,
@@ -2778,29 +2782,74 @@ class BrowserMockBackend {
     };
   }
 
-  setZkapiAutoWithdraw(enabled: boolean): AppStateSnapshot {
-    this.state.zkapiAutoWithdraw = enabled;
-    return this.recompute();
+  /** The stand-in zkAPI deposit: none, or held. */
+  private zkapiHeld = false;
+
+  private zkapiWallet(): ZkApiWalletStatusDto {
+    if (!this.state.walletTermsAccepted) throw new Error("Accept the wallet terms in Private Cloud first.");
+    if (this.phase3Status.vmState !== "running") throw new Error("Start Tor and the Sealed VM first.");
+    const held = this.zkapiHeld;
+    const expiryTs = Math.floor(Date.now() / 1000) + 18 * 86_400;
+    const address = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
+    const wallet: ZkApiWallet = {
+      view: {
+        wallet: { hasNote: held, pendingRequest: false, note: held ? { noteId: 42, expiryTs } : null },
+        chain: {
+          block: 21_000_000,
+          time: Math.floor(Date.now() / 1000),
+          paused: false,
+          balanceWei: "15000000000000000",
+          note: held ? { status: "active", expiryTs } : null,
+        },
+      },
+      funding: {
+        address,
+        chainId: 1,
+        ethBalance: "15000000000000000",
+        amount: null,
+        phase: held ? "active" : "ready",
+        depositStage: null,
+        transactionHash: null,
+      },
+      withdrawal: {
+        ethBalance: "15000000000000000",
+        privateBalance: held ? 3_100_000 : 0,
+        destination: null,
+        noteId: held ? 42 : null,
+        phase: held ? "ready" : "no_note",
+        transactionHash: null,
+      },
+      returning: { ethBalance: "15000000000000000", phase: "ready", destination: null, transactionHash: null },
+    };
+    return { wallet, state: held ? { kind: "ready" } : { kind: "none" }, stop: null };
   }
 
   getZkapiWalletStatus(): ZkApiWalletStatusDto {
-    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
-    const running = this.phase3Status.vmState === "running";
+    return this.zkapiWallet();
+  }
+
+  zkapiQuote(kind: ZkApiRoute, principalWei: string, inputMicroUsd: number | null, destination: string | null): ZkApiQuote {
+    this.zkapiWallet();
     return {
-      vmRunning: running,
-      hasNote: running,
-      noteId: running ? 42 : null,
-      noteStatus: running ? "active" : null,
-      expiryTs: running ? Math.floor(Date.now() / 1000) + 18 * 86400 : null,
-      expiryBand: running ? "far" : "none",
-      daysUntilExpiry: running ? 18 : null,
-      chainPaused: false,
-      pendingRequest: false,
-      fundingBalanceWei: running ? "15000000000000000" : null,
-      autoWithdraw: this.state.zkapiAutoWithdraw,
-      activeReminders: running ? ["10d", "5d", "2d", "24h"] : [],
-      rawView: null,
+      inputMicroUsd,
+      id: `q-${kind}-${Date.now()}`,
+      kind,
+      amount: Number(BigInt(principalWei) / 1_000_000_000n),
+      destination,
+      noteId: kind === "withdrawal" ? 42 : null,
+      principalWei,
+      requiredFeeWei: "420000000000000",
+      requiredTotalWei: (BigInt(principalWei) + 420_000_000_000_000n).toString(),
+      shortfallWei: "0",
+      expiresAt: Date.now() + 30_000,
     };
+  }
+
+  approveZkapiQuote(route: ZkApiRoute): ZkApiApproveOutcome {
+    this.zkapiWallet();
+    if (route === "funding") this.zkapiHeld = true;
+    if (route === "withdrawal") this.zkapiHeld = false;
+    return { outcome: "sent", transaction: "0x9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" };
   }
 
   getVeniceCreditBalance(): VeniceCreditBalanceDto {
@@ -3594,56 +3643,48 @@ export const cloakIpc = {
       ? invoke("reveal_wallet_private_key", { walletId })
       : Promise.resolve(mock.revealWalletPrivateKey(walletId)),
 
-  setZkapiAutoWithdraw: (enabled: boolean): Promise<AppStateSnapshot> =>
+  getZkapiWalletStatus: (retry = false): Promise<ZkApiWalletStatusDto> =>
     isTauriRuntime()
-      ? invoke("set_zkapi_auto_withdraw", { enabled })
-      : Promise.resolve(mock.setZkapiAutoWithdraw(enabled)),
+      ? invoke("get_zkapi_wallet_status", { retry })
+      : Promise.resolve().then(() => mock.getZkapiWalletStatus()),
 
-  getZkapiWalletStatus: (): Promise<ZkApiWalletStatusDto> =>
-    isTauriRuntime()
-      ? invoke("get_zkapi_wallet_status")
-      : Promise.resolve(mock.getZkapiWalletStatus()),
-
-  quoteZkapiDeposit: (microUsd: number): Promise<Record<string, unknown>> =>
+  quoteZkapiDeposit: (microUsd: number): Promise<ZkApiQuote> =>
     isTauriRuntime()
       ? invoke("quote_zkapi_deposit", { microUsd })
-      : Promise.resolve({
-          quote_id: "q-dep-preview",
-          micro_usd: microUsd,
-          amount_eth: ((microUsd / 1_000_000) / 3000).toFixed(5),
-          fee_eth: "0.00020",
-          expires_in_sec: 30,
-        }),
+      : Promise.resolve().then(() =>
+          mock.zkapiQuote("funding", ((BigInt(microUsd) * 10n ** 18n) / 3_000_000_000n).toString(), microUsd, null)
+        ),
 
-  approveZkapiDeposit: (quoteId: string): Promise<Record<string, unknown>> =>
-    isTauriRuntime()
-      ? invoke("approve_zkapi_deposit", { quoteId })
-      : Promise.resolve({ ok: true, quote_id: quoteId, status: "submitted" }),
-
-  estimateZkapiWithdrawalFee: (): Promise<Record<string, unknown>> =>
+  estimateZkapiWithdrawalFee: (): Promise<ZkApiWithdrawalFee> =>
     isTauriRuntime()
       ? invoke("estimate_zkapi_withdrawal_fee")
-      : Promise.resolve({ fee_wei: "500000000000000", fee_eth: "0.00050" }),
+      : Promise.resolve({
+          balanceWei: "15000000000000000",
+          gasLimit: 180_000,
+          expectedFeeWei: "300000000000000",
+          requiredFeeWei: "420000000000000",
+          feeReserveWei: "500000000000000",
+          shortfallWei: "0",
+        }),
 
-  quoteZkapiWithdrawal: (destination: string, noteId: number): Promise<Record<string, unknown>> =>
+  quoteZkapiWithdrawal: (): Promise<ZkApiQuote> =>
     isTauriRuntime()
-      ? invoke("quote_zkapi_withdrawal", { destination, noteId })
-      : Promise.resolve({ quote_id: "q-wd-preview", destination, note_id: noteId, fee_eth: "0.00050" }),
+      ? invoke("quote_zkapi_withdrawal")
+      : Promise.resolve().then(() =>
+          mock.zkapiQuote("withdrawal", "3100000000000000", null, "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed")
+        ),
 
-  approveZkapiWithdrawal: (quoteId: string): Promise<Record<string, unknown>> =>
-    isTauriRuntime()
-      ? invoke("approve_zkapi_withdrawal", { quoteId })
-      : Promise.resolve({ ok: true, quote_id: quoteId, status: "submitted" }),
-
-  quoteZkapiSendEth: (destination: string, amountWei: string): Promise<Record<string, unknown>> =>
+  quoteZkapiSendEth: (destination: string, amountWei: string): Promise<ZkApiQuote> =>
     isTauriRuntime()
       ? invoke("quote_zkapi_send_eth", { destination, amountWei })
-      : Promise.resolve({ quote_id: "q-eth-preview", destination, amount_wei: amountWei, fee_eth: "0.00015" }),
+      : Promise.resolve().then(() =>
+          mock.zkapiQuote("return", amountWei || "14580000000000000", null, destination)
+        ),
 
-  approveZkapiSendEth: (quoteId: string): Promise<Record<string, unknown>> =>
+  approveZkapiQuote: (route: ZkApiRoute, quoteId: string): Promise<ZkApiApproveOutcome> =>
     isTauriRuntime()
-      ? invoke("approve_zkapi_send_eth", { quoteId })
-      : Promise.resolve({ ok: true, quote_id: quoteId, status: "submitted" }),
+      ? invoke("approve_zkapi_quote", { route, quoteId })
+      : Promise.resolve().then(() => mock.approveZkapiQuote(route)),
 
   getVeniceCreditBalance: (): Promise<VeniceCreditBalanceDto> =>
     isTauriRuntime()
