@@ -359,8 +359,11 @@ Maintainer release notes, 19 November (initial signed build):
 Then each release, by the chief alone, on this Mac:
 
 1. Raise `release` in `app/release.json`, write that release's notes in
-   `app/release-notes.md` (plain words, which go into the feed as they
-   are: no link, image or page from elsewhere), and commit.
+   `app/release-notes.md` (1–3 concise plain-English bullets, ≤ 120 chars each
+   and ≤ 360 chars total, no links or implementation jargon — enforced by
+   `app/release.sh` because both Sparkle's update sheet and Cloak's in-app
+   What's New / Up-to-Date dialog display the first three bullets verbatim;
+   put full technical notes in `CHANGELOG.md`), and commit.
 2. Run `app/release.sh`, from a clean tree. It builds the app with
    `app/build.sh` and the Developer ID, every part signed inside out
    with the hardened runtime and a secure timestamp; has Apple notarize

@@ -36,6 +36,55 @@ if git status --porcelain | grep -qvx '?? app/.DS_Store'; then
 	exit 1
 fi
 
+# Enforce concise in-app / Sparkle release notes before building or notarizing.
+# Both Cloak's What's New / Up-to-Date sheet (ReleaseNotesLines, first 3 bullets)
+# and Sparkle's narrow update dialog render app/release-notes.md verbatim.
+expected_release=$(plutil -extract release raw app/release.json)
+python3 - app/release-notes.md "$expected_release" <<'PY'
+import sys
+
+path, release = sys.argv[1], sys.argv[2]
+raw = open(path, "r", encoding="utf-8").read()
+rows = [line for line in raw.splitlines() if line.strip()]
+if not rows:
+    sys.exit(f"{path} is empty.")
+
+title = rows[0].strip()
+if release not in title.split():
+    sys.exit(
+        f"{path}: line 1 ({title!r}) must include release version {release!r} "
+        "from app/release.json so Cloak displays it in-app."
+    )
+
+bullets = []
+for row in rows[1:]:
+    if row.startswith("- "):
+        bullets.append(row[2:].strip())
+    elif bullets:
+        bullets[-1] += " " + row.strip()
+    else:
+        sys.exit(f"{path}: expected '- ' bullet lines after title, got {row!r}.")
+
+errors = []
+if not (1 <= len(bullets) <= 3):
+    errors.append(
+        f"found {len(bullets)} bullets; keep 1-3 bullets (in-app What's New only renders the first 3)."
+    )
+for idx, b in enumerate(bullets, 1):
+    if len(b) > 120:
+        errors.append(f"bullet {idx} is {len(b)} chars (max 120): {b[:60]}...")
+total_chars = sum(len(b) for b in bullets)
+if total_chars > 360:
+    errors.append(f"combined bullet text is {total_chars} chars (max 360).")
+
+if errors:
+    msg = "\n  - ".join(errors)
+    sys.exit(
+        f"{path} is too long or misformatted for Sparkle / in-app release notes:\n  - {msg}\n"
+        "Keep app/release-notes.md concise (1-3 short plain-English bullets) and put full technical details in CHANGELOG.md."
+    )
+PY
+
 app/build.sh $darkbloom
 app="app/build/Cloak.app"
 release=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
