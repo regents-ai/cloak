@@ -4923,6 +4923,12 @@ async fn run_download(
     )));
 
     let download = download_files(&models_dir, id, files, move |prog| {
+        if prog.reused {
+            session_log::note(
+                "model",
+                format!("used {} already on this PC", prog.file_path),
+            );
+        }
         let total = prog.overall_total_bytes.max(1);
         let pct = ((prog.overall_bytes_downloaded as f64) / (total as f64) * 100.0).clamp(0.0, 99.9);
         let should_emit = if let Ok(mut st) = throttle_state.lock() {
@@ -4947,7 +4953,14 @@ async fn run_download(
             } else {
                 "downloading"
             };
-            let message = if phase == "verifying" {
+            let message = if prog.reused {
+                format!(
+                    "Found {} on this PC ({}/{})",
+                    prog.file_path,
+                    prog.file_index + 1,
+                    prog.total_files
+                )
+            } else if phase == "verifying" {
                 format!(
                     "Verifying SHA-256 for {} ({}/{})…",
                     prog.file_path,

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -8,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::storage::{make_owner_only_dir, set_owner_only_file_permissions};
+use crate::storage::{make_owner_only_dir, set_owner_only_file_permissions, user_home_dir};
 
 /// Embedded Cloak model provenance manifest shared with macOS (`reference/models.json`).
 const EMBEDDED_MODELS_JSON: &str = include_str!("../../../../reference/models.json");
@@ -177,6 +178,8 @@ pub struct ModelDownloadProgress {
     pub file_total_bytes: u64,
     pub overall_bytes_downloaded: u64,
     pub overall_total_bytes: u64,
+    /// The file came from a verified copy already on this computer, not from the network.
+    pub reused: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -626,28 +629,46 @@ pub async fn download_model_files<F>(
 where
     F: FnMut(ModelDownloadProgress),
 {
-    download_model_files_from_base(models_dir, spec, DEFAULT_HUGGINGFACE_BASE_URL, progress_cb)
-        .await
+    download_model_files_from_base(
+        models_dir,
+        spec,
+        DEFAULT_HUGGINGFACE_BASE_URL,
+        &local_weight_search_roots(models_dir),
+        progress_cb,
+    )
+    .await
 }
 
-/// Same as [`download_model_files`] with an injectable base URL (used for loopback mock tests
-/// and enterprise mirror overrides).
+/// Same as [`download_model_files`] with an injectable base URL and the folders searched for
+/// a copy already on this computer (used for loopback mock tests and enterprise mirror
+/// overrides).
 pub async fn download_model_files_from_base<F>(
     models_dir: &Path,
     spec: &CatalogModelSpec,
     base_url: &str,
+    reuse_roots: &[PathBuf],
     progress_cb: F,
 ) -> Result<InstalledModelStatus, ModelError>
 where
     F: FnMut(ModelDownloadProgress),
 {
-    download_files_from_base(models_dir, &spec.id, &spec.files, base_url, progress_cb).await?;
+    download_files_from_base(
+        models_dir,
+        &spec.id,
+        &spec.files,
+        base_url,
+        reuse_roots,
+        progress_cb,
+    )
+    .await?;
     Ok(inspect_model_on_disk(models_dir, spec.clone()))
 }
 
 /// Downloads pinned `files` from Hugging Face into `<models_dir>/<id>/`, streaming each file to
 /// `<file>.part`, verifying its exact SHA-256 digest (deleting `.part` fail-closed on mismatch),
-/// and atomically renaming into place. A `.part` left by a paused or interrupted download is
+/// and atomically renaming into place. A file whose exact copy is already on this computer
+/// ([`local_weight_search_roots`]) is copied from there and not fetched
+/// (`LocalWeightCacheReuse.swift` on the Mac). A `.part` left by a paused or interrupted download is
 /// continued with an HTTP range request (`ModelDownload.swift` on the Mac); dropping the
 /// returned future pauses, keeping each `.part` on disk.
 pub async fn download_files<F>(
@@ -659,7 +680,15 @@ pub async fn download_files<F>(
 where
     F: FnMut(ModelDownloadProgress),
 {
-    download_files_from_base(models_dir, id, files, DEFAULT_HUGGINGFACE_BASE_URL, progress_cb).await
+    download_files_from_base(
+        models_dir,
+        id,
+        files,
+        DEFAULT_HUGGINGFACE_BASE_URL,
+        &local_weight_search_roots(models_dir),
+        progress_cb,
+    )
+    .await
 }
 
 async fn download_files_from_base<F>(
@@ -667,6 +696,7 @@ async fn download_files_from_base<F>(
     id: &str,
     files: &[ModelFileSpec],
     base_url: &str,
+    reuse_roots: &[PathBuf],
     mut progress_cb: F,
 ) -> Result<(), ModelError>
 where
@@ -698,8 +728,17 @@ where
             make_owner_only_dir(parent)?;
         }
 
-        // Skip re-downloading if an already verified copy exists on disk.
-        if dest.is_file() && verify_file_sha256(&dest, &file.sha256, file.size).unwrap_or(false) {
+        // Skip re-downloading if an already verified copy exists on disk, here or in another
+        // app's model folder.
+        let in_place =
+            dest.is_file() && verify_file_sha256(&dest, &file.sha256, file.size).unwrap_or(false);
+        let reused = !in_place && reuse_local_copy(file, &dest, reuse_roots).await;
+        let part_path = part_file_path(&dest);
+        if in_place || reused {
+            if reused {
+                // The copy replaces whatever a paused download had fetched of this file.
+                let _ = fs::remove_file(&part_path);
+            }
             completed_bytes = completed_bytes.saturating_add(file.size);
             progress_cb(ModelDownloadProgress {
                 model_id: id.to_string(),
@@ -710,11 +749,11 @@ where
                 file_total_bytes: file.size,
                 overall_bytes_downloaded: completed_bytes,
                 overall_total_bytes,
+                reused,
             });
             continue;
         }
 
-        let part_path = part_file_path(&dest);
         let url = file.download_url(base_url);
         let downloaded = stream_verified_file(
             &client,
@@ -771,6 +810,7 @@ where
         file_total_bytes: file.size.max(downloaded),
         overall_bytes_downloaded: completed_before.saturating_add(downloaded),
         overall_total_bytes: overall_total_bytes.max(completed_before.saturating_add(downloaded)),
+        reused: false,
     };
     let mut hasher = Sha256::new();
     let mut downloaded = hash_partial_file(part_path, file.size, &mut hasher)?;
@@ -856,6 +896,121 @@ fn hash_partial_file(part_path: &Path, expected_size: u64, hasher: &mut Sha256) 
         hasher.update(&buf[..n]);
     }
     Ok(len)
+}
+
+/// The folders searched for a copy of a model file before it is downloaded: the Hugging Face,
+/// LM Studio and Ollama model folders in the user's home, and Cloak's own models folder
+/// (`LocalWeightCacheReuse.defaultSearchRoots` on the Mac).
+fn local_weight_search_roots(models_dir: &Path) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = user_home_dir()
+        .map(|home| {
+            vec![
+                home.join(".cache").join("huggingface").join("hub"),
+                home.join(".lmstudio").join("models"),
+                home.join(".ollama").join("models").join("blobs"),
+            ]
+        })
+        .unwrap_or_default();
+    roots.push(models_dir.to_path_buf());
+    roots
+}
+
+/// The most entries looked at under one search folder.
+const REUSE_WALK_LIMIT: usize = 4_000;
+
+/// Puts an exact copy of `file` found under `roots` at `dest`, off the async worker threads.
+/// True only when `dest` now holds the file with its pinned size and SHA-256.
+async fn reuse_local_copy(file: &ModelFileSpec, dest: &Path, roots: &[PathBuf]) -> bool {
+    let (file, dest, roots) = (file.clone(), dest.to_path_buf(), roots.to_vec());
+    tokio::task::spawn_blocking(move || copy_verified_local_file(&file, &dest, &roots))
+        .await
+        .unwrap_or(false)
+}
+
+/// Copies the first file under `roots` that has `file`'s exact size and SHA-256 to `dest`.
+/// Names and folders are never trusted: the copy itself is hashed again before it is moved
+/// into place, so nothing but the pinned bytes can land at `dest`.
+fn copy_verified_local_file(file: &ModelFileSpec, dest: &Path, roots: &[PathBuf]) -> bool {
+    if file.size == 0 {
+        return false;
+    }
+    let (Some(parent), Some(name)) = (dest.parent(), dest.file_name()) else {
+        return false;
+    };
+    for candidate in find_reuse_candidates(file, roots, dest) {
+        if !verify_file_sha256(&candidate, &file.sha256, file.size).unwrap_or(false) {
+            continue;
+        }
+        let temp = parent.join(format!(
+            ".{}.{}.clone",
+            name.to_string_lossy(),
+            uuid::Uuid::new_v4()
+        ));
+        let installed = fs::copy(&candidate, &temp).is_ok()
+            && set_owner_only_file_permissions(&temp).is_ok()
+            && verify_file_sha256(&temp, &file.sha256, file.size).unwrap_or(false)
+            && fs::rename(&temp, dest).is_ok();
+        if installed {
+            return true;
+        }
+        let _ = fs::remove_file(&temp);
+    }
+    false
+}
+
+/// Files under `roots` that could be `file`: regular files of its exact size, never links,
+/// with files named for its hash or by its own name first. No file is read here.
+fn find_reuse_candidates(file: &ModelFileSpec, roots: &[PathBuf], dest: &Path) -> Vec<PathBuf> {
+    let hash_name = file.sha256.trim().to_ascii_lowercase();
+    let blob_name = format!("sha256-{hash_name}");
+    let own_name = Path::new(&file.path).file_name();
+    let is_candidate = |path: &Path| {
+        path != dest
+            && fs::symlink_metadata(path)
+                .is_ok_and(|meta| meta.file_type().is_file() && meta.len() == file.size)
+    };
+
+    let mut found: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        // Ollama keeps each file as `sha256-<hash>`; other folders may name it by the hash alone.
+        for direct in [root.join(&blob_name), root.join(&hash_name)] {
+            if is_candidate(&direct) && !found.contains(&direct) {
+                found.push(direct);
+            }
+        }
+
+        let mut visited = 0usize;
+        let mut pending = vec![root.clone()];
+        'walk: while let Some(dir) = pending.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                visited += 1;
+                if visited > REUSE_WALK_LIMIT {
+                    break 'walk;
+                }
+                let path = entry.path();
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() {
+                    pending.push(path);
+                } else if kind.is_file() && is_candidate(&path) && !found.contains(&path) {
+                    let name = path.file_name();
+                    let named_for_it = name == Some(OsStr::new(&blob_name))
+                        || name == Some(OsStr::new(&hash_name))
+                        || name == own_name;
+                    if named_for_it {
+                        found.insert(0, path);
+                    } else {
+                        found.push(path);
+                    }
+                }
+            }
+        }
+    }
+    found
 }
 
 fn part_file_path(dest: &Path) -> PathBuf {
@@ -971,7 +1126,6 @@ pub fn detect_system_memory_gib() -> Option<u64> {
 
 #[cfg(windows)]
 fn probe_windows_dll(name: &str) -> bool {
-    use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::FreeLibrary;
     use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
@@ -1100,7 +1254,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let mut updates = Vec::new();
-        let status = download_model_files_from_base(dir.path(), &spec, &base_url, |p| {
+        let status = download_model_files_from_base(dir.path(), &spec, &base_url, &[], |p| {
             updates.push(p);
         })
         .await
@@ -1116,12 +1270,49 @@ mod tests {
         let mut bad_spec = spec.clone();
         bad_spec.id = "tampered-model".to_string();
         bad_spec.files[0].sha256 = "0".repeat(64);
-        let err = download_model_files_from_base(dir.path(), &bad_spec, &base_url, |_| {})
+        let err = download_model_files_from_base(dir.path(), &bad_spec, &base_url, &[], |_| {})
             .await
             .unwrap_err();
         assert!(matches!(err, ModelError::ChecksumMismatch { .. }));
         assert!(!dir.path().join("tampered-model/weights.gguf").exists());
         assert!(!dir.path().join("tampered-model/weights.gguf.part").exists());
+
+        // A verified copy already on this computer is used and nothing is fetched; a file with
+        // the right name and size but other bytes is never taken.
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let no_network = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        let cache = tempfile::tempdir().unwrap();
+        let roots = [cache.path().to_path_buf()];
+        let mut other_bytes = payload.clone();
+        other_bytes[0] ^= 1;
+        fs::write(cache.path().join("weights.gguf"), &other_bytes).unwrap();
+        let mut copied_spec = spec.clone();
+        copied_spec.id = "not-copied".to_string();
+        let err =
+            download_model_files_from_base(dir.path(), &copied_spec, &no_network, &roots, |_| {})
+                .await
+                .unwrap_err();
+        assert!(matches!(err, ModelError::Download { .. }));
+        assert!(!dir.path().join("not-copied/weights.gguf").exists());
+
+        let blobs = cache.path().join("blobs");
+        fs::create_dir(&blobs).unwrap();
+        fs::write(blobs.join(&spec.files[0].sha256), &payload).unwrap();
+        copied_spec.id = "copied".to_string();
+        let mut copied_updates = Vec::new();
+        let status =
+            download_model_files_from_base(dir.path(), &copied_spec, &no_network, &roots, |p| {
+                copied_updates.push(p);
+            })
+            .await
+            .expect("the copy on this computer is used");
+        assert!(status.installed);
+        assert!(copied_updates.iter().all(|p| p.reused));
+        assert_eq!(
+            fs::read(dir.path().join("copied/weights.gguf")).unwrap(),
+            payload
+        );
 
         // Delete removes installed model and blocks path traversal.
         assert!(delete_model_files(dir.path(), "test-model-gguf").unwrap());

@@ -101,6 +101,7 @@ All notable changes to Cloak are documented in this file.
 - Windows **General → Commands** shows how Cloak last started Tor and the local model, ready to copy into PowerShell.
 - Windows **General → Log** shows what Cloak reported since it opened, such as Tor, the local model or the Sealed VM starting, stopping or failing, with **Refresh** and **Copy**. The log is kept in memory and is gone when Cloak closes.
 - Windows **Local Models → Candidates** lists the models still being tried before they join Built-in Models, with what each needs and a link to its page, as the Mac's catalogue does.
+- Windows model downloads first look for the same file already on the PC, in the Hugging Face, LM Studio and Ollama folders, and copy it when its size and SHA-256 match, as the Mac does. Nothing is fetched for a file found this way.
 
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.
 
