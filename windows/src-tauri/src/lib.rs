@@ -125,6 +125,8 @@ const SKILL_PILOT_URL: &str = "https://regents.sh/techtree/services/skills";
 const TRAY_PANEL_REOPEN_DELAY: Duration = Duration::from_millis(300);
 /// The lowest port the door may move to; the highest is 65535 (the Mac's `AppSettings.doorPorts`).
 const MIN_DOOR_PORT: u16 = 1024;
+/// Said when a model server off this PC is chosen for Local AI.
+const LOCAL_ONLY_WORDS: &str = "Cloak only works with model servers on this PC. Pick another one.";
 
 /// A refusal or failure, said to the person in its own plain words.
 #[derive(Debug, Error)]
@@ -178,6 +180,27 @@ fn logged<E: std::fmt::Debug + std::fmt::Display>(
     move |error| {
         session_log::note(part, format!("{error:?}"));
         kind(error.to_string())
+    }
+}
+
+/// Writes what lies under a shared core failure to this session's log; its words stay
+/// for the screen.
+fn note_failure(part: &'static str, failure: &cloak_door::DoorFailure) {
+    session_log::note(
+        part,
+        match failure.detail.as_str() {
+            "" => failure.code.to_string(),
+            detail => format!("{}: {detail}", failure.code),
+        },
+    );
+}
+
+/// Fixed words for the screen in place of a failure that has none for a person. The
+/// failure goes to this session's log.
+fn noted<E: std::fmt::Debug>(part: &'static str, words: &'static str) -> impl Fn(E) -> String {
+    move |error| {
+        session_log::note(part, format!("{error:?}"));
+        words.to_string()
     }
 }
 
@@ -512,7 +535,10 @@ impl CloakRuntime {
             SenderSidecarClient::spawn(&sidecar_path, tor_socks, &data_dir)
         })
         .await?
-        .map_err(|e| AppError::Runtime(e.message))?;
+        .map_err(|e| {
+            note_failure("payment", &e);
+            AppError::Runtime(e.message)
+        })?;
 
         let arc = Arc::new(spawned);
         self.composite_upstream
@@ -685,7 +711,10 @@ impl CloakRuntime {
         // The door refuses an address that is not on this PC, before anything is saved.
         self.local_upstream
             .set_local_server_url(cleaned_url.clone())
-            .map_err(|e| AppError::InvalidInput(e.to_string()))?;
+            .map_err(|e| {
+                session_log::note("model", format!("{e:?}"));
+                AppError::InvalidInput(LOCAL_ONLY_WORDS.to_string())
+            })?;
 
         let updated_cfg = self.door_state.update_config(|cfg| {
             cfg.local_server_url = cleaned_url;
@@ -709,9 +738,10 @@ impl CloakRuntime {
             .config()
             .local_server_url
             .or_else(|| self.managed_llama.base_url());
-        self.local_upstream
-            .set_local_server_url(url)
-            .map_err(|e| AppError::InvalidInput(e.to_string()))
+        self.local_upstream.set_local_server_url(url).map_err(|e| {
+            session_log::note("model", format!("{e:?}"));
+            AppError::InvalidInput(LOCAL_ONLY_WORDS.to_string())
+        })
     }
 
     pub fn provider_credentials_status(&self) -> Result<ProviderCredentialsStatusDto, AppError> {
@@ -1459,7 +1489,10 @@ impl CloakRuntime {
                 &amount_atomic,
             )
             .await
-            .map_err(|e| AppError::Bridge(e.message))?;
+            .map_err(|e| {
+                note_failure("bridge", &e);
+                AppError::Bridge(e.message)
+            })?;
 
         CrossRailBridgePolicy::validate(
             profile,
@@ -1590,7 +1623,10 @@ impl CloakRuntime {
         // Wipe private key bytes from heap immediately regardless of outcome.
         wipe_secret_string(&mut private_key_hex);
 
-        let execution = exec_result.map_err(|e| AppError::Bridge(e.message))?;
+        let execution = exec_result.map_err(|e| {
+            note_failure("bridge", &e);
+            AppError::Bridge(e.message)
+        })?;
 
         // Single-use quote consumption after confirmed submission.
         if let Ok(mut cache) = self.cached_bridge_quotes.lock() {
@@ -1697,10 +1733,10 @@ impl CloakRuntime {
         }
 
         let sender = self.ensure_sender_client().await?;
-        let status = sender
-            .relay_status(trimmed)
-            .await
-            .map_err(|e| AppError::Bridge(e.message))?;
+        let status = sender.relay_status(trimmed).await.map_err(|e| {
+            note_failure("bridge", &e);
+            AppError::Bridge(e.message)
+        })?;
 
         let normalized = normalize_bridge_status(&status.status);
         let updated = {
@@ -3512,6 +3548,7 @@ async fn answer_chat_turn(
                             }
                         }
                         Some(Err(stop)) => {
+                            note_failure("near", &stop.failure);
                             if trust_proofs::stop_drops_check(stop.failure.code) {
                                 runtime
                                     .trust_state
@@ -3536,7 +3573,7 @@ async fn answer_chat_turn(
                                 None => CloudReply::failed(
                                     failure,
                                     format!(
-                                        "NEAR stopped before it answered. {}\n\nCheck your NEAR key, the model, or the Tor setting in Private Cloud.",
+                                        "NEAR stopped before it answered. {}",
                                         stop.failure.message
                                     ),
                                     g,
@@ -3553,13 +3590,11 @@ async fn answer_chat_turn(
                     "No NEAR key".to_string(),
                 ),
                 (Some(_), Err(err)) => {
+                    note_failure("near", &err);
                     runtime.trust_state.check_stopped(&requested_model, err.code);
                     CloudReply::failed(
                         ChatTurnFailure::NotSent,
-                        format!(
-                            "Nothing was sent. Cloak's NEAR helper did not start: {}\n\nInstall Cloak again to put the helper back, then send once more.",
-                            err.message
-                        ),
+                        format!("Nothing was sent. {}", err.message),
                         g,
                         "NEAR helper missing".to_string(),
                     )
@@ -3639,6 +3674,7 @@ async fn answer_chat_turn(
                                 None => stopped_reply("Direct Venice", g),
                                 Some(Ok(raw)) => answered(raw, g),
                                 Some(Err(err)) => {
+                                    note_failure("venice", &err);
                                     // The key's stops that Venice did not
                                     // answer with a refusal (`.unreachable`,
                                     // `.failed`, `.torExitBlocked`).
@@ -3658,9 +3694,8 @@ async fn answer_chat_turn(
                                             err.message
                                         } else {
                                             format!(
-                                                "Venice stopped before it answered. {}\n\nCheck your Venice key{} in Private Cloud.",
-                                                err.message,
-                                                if fw.token_tor { " or the Tor setting" } else { "" }
+                                                "Venice stopped before it answered. {}",
+                                                err.message
                                             )
                                         },
                                         g,
@@ -3836,6 +3871,7 @@ async fn answer_chat_turn(
                                 }
                             }
                             Err(err) => {
+                                note_failure("payment", &err);
                                 // `.torDown`, `.torExitBlocked` and `.failed`.
                                 if matches!(
                                     err.code,
@@ -3846,7 +3882,7 @@ async fn answer_chat_turn(
                                 CloudReply::failed(
                                     ChatTurnFailure::MayHaveSent,
                                     format!(
-                                        "Boundless stopped before it answered. {}\n\nCheck your Tempo wallet balance or the Tor setting in Private Cloud.",
+                                        "Boundless stopped before it answered. {}",
                                         err.message
                                     ),
                                     g,
@@ -3933,15 +3969,18 @@ async fn answer_chat_turn(
                                 )
                             }
                         }
-                        Err(err) => CloudReply::failed(
-                            ChatTurnFailure::MayHaveSent,
-                            format!(
-                                "zkAPI stopped before it answered. {}\n\nCheck that Tor is connected and your zkAPI deposit is funded in **Private Cloud**.",
-                                err.message
-                            ),
-                            g,
-                            "zkAPI didn't answer".to_string(),
-                        ),
+                        Err(err) => {
+                            note_failure("zkapi", &err);
+                            CloudReply::failed(
+                                ChatTurnFailure::MayHaveSent,
+                                format!(
+                                    "zkAPI stopped before it answered. {}\n\nCheck that Tor is connected and your zkAPI deposit is funded in **Private Cloud**.",
+                                    err.message
+                                ),
+                                g,
+                                "zkAPI didn't answer".to_string(),
+                            )
+                        }
                     }
                 }
                 None => CloudReply::failed(
@@ -4735,6 +4774,7 @@ async fn verify_near_tee(
     let client = match NearSidecarClient::discover() {
         Ok(c) => c.with_tor_socks_override(runtime.tor_manager.socks_addr()),
         Err(err) => {
+            note_failure("near", &err);
             runtime.trust_state.check_stopped(&target_model, err.code);
             return Ok(NearAttestationResultDto {
                 ok: false,
@@ -4781,6 +4821,7 @@ async fn verify_near_tee(
             })
         }
         Err(err) => {
+            note_failure("near", &err);
             runtime.trust_state.check_stopped(&target_model, err.code);
             Ok(NearAttestationResultDto {
                 ok: false,
@@ -4862,14 +4903,17 @@ async fn test_venice_connection(
                 ),
             })
         }
-        Err(err) => Ok(VeniceConnectionCheckDto {
-            ok: false,
-            model_count: 0,
-            sample_models: Vec::new(),
-            via_tor: use_tor,
-            latency_ms: 0,
-            summary: err.message,
-        }),
+        Err(err) => {
+            note_failure("venice", &err);
+            Ok(VeniceConnectionCheckDto {
+                ok: false,
+                model_count: 0,
+                sample_models: Vec::new(),
+                via_tor: use_tor,
+                latency_ms: 0,
+                summary: err.message,
+            })
+        }
     }
 }
 
@@ -4894,7 +4938,10 @@ async fn list_provider_models(
         }
         DoorRoute::Near => {
             NearSidecarClient::discover()
-                .map_err(|err| AppError::Runtime(err.message))?
+                .map_err(|err| {
+                    note_failure("near", &err);
+                    AppError::Runtime(err.message)
+                })?
                 .with_tor_socks_override(tor)
                 .models(fw.near_tor, false)
                 .await
@@ -4934,9 +4981,14 @@ async fn list_provider_models(
             }
         },
     }
-    .map_err(|err| AppError::Runtime(err.message))?;
-    serde_json::from_slice(&listed)
-        .map_err(|_| AppError::Runtime("The provider's model list did not read.".to_string()))
+    .map_err(|err| {
+        note_failure("model", &err);
+        AppError::Runtime(err.message)
+    })?;
+    serde_json::from_slice(&listed).map_err(|_| {
+        session_log::note("model", "the provider's model list is not JSON");
+        AppError::Runtime("Cloak couldn't read the provider's model list. Try again.".to_string())
+    })
 }
 
 #[tauri::command]

@@ -902,9 +902,12 @@ async fn deposit_expiry(runtime: &CloakRuntime, allows_zkapi: bool) -> ExpiryDto
     };
     match zkapi.view_deposit(false).await {
         Ok(view) => expiry_from_view(view),
-        Err(failure) => ExpiryDto::Unreadable {
-            reason: failure.message,
-        },
+        Err(failure) => {
+            crate::note_failure("zkapi", &failure);
+            ExpiryDto::Unreadable {
+                reason: failure.message,
+            }
+        }
     }
 }
 

@@ -1968,7 +1968,7 @@ class BrowserMockBackend {
         id,
         route: request.route,
         model: request.model,
-        reply: "Venice stopped before it answered. Tor stopped before Venice answered.\n\nCheck your Venice key or the Tor setting in Private Cloud.",
+        reply: "Venice stopped before it answered. No complete answer came back over Tor. Send again for a fresh Tor circuit.",
         blocked: false,
         blockReason: null,
         secretsDetected: scrub.secretCount,
@@ -2200,7 +2200,7 @@ class BrowserMockBackend {
     if (baseUrl !== null) {
       const parsed = new URL(baseUrl);
       if (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost") {
-        throw new Error(`Refused non-loopback local server address '${baseUrl}'. External local servers must listen on 127.0.0.1 only.`);
+        throw new Error("Cloak only works with model servers on this PC. Pick another one.");
       }
     }
     this.state.localServerUrl = baseUrl;
@@ -2381,10 +2381,10 @@ class BrowserMockBackend {
       throw new Error("This provider is turned off by Allowed connections.");
     }
     if (route === "near" && fw.nearTor && !torRunning) {
-      throw new Error("Could not reach NEAR AI: Tor is not running.");
+      throw new Error("Tor isn't running. Start Tor in Private Cloud.");
     }
     if (route === "venice" && fw.tokenTor && !torRunning) {
-      throw new Error("Could not reach Venice API: Tor is not running.");
+      throw new Error("Tor isn't running. Start Tor in Private Cloud.");
     }
     if (route === "tempo") {
       if (!this.vaultWallets.some((w) => w.kind === "tempo")) {

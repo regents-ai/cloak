@@ -1,6 +1,6 @@
 use super::{
     ActivityEntryDto, CloakConfig, CloakRuntime, DEFAULT_NEAR_MODEL, DoorRoute, NearSidecarClient,
-    NearSignatureDto, PrivacyShield, RedactionMap, extract_assistant_text,
+    NearSignatureDto, PrivacyShield, RedactionMap, extract_assistant_text, note_failure, noted,
 };
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -13,6 +13,13 @@ use std::{
 use tauri::{AppHandle, Manager, State};
 use tokio::sync::watch;
 use uuid::Uuid;
+
+const UNPREPARED: &str = "Cloak couldn't prepare this brief. Try again.";
+const NO_HELPER: &str =
+    "Cloak's NEAR helper is missing. Install Cloak again to put it back, then try again.";
+const SHELF_UNREADABLE: &str =
+    "Cloak couldn't read your saved recipes. Restart Cloak, then try again.";
+const UNSAVED: &str = "Cloak couldn't save this recipe. Try again.";
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -133,20 +140,20 @@ pub fn recipe_review(
     let body = serde_json::to_vec(
         &json!({"model":model,"messages":[{"role":"user","content":instruction}],"stream":false}),
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(noted("recipes", UNPREPARED))?;
     let mut aliases = RedactionMap::new();
     let protected =
         PrivacyShield::protect_request_json(&body, &mut aliases, &cfg.privacy_shield_policy())
             .map_err(|e| e.to_string())?;
     let wire = protected.data;
-    let value: Value = serde_json::from_slice(&wire).map_err(|e| e.to_string())?;
+    let value: Value = serde_json::from_slice(&wire).map_err(noted("recipes", UNPREPARED))?;
     let id = Uuid::new_v4();
     let preview = Preview {
         id,
         model: model.clone(),
         message: value["messages"][0]["content"]
             .as_str()
-            .ok_or("Cannot review this request.")?
+            .ok_or(UNPREPARED)?
             .into(),
         tor: cfg.firewall_snapshot.near_tor,
         require_signature: cfg.firewall_snapshot.near_require_signature,
@@ -205,11 +212,11 @@ pub async fn recipe_send(
     let helper = app
         .path()
         .resource_dir()
-        .map_err(|e| e.to_string())?
+        .map_err(noted("recipes", NO_HELPER))?
         .join("binaries")
         .join("cloak-near.exe");
     if !helper.is_file() {
-        return Err("The installed NEAR helper is unavailable.".into());
+        return Err(NO_HELPER.into());
     }
     let tor = if cfg.firewall_snapshot.near_tor {
         Some(
@@ -224,7 +231,10 @@ pub async fn recipe_send(
     let result = tokio::select! {
         biased;
         _ = review.revoked.changed() => return Err("Settings changed. The request stopped.".into()),
-        r = client.ask(&review.model, &key, &review.wire, tor.is_some(), cfg.proof_freshness.seconds(), false, cfg.firewall_snapshot.near_require_signature) => r.map_err(|e| e.failure.message)?
+        r = client.ask(&review.model, &key, &review.wire, tor.is_some(), cfg.proof_freshness.seconds(), false, cfg.firewall_snapshot.near_require_signature) => r.map_err(|e| {
+            note_failure("near", &e.failure);
+            e.failure.message
+        })?
     };
     if *review.revoked.borrow() || runtime.door_state.config() != cfg {
         return Err("Settings changed while drafting.".into());
@@ -264,11 +274,12 @@ pub async fn recipe_send(
 }
 
 fn shelf(dir: &Path) -> Result<Connection, String> {
-    let db = Connection::open(dir.join("recipes.sqlite3")).map_err(|e| e.to_string())?;
+    let db = Connection::open(dir.join("recipes.sqlite3"))
+        .map_err(noted("recipes", SHELF_UNREADABLE))?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS recipes(name TEXT PRIMARY KEY, document TEXT NOT NULL)",
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(noted("recipes", SHELF_UNREADABLE))?;
     Ok(db)
 }
 #[tauri::command]
@@ -276,10 +287,13 @@ pub fn recipe_list(runtime: State<'_, Arc<CloakRuntime>>) -> Result<Vec<Recipe>,
     let db = shelf(&runtime.data_dir)?;
     let mut rows = db
         .prepare("SELECT document FROM recipes ORDER BY name")
-        .map_err(|e| e.to_string())?;
+        .map_err(noted("recipes", SHELF_UNREADABLE))?;
     rows.query_map([], |row| row.get::<_, String>(0))
-        .map_err(|e| e.to_string())?
-        .map(|r| serde_json::from_str(&r.map_err(|e| e.to_string())?).map_err(|e| e.to_string()))
+        .map_err(noted("recipes", SHELF_UNREADABLE))?
+        .map(|r| {
+            serde_json::from_str(&r.map_err(noted("recipes", SHELF_UNREADABLE))?)
+                .map_err(noted("recipes", SHELF_UNREADABLE))
+        })
         .collect()
 }
 #[tauri::command]
@@ -289,13 +303,13 @@ pub fn recipe_save(runtime: State<'_, Arc<CloakRuntime>>, recipe: Recipe) -> Res
     if name == "renewal review" {
         return Err("Choose a name different from the built-in recipe.".into());
     }
-    let doc = serde_json::to_string(&recipe).map_err(|e| e.to_string())?;
+    let doc = serde_json::to_string(&recipe).map_err(noted("recipes", UNSAVED))?;
     let db = shelf(&runtime.data_dir)?;
     db.execute(
         "INSERT INTO recipes(name,document) VALUES(?1,?2) ON CONFLICT(name) DO NOTHING",
         params![name, doc],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(noted("recipes", UNSAVED))?;
     if load_recipe(&db, &name)? != recipe {
         return Err("A different recipe already uses that name.".into());
     }
@@ -307,10 +321,10 @@ fn load_recipe(db: &Connection, name: &str) -> Result<Recipe, String> {
             r.get(0)
         })
         .optional()
-        .map_err(|e| e.to_string())?
+        .map_err(noted("recipes", SHELF_UNREADABLE))?
         .ok_or("Select a saved recipe.")?;
     serde_json::from_str::<Recipe>(&doc)
-        .map_err(|e| e.to_string())?
+        .map_err(noted("recipes", SHELF_UNREADABLE))?
         .validated()
 }
 pub fn phrases(dir: &Path, name: &str) -> Result<Vec<String>, String> {
