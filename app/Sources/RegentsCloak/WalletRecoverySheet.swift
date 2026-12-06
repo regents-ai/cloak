@@ -24,6 +24,7 @@ struct WalletRecoverySheet: View {
     let veniceMode: VeniceMode
     var surplusMode: SurplusMode? = nil
     let arcMode: ArcMode
+    var onVaultSealed: (@MainActor (Data, [WalletRecoveryVault.WalletKind: String]) async -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var mode: Mode = .export
@@ -331,6 +332,10 @@ struct WalletRecoverySheet: View {
 
             do {
                 try WalletRecoveryVault.write(sealedData, to: dest)
+                if let onVaultSealed {
+                    let addresses = Dictionary(uniqueKeysWithValues: targets.map { ($0.kind, $0.address) })
+                    await onVaultSealed(sealedData, addresses)
+                }
                 passphrase = ""
                 confirmPassphrase = ""
                 successMessage = "Saved encrypted backup (\(targets.count) \(targets.count == 1 ? "wallet" : "wallets")) to \(dest.lastPathComponent), readable only by you."

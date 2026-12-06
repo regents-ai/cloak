@@ -57,6 +57,12 @@
 	<string>Cloak uses your microphone for Local Voice dictation strictly on this Mac. Audio never leaves this Mac.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Cloak transcribes speech strictly on-device using macOS offline speech recognition. Audio is never sent to Apple or any server.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Cloak advertises your Mac on your local Wi-Fi network so your paired Regents iPhone can connect with zero configuration.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_cloak-handoff._tcp</string>
+	</array>
 	<key>OSAScriptingDefinition</key>
 	<string>RegentsCloak.sdef</string>
 	<key>NSServices</key>

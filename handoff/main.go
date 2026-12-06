@@ -15,8 +15,17 @@ import (
 	"time"
 )
 
-// The synthetic qualification build overrides only this loopback port at link time.
+// The synthetic qualification build overrides only this port at link time.
 var listenPort = "17654"
+var listenHost = "0.0.0.0"
+
+func newServer(store *storage, desktop string) *server {
+	return &server{
+		service:   &service{store: store, desktop: desktop},
+		screens:   screenshotBroker{epoch: token()},
+		companion: companionBroker{epoch: token()},
+	}
+}
 
 func main() {
 	if len(os.Args) != 3 {
@@ -46,13 +55,17 @@ func main() {
 	if !validName(name) {
 		name = "Cloak"
 	}
-	ln, err := net.Listen("tcp4", "127.0.0.1:"+listenPort)
+	bindHost := listenHost
+	if override := strings.TrimSpace(os.Getenv("CLOAK_HANDOFF_BIND")); override == "127.0.0.1" || override == "0.0.0.0" {
+		bindHost = override
+	}
+	ln, err := net.Listen("tcp4", bindHost+":"+listenPort)
 	if err != nil {
 		fail("could not open local handoff port")
 		return
 	}
-	s := &server{service: &service{store: store, desktop: name}, screens: screenshotBroker{epoch: token()}}
-	httpd := &http.Server{Handler: s, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 12 * time.Second, WriteTimeout: 12 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
+	s := newServer(store, name)
+	httpd := &http.Server{Handler: s, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 12 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
 	go httpd.Serve(ln)
 	defer httpd.Close()
 	_ = out.Encode(struct{}{})

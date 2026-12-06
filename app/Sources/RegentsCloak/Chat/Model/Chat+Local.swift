@@ -201,6 +201,98 @@ extension Chat {
         answering[id]?.task.cancel()
     }
 
+    /// Answers a remote `POST /v1/chat/turn` request from the paired iPhone
+    /// strictly on Cloak Mac's local model, respecting `SecurityProfile` and
+    /// grounding only against explicitly shared & approved folders.
+    func answerRemotePhoneTurn(
+        _ request: CloakRemoteChatTurnRequest,
+        authorizedFolders: [PhoneScreenshotFolder]
+    ) async throws -> CloakRemoteChatTurnResponse {
+        if let reason = llamaBlock {
+            throw PhoneHandoff.Failure(reason.words)
+        }
+        let external = settings.externalLocalSelection
+        let builtInModel = answerDownload?.model
+        guard external != nil || builtInModel != nil else {
+            throw PhoneHandoff.Failure("Install or select a local model on this Mac first.")
+        }
+
+        let started = ContinuousClock.now
+        let scopedOptions = LocalContextOptions(approvedFolders: authorizedFolders.map(\.url.path))
+        let localContext = await LocalContextBuilder.build(
+            query: request.prompt,
+            options: scopedOptions,
+            attachments: [],
+            visionIncluded: false
+        )
+        let finalPrompt = LocalContextBuilder.inject(localContext, into: request.prompt)
+
+        var messages: [LocalMessage] = (request.history ?? []).map { msg in
+            msg.role == "assistant" ? .assistant(msg.text) : .user(msg.text)
+        }
+        messages.append(.user(finalPrompt))
+
+        let reasoningEffort = settings.localReasoningEffort
+        let modelName = activeModelName(for: .llama)
+        let answerText: String
+
+        if let external {
+            var payload: [String: Any] = [
+                "model": external.modelID,
+                "stream": false,
+                "reasoning_effort": reasoningEffort.rawValue,
+                "messages": messages.map { ["role": $0.role, "content": $0.content] },
+            ]
+            if let maxTokens = request.maxTokens {
+                payload["max_tokens"] = maxTokens
+            }
+            let body = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
+            let raw = try await LocalServerDiscovery.complete(
+                baseURL: external.baseURL,
+                modelID: external.modelID,
+                body: body
+            )
+            guard let root = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
+                  let choices = root["choices"] as? [[String: Any]],
+                  let msg = choices.first?["message"] as? [String: Any],
+                  let content = msg["content"] as? String,
+                  !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else {
+                throw PhoneHandoff.Failure("Local model server returned an empty response.")
+            }
+            answerText = content
+        } else if let model = builtInModel {
+            let reply = try await supervisor.answer(
+                messages,
+                with: model,
+                lora: activeUnfilteredLora,
+                reasoningEffort: reasoningEffort,
+                onStage: { _ in },
+                onPartial: { _ in }
+            )
+            answerText = reply.text
+        } else {
+            throw PhoneHandoff.Failure("No local model is available on this Mac.")
+        }
+
+        let elapsed = started.duration(to: .now)
+        let latencyMs = Int64(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+
+        return CloakRemoteChatTurnResponse(
+            turnID: request.turnID,
+            threadID: request.threadID,
+            answer: answerText,
+            model: modelName,
+            route: "cloak_mac_local",
+            securityProfile: settings.securityProfile,
+            groundedFolderNames: authorizedFolders.map(\.name),
+            latencyMs: max(0, latencyMs),
+            completedAt: iso.string(from: .now)
+        )
+    }
+
     /// A Local answer ended: kept with its turn, or why it has none.
     /// A conversation deleted meanwhile takes it with it.
     private func answered(_ turn: UUID, in id: UUID, _ result: Result<LocalAnswer, AnswerStop>, model: String) {

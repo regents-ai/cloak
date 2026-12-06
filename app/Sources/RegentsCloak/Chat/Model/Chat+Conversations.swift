@@ -78,6 +78,7 @@ extension Chat {
             self.unreadable = unreadable
             access = .open(store)
             phone.configure(folder: folder, key: key, settings: settings)
+            phone.attachCompanion(chat: self)
             let chooseModel = chooseModelWhenOpened
             chooseModelWhenOpened = false
             let shown = showWhenOpened.flatMap { id in self.conversations.first { $0.id == id } }

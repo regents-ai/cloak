@@ -56,6 +56,37 @@ public struct PhoneScreenshotFolder: Identifiable, Sendable {
         let folderID: String
         let shared: Bool
     }
+    private struct CompanionRequest: Decodable {
+        let ticket: String
+        let operation: String
+        let chatTurn: CloakRemoteChatTurnRequest?
+    }
+    private struct CompanionDelivery: Decodable {
+        let epoch: String
+        let shared: [String]
+        let request: CompanionRequest?
+    }
+    private struct CompanionResponsePayload: Encodable {
+        let code: Int
+        var body: Data?
+    }
+    private struct CompanionReply: Encodable {
+        let command = "companion-reply"
+        let id: String
+        let companionResponse: CompanionResponsePayload
+    }
+    private struct WalletSummaryPush: Encodable {
+        let command = "wallets-summary-set"
+        let walletSummary: CloakCompanionWalletsSummary
+    }
+    private struct ApprovalCreateCommand: Encodable {
+        let command = "approval-create"
+        let approval: CloakRemoteApprovalCreateInput
+    }
+    private struct GuardianSetCommand: Encodable {
+        let command = "vault-guardian-set"
+        let guardianBundle: CloakGuardianBundle
+    }
     private struct Search {
         let id: String
         let folderID: String
@@ -70,6 +101,9 @@ public struct PhoneScreenshotFolder: Identifiable, Sendable {
     private let pack: URL
     private let index = LocalMediaSearch.Index()
     private let folders: @MainActor () -> [PhoneScreenshotFolder]
+    public var walletSummaryProvider: (@MainActor () async -> CloakCompanionWalletsSummary?)?
+    public var remoteChatTurnHandler: (@MainActor (CloakRemoteChatTurnRequest, [PhoneScreenshotFolder]) async throws -> CloakRemoteChatTurnResponse)?
+    public var onCompanionWake: (@MainActor () -> Void)?
     private var epoch = ""
     private var search: Search?
     private var draining = false
@@ -93,6 +127,29 @@ public struct PhoneScreenshotFolder: Identifiable, Sendable {
         _ = try await command(Share(id: pair, folderID: id, shared: enabled))
     }
 
+    public func publishWalletSummary(_ summary: CloakCompanionWalletsSummary) async throws {
+        _ = try CloakCompanionRedactor.validatedSummaryData(summary)
+        _ = try await command(WalletSummaryPush(walletSummary: summary))
+    }
+
+    public func createApproval(_ input: CloakRemoteApprovalCreateInput) async throws -> CloakRemoteApprovalRequest {
+        let data = try await command(ApprovalCreateCommand(approval: input))
+        return try JSONDecoder().decode(CloakRemoteApprovalRequest.self, from: data)
+    }
+
+    public func cancelApproval(id: UUID) async throws {
+        _ = try await command(["command": "approval-cancel", "id": id.uuidString.lowercased()])
+    }
+
+    public func stageGuardianBundle(_ bundle: CloakGuardianBundle) async throws {
+        try CloakGuardianBuilder.verifyIntegrity(bundle)
+        _ = try await command(GuardianSetCommand(guardianBundle: bundle))
+    }
+
+    public func clearGuardianBundle() async throws {
+        _ = try await command(["command": "vault-guardian-clear"])
+    }
+
     private func drain() async {
         notified = true
         guard !draining else { return }
@@ -101,7 +158,8 @@ public struct PhoneScreenshotFolder: Identifiable, Sendable {
         do {
             while notified {
                 notified = false
-                let data = try await command(["command":"screens-next"])
+                onCompanionWake?()
+                let data = try await command(["command": "screens-next"])
                 let delivery = try JSONDecoder().decode(Delivery.self, from: data)
                 if epoch != delivery.epoch {
                     epoch = delivery.epoch
@@ -109,12 +167,56 @@ public struct PhoneScreenshotFolder: Identifiable, Sendable {
                     search = nil
                     index.clear()
                 }
-                guard let request = delivery.request else { continue }
-                let response = (try? await handle(request, shared: delivery.shared)) ?? Response(code: 500)
-                _ = try await command(Reply(id: request.ticket, response: response))
-                notified = true
+                if let request = delivery.request {
+                    let response = (try? await handle(request, shared: delivery.shared)) ?? Response(code: 500)
+                    _ = try await command(Reply(id: request.ticket, response: response))
+                    notified = true
+                }
+                let compData = try await command(["command": "companion-next"])
+                let compDelivery = try JSONDecoder().decode(CompanionDelivery.self, from: compData)
+                if let compReq = compDelivery.request {
+                    let compResp = await handleCompanion(compReq, shared: compDelivery.shared)
+                    _ = try await command(CompanionReply(id: compReq.ticket, companionResponse: compResp))
+                    notified = true
+                }
             }
         } catch { /* An interrupted helper drops its outstanding HTTP requests. */ }
+    }
+
+    private func handleCompanion(_ request: CompanionRequest, shared: [String]) async -> CompanionResponsePayload {
+        switch request.operation {
+        case "wallets-summary":
+            guard let summary = await walletSummaryProvider?(),
+                  let data = try? CloakCompanionRedactor.validatedSummaryData(summary)
+            else {
+                return CompanionResponsePayload(code: 503)
+            }
+            return CompanionResponsePayload(code: 200, body: data)
+        case "chat-turn":
+            guard let turn = request.chatTurn, let handler = remoteChatTurnHandler else {
+                return CompanionResponsePayload(code: 503)
+            }
+            let requestedIDs = turn.sharedFolderIDs ?? []
+            guard let authorizedFolders = CloakRemoteChatPolicy.authorizeFolders(
+                requestedIDs: requestedIDs,
+                sharedIDs: shared,
+                approvedFolders: folders()
+            ) else {
+                return CompanionResponsePayload(code: 403)
+            }
+            do {
+                let response = try await handler(turn, authorizedFolders)
+                let body = try JSONEncoder().encode(response)
+                return CompanionResponsePayload(code: 200, body: body)
+            } catch {
+                let msg = (error as? LocalizedError)?.errorDescription ?? "Cloak local model is unavailable."
+                let safeMsg = CloakCompanionRedactor.containsForbiddenLeak(msg) ? "Cloak local model is unavailable." : msg
+                let errBody = try? JSONSerialization.data(withJSONObject: ["error": safeMsg])
+                return CompanionResponsePayload(code: 503, body: errBody)
+            }
+        default:
+            return CompanionResponsePayload(code: 404)
+        }
     }
 
     private func handle(_ request: Request, shared: [String]) async throws -> Response {

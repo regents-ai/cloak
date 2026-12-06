@@ -52,6 +52,7 @@ func (s *server) disconnect() error {
 		return err
 	}
 	s.resetScreens()
+	s.resetCompanionLocked()
 	return nil
 }
 func (s *server) shareFolder(c command) (any, error) {

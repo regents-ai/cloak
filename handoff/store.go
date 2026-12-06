@@ -94,10 +94,12 @@ type device struct {
 }
 type disk struct {
 	Device            *device
-	ScreenshotFolders []string `json:",omitempty"`
+	ScreenshotFolders []string         `json:",omitempty"`
 	Inbox             []transfer
 	Outbox            []transfer
 	Seen              map[string]string
+	Approvals         []approvalRecord `json:",omitempty"`
+	GuardianBundle    *guardianBundle  `json:",omitempty"`
 }
 type storage struct {
 	path string

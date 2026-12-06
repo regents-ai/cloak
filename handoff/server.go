@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"rsc.io/qr"
 	"strings"
 	"sync"
@@ -15,8 +14,10 @@ import (
 
 type server struct {
 	*service
-	mu      sync.Mutex
-	screens screenshotBroker
+	mu        sync.Mutex
+	screens   screenshotBroker
+	companion companionBroker
+	clock     func() time.Time
 }
 
 func auth(r *http.Request, hash string) bool {
@@ -46,6 +47,23 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasPrefix(r.URL.Path, "/v1/screenshots/") {
 		s.serveScreenshots(w, r)
+		return
+	}
+	switch {
+	case r.URL.Path == "/v1/wallets/summary" || r.URL.Path == "/wallets/summary":
+		s.serveWalletsSummary(w, r)
+		return
+	case strings.HasPrefix(r.URL.Path, "/v1/approvals/"):
+		s.serveApprovals(w, r, strings.TrimPrefix(r.URL.Path, "/v1/approvals/"))
+		return
+	case strings.HasPrefix(r.URL.Path, "/approvals/"):
+		s.serveApprovals(w, r, strings.TrimPrefix(r.URL.Path, "/approvals/"))
+		return
+	case r.URL.Path == "/v1/vault/guardian-bundle" || r.URL.Path == "/vault/guardian-bundle":
+		s.serveGuardianBundle(w, r)
+		return
+	case r.URL.Path == "/v1/chat/turn" || r.URL.Path == "/chat/turn":
+		s.serveChatTurn(w, r)
 		return
 	}
 	// Read the bounded body before taking the mutex, so a slow sender can't stop
@@ -160,23 +178,32 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 type command struct {
-	Command  string          `json:"command"`
-	Server   string          `json:"server,omitempty"`
-	Key      string          `json:"key,omitempty"`
-	ID       string          `json:"id,omitempty"`
-	Transfer *transfer       `json:"transfer,omitempty"`
-	FolderID string          `json:"folderID,omitempty"`
-	Shared   bool            `json:"shared,omitempty"`
-	Response *screenResponse `json:"response,omitempty"`
+	Command           string               `json:"command"`
+	Server            string               `json:"server,omitempty"`
+	LAN               string               `json:"lan,omitempty"`
+	Bonjour           string               `json:"bonjour,omitempty"`
+	Fingerprint       string               `json:"fingerprint,omitempty"`
+	Key               string               `json:"key,omitempty"`
+	ID                string               `json:"id,omitempty"`
+	Transfer          *transfer            `json:"transfer,omitempty"`
+	FolderID          string               `json:"folderID,omitempty"`
+	Shared            bool                 `json:"shared,omitempty"`
+	Response          *screenResponse      `json:"response,omitempty"`
+	CompanionResponse *companionResponse   `json:"companionResponse,omitempty"`
+	WalletSummary     *walletSummary       `json:"walletSummary,omitempty"`
+	Approval          *approvalCreateInput `json:"approval,omitempty"`
+	GuardianBundle    *guardianBundle      `json:"guardianBundle,omitempty"`
 }
 type status struct {
-	SharedFolders []string   `json:"sharedFolders,omitempty"`
-	Name          string     `json:"name,omitempty"`
-	Pending       string     `json:"pending,omitempty"`
-	RequestID     string     `json:"requestID,omitempty"`
-	Inbox         []transfer `json:"inbox,omitempty"`
-	Outbox        int        `json:"outbox"`
-	Inviting      bool       `json:"inviting,omitempty"`
+	SharedFolders     []string         `json:"sharedFolders,omitempty"`
+	Name              string           `json:"name,omitempty"`
+	Pending           string           `json:"pending,omitempty"`
+	RequestID         string           `json:"requestID,omitempty"`
+	Inbox             []transfer       `json:"inbox,omitempty"`
+	Outbox            int              `json:"outbox"`
+	Inviting          bool             `json:"inviting,omitempty"`
+	Approvals         []approvalRecord `json:"approvals,omitempty"`
+	HasGuardianBundle bool             `json:"hasGuardianBundle,omitempty"`
 }
 
 func (s *server) control(c command) (any, error) {
@@ -185,30 +212,61 @@ func (s *server) control(c command) (any, error) {
 	db := s.store.data
 	switch c.Command {
 	case "invite":
-		if c.Server != "" {
-			origin, err := url.Parse(c.Server)
-			if err != nil || origin.Scheme != "https" || !strings.HasSuffix(strings.ToLower(origin.Hostname()), ".ts.net") ||
-				origin.User != nil || (origin.Path != "/" && origin.Path != "") || origin.RawQuery != "" || origin.Fragment != "" || len(c.Server) > 512 {
-				return nil, errors.New("enter the desktop’s HTTPS Tailscale address")
-			}
+		if c.Server != "" && !validTailscaleOrigin(c.Server) {
+			return nil, errors.New("enter the desktop’s HTTPS Tailscale address")
+		}
+		if c.LAN != "" && !validLANOrigin(c.LAN) {
+			return nil, errors.New("enter a local LAN address")
+		}
+		if c.Fingerprint != "" && !validFingerprint(c.Fingerprint) {
+			return nil, errors.New("invalid device fingerprint")
+		}
+		if c.Bonjour != "" && !validName(c.Bonjour) {
+			return nil, errors.New("invalid Bonjour service name")
 		}
 		inv, err := s.issue()
 		if err != nil {
 			return nil, err
 		}
-		result := map[string]string{"invite": inv}
+		result := map[string]string{
+			"invite":    inv,
+			"expiresAt": s.until.UTC().Format(time.RFC3339),
+		}
+		if c.LAN != "" {
+			result["lan"] = strings.TrimRight(c.LAN, "/")
+		}
 		if c.Server != "" {
-			address := url.URL{Scheme: "regentsmobile", Host: "cloak-pair", RawQuery: url.Values{"server": {c.Server}, "invite": {inv}}.Encode()}
-			code, err := qr.Encode(address.String(), qr.M)
+			result["server"] = strings.TrimRight(c.Server, "/")
+		}
+		if c.Bonjour != "" {
+			result["bonjour"] = c.Bonjour
+		}
+		if c.Fingerprint != "" {
+			result["fingerprint"] = c.Fingerprint
+		}
+		if c.Server != "" || c.LAN != "" {
+			pairingURL := buildPairingURL(inv, c.LAN, c.Server, c.Bonjour, s.desktop, c.Fingerprint)
+			code, err := qr.Encode(pairingURL, qr.M)
 			if err != nil {
 				return nil, err
 			}
-			result["url"] = address.String()
+			result["url"] = pairingURL
 			result["qrPNG"] = base64.StdEncoding.EncodeToString(code.PNG())
 		}
 		return result, nil
 	case "status":
-		st := status{SharedFolders: db.ScreenshotFolders, Inbox: db.Inbox, Outbox: len(db.Outbox), Inviting: s.inviteHash != "" && time.Now().Before(s.until)}
+		if s.sweepExpiredApprovalsLocked(s.nowTime()) {
+			_ = s.store.save(s.store.data)
+			db = s.store.data
+		}
+		st := status{
+			SharedFolders:     db.ScreenshotFolders,
+			Inbox:             db.Inbox,
+			Outbox:            len(db.Outbox),
+			Inviting:          s.inviteHash != "" && time.Now().Before(s.until),
+			Approvals:         db.Approvals,
+			HasGuardianBundle: db.GuardianBundle != nil,
+		}
 		if db.Device != nil {
 			st.Name = db.Device.Name
 			st.RequestID = db.Device.Hash
@@ -236,6 +294,36 @@ func (s *server) control(c command) (any, error) {
 	case "screens-reply":
 		s.finishScreen(c)
 		return struct{}{}, nil
+	case "companion-next":
+		return s.nextCompanionLocked(), nil
+	case "companion-reply":
+		s.finishCompanionLocked(c)
+		return struct{}{}, nil
+	case "wallets-summary-set":
+		clean, err := validateWalletSummary(c.WalletSummary)
+		if err != nil {
+			return nil, err
+		}
+		s.companion.walletCache = clean
+		return struct{}{}, nil
+	case "approval-create":
+		return s.createApprovalLocked(c.Approval)
+	case "approval-cancel":
+		return struct{}{}, s.cancelApprovalLocked(c.ID)
+	case "approval-list":
+		if s.sweepExpiredApprovalsLocked(s.nowTime()) {
+			_ = s.store.save(s.store.data)
+		}
+		return map[string]any{"approvals": s.store.data.Approvals}, nil
+	case "vault-guardian-set":
+		if _, err := validateGuardianBundle(c.GuardianBundle); err != nil {
+			return nil, err
+		}
+		db.GuardianBundle = c.GuardianBundle
+		return struct{}{}, s.store.save(db)
+	case "vault-guardian-clear":
+		db.GuardianBundle = nil
+		return struct{}{}, s.store.save(db)
 	case "ack":
 		db.Inbox = remove(db.Inbox, c.ID)
 	case "send":

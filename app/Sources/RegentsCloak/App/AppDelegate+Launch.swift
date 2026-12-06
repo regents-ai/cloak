@@ -28,6 +28,7 @@ extension AppDelegate {
             Task {
                 if let key = try? await Keychain.find() {
                     conversations.phone.configure(folder: chatFolder, key: key, settings: .standard)
+                    conversations.phone.attachCompanion(chat: conversations)
                 }
             }
         }
