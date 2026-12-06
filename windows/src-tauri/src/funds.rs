@@ -165,13 +165,77 @@ pub async fn accept_wallet_terms(
     Ok(snapshot)
 }
 
+#[cfg(any(windows, test))]
+const HELLO_FAILED: &str = "Windows Hello couldn't confirm it's you, so the key stays hidden. Try again.";
+
+/// What one Windows Hello answer (`UserConsentVerificationResult`) means for
+/// showing a private key: only Verified shows it.
+#[cfg(any(windows, test))]
+fn hello_answer(code: i32) -> Result<(), AppError> {
+    let words = match code {
+        0 => return Ok(()),
+        1 | 2 => {
+            "Windows Hello isn't set up on this PC. Add a PIN, fingerprint or face in Windows Settings under Accounts, then try again."
+        }
+        3 => "Windows Hello is turned off on this PC by its administrator, so the key can't be shown.",
+        4 => "Windows Hello is busy. Try again in a moment.",
+        5 => "Windows Hello couldn't confirm it's you after several tries. Try again later.",
+        6 => "Windows Hello was cancelled, so the key stays hidden.",
+        _ => HELLO_FAILED,
+    };
+    Err(AppError::Vault(words.to_string()))
+}
+
+/// Asks Windows Hello, over Cloak's main window, to confirm the person at
+/// this PC before a private key is read (`LAContext.evaluatePolicy` in the
+/// Mac's `ExportPrivateKeyButton`).
+#[cfg(windows)]
+async fn confirm_owner(app: &AppHandle) -> Result<(), AppError> {
+    use tauri::Manager;
+
+    let failed = || AppError::Vault(HELLO_FAILED.to_string());
+    let window = app.get_webview_window("main").ok_or_else(failed)?;
+    // The handle crosses to the blocking thread as a number: a raw pointer is not `Send`.
+    let hwnd = window.hwnd().map_err(|_| failed())?.0 as isize;
+    let code = tauri::async_runtime::spawn_blocking(move || -> windows::core::Result<i32> {
+        use windows::Security::Credentials::UI::{UserConsentVerificationResult, UserConsentVerifier};
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
+        use windows::core::{HSTRING, factory};
+        use windows_future::IAsyncOperation;
+
+        let interop = factory::<UserConsentVerifier, IUserConsentVerifierInterop>()?;
+        // SAFETY: `hwnd` is the live handle of Cloak's main window, which owns the prompt.
+        let answer: IAsyncOperation<UserConsentVerificationResult> = unsafe {
+            interop.RequestVerificationForWindowAsync(
+                HWND(hwnd as *mut core::ffi::c_void),
+                &HSTRING::from("Confirm it's you to show this wallet's private key."),
+            )
+        }?;
+        Ok(answer.get()?.0)
+    })
+    .await
+    .map_err(|_| failed())?
+    .map_err(|_| failed())?;
+    hello_answer(code)
+}
+
+/// Only Windows Hello may confirm the person before a key is shown.
+#[cfg(not(windows))]
+async fn confirm_owner(_app: &AppHandle) -> Result<(), AppError> {
+    Err(AppError::Vault(
+        "Showing a private key needs Windows Hello, which only Windows has.".to_string(),
+    ))
+}
+
 #[tauri::command]
 pub async fn reveal_wallet_private_key(
     wallet_id: Uuid,
+    app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<RevealedPrivateKeyDto, AppError> {
-    let cfg = runtime.door_state.config();
-    ensure_wallet_terms(&cfg)?;
+    ensure_wallet_terms(&runtime.door_state.config())?;
+    confirm_owner(&app).await?;
     let guard = runtime.credentials.lock().map_err(|_| AppError::StateLock)?;
     let Some((address, key_hex)) = guard.wallet_private_key_by_id(wallet_id) else {
         return Err(AppError::NotFound("Wallet not found.".to_string()));
@@ -612,6 +676,14 @@ mod tests {
 
         cfg.spend_policy.enabled = false;
         assert!(ensure_spend_networks(&cfg, &bridge).is_ok());
+    }
+
+    #[test]
+    fn only_a_verified_windows_hello_answer_shows_a_key() {
+        assert!(hello_answer(0).is_ok());
+        for refused in [1, 2, 3, 4, 5, 6, 7, -1] {
+            assert!(matches!(hello_answer(refused), Err(AppError::Vault(_))));
+        }
     }
 
     #[test]

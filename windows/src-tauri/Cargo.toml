@@ -38,7 +38,8 @@ tauri-plugin-single-instance = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
-windows = { version = "0.61.3", features = ["Media_Core", "Media_SpeechSynthesis", "Storage_Streams"] }
+windows = { version = "0.61.3", features = ["Media_Core", "Media_SpeechSynthesis", "Security_Credentials_UI", "Storage_Streams", "Win32_Foundation", "Win32_System_WinRT"] }
+windows-future = "0.2.1"
 
 [profile.release]
 panic = "abort"

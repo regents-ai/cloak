@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { AlertTriangle, Check, Copy, Eye, EyeOff, QrCode, RefreshCw } from "lucide-react";
 import {
   VAULT_WALLET_KIND_META,
@@ -121,6 +121,17 @@ export function WalletQrModal({
 // Row 71: Private Key Reveal & Export Modal (60s auto-clear clipboard)
 // ---------------------------------------------------------------------------
 
+/** The clipboard clear after a key is copied. It outlives the window, as the Mac's does. */
+let keyClear: number | null = null;
+
+function clearCopiedKeyLater(onAnnounce: (msg: string) => void) {
+  if (keyClear !== null) window.clearTimeout(keyClear);
+  keyClear = window.setTimeout(() => {
+    keyClear = null;
+    cloakIpc.clearClipboard().catch(() => onAnnounce("Couldn't clear the clipboard. Copy something else to replace the key."));
+  }, 60_000);
+}
+
 export function PrivateKeyRevealModal({
   wallet,
   onAnnounce,
@@ -133,30 +144,22 @@ export function PrivateKeyRevealModal({
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [clearCountdown, setClearCountdown] = useState<number | null>(null);
-  const timerRef = useRef<number | null>(null);
-
-  const stopTimer = () => {
-    if (timerRef.current !== null) {
-      window.clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-  };
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     setRevealedKey(null);
     setError(null);
-    setClearCountdown(null);
-    stopTimer();
-    return stopTimer;
+    setCopied(false);
   }, [wallet?.id]);
 
   const handleClose = () => {
     setRevealedKey(null);
     setError(null);
+    setCopied(false);
     onClose();
   };
 
+  // Windows Hello confirms the person before the key is read (`ExportPrivateKeyButton`).
   const handleReveal = async () => {
     if (!wallet) return;
     setBusy(true);
@@ -165,7 +168,7 @@ export function PrivateKeyRevealModal({
       const res = await cloakIpc.revealWalletPrivateKey(wallet.id);
       setRevealedKey(res.privateKeyHex);
     } catch (err) {
-      setError(String(err));
+      setError(fundsErrorText(err));
     } finally {
       setBusy(false);
     }
@@ -175,31 +178,18 @@ export function PrivateKeyRevealModal({
     if (!revealedKey) return;
     try {
       await navigator.clipboard.writeText(revealedKey);
-      onAnnounce("Private key copied — clipboard will clear in 60s");
-      stopTimer();
-      let left = 60;
-      setClearCountdown(left);
-      timerRef.current = window.setInterval(() => {
-        left -= 1;
-        if (left <= 0) {
-          stopTimer();
-          setClearCountdown(null);
-          void cloakIpc.clearClipboard().catch(() => {
-            void navigator.clipboard.writeText("").catch(() => undefined);
-          });
-        } else {
-          setClearCountdown(left);
-        }
-      }, 1000);
+      setCopied(true);
+      onAnnounce("Private key copied. The clipboard clears in 60 seconds.");
+      clearCopiedKeyLater(onAnnounce);
     } catch {
-      setError("Could not copy to clipboard.");
+      setError("Couldn't copy the key. Select it and copy it by hand.");
     }
   };
 
   return (
     <Modal
       open={wallet !== null}
-      title="Export Private Key"
+      title="Private Key"
       subtitle={wallet ? `${wallet.label} (${VAULT_WALLET_KIND_META[wallet.kind].label})` : undefined}
       onClose={handleClose}
       maxWidth="max-w-md"
@@ -227,7 +217,7 @@ export function PrivateKeyRevealModal({
               className="cloak-btn-danger inline-flex items-center gap-1.5"
             >
               <Eye aria-hidden="true" className="h-3.5 w-3.5" />
-              {busy ? "Unlocking…" : "Reveal Key"}
+              {busy ? "Confirming…" : "Reveal Key"}
             </button>
           </div>
         ) : (
@@ -238,15 +228,17 @@ export function PrivateKeyRevealModal({
             >
               <p className="font-mono-cloak select-all break-all text-[12px]">{revealedKey}</p>
             </div>
-            {clearCountdown !== null && (
-              <p className="text-[11.5px] tabular-nums" style={{ color: "var(--status-amber)" }}>
-                Clipboard auto-clears in {clearCountdown}s.
-              </p>
-            )}
+            <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+              A copied key is cleared from the clipboard after 60 seconds.
+            </p>
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => void handleCopy()} className="cloak-btn-secondary inline-flex items-center gap-1.5">
-                <Copy aria-hidden="true" className="h-3.5 w-3.5" />
-                Copy Key
+                {copied ? (
+                  <Check aria-hidden="true" className="h-3.5 w-3.5" style={{ color: "var(--status-green)" }} />
+                ) : (
+                  <Copy aria-hidden="true" className="h-3.5 w-3.5" />
+                )}
+                {copied ? "Copied" : "Copy Key"}
               </button>
               <button type="button" onClick={handleClose} className="cloak-btn-primary inline-flex items-center gap-1.5">
                 <EyeOff aria-hidden="true" className="h-3.5 w-3.5" />
@@ -256,11 +248,9 @@ export function PrivateKeyRevealModal({
           </div>
         )}
 
-        {error && (
-          <p role="alert" className="text-[12px]" style={{ color: "var(--status-red)" }}>
-            {error}
-          </p>
-        )}
+        <p role="alert" className="min-h-[36px] text-[12px]" style={{ color: "var(--status-red)" }}>
+          {error}
+        </p>
       </div>
     </Modal>
   );

@@ -2772,7 +2772,11 @@ class BrowserMockBackend {
   }
 
   revealWalletPrivateKey(walletId: string): RevealedPrivateKeyDto {
-    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
+    if (!this.state.walletTermsAccepted) throw new Error("Accept the wallet terms in Private Cloud first.");
+    // Stands in for the Windows Hello prompt.
+    if (!window.confirm("Windows Hello\n\nConfirm it's you to show this wallet's private key.")) {
+      throw new Error("Windows Hello was cancelled, so the key stays hidden.");
+    }
     const wallet = this.vaultWallets.find((w) => w.id === walletId);
     if (!wallet) throw new Error("Wallet not found.");
     return {
