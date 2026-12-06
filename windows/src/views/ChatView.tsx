@@ -1731,10 +1731,15 @@ export function ChatView({
       />
 
       <div className="@container flex min-w-0 flex-1 flex-col gap-4">
-        {/* Top Mode & Model Selector Bar */}
+        {/* Top Mode & Model Selector Bar: two rows that never wrap, so its height is the same for every provider and model. */}
         <header className="pb-1.5" style={{ borderBottom: "1px solid var(--border-hairline)" }}>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Chat execution route">
+          <div className="flex items-start gap-3">
+            {/* Room is kept under the routes for the thin scrollbar a narrow window shows, and around them for the focus ring. */}
+            <div
+              className="-mx-1 -mt-1 flex h-[42px] min-w-0 flex-1 items-start gap-1.5 overflow-x-auto overflow-y-hidden px-1 pt-1"
+              role="group"
+              aria-label="Chat execution route"
+            >
               {chatModes.map((m) => {
                 const selected = route === m.route;
                 const opensChat = chatStarted && !selected && !switchesInPlace(route, m.route);
@@ -1746,7 +1751,7 @@ export function ChatView({
                     aria-pressed={selected}
                     title={m.enabled && opensChat ? "Opens a new chat" : m.tooltip}
                     onClick={() => chooseRoute(m.route)}
-                    className="inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer transition-colors duration-150 disabled:opacity-45 disabled:cursor-not-allowed"
+                    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer transition-colors duration-150 disabled:opacity-45 disabled:cursor-not-allowed"
                     style={
                       selected
                         ? {
@@ -1784,47 +1789,7 @@ export function ChatView({
               })}
             </div>
 
-            <div className="flex items-center gap-2">
-              <Cpu aria-hidden="true" className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-muted)" }} />
-              <label htmlFor="chat-model-select" className="sr-only">
-                Active model
-              </label>
-              <select
-                ref={modelSelectRef}
-                id="chat-model-select"
-                value={activeChoice?.key ?? ""}
-                aria-describedby="chat-model-hint"
-                disabled={starting !== null}
-                onFocus={() => onModelsShown()}
-                onChange={(e) => void handleModelChange(e.target.value)}
-                className="cloak-input max-w-[260px] py-1 text-[12px]"
-              >
-                {picker.status !== null && (
-                  <option value="" disabled>
-                    {picker.status}
-                  </option>
-                )}
-                {unlistedChoice && <option value={unlistedChoice.key}>{unlistedChoice.label}</option>}
-                {picker.rows.map((c) => (
-                  <option key={c.key} value={c.key} title={c.detail}>
-                    {c.label}
-                  </option>
-                ))}
-                {picker.red.length > 0 && (
-                  <optgroup label="NEAR AI Red">
-                    {picker.red.map((c) => (
-                      <option key={c.key} value={c.key} title={c.detail}>
-                        {c.label}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-                {picker.note !== null && (
-                  <option value="" disabled>
-                    {picker.note}
-                  </option>
-                )}
-              </select>
+            <div className="flex shrink-0 items-center gap-2">
               {route === "near" && nearTraceTurns.length > 0 && (
                 <button
                   type="button"
@@ -1853,8 +1818,52 @@ export function ChatView({
               </button>
             </div>
           </div>
-          {/* One line kept for Suggestions and the model's price or the hint, so the transcript never moves. */}
-          <div className="mt-1 flex h-4 items-center gap-3">
+          {/* One line kept for the model, Suggestions and the model's price or the hint, so the transcript never moves. */}
+          <div className="flex items-center gap-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <Cpu aria-hidden="true" className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-muted)" }} />
+              <label htmlFor="chat-model-select" className="sr-only">
+                Active model
+              </label>
+              {/* One width for every model; a long name ends in an ellipsis and shows whole on hover. */}
+              <select
+                ref={modelSelectRef}
+                id="chat-model-select"
+                value={activeChoice?.key ?? ""}
+                aria-describedby="chat-model-hint"
+                title={activeChoice?.label}
+                disabled={starting !== null}
+                onFocus={() => onModelsShown()}
+                onChange={(e) => void handleModelChange(e.target.value)}
+                className="cloak-input w-[260px] min-w-0 truncate py-1 text-[12px]"
+              >
+                {picker.status !== null && (
+                  <option value="" disabled>
+                    {picker.status}
+                  </option>
+                )}
+                {unlistedChoice && <option value={unlistedChoice.key}>{unlistedChoice.label}</option>}
+                {picker.rows.map((c) => (
+                  <option key={c.key} value={c.key} title={c.detail}>
+                    {c.label}
+                  </option>
+                ))}
+                {picker.red.length > 0 && (
+                  <optgroup label="NEAR AI Red">
+                    {picker.red.map((c) => (
+                      <option key={c.key} value={c.key} title={c.detail}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {picker.note !== null && (
+                  <option value="" disabled>
+                    {picker.note}
+                  </option>
+                )}
+              </select>
+            </div>
             {state.securityProfile === "privateCloud" && (
               <button
                 type="button"
