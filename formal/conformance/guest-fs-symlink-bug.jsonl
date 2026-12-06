@@ -1,0 +1,4 @@
+{"state":{"stage":"ready","linkTarget":"none","wrapperMutated":false,"payDiskAccessed":false,"symlinkEscaped":false}}
+{"action":"CreateWorkspaceSymlink","state":{"stage":"symlinked","linkTarget":"paydisk","wrapperMutated":false,"payDiskAccessed":false,"symlinkEscaped":false}}
+{"action":"WriteViaWorkspaceSymlink","state":{"stage":"attempted","linkTarget":"paydisk","wrapperMutated":false,"payDiskAccessed":true,"symlinkEscaped":true}}
+{"action":"FinishOp","state":{"stage":"done","linkTarget":"paydisk","wrapperMutated":false,"payDiskAccessed":true,"symlinkEscaped":true}}

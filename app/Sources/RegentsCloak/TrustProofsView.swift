@@ -406,7 +406,10 @@ struct TrustProofsSheet: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     badgePill("\(FormalVerificationCatalog.stateMachines.count) TLA+ models (\(FormalVerificationCatalog.tlaConfigCount) checks)", tint: .teal)
-                    badgePill("\(FormalVerificationCatalog.z3EvaluatedCount) Z3 checks · \(FormalVerificationCatalog.z3UnsupportedCount) fs unsupported", tint: .blue)
+                    let z3Label = FormalVerificationCatalog.z3UnsupportedCount == 0
+                        ? "\(FormalVerificationCatalog.z3EvaluatedCount) Z3 checks"
+                        : "\(FormalVerificationCatalog.z3EvaluatedCount) Z3 checks · \(FormalVerificationCatalog.z3UnsupportedCount) fs unsupported"
+                    badgePill(z3Label, tint: .blue)
                     InfoButton(
                         "Formal Proofs",
                         note: "\(FormalVerificationCatalog.z3SummaryNote) \(FormalVerificationCatalog.scopeDisclaimer)"

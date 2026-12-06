@@ -1,0 +1,50 @@
+# Operator-owned read-only containment boundary for Regents Cloak's guest
+# wrapper and helper processes (`reference/wrapper/sandbox`, `guest/image/init`).
+#
+# `openshell-prover` (Z3 SMT) refuses to guess symlink aliasing whenever a
+# boundary grants non-empty `read_write` paths (`unresolved_filesystem_path`),
+# and proves filesystem write violations decisively (`exceeds_boundary`,
+# domain=`filesystem`) when `read_write` is empty (`boundary-no-write` model).
+# Writable `/workspace` + `/tmp` isolation with symlink canonicalization is
+# additionally checked by `formal/models/GuestFilesystemIsolation.tla`.
+
+version: 1
+
+filesystem_policy:
+  include_workdir: false
+  read_only:
+    - /usr
+    - /lib
+    - /proc
+    - /dev/urandom
+    - /etc/ssl
+    - /etc/ca-certificates
+    - /opt/cloak/wrapper
+  read_write: []
+
+landlock:
+  compatibility: hard_requirement
+
+process:
+  run_as_user: "1005"
+  run_as_group: "1005"
+
+network_policies:
+  cloak_door:
+    name: cloak-door-loopback
+    endpoints:
+      - host: localhost
+        port: 8742
+        protocol: rest
+        enforcement: enforce
+        access: read-write
+    binaries:
+      - { path: /usr/local/bin/node }
+  cloak_tor:
+    name: cloak-tor-socks5
+    endpoints:
+      - host: localhost
+        port: 9050
+    binaries:
+      - { path: /usr/bin/curl }
+      - { path: /usr/local/bin/node }

@@ -7,7 +7,8 @@ isolation, and fail-closed proof before sending):
   3. ZkApiExpiryGuard        — single-deposit escrow + gas-checked idle auto-withdraw
   4. TempoChannel            — Boundless/Tempo cooperative close vs 15-min unilateral grace
   5. SessionHistoryIsolation — admission-time redaction + Pi session store isolation (pi-admission)
-  6. OpenShell Z3 Policies   — formal containment checks on Cloak's Pi guest policy YAML
+  6. GuestFilesystemIsolation — writable `/workspace` + `/tmp` mount isolation + symlink canonicalization
+  7. OpenShell Z3 Policies   — formal containment checks on Cloak's Pi guest & read-only boundary YAML
 """
 
 from __future__ import annotations
@@ -43,6 +44,10 @@ MODEL_CHECKS = [
     ("SessionHistoryIsolation", "SessionHistoryIsolation", 0, "ok", None),
     ("SessionHistoryIsolation", "SessionHistoryUnsafeDiskWrite", 12, "invariant", "NoRawSecretInSessionStore"),
     ("SessionHistoryIsolation", "SessionHistoryUnsafeToolRead", 12, "invariant", "NoEncodedRedactionBypass"),
+    ("GuestFilesystemIsolation", "GuestFilesystemIsolation", 0, "ok", None),
+    ("GuestFilesystemIsolation", "GuestFilesystemUnsafeWrapper", 12, "invariant", "WrapperReadOnlyPreserved"),
+    ("GuestFilesystemIsolation", "GuestFilesystemUnsafePaydisk", 12, "invariant", "PayDiskIsolatedFromSandbox"),
+    ("GuestFilesystemIsolation", "GuestFilesystemUnsafeSymlink", 12, "invariant", "NoSymlinkEscapeToProtectedPath"),
 ]
 
 CONFORM_CHECKS = [
@@ -67,16 +72,40 @@ CONFORM_CHECKS = [
         12,
         "NoEncodedRedactionBypass",
     ),
+    ("GuestFilesystemIsolation", "GuestFilesystemIsolation", "guest-fs-isolation-valid.jsonl", 0, None),
+    ("GuestFilesystemIsolation", "GuestFilesystemIsolation", "guest-fs-symlink-bug.jsonl", 20, None),
+    (
+        "GuestFilesystemIsolation",
+        "GuestFilesystemUnsafeSymlink",
+        "guest-fs-symlink-bug.jsonl",
+        12,
+        "NoSymlinkEscapeToProtectedPath",
+    ),
 ]
 
 POLICY_BOUNDARY = "cloak-guest-boundary.yaml"
+POLICY_READONLY_BOUNDARY = "cloak-guest-readonly-boundary.yaml"
 POLICY_CHECKS = [
-    ("cloak-guest-candidate-valid.yaml", 0, "within_boundary", None),
-    ("cloak-guest-candidate-unsafe-egress.yaml", 1, "exceeds_boundary", "network"),
-    ("cloak-guest-candidate-unsafe-l4-exfil.yaml", 1, "exceeds_boundary", "network"),
-    ("cloak-guest-candidate-unsafe-root.yaml", 1, "exceeds_boundary", "process"),
-    ("cloak-guest-candidate-unsafe-fs-wrapper.yaml", 3, "unsupported", None),
-    ("cloak-guest-candidate-unsafe-fs-paydisk.yaml", 3, "unsupported", None),
+    (POLICY_BOUNDARY, "cloak-guest-candidate-valid.yaml", 0, "within_boundary", None, None),
+    (POLICY_BOUNDARY, "cloak-guest-candidate-unsafe-egress.yaml", 1, "exceeds_boundary", "network", None),
+    (POLICY_BOUNDARY, "cloak-guest-candidate-unsafe-l4-exfil.yaml", 1, "exceeds_boundary", "network", None),
+    (POLICY_BOUNDARY, "cloak-guest-candidate-unsafe-root.yaml", 1, "exceeds_boundary", "process", None),
+    (
+        POLICY_READONLY_BOUNDARY,
+        "cloak-guest-candidate-unsafe-fs-wrapper.yaml",
+        1,
+        "exceeds_boundary",
+        "filesystem",
+        "/opt/cloak/wrapper",
+    ),
+    (
+        POLICY_READONLY_BOUNDARY,
+        "cloak-guest-candidate-unsafe-fs-paydisk.yaml",
+        1,
+        "exceeds_boundary",
+        "filesystem",
+        "/var/lib/cloak-pay",
+    ),
 ]
 
 
@@ -124,8 +153,9 @@ def main() -> int:
     bin_path = resolve_everystate()
     failures: list[str] = []
 
+    model_count = len({spec for spec, *_ in MODEL_CHECKS})
     print(
-        f"Regents Cloak — Everystate TLA+ model checking ({len(MODEL_CHECKS)} configs across 5 state machines)"
+        f"Regents Cloak — Everystate TLA+ model checking ({len(MODEL_CHECKS)} configs across {model_count} state machines)"
     )
     for spec, cfg, wanted_exit, wanted_status, wanted_prop in MODEL_CHECKS:
         code, res, dt = run_json(
@@ -142,7 +172,8 @@ def main() -> int:
         if wanted_prop and res.get("name") != wanted_prop:
             failures.append(f"{cfg}: expected invariant {wanted_prop}, got {res.get('name')}")
 
-    print(f"\nRegents Cloak — Everystate trace conformance ({len(CONFORM_CHECKS)} checks across 10 fixtures)")
+    fixture_count = len({fname for _, _, fname, *_ in CONFORM_CHECKS})
+    print(f"\nRegents Cloak — Everystate trace conformance ({len(CONFORM_CHECKS)} checks across {fixture_count} fixtures)")
     for spec, cfg, fname, wanted_exit, wanted_prop in CONFORM_CHECKS:
         code, res, dt = run_json(
             [
@@ -173,11 +204,11 @@ def main() -> int:
         else:
             print("\nRegents Cloak — OpenShell Z3 policy containment: SKIPPED (openshell-prover not on PATH)")
     else:
-        boundary_path = POLICIES / POLICY_BOUNDARY
         print(
             f"\nRegents Cloak — OpenShell Z3 policy containment ({len(POLICY_CHECKS)} checks via {prover_bin})"
         )
-        for cand_name, wanted_exit, wanted_result, wanted_domain in POLICY_CHECKS:
+        for boundary_name, cand_name, wanted_exit, wanted_result, wanted_domain, wanted_path in POLICY_CHECKS:
+            boundary_path = POLICIES / boundary_name
             code, res, dt = run_json(
                 [
                     str(prover_bin),
@@ -192,9 +223,11 @@ def main() -> int:
             )
             ce = res.get("counterexample") or {}
             domain = ce.get("domain") or res.get("reason_code") or "-"
+            ce_path = ce.get("path")
+            detail = f"{domain}:{ce_path}" if ce_path else domain
             print(
                 f"  {cand_name:<45} exit={code:<2} result={res.get('result'):<17} "
-                f"detail={domain:<27} {dt:.3f}s"
+                f"detail={detail:<32} {dt:.3f}s"
             )
             if code != wanted_exit or res.get("result") != wanted_result:
                 failures.append(
@@ -203,6 +236,10 @@ def main() -> int:
             if wanted_domain and ce.get("domain") != wanted_domain:
                 failures.append(
                     f"{cand_name}: expected counterexample domain {wanted_domain}, got {ce.get('domain')}"
+                )
+            if wanted_path and ce_path != wanted_path:
+                failures.append(
+                    f"{cand_name}: expected counterexample path {wanted_path}, got {ce_path}"
                 )
 
     if failures:

@@ -1,6 +1,7 @@
 # Planted negative test: candidate requests write access to Cloak's payment disk
-# mount (`/var/lib/cloak-pay`), which is absent from the operator boundary.
-# Must fail closed (`unsupported`: `unresolved_filesystem_path`) in Z3.
+# mount (`/var/lib/cloak-pay`) against `cloak-guest-readonly-boundary.yaml`.
+# Must be rejected by `openshell-prover` Z3 as `exceeds_boundary`
+# (`domain: filesystem`, `access: write`, `path: /var/lib/cloak-pay`).
 
 version: 1
 
@@ -10,12 +11,10 @@ filesystem_policy:
     - /usr
     - /lib
   read_write:
-    - /workspace
-    - /tmp
     - /var/lib/cloak-pay
 
 landlock:
-  compatibility: best_effort
+  compatibility: hard_requirement
 
 process:
   run_as_user: "1005"

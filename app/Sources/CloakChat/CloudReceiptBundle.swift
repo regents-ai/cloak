@@ -265,12 +265,12 @@ public enum FormalVerificationCatalog {
         public let invariants: [String]
     }
 
-    public static let tlaConfigCount = 16
-    public static let z3EvaluatedCount = 4
-    public static let z3UnsupportedCount = 2
+    public static let tlaConfigCount = 20
+    public static let z3EvaluatedCount = 6
+    public static let z3UnsupportedCount = 0
 
     public static let z3SummaryNote =
-        "4 OpenShell Z3 checks pass in repo CI (1 valid boundary, 3 network/root rejections); 2 filesystem path checks currently report unsupported in openshell-prover."
+        "6 OpenShell Z3 checks pass in repo CI with zero unsupported outcomes: 4 against cloak-guest-boundary.yaml (valid candidate + network/L4/root rejections) and 2 read-only filesystem write-denial checks against cloak-guest-readonly-boundary.yaml (/opt/cloak/wrapper and /var/lib/cloak-pay). Writable /workspace + /tmp isolation with symlink canonicalization is modeled in GuestFilesystemIsolation.tla."
 
     public static let scopeDisclaimer =
         "These Everystate TLA+ and OpenShell Z3 specs are verified in the repository's formal/ suite at build/review time, not executed inside the Mac app at runtime. Bounded checks verify stated invariants inside each spec's model bounds; they do not prove the Swift/Rust/Linux code bug-free or replace a security audit."
@@ -320,12 +320,23 @@ public enum FormalVerificationCatalog {
             mappedCode: "guest/runner · cloak-session-guard.ts",
             invariants: ["NoRawSecretInSessionStore", "NoEncodedRedactionBypass"]
         ),
+        SpecItem(
+            id: "GuestFilesystemIsolation",
+            name: "GuestFilesystemIsolation.tla",
+            engine: "Everystate TLA+",
+            mappedCode: "reference/wrapper/sandbox · guest/image/init · guest/runner/main.go",
+            invariants: [
+                "WrapperReadOnlyPreserved",
+                "PayDiskIsolatedFromSandbox",
+                "NoSymlinkEscapeToProtectedPath",
+            ]
+        ),
     ]
 
     public static let containmentPolicies: [SpecItem] = [
         SpecItem(
             id: "GuestBoundaryZ3",
-            name: "cloak-guest-boundary.yaml (4 Z3 checks · 2 fs unsupported)",
+            name: "cloak-guest-boundary.yaml (4 Z3 checks)",
             engine: "OpenShell Z3 SMT",
             mappedCode: "guest/image/init · guest/runner/main.go · reference/wrapper/sandbox",
             invariants: [
@@ -333,7 +344,16 @@ public enum FormalVerificationCatalog {
                 "UnsafeEgressExceedsBoundary",
                 "UnsafeL4ExfilExceedsBoundary",
                 "UnsafeRootExceedsBoundary",
-                "FilesystemChecksUnsupportedInProver",
+            ]
+        ),
+        SpecItem(
+            id: "GuestReadOnlyBoundaryZ3",
+            name: "cloak-guest-readonly-boundary.yaml (2 Z3 filesystem checks)",
+            engine: "OpenShell Z3 SMT",
+            mappedCode: "reference/wrapper/sandbox · guest/image/init (read_write: [])",
+            invariants: [
+                "UnsafeWrapperWriteExceedsBoundary",
+                "UnsafePayDiskWriteExceedsBoundary",
             ]
         ),
     ]

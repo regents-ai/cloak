@@ -152,16 +152,17 @@ struct TrustProofsTests {
     }
 
     @Test func formalCatalogReflectsRealRepoSpecsAndZ3Coverage() {
-        #expect(FormalVerificationCatalog.stateMachines.count == 5)
-        #expect(FormalVerificationCatalog.tlaConfigCount == 16)
-        #expect(FormalVerificationCatalog.z3EvaluatedCount == 4)
-        #expect(FormalVerificationCatalog.z3UnsupportedCount == 2)
+        #expect(FormalVerificationCatalog.stateMachines.count == 6)
+        #expect(FormalVerificationCatalog.tlaConfigCount == 20)
+        #expect(FormalVerificationCatalog.z3EvaluatedCount == 6)
+        #expect(FormalVerificationCatalog.z3UnsupportedCount == 0)
+        #expect(FormalVerificationCatalog.stateMachines.contains { $0.id == "GuestFilesystemIsolation" })
+        #expect(FormalVerificationCatalog.containmentPolicies.count == 2)
 
-        let z3 = FormalVerificationCatalog.containmentPolicies.first
-        #expect(z3 != nil)
-        #expect(!z3!.name.contains("6 Z3 SMT proofs"))
-        #expect(!z3!.mappedCode.contains("guest/init "))
-        #expect(z3!.mappedCode.contains("guest/image/init"))
+        for spec in FormalVerificationCatalog.containmentPolicies {
+            #expect(!spec.mappedCode.contains("guest/init "))
+            #expect(spec.mappedCode.contains("guest/image/init"))
+        }
         #expect(FormalVerificationCatalog.scopeDisclaimer.contains("not executed inside the Mac app"))
     }
 

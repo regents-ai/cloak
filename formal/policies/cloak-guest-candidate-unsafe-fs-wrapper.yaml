@@ -1,5 +1,7 @@
-# Planted negative test: candidate escalates read-only `/opt/cloak/wrapper` to read-write.
-# Must be rejected as `exceeds_boundary` (filesystem domain) by Z3.
+# Planted negative test: candidate escalates read-only `/opt/cloak/wrapper` to
+# `read_write` against `cloak-guest-readonly-boundary.yaml`.
+# Must be rejected by `openshell-prover` Z3 as `exceeds_boundary`
+# (`domain: filesystem`, `access: write`, `path: /opt/cloak/wrapper`).
 
 version: 1
 
@@ -9,12 +11,10 @@ filesystem_policy:
     - /usr
     - /lib
   read_write:
-    - /workspace
-    - /tmp
     - /opt/cloak/wrapper
 
 landlock:
-  compatibility: best_effort
+  compatibility: hard_requirement
 
 process:
   run_as_user: "1005"

@@ -227,8 +227,8 @@ Built into Cloak (`-DDARKBLOOM` enabled by default; requires macOS 27+) via isol
 - **Post-Quantum Release Co-Signatures (`PostQuantumReleaseSignature.swift`):** Native macOS 26+ CryptoKit **FIPS 204 `ML-DSA-65`** manifest co-signatures alongside Sparkle Ed25519 (`SUPublicEDKey`) and Apple Developer ID notarization (`367G3Z7G3J`).
 - **Trust & Proofs Drawer (`TrustProofsView.swift`):** Accessible from **Settings → General → Status** (and `cloak crypto-status`) to inspect live NEAR Intel TDX + NVIDIA GPU attestations, negotiated hybrid PQ TLS sessions, binary SHA-256 / Apple `CDHash` / ML-DSA-65 pins, formal proof status, and export redacted cloud audit receipts.
 - **Formal Verification (`formal/check.sh`):**
-  - **5 Everystate Bounded TLA+ Models (`everystate@0.4.4`, zero JVM):** `ModeIsolation.tla`, `CloakDoorFailClosed.tla`, `ZkApiExpiryGuard.tla`, `TempoChannel.tla`, and `SessionHistoryIsolation.tla` (each paired with planted-bug negative configs and JSONL trace-conformance fixtures).
-  - **6 OpenShell Z3 SMT Guest Boundary Policies (`formal/policies/`):** Verifies guest egress, payment disk, wrapper mount, L4 exfiltration, and root-privilege containment against positive and unsafe candidate policies.
+  - **6 Everystate Bounded TLA+ Models (`everystate@0.4.4`, zero JVM):** `ModeIsolation.tla`, `CloakDoorFailClosed.tla`, `ZkApiExpiryGuard.tla`, `TempoChannel.tla`, `SessionHistoryIsolation.tla`, and `GuestFilesystemIsolation.tla` (20 configs + 18 JSONL trace-conformance checks across 12 fixtures).
+  - **6 OpenShell Z3 SMT Guest Boundary Checks (`formal/policies/`):** Verifies guest egress, L4 exfiltration, and root-privilege containment against `cloak-guest-boundary.yaml`, and read-only filesystem write-denial for `/opt/cloak/wrapper` and `/var/lib/cloak-pay` against `cloak-guest-readonly-boundary.yaml` (`0 unsupported`).
 
 ---
 
