@@ -10,6 +10,7 @@ enum UnifiedBalanceBuilder {
         settings: AppSettings,
         wallet: Wallet,
         veniceMode: VeniceMode,
+        surplusMode: SurplusMode? = nil,
         arcMode: ArcMode,
         payer: Payer,
         nearMode: NearMode
@@ -29,6 +30,10 @@ enum UnifiedBalanceBuilder {
         let veniceAccountDIEM = keyAccount?.diem.map { UnifiedBalanceSummary.microUSD(fromDecimal: $0) }
         let veniceAccountUSD = keyAccount?.usd.map { UnifiedBalanceSummary.microUSD(fromDecimal: $0) }
         let veniceAccountBundled = keyAccount?.bundledCredits.map { UnifiedBalanceSummary.microUSD(fromDecimal: $0) }
+        let surplusCredit: UInt64 = settings.surplusPays == .key
+            ? UnifiedBalanceSummary.microUSD(fromDecimal: surplusMode?.keyAccount?.usd)
+            : 0
+        let surplusWallet = surplusMode?.funds?.units ?? 0
 
         let arcTotal: UInt64 = {
             guard let st = arcMode.status else { return 0 }
@@ -56,6 +61,10 @@ enum UnifiedBalanceBuilder {
             veniceAccountAccessPermitted: keyAccount?.canSpend,
             veniceAccountExpired: keyAccount?.isExpired() ?? false,
             veniceAccountCheckFailed: keyAccount == nil && veniceMode.keyAccountStop != nil,
+            surplusCreditMicroUSD: surplusCredit,
+            surplusWalletMicroUSD: surplusWallet,
+            surplusKeySaved: surplusMode?.hasKey == true,
+            surplusUsesKey: settings.surplusPays == .key,
             arcBridgeMicroUSD: arcTotal,
             nearKeySaved: nearMode.hasKey == true,
             nearKeyRejected: nearMode.keyVerification == .rejected,

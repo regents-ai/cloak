@@ -152,7 +152,16 @@ extension Chat {
         return switch mode {
         case .llama, .v: nil
         case .near: "NEAR"
-        case .token: (!isAgentThread && usesVenice(for: conversation)) ? "Venice" : "Boundless"
+        case .token:
+            if isAgentThread {
+                "Boundless"
+            } else if usesVenice(for: conversation) {
+                "Venice"
+            } else if usesSurplus(for: conversation) {
+                "Surplus"
+            } else {
+                "Boundless"
+            }
         }
     }
 
@@ -181,6 +190,21 @@ extension Chat {
                     return Self.shortModelName(pinnedID)
                 }
                 if let choice = veniceMode.effectiveChoice {
+                    return choice.name
+                }
+                return "Auto"
+            }
+            if !isAgentThread && usesSurplus(for: conversation) {
+                if let pinnedID = conversation?.surplus?.model {
+                    if let live = surplusMode.models?.first(where: { $0.id == pinnedID }) {
+                        return live.name
+                    }
+                    if settings.surplusModel?.id == pinnedID, let savedName = settings.surplusModel?.name {
+                        return savedName
+                    }
+                    return Self.shortModelName(pinnedID)
+                }
+                if let choice = surplusMode.effectiveChoice {
                     return choice.name
                 }
                 return "Auto"
@@ -220,6 +244,18 @@ extension Chat {
                     return "\(choice.name) (\(choice.id))"
                 }
                 return "Auto (first available private model once Cloak starts)"
+            }
+            if activeProviderName(for: mode, conversation: conversation) == "Surplus" {
+                if let pinnedID = conversation?.surplus?.model {
+                    if let live = surplusMode.models?.first(where: { $0.id == pinnedID }) {
+                        return "\(live.name) (\(live.id))"
+                    }
+                    return pinnedID
+                }
+                if let choice = surplusMode.effectiveChoice {
+                    return "\(choice.name) (\(choice.id))"
+                }
+                return Surplus.defaultModelID
             }
             return wallet.model
         case .v:

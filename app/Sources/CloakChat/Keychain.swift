@@ -56,6 +56,9 @@ public struct ProviderKeychain: Sendable {
     /// Venice's optional Inference Only API key.
     public static let venice = ProviderKeychain(
         service: KeychainStore.service("sh.regents.cloak.venice"), account: "venice", label: "Regents Cloak Venice key")
+    /// Surplus Intelligence's optional buyer API key (`inf_...`).
+    public static let surplus = ProviderKeychain(
+        service: KeychainStore.service("sh.regents.cloak.surplus"), account: "surplus", label: "Regents Cloak Surplus key")
 
     private var item: [String: Any] {
         [

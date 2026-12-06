@@ -52,6 +52,14 @@ final class AppSettings {
         case veniceModel
         case veniceAllTiers
         case venicePays
+        case surplusModel
+        case surplusPays
+        case surplusPrivacyLevel
+        case surplusRequireZDR
+        case surplusTrustedOnly
+        case surplusRouteObjective
+        case surplusMaxTurnMicroUSD
+        case surplusPreferExactUsage
         case localShareMacInfo
         case localUseMemory
         case localSyncHermesMemory
@@ -269,6 +277,8 @@ final class AppSettings {
             return profile.allowsNear ? nil : profile.refusalMessage(for: "NEAR AI")
         case .venice:
             return profile.allowsTokenInference ? nil : profile.refusalMessage(for: "Venice")
+        case .surplus:
+            return profile.allowsTokenInference ? nil : profile.refusalMessage(for: "Surplus")
         case .tempo:
             return profile.allowsTokenInference ? nil : profile.refusalMessage(for: "Boundless")
         }
@@ -910,6 +920,135 @@ final class AppSettings {
         }
     }
 
+    // MARK: - Surplus Intelligence
+
+    var surplusModel: SurplusChoice? {
+        get {
+            access(keyPath: \.surplusModel)
+            return defaults.data(forKey: Key.surplusModel.rawValue).flatMap { try? JSONDecoder().decode(SurplusChoice.self, from: $0) }
+        }
+        set {
+            withMutation(keyPath: \.surplusModel) {
+                defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: Key.surplusModel.rawValue)
+            }
+        }
+    }
+
+    var surplusPays: SurplusChat.Pays {
+        get {
+            access(keyPath: \.surplusPays)
+            return defaults.string(forKey: Key.surplusPays.rawValue).flatMap(SurplusChat.Pays.init) ?? .wallet
+        }
+        set {
+            withMutation(keyPath: \.surplusPays) {
+                defaults.set(newValue.rawValue, forKey: Key.surplusPays.rawValue)
+            }
+        }
+    }
+
+    var surplusPrivacyLevel: SurplusPrivacyLevel {
+        get {
+            access(keyPath: \.surplusPrivacyLevel)
+            return defaults.string(forKey: Key.surplusPrivacyLevel.rawValue).flatMap(SurplusPrivacyLevel.init) ?? .default
+        }
+        set {
+            withMutation(keyPath: \.surplusPrivacyLevel) {
+                defaults.set(newValue.rawValue, forKey: Key.surplusPrivacyLevel.rawValue)
+            }
+        }
+    }
+
+    var surplusRequireZDR: Bool {
+        get {
+            access(keyPath: \.surplusRequireZDR)
+            return defaults.bool(forKey: Key.surplusRequireZDR.rawValue)
+        }
+        set {
+            withMutation(keyPath: \.surplusRequireZDR) {
+                defaults.set(newValue, forKey: Key.surplusRequireZDR.rawValue)
+            }
+        }
+    }
+
+    var surplusTrustedOnly: Bool {
+        get {
+            access(keyPath: \.surplusTrustedOnly)
+            guard defaults.object(forKey: Key.surplusTrustedOnly.rawValue) != nil else { return true }
+            return defaults.bool(forKey: Key.surplusTrustedOnly.rawValue)
+        }
+        set {
+            withMutation(keyPath: \.surplusTrustedOnly) {
+                defaults.set(newValue, forKey: Key.surplusTrustedOnly.rawValue)
+            }
+        }
+    }
+
+    var surplusRouteObjective: SurplusRouteObjective {
+        get {
+            access(keyPath: \.surplusRouteObjective)
+            return defaults.string(forKey: Key.surplusRouteObjective.rawValue).flatMap(SurplusRouteObjective.init) ?? .price
+        }
+        set {
+            withMutation(keyPath: \.surplusRouteObjective) {
+                defaults.set(newValue.rawValue, forKey: Key.surplusRouteObjective.rawValue)
+            }
+        }
+    }
+
+    /// Maximum single-turn x402 Base USDC ceiling Cloak will sign for Surplus (default $0.25).
+    var surplusMaxTurnMicroUSD: UInt64 {
+        get {
+            access(keyPath: \.surplusMaxTurnMicroUSD)
+            let raw = defaults.object(forKey: Key.surplusMaxTurnMicroUSD.rawValue) as? NSNumber
+            let val = raw?.uint64Value ?? SurplusWallet.defaultMaxTurnMicroUSD
+            return max(10_000, min(val, 25_000_000))
+        }
+        set {
+            withMutation(keyPath: \.surplusMaxTurnMicroUSD) {
+                let clamped = max(10_000, min(newValue, 25_000_000))
+                defaults.set(NSNumber(value: clamped), forKey: Key.surplusMaxTurnMicroUSD.rawValue)
+            }
+        }
+    }
+
+    /// When true and the Surplus Base USDC wallet has an active on-chain Permit2
+    /// allowance, Cloak prefers x402 v2 `upto` exact-usage billing (falling back
+    /// cleanly to gasless EIP-3009 `exact` whenever allowance is zero or lower than a quote).
+    var surplusPreferExactUsage: Bool {
+        get {
+            access(keyPath: \.surplusPreferExactUsage)
+            guard defaults.object(forKey: Key.surplusPreferExactUsage.rawValue) != nil else { return true }
+            return defaults.bool(forKey: Key.surplusPreferExactUsage.rawValue)
+        }
+        set {
+            withMutation(keyPath: \.surplusPreferExactUsage) {
+                defaults.set(newValue, forKey: Key.surplusPreferExactUsage.rawValue)
+            }
+        }
+    }
+
+    /// Persisted guard for an ambiguously submitted Surplus x402 EIP-3009 payment.
+    /// Kept outside `Key.allCases` so Restore Defaults never clears an active nonce guard.
+    private static let surplusUncertainPaymentKey = "surplusUncertainPayment"
+
+    var surplusUncertainPayment: SurplusPaymentGuard? {
+        get {
+            access(keyPath: \.surplusUncertainPayment)
+            return defaults.data(forKey: Self.surplusUncertainPaymentKey).flatMap {
+                try? JSONDecoder().decode(SurplusPaymentGuard.self, from: $0)
+            }
+        }
+        set {
+            withMutation(keyPath: \.surplusUncertainPayment) {
+                if let newValue, let data = try? JSONEncoder().encode(newValue) {
+                    defaults.set(data, forKey: Self.surplusUncertainPaymentKey)
+                } else {
+                    defaults.removeObject(forKey: Self.surplusUncertainPaymentKey)
+                }
+            }
+        }
+    }
+
     // MARK: - Local Access (strictly opt-in, Local Mode only)
 
     /// Shares basic non-identifying Mac info (date/time, chip, RAM, macOS version,
@@ -1164,11 +1303,13 @@ final class AppSettings {
             doorPayment = .near
         case .venice where securityProfile.allowsTokenInference:
             doorPayment = .venice
+        case .surplus where securityProfile.allowsTokenInference:
+            doorPayment = .surplus
         case .boundless where securityProfile.allowsTokenInference:
             doorPayment = .tempo
         case .zkapi where securityProfile.allowsZkAPI:
             doorPayment = .zkapi
-        case .keepCurrent, .near, .venice, .boundless, .zkapi:
+        case .keepCurrent, .near, .venice, .surplus, .boundless, .zkapi:
             break
         }
     }
@@ -1722,6 +1863,12 @@ final class AppSettings {
             case .unfilteredLocal: withMutation(keyPath: \.unfilteredLocal, remove)
             case .autoWithdrawBeforeExpiry: withMutation(keyPath: \.autoWithdrawBeforeExpiry, remove)
             case .veniceAllTiers: withMutation(keyPath: \.veniceAllTiers, remove)
+            case .surplusPrivacyLevel: withMutation(keyPath: \.surplusPrivacyLevel, remove)
+            case .surplusRequireZDR: withMutation(keyPath: \.surplusRequireZDR, remove)
+            case .surplusTrustedOnly: withMutation(keyPath: \.surplusTrustedOnly, remove)
+            case .surplusRouteObjective: withMutation(keyPath: \.surplusRouteObjective, remove)
+            case .surplusMaxTurnMicroUSD: withMutation(keyPath: \.surplusMaxTurnMicroUSD, remove)
+            case .surplusPreferExactUsage: withMutation(keyPath: \.surplusPreferExactUsage, remove)
             case .localShareMacInfo: withMutation(keyPath: \.localShareMacInfo, remove)
             case .localUseMemory: withMutation(keyPath: \.localUseMemory, remove)
             case .localSyncHermesMemory: withMutation(keyPath: \.localSyncHermesMemory, remove)
@@ -1768,6 +1915,7 @@ final class AppSettings {
             case .doorPaused: withMutation(keyPath: \.doorPaused, remove)
             case .notifyWhenReady: withMutation(keyPath: \.notifyWhenReady, remove)
             case .projectProfiles, .vModel, .depositExpires, .payProvider, .veniceModel, .venicePays,
+                .surplusModel, .surplusPays,
                 .walletTermsVersion, .walletTermsAcceptedAt, .lastChatMode, .betterModelOfferClosed,
                 .quickBarOffered, .pinnedChats, .lastChat, .releaseNotesSeen: break
             }
@@ -1780,6 +1928,7 @@ enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
     case local
     case near
     case venice
+    case surplus
     case tempo
     case zkapi
 
@@ -1788,7 +1937,7 @@ enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
     var payment: Payment {
         switch self {
         case .local, .near, .zkapi: .zkapi
-        case .venice, .tempo: .tempo
+        case .venice, .surplus, .tempo: .tempo
         }
     }
 
@@ -1797,6 +1946,7 @@ enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
         case .local: .local
         case .near: .near
         case .venice: .venice
+        case .surplus: .surplus
         case .tempo: .tempo
         case .zkapi: .zkapi
         }
@@ -1807,6 +1957,7 @@ enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
         case .local: "Local · Free"
         case .near: "NEAR AI"
         case .venice: "Venice · Base USDC / Key"
+        case .surplus: "Surplus · Base USDC x402 / Key"
         case .tempo: "Boundless · Tempo USDC.e"
         case .zkapi: "Anon Inference · Unlinkable ETH"
         }
@@ -1817,6 +1968,7 @@ enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
         case .local: "Local"
         case .near: "NEAR AI"
         case .venice: "Venice"
+        case .surplus: "Surplus"
         case .tempo: "Boundless"
         case .zkapi: "Anon Inference"
         }
@@ -1827,7 +1979,7 @@ enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
         case .local: true
         case .zkapi: profile.allowsZkAPI
         case .near: profile.allowsNear
-        case .venice, .tempo: profile.allowsTokenInference
+        case .venice, .surplus, .tempo: profile.allowsTokenInference
         }
     }
 }
@@ -1835,6 +1987,7 @@ enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
 /// Providers available under Private Cloud (Decision N5.1b).
 enum PayProvider: String, CaseIterable, Identifiable {
     case venice
+    case surplus
     case boundless
 
     var id: Self { self }
@@ -1842,6 +1995,7 @@ enum PayProvider: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .venice: "Venice (Base USDC)"
+        case .surplus: "Surplus (Base USDC / Key)"
         case .boundless: "Boundless (Tempo USDC.e)"
         }
     }
@@ -1849,9 +2003,16 @@ enum PayProvider: String, CaseIterable, Identifiable {
     var shortTitle: String {
         switch self {
         case .venice: "Venice"
+        case .surplus: "Surplus"
         case .boundless: "Boundless"
         }
     }
+}
+
+/// The selected Surplus model saved in defaults.
+struct SurplusChoice: Codable, Equatable, Sendable {
+    let id: String
+    let name: String
 }
 
 /// The selected Venice model saved in defaults.

@@ -90,6 +90,16 @@ public enum VeniceWalletKeychain {
     @concurrent public static func store(key: Data, address: String) async throws(Keychain.Failure) { try await storage.store(key: key, address: address) }
 }
 
+/// Dedicated Surplus Intelligence Base USDC wallet Keychain storage (isolated from Venice & Tempo
+/// so on-chain x402 payments cannot be correlated across inference providers).
+public enum SurplusWalletKeychain {
+    static let storage = EVMWalletKeychain(serviceName: "sh.regents.cloak.surplus-wallet", label: "Regents Cloak Surplus wallet")
+    static var service: String { storage.service }
+    @concurrent public static func address() async throws(Keychain.Failure) -> String? { try await storage.address() }
+    public static func key() throws(Keychain.Failure) -> Data { try storage.key() }
+    @concurrent public static func store(key: Data, address: String) async throws(Keychain.Failure) { try await storage.store(key: key, address: address) }
+}
+
 /// Dedicated Arc Mainnet (`chainID: 5042`) & Circle wallet Keychain storage (isolated from Tempo/Base/zkAPI).
 public enum ArcWalletKeychain {
     static let storage = EVMWalletKeychain(serviceName: "sh.regents.cloak.arc-wallet", label: "Regents Cloak Arc wallet")
@@ -624,6 +634,37 @@ public enum Remote {
         return funds.balance
     }
 
+    /// Reads Base USDC balance, Base USDC Permit2 allowance, and native Base ETH gas
+    /// readiness for Surplus x402 `upto` exact-usage billing (`surplus_permit2_status`).
+    public static func surplusPermit2Status(address: String, exchange: Exchange) async throws(RemoteStop) -> SurplusPermit2Status {
+        try await run(exchange, keep: { _ in }) { ["op": "surplus_permit2_status", "address": address] }
+    }
+
+    /// Broadcasts an explicit bounded `BASE_USDC.approve(PERMIT2, amount)` on Base Mainnet
+    /// (`surplus_permit2_approve`). Pass `Amount(units: 0)` to revoke Permit2 allowance.
+    public static func surplusPermit2Approve(
+        amount: Amount,
+        key: @escaping Key,
+        exchange: Exchange
+    ) async throws(RemoteStop) -> SurplusPermit2ApprovalResult {
+        try await run(exchange, keep: { _ in }) {
+            ["op": "surplus_permit2_approve", "key": try hexKey(key), "amount": String(amount.units)]
+        }
+    }
+
+    /// Signs a Permit2 `PermitWitnessTransferFrom` EIP-712 authorization strictly pinned
+    /// to Base Mainnet USDC and `x402UptoPermit2Proxy` (`surplus_permit2_typed`).
+    public static func surplusPermit2Typed(
+        _ typed: Data,
+        key: @escaping Key,
+        exchange: Exchange
+    ) async throws(RemoteStop) -> String {
+        let signed: Signed = try await run(exchange, keep: { _ in }) {
+            ["op": "surplus_permit2_typed", "key": try hexKey(key), "typed": String(decoding: typed, as: UTF8.self)]
+        }
+        return signed.signature
+    }
+
     /// The wallet's signer for Venice: each signature is made in the guest
     /// with `key`, read as each request is built.
     public static func veniceSigner(address: String, key: @escaping Key, exchange: @escaping Exchange) -> VeniceSigner {
@@ -703,6 +744,78 @@ public enum Remote {
                 // This task was cancelled first.
                 forward.cancel()
                 throw VeniceUnreachable(sent: false)
+            }
+        }
+    }
+
+    /// Carries Surplus Intelligence requests through the guest's sender (`surplus`),
+    /// each through Tor as `identity` (or direct HTTPS when `surplusDirect` is supplied),
+    /// streaming headers and chunks back as they arrive.
+    public static func surplusTransport(
+        identity: String, stream: @escaping @Sendable (Data) async throws -> AsyncThrowingStream<Sender.Piece, any Error>
+    ) -> SurplusTransport {
+        { request throws(SurplusUnreachable) in
+            let line: Data
+            do {
+                line = try JSONSerialization.data(
+                    withJSONObject: [
+                        "op": "surplus", "identity": identity, "method": request.method, "url": request.url.absoluteString,
+                        "headers": request.headers, "body": request.body.map { String(decoding: $0, as: UTF8.self) } ?? NSNull(),
+                    ] as [String: Any], options: .withoutEscapingSlashes)
+            } catch {
+                throw SurplusUnreachable(sent: false)
+            }
+            let pieces: AsyncThrowingStream<Sender.Piece, any Error>
+            do {
+                pieces = try await stream(line)
+            } catch {
+                throw SurplusUnreachable(sent: false)
+            }
+            let (heads, head) = AsyncStream.makeStream(of: Result<(Int, [String: String]), SurplusUnreachable>.self)
+            let (body, feed) = AsyncThrowingStream.makeStream(of: Data.self, throwing: (any Error).self)
+            let forward = Task {
+                var headed = false
+                do {
+                    for try await piece in pieces {
+                        switch piece {
+                        case .head(let status, let headers):
+                            headed = true
+                            head.yield(.success((status, headers)))
+                            head.finish()
+                        case .body(let bytes):
+                            feed.yield(bytes)
+                        case .end(let answer):
+                            let ended = try? JSONDecoder().decode(Ended.self, from: answer)
+                            guard headed else {
+                                head.yield(.failure(SurplusUnreachable(sent: ended?.stop?.code != RemoteStop.Code.torDown.rawValue)))
+                                head.finish()
+                                return
+                            }
+                            if ended?.ok != nil { feed.finish() } else { feed.finish(throwing: SurplusUnreachable(sent: true)) }
+                            return
+                        }
+                    }
+                    throw Sender.Failure(description: "the stream ended without an answer")
+                } catch {
+                    let failure = error as? Sender.Failure
+                    let beforeSend = !headed && (failure?.description.contains("before its turn") == true
+                        || failure?.description.contains("before the request") == true
+                        || failure?.description.contains("gave no turn") == true)
+                    head.yield(.failure(SurplusUnreachable(sent: !beforeSend)))
+                    head.finish()
+                    feed.finish(throwing: SurplusUnreachable(sent: true))
+                }
+            }
+            feed.onTermination = { _ in forward.cancel() }
+            var first = heads.makeAsyncIterator()
+            switch await first.next() {
+            case .success(let (status, headers))?:
+                return SurplusResponse(status: status, headers: headers, body: body)
+            case .failure(let unreachable)?:
+                throw unreachable
+            case nil:
+                forward.cancel()
+                throw SurplusUnreachable(sent: false)
             }
         }
     }

@@ -9,15 +9,20 @@ struct ChatProviderModelPicker: View {
     let showLlamaSettings: () -> Void
     @State private var showingModels = false
     @State private var serverModels: [DiscoveredLocalModel]?
+    @State private var surplusSearch = ""
 
     private var usesVenice: Bool {
         chat.activeProviderName(for: kind, conversation: chat.selected) == "Venice"
     }
 
+    private var usesSurplus: Bool {
+        chat.activeProviderName(for: kind, conversation: chat.selected) == "Surplus"
+    }
+
     private var providerName: String {
         switch kind {
         case .near: "NEAR"
-        case .token: usesVenice ? "Venice" : "Boundless"
+        case .token: usesVenice ? "Venice" : (usesSurplus ? "Surplus" : "Boundless")
         case .v: Chat.Kind.v.name
         case .llama: chat.settings.externalLocalSelection?.serverName ?? "This Mac"
         }
@@ -43,17 +48,28 @@ struct ChatProviderModelPicker: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                if kind == .v || (kind == .token && !usesVenice) {
+                if kind == .v || (kind == .token && !usesVenice && !usesSurplus) {
                     Text("This also sets the default model for future \(providerName) messages.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+                if kind == .token && usesSurplus {
+                    TextField("Filter 500+ Surplus models…", text: $surplusSearch)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 4) {
                         switch kind {
                         case .near: nearModels
                         case .token:
-                            if usesVenice { veniceModels } else { boundlessModels }
+                            if usesVenice {
+                                veniceModels
+                            } else if usesSurplus {
+                                surplusModels
+                            } else {
+                                boundlessModels
+                            }
                         case .v: zkAPIModels
                         case .llama:
                             if let server = chat.settings.externalLocalSelection {
@@ -109,6 +125,36 @@ struct ChatProviderModelPicker: View {
         ForEach(models) { model in
             row(model.name, detail: "\(model.tier.name) · \(price(model.input, model.output))", selected: model.id == selected) {
                 chat.settings.veniceModel = VeniceChoice(id: model.id, name: model.name, tier: model.tier)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var surplusModels: some View {
+        let query = surplusSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let all = chat.surplusMode.offered
+        let filtered: [SurplusModel] = if query.isEmpty {
+            Array(all.prefix(80))
+        } else {
+            Array(all.filter {
+                $0.id.lowercased().contains(query)
+                    || $0.name.lowercased().contains(query)
+                    || $0.provider.lowercased().contains(query)
+            }.prefix(80))
+        }
+        let selected = chat.selected?.surplus?.model ?? chat.surplusMode.effectiveChoice?.id
+        if all.isEmpty {
+            status(chat.surplusMode.listStop?.message ?? "Surplus models will appear when Cloak can reach Surplus Intelligence.")
+        } else if filtered.isEmpty {
+            status("No Surplus models match “\(surplusSearch)”.")
+        }
+        ForEach(filtered) { model in
+            let discount = model.bestDiscountPct.map { pct in
+                pct >= 1 ? "-\(Int(pct.rounded()))% · " : ""
+            } ?? ""
+            let detail = "\(discount)\(model.provider) · \(price(model.inputPerMillion, model.outputPerMillion))"
+            row(model.name, detail: detail, selected: model.id == selected) {
+                chat.settings.surplusModel = SurplusChoice(id: model.id, name: model.name)
             }
         }
     }
@@ -209,6 +255,8 @@ struct ChatProviderModelPicker: View {
         case .token:
             if usesVenice {
                 if chat.veniceMode.models == nil { await chat.veniceMode.refreshModels() }
+            } else if usesSurplus {
+                if chat.surplusMode.models == nil { await chat.surplusMode.refreshModels() }
             } else if chat.wallet.look == nil {
                 await chat.wallet.refresh()
             }

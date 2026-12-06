@@ -680,6 +680,19 @@ public final class Supervisor {
         Sender.stream(try await directSender.connect(), request: request)
     }
 
+    /// One Surplus Intelligence request through the guest's sender while Running
+    /// (`Sender.stream`, Tor SOCKS5 isolated per conversation).
+    public func surplus(_ request: Data) async throws -> AsyncThrowingStream<Sender.Piece, any Error> {
+        guard case .running = phase, let guest = stack.guest else { throw Sender.Failure(description: "Cloak is not running") }
+        return Sender.stream(try await guest.connect(to: Sender.port), request: request)
+    }
+
+    /// One Surplus Intelligence request through the pinned host `cloak-sender` helper
+    /// over direct HTTPS (no Tor, no Linux VM) when Private Cloud's Tor toggle is off.
+    public func surplusDirect(_ request: Data) async throws -> AsyncThrowingStream<Sender.Piece, any Error> {
+        Sender.stream(try await directSender.connect(), request: request)
+    }
+
     /// One exchange with the guest's payer while Running (`Pay.exchange`):
     /// the payer's frames as they come, the answer last. Ending the stream
     /// first closes the exchange's connection, which the payer takes as its

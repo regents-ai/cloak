@@ -46,6 +46,7 @@ struct PrivateCloudPane: View {
     @Bindable var settings: AppSettings
     @Bindable var wallet: Wallet
     let veniceMode: VeniceMode
+    let surplusMode: SurplusMode
     let payer: Payer
     let nearMode: NearMode
     let supervisor: Supervisor
@@ -240,6 +241,29 @@ struct PrivateCloudPane: View {
                                 }
                             }
 
+                        case .surplus:
+                            PrivateCloudBrandHeader(spec: .surplus, showFunds: showFunds)
+                            if !settings.walletTermsAccepted {
+                                Section {
+                                    walletTermsPrompt
+                                }
+                            } else {
+                                if !tokenReady {
+                                    Section {
+                                        StartRow(supervisor: supervisor, download: download, showDetails: showStatus)
+                                    }
+                                }
+                                SurplusFundsSections(surplus: surplusMode, settings: settings, running: tokenReady)
+                                Section {
+                                    DisclosureGroup(
+                                        "Connection · \(settings.tokenTor ? "Tor" : "Direct")",
+                                        isExpanded: $showProviderAdvanced
+                                    ) {
+                                        tokenTorToggle
+                                    }
+                                }
+                            }
+
                         case .venice:
                             PrivateCloudBrandHeader(spec: .venice, showFunds: showFunds)
                             if !settings.walletTermsAccepted {
@@ -330,7 +354,7 @@ struct PrivateCloudPane: View {
                 Text("Route through Tor")
                 Text(
                     settings.tokenTor
-                        ? "Hides your IP from Boundless and Venice. Slower, and Cloak must be running."
+                        ? "Hides your IP from Boundless, Venice, and Surplus. Slower, and Cloak must be running."
                         : "Faster, but the provider sees your IP."
                 )
                 .font(.caption)
@@ -372,6 +396,11 @@ struct PrivateCloudPane: View {
         case .near:
             nearMode.traces.refresh()
             Task { await nearMode.refreshModels() }
+        case .surplus:
+            guard settings.walletTermsAccepted else { return }
+            if tokenReady {
+                Task { await surplusMode.refresh() }
+            }
         case .venice:
             guard settings.walletTermsAccepted else { return }
             if tokenReady {

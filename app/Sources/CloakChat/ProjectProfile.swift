@@ -9,6 +9,7 @@ public struct ProjectProfile: Codable, Equatable, Hashable, Identifiable, Sendab
         case local
         case near
         case venice
+        case surplus
         case boundless
         case zkapi
 
@@ -20,6 +21,7 @@ public struct ProjectProfile: Codable, Equatable, Hashable, Identifiable, Sendab
             case .local: "Local ($0 · on this Mac)"
             case .near: "NEAR AI"
             case .venice: "Venice (Base USDC)"
+            case .surplus: "Surplus (Base USDC / Key)"
             case .boundless: "Boundless (Tempo USDC.e)"
             case .zkapi: "Anon Inference"
             }
@@ -31,6 +33,7 @@ public struct ProjectProfile: Codable, Equatable, Hashable, Identifiable, Sendab
             case .local: "Local ($0)"
             case .near: "NEAR AI"
             case .venice: "Venice"
+            case .surplus: "Surplus"
             case .boundless: "Boundless"
             case .zkapi: "Anon Inference"
             }

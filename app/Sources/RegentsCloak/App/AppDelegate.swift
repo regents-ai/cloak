@@ -155,7 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             #if DARKBLOOM
             return SettingsView.window(
                 .standard, prompt: prompt, supervisor: supervisor, door: door, updates: updates, near: nearMode,
-                wallet: chat.wallet, veniceMode: chat.veniceMode, arcMode: chat.arcMode, payer: chat.payer,
+                wallet: chat.wallet, veniceMode: chat.veniceMode, surplusMode: chat.surplusMode, arcMode: chat.arcMode, payer: chat.payer,
                 download: download, downloads: downloads, adapterDownloads: adapterDownloads,
                 darkbloom: self.darkbloomMode,
                 openDoor: { self.turnDoor() }, showChat: { self.showChat() }, showFunds: { self.showFunds() }, showTour: { self.showTour() },
@@ -163,7 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             #else
             return SettingsView.window(
                 .standard, prompt: prompt, supervisor: supervisor, door: door, updates: updates, near: nearMode,
-                wallet: chat.wallet, veniceMode: chat.veniceMode, arcMode: chat.arcMode, payer: chat.payer,
+                wallet: chat.wallet, veniceMode: chat.veniceMode, surplusMode: chat.surplusMode, arcMode: chat.arcMode, payer: chat.payer,
                 download: download, downloads: downloads, adapterDownloads: adapterDownloads,
                 openDoor: { self.turnDoor() }, showChat: { self.showChat() }, showFunds: { self.showFunds() }, showTour: { self.showTour() },
                 selection: settingsSelection)
@@ -524,6 +524,103 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     else { return nil }
                     return choice.id
                 },
+                surplusModels: {
+                    let (useTor, identity) = await MainActor.run {
+                        (AppSettings.standard.tokenTor, Chat.newIdentity())
+                    }
+                    let transport = Remote.surplusTransport(identity: identity) {
+                        if useTor {
+                            try await supervisor.surplus($0)
+                        } else {
+                            try await supervisor.surplusDirect($0)
+                        }
+                    }
+                    let models = try await Surplus.models(transport: transport)
+                    let items: [[String: Any]] = models.map { model in
+                        [
+                            "id": model.id,
+                            "object": "model",
+                            "owned_by": "surplus-intelligence",
+                            "pricing": ["input": model.inputPerMillion, "output": model.outputPerMillion],
+                        ]
+                    }
+                    let payload: [String: Any] = ["object": "list", "data": items]
+                    return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
+                },
+                surplusComplete: { body, identity in
+                    let (useTor, pays, privacyLevel, requireZDR, trustedOnly, objective, capMicro, preferExactUsage, cachedAllowance) = await MainActor.run {
+                        let s = AppSettings.standard
+                        return (
+                            s.tokenTor,
+                            s.surplusPays,
+                            s.surplusPrivacyLevel,
+                            s.surplusRequireZDR,
+                            s.surplusTrustedOnly,
+                            s.surplusRouteObjective,
+                            s.surplusMaxTurnMicroUSD,
+                            s.surplusPreferExactUsage,
+                            self.madeChat?.surplusMode.permit2Allowance?.units ?? 0
+                        )
+                    }
+                    let exchange: Exchange = { request, keep in
+                        if useTor {
+                            try await supervisor.exchange(request: request, keep: keep)
+                        } else {
+                            try await supervisor.exchangeDirect(request: request, keep: keep)
+                        }
+                    }
+                    let transport = Remote.surplusTransport(identity: identity) {
+                        if useTor {
+                            try await supervisor.surplus($0)
+                        } else {
+                            try await supervisor.surplusDirect($0)
+                        }
+                    }
+                    let auth: SurplusAuth
+                    var allowanceMicro = cachedAllowance
+                    switch pays {
+                    case .key:
+                        auth = .key(try ProviderKeychain.surplus.key())
+                    case .wallet:
+                        guard let address = try await SurplusWalletKeychain.address() else {
+                            throw LocalServerDiscovery.DiscoveryError.unreachable("Create and fund your Surplus Base USDC wallet in Settings → Cloud → Surplus first.")
+                        }
+                        if preferExactUsage, allowanceMicro == 0,
+                           let status = try? await Remote.surplusPermit2Status(address: address, exchange: exchange) {
+                            allowanceMicro = status.permit2Allowance.units
+                        }
+                        auth = .wallet(
+                            Remote.veniceSigner(address: address, key: { try SurplusWalletKeychain.key() }, exchange: exchange),
+                            permit2Typed: { typed in
+                                try await Remote.surplusPermit2Typed(typed, key: { try SurplusWalletKeychain.key() }, exchange: exchange)
+                            }
+                        )
+                    }
+                    let catalog = try? await Surplus.providers(transport: transport)
+                    let chatConfig = SurplusChat(
+                        model: Surplus.defaultModelID,
+                        pays: pays,
+                        privacyLevel: privacyLevel,
+                        requireZDR: requireZDR,
+                        trustedOnly: trustedOnly,
+                        routeObjective: objective
+                    )
+                    let result = try await Surplus(auth: auth, transport: transport).complete(
+                        body: body,
+                        chat: chatConfig,
+                        providers: catalog,
+                        maxTurnCapMicroUSD: capMicro,
+                        preferPermit2Upto: preferExactUsage && allowanceMicro > 0,
+                        permit2AllowanceMicroUSD: allowanceMicro
+                    )
+                    return result.data
+                },
+                preferredSurplusModel: {
+                    guard let data = UserDefaults.standard.data(forKey: AppSettings.Key.surplusModel.rawValue),
+                        let choice = try? JSONDecoder().decode(SurplusChoice.self, from: data)
+                    else { return Surplus.defaultModelID }
+                    return choice.id
+                },
                 preferredModel: { payment in
                     switch payment {
                     case .zkapi:
@@ -555,6 +652,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             : "Direct HTTPS · hardware-attested NEAR enclave · \(Near.encryptionLabel)"
                     case .venice:
                         return tokenTor ? "Tor · Venice AI" : "Direct HTTPS · Venice AI"
+                    case .surplus:
+                        return tokenTor ? "Tor · Surplus Intelligence" : "Direct HTTPS · Surplus Intelligence"
                     case .tempo:
                         let base = tokenTor ? "Tor · Boundless (Tempo USDC.e)" : "Direct HTTPS · Boundless (Tempo USDC.e)"
                         return AppSettings.boundlessAttribution(in: defaults) ? "\(base) · User-Agent: Cloak" : base
@@ -570,7 +669,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let preset = UserDefaults.standard.string(forKey: AppSettings.Key.smartPrivatePreset.rawValue)
                         .flatMap(SmartPrivatePreset.init(rawValue:)) ?? .coding
                     let availability = PrivateCloudAvailability(
-                        nearReady: true, veniceReady: true, boundlessReady: true, zkapiReady: true)
+                        nearReady: true, veniceReady: true, surplusReady: true, boundlessReady: true, zkapiReady: true)
                     let plan = SmartPrivateRouter.plan(
                         preset: preset,
                         availability: availability,
@@ -580,6 +679,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         let mapped: Door.MacRoute = switch rail {
                         case .near: .near
                         case .venice: .venice
+                        case .surplus: .surplus
                         case .boundless: .tempo
                         case .zkapi: .zkapi
                         }
@@ -590,6 +690,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let rail: PrivateCloudRail? = switch route {
                     case .near: .near
                     case .venice: .venice
+                    case .surplus: .surplus
                     case .tempo: .boundless
                     case .zkapi: .zkapi
                     case .local: nil

@@ -272,6 +272,18 @@ public struct CloudUsageReceipt: Codable, Sendable, Equatable {
             note: detail)
     }
 
+    public static func unresolvedSurplus(reason: String? = nil) -> CloudUsageReceipt {
+        let detail = reason.map { "Interrupted before completion (\($0)) — exact Surplus charge is unknown." }
+            ?? "Interrupted before completion — exact Surplus charge is unknown."
+        return CloudUsageReceipt(
+            fundingKind: .walletPayment,
+            costSource: .unknown,
+            status: .unresolved,
+            computeValueMicroUSD: nil,
+            railLabel: "Surplus · Base USDC x402 / Key",
+            note: detail)
+    }
+
     /// Normalizes a completed NEAR AI Cloud (API key, Confidential TEE) turn from
     /// token counts and model pricing. Always marked `.accountCredit` (no wallet transfer).
     public static func forNearCompletion(
@@ -722,13 +734,16 @@ public struct SentCloudReceipt: Codable, Identifiable, Sendable, Equatable {
     public var nearSignature: NearResponseSignature?
     /// Normalized credit/usage consumption attached once a reply finishes or stops mid-stream.
     public var usage: CloudUsageReceipt?
+    /// Route, privacy-level, cost/savings, and x402 settlement metadata returned by Surplus Intelligence.
+    public var surplusReceipt: SurplusTurnReceipt?
 
     public init(
         from prepared: PreparedCloudRequest,
         sentAt: Date = .now,
         restoredPlaceholderCount: Int = 0,
         nearSignature: NearResponseSignature? = nil,
-        usage: CloudUsageReceipt? = nil
+        usage: CloudUsageReceipt? = nil,
+        surplusReceipt: SurplusTurnReceipt? = nil
     ) {
         self.conversationID = prepared.conversationID
         self.turnID = prepared.turnID
@@ -748,6 +763,7 @@ public struct SentCloudReceipt: Codable, Identifiable, Sendable, Equatable {
         self.restoredPlaceholderCount = restoredPlaceholderCount
         self.nearSignature = nearSignature
         self.usage = usage
+        self.surplusReceipt = surplusReceipt
     }
 }
 

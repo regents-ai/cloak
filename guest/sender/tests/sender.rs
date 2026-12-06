@@ -165,6 +165,7 @@ impl Stage {
             provider: format!("http://{PROVIDER}/mpp"),
             rpc: format!("http://{RPC}/"),
             venice: format!("http://{VENICE}"),
+            surplus: format!("http://{VENICE}"),
             base: format!("http://{BASE}/"),
             tor: Some(tor),
         };
@@ -1120,6 +1121,7 @@ fn direct_mode_reaches_provider_and_venice_without_tor() {
         provider: format!("http://{provider_addr}/mpp"),
         rpc: format!("http://{provider_addr}/"),
         venice: format!("http://{venice_addr}"),
+        surplus: format!("http://{venice_addr}"),
         base: format!("http://{provider_addr}/"),
         tor: None,
     };
@@ -1166,4 +1168,109 @@ fn direct_mode_reaches_provider_and_venice_without_tor() {
     });
     assert!(String::from_utf8_lossy(&body).contains("Sage"));
     assert!(seen.connections.lock().unwrap().is_empty());
+}
+
+fn surplus_chat(url: &str) -> Value {
+    json!({
+        "op": "surplus",
+        "identity": "cd".repeat(32),
+        "method": "POST",
+        "url": url,
+        "headers": {
+            "content-type": "application/json",
+            "x-si-support-hint": "off",
+            "x-si-route-objective": "price",
+        },
+        "body": r#"{"model":"claude-opus-4.6","messages":[{"role":"user","content":"hi"}]}"#,
+    })
+}
+
+#[test]
+fn surplus_requests_leave_for_surplus_api_alone_with_its_header_names() {
+    let mut stage = Stage::new(200, json!({}), 0);
+    let live = Network {
+        tor: stage.network.tor,
+        ..Network::live()
+    };
+    let stood_in = std::mem::replace(&mut stage.network, live);
+    let good = surplus_chat("https://api.surplusintelligence.ai/v1/chat/completions");
+    let mut refused = vec![];
+    for url in [
+        "http://api.surplusintelligence.ai/v1/chat/completions",
+        "https://api.surplusintelligence.ai.example/v1/chat/completions",
+        "https://example.com/v1/chat/completions",
+        "https://api.surplusintelligence.ai:8443/v1/chat/completions",
+        "https://cloak@api.surplusintelligence.ai/v1/chat/completions",
+        "https://api.surplusintelligence.ai/v2/chat/completions",
+        "https://api.surplusintelligence.ai/v1/keys",
+        "https://api.surplusintelligence.ai/v1/seller/offers",
+        "https://api.surplusintelligence.ai/v1/../admin",
+        "https://api.surplusintelligence.ai/v1/%2e%2e/admin",
+        "https://api.surplusintelligence.ai/zdr/zdr/v1/chat/completions",
+        "https://api.surplusintelligence.ai/min0/v1/chat/completions",
+        "https://api.surplusintelligence.ai/min100/v1/chat/completions",
+        "https://api.surplusintelligence.ai/",
+        "api.surplusintelligence.ai/v1/chat/completions",
+    ] {
+        let mut request = good.clone();
+        request["url"] = json!(url);
+        refused.push(request);
+    }
+    for (name, value) in [
+        ("cookie", "a=b"),
+        ("x-forwarded-for", "1.2.3.4"),
+        ("Authorization", "Bearer inf_x"),
+        ("host", "example.com"),
+        (
+            "content-type",
+            "application/json\r\nx-forwarded-for: 1.2.3.4",
+        ),
+    ] {
+        let mut request = good.clone();
+        request["headers"][name] = json!(value);
+        refused.push(request);
+    }
+    for (field, value) in [
+        ("method", json!("DELETE")),
+        ("identity", json!("not-hex")),
+        ("identity", json!("cd".repeat(31))),
+    ] {
+        let mut request = good.clone();
+        request[field] = value;
+        refused.push(request);
+    }
+    for request in refused {
+        let exchanged = stage.exchange(request.clone());
+        assert_eq!(exchanged.reply["stop"]["code"], "failed", "{request}");
+        assert!(exchanged.head.is_none(), "{request}");
+        assert!(
+            stage.connections().is_empty(),
+            "{request}: {:?}",
+            stage.connections()
+        );
+    }
+
+    // Valid allowlisted Surplus paths reach api.surplusintelligence.ai over Tor with our identity.
+    for valid_url in [
+        "https://api.surplusintelligence.ai/v1/chat/completions",
+        "https://api.surplusintelligence.ai/zdr/v1/chat/completions",
+        "https://api.surplusintelligence.ai/min30/v1/chat/completions",
+        "https://api.surplusintelligence.ai/api/providers",
+        "https://api.surplusintelligence.ai/api/markets/claude-opus-4.6",
+    ] {
+        let mut req = good.clone();
+        req["url"] = json!(valid_url);
+        stage.exchange(req);
+    }
+    let connections = stage.connections();
+    assert_eq!(connections.len(), 5, "{connections:?}");
+    for conn in &connections {
+        assert!(
+            conn.named
+                && conn.host == "api.surplusintelligence.ai"
+                && conn.user == "cd".repeat(32),
+            "{conn:?}"
+        );
+    }
+    stage.network = stood_in;
 }

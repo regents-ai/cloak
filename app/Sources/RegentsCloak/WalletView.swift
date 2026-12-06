@@ -24,6 +24,7 @@ struct WalletView: View {
         case overview
         case boundless
         case near
+        case surplus
         case venice
         case zkapi
         case arcBridge
@@ -36,6 +37,7 @@ struct WalletView: View {
             case .overview: "Overview"
             case .boundless: "Boundless"
             case .near: "NEAR AI"
+            case .surplus: "Surplus"
             case .venice: "Venice"
             case .zkapi: "Anon Inference"
             case .arcBridge: "Arc Bridge"
@@ -47,13 +49,18 @@ struct WalletView: View {
             switch profile {
             case .localOnly: []
             case .anonCloud: [.zkapi, .activity]
-            case .privateCloud: [.overview, .boundless, .near, .venice, .zkapi, .arcBridge, .activity]
+            case .privateCloud: [.overview, .boundless, .near, .surplus, .venice, .zkapi, .arcBridge, .activity]
             }
         }
 
         init(kind: Chat.Kind, payProvider: PayProvider = .boundless, profile: SecurityProfile = .privateCloud) {
             let preferred: FundsTab = switch kind {
-            case .token: payProvider == .venice ? .venice : .boundless
+            case .token:
+                switch payProvider {
+                case .venice: .venice
+                case .surplus: .surplus
+                case .boundless: .boundless
+                }
             case .near: .near
             case .v: .zkapi
             case .llama: .overview
@@ -65,6 +72,7 @@ struct WalletView: View {
 
     @Bindable var wallet: Wallet
     let veniceMode: VeniceMode
+    let surplusMode: SurplusMode
     let arcMode: ArcMode
     let payer: Payer
     @Bindable var settings: AppSettings
@@ -91,7 +99,7 @@ struct WalletView: View {
     @State private var showingCrossRailBridge = false
 
     init(
-        wallet: Wallet, veniceMode: VeniceMode, arcMode: ArcMode, payer: Payer, settings: AppSettings, nearMode: NearMode,
+        wallet: Wallet, veniceMode: VeniceMode, surplusMode: SurplusMode, arcMode: ArcMode, payer: Payer, settings: AppSettings, nearMode: NearMode,
         download: ModelDownload, kind: Chat.Kind, tokens: Tokens?,
         conversations: [Conversation] = [],
         spendReceipts: [SpendReceipt] = [],
@@ -101,6 +109,7 @@ struct WalletView: View {
     ) {
         self.wallet = wallet
         self.veniceMode = veniceMode
+        self.surplusMode = surplusMode
         self.arcMode = arcMode
         self.payer = payer
         self.settings = settings
@@ -212,7 +221,7 @@ struct WalletView: View {
                             BetaWalletNotice(includeZkAPILimit: tab == .zkapi)
                         }
                     }
-                    if (tab == .zkapi && !running) || ((tab == .boundless || tab == .venice) && !tokenReady) {
+                    if (tab == .zkapi && !running) || ((tab == .boundless || tab == .venice || tab == .surplus) && !tokenReady) {
                         Section {
                             StartRow(supervisor: wallet.supervisor, download: download) {
                                 dismiss()
@@ -226,6 +235,7 @@ struct WalletView: View {
                             settings: settings,
                             wallet: wallet,
                             veniceMode: veniceMode,
+                            surplusMode: surplusMode,
                             arcMode: arcMode,
                             payer: payer,
                             nearMode: nearMode
@@ -292,6 +302,7 @@ struct WalletView: View {
                                         switch row.id {
                                         case .boundless: tab = .boundless
                                         case .near: tab = .near
+                                        case .surplus: tab = .surplus
                                         case .venice: tab = .venice
                                         case .zkapi: tab = .zkapi
                                         }
@@ -315,6 +326,11 @@ struct WalletView: View {
                             dismiss()
                             showNearSettings()
                         }
+                    case .surplus:
+                        Section {
+                            TokenTorToggleRow(settings: settings)
+                        }
+                        SurplusFundsSections(surplus: surplusMode, settings: settings, running: tokenReady)
                     case .venice:
                         Section {
                             TokenTorToggleRow(settings: settings)
@@ -356,6 +372,7 @@ struct WalletView: View {
                     if tokenReady {
                         await wallet.refresh()
                         await veniceMode.refresh()
+                        await surplusMode.refresh()
                     }
                     await arcMode.refresh()
                     if running { payer.follow() }
@@ -364,6 +381,9 @@ struct WalletView: View {
                     await wallet.refresh()
                 case .near:
                     break
+                case .surplus:
+                    guard tokenReady else { return }
+                    await surplusMode.refresh()
                 case .venice:
                     guard tokenReady else { return }
                     await veniceMode.refresh()
@@ -383,6 +403,10 @@ struct WalletView: View {
                         .controlSize(.small)
                 }
                 if tab == .venice, veniceMode.working > 0 {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                if tab == .surplus, surplusMode.working > 0 {
                     ProgressView()
                         .controlSize(.small)
                 }
@@ -415,6 +439,7 @@ struct WalletView: View {
                             if tokenReady {
                                 await wallet.refresh()
                                 await veniceMode.refresh()
+                                await surplusMode.refresh()
                             }
                             await arcMode.refresh()
                             if running { payer.follow() }
@@ -422,13 +447,15 @@ struct WalletView: View {
                     }
                 case .boundless where tokenReady && wallet.presence.address != nil:
                     SymbolButton("Refresh", symbol: "arrow.clockwise") { Task { await wallet.refresh() } }
+                case .surplus where tokenReady:
+                    SymbolButton("Refresh", symbol: "arrow.clockwise") { Task { await surplusMode.refresh() } }
                 case .venice where tokenReady:
                     SymbolButton("Refresh", symbol: "arrow.clockwise") { Task { await veniceMode.refresh() } }
                 case .zkapi where running:
                     SymbolButton("Refresh", symbol: "arrow.clockwise") { payer.follow() }
                 case .arcBridge where arcMode.presence.address != nil:
                     SymbolButton("Refresh", symbol: "arrow.clockwise") { Task { await arcMode.refresh() } }
-                case .boundless, .near, .venice, .zkapi, .arcBridge, .activity:
+                case .boundless, .near, .surplus, .venice, .zkapi, .arcBridge, .activity:
                     EmptyView()
                 }
                 Button("Done") { dismiss() }
@@ -460,6 +487,7 @@ struct WalletView: View {
                 if tokenReady {
                     await wallet.refresh()
                     await veniceMode.refresh()
+                    await surplusMode.refresh()
                 }
                 await arcMode.refresh()
                 if running { payer.follow() }
@@ -468,6 +496,8 @@ struct WalletView: View {
                 if tokenReady { await wallet.refresh() }
             case .near:
                 break
+            case .surplus:
+                if tokenReady { await surplusMode.refresh() }
             case .venice:
                 if tokenReady { await veniceMode.refresh() }
             case .zkapi:
@@ -502,7 +532,7 @@ struct WalletView: View {
             .frame(width: 640, height: 580)
         }
         .sheet(isPresented: $showingRecovery) {
-            WalletRecoverySheet(wallet: wallet, veniceMode: veniceMode, arcMode: arcMode)
+            WalletRecoverySheet(wallet: wallet, veniceMode: veniceMode, surplusMode: surplusMode, arcMode: arcMode)
         }
     }
 
@@ -717,6 +747,8 @@ private struct WhyCryptoButton: View {
             "Credit cards tie prompts to your name. A local Tempo USDC.e wallet pays Boundless per prompt over HTTP 402 MPP sessions with no account."
         case .near:
             "Runs in hardware-attested Intel TDX + NVIDIA GPU enclaves using a standard NEAR AI Cloud API key — no crypto required."
+        case .surplus:
+            "Order-book inference across 500+ models with Surplus model checks, paid per prompt via gasless Base USDC (x402) or your own Surplus API key."
         case .venice:
             "Zero-data-retention inference funded either by your Venice account (daily DIEM credits from staked DIEM or account credits via an Inference API key) or by a separate local Base USDC wallet (x402 prepaid credit, no account)."
         case .zkapi:

@@ -40,28 +40,32 @@ public enum SmartPrivatePreset: String, CaseIterable, Identifiable, Codable, Sen
 public struct PrivateCloudAvailability: Equatable, Sendable {
     public var nearReady: Bool
     public var veniceReady: Bool
+    public var surplusReady: Bool
     public var boundlessReady: Bool
     public var zkapiReady: Bool
 
     public init(
         nearReady: Bool = false,
         veniceReady: Bool = false,
+        surplusReady: Bool = false,
         boundlessReady: Bool = false,
         zkapiReady: Bool = false
     ) {
         self.nearReady = nearReady
         self.veniceReady = veniceReady
+        self.surplusReady = surplusReady
         self.boundlessReady = boundlessReady
         self.zkapiReady = zkapiReady
     }
 
-    public var anyReady: Bool { nearReady || veniceReady || boundlessReady || zkapiReady }
+    public var anyReady: Bool { nearReady || veniceReady || surplusReady || boundlessReady || zkapiReady }
 }
 
 /// The concrete Private Cloud rail resolved by `SmartPrivateRouter`.
 public enum PrivateCloudRail: String, CaseIterable, Hashable, Equatable, Sendable {
     case near
     case venice
+    case surplus
     case boundless
     case zkapi
 
@@ -69,6 +73,7 @@ public enum PrivateCloudRail: String, CaseIterable, Hashable, Equatable, Sendabl
         switch self {
         case .near: "NEAR AI"
         case .venice: "Venice · Base"
+        case .surplus: "Surplus · Base"
         case .boundless: "Boundless · Tempo"
         case .zkapi: "Anon Inference"
         }
@@ -78,6 +83,7 @@ public enum PrivateCloudRail: String, CaseIterable, Hashable, Equatable, Sendabl
         switch self {
         case .near: "Hardware-attested"
         case .venice: "Zero-retention · Base USDC"
+        case .surplus: "Order-book · Base USDC x402"
         case .boundless: "Local rewrite · Tempo USDC.e"
         case .zkapi: "Unlinkable ZK proofs · Tor"
         }
@@ -86,7 +92,7 @@ public enum PrivateCloudRail: String, CaseIterable, Hashable, Equatable, Sendabl
     public func isAllowed(in profile: SecurityProfile) -> Bool {
         switch self {
         case .near: profile.allowsNear
-        case .venice, .boundless: profile.allowsTokenInference
+        case .venice, .surplus, .boundless: profile.allowsTokenInference
         case .zkapi: profile.allowsZkAPI
         }
     }
@@ -272,9 +278,9 @@ public enum SmartPrivateRouter {
     /// - `reasoning`: zkAPI (strongest anonymity + Tier 25 reasoning) -> NEAR AI -> Boundless -> Venice
     public static func preferredOrder(for preset: SmartPrivatePreset) -> [PrivateCloudRail] {
         switch preset {
-        case .fast: [.near, .venice, .boundless, .zkapi]
-        case .coding: [.near, .boundless, .venice, .zkapi]
-        case .reasoning: [.zkapi, .near, .boundless, .venice]
+        case .fast: [.near, .venice, .surplus, .boundless, .zkapi]
+        case .coding: [.near, .boundless, .surplus, .venice, .zkapi]
+        case .reasoning: [.zkapi, .near, .boundless, .surplus, .venice]
         }
     }
 
@@ -350,6 +356,7 @@ public enum SmartPrivateRouter {
         switch rail {
         case .near: availability.nearReady
         case .venice: availability.veniceReady
+        case .surplus: availability.surplusReady
         case .boundless: availability.boundlessReady
         case .zkapi: availability.zkapiReady
         }

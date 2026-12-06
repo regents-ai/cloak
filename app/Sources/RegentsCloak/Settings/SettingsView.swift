@@ -59,10 +59,11 @@ struct SettingsView: View {
         }
     }
 
-    /// Equal peer tabs inside Settings → Cloud: the four providers, plus Wallets.
+    /// Equal peer tabs inside Settings → Cloud: the cloud providers, plus Wallets.
     enum CloudProviderTab: String, CaseIterable, Identifiable {
         case boundless
         case near
+        case surplus
         case venice
         case zkapi
         case wallets
@@ -73,6 +74,7 @@ struct SettingsView: View {
             switch self {
             case .boundless: "Boundless"
             case .near: "NEAR AI"
+            case .surplus: "Surplus"
             case .venice: "Venice"
             case .zkapi: "Anon Inference"
             case .wallets: "Wallets"
@@ -83,6 +85,7 @@ struct SettingsView: View {
             switch self {
             case .boundless: "arrow.triangle.branch"
             case .near: "cpu"
+            case .surplus: "chart.line.downtrend.xyaxis"
             case .venice: "bolt.shield"
             case .zkapi: "theatermasks"
             case .wallets: "wallet.bifold"
@@ -91,7 +94,7 @@ struct SettingsView: View {
 
         func isAllowed(in profile: SecurityProfile) -> Bool {
             switch self {
-            case .boundless, .venice: profile.allowsTokenInference
+            case .boundless, .surplus, .venice: profile.allowsTokenInference
             case .near: profile.allowsNear
             case .zkapi: profile.allowsZkAPI
             case .wallets: profile.allowsAnyCloud
@@ -126,6 +129,7 @@ struct SettingsView: View {
     let near: NearMode
     let wallet: Wallet
     let veniceMode: VeniceMode
+    let surplusMode: SurplusMode
     let arcMode: ArcMode
     let payer: Payer
     /// The download of the model that rewords, for Connected Apps' Start row.
@@ -161,7 +165,7 @@ struct SettingsView: View {
     #if DARKBLOOM
     static func window(
         _ settings: AppSettings, prompt: QuickPrompt, supervisor: Supervisor, door: Door, updates: Updates, near: NearMode,
-        wallet: Wallet, veniceMode: VeniceMode, arcMode: ArcMode, payer: Payer,
+        wallet: Wallet, veniceMode: VeniceMode, surplusMode: SurplusMode, arcMode: ArcMode, payer: Payer,
         download: ModelDownload, downloads: [ModelDownload], adapterDownloads: [String: ModelDownload] = [:],
         darkbloom: DarkbloomMode,
         openDoor: @escaping () -> Void, showChat: @escaping () -> Void, showFunds: @escaping () -> Void, showTour: @escaping () -> Void,
@@ -169,21 +173,21 @@ struct SettingsView: View {
     ) -> NSWindow {
         makeWindow(rootView: SettingsView(
             settings: settings, prompt: prompt, supervisor: supervisor, door: door, updates: updates, near: near,
-            wallet: wallet, veniceMode: veniceMode, arcMode: arcMode, payer: payer,
+            wallet: wallet, veniceMode: veniceMode, surplusMode: surplusMode, arcMode: arcMode, payer: payer,
             download: download, downloads: downloads, adapterDownloads: adapterDownloads,
             openDoor: openDoor, showChat: showChat, showFunds: showFunds, showTour: showTour, darkbloom: darkbloom, selection: selection))
     }
     #else
     static func window(
         _ settings: AppSettings, prompt: QuickPrompt, supervisor: Supervisor, door: Door, updates: Updates, near: NearMode,
-        wallet: Wallet, veniceMode: VeniceMode, arcMode: ArcMode, payer: Payer,
+        wallet: Wallet, veniceMode: VeniceMode, surplusMode: SurplusMode, arcMode: ArcMode, payer: Payer,
         download: ModelDownload, downloads: [ModelDownload], adapterDownloads: [String: ModelDownload] = [:],
         openDoor: @escaping () -> Void, showChat: @escaping () -> Void, showFunds: @escaping () -> Void, showTour: @escaping () -> Void,
         selection: Selection
     ) -> NSWindow {
         makeWindow(rootView: SettingsView(
             settings: settings, prompt: prompt, supervisor: supervisor, door: door, updates: updates, near: near,
-            wallet: wallet, veniceMode: veniceMode, arcMode: arcMode, payer: payer,
+            wallet: wallet, veniceMode: veniceMode, surplusMode: surplusMode, arcMode: arcMode, payer: payer,
             download: download, downloads: downloads, adapterDownloads: adapterDownloads,
             openDoor: openDoor, showChat: showChat, showFunds: showFunds, showTour: showTour, selection: selection))
     }
@@ -350,7 +354,7 @@ struct SettingsView: View {
                             Group {
                                 if activeCloudTab == .wallets {
                                     WalletsPane(
-                                        wallet: wallet, veniceMode: veniceMode, arcMode: arcMode, payer: payer, settings: settings,
+                                        wallet: wallet, veniceMode: veniceMode, surplusMode: surplusMode, arcMode: arcMode, payer: payer, settings: settings,
                                         nearMode: near, supervisor: supervisor, download: download,
                                         showFunds: showFunds,
                                         showGeneral: { openGeneral(.preferences) },
@@ -368,6 +372,7 @@ struct SettingsView: View {
                                         settings: settings,
                                         wallet: wallet,
                                         veniceMode: veniceMode,
+                                        surplusMode: surplusMode,
                                         payer: payer,
                                         nearMode: near,
                                         supervisor: supervisor,

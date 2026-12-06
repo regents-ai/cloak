@@ -22,6 +22,7 @@ struct WalletRecoverySheet: View {
 
     let wallet: Wallet
     let veniceMode: VeniceMode
+    var surplusMode: SurplusMode? = nil
     let arcMode: ArcMode
     @Environment(\.dismiss) private var dismiss
 
@@ -40,6 +41,7 @@ struct WalletRecoverySheet: View {
     private var exportableWallets: [(kind: WalletRecoveryVault.WalletKind, address: String)] {
         var list: [(WalletRecoveryVault.WalletKind, String)] = []
         if let addr = veniceMode.presence.address { list.append((.venice, addr)) }
+        if let addr = surplusMode?.presence.address { list.append((.surplus, addr)) }
         if let addr = wallet.presence.address { list.append((.tempo, addr)) }
         if let addr = arcMode.presence.address { list.append((.arc, addr)) }
         return list
@@ -258,6 +260,7 @@ struct WalletRecoverySheet: View {
     private func existingStatus(for entry: WalletRecoveryVault.Entry) -> (label: String, tone: Tone, canImport: Bool) {
         let currentAddress: String? = switch entry.kind {
         case .venice: veniceMode.presence.address
+        case .surplus: surplusMode?.presence.address
         case .tempo: wallet.presence.address
         case .arc: arcMode.presence.address
         }
@@ -305,6 +308,7 @@ struct WalletRecoverySheet: View {
                         let keyBytes: Data
                         switch item.kind {
                         case .venice: keyBytes = try VeniceWalletKeychain.key()
+                        case .surplus: keyBytes = try SurplusWalletKeychain.key()
                         case .tempo: keyBytes = try WalletKeychain.key()
                         case .arc: keyBytes = try ArcWalletKeychain.key()
                         }
@@ -395,6 +399,8 @@ struct WalletRecoverySheet: View {
                     switch entry.kind {
                     case .venice:
                         try await VeniceWalletKeychain.store(key: keyData, address: entry.address)
+                    case .surplus:
+                        try await SurplusWalletKeychain.store(key: keyData, address: entry.address)
                     case .tempo:
                         try await WalletKeychain.store(key: keyData, address: entry.address)
                     case .arc:
@@ -408,6 +414,7 @@ struct WalletRecoverySheet: View {
             }
             await wallet.find()
             await veniceMode.findWallet()
+            await surplusMode?.findWallet()
             await arcMode.findWallet()
             if let restoreFailure {
                 errorMessage = restoreFailure

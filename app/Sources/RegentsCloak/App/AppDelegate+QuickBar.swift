@@ -24,11 +24,23 @@ extension AppDelegate {
             case .wallet: return vm.presence.address != nil
             }
         }()
+        let surplusReady: Bool = {
+            guard settings.securityProfile.allowsTokenInference else { return false }
+            guard !settings.tokenTor || supervisor.phase == .running else { return false }
+            guard let sm = madeChat?.surplusMode else { return false }
+            return sm.isReadyForSending
+        }()
         if settings.doorPayment == .near {
             if nearReady { return "NEAR AI" }
             if veniceReady { return "Venice" }
+            if surplusReady { return "Surplus" }
+        } else if settings.doorPayment == .surplus || settings.payProvider == .surplus {
+            if surplusReady { return "Surplus" }
+            if veniceReady { return "Venice" }
+            if nearReady { return "NEAR AI" }
         } else {
             if veniceReady { return "Venice" }
+            if surplusReady { return "Surplus" }
             if nearReady { return "NEAR AI" }
         }
         return nil
@@ -149,6 +161,66 @@ extension AppDelegate {
                             answerTokens: tokens?.output,
                             inputPerMillionUSD: nearModel?.inputPricePerMillion.map { Decimal($0) },
                             outputPerMillionUSD: nearModel?.outputPricePerMillion.map { Decimal($0) })
+                    } else if provider == "Surplus" {
+                        let useTor = settings.tokenTor
+                        let identity = Chat.newIdentity()
+                        let exchange: Exchange = { request, keep in
+                            if useTor {
+                                try await self.supervisor.exchange(request: request, keep: keep)
+                            } else {
+                                try await self.supervisor.exchangeDirect(request: request, keep: keep)
+                            }
+                        }
+                        let transport = Remote.surplusTransport(identity: identity) {
+                            if useTor {
+                                try await self.supervisor.surplus($0)
+                            } else {
+                                try await self.supervisor.surplusDirect($0)
+                            }
+                        }
+                        let auth: SurplusAuth
+                        switch settings.surplusPays {
+                        case .key:
+                            auth = .key(try ProviderKeychain.surplus.key())
+                        case .wallet:
+                            guard let address = try await SurplusWalletKeychain.address() else {
+                                throw LocalServerDiscovery.DiscoveryError.unreachable("Create and fund your Surplus Base USDC wallet in Settings → Cloud → Surplus first.")
+                            }
+                            auth = .wallet(Remote.veniceSigner(address: address, key: { try SurplusWalletKeychain.key() }, exchange: exchange))
+                        }
+                        var surplusBody = payload
+                        let modelID = settings.surplusModel?.id.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let chosenModel = (modelID?.isEmpty == false ? modelID! : Surplus.defaultModelID)
+                        surplusBody["model"] = chosenModel
+                        let surplusData = try JSONSerialization.data(withJSONObject: surplusBody, options: [.withoutEscapingSlashes])
+                        let chatConfig = SurplusChat(
+                            model: chosenModel,
+                            pays: settings.surplusPays,
+                            privacyLevel: settings.surplusPrivacyLevel,
+                            requireZDR: settings.surplusRequireZDR,
+                            trustedOnly: settings.surplusTrustedOnly,
+                            routeObjective: settings.surplusRouteObjective
+                        )
+                        let catalog = try? await Surplus.providers(transport: transport)
+                        let surplusResult = try await Surplus(auth: auth, transport: transport).complete(
+                            body: surplusData,
+                            chat: chatConfig,
+                            providers: catalog,
+                            maxTurnCapMicroUSD: settings.surplusMaxTurnMicroUSD
+                        )
+                        responseData = surplusResult.data
+                        if let micro = surplusResult.receipt.buyerCostMicro {
+                            usageReceipt = CloudUsageReceipt(
+                                fundingKind: settings.surplusPays == .key ? .accountCredit : .walletPayment,
+                                costSource: .reported,
+                                status: .settled,
+                                computeValueMicroUSD: micro,
+                                railLabel: settings.surplusPays == .key ? "Surplus API key" : "Base USDC wallet (Surplus x402)",
+                                note: "Surplus order-book turn cost (\(UnifiedBalanceSummary.formatUSD(micro)))."
+                            )
+                        } else {
+                            usageReceipt = nil
+                        }
                     } else {
                         let useTor = settings.tokenTor
                         let identity = Chat.newIdentity()

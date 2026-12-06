@@ -25,8 +25,8 @@ struct UnifiedBalanceTests {
         #expect(summary.readyProviderCount == 4)
         #expect(!summary.isLowBalance)
         #expect(!summary.exceedsBetaGuidance)
-        // Fixed order: Boundless, NEAR AI, Venice, Anon Inference
-        #expect(summary.providers.map(\.name) == ["Boundless", "NEAR AI", "Venice", "Anon Inference"])
+        // Fixed order: Boundless, NEAR AI, Surplus, Venice, Anon Inference
+        #expect(summary.providers.map(\.name) == ["Boundless", "NEAR AI", "Surplus", "Venice", "Anon Inference"])
         // Per-chain rows: Arc, Base, Tempo, Ethereum with exact amounts matching Total
         #expect(summary.chains.map(\.id) == [.arc, .base, .tempo, .ethereum])
         #expect(summary.chains.map(\.amountText) == ["$5.00", "$5.75", "$5.25", "0.0085 ETH"])

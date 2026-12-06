@@ -68,6 +68,7 @@ extension AppDelegate {
                     settings: .standard,
                     wallet: chat.wallet,
                     veniceMode: chat.veniceMode,
+                    surplusMode: chat.surplusMode,
                     arcMode: chat.arcMode,
                     payer: chat.payer,
                     nearMode: nearMode
@@ -276,6 +277,7 @@ extension AppDelegate {
                 }
                 if !profile.allowsTokenInference {
                     self.madeChat?.veniceMode.clearSensitiveState()
+                    self.madeChat?.surplusMode.clearSensitiveState()
                     self.madeChat?.wallet.clearSensitiveState()
                 }
                 if !profile.allowsNear {

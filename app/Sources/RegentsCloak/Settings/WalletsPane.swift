@@ -10,6 +10,7 @@ import SwiftUI
 struct WalletsPane: View {
     @Bindable var wallet: Wallet
     let veniceMode: VeniceMode
+    let surplusMode: SurplusMode
     let arcMode: ArcMode
     let payer: Payer
     @Bindable var settings: AppSettings
@@ -56,6 +57,19 @@ struct WalletsPane: View {
         case false: .state("Key missing", .attention)
         case nil: .state("Checking", .working)
         }
+    }
+
+    private var surplusStatus: OverviewStatus {
+        if settings.surplusPays == .key {
+            if let usd = surplusMode.keyAccount?.usd {
+                return .amount("API key · \(usd.formatted(.currency(code: "USD")))")
+            }
+            return surplusMode.hasKey == true ? .state("Key saved", .ready) : .state("Key missing", .attention)
+        }
+        if let funds = surplusMode.funds {
+            return .amount("\(funds.text) Base")
+        }
+        return Self.walletState(surplusMode.presence)
     }
 
     private var veniceStatus: OverviewStatus {
@@ -166,6 +180,7 @@ struct WalletsPane: View {
                     settings: settings,
                     wallet: wallet,
                     veniceMode: veniceMode,
+                    surplusMode: surplusMode,
                     arcMode: arcMode,
                     payer: payer,
                     nearMode: nearMode
@@ -252,6 +267,13 @@ struct WalletsPane: View {
                         }
                         if settings.securityProfile.allowsTokenInference {
                             walletOverviewRow(
+                                provider: .surplus,
+                                rail: settings.surplusPays == .key ? "Your Surplus API key" : "Pays per prompt in USDC on Base (x402)",
+                                status: surplusStatus
+                            )
+                        }
+                        if settings.securityProfile.allowsTokenInference {
+                            walletOverviewRow(
                                 provider: .venice,
                                 rail: settings.venicePays == .key ? "Venice account — DIEM / credits" : "Pays in USDC on Base",
                                 status: veniceStatus
@@ -307,7 +329,7 @@ struct WalletsPane: View {
             .frame(width: 640, height: 580)
         }
         .sheet(isPresented: $showingRecovery) {
-            WalletRecoverySheet(wallet: wallet, veniceMode: veniceMode, arcMode: arcMode)
+            WalletRecoverySheet(wallet: wallet, veniceMode: veniceMode, surplusMode: surplusMode, arcMode: arcMode)
         }
         .sheet(isPresented: $showingCrossRailBridge) {
             CrossRailBridgeSheet(
@@ -388,6 +410,7 @@ struct WalletsPane: View {
         }
         if settings.securityProfile.allowsTokenInference, !settings.tokenTor || supervisor.phase == .running {
             Task { await veniceMode.refresh() }
+            Task { await surplusMode.refresh() }
             Task { await wallet.refresh() }
         }
         if settings.securityProfile == .privateCloud {
