@@ -504,6 +504,7 @@ class BrowserMockBackend {
       localVoiceAutoSpeak: false,
       responseEffort: "medium",
       welcomed: false,
+      veniceAllTiers: false,
       spendPolicy: {
         enabled: true,
         dailyLimitMicroUsd: 5_000_000,
@@ -1091,6 +1092,11 @@ class BrowserMockBackend {
 
   setDoorModel(model: string): AppStateSnapshot {
     this.state.doorModel = model.trim();
+    return this.recompute();
+  }
+
+  setVeniceAllTiers(on: boolean): AppStateSnapshot {
+    this.state.veniceAllTiers = on;
     return this.recompute();
   }
 
@@ -2399,6 +2405,12 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("set_door_model", { model })
       : Promise.resolve(mock.setDoorModel(model)),
+
+  /** Lists Venice's Anonymous models beside its Private and TEE ones, or stops listing them. */
+  setVeniceAllTiers: (on: boolean): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_venice_all_tiers", { on })
+      : Promise.resolve(mock.setVeniceAllTiers(on)),
 
   /** Records that the welcome tour has been shown. */
   markWelcomed: (): Promise<AppStateSnapshot> =>

@@ -308,6 +308,10 @@ pub struct CloakConfig {
     /// (the Mac's `doorModel`).
     #[serde(default)]
     pub door_model: String,
+    /// Venice's Anonymous models are listed beside its Private and TEE ones, in Chat and
+    /// for connected apps (the Mac's `veniceAllTiers`).
+    #[serde(default)]
+    pub venice_all_tiers: bool,
 }
 
 /// Response effort for local models that read one; the Mac's Quick, Standard and Thorough.
@@ -337,6 +341,7 @@ impl Default for CloakConfig {
             chat_models: BTreeMap::new(),
             response_effort: ResponseEffort::Medium,
             door_model: String::new(),
+            venice_all_tiers: false,
         }
     }
 }

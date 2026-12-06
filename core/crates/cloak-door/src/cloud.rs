@@ -822,11 +822,12 @@ impl VeniceClient {
 }
 
 /// The door's Venice list, from Venice's own (`GET /models?type=text`): the
-/// text models it serves now, in a private tier and not answered by another
-/// model, each with its price in US dollars per million tokens, as the Mac's
-/// door lists them (`veniceModels`, `RegentsCloakApp.swift:679`; `Listed`,
-/// `Venice.swift:699`). An entry that does not read is left out.
-fn venice_door_list(listed: &[u8]) -> Result<Vec<u8>, DoorFailure> {
+/// text models it serves now, in a private tier unless `all_tiers` (Show all
+/// Venice tiers), and not answered by another model, each with its price in
+/// US dollars per million tokens, as the Mac's door lists them
+/// (`veniceModels`, `RegentsCloakApp.swift:679`; `Listed`, `Venice.swift:699`).
+/// An entry that does not read is left out.
+fn venice_door_list(listed: &[u8], all_tiers: bool) -> Result<Vec<u8>, DoorFailure> {
     #[derive(Deserialize)]
     struct Listed {
         data: Vec<Value>,
@@ -887,7 +888,7 @@ fn venice_door_list(listed: &[u8]) -> Result<Vec<u8>, DoorFailure> {
             entry.kind == "text"
                 && !spec.deprecation.as_ref().is_some_and(|d| d.auto_remap)
                 && !spec.offline
-                && (spec.capabilities.tee || spec.privacy == Privacy::Private)
+                && (all_tiers || spec.capabilities.tee || spec.privacy == Privacy::Private)
         })
         .map(|entry| {
             json!({
@@ -971,6 +972,7 @@ pub struct CloudRouteSettings {
     pub near_proof_age_secs: u64,
     pub near_require_pq: bool,
     pub token_tor: bool,
+    pub venice_all_tiers: bool,
 }
 
 impl Default for CloudRouteSettings {
@@ -981,6 +983,7 @@ impl Default for CloudRouteSettings {
             near_proof_age_secs: 600,
             near_require_pq: false,
             token_tor: true,
+            venice_all_tiers: false,
         }
     }
 }
@@ -993,6 +996,7 @@ impl CloudRouteSettings {
             near_proof_age_secs: 600,
             near_require_pq: false,
             token_tor: cfg.firewall_snapshot.token_tor,
+            venice_all_tiers: cfg.venice_all_tiers,
         }
     }
 }
@@ -1163,8 +1167,9 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                             "Venice API key is not configured. Add your Venice key in Settings → Private Cloud.",
                         ));
                     }
-                    let client = self.build_venice_client(self.current_settings().token_tor);
-                    venice_door_list(&client.fetch_text_models().await?)
+                    let s = self.current_settings();
+                    let client = self.build_venice_client(s.token_tor);
+                    venice_door_list(&client.fetch_text_models().await?, s.venice_all_tiers)
                 }
                 DoorRoute::Tempo => {
                     if let Some(sender) = self.current_sender_client() {
@@ -1528,15 +1533,24 @@ mod tests {
             ],
         });
 
-        let list = venice_door_list(venice.to_string().as_bytes()).unwrap();
+        let ids = |list: &[u8]| -> Vec<String> {
+            let door: Value = serde_json::from_slice(list).unwrap();
+            door["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let list = venice_door_list(venice.to_string().as_bytes(), false).unwrap();
         let door: Value = serde_json::from_slice(&list).unwrap();
-        let ids: Vec<&str> = door["data"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|m| m["id"].as_str().unwrap())
-            .collect();
-        assert_eq!(ids, ["private-model", "tee-model", "retiring-model"]);
+        assert_eq!(ids(&list), ["private-model", "tee-model", "retiring-model"]);
+        // Show all Venice tiers adds the Anonymous model, and nothing else.
+        let all = venice_door_list(venice.to_string().as_bytes(), true).unwrap();
+        assert_eq!(
+            ids(&all),
+            ["private-model", "tee-model", "retiring-model", "anonymous-model"]
+        );
         assert_eq!(
             door["data"][0],
             json!({
@@ -1555,7 +1569,7 @@ mod tests {
         assert_eq!(crate::hold::charge(completion, None, 50_000), 5_000 + 7_500);
 
         assert_eq!(
-            venice_door_list(b"<html>").unwrap_err().code,
+            venice_door_list(b"<html>", false).unwrap_err().code,
             "invalid_upstream_response"
         );
     }

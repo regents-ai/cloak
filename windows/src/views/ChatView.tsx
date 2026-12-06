@@ -734,7 +734,7 @@ export function ChatView({
 
   // A saved Venice pick that Venice no longer offers moves to its first offered model (VeniceMode.swift on the Mac).
   const onVeniceListed = useEffectEvent((list: VeniceModel[]) => {
-    const pick = veniceDefault(list, state.chatModels.venice);
+    const pick = veniceDefault(list, state.chatModels.venice, state.veniceAllTiers);
     if (pick !== undefined && pick !== state.chatModels.venice) void saveChatModel("venice", pick);
   });
 
@@ -794,7 +794,7 @@ export function ChatView({
         };
       }
       case "venice": {
-        const rows = cloudChoices("venice", veniceRows(lists.venice ?? []));
+        const rows = cloudChoices("venice", veniceRows(lists.venice ?? [], state.veniceAllTiers));
         return { rows, red: [], status: rows.length === 0 ? "Venice models will appear when Cloak can reach Venice." : null, note: null };
       }
       case "tempo": {
@@ -806,7 +806,7 @@ export function ChatView({
         return { rows, red: [], status: rows.length === 0 ? "Start Cloak to load zkAPI models." : null, note: null };
       }
     }
-  }, [route, looking, managed, builtIns, downloading, localServers, lists, nearFailed]);
+  }, [route, looking, managed, builtIns, downloading, localServers, lists, nearFailed, state.veniceAllTiers]);
 
   /** The model a new chat on `newRoute` starts with; empty when Venice or zkAPI has listed none yet. */
   const startingModel = (newRoute: DoorRoute): string => {
@@ -816,7 +816,7 @@ export function ChatView({
       case "near":
         return state.chatModels.near ?? NEAR_DEFAULT_MODEL;
       case "venice":
-        return veniceDefault(lists.venice, state.chatModels.venice) ?? "";
+        return veniceDefault(lists.venice, state.chatModels.venice, state.veniceAllTiers) ?? "";
       case "tempo":
         return state.chatModels.tempo ?? BOUNDLESS_DEFAULT_MODEL;
       case "zkapi":
@@ -1273,7 +1273,7 @@ export function ChatView({
   const modelForSend = async (listRoute: "venice" | "zkapi"): Promise<string | { stop: string }> => {
     if (listRoute === "venice") {
       try {
-        const model = veniceDefault(await loadModels("venice"), state.chatModels.venice);
+        const model = veniceDefault(await loadModels("venice"), state.chatModels.venice, state.veniceAllTiers);
         return model ?? { stop: "Venice lists no private models right now." };
       } catch (err) {
         return { stop: String(err) };

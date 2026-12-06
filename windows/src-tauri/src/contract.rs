@@ -515,6 +515,8 @@ pub struct AppStateSnapshot {
     pub response_effort: ResponseEffort,
     /// The welcome tour has been shown once.
     pub welcomed: bool,
+    /// Venice's Anonymous models are listed beside its Private and TEE ones.
+    pub venice_all_tiers: bool,
     pub spend_snapshot: SpendSnapshot,
     pub spend_policy: SpendPolicyDto,
     pub platform: String,

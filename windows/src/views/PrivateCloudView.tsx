@@ -53,6 +53,7 @@ interface PrivateCloudViewProps {
   onPhase3StatusUpdated: (next: Phase3RuntimeStatusDto) => void;
   onCredentialsUpdated: (next: ProviderCredentialsStatusDto) => void;
   onUpdateRule: (patch: FirewallRulePatch) => Promise<void>;
+  onSetVeniceAllTiers: (on: boolean) => Promise<void>;
   onOpenGeneral: () => void;
   onAnnounce: (msg: string) => void;
 }
@@ -63,6 +64,7 @@ export function PrivateCloudView({
   onPhase3StatusUpdated,
   onCredentialsUpdated,
   onUpdateRule,
+  onSetVeniceAllTiers,
   onOpenGeneral,
   onAnnounce,
 }: PrivateCloudViewProps) {
@@ -850,19 +852,35 @@ export function PrivateCloudView({
         advancedOpen={Boolean(openAdvanced.venice)}
         onToggleAdvanced={() => toggleAdv("venice")}
         advancedContent={
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="text-[12.5px] font-medium">Tor for Boundless &amp; Venice</p>
-              <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                Hides your IP from Boundless and Venice (off uses faster direct HTTPS).
-              </p>
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-[12.5px] font-medium">Tor for Boundless &amp; Venice</p>
+                <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                  Hides your IP from Boundless and Venice (off uses faster direct HTTPS).
+                </p>
+              </div>
+              <Switch
+                label="Tor for Boundless & Venice"
+                disabled={profile !== "privateCloud"}
+                checked={fw.tokenTor}
+                onChange={(tokenTor) => void onUpdateRule({ tokenTor })}
+              />
             </div>
-            <Switch
-              label="Tor for Boundless & Venice"
-              disabled={profile !== "privateCloud"}
-              checked={fw.tokenTor}
-              onChange={(tokenTor) => void onUpdateRule({ tokenTor })}
-            />
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-[12.5px] font-medium">All tiers</p>
+                <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                  Adds Anonymous models. The company that runs each one can read your messages and may keep them.
+                </p>
+              </div>
+              <Switch
+                label="All tiers"
+                disabled={profile !== "privateCloud"}
+                checked={state.veniceAllTiers}
+                onChange={(on) => void onSetVeniceAllTiers(on)}
+              />
+            </div>
           </div>
         }
       >

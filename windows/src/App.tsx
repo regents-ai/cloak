@@ -297,6 +297,15 @@ function MainShell() {
     }
   };
 
+  const handleSetVeniceAllTiers = async (on: boolean) => {
+    try {
+      setState(await cloakIpc.setVeniceAllTiers(on));
+      announce(on ? "Venice Anonymous models shown" : "Venice Anonymous models hidden");
+    } catch (err) {
+      announce(String(err));
+    }
+  };
+
   const handleSetResponseEffort = async (effort: ResponseEffort) => {
     try {
       setState(await cloakIpc.setResponseEffort(effort));
@@ -653,6 +662,7 @@ function MainShell() {
             onPhase3StatusUpdated={setPhase3Status}
             onCredentialsUpdated={setCredentialsStatus}
             onUpdateRule={handleUpdateRule}
+            onSetVeniceAllTiers={handleSetVeniceAllTiers}
             onOpenGeneral={() => setSection("general")}
             onAnnounce={announce}
           />

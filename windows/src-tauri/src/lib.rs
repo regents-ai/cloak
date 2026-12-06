@@ -526,6 +526,7 @@ impl CloakRuntime {
             local_voice_auto_speak: cfg.local_voice_auto_speak,
             response_effort: cfg.response_effort,
             welcomed: cfg.welcomed,
+            venice_all_tiers: cfg.venice_all_tiers,
             spend_snapshot: SpendSnapshot::from(&core_spend),
             spend_policy: SpendPolicyDto::from(&cfg.spend_policy),
             platform: platform.to_string(),
@@ -1894,6 +1895,23 @@ async fn set_door_model(
 ) -> Result<AppStateSnapshot, AppError> {
     let updated_cfg = runtime.door_state.update_config(|cfg| {
         cfg.door_model = model.trim().to_string();
+    });
+    runtime.save_config_and_sync(&updated_cfg)?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
+/// Lists Venice's Anonymous models beside its Private and TEE ones, in Chat and for
+/// connected apps, or stops listing them (the Mac's `veniceAllTiers`).
+#[tauri::command]
+async fn set_venice_all_tiers(
+    on: bool,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    let updated_cfg = runtime.door_state.update_config(|cfg| {
+        cfg.venice_all_tiers = on;
     });
     runtime.save_config_and_sync(&updated_cfg)?;
     let snapshot = runtime.snapshot();
@@ -5094,6 +5112,7 @@ pub fn run() {
             reveal_ledger_backup,
             reset_spend_ledger,
             set_door_model,
+            set_venice_all_tiers,
             mark_welcomed,
             set_chat_model,
             set_default_route,

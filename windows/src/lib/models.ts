@@ -205,21 +205,25 @@ export function parseVeniceModels(raw: unknown): VeniceModel[] {
   });
 }
 
-/** Private and TEE models, never remapped: the ones a Venice chat may use. */
-function veniceOffered(models: VeniceModel[]): VeniceModel[] {
-  return models.filter((m) => !m.remapped && m.tier !== "Anonymous");
+/** Private and TEE models, and Anonymous ones with Show all Venice tiers, never remapped: the ones a Venice chat may use. */
+function veniceOffered(models: VeniceModel[], allTiers: boolean): VeniceModel[] {
+  return models.filter((m) => !m.remapped && (m.tier !== "Anonymous" || allTiers));
 }
 
-export function veniceRows(models: VeniceModel[]): ModelRow[] {
-  return veniceOffered(models)
+export function veniceRows(models: VeniceModel[], allTiers: boolean): ModelRow[] {
+  return veniceOffered(models, allTiers)
     .filter((m) => !m.offline)
     .map((m) => ({ id: m.id, name: m.name, detail: `${m.tier} · ${price(m.input, m.output)}` }));
 }
 
 /** The chosen model while Venice still offers it, otherwise the first offered one. */
-export function veniceDefault(models: VeniceModel[] | null, picked: string | undefined): string | undefined {
+export function veniceDefault(
+  models: VeniceModel[] | null,
+  picked: string | undefined,
+  allTiers: boolean,
+): string | undefined {
   if (models === null) return picked;
-  const offered = veniceOffered(models);
+  const offered = veniceOffered(models, allTiers);
   if (picked && offered.some((m) => m.id === picked)) return picked;
   return (offered.find((m) => !m.offline) ?? offered[0])?.id;
 }

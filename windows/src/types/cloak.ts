@@ -100,6 +100,8 @@ export interface AppStateSnapshot {
   responseEffort: ResponseEffort;
   /** The welcome tour has been shown once. */
   welcomed: boolean;
+  /** Venice's Anonymous models are listed beside its Private and TEE ones. */
+  veniceAllTiers: boolean;
   spendSnapshot: SpendSnapshot;
   spendPolicy: SpendPolicyDto;
   platform: "windows" | "macos" | "linux";
