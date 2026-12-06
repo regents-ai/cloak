@@ -103,6 +103,7 @@ export function TaskCard({
   running,
   newest,
   block,
+  busy,
   answerTools,
   onStop,
   onRunAgain,
@@ -115,6 +116,8 @@ export function TaskCard({
   newest: boolean;
   /** Why Run Again is off now; null while it is on. */
   block: string | null;
+  /** Cloak is starting for a task, or the chat is busy: Run Again waits. */
+  busy: boolean;
   /** Beside the answer. */
   answerTools?: ReactNode;
   onStop: () => void;
@@ -233,7 +236,7 @@ export function TaskCard({
             )}
             <button
               type="button"
-              disabled={block !== null}
+              disabled={block !== null || busy}
               onClick={onRunAgain}
               className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1.5"
             >
