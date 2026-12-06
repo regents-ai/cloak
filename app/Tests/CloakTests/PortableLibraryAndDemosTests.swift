@@ -266,6 +266,111 @@ struct PortableLibraryAndDemosTests {
             profileStore: store
         )
         #expect(pendingContext == nil)
+    }
+
+    @Test("AIProfileExtractor verifies quotes strictly within a single admitted user message and rejects assistant-only matches")
+    func quoteProvenanceRejectsAssistantOnlyAndCrossMessageMatches() throws {
+        let conversation = ImportedConversation(
+            id: "c-provenance",
+            provider: .chatGPT,
+            title: "Provenance Guard",
+            createdAt: .now,
+            updatedAt: .now,
+            messages: [
+                .init(role: .user, text: "I prefer Elixir and Swift for local-first developer tools."),
+                .init(role: .assistant, text: "You mentioned you live in Zurich and love alpine skiing every weekend."),
+                .init(role: .user, text: "Please keep every technical answer under five bullet points."),
+            ]
+        )
+
+        let extraction = conversation.extractionTranscript()
+        #expect(extraction.admittedUserMessages.count == 2)
+
+        let modelReply = """
+        [
+          {
+            "category": "how_i_work",
+            "text": "Prefers Elixir and Swift for local-first developer tools.",
+            "quote": "I prefer Elixir and Swift for local-first developer tools."
+          },
+          {
+            "category": "about_me",
+            "text": "Lives in Zurich and loves alpine skiing.",
+            "quote": "you live in Zurich and love alpine skiing every weekend"
+          },
+          {
+            "category": "my_instructions",
+            "text": "Combines two separate user turns into one fake quote.",
+            "quote": "developer tools. Please keep every technical answer"
+          }
+        ]
+        """
+
+        // Verify both with explicit admittedUserMessages and via fallback transcript parsing.
+        for explicitMessages in [extraction.admittedUserMessages, nil] {
+            let candidates = AIProfileExtractor.parseCandidates(
+                response: modelReply,
+                conversation: conversation,
+                scrubbedTranscript: extraction.text,
+                admittedUserMessages: explicitMessages
+            )
+            #expect(candidates.count == 3)
+
+            // 1. True single-user-message quote succeeds with no warning flag.
+            let trueUser = try #require(candidates.first { $0.category == .howIWork })
+            #expect(trueUser.provenance.quote == "I prefer Elixir and Swift for local-first developer tools.")
+            #expect(trueUser.provenance.flags.isEmpty)
+
+            // 2. Assistant-only verbatim quote MUST fail provenance and carry warning flag.
+            let assistantOnly = try #require(candidates.first { $0.category == .aboutMe })
+            #expect(assistantOnly.provenance.quote == nil)
+            #expect(assistantOnly.provenance.flags.contains { $0.contains("No verbatim quote") })
+
+            // 3. Cross-message quote spanning two separate user turns MUST fail provenance.
+            let crossTurn = try #require(candidates.first { $0.category == .myInstructions })
+            #expect(crossTurn.provenance.quote == nil)
+            #expect(crossTurn.provenance.flags.contains { $0.contains("No verbatim quote") })
+        }
+    }
+
+    @Test("AIProfileExtractor review queue approval promotes only approved categories into local context")
+    func candidateApprovalFlowStillWorks() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "cloak-profile-approve-\(UUID().uuidString)")
+        let profileDir = root.appending(path: "profile", directoryHint: .isDirectory)
+        let memDir = root.appending(path: "memories", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let conversation = ImportedConversation(
+            id: "c1-approve",
+            provider: .claude,
+            title: "Working Preferences",
+            createdAt: .now,
+            updatedAt: .now,
+            messages: [
+                .init(role: .user, text: "I build macOS privacy software in Swift 6. Always give concise answers without hype."),
+                .init(role: .assistant, text: "Understood."),
+            ]
+        )
+        let extraction = conversation.extractionTranscript()
+        let modelReply = """
+        [
+          {"category": "my_projects", "text": "Builds macOS privacy software in Swift 6.", "quote": "I build macOS privacy software in Swift 6."},
+          {"category": "my_instructions", "text": "Give concise answers without hype.", "quote": "Always give concise answers without hype."},
+          {"category": "about_me", "text": "Lives in Tokyo.", "quote": "I moved to Tokyo last year."}
+        ]
+        """
+        let candidates = AIProfileExtractor.parseCandidates(
+            response: modelReply,
+            conversation: conversation,
+            scrubbedTranscript: extraction.text,
+            admittedUserMessages: extraction.admittedUserMessages
+        )
+        let projectsCandidate = try #require(candidates.first { $0.category == .myProjects })
+        let ungroundedCandidate = try #require(candidates.first { $0.category == .aboutMe })
+        let store = PortableAIProfileStore(folder: profileDir)
+        _ = try store.stageCandidates(candidates)
+        let memStore = LocalMemoryStore(folder: memDir, hermesFolder: root.appending(path: "hermes"))
 
         // Approve two items (one edited) and dismiss the ungrounded one.
         let instructionsCandidate = try #require(candidates.first { $0.category == .myInstructions })

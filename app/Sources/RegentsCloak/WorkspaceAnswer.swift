@@ -292,9 +292,10 @@ enum WorkspaceAnswer {
             )
         }
         let model = try readyBuiltInModel(chat: chat)
-        let (transcript, secretsRedacted) = conversation.transcriptForExtraction { text in
+        let extraction = conversation.extractionTranscript { text in
             PrivacyShield.scrubSecrets(in: text)
         }
+        let transcript = extraction.text
         guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return []
         }
@@ -314,7 +315,8 @@ enum WorkspaceAnswer {
             response: reply.text,
             conversation: conversation,
             scrubbedTranscript: transcript,
-            secretsRedacted: secretsRedacted,
+            admittedUserMessages: extraction.admittedUserMessages,
+            secretsRedacted: extraction.secretsRedacted,
             detectSecrets: { PrivacyShield.detectSecrets(in: $0).map(\.kind) }
         )
     }

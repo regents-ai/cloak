@@ -83,13 +83,29 @@ public struct ImportedConversation: Identifiable, Equatable, Sendable {
         updatedAt ?? createdAt ?? messages.compactMap(\.timestamp).last
     }
 
+    /// Bounded, scrubbed transcript paired with the exact individual admitted user
+    /// message bodies used for strict single-message quote provenance verification.
+    public struct ExtractionTranscript: Equatable, Sendable {
+        public let text: String
+        public let admittedUserMessages: [String]
+        public let secretsRedacted: Int
+
+        public init(text: String, admittedUserMessages: [String], secretsRedacted: Int) {
+            self.text = text
+            self.admittedUserMessages = admittedUserMessages
+            self.secretsRedacted = secretsRedacted
+        }
+    }
+
     /// Builds a bounded transcript centered on the user's own messages (with brief assistant context),
-    /// scrubbing detected secrets before the text is analyzed by a local model.
-    public func transcriptForExtraction(
+    /// scrubbing detected secrets before the text is analyzed by a local model, and returning each
+    /// admitted, clipped, scrubbed user message separately for strict quote provenance checks.
+    public func extractionTranscript(
         maxChars: Int = 8_000,
         scrub: (String) -> (scrubbed: String, count: Int) = { ($0, 0) }
-    ) -> (text: String, secretsRedacted: Int) {
+    ) -> ExtractionTranscript {
         var lines: [String] = []
+        var admittedUserMessages: [String] = []
         var used = 0
         var totalSecrets = 0
 
@@ -106,10 +122,27 @@ public struct ImportedConversation: Identifiable, Equatable, Sendable {
                 break
             }
             lines.append(entry)
+            if message.role == .user {
+                admittedUserMessages.append(scrubbed)
+            }
             used += entry.count + 2
         }
 
-        return (lines.joined(separator: "\n\n"), totalSecrets)
+        return ExtractionTranscript(
+            text: lines.joined(separator: "\n\n"),
+            admittedUserMessages: admittedUserMessages,
+            secretsRedacted: totalSecrets
+        )
+    }
+
+    /// Builds a bounded transcript centered on the user's own messages (with brief assistant context),
+    /// scrubbing detected secrets before the text is analyzed by a local model.
+    public func transcriptForExtraction(
+        maxChars: Int = 8_000,
+        scrub: (String) -> (scrubbed: String, count: Int) = { ($0, 0) }
+    ) -> (text: String, secretsRedacted: Int) {
+        let bundle = extractionTranscript(maxChars: maxChars, scrub: scrub)
+        return (bundle.text, bundle.secretsRedacted)
     }
 }
 
@@ -563,11 +596,13 @@ public enum AIProfileExtractor {
     }
 
     /// Parses a local model's JSON response into `.pending` candidate items, verifying every quote
-    /// literally against `scrubbedTranscript` and filtering out any item containing a secret.
+    /// literally against a single admitted scrubbed/clipped user message and filtering out any item
+    /// containing a secret.
     public static func parseCandidates(
         response: String,
         conversation: ImportedConversation,
         scrubbedTranscript: String,
+        admittedUserMessages: [String]? = nil,
         secretsRedacted: Int = 0,
         detectSecrets: (String) -> [String] = { _ in [] },
         now: Date = .now
@@ -588,6 +623,7 @@ public enum AIProfileExtractor {
             rawEntries: rawEntries,
             conversation: conversation,
             scrubbedTranscript: scrubbedTranscript,
+            admittedUserMessages: admittedUserMessages,
             secretsRedacted: secretsRedacted,
             detectSecrets: detectSecrets,
             now: now
@@ -600,11 +636,15 @@ public enum AIProfileExtractor {
         rawEntries: [(category: String, text: String, quote: String)],
         conversation: ImportedConversation,
         scrubbedTranscript: String,
+        admittedUserMessages: [String]? = nil,
         secretsRedacted: Int = 0,
         detectSecrets: (String) -> [String] = { _ in [] },
         now: Date = .now
     ) -> [AIProfileItem] {
-        let normalizedTranscript = normalizeForQuoteCheck(scrubbedTranscript)
+        let userMessages = admittedUserMessages ?? extractAdmittedUserMessages(from: scrubbedTranscript)
+        let preparedUserMessages = userMessages.map { raw in
+            (raw: raw, normalized: normalizeForQuoteCheck(raw))
+        }
         var results: [AIProfileItem] = []
         var seenKeys = Set<String>()
 
@@ -617,14 +657,14 @@ public enum AIProfileExtractor {
             // Safety belt: never stage a candidate whose text contains a raw secret or credential.
             guard detectSecrets(cleanedText).isEmpty else { continue }
 
-            let verifiedQuote = verifyQuote(entry.quote, in: scrubbedTranscript, normalizedTranscript: normalizedTranscript)
+            let verifiedQuote = verifyQuote(entry.quote, in: preparedUserMessages)
 
             var flags: [String] = []
             if secretsRedacted > 0 {
                 flags.append("Source had redacted credentials")
             }
             if verifiedQuote == nil {
-                flags.append("No verbatim quote matched — verify carefully")
+                flags.append("No verbatim quote matched in a user message — verify carefully")
             }
 
             let item = AIProfileItem(
@@ -692,24 +732,62 @@ public enum AIProfileExtractor {
 
     private static func verifyQuote(
         _ rawQuote: String,
-        in transcript: String,
-        normalizedTranscript: String
+        in userMessages: [(raw: String, normalized: String)]
     ) -> String? {
         let trimmed = rawQuote
             .trimmingCharacters(in: CharacterSet(charactersIn: "“”\"' \t\n\r"))
         guard trimmed.count >= 8 else { return nil }
 
-        // Exact literal match (case-insensitive).
-        if let range = transcript.range(of: trimmed, options: [.caseInsensitive, .diacriticInsensitive]) {
-            return AIProfileItem.clampedQuote(String(transcript[range]))
+        // Exact literal match within a single admitted user message (case/diacritic-insensitive).
+        for message in userMessages {
+            if let range = message.raw.range(of: trimmed, options: [.caseInsensitive, .diacriticInsensitive]) {
+                return AIProfileItem.clampedQuote(String(message.raw[range]))
+            }
         }
 
-        // Whitespace-collapsed match (handles line wraps inside transcripts).
+        // Whitespace-collapsed match within a single admitted user message.
         let normalizedQuote = normalizeForQuoteCheck(trimmed)
-        guard normalizedQuote.count >= 8, normalizedTranscript.contains(normalizedQuote) else {
-            return nil
+        guard normalizedQuote.count >= 8 else { return nil }
+        for message in userMessages where message.normalized.contains(normalizedQuote) {
+            return AIProfileItem.clampedQuote(trimmed)
         }
-        return AIProfileItem.clampedQuote(trimmed)
+        return nil
+    }
+
+    /// Fallback extractor for callers passing only `scrubbedTranscript`: splits the
+    /// formatted transcript on `User:` / `Assistant:` turn blocks and keeps only
+    /// individual `User:` message bodies so assistant-only text can never match.
+    private static func extractAdmittedUserMessages(from scrubbedTranscript: String) -> [String] {
+        var messages: [String] = []
+        var activeRole: String?
+        var activeLines: [String] = []
+
+        func flush() {
+            if activeRole == "User" {
+                let joined = activeLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !joined.isEmpty {
+                    messages.append(joined)
+                }
+            }
+            activeLines.removeAll(keepingCapacity: true)
+        }
+
+        for rawLine in scrubbedTranscript.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            let line = String(rawLine)
+            if line.hasPrefix("User: ") {
+                flush()
+                activeRole = "User"
+                activeLines.append(String(line.dropFirst("User: ".count)))
+            } else if line.hasPrefix("Assistant: ") {
+                flush()
+                activeRole = "Assistant"
+                activeLines.append(String(line.dropFirst("Assistant: ".count)))
+            } else if activeRole != nil {
+                activeLines.append(line)
+            }
+        }
+        flush()
+        return messages
     }
 
     private static func normalizeForQuoteCheck(_ text: String) -> String {

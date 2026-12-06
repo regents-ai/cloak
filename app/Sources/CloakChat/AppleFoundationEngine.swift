@@ -201,10 +201,11 @@ public enum AppleFoundationEngine {
         detectSecrets: @Sendable (String) -> [String] = { _ in [] }
     ) async throws -> [AIProfileItem] {
         try requireAvailable()
-        let (transcript, secretsRedacted) = conversation.transcriptForExtraction(
+        let extraction = conversation.extractionTranscript(
             maxChars: maxProfileTranscriptCharacters,
             scrub: scrub
         )
+        let transcript = extraction.text
         guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return []
         }
@@ -229,7 +230,8 @@ public enum AppleFoundationEngine {
             rawEntries: entries,
             conversation: conversation,
             scrubbedTranscript: transcript,
-            secretsRedacted: secretsRedacted,
+            admittedUserMessages: extraction.admittedUserMessages,
+            secretsRedacted: extraction.secretsRedacted,
             detectSecrets: detectSecrets
         )
     }
