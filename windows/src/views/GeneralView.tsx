@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useState } from "react";
 import WindowsUpdates from "../components/WindowsUpdates";
 import CoverLog from "../components/CoverLog";
+import SessionLog from "../components/SessionLog";
 import StartedCommands from "../components/StartedCommands";
 import { Feedback } from "../components/Feedback";
 import {
@@ -679,6 +680,8 @@ export function GeneralView({
       <CoverLog onAnnounce={onAnnounce} />
 
       <StartedCommands onAnnounce={onAnnounce} />
+
+      <SessionLog onAnnounce={onAnnounce} />
 
       <section aria-labelledby="defaults-heading" className="cloak-card">
         <div className="flex items-center justify-between gap-4 p-4">

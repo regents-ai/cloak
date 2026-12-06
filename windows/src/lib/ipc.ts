@@ -508,6 +508,7 @@ class BrowserMockBackend {
   /** The program and arguments of the stand-in's last Tor and model server starts. */
   private torCommand: string[] | null = null;
   private coverLog: CoverEntry[] = [];
+  private sessionLog: string[] = [];
   private llamaCommand: string[] | null = null;
   private stateListeners = new Set<(snap: AppStateSnapshot) => void>();
   private tripwireListeners = new Set<(prompt: TripwirePromptEvent) => void>();
@@ -2524,6 +2525,7 @@ class BrowserMockBackend {
       summary: `Serving ${target.name} on 127.0.0.1:8080 (${this.ggufCatalog.gpuBackend}${target.hasVisionMmproj ? " · libmtmd vision" : ""}).`,
     };
     this.setLocalServer("http://127.0.0.1:8080", target.name);
+    this.note("model", `started ${target.name}`);
     this.llamaCommand = [
       "C:\\Program Files\\Regents Cloak\\llama-runtime\\llama-server.exe",
       "--host", "127.0.0.1", "--port", "8080",
@@ -2535,6 +2537,7 @@ class BrowserMockBackend {
   }
 
   stopManagedLlama(): ManagedLlamaStatusDto {
+    this.note("model", "stopped");
     if (this.managedLlama.baseUrl && this.credentialsStatus.activeLocalServerUrl === this.managedLlama.baseUrl) {
       this.setLocalServer(null);
     }
@@ -2581,7 +2584,18 @@ class BrowserMockBackend {
     return structuredClone(this.coverLog);
   }
 
+  /** Adds a line to the stand-in's session log, as the back end's `session_log::note` does. */
+  private note(part: string, message: string): void {
+    const time = new Date().toLocaleTimeString([], { hour12: false });
+    this.sessionLog.push(`${time} ${part} ${message}`);
+  }
+
+  readSessionLog(): string[] {
+    return [...this.sessionLog];
+  }
+
   startTorDaemon(): Phase3RuntimeStatusDto {
+    this.note("tor", "started");
     const data = "C:\\Users\\you\\AppData\\Local\\Regents\\Cloak\\tor";
     this.torCommand = [
       "C:\\Program Files\\Regents Cloak\\tor.exe",
@@ -2601,6 +2615,7 @@ class BrowserMockBackend {
   }
 
   stopTorDaemon(): Phase3RuntimeStatusDto {
+    this.note("tor", "stopped");
     this.phase3Status.torState = "stopped";
     this.phase3Status.torBootstrapPercent = 0;
     this.phase3Status.torSocksAddr = null;
@@ -2613,6 +2628,7 @@ class BrowserMockBackend {
     if (this.phase3Status.torState !== "running") {
       this.startTorDaemon();
     }
+    this.note("vm", "started the Sealed VM");
     this.phase3Status.vmState = "running";
     this.phase3Status.vmSummary =
       "Sealed NIC-less x86_64 Linux microVM running over AF_HYPERV (vsock 8012/8020/8021/9050, LUKS2 mounted).";
@@ -2621,6 +2637,7 @@ class BrowserMockBackend {
   }
 
   stopZkapiVm(): Phase3RuntimeStatusDto {
+    this.note("vm", "stopped the Sealed VM");
     this.phase3Status.vmState = "stopped";
     this.phase3Status.vmSummary = "Sealed NIC-less Linux microVM stopped.";
     this.phase3Status.zkapiReady = false;
@@ -3449,6 +3466,10 @@ export const cloakIpc = {
   /** A cover fetch finished and was logged. */
   onCoverLogChanged: async (handler: () => void): Promise<UnlistenFn> =>
     isTauriRuntime() ? listen(EVENT_COVER_LOG_CHANGED, handler) : () => {},
+
+  /** This session's log lines, oldest first: the time, the part and the message. */
+  readSessionLog: (): Promise<string[]> =>
+    isTauriRuntime() ? invoke("read_session_log") : Promise.resolve(mock.readSessionLog()),
 
   /** Alt+Space or the tray hid the Quick Bar. The stand-in closes its bar by removing it. */
   onQuickBarHidden: async (handler: () => void): Promise<UnlistenFn> =>

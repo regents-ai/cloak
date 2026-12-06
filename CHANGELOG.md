@@ -99,6 +99,7 @@ All notable changes to Cloak are documented in this file.
 - Windows **Local Models** has **Unfiltered** for the Inkling 2 Mini models, as on the Mac. Turning it on downloads a 43.8 MB adapter that removes refusals and is about 1.5% less accurate. A change applies the next time the model starts.
 - Windows **Credits** lists what runs inside the Sealed VM and the open-source parts of the web tools and the VM's sender, each with its license, and no longer lists parts a Windows build leaves out.
 - Windows **General → Commands** shows how Cloak last started Tor and the local model, ready to copy into PowerShell.
+- Windows **General → Log** shows what Cloak reported since it opened, such as Tor, the local model or the Sealed VM starting, stopping or failing, with **Refresh** and **Copy**. The log is kept in memory and is gone when Cloak closes.
 
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.
 

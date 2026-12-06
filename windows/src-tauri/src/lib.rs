@@ -7,6 +7,7 @@ mod library;
 mod local_memory;
 mod near_traces;
 mod recipes;
+mod session_log;
 mod library_agent;
 mod workspace_agent;
 mod workspace_voice;
@@ -239,7 +240,7 @@ impl CloakRuntime {
         let secret_store = SecretStore::new(&data_dir);
         let credentials_store = EncryptedCredentialStore::open(&credentials_path, secret_store)
             .unwrap_or_else(|err| {
-                eprintln!("Regents Cloak: could not open encrypted credential store: {err}");
+                session_log::note("app", format!("could not open the saved keys: {err}"));
                 // Keep a safe in-directory handle without overwriting an unreadable file.
                 let fallback_path = data_dir.join("credentials.recovery.enc");
                 EncryptedCredentialStore::open(fallback_path, SecretStore::new(&data_dir))
@@ -270,7 +271,7 @@ impl CloakRuntime {
         }
 
         let rag_index_inner = LocalFolderRagIndex::open(&rag_db_path).unwrap_or_else(|err| {
-            eprintln!("Regents Cloak: could not open SQLite RAG index ({err}); using memory DB");
+            session_log::note("folders", format!("could not open the folder index, so it is kept in memory until Cloak closes: {err}"));
             LocalFolderRagIndex::in_memory().expect("open in-memory SQLite RAG index")
         });
         let existing_folders = rag_index_inner.list_folders().unwrap_or_default();
@@ -308,7 +309,7 @@ impl CloakRuntime {
                 Some(watcher)
             }
             Err(err) => {
-                eprintln!("Regents Cloak: could not initialize RAG watcher: {err}");
+                session_log::note("folders", format!("could not watch the approved folders for changes: {err}"));
                 None
             }
         };
@@ -2115,9 +2116,13 @@ async fn look_for_update(app: AppHandle) {
         Err(err) => Err(err),
     };
     let Ok(update) = found else {
-        eprintln!("Regents Cloak: the automatic update check failed.");
+        session_log::note("update", "the automatic update check failed");
         return;
     };
+    match &update {
+        Some(update) => session_log::note("update", format!("version {} is available", update.version)),
+        None => session_log::note("update", "this is the newest version"),
+    }
     let runtime = app.state::<Arc<CloakRuntime>>();
     if let Ok(mut slot) = runtime.update_found.lock() {
         *slot = update.map(|update| update.version);
@@ -5153,11 +5158,11 @@ async fn start_managed_llama(
     cfg.ctx_size = spec.context_tokens.clamp(4_096, 32_768);
     cfg.sleep_idle = runtime.door_state.config().free_memory.after();
 
-    let status = runtime
-        .managed_llama
-        .start(cfg)
-        .await
-        .map_err(|e| AppError::Model(e.to_string()))?;
+    let status = runtime.managed_llama.start(cfg).await.map_err(|e| {
+        session_log::note("model", format!("could not start {}: {e}", spec.display_name));
+        AppError::Model(e.to_string())
+    })?;
+    session_log::note("model", format!("started {}", spec.display_name));
 
     if let Some(ref url) = status.base_url {
         let snap =
@@ -5179,6 +5184,7 @@ async fn stop_managed_llama(
     let status = tokio::task::spawn_blocking(move || rt.managed_llama.stop())
         .await
         .map_err(|e| AppError::Model(format!("Stop llama worker failed: {e}")))?;
+    session_log::note("model", "stopped");
 
     if let Some(url) = prev_url
         && runtime.door_state.config().local_server_url.as_deref() == Some(url.as_str())
@@ -5232,6 +5238,11 @@ async fn run_tor(
     })
     .await
     .map_err(|e| AppError::Runtime(format!("Tor worker failed: {e}")))?;
+    match (&status, start) {
+        (Ok(_), true) => session_log::note("tor", "started"),
+        (Ok(_), false) => session_log::note("tor", "stopped"),
+        (Err(err), _) => session_log::note("tor", format!("could not start: {err}")),
+    }
     // Reset cached sender sidecar so next launch binds to the fresh Tor SOCKS5 port.
     runtime.invalidate_sender_client().await;
     sync_tray_and_emit(app, &runtime.snapshot());
@@ -5244,9 +5255,14 @@ async fn start_zkapi_vm(
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<Phase3RuntimeStatusDto, AppError> {
     let rt = Arc::clone(&runtime);
-    tokio::task::spawn_blocking(move || rt.start_zkapi_vm_internal())
+    let status = tokio::task::spawn_blocking(move || rt.start_zkapi_vm_internal())
         .await
-        .map_err(|e| AppError::Runtime(format!("Hyper-V VM start worker failed: {e}")))?
+        .map_err(|e| AppError::Runtime(format!("Hyper-V VM start worker failed: {e}")))?;
+    match &status {
+        Ok(_) => session_log::note("vm", "started the Sealed VM"),
+        Err(err) => session_log::note("vm", format!("could not start the Sealed VM: {err}")),
+    }
+    status
 }
 
 #[tauri::command]
@@ -5258,8 +5274,10 @@ async fn stop_zkapi_vm(
         .await
         .map_err(|e| AppError::Runtime(format!("Hyper-V VM stop worker failed: {e}")))?;
     if status.vm_state != "stopped" {
+        session_log::note("vm", "could not stop the Sealed VM");
         return Err(AppError::Runtime(status.vm_summary));
     }
+    session_log::note("vm", "stopped the Sealed VM");
     Ok(status)
 }
 
@@ -5928,12 +5946,16 @@ pub fn run() {
                     Ok(bound_port) => {
                         let snap = rt_bg.snapshot();
                         sync_tray_and_emit(&app_handle, &snap);
-                        eprintln!(
-                            "Regents Cloak: CloakDoor listening strictly on 127.0.0.1:{bound_port}"
+                        session_log::note(
+                            "door",
+                            format!("listening for connected apps on 127.0.0.1:{bound_port}"),
                         );
                     }
                     Err(err) => {
-                        eprintln!("Regents Cloak: could not bind CloakDoor on 127.0.0.1: {err}");
+                        session_log::note(
+                            "door",
+                            format!("could not listen for connected apps on 127.0.0.1: {err}"),
+                        );
                     }
                 }
             });
@@ -6006,6 +6028,7 @@ pub fn run() {
             clipboard_guard::clear_clipboard,
             cover_traffic::get_cover_log,
             cover_traffic::clear_cover_log,
+            session_log::read_session_log,
             local_memory::read_local_memory,
             local_memory::save_local_memory,
             local_memory::import_hermes_memory,
