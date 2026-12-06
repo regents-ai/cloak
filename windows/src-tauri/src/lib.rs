@@ -14,6 +14,7 @@ mod workspace_media;
 mod read_aloud;
 mod attachments;
 pub mod contract;
+mod shielded_phase3;
 mod shielded_wallet;
 mod wallet_vault;
 mod websites;
@@ -5559,6 +5560,11 @@ pub fn run() {
             shielded_wallet::shielded_wallet_copy_secret,
             shielded_wallet::shielded_wallet_clear_clipboard,
             shielded_wallet::shielded_wallet_export_activity,
+            shielded_wallet::shielded_wallet_supported_chains,
+            shielded_wallet::shielded_wallet_private_swap_quote,
+            shielded_wallet::shielded_wallet_private_swap_execute,
+            shielded_wallet::shielded_wallet_fund_ai_quote,
+            shielded_wallet::shielded_wallet_fund_ai_execute,
             workspace_translation::translate_workspace_text,
             workspace_media::choose_windows_media_pack,
             workspace_media::search_windows_media,

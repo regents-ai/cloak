@@ -3,12 +3,19 @@ import assert from "node:assert/strict";
 import {
   buildActivityCsv,
   buildActivityReceiptJson,
+  chainDisplayName,
+  chainIdToNetworkKey,
+  evaluatePhase3SwapHints,
   evaluatePrivacyHints,
+  formatBpsPercent,
   formatShieldedCeiling,
   formatShieldedEntry,
   formatShieldedUnits,
+  isQuoteExpired,
+  networkKeyToChainId,
   neutralizeCsvCell,
   parseShieldedAmount,
+  railBadgeLabel,
   shortShieldedAddress,
 } from "../src/lib/shieldedWallet.ts";
 import type {
@@ -205,4 +212,45 @@ test("CSV export neutralizes formula injection and redacts sensitive fields by d
   assert.equal(redactedJson.entries[0].counterparty, "[REDACTED]");
   assert.equal(redactedJson.entries[0].txHash, "[REDACTED]");
   assert.equal(redactedJson.entries[0].memo, "[REDACTED]");
+});
+
+test("Phase 3B multi-chain helpers, swap privacy hints, and quote expiration behave deterministically", () => {
+  assert.equal(formatBpsPercent(50), "0.50%");
+  assert.equal(formatBpsPercent(250), "2.50%");
+  assert.equal(railBadgeLabel("cow"), "CoW Protocol");
+  assert.equal(railBadgeLabel("across"), "Across");
+  assert.equal(railBadgeLabel("cctp"), "CCTP");
+  assert.equal(chainDisplayName(8453), "Base");
+  assert.equal(chainDisplayName(5042), "Arc");
+  assert.equal(chainIdToNetworkKey(42161), "arbitrum");
+  assert.equal(networkKeyToChainId("base"), 8453);
+
+  assert.equal(isQuoteExpired(1000, 999), false);
+  assert.equal(isQuoteExpired(1000, 1000), true);
+
+  const hints = evaluatePhase3SwapHints({
+    sellAmountDecimal: "123.4567",
+    sellSymbol: "USDC",
+    sourceChainId: 1,
+    destinationChainId: 8453,
+    transportMode: "directDegraded",
+    hasIsolatedTorCircuit: false,
+    priceImpactBps: 180,
+  });
+  const ids = hints.map((h) => h.id);
+  assert.ok(ids.includes("phase3-tor-isolation"));
+  assert.ok(ids.includes("phase3-unique-swap-amount"));
+  assert.ok(ids.includes("phase3-cross-chain-timing"));
+  assert.ok(ids.includes("phase3-elevated-impact"));
+
+  const clean = evaluatePhase3SwapHints({
+    sellAmountDecimal: "100",
+    sellSymbol: "USDC",
+    sourceChainId: 1,
+    destinationChainId: 1,
+    transportMode: "tor",
+    hasIsolatedTorCircuit: true,
+    priceImpactBps: 18,
+  });
+  assert.equal(clean.length, 0);
 });

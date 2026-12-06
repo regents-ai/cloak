@@ -11,6 +11,14 @@ import type {
   ActivityHistoryResponseDto,
   NotesAndUtxosResponseDto,
   PoolStatsResponseDto,
+  PrivateAiFundExecuteRequestDto,
+  PrivateAiFundExecuteResponseDto,
+  PrivateAiFundQuoteRequestDto,
+  PrivateAiFundQuoteResponseDto,
+  PrivateSwapExecuteRequestDto,
+  PrivateSwapExecuteResponseDto,
+  PrivateSwapQuoteRequestDto,
+  PrivateSwapQuoteResponseDto,
   ShieldedAction,
   ShieldedProgressEventDto,
   ShieldedQuoteHandleDto,
@@ -19,9 +27,10 @@ import type {
   ShieldedWalletNetwork,
   ShieldedWalletStatusDto,
   ShieldedActivityEntryDto,
+  SupportedChainsResponseDto,
   TransportMode,
 } from "../types/shieldedWallet";
-import { buildActivityCsv, buildActivityReceiptJson } from "./shieldedWallet";
+import { buildActivityCsv, buildActivityReceiptJson, chainDisplayName } from "./shieldedWallet";
 
 const BROWSER_DEV_FLAG_KEY = "cloak.shieldedWalletDevEnabled";
 const MOCK_PHRASE =
@@ -36,6 +45,8 @@ class BrowserMockShieldedWallet {
   private canSend = true;
   private block = 26559011;
   private pendingQuotes = new Map<string, ShieldedAction>();
+  private ephemeralCounter = 1;
+  private consumedPhase3Hashes = new Set<string>();
   private progressListeners = new Set<(evt: ShieldedProgressEventDto) => void>();
   private clipboardTimer: number | null = null;
   private activity: ShieldedActivityEntryDto[] = [
@@ -446,6 +457,284 @@ class BrowserMockShieldedWallet {
     };
   }
 
+  supportedChains(): SupportedChainsResponseDto {
+    return {
+      status: "available",
+      reason: null,
+      isFallbackCatalog: false,
+      chains: [
+        {
+          chainId: 1,
+          name: "Ethereum",
+          nativeSymbol: "ETH",
+          isTestnet: false,
+          hasNativeRailgunPool: true,
+          availableRails: ["direct", "cow", "across", "cctp"],
+          supportedTokens: ["ETH", "WETH", "USDC", "DAI"],
+          enabled: true,
+        },
+        {
+          chainId: 42161,
+          name: "Arbitrum",
+          nativeSymbol: "ETH",
+          isTestnet: false,
+          hasNativeRailgunPool: true,
+          availableRails: ["direct", "cow", "across", "cctp"],
+          supportedTokens: ["ETH", "WETH", "USDC", "USDT"],
+          enabled: true,
+        },
+        {
+          chainId: 137,
+          name: "Polygon",
+          nativeSymbol: "POL",
+          isTestnet: false,
+          hasNativeRailgunPool: true,
+          availableRails: ["direct", "across", "cctp"],
+          supportedTokens: ["POL", "USDC", "WETH"],
+          enabled: true,
+        },
+        {
+          chainId: 8453,
+          name: "Base",
+          nativeSymbol: "ETH",
+          isTestnet: false,
+          hasNativeRailgunPool: false,
+          availableRails: ["cow", "across", "cctp"],
+          supportedTokens: ["ETH", "USDC"],
+          enabled: true,
+        },
+        {
+          chainId: 5042,
+          name: "Arc",
+          nativeSymbol: "USDC",
+          isTestnet: false,
+          hasNativeRailgunPool: false,
+          availableRails: ["cctp", "across"],
+          supportedTokens: ["USDC"],
+          enabled: true,
+        },
+        {
+          chainId: 4217,
+          name: "Tempo",
+          nativeSymbol: "USDC.e",
+          isTestnet: false,
+          hasNativeRailgunPool: false,
+          availableRails: ["across"],
+          supportedTokens: ["USDC.e"],
+          enabled: true,
+        },
+        {
+          chainId: 11155111,
+          name: "Sepolia",
+          nativeSymbol: "ETH",
+          isTestnet: true,
+          hasNativeRailgunPool: true,
+          availableRails: ["direct", "cow"],
+          supportedTokens: ["ETH", "WETH", "USDC"],
+          enabled: true,
+        },
+      ],
+    };
+  }
+
+  privateSwapQuote(request: PrivateSwapQuoteRequestDto): PrivateSwapQuoteResponseDto {
+    const nowUnix = Math.floor(Date.now() / 1000);
+    const sellNum = Number.parseFloat(request.sellAmountDecimal);
+    const validNum = Number.isFinite(sellNum) && sellNum > 0;
+    const isEthToUsdc =
+      request.sellTokenSymbol.toUpperCase() === "ETH" &&
+      request.buyTokenSymbol.toUpperCase() === "USDC";
+    const isUsdcToEth =
+      request.sellTokenSymbol.toUpperCase() === "USDC" &&
+      request.buyTokenSymbol.toUpperCase() === "ETH";
+    const rate = isEthToUsdc ? 2500 : isUsdcToEth ? 0.0004 : 1.0;
+    const expected = validNum ? sellNum * rate * 0.9975 : 0;
+    const slipFrac = Math.min(request.maxSlippageBps, 300) / 10000;
+    const minBuy = expected * (1 - slipFrac);
+    const fee = validNum ? sellNum * 0.0025 : 0;
+    const rail =
+      request.preferredRail ??
+      (request.sourceChainId === request.destinationChainId ? "cow" : "across");
+    const quoteId = `preview-swap-${crypto.randomUUID().slice(0, 8)}`;
+    const hashSeed = `${quoteId}:${request.sourceChainId}:${request.destinationChainId}:${request.sellAmountDecimal}`;
+    const exactQuoteSha256 = Array.from(hashSeed)
+      .reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) >>> 0, 7)
+      .toString(16)
+      .padStart(64, "a");
+
+    const reasons = [];
+    if (!validNum) {
+      reasons.push({
+        code: "invalid_numeric_field",
+        message: "Sell amount must be a positive decimal number.",
+      });
+    }
+    if (request.maxSlippageBps > 300 || request.maxSlippageBps < 0) {
+      reasons.push({
+        code: "slippage_exceeds_ceiling",
+        message: "Requested slippage exceeds Cloak's 3.00% hard ceiling.",
+      });
+    }
+
+    const quote = {
+      quoteId,
+      rail,
+      sourceChainId: request.sourceChainId,
+      destinationChainId: request.destinationChainId,
+      sellTokenSymbol: request.sellTokenSymbol.toUpperCase(),
+      sellTokenAddress: request.sellTokenAddress,
+      buyTokenSymbol: request.buyTokenSymbol.toUpperCase(),
+      buyTokenAddress: request.buyTokenAddress,
+      sellAmountDecimal: request.sellAmountDecimal,
+      expectedBuyAmountDecimal: expected.toFixed(6).replace(/\.?0+$/, ""),
+      minBuyAmountDecimal: minBuy.toFixed(6).replace(/\.?0+$/, ""),
+      feeDecimal: fee.toFixed(6).replace(/\.?0+$/, ""),
+      slippageBps: Math.min(request.maxSlippageBps, 50),
+      priceImpactBps: 18,
+      chainlinkOracle: {
+        feedAddress: "0x5f4eC3Df9cbd43714FE2740f5E3616155c5b8419",
+        pairLabel: `${request.sellTokenSymbol.toUpperCase()} / ${request.buyTokenSymbol.toUpperCase()}`,
+        referenceRateDecimal: String(rate),
+        updatedAtUnix: nowUnix - 42,
+        heartbeatSeconds: 3600,
+        roundId: "18446744073709551617",
+      },
+      isolatedTorCircuitId:
+        this.transportMode === "tor" ? `tor-swap-${quoteId.slice(-8)}` : null,
+      routerAddress: "0x9008D19f58AAbD9eD0D60971565AA8510560ab41",
+      recipientAddress: request.recipientAddress,
+      expiresAtUnix: nowUnix + 120,
+      exactQuoteSha256,
+    };
+
+    return {
+      status: "available",
+      reason: null,
+      quote,
+      verification: {
+        approved: reasons.length === 0,
+        reasons,
+        verifiedQuoteSha256: reasons.length === 0 ? exactQuoteSha256 : null,
+        oracleDeviationBps: 25,
+      },
+    };
+  }
+
+  privateSwapExecute(request: PrivateSwapExecuteRequestDto): PrivateSwapExecuteResponseDto {
+    if (this.consumedPhase3Hashes.has(request.exactQuoteSha256)) {
+      throw new Error("This quote hash was already submitted. Request a fresh quote.");
+    }
+    this.consumedPhase3Hashes.add(request.exactQuoteSha256);
+    return {
+      quoteId: request.quoteId,
+      exactQuoteSha256: request.exactQuoteSha256,
+      txHash: `0x${"b4".repeat(32)}`,
+      status: "submitted_preview",
+      submittedAtUnix: Math.floor(Date.now() / 1000),
+    };
+  }
+
+  fundAiQuote(request: PrivateAiFundQuoteRequestDto): PrivateAiFundQuoteResponseDto {
+    const nowUnix = Math.floor(Date.now() / 1000);
+    const amountNum = Number.parseFloat(request.sourceAmountDecimal);
+    const validNum = Number.isFinite(amountNum) && amountNum > 0;
+    const idx = this.ephemeralCounter++;
+    const hexIdx = idx.toString(16).padStart(4, "0");
+    const freshEphemeralAddress = `0x742d35cc6634c0532925a3b844bc454e4438${hexIdx}`;
+    const destChainId =
+      request.target === "zkapiEth" ? 1 : request.target === "veniceBaseUsdc" ? 8453 : 4217;
+    const destToken =
+      request.target === "zkapiEth"
+        ? "ETH"
+        : request.target === "veniceBaseUsdc"
+          ? "USDC"
+          : "USDC.e";
+    const fee = validNum ? amountNum * 0.012 : 0;
+    const minReceived = validNum ? Math.max(0, amountNum - fee) * 0.995 : 0;
+    const estUsd =
+      request.target === "zkapiEth" ? minReceived * 2500 : minReceived;
+    const quoteId = `preview-aifund-${crypto.randomUUID().slice(0, 8)}`;
+    const exactQuoteSha256 = Array.from(`${quoteId}:${freshEphemeralAddress}`)
+      .reduce((acc, ch) => (acc * 33 + ch.charCodeAt(0)) >>> 0, 11)
+      .toString(16)
+      .padStart(64, "c");
+
+    const reasons = [];
+    if (!validNum) {
+      reasons.push({
+        code: "invalid_numeric_field",
+        message: "Funding amount must be a positive decimal number.",
+      });
+    }
+
+    const quote = {
+      quoteId,
+      target: request.target,
+      sourceChainId: request.sourceChainId,
+      destinationChainId: destChainId as 1 | 8453 | 4217,
+      sourceTokenSymbol: request.sourceTokenSymbol.toUpperCase(),
+      sourceTokenAddress: request.sourceTokenAddress,
+      sourceAmountDecimal: request.sourceAmountDecimal,
+      destinationTokenSymbol: destToken,
+      freshEphemeralAddress,
+      addressIndex: idx,
+      isolatedTorCircuitId: `tor-aifund-${hexIdx}${quoteId.slice(-4)}`,
+      routeSummary: `${chainDisplayName(request.sourceChainId)} Shielded ${request.sourceTokenSymbol.toUpperCase()} → ${request.target === "zkapiEth" ? "Direct" : "Across"} → ${chainDisplayName(destChainId as 1 | 8453 | 4217)} Ephemeral ${destToken}`,
+      estimatedAiCreditsUsd: estUsd.toFixed(2),
+      minReceivedDecimal: minReceived.toFixed(6).replace(/\.?0+$/, ""),
+      feeDecimal: fee.toFixed(6).replace(/\.?0+$/, ""),
+      chainlinkReferenceRateDecimal: "1.0",
+      chainlinkOracle: {
+        feedAddress: "0x5f4eC3Df9cbd43714FE2740f5E3616155c5b8419",
+        pairLabel: `${request.sourceTokenSymbol.toUpperCase()} / ${destToken}`,
+        referenceRateDecimal: "1.0",
+        updatedAtUnix: nowUnix - 35,
+        heartbeatSeconds: 3600,
+        roundId: "18446744073709551619",
+      },
+      expiresAtUnix: nowUnix + 120,
+      exactQuoteSha256,
+      privacyGuarantees: [
+        "Funded from your RAILGUN shielded pool rather than your primary public wallet.",
+        `Uses a fresh one-time deposit address (#${idx}) that is never reused and never equals your main EOA.`,
+        "Routes quote, settlement, and AI top-up lookup over an isolated Tor circuit.",
+      ],
+      residualRisks: [
+        `Exact deposit amount and timestamp remain visible on public ${chainDisplayName(destChainId as 1 | 8453 | 4217)} at the destination deposit address.`,
+        "Funding immediately after a matching-size shield deposit narrows the anonymity timing window.",
+        "AI provider still observes credit top-up timing and subsequent prompt cadence unless Tor + cover traffic are active.",
+      ],
+    };
+
+    return {
+      status: "available",
+      reason: null,
+      quote,
+      verification: {
+        approved: reasons.length === 0,
+        reasons,
+        verifiedQuoteSha256: reasons.length === 0 ? exactQuoteSha256 : null,
+        normalizedEphemeralAddress:
+          reasons.length === 0 ? freshEphemeralAddress.toLowerCase() : null,
+      },
+    };
+  }
+
+  fundAiExecute(request: PrivateAiFundExecuteRequestDto): PrivateAiFundExecuteResponseDto {
+    if (this.consumedPhase3Hashes.has(request.exactQuoteSha256)) {
+      throw new Error("This funding quote was already submitted. Request a fresh quote.");
+    }
+    this.consumedPhase3Hashes.add(request.exactQuoteSha256);
+    return {
+      quoteId: request.quoteId,
+      exactQuoteSha256: request.exactQuoteSha256,
+      freshEphemeralAddress: request.freshEphemeralAddress,
+      txHash: `0x${"d7".repeat(32)}`,
+      status: "submitted_preview",
+      submittedAtUnix: Math.floor(Date.now() / 1000),
+    };
+  }
+
   async copySecret(text: string): Promise<number> {
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text).catch(() => {});
@@ -564,6 +853,47 @@ export const shieldedWalletIpc = {
   async activityHistory(): Promise<ActivityHistoryResponseDto> {
     if (!isTauriRuntime()) return mock.activityHistory();
     return invoke<ActivityHistoryResponseDto>("shielded_wallet_activity_history");
+  },
+
+  async supportedChains(): Promise<SupportedChainsResponseDto> {
+    if (!isTauriRuntime()) return mock.supportedChains();
+    return invoke<SupportedChainsResponseDto>("shielded_wallet_supported_chains");
+  },
+
+  async privateSwapQuote(
+    request: PrivateSwapQuoteRequestDto
+  ): Promise<PrivateSwapQuoteResponseDto> {
+    if (!isTauriRuntime()) return mock.privateSwapQuote(request);
+    return invoke<PrivateSwapQuoteResponseDto>("shielded_wallet_private_swap_quote", {
+      request,
+    });
+  },
+
+  async privateSwapExecute(
+    request: PrivateSwapExecuteRequestDto
+  ): Promise<PrivateSwapExecuteResponseDto> {
+    if (!isTauriRuntime()) return mock.privateSwapExecute(request);
+    return invoke<PrivateSwapExecuteResponseDto>("shielded_wallet_private_swap_execute", {
+      request,
+    });
+  },
+
+  async fundAiQuote(
+    request: PrivateAiFundQuoteRequestDto
+  ): Promise<PrivateAiFundQuoteResponseDto> {
+    if (!isTauriRuntime()) return mock.fundAiQuote(request);
+    return invoke<PrivateAiFundQuoteResponseDto>("shielded_wallet_fund_ai_quote", {
+      request,
+    });
+  },
+
+  async fundAiExecute(
+    request: PrivateAiFundExecuteRequestDto
+  ): Promise<PrivateAiFundExecuteResponseDto> {
+    if (!isTauriRuntime()) return mock.fundAiExecute(request);
+    return invoke<PrivateAiFundExecuteResponseDto>("shielded_wallet_fund_ai_execute", {
+      request,
+    });
   },
 
   async copySecret(text: string, sensitive = true): Promise<number> {

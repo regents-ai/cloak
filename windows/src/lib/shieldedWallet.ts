@@ -9,7 +9,10 @@ import type {
   PoolBucketDto,
   ShieldedActionKind,
   ShieldedActivityEntryDto,
+  ShieldedBridgeRail,
+  ShieldedChainId,
   ShieldedNoteDto,
+  ShieldedWalletNetwork,
   TransportMode,
 } from "../types/shieldedWallet.ts";
 
@@ -391,4 +394,145 @@ export function buildActivityReceiptJson(
     null,
     2
   );
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3B Pure Domain Helpers (Multi-Chain, Private Swaps, Fund Private AI)
+// ---------------------------------------------------------------------------
+
+export function formatBpsPercent(bps: number): string {
+  return `${(bps / 100).toFixed(2)}%`;
+}
+
+export function railBadgeLabel(rail: ShieldedBridgeRail): string {
+  switch (rail) {
+    case "cow":
+      return "CoW Protocol";
+    case "across":
+      return "Across";
+    case "cctp":
+      return "CCTP";
+    case "direct":
+      return "Direct Pool";
+  }
+}
+
+export function chainIdToNetworkKey(chainId: ShieldedChainId): ShieldedWalletNetwork {
+  switch (chainId) {
+    case 1:
+      return "ethereum";
+    case 42161:
+      return "arbitrum";
+    case 137:
+      return "polygon";
+    case 8453:
+      return "base";
+    case 5042:
+      return "arc";
+    case 4217:
+      return "tempo";
+    case 11155111:
+      return "sepolia";
+    case 31337:
+      return "testChain";
+  }
+}
+
+export function networkKeyToChainId(network: ShieldedWalletNetwork): ShieldedChainId {
+  switch (network) {
+    case "ethereum":
+      return 1;
+    case "arbitrum":
+      return 42161;
+    case "polygon":
+      return 137;
+    case "base":
+      return 8453;
+    case "arc":
+      return 5042;
+    case "tempo":
+      return 4217;
+    case "sepolia":
+      return 11155111;
+    case "testChain":
+      return 31337;
+  }
+}
+
+export function chainDisplayName(chainId: ShieldedChainId): string {
+  switch (chainId) {
+    case 1:
+      return "Ethereum";
+    case 42161:
+      return "Arbitrum";
+    case 137:
+      return "Polygon";
+    case 8453:
+      return "Base";
+    case 5042:
+      return "Arc";
+    case 4217:
+      return "Tempo";
+    case 11155111:
+      return "Sepolia";
+    case 31337:
+      return "Local test chain";
+  }
+}
+
+export function evaluatePhase3SwapHints(params: {
+  sellAmountDecimal: string;
+  sellSymbol: string;
+  sourceChainId: ShieldedChainId;
+  destinationChainId: ShieldedChainId;
+  transportMode: TransportMode;
+  hasIsolatedTorCircuit: boolean;
+  priceImpactBps: number;
+}): PrivacyHint[] {
+  const hints: PrivacyHint[] = [];
+  if (params.transportMode === "directDegraded" || !params.hasIsolatedTorCircuit) {
+    hints.push({
+      id: "phase3-tor-isolation",
+      severity: "caution",
+      category: "transport",
+      title: "Tor circuit isolation missing",
+      detail:
+        "Routing solver quotes without an isolated Tor circuit lets relayers or solvers observe your IP address.",
+    });
+  }
+  const frac = params.sellAmountDecimal.trim().split(".")[1] ?? "";
+  if (frac.length >= 4) {
+    hints.push({
+      id: "phase3-unique-swap-amount",
+      severity: "info",
+      category: "amount",
+      title: "High-precision swap amount",
+      detail: `Highly specific ${params.sellSymbol} decimals are easier to correlate between source shielded unshield and destination fill.`,
+    });
+  }
+  if (params.sourceChainId !== params.destinationChainId) {
+    hints.push({
+      id: "phase3-cross-chain-timing",
+      severity: "info",
+      category: "timing",
+      title: "Cross-chain bridge timing window",
+      detail:
+        "Bridging across chains emits linked fill events on the destination chain. Use round amounts and avoid immediately sweeping to your public EOA.",
+    });
+  }
+  if (params.priceImpactBps >= 150) {
+    hints.push({
+      id: "phase3-elevated-impact",
+      severity: "caution",
+      category: "split",
+      title: `Elevated price impact (${formatBpsPercent(params.priceImpactBps)})`,
+      detail:
+        "Splitting large swaps into smaller batches reduces price impact and improves anonymity bucket blending.",
+    });
+  }
+  return hints;
+}
+
+export function isQuoteExpired(expiresAtUnix: number, nowUnix = Math.floor(Date.now() / 1000)): boolean {
+  return nowUnix >= expiresAtUnix;
 }

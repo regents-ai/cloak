@@ -3,7 +3,27 @@
  * and `wallet/engine/src/protocol.rs` verbatim (`camelCase` JSON).
  */
 
-export type ShieldedWalletNetwork = "ethereum" | "sepolia" | "testChain";
+export type ShieldedWalletNetwork =
+  | "ethereum"
+  | "arbitrum"
+  | "polygon"
+  | "base"
+  | "arc"
+  | "tempo"
+  | "sepolia"
+  | "testChain";
+
+export type ShieldedChainId =
+  | 1
+  | 42161
+  | 137
+  | 8453
+  | 4217
+  | 5042
+  | 11155111
+  | 31337;
+
+export type ShieldedBridgeRail = "cow" | "across" | "cctp" | "direct";
 
 export type TransportMode =
   | "offline"
@@ -174,4 +194,173 @@ export interface ActivityHistoryResponseDto {
   status: Phase2DataStatus;
   reason: string | null;
   entries: ShieldedActivityEntryDto[];
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3B: Multi-Chain Catalog, Verified Private Swaps & Fund Private AI
+// ---------------------------------------------------------------------------
+
+export interface SupportedChainInfoDto {
+  chainId: ShieldedChainId;
+  name: string;
+  nativeSymbol: string;
+  isTestnet: boolean;
+  hasNativeRailgunPool: boolean;
+  availableRails: ShieldedBridgeRail[];
+  supportedTokens: string[];
+  enabled: boolean;
+}
+
+export interface SupportedChainsResponseDto {
+  status: Phase2DataStatus;
+  reason: string | null;
+  chains: SupportedChainInfoDto[];
+  isFallbackCatalog: boolean;
+}
+
+export interface ChainlinkOracleReferenceDto {
+  feedAddress: string;
+  pairLabel: string;
+  referenceRateDecimal: string;
+  updatedAtUnix: number;
+  heartbeatSeconds: number;
+  roundId: string | null;
+}
+
+export interface Phase3RejectionItemDto {
+  code: string;
+  message: string;
+}
+
+export interface PrivateSwapQuoteRequestDto {
+  sourceChainId: ShieldedChainId;
+  destinationChainId: ShieldedChainId;
+  sellTokenSymbol: string;
+  sellTokenAddress: string | null;
+  buyTokenSymbol: string;
+  buyTokenAddress: string | null;
+  sellAmountDecimal: string;
+  maxSlippageBps: number;
+  preferredRail: ShieldedBridgeRail | null;
+  recipientAddress: string | null;
+}
+
+export interface PrivateSwapQuoteDto {
+  quoteId: string;
+  rail: ShieldedBridgeRail;
+  sourceChainId: ShieldedChainId;
+  destinationChainId: ShieldedChainId;
+  sellTokenSymbol: string;
+  sellTokenAddress: string | null;
+  buyTokenSymbol: string;
+  buyTokenAddress: string | null;
+  sellAmountDecimal: string;
+  expectedBuyAmountDecimal: string;
+  minBuyAmountDecimal: string;
+  feeDecimal: string;
+  slippageBps: number;
+  priceImpactBps: number;
+  chainlinkOracle: ChainlinkOracleReferenceDto;
+  isolatedTorCircuitId: string | null;
+  routerAddress: string | null;
+  recipientAddress: string | null;
+  expiresAtUnix: number;
+  exactQuoteSha256: string;
+}
+
+export interface PrivateSwapVerificationDto {
+  approved: boolean;
+  reasons: Phase3RejectionItemDto[];
+  verifiedQuoteSha256: string | null;
+  oracleDeviationBps: number | null;
+}
+
+export interface PrivateSwapQuoteResponseDto {
+  status: Phase2DataStatus;
+  reason: string | null;
+  quote: PrivateSwapQuoteDto | null;
+  verification: PrivateSwapVerificationDto | null;
+}
+
+export interface PrivateSwapExecuteRequestDto {
+  quoteId: string;
+  exactQuoteSha256: string;
+  isolatedTorCircuitId: string | null;
+}
+
+export interface PrivateSwapExecuteResponseDto {
+  quoteId: string;
+  exactQuoteSha256: string;
+  txHash: string;
+  status: string;
+  submittedAtUnix: number;
+}
+
+export type PrivateAiFundingTarget =
+  | "zkapiEth"
+  | "veniceBaseUsdc"
+  | "boundlessTempoUsdce";
+
+export interface PrivateAiFundQuoteRequestDto {
+  target: PrivateAiFundingTarget;
+  sourceChainId: ShieldedChainId;
+  sourceTokenSymbol: string;
+  sourceTokenAddress: string | null;
+  sourceAmountDecimal: string;
+  maxSlippageBps: number;
+  requireIsolatedTorCircuit: boolean;
+}
+
+export interface PrivateAiFundQuoteDto {
+  quoteId: string;
+  target: PrivateAiFundingTarget;
+  sourceChainId: ShieldedChainId;
+  destinationChainId: ShieldedChainId;
+  sourceTokenSymbol: string;
+  sourceTokenAddress: string | null;
+  sourceAmountDecimal: string;
+  destinationTokenSymbol: string;
+  freshEphemeralAddress: string;
+  addressIndex: number;
+  isolatedTorCircuitId: string;
+  routeSummary: string;
+  estimatedAiCreditsUsd: string;
+  minReceivedDecimal: string;
+  feeDecimal: string;
+  chainlinkReferenceRateDecimal: string;
+  chainlinkOracle: ChainlinkOracleReferenceDto;
+  expiresAtUnix: number;
+  exactQuoteSha256: string;
+  privacyGuarantees: string[];
+  residualRisks: string[];
+}
+
+export interface PrivateAiFundVerificationDto {
+  approved: boolean;
+  reasons: Phase3RejectionItemDto[];
+  verifiedQuoteSha256: string | null;
+  normalizedEphemeralAddress: string | null;
+}
+
+export interface PrivateAiFundQuoteResponseDto {
+  status: Phase2DataStatus;
+  reason: string | null;
+  quote: PrivateAiFundQuoteDto | null;
+  verification: PrivateAiFundVerificationDto | null;
+}
+
+export interface PrivateAiFundExecuteRequestDto {
+  quoteId: string;
+  exactQuoteSha256: string;
+  freshEphemeralAddress: string;
+  isolatedTorCircuitId: string;
+}
+
+export interface PrivateAiFundExecuteResponseDto {
+  quoteId: string;
+  exactQuoteSha256: string;
+  freshEphemeralAddress: string;
+  txHash: string;
+  status: string;
+  submittedAtUnix: number;
 }

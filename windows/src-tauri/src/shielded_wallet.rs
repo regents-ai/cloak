@@ -36,6 +36,15 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use zeroize::Zeroizing;
 
+use crate::shielded_phase3::{
+    AiFundVerificationPolicy, Phase3ExecutionLedger, PrivateAiFundExecuteRequestDto,
+    PrivateAiFundExecuteResponseDto, PrivateAiFundQuoteDto, PrivateAiFundQuoteRequestDto,
+    PrivateAiFundQuoteResponseDto, PrivateSwapExecuteRequestDto, PrivateSwapExecuteResponseDto,
+    PrivateSwapQuoteDto, PrivateSwapQuoteRequestDto, PrivateSwapQuoteResponseDto,
+    SupportedChainInfoDto, SupportedChainsResponseDto, SwapVerificationPolicy,
+    fallback_supported_chains, normalize_eip55_address, verify_private_ai_fund_quote,
+    verify_private_swap_quote,
+};
 use crate::wallet_vault::{ShieldedSecret, ShieldedWalletVault, WalletVaultError};
 use crate::{AppError, CloakRuntime};
 
@@ -48,6 +57,9 @@ const COMMON_ALLOWED_SERVICES: &[&str] = &[
     "rail-squid.squids.live",
     "ppoi.fdi.network",
     "raw.githubusercontent.com",
+    "api.cow.fi",
+    "app.across.to",
+    "iris-api.circle.com",
 ];
 
 // ---------------------------------------------------------------------------
@@ -58,6 +70,11 @@ const COMMON_ALLOWED_SERVICES: &[&str] = &[
 #[serde(rename_all = "camelCase")]
 pub enum ShieldedWalletNetwork {
     Ethereum,
+    Arbitrum,
+    Polygon,
+    Base,
+    Arc,
+    Tempo,
     Sepolia,
     TestChain,
 }
@@ -66,6 +83,11 @@ impl ShieldedWalletNetwork {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ethereum => "ethereum",
+            Self::Arbitrum => "arbitrum",
+            Self::Polygon => "polygon",
+            Self::Base => "base",
+            Self::Arc => "arc",
+            Self::Tempo => "tempo",
             Self::Sepolia => "sepolia",
             Self::TestChain => "testChain",
         }
@@ -74,13 +96,18 @@ impl ShieldedWalletNetwork {
     pub fn from_str_opt(raw: &str) -> Option<Self> {
         match raw.trim() {
             "ethereum" => Some(Self::Ethereum),
+            "arbitrum" => Some(Self::Arbitrum),
+            "polygon" => Some(Self::Polygon),
+            "base" => Some(Self::Base),
+            "arc" => Some(Self::Arc),
+            "tempo" => Some(Self::Tempo),
             "sepolia" => Some(Self::Sepolia),
             "testChain" | "test-chain" | "test_chain" => Some(Self::TestChain),
             _ => None,
         }
     }
 
-    /// Fixed network JSON and host allowlist matching `ShieldedWallet.swift:23-85`.
+    /// Fixed network JSON and host allowlist matching `ShieldedWallet.swift` + Phase 3 multi-chain.
     pub fn build_config(
         self,
         test_chain_file: &Path,
@@ -89,35 +116,27 @@ impl ShieldedWalletNetwork {
             .iter()
             .map(|h| (*h).to_string())
             .collect();
+        let public_evm = |chain_id: u64, rpc_host: &str| {
+            let mut hosts = services.clone();
+            hosts.insert(rpc_host.to_string());
+            Ok(ShieldedWalletNetworkConfig {
+                network_json: json!({
+                    "chainID": chain_id,
+                    "rpc": format!("https://{rpc_host}"),
+                }),
+                allowed_hosts: hosts,
+                test_chain_port: None,
+                state_suffix: format!("-{chain_id}"),
+            })
+        };
         match self {
-            Self::Ethereum => {
-                let rpc_host = "ethereum-rpc.publicnode.com";
-                let mut hosts = services;
-                hosts.insert(rpc_host.to_string());
-                Ok(ShieldedWalletNetworkConfig {
-                    network_json: json!({
-                        "chainID": 1u64,
-                        "rpc": format!("https://{rpc_host}"),
-                    }),
-                    allowed_hosts: hosts,
-                    test_chain_port: None,
-                    state_suffix: "-1".to_string(),
-                })
-            }
-            Self::Sepolia => {
-                let rpc_host = "ethereum-sepolia-rpc.publicnode.com";
-                let mut hosts = services;
-                hosts.insert(rpc_host.to_string());
-                Ok(ShieldedWalletNetworkConfig {
-                    network_json: json!({
-                        "chainID": 11_155_111u64,
-                        "rpc": format!("https://{rpc_host}"),
-                    }),
-                    allowed_hosts: hosts,
-                    test_chain_port: None,
-                    state_suffix: "-11155111".to_string(),
-                })
-            }
+            Self::Ethereum => public_evm(1, "ethereum-rpc.publicnode.com"),
+            Self::Arbitrum => public_evm(42_161, "arbitrum-one-rpc.publicnode.com"),
+            Self::Polygon => public_evm(137, "polygon-bor-rpc.publicnode.com"),
+            Self::Base => public_evm(8_453, "base-rpc.publicnode.com"),
+            Self::Arc => public_evm(5_042, "rpc.arc.network"),
+            Self::Tempo => public_evm(4_217, "rpc.tempo.xyz"),
+            Self::Sepolia => public_evm(11_155_111, "ethereum-sepolia-rpc.publicnode.com"),
             Self::TestChain => {
                 let raw = fs::read(test_chain_file).map_err(|err| {
                     if err.kind() == io::ErrorKind::NotFound {
@@ -1846,11 +1865,171 @@ impl ShieldedEngineClient {
             let line = Zeroizing::new(format!(r#"{{"op":"{op}"}}"#).into_bytes());
             match self.transport.request(line, None) {
                 Ok(val) => return Ok(Some(val)),
-                Err(EngineCallError::Failure(f)) if f.code == "invalid-request" => continue,
+                Err(EngineCallError::Failure(f))
+                    if f.code == "invalid-request" || f.code == "unknown-op" =>
+                {
+                    continue;
+                }
                 Err(other) => return Err(other.into()),
             }
         }
         Ok(None)
+    }
+
+    fn request_phase3_payload_op(
+        &mut self,
+        ops: &[&str],
+        params: &Value,
+    ) -> Result<Option<Value>, AppError> {
+        for &op in ops {
+            let mut body = match params.clone() {
+                Value::Object(map) => map,
+                _ => serde_json::Map::new(),
+            };
+            body.insert("op".to_string(), Value::String(op.to_string()));
+            let raw = serde_json::to_vec(&Value::Object(body))
+                .map_err(|e| AppError::Runtime(e.to_string()))?;
+            let line = Zeroizing::new(raw);
+            match self.transport.request(line, None) {
+                Ok(val) => return Ok(Some(val)),
+                Err(EngineCallError::Failure(f))
+                    if f.code == "invalid-request" || f.code == "unknown-op" =>
+                {
+                    continue;
+                }
+                Err(other) => return Err(other.into()),
+            }
+        }
+        Ok(None)
+    }
+
+    /// Phase 3 RPC: `supported_chains` (with graceful fallback to canonical read-only chain table).
+    pub fn supported_chains(&mut self) -> Result<SupportedChainsResponseDto, AppError> {
+        match self.request_phase2_op("supportedChains", "supported_chains")? {
+            None => Ok(SupportedChainsResponseDto {
+                status: Phase2DataStatus::Unavailable,
+                reason: Some(
+                    "This cloak-wallet build does not expose supported_chains yet. Showing Cloak's canonical multi-chain capability table."
+                        .to_string(),
+                ),
+                chains: fallback_supported_chains(),
+                is_fallback_catalog: true,
+            }),
+            Some(val) => {
+                let chains_val = val.get("chains").cloned().unwrap_or(val);
+                let chains: Vec<SupportedChainInfoDto> =
+                    serde_json::from_value(chains_val).map_err(|_| {
+                        AppError::Runtime(
+                            "The wallet returned an unreadable supported_chains payload.".into(),
+                        )
+                    })?;
+                let status = if chains.is_empty() {
+                    Phase2DataStatus::Empty
+                } else {
+                    Phase2DataStatus::Available
+                };
+                Ok(SupportedChainsResponseDto {
+                    status,
+                    reason: None,
+                    chains,
+                    is_fallback_catalog: false,
+                })
+            }
+        }
+    }
+
+    /// Phase 3 RPC: `private_swap_quote` (`camelCase` & `snake_case`).
+    pub fn private_swap_quote(
+        &mut self,
+        request: &PrivateSwapQuoteRequestDto,
+    ) -> Result<Option<PrivateSwapQuoteDto>, AppError> {
+        let params = serde_json::to_value(request).map_err(|e| AppError::Runtime(e.to_string()))?;
+        match self
+            .request_phase3_payload_op(&["privateSwapQuote", "private_swap_quote"], &params)?
+        {
+            None => Ok(None),
+            Some(val) => {
+                let inner = val.get("quote").cloned().unwrap_or(val);
+                let quote: PrivateSwapQuoteDto = serde_json::from_value(inner).map_err(|_| {
+                    AppError::Runtime(
+                        "The wallet returned an unreadable private swap quote.".into(),
+                    )
+                })?;
+                Ok(Some(quote))
+            }
+        }
+    }
+
+    /// Phase 3 RPC: `private_swap_execute` (`camelCase` & `snake_case`).
+    pub fn private_swap_execute(
+        &mut self,
+        request: &PrivateSwapExecuteRequestDto,
+    ) -> Result<PrivateSwapExecuteResponseDto, AppError> {
+        let params = serde_json::to_value(request).map_err(|e| AppError::Runtime(e.to_string()))?;
+        match self
+            .request_phase3_payload_op(&["privateSwapExecute", "private_swap_execute"], &params)?
+        {
+            None => Err(AppError::Runtime(
+                "This cloak-wallet build does not expose private_swap_execute yet.".into(),
+            )),
+            Some(val) => serde_json::from_value(val).map_err(|_| {
+                AppError::Runtime("The wallet returned an unreadable swap execution result.".into())
+            }),
+        }
+    }
+
+    /// Phase 3 RPC: `private_ai_fund_quote` / `fund_private_ai_quote` aliases.
+    pub fn private_ai_fund_quote(
+        &mut self,
+        request: &PrivateAiFundQuoteRequestDto,
+    ) -> Result<Option<PrivateAiFundQuoteDto>, AppError> {
+        let params = serde_json::to_value(request).map_err(|e| AppError::Runtime(e.to_string()))?;
+        match self.request_phase3_payload_op(
+            &[
+                "privateAiFundQuote",
+                "private_ai_fund_quote",
+                "fundPrivateAiQuote",
+                "fund_private_ai_quote",
+            ],
+            &params,
+        )? {
+            None => Ok(None),
+            Some(val) => {
+                let inner = val.get("quote").cloned().unwrap_or(val);
+                let quote: PrivateAiFundQuoteDto = serde_json::from_value(inner).map_err(|_| {
+                    AppError::Runtime(
+                        "The wallet returned an unreadable Private AI funding quote.".into(),
+                    )
+                })?;
+                Ok(Some(quote))
+            }
+        }
+    }
+
+    /// Phase 3 RPC: `private_ai_fund_execute` / `fund_private_ai_execute` aliases.
+    pub fn private_ai_fund_execute(
+        &mut self,
+        request: &PrivateAiFundExecuteRequestDto,
+    ) -> Result<PrivateAiFundExecuteResponseDto, AppError> {
+        let params = serde_json::to_value(request).map_err(|e| AppError::Runtime(e.to_string()))?;
+        match self.request_phase3_payload_op(
+            &[
+                "privateAiFundExecute",
+                "private_ai_fund_execute",
+                "fundPrivateAiExecute",
+                "fund_private_ai_execute",
+            ],
+            &params,
+        )? {
+            None => Err(AppError::Runtime(
+                "This cloak-wallet build does not expose private_ai_fund_execute yet.".into(),
+            )),
+            Some(val) => serde_json::from_value(val).map_err(|_| {
+                AppError::Runtime(
+                    "The wallet returned an unreadable Private AI funding receipt.".into(),
+                )
+            }),
+        }
     }
 }
 
@@ -1987,12 +2166,14 @@ pub struct ShieldedWalletManager {
     dev_toggle_override: Mutex<Option<bool>>,
     session: tokio::sync::Mutex<Option<LiveSession>>,
     clipboard: Mutex<Option<Arc<ShieldedClipboardGuard>>>,
+    phase3_ledger: Phase3ExecutionLedger,
 }
 
 impl ShieldedWalletManager {
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
         let dir = data_dir.into();
         let vault = ShieldedWalletVault::new(dir.clone());
+        let phase3_ledger = Phase3ExecutionLedger::open(&dir);
         let saved_network = fs::read_to_string(dir.join("Shielded Wallet").join("network.txt"))
             .ok()
             .and_then(|s| ShieldedWalletNetwork::from_str_opt(&s))
@@ -2008,6 +2189,7 @@ impl ShieldedWalletManager {
             dev_toggle_override: Mutex::new(saved_dev_toggle),
             session: tokio::sync::Mutex::new(None),
             clipboard: Mutex::new(None),
+            phase3_ledger,
         }
     }
 
@@ -2208,6 +2390,7 @@ impl ShieldedWalletManager {
             live.client.stop();
         }
         drop(guard);
+        self.phase3_ledger.clear_pending();
         self.clear_clipboard_if_owned();
     }
 
@@ -2850,6 +3033,421 @@ pub async fn shielded_wallet_export_activity(
 }
 
 // ---------------------------------------------------------------------------
+// Phase 3B Tauri v2 Commands: Multi-Chain, Verified Private Swaps & Fund Private AI
+// ---------------------------------------------------------------------------
+
+fn collect_known_public_eoas(
+    runtime: &CloakRuntime,
+    shielded_public_addr: Option<&str>,
+) -> HashSet<String> {
+    let mut known = HashSet::new();
+    if let Some(addr) = shielded_public_addr
+        && let Some(norm) = normalize_eip55_address(addr, false)
+    {
+        known.insert(norm);
+    }
+    if let Ok(guard) = runtime.credentials.lock() {
+        for wallet in guard.list_wallets() {
+            if let Some(norm) = normalize_eip55_address(&wallet.address, false) {
+                known.insert(norm);
+            }
+        }
+    }
+    known
+}
+
+#[tauri::command]
+pub async fn shielded_wallet_supported_chains(
+    runtime: State<'_, Arc<CloakRuntime>>,
+    wallet: State<'_, Arc<ShieldedWalletManager>>,
+) -> Result<SupportedChainsResponseDto, AppError> {
+    wallet.ensure_dev_enabled()?;
+    if let Err(err) = wallet.ensure_open_session(&runtime, false).await {
+        return Ok(SupportedChainsResponseDto {
+            status: Phase2DataStatus::Unavailable,
+            reason: Some(err.to_string()),
+            chains: fallback_supported_chains(),
+            is_fallback_catalog: true,
+        });
+    }
+
+    let mut guard = wallet.session.lock().await;
+    let Some(mut live) = guard.take() else {
+        return Ok(SupportedChainsResponseDto {
+            status: Phase2DataStatus::Unavailable,
+            reason: Some("Wallet session is not open.".to_string()),
+            chains: fallback_supported_chains(),
+            is_fallback_catalog: true,
+        });
+    };
+    let (mut live, res) = tokio::task::spawn_blocking(move || {
+        let r = live.client.supported_chains();
+        (live, r)
+    })
+    .await
+    .map_err(|e| AppError::Runtime(format!("Supported chains worker failed: {e}")))?;
+
+    if live.client.is_alive() {
+        *guard = Some(live);
+    }
+    res
+}
+
+#[tauri::command]
+pub async fn shielded_wallet_private_swap_quote(
+    request: PrivateSwapQuoteRequestDto,
+    runtime: State<'_, Arc<CloakRuntime>>,
+    wallet: State<'_, Arc<ShieldedWalletManager>>,
+) -> Result<PrivateSwapQuoteResponseDto, AppError> {
+    wallet.ensure_dev_enabled()?;
+    let cfg = runtime.door_state.config();
+    let profile = cfg.security_profile();
+    let token_tor = cfg.firewall_snapshot.token_tor;
+    if !profile.allows_any_cloud() {
+        return Err(AppError::SecurityProfileBlocked(
+            "Private swaps are blocked under 'Local PC only'. Switch Allowed connections in General."
+                .to_string(),
+        ));
+    }
+    if let Err(err) = wallet.ensure_open_session(&runtime, true).await {
+        return Ok(PrivateSwapQuoteResponseDto {
+            status: Phase2DataStatus::Unavailable,
+            reason: Some(err.to_string()),
+            quote: None,
+            verification: None,
+        });
+    }
+
+    let mut guard = wallet.session.lock().await;
+    let Some(mut live) = guard.take() else {
+        return Err(AppError::Runtime("Wallet session is not open.".to_string()));
+    };
+    let req_clone = request.clone();
+    let (mut live, res) = tokio::task::spawn_blocking(move || {
+        let r = live.client.private_swap_quote(&req_clone);
+        (live, r)
+    })
+    .await
+    .map_err(|e| AppError::Runtime(format!("Private swap quote worker failed: {e}")))?;
+
+    if live.client.is_alive() {
+        *guard = Some(live);
+    }
+    drop(guard);
+
+    match res? {
+        None => Ok(PrivateSwapQuoteResponseDto {
+            status: Phase2DataStatus::Unavailable,
+            reason: Some(
+                "This cloak-wallet build does not expose private_swap_quote yet. Verified CoW/Across quotes will activate once the Phase 3 engine RPC lands."
+                    .to_string(),
+            ),
+            quote: None,
+            verification: None,
+        }),
+        Some(quote) => {
+            let consumed = wallet.phase3_ledger.consumed_quote_hashes();
+            let now_unix = chrono::Utc::now().timestamp();
+            let verification = verify_private_swap_quote(
+                &quote,
+                &request,
+                profile,
+                token_tor,
+                &consumed,
+                now_unix,
+                SwapVerificationPolicy::default(),
+            );
+            if verification.approved {
+                wallet.phase3_ledger.cache_swap_quote(request, quote.clone());
+            }
+            Ok(PrivateSwapQuoteResponseDto {
+                status: Phase2DataStatus::Available,
+                reason: None,
+                quote: Some(quote),
+                verification: Some(verification),
+            })
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn shielded_wallet_private_swap_execute(
+    request: PrivateSwapExecuteRequestDto,
+    runtime: State<'_, Arc<CloakRuntime>>,
+    wallet: State<'_, Arc<ShieldedWalletManager>>,
+) -> Result<PrivateSwapExecuteResponseDto, AppError> {
+    wallet.ensure_dev_enabled()?;
+    let cached = wallet
+        .phase3_ledger
+        .get_swap_quote(&request.quote_id)
+        .ok_or_else(|| {
+            AppError::InvalidInput(
+                "This swap quote is missing, unverified, or already used. Request a fresh quote."
+                    .to_string(),
+            )
+        })?;
+    if !cached
+        .quote
+        .exact_quote_sha256
+        .eq_ignore_ascii_case(request.exact_quote_sha256.trim())
+    {
+        return Err(AppError::InvalidInput(
+            "Submitted swap quote hash does not match the verified quote.".to_string(),
+        ));
+    }
+
+    let cfg = runtime.door_state.config();
+    let profile = cfg.security_profile();
+    let token_tor = cfg.firewall_snapshot.token_tor;
+    let consumed = wallet.phase3_ledger.consumed_quote_hashes();
+    let now_unix = chrono::Utc::now().timestamp();
+    let verification = verify_private_swap_quote(
+        &cached.quote,
+        &cached.request,
+        profile,
+        token_tor,
+        &consumed,
+        now_unix,
+        SwapVerificationPolicy::default(),
+    );
+    if !verification.approved {
+        let joined = verification
+            .reasons
+            .iter()
+            .map(|r| r.message.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        return Err(AppError::SecurityProfileBlocked(format!(
+            "Fail-closed swap verifier refused execution: {joined}"
+        )));
+    }
+    let verified_hash = verification.verified_quote_sha256.ok_or_else(|| {
+        AppError::SecurityProfileBlocked("Verified swap digest missing.".to_string())
+    })?;
+
+    wallet.ensure_open_session(&runtime, true).await?;
+    let mut guard = wallet.session.lock().await;
+    let Some(mut live) = guard.take() else {
+        return Err(AppError::Runtime("Wallet session is not open.".to_string()));
+    };
+    let exec_req = PrivateSwapExecuteRequestDto {
+        quote_id: cached.quote.quote_id.clone(),
+        exact_quote_sha256: verified_hash.clone(),
+        isolated_tor_circuit_id: cached.quote.isolated_tor_circuit_id.clone(),
+    };
+    let (mut live, res) = tokio::task::spawn_blocking(move || {
+        let r = live.client.private_swap_execute(&exec_req);
+        (live, r)
+    })
+    .await
+    .map_err(|e| AppError::Runtime(format!("Private swap execute worker failed: {e}")))?;
+
+    if live.client.is_alive() {
+        *guard = Some(live);
+    }
+    drop(guard);
+
+    let receipt = res?;
+    wallet
+        .phase3_ledger
+        .mark_swap_consumed(&cached.quote.quote_id, &verified_hash);
+    Ok(receipt)
+}
+
+#[tauri::command]
+pub async fn shielded_wallet_fund_ai_quote(
+    request: PrivateAiFundQuoteRequestDto,
+    runtime: State<'_, Arc<CloakRuntime>>,
+    wallet: State<'_, Arc<ShieldedWalletManager>>,
+) -> Result<PrivateAiFundQuoteResponseDto, AppError> {
+    wallet.ensure_dev_enabled()?;
+    let cfg = runtime.door_state.config();
+    let profile = cfg.security_profile();
+    let token_tor = cfg.firewall_snapshot.token_tor;
+    if !request.target.is_allowed(profile) {
+        return Err(AppError::SecurityProfileBlocked(
+            "This Private AI funding rail is blocked by your current Allowed connections profile."
+                .to_string(),
+        ));
+    }
+    if let Err(err) = wallet.ensure_open_session(&runtime, true).await {
+        return Ok(PrivateAiFundQuoteResponseDto {
+            status: Phase2DataStatus::Unavailable,
+            reason: Some(err.to_string()),
+            quote: None,
+            verification: None,
+        });
+    }
+
+    let mut guard = wallet.session.lock().await;
+    let Some(mut live) = guard.take() else {
+        return Err(AppError::Runtime("Wallet session is not open.".to_string()));
+    };
+    let shielded_public_addr = live.opened.public_address.clone();
+    let req_clone = request.clone();
+    let (mut live, res) = tokio::task::spawn_blocking(move || {
+        let r = live.client.private_ai_fund_quote(&req_clone);
+        (live, r)
+    })
+    .await
+    .map_err(|e| AppError::Runtime(format!("Private AI fund quote worker failed: {e}")))?;
+
+    if live.client.is_alive() {
+        *guard = Some(live);
+    }
+    drop(guard);
+
+    match res? {
+        None => Ok(PrivateAiFundQuoteResponseDto {
+            status: Phase2DataStatus::Unavailable,
+            reason: Some(
+                "This cloak-wallet build does not expose private_ai_fund_quote yet. 1-click Private AI funding will activate once the Phase 3 engine RPC lands."
+                    .to_string(),
+            ),
+            quote: None,
+            verification: None,
+        }),
+        Some(quote) => {
+            let used_ephemeral = wallet.phase3_ledger.used_ephemeral_addresses();
+            let consumed = wallet.phase3_ledger.consumed_quote_hashes();
+            let known_eoas =
+                collect_known_public_eoas(&runtime, shielded_public_addr.as_deref());
+            let now_unix = chrono::Utc::now().timestamp();
+            let verification = verify_private_ai_fund_quote(
+                &quote,
+                &request,
+                profile,
+                token_tor,
+                &used_ephemeral,
+                &known_eoas,
+                &consumed,
+                now_unix,
+                AiFundVerificationPolicy::default(),
+            );
+            if verification.approved {
+                wallet
+                    .phase3_ledger
+                    .cache_ai_fund_quote(request, quote.clone());
+            }
+            Ok(PrivateAiFundQuoteResponseDto {
+                status: Phase2DataStatus::Available,
+                reason: None,
+                quote: Some(quote),
+                verification: Some(verification),
+            })
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn shielded_wallet_fund_ai_execute(
+    request: PrivateAiFundExecuteRequestDto,
+    runtime: State<'_, Arc<CloakRuntime>>,
+    wallet: State<'_, Arc<ShieldedWalletManager>>,
+) -> Result<PrivateAiFundExecuteResponseDto, AppError> {
+    wallet.ensure_dev_enabled()?;
+    let cached = wallet
+        .phase3_ledger
+        .get_ai_fund_quote(&request.quote_id)
+        .ok_or_else(|| {
+            AppError::InvalidInput(
+                "This Private AI funding quote is missing, unverified, or already used. Request a fresh quote."
+                    .to_string(),
+            )
+        })?;
+    if !cached
+        .quote
+        .exact_quote_sha256
+        .eq_ignore_ascii_case(request.exact_quote_sha256.trim())
+    {
+        return Err(AppError::InvalidInput(
+            "Submitted AI funding quote hash does not match the verified quote.".to_string(),
+        ));
+    }
+    if !cached
+        .quote
+        .fresh_ephemeral_address
+        .eq_ignore_ascii_case(request.fresh_ephemeral_address.trim())
+    {
+        return Err(AppError::InvalidInput(
+            "Submitted ephemeral deposit address does not match the verified quote.".to_string(),
+        ));
+    }
+
+    wallet.ensure_open_session(&runtime, true).await?;
+    let mut guard = wallet.session.lock().await;
+    let shielded_public_addr = guard
+        .as_ref()
+        .and_then(|live| live.opened.public_address.clone());
+
+    let cfg = runtime.door_state.config();
+    let profile = cfg.security_profile();
+    let token_tor = cfg.firewall_snapshot.token_tor;
+    let used_ephemeral = wallet.phase3_ledger.used_ephemeral_addresses();
+    let consumed = wallet.phase3_ledger.consumed_quote_hashes();
+    let known_eoas = collect_known_public_eoas(&runtime, shielded_public_addr.as_deref());
+    let now_unix = chrono::Utc::now().timestamp();
+    let verification = verify_private_ai_fund_quote(
+        &cached.quote,
+        &cached.request,
+        profile,
+        token_tor,
+        &used_ephemeral,
+        &known_eoas,
+        &consumed,
+        now_unix,
+        AiFundVerificationPolicy::default(),
+    );
+    if !verification.approved {
+        let joined = verification
+            .reasons
+            .iter()
+            .map(|r| r.message.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        return Err(AppError::SecurityProfileBlocked(format!(
+            "Fail-closed Private AI funding verifier refused execution: {joined}"
+        )));
+    }
+    let verified_hash = verification.verified_quote_sha256.ok_or_else(|| {
+        AppError::SecurityProfileBlocked("Verified funding digest missing.".into())
+    })?;
+    let normalized_ephemeral = verification.normalized_ephemeral_address.ok_or_else(|| {
+        AppError::SecurityProfileBlocked("Verified ephemeral address missing.".into())
+    })?;
+
+    let Some(mut live) = guard.take() else {
+        return Err(AppError::Runtime("Wallet session is not open.".to_string()));
+    };
+
+    let exec_req = PrivateAiFundExecuteRequestDto {
+        quote_id: cached.quote.quote_id.clone(),
+        exact_quote_sha256: verified_hash.clone(),
+        fresh_ephemeral_address: cached.quote.fresh_ephemeral_address.clone(),
+        isolated_tor_circuit_id: cached.quote.isolated_tor_circuit_id.clone(),
+    };
+    let (mut live, res) = tokio::task::spawn_blocking(move || {
+        let r = live.client.private_ai_fund_execute(&exec_req);
+        (live, r)
+    })
+    .await
+    .map_err(|e| AppError::Runtime(format!("Private AI fund execute worker failed: {e}")))?;
+
+    if live.client.is_alive() {
+        *guard = Some(live);
+    }
+    drop(guard);
+
+    let receipt = res?;
+    wallet.phase3_ledger.mark_ai_fund_consumed(
+        &cached.quote.quote_id,
+        &verified_hash,
+        &normalized_ephemeral,
+    );
+    Ok(receipt)
+}
+
+// ---------------------------------------------------------------------------
 // Cross-Platform Unit Tests (macOS + Windows CI)
 // ---------------------------------------------------------------------------
 
@@ -3241,5 +3839,112 @@ mod tests {
         let unredacted = format_activity_csv(&entries, true);
         assert!(unredacted.contains("0x1111222233334444555566667777888899990000"));
         assert!(unredacted.contains("'=SUM(A1:A9)"));
+    }
+
+    // --- 7. Phase 3B Multi-Chain Allowlist & JSON-RPC Framing / Graceful Fallbacks ---
+
+    #[test]
+    fn phase3_multichain_configs_allowlist_canonical_rpc_and_bridge_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let dummy = dir.path().join("test-chain.json");
+
+        let arb = ShieldedWalletNetwork::Arbitrum
+            .build_config(&dummy)
+            .unwrap();
+        assert_eq!(arb.network_json["chainID"], json!(42_161u64));
+        assert!(
+            arb.allowed_hosts
+                .contains("arbitrum-one-rpc.publicnode.com")
+        );
+        assert!(arb.allowed_hosts.contains("api.cow.fi"));
+        assert!(arb.allowed_hosts.contains("app.across.to"));
+
+        let base = ShieldedWalletNetwork::Base.build_config(&dummy).unwrap();
+        assert_eq!(base.network_json["chainID"], json!(8_453u64));
+        assert!(base.allowed_hosts.contains("base-rpc.publicnode.com"));
+        assert!(base.allowed_hosts.contains("iris-api.circle.com"));
+
+        let arc = ShieldedWalletNetwork::Arc.build_config(&dummy).unwrap();
+        assert_eq!(arc.network_json["chainID"], json!(5_042u64));
+        assert!(arc.allowed_hosts.contains("rpc.arc.network"));
+    }
+
+    #[test]
+    fn phase3_rpc_client_handles_graceful_fallback_and_alias_routing() {
+        use crate::shielded_phase3::{PrivateAiFundingTarget, ShieldedChainId};
+
+        let ai_ok = json!({
+            "ok": {
+                "quote": {
+                    "quoteId": "ai-alias-1",
+                    "target": "zkapi_eth",
+                    "sourceChainId": 1,
+                    "destinationChainId": 1,
+                    "sourceTokenSymbol": "ETH",
+                    "sourceAmountDecimal": "0.025",
+                    "destinationTokenSymbol": "ETH",
+                    "freshEphemeralAddress": "0x742d35Cc6634C0532925a3b844Bc454e4438f44e",
+                    "addressIndex": 1,
+                    "isolatedTorCircuitId": "tor-circ-12345678",
+                    "routeSummary": "Ethereum Shielded ETH -> zkAPI Ephemeral ETH",
+                    "estimatedAiCreditsUsd": "62.50",
+                    "minReceivedDecimal": "0.0245",
+                    "feeDecimal": "0.0005",
+                    "chainlinkReferenceRateDecimal": "1.0",
+                    "chainlinkOracle": {
+                        "feedAddress": "0x5f4eC3Df9cbd43714FE2740f5E3616155c5b8419",
+                        "pairLabel": "ETH / ETH",
+                        "referenceRateDecimal": "1.0",
+                        "updatedAtUnix": 1780000000,
+                        "heartbeatSeconds": 3600
+                    },
+                    "expiresAtUnix": 1780000300,
+                    "exactQuoteSha256": "deadbeef"
+                }
+            }
+        })
+        .to_string();
+
+        let transport = MockEngineTransport::new(vec![
+            vec![r#"{"error":{"code":"invalid-request","message":"unknown op"}}"#],
+            vec![r#"{"error":{"code":"unknown-op","message":"unknown op"}}"#],
+            vec![r#"{"error":{"code":"invalid-request","message":"unknown op"}}"#],
+            vec![r#"{"error":{"code":"unknown-op","message":"unknown op"}}"#],
+            vec![r#"{"error":{"code":"invalid-request","message":"unknown op"}}"#],
+            vec![ai_ok.as_str()],
+        ]);
+
+        let mut client = ShieldedEngineClient::new(Box::new(transport));
+        let chains = client.supported_chains().unwrap();
+        assert_eq!(chains.status, Phase2DataStatus::Unavailable);
+        assert!(chains.is_fallback_catalog);
+        assert!(
+            chains
+                .chains
+                .iter()
+                .any(|c| c.chain_id == ShieldedChainId::Base)
+        );
+        assert!(
+            chains
+                .chains
+                .iter()
+                .any(|c| c.chain_id == ShieldedChainId::Arc)
+        );
+
+        let ai_req = PrivateAiFundQuoteRequestDto {
+            target: PrivateAiFundingTarget::ZkapiEth,
+            source_chain_id: ShieldedChainId::Ethereum,
+            source_token_symbol: "ETH".to_string(),
+            source_token_address: None,
+            source_amount_decimal: "0.025".to_string(),
+            max_slippage_bps: 50,
+            require_isolated_tor_circuit: true,
+        };
+        let quote = client
+            .private_ai_fund_quote(&ai_req)
+            .unwrap()
+            .expect("alias quote parsed");
+        assert_eq!(quote.quote_id, "ai-alias-1");
+        assert_eq!(quote.target, PrivateAiFundingTarget::ZkapiEth);
     }
 }
