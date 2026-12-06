@@ -69,7 +69,6 @@ import {
 import { cloakIpc, isTauriRuntime, pickAttachmentFiles } from "../lib/ipc";
 import { readAloud, stopReading, toggleReading, useReading } from "../lib/readAloud";
 import { useDictation } from "../lib/voiceCapture";
-import { mergeDictation } from "../lib/voiceText";
 import { extractNearTraceTurns } from "../components/NearTracesModal";
 import { ProjectsModal } from "../components/ProjectsModal";
 import {
@@ -660,9 +659,10 @@ export function ChatView({
     cancel: cancelDictation,
   } = useDictation({
     onStart: () => setError(null),
-    onText: (text) => {
-      setPrompt((prev) => mergeDictation(prev, text));
-      composerRef.current?.focus();
+    draft: () => prompt,
+    onDraft: (text, done) => {
+      setPrompt(text);
+      if (done) composerRef.current?.focus();
     },
     onNoSpeech: () => onAnnounce("No speech heard. Try again."),
     onError: (text) => setError({ chat: chat.id, text }),

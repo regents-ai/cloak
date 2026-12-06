@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cloakIpc } from "./ipc";
+import { mergeDictation } from "./voiceText";
 
 /** Encode an arbitrary audio or video buffer to 16 kHz mono 16-bit PCM WAV for Windows Speech. */
 export async function encodeAudioBytesToWav(rawBytes: ArrayBuffer): Promise<Uint8Array> {
@@ -48,8 +49,15 @@ export async function decodeAudioFileToWav(file: File): Promise<Uint8Array> {
   }
 }
 
-/** Convert WebView2's recorded audio into the 16 kHz PCM accepted by Windows Speech. */
-export async function recordVoice(onAudio: (wav: Uint8Array) => void, onEnd: (error?: string) => void) {
+/**
+ * Convert WebView2's recorded audio into the 16 kHz PCM accepted by Windows Speech. While it
+ * records, `onPart` gets the recording so far every couple of seconds.
+ */
+export async function recordVoice(
+  onAudio: (wav: Uint8Array) => void,
+  onEnd: (error?: string) => void,
+  onPart?: (recorded: Blob) => void,
+) {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   let recorder: MediaRecorder;
   try {
@@ -62,6 +70,7 @@ export async function recordVoice(onAudio: (wav: Uint8Array) => void, onEnd: (er
   const chunks: Blob[] = [];
   recorder.ondataavailable = (event) => {
     if (event.data.size) chunks.push(event.data);
+    if (recorder.state === "recording") onPart?.(new Blob(chunks, { type: recorder.mimeType }));
   };
   const stop = (keep: boolean) => {
     if (!keep) discard = true;
@@ -86,29 +95,42 @@ export async function recordVoice(onAudio: (wav: Uint8Array) => void, onEnd: (er
       onEnd("The recording could not be decoded. Try again or import a PCM WAV.");
     }
   };
-  recorder.start();
+  recorder.start(2_000);
   return stop;
 }
 
 export interface DictationHandlers {
   /** Recording starts. */
   onStart?: () => void;
-  /** Windows Speech heard these words. */
-  onText: (text: string) => void;
+  /** The message box as it is now (`currentDraft` in `LocalVoice.swift`). */
+  draft: () => string;
+  /** The message box with the words heard so far; `done` once they are the last words. */
+  onDraft: (text: string, done: boolean) => void;
   onNoSpeech: () => void;
   onError: (message: string) => void;
 }
 
+/** `text` without its first `count` words, its spacing kept. */
+function afterWords(text: string, count: number): string {
+  return (text.trim().match(/\S+\s*/gu) ?? []).slice(count).join("");
+}
+
 /**
  * Offline dictation for a message box (`LocalVoice.swift`): records on this PC and transcribes
- * with Windows Speech. Cancelling, or the box going away, stops the microphone, drops the
- * recording, and drops a transcript still on its way, even one started a moment before.
+ * with Windows Speech. Windows Speech reads a whole recording rather than following speech, so
+ * every couple of seconds the recording so far is read again and its words shown in the box,
+ * and Stop reads the whole recording once more for the last words. One reading runs at a time;
+ * while one runs, the next couple of seconds' reading is skipped and Stop waits for it.
+ * Cancelling, or the box going away, stops the microphone, drops the recording, and drops words
+ * still on their way, even ones started a moment before.
  */
 export function useDictation(handlers: DictationHandlers) {
   const [dictating, setDictating] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const stopRef = useRef<((keep: boolean) => void) | null>(null);
   const session = useRef(0);
+  /** The reading under way, if any. */
+  const reading = useRef<Promise<void> | null>(null);
   const latest = useRef(handlers);
   useLayoutEffect(() => {
     latest.current = handlers;
@@ -131,35 +153,74 @@ export function useDictation(handlers: DictationHandlers) {
     }
     const mine = ++session.current;
     const current = () => session.current === mine;
+    /** Holds `work` as the reading under way until it ends. */
+    const reads = <T>(work: Promise<T>): Promise<T> => {
+      const ended = () => {
+        reading.current = null;
+      };
+      reading.current = work.then(ended, ended);
+      return work;
+    };
+    // The Mac's rules for the box (`LocalVoice.swift:409`): words follow `prefix`, the box as it
+    // was when dictation began. Once the person changes the box, what they have becomes the new
+    // prefix and only words heard after the change follow it. Every reading here holds the whole
+    // recording's words, so the words already shown before the change are skipped.
+    let prefix = latest.current.draft();
+    let emitted = prefix;
+    let heard = "";
+    let skip = 0;
+    const show = (text: string, done: boolean) => {
+      const live = latest.current.draft();
+      if (live !== emitted) {
+        prefix = live;
+        skip = heard.match(/\S+/gu)?.length ?? 0;
+      }
+      heard = text;
+      emitted = mergeDictation(prefix, afterWords(text, skip));
+      latest.current.onDraft(emitted, done);
+    };
     latest.current.onStart?.();
     try {
       const stop = await recordVoice(
-        (wav) => {
+        async (wav) => {
           if (!current()) return;
           stopRef.current = null;
           setDictating(false);
           setTranscribing(true);
-          cloakIpc
-            .transcribeVoiceWav(wav)
-            .then(
-              (text) => {
-                if (!current()) return;
-                if (text.trim()) latest.current.onText(text);
-                else latest.current.onNoSpeech();
-              },
-              (err) => {
-                if (current()) latest.current.onError(String(err));
-              },
-            )
-            .finally(() => {
-              if (current()) setTranscribing(false);
-            });
+          await reading.current;
+          if (!current()) return;
+          try {
+            const text = await reads(cloakIpc.transcribeVoiceWav(wav));
+            if (!current()) return;
+            if (text.trim()) show(text, true);
+            else latest.current.onNoSpeech();
+          } catch (err) {
+            if (current()) latest.current.onError(String(err));
+          } finally {
+            if (current()) setTranscribing(false);
+          }
         },
         (err) => {
           if (!current()) return;
+          // Words still on their way stay out of the box.
+          session.current += 1;
           stopRef.current = null;
           setDictating(false);
           if (err) latest.current.onError(err);
+        },
+        (recorded) => {
+          if (!current() || reading.current) return;
+          // A reading of part of the recording that fails or hears nothing leaves the box as it is.
+          void reads(
+            recorded
+              .arrayBuffer()
+              .then(encodeAudioBytesToWav)
+              .then((wav) => cloakIpc.transcribeVoiceWav(wav))
+              .then((text) => {
+                if (current() && text.trim()) show(text, false);
+              })
+              .catch(() => {}),
+          );
         },
       );
       if (!current()) {

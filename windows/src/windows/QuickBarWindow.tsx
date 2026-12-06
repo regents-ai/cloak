@@ -31,7 +31,6 @@ import {
 import { cloakIpc, isTauriRuntime } from "../lib/ipc";
 import { startAnswerModel } from "../lib/answerModel";
 import { useDictation } from "../lib/voiceCapture";
-import { mergeDictation } from "../lib/voiceText";
 import { NEAR_DEFAULT_MODEL } from "../lib/models";
 import { CloakTileLogo } from "../components/BrandMark";
 import { AnswerText } from "../components/AnswerText";
@@ -149,7 +148,8 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
       setError(null);
       setNotice(null);
     },
-    onText: (text) => setInput((prev) => mergeDictation(prev, text)),
+    draft: () => input,
+    onDraft: (text) => setInput(text),
     onNoSpeech: () => setNotice("No speech heard. Try again."),
     onError: setError,
   });

@@ -3398,9 +3398,13 @@ class BrowserMockBackend {
     return { transferId: transferId.trim(), status: "complete", mintTxHash: `0x${"d".repeat(64)}`, hasAttestation: true };
   }
 
-  async transcribeVoiceWav(): Promise<string> {
+  /** Two words for each second of 16 kHz PCM, so a longer recording reads as more words. */
+  async transcribeVoiceWav(wavBytes: Uint8Array): Promise<string> {
     await new Promise((r) => setTimeout(r, 350));
-    return "Dictated on this PC.";
+    const words = "Dictated on this PC while you speak, and each new word is shown in the message box.".split(" ");
+    const count = Math.floor(((wavBytes.length - 44) / 32_000) * 2);
+    if (count <= 0) throw new Error("Windows Speech found no words in this recording.");
+    return Array.from({ length: count }, (_, i) => words[i % words.length]).join(" ");
   }
 
   listVoiceNotes(): VoiceNoteDto[] {
@@ -4215,7 +4219,7 @@ export const cloakIpc = {
   // -------------------------------------------------------------------------
 
   transcribeVoiceWav: (wavBytes: Uint8Array): Promise<string> =>
-    isTauriRuntime() ? invoke("transcribe_voice_wav", wavBytes) : mock.transcribeVoiceWav(),
+    isTauriRuntime() ? invoke("transcribe_voice_wav", wavBytes) : mock.transcribeVoiceWav(wavBytes),
 
   listVoiceNotes: (): Promise<VoiceNoteDto[]> =>
     isTauriRuntime() ? invoke("list_voice_notes") : Promise.resolve(mock.listVoiceNotes()),

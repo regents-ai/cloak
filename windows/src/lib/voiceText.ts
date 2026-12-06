@@ -43,7 +43,7 @@ export function spokenText(markdown: string): string {
 }
 
 /**
- * Merges a dictated utterance onto existing composer text (`VoiceText.mergeDictation` on the Mac).
+ * Merges a dictated utterance onto existing composer text (`VoiceText.merge` on the Mac).
  * Inserts a space unless the prefix is empty or already ends with whitespace.
  */
 export function mergeDictation(prefix: string, transcript: string): string {
