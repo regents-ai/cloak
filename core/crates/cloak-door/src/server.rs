@@ -759,6 +759,19 @@ impl GuestDoor {
             .clone()
     }
 
+    /// The last user message of one of the owner's agent conversations as the door last
+    /// reworded it (`Door.swift` `reworded(for:)`): its text, or its texts on lines of their
+    /// own. `None` before the door has reworded one, and once the door closes; also while the
+    /// door is rewording one of the conversation's requests, which this does not wait for.
+    pub fn reworded(&self, conversation: Uuid) -> Option<String> {
+        let guard = self.state.inner.lock().unwrap();
+        if !guard.boxes.contains_key(&conversation) {
+            return None;
+        }
+        let memory = guard.memories.get(&conversation)?.try_lock().ok()?;
+        memory.reworded()
+    }
+
     /// Where the guest's connections to this door are served.
     pub fn line(&self) -> GuestLine {
         self.line.clone()
@@ -2698,7 +2711,8 @@ mod tests {
 
     /// The guest door takes box passes only and the localhost door never takes one; an
     /// agent's request goes reworded, paid on its conversation's route, within the spending
-    /// limits and counted against no app; once the guest door closes, its passes open nothing.
+    /// limits and counted against no app, and the door gives its task back as reworded, never
+    /// as written; once the guest door closes, its passes open nothing and it gives nothing.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_guest_door_takes_only_box_passes_and_pays_by_their_route_within_the_limits() {
         let mut cfg = CloakConfig::default();
@@ -2711,8 +2725,10 @@ mod tests {
         rewording(&state);
         let app_key = state.create_app("Codex").one_time_api_key;
         let door = GuestDoor::open(state.clone());
-        let pass = door.pass(Uuid::new_v4(), DoorRoute::Tempo);
+        let conversation = Uuid::new_v4();
+        let pass = door.pass(conversation, DoorRoute::Tempo);
         let server = DoorServer::bind(state.clone(), 0).await.unwrap();
+        assert_eq!(door.reworded(conversation), None);
 
         assert_eq!(ask_guest_door(&door, &app_key).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(ask_door(&server, &pass, "cloak-local").await.0, StatusCode::UNAUTHORIZED);
@@ -2728,10 +2744,12 @@ mod tests {
         let sent = String::from_utf8(mock.last_body.lock().unwrap().clone().unwrap()).unwrap();
         assert!(sent.contains(&reworded("hello")) && !sent.contains("hello"), "{sent}");
         assert_eq!(state.spend_snapshot().recent_receipts[0].app_id, None);
+        assert_eq!(door.reworded(conversation), Some(reworded("hello")));
 
         door.close();
         let reopened = GuestDoor::open(state.clone());
         assert_eq!(ask_guest_door(&reopened, &pass).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(reopened.reworded(conversation), None);
 
         reopened.close();
         server.shutdown().await;

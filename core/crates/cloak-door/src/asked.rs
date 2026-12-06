@@ -308,6 +308,26 @@ impl Memory {
         self.transcript = transcript;
         Ok(messages)
     }
+
+    /// The last user message as it was sent (`Door.reworded(for:)`, `Door.text(ofUser:)`): its
+    /// content when that is text, or its non-blank text parts on lines of their own; `None`
+    /// when there is none, or it has no text.
+    pub fn reworded(&self) -> Option<String> {
+        let user = self.transcript.iter().rev().find_map(|entry| entry.user.as_ref())?;
+        match user.get("content")? {
+            Value::String(text) => Some(text.clone()),
+            Value::Array(parts) => {
+                let texts: Vec<&str> = parts
+                    .iter()
+                    .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
+                    .filter_map(|part| part.get("text")?.as_str())
+                    .filter(|text| !text.trim().is_empty())
+                    .collect();
+                (!texts.is_empty()).then(|| texts.join("\n"))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The daemon's words for a message over decision 6's cap (`Failure.tooLong`).
