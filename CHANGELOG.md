@@ -70,6 +70,10 @@ All notable changes to Cloak are documented in this file.
 - Windows **Apps & Firewall** has **Clear Receipts**, which empties the receipts list without resetting your spending totals, and **Manage Funds**, which opens Private Cloud.
 - When Windows can't read its spending history, **Reveal Backup** shows the copy it kept, and **Reset Ledger** starts again from $0.00 so paid requests work again.
 - Set one **Default model** in Windows **Apps & Firewall → Model & failover** for every connected app whose rules name none. Leave it blank for Auto. An app's own model comes first, then this one, then the model the app asks for.
+- In the Windows Quick Bar, press **Attach Clipboard** to ask about the text you copied, and press it again to take it out. Copied text is checked for secrets and private details just like what you type, and the chip turns amber when it holds a secret.
+- Press **Explain** or **Fix & Polish** in the Windows Quick Bar to ask about the text you copied in one press, as on the Mac.
+- **Scrub Secrets** in the Windows Quick Bar removes secrets from the text you copied and puts the cleaned text back on the clipboard, as on the Mac.
+- With approved folders, press **Search Folders** in the Windows Quick Bar to use them in the answer. The Quick Bar no longer searches your folders unless it is on.
 
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.
 
