@@ -14,6 +14,8 @@ public struct Conversation: Codable, Identifiable, Sendable, Equatable {
     public let id: UUID
     public let created: Date
     public var turns: [Turn]
+    public var handoffThreadID: UUID?
+    public var handoffTitle: String?
     /// True once its first message or task went the Token Inference way,
     /// paid from the Tempo wallet; absent otherwise, as in every V
     /// conversation. Every later one goes that way too.
@@ -63,8 +65,10 @@ public struct Conversation: Codable, Identifiable, Sendable, Equatable {
 
     /// The first message's words, on one line.
     public var title: String {
+        if let handoffTitle { return handoffTitle }
         guard let first = turns.first else { return "New chat" }
-        return first.original.split(whereSeparator: \.isWhitespace).prefix(16).joined(separator: " ")
+        let words = first.handoffAssistantOnly == true ? first.answer ?? "" : first.original
+        return words.split(whereSeparator: \.isWhitespace).prefix(16).joined(separator: " ")
     }
 
     /// A conversation with the agent: its first turn is a task.
@@ -268,6 +272,11 @@ public struct Turn: Codable, Identifiable, Sendable, Equatable {
     /// through the door, which rewords it.
     public var reworded: String?
     public var answer: String?
+    public var handoffAnswerID: UUID?
+    public var handoffModel: String?
+    public var handoffSourceDevice: String?
+    public var handoffReviewedUser: Bool?
+    public var handoffAssistantOnly: Bool?
     /// Internal reasoning/thinking returned by reasoning models (e.g. Inkling 2
     /// Mini) for this turn, kept encrypted with the chat so subsequent turns
     /// send `reasoning_content` back through the model's chat template. Never

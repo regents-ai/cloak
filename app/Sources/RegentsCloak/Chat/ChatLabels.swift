@@ -170,6 +170,7 @@ extension AnswerStop {
         case .stopped: "Stopped"
         case .interrupted: "Interrupted"
         case .tooLong: "Too long"
+        case .emptyAnswer: "No answer returned"
         case .thinkingLimit: "Thinking limit reached"
         case .failed: "No answer"
         }
@@ -180,6 +181,7 @@ extension AnswerStop {
         case .stopped: nil
         case .interrupted: "Cloak started or stopped while the model was answering. Ask again."
         case .tooLong: "This chat is too long for the model on this Mac. Start a new chat."
+        case .emptyAnswer: "The local model finished without an answer. Ask again to retry."
         case .thinkingLimit: "The model spent its thinking budget before writing an answer. Try a simpler question or ask again."
         case .failed(let reason): "\(reason.title) Ask again."
         }

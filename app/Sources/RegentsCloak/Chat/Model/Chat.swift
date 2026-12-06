@@ -216,6 +216,7 @@ final class Chat {
     let supervisor: Supervisor
     /// Read here for Never reword, Review and Saved chats.
     let settings: AppSettings
+    let phone = PhoneHandoff()
     let agent: Agent
     let folder: URL
     /// Boundless / Tempo wallet.

@@ -54,7 +54,7 @@ extension Chat {
         do {
             guard let key = try await ConversationStore.key(
                 for: folder,
-                alsoSealed: [wallet.folder.appending(path: "deposit"), Launch.layout.agents],
+                alsoSealed: [wallet.folder.appending(path: "deposit"), Launch.layout.agents, folder.appending(path: "phone-handoff.sealed")],
                 find: Keychain.find, make: Keychain.make)
             else {
                 logger.error("the conversations' key is missing; none is made over their files")
@@ -77,6 +77,7 @@ extension Chat {
             self.conversations = conversations.sorted { $0.created > $1.created }
             self.unreadable = unreadable
             access = .open(store)
+            phone.configure(folder: folder, key: key, settings: settings)
             let chooseModel = chooseModelWhenOpened
             chooseModelWhenOpened = false
             let shown = showWhenOpened.flatMap { id in self.conversations.first { $0.id == id } }
@@ -304,6 +305,33 @@ extension Chat {
         } catch {
             logger.error("cannot save a conversation: \(String(describing: error), privacy: .public)")
             problem = .save
+        }
+    }
+
+    /// Incoming snapshots become independent local conversations. Import is idempotent,
+    /// including after a crash between saving the conversation and acknowledging it.
+    func continueOnMac(_ snapshot: PhoneTranscript, answer: Bool) throws {
+        guard case .open(let store) = access, settings.savedChats else {
+            throw PhoneHandoff.Failure("Turn on Saved chats before receiving a chat.")
+        }
+        guard draft.isEmpty, !voice.isListening, localAttachments.isEmpty else {
+            throw PhoneHandoff.Failure("Finish the current draft before opening another chat.")
+        }
+        if answer, let reason = llamaBlock { throw PhoneHandoff.Failure(reason.words) }
+        let incoming = try snapshot.localConversation(source: phone.state.name ?? "iPhone")
+        if let existing = conversations.first(where: { $0.id == incoming.id }) {
+            let stored = PhoneTranscript(reviewing: existing, compareLast: false)
+            guard existing.handoffThreadID == incoming.handoffThreadID,
+                  stored?.messages.starts(with: snapshot.messages) == true else {
+                throw PhoneHandoff.Failure("This chat identifier already belongs to another conversation.")
+            }
+        } else {
+            try store.save(incoming)
+            conversations.insert(incoming, at: 0)
+        }
+        selection = incoming.id
+        if answer, let turn = selected?.turns.last, turn.answer == nil, answering[incoming.id] == nil {
+            ask(turn.id, in: incoming.id)
         }
     }
 

@@ -162,23 +162,25 @@ struct LlamaCard: View {
 
     var body: some View {
         Card {
-            Pane(title: "Message", count: nil, mark: .removed) {
-                VStack(alignment: .leading, spacing: 8) {
-                    if let attachments = turn.attachments, !attachments.isEmpty {
-                        let hasText = chat.hasLocalAttachments(for: turn.id)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(attachments) { item in
-                                    SentAttachmentChip(
-                                        file: item,
-                                        loaded: chat.localAttachment(id: item.id, in: turn.id),
-                                        hasText: hasText,
-                                        modelSupportsImages: chat.localModelSupportsImages)
+            if turn.handoffAssistantOnly != true {
+                Pane(title: "Message", count: nil, mark: .removed) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let attachments = turn.attachments, !attachments.isEmpty {
+                            let hasText = chat.hasLocalAttachments(for: turn.id)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(attachments) { item in
+                                        SentAttachmentChip(
+                                            file: item,
+                                            loaded: chat.localAttachment(id: item.id, in: turn.id),
+                                            hasText: hasText,
+                                            modelSupportsImages: chat.localModelSupportsImages)
+                                    }
                                 }
                             }
                         }
+                        TextBox(text: .constant(turn.original), label: "Message", editable: false)
                     }
-                    TextBox(text: .constant(turn.original), label: "Message", editable: false)
                 }
             }
             if let answer = turn.answer {

@@ -131,6 +131,7 @@ private struct Detail: View {
     let showNearSettings: () -> Void
     let showLlamaSettings: () -> Void
     let showLocalAccessSettings: () -> Void
+    @State private var showingPhone = false
     @State private var deletingUnreadable: UUID?
     @State private var nearTab: NearGatewayTab = .chat
 
@@ -207,6 +208,10 @@ private struct Detail: View {
                     ToolbarSpacer(.fixed)
                 }
                 ToolbarItem {
+                    Button { showingPhone = true } label: { Label("iPhone handoff", systemImage: "iphone") }
+                        .help("Connect an iPhone or review a chat handoff")
+                }
+                ToolbarItem {
                     Button {
                         openModeSettings()
                     } label: {
@@ -232,6 +237,7 @@ private struct Detail: View {
             .sheet(isPresented: $chat.showingTour) {
                 TourView(chat: chat, showConnectedApps: showAgents)
             }
+            .sheet(isPresented: $showingPhone) { PhoneHandoffView(chat: chat) }
             .sheet(item: $chat.reviewingCloudRequest) { session in
                 CloudRequestReviewSheet(
                     prepared: session.prepared,

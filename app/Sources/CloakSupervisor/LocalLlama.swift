@@ -13,6 +13,8 @@ public enum AnswerStop: Error, Sendable, Equatable {
     /// A reasoning model spent its thinking token budget without emitting a
     /// visible answer (Decision R7).
     case thinkingLimit
+    /// A local server returned a completed response without visible text.
+    case emptyAnswer
     /// The worker could not start, or it ended, for this reason.
     case failed(Reason)
 }

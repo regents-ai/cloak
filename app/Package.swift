@@ -61,6 +61,9 @@ let package = Package(
             name: "cloak-workspace-agent",
             dependencies: [.product(name: "Nanocode", package: "nanocode-swift")]),
         .executableTarget(
+            name: "PhoneScreenshotQualification",
+            dependencies: ["CloakChat"]),
+        .executableTarget(
             name: "WorkspaceAgentQualification",
             dependencies: ["CloakDoor", "CloakSupervisor"]),
     ] : [])

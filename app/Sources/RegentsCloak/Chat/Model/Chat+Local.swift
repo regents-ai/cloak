@@ -68,7 +68,10 @@ extension Chat {
         guard external != nil || builtInModel != nil else { return }
         let supportsImages = localModelSupportsImages
         let priorMessages: [LocalMessage] = conversation.turns[..<index].flatMap { earlier -> [LocalMessage] in
-            guard let answer = earlier.answer else { return [] }
+            guard let answer = earlier.answer else {
+                return earlier.handoffReviewedUser == true ? [.user(earlier.original)] : []
+            }
+            if earlier.handoffAssistantOnly == true { return [.assistant(answer)] }
             let earlierAttachments = turnLocalAttachments[earlier.id] ?? []
             let userContent: String
             if let block = LocalContextBuilder.attachmentsBlock(for: earlierAttachments, visionIncluded: supportsImages) {
@@ -82,6 +85,7 @@ extension Chat {
         let promptText = conversation.turns[index].original
         let contextOptions = settings.localContextOptions
         let projectNotesBlock = settings.activeProjectProfile?.localContextBlock
+        let modelName = activeModelName(for: .llama, conversation: conversation)
         let attachments = turnLocalAttachments[turn] ?? []
         let currentImages: [Data] = supportsImages ? attachments.compactMap(\.imageData) : []
         let reasoningEffort = settings.localReasoningEffort
@@ -135,7 +139,7 @@ extension Chat {
                     let raw = try await LocalServerDiscovery.complete(
                         baseURL: external.baseURL, modelID: external.modelID, body: body)
                     guard !Task.isCancelled else {
-                        self.answered(turn, in: id, .failure(.stopped))
+                        self.answered(turn, in: id, .failure(.stopped), model: modelName)
                         return
                     }
                     if let root = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
@@ -144,7 +148,11 @@ extension Chat {
                         let content = msg["content"] as? String
                     {
                         let thinking = msg["reasoning_content"] as? String
-                        result = .success(LocalAnswer(text: content, thinking: thinking))
+                        if content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            result = .failure(choices.first?["finish_reason"] as? String == "length" ? .thinkingLimit : .emptyAnswer)
+                        } else {
+                            result = .success(LocalAnswer(text: content, thinking: thinking))
+                        }
                     } else {
                         result = .failure(.failed(.workerUnavailable))
                     }
@@ -182,7 +190,7 @@ extension Chat {
             } else {
                 result = .failure(.failed(.modelMissing))
             }
-            self.answered(turn, in: id, result)
+            self.answered(turn, in: id, result, model: modelName)
         }
         answering[id] = Answering(
             turn: turn, started: .now, stage: initialStage, didColdStart: !warm, partial: "", task: task)
@@ -195,7 +203,7 @@ extension Chat {
 
     /// A Local answer ended: kept with its turn, or why it has none.
     /// A conversation deleted meanwhile takes it with it.
-    private func answered(_ turn: UUID, in id: UUID, _ result: Result<LocalAnswer, AnswerStop>) {
+    private func answered(_ turn: UUID, in id: UUID, _ result: Result<LocalAnswer, AnswerStop>, model: String) {
         answering[id] = nil
         guard var conversation = conversations.first(where: { $0.id == id }),
             let index = conversation.turns.firstIndex(where: { $0.id == turn })
@@ -203,6 +211,9 @@ extension Chat {
         switch result {
         case .success(let reply):
             conversation.turns[index].answer = reply.text
+            conversation.turns[index].handoffSourceDevice = nil
+            conversation.turns[index].handoffAnswerID = UUID()
+            conversation.turns[index].handoffModel = model
             conversation.turns[index].thinking = reply.thinking
             update(conversation)
             answerArrived(turn, in: id)

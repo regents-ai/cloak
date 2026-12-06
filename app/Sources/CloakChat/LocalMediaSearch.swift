@@ -105,9 +105,18 @@ public final class LocalMediaSearch: @unchecked Sendable {
     }
 
     public func run(query: String, folder: URL, pack: URL = LocalMediaSearch.pack) throws -> LocalMediaResults {
+        try run(query: query, folder: folder, pack: pack, screenshotFolder: nil)
+    }
+
+    func screenshots(query: String, folder: PhoneScreenshotFolder, pack: URL) throws -> LocalMediaResults {
+        try run(query: query, folder: folder.url, pack: pack, screenshotFolder: folder)
+    }
+
+    private func run(query: String, folder: URL, pack: URL, screenshotFolder: PhoneScreenshotFolder?) throws -> LocalMediaResults {
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw MediaSearchError("Enter a search phrase.") }
         let fm = FileManager.default
         let directory = try ApprovedCollectionDirectory(folder)
+        if let screenshotFolder, directory.identity != screenshotFolder.identity { throw CocoaError(.fileReadNoPermission) }
         let root = directory.url
         let pack = try verifyPack(pack)
         let (revision, previous) = try lock.withLock {
@@ -131,7 +140,7 @@ public final class LocalMediaSearch: @unchecked Sendable {
             try directory.check()
             let url = entry.standardizedFileURL
             let ext = url.pathExtension.lowercased()
-            guard ext == "png" || ext == "wav" else { continue }
+            guard ext == "png" || (screenshotFolder == nil && ext == "wav") else { continue }
             do {
                 let data = try Self.readMedia(url, in: directory)
                 let digest = Self.hash(data)
@@ -159,6 +168,7 @@ public final class LocalMediaSearch: @unchecked Sendable {
         }
         guard !sources.isEmpty else {
             index.save([:], revision: revision)
+            if screenshotFolder != nil { return LocalMediaResults(matches: [], skipped: skipped + inaccessible, reused: 0, embedded: 0) }
             throw MediaSearchError("No readable PNG screenshots or WAV clips up to 10 seconds were found.")
         }
         try directory.check()

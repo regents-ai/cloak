@@ -108,6 +108,8 @@ if [ -n "$dev" ]; then
 	cp app/.build/checkouts/nanocode-swift/LICENSE-APACHE app/.build/checkouts/nanocode-swift/LICENSE-MIT "$app/Contents/Resources/Nanocode-Licenses/"
 	sign "$app/Contents/Helpers/cloak-workspace-agent"
 fi
+(cd handoff && CGO_ENABLED=0 go build -trimpath -o "../$app/Contents/MacOS/cloak-handoff" .)
+sign "$app/Contents/MacOS/cloak-handoff"
 ditto "$bin/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
 # SwiftPM's run path is the binary's own folder; the framework is in Frameworks.
 install_name_tool -add_rpath @executable_path/../Frameworks "$app/Contents/MacOS/RegentsCloak"

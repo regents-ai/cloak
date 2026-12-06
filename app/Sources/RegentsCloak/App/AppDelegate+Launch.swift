@@ -23,6 +23,14 @@ extension AppDelegate {
         UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 1000])
         NSWindow.allowsAutomaticWindowTabbing = false
         Self.current = self
+        let chatFolder = Launch.layout.conversations
+        if FileManager.default.fileExists(atPath: chatFolder.appending(path: "phone-handoff.sealed").path) {
+            Task {
+                if let key = try? await Keychain.find() {
+                    conversations.phone.configure(folder: chatFolder, key: key, settings: .standard)
+                }
+            }
+        }
         // With "quit" below, the two ends of a run in the Mac's log: a run
         // with no "quit" ended some other way (`app/log.sh`).
         logger.notice("opened \(Launch.manifest.release, privacy: .public) (\(Launch.manifest.build, privacy: .public))")
