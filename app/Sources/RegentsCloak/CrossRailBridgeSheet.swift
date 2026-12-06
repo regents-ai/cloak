@@ -35,6 +35,7 @@ struct CrossRailBridgeSheet: View {
     @State private var errorMessage: String?
     @State private var successNotice: String?
     @State private var records: [CrossRailBridgeJournal.Record] = []
+    @State private var journalCorruption: CorruptLedgerState?
 
     private var journal: CrossRailBridgeJournal {
         CrossRailBridgeJournal(
@@ -113,6 +114,47 @@ struct CrossRailBridgeSheet: View {
                 .scrollContentBackground(.hidden)
             } else {
                 Form {
+                    if let corruption = journalCorruption {
+                        Section {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(alignment: .top, spacing: 8) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .foregroundStyle(.orange)
+                                        .accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("Bridge History Quarantined")
+                                            .font(.callout.weight(.semibold))
+                                        Text(
+                                            "Cloak couldn't read your saved bridge history on this Mac (\(corruption.reason)). "
+                                                + (corruption.quarantinedFile.map { "The unreadable file was kept as \($0.lastPathComponent). " } ?? "")
+                                                + "The corrupt journal stays preserved on disk until you reset it."
+                                        )
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                                HStack(spacing: 8) {
+                                    if let backup = corruption.quarantinedFile {
+                                        Button("Reveal Backup") {
+                                            NSWorkspace.shared.activateFileViewerSelecting([backup])
+                                        }
+                                        .controlSize(.small)
+                                    }
+                                    Button("Reset Journal & Resume") {
+                                        _ = journal.acknowledgeAndResetCorruptJournal()
+                                        let reloaded = journal.loadChecked()
+                                        records = reloaded.records
+                                        journalCorruption = reloaded.corruption
+                                    }
+                                    .controlSize(.small)
+                                    .buttonStyle(.borderedProminent)
+                                }
+                            }
+                            .padding(10)
+                            .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
                     routeSection
                     if let quote = liveQuote {
                         quoteReviewSection(quote)
@@ -167,7 +209,9 @@ struct CrossRailBridgeSheet: View {
         .frame(width: 620, height: 640)
         .textSelection(.enabled)
         .onAppear {
-            records = journal.load()
+            let loaded = journal.loadChecked()
+            records = loaded.records
+            journalCorruption = loaded.corruption
             pickBestInitialOrigin()
         }
         .onChange(of: origin) {
