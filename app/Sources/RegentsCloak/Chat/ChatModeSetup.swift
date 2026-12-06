@@ -64,8 +64,10 @@ struct ModeSetupRequirement: Equatable {
                     detail: "\(Chat.Kind.token.name) rewrites each prompt on this Mac first. Download the rewriter, or turn rewriting off.",
                     buttonTitle: "Local Models…", destination: .localModels)
             }
-            // The built-in agent always pays through Boundless with Tempo USDC.e.
-            if !agent && chat.usesVenice(for: conversation) {
+            // Built-in agent supports both Venice (DIEM/account credits or Base USDC x402)
+            // and Boundless (Tempo USDC.e).
+            let veniceActive = agent ? chat.usesVeniceForAgent(in: conversation) : chat.usesVenice(for: conversation)
+            if veniceActive {
                 let pays = conversation?.venice?.pays ?? chat.settings.venicePays
                 switch pays {
                 case .wallet:

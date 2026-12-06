@@ -459,6 +459,7 @@ public final class Door {
                 switch macPayment() {
                 case .zkapi: .zkapi
                 case .tempo: .tempo
+                case .venice: .venice
                 }
             }
             self.routeAllowed = routeAllowed
@@ -1419,7 +1420,12 @@ public final class Door {
         if case .guest = side {
             var found: (UUID, MacRoute)?
             for (conversation, box) in boxes where Pass.same(box.fingerprint, presented) {
-                found = (conversation, box.payment == .zkapi ? .zkapi : .tempo)
+                let boxRoute: MacRoute = switch box.payment {
+                case .zkapi: .zkapi
+                case .tempo: .tempo
+                case .venice: .venice
+                }
+                found = (conversation, boxRoute)
             }
             guard let found else { throw .pass }
             return found

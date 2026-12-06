@@ -3,8 +3,10 @@
 //! from the provider's token counts, as the Mac's `Door.swift` does
 //! (`planSpendAndCapOutput`, `actualMicroUSD`, `modelPricing`, 2163–2297).
 
+use cloak_core::DoorRoute;
 use serde_json::Value;
 
+use crate::chat_stream::VeniceCost;
 use crate::error::DoorFailure;
 
 /// US dollars per million tokens when the provider lists no price.
@@ -44,10 +46,33 @@ impl Pricing {
                 .or_else(|| cap.as_str().and_then(|s| s.parse().ok()))
         });
         let listed = entry.get("pricing");
+        let spec_pricing = entry
+            .get("model_spec")
+            .and_then(|s| s.get("pricing"));
         let rate = |key: &str| {
             listed
                 .and_then(|p| p.get(key))
-                .and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse().ok()))
+                .and_then(|v| {
+                    v.as_f64()
+                        .or_else(|| v.as_str()?.parse().ok())
+                        .or_else(|| {
+                            v.get("usd")
+                                .and_then(|u| u.as_f64().or_else(|| u.as_str()?.parse().ok()))
+                        })
+                })
+                .or_else(|| {
+                    spec_pricing
+                        .and_then(|p| p.get(key))
+                        .and_then(|v| {
+                            v.as_f64()
+                                .or_else(|| v.as_str()?.parse().ok())
+                                .or_else(|| {
+                                    v.get("usd").and_then(|u| {
+                                        u.as_f64().or_else(|| u.as_str()?.parse().ok())
+                                    })
+                                })
+                        })
+                })
                 .filter(|v| *v >= 0.0)
         };
         // Boundless and Venice list dollars per million tokens; OpenRouter and
@@ -133,15 +158,44 @@ pub(crate) fn plan(body: Vec<u8>, pricing: Option<Pricing>, cap: Option<u64>) ->
     (body, floor.max(needed).max(cap.saturating_add(1)))
 }
 
-/// What the answer cost by the provider's token counts and the model's price,
-/// not cut down to the hold; `hold` when the answer counts no tokens
-/// (`actualMicroUSD`).
-pub(crate) fn charge(completion: &[u8], pricing: Option<Pricing>, hold: u64) -> u64 {
+/// Structured billing outcome computed from a provider's completion payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChargeOutcome {
+    /// Provider explicitly reported billing currency cost (e.g. Venice `cost: { usd, diem }`).
+    Reported {
+        compute_micro_usd: u64,
+        diem_micro_usd: Option<u64>,
+        usd_micro_usd: Option<u64>,
+    },
+    /// Estimated from provider-reported token counts and model pricing.
+    Estimated { compute_micro_usd: u64 },
+    /// Provider returned neither explicit cost nor token counts; keep hold ambiguous.
+    Unknown,
+}
+
+/// Computes the exact reported cost, token-based estimate, or explicit `Unknown`
+/// ambiguity from a provider's completion payload.
+pub(crate) fn charge_detailed(
+    completion: &[u8],
+    pricing: Option<Pricing>,
+    route: DoorRoute,
+) -> ChargeOutcome {
+    if route == DoorRoute::Venice
+        && let Some(reported) = VeniceCost::from_completion_json(completion)
+        && let Some(compute_micro_usd) = reported.total_compute_micro_usd()
+    {
+        return ChargeOutcome::Reported {
+            compute_micro_usd,
+            diem_micro_usd: reported.diem_micro_units(),
+            usd_micro_usd: reported.usd_micro_units(),
+        };
+    }
+
     let Some(usage) = serde_json::from_slice::<Value>(completion)
         .ok()
         .and_then(|v| v.get("usage").cloned())
     else {
-        return hold;
+        return ChargeOutcome::Unknown;
     };
     let count = |a: &str, b: &str| {
         usage
@@ -153,11 +207,25 @@ pub(crate) fn charge(completion: &[u8], pricing: Option<Pricing>, hold: u64) -> 
     let input = count("prompt_tokens", "input_tokens");
     let output = count("completion_tokens", "output_tokens");
     if input <= 0 && output <= 0 {
-        return hold;
+        return ChargeOutcome::Unknown;
     }
     let cost =
         input as f64 * Pricing::input_rate(pricing) + output as f64 * Pricing::output_rate(pricing);
-    (cost.ceil() as u64).max(1)
+    ChargeOutcome::Estimated {
+        compute_micro_usd: (cost.ceil() as u64).max(1),
+    }
+}
+
+/// What the answer cost by the provider's token counts and the model's price,
+/// not cut down to the hold; `hold` when the answer counts no tokens
+/// (`actualMicroUSD`).
+#[cfg(test)]
+pub(crate) fn charge(completion: &[u8], pricing: Option<Pricing>, hold: u64) -> u64 {
+    match charge_detailed(completion, pricing, DoorRoute::Tempo) {
+        ChargeOutcome::Reported { compute_micro_usd, .. }
+        | ChargeOutcome::Estimated { compute_micro_usd } => compute_micro_usd,
+        ChargeOutcome::Unknown => hold,
+    }
 }
 
 /// Whether a paid request that failed certainly cost nothing, so its hold is
@@ -265,6 +333,47 @@ mod tests {
         assert_eq!(charge(br#"{"choices":[]}"#, m, 50_000), 50_000);
         // zkAPI's own ceiling raises the hold.
         assert_eq!(plan(CHAT.to_vec(), z, None).1, 70_000);
+    }
+
+    #[test]
+    fn charge_detailed_prefers_venice_reported_diem_and_marks_missing_usage_unknown() {
+        let venice_models = br#"{"data":[{"id":"qwen","model_spec":{"pricing":{"input":{"usd":0.4},"output":{"usd":1.6}}}}]}"#;
+        let pricing = Pricing::in_list(venice_models, "qwen");
+        assert!(pricing.is_some());
+
+        let reported = br#"{"cost":{"usd":0,"diem":0.25},"usage":{"prompt_tokens":1000,"completion_tokens":500}}"#;
+        assert_eq!(
+            charge_detailed(reported, pricing, DoorRoute::Venice),
+            ChargeOutcome::Reported {
+                compute_micro_usd: 250_000,
+                diem_micro_usd: Some(250_000),
+                usd_micro_usd: None,
+            }
+        );
+
+        let mixed = br#"{"cost":{"usd":0.02,"diem":0.10}}"#;
+        assert_eq!(
+            charge_detailed(mixed, pricing, DoorRoute::Venice),
+            ChargeOutcome::Reported {
+                compute_micro_usd: 120_000,
+                diem_micro_usd: Some(100_000),
+                usd_micro_usd: Some(20_000),
+            }
+        );
+
+        let estimated = br#"{"usage":{"prompt_tokens":1000,"completion_tokens":500}}"#;
+        assert_eq!(
+            charge_detailed(estimated, pricing, DoorRoute::Venice),
+            ChargeOutcome::Estimated {
+                compute_micro_usd: 400 + 800,
+            }
+        );
+
+        let opaque = br#"{"choices":[{"message":{"content":"hi"}}]}"#;
+        assert_eq!(
+            charge_detailed(opaque, pricing, DoorRoute::Venice),
+            ChargeOutcome::Unknown
+        );
     }
 
     /// Every failure a paid request can end in, and whether its hold is

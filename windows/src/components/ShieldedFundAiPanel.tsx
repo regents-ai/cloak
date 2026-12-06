@@ -49,9 +49,9 @@ const AI_TARGETS: TargetMeta[] = [
   },
   {
     id: "veniceBaseUsdc",
-    title: "Venice (Base USDC)",
+    title: "Venice (Base USDC · x402)",
     badge: "Base USDC",
-    subtitle: "Fresh one-time Base USDC address for USD / DIEM credits without linking your main EOA.",
+    subtitle: "Fresh one-time Base USDC address for Venice x402 prepaid USD credit without linking your main EOA (separate from Venice account DIEM credits).",
     defaultSourceToken: "USDC",
     presets: ["10", "25", "50"],
     destLabel: "Base · USDC",

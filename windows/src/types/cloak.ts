@@ -61,12 +61,54 @@ export interface SpendReceiptDto {
   id: string;
   timestamp: string;
   service: string;
+  provider?: string;
   network: string;
   asset: string;
+  fundingKind?: "walletPayment" | "accountCredit";
+  costSource?: "reported" | "estimated" | "unknown";
   leavesThisPc: string;
   authorizedMaxMicroUsd: number;
   actualChargeMicroUsd: number | null;
+  diemCreditsMicroUsd?: number | null;
+  usdCreditsMicroUsd?: number | null;
+  railLabel?: string;
+  usageDetailSummary?: string | null;
   status: string;
+}
+
+export interface CloudSpendProviderBreakdownDto {
+  providerId: string;
+  providerName: string;
+  requestCount: number;
+  reportedCount: number;
+  estimatedCount: number;
+  unresolvedCount: number;
+  diemMicroUsd: number;
+  accountCreditUsdMicroUsd: number;
+  walletStablecoinMicroUsd: number;
+  totalComputeMicroUsd: number;
+  shareOfCompute: number;
+}
+
+export interface CloudSpendSummaryDto {
+  timeframe: string;
+  providerFilter: string;
+  generatedAt: string;
+  totalRequests: number;
+  reportedCount: number;
+  estimatedCount: number;
+  unresolvedCount: number;
+  diemCreditsMicroUsd: number;
+  accountCreditsUsdMicroUsd: number;
+  walletStablecoinMicroUsd: number;
+  totalComputeMicroUsd: number;
+  providerBreakdowns: CloudSpendProviderBreakdownDto[];
+}
+
+export interface CloudSpendExportResultDto {
+  fileName: string;
+  entryCount: number;
+  format: "csv" | "json";
 }
 
 export interface SpendSnapshot {
@@ -1154,10 +1196,24 @@ export type ZkApiApproveOutcome =
   | { outcome: "sent"; transaction: string | null }
   | { outcome: "stopped"; message: string; stale: boolean };
 
+export interface VeniceModelRateLimitDto {
+  model: string;
+  requestsPerMinute: number | null;
+  requestsPerDay: number | null;
+  tokensPerMinute: number | null;
+  tokensPerDay: number | null;
+}
+
 export interface VeniceCreditBalanceDto {
   apiKeyUsd: number | null;
   apiKeyDiem: number | null;
+  apiKeyBundledCredits?: number | null;
   apiKeyCanSpend: boolean | null;
+  apiKeyNextEpochBegins?: string | null;
+  apiKeyExpiration?: string | null;
+  apiKeyRateLimits?: VeniceModelRateLimitDto[];
+  apiKeyCheckedAt?: string | null;
+  apiKeyStop?: string | null;
   walletCreditUsd: number | null;
   walletCanConsume: boolean | null;
   /** One or two words for why the wallet's credit did not read. */
@@ -1165,6 +1221,18 @@ export interface VeniceCreditBalanceDto {
   walletBaseUsdcMicro: number | null;
   /** The least Venice takes for a top-up, in USDC millionths, when its terms read. */
   topUpLeastMicroUsd: number | null;
+  viaTor: boolean;
+}
+
+export interface VeniceOnChainHoldingsDto {
+  address: string;
+  vvvWei: string;
+  svvvWei: string;
+  diemWei: string;
+  vvvFormatted: string;
+  svvvFormatted: string;
+  diemFormatted: string;
+  checkedAt: string;
   viaTor: boolean;
 }
 

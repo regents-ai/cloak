@@ -631,6 +631,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         return AppSettings.vModel(in: .standard)
                     case .tempo:
                         return UserDefaults.standard.string(forKey: Wallet.modelKey) ?? Wallet.defaultModel
+                    case .venice:
+                        guard let data = UserDefaults.standard.data(forKey: AppSettings.Key.veniceModel.rawValue),
+                            let choice = try? JSONDecoder().decode(VeniceChoice.self, from: data)
+                        else { return nil }
+                        return choice.id
                     }
                 },
                 forcedModel: { AppSettings.doorModel(in: .standard) },

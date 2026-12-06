@@ -47,25 +47,25 @@ use chrono::Utc;
 use cloak_core::{
     AgentAutoWirer, ArcBridgeJournal, BAD_QUOTE_WORDS, BridgeAsset, BridgeExecutionKind,
     BridgeTransferJournal,
-    BridgeTransferRecord, ChainBalanceInputs, ChainBalanceSummary, CloakConfig, ConnectedAppPolicy,
-    ConnectedAppRecord, CoverTrafficPolicy, CrossRailBridgePolicy, CrossRailBridgeViolation,
-    DEFAULT_DOOR_PORT, EncryptedCredentialStore,
-    HyperVGuestConfig, HyperVGuestSupervisor, LocalFolderRagIndex, LocalToolDetector, ModelError, PlatformKind,
-    PrivacyShield,
-    PrivacyShieldError, PrivacyShieldPolicy, RagWatcher, RedactionMap, RelayBridgeQuote,
-    ScrubEngine, SecretStore, SpendLedger, SpendPolicyPatch as CoreSpendPatch, StreamingUnscrubber,
-    TorManager, WalletKind, default_models_dir, delete_model_files, detect_system_memory_gib,
-    download_files, find_curated_model, generate_app_api_key, inspect_adapter_on_disk,
-    inspect_model_on_disk, is_safe_model_id, verify_adapter, ModelFileSpec,
+    BridgeTransferRecord, ChainBalanceInputs, ChainBalanceSummary, CloakConfig,
+    CloudSpendSummary, ConnectedAppPolicy, ConnectedAppRecord, CoverTrafficPolicy,
+    CrossRailBridgePolicy, CrossRailBridgeViolation, DEFAULT_DOOR_PORT, EncryptedCredentialStore,
+    HyperVGuestConfig, HyperVGuestSupervisor, LocalFolderRagIndex, LocalToolDetector, ModelError,
+    PlatformKind, PrivacyShield, PrivacyShieldError, PrivacyShieldPolicy, RagWatcher, RedactionMap,
+    RelayBridgeQuote, ScrubEngine, SecretStore, SpendLedger, SpendPolicyPatch as CoreSpendPatch,
+    StreamingUnscrubber, TorManager, WalletKind, default_models_dir,
+    delete_model_files, detect_system_memory_gib, download_files, export_spend_receipts_csv,
+    export_spend_receipts_json, find_curated_model, format_diem, format_micro_usd,
+    generate_app_api_key, inspect_adapter_on_disk, inspect_model_on_disk, is_safe_model_id,
     is_valid_evm_address, is_valid_relay_request_id, scan_installed_models, storage,
+    summarize_spend_receipts, verify_adapter, write_owner_only_atomically, ModelFileSpec,
 };
 use cloak_door::{
-    CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, DoorServer, DoorState,
-    CircleCctpAttestation, LocalLoopbackClient, LoopbackUpstreamAdapter, ManagedLlamaConfig,
-    ManagedLlamaRuntime,
-    NEAR_KEY_WORDS, NearSidecarClient, SenderSidecarClient, StreamedReply, Tokens,
-    VENICE_KEY_WORDS, VENICE_WALLET_WORDS, ValidatedBridgeExecution, VeniceClient,
-    VeniceStopKind, ZkApiClient, discover_loopback_servers, fresh_64_hex_identity,
+    CircleCctpAttestation, CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL,
+    DoorServer, DoorState, LocalLoopbackClient, LoopbackUpstreamAdapter, ManagedLlamaConfig,
+    ManagedLlamaRuntime, NEAR_KEY_WORDS, NearSidecarClient, SenderSidecarClient, StreamedReply,
+    Tokens, VENICE_KEY_WORDS, VENICE_WALLET_WORDS, ValidatedBridgeExecution, VeniceClient,
+    VeniceCost, VeniceStopKind, ZkApiClient, discover_loopback_servers, fresh_64_hex_identity,
     is_loopback_url, locate_llama_server, locate_near_sidecar, locate_sender_sidecar,
     probe_local_tor_socks, shutdown_near_helper, verify_door_connection,
 };
@@ -76,6 +76,7 @@ use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::UpdaterExt;
@@ -87,7 +88,8 @@ use crate::contract::{
     ActivityEntryDto, AppRulesDto, AppStateSnapshot, BridgeExecuteRequestDto, BridgeQuoteDto,
     BridgeQuoteRequestDto, BridgeTransferRecordDto, ChainBalanceSummaryDto, ChainWalletAddresses,
     ChatAttachment, ChatAttachmentKind, ChatHistoryMessage, ChatRole, ChatTurnFailure,
-    ChatTurnRequest, ChatTurnResponse, ChatTurnReviewDto, ConnectedAppDto, CreatedAppResponse,
+    ChatTurnRequest, ChatTurnResponse, ChatTurnReviewDto, CloudSpendExportResultDto,
+    ConnectedAppDto, CreatedAppResponse,
     DetectedCodingTool, DiscoveredLocalServerDto, DoorConnectionCheck, DoorRefusalDto, DoorRoute,
     DoorStateDto, FirewallLevel,
     FirewallPreset, FirewallRewriteMode, FirewallRulePatch, FreeMemory, GgufCatalogSnapshotDto,
@@ -2629,6 +2631,88 @@ async fn clear_spend_receipts(
     Ok(snapshot)
 }
 
+/// Multi-rail Cloud Spend & Activity summary strictly separating DIEM daily credits,
+/// USD account credits, on-chain stablecoins, zkAPI ETH, and unresolved holds.
+#[tauri::command]
+async fn get_cloud_spend_summary(
+    timeframe: String,
+    provider: String,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<CloudSpendSummary, AppError> {
+    let now = Utc::now();
+    let receipts = runtime.door_state.all_spend_receipts();
+    Ok(summarize_spend_receipts(&receipts, &timeframe, &provider, now))
+}
+
+/// Exports privacy-safe Cloud Spend & Activity receipts as CSV (RFC 4180, formula-hardened)
+/// or JSON (`0600` owner-only permissions). Zero prompt, reply, title, or API key content.
+#[tauri::command]
+async fn export_cloud_spend_report(
+    format: String,
+    timeframe: String,
+    provider: String,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Option<CloudSpendExportResultDto>, AppError> {
+    let fmt_clean = format.trim().to_ascii_lowercase();
+    let is_json = match fmt_clean.as_str() {
+        "csv" => false,
+        "json" => true,
+        _ => {
+            return Err(AppError::InvalidInput(
+                "Export format must be 'csv' or 'json'.".to_string(),
+            ));
+        }
+    };
+    let now = Utc::now();
+    let receipts = runtime.door_state.all_spend_receipts();
+    let summary = summarize_spend_receipts(&receipts, &timeframe, &provider, now);
+    let entry_count = summary.receipts.len();
+    let bytes = if is_json {
+        export_spend_receipts_json(&summary)
+            .map_err(|e| AppError::Storage(format!("Failed to encode JSON report: {e}")))?
+    } else {
+        export_spend_receipts_csv(&summary).into_bytes()
+    };
+    let ext = if is_json { "json" } else { "csv" };
+    let filter_name = if is_json { "JSON Report" } else { "CSV Spreadsheet" };
+    let file_name = format!(
+        "cloak-cloud-activity-{}.{ext}",
+        now.format("%Y-%m-%dT%H-%M-%SZ")
+    );
+    let saved_path = tokio::task::spawn_blocking(move || -> Result<Option<String>, AppError> {
+        let Some(picked) = app
+            .dialog()
+            .file()
+            .set_title("Export Cloud Activity")
+            .set_file_name(&file_name)
+            .add_filter(filter_name, &[ext])
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let path = picked.into_path().map_err(|_| {
+            AppError::Storage("Cloak can't save files to that location.".to_string())
+        })?;
+        write_owner_only_atomically(&path, &bytes).map_err(|_| {
+            AppError::Storage("Couldn't write the activity export. Check free space and permissions.".to_string())
+        })?;
+        let display_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or(file_name);
+        Ok(Some(display_name))
+    })
+    .await
+    .map_err(|_| AppError::Runtime("Export dialog ended unexpectedly.".to_string()))??;
+
+    Ok(saved_path.map(|saved_name| CloudSpendExportResultDto {
+        file_name: saved_name,
+        entry_count,
+        format: ext.to_string(),
+    }))
+}
+
 /// Shows the kept copy of an unreadable spending ledger in File Explorer.
 #[tauri::command]
 async fn reveal_ledger_backup(
@@ -3955,6 +4039,7 @@ async fn answer_chat_turn(
                 };
                 CloudReply {
                     tokens: raw.tokens,
+                    venice_cost: raw.cost,
                     restored_count: restored_count as u32,
                     ..CloudReply::completed(
                         "Direct Venice",
@@ -4338,6 +4423,28 @@ async fn answer_chat_turn(
         DoorRoute::Local => unreachable!(),
     };
 
+    let mut sent_request = sent_request;
+    let reported_cost_micro_usd = cloud
+        .venice_cost
+        .and_then(|c| c.total_compute_micro_usd())
+        .unwrap_or(0);
+    if let Some(cost) = cloud.venice_cost {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(diem) = cost.diem_micro_units() {
+            parts.push(format_diem(diem));
+        }
+        if let Some(usd) = cost.usd_micro_units() {
+            parts.push(format!("{} USD credit", format_micro_usd(usd)));
+        }
+        if !parts.is_empty() {
+            sent_request.spending_detail = format!(
+                "Reported usage: {} ({} compute value).",
+                parts.join(" + "),
+                format_micro_usd(reported_cost_micro_usd)
+            );
+        }
+    }
+
     let status = if scrub.secret_count > 0 || masked_count > 0 {
         "scrubbed"
     } else {
@@ -4354,7 +4461,7 @@ async fn answer_chat_turn(
         secrets_blocked: scrub.secret_count,
         entities_masked: masked_count as u32,
         secret_kinds: scrub.secret_kinds.clone(),
-        cost_micro_usd: 0,
+        cost_micro_usd: reported_cost_micro_usd,
         summary: cloud.activity_summary,
         destination_host: request.route.destination_host().to_string(),
         privacy_mode: cloud.guarantees.join(" · "),
@@ -4392,7 +4499,7 @@ async fn answer_chat_turn(
         secrets_detected: scrub.secret_count,
         secret_kinds: scrub.secret_kinds,
         entities_masked: masked_count as u32,
-        cost_micro_usd: 0,
+        cost_micro_usd: reported_cost_micro_usd,
         tokens: cloud.tokens,
         restored_count: cloud.restored_count,
         near_signature: cloud.near_signature,
@@ -4409,6 +4516,8 @@ struct CloudReply {
     reply: String,
     /// What the provider counted for the reply, when it says (NEAR and Venice, as on the Mac).
     tokens: Option<Tokens>,
+    /// Dual-currency cost reported by Venice (`cost.diem` + `cost.usd`).
+    venice_cost: Option<VeniceCost>,
     /// Placeholders put back into the reply on this PC.
     restored_count: u32,
     near_signature: Option<NearSignatureDto>,
@@ -4438,6 +4547,7 @@ impl CloudReply {
             },
             reply: answer.unwrap_or_else(|| format!("{rail} sent an empty reply. Try again.")),
             tokens: None,
+            venice_cost: None,
             restored_count: 0,
             near_signature,
             attestation_summary,
@@ -4457,6 +4567,7 @@ impl CloudReply {
         Self {
             reply,
             tokens: None,
+            venice_cost: None,
             restored_count: 0,
             near_signature: None,
             attestation_summary: None,
@@ -4473,6 +4584,7 @@ impl CloudReply {
         Self {
             reply: "You stopped this message.".to_string(),
             tokens: None,
+            venice_cost: None,
             restored_count: 0,
             near_signature: None,
             attestation_summary: None,
@@ -7052,6 +7164,8 @@ pub fn run() {
             clear_spend_receipts,
             reveal_ledger_backup,
             reset_spend_ledger,
+            get_cloud_spend_summary,
+            export_cloud_spend_report,
             set_door_model,
             set_venice_all_tiers,
             set_venice_pays,
@@ -7123,6 +7237,7 @@ pub fn run() {
             funds::approve_zkapi_quote,
             expiry_care::set_auto_withdraw_before_expiry,
             funds::get_venice_credit_balance,
+            funds::get_venice_onchain_holdings,
             funds::top_up_venice_credit,
             funds::close_boundless_channel,
             funds::withdraw_boundless_channel,

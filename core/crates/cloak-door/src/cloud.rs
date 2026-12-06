@@ -810,13 +810,30 @@ pub struct VeniceModelsResult {
     pub latency_ms: u64,
 }
 
-/// Venice API key credit balance from `GET /api_keys/rate_limits` (`Venice.swift:443`).
+/// Per-model live rate limits reported by Venice (`GET /api_keys/rate_limits`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VeniceModelRateLimit {
+    pub model: String,
+    pub requests_per_minute: Option<u64>,
+    pub requests_per_day: Option<u64>,
+    pub tokens_per_minute: Option<u64>,
+    pub tokens_per_day: Option<u64>,
+}
+
+/// Rich Venice API key credit & epoch metadata from `GET /api_keys/rate_limits`
+/// (`VeniceAccount` in `Venice.swift`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VeniceKeyCreditBalance {
     pub usd: Option<f64>,
     pub diem: Option<f64>,
+    pub bundled_credits: Option<f64>,
     pub can_spend: bool,
+    pub next_epoch_begins: Option<String>,
+    pub key_expiration: Option<String>,
+    pub rate_limits: Vec<VeniceModelRateLimit>,
+    pub checked_at: String,
     pub via_tor: bool,
 }
 
@@ -913,7 +930,8 @@ impl VeniceClient {
         })
     }
 
-    /// Venice's API key USD and DIEM credit balances (`GET /api_keys/rate_limits`, `Venice.swift:443`).
+    /// Venice's rich API key balances, daily DIEM epoch reset, key expiry, and
+    /// per-model rate limits (`GET /api_keys/rate_limits`, `Venice.swift`).
     pub async fn fetch_api_key_balance(
         &self,
         api_key: &str,
@@ -931,16 +949,76 @@ impl VeniceClient {
                 _ => None,
             }
         };
+        let parse_str = |v: Option<&Value>| -> Option<String> {
+            v.and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
         let usd = parse_num(balances.and_then(|b| b.get("USD")));
         let diem = parse_num(balances.and_then(|b| b.get("DIEM")));
+        let bundled_credits = parse_num(balances.and_then(|b| b.get("BUNDLED_CREDITS")));
         let can_spend = data
             .get("accessPermitted")
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        let next_epoch_begins = parse_str(data.get("nextEpochBegins"));
+        let key_expiration = parse_str(data.get("keyExpiration"));
+
+        // Lossy parsing of per-model `rateLimits` (both nested `rateLimits[]` array and
+        // flat `requestsPerMinute`/`tokensPerMinute` entries).
+        let mut rate_limits = Vec::new();
+        if let Some(items) = data.get("rateLimits").and_then(Value::as_array) {
+            for item in items {
+                let Some(model) = item
+                    .get("apiModelId")
+                    .or_else(|| item.get("model"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let mut rpm = item.get("requestsPerMinute").and_then(Value::as_u64);
+                let mut rpd = item.get("requestsPerDay").and_then(Value::as_u64);
+                let mut tpm = item.get("tokensPerMinute").and_then(Value::as_u64);
+                let mut tpd = item.get("tokensPerDay").and_then(Value::as_u64);
+                if let Some(nested) = item.get("rateLimits").and_then(Value::as_array) {
+                    for entry in nested {
+                        let amount = entry.get("amount").and_then(Value::as_u64);
+                        let Some(kind) = entry.get("type").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        match kind.to_uppercase().as_str() {
+                            "RPM" => rpm = rpm.or(amount),
+                            "RPD" => rpd = rpd.or(amount),
+                            "TPM" => tpm = tpm.or(amount),
+                            "TPD" => tpd = tpd.or(amount),
+                            _ => {}
+                        }
+                    }
+                }
+                if rpm.is_some() || rpd.is_some() || tpm.is_some() || tpd.is_some() {
+                    rate_limits.push(VeniceModelRateLimit {
+                        model: model.to_string(),
+                        requests_per_minute: rpm,
+                        requests_per_day: rpd,
+                        tokens_per_minute: tpm,
+                        tokens_per_day: tpd,
+                    });
+                }
+            }
+        }
+
         Ok(VeniceKeyCreditBalance {
             usd,
             diem,
+            bundled_credits,
             can_spend,
+            next_epoch_begins,
+            key_expiration,
+            rate_limits,
+            checked_at: chrono::Utc::now().to_rfc3339(),
             via_tor: self.via_tor,
         })
     }

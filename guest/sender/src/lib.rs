@@ -129,6 +129,10 @@ const VENICE_SIGN_IN: &str = "api.venice.ai wants you to sign in with your Ether
 /// USDC on Base, the one token `venice_typed` signs for and `venice_funds`
 /// reads.
 const BASE_USDC: Address = address!("833589fCD6eDb6E08f4c7C32D4f71b54bdA02913");
+/// Official Venice ecosystem ERC-20 contracts on Base Mainnet (all 18 decimals).
+const BASE_VVV: Address = address!("acfE6019Ed1A7Dc6f7B508C02d1b04ec88cC21bf");
+const BASE_SVVV: Address = address!("321b7ff75154472B18EDb199033fF4D116F340Ff");
+const BASE_DIEM: Address = address!("F4d97F2da56e8c3098f3a8D538DB630A2606a024");
 const BASE_CHAIN: u64 = 8453;
 /// Canonical Uniswap Permit2 contract deployed via CREATE2 on Base Mainnet.
 const PERMIT2_ADDRESS: Address = address!("000000000022D473030F116dDEE9F6B43aC78BA3");
@@ -345,6 +349,10 @@ pub enum Request {
     VeniceFunds {
         address: Address,
     },
+    /// Read-only on-chain Base holdings (`VVV`, `sVVV`, and liquid `DIEM`, 18 decimals).
+    VeniceTokens {
+        address: Address,
+    },
     /// One streaming request to Surplus Intelligence's API, sent over Tor as
     /// `identity` (or direct HTTPS in host mode).
     Surplus(Surplus),
@@ -508,6 +516,7 @@ impl Request {
             Self::VeniceSign { .. } => "venice_sign",
             Self::VeniceTyped { .. } => "venice_typed",
             Self::VeniceFunds { .. } => "venice_funds",
+            Self::VeniceTokens { .. } => "venice_tokens",
             Self::Surplus(_) => "surplus",
             Self::SurplusPermit2Status { .. } => "surplus_permit2_status",
             Self::SurplusPermit2Approve { .. } => "surplus_permit2_approve",
@@ -1052,6 +1061,7 @@ async fn run<S: Read + Write + std::marker::Send + 'static>(
             Ok(json!({ "signature": format!("0x{}", hex(&signature.as_bytes())) }))
         }
         Request::VeniceFunds { address } => funds(network, address).await,
+        Request::VeniceTokens { address } => venice_tokens(network, address).await,
         Request::ArcStatus { address } => arc::arc_status(network, address).await,
         Request::ArcTransfer { key, to, amount } => arc::arc_transfer(network, key, to, amount).await,
         Request::CircleCctpBurn {
@@ -1427,6 +1437,40 @@ async fn funds(network: &Network, address: Address) -> Result<Value, Stop> {
                 let units = u128::try_from(balance)
                     .map_err(|_| Stop::failed("Base USDC balance exceeds u128"))?;
                 return Ok(json!({ "balance": Amount(units) }));
+            }
+            Err(error) => last_err = Some(Stop::from(error)),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| Stop::failed("Base RPC unavailable")))
+}
+
+async fn venice_tokens(network: &Network, address: Address) -> Result<Value, Stop> {
+    let urls: Vec<&str> = if network.base == BASE_RPC_URL {
+        BASE_RPC_FALLBACKS.to_vec()
+    } else {
+        vec![network.base.as_str()]
+    };
+    let mut last_err = None;
+    for raw_url in urls {
+        let url = raw_url
+            .parse()
+            .map_err(|e| Stop::failed(format!("Base RPC address: {e}")))?;
+        let base: RootProvider = ProviderBuilder::default().connect_client(
+            ClientBuilder::default().http_with_client(network.rpc_client(&fresh())?, url),
+        );
+        let vvv_contract = IERC20::new(BASE_VVV, &base);
+        let svvv_contract = IERC20::new(BASE_SVVV, &base);
+        let diem_contract = IERC20::new(BASE_DIEM, &base);
+        let vvv_call = vvv_contract.balanceOf(address);
+        let svvv_call = svvv_contract.balanceOf(address);
+        let diem_call = diem_contract.balanceOf(address);
+        match tokio::try_join!(vvv_call.call(), svvv_call.call(), diem_call.call()) {
+            Ok((vvv, svvv, diem)) => {
+                return Ok(json!({
+                    "vvvWei": vvv.to_string(),
+                    "svvvWei": svvv.to_string(),
+                    "diemWei": diem.to_string(),
+                }));
             }
             Err(error) => last_err = Some(Stop::from(error)),
         }

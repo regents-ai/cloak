@@ -15,9 +15,9 @@ use cloak_core::{
     AdapterStatus, AppSpendSummary, BridgeExecutionKind, BridgeTransferRecord, ChainBalanceSummary, ChainId,
     ConnectedAppDto as CoreConnectedAppDto, CrossRailBridgePolicy,
     DoorConnectionCheck as CoreDoorCheck, HyperVPreflightReport, InstalledModelStatus, ModelRole,
-    PaymentNetworkId, RelayBridgeQuote, SpendPolicy, SpendReceipt, SpendReceiptStatus,
-    SpendSnapshot as CoreSpendSnapshot, StartupCheck, TorState, TorStatus, VmState,
-    VmStatus, WireOutcome as CoreWireOutcome, WiringMode,
+    PaymentNetworkId, RelayBridgeQuote, SpendCostSource, SpendFundingKind, SpendPolicy,
+    SpendReceipt, SpendReceiptStatus, SpendSnapshot as CoreSpendSnapshot, StartupCheck, TorState,
+    TorStatus, VmState, VmStatus, WireOutcome as CoreWireOutcome, WiringMode,
 };
 use cloak_door::RewriteStop;
 use serde::{Deserialize, Serialize};
@@ -435,11 +435,18 @@ pub struct SpendReceiptDto {
     pub id: String,
     pub timestamp: String,
     pub service: String,
+    pub provider: String,
     pub network: String,
     pub asset: String,
+    pub funding_kind: String,
+    pub cost_source: String,
     pub leaves_this_pc: String,
     pub authorized_max_micro_usd: u64,
     pub actual_charge_micro_usd: Option<u64>,
+    pub diem_credits_micro_usd: Option<u64>,
+    pub usd_credits_micro_usd: Option<u64>,
+    pub rail_label: String,
+    pub usage_detail_summary: Option<String>,
     pub status: String,
 }
 
@@ -452,18 +459,52 @@ impl From<&SpendReceipt> for SpendReceiptDto {
             SpendReceiptStatus::Released => "released",
             SpendReceiptStatus::Failed => "failed",
         };
+        let funding_kind = match r.effective_funding_kind() {
+            SpendFundingKind::WalletPayment => "walletPayment",
+            SpendFundingKind::AccountCredit => "accountCredit",
+        };
+        let cost_source = match r.cost_source {
+            Some(SpendCostSource::Reported) => "reported",
+            Some(SpendCostSource::Estimated) => "estimated",
+            Some(SpendCostSource::Unknown) => "unknown",
+            None => match r.status {
+                SpendReceiptStatus::Ambiguous => "unknown",
+                SpendReceiptStatus::Settled => "estimated",
+                _ => "estimated",
+            },
+        };
         Self {
             id: r.id.to_string(),
             timestamp: r.timestamp.to_rfc3339(),
             service: r.service.clone(),
-            network: network_id_to_str(r.network).to_string(),
+            provider: r.provider.clone(),
+            network: r
+                .network
+                .map(network_id_to_str)
+                .unwrap_or("account")
+                .to_string(),
             asset: r.asset.clone(),
+            funding_kind: funding_kind.to_string(),
+            cost_source: cost_source.to_string(),
             leaves_this_pc: r.leaves_this_device.clone(),
             authorized_max_micro_usd: r.authorized_max_micro_usd,
             actual_charge_micro_usd: r.actual_charge_micro_usd,
+            diem_credits_micro_usd: r.diem_credits_micro_usd,
+            usd_credits_micro_usd: r.usd_credits_micro_usd,
+            rail_label: r.rail_label(),
+            usage_detail_summary: r.usage_detail_summary(),
             status: status.to_string(),
         }
     }
+}
+
+/// Result of exporting a privacy-safe cloud spend activity report (`0600` owner-only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudSpendExportResultDto {
+    pub file_name: String,
+    pub entry_count: usize,
+    pub format: String,
 }
 
 /// Current spend accounting snapshot and fail-closed corruption status.

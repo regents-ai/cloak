@@ -220,22 +220,58 @@ extension Chat {
     }
 
     /// Runs a task, running from the press, its model requests paid as its
-    /// chat's are: a V chat's through the payer, with V's model, read first,
-    /// a Private Cloud chat's from the Tempo wallet, with its model. The
-    /// first task marks its conversation with its mode, saved with its turn.
+    /// chat's are: a V chat's through the payer, with V's model, read first;
+    /// a Private Cloud chat's through Venice (DIEM/account credits or Base USDC
+    /// x402) when Venice is active, or through Boundless from the Tempo wallet.
+    /// The first task marks its conversation with its mode, saved with its turn.
     private func run(_ task: String, in id: UUID, mode fixedMode: Kind? = nil) {
         guard let index = conversations.firstIndex(where: { $0.id == id }) else { return }
         let mode = fixedMode ?? kind(of: conversations[index])
         guard mode == .v || mode == .token else { return }
         mark(&conversations[index], as: mode)
+        let runOnVenice = mode == .token && usesVeniceForAgent(in: conversations[index])
+        if runOnVenice {
+            if conversations[index].venice == nil, let stamp = veniceMode.newChat {
+                conversations[index].venice = stamp
+            }
+            conversations[index].tokenProvider = "venice"
+            update(conversations[index])
+        }
         let kept: (Turn) -> Void = { [weak self] turn in
             guard let self else { return }
             keep(turn, in: id)
             // A task that ended may have paid for its model requests.
             guard agent.runs[id] == nil else { return }
-            if mode == .token { Task { await wallet.refresh() } } else { payer.follow() }
+            if runOnVenice {
+                if settings.venicePays == .key {
+                    Task { await veniceMode.refreshKeyAccount() }
+                } else {
+                    Task { await veniceMode.refreshBalances() }
+                }
+            } else if mode == .token {
+                Task { await wallet.refresh() }
+            } else {
+                payer.follow()
+            }
         }
         guard mode == .v else {
+            if runOnVenice {
+                let pinned = conversations[index].venice?.model
+                agent.run(task, in: id, paying: .venice, model: { [veniceMode] () async throws(Agent.End) -> String in
+                    if let pinned, !pinned.isEmpty {
+                        return pinned
+                    }
+                    if let choice = veniceMode.effectiveChoice {
+                        return choice.id
+                    }
+                    await veniceMode.refreshModels()
+                    if let choice = veniceMode.effectiveChoice {
+                        return choice.id
+                    }
+                    throw .failed("Cloak couldn't load a Venice model. Check Funds → Venice and try again.")
+                }, keep: kept)
+                return
+            }
             let model = wallet.model
             agent.run(task, in: id, paying: .tempo, model: { model }, keep: kept)
             return

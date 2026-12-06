@@ -1387,15 +1387,33 @@ export function AppsFirewallView({
                     <div className="min-w-0">
                       <p className="font-medium truncate">{r.service}</p>
                       <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                        {r.network} · {r.asset} · {r.leavesThisPc}
+                        {r.railLabel ?? `${r.network} · ${r.asset}`} · {r.leavesThisPc}
                       </p>
                     </div>
                     <div className="text-right shrink-0 tabular-nums">
                       <p className="font-semibold">
-                        {formatMicroUsd(r.actualChargeMicroUsd ?? r.authorizedMaxMicroUsd)}
+                        {r.usageDetailSummary ??
+                          formatMicroUsd(r.actualChargeMicroUsd ?? r.authorizedMaxMicroUsd)}
                       </p>
-                      <p className="text-[11px]" style={{ color: "var(--status-green)" }}>
+                      <p
+                        className="text-[11px]"
+                        style={{
+                          color:
+                            r.status === "ambiguous"
+                              ? "var(--status-amber)"
+                              : r.status === "failed"
+                                ? "var(--status-red)"
+                                : "var(--status-green)",
+                        }}
+                      >
                         {r.status}
+                        {r.costSource === "reported"
+                          ? " · reported"
+                          : r.costSource === "estimated"
+                            ? " · estimated"
+                            : r.costSource === "unknown"
+                              ? " · unknown"
+                              : ""}
                       </p>
                     </div>
                   </div>

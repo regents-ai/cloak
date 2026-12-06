@@ -104,9 +104,10 @@ impl DoorRoute {
         matches!(self, Self::Venice | Self::Tempo | Self::Zkapi)
     }
 
-    /// True for routes that bill against Cloak's local wallet & `SpendLedger`.
+    /// True for cloud routes governed by Cloak's local `SpendLedger` (wallet rails
+    /// plus API-key account-credit routes like Venice key and NEAR AI).
     pub const fn uses_spend_ledger(self) -> bool {
-        matches!(self, Self::Zkapi | Self::Tempo | Self::Venice)
+        matches!(self, Self::Zkapi | Self::Tempo | Self::Venice | Self::Near)
     }
 
     pub const fn as_str(self) -> &'static str {

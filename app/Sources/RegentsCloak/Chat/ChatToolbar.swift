@@ -223,7 +223,7 @@ struct TitlebarModePill: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 4)
                         } else {
-                            // Equal alphabetical peer rows for all four Private Cloud partners
+                            // Equal alphabetical peer rows for all Private Cloud partners with live balance/readiness pills
                             let activeProvider = chat.activeProviderName(for: kind, conversation: chat.selected)
                             if profile.allowsTokenInference {
                                 RoutePickerRow(
@@ -231,7 +231,8 @@ struct TitlebarModePill: View {
                                     tint: Chat.Kind.token.tint,
                                     title: "Boundless · \(Chat.shortModelName(chat.wallet.model))",
                                     subtitle: "Local rewrite · Tempo USDC.e\(chat.settings.tokenTor ? " · Tor" : "")",
-                                    selected: activeProvider == "Boundless"
+                                    selected: activeProvider == "Boundless",
+                                    state: boundlessRouteBadge
                                 ) {
                                     chat.agentOn = false
                                     chat.selectMode(.token)
@@ -246,7 +247,8 @@ struct TitlebarModePill: View {
                                     tint: Chat.Kind.near.tint,
                                     title: "\(Chat.Kind.near.name) · \(activeNearModel.name)",
                                     subtitle: "Sealed hardware · NEAR key\(chat.settings.nearTor ? " · Tor" : "")",
-                                    selected: kind == .near
+                                    selected: kind == .near,
+                                    state: nearRouteBadge
                                 ) {
                                     chat.agentOn = false
                                     chat.selectMode(.near)
@@ -260,7 +262,8 @@ struct TitlebarModePill: View {
                                     tint: Chat.Kind.token.tint,
                                     title: "Surplus · \(surplusModelLabel)",
                                     subtitle: "Order-book · \(chat.settings.surplusPays == .key ? "Surplus API key" : "Base USDC x402")\(chat.settings.tokenTor ? " · Tor" : "")",
-                                    selected: activeProvider == "Surplus"
+                                    selected: activeProvider == "Surplus",
+                                    state: surplusRouteBadge
                                 ) {
                                     chat.agentOn = false
                                     chat.selectMode(.token)
@@ -274,7 +277,8 @@ struct TitlebarModePill: View {
                                     tint: Chat.Kind.token.tint,
                                     title: "Venice · \(chat.veniceMode.effectiveChoice?.name ?? "Private Model")",
                                     subtitle: "Zero-retention · \(chat.settings.venicePays == .key ? "Venice account (DIEM / credits)" : "Base USDC")\(chat.settings.tokenTor ? " · Tor" : "")",
-                                    selected: activeProvider == "Venice"
+                                    selected: activeProvider == "Venice",
+                                    state: veniceRouteBadge
                                 ) {
                                     chat.agentOn = false
                                     chat.selectMode(.token)
@@ -288,7 +292,8 @@ struct TitlebarModePill: View {
                                     tint: Chat.Kind.v.tint,
                                     title: "\(Chat.Kind.v.name) · \(chat.activeModelName(for: .v, conversation: chat.selected))",
                                     subtitle: "Unlinkable payments · Tor + local rewrite · ETH deposit",
-                                    selected: kind == .v
+                                    selected: kind == .v,
+                                    state: zkapiRouteBadge
                                 ) {
                                     chat.agentOn = false
                                     chat.selectMode(.v)
@@ -365,6 +370,106 @@ struct TitlebarModePill: View {
             }
         }
         .tip("Run on \(primaryPlaceLabel) · \(chat.activeModelFullName(for: kind, conversation: chat.selected)). Click to choose where this chat runs.")
+    }
+
+    // MARK: - Live Zero-Network Route Readiness & Balance Badges
+
+    private var boundlessRouteBadge: (text: String, tone: Tone)? {
+        if chat.wallet.readStop != nil && chat.wallet.look == nil {
+            return ("Check failed", .attention)
+        }
+        if let deposit = chat.wallet.look?.deposit, deposit.gone != true, deposit.left.units > 0 {
+            return (deposit.left.text, .ready)
+        }
+        if let balance = chat.wallet.look?.balance, balance.units > 0 {
+            return (balance.text, chat.wallet.lacksFunds ? .attention : .ready)
+        }
+        if chat.wallet.presence == .absent {
+            return ("Add wallet", .off)
+        }
+        if chat.wallet.lacksFunds {
+            return ("Not funded", .attention)
+        }
+        return nil
+    }
+
+    private var nearRouteBadge: (text: String, tone: Tone)? {
+        if chat.nearMode.hasKey == false {
+            return ("Add key", .attention)
+        }
+        switch chat.nearMode.keyVerification {
+        case .rejected: return ("Key rejected", .blocked)
+        case .verified: return ("Ready", .ready)
+        case .unchecked: return chat.nearMode.hasKey == true ? ("Key saved", .off) : nil
+        }
+    }
+
+    private var surplusRouteBadge: (text: String, tone: Tone)? {
+        switch chat.settings.surplusPays {
+        case .key:
+            if chat.surplusMode.hasKey == false { return ("Add key", .off) }
+            if let usd = chat.surplusMode.keyAccount?.usd {
+                return (usd.formatted(.currency(code: "USD")), usd > 0 ? .ready : .attention)
+            }
+            return chat.surplusMode.hasKey == true ? ("Key saved", .off) : nil
+        case .wallet:
+            if let funds = chat.surplusMode.funds, funds.units > 0 {
+                return (funds.text, .ready)
+            }
+            return chat.surplusMode.presence == .absent ? ("Add wallet", .off) : nil
+        }
+    }
+
+    private var veniceRouteBadge: (text: String, tone: Tone)? {
+        let now = Date.now
+        switch chat.settings.venicePays {
+        case .key:
+            switch chat.veniceMode.accountReadiness(at: now) {
+            case .ready(let account):
+                if let diem = account.diem {
+                    return ("\(VeniceAccountCreditSection.formatDIEM(diem)) DIEM", .ready)
+                }
+                if let usd = account.usd {
+                    return (usd.formatted(.currency(code: "USD")), .ready)
+                }
+                return ("Ready", .ready)
+            case .zeroCredit: return ("0 credits", .attention)
+            case .expired: return ("Key expired", .blocked)
+            case .accessDenied: return ("Denied", .blocked)
+            case .checkFailed: return ("Check failed", .attention)
+            case .uncheckedSaved: return ("Key saved", .off)
+            case .noKey: return ("Add key", .off)
+            case .keychainUnreadable: return ("Keychain", .attention)
+            }
+        case .wallet:
+            if let usd = chat.veniceMode.credit?.usd, usd > 0 {
+                return (usd.formatted(.currency(code: "USD")), .ready)
+            }
+            if let onChain = chat.veniceMode.funds, onChain.units > 0 {
+                return ("\(onChain.text) Base", .off)
+            }
+            return chat.veniceMode.presence == .absent ? ("Add wallet", .off) : nil
+        }
+    }
+
+    private var zkapiRouteBadge: (text: String, tone: Tone)? {
+        let now = Date.now
+        if chat.payer.closed {
+            return ("Closed", .blocked)
+        }
+        if let band = chat.payer.band(at: now) {
+            if band == .due { return ("Expired", .blocked) }
+            if band == .near {
+                return (chat.payer.expiryCountdownText(now: now) ?? "Expiring", .attention)
+            }
+        }
+        if let gwei = chat.payer.withdrawal?.privateBalance ?? chat.payer.funding?.amount, gwei > 0 {
+            return (UnifiedBalanceSummary.formatETH(gwei: gwei), .ready)
+        }
+        if chat.payer.state == .none {
+            return ("Deposit", .off)
+        }
+        return nil
     }
 }
 

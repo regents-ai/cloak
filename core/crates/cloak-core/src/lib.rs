@@ -122,9 +122,11 @@ pub use rag::{
 pub use scrub_engine::{GitHookInstallResult, ScrubEngine, ScrubError, ScrubSecretHit, ScrubTextResult};
 pub use security_profile::{DoorRoute, PlatformKind, SecurityProfile};
 pub use spend_guard::{
-    AppSpendSummary, CorruptLedgerState, PaymentNetworkId, SpendDecision, SpendLedger, SpendPolicy,
-    SpendQuote, SpendReceipt, SpendReceiptStatus, SpendRejection, SpendSnapshot, format_micro_usd,
-    parse_usd_to_micro,
+    AppSpendSummary, CloudSpendProviderBreakdown, CloudSpendSummary, CorruptLedgerState,
+    PaymentNetworkId, SpendCostSource, SpendDecision, SpendFundingKind, SpendLedger, SpendPolicy,
+    SpendQuote, SpendReceipt, SpendReceiptStatus, SpendRejection, SpendSnapshot,
+    export_spend_receipts_csv, export_spend_receipts_json, format_diem, format_micro_usd,
+    parse_usd_to_micro, summarize_spend_receipts,
 };
 pub use state::{
     ActivityEntryDto, CURRENT_WALLET_TERMS_VERSION, ChatTurnRequest,

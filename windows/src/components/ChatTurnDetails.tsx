@@ -246,6 +246,42 @@ function secretSummary(count: number): string {
   return count === 1 ? "1 secret removed" : `${count} secrets removed`;
 }
 
+function estimatePreSendUsage(
+  request: SentRequest,
+  earlier: ReviewMessage[],
+): { promptTokens: number; rangeText: string; railNote: string } {
+  const totalChars =
+    request.message.length + earlier.reduce((sum, msg) => sum + msg.content.length, 0);
+  const promptTokens = Math.max(1, Math.ceil(totalChars / 4));
+  // Conservative midpoint estimates per 1M tokens when exact live catalog rates aren't attached.
+  const [inPerM, outPerM, railNote] = (() => {
+    switch (request.route) {
+      case "venice":
+        return [0.75, 2.5, "Venice account DIEM/USD credits or Base USDC x402"];
+      case "near":
+        return [0.6, 2.0, "NEAR AI account credits"];
+      case "tempo":
+        return [0.5, 1.8, "Boundless Tempo USDC.e deposit"];
+      case "zkapi":
+        return [1.0, 3.0, "zkAPI ETH deposit (private one-time key)"];
+      default:
+        return [0, 0, "Local on this PC ($0)"];
+    }
+  })();
+  const lowUsd = (promptTokens * inPerM + 200 * outPerM) / 1_000_000;
+  const highUsd = (promptTokens * inPerM + 1000 * outPerM) / 1_000_000;
+  const fmt = (v: number) =>
+    v === 0 ? "$0.00" : v < 0.0001 ? "<$0.0001" : `$${v.toFixed(v < 0.01 ? 4 : 3)}`;
+  return {
+    promptTokens,
+    rangeText:
+      lowUsd === 0 && highUsd === 0
+        ? "$0.00"
+        : `${fmt(lowUsd)} – ${fmt(highUsd)}`,
+    railNote,
+  };
+}
+
 /**
  * A request's destination, message, replacements, context and spending, in the
  * Mac's order. `sent` adds when it went out; `earlier` lists the earlier
@@ -260,6 +296,7 @@ function RequestSections({
   sent: boolean;
   earlier?: ReviewMessage[];
 }) {
+  const preSend = !sent ? estimatePreSendUsage(request, earlier) : null;
   return (
     <>
       <Section title="Destination">
@@ -324,8 +361,19 @@ function RequestSections({
           rows={[
             ["Payment", request.spendingMethod],
             ["Details", request.spendingDetail],
+            ...(preSend
+              ? ([
+                  ["Est. tokens", `~${preSend.promptTokens.toLocaleString()} prompt tokens`],
+                  ["Est. compute", `${preSend.rangeText} (${preSend.railNote})`],
+                ] as [string, string][])
+              : []),
           ]}
         />
+        {preSend && (
+          <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+            Rough pre-send estimate from outgoing text length; actual billing depends on provider token counts and reply length.
+          </p>
+        )}
       </Section>
     </>
   );

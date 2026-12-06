@@ -110,6 +110,10 @@ public final class ExpiryGuard {
         "sh.regents.cloak.expiry.2d",
         "sh.regents.cloak.expiry.1d",
     ]
+    public static let veniceKeyExpiryIDs = [
+        "sh.regents.cloak.venice.key.expiry.7d",
+        "sh.regents.cloak.venice.key.expiry.1d",
+    ]
     public static let autoWithdrawFailureID = "sh.regents.cloak.expiry.autowithdraw.failed"
     /// Automatically withdraw 3 days before expiry when opted in.
     public static let autoWithdrawLead: TimeInterval = 3 * 24 * 60 * 60
@@ -170,6 +174,30 @@ public final class ExpiryGuard {
         ]
         return schedule.compactMap { item in
             let fireAt = expiry.addingTimeInterval(-TimeInterval(item.daysBefore) * 24 * 60 * 60)
+            guard fireAt > now else { return nil }
+            return ExpiryReminder(id: item.id, daysBefore: item.daysBefore, fireAt: fireAt, title: item.title, body: item.body)
+        }
+    }
+
+    /// Computes future local macOS reminders (7 days and 1 day before expiration)
+    /// for a Venice Inference API key that reports a `keyExpiration` date.
+    public static func veniceKeyReminders(for expiration: Date?, now: Date) -> [ExpiryReminder] {
+        guard let expiration, expiration > now else { return [] }
+        let formatted = expiration.formatted(date: .abbreviated, time: .omitted)
+        let schedule: [(id: String, daysBefore: Int, title: String, body: String)] = [
+            (
+                veniceKeyExpiryIDs[0], 7,
+                "Venice API key expires in 7 days",
+                "Rotate your Venice Inference key at venice.ai/settings/api and save it in Cloak Funds before \(formatted)."
+            ),
+            (
+                veniceKeyExpiryIDs[1], 1,
+                "Venice API key expires tomorrow",
+                "Replace your Venice Inference key in Cloak Funds before \(formatted) so DIEM daily credits keep working."
+            ),
+        ]
+        return schedule.compactMap { item in
+            let fireAt = expiration.addingTimeInterval(-TimeInterval(item.daysBefore) * 24 * 60 * 60)
             guard fireAt > now else { return nil }
             return ExpiryReminder(id: item.id, daysBefore: item.daysBefore, fireAt: fireAt, title: item.title, body: item.body)
         }
