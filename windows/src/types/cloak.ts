@@ -1634,15 +1634,18 @@ export interface ReceiptSignature {
 }
 
 export interface CloudUsageReceipt {
-  fundingKind: string;
-  costSource: string;
-  status: string;
-  computeValueMicroUSD?: number;
-  diemCreditsMicroUSD?: number;
-  usdCreditsMicroUSD?: number;
-  ethSpentGwei?: number;
-  railLabel?: string;
-  note: string;
+  fundingKind: "wallet_payment" | "account_credit" | (string & {});
+  costSource: "reported" | "estimated" | "unknown" | (string & {});
+  status: "settled" | "estimated" | "unresolved" | (string & {});
+  promptTokens?: number | null;
+  completionTokens?: number | null;
+  totalTokens?: number | null;
+  computeValueMicroUSD?: number | null;
+  diemCreditsMicroUSD?: number | null;
+  usdCreditsMicroUSD?: number | null;
+  ethSpentGwei?: number | null;
+  railLabel?: string | null;
+  note?: string | null;
 }
 
 /** One cloud turn's receipt, with the keys the Mac app writes. */
@@ -1883,21 +1886,6 @@ export interface CloudCostEstimate {
   availableCapacityNote: string | null;
   isCapacityWarning: boolean;
   displayRange: string;
-}
-
-export interface CloudUsageReceipt {
-  fundingKind: "wallet_payment" | "account_credit";
-  costSource: "reported" | "estimated" | "unknown";
-  status: "settled" | "estimated" | "unresolved";
-  promptTokens?: number | null;
-  completionTokens?: number | null;
-  totalTokens?: number | null;
-  computeValueMicroUSD?: number | null;
-  diemCreditsMicroUSD?: number | null;
-  usdCreditsMicroUSD?: number | null;
-  ethSpentGwei?: number | null;
-  railLabel?: string | null;
-  note?: string | null;
 }
 
 export interface CloudCreditGlance {

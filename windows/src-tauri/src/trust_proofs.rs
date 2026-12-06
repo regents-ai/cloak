@@ -560,6 +560,22 @@ pub fn build_turn_usage(
             status: "unresolved".to_string(),
             usd_credits_micro_usd: None,
         },
+        DoorRoute::Surplus => TrustUsageSummary {
+            compute_value_micro_usd: None,
+            cost_source: "unknown".to_string(),
+            diem_credits_micro_usd: None,
+            eth_spent_gwei: None,
+            funding_kind: "wallet_payment".to_string(),
+            note: if failed_or_stopped {
+                "Turn stopped or failed before Surplus Intelligence settled."
+            } else {
+                "Routed through Surplus Intelligence (see per-turn routing receipt)."
+            }
+            .to_string(),
+            rail_label: Some("Surplus Intelligence (Base USDC / API key)".to_string()),
+            status: "unresolved".to_string(),
+            usd_credits_micro_usd: None,
+        },
         DoorRoute::Zkapi => TrustUsageSummary {
             compute_value_micro_usd: None,
             cost_source: "unknown".to_string(),

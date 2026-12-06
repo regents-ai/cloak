@@ -86,6 +86,13 @@ impl CloudActivityStore {
     }
 }
 
+/// Callback decoupling GUI permission-HUD window control (`AppHandle` / `WebviewWindow`)
+/// from headless `Parity070State` / `CloakRuntime::open_in_dir`. Keeping `WebviewWindow`
+/// (`tao` -> `comctl32!SetWindowSubclass`) unreachable from `#[test]` unit-test binaries
+/// avoids Windows `STATUS_ENTRYPOINT_NOT_FOUND` (`0xc0000139`) when running `cargo test --lib`
+/// without `tauri-build`'s binary-only Common Controls v6 SxS manifest.
+type PermissionHudCallback = Arc<dyn Fn(Option<&ContextPermissionPrompt>) + Send + Sync>;
+
 /// Managed 0.7.0 Parity state owned by `CloakRuntime`.
 pub struct Parity070State {
     data_dir: PathBuf,
@@ -96,7 +103,7 @@ pub struct Parity070State {
     cloud_activity: Mutex<CloudActivityStore>,
     venice_status_cache: Mutex<Option<VeniceAccountStatus>>,
     surplus_catalog_cache: Mutex<Vec<SurplusCatalogModel>>,
-    app_handle: Mutex<Option<AppHandle>>,
+    hud_callback: Mutex<Option<PermissionHudCallback>>,
     /// Serializes interactive permission prompts strictly FIFO so two MCP calls never collide.
     prompt_gate: tokio::sync::Mutex<()>,
     active_prompt: Mutex<Option<PendingPermissionPrompt>>,
@@ -113,15 +120,27 @@ impl Parity070State {
             cloud_activity: Mutex::new(CloudActivityStore::open(data_dir)),
             venice_status_cache: Mutex::new(None),
             surplus_catalog_cache: Mutex::new(Vec::new()),
-            app_handle: Mutex::new(None),
+            hud_callback: Mutex::new(None),
             prompt_gate: tokio::sync::Mutex::new(()),
             active_prompt: Mutex::new(None),
         }
     }
 
     pub fn attach_app_handle(&self, handle: AppHandle) {
-        if let Ok(mut guard) = self.app_handle.lock() {
-            *guard = Some(handle);
+        let cb: PermissionHudCallback =
+            Arc::new(move |prompt: Option<&ContextPermissionPrompt>| {
+                if let Some(prompt) = prompt {
+                    let _ = handle.emit(EVENT_PERMISSION_PROMPT, prompt);
+                    if let Some(win) = handle.get_webview_window("permission") {
+                        position_permission_window(&win);
+                        let _ = win.show();
+                    }
+                } else if let Some(win) = handle.get_webview_window("permission") {
+                    let _ = win.hide();
+                }
+            });
+        if let Ok(mut guard) = self.hud_callback.lock() {
+            *guard = Some(cb);
         }
     }
 
@@ -305,22 +324,16 @@ impl Parity070State {
     }
 
     fn show_permission_hud(&self, prompt: &ContextPermissionPrompt) {
-        let handle = self.app_handle.lock().ok().and_then(|g| g.clone());
-        if let Some(app) = handle {
-            let _ = app.emit(EVENT_PERMISSION_PROMPT, prompt);
-            if let Some(win) = app.get_webview_window("permission") {
-                position_permission_window(&win);
-                let _ = win.show();
-            }
+        let cb = self.hud_callback.lock().ok().and_then(|g| g.clone());
+        if let Some(cb) = cb {
+            cb(Some(prompt));
         }
     }
 
     fn hide_permission_hud(&self) {
-        let handle = self.app_handle.lock().ok().and_then(|g| g.clone());
-        if let Some(app) = handle
-            && let Some(win) = app.get_webview_window("permission")
-        {
-            let _ = win.hide();
+        let cb = self.hud_callback.lock().ok().and_then(|g| g.clone());
+        if let Some(cb) = cb {
+            cb(None);
         }
     }
 

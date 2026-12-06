@@ -80,6 +80,7 @@ final class Updates: NSObject {
                 message:
                     "This is an isolated local test build (sh.regents.cloak.dev). Your release Cloak.app in /Applications updates independently through the normal channel.",
                 notes: nil,
+                changelogURL: Self.changelogURL,
                 onDismiss: {}
             )
             return
@@ -131,11 +132,11 @@ extension Updates: @preconcurrency SPUStandardUserDriverDelegate {
 
 /// Thin `SPUStandardUserDriver` subclass that replaces Sparkle's blocking
 /// `NSAlert.runModal()` dialogs ("You're up to date!" and updater errors) with
-/// a non-modal native window, which also lists this release's changes
-/// (`ReleaseNotes`) when Cloak is up to date. Avoiding `NSAlert.runModal()`
-/// inside Sparkle's `DispatchQueue.main` callbacks prevents deadlocking
-/// `@MainActor` tasks and locking out the menu bar panel if the user
-/// switches apps.
+/// a non-modal native window that shows this release's concise highlights
+/// (`ReleaseNotes`) alongside a clickable "View Changelog" link to GitHub.
+/// Avoiding `NSAlert.runModal()` inside Sparkle's `DispatchQueue.main`
+/// callbacks prevents deadlocking `@MainActor` tasks and locking out the
+/// menu bar panel if the user switches apps or opens the changelog in a browser.
 private final class CloakUpdateUserDriver: SPUStandardUserDriver {
     private let statusPresenter: UpdateStatusPresenter
 
@@ -153,6 +154,8 @@ private final class CloakUpdateUserDriver: SPUStandardUserDriver {
 
         // Close Sparkle's "Checking for updates…" spinner cleanly before presenting our status window.
         super.dismissUpdateInstallation()
+        let item = nsError.userInfo[SPULatestAppcastItemFoundKey] as? SUAppcastItem
+        let changelogURL = isUpToDate ? (item?.fullReleaseNotesURL ?? Updates.changelogURL) : item?.fullReleaseNotesURL
         let title = nsError.localizedDescription.isEmpty ? "You’re up to date!" : nsError.localizedDescription
         let fallbackVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         let message = nsError.localizedRecoverySuggestion
@@ -167,6 +170,7 @@ private final class CloakUpdateUserDriver: SPUStandardUserDriver {
                 title: title,
                 message: message,
                 notes: isUpToDate ? ReleaseNotes.current : nil,
+                changelogURL: changelogURL,
                 onDismiss: ack
             )
         }
@@ -190,6 +194,7 @@ private final class CloakUpdateUserDriver: SPUStandardUserDriver {
                 title: title,
                 message: message,
                 notes: nil,
+                changelogURL: nil,
                 onDismiss: ack
             )
         }
@@ -215,14 +220,20 @@ private final class CloakUpdateUserDriver: SPUStandardUserDriver {
 }
 
 /// Non-modal native status window for Sparkle up-to-date and error notifications.
-/// Never calls `NSAlert.runModal()`, so switching apps
+/// Never calls `NSAlert.runModal()`, so switching apps or clicking "View Changelog"
 /// can never freeze `DispatchQueue.main` or block clicks in Cloak's menu bar panel.
 @MainActor
 private final class UpdateStatusPresenter: NSObject, NSWindowDelegate {
     private var window: ClosingWindow?
     private var onDismiss: (() -> Void)?
 
-    func show(title: String, message: String, notes: ReleaseNotes?, onDismiss: @escaping () -> Void) {
+    func show(
+        title: String,
+        message: String,
+        notes: ReleaseNotes?,
+        changelogURL: URL?,
+        onDismiss: @escaping () -> Void
+    ) {
         // Finish any previous status window cleanly before presenting the next one.
         dismiss()
 
@@ -232,12 +243,17 @@ private final class UpdateStatusPresenter: NSObject, NSWindowDelegate {
             title: title,
             message: message,
             notes: notes,
+            changelogURL: changelogURL,
+            openChangelog: { [weak self] url in
+                NSWorkspace.shared.open(url)
+                self?.dismiss()
+            },
             close: { [weak self] in
                 self?.dismiss()
             }
         )
         let hosting = NSHostingController(rootView: view)
-        let fitting = hosting.sizeThatFits(in: CGSize(width: 300, height: 420))
+        let fitting = hosting.sizeThatFits(in: CGSize(width: 300, height: 540))
         let width: CGFloat = 300
         let height = max(fitting.height, 180)
 
@@ -309,7 +325,10 @@ private struct UpdateStatusView: View {
     let title: String
     let message: String
     let notes: ReleaseNotes?
+    let changelogURL: URL?
+    let openChangelog: (URL) -> Void
     let close: () -> Void
+    @State private var hoveringLink = false
 
     var body: some View {
         VStack(spacing: 12) {
@@ -334,6 +353,42 @@ private struct UpdateStatusView: View {
             if let notes {
                 ReleaseNotesLines(notes: notes)
                     .font(.footnote)
+            }
+
+            if let changelogURL {
+                Button {
+                    openChangelog(changelogURL)
+                } label: {
+                    HStack(spacing: 3) {
+                        Text("View Changelog on GitHub")
+                            .underline()
+                        Image(systemName: "arrow.up.right")
+                            .font(.caption2.weight(.semibold))
+                            .accessibilityHidden(true)
+                    }
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Color(nsColor: .linkColor))
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    if hovering != hoveringLink {
+                        hoveringLink = hovering
+                        if hovering {
+                            NSCursor.pointingHand.push()
+                        } else {
+                            NSCursor.pop()
+                        }
+                    }
+                }
+                .onDisappear {
+                    if hoveringLink {
+                        hoveringLink = false
+                        NSCursor.pop()
+                    }
+                }
+                .help("Opens Cloak's release notes on GitHub.")
+                .accessibilityLabel("View Changelog on GitHub")
+                .accessibilityHint("Opens Cloak's releases page on GitHub.")
             }
 
             Button(action: close) {
