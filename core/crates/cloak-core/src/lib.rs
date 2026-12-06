@@ -110,8 +110,8 @@ pub use state::{
     constant_time_eq, generate_app_api_key, hash_api_key,
 };
 pub use storage::{
-    ProcessJobObject, SecretStore, StorageError, append_owner_only_line, default_data_dir,
-    make_owner_only_dir, set_owner_only_file_permissions, user_home_dir,
+    ProcessJobObject, SecretStore, StorageError, append_owner_only_line, command_line,
+    default_data_dir, make_owner_only_dir, set_owner_only_file_permissions, user_home_dir,
     write_owner_only_atomically,
 };
 pub use tor::{

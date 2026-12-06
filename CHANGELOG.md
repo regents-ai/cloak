@@ -96,6 +96,8 @@ All notable changes to Cloak are documented in this file.
 - Choose the Windows Quick Bar's shortcut in **General**: record your own keys, pick **Alt+Space** or **Ctrl+Shift+K**, or clear it. When Windows refuses a shortcut, the old one keeps working and Cloak says so. The tray menu, the Quick Bar and the welcome tour name the shortcut you chose.
 - Turn on **Check automatically** in Windows **General → Windows updates** and Cloak looks for a new version once a day, as on the Mac. When one is out, the tray menu reads **Update Available…** and General offers **Install and restart**; nothing installs until you press it.
 - Windows **Local Models** has **Unfiltered** for the Inkling 2 Mini models, as on the Mac. Turning it on downloads a 43.8 MB adapter that removes refusals and is about 1.5% less accurate. A change applies the next time the model starts.
+- Windows **Credits** lists what runs inside the Sealed VM and the open-source parts of the web tools and the VM's sender, each with its license, and no longer lists parts a Windows build leaves out.
+- Windows **General → Commands** shows how Cloak last started Tor and the local model, ready to copy into PowerShell.
 
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.
 

@@ -4,7 +4,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use cloak_core::{GpuBackend, ProcessJobObject, detect_gpu_backend};
+use cloak_core::{GpuBackend, ProcessJobObject, command_line, detect_gpu_backend};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -240,6 +240,8 @@ struct ActiveLlamaInner {
     has_vision_mmproj: bool,
     binary_path: Option<PathBuf>,
     gpu_backend: GpuBackend,
+    /// The program and arguments of the last start, kept after the server stops.
+    command: Option<Vec<String>>,
 }
 
 impl ActiveLlamaInner {
@@ -285,6 +287,7 @@ impl ManagedLlamaRuntime {
                 has_vision_mmproj: false,
                 binary_path: locate_llama_server(),
                 gpu_backend: GpuBackend::CpuAvx2,
+                command: None,
             }),
         }
     }
@@ -394,6 +397,7 @@ impl ManagedLlamaRuntime {
                 .stderr(Stdio::null())
                 .spawn()
                 .map_err(|e| LlamaRuntimeError::SpawnFailed(e.to_string()))?;
+            state.command = Some(command_line(&cmd));
             state.job = ProcessJobObject::attach_pid(child.id()).ok();
             state.child = Some(child);
             state.model_id = Some(cfg.model_id.clone());
@@ -443,6 +447,15 @@ impl ManagedLlamaRuntime {
         state.generation = state.generation.wrapping_add(1);
         state.clear();
         state.status()
+    }
+
+    /// The program and arguments the server was last started with, if it was started since Cloak opened.
+    pub fn command(&self) -> Option<Vec<String>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .command
+            .clone()
     }
 
     /// Returns the active loopback `http://127.0.0.1:<port>` base URL when running.

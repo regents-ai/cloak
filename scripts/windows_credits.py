@@ -5,18 +5,21 @@
 
 Reads only this checkout and this machine, and downloads nothing:
 
-- Rust: the lock files of the app and of its two cloud sidecars, walked through the
-  dependencies each crate's own Cargo.toml in Cargo's registry declares for a normal
-  x64 Windows build. Build-only and test-only crates are left out. A dependency behind a
-  condition this script cannot decide is kept, and so is every optional one, since the
-  script does not work out which features are on: the list errs on listing too much.
+- Rust: what `cargo tree` resolves from the lock file of each Rust program the installer
+  ships, for the target it is built for: the app and its two cloud sidecars for x64
+  Windows, the sealed VM's sender for x64 Linux, and Firecrawl Local for x64 Windows from
+  the crate `cargo install` left in Cargo's registry. Each licence is the one the crate's
+  Cargo.toml states. Crates only used to build (build scripts and procedural macros) or
+  to test are left out.
 - npm: the packages the window's script is built from, read from windows/node_modules.
 - Models: the Windows model catalog in cloak-core with its entries in reference/.
-- Programs: the outside programs the installer stages, with the licence
-  THIRD_PARTY_NOTICES.md states for each.
+- Programs and the sealed VM: the outside programs the installer stages and the parts
+  guest/build.sh builds into the sealed VM, with the licence THIRD_PARTY_NOTICES.md
+  states for each.
 
-A crate whose Cargo.toml is not on this machine is listed with no licence and named on
-the console. Run it after `pnpm install` in windows/ and a Cargo build of the app:
+Run it after `pnpm install` in windows/, a build of web-tools, and, for the sealed VM's
+sender, `cargo fetch --locked --target x86_64-unknown-linux-gnu` in guest/sender (the
+crates guest/build.sh downloads into its own build):
 
     uv run scripts/windows_credits.py
 """
@@ -24,8 +27,8 @@ the console. Run it after `pnpm install` in windows/ and a Cargo build of the ap
 import json
 import os
 import re
+import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -33,23 +36,8 @@ WINDOWS = ROOT / "windows"
 OUT = WINDOWS / "src/lib/credits.ts"
 REGISTRY = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "registry/src"
 
-# The Rust programs the installer ships, each built from its own lock file.
-RUST_PROGRAMS = [WINDOWS / "src-tauri", ROOT / "guest/near", ROOT / "guest/sender"]
-# Cloak's own crates, which the credits leave out.
-OWN_MANIFESTS = [*RUST_PROGRAMS, *sorted((ROOT / "core/crates").iterdir())]
-
-TRIPLE = "x86_64-pc-windows-msvc"
-TARGET = {
-    "target_os": "windows",
-    "target_family": "windows",
-    "target_arch": "x86_64",
-    "target_env": "msvc",
-    "target_vendor": "pc",
-    "target_pointer_width": "64",
-    "target_endian": "little",
-}
-FLAGS = {"windows": True, "unix": False, "debug_assertions": False, "test": False}
-ATOMICS = {"8", "16", "32", "64", "ptr"}
+WINDOWS_TRIPLE = "x86_64-pc-windows-msvc"
+LINUX_TRIPLE = "x86_64-unknown-linux-gnu"
 
 # Built into the window although they are build tools, so they are listed on their own.
 BUILT_IN = ["tailwindcss", "vite"]  # Tailwind's base styles; Vite's module preload helper.
@@ -58,126 +46,50 @@ BUILT_IN = ["tailwindcss", "vite"]  # Tailwind's base styles; Vite's module prel
 MODEL_LICENCES = {"apache-2.0": "Apache-2.0", "mit": "MIT"}
 
 
-def cfg(expr: str) -> bool | None:
-    """A `cfg(...)` predicate for an x64 Windows build: True, False, or None when undecidable."""
-    tokens = re.findall(r'"[^"]*"|[\w-]+|[(),=]', expr)
-    pos = 0
-
-    def predicate() -> bool | None:
-        nonlocal pos
-        name = tokens[pos]
-        pos += 1
-        if pos < len(tokens) and tokens[pos] == "(":
-            pos += 1
-            args = []
-            while tokens[pos] != ")":
-                args.append(predicate())
-                if tokens[pos] == ",":
-                    pos += 1
-            pos += 1
-            if name == "not":
-                return None if args[0] is None else not args[0]
-            if name == "all":
-                return False if False in args else None if None in args else True
-            if name == "any":
-                return True if True in args else None if None in args else False
-            return None
-        if pos < len(tokens) and tokens[pos] == "=":
-            value = tokens[pos + 1].strip('"')
-            pos += 2
-            if name == "target_has_atomic":
-                return value in ATOMICS
-            return TARGET[name] == value if name in TARGET else None
-        return FLAGS.get(name)
-
-    return predicate()
+def first(pattern: str, path: Path) -> str:
+    match = re.search(pattern, path.read_text())
+    if match is None:
+        sys.exit(f"{path} no longer names a version matching {pattern}")
+    return match.group(1)
 
 
-def applies(spec: str | None) -> bool | None:
-    if spec is None:
-        return True
-    if spec.startswith("cfg(") and spec.endswith(")"):
-        return cfg(spec[4:-1])
-    return spec == TRIPLE
-
-
-def workspace_dependencies(manifest_dir: Path) -> dict:
-    for parent in manifest_dir.parents:
-        path = parent / "Cargo.toml"
-        if path.is_file():
-            return tomllib.loads(path.read_text()).get("workspace", {}).get("dependencies", {})
-        if parent == ROOT:
-            break
-    return {}
-
-
-def shipped_dependencies(manifest: dict, inherited: dict) -> dict[str, bool]:
-    """Each dependency the manifest declares, by package name: whether a normal Windows build may use it."""
-    shipped: dict[str, bool] = {}
-    tables = [(None, manifest), *manifest.get("target", {}).items()]
-    for spec, table in tables:
-        condition = applies(spec)
-        for kind in ("dependencies", "build-dependencies", "dev-dependencies"):
-            for key, value in table.get(kind, {}).items():
-                if isinstance(value, dict) and value.get("workspace"):
-                    value = inherited.get(key, {})
-                package = value.get("package", key) if isinstance(value, dict) else key
-                normal = kind == "dependencies" and condition is not False
-                shipped[package] = shipped.get(package, False) or normal
-    return shipped
-
-
-def registry_manifest(name: str, version: str) -> Path | None:
+def registry_crate(name: str, version: str) -> Path:
     for index in REGISTRY.iterdir():
-        path = index / f"{name}-{version}" / "Cargo.toml"
-        if path.is_file():
+        path = index / f"{name}-{version}"
+        if path.is_dir():
             return path
-    return None
+    sys.exit(f"{name} {version} is not in Cargo's registry on this machine; build web-tools first")
 
 
-def rust_crates() -> tuple[dict[tuple[str, str], str | None], list[str]]:
-    own = {tomllib.loads((d / "Cargo.toml").read_text())["package"]["name"]: d for d in OWN_MANIFESTS}
+def rust_builds() -> list[tuple[Path, str]]:
+    """Each Rust program the installer ships: its manifest and the target it is built for."""
+    firecrawl = first(r"firecrawl-local-(\d+(?:\.\d+)+)\.crate", ROOT / "web-tools/build.py")
+    return [
+        (WINDOWS / "src-tauri/Cargo.toml", WINDOWS_TRIPLE),
+        (ROOT / "guest/near/Cargo.toml", WINDOWS_TRIPLE),
+        (ROOT / "guest/sender/Cargo.toml", WINDOWS_TRIPLE),
+        (ROOT / "guest/sender/Cargo.toml", LINUX_TRIPLE),
+        (registry_crate("firecrawl-local", firecrawl) / "Cargo.toml", WINDOWS_TRIPLE),
+    ]
+
+
+def rust_crates() -> dict[tuple[str, str], str | None]:
     crates: dict[tuple[str, str], str | None] = {}
-    unread: list[str] = []
-    for program in RUST_PROGRAMS:
-        lock = tomllib.loads((program / "Cargo.lock").read_text())["package"]
-        by_name: dict[str, list[dict]] = {}
-        for package in lock:
-            by_name.setdefault(package["name"], []).append(package)
-
-        def find(entry: str) -> dict:
-            name, *rest = entry.split(" ")
-            matches = by_name[name]
-            return matches[0] if not rest else next(p for p in matches if p["version"] == rest[0])
-
-        root = next(p for p in lock if p["name"] == tomllib.loads((program / "Cargo.toml").read_text())["package"]["name"])
-        seen: set[tuple[str, str]] = set()
-        queue = [root]
-        while queue:
-            package = queue.pop()
-            key = (package["name"], package["version"])
-            if key in seen:
-                continue
-            seen.add(key)
-            if package.get("source") is None:
-                manifest_dir = own[package["name"]]
-                manifest = tomllib.loads((manifest_dir / "Cargo.toml").read_text())
-                inherited = workspace_dependencies(manifest_dir)
-            else:
-                path = registry_manifest(*key)
-                manifest = tomllib.loads(path.read_text()) if path else None
-                inherited = {}
-                if key not in crates:
-                    crates[key] = manifest["package"].get("license") if manifest else None
-                    if manifest is None:
-                        unread.append(f"{key[0]} {key[1]}")
-            shipped = shipped_dependencies(manifest, inherited) if manifest else {}
-            for entry in package.get("dependencies", []):
-                dependency = find(entry)
-                # A dependency the manifest does not name, or a crate not on disk, is kept.
-                if shipped.get(dependency["name"], True):
-                    queue.append(dependency)
-    return crates, sorted(set(unread))
+    for manifest, triple in rust_builds():
+        tree = subprocess.run(
+            ["cargo", "tree", "--manifest-path", str(manifest), "--locked", "--offline", "--target", triple,
+             "--edges", "normal,no-proc-macro", "--prefix", "none", "--format", "{p}\t{l}"],
+            capture_output=True, text=True,
+        )
+        if tree.returncode != 0:
+            sys.exit(f"cargo tree for {manifest} ({triple}) failed:\n{tree.stderr}")
+        for line in tree.stdout.splitlines():
+            package, licence = line.removesuffix(" (*)").split("\t")
+            if " (" in package:
+                continue  # Built from a path: Cloak's own crates, and Firecrawl Local, listed with the programs.
+            name, version = package.split(" ")
+            crates[(name, version.removeprefix("v"))] = licence or None
+    return crates
 
 
 def npm_packages() -> dict[tuple[str, str], str | None]:
@@ -243,13 +155,6 @@ def models() -> list[dict]:
     return out
 
 
-def first(pattern: str, path: Path) -> str:
-    match = re.search(pattern, path.read_text())
-    if match is None:
-        sys.exit(f"{path} no longer names a version matching {pattern}")
-    return match.group(1)
-
-
 def programs() -> list[dict]:
     """The outside programs the installer stages; each licence is the one THIRD_PARTY_NOTICES.md states."""
     notices = ROOT / "THIRD_PARTY_NOTICES.md"
@@ -264,23 +169,39 @@ def programs() -> list[dict]:
     ]
 
 
+def sealed_vm() -> list[dict]:
+    """The parts guest/build.sh builds into the sealed VM; each licence is the one THIRD_PARTY_NOTICES.md states."""
+    sources = {s["name"]: s for s in json.loads((ROOT / "reference/sources.json").read_text())["sources"]}
+    initramfs = ROOT / "guest/image/build-initramfs.sh"
+    return [
+        {"name": "Node.js", "version": first(r"node=node-v(\d+(?:\.\d+)+)-linux", initramfs), "licence": "MIT"},
+        {"name": "Pi", "version": sources["pi"]["version"], "licence": "MIT"},
+        {"name": "SoL-Pi", "version": sources["sol-pi"]["commit"][:8], "licence": "MIT"},
+        {"name": "Everystate", "version": sources["everystate"]["version"], "licence": "MIT"},
+        # The guest daemon, the payer, the payer's companion and the protocol the companion proves with.
+        {"name": "zkapi-clientd", "version": sources["zkapi"]["commit"][:8], "licence": "MIT"},
+        {"name": "zkapi-clientd", "version": sources["zkapi-mainnet"]["commit"][:8], "licence": "MIT"},
+        {"name": "zkapi-walletd", "version": sources["zkapi-walletd"]["commit"][:8], "licence": "MIT"},
+        {"name": "zkAPI protocol", "version": sources["zkapi-walletd-protocol"]["commit"][:8], "licence": "MIT"},
+    ]
+
+
 def rows(entries: dict[tuple[str, str], str | None]) -> list[dict]:
     return [{"name": n, "version": v, "licence": l} for (n, v), l in sorted(entries.items(), key=lambda e: (e[0][0].lower(), e[0][1]))]
 
 
 def main() -> None:
-    crates, unread = rust_crates()
+    crates = rust_crates()
     npm = npm_packages()
-    for line in unread:
-        print(f"No Cargo.toml on this machine for {line}: listed with no licence", file=sys.stderr)
     for (name, version), licence in crates.items():
-        if licence is None and f"{name} {version}" not in unread:
+        if licence is None:
             print(f"crate {name} {version} names no licence", file=sys.stderr)
     for (name, version), licence in npm.items():
         if licence is None:
             print(f"npm {name} {version} names no licence", file=sys.stderr)
     data = {
         "programs": programs(),
+        "sealed_vm": sealed_vm(),
         "models": models(),
         "npm": rows(npm),
         "rust": rows(crates),
@@ -291,17 +212,17 @@ def main() -> None:
     )
     OUT.write_text(
         "// Written by scripts/windows_credits.py from the lock files, Cargo's registry,\n"
-        "// windows/node_modules and the model catalog. Run it again instead of editing.\n\n"
+        "// windows/node_modules, the model catalog and the pinned sources. Run it again instead of editing.\n\n"
         "export interface CreditEntry {\n"
         "  name: string;\n"
-        "  /** A version, or a model's Hugging Face repository. */\n"
+        "  /** A version, a pinned commit, or a model's Hugging Face repository. */\n"
         "  version: string;\n"
-        "  /** `null` when the part's licence was not on the machine that wrote this file. */\n"
+        "  /** `null` when the part's own Cargo.toml or package.json states no licence. */\n"
         "  licence: string | null;\n"
         "}\n\n" + body
     )
-    print(f"{OUT.relative_to(ROOT)}: {len(data['programs'])} programs, {len(data['models'])} models, "
-          f"{len(data['npm'])} npm packages, {len(data['rust'])} Rust crates")
+    print(f"{OUT.relative_to(ROOT)}: {len(data['programs'])} programs, {len(data['sealed_vm'])} sealed VM parts, "
+          f"{len(data['models'])} models, {len(data['npm'])} npm packages, {len(data['rust'])} Rust crates")
 
 
 if __name__ == "__main__":

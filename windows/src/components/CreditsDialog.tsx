@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { Disclosure, Modal, StatusPill } from "./Controls";
 import { OutsideLink } from "./Feedback";
-import { MODELS, NPM, PROGRAMS, RUST, type CreditEntry } from "../lib/credits";
+import { MODELS, NPM, PROGRAMS, RUST, SEALED_VM, type CreditEntry } from "../lib/credits";
 import { cloakIpc } from "../lib/ipc";
 
 const GROUPS: Array<{ title: string; unit: string; entries: CreditEntry[] }> = [
   { title: "Programs", unit: "programs", entries: PROGRAMS },
+  { title: "Sealed VM", unit: "parts", entries: SEALED_VM },
   { title: "Models", unit: "models", entries: MODELS },
   { title: "Interface", unit: "packages", entries: NPM },
   { title: "Engine", unit: "crates", entries: RUST },
@@ -84,8 +85,8 @@ export default function CreditsDialog({ onClose }: { onClose: () => void }) {
           </div>
 
           <p className="mt-4 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-            Not listed yet: the Linux image inside the sealed VM, the Python and Deno runtimes with their packages, and the
-            Visual C++ and LLVM OpenMP runtimes.
+            Not listed yet: the Linux system inside the sealed VM and the libraries built into its programs, the Workspace
+            tools helper with Deno and sql.js, Python with its packages, and the Visual C++ and LLVM OpenMP runtimes.
           </p>
 
           <div
