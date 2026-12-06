@@ -30,6 +30,9 @@ tokio = { version = "1", features = ["full"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.10"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+tar = "0.4"
+flate2 = "1"
 
 cloak-core = { path = "../../core/crates/cloak-core" }
 cloak-door = { path = "../../core/crates/cloak-door" }

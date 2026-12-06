@@ -26,6 +26,11 @@
         { "url": "https://github.com/regents-ai/cloak" },
         { "url": "https://github.com/regents-ai/cloak/releases" },
         { "url": "https://huggingface.co/*" },
+        { "url": "https://github.com/tudor-city-ventures/tinfoil-kit" },
+        { "url": "https://library.kiwix.org/" },
+        { "url": "https://devdocs.io/" },
+        { "url": "https://www.courtlistener.com/help/api/bulk/" },
+        { "url": "https://registry.opendata.aws/ncbi-pmc/" },
         { "url": "mailto:build@regents.sh?subject=*" }
       ]
     },

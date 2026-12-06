@@ -362,6 +362,10 @@ pub struct CloakConfig {
     /// Opt-in auto-withdraw reminder/guard 3 days before zkAPI expiry (plan row 72).
     #[serde(default)]
     pub zkapi_auto_withdraw: bool,
+    /// The scale picked for each offline dataset, by its id (the Mac's
+    /// `OfflineDataManager.selectedLevel`, plan row 62).
+    #[serde(default)]
+    pub offline_data_levels: BTreeMap<String, u8>,
 }
 
 /// How long a passed NEAR hardware check is used again before NEAR is checked anew: the
@@ -455,6 +459,7 @@ impl Default for CloakConfig {
             wallet_terms_version: 0,
             wallet_terms_accepted_at: None,
             zkapi_auto_withdraw: false,
+            offline_data_levels: BTreeMap::new(),
         }
     }
 }

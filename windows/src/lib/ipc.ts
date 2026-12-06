@@ -49,6 +49,8 @@ import type {
   NearTraceFileDto,
   NearTraceTurnInput,
   NearTracesSnapshotDto,
+  OfflineDatasetDto,
+  OfflineProgressDto,
   Phase3RuntimeStatusDto,
   ProofFreshness,
   ProjectProfileDto,
@@ -94,6 +96,7 @@ export const EVENT_TOR_CHANGED = "cloak://tor-changed";
 export const EVENT_QUICKBAR_HIDDEN = "cloak://quickbar-hidden";
 export const EVENT_COVER_LOG_CHANGED = "cloak://cover-log-changed";
 export const EVENT_CLIPBOARD_SECRET = "cloak://clipboard-secret-detected";
+export const EVENT_OFFLINE_DATA_CHANGED = "cloak://offline-data-changed";
 
 /** Where a tray item takes the main window. */
 export type TrayScreen = "chat" | "apps" | "cloud" | "general" | "tour" | "updates";
@@ -488,6 +491,120 @@ const PREVIEW_FORMATTING = [
   "$$",
 ].join("\n");
 
+/** The stand-in's copy of the offline datasets (`offline_data.rs`): each file as name, bytes and scale. */
+const OFFLINE_STAND_IN: Array<{
+  id: string;
+  name: string;
+  subtitle: string;
+  websiteUrl: string;
+  sourceLabel: string;
+  searchable: boolean;
+  tiers: Array<[label: string, summary: string]>;
+  files: Array<[name: string, bytes: number, level: number]>;
+}> = [
+  {
+    id: "tinfoilkit",
+    name: "Tinfoil Kit",
+    subtitle:
+      "Open-source offline library with Wikipedia, medical and repair guides, offline maps, and local AI in one portable folder (v1.0.0 launcher & setup kit).",
+    websiteUrl: "https://github.com/tudor-city-ventures/tinfoil-kit",
+    sourceLabel: "GitHub",
+    searchable: false,
+    tiers: [["Kit v1.0.0", "TinfoilKit.tar.gz unpacked with SETUP & Open launchers"]],
+    files: [["TinfoilKit.tar.gz", 12_213_157, 1]],
+  },
+  {
+    id: "kiwix",
+    name: "Kiwix Library",
+    subtitle:
+      "Modular offline ZIM archives (WikiMed, Stack Exchange, iFixit, Wikipedia) readable with the open-source Kiwix app.",
+    websiteUrl: "https://library.kiwix.org",
+    sourceLabel: "Kiwix",
+    searchable: false,
+    tiers: [
+      ["Minimal", "WikiMed medical reference"],
+      ["Compact", "+ InfoSec Stack Exchange"],
+      ["Standard", "+ Top English Wikipedia & iFixit repair guides"],
+      ["Maximum", "+ Unix/Linux Stack Exchange & Full English Wikipedia"],
+    ],
+    files: [
+      ["wikipedia_en_medicine_mini_2026-10.zim", 174_400_000, 1],
+      ["security.stackexchange.com_en_all_2026-10.zim", 439_800_000, 2],
+      ["wikipedia_en_top_nopic_2026-09.zim", 2_745_900_000, 3],
+      ["ifixit_en_all_2025-12.zim", 3_570_700_000, 3],
+      ["unix.stackexchange.com_en_all_2026-10.zim", 1_316_300_000, 4],
+      ["wikipedia_en_all_nopic_2026-06.zim", 52_690_700_000, 4],
+    ],
+  },
+  {
+    id: "devdocs",
+    name: "DevDocs",
+    subtitle:
+      "Offline developer & API documentation JSON bundles (CLI, Web, Python, SQL, Systems). Searchable on this PC in Library.",
+    websiteUrl: "https://devdocs.io",
+    sourceLabel: "GitHub",
+    searchable: true,
+    tiers: [
+      ["Minimal", "Git, Bash, HTTP, Markdown, jq"],
+      ["Compact", "+ JavaScript, TypeScript, HTML, CSS, Python 3.13, Node, React"],
+      ["Standard", "+ Go, C, PostgreSQL 17, SQLite, Docker, Kubernetes"],
+      ["Maximum", "+ Rust & C++ full reference"],
+    ],
+    files: [
+      ["git.json", 6_334_850, 1],
+      ["bash.json", 958_336, 1],
+      ["http.json", 7_047_986, 1],
+      ["markdown.json", 33_555, 1],
+      ["jq.json", 311_991, 1],
+      ["javascript.json", 12_370_828, 2],
+      ["typescript.json", 1_947_534, 2],
+      ["html.json", 5_529_381, 2],
+      ["css.json", 15_878_611, 2],
+      ["python-3.13.json", 19_127_630, 2],
+      ["node.json", 6_856_259, 2],
+      ["react.json", 8_981_282, 2],
+      ["go.json", 4_973_652, 3],
+      ["c.json", 5_128_537, 3],
+      ["postgresql-17.json", 8_336_477, 3],
+      ["sqlite.json", 16_104_928, 3],
+      ["docker.json", 4_328_150, 3],
+      ["kubernetes.json", 1_302_728, 3],
+      ["rust.json", 70_119_547, 4],
+      ["cpp.json", 44_891_108, 4],
+    ],
+  },
+  {
+    id: "courtlistener",
+    name: "CourtListener Bulk Data",
+    subtitle:
+      "Free Law Project public-domain U.S. courts, judges, citation graphs, and case law opinions (compressed CSV).",
+    websiteUrl: "https://www.courtlistener.com/help/api/bulk/",
+    sourceLabel: "Docs",
+    searchable: false,
+    tiers: [
+      ["Minimal", "U.S. Courts & Judges directory"],
+      ["Compact", "+ Full Case Citation Graph"],
+      ["Standard", "+ Opinion Clusters & Case Metadata"],
+      ["Maximum", "+ Full U.S. Court Opinions text archive"],
+    ],
+    files: [
+      ["courts-2026-09-30.csv.bz2", 80_000, 1],
+      ["people-db-people-2026-09-30.csv.bz2", 460_000, 1],
+      ["citation-map-2026-09-30.csv.bz2", 533_110_000, 2],
+      ["opinion-clusters-2026-09-30.csv.bz2", 2_467_610_000, 3],
+      ["opinions-2026-09-30.csv.bz2", 55_252_640_000, 4],
+    ],
+  },
+];
+
+/** What the stand-in holds of one offline dataset. */
+interface StandInOfflineState {
+  installed: Set<string>;
+  level?: number;
+  progress: OfflineProgressDto | null;
+  timer?: number;
+}
+
 class BrowserMockBackend {
   private state: AppStateSnapshot;
   private tools: DetectedCodingTool[];
@@ -508,6 +625,10 @@ class BrowserMockBackend {
   /** The program and arguments of the stand-in's last Tor and model server starts. */
   private torCommand: string[] | null = null;
   private coverLog: CoverEntry[] = [];
+  private offline = new Map<string, StandInOfflineState>(
+    OFFLINE_STAND_IN.map((d) => [d.id, { installed: new Set<string>(), progress: null }])
+  );
+  private offlineListeners = new Set<(datasets: OfflineDatasetDto[]) => void>();
   private sessionLog: string[] = [];
   private llamaCommand: string[] | null = null;
   private stateListeners = new Set<(snap: AppStateSnapshot) => void>();
@@ -2584,6 +2705,120 @@ class BrowserMockBackend {
     return structuredClone(this.coverLog);
   }
 
+  private offlineDataset(id: string) {
+    const dataset = OFFLINE_STAND_IN.find((d) => d.id === id);
+    const state = this.offline.get(id);
+    if (!dataset || !state) throw new Error(`Not found: No offline dataset ${id}.`);
+    return { dataset, state, level: (level: number) => Math.min(Math.max(level, 1), dataset.tiers.length) };
+  }
+
+  private offlineFolder(id: string): string {
+    return `C:\\Users\\you\\AppData\\Local\\Regents\\Cloak\\offline-data\\${id}`;
+  }
+
+  /** Each dataset as the back end's `get_offline_data` answers, from the stand-in's state. */
+  getOfflineData(): OfflineDatasetDto[] {
+    return OFFLINE_STAND_IN.map((d) => {
+      const { state } = this.offlineDataset(d.id);
+      const upTo = (level: number) => d.files.filter(([, , min]) => min <= level);
+      const missing = (level: number) => upTo(level).filter(([name]) => !state.installed.has(name));
+      const bytes = (files: typeof d.files) => files.reduce((total, [, size]) => total + size, 0);
+      let downloadedLevel = 0;
+      while (downloadedLevel < d.tiers.length && missing(downloadedLevel + 1).length === 0) downloadedLevel++;
+      return {
+        id: d.id,
+        name: d.name,
+        subtitle: d.subtitle,
+        websiteUrl: d.websiteUrl,
+        sourceLabel: d.sourceLabel,
+        searchable: d.searchable,
+        folder: this.offlineFolder(d.id),
+        tiers: d.tiers.map(([label, summary], index) => ({
+          level: index + 1,
+          label,
+          summary,
+          totalBytes: bytes(upTo(index + 1)),
+          missingBytes: bytes(missing(index + 1)),
+        })),
+        selectedLevel: state.level ?? Math.max(downloadedLevel, 1),
+        downloadedLevel,
+        hasFiles: state.installed.size > 0,
+        progress: state.progress && { ...state.progress },
+        error: null,
+      };
+    });
+  }
+
+  subscribeOfflineData(cb: (datasets: OfflineDatasetDto[]) => void): UnlistenFn {
+    this.offlineListeners.add(cb);
+    return () => this.offlineListeners.delete(cb);
+  }
+
+  private emitOfflineData(): void {
+    const datasets = this.getOfflineData();
+    for (const cb of this.offlineListeners) cb(datasets);
+  }
+
+  setOfflineDataLevel(id: string, level: number): OfflineDatasetDto[] {
+    const offline = this.offlineDataset(id);
+    offline.state.level = offline.level(level);
+    return this.getOfflineData();
+  }
+
+  /** Downloads the missing files in eight steps, 400 ms apart; finished files stay on Cancel. */
+  downloadOfflineData(id: string, level: number): OfflineDatasetDto[] {
+    const offline = this.offlineDataset(id);
+    const { state } = offline;
+    if (state.progress) return this.getOfflineData();
+    const target = offline.level(level);
+    state.level = target;
+    const missing = offline.dataset.files.filter(([name, , min]) => min <= target && !state.installed.has(name));
+    if (!missing.length) return this.getOfflineData();
+    const totalBytes = missing.reduce((total, [, size]) => total + size, 0);
+    state.progress = { fileName: missing[0][0], completedBytes: 0, totalBytes, completedFiles: 0, totalFiles: missing.length };
+    let completedBytes = 0;
+    const step = () => {
+      completedBytes = Math.min(totalBytes, completedBytes + Math.ceil(totalBytes / 8));
+      let finished = 0;
+      let completedFiles = 0;
+      for (const [name, size] of missing) {
+        if (finished + size > completedBytes) break;
+        finished += size;
+        completedFiles++;
+        state.installed.add(name);
+      }
+      if (completedFiles === missing.length) {
+        state.progress = null;
+        state.timer = undefined;
+        this.note("offline-data", `${offline.dataset.name} downloaded`);
+      } else {
+        state.progress = { fileName: missing[completedFiles][0], completedBytes, totalBytes, completedFiles, totalFiles: missing.length };
+        state.timer = window.setTimeout(step, 400);
+      }
+      this.emitOfflineData();
+    };
+    state.timer = window.setTimeout(step, 400);
+    return this.getOfflineData();
+  }
+
+  cancelOfflineData(id: string): OfflineDatasetDto[] {
+    const { state } = this.offlineDataset(id);
+    window.clearTimeout(state.timer);
+    state.timer = undefined;
+    state.progress = null;
+    return this.getOfflineData();
+  }
+
+  /** Deletes a dataset's files and takes its folder out of the Library, as the back end does. */
+  removeOfflineData(id: string): OfflineDatasetDto[] {
+    const { state } = this.offlineDataset(id);
+    window.clearTimeout(state.timer);
+    this.offline.set(id, { installed: new Set<string>(), progress: null });
+    const folder = this.offlineFolder(id);
+    this.ragFolders = this.ragFolders.filter((f) => f.path !== folder);
+    return this.getOfflineData();
+  }
+
   /** Adds a line to the stand-in's session log, as the back end's `session_log::note` does. */
   private note(part: string, message: string): void {
     const time = new Date().toLocaleTimeString([], { hour12: false });
@@ -3466,6 +3701,44 @@ export const cloakIpc = {
   /** A cover fetch finished and was logged. */
   onCoverLogChanged: async (handler: () => void): Promise<UnlistenFn> =>
     isTauriRuntime() ? listen(EVENT_COVER_LOG_CHANGED, handler) : () => {},
+
+  /** Every offline dataset: its scales and sizes, what is on this PC, and any download under way. */
+  getOfflineData: (): Promise<OfflineDatasetDto[]> =>
+    isTauriRuntime() ? invoke("get_offline_data") : Promise.resolve(mock.getOfflineData()),
+
+  /** Remembers the scale picked on a dataset's slider. */
+  setOfflineDataLevel: (datasetId: string, level: number): Promise<OfflineDatasetDto[]> =>
+    isTauriRuntime()
+      ? invoke("set_offline_data_level", { datasetId, level })
+      : Promise.resolve(mock.setOfflineDataLevel(datasetId, level)),
+
+  /** Starts downloading what a dataset is missing up to `level`; progress arrives as changes. */
+  downloadOfflineData: (datasetId: string, level: number): Promise<OfflineDatasetDto[]> =>
+    isTauriRuntime()
+      ? invoke("download_offline_data", { datasetId, level })
+      : Promise.resolve(mock.downloadOfflineData(datasetId, level)),
+
+  /** Stops a dataset's download; what it downloaded stays for Download to continue. */
+  cancelOfflineData: (datasetId: string): Promise<OfflineDatasetDto[]> =>
+    isTauriRuntime()
+      ? invoke("cancel_offline_data", { datasetId })
+      : Promise.resolve(mock.cancelOfflineData(datasetId)),
+
+  /** Deletes a dataset's files and takes its folder out of the Library. */
+  removeOfflineData: (datasetId: string): Promise<OfflineDatasetDto[]> =>
+    isTauriRuntime()
+      ? invoke("remove_offline_data", { datasetId })
+      : Promise.resolve(mock.removeOfflineData(datasetId)),
+
+  /** Opens a dataset's folder in File Explorer. The stand-in has no folders to open. */
+  openOfflineDataFolder: (datasetId: string): Promise<void> =>
+    isTauriRuntime() ? invoke("open_offline_data_folder", { datasetId }) : Promise.resolve(),
+
+  /** A dataset download moved on, ended or failed. */
+  onOfflineDataChanged: async (handler: (datasets: OfflineDatasetDto[]) => void): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? listen<OfflineDatasetDto[]>(EVENT_OFFLINE_DATA_CHANGED, (event) => handler(event.payload))
+      : mock.subscribeOfflineData(handler),
 
   /** This session's log lines, oldest first: the time, the part and the message. */
   readSessionLog: (): Promise<string[]> =>
