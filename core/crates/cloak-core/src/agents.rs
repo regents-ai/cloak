@@ -414,7 +414,7 @@ impl AgentAutoWirer {
                     .is_some_and(|v| v == openai_base_url)
             }
             "goose" => {
-                let path = home.join(".config").join("goose").join("config.yaml");
+                let path = goose_config_path(home, TargetShell::current());
                 fs::read_to_string(path)
                     .is_ok_and(|text| text.contains(Self::MANAGED_START) && text.contains(base_url))
             }
@@ -484,7 +484,7 @@ impl AgentAutoWirer {
                     .filter(|s| !s.is_empty())
             }
             "goose" => {
-                let path = home.join(".config").join("goose").join("config.yaml");
+                let path = goose_config_path(home, TargetShell::current());
                 let text = fs::read_to_string(path).ok()?;
                 for line in text.lines() {
                     let trimmed = line.trim();
@@ -594,7 +594,7 @@ impl AgentAutoWirer {
                 })
             }
             "goose" => {
-                let target = home.join(".config").join("goose").join("config.yaml");
+                let target = goose_config_path(home, shell);
                 let block = format!(
                     "{start}\nGOOSE_PROVIDER: openai\nOPENAI_HOST: \"{base_url}\"\nOPENAI_BASE_PATH: \"v1/chat/completions\"\nOPENAI_API_KEY: \"{api_key}\"\n{end}",
                     start = Self::MANAGED_START,
@@ -606,7 +606,10 @@ impl AgentAutoWirer {
                     tool_name: tool.name.clone(),
                     mode: WiringMode::NativeConfig,
                     config_path: target.to_string_lossy().to_string(),
-                    summary: "Added Cloak's localhost OpenAI configuration block to ~/.config/goose/config.yaml.".to_string(),
+                    summary: format!(
+                        "Added Cloak's localhost OpenAI configuration block to {}.",
+                        target.display()
+                    ),
                     launch_hint: Some("Run `goose session` — requests now route through Cloak.".to_string()),
                 })
             }
@@ -863,7 +866,7 @@ impl AgentAutoWirer {
                 )?
             }
             "goose" => {
-                let target = home.join(".config").join("goose").join("config.yaml");
+                let target = goose_config_path(home, TargetShell::current());
                 remove_managed_block(&target, &backups.join("goose.json"))?
             }
             "codex" => {
@@ -895,6 +898,21 @@ impl AgentAutoWirer {
             _ => remove_env_profiles(tool_id, home),
         };
         Ok(changed)
+    }
+}
+
+/// Goose's config file: `%APPDATA%\Block\goose\config\config.yaml` on
+/// Windows, `~/.config/goose/config.yaml` elsewhere.
+fn goose_config_path(home: &Path, shell: TargetShell) -> PathBuf {
+    match shell {
+        TargetShell::Unix => home.join(".config").join("goose").join("config.yaml"),
+        TargetShell::Windows => home
+            .join("AppData")
+            .join("Roaming")
+            .join("Block")
+            .join("goose")
+            .join("config")
+            .join("config.yaml"),
     }
 }
 
