@@ -64,8 +64,14 @@ pub struct EphemeralVaultRecord {
     pub funded_amount_decimal: String,
     pub quote_sha256: String,
     pub funding_tx_hash: String,
+    #[serde(default)]
+    pub destination_deposit_address: Option<String>,
+    #[serde(default)]
+    pub activation_tx_hash: Option<String>,
+    #[serde(default)]
+    pub activation_status: Option<String>,
     pub created_at_unix: i64,
-    /// `"funded"` or `"swept"`.
+    /// `"funded"`, `"activated"`, or `"swept"`.
     pub status: String,
     #[serde(default)]
     pub sweep_tx_hash: Option<String>,

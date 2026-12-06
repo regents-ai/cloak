@@ -117,12 +117,34 @@ enum ShieldedWalletBroadcastMode: String, Codable, CaseIterable, Identifiable, S
     }
 }
 
+struct ShieldedBroadcasterFallback: Codable, Equatable, Sendable {
+    let url: String
+    let railgunAddress: String
+}
+
 struct ShieldedBroadcasterSpec: Codable, Equatable, Sendable {
     let url: String
     let railgunAddress: String
     let feeToken: String
     let feeAmount: String
     let maxFeeCap: String
+    let fallbackBroadcasters: [ShieldedBroadcasterFallback]?
+
+    init(
+        url: String,
+        railgunAddress: String,
+        feeToken: String,
+        feeAmount: String,
+        maxFeeCap: String,
+        fallbackBroadcasters: [ShieldedBroadcasterFallback]? = nil
+    ) {
+        self.url = url
+        self.railgunAddress = railgunAddress
+        self.feeToken = feeToken
+        self.feeAmount = feeAmount
+        self.maxFeeCap = maxFeeCap
+        self.fallbackBroadcasters = fallbackBroadcasters?.isEmpty == true ? nil : fallbackBroadcasters
+    }
 }
 
 struct ShieldedRelayAdapt7702Spec: Codable, Equatable, Sendable {
@@ -274,6 +296,8 @@ struct ShieldedWalletSent: Decodable {
     let snapshot: ShieldedWalletSnapshot
     let broadcastMode: ShieldedWalletBroadcastMode?
     let recoveryKey: String?
+    let broadcasterUsedUrl: String?
+    let broadcasterFailoverAttempts: Int?
 }
 
 struct ShieldedWalletSyncProgress: Decodable {

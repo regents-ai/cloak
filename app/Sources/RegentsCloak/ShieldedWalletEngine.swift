@@ -68,11 +68,18 @@ final class ShieldedWalletEngine {
         for port in loopbackPorts {
             policy += "(allow network-outbound (remote tcp \"localhost:\(port)\"))"
         }
+        var bypassPorts = loopbackPorts
         if let artifactPort {
             policy += "(allow network-bind (local tcp \"localhost:\(artifactPort)\"))"
             policy += "(allow network-inbound (local tcp \"localhost:\(artifactPort)\"))"
             policy += "(allow network-outbound (remote tcp \"localhost:\(artifactPort)\"))"
             environment["CLOAK_WALLET_ARTIFACT_PORT"] = String(artifactPort)
+            bypassPorts.append(artifactPort)
+        }
+        if tunnel != nil, !bypassPorts.isEmpty {
+            environment["CLOAK_WALLET_NO_PROXY"] = bypassPorts
+                .flatMap { ["127.0.0.1:\($0)", "localhost:\($0)"] }
+                .joined(separator: ",")
         }
         let requests = Pipe(), answers = Pipe()
         // A write after the engine exits fails instead of killing Cloak.
@@ -262,6 +269,19 @@ final class ShieldedWalletEngine {
 
     func privacyAudit() async throws -> PrivacyAuditReport {
         try decodePhase2Or3(from: await request("privacyAudit"), using: PrivacyAuditReport.decodeRPC)
+    }
+
+    // MARK: - Phase 4B USB-Only Hardware-Derived Custody (`hardwareDevices`, `hardwareDeriveWallet`)
+
+    func hardwareDevices(accountIndex: UInt32 = 0) async throws -> HardwareDevicesResponse {
+        let req = HardwareDevicesRequest(accountIndex: accountIndex)
+        let data = try await request("hardwareDevices", merging: try req.encodeRPC())
+        return try decodePhase2Or3(from: data, using: HardwareDevicesResponse.decodeRPC)
+    }
+
+    func hardwareDeriveWallet(_ req: HardwareDeriveWalletRequest) async throws -> HardwareDeriveWalletResponse {
+        let data = try await request("hardwareDeriveWallet", merging: try req.encodeRPC())
+        return try decodePhase2Or3(from: data, using: HardwareDeriveWalletResponse.decodeRPC)
     }
 
     /// Writes one request and waits for its final answer, passing each

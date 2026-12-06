@@ -97,6 +97,11 @@ MODEL_CHECKS = [
     ("SurplusPaymentAndPrivacy", "SurplusUnsafeZdrDowngrade", 12, "invariant", "NoZdrSilentDowngrade"),
     ("SurplusPaymentAndPrivacy", "SurplusUnsafeDoubleNonce", 12, "invariant", "NoDoubleSignWhileUncertain"),
     ("SurplusPaymentAndPrivacy", "SurplusUnsafeSpendCap", 12, "invariant", "NeverExceedsTurnSpendCap"),
+    ("ShieldedWalletHardwareCustody", "ShieldedWalletHardwareCustody", 0, "ok", None),
+    ("ShieldedWalletHardwareCustody", "ShieldedWalletHardwareUnsafeBluetooth", 12, "invariant", "NoBluetoothOrWirelessDerivation"),
+    ("ShieldedWalletHardwareCustody", "ShieldedWalletHardwareUnsafeVersion", 12, "invariant", "NoUnsafeFirmwareOrAppDerivation"),
+    ("ShieldedWalletHardwareCustody", "ShieldedWalletHardwareUnsafeSignature", 12, "invariant", "NoUnverifiedSignatureDerivation"),
+    ("ShieldedWalletHardwareCustody", "ShieldedWalletHardwareUnsafeDisclosure", 12, "invariant", "NoUndisclosedOrUnwrappedKeyPersistence"),
 ]
 
 CONFORM_CHECKS = [
@@ -252,6 +257,23 @@ CONFORM_CHECKS = [
     ("SurplusPaymentAndPrivacy", "SurplusPaymentAndPrivacy", "surplus-payment-valid.jsonl", 0, None),
     ("SurplusPaymentAndPrivacy", "SurplusPaymentAndPrivacy", "surplus-zdr-downgrade-bug.jsonl", 20, None),
     ("SurplusPaymentAndPrivacy", "SurplusUnsafeZdrDowngrade", "surplus-zdr-downgrade-bug.jsonl", 12, "NoZdrSilentDowngrade"),
+    ("ShieldedWalletHardwareCustody", "ShieldedWalletHardwareCustody", "hardware-custody-valid.jsonl", 0, None),
+    ("ShieldedWalletHardwareCustody", "ShieldedWalletHardwareCustody", "hardware-custody-unsafe-version-bug.jsonl", 20, None),
+    (
+        "ShieldedWalletHardwareCustody",
+        "ShieldedWalletHardwareUnsafeVersion",
+        "hardware-custody-unsafe-version-bug.jsonl",
+        12,
+        "NoUnsafeFirmwareOrAppDerivation",
+    ),
+    ("ShieldedWalletHardwareCustody", "ShieldedWalletHardwareCustody", "hardware-custody-bluetooth-bug.jsonl", 20, None),
+    (
+        "ShieldedWalletHardwareCustody",
+        "ShieldedWalletHardwareUnsafeBluetooth",
+        "hardware-custody-bluetooth-bug.jsonl",
+        12,
+        "NoBluetoothOrWirelessDerivation",
+    ),
 ]
 
 POLICY_BOUNDARY = "cloak-guest-boundary.yaml"

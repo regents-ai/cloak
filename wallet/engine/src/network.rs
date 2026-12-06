@@ -89,18 +89,6 @@ impl Network {
     /// deduplicated secondary quorum endpoints). Uses no network.
     pub fn from_request(request: NetworkRequest) -> Result<(Self, Vec<Url>), Failure> {
         let unsupported = || Failure::invalid_request("That network is not supported.", "network");
-        let primary = parse_rpc_url(&request.rpc)?;
-        let mut urls = vec![primary];
-        for extra in &request.rpcs {
-            let trimmed = extra.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let url = parse_rpc_url(trimmed)?;
-            if !urls.contains(&url) {
-                urls.push(url);
-            }
-        }
         let network = match (request.chain_id, request.test_chain) {
             (1, None) => Network::Ethereum,
             (42_161, None) => Network::Arbitrum,
@@ -115,6 +103,19 @@ impl Network {
             }
             _ => return Err(unsupported()),
         };
+        let allow_http_loopback = network.is_test();
+        let primary = parse_rpc_url(&request.rpc, allow_http_loopback)?;
+        let mut urls = vec![primary];
+        for extra in &request.rpcs {
+            let trimmed = extra.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let url = parse_rpc_url(trimmed, allow_http_loopback)?;
+            if !urls.contains(&url) {
+                urls.push(url);
+            }
+        }
         Ok((network, urls))
     }
 
@@ -209,17 +210,30 @@ impl Network {
     }
 }
 
-fn parse_rpc_url(raw: &str) -> Result<Url, Failure> {
+fn parse_rpc_url(raw: &str, allow_http_loopback: bool) -> Result<Url, Failure> {
     let url: Url = raw.parse().map_err(|_| {
         Failure::invalid_request("The network address is not valid.", "network rpc")
     })?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err(Failure::invalid_request(
+    match url.scheme() {
+        "https" => Ok(url),
+        "http"
+            if allow_http_loopback
+                && matches!(
+                    url.host_str(),
+                    Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
+                ) =>
+        {
+            Ok(url)
+        }
+        "http" => Err(Failure::invalid_request(
+            "RPC endpoints must use HTTPS.",
+            "network rpc",
+        )),
+        _ => Err(Failure::invalid_request(
             "The network address is not valid.",
             "network rpc",
-        ));
+        )),
     }
-    Ok(url)
 }
 
 /// Optional shielded broadcaster fee output attached inside the same RAILGUN proof.

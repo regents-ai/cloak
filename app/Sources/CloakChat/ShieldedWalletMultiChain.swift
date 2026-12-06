@@ -753,6 +753,7 @@ public enum PrivateSwapRejectionReason: Hashable, Sendable, Identifiable {
     case oracleRateDivergence(deviationBps: Int, maxAllowedBps: Int)
     case priceImpactExceedsCeiling(actualBps: Int, ceilingBps: Int)
     case quoteExpired(expiresAtUnix: Int64, nowUnix: Int64)
+    case quoteLifetimeExceedsCeiling(lifetimeSeconds: Int64, maxLifetimeSeconds: Int64)
     case quoteHashMismatch
     case quoteAlreadyConsumed(exactQuoteSha256: String)
     case missingIsolatedTorCircuit
@@ -774,6 +775,7 @@ public enum PrivateSwapRejectionReason: Hashable, Sendable, Identifiable {
         case .oracleRateDivergence(let d, _): "oracleRateDivergence:\(d)"
         case .priceImpactExceedsCeiling(let a, _): "priceImpactExceedsCeiling:\(a)"
         case .quoteExpired: "quoteExpired"
+        case .quoteLifetimeExceedsCeiling: "quoteLifetimeExceedsCeiling"
         case .quoteHashMismatch: "quoteHashMismatch"
         case .quoteAlreadyConsumed(let h): "quoteAlreadyConsumed:\(h)"
         case .missingIsolatedTorCircuit: "missingIsolatedTorCircuit"
@@ -812,6 +814,8 @@ public enum PrivateSwapRejectionReason: Hashable, Sendable, Identifiable {
             "Price impact (\(Self.formatBps(actualBps))) exceeds the allowed limit (\(Self.formatBps(ceilingBps)))."
         case .quoteExpired:
             "This quote has expired. Request a fresh quote before confirming."
+        case .quoteLifetimeExceedsCeiling(let lifetimeSeconds, let maxLifetimeSeconds):
+            "Quote lifetime (\(lifetimeSeconds)s) exceeds the maximum allowed safety ceiling (\(maxLifetimeSeconds)s)."
         case .quoteHashMismatch:
             "Quote integrity digest (exactQuoteSha256) does not match the quoted terms."
         case .quoteAlreadyConsumed:
@@ -861,17 +865,21 @@ public enum PrivateSwapQuoteVerifier {
         public let maxPriceImpactBps: Int
         /// Whether an isolated Tor circuit ID is required even under `.privateCloud`.
         public let requireIsolatedTorCircuit: Bool
+        /// Hard upper ceiling on quote lifetime (`expiresAtUnix - nowUnix`, default 1800s = 30 min).
+        public let maxQuoteLifetimeSeconds: Int64
 
         public init(
             hardMaxSlippageBps: Int = 300,
             maxOracleDeviationBps: Int = 250,
             maxPriceImpactBps: Int = 300,
-            requireIsolatedTorCircuit: Bool = true
+            requireIsolatedTorCircuit: Bool = true,
+            maxQuoteLifetimeSeconds: Int64 = 1_800
         ) {
             self.hardMaxSlippageBps = hardMaxSlippageBps
             self.maxOracleDeviationBps = maxOracleDeviationBps
             self.maxPriceImpactBps = maxPriceImpactBps
             self.requireIsolatedTorCircuit = requireIsolatedTorCircuit
+            self.maxQuoteLifetimeSeconds = maxQuoteLifetimeSeconds
         }
 
         public static let standard = Self()
@@ -1030,9 +1038,16 @@ public enum PrivateSwapQuoteVerifier {
             }
         }
 
-        // 8. Quote expiration.
+        // 8. Quote expiration & upper TTL ceiling.
         if nowUnix >= quote.expiresAtUnix {
             reasons.append(.quoteExpired(expiresAtUnix: quote.expiresAtUnix, nowUnix: nowUnix))
+        } else if quote.expiresAtUnix - nowUnix > policy.maxQuoteLifetimeSeconds {
+            reasons.append(
+                .quoteLifetimeExceedsCeiling(
+                    lifetimeSeconds: quote.expiresAtUnix - nowUnix,
+                    maxLifetimeSeconds: policy.maxQuoteLifetimeSeconds
+                )
+            )
         }
 
         // 9. Canonical exactQuoteSha256 binding & single-use replay guard.
@@ -1110,6 +1125,15 @@ public enum PrivateSwapQuoteVerifier {
 public actor ConsumedSwapQuoteLedger {
     private var consumedHashes: Set<String> = []
     private var usedEphemeralAddresses: Set<String> = []
+    /// Monotonic high-water clock guard so rolling `nowUnix` backward can never resurrect expired quotes.
+    private var highWaterUnix: Int64 = 0
+
+    internal func advanceAndClampClock(_ nowUnix: Int64) -> Int64 {
+        if nowUnix > highWaterUnix {
+            highWaterUnix = nowUnix
+        }
+        return max(nowUnix, highWaterUnix)
+    }
 
     public init(
         initialConsumedHashes: Set<String> = [],
@@ -1159,12 +1183,13 @@ public actor ConsumedSwapQuoteLedger {
         nowUnix: Int64 = Int64(Date().timeIntervalSince1970),
         policy: PrivateSwapQuoteVerifier.Policy = .standard
     ) -> PrivateSwapVerificationResult {
+        let effectiveNowUnix = advanceAndClampClock(nowUnix)
         let result = PrivateSwapQuoteVerifier.verify(
             quote: quote,
             against: request,
             securityProfile: securityProfile,
             consumedQuoteHashes: consumedHashes,
-            nowUnix: nowUnix,
+            nowUnix: effectiveNowUnix,
             policy: policy
         )
         if result.isApproved, let digest = result.verifiedQuoteSha256 {

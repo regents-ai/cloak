@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use alloy::transports::http::reqwest::{Client, Proxy, redirect};
+use alloy::transports::http::reqwest::{Client, NoProxy, Proxy, redirect};
 use rand::RngExt;
 use rustls::{ClientConfig, client::Resumption};
 use rustls_platform_verifier::ConfigVerifierExt;
@@ -37,9 +37,15 @@ pub fn build_client(scope: &str, timeout: Duration) -> Result<Client, Failure> {
     {
         let nonce: u64 = rand::rng().random();
         let tag = format!("{scope}-{nonce:016x}");
-        let proxy = Proxy::https(proxy_url.trim())
+        let mut proxy = Proxy::all(proxy_url.trim())
             .map_err(|_| Failure::internal("https proxy"))?
             .basic_auth(&tag, "x");
+        if let Ok(bypass) = std::env::var("CLOAK_WALLET_NO_PROXY")
+            && !bypass.trim().is_empty()
+            && let Some(no_proxy) = NoProxy::from_string(bypass.trim())
+        {
+            proxy = proxy.no_proxy(Some(no_proxy));
+        }
         builder = builder.proxy(proxy);
     }
 

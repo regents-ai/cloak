@@ -23,7 +23,9 @@ pub const POLYGON_RAILGUN_POOL: Address = address!("0x19b620929f97b7b990801496c3
 pub const POLYGON_RELAY_ADAPT: Address = address!("0xc7FfA542736321A3dd69246d73987566a5486968");
 
 pub const BASE_USDC: Address = address!("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913");
+pub const BASE_WETH: Address = address!("0x4200000000000000000000000000000000000006");
 pub const SEPOLIA_USDC: Address = address!("0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238");
+pub const SEPOLIA_WETH: Address = address!("0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14");
 
 // MARK: - Verified Chainlink AggregatorV3 Price Feeds (EIP-55 Checksummed)
 

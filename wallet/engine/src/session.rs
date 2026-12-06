@@ -27,7 +27,7 @@ use crate::{
     artifacts::{ArtifactServer, ArtifactStore},
     broadcast,
     chain::{self, Erc20, QuorumRpc, RailgunPool},
-    chains,
+    chains, hardware,
     keys::{self, Keys},
     network::{FeeOutput, Network, Railgun},
     phase2_views,
@@ -48,6 +48,7 @@ use crate::{
         PublicBalance, Quote, QuoteRequest, Reply, SendRequest, Sent, Snapshot, Step,
         SweepEphemeralRequest, SweepEphemeralResponse,
     },
+    real_rails,
     state::{EphemeralVaultRecord, RecoveryRow, Saved, StateFile, Token},
 };
 
@@ -162,6 +163,14 @@ impl Session {
                 .privacy_audit()
                 .await
                 .map(Reply::PrivacyAudit),
+            Op::HardwareDevices => {
+                let request: hardware::HardwareDevicesRequest = parse(line)?;
+                Ok(Reply::HardwareDevices(hardware::hardware_devices(&request)))
+            }
+            Op::HardwareDeriveWallet => {
+                let request: hardware::HardwareDeriveWalletRequest = parse(line)?;
+                hardware::hardware_derive_wallet(&request).map(Reply::HardwareDeriveWallet)
+            }
         }
     }
 
@@ -653,6 +662,8 @@ impl Wallet {
                     snapshot,
                     broadcast_mode: BroadcastMode::SelfEoa,
                     recovery_key: None,
+                    broadcaster_used_url: None,
+                    broadcaster_failover_attempts: 0,
                 })
             }
 
@@ -675,12 +686,13 @@ impl Wallet {
                 let spends = self
                     .spends(*token, *amount, to, fee_output.as_ref(), None)
                     .await?;
-                let proved = self.railgun.prove(&spends, &mut rand::rng()).await?;
-                let (tree, nullifiers) = extract_nullifiers(&proved.proved_operations);
+                let mut proved = self.railgun.prove(&spends, &mut rand::rng()).await?;
+                let (tree, primary_nullifiers) = extract_nullifiers(&proved.proved_operations);
 
-                // Shared-nullifier double-payment guard on alternate-broadcaster retry.
+                // Shared-nullifier double-payment guard on manual alternate-broadcaster retry.
                 if let Some(prev_nfs) = &retry_prev_nullifiers
-                    && let Err(err) = broadcast::require_shared_nullifier(prev_nfs, &nullifiers)
+                    && let Err(err) =
+                        broadcast::require_shared_nullifier(prev_nfs, &primary_nullifiers)
                 {
                     self.railgun.discard(&proved.proved_operations).await;
                     return Err(err);
@@ -688,20 +700,21 @@ impl Wallet {
 
                 // Persist encrypted opaque HMAC-keyed RecoveryRow BEFORE network submit
                 // so a crash or hung broadcaster never loses track of committed nullifiers.
-                let recovery_key = self.state.recovery_row_key(tree, &nullifiers);
+                let recovery_key = self.state.recovery_row_key(tree, &primary_nullifiers);
                 let row = RecoveryRow {
                     action: quote.action.clone(),
                     mode: BroadcastMode::PublicBroadcaster,
                     tree,
-                    nullifiers: nullifiers.clone(),
+                    nullifiers: primary_nullifiers.clone(),
                     broadcaster_url: Some(spec.url.clone()),
                     fee_cap: Some(spec.max_fee_cap.clone()),
                     created_at_unix: unix_now(),
                 };
                 self.recovery_rows.insert(recovery_key.clone(), row);
-                if let Ok(Some(mut saved)) = self.state.load() {
-                    saved.recovery_rows = self.recovery_rows.clone();
-                    let _ = self.state.save(&saved);
+                if let Err(err) = self.persist_metadata_if_saved() {
+                    self.recovery_rows.remove(&recovery_key);
+                    self.railgun.discard(&proved.proved_operations).await;
+                    return Err(err);
                 }
 
                 // Pre-broadcast simulation from a neutral non-bypass address so eth_simulateV1
@@ -711,10 +724,7 @@ impl Wallet {
                 let sim_tx = proved.tx_data.clone().from(neutral_relayer);
                 if let Err(err) = chain::simulate(self.rpc.primary(), vec![sim_tx]).await {
                     self.recovery_rows.remove(&recovery_key);
-                    if let Ok(Some(mut saved)) = self.state.load() {
-                        saved.recovery_rows = self.recovery_rows.clone();
-                        let _ = self.state.save(&saved);
-                    }
+                    let _ = self.persist_metadata_if_saved();
                     self.railgun.discard(&proved.proved_operations).await;
                     return Err(err);
                 }
@@ -722,20 +732,155 @@ impl Wallet {
                 report(Progress::Step {
                     step: Step::Sending,
                 });
+                let pool_addr = self.network.config().railgun_smart_wallet;
                 let target_contract = proved
                     .tx_data
                     .to
                     .and_then(|kind| kind.to().copied())
-                    .unwrap_or(self.network.config().railgun_smart_wallet);
-                let tx_hash = match broadcast::submit_to_broadcaster(
+                    .unwrap_or(pool_addr);
+
+                let mut used_url = spec.url.clone();
+                let mut failover_attempts = 0usize;
+                let mut primary_attempt_res = broadcast::submit_to_broadcaster(
                     spec,
                     self.network.chain_id(),
                     target_contract,
                     &proved.tx_data,
-                    &nullifiers,
+                    &primary_nullifiers,
                 )
-                .await
+                .await;
+
+                // Automatic multi-broadcaster failover on network/5xx failure:
+                // 1. Query on-chain `RailgunSmartWallet.nullifiers(tree, nf)` BEFORE every retry
+                //    so we never double-pay if the previous broadcaster actually mined.
+                // 2. If fallback has the same `0zk` fee address, reuse the exact proved payload;
+                //    otherwise re-prove with the fallback's `0zk` address and MANDATE
+                //    `require_shared_nullifier` so RAILGUN enforces mutual exclusion on-chain.
+                if let Err(ref primary_err) = primary_attempt_res
+                    && matches!(primary_err.code, Code::Network)
+                    && !spec.fallback_broadcasters.is_empty()
                 {
+                    let parsed_primary_nfs: Vec<B256> = primary_nullifiers
+                        .iter()
+                        .filter_map(|hex_nf| hex_nf.parse::<B256>().ok())
+                        .collect();
+                    let fee_token = hex_address(&spec.fee_token).expect("validated fee token");
+                    let fee_amount = digits::<u128>(&spec.fee_amount).expect("validated fee");
+
+                    for fb in &spec.fallback_broadcasters {
+                        failover_attempts += 1;
+                        if broadcast::any_nullifier_spent_on_chain(
+                            self.rpc.primary(),
+                            pool_addr,
+                            tree,
+                            &parsed_primary_nfs,
+                        )
+                        .await?
+                        {
+                            self.railgun.discard(&proved.proved_operations).await;
+                            return Err(Failure::new(
+                                Code::Rejected,
+                                "An earlier broadcast already confirmed on-chain. Sync to see your balance.",
+                                "failover nullifier spent",
+                            ));
+                        }
+
+                        let fb_spec = BroadcasterSpec {
+                            url: fb.url.clone(),
+                            railgun_address: fb.railgun_address.clone(),
+                            fee_token: spec.fee_token.clone(),
+                            fee_amount: spec.fee_amount.clone(),
+                            max_fee_cap: spec.max_fee_cap.clone(),
+                            fallback_broadcasters: Vec::new(),
+                        };
+
+                        let active_nfs = if fb.railgun_address == spec.railgun_address {
+                            primary_nullifiers.clone()
+                        } else {
+                            // Different broadcaster 0zk address: release in-memory lock, re-prove
+                            // with fallback fee address, and strictly enforce shared-nullifier
+                            // mutual exclusion against the original proof!
+                            self.railgun.discard(&proved.proved_operations).await;
+                            let fb_fee_to =
+                                private_address(&fb.railgun_address, self.network.chain_id())?;
+                            let fb_fee = FeeOutput {
+                                to: fb_fee_to,
+                                token: fee_token,
+                                amount: fee_amount,
+                            };
+                            report(Progress::Step {
+                                step: Step::Proving,
+                            });
+                            let fb_spends = self
+                                .spends(*token, *amount, to, Some(&fb_fee), None)
+                                .await?;
+                            let fb_proved =
+                                self.railgun.prove(&fb_spends, &mut rand::rng()).await?;
+                            let (_fb_tree, fb_nfs) =
+                                extract_nullifiers(&fb_proved.proved_operations);
+                            if let Err(err) =
+                                broadcast::require_shared_nullifier(&primary_nullifiers, &fb_nfs)
+                            {
+                                self.railgun.discard(&fb_proved.proved_operations).await;
+                                return Err(err);
+                            }
+                            if let Some(prev_nfs) = &retry_prev_nullifiers
+                                && let Err(err) =
+                                    broadcast::require_shared_nullifier(prev_nfs, &fb_nfs)
+                            {
+                                self.railgun.discard(&fb_proved.proved_operations).await;
+                                return Err(err);
+                            }
+                            let fb_sim = fb_proved.tx_data.clone().from(neutral_relayer);
+                            if let Err(err) =
+                                chain::simulate(self.rpc.primary(), vec![fb_sim]).await
+                            {
+                                self.railgun.discard(&fb_proved.proved_operations).await;
+                                return Err(err);
+                            }
+                            if let Some(existing) = self.recovery_rows.get_mut(&recovery_key) {
+                                for nf in &fb_nfs {
+                                    if !existing.nullifiers.contains(nf) {
+                                        existing.nullifiers.push(nf.clone());
+                                    }
+                                }
+                                existing.broadcaster_url = Some(fb.url.clone());
+                            }
+                            let _ = self.persist_metadata_if_saved();
+                            proved = fb_proved;
+                            fb_nfs
+                        };
+
+                        report(Progress::Step {
+                            step: Step::Sending,
+                        });
+                        let fb_target = proved
+                            .tx_data
+                            .to
+                            .and_then(|kind| kind.to().copied())
+                            .unwrap_or(pool_addr);
+                        match broadcast::submit_to_broadcaster(
+                            &fb_spec,
+                            self.network.chain_id(),
+                            fb_target,
+                            &proved.tx_data,
+                            &active_nfs,
+                        )
+                        .await
+                        {
+                            Ok(hash) => {
+                                used_url = fb.url.clone();
+                                primary_attempt_res = Ok(hash);
+                                break;
+                            }
+                            Err(err) => {
+                                primary_attempt_res = Err(err);
+                            }
+                        }
+                    }
+                }
+
+                let tx_hash = match primary_attempt_res {
                     Ok(hash) => hash,
                     Err(err) => {
                         // Release Kohaku's in-memory pending-spend lock so a shared-nullifier
@@ -744,12 +889,9 @@ impl Wallet {
                         // alternate-broadcaster retry enforces on-chain nullifier & shared-input
                         // double-payment protection!
                         self.railgun.discard(&proved.proved_operations).await;
-                        if matches!(err.code, Code::Rejected) {
+                        if matches!(err.code, Code::Rejected) && failover_attempts == 0 {
                             self.recovery_rows.remove(&recovery_key);
-                            if let Ok(Some(mut saved)) = self.state.load() {
-                                saved.recovery_rows = self.recovery_rows.clone();
-                                let _ = self.state.save(&saved);
-                            }
+                            let _ = self.persist_metadata_if_saved();
                         }
                         return Err(err);
                     }
@@ -792,6 +934,8 @@ impl Wallet {
                     snapshot,
                     broadcast_mode: BroadcastMode::PublicBroadcaster,
                     recovery_key: Some(recovery_key),
+                    broadcaster_used_url: Some(used_url),
+                    broadcaster_failover_attempts: failover_attempts,
                 })
             }
 
@@ -873,6 +1017,8 @@ impl Wallet {
                     snapshot,
                     broadcast_mode: BroadcastMode::RelayAdapt7702,
                     recovery_key: None,
+                    broadcaster_used_url: Some(spec.builder_rpc.clone()),
+                    broadcaster_failover_attempts: 0,
                 })
             }
         }
@@ -956,6 +1102,17 @@ impl Wallet {
                         "The broadcaster fee must be paid in the token being sent.",
                         "fee token match",
                     ));
+                }
+                for fb in &spec.fallback_broadcasters {
+                    if !fb.url.starts_with("https://")
+                        && !(self.network.is_test() && fb.url.starts_with("http://127.0.0.1:"))
+                    {
+                        return Err(Failure::invalid_request(
+                            "Every fallback broadcaster URL must use HTTPS.",
+                            "fallback broadcaster url",
+                        ));
+                    }
+                    private_address(&fb.railgun_address, self.network.chain_id())?;
                 }
                 Ok((
                     Some(FeeOutput {
@@ -1318,6 +1475,72 @@ impl Wallet {
                 ext.price_impact_bps,
                 ext.router_address,
             )
+        } else if rail == "cow" && real_rails::cow_api_base(req.source_chain_id).is_some() {
+            let (sell_addr, sell_dec) = self.resolve_token_by_symbol_or_addr(
+                &req.sell_token_symbol,
+                req.sell_token_address.as_deref(),
+            )?;
+            let (buy_addr, buy_dec) = self.resolve_token_by_symbol_or_addr(
+                &req.buy_token_symbol,
+                req.buy_token_address.as_deref(),
+            )?;
+            let sell_units = parse_decimal_to_units(&req.sell_amount_decimal, sell_dec)?;
+            let preview_signer = self
+                .keys
+                .derive_ephemeral_signer(self.next_ephemeral_index)
+                .ok_or_else(|| Failure::internal("cow ephemeral preview"))?;
+            let receiver = req
+                .recipient_address
+                .as_deref()
+                .and_then(hex_address)
+                .unwrap_or_else(|| preview_signer.address());
+            let cow = real_rails::fetch_cow_quote(
+                req.source_chain_id,
+                &circuit_id,
+                preview_signer.address(),
+                receiver,
+                sell_addr,
+                buy_addr,
+                sell_units,
+            )
+            .await?;
+            let buy_units = cow.quote.buy_amount.parse::<u128>().unwrap_or(0);
+            let fee_units = cow.quote.fee_amount.parse::<u128>().unwrap_or(0);
+            (
+                format_units_decimal(buy_units, buy_dec),
+                format_units_decimal(fee_units, sell_dec),
+                10,
+                real_rails::COW_VAULT_RELAYER.to_checksum(None),
+            )
+        } else if rail == "across"
+            && let Some(spoke_pool) = real_rails::across_spoke_pool(req.source_chain_id)
+        {
+            let (sell_addr, sell_dec) = self.resolve_token_by_symbol_or_addr(
+                &req.sell_token_symbol,
+                req.sell_token_address.as_deref(),
+            )?;
+            let (buy_addr, buy_dec) = self.resolve_token_by_symbol_or_addr(
+                &req.buy_token_symbol,
+                req.buy_token_address.as_deref(),
+            )?;
+            let sell_units = parse_decimal_to_units(&req.sell_amount_decimal, sell_dec)?;
+            let across = real_rails::fetch_across_suggested_fees(
+                &circuit_id,
+                req.source_chain_id,
+                req.destination_chain_id,
+                sell_addr,
+                buy_addr,
+                sell_units,
+            )
+            .await?;
+            let relay_fee = across.total_relay_fee.total.parse::<u128>().unwrap_or(0);
+            let output_units = sell_units.saturating_sub(relay_fee);
+            (
+                format_units_decimal(output_units, buy_dec),
+                format_units_decimal(relay_fee, sell_dec),
+                10,
+                spoke_pool.to_checksum(None),
+            )
         } else {
             // Compute conservative quote anchored directly to the live Chainlink rate (0.30% fee).
             let fee_e8 = sell_e8.saturating_mul(30).div_ceil(10_000);
@@ -1327,6 +1550,7 @@ impl Wallet {
                 .network
                 .test_chain()
                 .and_then(|t| t.swap_router)
+                .or_else(|| real_rails::across_spoke_pool(req.source_chain_id))
                 .unwrap_or(chains::COW_VAULT_RELAYER)
                 .to_checksum(None);
             (
@@ -1460,10 +1684,20 @@ impl Wallet {
                 .await?;
             }
             (hash, mode)
+        } else if real_rails::execution_allowed_on_chain(self.network.chain_id()) {
+            self.execute_live_protocol_swap(
+                &quote,
+                sell_token_addr,
+                sell_units,
+                &circuit_id,
+                now_unix,
+                report,
+            )
+            .await?
         } else {
             return Err(Failure::new(
                 Code::Rejected,
-                "Live mainnet private swap execution requires explicit mainnet dry-run enablement.",
+                "Live mainnet private swap execution fails closed unless CLOAK_SHIELDED_MAINNET_EXECUTE=1 is set.",
                 "swap mainnet gate",
             ));
         };
@@ -1525,6 +1759,31 @@ impl Wallet {
             ));
         }
 
+        let destination_deposit_address = if let Some(raw_dest) = req
+            .destination_deposit_address
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let parsed = hex_address(raw_dest).ok_or_else(|| {
+                Failure::new(
+                    Code::InvalidAddress,
+                    "That AI provider destination address is not a valid EIP-55 Ethereum address.",
+                    "ai destination",
+                )
+            })?;
+            if parsed == main_eoa {
+                return Err(Failure::new(
+                    Code::Rejected,
+                    "AI provider destination address cannot equal your main public wallet address.",
+                    "ai destination eoa",
+                ));
+            }
+            Some(parsed.to_checksum(None))
+        } else {
+            None
+        };
+
         // Derive the next monotonic single-use ephemeral HD address strictly disjoint from main EOA
         // and never previously used.
         let mut idx = self.next_ephemeral_index;
@@ -1536,6 +1795,7 @@ impl Wallet {
                 .address();
             let lower = format!("{candidate:#x}");
             if candidate != main_eoa
+                && destination_deposit_address.as_deref().and_then(hex_address) != Some(candidate)
                 && !self
                     .used_ephemeral_addresses
                     .iter()
@@ -1597,12 +1857,21 @@ impl Wallet {
 
         let quote_id = random_id("ai-fund-q")?;
         let circuit_id = random_id("cloak-ai-fund")?;
-        let route_summary = format!(
-            "Shielded {} -> {} -> fresh one-time {} ephemeral address (index #{idx})",
-            req.source_token_symbol.to_uppercase(),
-            rail,
-            dest_symbol
-        );
+        let route_summary = if let Some(ref dest) = destination_deposit_address {
+            format!(
+                "Shielded {} -> {} -> fresh ephemeral #{idx} -> provider deposit {}",
+                req.source_token_symbol.to_uppercase(),
+                rail,
+                dest
+            )
+        } else {
+            format!(
+                "Shielded {} -> {} -> fresh one-time {} ephemeral address (index #{idx})",
+                req.source_token_symbol.to_uppercase(),
+                rail,
+                dest_symbol
+            )
+        };
 
         let mut quote = PrivateAIFundingQuote {
             quote_id: quote_id.clone(),
@@ -1614,6 +1883,7 @@ impl Wallet {
             source_amount_decimal: req.source_amount_decimal.trim().to_owned(),
             destination_token_symbol: dest_symbol.to_owned(),
             fresh_ephemeral_address: fresh_addr.to_checksum(None),
+            destination_deposit_address,
             address_index: idx,
             isolated_tor_circuit_id: circuit_id,
             route_summary,
@@ -1688,38 +1958,33 @@ impl Wallet {
         )?;
         let src_units = parse_decimal_to_units(&quote.source_amount_decimal, src_decimals)?;
 
-        let (tx_hash, mode) = if self.network.is_test() {
+        let (tx_hash, mode, credit_url_opt) = if self.network.is_test() {
             let (hash, mode) = self
                 .execute_testchain_unshield(src_token_addr, src_units, ephemeral, report)
                 .await?;
-            if let Some(ai_url) = self
+            let credit_url = self
                 .network
                 .test_chain()
                 .and_then(|t| t.ai_fund_url.as_deref())
-            {
-                let credit_url = format!("{}/credit", ai_url.trim_end_matches('/'));
-                phase3_swap_ai::post_isolated_settlement_notice(
-                    &credit_url,
-                    &quote.isolated_tor_circuit_id,
-                    &ExternalNotifyPayload {
-                        quote_id: &quote.quote_id,
-                        exact_quote_sha256: &quote.exact_quote_sha256,
-                        tx_hash: &hash,
-                        recipient: &quote.fresh_ephemeral_address,
-                        isolated_tor_circuit_id: &quote.isolated_tor_circuit_id,
-                    },
-                )
+                .map(|ai_url| format!("{}/credit", ai_url.trim_end_matches('/')));
+            (hash, mode, credit_url)
+        } else if real_rails::execution_allowed_on_chain(self.network.chain_id()) {
+            let (hash, mode) = self
+                .execute_testchain_unshield(src_token_addr, src_units, ephemeral, report)
                 .await?;
-            }
-            (hash, mode)
+            (hash, mode, None)
         } else {
             return Err(Failure::new(
                 Code::Rejected,
-                "Live mainnet Private AI funding execution requires explicit mainnet dry-run enablement.",
+                "Live mainnet Private AI funding execution fails closed unless CLOAK_SHIELDED_MAINNET_EXECUTE=1 is set.",
                 "ai mainnet gate",
             ));
         };
 
+        // Persist the funded EphemeralVaultRecord IMMEDIATELY after on-chain unshield
+        // (and BEFORE any external `/credit` settlement notice or Hop-2 forward) so a
+        // mid-flight network/Tor drop can NEVER strand real on-chain funds out of `ephemeral_vaults`.
+        let vault_idx = self.ephemeral_vaults.len();
         self.ephemeral_vaults.push(EphemeralVaultRecord {
             address_index: quote.address_index,
             ephemeral_address: quote.fresh_ephemeral_address.clone(),
@@ -1729,10 +1994,85 @@ impl Wallet {
             funded_amount_decimal: quote.source_amount_decimal.clone(),
             quote_sha256: quote.exact_quote_sha256.clone(),
             funding_tx_hash: tx_hash.clone(),
+            destination_deposit_address: quote.destination_deposit_address.clone(),
+            activation_tx_hash: None,
+            activation_status: Some("funded_ephemeral_only".to_owned()),
             created_at_unix: now_unix,
             status: "funded".to_owned(),
             sweep_tx_hash: None,
         });
+        let _ = self.persist_metadata_if_saved();
+
+        if let Some(credit_url) = credit_url_opt
+            && let Err(err) = phase3_swap_ai::post_isolated_settlement_notice(
+                &credit_url,
+                &quote.isolated_tor_circuit_id,
+                &ExternalNotifyPayload {
+                    quote_id: &quote.quote_id,
+                    exact_quote_sha256: &quote.exact_quote_sha256,
+                    tx_hash: &tx_hash,
+                    recipient: &quote.fresh_ephemeral_address,
+                    isolated_tor_circuit_id: &quote.isolated_tor_circuit_id,
+                },
+            )
+            .await
+        {
+            if let Some(vault) = self.ephemeral_vaults.get_mut(vault_idx) {
+                vault.activation_status = Some("credit_notice_failed".to_owned());
+            }
+            let _ = self.persist_metadata_if_saved();
+            return Err(err);
+        }
+
+        // Hop 2: When a verified provider deposit/escrow address is bound to the quote,
+        // re-derive the single-use ephemeral HD signer in RAM and forward the exact arrived
+        // balance from `ephemeral -> destinationDepositAddress` (verified via `eth_simulateV1`).
+        // Main public EOA stays completely untouched (`nonce == 0`). If Hop 2 is omitted or
+        // cannot obtain gas, funds remain safely in the ephemeral vault sweepable to `0zk`.
+        let (activation_tx_hash, activation_status, vault_status) = if let Some(dest_str) =
+            quote.destination_deposit_address.as_deref()
+            && let Some(dest_addr) = hex_address(dest_str)
+        {
+            match self
+                .execute_ai_hop2_activation(
+                    quote.address_index,
+                    ephemeral,
+                    dest_addr,
+                    src_token_addr,
+                    report,
+                )
+                .await
+            {
+                Ok(act_hash) => (
+                    Some(act_hash),
+                    "activated".to_owned(),
+                    "activated".to_owned(),
+                ),
+                Err(err) => {
+                    eprintln!(
+                        "cloak-wallet: Hop-2 AI activation deferred ({}): funds remain recoverable in ephemeral vault #{}",
+                        err.place, quote.address_index
+                    );
+                    (
+                        None,
+                        "funded_ephemeral_only".to_owned(),
+                        "funded".to_owned(),
+                    )
+                }
+            }
+        } else {
+            (
+                None,
+                "funded_ephemeral_only".to_owned(),
+                "funded".to_owned(),
+            )
+        };
+
+        if let Some(vault) = self.ephemeral_vaults.get_mut(vault_idx) {
+            vault.activation_tx_hash = activation_tx_hash.clone();
+            vault.activation_status = Some(activation_status.clone());
+            vault.status = vault_status;
+        }
         self.activity_history.push(ActivityEntry {
             id: format!("aifund-{now_unix}-{}", self.activity_history.len()),
             kind: "privateAiFund".to_owned(),
@@ -1741,8 +2081,17 @@ impl Wallet {
             fee_decimal: quote.fee_decimal.clone(),
             status: "confirmed".to_owned(),
             timestamp_unix: now_unix,
-            tx_hash: tx_hash.clone(),
-            counterparty_label: format!("{} ({})", quote.target, quote.fresh_ephemeral_address),
+            tx_hash: activation_tx_hash
+                .clone()
+                .unwrap_or_else(|| tx_hash.clone()),
+            counterparty_label: if let Some(ref dest) = quote.destination_deposit_address {
+                format!(
+                    "{} ({} -> {})",
+                    quote.target, quote.fresh_ephemeral_address, dest
+                )
+            } else {
+                format!("{} ({})", quote.target, quote.fresh_ephemeral_address)
+            },
             broadcast_mode: mode,
         });
         let _ = self.refresh(&quiet()).await;
@@ -1751,7 +2100,10 @@ impl Wallet {
             quote_id: quote.quote_id,
             exact_quote_sha256: quote.exact_quote_sha256,
             fresh_ephemeral_address: quote.fresh_ephemeral_address,
+            destination_deposit_address: quote.destination_deposit_address,
             tx_hash,
+            activation_tx_hash,
+            activation_status,
             status: "confirmed".to_owned(),
             submitted_at_unix: now_unix,
         })
@@ -1797,6 +2149,9 @@ impl Wallet {
                 live_usdc_decimal: live_usdc,
                 live_eth_decimal: live_eth,
                 funding_tx_hash: record.funding_tx_hash.clone(),
+                destination_deposit_address: record.destination_deposit_address.clone(),
+                activation_tx_hash: record.activation_tx_hash.clone(),
+                activation_status: record.activation_status.clone(),
                 created_at_unix: record.created_at_unix,
                 status: record.status.clone(),
                 sweep_tx_hash: record.sweep_tx_hash.clone(),
@@ -2095,6 +2450,7 @@ impl Wallet {
                 fee_token: token.to_checksum(None),
                 fee_amount: fee_units.to_string(),
                 max_fee_cap: "250000".to_owned(),
+                fallback_broadcasters: Vec::new(),
             };
             let target_contract = proved
                 .tx_data
@@ -2141,6 +2497,284 @@ impl Wallet {
             hashes.first().map(ToString::to_string).unwrap_or_default(),
             BroadcastMode::SelfEoa,
         ))
+    }
+
+    /// Executes Hop 2 of 1-Click Private AI Funding strictly from the single-use
+    /// ephemeral HD signer (`ephemeral -> destination_deposit_address`), verified via
+    /// `eth_simulateV1` before broadcast so the user's main public EOA stays at `nonce == 0`.
+    async fn execute_ai_hop2_activation(
+        &self,
+        address_index: u32,
+        ephemeral_addr: Address,
+        destination_addr: Address,
+        token_addr: Address,
+        report: &Report,
+    ) -> Result<String, Failure> {
+        let ephemeral_signer = self
+            .keys
+            .derive_ephemeral_signer(address_index)
+            .ok_or_else(|| Failure::internal("hop2 ephemeral hd"))?;
+        if ephemeral_signer.address() != ephemeral_addr {
+            return Err(Failure::internal("hop2 signer mismatch"));
+        }
+        let at = BlockId::latest();
+        let token_bal = self
+            .rpc
+            .read_required(
+                token_addr,
+                Erc20::balanceOfCall {
+                    owner: ephemeral_addr,
+                },
+                at,
+            )
+            .await?;
+        let eth_bal = self.rpc.eth_balance(ephemeral_addr, at).await?;
+
+        let hop2_tx = if !token_bal.is_zero() {
+            // Sponsor gas via neutral local relayer on testchain so main EOA stays nonce == 0.
+            if eth_bal < U256::from(5_000_000_000_000_000u128) {
+                if let Some(ai_url) = self
+                    .network
+                    .test_chain()
+                    .and_then(|t| t.ai_fund_url.as_deref())
+                {
+                    phase3_swap_ai::request_testchain_sweep_sponsor(
+                        ai_url,
+                        &ephemeral_addr.to_checksum(None),
+                    )
+                    .await?;
+                } else {
+                    return Err(Failure::new(
+                        Code::InsufficientFunds,
+                        "Ephemeral hop address needs ETH gas for Hop 2 activation.",
+                        "hop2 gas",
+                    ));
+                }
+            }
+            real_rails::build_ai_rail_activation_tx(
+                ephemeral_addr,
+                destination_addr,
+                Some(token_addr),
+                token_bal,
+            )
+        } else if eth_bal > U256::from(2_000_000_000_000_000u128) {
+            let send_eth = eth_bal.saturating_sub(U256::from(2_000_000_000_000_000u128));
+            real_rails::build_ai_rail_activation_tx(
+                ephemeral_addr,
+                destination_addr,
+                None,
+                send_eth,
+            )
+        } else {
+            return Err(Failure::new(
+                Code::InsufficientFunds,
+                "No arrived balance found on ephemeral hop address.",
+                "hop2 empty",
+            ));
+        };
+
+        let gas_used = chain::simulate(self.rpc.primary(), vec![hop2_tx.clone()]).await?;
+        let (max_fee, priority_fee) = chain::fees(self.rpc.primary()).await?;
+        let limit = gas_used[0].saturating_add(gas_used[0] / 4).max(21_000);
+        let priced = hop2_tx
+            .with_gas_limit(limit)
+            .with_max_fee_per_gas(max_fee)
+            .with_max_priority_fee_per_gas(priority_fee);
+        let hashes = self.submit(&ephemeral_signer, vec![priced], report).await?;
+        Ok(hashes.last().map(ToString::to_string).unwrap_or_default())
+    }
+
+    /// Executes a verified live protocol swap on Sepolia (`11155111`) or explicitly opted-in
+    /// mainnet (`CLOAK_SHIELDED_MAINNET_EXECUTE=1`) using canonical CoW GPv2 EIP-712 signing
+    /// or Across v3 `SpokePool.depositV3` from a fresh single-use ephemeral HD signer (always
+    /// recorded in `ephemeral_vaults` so any unfulfilled balance can be swept back to `0zk`).
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_live_protocol_swap(
+        &mut self,
+        quote: &PrivateSwapQuote,
+        sell_token_addr: Address,
+        sell_units: u128,
+        circuit_id: &str,
+        now_unix: i64,
+        report: &Report,
+    ) -> Result<(String, BroadcastMode), Failure> {
+        let main_eoa = self.sender()?.address();
+        let mut idx = self.next_ephemeral_index;
+        let ephemeral_signer = loop {
+            let candidate = self
+                .keys
+                .derive_ephemeral_signer(idx)
+                .ok_or_else(|| Failure::internal("swap ephemeral hd"))?;
+            let lower = format!("{:#x}", candidate.address());
+            if candidate.address() != main_eoa
+                && !self
+                    .used_ephemeral_addresses
+                    .iter()
+                    .any(|u| u.eq_ignore_ascii_case(&lower))
+            {
+                break candidate;
+            }
+            idx = idx
+                .checked_add(1)
+                .ok_or_else(|| Failure::internal("swap ephemeral overflow"))?;
+        };
+        let ephemeral_addr = ephemeral_signer.address();
+        self.used_ephemeral_addresses
+            .push(format!("{ephemeral_addr:#x}"));
+        self.next_ephemeral_index = self.next_ephemeral_index.max(idx.saturating_add(1));
+
+        // Hop 1: Unshield sell token from RAILGUN 0zk -> single-use ephemeral order signer.
+        let (unshield_hash, mode) = self
+            .execute_testchain_unshield(sell_token_addr, sell_units, ephemeral_addr, report)
+            .await?;
+
+        self.ephemeral_vaults.push(EphemeralVaultRecord {
+            address_index: idx,
+            ephemeral_address: ephemeral_addr.to_checksum(None),
+            target: format!("swap:{}", quote.rail),
+            destination_chain_id: quote.destination_chain_id,
+            token_symbol: quote.sell_token_symbol.clone(),
+            funded_amount_decimal: quote.sell_amount_decimal.clone(),
+            quote_sha256: quote.exact_quote_sha256.clone(),
+            funding_tx_hash: unshield_hash.clone(),
+            destination_deposit_address: quote.recipient_address.clone(),
+            activation_tx_hash: None,
+            activation_status: Some("funded_ephemeral_only".to_owned()),
+            created_at_unix: now_unix,
+            status: "funded".to_owned(),
+            sweep_tx_hash: None,
+        });
+        self.persist_metadata_if_saved()?;
+
+        let (buy_token_addr, buy_decimals) = self.resolve_token_by_symbol_or_addr(
+            &quote.buy_token_symbol,
+            quote.buy_token_address.as_deref(),
+        )?;
+        let min_buy_units = parse_decimal_to_units(&quote.min_buy_amount_decimal, buy_decimals)?;
+        let receiver = quote
+            .recipient_address
+            .as_deref()
+            .and_then(hex_address)
+            .unwrap_or(ephemeral_addr);
+
+        // Read actual arrived ERC-20 balance after RAILGUN unshield fee.
+        let arrived_sell = self
+            .rpc
+            .read_required(
+                sell_token_addr,
+                Erc20::balanceOfCall {
+                    owner: ephemeral_addr,
+                },
+                BlockId::latest(),
+            )
+            .await?;
+        let arrived_u128: u128 = arrived_sell.try_into().unwrap_or(0);
+        if arrived_u128 == 0 {
+            return Err(Failure::new(
+                Code::Rejected,
+                "No arrived balance on ephemeral swap signer.",
+                "swap arrived zero",
+            ));
+        }
+
+        if quote.rail == "cow" {
+            // Approve CoW GPv2 VaultRelayer from ephemeral signer, simulate via eth_simulateV1, then sign & submit EIP-712 order.
+            let approve_tx =
+                chain::approve(sell_token_addr, real_rails::COW_VAULT_RELAYER, arrived_u128)
+                    .from(ephemeral_addr);
+            let gas_used = chain::simulate(self.rpc.primary(), vec![approve_tx.clone()]).await?;
+            let (max_fee, priority_fee) = chain::fees(self.rpc.primary()).await?;
+            let priced = approve_tx
+                .with_gas_limit(gas_used[0].saturating_add(gas_used[0] / 4).max(46_000))
+                .with_max_fee_per_gas(max_fee)
+                .with_max_priority_fee_per_gas(priority_fee);
+            let _ = self.submit(&ephemeral_signer, vec![priced], report).await?;
+
+            let order = real_rails::Order {
+                sellToken: sell_token_addr,
+                buyToken: buy_token_addr,
+                receiver,
+                sellAmount: U256::from(arrived_u128),
+                buyAmount: U256::from(min_buy_units),
+                validTo: u32::try_from(quote.expires_at_unix.max(now_unix + 300))
+                    .unwrap_or(u32::MAX),
+                appData: real_rails::cloak_cow_app_data_hash(),
+                feeAmount: U256::ZERO,
+                kind: "sell".to_owned(),
+                partiallyFillable: false,
+                sellTokenBalance: "erc20".to_owned(),
+                buyTokenBalance: "erc20".to_owned(),
+            };
+            let signed =
+                real_rails::sign_cow_order(self.network.chain_id(), &order, &ephemeral_signer)?;
+            let order_uid =
+                real_rails::submit_cow_order(self.network.chain_id(), circuit_id, &order, &signed)
+                    .await?;
+            if let Some(rec) = self
+                .ephemeral_vaults
+                .iter_mut()
+                .find(|v| v.address_index == idx)
+            {
+                rec.activation_tx_hash = Some(order_uid.clone());
+                rec.activation_status = Some("activated".to_owned());
+                rec.status = "activated".to_owned();
+            }
+            return Ok((order_uid, mode));
+        }
+
+        if quote.rail == "across"
+            && let Some(spoke_pool) = real_rails::across_spoke_pool(self.network.chain_id())
+        {
+            let params = real_rails::AcrossDepositV3Params {
+                depositor: ephemeral_addr,
+                recipient: receiver,
+                input_token: sell_token_addr,
+                output_token: buy_token_addr,
+                input_amount: U256::from(arrived_u128),
+                output_amount: U256::from(min_buy_units),
+                destination_chain_id: quote.destination_chain_id,
+                exclusive_relayer: Address::ZERO,
+                quote_timestamp: u32::try_from(now_unix).unwrap_or(0),
+                fill_deadline: u32::try_from(now_unix.saturating_add(21_600)).unwrap_or(u32::MAX),
+                exclusivity_deadline: 0,
+                message: alloy::primitives::Bytes::new(),
+            };
+            let approve_tx =
+                chain::approve(sell_token_addr, spoke_pool, arrived_u128).from(ephemeral_addr);
+            let deposit_tx = TransactionRequest::default()
+                .from(ephemeral_addr)
+                .to(spoke_pool)
+                .input(real_rails::encode_across_deposit_v3(&params).into());
+            let raw_txs = vec![approve_tx, deposit_tx];
+            let gas_used = chain::simulate(self.rpc.primary(), raw_txs.clone()).await?;
+            let (max_fee, priority_fee) = chain::fees(self.rpc.primary()).await?;
+            let priced_txs: Vec<TransactionRequest> = raw_txs
+                .into_iter()
+                .zip(gas_used)
+                .map(|(tx, used)| {
+                    tx.with_gas_limit(used.saturating_add(used / 4).max(46_000))
+                        .with_max_fee_per_gas(max_fee)
+                        .with_max_priority_fee_per_gas(priority_fee)
+                })
+                .collect();
+            let hashes = self.submit(&ephemeral_signer, priced_txs, report).await?;
+            let bridge_hash = hashes
+                .last()
+                .map(ToString::to_string)
+                .unwrap_or(unshield_hash);
+            if let Some(rec) = self
+                .ephemeral_vaults
+                .iter_mut()
+                .find(|v| v.address_index == idx)
+            {
+                rec.activation_tx_hash = Some(bridge_hash.clone());
+                rec.activation_status = Some("activated".to_owned());
+                rec.status = "activated".to_owned();
+            }
+            return Ok((bridge_hash, mode));
+        }
+
+        Ok((unshield_hash, mode))
     }
 
     async fn sync_to(&mut self, target: u64, report: &Report) -> Result<(), Failure> {

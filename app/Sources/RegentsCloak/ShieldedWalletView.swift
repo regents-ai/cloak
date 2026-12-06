@@ -19,7 +19,7 @@ struct ShieldedWalletView: View {
         // shown phrase outlives a closing of the window.
         WalletScreens(wallet: .shared)
             .id(ShieldedWallet.shared.visit)
-            .frame(minWidth: 580, minHeight: 580)
+            .frame(minWidth: 620, idealWidth: 660, minHeight: 620, idealHeight: 700)
         #else
         EmptyView()
         #endif
@@ -31,6 +31,7 @@ private struct WalletScreens: View {
     let wallet: ShieldedWallet
     @State private var creating = false
     @State private var adding = false
+    @State private var connectingHardware = false
 
     var body: some View {
         switch wallet.phase {
@@ -60,6 +61,7 @@ private struct WalletScreens: View {
                             Button("Create wallet") { creating = true }
                                 .buttonStyle(.borderedProminent)
                             Button("Add existing") { adding = true }
+                            Button("USB Hardware…") { connectingHardware = true }
                         }
                         .controlSize(.large)
                     }
@@ -69,6 +71,7 @@ private struct WalletScreens: View {
             }
             .formStyle(.grouped)
             .sheet(isPresented: $adding) { AddWallet(wallet: wallet) }
+            .sheet(isPresented: $connectingHardware) { ShieldedWalletHardwareSheet(wallet: wallet) }
         case .needsTestChain:
             Form {
                 NetworkSection(wallet: wallet)
@@ -125,7 +128,15 @@ private struct NetworkSection: View {
                 HStack(spacing: 8) {
                     Text("Network")
                     if wallet.network == .testChain { ShieldedWalletPill.testFunds }
-                    TorPosturePill(posture: wallet.torPosture)
+                    if case .noWallet = wallet.phase {
+                        if !wallet.online {
+                            TorPosturePill(posture: .offline)
+                        } else if wallet.allowDirectWithoutTor {
+                            TorPosturePill(posture: .directClearnet)
+                        }
+                    } else {
+                        TorPosturePill(posture: wallet.torPosture)
+                    }
                 }
             }
         }
@@ -225,7 +236,10 @@ private struct WalletForm: View {
                             securityProfile: wallet.securityProfile,
                             ledger: wallet.phase3Ledger,
                             knownPublicEOAs: knownPublicEOAs,
-                            sourceChainId: wallet.network.shieldedChainId
+                            sourceChainId: wallet.network.shieldedChainId,
+                            suggestedDestination: { target in
+                                await wallet.suggestedAIDestinationAddress(for: target)
+                            }
                         )
                         Divider()
                         HStack(spacing: 10) {
@@ -482,7 +496,7 @@ private struct PrivacyAndNodesSection: View {
     private func poiLabel(for posture: String) -> String {
         switch posture {
         case "local-merkle-poi": "Local Merkle POI"
-        case "test-chain-no-poi": "Test chain (no POI)"
+        case "test-chain-no-poi", "disabled-testchain": "Test chain (no POI)"
         default: posture
         }
     }
@@ -494,6 +508,7 @@ private struct PrivacyNodesSheet: View {
     @State private var rpcsText = ""
     @State private var broadcasterURL = ""
     @State private var broadcasterAddress = ""
+    @State private var fallbackBroadcastersText = ""
     @State private var contract7702 = ""
     @State private var builderRPC = ""
 
@@ -501,6 +516,7 @@ private struct PrivacyNodesSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Privacy & Node Endpoints")
                 .font(.title2.weight(.semibold))
+                .padding(.horizontal, 20)
             Form {
                 Section {
                     TextEditor(text: $rpcsText)
@@ -516,10 +532,18 @@ private struct PrivacyNodesSheet: View {
                 Section {
                     TextField("Broadcaster HTTPS URL", text: $broadcasterURL, prompt: Text("https://…"))
                     TextField("Broadcaster 0zk address", text: $broadcasterAddress, prompt: Text("0zk…"))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Fallback broadcasters (optional · https://url | 0zk… per line)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextEditor(text: $fallbackBroadcastersText)
+                            .font(.system(.caption, design: .monospaced))
+                            .frame(height: 60)
+                    }
                 } header: {
-                    Text("Pinned Public Broadcaster")
+                    Text("Pinned Public Broadcaster & Failover")
                 } footer: {
-                    Text("Only the exact broadcaster URL you pin is allowlisted in the Tor tunnel. Fees are verified on-chain via Chainlink before signing.")
+                    Text("Only the primary and fallback broadcaster URLs you pin are allowlisted in the Tor tunnel. On network failure, Cloak checks on-chain nullifiers before automatically failing over with shared-nullifier mutual exclusion.")
                 }
 
                 Section {
@@ -540,6 +564,7 @@ private struct PrivacyNodesSheet: View {
                         wallet.configuredBroadcasterURL = broadcasterURL.trimmingCharacters(in: .whitespacesAndNewlines)
                         wallet.configuredBroadcasterAddress = broadcasterAddress.trimmingCharacters(in: .whitespacesAndNewlines)
                     }
+                    wallet.configuredFallbackBroadcastersText = fallbackBroadcastersText
                     wallet.configured7702Contract = contract7702.trimmingCharacters(in: .whitespacesAndNewlines)
                     wallet.configured7702BuilderRPC = builderRPC.trimmingCharacters(in: .whitespacesAndNewlines)
                     dismiss()
@@ -550,11 +575,12 @@ private struct PrivacyNodesSheet: View {
             .padding(.bottom, 16)
         }
         .padding(.top, 20)
-        .frame(width: 500, height: 500)
+        .frame(minWidth: 520, minHeight: 560)
         .onAppear {
             rpcsText = wallet.customRPCsText
             broadcasterURL = wallet.configuredBroadcasterURL
             broadcasterAddress = wallet.configuredBroadcasterAddress
+            fallbackBroadcastersText = wallet.configuredFallbackBroadcastersText
             contract7702 = wallet.configured7702Contract
             builderRPC = wallet.configured7702BuilderRPC
         }
@@ -683,6 +709,10 @@ private struct ShieldedVaultHeroCard: View {
                 )
                 if !wallet.configuredBroadcasterURL.isEmpty {
                     ShieldedWalletPill(words: "0-ETH Gasless", color: .green)
+                }
+                if let hw = wallet.custodyMetadata {
+                    ShieldedWalletPill(words: hw.badgeLabel, color: .blue)
+                        .tip(ShieldedHardwareDisclosure.summary)
                 }
                 Spacer()
             }
