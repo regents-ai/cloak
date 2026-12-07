@@ -754,13 +754,28 @@ pub fn formal_verification_catalog() -> FormalVerificationCatalog {
             name: "RegentsAccountLink.tla",
             engine: "Everystate TLA+ (safety + liveness)",
             scope: "Shared core",
-            mapped_code: "core/crates/cloak-core/src/regents_account.rs · docs/regents-account-privy-spec.md",
+            mapped_code: "core/crates/cloak-core/src/regents_account.rs · app/Sources/CloakChat/RegentsAccount.swift · windows/src-tauri/src/regents_account.rs",
             invariants: &[
                 "NoNetworkInRestrictedProfiles",
                 "NoReplayOrExpiredApproval",
                 "DisconnectClearsLocalToken",
                 "StrictCustodyIsolation",
                 "PendingChallengeEventuallyResolves",
+            ],
+        },
+        FormalSpecItem {
+            id: "PqFramesAccountLifecycle",
+            name: "PqFramesAccountLifecycle.tla",
+            engine: "Everystate TLA+ (safety + liveness · experimental dev-only)",
+            scope: "Shared engine",
+            mapped_code: "wallet/engine/src/{pq_frames,lean_sphincs,frames_account}.rs · ShieldedWalletPqFrames.swift",
+            invariants: &[
+                "NoSigningWithMismatchedProfileOrVersion",
+                "FullIntentApprovalCoversAllFrames",
+                "NoFalseSuccessOnPartialFrameRevert",
+                "NoDoubleSubmitOrSilentIntentMutation",
+                "NoClearnetBrokerBypass",
+                "PendingFramesOpEventuallyReconciles",
             ],
         },
     ];
@@ -794,7 +809,7 @@ pub fn formal_verification_catalog() -> FormalVerificationCatalog {
 
     FormalVerificationCatalog {
         tla_model_count: state_machines.len(),
-        tla_config_count: 77,
+        tla_config_count: 83,
         z3_evaluated_count: 6,
         z3_unsupported_count: 0,
         z3_summary_note: "6 OpenShell Z3 checks pass in repo CI with zero unsupported outcomes: 4 against cloak-guest-boundary.yaml (valid candidate + network/L4/root rejections) and 2 read-only filesystem write-denial checks against cloak-guest-readonly-boundary.yaml (/opt/cloak/wrapper and /var/lib/cloak-pay). Writable /workspace + /tmp isolation with symlink canonicalization is modeled in GuestFilesystemIsolation.tla.",
@@ -1035,9 +1050,9 @@ mod tests {
     #[test]
     fn formal_verification_catalog_matches_repo_suite() {
         let catalog = formal_verification_catalog();
-        assert_eq!(catalog.tla_model_count, 17);
-        assert_eq!(catalog.state_machines.len(), 17);
-        assert_eq!(catalog.tla_config_count, 77);
+        assert_eq!(catalog.tla_model_count, 18);
+        assert_eq!(catalog.state_machines.len(), 18);
+        assert_eq!(catalog.tla_config_count, 83);
         assert_eq!(catalog.z3_evaluated_count, 6);
         assert_eq!(catalog.z3_unsupported_count, 0);
         assert_eq!(catalog.containment_policies.len(), 2);
@@ -1046,6 +1061,7 @@ mod tests {
             "ShieldedWalletHardwareCustody",
             "PrivacyPoolsV2Lifecycle",
             "RegentsAccountLink",
+            "PqFramesAccountLifecycle",
         ] {
             assert!(
                 catalog.state_machines.iter().any(|item| item.id == expected),

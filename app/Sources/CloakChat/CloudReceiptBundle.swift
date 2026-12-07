@@ -331,7 +331,7 @@ public enum FormalVerificationCatalog {
         public let invariants: [String]
     }
 
-    public static let tlaConfigCount = 77
+    public static let tlaConfigCount = 83
     public static let z3EvaluatedCount = 6
     public static let z3UnsupportedCount = 0
 
@@ -540,6 +540,20 @@ public enum FormalVerificationCatalog {
                 "DisconnectClearsLocalToken",
                 "StrictCustodyIsolation",
                 "PendingChallengeEventuallyResolves",
+            ]
+        ),
+        SpecItem(
+            id: "PqFramesAccountLifecycle",
+            name: "PqFramesAccountLifecycle.tla",
+            engine: "Everystate TLA+ (safety + liveness · experimental dev-only)",
+            mappedCode: "wallet/engine/src/{pq_frames,lean_sphincs,frames_account}.rs · ShieldedWalletPqFrames.swift",
+            invariants: [
+                "NoSigningWithMismatchedProfileOrVersion",
+                "FullIntentApprovalCoversAllFrames",
+                "NoFalseSuccessOnPartialFrameRevert",
+                "NoDoubleSubmitOrSilentIntentMutation",
+                "NoClearnetBrokerBypass",
+                "PendingFramesOpEventuallyReconciles",
             ]
         ),
     ]

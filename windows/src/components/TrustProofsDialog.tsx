@@ -24,6 +24,7 @@ import {
   type ExpiryTrust,
   type HardwareTrust,
   type ProofFreshness,
+  type RegentsAccountStatusDto,
   type ReleaseTrust,
   type SignatureStatus,
   type TrustProofsSnapshotDto,
@@ -58,7 +59,7 @@ const SIGNATURE_PILL: Record<SignatureStatus, { label: string; tone: Tone }> = {
 
 const HELPER_MISSING = "The part of Cloak that checks NEAR is missing. Reinstall Cloak.";
 
-/** The checks in Cloak's repository `formal/` suite (17 Everystate TLA+ models / 77 configs + 6 OpenShell Z3 checks). */
+/** The checks in Cloak's repository `formal/` suite (18 Everystate TLA+ models / 83 configs + 6 OpenShell Z3 checks). */
 const FORMAL_CHECKS: {
   title: string;
   spec: string;
@@ -182,6 +183,13 @@ const FORMAL_CHECKS: {
     covers:
       "Zero Regents/Privy network calls outside All modes, single-use expiring QR/PKCE challenges, immediate offline local token wipe on disconnect, and strict custody isolation from Shielded Wallet, zkAPI, and Library keys.",
     scope: "Shared core",
+  },
+  {
+    title: "PQ account signing (experimental)",
+    spec: "PqFramesAccountLifecycle.tla",
+    covers:
+      "Dev-only experimental post-quantum account signing (software LeanSPHINCS keys on Daisugi profile only; does not claim PQ pool privacy or hardware PQ signing): blocks unactivated chains/versions, requires full multi-frame intent approval, reconciles partial frame reverts honestly, prevents duplicate nonce submits, and enforces Tor-only broker RPC.",
+    scope: "Shared engine",
   },
   {
     title: "VM boundary (Z3)",
@@ -507,21 +515,50 @@ function ReleaseCard({ release, onAnnounce }: { release: ReleaseTrust; onAnnounc
   );
 }
 
-function FormalCard() {
+function FormalCard({
+  regentsAccount,
+  disconnectingAccount,
+  onDisconnectAccount,
+}: {
+  regentsAccount: RegentsAccountStatusDto | null;
+  disconnectingAccount: boolean;
+  onDisconnectAccount: () => void;
+}) {
   const [showChecks, setShowChecks] = useState(false);
 
   return (
     <section className="cloak-card space-y-2.5 p-4">
       <CardHeader icon={<FunctionSquare aria-hidden="true" className="h-3.5 w-3.5" />} title="Formal Checks" />
       <div className="flex flex-wrap items-center gap-2">
-        <StatusPill tone="neutral">17 models (77 configs)</StatusPill>
+        <StatusPill tone="neutral">18 models (83 configs)</StatusPill>
         <StatusPill tone="green">6 VM checks · 0 undecided</StatusPill>
       </div>
       <KvRow label="Account">
-        <StatusPill tone="neutral">Not linked</StatusPill>
-        <span className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-          Cloak needs no Regents account.
-        </span>
+        {regentsAccount?.connected ? (
+          <>
+            <StatusPill tone={regentsAccount.suspendedByProfile ? "amber" : "green"}>
+              {regentsAccount.suspendedByProfile ? "Paused" : "Linked"}
+            </StatusPill>
+            <span className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              {regentsAccount.suspendedByProfile
+                ? "Regents account linked (paused outside All modes)"
+                : "Regents account linked (All modes only)"}
+            </span>
+            <ActionButton
+              busy={disconnectingAccount}
+              label="Disconnect"
+              busyLabel="Disconnecting…"
+              onClick={onDisconnectAccount}
+            />
+          </>
+        ) : (
+          <>
+            <StatusPill tone="neutral">Not linked</StatusPill>
+            <span className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              Cloak needs no Regents account.
+            </span>
+          </>
+        )}
       </KvRow>
       <Muted>
         Everystate TLA+ and OpenShell Z3 checks run in the repository&apos;s formal/ suite at build and review
@@ -851,6 +888,8 @@ export default function TrustProofsDialog({
   onAnnounce?: (msg: string) => void;
 }) {
   const [snapshot, setSnapshot] = useState<TrustProofsSnapshotDto | null>(null);
+  const [regentsAccount, setRegentsAccount] = useState<RegentsAccountStatusDto | null>(null);
+  const [disconnectingAccount, setDisconnectingAccount] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const [startingTor, setStartingTor] = useState(false);
@@ -864,14 +903,33 @@ export default function TrustProofsDialog({
 
   const refresh = useCallback(async () => {
     try {
-      const next = await cloakIpc.getTrustProofsSnapshot();
+      const [next, account] = await Promise.all([
+        cloakIpc.getTrustProofsSnapshot(),
+        cloakIpc.getRegentsAccountState().catch(() => null),
+      ]);
       if (!mounted.current) return;
       setSnapshot(next);
+      setRegentsAccount(account);
       setLoadError(null);
     } catch (err) {
       if (mounted.current) setLoadError(message(err));
     }
   }, []);
+
+  const handleDisconnectAccount = async () => {
+    setDisconnectingAccount(true);
+    try {
+      const next = await cloakIpc.disconnectRegentsAccount();
+      if (mounted.current) {
+        setRegentsAccount(next);
+        onAnnounce?.("Disconnected Regents account");
+      }
+    } catch {
+      await refresh();
+    } finally {
+      if (mounted.current) setDisconnectingAccount(false);
+    }
+  };
 
   useEffect(() => {
     mounted.current = true;
@@ -982,7 +1040,11 @@ export default function TrustProofsDialog({
             onStartTor={() => void handleStartTor()}
           />
           <ReleaseCard release={snapshot.release} onAnnounce={onAnnounce} />
-          <FormalCard />
+          <FormalCard
+            regentsAccount={regentsAccount}
+            disconnectingAccount={disconnectingAccount}
+            onDisconnectAccount={() => void handleDisconnectAccount()}
+          />
           <ExpiryCard
             expiry={snapshot.expiry}
             care={snapshot.expiryCare}

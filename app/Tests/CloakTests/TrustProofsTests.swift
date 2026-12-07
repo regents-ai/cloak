@@ -152,8 +152,8 @@ struct TrustProofsTests {
     }
 
     @Test func formalCatalogReflectsRealRepoSpecsAndZ3Coverage() {
-        #expect(FormalVerificationCatalog.stateMachines.count == 17)
-        #expect(FormalVerificationCatalog.tlaConfigCount == 77)
+        #expect(FormalVerificationCatalog.stateMachines.count == 18)
+        #expect(FormalVerificationCatalog.tlaConfigCount == 83)
         #expect(FormalVerificationCatalog.z3EvaluatedCount == 6)
         #expect(FormalVerificationCatalog.z3UnsupportedCount == 0)
         #expect(FormalVerificationCatalog.stateMachines.contains { $0.id == "GuestFilesystemIsolation" })
@@ -166,6 +166,7 @@ struct TrustProofsTests {
         #expect(FormalVerificationCatalog.stateMachines.contains { $0.id == "ShieldedWalletHardwareCustody" })
         #expect(FormalVerificationCatalog.stateMachines.contains { $0.id == "PrivacyPoolsV2Lifecycle" })
         #expect(FormalVerificationCatalog.stateMachines.contains { $0.id == "RegentsAccountLink" })
+        #expect(FormalVerificationCatalog.stateMachines.contains { $0.id == "PqFramesAccountLifecycle" })
         #expect(FormalVerificationCatalog.stateMachines.contains { $0.id == "SurplusPaymentAndPrivacy" })
         #expect(FormalVerificationCatalog.stateMachines.contains { $0.id == "KeychainKeySafety" })
         #expect(FormalVerificationCatalog.containmentPolicies.count == 2)

@@ -257,7 +257,7 @@ async function verifyTrustProofsAndCli({ page, cloak, proofDir, record }) {
   await dialog.getByRole("heading", { name: "Trust & Proofs", exact: true }).waitFor();
   await dialog.getByText("Checking…", { exact: true }).waitFor({ state: "detached", timeout: 30000 });
   const text = await dialog.innerText();
-  assert.match(text, /17 models \(77 configs\)/, "Trust & Proofs formal model count did not match main");
+  assert.match(text, /18 models \(83 configs\)/, "Trust & Proofs formal model count did not match main");
   assert.match(text, /6 VM checks · 0 undecided/, "Trust & Proofs Z3 count did not match main");
   assert.match(text, /needs no Regents account/i, "Trust & Proofs missing honest accountless posture");
   assert.match(text, /(Signed|Unsigned|Altered|Untrusted|Unchecked)/, "Trust & Proofs Release card missing Windows signature status");
@@ -274,14 +274,14 @@ async function verifyTrustProofsAndCli({ page, cloak, proofDir, record }) {
   await page().screenshot({ path: path.join(proofDir, "trust-proofs.png") });
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
   await dialog.waitFor({ state: "detached" });
-  record("Trust & Proofs ran Windows PowerShell signature/alert checks and reported 17 formal models and 6 decisive VM checks");
+  record("Trust & Proofs ran Windows PowerShell signature/alert checks and reported 18 formal models and 6 decisive VM checks");
 
   const trustStatus = JSON.parse((await runProcess(cloak, ["trust", "status", "--json"])).stdout);
   assert.match(trustStatus.executableSha256 || "", /^[0-9a-f]{64}$/, "cloak trust status missing 64-hex binary SHA-256");
   assert.equal(trustStatus.regentsAccountConnected, false);
   assert.match(trustStatus.regentsAccountSummary || "", /needs no Regents account/i);
-  assert.equal(trustStatus.formalVerification.tlaModelCount, 17);
-  assert.equal(trustStatus.formalVerification.tlaConfigCount, 77);
+  assert.equal(trustStatus.formalVerification.tlaModelCount, 18);
+  assert.equal(trustStatus.formalVerification.tlaConfigCount, 83);
   assert.equal(trustStatus.formalVerification.z3EvaluatedCount, 6);
   assert.equal(trustStatus.formalVerification.z3UnsupportedCount, 0);
 
