@@ -31,8 +31,10 @@ pub mod cloud_usage;
 pub mod control;
 pub mod credentials;
 pub mod diagnostics;
+pub mod encrypted_kv_cache;
 pub mod firewall;
 pub mod firewall_demo;
+pub mod gguf;
 pub mod hyperv_guest;
 #[cfg(windows)]
 mod hyperv_boot_files;
@@ -85,9 +87,14 @@ pub use credentials::{
     derive_eip55_address, generate_secp256k1_evm_keypair, keccak256, to_eip55_checksum,
 };
 pub use diagnostics::{redact_and_truncate_line, redact_diagnostic_text};
+pub use encrypted_kv_cache::{
+    DEFAULT_KV_CACHE_MAX_BYTES, EncryptedKvCache, EncryptedKvCacheStatus, KvCacheError,
+    KvCacheKeyMode,
+};
 pub use firewall::{
     FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallSettingsSnapshot,
 };
+pub use gguf::{GgufError, GgufMetadata, parse_gguf_header_path, parse_gguf_header_reader};
 pub use hyperv_guest::{
     AF_HYPERV, ALLOWLISTED_VSOCK_PORTS, FIRECRACKER_IDLE_RECLAIM_MIB, GUEST_MEMORY_MAX_MIB,
     GUEST_MEMORY_MIB, GUEST_MEMORY_MIN_MIB, HV_GUID_VSOCK_SUFFIX, HV_PROTOCOL_RAW, HyperVError,
@@ -108,24 +115,31 @@ pub use linux_sandbox::{
 };
 pub use mcp_firewall::{
     MCPAuditEntry, MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy,
+    McpSemanticRisk, evaluate_mcp_semantic_risk,
 };
 pub use memory_governor::{
     AcquireHeavyPlan, AuxiliaryRuntimeKind, DEFAULT_AUXILIARY_IDLE_TIMEOUT,
-    DEFAULT_HEAVY_IDLE_TIMEOUT, DEFAULT_SIDECAR_PROVER_IDLE_TIMEOUT,
-    DEFAULT_WEBVIEW_HIBERNATE_DELAY, HeavyModelKind, MemoryGovernor, MemoryGovernorSnapshot,
-    MemoryPressureLevel, classify_linux_cgroup_events, classify_linux_meminfo, classify_linux_psi,
-    max_memory_pressure, probe_linux_memory_pressure,
+    DEFAULT_DECISION_IDLE_TIMEOUT, DEFAULT_HEAVY_IDLE_TIMEOUT,
+    DEFAULT_SIDECAR_PROVER_IDLE_TIMEOUT, DEFAULT_WEBVIEW_HIBERNATE_DELAY, HeavyModelKind,
+    LoadedHeavySlotInfo, MemoryGovernor, MemoryGovernorSnapshot, MemoryPressureLevel,
+    autofit_context_tokens, classify_linux_cgroup_events, classify_linux_meminfo,
+    classify_linux_psi, max_memory_pressure, moe_offload_override_arg, probe_linux_memory_pressure,
 };
 pub use models::{
-    AdapterSpec, AdapterStatus, CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL, GpuBackend,
-    InstalledModelStatus, ModelDownloadProgress, ModelError, ModelFileSpec, ModelRole,
-    RewordingModelSpec, RewordingModelStatus, RewordingTier, default_cpu_backend, default_models_dir,
-    delete_model_files, detect_gpu_backend, detect_linux_gpu_from_paths, detect_linux_vram_bytes,
-    detect_linux_vram_bytes_in, detect_system_memory_gib, download_files, download_model_files,
-    download_model_files_from_base, find_curated_model, inspect_adapter_on_disk,
-    inspect_model_on_disk, inspect_rewording_model, is_safe_model_id, load_curated_catalog,
-    parse_curated_catalog_json, rewording_model, rewording_model_for_tier, scan_installed_models, verify_adapter,
-    verify_rewording_model,
+    AdapterSpec, AdapterStatus, CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL, DeleteModelOutcome,
+    DrafterSpec, GpuBackend, InstalledModelStatus, ModelDownloadProgress, ModelError,
+    ModelFileSpec, ModelRole, ModelUpdateInfo, PARALLEL_DOWNLOAD_STREAMS,
+    PARALLEL_DOWNLOAD_THRESHOLD_BYTES, RewordingModelSpec, RewordingModelStatus, RewordingTier,
+    UserModelOverride, UserModelOverridesReport, UserOverrideDiagnostic, check_model_updates,
+    default_cpu_backend, default_models_dir, default_user_overrides_path, delete_model_files,
+    delete_model_preserving_shared_sidecars, detect_gpu_backend, detect_linux_gpu_from_paths,
+    detect_linux_vram_bytes, detect_linux_vram_bytes_in, detect_system_memory_gib, download_files,
+    download_files_with_cancel, download_model_files, download_model_files_from_base,
+    find_curated_model, inspect_adapter_on_disk, inspect_model_on_disk, inspect_rewording_model,
+    is_safe_model_id, load_curated_catalog, load_user_model_overrides, local_weight_search_roots,
+    parse_curated_catalog_json, parse_user_model_overrides_toml, recommended_for_hardware,
+    reuse_cached_model_file, rewording_model, rewording_model_for_tier, scan_installed_models,
+    verify_adapter, verify_rewording_model,
 };
 pub use neural_pii::{
     DEVELOPER_ALLOW_LIST, NeuralDetectionError, NeuralPiiManager, NeuralPiiStatus,
@@ -141,7 +155,8 @@ pub use projects::{
 };
 pub use rag::{
     LocalFolderRagIndex, MarkdownNoteMetadata, RagCitation, RagError, RagFolderSummary, RagHit,
-    RagIndexSize, RagWatcher, extract_safe_query_terms, is_allowed_rag_file,
+    RagIndexSize, RagWatcher, cosine_similarity_i8, extract_safe_query_terms, is_allowed_rag_file,
+    quantize_f32_to_i8,
 };
 pub use regents_account::{
     DEFAULT_REGENTS_API_BASE, DEFAULT_REGENTS_LINK_TTL_SECS, DEFAULT_V1_SCOPES,

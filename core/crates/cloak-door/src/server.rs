@@ -32,6 +32,7 @@ use crate::anthropic::AnthropicBridge;
 use crate::asked::{self, Asked, Memory};
 use crate::cloud::venice_other_model;
 use crate::context_api::{self, ContextBackend};
+use crate::decisions::{DecisionEngine, DecisionRequest, SystemOneResponse};
 use crate::error::DoorFailure;
 use crate::failover::ProviderHealth;
 use crate::hold::{self, Pricing};
@@ -50,6 +51,15 @@ pub type Reworder = Arc<dyn Fn(Vec<String>) -> BoxFuture<'static, Result<Vec<Str
 pub trait UpstreamAdapter: Send + Sync {
     fn list_models<'a>(&'a self, route: DoorRoute) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>>;
     fn complete<'a>(&'a self, route: DoorRoute, openai_body: Vec<u8>, identity: &'a str) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>>;
+    fn embeddings<'a>(&'a self, route: DoorRoute, _openai_body: Vec<u8>) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+        Box::pin(async move {
+            Err(DoorFailure::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "embeddings_unavailable",
+                format!("Local embeddings are not available on route {}.", route.provider_name()),
+            ))
+        })
+    }
 }
 
 pub struct LoopbackUpstreamAdapter {
@@ -109,6 +119,16 @@ impl UpstreamAdapter for LoopbackUpstreamAdapter {
             }
         })
     }
+
+    fn embeddings<'a>(&'a self, route: DoorRoute, openai_body: Vec<u8>) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+        Box::pin(async move {
+            match route {
+                DoorRoute::Local => self.local_client()?.embeddings(&openai_body).await
+                    .map_err(|e| DoorFailure::new(StatusCode::BAD_GATEWAY, "local_embeddings_failed", e.to_string())),
+                _ => Err(DoorFailure::new(StatusCode::FORBIDDEN, "embeddings_local_only", "Cloak serves /v1/embeddings strictly on local on-device runners (zero cloud embedding leaks).")),
+            }
+        })
+    }
 }
 
 struct DoorInner {
@@ -132,6 +152,7 @@ pub struct DoorState {
     reworder: Arc<OnceLock<Reworder>>,
     context_backend: Arc<OnceLock<Arc<dyn ContextBackend>>>,
     neural_pii: Arc<OnceLock<Arc<dyn NeuralSpanDetector>>>,
+    decision_engine: Arc<DecisionEngine>,
 }
 
 impl DoorState {
@@ -143,8 +164,12 @@ impl DoorState {
                 provider_health: ProviderHealth::default(), boxes: HashMap::new(), memories: HashMap::new(),
             })),
             upstream, reworder: Arc::default(), context_backend: Arc::default(), neural_pii: Arc::default(),
+            decision_engine: Arc::new(DecisionEngine::default()),
         }
     }
+
+    pub fn decision_engine(&self) -> Arc<DecisionEngine> { Arc::clone(&self.decision_engine) }
+    pub fn set_decision_model_url(&self, url: Option<String>) -> bool { self.decision_engine.set_local_url(url) }
 
     pub fn set_context_backend(&self, b: Arc<dyn ContextBackend>) { let _ = self.context_backend.set(b); }
     pub fn set_neural_pii(&self, d: Arc<dyn NeuralSpanDetector>) { let _ = self.neural_pii.set(d); }
@@ -534,7 +559,10 @@ fn router(state: DoorState, side: Side) -> Router {
         .route("/v1/chat/completions", post(move |State(s): State<DoorState>, h: HeaderMap, b: Body| process_completion_request(s, h, b, WireFormat::ChatCompletions, side)))
         .route("/v1/responses", post(move |State(s): State<DoorState>, h: HeaderMap, b: Body| process_completion_request(s, h, b, WireFormat::Responses, side)))
         .route("/v1/messages", post(move |State(s): State<DoorState>, h: HeaderMap, b: Body| process_completion_request(s, h, b, WireFormat::Anthropic, side)))
-        .route("/v1/messages/count_tokens", post(move |State(s): State<DoorState>, h: HeaderMap, b: Body| handle_count_tokens(s, h, b, side)));
+        .route("/v1/messages/count_tokens", post(move |State(s): State<DoorState>, h: HeaderMap, b: Body| handle_count_tokens(s, h, b, side)))
+        .route("/v1/embeddings", post(move |State(s): State<DoorState>, h: HeaderMap, b: Body| handle_embeddings(s, h, b, side)))
+        .route("/v1/decisions", post(move |State(s): State<DoorState>, h: HeaderMap, b: Body| handle_decisions(s, h, b, side, false)))
+        .route("/v1/systemone", post(move |State(s): State<DoorState>, h: HeaderMap, b: Body| handle_decisions(s, h, b, side, true)));
     let routes = match side {
         Side::Host => routes
             .route("/healthz", get(handle_healthz))
@@ -702,8 +730,57 @@ async fn handle_count_tokens(state: DoorState, headers: HeaderMap, body: Body, s
     }
 }
 
+async fn handle_embeddings(state: DoorState, headers: HeaderMap, body: Body, side: Side) -> Response {
+    let started = Instant::now();
+    let admitted = match admit_request(&state, &headers, side) { Ok(a) => a, Err(e) => return e.into_http_response(false) };
+    if let Err(e) = check_json_content_type(&headers) { return e.into_http_response(false); }
+    let Ok(bytes) = to_bytes(body, MAX_REQUEST_BODY_BYTES).await else { return DoorFailure::request_too_large().into_http_response(false); };
+    let cfg = state.config();
+    if let Some(r) = cfg.security_profile().route_refusal(DoorRoute::Local) { return DoorFailure::security_profile_blocked(r).into_http_response(false); }
+    if cfg.privacy_shield_policy_for_project(admitted.project_id).block_secrets {
+        let mut kinds: Vec<String> = PrivacyShield::scan_request_json_for_secrets(&bytes).into_iter().map(|f| f.kind).collect();
+        kinds.sort(); kinds.dedup();
+        if !kinds.is_empty() {
+            return secret_refused(&state, &admitted, "local-embeddings".into(), "/v1/embeddings", started, kinds.clone(), PrivacyShield::secret_blocked_message(&kinds)).into_http_response(false);
+        }
+    }
+    match state.upstream.embeddings(DoorRoute::Local, bytes.to_vec()).await {
+        Ok(resp_bytes) => {
+            state.record_activity(ActivityEntryDto {
+                id: Uuid::new_v4(), timestamp: Utc::now(), app_id: admitted.app_id(), app_name: admitted.name,
+                route: DoorRoute::Local, model: Some("local-embeddings".into()), endpoint: "/v1/embeddings".into(),
+                stage: "answered".into(), status_code: 200, shielded_count: 0, restored_count: 0,
+                blocked_secret_kinds: Vec::new(), error_code: None, summary: "Computed local embeddings.".into(),
+                duration_ms: started.elapsed().as_millis() as u64,
+            });
+            ok_response("application/json", resp_bytes)
+        }
+        Err(err) => { log_door_failure(&state, &admitted, DoorRoute::Local, Some("local-embeddings".into()), "/v1/embeddings", "error", &err, 0, Vec::new(), err.message.clone(), started); err.into_http_response(false) }
+    }
+}
+
+async fn handle_decisions(state: DoorState, headers: HeaderMap, body: Body, side: Side, systemone_wire: bool) -> Response {
+    let started = Instant::now();
+    let endpoint = if systemone_wire { "/v1/systemone" } else { "/v1/decisions" };
+    let admitted = match admit_request(&state, &headers, side) { Ok(a) => a, Err(e) => return e.into_http_response(false) };
+    if let Err(e) = check_json_content_type(&headers) { return e.into_http_response(false); }
+    let Ok(bytes) = to_bytes(body, 512 * 1024).await else { return DoorFailure::request_too_large().into_http_response(false); };
+    let Ok(req) = serde_json::from_slice::<DecisionRequest>(&bytes) else {
+        return DoorFailure::new(StatusCode::BAD_REQUEST, "invalid_request", "Expected valid Decision/SystemOne JSON.").into_http_response(false);
+    };
+    let d = state.decision_engine.evaluate(&req).await;
+    let payload = if systemone_wire { serde_json::to_vec(&SystemOneResponse::from(d.clone())) } else { serde_json::to_vec(&d) }.unwrap_or_default();
+    state.record_activity(ActivityEntryDto {
+        id: Uuid::new_v4(), timestamp: Utc::now(), app_id: admitted.app_id(), app_name: admitted.name,
+        route: DoorRoute::Local, model: Some(d.model), endpoint: endpoint.into(), stage: "answered".into(),
+        status_code: 200, shielded_count: 0, restored_count: 0, blocked_secret_kinds: Vec::new(), error_code: None,
+        summary: format!("System One {} ({}) in {} ms.", d.kind, d.backend, d.latency_ms), duration_ms: started.elapsed().as_millis() as u64,
+    });
+    ok_response("application/json", payload)
+}
+
 async fn handle_not_found() -> Response {
-    DoorFailure::new(StatusCode::NOT_FOUND, "not_found", "Cloak answers /healthz, /v1/models, /v1/chat/completions, /v1/responses, /v1/messages, /v1/messages/count_tokens, and /v1/context/* only.").into_http_response(false)
+    DoorFailure::new(StatusCode::NOT_FOUND, "not_found", "Cloak answers /healthz, /v1/models, /v1/chat/completions, /v1/responses, /v1/messages, /v1/messages/count_tokens, /v1/embeddings, /v1/decisions, /v1/systemone, and /v1/context/* only.").into_http_response(false)
 }
 
 fn require_context_backend(state: &DoorState) -> Result<Arc<dyn ContextBackend>, DoorFailure> {
@@ -1438,6 +1515,33 @@ mod tests {
         let pass = door.pass(Uuid::new_v4(), DoorRoute::Tempo);
         assert_eq!(ask_guest_door(&door, &pass).await.0, StatusCode::FORBIDDEN);
         door.close();
+        srv.shutdown().await;
+        lh.abort();
+    }
+
+    #[tokio::test]
+    async fn door_serves_decisions_systemone_and_local_embeddings_with_tripwire() {
+        let local_app = Router::new()
+            .route("/v1/embeddings", post(|b: bytes::Bytes| async move {
+                let p: Value = serde_json::from_slice(&b).unwrap();
+                axum::Json(json!({"object": "list", "model": p["model"], "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2, 0.3]}]}))
+            }));
+        let l = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await.unwrap();
+        let lp = l.local_addr().unwrap().port();
+        let lh = tokio::spawn(async move { let _ = axum::serve(l, local_app).await; });
+        let state = DoorState::new(CloakConfig::default(), SpendLedger::in_memory(), Arc::new(LoopbackUpstreamAdapter::new(Some(format!("http://127.0.0.1:{lp}"))).unwrap()));
+        let key = state.create_app("Agent").one_time_api_key;
+        let srv = DoorServer::bind(state, 0).await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let post_json = |path: &str, body: &'static str| client.post(format!("{}{path}", srv.base_url())).header("Authorization", format!("Bearer {key}")).header("Content-Type", "application/json").body(body).send();
+        let dec: Value = post_json("/v1/decisions", r#"{"input":"NDA trade secret roadmap","predicate":"contains_proprietary_secrets"}"#).await.unwrap().json().await.unwrap();
+        assert_eq!((dec["kind"].as_str(), dec["result"].as_bool()), (Some("predicate"), Some(true)));
+        let sys1: Value = post_json("/v1/systemone", r#"{"input":"Summarize this note","choice":["local_fast","local_heavy","cloud_coding","cloud_reasoning"]}"#).await.unwrap().json().await.unwrap();
+        assert_eq!(sys1["choice"].as_str(), Some("local_fast"));
+        let emb = post_json("/v1/embeddings", r#"{"model":"nomic-embed","input":"hello local rag"}"#).await.unwrap();
+        assert_eq!(emb.status(), 200);
+        assert_eq!(emb.json::<Value>().await.unwrap()["data"][0]["embedding"].as_array().unwrap().len(), 3);
+        assert_eq!(post_json("/v1/embeddings", r#"{"model":"nomic-embed","input":"AKIAIOSFODNN7EXAMPLE"}"#).await.unwrap().status(), 400);
         srv.shutdown().await;
         lh.abort();
     }

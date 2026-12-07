@@ -119,6 +119,18 @@ uint64_t cloak_engine_weights_bytes(const cloak_engine * engine);
 /// through ggml_backend_dev_memory).
 uint64_t cloak_metal_allocated_bytes(void);
 
+/// Clears and zeroizes any in-memory KV prefix snapshot held by `engine`
+/// (called on chat delete, disconnect, or Emergency Local Lock).
+void cloak_engine_clear_prefix_cache(cloak_engine * engine);
+
+/// Copies the current serialized KV prefix snapshot bytes into a malloc'd buffer
+/// for external AEAD encryption. Returns true when a snapshot is available.
+/// Caller frees `*out_data` with `free()`.
+bool cloak_engine_export_prefix_state(const cloak_engine * engine, uint8_t ** out_data, size_t * out_len);
+
+/// Restores a previously decrypted KV prefix snapshot into `engine` for `system`.
+bool cloak_engine_import_prefix_state(cloak_engine * engine, const char * system, const uint8_t * data, size_t len);
+
 #ifdef __cplusplus
 }
 #endif

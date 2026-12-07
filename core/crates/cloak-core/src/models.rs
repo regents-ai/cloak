@@ -1,19 +1,26 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
-use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::storage::{make_owner_only_dir, set_owner_only_file_permissions, user_home_dir};
+use crate::security_profile::SecurityProfile;
+use crate::storage::{
+    make_owner_only_dir, set_owner_only_file_permissions, user_home_dir, write_owner_only_atomically,
+};
 
 const EMBEDDED_MODELS_JSON: &str = include_str!("../../../../reference/models.json");
 const WINDOWS_MODELS_JSON: &str = include_str!("../../../../reference/windows-models.json");
 pub const DEFAULT_HUGGINGFACE_BASE_URL: &str = "https://huggingface.co";
+pub const PARALLEL_DOWNLOAD_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
+pub const PARALLEL_DOWNLOAD_STREAMS: usize = 8;
 
 #[derive(Debug, Error)]
 pub enum ModelError {
@@ -29,6 +36,10 @@ pub enum ModelError {
     ChecksumMismatch { path: String, expected: String, actual: String },
     #[error("Model file '{0}' failed verification. Delete the model and download it again.")]
     ModifiedModel(String),
+    #[error("Network model update checks are blocked by SecurityProfile: {0}")]
+    ProfileBlocked(String),
+    #[error("Model download was cancelled.")]
+    Cancelled,
     #[error("Cloak couldn't read or save the model. Check free space, then try again.")]
     Io(#[from] io::Error),
 }
@@ -117,8 +128,26 @@ impl ModelFileSpec {
 
     pub fn is_weights_gguf(&self) -> bool {
         let lower = self.path.to_ascii_lowercase();
-        lower.ends_with(".gguf") && !lower.contains("mmproj") && !lower.contains("lora")
+        lower.ends_with(".gguf") && !lower.contains("mmproj") && !lower.contains("lora") && !lower.contains("draft")
     }
+
+    pub fn is_draft_gguf(&self) -> bool {
+        let lower = self.path.to_ascii_lowercase();
+        lower.ends_with(".gguf") && lower.contains("draft")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrafterSpec {
+    pub id: String,
+    pub path: String,
+    pub repo: String,
+    pub revision: String,
+    pub size: u64,
+    pub sha256: String,
+    #[serde(default)]
+    pub spec_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -141,6 +170,10 @@ pub struct CatalogModelSpec {
     pub context_tokens: u32,
     pub files: Vec<ModelFileSpec>,
     pub unfiltered_lora: Option<AdapterSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_engine_build: Option<u32>,
+    #[serde(default)]
+    pub drafters: Vec<DrafterSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -202,6 +235,8 @@ struct RawManifestModel {
     #[serde(default)] answers: Option<RawAnswers>,
     #[serde(default)] files: Vec<RawManifestFile>,
     #[serde(default)] unfiltered_lora: Option<String>,
+    #[serde(default)] min_engine_build: Option<u32>,
+    #[serde(default)] drafters: Vec<DrafterSpec>,
     #[serde(default)] chat_template_context: serde_json::Map<String, serde_json::Value>,
     #[serde(default)] grammar: Option<RawGrammar>,
 }
@@ -320,6 +355,8 @@ pub fn parse_curated_catalog_json(json_str: &str) -> Result<Vec<CatalogModelSpec
                 context_tokens: answers.and_then(|a| a.context_tokens).unwrap_or(curated.default_context),
                 files,
                 unfiltered_lora,
+                min_engine_build: entry.min_engine_build,
+                drafters: entry.drafters.clone(),
             })
         })
         .collect()
@@ -611,12 +648,17 @@ pub async fn download_files<F: FnMut(ModelDownloadProgress)>(
     download_files_from_base(models_dir, id, files, DEFAULT_HUGGINGFACE_BASE_URL, &local_weight_search_roots(models_dir), progress_cb).await
 }
 
-async fn download_files_from_base<F: FnMut(ModelDownloadProgress)>(
+/// Downloads pinned model files using up to 8 parallel HTTP Range streams when a file meets
+/// `parallel_threshold` (default 32 MiB) and the server confirms `Accept-Ranges: bytes`.
+#[allow(clippy::too_many_arguments)]
+pub async fn download_files_with_cancel<F: FnMut(ModelDownloadProgress)>(
     models_dir: &Path,
     id: &str,
     files: &[ModelFileSpec],
     base_url: &str,
     reuse_roots: &[PathBuf],
+    parallel_threshold: u64,
+    cancel: Option<Arc<AtomicBool>>,
     mut progress_cb: F,
 ) -> Result<(), ModelError> {
     if !is_safe_model_id(id) {
@@ -627,6 +669,7 @@ async fn download_files_from_base<F: FnMut(ModelDownloadProgress)>(
 
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(30))
+        .no_proxy()
         .user_agent("curl/8.7.1")
         .build()
         .map_err(|e| ModelError::Download { path: id.into(), detail: e.to_string() })?;
@@ -636,6 +679,9 @@ async fn download_files_from_base<F: FnMut(ModelDownloadProgress)>(
     let mut completed_bytes: u64 = 0;
 
     for (idx, file) in files.iter().enumerate() {
+        if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err(ModelError::Cancelled);
+        }
         validate_relative_model_path(&file.path)?;
         let dest = target_dir.join(&file.path);
         if let Some(parent) = dest.parent() {
@@ -644,9 +690,11 @@ async fn download_files_from_base<F: FnMut(ModelDownloadProgress)>(
         let in_place = dest.is_file() && verify_file_sha256(&dest, &file.sha256, file.size).unwrap_or(false);
         let reused = !in_place && reuse_local_copy(file, &dest, reuse_roots).await;
         let part_path = part_file_path(&dest);
+        let ckpt_path = checkpoint_file_path(&part_path);
         if in_place || reused {
             if reused {
                 let _ = fs::remove_file(&part_path);
+                let _ = fs::remove_file(&ckpt_path);
             }
             completed_bytes = completed_bytes.saturating_add(file.size);
             progress_cb(ModelDownloadProgress {
@@ -656,17 +704,176 @@ async fn download_files_from_base<F: FnMut(ModelDownloadProgress)>(
             });
             continue;
         }
-        let downloaded = stream_verified_file(
-            &client, &file.download_url(base_url), &part_path, file, id, idx, total_files,
-            completed_bytes, overall_total_bytes, &mut progress_cb,
-        ).await?;
+        let url = file.download_url(base_url);
+        let legacy_part = part_path.is_file() && !ckpt_path.is_file();
+        let downloaded = if !legacy_part && file.size >= parallel_threshold && head_supports_ranges(&client, &url, file.size).await {
+            download_parallel_ranges(
+                &url, &part_path, &ckpt_path, file, id, idx, total_files,
+                completed_bytes, overall_total_bytes, cancel.clone(), &mut progress_cb,
+            ).await?
+        } else {
+            stream_verified_file(
+                &client, &url, &part_path, file, id, idx, total_files,
+                completed_bytes, overall_total_bytes, cancel.as_deref(), &mut progress_cb,
+            ).await?
+        };
         set_owner_only_file_permissions(&part_path)?;
         #[cfg(windows)]
         if dest.exists() { let _ = fs::remove_file(&dest); }
         fs::rename(&part_path, &dest)?;
+        let _ = fs::remove_file(&ckpt_path);
         completed_bytes = completed_bytes.saturating_add(downloaded);
     }
     Ok(())
+}
+
+async fn download_files_from_base<F: FnMut(ModelDownloadProgress)>(
+    models_dir: &Path,
+    id: &str,
+    files: &[ModelFileSpec],
+    base_url: &str,
+    reuse_roots: &[PathBuf],
+    progress_cb: F,
+) -> Result<(), ModelError> {
+    download_files_with_cancel(
+        models_dir, id, files, base_url, reuse_roots, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, None, progress_cb,
+    ).await
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SegmentCheckpoint { start: u64, end: u64, completed: u64 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ParallelCheckpoint { total_bytes: u64, sha256: String, segments: Vec<SegmentCheckpoint> }
+
+fn checkpoint_file_path(part_path: &Path) -> PathBuf {
+    let mut name = part_path.as_os_str().to_os_string();
+    name.push(".json");
+    PathBuf::from(name)
+}
+
+async fn head_supports_ranges(client: &reqwest::Client, url: &str, expected_size: u64) -> bool {
+    let Ok(r) = client.head(url).send().await else { return false };
+    r.status().is_success()
+        && r.headers().get(reqwest::header::ACCEPT_RANGES).and_then(|v| v.to_str().ok()).is_some_and(|v| v.eq_ignore_ascii_case("bytes"))
+        && r.headers().get(reqwest::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()) == Some(expected_size)
+}
+
+fn parse_content_range(header: &str) -> Option<(u64, u64, u64)> {
+    let (range, total) = header.trim().strip_prefix("bytes ")?.split_once('/')?;
+    let (s, e) = range.split_once('-')?;
+    Some((s.parse().ok()?, e.parse().ok()?, total.parse().ok()?))
+}
+
+fn load_or_init_checkpoint(part_path: &Path, ckpt_path: &Path, file: &ModelFileSpec) -> io::Result<ParallelCheckpoint> {
+    if part_path.is_file() && fs::metadata(part_path).is_ok_and(|m| m.len() == file.size)
+        && let Ok(existing) = fs::read(ckpt_path).ok().and_then(|b| serde_json::from_slice::<ParallelCheckpoint>(&b).ok()).ok_or(())
+        && existing.total_bytes == file.size && existing.sha256.eq_ignore_ascii_case(&file.sha256) && !existing.segments.is_empty()
+    {
+        return Ok(existing);
+    }
+    File::create(part_path)?.set_len(file.size)?;
+    let n = PARALLEL_DOWNLOAD_STREAMS.min(file.size.max(1) as usize).max(1);
+    let step = file.size.div_ceil(n as u64);
+    let (mut segments, mut pos) = (Vec::with_capacity(n), 0u64);
+    while pos < file.size {
+        let end = (pos.saturating_add(step) - 1).min(file.size - 1);
+        segments.push(SegmentCheckpoint { start: pos, end, completed: 0 });
+        pos = end.saturating_add(1);
+    }
+    let ckpt = ParallelCheckpoint { total_bytes: file.size, sha256: file.sha256.to_ascii_lowercase(), segments };
+    write_owner_only_atomically(ckpt_path, &serde_json::to_vec(&ckpt).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?)?;
+    Ok(ckpt)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn download_parallel_ranges<F: FnMut(ModelDownloadProgress)>(
+    url: &str, part_path: &Path, ckpt_path: &Path, file: &ModelFileSpec, model_id: &str,
+    file_index: usize, total_files: usize, completed_before: u64, overall_total_bytes: u64,
+    cancel: Option<Arc<AtomicBool>>, progress_cb: &mut F,
+) -> Result<u64, ModelError> {
+    let ckpt = load_or_init_checkpoint(part_path, ckpt_path, file)?;
+    let total_counter = Arc::new(AtomicU64::new(ckpt.segments.iter().map(|s| s.completed).sum()));
+    let seg_progress: Vec<Arc<AtomicU64>> = ckpt.segments.iter().map(|s| Arc::new(AtomicU64::new(s.completed))).collect();
+    let emit = |cb: &mut F, done: u64| cb(ModelDownloadProgress {
+        model_id: model_id.into(), file_path: file.path.clone(), file_index, total_files,
+        file_bytes_downloaded: done, file_total_bytes: file.size,
+        overall_bytes_downloaded: completed_before.saturating_add(done),
+        overall_total_bytes: overall_total_bytes.max(completed_before.saturating_add(done)), reused: false,
+    });
+
+    let mut handles = Vec::with_capacity(ckpt.segments.len());
+    for (i, seg) in ckpt.segments.iter().enumerate() {
+        if seg.completed >= seg.end - seg.start + 1 { continue; }
+        let (url_s, part_p, fp, total, req_start, seg_end) = (
+            url.to_string(), part_path.to_path_buf(), file.path.clone(), file.size, seg.start + seg.completed, seg.end,
+        );
+        let (sa, ga, cf) = (Arc::clone(&seg_progress[i]), Arc::clone(&total_counter), cancel.clone());
+        handles.push(tokio::spawn(async move {
+            let dl_err = |d: String| ModelError::Download { path: fp.clone(), detail: d };
+            let client = reqwest::Client::builder().pool_max_idle_per_host(1).no_proxy()
+                .connect_timeout(Duration::from_secs(30)).user_agent("curl/8.7.1").build().map_err(|e| dl_err(e.to_string()))?;
+            let mut resp = client.get(&url_s).header(reqwest::header::RANGE, format!("bytes={req_start}-{seg_end}"))
+                .send().await.map_err(|e| dl_err(e.to_string()))?;
+            if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+                return Err(dl_err(format!("expected HTTP 206 for {req_start}-{seg_end}, got {}", resp.status())));
+            }
+            if resp.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).and_then(parse_content_range) != Some((req_start, seg_end, total)) {
+                return Err(dl_err(format!("mismatched Content-Range for {req_start}-{seg_end}/{total}")));
+            }
+            let mut out = OpenOptions::new().write(true).open(&part_p)?;
+            out.seek(SeekFrom::Start(req_start))?;
+            let (mut written, expected_rem) = (0u64, seg_end - req_start + 1);
+            while let Some(chunk) = resp.chunk().await.map_err(|e| dl_err(e.to_string()))? {
+                if cf.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) { out.flush()?; return Err(ModelError::Cancelled); }
+                if written.saturating_add(chunk.len() as u64) > expected_rem { return Err(dl_err("segment overflow".into())); }
+                out.write_all(&chunk)?;
+                let n = chunk.len() as u64;
+                written += n;
+                sa.fetch_add(n, Ordering::Relaxed);
+                ga.fetch_add(n, Ordering::Relaxed);
+            }
+            out.flush()?;
+            if written != expected_rem { return Err(dl_err(format!("truncated segment: {written}/{expected_rem}"))); }
+            Ok::<(), ModelError>(())
+        }));
+    }
+
+    let mut last_ckpt = Instant::now();
+    let save_ckpt = |base: &ParallelCheckpoint, counters: &[Arc<AtomicU64>]| {
+        let updated = ParallelCheckpoint {
+            total_bytes: base.total_bytes, sha256: base.sha256.clone(),
+            segments: base.segments.iter().zip(counters).map(|(s, c)| SegmentCheckpoint { start: s.start, end: s.end, completed: c.load(Ordering::Relaxed) }).collect(),
+        };
+        if let Ok(b) = serde_json::to_vec(&updated) { let _ = write_owner_only_atomically(ckpt_path, &b); }
+    };
+    while handles.iter().any(|h| !h.is_finished()) {
+        emit(progress_cb, total_counter.load(Ordering::Relaxed).min(file.size));
+        if last_ckpt.elapsed() >= Duration::from_secs(2) { save_ckpt(&ckpt, &seg_progress); last_ckpt = Instant::now(); }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut first_err = None;
+    for h in handles {
+        match h.await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => { first_err.get_or_insert(e); }
+            Err(e) => { first_err.get_or_insert(ModelError::Download { path: file.path.clone(), detail: e.to_string() }); }
+        }
+    }
+    save_ckpt(&ckpt, &seg_progress);
+    if let Some(err) = first_err { return Err(err); }
+    emit(progress_cb, total_counter.load(Ordering::Relaxed));
+
+    OpenOptions::new().read(true).write(true).open(part_path)?.sync_all()?;
+    let (actual, expected) = (sha256_file_hex_inner(part_path)?, file.sha256.trim().to_ascii_lowercase());
+    if expected.len() != 64 || actual != expected {
+        let _ = fs::remove_file(part_path);
+        let _ = fs::remove_file(ckpt_path);
+        return Err(ModelError::ChecksumMismatch { path: file.path.clone(), expected, actual });
+    }
+    Ok(file.size)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -680,6 +887,7 @@ async fn stream_verified_file<F: FnMut(ModelDownloadProgress)>(
     total_files: usize,
     completed_before: u64,
     overall_total_bytes: u64,
+    cancel: Option<&AtomicBool>,
     progress_cb: &mut F,
 ) -> Result<u64, ModelError> {
     let progress = |downloaded: u64| ModelDownloadProgress {
@@ -712,6 +920,10 @@ async fn stream_verified_file<F: FnMut(ModelDownloadProgress)>(
             File::create(part_path)?
         };
         while let Some(chunk) = resp.chunk().await.map_err(|e| ModelError::Download { path: file.path.clone(), detail: e.to_string() })? {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                out.flush()?;
+                return Err(ModelError::Cancelled);
+            }
             out.write_all(&chunk)?;
             hasher.update(&chunk);
             downloaded = downloaded.saturating_add(chunk.len() as u64);
@@ -752,10 +964,28 @@ fn hash_partial_file(part_path: &Path, expected_size: u64, hasher: &mut Sha256) 
     Ok(len)
 }
 
-fn local_weight_search_roots(models_dir: &Path) -> Vec<PathBuf> {
-    let mut roots = user_home_dir()
-        .map(|h| vec![h.join(".cache/huggingface/hub"), h.join(".lmstudio/models"), h.join(".ollama/models/blobs")])
-        .unwrap_or_default();
+pub fn local_weight_search_roots(models_dir: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(h) = user_home_dir() {
+        roots.extend([
+            h.join(".cache/huggingface/hub"),
+            h.join(".lmstudio/models"),
+            h.join(".ollama/models/blobs"),
+        ]);
+        #[cfg(target_os = "macos")]
+        roots.push(h.join("Library/Caches/llama.cpp"));
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+                roots.push(PathBuf::from(xdg).join("llama.cpp"));
+            }
+            roots.push(h.join(".cache/llama.cpp"));
+        }
+    }
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        roots.push(PathBuf::from(local).join("llama.cpp"));
+    }
     roots.push(models_dir.to_path_buf());
     roots
 }
@@ -769,16 +999,30 @@ async fn reuse_local_copy(file: &ModelFileSpec, dest: &Path, roots: &[PathBuf]) 
         .unwrap_or(false)
 }
 
+/// Public synchronous helper reusing a verified local cached weight file via zero-copy `hard_link`
+/// (falling back to `fs::copy` across filesystems).
+pub fn reuse_cached_model_file(file: &ModelFileSpec, dest: &Path, roots: &[PathBuf]) -> bool {
+    copy_verified_local_file(file, dest, roots)
+}
+
 fn copy_verified_local_file(file: &ModelFileSpec, dest: &Path, roots: &[PathBuf]) -> bool {
     if file.size == 0 {
         return false;
     }
     let (Some(parent), Some(name)) = (dest.parent(), dest.file_name()) else { return false };
+    let _ = make_owner_only_dir(parent);
     for candidate in find_reuse_candidates(file, roots, dest) {
         if !verify_file_sha256(&candidate, &file.sha256, file.size).unwrap_or(false) {
             continue;
         }
         let temp = parent.join(format!(".{}.{}.clone", name.to_string_lossy(), uuid::Uuid::new_v4()));
+        // Prefer zero-copy same-FS hard_link (single hash pass), falling back to verified fs::copy.
+        if fs::hard_link(&candidate, &temp).is_ok() {
+            if fs::rename(&temp, dest).is_ok() {
+                return true;
+            }
+            let _ = fs::remove_file(&temp);
+        }
         if fs::copy(&candidate, &temp).is_ok()
             && set_owner_only_file_permissions(&temp).is_ok()
             && verify_file_sha256(&temp, &file.sha256, file.size).unwrap_or(false)
@@ -835,12 +1079,7 @@ fn part_file_path(dest: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn verify_file_sha256(path: &Path, expected_hex: &str, expected_size: u64) -> io::Result<bool> {
-    let meta = fs::metadata(path)?;
-    let expected = expected_hex.trim().to_ascii_lowercase();
-    if !meta.is_file() || (expected_size > 0 && meta.len() != expected_size) || expected.len() != 64 {
-        return Ok(false);
-    }
+fn sha256_file_hex_inner(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
@@ -849,7 +1088,16 @@ fn verify_file_sha256(path: &Path, expected_hex: &str, expected_size: u64) -> io
         if n == 0 { break; }
         hasher.update(&buf[..n]);
     }
-    Ok(hex::encode(hasher.finalize()) == expected)
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn verify_file_sha256(path: &Path, expected_hex: &str, expected_size: u64) -> io::Result<bool> {
+    let meta = fs::metadata(path)?;
+    let expected = expected_hex.trim().to_ascii_lowercase();
+    if !meta.is_file() || (expected_size > 0 && meta.len() != expected_size) || expected.len() != 64 {
+        return Ok(false);
+    }
+    Ok(sha256_file_hex_inner(path)? == expected)
 }
 
 pub fn delete_model_files(models_dir: &Path, model_id: &str) -> Result<bool, ModelError> {
@@ -862,6 +1110,191 @@ pub fn delete_model_files(models_dir: &Path, model_id: &str) -> Result<bool, Mod
     }
     fs::remove_dir_all(&dir)?;
     Ok(true)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteModelOutcome { pub removed_files: Vec<String>, pub preserved_sidecars: Vec<String>, pub removed_dir: bool }
+
+pub fn delete_model_preserving_shared_sidecars(
+    models_dir: &Path, model_id: &str, catalog: &[CatalogModelSpec],
+) -> Result<DeleteModelOutcome, ModelError> {
+    if !is_safe_model_id(model_id) { return Err(ModelError::UnsafePath(model_id.into())); }
+    let target_spec = catalog.iter().find(|m| m.id == model_id || m.manifest_name == model_id);
+    let target_dir = target_spec.map(|s| installed_model_dir(models_dir, s)).unwrap_or_else(|| models_dir.join(model_id));
+    if !target_dir.exists() {
+        return Ok(DeleteModelOutcome { removed_files: Vec::new(), preserved_sidecars: Vec::new(), removed_dir: false });
+    }
+    let (mut shared_shas, mut shared_names) = (HashSet::new(), HashSet::new());
+    for other in catalog.iter().filter(|o| o.id != model_id && o.manifest_name != model_id) {
+        let odir = installed_model_dir(models_dir, other);
+        if !odir.is_dir() { continue; }
+        for f in other.files.iter().filter(|f| (f.is_mmproj() || f.is_draft_gguf()) && odir.join(&f.path).is_file()) {
+            shared_shas.insert(f.sha256.to_ascii_lowercase());
+            shared_names.insert(f.path.clone());
+        }
+        for d in &other.drafters { shared_shas.insert(d.sha256.to_ascii_lowercase()); shared_names.insert(d.path.clone()); }
+    }
+    let (mut removed_files, mut preserved_sidecars) = (Vec::new(), Vec::new());
+    for entry in fs::read_dir(&target_dir)? {
+        let entry = entry?;
+        let (path, rel) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
+        if path.is_dir() { fs::remove_dir_all(&path)?; removed_files.push(rel); continue; }
+        let low = rel.to_ascii_lowercase();
+        let is_sidecar = low.ends_with(".gguf") && (low.contains("mmproj") || low.contains("draft"));
+        let keep = is_sidecar && (shared_names.contains(&rel) || target_spec.is_some_and(|s| {
+            s.files.iter().any(|f| f.path == rel && shared_shas.contains(&f.sha256.to_ascii_lowercase()))
+                || s.drafters.iter().any(|d| d.path == rel && shared_shas.contains(&d.sha256.to_ascii_lowercase()))
+        }));
+        if keep { preserved_sidecars.push(rel); } else { fs::remove_file(&path)?; removed_files.push(rel); }
+    }
+    let removed_dir = preserved_sidecars.is_empty() && fs::remove_dir_all(&target_dir).is_ok();
+    Ok(DeleteModelOutcome { removed_files, preserved_sidecars, removed_dir })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelUpdateInfo {
+    pub model_id: String, pub repo: String, pub file_path: String,
+    pub installed_sha256: String, pub upstream_sha256: String, pub update_available: bool, pub delta_bytes: u64,
+}
+
+pub async fn check_model_updates(
+    profile: SecurityProfile, installed: &[InstalledModelStatus], base_url: &str,
+) -> Result<Vec<ModelUpdateInfo>, ModelError> {
+    if profile == SecurityProfile::LocalOnly {
+        return Err(ModelError::ProfileBlocked("LocalOnly profile forbids HF model update checks.".into()));
+    }
+    let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(30))
+        .user_agent("regents-cloak/0.10").build().map_err(|e| ModelError::Download { path: "updates".into(), detail: e.to_string() })?;
+    #[derive(Deserialize)] struct HfResp { #[serde(default)] siblings: Vec<HfSib> }
+    #[derive(Deserialize)] struct HfSib { rfilename: String, #[serde(default)] size: Option<u64>, #[serde(default)] lfs: Option<HfLfs> }
+    #[derive(Deserialize)] struct HfLfs { sha256: String, #[serde(default)] size: Option<u64> }
+
+    let (mut cache, mut updates) = (HashMap::<String, Vec<HfSib>>::new(), Vec::new());
+    for st in installed.iter().filter(|m| m.installed) {
+        for file in &st.spec.files {
+            if !cache.contains_key(&file.source_repo) {
+                let url = format!("{}/api/models/{}?blobs=true", base_url.trim_end_matches('/'), file.source_repo);
+                let resp = client.get(&url).send().await.map_err(|e| ModelError::Download { path: file.source_repo.clone(), detail: e.to_string() })?;
+                if !resp.status().is_success() { return Err(ModelError::Download { path: file.source_repo.clone(), detail: format!("HTTP {}", resp.status()) }); }
+                let parsed: HfResp = resp.json().await.map_err(|e| ModelError::Download { path: file.source_repo.clone(), detail: e.to_string() })?;
+                cache.insert(file.source_repo.clone(), parsed.siblings);
+            }
+            if let Some(sib) = cache.get(&file.source_repo).and_then(|s| s.iter().find(|x| x.rfilename == file.remote_path))
+                && let Some(lfs) = &sib.lfs
+            {
+                let (inst, up) = (file.sha256.to_ascii_lowercase(), lfs.sha256.trim().to_ascii_lowercase());
+                let avail = up.len() == 64 && up != inst;
+                updates.push(ModelUpdateInfo {
+                    model_id: st.spec.id.clone(), repo: file.source_repo.clone(), file_path: file.path.clone(),
+                    installed_sha256: inst, upstream_sha256: up, update_available: avail,
+                    delta_bytes: if avail { lfs.size.or(sib.size).unwrap_or(file.size) } else { 0 },
+                });
+            }
+        }
+    }
+    Ok(updates)
+}
+
+fn model_family_key(id: &str) -> String {
+    let low = id.to_ascii_lowercase();
+    ["inkling-mini-cyber", "inkling-2-mini", "qwen38", "qwen35", "qwen3", "smollm2"]
+        .iter().find(|p| low.starts_with(**p)).map(|p| (*p).into())
+        .unwrap_or_else(|| low.split('-').take(2).collect::<Vec<_>>().join("-"))
+}
+
+pub fn recommended_for_hardware(catalog: &[CatalogModelSpec], ram_bytes: u64, engine_build: u32) -> Vec<CatalogModelSpec> {
+    let budget_gib = (ram_bytes as f64 / (1024.0 * 1024.0 * 1024.0)) * 0.75;
+    let compat: Vec<&CatalogModelSpec> = catalog.iter().filter(|m| m.min_engine_build.is_none_or(|min| engine_build >= min)).collect();
+    let mut best: HashMap<String, &CatalogModelSpec> = HashMap::new();
+    for m in compat.iter().copied().filter(|m| m.memory_gib <= budget_gib) {
+        best.entry(model_family_key(&m.id))
+            .and_modify(|c| if m.memory_gib > c.memory_gib || (m.memory_gib == c.memory_gib && m.total_bytes > c.total_bytes) { *c = m; })
+            .or_insert(m);
+    }
+    if best.is_empty() && let Some(sm) = compat.iter().copied().min_by(|a, b| a.memory_gib.partial_cmp(&b.memory_gib).unwrap_or(std::cmp::Ordering::Equal)) {
+        best.insert(model_family_key(&sm.id), sm);
+    }
+    let rank = |r: ModelRole| match r { ModelRole::Everyday => 0u8, ModelRole::FastSmall => 1, ModelRole::CodingTools => 2, ModelRole::MoreModels => 3 };
+    let mut picks: Vec<CatalogModelSpec> = best.into_values().cloned().collect();
+    picks.sort_by(|a, b| rank(a.role).cmp(&rank(b.role)).then_with(|| b.memory_gib.partial_cmp(&a.memory_gib).unwrap_or(std::cmp::Ordering::Equal)).then_with(|| a.id.cmp(&b.id)));
+    picks.truncate(5);
+    picks
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UserModelOverride {
+    pub id: String, pub display_name: Option<String>, pub gguf_path: Option<PathBuf>,
+    pub ctx_size: Option<u32>, pub temp: Option<f32>, pub cache_type_k: Option<String>,
+    pub cache_type_v: Option<String>, pub spec_draft_model: Option<PathBuf>,
+    pub moe_resident_ratio: Option<f32>, pub pinned: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserOverrideDiagnostic { pub line: usize, pub key: String, pub severity: String, pub message: String }
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserModelOverridesReport {
+    pub path: Option<String>, pub overrides: Vec<UserModelOverride>, pub diagnostics: Vec<UserOverrideDiagnostic>,
+}
+
+pub fn default_user_overrides_path() -> PathBuf {
+    user_home_dir().map(|h| h.join(".config/regents-cloak/models.user.toml")).unwrap_or_else(|| PathBuf::from("models.user.toml"))
+}
+
+pub fn load_user_model_overrides(path: &Path) -> UserModelOverridesReport {
+    let mut rep = match fs::read_to_string(path) {
+        Ok(raw) => parse_user_model_overrides_toml(&raw),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => UserModelOverridesReport::default(),
+        Err(e) => UserModelOverridesReport {
+            path: None, overrides: Vec::new(),
+            diagnostics: vec![UserOverrideDiagnostic { line: 0, key: "file".into(), severity: "error".into(), message: e.to_string() }],
+        },
+    };
+    rep.path = Some(path.to_string_lossy().into_owned());
+    rep
+}
+
+pub fn parse_user_model_overrides_toml(raw: &str) -> UserModelOverridesReport {
+    const VALID_KV: &[&str] = &["f16", "bf16", "q8_0", "q5_0", "q5_1", "q4_0", "q4_1"];
+    let (mut overrides, mut diagnostics, mut cur): (Vec<UserModelOverride>, Vec<UserOverrideDiagnostic>, Option<UserModelOverride>) = (Vec::new(), Vec::new(), None);
+    let mut diag = |line: usize, key: &str, sev: &str, msg: String| diagnostics.push(UserOverrideDiagnostic { line, key: key.into(), severity: sev.into(), message: msg });
+    for (i, line) in raw.lines().enumerate() {
+        let ln = i + 1;
+        let t = line.split('#').next().unwrap_or("").trim();
+        if t.is_empty() { continue; }
+        if let Some(sec) = t.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            if let Some(prev) = cur.take() { overrides.push(prev); }
+            let id = sec.trim().strip_prefix("models.").unwrap_or(sec.trim()).trim_matches(['"', '\'']);
+            if is_safe_model_id(id) { cur = Some(UserModelOverride { id: id.into(), ..Default::default() }); }
+            else { diag(ln, "section", "error", format!("invalid model override section id '{id}'")); }
+            continue;
+        }
+        let Some((kr, vr)) = t.split_once('=') else { diag(ln, "syntax", "error", "expected 'key = value'".into()); continue; };
+        let Some(e) = cur.as_mut() else { diag(ln, kr.trim(), "error", "assignment before [models.<id>]".into()); continue; };
+        let (k, v) = (kr.trim(), vr.trim().trim_matches(['"', '\'']).trim());
+        match k {
+            "display_name" => e.display_name = Some(v.into()),
+            "path" | "gguf_path" => e.gguf_path = Some(PathBuf::from(v)),
+            "spec_draft_model" => e.spec_draft_model = Some(PathBuf::from(v)),
+            "pinned" => match v { "true" => e.pinned = true, "false" => e.pinned = false, _ => diag(ln, k, "error", "expected true/false".into()) },
+            "ctx_size" => match v.parse::<u32>() { Ok(n) if n >= 512 => e.ctx_size = Some(n), _ => diag(ln, k, "error", "ctx_size must be >= 512".into()) },
+            "temp" => match v.parse::<f32>() { Ok(f) if (0.0..=2.0).contains(&f) => e.temp = Some(f), _ => diag(ln, k, "error", "temp must be in [0.0, 2.0]".into()) },
+            "moe_resident_ratio" => match v.parse::<f32>() { Ok(r) if r > 0.0 && r <= 1.0 => e.moe_resident_ratio = Some(r), _ => diag(ln, k, "error", "moe_resident_ratio must be in (0.0, 1.0]".into()) },
+            "cache_type_k" | "cache_type_v" => {
+                let low = v.to_ascii_lowercase();
+                if VALID_KV.contains(&low.as_str()) { if k == "cache_type_k" { e.cache_type_k = Some(low); } else { e.cache_type_v = Some(low); } }
+                else { diag(ln, k, "error", format!("unsupported KV cache type '{v}'")); }
+            }
+            unk => diag(ln, unk, "warning", format!("unknown override key '{unk}' ignored")),
+        }
+    }
+    if let Some(last) = cur { overrides.push(last); }
+    UserModelOverridesReport { path: None, overrides, diagnostics }
 }
 
 pub fn detect_gpu_backend() -> GpuBackend {
@@ -1012,7 +1445,7 @@ mod tests {
             role: ModelRole::Everyday, role_title: "Everyday".into(), summary: "test".into(),
             repo: "regent/test".into(), revision: "deadbeef".into(), license: "apache-2.0".into(),
             engine: "llama.cpp".into(), is_gguf: true, has_mmproj: false, total_bytes: payload.len() as u64,
-            memory_gib: 1.0, context_tokens: 4096, unfiltered_lora: None,
+            memory_gib: 1.0, context_tokens: 4096, unfiltered_lora: None, min_engine_build: None, drafters: Vec::new(),
             files: vec![ModelFileSpec {
                 path: "weights.gguf".into(), remote_path: "weights.gguf".into(),
                 source_repo: "regent/test".into(), source_revision: "deadbeef".into(),
@@ -1085,5 +1518,102 @@ mod tests {
             fs::write(drm.join(card).join("mem_info_vram_total"), bytes).unwrap();
         }
         assert_eq!(detect_linux_vram_bytes_in(&drm), Some(25_769_803_776));
+    }
+
+    async fn spawn_range_server(payload: Vec<u8>, force_200_on_range: bool) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let body = payload.clone();
+                tokio::spawn(async move {
+                    let mut req_buf = [0u8; 2048];
+                    let n = sock.read(&mut req_buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&req_buf[..n]);
+                    if req.starts_with("HEAD ") {
+                        let hdr = format!("HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                        let _ = sock.write_all(hdr.as_bytes()).await;
+                    } else if !force_200_on_range
+                        && let Some(rline) = req.lines().find(|l| l.to_ascii_lowercase().starts_with("range: bytes="))
+                        && let Some((s, e)) = rline.split_once('=').and_then(|(_, v)| v.trim().split_once('-'))
+                        && let (Ok(start), Ok(end)) = (s.parse::<usize>(), e.parse::<usize>())
+                    {
+                        let end = end.min(body.len() - 1);
+                        let slice = &body[start..=end];
+                        let hdr = format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len(), slice.len());
+                        let _ = sock.write_all(hdr.as_bytes()).await;
+                        let _ = sock.write_all(slice).await;
+                    } else {
+                        let hdr = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                        let _ = sock.write_all(hdr.as_bytes()).await;
+                        let _ = sock.write_all(&body).await;
+                    }
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn parallel_8way_range_download_reassembles_fails_closed_on_200_and_checks_updates_and_overrides() {
+        let payload: Vec<u8> = (0..131_072u32).map(|i| (i.wrapping_mul(31) & 0xff) as u8).collect();
+        let sha = hex::encode(Sha256::digest(&payload));
+        let file = ModelFileSpec {
+            path: "weights.gguf".into(), remote_path: "weights.gguf".into(),
+            source_repo: "regent/test".into(), source_revision: "abc".into(),
+            size: payload.len() as u64, sha256: sha.clone(),
+        };
+
+        let ok_base = spawn_range_server(payload.clone(), false).await;
+        let dir = tempfile::tempdir().unwrap();
+        download_files_with_cancel(dir.path(), "par-ok", &[file.clone()], &ok_base, &[], 4096, None, |_| {}).await.unwrap();
+        assert_eq!(fs::read(dir.path().join("par-ok/weights.gguf")).unwrap(), payload);
+        assert!(!dir.path().join("par-ok/weights.gguf.part.json").exists());
+
+        // Proxy stripping Range (returning HTTP 200 instead of 206) MUST fail closed.
+        let bad_200 = spawn_range_server(payload.clone(), true).await;
+        let err = download_files_with_cancel(dir.path(), "par-200", &[file.clone()], &bad_200, &[], 4096, None, |_| {}).await.unwrap_err();
+        assert!(matches!(err, ModelError::Download { .. }));
+
+        // LocalOnly MUST hard-refuse HF blob-SHA update checks.
+        let catalog = load_curated_catalog(None).unwrap();
+        let rec = recommended_for_hardware(&catalog, 24 * 1024 * 1024 * 1024, 13_000);
+        assert!(!rec.is_empty() && rec.len() <= 5);
+        assert!(matches!(check_model_updates(SecurityProfile::LocalOnly, &[], &ok_base).await, Err(ModelError::ProfileBlocked(_))));
+
+        // Ref-counted delete preserves mmproj still referenced by another installed model.
+        let shared_mmproj = ModelFileSpec {
+            path: "mmproj-f16.gguf".into(), remote_path: "mmproj-f16.gguf".into(),
+            source_repo: "regent/test".into(), source_revision: "abc".into(),
+            size: 4, sha256: "a".repeat(64),
+        };
+        let make_spec = |id: &str| CatalogModelSpec {
+            id: id.into(), manifest_name: id.into(), display_name: id.into(), role: ModelRole::Everyday,
+            role_title: "Everyday".into(), summary: "".into(), repo: "r/t".into(), revision: "1".into(),
+            license: "mit".into(), engine: "llama.cpp".into(), is_gguf: true, has_mmproj: true,
+            total_bytes: 8, memory_gib: 1.0, context_tokens: 4096, unfiltered_lora: None,
+            min_engine_build: None, drafters: Vec::new(),
+            files: vec![file.clone(), shared_mmproj.clone()],
+        };
+        let cat = vec![make_spec("quant-a"), make_spec("quant-b")];
+        for id in ["quant-a", "quant-b"] {
+            fs::create_dir_all(dir.path().join(id)).unwrap();
+            fs::write(dir.path().join(id).join("weights.gguf"), b"w").unwrap();
+            fs::write(dir.path().join(id).join("mmproj-f16.gguf"), b"m").unwrap();
+        }
+        let outcome = delete_model_preserving_shared_sidecars(dir.path(), "quant-a", &cat).unwrap();
+        assert_eq!(outcome.preserved_sidecars, vec!["mmproj-f16.gguf"]);
+        assert!(dir.path().join("quant-a/mmproj-f16.gguf").is_file());
+        assert!(!dir.path().join("quant-a/weights.gguf").exists());
+
+        // models.user.toml parser + diagnostics.
+        let rep = parse_user_model_overrides_toml(
+            "[models.redcat-artex]\ngguf_path = \"/models/RedCat-ARTEX.gguf\"\nctx_size = 16384\ntemp = 0.6\ncache_type_k = \"q8_0\"\nmoe_resident_ratio = 0.75\npinned = true\nbogus_key = 123\n"
+        );
+        assert_eq!(rep.overrides.len(), 1);
+        assert_eq!(rep.overrides[0].ctx_size, Some(16384));
+        assert!(rep.overrides[0].pinned);
+        assert_eq!(rep.diagnostics.len(), 1);
     }
 }

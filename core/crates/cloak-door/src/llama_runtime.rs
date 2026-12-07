@@ -116,6 +116,13 @@ pub struct ManagedLlamaConfig {
     pub kv_cache_type: Option<String>,
     pub flash_attn: bool,
     pub parallel_slots: u32,
+    pub kv_unified: bool,
+    pub fit_target_mib: Option<u32>,
+    pub router_mode_memory_margin_mib: Option<u32>,
+    pub draft_model_path: Option<PathBuf>,
+    pub draft_max: Option<u32>,
+    pub spec_type: Option<String>,
+    pub tensor_override: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -140,7 +147,14 @@ impl ManagedLlamaConfig {
             chat_template: None,
             kv_cache_type: Some("q8_0".to_string()),
             flash_attn: true,
-            parallel_slots: 1,
+            parallel_slots: 4,
+            kv_unified: true,
+            fit_target_mib: None,
+            router_mode_memory_margin_mib: None,
+            draft_model_path: None,
+            draft_max: None,
+            spec_type: None,
+            tensor_override: None,
         }
     }
 }
@@ -165,11 +179,35 @@ pub fn build_llama_server_args(cfg: &ManagedLlamaConfig, port: u16, gpu_backend:
         args.extend(["--n-gpu-layers".into(), ngl.to_string()]);
     }
     args.extend(["--parallel".into(), cfg.parallel_slots.max(1).to_string()]);
+    if cfg.kv_unified {
+        args.push("--kv-unified".into());
+    }
     if cfg.flash_attn {
         args.extend(["--flash-attn".into(), "on".into()]);
     }
     if let Some(kv) = &cfg.kv_cache_type {
         args.extend(["--cache-type-k".into(), kv.clone(), "--cache-type-v".into(), kv.clone()]);
+    }
+    if let Some(fit_mib) = cfg.fit_target_mib {
+        args.extend(["--fit-target".into(), fit_mib.to_string()]);
+    }
+    if let Some(margin_mib) = cfg.router_mode_memory_margin_mib {
+        args.extend([
+            "--models-max".into(), "0".into(),
+            "--models-memory-margin".into(), margin_mib.to_string(),
+        ]);
+    }
+    if let Some(draft) = &cfg.draft_model_path {
+        args.extend(["--model-draft".into(), draft.to_string_lossy().into_owned()]);
+    }
+    if let Some(dmax) = cfg.draft_max {
+        args.extend(["--draft-max".into(), dmax.max(1).to_string()]);
+    }
+    if let Some(spec) = &cfg.spec_type {
+        args.extend(["--spec-type".into(), spec.clone()]);
+    }
+    if let Some(ot) = &cfg.tensor_override {
+        args.extend(["-ot".into(), ot.clone()]);
     }
     if let Some(idle) = cfg.sleep_idle {
         args.extend(["--sleep-idle-seconds".into(), idle.as_secs().max(1).to_string()]);
@@ -420,7 +458,7 @@ impl ManagedLlamaRuntime {
             let mut cmd = engine_command(binary, plugin);
             cmd.args(build_llama_server_args(cfg, port, backend));
             if let Some(dev) = device {
-                cmd.args(["--device", dev, "--offline", "--no-webui", "--parallel", "1"]);
+                cmd.args(["--device", dev, "--offline", "--no-webui"]);
                 if !backend.is_gpu_accelerated() {
                     cmd.args(["--n-gpu-layers", "0"]);
                 }
@@ -517,9 +555,19 @@ mod tests {
         let mut cfg = ManagedLlamaConfig::new("inkling-2-mini-2.6", "Inkling 2 Mini", "/tmp/weights.gguf");
         cfg.mmproj_path = Some(PathBuf::from("/tmp/mmproj.gguf"));
         cfg.ctx_size = 19_456;
+        cfg.fit_target_mib = Some(1024);
+        cfg.router_mode_memory_margin_mib = Some(2048);
+        cfg.draft_model_path = Some(PathBuf::from("/tmp/draft.gguf"));
+        cfg.draft_max = Some(8);
+        cfg.spec_type = Some("draft-dspark".into());
+        cfg.tensor_override = Some(r"blk\.(16|17)\.ffn_.*_exps\.=CPU".into());
         let args = build_llama_server_args(&cfg, 18081, GpuBackend::Cuda);
         assert_eq!((args[0].as_str(), args[1].as_str()), ("--host", "127.0.0.1"));
-        for flag in ["--mmproj", "--n-gpu-layers", "99", "--parallel", "--flash-attn", "--cache-type-k", "q8_0", "--sleep-idle-seconds"] {
+        for flag in [
+            "--mmproj", "--n-gpu-layers", "99", "--parallel", "4", "--kv-unified", "--flash-attn",
+            "--cache-type-k", "q8_0", "--fit-target", "--models-max", "--models-memory-margin",
+            "--model-draft", "--draft-max", "--spec-type", "draft-dspark", "-ot", "--sleep-idle-seconds",
+        ] {
             assert!(args.iter().any(|a| a == flag), "missing {flag}");
         }
         for cpu in [GpuBackend::CpuAvx2, GpuBackend::CpuArm64] {

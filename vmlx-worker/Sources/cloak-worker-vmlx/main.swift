@@ -99,13 +99,14 @@ struct CloakVmlxWorkerMain {
             maxCacheBlocks: maxCacheBlocks,
             modelKey: name)
         await container.enableCachingAsync(config: cacheConfig)
-        let batchEngine = await container.makeBatchEngine(maxBatchSize: 1)
+        let maxBatchSize = physRAM >= (16 << 30) ? 4 : 1
+        let batchEngine = await container.makeBatchEngine(maxBatchSize: maxBatchSize)
 
         let worker = VmlxWorker(
             pin: pin, directory: directory, container: container, batchEngine: batchEngine,
             supportsImages: supportsImages)
         log.info(
-            "loaded vmlx \(name, privacy: .public); active \(Memory.activeMemory) bytes, peak \(Memory.peakMemory) bytes, draft=\(worker.draftStrategyLabel, privacy: .public), vision=\(supportsImages), pagedKV=true"
+            "loaded vmlx \(name, privacy: .public); active \(Memory.activeMemory) bytes, peak \(Memory.peakMemory) bytes, draft=\(worker.draftStrategyLabel, privacy: .public), vision=\(supportsImages), pagedKV=true, maxBatch=\(maxBatchSize)"
         )
         await WorkerBootstrap.runLoop(
             receive: { try worker.receive($0) },

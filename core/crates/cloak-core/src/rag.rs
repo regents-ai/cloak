@@ -304,6 +304,13 @@ impl LocalFolderRagIndex {
              CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
                  relative_path, title, tags, wikilinks, content,
                  content='chunks', content_rowid='id', tokenize='porter unicode61'
+             );
+             CREATE TABLE IF NOT EXISTS chunk_vectors (
+                 chunk_id INTEGER PRIMARY KEY,
+                 dim INTEGER NOT NULL,
+                 scale REAL NOT NULL,
+                 vec_i8 BLOB NOT NULL,
+                 FOREIGN KEY(chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
              );",
         )?;
         Ok(())
@@ -424,6 +431,7 @@ impl LocalFolderRagIndex {
     pub fn clear(&mut self) -> Result<(), RagError> {
         let tx = self.conn.transaction()?;
         tx.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('delete-all')", [])?;
+        tx.execute("DELETE FROM chunk_vectors", [])?;
         tx.execute("DELETE FROM chunks", [])?;
         tx.execute("DELETE FROM files", [])?;
         tx.execute("UPDATE folders SET last_indexed_at = ''", [])?;
@@ -480,6 +488,67 @@ impl LocalFolderRagIndex {
         }
         hits.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.relative_path.cmp(&b.relative_path)));
         hits.truncate(limit);
+        Ok(hits)
+    }
+
+    pub fn upsert_chunk_embedding(&mut self, chunk_id: i64, embedding: &[f32]) -> Result<(), RagError> {
+        if embedding.is_empty() { return Ok(()); }
+        let (scale, quantized) = quantize_f32_to_i8(embedding);
+        self.conn.execute(
+            "INSERT INTO chunk_vectors(chunk_id, dim, scale, vec_i8) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(chunk_id) DO UPDATE SET dim = excluded.dim, scale = excluded.scale, vec_i8 = excluded.vec_i8",
+            params![chunk_id, embedding.len() as i64, f64::from(scale), quantized],
+        )?;
+        Ok(())
+    }
+
+    pub fn chunks_missing_embeddings(&self, limit: usize) -> Result<Vec<(i64, String)>, RagError> {
+        let mut stmt = self.conn.prepare("SELECT c.id, c.content FROM chunks c LEFT JOIN chunk_vectors v ON v.chunk_id = c.id WHERE v.chunk_id IS NULL ORDER BY c.id ASC LIMIT ?1")?;
+        stmt.query_map(params![limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<_>, _>>().map_err(RagError::from)
+    }
+
+    pub fn hybrid_search(&self, folder: Option<&str>, query: &str, query_embedding: Option<&[f32]>, limit: usize) -> Result<Vec<RagHit>, RagError> {
+        if limit == 0 { return Ok(Vec::new()); }
+        let Some(qvec) = query_embedding.filter(|v| !v.is_empty()) else { return self.scoped_search(folder, query, limit); };
+        let (terms, cand) = (extract_safe_query_terms(query), (limit.saturating_mul(6)).max(32) as i64);
+        let mut bm25_ranks = HashMap::new();
+        if !terms.is_empty() {
+            let fts = terms.iter().map(|t| format!("\"{}\"", t.replace('"', ""))).collect::<Vec<_>>().join(" OR ");
+            let mut stmt = self.conn.prepare("SELECT c.id FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid WHERE chunks_fts MATCH ?1 AND (?3 IS NULL OR c.folder_id = ?3) ORDER BY bm25(chunks_fts, 2.5, 2.0, 1.5, 1.5, 1.0) ASC LIMIT ?2")?;
+            for (rank, id) in stmt.query_map(params![fts, cand, folder], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?.into_iter().enumerate() {
+                bm25_ranks.insert(id, rank + 1);
+            }
+        }
+        let mut vec_scored: Vec<(i64, f64)> = {
+            let mut stmt = self.conn.prepare("SELECT v.chunk_id, v.scale, v.vec_i8 FROM chunk_vectors v JOIN chunks c ON c.id = v.chunk_id WHERE v.dim = ?1 AND (?2 IS NULL OR c.folder_id = ?2)")?;
+            stmt.query_map(params![qvec.len() as i64, folder], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?, r.get::<_, Vec<u8>>(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter().filter_map(|(id, sc, raw)| { let s = cosine_similarity_i8(qvec, sc as f32, &raw); (s > 0.05).then_some((id, s)) }).collect()
+        };
+        if vec_scored.is_empty() { return self.scoped_search(folder, query, limit); }
+        vec_scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        vec_scored.truncate(cand as usize);
+        let vec_ranks: HashMap<i64, usize> = vec_scored.into_iter().enumerate().map(|(r, (id, _))| (id, r + 1)).collect();
+        let all_ids: HashSet<i64> = bm25_ranks.keys().chain(vec_ranks.keys()).copied().collect();
+        let mut fused: Vec<(i64, f64)> = all_ids.into_iter().map(|id| {
+            (id, bm25_ranks.get(&id).map_or(0.0, |&r| 1.0 / (60.0 + r as f64)) + vec_ranks.get(&id).map_or(0.0, |&r| 1.0 / (60.0 + r as f64)))
+        }).collect();
+        fused.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
+        fused.truncate(limit);
+        let mut stmt = self.conn.prepare("SELECT c.folder_id, c.relative_path, c.start_line, c.end_line, c.title, f.tags_json, f.wikilinks_json, c.content FROM chunks c JOIN files f ON f.id = c.file_id WHERE c.id = ?1")?;
+        let mut hits = Vec::with_capacity(fused.len());
+        for (cid, score) in fused {
+            if let Some(h) = stmt.query_row(params![cid], |r| {
+                let (rel, sl, el, content): (String, i64, i64, String) = (r.get(1)?, r.get(2)?, r.get(3)?, r.get(7)?);
+                let citation = document_citation(&rel, sl as usize, el as usize);
+                let snippet = if folder.is_some() { content } else { make_focused_snippet(&content, &terms, 720) };
+                Ok(RagHit {
+                    folder_id: r.get(0)?, relative_path: rel, citation, snippet, score, title: r.get(4)?,
+                    tags: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
+                    wikilinks: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
+                })
+            }).optional()? { hits.push(h); }
+        }
         Ok(hits)
     }
 
@@ -572,6 +641,7 @@ fn delete_file_and_fts_in_tx(tx: &rusqlite::Transaction<'_>, file_id: i64) -> Re
             del_fts.execute(params![id, rel, title, tags, links, content])?;
         }
     }
+    tx.execute("DELETE FROM chunk_vectors WHERE chunk_id IN (SELECT id FROM chunks WHERE file_id = ?1)", params![file_id])?;
     tx.execute("DELETE FROM chunks WHERE file_id = ?1", params![file_id])?;
     tx.execute("DELETE FROM files WHERE id = ?1", params![file_id])?;
     Ok(())
@@ -721,6 +791,35 @@ fn chunk_text_lines(text: &str) -> Vec<(usize, usize, String)> {
         idx += step;
     }
     chunks
+}
+
+pub fn quantize_f32_to_i8(vec: &[f32]) -> (f32, Vec<u8>) {
+    let max_abs = vec.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
+    if max_abs <= f32::EPSILON {
+        return (1.0, vec![0u8; vec.len()]);
+    }
+    let scale = max_abs / 127.0;
+    let bytes = vec
+        .iter()
+        .map(|&v| ((v / scale).round().clamp(-127.0, 127.0) as i8) as u8)
+        .collect();
+    (scale, bytes)
+}
+
+pub fn cosine_similarity_i8(query: &[f32], scale: f32, stored: &[u8]) -> f64 {
+    if query.len() != stored.len() || query.is_empty() || scale <= 0.0 {
+        return 0.0;
+    }
+    let (mut dot, mut qn, mut vn) = (0.0f64, 0.0f64, 0.0f64);
+    for (&q, &b) in query.iter().zip(stored.iter()) {
+        let v = f64::from(b as i8) * f64::from(scale);
+        let qf = f64::from(q);
+        dot += qf * v;
+        qn += qf * qf;
+        vn += v * v;
+    }
+    let denom = qn.sqrt() * vn.sqrt();
+    if denom <= f64::EPSILON { 0.0 } else { dot / denom }
 }
 
 pub fn extract_safe_query_terms(query: &str) -> Vec<String> {
@@ -894,5 +993,31 @@ mod tests {
         drop(dir);
         watcher.unwatch_folder("folder-1");
         assert!(!watcher.is_watching("folder-1"));
+    }
+
+    #[test]
+    fn hybrid_rrf_rag_ranks_semantic_vector_matches_and_falls_back_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("crypto.md"), "Zero-knowledge proof circuits and shielded notes.\n").unwrap();
+        fs::write(dir.path().join("cooking.md"), "Sourdough bread fermentation and baking schedule.\n").unwrap();
+        let mut idx = LocalFolderRagIndex::in_memory().unwrap();
+        idx.add_and_index_folder(dir.path()).unwrap();
+
+        // Fallback to BM25 before any vectors exist.
+        let bm25 = idx.hybrid_search(None, "sourdough", Some(&[1.0, 0.0, 0.0, 0.0]), 5).unwrap();
+        assert_eq!(bm25.len(), 1);
+        assert_eq!(bm25[0].relative_path, "cooking.md");
+
+        let missing = idx.chunks_missing_embeddings(10).unwrap();
+        assert_eq!(missing.len(), 2);
+        for (cid, text) in missing {
+            let emb = if text.contains("Zero-knowledge") { [0.95, 0.05, 0.0, 0.0] } else { [0.0, 0.05, 0.95, 0.0] };
+            idx.upsert_chunk_embedding(cid, &emb).unwrap();
+        }
+        assert!(idx.chunks_missing_embeddings(10).unwrap().is_empty());
+
+        // Pure semantic query with no lexical overlap still finds `crypto.md` via dense int8 RRF!
+        let sem = idx.hybrid_search(None, "privacy cryptography", Some(&[1.0, 0.0, 0.0, 0.0]), 5).unwrap();
+        assert!(!sem.is_empty() && sem[0].relative_path == "crypto.md");
     }
 }

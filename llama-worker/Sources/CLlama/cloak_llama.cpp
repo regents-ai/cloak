@@ -26,6 +26,9 @@
 #include <memory>
 #include <string>
 #include <vector>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 
 extern char ** environ;
 
@@ -90,10 +93,31 @@ void on_log(ggml_log_level level, const char * text, void *) {
     }
 }
 
+// Returns true on macOS versions strictly below 26.0 (macOS 14/15), where
+// llama.cpp Metal BF16 shader compilation can crash (ggml-org/llama.cpp#31272).
+bool is_macos_below_26() {
+#ifdef __APPLE__
+    char ver[64] = {};
+    size_t len = sizeof(ver) - 1;
+    if (sysctlbyname("kern.osproductversion", ver, &len, nullptr, 0) == 0 && ver[0] != '\0') {
+        const long major = std::strtol(ver, nullptr, 10);
+        return major > 0 && major < 26;
+    }
+#endif
+    return false;
+}
+
 // llama.cpp reads settings from GGML_* and LLAMA_* environment variables
-// (fusion, graph reuse, Metal residency and more). The worker clears them, so
-// only the settings written here apply.
-void clear_environment_settings() {
+// (fusion, graph reuse, Metal residency and more). The worker clears them so
+// only pinned settings apply, while honoring explicit allowlisted Metal crash
+// guards and automatically protecting macOS < 26.0 against Metal BF16 crashes.
+void configure_metal_environment() {
+    const char * req_no_res = std::getenv("GGML_METAL_NO_RESIDENCY");
+    const char * req_bf16_dis = std::getenv("GGML_METAL_BF16_DISABLE");
+    const bool keep_no_residency = !req_no_res || std::strcmp(req_no_res, "0") != 0;
+    const bool disable_bf16 = (req_bf16_dis && std::strcmp(req_bf16_dis, "1") == 0)
+        || ((!req_bf16_dis || std::strcmp(req_bf16_dis, "0") != 0) && is_macos_below_26());
+
     std::vector<std::string> names;
     for (char ** entry = environ; *entry; ++entry) {
         const std::string text = *entry;
@@ -104,13 +128,19 @@ void clear_environment_settings() {
     for (const auto & name : names) {
         unsetenv(name.c_str());
     }
+    if (keep_no_residency) {
+        setenv("GGML_METAL_NO_RESIDENCY", "1", 1);
+    }
+    if (disable_bf16) {
+        setenv("GGML_METAL_BF16_DISABLE", "1", 1);
+    }
 }
 
 ggml_backend_dev_t metal_device() {
     return ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
 }
 
-llama_model_params model_params(ggml_backend_dev_t * devices) {
+llama_model_params model_params(ggml_backend_dev_t * devices, bool load_mtp = false) {
     llama_model_params params = llama_model_default_params();
     params.devices               = devices;                // Metal, and nothing else
     params.tensor_buft_overrides = nullptr;
@@ -127,7 +157,7 @@ llama_model_params model_params(ggml_backend_dev_t * devices) {
     params.use_extra_bufts       = false;                  // no CPU weight repacking
     params.no_host               = false;
     params.no_alloc              = false;
-    params.load_mtp              = false;                  // no multi-token prediction layers: no speculative decoding
+    params.load_mtp              = load_mtp;               // enable multi-token prediction head when requested & supported
     return params;
 }
 
@@ -166,7 +196,7 @@ llama_context_params context_params(uint32_t n_ctx, cloak_engine * engine, uint3
     params.no_perf               = true;
     params.op_offload            = true;
     params.swa_full              = false;                      // sliding-window layers keep only their window
-    params.kv_unified            = false;
+    params.kv_unified            = true;                       // unified KV buffer for multi-slot & prefix reuse
     params.samplers              = nullptr;
     params.n_samplers            = 0;
     params.ctx_other             = nullptr;
@@ -371,7 +401,7 @@ extern "C" cloak_engine * cloak_engine_load(const char * model_path, const char 
                                             const char * mmproj_path,
                                             const char * const * setting_names, const char * const * setting_values,
                                             size_t setting_count, char * error, size_t error_size) {
-    clear_environment_settings();
+    configure_metal_environment();
     // common/'s logger is never used; pausing it drops whatever is sent to it.
     common_log_pause(common_log_main());
     llama_log_set(on_log, nullptr);
@@ -385,9 +415,20 @@ extern "C" cloak_engine * cloak_engine_load(const char * model_path, const char 
         copy_error(error, error_size, "no Metal device");
         return nullptr;
     }
+    bool want_mtp = false;
+    for (size_t i = 0; i < setting_count; ++i) {
+        if (setting_names[i] && std::strcmp(setting_names[i], "load_mtp") == 0
+            && setting_values[i] && std::strcmp(setting_values[i], "true") == 0) {
+            want_mtp = true;
+        }
+    }
     auto engine = std::make_unique<cloak_engine>();
     engine->metal_dev = devices[0];
-    engine->model.reset(llama_model_load_from_file(model_path, model_params(devices)));
+    engine->model.reset(llama_model_load_from_file(model_path, model_params(devices, want_mtp)));
+    if (!engine->model && want_mtp) {
+        // Safe fallback when a model file does not ship an MTP speculative head.
+        engine->model.reset(llama_model_load_from_file(model_path, model_params(devices, false)));
+    }
     if (!engine->model) {
         loading = false;
         copy_error(error, error_size, "llama.cpp could not load the model file");
@@ -943,4 +984,37 @@ extern "C" uint64_t cloak_metal_allocated_bytes(void) {
     size_t free = 0, total = 0;
     ggml_backend_dev_memory(metal_device(), &free, &total);
     return total - free;
+}
+
+extern "C" void cloak_engine_clear_prefix_cache(cloak_engine * engine) {
+    if (!engine) { return; }
+    if (!engine->cached_prefix_state.empty()) {
+        std::memset(engine->cached_prefix_state.data(), 0, engine->cached_prefix_state.size());
+        engine->cached_prefix_state.clear();
+    }
+    engine->cached_prefix.clear();
+    engine->cached_system.clear();
+}
+
+extern "C" bool cloak_engine_export_prefix_state(const cloak_engine * engine, uint8_t ** out_data, size_t * out_len) {
+    if (!engine || !out_data || !out_len || engine->cached_prefix_state.empty()) { return false; }
+    const size_t n = engine->cached_prefix_state.size();
+    auto * buf = static_cast<uint8_t *>(std::malloc(n));
+    if (!buf) { return false; }
+    std::memcpy(buf, engine->cached_prefix_state.data(), n);
+    *out_data = buf;
+    *out_len = n;
+    return true;
+}
+
+extern "C" bool cloak_engine_import_prefix_state(cloak_engine * engine, const char * system, const uint8_t * data, size_t len) {
+    if (!engine || !system || !data || len == 0) { return false; }
+    try {
+        auto prefix = system_prefix_tokens(*engine, system);
+        if (prefix.empty()) { return false; }
+        engine->cached_system = system;
+        engine->cached_prefix = std::move(prefix);
+        engine->cached_prefix_state.assign(data, data + len);
+        return true;
+    } catch (const std::exception &) { return false; }
 }

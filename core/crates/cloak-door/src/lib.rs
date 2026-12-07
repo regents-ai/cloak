@@ -6,8 +6,9 @@ pub mod chat_stream;
 pub mod cloud;
 pub mod context_api;
 pub mod cover;
+pub mod decisions;
 pub mod error;
-mod failover;
+pub mod failover;
 mod hold;
 pub mod llama_runtime;
 pub mod local_server;
@@ -37,13 +38,19 @@ pub use cover::{
     CoverEntry, CoverLog, CoverLogClear, cover_fetch_wait, cover_idle_wait, fetch_cover_page,
     pick_cover_page, pick_cover_pages,
 };
+pub use decisions::{
+    DecisionEngine, DecisionRequest, DecisionResponse, McpSemanticAssessment,
+    PrivacyShieldV2Assessment, SmartRouteDecision, SystemOneResponse,
+};
 pub use error::DoorFailure;
+pub use failover::{ProviderHealth, select_auto_routes};
 pub use llama_runtime::{
     ChatTemplate, LlamaRuntimeError, ManagedLlamaConfig, ManagedLlamaRuntime, ManagedLlamaStatus,
     build_llama_server_args, locate_llama_server,
 };
 pub use local_server::{
-    DiscoveredLocalServer, LocalLoopbackClient, LocalServerError, discover_loopback_servers,
+    CloakMeshClient, DiscoveredLocalServer, LocalLoopbackClient, LocalServerError, MeshPeerConfig,
+    MeshPeerRegistry, classify_discovered_model_capabilities, discover_loopback_servers,
     is_loopback_url,
 };
 pub use responses::{ResponsesBridge, TranslatedResponses};

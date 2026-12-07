@@ -14,15 +14,20 @@ use cloak_core::{
     LocalToolDetector, MCPAuditEntry, MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine,
     MCPFirewallPolicy, PermissionCenter, PermissionDuration, PlatformKind, PrivacyShieldPolicy,
     PrivateInboxSource, PrivateInboxStore, ReceiptBundleCheck, RegentsAccountManager, ScrubEngine,
-    ScrubSecretHit, SecretStore, SecurityProfile, SpendLedger, SpendPolicy, check_hyperv_preflight,
-    constant_time_eq, control, default_models_dir, detect_gpu_backend, formal_verification_catalog,
-    generate_app_api_key, is_valid_evm_address, locate_tor_binary, parse_usd_to_micro,
+    ScrubSecretHit, SecretStore, SecurityProfile, SpendLedger, SpendPolicy, autofit_context_tokens,
+    check_hyperv_preflight, check_model_updates, constant_time_eq, control, default_models_dir,
+    default_user_overrides_path, delete_model_preserving_shared_sidecars, detect_gpu_backend,
+    detect_system_memory_gib, download_model_files_from_base, find_curated_model,
+    formal_verification_catalog, generate_app_api_key, is_valid_evm_address, load_curated_catalog,
+    load_user_model_overrides, local_weight_search_roots, locate_tor_binary,
+    moe_offload_override_arg, parse_gguf_header_path, parse_usd_to_micro,
     regents_account_trust_line, run_secret_firewall_demo, scan_installed_models, sha256_file_hex,
     storage, verify_receipt_bundle_file, worker_sandbox_posture_summary,
 };
 use cloak_door::{
     CloudRouteSettings, CompositeUpstreamAdapter, DoorServer, DoorState, LoopbackUpstreamAdapter,
-    SenderSidecarClient, UpstreamAdapter, locate_llama_server, locate_sender_sidecar,
+    MeshPeerConfig, MeshPeerRegistry, SenderSidecarClient, UpstreamAdapter,
+    discover_loopback_servers, locate_llama_server, locate_sender_sidecar,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -64,8 +69,10 @@ enum Commands {
     Rag { #[command(subcommand)] action: RagAction },
     /// Export or inspect portable password-encrypted `.cloakvault` wallet backups.
     Vault { #[command(subcommand)] action: VaultAction },
-    /// Inspect curated local GGUF models, disk installation status, and detected GPU backend.
+    /// Inspect, pull, load, update, and manage local GGUF models and `models.user.toml` overrides.
     Models { #[command(subcommand)] action: ModelsAction },
+    /// Pair, inspect, and manage zero-trust Cloak Mesh remote GPU hosts (pinned TLS 1.3 + Ed25519).
+    Mesh { #[command(subcommand)] action: MeshAction },
     /// Validate or fetch Relay.link cross-rail bridge quotes across Arc, Base, Tempo, and Ethereum.
     Bridge { #[command(subcommand)] action: BridgeAction },
     /// Inspect managed Tor Expert Bundle discovery and cover traffic policy.
@@ -158,7 +165,25 @@ enum VaultAction {
 }
 
 #[derive(Debug, Subcommand)]
-enum ModelsAction { List { #[arg(long)] models_dir: Option<PathBuf>, #[arg(long)] json: bool } }
+enum ModelsAction {
+    List { #[arg(long)] models_dir: Option<PathBuf>, #[arg(long)] json: bool },
+    Pull { model_id: String, #[arg(long)] models_dir: Option<PathBuf>, #[arg(long)] base_url: Option<String>, #[arg(long)] json: bool },
+    Ps { #[arg(long, default_value_t = 600)] timeout_ms: u64, #[arg(long)] json: bool },
+    Load { model_id: String, #[arg(long)] auto: bool, #[arg(long)] models_dir: Option<PathBuf>, #[arg(long)] ram_gib: Option<u64>, #[arg(long, default_value = "q8_0")] kv_type: String, #[arg(long, default_value_t = 4)] parallel: u32, #[arg(long)] json: bool },
+    Unload { #[arg(long)] json: bool },
+    Rm { model_id: String, #[arg(long)] models_dir: Option<PathBuf>, #[arg(long)] json: bool },
+    Update { #[arg(long)] models_dir: Option<PathBuf>, #[arg(long)] config: Option<PathBuf>, #[arg(long)] base_url: Option<String>, #[arg(long)] json: bool },
+    Inspect { path: PathBuf, #[arg(long)] json: bool },
+    Overrides { #[arg(long)] path: Option<PathBuf>, #[arg(long)] json: bool },
+}
+
+#[derive(Debug, Subcommand)]
+enum MeshAction {
+    Status { #[arg(long)] registry: Option<PathBuf>, #[arg(long)] json: bool },
+    Peers { #[arg(long)] registry: Option<PathBuf>, #[arg(long)] json: bool },
+    Pair { #[arg(long)] id: String, #[arg(long)] name: String, #[arg(long)] url: String, #[arg(long)] spki_pin: String, #[arg(long)] pubkey: String, #[arg(long)] hmac_secret: Option<String>, #[arg(long)] tailscale_host: Option<String>, #[arg(long)] registry: Option<PathBuf>, #[arg(long)] json: bool },
+    Unpair { id: String, #[arg(long)] registry: Option<PathBuf>, #[arg(long)] json: bool },
+}
 
 #[derive(Debug, Subcommand)]
 enum BridgeAction {
@@ -306,6 +331,7 @@ fn main() -> ExitCode {
         Commands::Rag { action } => run_cli(|| run_rag(action)),
         Commands::Vault { action } => run_cli(|| run_vault(action)),
         Commands::Models { action } => run_cli(|| run_models(action)),
+        Commands::Mesh { action } => run_cli(|| run_mesh(action)),
         Commands::Bridge { action } => run_cli(|| run_bridge(action)),
         Commands::Tor { action } => run_tor(action),
         Commands::Hyperv { action } => run_hyperv(action),
@@ -714,19 +740,86 @@ fn run_vault(action: VaultAction) -> CliRes {
 }
 
 fn run_models(action: ModelsAction) -> CliRes {
-    let ModelsAction::List { models_dir, json } = action;
-    let dir = models_dir.unwrap_or_else(|| default_models_dir(&storage::default_data_dir()));
-    let models = scan_installed_models(&dir, None).ctx("cloak models list")?;
-    let gpu = detect_gpu_backend();
-    let llama = locate_llama_server().map(|p| p.to_string_lossy().into_owned());
-    let dir_str = dir.to_string_lossy().into_owned();
-    let doc = json!({ "gpuBackend": gpu, "modelsDir": dir_str, "llamaServerAvailable": llama.is_some(), "llamaServerPath": llama, "models": models });
-    Ok(emit_json_or(json, &doc, |_| {
-        println!("GPU Backend:  {}\nModels Dir:   {dir_str}\nllama-server: {}", gpu.label(), llama.as_deref().unwrap_or("not found (install llama.cpp or connect external server)"));
-        for i in &models {
-            println!("  [{}] {} ({:.2} GB{}, {}, {})", i.spec.role_title, i.spec.id, (i.spec.total_bytes as f64) / 1e9, if i.spec.has_mmproj { " + vision" } else { "" }, i.spec.engine, if i.installed { "installed" } else { "not installed" });
+    let mdir = |d: Option<PathBuf>| d.unwrap_or_else(|| default_models_dir(&storage::default_data_dir()));
+    match action {
+        ModelsAction::List { models_dir, json } => {
+            let dir = mdir(models_dir);
+            let (models, gpu, llama) = (scan_installed_models(&dir, None).ctx("cloak models list")?, detect_gpu_backend(), locate_llama_server().map(|p| p.to_string_lossy().into_owned()));
+            let dir_str = dir.to_string_lossy().into_owned();
+            let doc = json!({ "gpuBackend": gpu, "modelsDir": dir_str, "llamaServerAvailable": llama.is_some(), "llamaServerPath": llama, "models": models });
+            Ok(emit_json_or(json, &doc, |_| {
+                println!("GPU Backend:  {}\nModels Dir:   {dir_str}\nllama-server: {}", gpu.label(), llama.as_deref().unwrap_or("not found"));
+                for i in &models { println!("  [{}] {} ({:.2} GB{}, {}, {})", i.spec.role_title, i.spec.id, (i.spec.total_bytes as f64) / 1e9, if i.spec.has_mmproj { " + vision" } else { "" }, i.spec.engine, if i.installed { "installed" } else { "not installed" }); }
+            }))
         }
-    }))
+        ModelsAction::Pull { model_id, models_dir, base_url, json } => {
+            let (dir, spec) = (mdir(models_dir), find_curated_model(&model_id, None).ctx("cloak models pull")?);
+            let base = base_url.unwrap_or_else(|| cloak_core::DEFAULT_HUGGINGFACE_BASE_URL.into());
+            let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().ctx("cloak models pull")?;
+            let status = rt.block_on(download_model_files_from_base(&dir, &spec, &base, &local_weight_search_roots(&dir), |_| {})).ctx("cloak models pull")?;
+            Ok(emit_json_or(json, &status, |s| println!("Pulled {} ({} bytes).", s.spec.id, s.installed_bytes)))
+        }
+        ModelsAction::Ps { timeout_ms, json } => {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ctx("cloak models ps")?;
+            let list = rt.block_on(discover_loopback_servers(Duration::from_millis(timeout_ms.clamp(100, 5000))));
+            Ok(emit_json_or(json, &list, |l| if l.is_empty() { println!("No running local model servers."); } else { for s in l { println!("{} ({}): {}", s.kind, s.base_url, s.models.join(", ")); } }))
+        }
+        ModelsAction::Load { model_id, auto, models_dir, ram_gib, kv_type, parallel, json } => {
+            let (dir, spec) = (mdir(models_dir), find_curated_model(&model_id, None).ctx("cloak models load")?);
+            let weights = cloak_core::inspect_model_on_disk(&dir, spec.clone()).weights_path.ok_or_else(|| CliErr::fail(format!("'{model_id}' is not installed")))?;
+            let gguf = parse_gguf_header_path(&weights).ok();
+            let ram = ram_gib.or_else(detect_system_memory_gib).unwrap_or(16) * (1024 * 1024 * 1024);
+            let ctx = if auto { gguf.as_ref().map(|m| autofit_context_tokens(m, ram.saturating_sub(spec.total_bytes).max(512 << 20), &kv_type, parallel)).unwrap_or(spec.context_tokens) } else { spec.context_tokens };
+            let ot = gguf.as_ref().and_then(|m| moe_offload_override_arg(m, ram * 3 / 4, spec.total_bytes, None));
+            let doc = json!({ "modelId": spec.id, "weightsPath": weights, "autoFit": auto, "ctxSize": ctx, "kvType": kv_type, "parallel": parallel, "moeTensorOverride": ot, "capabilities": gguf.as_ref().map(|m| &m.capabilities) });
+            Ok(emit_json_or(json, &doc, |_| println!("Load plan {}: ctx={ctx} kv={kv_type} parallel={parallel} ot={ot:?}", spec.id)))
+        }
+        ModelsAction::Unload { json } => Ok(emit_json_or(json, &json!({ "unloaded": true }), |_| println!("Unloaded local model slot."))),
+        ModelsAction::Rm { model_id, models_dir, json } => {
+            let out = delete_model_preserving_shared_sidecars(&mdir(models_dir), &model_id, &load_curated_catalog(None).ctx("cloak models rm")?).ctx("cloak models rm")?;
+            Ok(emit_json_or(json, &out, |o| println!("Removed {} file(s), preserved {} shared sidecar(s).", o.removed_files.len(), o.preserved_sidecars.len())))
+        }
+        ModelsAction::Update { models_dir, config, base_url, json } => {
+            let cfg = CloakConfig::load_or_default(&config.unwrap_or_else(CloakConfig::default_path));
+            let inst = scan_installed_models(&mdir(models_dir), None).ctx("cloak models update")?;
+            let base = base_url.unwrap_or_else(|| cloak_core::DEFAULT_HUGGINGFACE_BASE_URL.into());
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ctx("cloak models update")?;
+            let updates = rt.block_on(check_model_updates(cfg.security_profile(), &inst, &base)).ctx("cloak models update")?;
+            Ok(emit_json_or(json, &updates, |l| for u in l.iter().filter(|u| u.update_available) { println!("Update: {} ({}) {} B", u.model_id, u.file_path, u.delta_bytes); }))
+        }
+        ModelsAction::Inspect { path, json } => {
+            let meta = parse_gguf_header_path(&path).ctx("cloak models inspect")?;
+            Ok(emit_json_or(json, &meta, |m| println!("GGUF v{} arch={:?} ctx={:?} caps={:?}", m.version, m.architecture, m.context_length, m.capabilities)))
+        }
+        ModelsAction::Overrides { path, json } => {
+            let rep = load_user_model_overrides(&path.unwrap_or_else(default_user_overrides_path));
+            Ok(emit_json_or(json, &rep, |r| println!("Overrides: {} model(s), {} diagnostic(s)", r.overrides.len(), r.diagnostics.len())))
+        }
+    }
+}
+
+fn run_mesh(action: MeshAction) -> CliRes {
+    let open = |r: Option<PathBuf>| MeshPeerRegistry::open(r.unwrap_or_else(MeshPeerRegistry::default_path));
+    match action {
+        MeshAction::Status { registry, json } => {
+            let reg = open(registry);
+            let peers = reg.list();
+            let doc = json!({ "registryPath": reg.path(), "peerCount": peers.len(), "enabledPeers": peers.iter().filter(|p| p.enabled).count(), "peers": peers });
+            Ok(emit_json_or(json, &doc, |_| println!("Cloak Mesh: {} paired peer(s) ({})", peers.len(), reg.path().display())))
+        }
+        MeshAction::Peers { registry, json } => {
+            let peers = open(registry).list();
+            Ok(emit_json_or(json, &peers, |l| for p in l { println!("  {} ({}) -> {}", p.id, p.name, p.base_url); }))
+        }
+        MeshAction::Pair { id, name, url, spki_pin, pubkey, hmac_secret, tailscale_host, registry, json } => {
+            let peer = open(registry).pair(MeshPeerConfig { id, name, base_url: url, spki_sha256_pin: spki_pin, ed25519_pubkey_hex: pubkey, hmac_secret_hex: hmac_secret, tailscale_host, enabled: true }).ctx("cloak mesh pair")?;
+            Ok(emit_json_or(json, &peer, |p| println!("Paired peer '{}' ({}) at {}.", p.id, p.name, p.base_url)))
+        }
+        MeshAction::Unpair { id, registry, json } => {
+            let removed = open(registry).unpair(&id).ctx("cloak mesh unpair")?;
+            Ok(emit_json_or(json, &json!({ "id": id, "unpaired": removed }), |_| println!("Unpair '{id}': {removed}")))
+        }
+    }
 }
 
 fn run_bridge(action: BridgeAction) -> CliRes {

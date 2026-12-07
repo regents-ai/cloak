@@ -40,6 +40,8 @@ final class VmlxWorker: @unchecked Sendable {
     let draftStrategyLabel: String
     /// True only when loaded through `VLMModelFactory` with a working vision tower.
     let supportsImages: Bool
+    /// Ephemeral session cache chain key rotated on disconnect/lock to prevent cross-session KV reuse.
+    private let cacheChainId = Mutex("cloak-local-\(UUID().uuidString)")
     private let state = Mutex(State.idle)
 
     init(
@@ -97,8 +99,16 @@ final class VmlxWorker: @unchecked Sendable {
         }
     }
 
+    /// Rotates the ephemeral KV prefix cache chain ID and clears cached MLX buffers
+    /// on disconnect, chat deletion, or Emergency Local Lock.
+    func resetPrefixCacheSession() {
+        cacheChainId.withLock { $0 = "cloak-local-\(UUID().uuidString)" }
+        Memory.clearCache()
+    }
+
     func finish() async {
         await cancel()?.value
+        resetPrefixCacheSession()
     }
 
     private func cancel() -> Task<Void, Never>? {
@@ -217,7 +227,7 @@ final class VmlxWorker: @unchecked Sendable {
                     temperature: 0.7,
                     topP: 0.95
                 )
-                params.cacheChainId = "cloak-local"
+                params.cacheChainId = cacheChainId.withLock { $0 }
                 if let defaultDraftStrategy {
                     params.draftStrategy = defaultDraftStrategy
                 }

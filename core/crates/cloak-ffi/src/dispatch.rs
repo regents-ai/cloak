@@ -1,7 +1,10 @@
 //! Stateless domain dispatchers for `cloak_ffi_invoke`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use cloak_core::ai_profile::AiProfileData;
 use cloak_core::attachments::{
@@ -18,16 +21,26 @@ use cloak_core::cloud_usage::{
     format_cloud_activity_json,
 };
 use cloak_core::diagnostics::{redact_and_truncate_line, redact_diagnostic_text};
+use cloak_core::encrypted_kv_cache::{
+    DEFAULT_KV_CACHE_MAX_BYTES, EncryptedKvCache, KvCacheKeyMode,
+};
 use cloak_core::firewall::{FirewallLevel, FirewallPreset, FirewallSettingsSnapshot};
 use cloak_core::firewall_demo::run_secret_firewall_demo;
+use cloak_core::gguf::parse_gguf_header_path;
 use cloak_core::library_archive::{
     IntelligenceBundle, open_archive_bytes, seal_intelligence_archive,
 };
 use cloak_core::mcp_firewall::{MCPFirewallEngine, MCPFirewallPolicy};
 use cloak_core::models::{
-    RewordingTier, detect_gpu_backend, detect_system_memory_gib, is_safe_model_id,
-    load_curated_catalog, rewording_model_for_tier, scan_installed_models,
+    DEFAULT_HUGGINGFACE_BASE_URL, ModelDownloadProgress, ModelFileSpec,
+    PARALLEL_DOWNLOAD_THRESHOLD_BYTES, RewordingTier, check_model_updates,
+    default_user_overrides_path, delete_model_preserving_shared_sidecars, detect_gpu_backend,
+    detect_system_memory_gib, download_files_with_cancel, find_curated_model, is_safe_model_id,
+    load_curated_catalog, load_user_model_overrides, local_weight_search_roots,
+    recommended_for_hardware, reuse_cached_model_file, rewording_model_for_tier,
+    scan_installed_models,
 };
+use cloak_core::neural_pii::{NeuralPiiManager, NeuralSpanDetector};
 use cloak_core::privacy_shield::{PrivacyShield, PrivacyShieldPolicy};
 use cloak_core::private_inbox::{is_refused_secret_file, safe_library_slug};
 use cloak_core::rag::{
@@ -61,15 +74,45 @@ use cloak_core::trust_bundle::{
 use cloak_core::vault::{
     VaultEntry, WalletRecoveryVault, derive_evm_address_from_key, is_valid_evm_address,
 };
+use cloak_core::state::SmartPrivatePreset;
+use cloak_core::storage::default_data_dir;
 use cloak_core::{AgentAutoWirer, DetectedCodingTool, LocalToolDetector, TargetShell};
 use cloak_door::anthropic::AnthropicBridge;
-use cloak_door::local_server::is_loopback_url;
+use cloak_door::decisions::{DecisionEngine, DecisionRequest};
+use cloak_door::failover::{ProviderHealth, select_auto_routes};
+use cloak_door::local_server::{discover_loopback_servers, is_loopback_url};
 use cloak_door::responses::ResponsesBridge;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{FfiError, FfiResult, b64_decode, b64_encode, parse_params, parse_timestamp};
+
+fn ffi_runtime() -> &'static tokio::runtime::Runtime {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RT.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("cloak-ffi tokio runtime"))
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DownloadTaskSnapshot { task_id: String, model_id: String, status: String, progress: Option<ModelDownloadProgress>, error: Option<String> }
+struct DownloadTaskEntry { cancel: Arc<AtomicBool>, snapshot: Mutex<DownloadTaskSnapshot> }
+fn download_tasks() -> &'static Mutex<HashMap<String, Arc<DownloadTaskEntry>>> {
+    static T: OnceLock<Mutex<HashMap<String, Arc<DownloadTaskEntry>>>> = OnceLock::new();
+    T.get_or_init(|| Mutex::new(HashMap::new()))
+}
+fn neural_pii_cache() -> &'static Mutex<HashMap<PathBuf, Arc<NeuralPiiManager>>> {
+    static C: OnceLock<Mutex<HashMap<PathBuf, Arc<NeuralPiiManager>>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(HashMap::new()))
+}
+fn get_or_open_kv_cache(dir: PathBuf, max_bytes: Option<u64>) -> Result<Arc<EncryptedKvCache>, FfiError> {
+    static REG: OnceLock<Mutex<HashMap<PathBuf, Arc<EncryptedKvCache>>>> = OnceLock::new();
+    let mut g = REG.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(c) = g.get(&dir) { return Ok(Arc::clone(c)); }
+    let cache = Arc::new(EncryptedKvCache::open(&dir, max_bytes.unwrap_or(DEFAULT_KV_CACHE_MAX_BYTES), KvCacheKeyMode::Ephemeral).map_err(|e| FfiError::failed("kv_cache_error", e))?);
+    g.insert(dir, Arc::clone(&cache));
+    Ok(cache)
+}
 
 fn val<T: serde::Serialize>(v: T) -> FfiResult {
     serde_json::to_value(v).map_err(|e| FfiError::failed("serialize", e))
@@ -1018,6 +1061,96 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
         }
         "models.detect_gpu_backend" => val(detect_gpu_backend()),
         "models.detect_system_memory_gib" => Ok(json!({ "gib": detect_system_memory_gib() })),
+        "gguf.inspect" => {
+            #[derive(Deserialize)] struct P { path: PathBuf }
+            val(parse_gguf_header_path(&parse_params::<P>(params)?.path).map_err(|e| FfiError::failed("gguf_error", e))?)
+        }
+        "models.recommended" => {
+            #[derive(Deserialize)] #[serde(rename_all = "camelCase")]
+            struct P { ram_bytes: u64, engine_build: Option<u32>, override_path: Option<PathBuf> }
+            let p: P = parse_params(params)?;
+            let cat = load_curated_catalog(p.override_path.as_deref()).map_err(|e| FfiError::failed("model_error", e))?;
+            val(recommended_for_hardware(&cat, p.ram_bytes, p.engine_build.unwrap_or(u32::MAX)))
+        }
+        "models.user_overrides" => {
+            #[derive(Deserialize, Default)] struct P { path: Option<PathBuf> }
+            val(load_user_model_overrides(&parse_params::<P>(params)?.path.unwrap_or_else(default_user_overrides_path)))
+        }
+        "models.cache_reuse" => {
+            #[derive(Deserialize)] #[serde(rename_all = "camelCase")]
+            struct P { file: ModelFileSpec, dest: PathBuf, roots: Option<Vec<PathBuf>>, models_dir: Option<PathBuf> }
+            let p: P = parse_params(params)?;
+            let roots = p.roots.unwrap_or_else(|| local_weight_search_roots(p.models_dir.as_deref().unwrap_or_else(|| Path::new("."))));
+            Ok(json!({ "reused": reuse_cached_model_file(&p.file, &p.dest, &roots) }))
+        }
+        "models.check_updates" => {
+            #[derive(Deserialize)] #[serde(rename_all = "camelCase")]
+            struct P { profile: SecurityProfile, models_dir: PathBuf, base_url: Option<String>, override_path: Option<PathBuf> }
+            let p: P = parse_params(params)?;
+            let inst = scan_installed_models(&p.models_dir, p.override_path.as_deref()).map_err(|e| FfiError::failed("model_error", e))?;
+            let base = p.base_url.unwrap_or_else(|| DEFAULT_HUGGINGFACE_BASE_URL.into());
+            val(ffi_runtime().block_on(check_model_updates(p.profile, &inst, &base)).map_err(|e| FfiError::failed("model_update_error", e))?)
+        }
+        "models.delete_preserving_shared" => {
+            #[derive(Deserialize)] #[serde(rename_all = "camelCase")]
+            struct P { models_dir: PathBuf, model_id: String, override_path: Option<PathBuf> }
+            let p: P = parse_params(params)?;
+            let cat = load_curated_catalog(p.override_path.as_deref()).map_err(|e| FfiError::failed("model_error", e))?;
+            val(delete_model_preserving_shared_sidecars(&p.models_dir, &p.model_id, &cat).map_err(|e| FfiError::failed("model_error", e))?)
+        }
+        "models.download_start" => {
+            #[derive(Deserialize)] #[serde(rename_all = "camelCase")]
+            struct P {
+                models_dir: PathBuf, model_id: String, files: Option<Vec<ModelFileSpec>>,
+                base_url: Option<String>, reuse_roots: Option<Vec<PathBuf>>,
+                parallel_threshold: Option<u64>, override_path: Option<PathBuf>,
+            }
+            let p: P = parse_params(params)?;
+            if !is_safe_model_id(&p.model_id) { return Err(FfiError::invalid(format!("unsafe model_id '{}'", p.model_id))); }
+            let files = match p.files {
+                Some(f) => f,
+                None => find_curated_model(&p.model_id, p.override_path.as_deref()).map_err(|e| FfiError::failed("model_error", e))?.files,
+            };
+            let (total_bytes, task_id, cancel) = (files.iter().map(|f| f.size).sum::<u64>(), Uuid::new_v4().to_string(), Arc::new(AtomicBool::new(false)));
+            let entry = Arc::new(DownloadTaskEntry {
+                cancel: Arc::clone(&cancel),
+                snapshot: Mutex::new(DownloadTaskSnapshot { task_id: task_id.clone(), model_id: p.model_id.clone(), status: "running".into(), progress: None, error: None }),
+            });
+            download_tasks().lock().unwrap_or_else(|e| e.into_inner()).insert(task_id.clone(), Arc::clone(&entry));
+            let (base, roots, threshold, mid, mdir) = (
+                p.base_url.unwrap_or_else(|| DEFAULT_HUGGINGFACE_BASE_URL.into()),
+                p.reuse_roots.unwrap_or_else(|| local_weight_search_roots(&p.models_dir)),
+                p.parallel_threshold.unwrap_or(PARALLEL_DOWNLOAD_THRESHOLD_BYTES),
+                p.model_id.clone(), p.models_dir,
+            );
+            ffi_runtime().spawn(async move {
+                let cb_entry = Arc::clone(&entry);
+                let res = download_files_with_cancel(&mdir, &mid, &files, &base, &roots, threshold, Some(cancel), move |prog| {
+                    if let Ok(mut s) = cb_entry.snapshot.lock() { s.progress = Some(prog); }
+                }).await;
+                if let Ok(mut s) = entry.snapshot.lock() {
+                    match res {
+                        Ok(()) => s.status = "completed".into(),
+                        Err(cloak_core::ModelError::Cancelled) => s.status = "cancelled".into(),
+                        Err(e) => { s.status = "failed".into(); s.error = Some(e.to_string()); }
+                    }
+                }
+            });
+            Ok(json!({ "taskId": task_id, "modelId": p.model_id, "totalBytes": total_bytes }))
+        }
+        "models.download_progress" => {
+            #[derive(Deserialize)] #[serde(rename_all = "camelCase")] struct P { task_id: String }
+            let p: P = parse_params(params)?;
+            let e = download_tasks().lock().unwrap_or_else(|e| e.into_inner()).get(&p.task_id).cloned()
+                .ok_or_else(|| FfiError::new("not_found", format!("download task '{}' not found", p.task_id)))?;
+            val(e.snapshot.lock().unwrap_or_else(|e| e.into_inner()).clone())
+        }
+        "models.download_cancel" => {
+            #[derive(Deserialize)] #[serde(rename_all = "camelCase")] struct P { task_id: String }
+            let p: P = parse_params(params)?;
+            let cancelled = download_tasks().lock().unwrap_or_else(|e| e.into_inner()).get(&p.task_id).is_some_and(|e| { e.cancel.store(true, Ordering::Relaxed); true });
+            Ok(json!({ "cancelled": cancelled }))
+        }
 
         // ---- Attachments ----
         "attachments.extract_rtf" => {
@@ -1175,12 +1308,59 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
             }
         }
 
-        // ---- Local Server Helpers ----
+        // ---- Local Server, Failover, Neural PII, Decisions & KV Cache ----
         "local_server.is_loopback_url" => {
             #[derive(Deserialize)]
             struct P { url: String }
             let p: P = parse_params(params)?;
             Ok(json!({ "loopback": is_loopback_url(&p.url) }))
+        }
+        "local_server.discover" => {
+            #[derive(Deserialize, Default)] #[serde(rename_all = "camelCase")] struct P { timeout_ms: Option<u64> }
+            let ms = parse_params::<P>(params)?.timeout_ms.unwrap_or(600).clamp(100, 5000);
+            val(ffi_runtime().block_on(discover_loopback_servers(Duration::from_millis(ms))))
+        }
+        "failover.select_route" => {
+            #[derive(Deserialize)] #[serde(rename_all = "camelCase")]
+            struct P {
+                preset: SmartPrivatePreset, profile: SecurityProfile, prompt: Option<String>,
+                #[serde(default)] local_ready: bool, ready_routes: Option<Vec<DoorRoute>>, decision_url: Option<String>,
+            }
+            let p: P = parse_params(params)?;
+            let (health, engine, ready) = (ProviderHealth::default(), DecisionEngine::new(p.decision_url), p.ready_routes);
+            let (routes, decision) = ffi_runtime().block_on(select_auto_routes(
+                &health, &engine, p.prompt.as_deref(), p.preset, p.profile, p.local_ready,
+                |r| ready.as_ref().is_none_or(|list| list.contains(&r)), Instant::now(),
+            ));
+            Ok(json!({ "routes": routes, "decision": decision }))
+        }
+        "neural_pii.scan" => {
+            #[derive(Deserialize)] #[serde(rename_all = "camelCase")]
+            struct P { text: String, model_dir: Option<PathBuf>, #[serde(default)] load_if_present: bool }
+            let p: P = parse_params(params)?;
+            let dir = p.model_dir.unwrap_or_else(|| default_data_dir().join("newmean-pii"));
+            let mgr = Arc::clone(neural_pii_cache().lock().unwrap_or_else(|e| e.into_inner()).entry(dir.clone()).or_insert_with(|| Arc::new(NeuralPiiManager::new(dir))));
+            if p.load_if_present { mgr.refresh_install_state(true); }
+            let spans = mgr.detect_spans(&p.text).map_err(|e| FfiError::failed("neural_pii_error", e))?;
+            let encoded: Vec<Value> = spans.into_iter().map(|s| json!({ "start": s.range.start, "end": s.range.end, "kind": s.kind, "text": p.text.get(s.range.clone()).unwrap_or("") })).collect();
+            Ok(json!({ "spans": encoded, "status": mgr.snapshot() }))
+        }
+        "decisions.evaluate" => {
+            #[derive(Deserialize)] #[serde(rename_all = "camelCase")]
+            struct P { #[serde(flatten)] request: DecisionRequest, local_url: Option<String> }
+            let p: P = parse_params(params)?;
+            val(ffi_runtime().block_on(DecisionEngine::new(p.local_url).evaluate(&p.request)))
+        }
+        "kv_cache.status" => {
+            #[derive(Deserialize, Default)] #[serde(rename_all = "camelCase")] struct P { dir: Option<PathBuf>, max_bytes: Option<u64> }
+            let p: P = parse_params(params)?;
+            val(get_or_open_kv_cache(p.dir.unwrap_or_else(|| EncryptedKvCache::default_dir(&default_data_dir())), p.max_bytes)?.status())
+        }
+        "kv_cache.shred_all" => {
+            #[derive(Deserialize, Default)] struct P { dir: Option<PathBuf> }
+            let dir = parse_params::<P>(params)?.dir.unwrap_or_else(|| EncryptedKvCache::default_dir(&default_data_dir()));
+            let shredded = get_or_open_kv_cache(dir, None)?.shred_all().map_err(|e| FfiError::failed("kv_cache_error", e))?;
+            Ok(json!({ "shredded": shredded }))
         }
 
         // ---- AI Profile Snapshot Helper ----

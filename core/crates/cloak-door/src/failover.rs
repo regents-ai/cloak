@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 use cloak_core::{DoorRoute, SecurityProfile, SmartPrivatePreset};
 
+use crate::decisions::{DecisionEngine, SmartRouteDecision};
+
 const fn preferred_order(preset: SmartPrivatePreset) -> [DoorRoute; 4] {
     match preset {
         SmartPrivatePreset::Fast => [DoorRoute::Near, DoorRoute::Venice, DoorRoute::Tempo, DoorRoute::Zkapi],
@@ -30,7 +32,7 @@ fn rest_after(route: DoorRoute, code: &str) -> Option<Duration> {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct ProviderHealth {
+pub struct ProviderHealth {
     resting_until: HashMap<DoorRoute, Instant>,
 }
 
@@ -57,6 +59,35 @@ impl ProviderHealth {
         routes.retain(|&r| r != primary);
         routes
     }
+}
+
+/// Selects the ordered candidate route list for an `Auto` turn using the System One
+/// Decision Engine when a prompt is supplied, falling back seamlessly to deterministic
+/// preset ordering while strictly honoring `SecurityProfile`.
+pub async fn select_auto_routes(
+    health: &ProviderHealth,
+    decisions: &DecisionEngine,
+    prompt: Option<&str>,
+    preset: SmartPrivatePreset,
+    profile: SecurityProfile,
+    local_ready: bool,
+    ready: impl Fn(DoorRoute) -> bool,
+    now: Instant,
+) -> (Vec<DoorRoute>, Option<SmartRouteDecision>) {
+    let mut ordered = health.plan(preset, profile, &ready, now);
+    if profile == SecurityProfile::LocalOnly {
+        return (if local_ready { vec![DoorRoute::Local] } else { Vec::new() }, None);
+    }
+    if let Some(text) = prompt.filter(|s| !s.trim().is_empty()) {
+        let decision = decisions.classify_smart_route(text, profile, preset, local_ready).await;
+        let pick = decision.recommended_route;
+        if profile.allows_route(pick) && (pick == DoorRoute::Local && local_ready || pick != DoorRoute::Local && ready(pick)) {
+            ordered.retain(|&r| r != pick);
+            ordered.insert(0, pick);
+        }
+        return (ordered, Some(decision));
+    }
+    (ordered, None)
 }
 
 #[cfg(test)]

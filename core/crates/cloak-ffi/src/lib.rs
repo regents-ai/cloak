@@ -353,4 +353,41 @@ mod tests {
         assert_eq!(plan["ok"], true);
         assert_eq!(cloak_ffi_handle_close(gov), 1);
     }
+
+    #[test]
+    fn v010_ffi_dispatch_exports_roundtrip() {
+        let rec = call("models.recommended", json!({ "ramBytes": 24u64 << 30, "engineBuild": 13000 }));
+        assert_eq!(rec["ok"], true);
+        assert!(!rec["result"].as_array().unwrap().is_empty());
+
+        let ov = call("models.user_overrides", json!({ "path": "/nonexistent/models.user.toml" }));
+        assert_eq!(ov["ok"], true);
+
+        let route = call(
+            "failover.select_route",
+            json!({ "preset": "fast", "profile": "localOnly", "prompt": "hi", "localReady": true }),
+        );
+        assert_eq!(route["ok"], true);
+        assert_eq!(route["result"]["routes"][0], "local");
+
+        let dec = call(
+            "decisions.evaluate",
+            json!({ "input": "NDA trade secret", "predicate": "contains_proprietary_secrets" }),
+        );
+        assert_eq!(dec["ok"], true);
+        assert_eq!(dec["result"]["result"], true);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let st = call("kv_cache.status", json!({ "dir": tmp.path() }));
+        assert_eq!(st["ok"], true);
+        assert_eq!(st["result"]["mode"], "ephemeral");
+        let sh = call("kv_cache.shred_all", json!({ "dir": tmp.path() }));
+        assert_eq!(sh["ok"], true);
+
+        let upd = call(
+            "models.check_updates",
+            json!({ "profile": "localOnly", "modelsDir": tmp.path() }),
+        );
+        assert_eq!(upd["ok"], false);
+    }
 }

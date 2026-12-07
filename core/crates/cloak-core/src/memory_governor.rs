@@ -21,10 +21,14 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::gguf::GgufMetadata;
+
 /// Default idle eviction window for heavy LLM workers (`llama-worker`, `vmlx-worker`, `llama-server`).
 pub const DEFAULT_HEAVY_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 /// Default idle eviction window for auxiliary on-device runtimes (`Supertonic`, `NeuralPii`, `RagEmbedder`).
 pub const DEFAULT_AUXILIARY_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Default idle eviction window for the System One Decision Model auxiliary runner.
+pub const DEFAULT_DECISION_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 /// Default idle eviction window for ephemeral sidecar prover child processes.
 pub const DEFAULT_SIDECAR_PROVER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Default delay before destroying a closed/hidden WebView window on Windows/Linux.
@@ -46,6 +50,7 @@ pub enum AuxiliaryRuntimeKind {
     SupertonicVoice,
     NeuralPii,
     RagEmbedder,
+    DecisionModel,
     SidecarProverWorker,
 }
 
@@ -54,6 +59,7 @@ impl AuxiliaryRuntimeKind {
         match self {
             Self::VisionProjector => Duration::from_secs(0),
             Self::SidecarProverWorker => DEFAULT_SIDECAR_PROVER_IDLE_TIMEOUT,
+            Self::DecisionModel => DEFAULT_DECISION_IDLE_TIMEOUT,
             Self::SupertonicVoice | Self::NeuralPii | Self::RagEmbedder => {
                 DEFAULT_AUXILIARY_IDLE_TIMEOUT
             }
@@ -88,25 +94,28 @@ struct AuxiliarySlot {
     idle_timeout: Duration,
 }
 
-/// Directive returned when acquiring a heavy-model lease so the caller can stop
-/// any conflicting worker before spawning the new one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadedHeavySlotInfo { pub kind: HeavyModelKind, pub model_id: String, pub estimated_bytes: u64, pub in_flight: u32 }
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcquireHeavyPlan {
     pub evict_previous: Option<HeavyModelKind>,
     pub evict_previous_model_id: Option<String>,
+    #[serde(default)] pub evict_models: Vec<(HeavyModelKind, String)>,
     pub evict_auxiliaries: Vec<AuxiliaryRuntimeKind>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub blocked_by_in_flight: Option<HeavyModelKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub blocked_by_in_flight: Option<HeavyModelKind>,
 }
 
-/// Point-in-time telemetry snapshot of managed runtime residency.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryGovernorSnapshot {
     pub active_heavy: Option<HeavyModelKind>,
     pub active_heavy_model_id: Option<String>,
     pub active_heavy_bytes: u64,
+    #[serde(default)] pub resident_heavy_slots: Vec<LoadedHeavySlotInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub memory_budget_bytes: Option<u64>,
     pub active_auxiliaries: Vec<AuxiliaryRuntimeKind>,
     pub active_auxiliary_bytes: u64,
     pub total_estimated_bytes: u64,
@@ -116,254 +125,183 @@ pub struct MemoryGovernorSnapshot {
 
 #[derive(Debug, Default)]
 struct GovernorState {
-    heavy: Option<HeavySlot>,
+    heavy_slots: Vec<HeavySlot>,
     auxiliaries: BTreeMap<AuxiliaryRuntimeKind, AuxiliarySlot>,
     heavy_idle_timeout: Option<Duration>,
+    memory_budget_bytes: Option<u64>,
     pressure_evictions: u64,
 }
 
-/// Thread-safe coordinator enforcing Cloak's memory budgets across all AI and wallet workers.
 #[derive(Debug)]
-pub struct MemoryGovernor {
-    state: Mutex<GovernorState>,
-}
-
-impl Default for MemoryGovernor {
-    fn default() -> Self {
-        Self::new(Some(DEFAULT_HEAVY_IDLE_TIMEOUT))
-    }
-}
+pub struct MemoryGovernor { state: Mutex<GovernorState> }
+impl Default for MemoryGovernor { fn default() -> Self { Self::new(Some(DEFAULT_HEAVY_IDLE_TIMEOUT)) } }
 
 impl MemoryGovernor {
     pub fn new(heavy_idle_timeout: Option<Duration>) -> Self {
-        Self {
-            state: Mutex::new(GovernorState {
-                heavy: None,
-                auxiliaries: BTreeMap::new(),
-                heavy_idle_timeout,
-                pressure_evictions: 0,
-            }),
+        Self { state: Mutex::new(GovernorState { heavy_idle_timeout, ..Default::default() }) }
+    }
+
+    pub fn set_memory_budget(&self, usable_ram: u64, sealed_vm_bytes: u64, darkbloom_reserve: u64, margin_bytes: u64) {
+        if let Ok(mut g) = self.state.lock() {
+            g.memory_budget_bytes = (usable_ram > 0).then(|| usable_ram.saturating_sub(sealed_vm_bytes).saturating_sub(darkbloom_reserve).saturating_sub(margin_bytes));
         }
     }
 
     pub fn set_heavy_idle_timeout(&self, timeout: Option<Duration>) {
-        if let Ok(mut g) = self.state.lock() {
-            g.heavy_idle_timeout = timeout;
-        }
+        if let Ok(mut g) = self.state.lock() { g.heavy_idle_timeout = timeout; }
     }
 
-    /// Acquires the single heavy-model slot for `(kind, model_id)`.
-    ///
-    /// If another heavy runtime (or a different model id) currently occupies the slot,
-    /// the returned [`AcquireHeavyPlan`] instructs the caller to tear it down before
-    /// spawning the replacement so two heavy models never hold unified RAM/VRAM concurrently.
-    pub fn acquire_heavy(
-        &self,
-        kind: HeavyModelKind,
-        model_id: impl Into<String>,
-        estimated_bytes: u64,
-        now: Instant,
-    ) -> AcquireHeavyPlan {
+    pub fn acquire_heavy(&self, kind: HeavyModelKind, model_id: impl Into<String>, estimated_bytes: u64, now: Instant) -> AcquireHeavyPlan {
         let model_id = model_id.into();
         let mut g = self.state.lock().expect("memory governor lock");
-
-        let mut evict_previous = None;
-        let mut evict_previous_model_id = None;
-        let mut blocked_by_in_flight = None;
-
-        match g.heavy.as_mut() {
-            Some(slot) if slot.kind == kind && slot.model_id == model_id => {
-                slot.in_flight = slot.in_flight.saturating_add(1);
-                slot.last_used = now;
-                slot.estimated_bytes = estimated_bytes;
-            }
-            Some(prev) if prev.in_flight > 0 => {
-                // Never evict an actively running heavy model out from under an in-flight request.
-                blocked_by_in_flight = Some(prev.kind);
-            }
-            Some(prev) => {
-                evict_previous = Some(prev.kind);
-                evict_previous_model_id = Some(prev.model_id.clone());
-                g.heavy = Some(HeavySlot {
-                    kind,
-                    model_id,
-                    estimated_bytes,
-                    in_flight: 1,
-                    last_used: now,
-                });
-            }
-            None => {
-                g.heavy = Some(HeavySlot {
-                    kind,
-                    model_id,
-                    estimated_bytes,
-                    in_flight: 1,
-                    last_used: now,
-                });
-            }
+        if let Some(s) = g.heavy_slots.iter_mut().find(|s| s.kind == kind && s.model_id == model_id) {
+            s.in_flight = s.in_flight.saturating_add(1);
+            s.last_used = now;
+            s.estimated_bytes = estimated_bytes;
+            return AcquireHeavyPlan { evict_previous: None, evict_previous_model_id: None, evict_models: Vec::new(), evict_auxiliaries: Vec::new(), blocked_by_in_flight: None };
         }
-
-        // Evict any idle heavy auxiliary (e.g. lingering mmproj or Supertonic) before loading a new LLM.
-        let mut evict_auxiliaries = Vec::new();
-        if evict_previous.is_some() {
-            g.auxiliaries.retain(|aux_kind, slot| {
-                if slot.in_flight == 0 {
-                    evict_auxiliaries.push(*aux_kind);
-                    false
-                } else {
-                    true
+        let (mut evict_models, mut evict_auxiliaries, mut blocked_by_in_flight) = (Vec::new(), Vec::new(), None);
+        if let Some(budget) = g.memory_budget_bytes {
+            let mut heavy_b: u64 = g.heavy_slots.iter().map(|s| s.estimated_bytes).sum();
+            let mut aux_b: u64 = g.auxiliaries.values().map(|s| s.estimated_bytes).sum();
+            while heavy_b.saturating_add(aux_b).saturating_add(estimated_bytes) > budget {
+                let Some(idx) = g.heavy_slots.iter().enumerate().filter(|(_, s)| s.in_flight == 0).min_by_key(|(_, s)| s.last_used).map(|(i, _)| i) else { break };
+                let rem = g.heavy_slots.remove(idx);
+                heavy_b = heavy_b.saturating_sub(rem.estimated_bytes);
+                evict_models.push((rem.kind, rem.model_id));
+            }
+            if heavy_b.saturating_add(aux_b).saturating_add(estimated_bytes) > budget {
+                g.auxiliaries.retain(|k, s| if s.in_flight == 0 && heavy_b.saturating_add(aux_b).saturating_add(estimated_bytes) > budget {
+                    aux_b = aux_b.saturating_sub(s.estimated_bytes); evict_auxiliaries.push(*k); false
+                } else { true });
+                if heavy_b.saturating_add(aux_b).saturating_add(estimated_bytes) > budget {
+                    blocked_by_in_flight = g.heavy_slots.iter().find(|s| s.in_flight > 0).map(|s| s.kind);
                 }
-            });
+            }
+            if blocked_by_in_flight.is_none() {
+                g.heavy_slots.push(HeavySlot { kind, model_id, estimated_bytes, in_flight: 1, last_used: now });
+            }
+        } else if let Some(busy) = g.heavy_slots.iter().find(|s| s.in_flight > 0) {
+            blocked_by_in_flight = Some(busy.kind);
+        } else {
+            evict_models.extend(g.heavy_slots.drain(..).map(|p| (p.kind, p.model_id)));
+            g.heavy_slots.push(HeavySlot { kind, model_id, estimated_bytes, in_flight: 1, last_used: now });
+            if !evict_models.is_empty() {
+                g.auxiliaries.retain(|k, s| if s.in_flight == 0 { evict_auxiliaries.push(*k); false } else { true });
+            }
         }
-
-        AcquireHeavyPlan {
-            evict_previous,
-            evict_previous_model_id,
-            evict_auxiliaries,
-            blocked_by_in_flight,
-        }
+        let (evict_previous, evict_previous_model_id) = evict_models.first().map_or((None, None), |(k, id)| (Some(*k), Some(id.clone())));
+        AcquireHeavyPlan { evict_previous, evict_previous_model_id, evict_models, evict_auxiliaries, blocked_by_in_flight }
     }
 
-    /// Marks one request against the active heavy slot complete and starts the idle clock.
     pub fn release_heavy(&self, kind: HeavyModelKind, now: Instant) {
         let mut g = self.state.lock().expect("memory governor lock");
-        if let Some(slot) = g.heavy.as_mut()
-            && slot.kind == kind
-        {
-            slot.in_flight = slot.in_flight.saturating_sub(1);
-            slot.last_used = now;
+        if let Some(s) = g.heavy_slots.iter_mut().filter(|s| s.kind == kind && s.in_flight > 0).max_by_key(|s| s.last_used) {
+            s.in_flight = s.in_flight.saturating_sub(1);
+            s.last_used = now;
         }
     }
 
-    /// Explicitly marks the heavy slot evicted (e.g. after worker exit or user Unload).
+    pub fn release_heavy_model(&self, kind: HeavyModelKind, model_id: &str, now: Instant) {
+        let mut g = self.state.lock().expect("memory governor lock");
+        if let Some(s) = g.heavy_slots.iter_mut().find(|s| s.kind == kind && s.model_id == model_id) {
+            s.in_flight = s.in_flight.saturating_sub(1);
+            s.last_used = now;
+        }
+    }
+
     pub fn clear_heavy(&self, kind: Option<HeavyModelKind>) {
         let mut g = self.state.lock().expect("memory governor lock");
-        match kind {
-            Some(target) => {
-                if g.heavy.as_ref().is_some_and(|s| s.kind == target) {
-                    g.heavy = None;
-                }
-            }
-            None => g.heavy = None,
-        }
+        match kind { Some(t) => g.heavy_slots.retain(|s| s.kind != t), None => g.heavy_slots.clear() }
     }
 
-    /// Acquires an on-demand auxiliary runtime lease.
-    pub fn acquire_auxiliary(
-        &self,
-        kind: AuxiliaryRuntimeKind,
-        estimated_bytes: u64,
-        now: Instant,
-    ) {
+    pub fn acquire_auxiliary(&self, kind: AuxiliaryRuntimeKind, estimated_bytes: u64, now: Instant) {
         let mut g = self.state.lock().expect("memory governor lock");
-        let entry = g.auxiliaries.entry(kind).or_insert(AuxiliarySlot {
-            estimated_bytes,
-            in_flight: 0,
-            last_used: now,
-            idle_timeout: kind.default_idle_timeout(),
-        });
-        entry.estimated_bytes = estimated_bytes;
-        entry.in_flight = entry.in_flight.saturating_add(1);
-        entry.last_used = now;
+        let e = g.auxiliaries.entry(kind).or_insert(AuxiliarySlot { estimated_bytes, in_flight: 0, last_used: now, idle_timeout: kind.default_idle_timeout() });
+        e.estimated_bytes = estimated_bytes;
+        e.in_flight = e.in_flight.saturating_add(1);
+        e.last_used = now;
     }
 
-    /// Releases one active use of an auxiliary runtime. Returns `true` when the runtime
-    /// has a zero-second idle budget (e.g. `VisionProjector`) and should be unloaded immediately.
     pub fn release_auxiliary(&self, kind: AuxiliaryRuntimeKind, now: Instant) -> bool {
         let mut g = self.state.lock().expect("memory governor lock");
-        let remove_now = if let Some(slot) = g.auxiliaries.get_mut(&kind) {
-            slot.in_flight = slot.in_flight.saturating_sub(1);
-            slot.last_used = now;
-            slot.in_flight == 0 && slot.idle_timeout.is_zero()
-        } else {
-            false
-        };
-        if remove_now {
-            g.auxiliaries.remove(&kind);
-        }
-        remove_now
+        let remove = g.auxiliaries.get_mut(&kind).is_some_and(|s| {
+            s.in_flight = s.in_flight.saturating_sub(1);
+            s.last_used = now;
+            s.in_flight == 0 && s.idle_timeout.is_zero()
+        });
+        if remove { g.auxiliaries.remove(&kind); }
+        remove
     }
 
-    /// Sweeps idle heavy and auxiliary runtimes whose idle deadline has expired as of `now`.
-    /// Returns `(evicted_heavy, evicted_auxiliaries)` for the host to tear down.
     pub fn sweep_idle(&self, now: Instant) -> (Option<HeavyModelKind>, Vec<AuxiliaryRuntimeKind>) {
-        let mut g = self.state.lock().expect("memory governor lock");
-        let mut evicted_heavy = None;
-        if let (Some(timeout), Some(slot)) = (g.heavy_idle_timeout, g.heavy.as_ref())
-            && slot.in_flight == 0
-            && now.saturating_duration_since(slot.last_used) >= timeout
-        {
-            evicted_heavy = Some(slot.kind);
-            g.heavy = None;
-        }
+        let (heavy, aux) = self.sweep_idle_all(now);
+        (heavy.first().map(|(k, _)| *k), aux)
+    }
 
-        let mut evicted_aux = Vec::new();
-        g.auxiliaries.retain(|kind, slot| {
-            if slot.in_flight == 0 && now.saturating_duration_since(slot.last_used) >= slot.idle_timeout {
-                evicted_aux.push(*kind);
-                false
-            } else {
-                true
-            }
-        });
+    pub fn sweep_idle_all(&self, now: Instant) -> (Vec<(HeavyModelKind, String)>, Vec<AuxiliaryRuntimeKind>) {
+        let mut g = self.state.lock().expect("memory governor lock");
+        let (mut evicted_heavy, mut evicted_aux) = (Vec::new(), Vec::new());
+        if let Some(timeout) = g.heavy_idle_timeout {
+            g.heavy_slots.retain(|s| if s.in_flight == 0 && now.saturating_duration_since(s.last_used) >= timeout {
+                evicted_heavy.push((s.kind, s.model_id.clone())); false
+            } else { true });
+        }
+        g.auxiliaries.retain(|k, s| if s.in_flight == 0 && now.saturating_duration_since(s.last_used) >= s.idle_timeout {
+            evicted_aux.push(*k); false
+        } else { true });
         (evicted_heavy, evicted_aux)
     }
 
-    /// Responds to an OS memory-pressure event by immediately evicting idle runtimes
-    /// (on `Warning` for ≥4 GiB heavy models + all idle auxiliaries; on `Critical` for everything).
-    pub fn handle_memory_pressure(
-        &self,
-        level: MemoryPressureLevel,
-    ) -> (Option<HeavyModelKind>, Vec<AuxiliaryRuntimeKind>) {
-        if level == MemoryPressureLevel::Normal {
-            return (None, Vec::new());
-        }
+    pub fn handle_memory_pressure(&self, level: MemoryPressureLevel) -> (Option<HeavyModelKind>, Vec<AuxiliaryRuntimeKind>) {
+        if level == MemoryPressureLevel::Normal { return (None, Vec::new()); }
         let mut g = self.state.lock().expect("memory governor lock");
-        let mut evicted_heavy = None;
-        if let Some(slot) = g.heavy.as_ref() {
-            let should_evict = match level {
-                MemoryPressureLevel::Critical => true,
-                MemoryPressureLevel::Warning => slot.in_flight == 0,
-                MemoryPressureLevel::Normal => false,
-            };
-            if should_evict {
-                evicted_heavy = Some(slot.kind);
-                g.heavy = None;
-            }
-        }
-        let mut evicted_aux = Vec::new();
-        g.auxiliaries.retain(|kind, slot| {
-            if level == MemoryPressureLevel::Critical || slot.in_flight == 0 {
-                evicted_aux.push(*kind);
-                false
-            } else {
-                true
-            }
-        });
-        if evicted_heavy.is_some() || !evicted_aux.is_empty() {
-            g.pressure_evictions = g.pressure_evictions.saturating_add(1);
-        }
-        (evicted_heavy, evicted_aux)
+        let (mut evicted_heavy, mut evicted_aux) = (Vec::new(), Vec::new());
+        g.heavy_slots.retain(|s| if level == MemoryPressureLevel::Critical || s.in_flight == 0 {
+            evicted_heavy.push(s.kind); false
+        } else { true });
+        g.auxiliaries.retain(|k, s| if level == MemoryPressureLevel::Critical || s.in_flight == 0 {
+            evicted_aux.push(*k); false
+        } else { true });
+        if !evicted_heavy.is_empty() || !evicted_aux.is_empty() { g.pressure_evictions = g.pressure_evictions.saturating_add(1); }
+        (evicted_heavy.into_iter().next(), evicted_aux)
     }
 
     pub fn snapshot(&self) -> MemoryGovernorSnapshot {
         let g = self.state.lock().expect("memory governor lock");
-        let active_heavy = g.heavy.as_ref().map(|s| s.kind);
-        let active_heavy_model_id = g.heavy.as_ref().map(|s| s.model_id.clone());
-        let active_heavy_bytes = g.heavy.as_ref().map_or(0, |s| s.estimated_bytes);
-        let active_auxiliaries: Vec<_> = g.auxiliaries.keys().copied().collect();
+        let primary = g.heavy_slots.iter().max_by_key(|s| s.last_used);
+        let active_heavy_bytes: u64 = g.heavy_slots.iter().map(|s| s.estimated_bytes).sum();
         let active_auxiliary_bytes: u64 = g.auxiliaries.values().map(|s| s.estimated_bytes).sum();
         MemoryGovernorSnapshot {
-            active_heavy,
-            active_heavy_model_id,
+            active_heavy: primary.map(|s| s.kind),
+            active_heavy_model_id: primary.map(|s| s.model_id.clone()),
             active_heavy_bytes,
-            active_auxiliaries,
+            resident_heavy_slots: g.heavy_slots.iter().map(|s| LoadedHeavySlotInfo { kind: s.kind, model_id: s.model_id.clone(), estimated_bytes: s.estimated_bytes, in_flight: s.in_flight }).collect(),
+            memory_budget_bytes: g.memory_budget_bytes,
+            active_auxiliaries: g.auxiliaries.keys().copied().collect(),
             active_auxiliary_bytes,
             total_estimated_bytes: active_heavy_bytes.saturating_add(active_auxiliary_bytes),
             heavy_idle_timeout_secs: g.heavy_idle_timeout.map_or(0, |d| d.as_secs()),
             pressure_evictions: g.pressure_evictions,
         }
     }
+}
+
+pub fn autofit_context_tokens(meta: &GgufMetadata, free_bytes: u64, kv_type: &str, parallel_slots: u32) -> u32 {
+    let cap = meta.context_length.unwrap_or(32_768).max(512);
+    let usable = free_bytes.saturating_mul(85) / 100;
+    let denom = meta.estimated_kv_bytes_per_token(kv_type).saturating_mul(u64::from(parallel_slots.max(1))).max(1);
+    (((usable / denom).min(u64::from(cap)) as u32) / 512 * 512).clamp(512, cap)
+}
+
+pub fn moe_offload_override_arg(meta: &GgufMetadata, budget_bytes: u64, model_bytes: u64, resident_ratio: Option<f32>) -> Option<String> {
+    let blocks = meta.block_count.filter(|&b| b > 0 && meta.expert_count.unwrap_or(0) > 0)?;
+    if !(resident_ratio.is_some_and(|r| r < 0.999) || (budget_bytes > 0 && model_bytes > budget_bytes.saturating_mul(3) / 4)) {
+        return None;
+    }
+    let ratio = resident_ratio.unwrap_or_else(|| if model_bytes == 0 { 0.5 } else { ((budget_bytes as f32 * 0.70) / model_bytes as f32).clamp(0.1, 0.95) }).clamp(0.0, 0.99);
+    let keep = ((blocks as f32) * ratio).floor() as u32;
+    (keep < blocks).then(|| format!(r"blk\.({})\.ffn_.*_exps\.=CPU", (keep..blocks).map(|b| b.to_string()).collect::<Vec<_>>().join("|")))
 }
 
 fn pressure_rank(level: MemoryPressureLevel) -> u8 {
@@ -582,5 +520,48 @@ mod tests {
             classify_linux_meminfo("MemTotal:       16000000 kB\nMemAvailable:     800000 kB\n"),
             MemoryPressureLevel::Critical
         );
+    }
+
+    #[test]
+    fn multi_model_lru_pool_evicts_only_idle_and_computes_autofit_and_moe_offload() {
+        let gov = MemoryGovernor::default();
+        let gib = 1024u64 * 1024 * 1024;
+        // 32 GiB usable - 2 GiB Sealed VM - 2 GiB Darkbloom - 4 GiB margin = 24 GiB budget.
+        gov.set_memory_budget(32 * gib, 2 * gib, 2 * gib, 4 * gib);
+        let t0 = Instant::now();
+
+        let p1 = gov.acquire_heavy(HeavyModelKind::Rewriter, "rewriter-4b", 4 * gib, t0);
+        assert!(p1.evict_models.is_empty());
+        gov.release_heavy_model(HeavyModelKind::Rewriter, "rewriter-4b", t0);
+
+        let p2 = gov.acquire_heavy(HeavyModelKind::LocalChat, "chat-12b", 10 * gib, t0 + Duration::from_secs(1));
+        assert!(p2.evict_models.is_empty());
+        assert_eq!(gov.snapshot().resident_heavy_slots.len(), 2);
+        gov.release_heavy_model(HeavyModelKind::LocalChat, "chat-12b", t0 + Duration::from_secs(1));
+
+        // Loading a 14 GiB model (4 + 10 + 14 = 28 > 24 GiB) evicts oldest idle (`rewriter-4b`) while keeping `chat-12b`.
+        let p3 = gov.acquire_heavy(HeavyModelKind::LocalChat, "chat-27b", 14 * gib, t0 + Duration::from_secs(2));
+        assert_eq!(p3.evict_models, vec![(HeavyModelKind::Rewriter, "rewriter-4b".into())]);
+        assert_eq!(gov.snapshot().resident_heavy_slots.len(), 2);
+
+        // DecisionModel auxiliary has 90s idle timeout.
+        assert_eq!(AuxiliaryRuntimeKind::DecisionModel.default_idle_timeout(), Duration::from_secs(90));
+
+        let meta = GgufMetadata {
+            context_length: Some(32_768),
+            block_count: Some(32),
+            embedding_length: Some(4096),
+            head_count_kv: Some(8),
+            expert_count: Some(64),
+            expert_used_count: Some(8),
+            ..Default::default()
+        };
+        let ctx_q8 = autofit_context_tokens(&meta, 2 * gib, "q8_0", 4);
+        let ctx_f16 = autofit_context_tokens(&meta, 2 * gib, "f16", 4);
+        assert!(ctx_q8 >= 512 && ctx_q8 % 512 == 0 && ctx_q8 >= ctx_f16);
+
+        let ot = moe_offload_override_arg(&meta, 16 * gib, 20 * gib, Some(0.5)).unwrap();
+        assert!(ot.starts_with(r"blk\.(16|17|") && ot.ends_with(r"31)\.ffn_.*_exps\.=CPU"));
+        assert!(moe_offload_override_arg(&GgufMetadata::default(), 16 * gib, 20 * gib, None).is_none());
     }
 }

@@ -1102,6 +1102,10 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
             }
         })
     }
+
+    fn embeddings<'a>(&'a self, route: DoorRoute, openai_body: Vec<u8>) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+        self.local.embeddings(route, openai_body)
+    }
 }
 
 #[cfg(test)]
