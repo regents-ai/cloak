@@ -131,19 +131,19 @@ struct SettingsView: View {
     #endif
 
     enum Pane: String, CaseIterable, Identifiable {
-        case general, llama, privateCloud, connectedApps
+        case general, llama, privateCloud, anonFunds, connectedApps
         var id: Self { self }
         var title: String {
             switch self {
             case .general: "General"; case .llama: "Local Models"
-            case .privateCloud: "Cloud & Funds"; case .connectedApps: "Connected Apps"
+            case .privateCloud: "Cloud AI"; case .anonFunds: "Anon Funds"; case .connectedApps: "Connected Apps"
             }
         }
         var pageTitle: String { title }
         var symbol: String {
             switch self {
             case .general: "gearshape"; case .llama: "laptopcomputer"
-            case .privateCloud: "creditcard"; case .connectedApps: "cable.connector"
+            case .privateCloud: "cloud"; case .anonFunds: "lock.shield"; case .connectedApps: "cable.connector"
             }
         }
     }
@@ -208,6 +208,12 @@ struct SettingsView: View {
                 CloudPaneHost(settings: settings, selection: selection, openGeneralPreferences: { openGeneral(.preferences) }) { isWallets in
                     AnyView(cloudTabContent(isWallets: isWallets))
                 }
+            case .anonFunds:
+                ShieldedWalletView(
+                    embeddedInSettings: true,
+                    anonFundsTermsAccepted: Binding(get: { settings.anonFundsTermsAccepted }, set: { if $0 { settings.acceptAnonFundsTerms() } }),
+                    anonFundsTermsAcceptedAt: settings.anonFundsTermsAcceptedAt,
+                    onAcceptAnonFundsTerms: { settings.acceptAnonFundsTerms() })
             case .connectedApps:
                 AgentsView(
                     door: door, supervisor: supervisor, settings: settings, download: download, openDoor: openDoor,

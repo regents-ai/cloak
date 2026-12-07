@@ -222,7 +222,6 @@ final class PhoneHandoff {
         }()
 
         let shielded: CloakCompanionWalletsSummary.Shielded = {
-            #if CLOAK_SHIELDED_WALLET_DEV
             let sw = ShieldedWallet.shared
             let tor: CloakCompanionWalletsSummary.TorPosture = switch sw.torPosture {
             case .offline, .failed: .offline; case .bootstrapping: .bootstrapping; case .connected: .connected; case .directClearnet: .direct
@@ -233,9 +232,6 @@ final class PhoneHandoff {
             return .init(status: status, network: sw.network.title, chainID: sw.network.chainId, torPosture: tor,
                          noteCount: sw.notesSnapshot?.notes.count ?? 0,
                          shieldedBalanceText: sw.snapshot?.privateTokens.first.map { "\($0.symbol) shielded" }, isAvailable: available)
-            #else
-            return .init(status: .notConfigured, network: "Ethereum", chainID: 1, torPosture: .offline, noteCount: 0, shieldedBalanceText: nil, isAvailable: false)
-            #endif
         }()
 
         return CloakCompanionWalletsSummary(

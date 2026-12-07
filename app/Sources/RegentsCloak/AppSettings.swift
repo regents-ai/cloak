@@ -31,7 +31,8 @@ final class AppSettings {
         case localSharedProfileCategories, localUseAppleFoundationModels
         case contextAPIPromptOnAccess, localApprovedFolders, localUseCalendar
         case localUseReminders, localUseContacts, walletTermsVersion
-        case walletTermsAcceptedAt, doorPayment, doorModel, doorBlockSecrets
+        case walletTermsAcceptedAt, anonFundsTermsVersion, anonFundsTermsAcceptedAt
+        case doorPayment, doorModel, doorBlockSecrets
         case doorTripwireHUD, clipboardSecretGuard, doorMaskEntities, doorNeuralPII
         case doorNeuralPIIFailurePolicy, doorPrivateTerms, localVoiceAutoSpeak
         case localUseDownloadedVoice, spendGuardEnabled, spendDailyLimitUSD
@@ -48,6 +49,7 @@ final class AppSettings {
     }
 
     nonisolated static let currentWalletTermsVersion = 1
+    nonisolated static let currentAnonFundsTermsVersion = 1
     nonisolated static let defaultFreeMemory = FreeMemory.twoMinutes
     nonisolated static let defaultProofFreshness = ProofFreshness.tenMinutes
     nonisolated static let defaultTokenTor = true
@@ -123,9 +125,7 @@ final class AppSettings {
         get { read(\.securityProfile, Self.securityProfile(in:)) }
         set {
             write(\.securityProfile, .securityProfile, newValue.rawValue)
-            #if CLOAK_SHIELDED_WALLET_DEV
             ShieldedWallet.shared.endSession()
-            #endif
             switch newValue {
             case .localOnly:
                 doorPayment = .local; boundlessAttribution = false
@@ -434,6 +434,11 @@ final class AppSettings {
     var walletTermsAccepted: Bool { walletTermsVersion >= Self.currentWalletTermsVersion }
     func acceptWalletTerms() { walletTermsVersion = Self.currentWalletTermsVersion; walletTermsAcceptedAt = .now }
 
+    var anonFundsTermsVersion: Int { get { int(\.anonFundsTermsVersion, .anonFundsTermsVersion) } set { write(\.anonFundsTermsVersion, .anonFundsTermsVersion, newValue) } }
+    var anonFundsTermsAcceptedAt: Date? { get { access(keyPath: \.anonFundsTermsAcceptedAt); return defaults.object(forKey: Key.anonFundsTermsAcceptedAt.rawValue) as? Date } set { write(\.anonFundsTermsAcceptedAt, .anonFundsTermsAcceptedAt, newValue) } }
+    var anonFundsTermsAccepted: Bool { anonFundsTermsVersion >= Self.currentAnonFundsTermsVersion }
+    func acceptAnonFundsTerms() { anonFundsTermsVersion = Self.currentAnonFundsTermsVersion; anonFundsTermsAcceptedAt = .now }
+
     // MARK: - Connected Apps & Firewall
 
     var doorPayment: DoorPayment { get { read(\.doorPayment, Self.doorPayment(in:)) } set { write(\.doorPayment, .doorPayment, newValue.rawValue) } }
@@ -601,7 +606,8 @@ final class AppSettings {
             case .doorPaused: reset(key, \.doorPaused)
             case .notifyWhenReady: reset(key, \.notifyWhenReady)
             case .projectProfiles, .vModel, .depositExpires, .payProvider, .veniceModel, .venicePays,
-                .surplusModel, .surplusPays, .walletTermsVersion, .walletTermsAcceptedAt, .lastChatMode,
+                .surplusModel, .surplusPays, .walletTermsVersion, .walletTermsAcceptedAt,
+                .anonFundsTermsVersion, .anonFundsTermsAcceptedAt, .lastChatMode,
                 .betterModelOfferClosed, .quickBarOffered, .completedCodingAgentQuickstart,
                 .pinnedChats, .lastChat, .releaseNotesSeen: break
             }

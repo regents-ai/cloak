@@ -83,6 +83,9 @@ if [ -n "$dev" ]; then
 	(cd wallet && lockf /tmp/cloak-build.lock nice -n 10 cargo build --locked --release -j 2 \
 		--bin cloak-wallet --bin cloak-wallet-testchain)
 	wallet_flags="-Xswiftc -DCLOAK_SHIELDED_WALLET_DEV"
+else
+	(cd wallet && lockf /tmp/cloak-build.lock nice -n 10 cargo build --locked --release -j 2 \
+		--bin cloak-wallet)
 fi
 # Build the shared Rust core staticlib before SwiftPM links RegentsCloak / cloak.
 lockf /tmp/cloak-build.lock nice -n 10 ./scripts/build_cloak_ffi.sh release
@@ -100,11 +103,14 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/PlugIns" "$app/Contents/Resources/guest" \
 	"$app/Contents/Resources/tor" "$app/Contents/Resources/near" "$app/Contents/Resources/sender" "$app/Contents/Resources/worker"
 cp "$bin/RegentsCloak" "$bin/cloak" "$app/Contents/MacOS/"
+mkdir -p "$app/Contents/Helpers"
+install -m 0755 wallet/target/release/cloak-wallet "$app/Contents/Helpers/"
+cp wallet/THIRD-PARTY-NOTICES.txt "$app/Contents/Resources/Shielded-Wallet-Notices.txt"
+sign "$app/Contents/Helpers/cloak-wallet"
 if [ -n "$dev" ]; then
-	mkdir -p "$app/Contents/Helpers" "$app/Contents/Resources/Nanocode-Licenses"
-	install -m 0755 wallet/target/release/cloak-wallet wallet/target/release/cloak-wallet-testchain "$app/Contents/Helpers/"
-	cp wallet/THIRD-PARTY-NOTICES.txt "$app/Contents/Resources/Shielded-Wallet-Notices.txt"
-	sign "$app/Contents/Helpers/cloak-wallet" "$app/Contents/Helpers/cloak-wallet-testchain"
+	mkdir -p "$app/Contents/Resources/Nanocode-Licenses"
+	install -m 0755 wallet/target/release/cloak-wallet-testchain "$app/Contents/Helpers/"
+	sign "$app/Contents/Helpers/cloak-wallet-testchain"
 	cp "$bin/cloak-workspace-agent" "$app/Contents/Helpers/"
 	ditto "$bin/Nanocode_Nanocode.bundle" "$app/Contents/Helpers/Nanocode_Nanocode.bundle"
 	cp app/.build/checkouts/nanocode-swift/LICENSE-APACHE app/.build/checkouts/nanocode-swift/LICENSE-MIT "$app/Contents/Resources/Nanocode-Licenses/"

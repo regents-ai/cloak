@@ -88,12 +88,13 @@ async fn gate1_sepolia_live_fork_real_groth16_deposit_mined_onchain_and_relayer_
     worker.call("derive_account", json!({"signature": sig_hex, "signerAddress": depositor_hex, "addressHash": addr_hash_hex, "revocableKeyIndex": "0x0"}), &mut broker).await.unwrap();
 
     let deposit_wei: u128 = 50_000_000_000_000_000;
+    let unique_secret = format!("0x00{}", hex::encode(&keccak256(signer.address().as_slice()).as_slice()[1..]));
     let dep_res = worker.call("prove_and_encode_deposit", json!({
         "circuitFiles": circuit_files_json(&dep_files),
         "witness": {
             "tokenId": "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "value": format!("0x{deposit_wei:x}"), "context": "auto",
             "noteAddressHash": "0x00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-            "depositSecret": "0x00fedcba9876543210fedcba9876543210fedcba9876543210fedcba98765432",
+            "depositSecret": unique_secret,
         },
         "noteData": {"hint": "0x0000000000000000000000000000000000000000000000000000000000000001", "data": "0x1234"},
         "aspCiphertext": "0x5678",
@@ -104,7 +105,7 @@ async fn gate1_sepolia_live_fork_real_groth16_deposit_mined_onchain_and_relayer_
     let vault_before = eth_bal(&fork.rpc_url, sepolia.pool_vault);
     let signed_dep = build_and_sign_eip1559_tx(&BuildSignedTxRequest {
         chain_id: 11_155_111, to: sepolia.entrypoint.into(), calldata_hex: dep_res["calldata"].as_str().unwrap().into(),
-        value_wei: deposit_wei.to_string(), nonce: 0, gas_limit: 900_000,
+        value_wei: deposit_wei.to_string(), nonce: 0, gas_limit: 1_500_000,
         max_fee_per_gas_wei: fork_max_fee(&fork.rpc_url), max_priority_fee_per_gas_wei: 1_000_000_000, allow_mainnet_signing: false,
     }, &signer).unwrap();
 
@@ -194,7 +195,7 @@ async fn phase2_base_live_fork_ppusdc_to_zero_eth_ephemeral_eoa_x402_eip3009_and
 
     let mut base_dep_req = BuildSignedTxRequest {
         chain_id: 8_453, to: base.entrypoint.into(), calldata_hex: prod_dep_calldata,
-        value_wei: base_deposit_wei.to_string(), nonce: 0, gas_limit: 900_000,
+        value_wei: base_deposit_wei.to_string(), nonce: 0, gas_limit: 1_500_000,
         max_fee_per_gas_wei: base_dep_max_fee, max_priority_fee_per_gas_wei: (base_dep_max_fee / 10).max(1), allow_mainnet_signing: false,
     };
     assert_eq!(build_and_sign_eip1559_tx(&base_dep_req, &main_eoa).unwrap_err().place, "pp tx mainnet_locked");

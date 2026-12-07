@@ -255,9 +255,7 @@ extension AppDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        #if CLOAK_SHIELDED_WALLET_DEV
         ShieldedWallet.shared.stopForQuit()
-        #endif
         madeChat?.keepDraft()
         #if DARKBLOOM
         darkbloomQoSMonitor.stop(mode: madeDarkbloomMode)

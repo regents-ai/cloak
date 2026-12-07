@@ -715,7 +715,7 @@ impl PrivacyPoolsLiveSession {
                 let signed = build_and_sign_eip1559_tx(&BuildSignedTxRequest {
                     chain_id: self.manifest.chain_id, to: to_contract,
                     calldata_hex: dep["calldata"].as_str().unwrap_or("").to_owned(),
-                    value_wei: value_wei.to_string(), nonce, gas_limit: 950_000,
+                    value_wei: value_wei.to_string(), nonce, gas_limit: 1_500_000,
                     max_fee_per_gas_wei: max_fee.max(1_000_000), max_priority_fee_per_gas_wei: prio_fee.min(max_fee.max(1_000_000)),
                     allow_mainnet_signing: true,
                 }, signer)?;
@@ -752,7 +752,7 @@ impl PrivacyPoolsLiveSession {
                 let signed = build_and_sign_eip1559_tx(&BuildSignedTxRequest {
                     chain_id: self.manifest.chain_id, to: self.manifest.pool_vault.to_owned(),
                     calldata_hex: rq["calldata"].as_str().unwrap_or("").to_owned(),
-                    value_wei: "0".to_owned(), nonce, gas_limit: 750_000,
+                    value_wei: "0".to_owned(), nonce, gas_limit: 1_000_000,
                     max_fee_per_gas_wei: max_fee.max(1_000_000), max_priority_fee_per_gas_wei: prio_fee.min(max_fee.max(1_000_000)),
                     allow_mainnet_signing: true,
                 }, signer)?;

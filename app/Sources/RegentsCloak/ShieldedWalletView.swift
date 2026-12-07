@@ -2,6 +2,16 @@ import CloakChat
 import CloakControl
 import SwiftUI
 
+struct ShieldedWalletWindowHost: View {
+    @Bindable var settings = AppSettings.standard
+    var body: some View {
+        ShieldedWalletView(
+            anonFundsTermsAccepted: Binding(get: { settings.anonFundsTermsAccepted }, set: { if $0 { settings.acceptAnonFundsTerms() } }),
+            anonFundsTermsAcceptedAt: settings.anonFundsTermsAcceptedAt,
+            onAcceptAnonFundsTerms: { settings.acceptAnonFundsTerms() })
+    }
+}
+
 struct ShieldedWalletView: View {
     static var isAvailable: Bool { true }
 

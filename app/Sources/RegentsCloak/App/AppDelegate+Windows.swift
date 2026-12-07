@@ -55,9 +55,9 @@ extension AppDelegate {
     func showCredits() { credits.show() }
 
     func showShieldedWallet() {
-        #if CLOAK_SHIELDED_WALLET_DEV
-        ShieldedWallet.shared.open()
-        #endif
+        if AppSettings.standard.anonFundsTermsAccepted {
+            ShieldedWallet.shared.open()
+        }
         shieldedWallet.show()
     }
 

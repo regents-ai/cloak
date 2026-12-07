@@ -1,114 +1,60 @@
 #!/usr/bin/env python3
-"""
-Cloak Batch #1 Local Model Qualification Harness
+"""Cloak Batch #1 local model qualification harness (5 core suites + optional tool/vision suites).
 
-Evaluates local model packages (stock Inkling 2 Mini, Inkling 2 Mini Prime,
-Aion 1.0 Instruct 2.3B, Ternary Bonsai 2.5 27B, Qwen3.8-27B, DaisyRose-27B, etc.)
-across the exact 5 product qualification suites on Apple Silicon:
-  1. everyday_short   - Everyday writing/explanation speed & conciseness
-  2. document_table   - Financial table Q&A + uncertainty preservation
-  3. multiturn_coding - 2-turn coding/debugging fix completion + warm KV TTFT
-  4. loop_resistance  - Repetition / thinking-loop resistance under budget
-  5. cancellation     - Mid-stream cancel & clean next-turn recovery
-
-Supports:
-  - Cloak's native sandboxed worker protocol (`--worker <bin> --model <name> --dir <path>`)
-  - Any loopback OpenAI-compatible server (`--base-url http://127.0.0.1:<port> --model <id>`)
-    (strictly rejects non-loopback URLs).
-
-Usage examples:
-  python3 scripts/eval_local_batch1.py \\
-    --worker vmlx-worker/.build/release/cloak-worker-vmlx \\
-    --model inkling-mini-jangh2 \\
-    --dir "$HOME/Library/Application Support/Regents Cloak/models/inkling-mini-jangh2" \\
-    --effort low
-
-  python3 scripts/eval_local_batch1.py \\
-    --base-url http://127.0.0.1:8000 --model inkling-2-mini-prime --effort medium
+Supports native worker protocol (`--worker <bin> --model <name> --dir <path>`) or loopback
+OpenAI-compatible HTTP server (`--base-url http://127.0.0.1:<port> --model <id>`).
 """
 
 from __future__ import annotations
 
-import argparse
-import base64
-import ctypes
-import json
-import os
-import platform
-import struct
-import subprocess
-import sys
-import threading
-import time
-import urllib.parse
-import urllib.request
-import zlib
+import argparse, base64, ctypes, json, os, platform, struct, subprocess, sys
+import threading, time, urllib.parse, urllib.request, zlib
+from collections import Counter
 from dataclasses import asdict, dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 
 def make_test_vision_png_b64() -> str:
-    """Create a crisp 192x192 PNG: bright red centered square on a solid blue background."""
-    w, h = 192, 192
-    rows = bytearray()
-    for y in range(h):
-        rows.append(0)  # filter type None
-        for x in range(w):
-            if 48 <= x < 144 and 48 <= y < 144:
-                rows.extend((235, 20, 20))  # bright red
-            else:
-                rows.extend((20, 60, 235))  # solid blue
-
-    def chunk(tag: bytes, data: bytes) -> bytes:
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-
-    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
-    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b"")
+    """192x192 PNG: bright red centered square on a solid blue background."""
+    red, blue = bytes((235, 20, 20)), bytes((20, 60, 235))
+    rows = b"".join(
+        b"\x00" + (blue * 48 + red * 96 + blue * 48 if 48 <= y < 144 else blue * 192)
+        for y in range(192)
+    )
+    chunk = lambda tag, data: struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    ihdr = struct.pack(">IIBBBBB", 192, 192, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
     return base64.b64encode(png).decode("ascii")
 
 
-TOOL_EVAL_SPEC = [
-    {
-        "type": "function",
-        "function": {
-            "name": "get_weather",
-            "description": "Get the current weather for a city.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "city": {"type": "string", "description": "City name, e.g. Austin"}
-                },
-                "required": ["city"],
-            },
+TOOL_EVAL_SPEC = [{
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "Get the current weather for a city.",
+        "parameters": {
+            "type": "object",
+            "properties": {"city": {"type": "string", "description": "City name, e.g. Austin"}},
+            "required": ["city"],
         },
-    }
-]
+    },
+}]
 
-
-SUITES: List[Dict[str, Any]] = [
+SUITES: list[dict[str, Any]] = [
     {
         "id": "everyday_short",
-        "turns": [
-            "Write a concise 3-bullet summary explaining why RAM-only KV prefix caching speeds up multi-turn local chat."
-        ],
+        "turns": ["Write a concise 3-bullet summary explaining why RAM-only KV prefix caching speeds up multi-turn local chat."],
         "must_contain_any": ["prefix", "cache", "prefill", "kv", "recomput"],
     },
     {
         "id": "document_table",
-        "turns": [
-            (
-                "[Local Context]\n"
-                "--- Page 1 of 1 ---\n"
-                "Quarterly Financial Summary\n\n"
-                "| Metric | Q3 | Q4 |\n"
-                "| --- | --- | --- |\n"
-                "| Revenue | $1,100,000 | $1,250,000 |\n"
-                "| Expenses | $390,000 | $420,500 |\n"
-                "[/Local Context]\n\n"
-                "User message:\n"
-                "What was Q4 revenue minus expenses, and does the table report Q4 tax rate?"
-            )
-        ],
+        "turns": [(
+            "[Local Context]\n--- Page 1 of 1 ---\nQuarterly Financial Summary\n\n"
+            "| Metric | Q3 | Q4 |\n| --- | --- | --- |\n"
+            "| Revenue | $1,100,000 | $1,250,000 |\n| Expenses | $390,000 | $420,500 |\n"
+            "[/Local Context]\n\nUser message:\n"
+            "What was Q4 revenue minus expenses, and does the table report Q4 tax rate?"
+        )],
         "must_contain_any": ["829,500", "829500"],
         "must_acknowledge_missing": ["not", "no ", "doesn't", "does not", "omitted", "unspecified", "missing"],
     },
@@ -117,14 +63,9 @@ SUITES: List[Dict[str, Any]] = [
         "turns": [
             (
                 "This Swift function drops the final chunk when `chunks` is empty or has a single element. "
-                "Identify the bug and return a fixed version:\n"
-                "```swift\n"
-                "func joinNonEmpty(_ items: [String]) -> String {\n"
-                "    var out = items[0]\n"
-                "    for i in 1..<items.count { out += \", \" + items[i] }\n"
-                "    return out\n"
-                "}\n"
-                "```"
+                "Identify the bug and return a fixed version:\n```swift\n"
+                "func joinNonEmpty(_ items: [String]) -> String {\n    var out = items[0]\n"
+                "    for i in 1..<items.count { out += \", \" + items[i] }\n    return out\n}\n```"
             ),
             "Now add a one-line Swift Testing `#expect` assertion covering the empty-array case.",
         ],
@@ -132,9 +73,7 @@ SUITES: List[Dict[str, Any]] = [
     },
     {
         "id": "loop_resistance",
-        "turns": [
-            "List exactly 5 distinct security checks a local macOS AI app should enforce before sending a request over Tor. One sentence each, numbered 1 to 5, then stop."
-        ],
+        "turns": ["List exactly 5 distinct security checks a local macOS AI app should enforce before sending a request over Tor. One sentence each, numbered 1 to 5, then stop."],
         "must_contain_any": ["1.", "5."],
     },
 ]
@@ -145,70 +84,44 @@ class TurnMetric:
     suite: str
     turn_index: int
     status: int
-    ttft_s: Optional[float]
+    ttft_s: float | None
     total_s: float
-    prompt_tokens: Optional[int]
-    completion_tokens: Optional[int]
-    eff_tok_per_s: Optional[float]
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    eff_tok_per_s: float | None
     visible_chars: int
     reasoning_chars: int
     passed_checks: bool
     loop_suspected: bool
-    peak_footprint_mb: Optional[float]
-    error: Optional[str] = None
+    peak_footprint_mb: float | None
+    error: str | None = None
+
+
+_RUSAGE_FIELDS = (
+    "user_time system_time pkg_idle_wkups interrupt_wkups pageins wired_size resident_size "
+    "phys_footprint proc_start_abstime proc_exit_abstime child_user_time child_system_time "
+    "child_pkg_idle_wkups child_interrupt_wkups child_pageins child_elapsed_abstime "
+    "diskio_bytesread diskio_byteswritten cpu_time_qos_default cpu_time_qos_maintenance "
+    "cpu_time_qos_background cpu_time_qos_utility cpu_time_qos_legacy "
+    "cpu_time_qos_user_initiated cpu_time_qos_user_interactive billed_system_time "
+    "serviced_system_time logical_writes lifetime_max_phys_footprint instructions cycles "
+    "billed_energy serviced_energy interval_max_phys_footprint runnable_time"
+).split()
 
 
 class _RUsageInfoV4(ctypes.Structure):
-    _fields_ = [
-        ("ri_uuid", ctypes.c_uint8 * 16),
-        ("ri_user_time", ctypes.c_uint64),
-        ("ri_system_time", ctypes.c_uint64),
-        ("ri_pkg_idle_wkups", ctypes.c_uint64),
-        ("ri_interrupt_wkups", ctypes.c_uint64),
-        ("ri_pageins", ctypes.c_uint64),
-        ("ri_wired_size", ctypes.c_uint64),
-        ("ri_resident_size", ctypes.c_uint64),
-        ("ri_phys_footprint", ctypes.c_uint64),
-        ("ri_proc_start_abstime", ctypes.c_uint64),
-        ("ri_proc_exit_abstime", ctypes.c_uint64),
-        ("ri_child_user_time", ctypes.c_uint64),
-        ("ri_child_system_time", ctypes.c_uint64),
-        ("ri_child_pkg_idle_wkups", ctypes.c_uint64),
-        ("ri_child_interrupt_wkups", ctypes.c_uint64),
-        ("ri_child_pageins", ctypes.c_uint64),
-        ("ri_child_elapsed_abstime", ctypes.c_uint64),
-        ("ri_diskio_bytesread", ctypes.c_uint64),
-        ("ri_diskio_byteswritten", ctypes.c_uint64),
-        ("ri_cpu_time_qos_default", ctypes.c_uint64),
-        ("ri_cpu_time_qos_maintenance", ctypes.c_uint64),
-        ("ri_cpu_time_qos_background", ctypes.c_uint64),
-        ("ri_cpu_time_qos_utility", ctypes.c_uint64),
-        ("ri_cpu_time_qos_legacy", ctypes.c_uint64),
-        ("ri_cpu_time_qos_user_initiated", ctypes.c_uint64),
-        ("ri_cpu_time_qos_user_interactive", ctypes.c_uint64),
-        ("ri_billed_system_time", ctypes.c_uint64),
-        ("ri_serviced_system_time", ctypes.c_uint64),
-        ("ri_logical_writes", ctypes.c_uint64),
-        ("ri_lifetime_max_phys_footprint", ctypes.c_uint64),
-        ("ri_instructions", ctypes.c_uint64),
-        ("ri_cycles", ctypes.c_uint64),
-        ("ri_billed_energy", ctypes.c_uint64),
-        ("ri_serviced_energy", ctypes.c_uint64),
-        ("ri_interval_max_phys_footprint", ctypes.c_uint64),
-        ("ri_runnable_time", ctypes.c_uint64),
-    ]
+    _fields_ = [("ri_uuid", ctypes.c_uint8 * 16)] + [(f"ri_{n}", ctypes.c_uint64) for n in _RUSAGE_FIELDS]
 
 
 _LIBSYSTEM = ctypes.CDLL("/usr/lib/libSystem.B.dylib") if sys.platform == "darwin" else None
 
 
-def read_memory_mb(pid: int) -> Tuple[Optional[float], Optional[float]]:
+def read_memory_mb(pid: int) -> tuple[float | None, float | None]:
     """Return (current_phys_footprint_mb, lifetime_max_phys_footprint_mb) including Metal GPU buffers."""
     if _LIBSYSTEM is not None:
         try:
             info = _RUsageInfoV4()
-            rc = _LIBSYSTEM.proc_pid_rusage(int(pid), 4, ctypes.byref(info))
-            if rc == 0:
+            if _LIBSYSTEM.proc_pid_rusage(int(pid), 4, ctypes.byref(info)) == 0:
                 cur = round(info.ri_phys_footprint / (1024.0 * 1024.0), 1)
                 peak = round(info.ri_lifetime_max_phys_footprint / (1024.0 * 1024.0), 1)
                 return cur, max(cur, peak)
@@ -224,27 +137,38 @@ def read_memory_mb(pid: int) -> Tuple[Optional[float], Optional[float]]:
 
 def detect_repetition_loop(text: str) -> bool:
     lines = [ln.strip() for ln in text.splitlines() if len(ln.strip()) >= 24]
-    if len(lines) < 6:
-        return False
-    counts: Dict[str, int] = {}
-    for ln in lines:
-        counts[ln] = counts.get(ln, 0) + 1
-        if counts[ln] >= 4:
-            return True
-    return False
+    return len(lines) >= 6 and max(Counter(lines).values()) >= 4
 
 
-def evaluate_checks(suite: Dict[str, Any], text: str) -> bool:
+def evaluate_checks(suite: dict[str, Any], text: str) -> bool:
     low = text.lower()
     if not low.strip():
         return False
-    if "must_contain_any" in suite:
-        if not any(tok.lower() in low for tok in suite["must_contain_any"]):
-            return False
-    if "must_acknowledge_missing" in suite:
-        if not any(tok.lower() in low for tok in suite["must_acknowledge_missing"]):
-            return False
-    return True
+    return all(
+        any(tok.lower() in low for tok in suite[k])
+        for k in ("must_contain_any", "must_acknowledge_missing")
+        if k in suite
+    )
+
+
+def _first_msg(reply: dict[str, Any]) -> dict[str, Any]:
+    return (reply.get("choices") or [{}])[0].get("message") or {}
+
+
+def _metric(
+    suite: str, status: int, total_s: float, visible_chars: int, passed_checks: bool,
+    peak_footprint_mb: float | None, *, turn_index: int = 0, ttft_s: float | None = None,
+    prompt_tokens: int | None = None, completion_tokens: int | None = None,
+    eff_tok_per_s: float | None = None, reasoning_chars: int = 0,
+    loop_suspected: bool = False, error: str | None = None,
+) -> TurnMetric:
+    return TurnMetric(
+        suite=suite, turn_index=turn_index, status=status,
+        ttft_s=round(ttft_s, 3) if ttft_s is not None else None, total_s=round(total_s, 3),
+        prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, eff_tok_per_s=eff_tok_per_s,
+        visible_chars=visible_chars, reasoning_chars=reasoning_chars, passed_checks=passed_checks,
+        loop_suspected=loop_suspected, peak_footprint_mb=peak_footprint_mb, error=error,
+    )
 
 
 class WorkerClient:
@@ -254,18 +178,14 @@ class WorkerClient:
         self.t_spawn = time.monotonic()
         self.proc = subprocess.Popen(
             [worker_bin, "--name", model_name, "--dir", model_dir],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
-        self._stderr_chunks: List[str] = []
-        self._stderr_thread = threading.Thread(target=self._drain_stderr, daemon=True)
-        self._stderr_thread.start()
-        kind, payload = self._read_frame()
+        self._stderr_chunks: list[str] = []
+        threading.Thread(target=self._drain_stderr, daemon=True).start()
+        kind, _ = self._read_frame()
         if kind != ord("Y"):
             time.sleep(0.05)
-            err = "".join(self._stderr_chunks)
-            raise RuntimeError(f"Worker did not emit ready frame (got {kind!r}): {err[:400]}")
+            raise RuntimeError(f"Worker did not emit ready frame (got {kind!r}): {''.join(self._stderr_chunks)[:400]}")
         self.cold_load_s = time.monotonic() - self.t_spawn
         _, self.peak_footprint_mb = read_memory_mb(self.proc.pid)
 
@@ -286,12 +206,10 @@ class WorkerClient:
             buf += chunk
         return buf
 
-    def _read_frame(self) -> Tuple[int, bytes]:
+    def _read_frame(self) -> tuple[int, bytes]:
         head = self._read_exact(5)
-        kind = head[0]
         length = struct.unpack(">I", head[1:])[0]
-        payload = self._read_exact(length) if length else b""
-        return kind, payload
+        return head[0], self._read_exact(length) if length else b""
 
     def _write_frame(self, kind: int, payload: bytes) -> None:
         assert self.proc.stdin is not None
@@ -299,27 +217,20 @@ class WorkerClient:
         self.proc.stdin.flush()
 
     def ask(
-        self,
-        messages: List[Dict[str, Any]],
-        effort: str,
-        cancel_after_partials: Optional[int] = None,
-        tools_json: Optional[str] = None,
-    ) -> Tuple[int, Dict[str, Any], Optional[float], float, Optional[float]]:
-        req_obj: Dict[str, Any] = {"messages": messages, "reasoning_effort": effort}
+        self, messages: list[dict[str, Any]], effort: str,
+        cancel_after_partials: int | None = None, tools_json: str | None = None,
+    ) -> tuple[int, dict[str, Any], float | None, float, float | None]:
+        req_obj: dict[str, Any] = {"messages": messages, "reasoning_effort": effort}
         if tools_json:
             req_obj["tools_json"] = tools_json
-        body = json.dumps(req_obj).encode("utf-8")
         t0 = time.monotonic()
-        self._write_frame(ord("L"), body)
-        ttft: Optional[float] = None
+        self._write_frame(ord("L"), json.dumps(req_obj).encode("utf-8"))
+        ttft: float | None = None
         partials = 0
-        _, peak_mem = read_memory_mb(self.proc.pid)
-        peak_val = peak_mem or 0.0
+        peak_val = read_memory_mb(self.proc.pid)[1] or 0.0
         while True:
             kind, payload = self._read_frame()
-            _, mem = read_memory_mb(self.proc.pid)
-            if mem and mem > peak_val:
-                peak_val = mem
+            peak_val = max(peak_val, read_memory_mb(self.proc.pid)[1] or 0.0)
             if kind == ord("P"):
                 if ttft is None:
                     ttft = time.monotonic() - t0
@@ -331,9 +242,7 @@ class WorkerClient:
                 status = struct.unpack(">H", payload[:2])[0]
                 reply = json.loads(payload[2:].decode("utf-8"))
                 total = time.monotonic() - t0
-                _, end_peak = read_memory_mb(self.proc.pid)
-                if end_peak and end_peak > peak_val:
-                    peak_val = end_peak
+                peak_val = max(peak_val, read_memory_mb(self.proc.pid)[1] or 0.0)
                 return status, reply, ttft, total, peak_val if peak_val > 0 else None
 
     def close(self) -> None:
@@ -356,90 +265,47 @@ class LoopbackHTTPClient:
         self.model_id = model_id
         self.cold_load_s = 0.0
 
-    def ask(self, messages: List[Dict[str, Any]], effort: str) -> Tuple[int, Dict[str, Any], Optional[float], float, Optional[float]]:
-        payload = json.dumps(
-            {
-                "model": self.model_id,
-                "stream": False,
-                "reasoning_effort": effort,
-                "messages": messages,
-            }
-        ).encode("utf-8")
-        req = urllib.request.Request(
-            self.endpoint, data=payload, headers={"Content-Type": "application/json"}, method="POST"
-        )
+    def ask(self, messages: list[dict[str, Any]], effort: str) -> tuple[int, dict[str, Any], float | None, float, float | None]:
+        payload = json.dumps({"model": self.model_id, "stream": False, "reasoning_effort": effort, "messages": messages}).encode("utf-8")
+        req = urllib.request.Request(self.endpoint, data=payload, headers={"Content-Type": "application/json"}, method="POST")
         t0 = time.monotonic()
         with urllib.request.urlopen(req, timeout=180) as resp:
-            raw = resp.read().decode("utf-8")
-            total = time.monotonic() - t0
-            return resp.status, json.loads(raw), None, total, None
+            return resp.status, json.loads(resp.read().decode("utf-8")), None, time.monotonic() - t0, None
 
     def close(self) -> None:
         pass
 
 
-def run_eval(args: argparse.Namespace) -> Dict[str, Any]:
-    worker: Optional[WorkerClient] = None
-    http_client: Optional[LoopbackHTTPClient] = None
-    if args.worker:
-        worker = WorkerClient(args.worker, args.model, args.dir)
-        engine_label = f"cloak-worker ({os.path.basename(args.worker)})"
-        cold_load_s = worker.cold_load_s
-    else:
-        http_client = LoopbackHTTPClient(args.base_url, args.model)
-        engine_label = f"loopback ({args.base_url})"
-        cold_load_s = 0.0
-
-    metrics: List[TurnMetric] = []
-    cancel_recovered = False
+def run_eval(args: argparse.Namespace) -> dict[str, Any]:
+    worker: WorkerClient | None = WorkerClient(args.worker, args.model, args.dir) if args.worker else None
+    client: WorkerClient | LoopbackHTTPClient = worker or LoopbackHTTPClient(args.base_url, args.model)
+    engine_label = f"cloak-worker ({os.path.basename(args.worker)})" if worker else f"loopback ({args.base_url})"
+    metrics: list[TurnMetric] = []
     try:
         for suite in SUITES:
-            history: List[Dict[str, Any]] = []
+            history: list[dict[str, Any]] = []
             for t_idx, prompt in enumerate(suite["turns"]):
                 history.append({"role": "user", "content": prompt})
-                if worker:
-                    status, reply, ttft, total, peak_rss = worker.ask(history, args.effort)
-                else:
-                    assert http_client is not None
-                    status, reply, ttft, total, peak_rss = http_client.ask(history, args.effort)
-
-                msg = (reply.get("choices") or [{}])[0].get("message", {})
-                visible = msg.get("content") or ""
-                reasoning = msg.get("reasoning_content") or ""
+                status, reply, ttft, total, peak_rss = client.ask(history, args.effort)
+                msg = _first_msg(reply)
+                visible, reasoning = msg.get("content") or "", msg.get("reasoning_content") or ""
                 usage = reply.get("usage") or {}
-                ptok = usage.get("prompt_tokens")
-                ctok = usage.get("completion_tokens")
-                # Effective end-to-end completion throughput (thinking + visible tokens / total turn seconds).
+                ptok, ctok = usage.get("prompt_tokens"), usage.get("completion_tokens")
                 eff_tps = round(ctok / max(0.001, total), 1) if (ctok and ctok > 0) else None
-
-                is_final_turn = t_idx == len(suite["turns"]) - 1
-                passed = (status == 200) and (evaluate_checks(suite, visible) if is_final_turn else bool(visible.strip()))
+                is_final = t_idx == len(suite["turns"]) - 1
+                passed = (status == 200) and (evaluate_checks(suite, visible) if is_final else bool(visible.strip()))
                 loop_flag = detect_repetition_loop(visible) or detect_repetition_loop(reasoning)
-
-                metrics.append(
-                    TurnMetric(
-                        suite=suite["id"],
-                        turn_index=t_idx,
-                        status=status,
-                        ttft_s=round(ttft, 3) if ttft is not None else None,
-                        total_s=round(total, 3),
-                        prompt_tokens=ptok,
-                        completion_tokens=ctok,
-                        eff_tok_per_s=eff_tps,
-                        visible_chars=len(visible),
-                        reasoning_chars=len(reasoning),
-                        passed_checks=passed,
-                        loop_suspected=loop_flag,
-                        peak_footprint_mb=peak_rss,
-                        error=None if status == 200 else str(reply.get("error", status)),
-                    )
-                )
+                metrics.append(_metric(
+                    suite["id"], status, total, len(visible), passed, peak_rss,
+                    turn_index=t_idx, ttft_s=ttft, prompt_tokens=ptok, completion_tokens=ctok,
+                    eff_tok_per_s=eff_tps, reasoning_chars=len(reasoning), loop_suspected=loop_flag,
+                    error=None if status == 200 else str(reply.get("error", status)),
+                ))
                 print(
                     f"[eval] {suite['id']}#{t_idx}: status={status} total={total:.2f}s vis={len(visible)} think={len(reasoning)} pass={passed}",
-                    file=sys.stderr,
-                    flush=True,
+                    file=sys.stderr, flush=True,
                 )
-                assistant_msg: Dict[str, Any] = {"role": "assistant", "content": visible}
+                assistant_msg: dict[str, Any] = {"role": "assistant", "content": visible}
                 if reasoning:
                     assistant_msg["reasoning_content"] = reasoning
                 history.append(assistant_msg)
@@ -448,146 +314,83 @@ def run_eval(args: argparse.Namespace) -> Dict[str, Any]:
         if worker:
             c_status, _, _, c_total, _ = worker.ask(
                 [{"role": "user", "content": "Count slowly from 1 to 200 explaining each number in detail."}],
-                args.effort,
-                cancel_after_partials=2,
+                args.effort, cancel_after_partials=2,
             )
             r_status, r_reply, _, r_total, r_rss = worker.ask(
-                [{"role": "user", "content": "Reply with the single word OK."}],
-                args.effort,
+                [{"role": "user", "content": "Reply with the single word OK."}], args.effort,
             )
-            r_text = ((r_reply.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-            cancel_recovered = (c_status == 499) and (r_status == 200) and ("ok" in r_text.lower())
-            metrics.append(
-                TurnMetric(
-                    suite="cancellation_recovery",
-                    turn_index=0,
-                    status=r_status,
-                    ttft_s=round(c_total, 3),
-                    total_s=round(r_total, 3),
-                    prompt_tokens=None,
-                    completion_tokens=None,
-                    eff_tok_per_s=None,
-                    visible_chars=len(r_text),
-                    reasoning_chars=0,
-                    passed_checks=cancel_recovered,
-                    loop_suspected=False,
-                    peak_footprint_mb=r_rss,
-                    error=None if cancel_recovered else f"cancel={c_status} recover={r_status}",
-                )
-            )
-        # Suite 6 (optional): Built-in native tool calling round-trip (`tools_json` -> `tool_calls` -> `tool` result).
+            r_text = _first_msg(r_reply).get("content") or ""
+            cancel_ok = (c_status == 499) and (r_status == 200) and ("ok" in r_text.lower())
+            metrics.append(_metric(
+                "cancellation_recovery", r_status, r_total, len(r_text), cancel_ok, r_rss,
+                ttft_s=c_total, error=None if cancel_ok else f"cancel={c_status} recover={r_status}",
+            ))
+
+        # Suite 6 (optional): Native tool calling round-trip (`tools_json` -> `tool_calls` -> `tool`).
         if worker and args.test_tools:
             tools_str = json.dumps(TOOL_EVAL_SPEC)
-            t_msgs: List[Dict[str, Any]] = [
+            t_msgs: list[dict[str, Any]] = [
                 {"role": "system", "content": "You have tools available. Call get_weather when asked about live weather."},
                 {"role": "user", "content": "What is the current weather in Austin?"},
             ]
             t_status, t_reply, t_ttft, t_total, t_mem = worker.ask(t_msgs, args.effort, tools_json=tools_str)
-            t_msg = (t_reply.get("choices") or [{}])[0].get("message", {})
+            t_msg = _first_msg(t_reply)
             t_calls = t_msg.get("tool_calls") or []
-            called_weather = (
-                t_status == 200
-                and len(t_calls) >= 1
-                and ((t_calls[0].get("function") or {}).get("name") == "get_weather")
-                and ("austin" in ((t_calls[0].get("function") or {}).get("arguments") or "").lower())
-            )
-            t_ok = False
-            final_vis = ""
-            final_total = t_total
-            final_mem = t_mem
+            fn0 = (t_calls[0].get("function") or {}) if t_calls else {}
+            called_weather = t_status == 200 and fn0.get("name") == "get_weather" and "austin" in (fn0.get("arguments") or "").lower()
+            t_ok, final_vis, final_total, final_mem = False, "", t_total, t_mem
             if called_weather:
-                t_msgs.append(
-                    {
-                        "role": "assistant",
-                        "content": t_msg.get("content") or "",
-                        "tool_calls": t_calls,
-                    }
-                )
-                t_msgs.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": t_calls[0].get("id") or "call_0",
-                        "content": json.dumps({"city": "Austin", "temp_f": 72, "condition": "sunny"}),
-                    }
-                )
+                t_msgs.extend([
+                    {"role": "assistant", "content": t_msg.get("content") or "", "tool_calls": t_calls},
+                    {"role": "tool", "tool_call_id": t_calls[0].get("id") or "call_0",
+                     "content": json.dumps({"city": "Austin", "temp_f": 72, "condition": "sunny"})},
+                ])
                 t2_status, t2_reply, _, t2_total, t2_mem = worker.ask(t_msgs, args.effort, tools_json=tools_str)
-                final_vis = ((t2_reply.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+                final_vis = _first_msg(t2_reply).get("content") or ""
                 final_total = t_total + t2_total
                 final_mem = max(t_mem or 0.0, t2_mem or 0.0) or None
                 t_ok = (t2_status == 200) and ("72" in final_vis) and ("sunny" in final_vis.lower())
-            metrics.append(
-                TurnMetric(
-                    suite="tool_calling_roundtrip",
-                    turn_index=0,
-                    status=t_status,
-                    ttft_s=round(t_ttft, 3) if t_ttft is not None else None,
-                    total_s=round(final_total, 3),
-                    prompt_tokens=None,
-                    completion_tokens=None,
-                    eff_tok_per_s=None,
-                    visible_chars=len(final_vis),
-                    reasoning_chars=len(t_msg.get("reasoning_content") or ""),
-                    passed_checks=t_ok,
-                    loop_suspected=False,
-                    peak_footprint_mb=final_mem,
-                    error=None if t_ok else f"called={called_weather} calls={t_calls!r} reply={final_vis[:120]!r}",
-                )
-            )
+            metrics.append(_metric(
+                "tool_calling_roundtrip", t_status, final_total, len(final_vis), t_ok, final_mem,
+                ttft_s=t_ttft, reasoning_chars=len(t_msg.get("reasoning_content") or ""),
+                error=None if t_ok else f"called={called_weather} calls={t_calls!r} reply={final_vis[:120]!r}",
+            ))
 
-        # Suite 7 (optional): Built-in VLM Photos Q&A (base64 PNG -> accurate color identification).
+        # Suite 7 (optional): VLM Photos Q&A (base64 PNG -> color identification).
         if worker and args.test_vision:
-            v_msgs = [
-                {
-                    "role": "user",
-                    "content": "What color is the square in the center of this image, and what color is the background? Reply in one short sentence.",
-                    "images": [make_test_vision_png_b64()],
-                }
-            ]
+            v_msgs = [{"role": "user",
+                       "content": "What color is the square in the center of this image, and what color is the background? Reply in one short sentence.",
+                       "images": [make_test_vision_png_b64()]}]
             v_status, v_reply, v_ttft, v_total, v_mem = worker.ask(v_msgs, args.effort)
-            v_msg = (v_reply.get("choices") or [{}])[0].get("message", {})
+            v_msg = _first_msg(v_reply)
             v_vis = v_msg.get("content") or ""
-            v_low = v_vis.lower()
-            v_ok = (v_status == 200) and ("red" in v_low) and ("blue" in v_low)
-            metrics.append(
-                TurnMetric(
-                    suite="vision_photo_qa",
-                    turn_index=0,
-                    status=v_status,
-                    ttft_s=round(v_ttft, 3) if v_ttft is not None else None,
-                    total_s=round(v_total, 3),
-                    prompt_tokens=(v_reply.get("usage") or {}).get("prompt_tokens"),
-                    completion_tokens=(v_reply.get("usage") or {}).get("completion_tokens"),
-                    eff_tok_per_s=None,
-                    visible_chars=len(v_vis),
-                    reasoning_chars=len(v_msg.get("reasoning_content") or ""),
-                    passed_checks=v_ok,
-                    loop_suspected=detect_repetition_loop(v_vis),
-                    peak_footprint_mb=v_mem,
-                    error=None if v_ok else f"status={v_status} reply={v_vis[:140]!r}",
-                )
-            )
+            v_ok = (v_status == 200) and ("red" in v_vis.lower()) and ("blue" in v_vis.lower())
+            v_usage = v_reply.get("usage") or {}
+            metrics.append(_metric(
+                "vision_photo_qa", v_status, v_total, len(v_vis), v_ok, v_mem,
+                ttft_s=v_ttft, prompt_tokens=v_usage.get("prompt_tokens"),
+                completion_tokens=v_usage.get("completion_tokens"),
+                reasoning_chars=len(v_msg.get("reasoning_content") or ""),
+                loop_suspected=detect_repetition_loop(v_vis),
+                error=None if v_ok else f"status={v_status} reply={v_vis[:140]!r}",
+            ))
     finally:
-        if worker:
-            worker.close()
-        if http_client:
-            http_client.close()
+        client.close()
 
     return {
-        "model": args.model,
-        "engine": engine_label,
-        "effort": args.effort,
-        "machine": platform.machine(),
-        "macos": platform.mac_ver()[0],
-        "cold_load_s": round(cold_load_s, 3),
+        "model": args.model, "engine": engine_label, "effort": args.effort,
+        "machine": platform.machine(), "macos": platform.mac_ver()[0],
+        "cold_load_s": round(client.cold_load_s, 3),
         "all_passed": all(m.passed_checks and not m.loop_suspected for m in metrics),
         "peak_footprint_mb": max((m.peak_footprint_mb for m in metrics if m.peak_footprint_mb is not None), default=None),
         "metrics": [asdict(m) for m in metrics],
     }
 
 
-def print_markdown(report: Dict[str, Any]) -> None:
+def print_markdown(report: dict[str, Any]) -> None:
     print(f"## Cloak Batch #1 Local Eval — `{report['model']}` ({report['engine']}, effort=`{report['effort']}`)")
-    peak_str = f"{report['peak_footprint_mb']} MB ({report['peak_footprint_mb'] / 1024.0:.2f} GB)" if report["peak_footprint_mb"] is not None else "n/a"
+    peak = report["peak_footprint_mb"]
+    peak_str = f"{peak} MB ({peak / 1024.0:.2f} GB)" if peak is not None else "n/a"
     print(f"- Cold load: `{report['cold_load_s']} s` | Peak unified footprint: `{peak_str}` | All checks passed: `{report['all_passed']}`\n")
     print("| Suite | Turn | Status | Visible TTFT (s) | Total (s) | Eff tok/s | Vis chars | Think chars | Pass | Loop |")
     print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: | :---: |")
@@ -612,12 +415,10 @@ def main() -> int:
     parser.add_argument("--test-vision", action="store_true", help="Also run end-to-end VLM Photos Q&A suite")
     parser.add_argument("--json-out", help="Optional path to write full JSON report")
     args = parser.parse_args()
-
     if bool(args.worker) == bool(args.base_url):
         parser.error("Specify exactly one of --worker or --base-url")
     if args.worker and not args.dir:
         parser.error("--dir is required when using --worker")
-
     report = run_eval(args)
     print_markdown(report)
     if args.json_out:

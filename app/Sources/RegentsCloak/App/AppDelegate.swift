@@ -159,13 +159,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var shieldedWallet: AppWindow = {
         let controller = AppWindow {
             let window = ClosingWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 680), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-            window.title = "Shielded Wallet"; window.setFrameAutosaveName("Shielded Wallet")
-            window.contentViewController = NSHostingController(rootView: ShieldedWalletView())
+            window.title = "Anon Funds"; window.setFrameAutosaveName("Shielded Wallet")
+            window.contentViewController = NSHostingController(rootView: ShieldedWalletWindowHost())
             return window
         }
-        #if CLOAK_SHIELDED_WALLET_DEV
         controller.onWillClose = { ShieldedWallet.shared.close() }
-        #endif
         return controller
     }()
 
