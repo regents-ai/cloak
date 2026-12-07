@@ -6,46 +6,23 @@ import { SegmentedControl, StatusPill } from "./Controls";
 import { SectionCard } from "./primitives";
 
 type SourceFilter = "all" | "door" | "permission" | "spend";
-
-function exceptionStatusTone(status: string): "amber" | "red" | null {
+const exceptionStatusTone = (status: string): "amber" | "red" | null => {
   const s = status.toLowerCase();
-  if (s === "blocked" || s === "hard_blocked" || s === "denied" || s === "timed_out") return "red";
-  if (s === "scrubbed" || s === "unresolved" || s === "revoked") return "amber";
-  return null;
-}
+  return ["blocked", "hard_blocked", "denied", "timed_out"].includes(s) ? "red" : ["scrubbed", "unresolved", "revoked"].includes(s) ? "amber" : null;
+};
 
 export function UnifiedActivityPanel() {
-  const [filter, setFilter] = useState<SourceFilter>("all");
-  const [entries, setEntries] = useState<UnifiedActivityEntryDto[]>([]);
-  const [loading, setLoading] = useState(false);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try { setEntries(await cloakIpc.listUnifiedActivity(filter)); }
-    finally { setLoading(false); }
-  }, [filter]);
-
+  const [filter, setFilter] = useState<SourceFilter>("all"), [entries, setEntries] = useState<UnifiedActivityEntryDto[]>([]), [loading, setLoading] = useState(false);
+  const load = useCallback(async () => { setLoading(true); try { setEntries(await cloakIpc.listUnifiedActivity(filter)); } finally { setLoading(false); } }, [filter]);
   useEffect(() => { void load(); }, [load]);
 
   return (
-    <SectionCard
-      headingId="unified-activity-heading"
-      title="Activity"
-      subtitle="Requests from connected apps, permission decisions, and cloud spend receipts. Prompts and secrets are not stored."
-      className="p-5 space-y-4"
-      actions={
-        <>
-          <SegmentedControl ariaLabel="Filter unified activity source" value={filter} onChange={setFilter}
-            options={[{ value: "all", label: "All" }, { value: "door", label: "Apps" }, { value: "permission", label: "Permissions" }, { value: "spend", label: "Spend" }]} />
-          <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1" disabled={loading} onClick={() => void load()}>
-            <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />Refresh
-          </button>
-        </>
-      }
-    >
-      {entries.length === 0 ? (
-        <p className="py-6 text-center text-[12.5px] text-muted">No activity recorded in this category yet.</p>
-      ) : (
+    <SectionCard headingId="unified-activity-heading" title="Activity" subtitle="Requests from connected apps, permission decisions, and cloud spend receipts. Prompts and secrets are not stored." className="p-5 space-y-4"
+      actions={<>
+        <SegmentedControl ariaLabel="Filter unified activity source" value={filter} onChange={setFilter} options={[{ value: "all", label: "All" }, { value: "door", label: "Apps" }, { value: "permission", label: "Permissions" }, { value: "spend", label: "Spend" }]} />
+        <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1" disabled={loading} onClick={() => void load()}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />Refresh</button>
+      </>}>
+      {!entries.length ? <p className="py-6 text-center text-[12.5px] text-muted">No activity recorded in this category yet.</p> : (
         <ul className="divide-y divide-hairline rounded-[8px] border border-hairline">
           {entries.map((entry) => {
             const tone = exceptionStatusTone(entry.status);
@@ -55,9 +32,7 @@ export function UnifiedActivityPanel() {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[13px] font-medium">{entry.actor}</span>
                     <span className="text-[11px] capitalize text-muted">{entry.source === "door" ? "apps" : entry.source}</span>
-                    {tone
-                      ? <StatusPill tone={tone}>{entry.status.replaceAll("_", " ")}</StatusPill>
-                      : <span className="text-[11.5px] text-sec">{entry.status.replaceAll("_", " ")}</span>}
+                    {tone ? <StatusPill tone={tone}>{entry.status.replaceAll("_", " ")}</StatusPill> : <span className="text-[11.5px] text-sec">{entry.status.replaceAll("_", " ")}</span>}
                     {entry.costText && <span className="font-mono-cloak text-[11.5px] tabular-nums text-sec">{entry.costText}</span>}
                   </div>
                   <p className="text-[12.5px] break-words">{entry.title}</p>

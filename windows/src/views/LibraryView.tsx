@@ -7,12 +7,13 @@ import OfflineData from "../components/OfflineData";
 import { Disclosure, SegmentedControl } from "../components/Controls";
 import { PrivateInboxPanel } from "../components/PrivateInboxPanel";
 import { AiProfilePanel } from "../components/AiProfilePanel";
-import { RecipeDraftView, type Recipe } from "./RecipeDraftView";
 
 const WebsitesView = lazy(() => import("./WebsitesView"));
 const WindowsWorkspaceTools = lazy(() => import("./WindowsWorkspaceTools"));
 
 export type LibraryTab = "library" | "websites" | "voice" | "inbox" | "profile" | "offline";
+type Recipe = { title: string; phrases: string[] };
+type RecipePreview = { id: string; message: string; model: string; tor: boolean; requireSignature: boolean };
 type Passage = { citation: string; text: string };
 type ReportRow = { document: { relativePath: string; passages: Passage[] }; hadText: boolean };
 type LibraryAnswer = { method: "textSearch" | "modelSelection"; passages: RagHitDto[] };
@@ -22,6 +23,39 @@ const LIBRARY_TABS: Array<{ value: LibraryTab; label: string }> = [
   { value: "inbox", label: "Private Inbox" }, { value: "profile", label: "AI Profile" }, { value: "offline", label: "Offline Packs" },
 ];
 
+function RecipeDraftSection({ onSaved }: { onSaved: (recipe: Recipe) => Promise<void> }) {
+  const [brief, setBrief] = useState(""), [preview, setPreview] = useState<RecipePreview | null>(null);
+  const [draft, setDraft] = useState<Recipe | null>(null), [busy, setBusy] = useState(false), [message, setMessage] = useState("");
+  async function run(job: () => Promise<void>) {
+    setBusy(true); setMessage("");
+    try { await job(); } catch (error) { setMessage(String(error)); } finally { setBusy(false); }
+  }
+  return (
+    <details className="cloak-card space-y-3 p-5">
+      <summary className="cursor-pointer font-semibold">Draft a recipe with NEAR</summary>
+      <label className="block space-y-1"><span>Recipe brief</span>
+        <textarea className="cloak-input" value={brief} disabled={busy} maxLength={2000} onChange={(e) => { setBrief(e.target.value); setPreview(null); setDraft(null); setMessage(""); }} />
+      </label>
+      <button className="cloak-btn-secondary" disabled={busy || !brief.trim()} onClick={() => void run(async () => { setDraft(null); setPreview(null); setPreview(await rpc<RecipePreview>("recipe_review", { brief })); })}>Review outgoing message</button>
+      {preview && (
+        <section aria-label="Outgoing recipe request" className="space-y-2">
+          <p>NEAR · {preview.model} · {preview.tor ? "Through Tor" : "Direct connection"}{preview.requireSignature ? " · Signature required" : ""}</p>
+          <pre className="whitespace-pre-wrap break-words text-sm">{preview.message}</pre>
+          <button className="cloak-btn-primary" disabled={busy} onClick={() => void run(async () => { setPreview(null); setDraft(await rpc<Recipe>("recipe_send", { id: preview.id, brief })); })}>Send reviewed message</button>
+        </section>
+      )}
+      {draft && (
+        <section aria-label="Review recipe" className="space-y-2">
+          <label className="block"><span>Recipe title</span><input className="cloak-input" value={draft.title} maxLength={80} onChange={(e) => setDraft({ ...draft, title: e.target.value })} /></label>
+          <label className="block"><span>Search phrases, one per line</span><textarea className="cloak-input" value={draft.phrases.join("\n")} onChange={(e) => setDraft({ ...draft, phrases: e.target.value.split("\n") })} /></label>
+          <button className="cloak-btn-primary" disabled={busy} onClick={() => void run(async () => { await rpc("recipe_save", { recipe: draft }); await onSaved(draft); setDraft(null); setMessage("Recipe saved on this PC."); })}>Save recipe</button>
+        </section>
+      )}
+      <p aria-live="polite">{busy ? "Working…" : message}</p>
+    </details>
+  );
+}
+
 export default function LibraryView({ folders, refresh, localModel = "", requestedTab, onOpenInChat, onAnnounce }: {
   folders: RagFolderDto[]; refresh: () => Promise<RagFolderDto[]>; localModel?: string;
   requestedTab?: { tab: LibraryTab; seq: number } | null; onOpenInChat?: (text: string) => void; onAnnounce?: (msg: string) => void;
@@ -29,24 +63,15 @@ export default function LibraryView({ folders, refresh, localModel = "", request
   const [tab, setTab] = useState<LibraryTab>(requestedTab?.tab ?? "library");
   useEffect(() => { if (requestedTab) setTab(requestedTab.tab); }, [requestedTab]);
   const [showBackups, setShowBackups] = useState(false);
-  const [selected, select] = useState("");
-  const [question, setQuestion] = useState("");
-  const [passphrase, setPassphrase] = useState("");
+  const [selected, select] = useState(""), [question, setQuestion] = useState(""), [passphrase, setPassphrase] = useState("");
   const [v2, setV2] = useState({ passphrase: "", includeInbox: true, mergeProfile: true, summary: "" });
-  const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState("");
-  const [failure, setFailure] = useState("");
-  const [checks, setChecks] = useState({ search: true, renewal: true });
-  const [jobResults, setJobResults] = useState<string[]>([]);
-  const [hits, setHits] = useState<RagHitDto[]>([]);
-  const [report, setReport] = useState<ReportRow[]>([]);
+  const [busy, setBusy] = useState(false), [status, setStatus] = useState(""), [failure, setFailure] = useState("");
+  const [checks, setChecks] = useState({ search: true, renewal: true }), [jobResults, setJobResults] = useState<string[]>([]);
+  const [hits, setHits] = useState<RagHitDto[]>([]), [report, setReport] = useState<ReportRow[]>([]);
   const [original, setOriginal] = useState<{ name: string; citation: string; text: string } | null>(null);
-  const [recipes, setRecipes] = useState<Recipe[]>([]);
-  const [recipeName, setRecipeName] = useState("");
+  const [recipes, setRecipes] = useState<Recipe[]>([]), [recipeName, setRecipeName] = useState("");
 
-  const folderId = folders.find((f) => f.id === selected)?.id ?? folders[0]?.id ?? "";
-  const native = isTauriRuntime();
-
+  const folderId = folders.find((f) => f.id === selected)?.id ?? folders[0]?.id ?? "", native = isTauriRuntime();
   useEffect(() => { if (native) void rpc<Recipe[]>("recipe_list").then(setRecipes).catch((e) => setFailure(errText(e))); }, [native]);
   useEffect(() => { setReport([]); setHits([]); setOriginal(null); setJobResults([]); }, [folderId]);
 
@@ -96,8 +121,7 @@ export default function LibraryView({ folders, refresh, localModel = "", request
             {recipes.length > 0 && (
               <label className="block"><span>Recipe</span>
                 <select className="cloak-input" disabled={busy} value={recipeName} onChange={(e) => { setRecipeName(e.target.value); setReport([]); setJobResults([]); }}>
-                  <option value="">Renewal review</option>
-                  {recipes.map((r) => <option key={r.title}>{r.title}</option>)}
+                  <option value="">Renewal review</option>{recipes.map((r) => <option key={r.title}>{r.title}</option>)}
                 </select>
               </label>
             )}
@@ -106,8 +130,7 @@ export default function LibraryView({ folders, refresh, localModel = "", request
               void run(async () => {
                 clearResults();
                 const matches = await rpc<RagHitDto[]>("library_search", { folderId, question });
-                setHits(matches);
-                setStatus(matches.length ? `${matches.length} matching passages.` : "No matching passages in this collection.");
+                setHits(matches); setStatus(matches.length ? `${matches.length} matching passages.` : "No matching passages in this collection.");
               });
             }}>
               <label className="block space-y-1.5"><span className="block text-[12.5px] font-medium">Search question</span>
@@ -150,26 +173,17 @@ export default function LibraryView({ folders, refresh, localModel = "", request
           <Disclosure title="Backups, Recipes & Offline Readiness" subtitle="Encrypted .cloaklibrary v2 archives and offline checks" open={showBackups} onToggle={() => setShowBackups((v) => !v)}>
             <section className="cloak-card space-y-3 p-5">
               <h2 className="font-semibold">Encrypted collection</h2>
-              <label className="block space-y-1.5"><span className="block text-[12.5px] font-medium">Archive passphrase</span>
-                <input className="cloak-input" type="password" autoComplete="off" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} />
-              </label>
+              <label className="block space-y-1.5"><span className="block text-[12.5px] font-medium">Archive passphrase</span><input className="cloak-input" type="password" autoComplete="off" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} /></label>
               <p className="text-sm">Use at least 12 characters for a new archive. Restoring creates a new folder.</p>
               <div className="flex flex-wrap gap-2">
-                <button className="cloak-btn-secondary" disabled={!native || busy || !folderId || !passphrase} onClick={() => void run(async () => {
-                  if (await rpc<boolean>("library_export", { folderId, password: passphrase })) { setStatus("Encrypted collection saved."); setPassphrase(""); }
-                })}>Export collection…</button>
-                <button className="cloak-btn-secondary" disabled={!native || busy || !passphrase} onClick={() => void run(async () => {
-                  const restored = await rpc<RagFolderDto | null>("library_restore", { password: passphrase });
-                  if (restored) { await refresh(); select(restored.id); setPassphrase(""); setStatus(`Restored ${restored.name}.`); }
-                })}>Restore collection…</button>
+                <button className="cloak-btn-secondary" disabled={!native || busy || !folderId || !passphrase} onClick={() => void run(async () => { if (await rpc<boolean>("library_export", { folderId, password: passphrase })) { setStatus("Encrypted collection saved."); setPassphrase(""); } })}>Export collection…</button>
+                <button className="cloak-btn-secondary" disabled={!native || busy || !passphrase} onClick={() => void run(async () => { const restored = await rpc<RagFolderDto | null>("library_restore", { password: passphrase }); if (restored) { await refresh(); select(restored.id); setPassphrase(""); setStatus(`Restored ${restored.name}.`); } })}>Restore collection…</button>
               </div>
             </section>
             <section className="cloak-card space-y-3 p-5">
               <h2 className="font-semibold">Encrypted Intelligence Backup (v2)</h2>
               <p className="text-sm">Seal your Portable AI Profile, local Memory (USER.md &amp; MEMORY.md), Projects, Recipes, and optional Private Inbox into a password-encrypted v2 <code>.cloaklibrary</code> archive wire-compatible with macOS.</p>
-              <label className="block space-y-1.5"><span className="block text-[12.5px] font-medium">Intelligence archive passphrase</span>
-                <input className="cloak-input" type="password" autoComplete="off" value={v2.passphrase} onChange={(e) => setV2((p) => ({ ...p, passphrase: e.target.value }))} placeholder="At least 12 characters" />
-              </label>
+              <label className="block space-y-1.5"><span className="block text-[12.5px] font-medium">Intelligence archive passphrase</span><input className="cloak-input" type="password" autoComplete="off" value={v2.passphrase} onChange={(e) => setV2((p) => ({ ...p, passphrase: e.target.value }))} placeholder="At least 12 characters" /></label>
               <div className="flex flex-wrap gap-4 text-sm">
                 <label className="flex items-center gap-2"><input type="checkbox" checked={v2.includeInbox} onChange={(e) => setV2((p) => ({ ...p, includeInbox: e.target.checked }))} disabled={busy} />Include Private Inbox on export</label>
                 <label className="flex items-center gap-2"><input type="checkbox" checked={v2.mergeProfile} onChange={(e) => setV2((p) => ({ ...p, mergeProfile: e.target.checked }))} disabled={busy} />Merge profile entries on restore</label>
@@ -177,17 +191,11 @@ export default function LibraryView({ folders, refresh, localModel = "", request
               <div className="flex flex-wrap gap-2">
                 <button type="button" className="cloak-btn-primary" disabled={!native || busy || v2.passphrase.length < 12} onClick={() => void run(async () => {
                   const res = await rpc<{ saved: boolean; profileItems: number; projects: number; recipes: number; inboxItems: number }>("export_intelligence_backup_v2", { password: v2.passphrase, includeInbox: v2.includeInbox });
-                  if (res.saved) {
-                    const msg = `Saved v2 intelligence backup (${res.profileItems} profile, ${res.projects} projects, ${res.recipes} recipes, ${res.inboxItems} inbox).`;
-                    setV2((p) => ({ ...p, passphrase: "", summary: msg })); notify(msg);
-                  }
+                  if (res.saved) { const msg = `Saved v2 intelligence backup (${res.profileItems} profile, ${res.projects} projects, ${res.recipes} recipes, ${res.inboxItems} inbox).`; setV2((p) => ({ ...p, passphrase: "", summary: msg })); notify(msg); }
                 })}>Export intelligence backup…</button>
                 <button type="button" className="cloak-btn-secondary" disabled={!native || busy || !v2.passphrase} onClick={() => void run(async () => {
                   const res = await rpc<{ restored: boolean; archiveVersion: number; profileItemsRestored: number; memoryRestored: boolean; projectsRestored: number; recipesRestored: number; inboxItemsRestored: number }>("restore_intelligence_backup_v2", { password: v2.passphrase, mergeProfile: v2.mergeProfile });
-                  if (res.restored) {
-                    const msg = `Restored v${res.archiveVersion} backup (${res.profileItemsRestored} profile, ${res.memoryRestored ? "memory, " : ""}${res.projectsRestored} projects, ${res.recipesRestored} recipes, ${res.inboxItemsRestored} inbox).`;
-                    setV2((p) => ({ ...p, passphrase: "", summary: msg })); notify(msg);
-                  }
+                  if (res.restored) { const msg = `Restored v${res.archiveVersion} backup (${res.profileItemsRestored} profile, ${res.memoryRestored ? "memory, " : ""}${res.projectsRestored} projects, ${res.recipesRestored} recipes, ${res.inboxItemsRestored} inbox).`; setV2((p) => ({ ...p, passphrase: "", summary: msg })); notify(msg); }
                 })}>Restore intelligence backup…</button>
               </div>
               {v2.summary && <p className="text-sm">{v2.summary}</p>}
@@ -220,7 +228,7 @@ export default function LibraryView({ folders, refresh, localModel = "", request
               })}>Check selected jobs</button>
               <ul aria-live="polite">{jobResults.map((r) => <li key={r}>{r}</li>)}</ul>
             </section>
-            {native && <RecipeDraftView onSaved={async (r) => { setRecipes(await rpc<Recipe[]>("recipe_list")); setRecipeName(r.title); setReport([]); setJobResults([]); }} />}
+            {native && <RecipeDraftSection onSaved={async (r) => { setRecipes(await rpc<Recipe[]>("recipe_list")); setRecipeName(r.title); setReport([]); setJobResults([]); }} />}
           </Disclosure>
           {failure && <p role="alert">{failure}</p>}
           <p role="status" aria-live="polite">{busy ? "Working…" : status}</p>

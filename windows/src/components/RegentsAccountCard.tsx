@@ -26,17 +26,13 @@ export function RegentsAccountCard({ securityProfile, onAnnounce }: { securityPr
   const [sheetError, setSheetError] = useState<string | null>(null);
   const [cardError, setCardError] = useState<string | null>(null);
 
-  const loadStatus = useCallback(async () => {
-    try { setStatus(await cloakIpc.getRegentsAccountState()); } catch { /* keep last known */ }
-  }, []);
-
+  const loadStatus = useCallback(async () => { try { setStatus(await cloakIpc.getRegentsAccountState()); } catch { /* keep last */ } }, []);
   useEffect(() => {
     void loadStatus();
     if (securityProfile !== "privateCloud") { setSheetOpen(false); setPending(null); setSheetError(null); }
   }, [securityProfile, loadStatus]);
 
   const { secondsLeft, expired: isExpired } = useQuoteCountdown(sheetOpen ? pending?.expiresAtUnix : null);
-
   useEffect(() => {
     if (!sheetOpen || !pending) return;
     let active = true;
@@ -45,11 +41,8 @@ export function RegentsAccountCard({ securityProfile, onAnnounce }: { securityPr
         const res = await cloakIpc.pollRegentsDeviceLink();
         if (!active) return;
         setStatus(res.status);
-        if (res.poll.state === "approved") {
-          setPending(null); setSheetOpen(false); setSheetError(null); onAnnounce("Regents Account connected.");
-        } else if (POLL_FAIL_MSG[res.poll.state]) {
-          setPending(null); setSheetError(POLL_FAIL_MSG[res.poll.state]);
-        }
+        if (res.poll.state === "approved") { setPending(null); setSheetOpen(false); setSheetError(null); onAnnounce("Regents Account connected."); }
+        else if (POLL_FAIL_MSG[res.poll.state]) { setPending(null); setSheetError(POLL_FAIL_MSG[res.poll.state]); }
       } catch (err) {
         if (!active) return;
         const msg = errText(err);
@@ -61,47 +54,24 @@ export function RegentsAccountCard({ securityProfile, onAnnounce }: { securityPr
 
   const startLink = useCallback(async () => {
     setBusy("start"); setSheetError(null); setCardError(null);
-    try { setPending(await cloakIpc.startRegentsDeviceLink()); }
-    catch (err) { setPending(null); setSheetError(errText(err)); }
-    finally { setBusy(null); }
+    try { setPending(await cloakIpc.startRegentsDeviceLink()); } catch (err) { setPending(null); setSheetError(errText(err)); } finally { setBusy(null); }
   }, []);
-
-  const closeSheet = useCallback(() => {
-    setSheetOpen(false); setPending(null); setSheetError(null);
-    void cloakIpc.cancelRegentsDeviceLink();
-  }, []);
-
+  const closeSheet = useCallback(() => { setSheetOpen(false); setPending(null); setSheetError(null); void cloakIpc.cancelRegentsDeviceLink(); }, []);
   const runCard = async (kind: "refresh" | "disconnect", fn: () => Promise<RegentsAccountStatusDto>, msg: string) => {
     setBusy(kind); setCardError(null);
-    try { setStatus(await fn()); onAnnounce(msg); }
-    catch (err) { setCardError(errText(err)); }
-    finally { setBusy(null); }
+    try { setStatus(await fn()); onAnnounce(msg); } catch (err) { setCardError(errText(err)); } finally { setBusy(null); }
   };
 
-  const allowed = securityProfile === "privateCloud";
-  const account = status?.connected ? status.account : null;
+  const allowed = securityProfile === "privateCloud", account = status?.connected ? status.account : null;
 
   return (
     <>
-      <SectionCard
-        headingId="regents-account-heading"
-        title="Regents Account"
+      <SectionCard headingId="regents-account-heading" title="Regents Account" className="p-5 space-y-3.5"
         badge={<span className="rounded-full bg-subtle border border-hairline px-2 py-0.5 text-[11px] font-medium text-sec">Optional</span>}
         subtitle="Optionally link your Regents web and iOS account via Privy to discover paired devices and view linked wallet addresses. Local AI, Library, zkAPI, and local wallets never require an account."
-        className="p-5 space-y-3.5"
-        actions={
-          status?.connected ? (
-            <StatusPill tone={allowed ? "green" : "amber"} icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>
-              {allowed ? "Connected" : "Paused in this mode"}
-            </StatusPill>
-          ) : <StatusPill tone="neutral">Not connected</StatusPill>
-        }
-      >
-        {!allowed && (
-          <SubtlePanel className="px-3 py-2 text-[12px] text-sec">
-            {status?.profileNotice ?? "Switch Allowed connections to Cloud allowed to link a Regents Account. Zero background requests occur in this mode."}
-          </SubtlePanel>
-        )}
+        actions={status?.connected ? <StatusPill tone={allowed ? "green" : "amber"} icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>{allowed ? "Connected" : "Paused in this mode"}</StatusPill>
+          : <StatusPill tone="neutral">Not connected</StatusPill>}>
+        {!allowed && <SubtlePanel className="px-3 py-2 text-[12px] text-sec">{status?.profileNotice ?? "Switch Allowed connections to Cloud allowed to link a Regents Account. Zero background requests occur in this mode."}</SubtlePanel>}
 
         {account ? (
           <div className="space-y-3 pt-1">
@@ -142,43 +112,31 @@ export function RegentsAccountCard({ securityProfile, onAnnounce }: { securityPr
                 <ul className="space-y-1">
                   {account.linkedWallets.map((w) => (
                     <li key={`${w.chainType}-${w.address}`} className="flex items-center justify-between gap-2 rounded-[6px] bg-subtle border border-hairline px-3 py-1.5 text-[12px]">
-                      <div className="min-w-0">
-                        <span className="font-mono-cloak text-[12px]">{shortMiddle(w.address, 10, 8)}</span>
-                        <span className="ml-2 text-[11px] text-muted">{w.chainType} · Read-only</span>
-                      </div>
+                      <div className="min-w-0"><span className="font-mono-cloak text-[12px]">{shortMiddle(w.address, 10, 8)}</span><span className="ml-2 text-[11px] text-muted">{w.chainType} · Read-only</span></div>
                       <CopyButton value={w.address} label="Copy" onAnnounce={onAnnounce} announceMsg="Copied wallet address" className="cloak-btn-secondary px-2 py-0.5 text-[11px]" />
                     </li>
                   ))}
                 </ul>
               </div>
             )}
-
-            <p className="text-[11.5px] text-muted">
-              Linked Privy credentials stay strictly separate from your Shielded Wallet, zkAPI VM, and Local Library keys.
-            </p>
+            <p className="text-[11.5px] text-muted">Linked Privy credentials stay strictly separate from your Shielded Wallet, zkAPI VM, and Local Library keys.</p>
           </div>
         ) : (
           <div className="flex items-center justify-between gap-3 pt-1">
             <span className="text-[12px] text-muted">Scan with Regents iOS or approve in your browser via Privy.</span>
             <button type="button" className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1.5" disabled={!allowed}
-              onClick={() => { setSheetOpen(true); void startLink(); }}>
-              <QrCode aria-hidden="true" className="h-3.5 w-3.5" />Connect Regents Account…
-            </button>
+              onClick={() => { setSheetOpen(true); void startLink(); }}><QrCode aria-hidden="true" className="h-3.5 w-3.5" />Connect Regents Account…</button>
           </div>
         )}
-
         {cardError && <p role="alert" className="text-[12px] text-err">{cardError}</p>}
       </SectionCard>
 
       <Modal open={sheetOpen} title="Connect Regents Account" onClose={closeSheet} maxWidth="max-w-md">
         <div className="space-y-4">
-          <p className="text-[12.5px] leading-relaxed text-sec">
-            Scan this QR code in the Regents iOS app, or open the link in your browser to sign in with Privy. Each code is single-use and bound to this device.
-          </p>
+          <p className="text-[12.5px] leading-relaxed text-sec">Scan this QR code in the Regents iOS app, or open the link in your browser to sign in with Privy. Each code is single-use and bound to this device.</p>
           {busy === "start" ? (
             <SubtlePanel className="flex h-[220px] flex-col items-center justify-center gap-2 rounded-[10px]">
-              <RefreshCw aria-hidden="true" className="h-5 w-5 animate-spin" />
-              <span className="text-[12.5px] text-sec">Creating device link challenge…</span>
+              <RefreshCw aria-hidden="true" className="h-5 w-5 animate-spin" /><span className="text-[12.5px] text-sec">Creating device link challenge…</span>
             </SubtlePanel>
           ) : pending && !isExpired ? (
             <div className="flex flex-col items-center gap-3.5">
@@ -195,20 +153,15 @@ export function RegentsAccountCard({ securityProfile, onAnnounce }: { securityPr
           ) : (
             <SubtlePanel className="p-4 text-center space-y-2.5">
               <p className="text-[12.5px] text-sec">{sheetError ?? "This device link code expired."}</p>
-              <button type="button" className="cloak-btn-primary inline-flex items-center gap-1.5" onClick={() => void startLink()}>
-                <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />Generate New Code
-              </button>
+              <button type="button" className="cloak-btn-primary inline-flex items-center gap-1.5" onClick={() => void startLink()}><RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />Generate New Code</button>
             </SubtlePanel>
           )}
           {sheetError && pending && !isExpired && <p role="alert" className="text-center text-[12px] text-err">{sheetError}</p>}
-          <p className="text-[11.5px] leading-relaxed text-muted">
-            Requested v1 scopes: identity, paired device discovery, and read-only wallet addresses. Cloak never grants Privy access to your Shielded Wallet, zkAPI VM, or Library keys.
-          </p>
+          <p className="text-[11.5px] leading-relaxed text-muted">Requested v1 scopes: identity, paired device discovery, and read-only wallet addresses. Cloak never grants Privy access to your Shielded Wallet, zkAPI VM, or Library keys.</p>
           <div className="flex items-center justify-end gap-2 pt-1">
             <button type="button" className="cloak-btn-secondary" onClick={closeSheet} data-autofocus>Cancel</button>
             {pending && !isExpired && (
-              <button type="button" className="cloak-btn-primary inline-flex items-center gap-1.5"
-                onClick={() => void cloakIpc.openRegentsDeviceLinkBrowser().catch((err) => setSheetError(errText(err)))}>
+              <button type="button" className="cloak-btn-primary inline-flex items-center gap-1.5" onClick={() => void cloakIpc.openRegentsDeviceLinkBrowser().catch((err) => setSheetError(errText(err)))}>
                 <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />Open in Browser
               </button>
             )}

@@ -8,42 +8,27 @@ import { rpc } from "../lib/rpc";
 import { errText } from "../lib/format";
 import { useCopyText } from "../lib/hooks";
 import { startAnswerModel } from "../lib/answerModel";
-import WindowsMediaSearch from "./WindowsMediaSearch";
 
 const LANGUAGES = ["English", "French", "Spanish", "German", "Italian", "Portuguese"];
 const NO_LOCAL_MODEL = "Download a local model in Local Models to summarize offline.";
 const shortDate = (iso: string) => new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-
-function formatDuration(seconds: number): string {
+const formatDuration = (seconds: number) => {
   const total = Math.max(0, Math.round(seconds)), pad = (n: number) => String(n).padStart(2, "0");
   const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60);
   return h > 0 ? `${h}:${pad(m)}:${pad(total % 60)}` : `${m}:${pad(total % 60)}`;
-}
-function wavSeconds(wav: Uint8Array): number {
-  return Math.max(0, wav.byteLength - 44) / new DataView(wav.buffer, wav.byteOffset, wav.byteLength).getUint32(28, true);
-}
-function formatNoteMarkdown(note: VoiceNoteDto): string {
-  return [
-    `# ${note.title}`,
-    ...(note.localSummary ? [`## Summary\n${note.localSummary}`] : []),
-    ...(note.actionItems.length ? [`## Action Items\n${note.actionItems.map((i) => `- ${i}`).join("\n")}`] : []),
-    `## Transcript\n${note.transcript}`,
-  ].join("\n\n");
-}
+};
+const wavSeconds = (wav: Uint8Array) => Math.max(0, wav.byteLength - 44) / new DataView(wav.buffer, wav.byteOffset, wav.byteLength).getUint32(28, true);
+const formatNoteMarkdown = (note: VoiceNoteDto) => [
+  `# ${note.title}`, ...(note.localSummary ? [`## Summary\n${note.localSummary}`] : []),
+  ...(note.actionItems.length ? [`## Action Items\n${note.actionItems.map((i) => `- ${i}`).join("\n")}`] : []), `## Transcript\n${note.transcript}`,
+].join("\n\n");
 
 function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void }) {
-  const [notes, setNotes] = useState<VoiceNoteDto[]>([]);
-  const [search, setSearch] = useState("");
-  const [selected, select] = useState("");
-  const [recording, setRecording] = useState(false);
-  const [transcribing, setTranscribing] = useState(false);
+  const [notes, setNotes] = useState<VoiceNoteDto[]>([]), [search, setSearch] = useState(""), [selected, select] = useState("");
+  const [recording, setRecording] = useState(false), [transcribing, setTranscribing] = useState(false);
   const [summarizing, setSummarizing] = useState<ReadonlySet<string>>(new Set());
-  const [ready, setReady] = useState<boolean | null>(null);
-  const [status, setStatus] = useState("");
-  const [error, setError] = useState("");
-  const stop = useRef<((keep: boolean) => void) | null>(null);
-  const alive = useRef(true);
-  const input = useRef<HTMLInputElement>(null);
+  const [ready, setReady] = useState<boolean | null>(null), [status, setStatus] = useState(""), [error, setError] = useState("");
+  const stop = useRef<((keep: boolean) => void) | null>(null), alive = useRef(true), input = useRef<HTMLInputElement>(null);
   const { copiedKey, copy } = useCopyText();
 
   const fail = (e: unknown) => { if (alive.current) setError(errText(e)); };
@@ -66,7 +51,6 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
       return terms.every((t) => hay.includes(t));
     });
   }, [notes, search]);
-
   const active = filteredNotes.find((n) => n.id === selected) ?? filteredNotes[0];
   const activeSummarizing = active ? summarizing.has(active.id) : false;
 
@@ -75,8 +59,7 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
     try {
       const wav = await audio();
       const note = await cloakIpc.saveVoiceTranscript({ id: crypto.randomUUID(), title, durationSeconds: wavSeconds(wav), source, transcript: await cloakIpc.transcribeVoiceWav(wav) });
-      if (!alive.current) return;
-      setNotes((prev) => [note, ...prev]); select(note.id); setSearch(""); setStatus(saved);
+      if (alive.current) { setNotes((prev) => [note, ...prev]); select(note.id); setSearch(""); setStatus(saved); }
     } catch (e) { fail(e); } finally { if (alive.current) setTranscribing(false); }
   }
   async function toggleRecording() {
@@ -100,16 +83,9 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
     try {
       await startAnswerModel();
       const note = await cloakIpc.summarizeVoiceNote(id);
-      if (!alive.current) return;
-      setNotes((prev) => prev.map((n) => (n.id === note.id ? note : n)));
-      setStatus(`Summarized locally with ${note.modelUsed}.`);
+      if (alive.current) { setNotes((prev) => prev.map((n) => (n.id === note.id ? note : n))); setStatus(`Summarized locally with ${note.modelUsed}.`); }
     } catch (e) { fail(e); }
-    finally {
-      if (alive.current) {
-        setSummarizing((prev) => { const next = new Set(prev); next.delete(id); return next; });
-        void checkReady();
-      }
-    }
+    finally { if (alive.current) { setSummarizing((prev) => { const next = new Set(prev); next.delete(id); return next; }); void checkReady(); } }
   }
 
   return (
@@ -129,10 +105,8 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
       <p role={error ? "alert" : "status"} className={`h-10 overflow-y-auto text-[12.5px] ${error ? "text-warn" : "text-sec"}`}>{error || (transcribing ? "Transcribing offline on this PC…" : status)}</p>
       {notes.length > 0 && (
         <div className="space-y-2">
-          <label className="block space-y-1"><span>Search notes</span>
-            <input type="search" className="cloak-input w-full" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search transcripts, summaries, and action items…" />
-          </label>
-          {filteredNotes.length === 0 ? <p className="text-[12.5px] text-sec">No voice notes match "{search.trim()}".</p> : (
+          <label className="block space-y-1"><span>Search notes</span><input type="search" className="cloak-input w-full" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search transcripts, summaries, and action items…" /></label>
+          {!filteredNotes.length ? <p className="text-[12.5px] text-sec">No voice notes match "{search.trim()}".</p> : (
             <label className="block space-y-1"><span>Voice note ({filteredNotes.length})</span>
               <select className="cloak-input w-full" value={active?.id ?? ""} onChange={(e) => select(e.target.value)}>
                 {filteredNotes.map((n) => <option value={n.id} key={n.id}>{n.title} · {shortDate(n.created)}</option>)}
@@ -147,9 +121,7 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
             {active.source === "liveMic" ? <Mic size={18} aria-hidden className="shrink-0 text-sec" /> : <AudioWaveform size={18} aria-hidden className="shrink-0 text-sec" />}
             <div className="min-w-0">
               <h3 className="truncate font-semibold">{active.title}</h3>
-              <p className="truncate text-[12px] tabular-nums text-sec">
-                {[shortDate(active.created), active.source === "liveMic" ? "Live Mic" : "Imported Audio", active.durationSeconds > 0 ? formatDuration(active.durationSeconds) : null].filter(Boolean).join(" · ")}
-              </p>
+              <p className="truncate text-[12px] tabular-nums text-sec">{[shortDate(active.created), active.source === "liveMic" ? "Live Mic" : "Imported Audio", active.durationSeconds > 0 ? formatDuration(active.durationSeconds) : null].filter(Boolean).join(" · ")}</p>
             </div>
           </header>
           <div className="flex flex-wrap items-center gap-2">
@@ -158,10 +130,7 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
             </button>
             {onOpenInChat && <button type="button" className="cloak-btn-secondary" onClick={() => onOpenInChat(`Here is my offline voice note transcript ("${active.title}"):\n\n${active.transcript}\n\n`)}>Open in Chat</button>}
             <button type="button" className="cloak-btn-secondary min-w-[140px]" onClick={() => void copy(formatNoteMarkdown(active), "markdown", active.id)}>{copiedKey === active.id ? "Copied" : "Copy Markdown"}</button>
-            <button type="button" className="cloak-btn-danger" onClick={async () => {
-              const id = active.id; begin();
-              try { await cloakIpc.deleteVoiceNote(id); if (alive.current) setNotes((prev) => prev.filter((n) => n.id !== id)); } catch (e) { fail(e); }
-            }}>Delete</button>
+            <button type="button" className="cloak-btn-danger" onClick={async () => { const id = active.id; begin(); try { await cloakIpc.deleteVoiceNote(id); if (alive.current) setNotes((prev) => prev.filter((n) => n.id !== id)); } catch (e) { fail(e); } }}>Delete</button>
           </div>
           <p className="h-5 truncate text-[12.5px] text-sec">{activeSummarizing ? "Summarizing locally on this PC…" : ready === false ? NO_LOCAL_MODEL : ""}</p>
           <section aria-label="Local Summary" className="h-48 space-y-2 overflow-y-auto rounded-lg border border-hairline bg-subtle p-3">
@@ -172,9 +141,7 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
                 {active.actionItems.length > 0 && (
                   <>
                     <h4 className="pt-1 text-[12.5px] font-semibold">Action Items</h4>
-                    <ul className="space-y-1">
-                      {active.actionItems.map((item, i) => <li key={i} className="flex items-start gap-2 text-[13px]"><CircleCheck size={14} aria-hidden className="mt-0.5 shrink-0 text-sec" /><span className="break-words">{item}</span></li>)}
-                    </ul>
+                    <ul className="space-y-1">{active.actionItems.map((item, i) => <li key={i} className="flex items-start gap-2 text-[13px]"><CircleCheck size={14} aria-hidden className="mt-0.5 shrink-0 text-sec" /><span className="break-words">{item}</span></li>)}</ul>
                   </>
                 )}
               </>
@@ -206,9 +173,7 @@ function Translate() {
           </label>
         ))}
       </div>
-      <label className="block"><span>Text to translate</span>
-        <textarea className="cloak-input w-full" rows={4} disabled={busy} value={text} onChange={(e) => { edit(e.target.value); show(""); fail(""); }} />
-      </label>
+      <label className="block"><span>Text to translate</span><textarea className="cloak-input w-full" rows={4} disabled={busy} value={text} onChange={(e) => { edit(e.target.value); show(""); fail(""); }} /></label>
       <button className="cloak-btn-primary" disabled={busy || !text.trim() || from === to} onClick={async () => {
         wait(true); show(""); fail("");
         try { show(isTauriRuntime() ? await rpc<string>("translate_workspace_text", { text, from, to }) : `[${from} → ${to} preview] ${text}`); }
@@ -216,6 +181,68 @@ function Translate() {
       }}>{busy ? "Translating…" : "Translate offline"}</button>
       {result && <section aria-label="Translation" className="whitespace-pre-wrap rounded border p-3">{result}</section>}
       {error && <p role="alert">{error}</p>}
+    </section>
+  );
+}
+
+function MediaSearch({ folders }: { folders: RagFolderDto[] }) {
+  type Hit = { path: string; digest: string; score: number };
+  const [choice, choose] = useState(""), [query, edit] = useState("");
+  const folderId = folders.find((f) => f.id === choice)?.id ?? folders[0]?.id ?? "";
+  const [busy, wait] = useState(false), [error, fail] = useState(""), [message, say] = useState("");
+  const [hits, rank] = useState<Hit[]>([]), [image, show] = useState<{ name: string; uri: string } | null>(null);
+  const generation = useRef(0), audio = useRef<AudioContext | null>(null);
+
+  useEffect(() => {
+    generation.current++; rank([]); show(null); fail(""); say(""); wait(false);
+    return () => { generation.current++; void audio.current?.close().catch(() => {}); audio.current = null; };
+  }, [folderId]);
+
+  async function run(action: (gen: number) => Promise<void>) {
+    const g = generation.current; wait(true); fail(""); say("");
+    try { await action(g); } catch (e) { if (g === generation.current) fail(errText(e)); } finally { if (g === generation.current) wait(false); }
+  }
+  async function preview(hit: Hit) {
+    await run(async (g) => {
+      show(null); await audio.current?.close().catch(() => {}); audio.current = null;
+      const response = await rpc<ArrayBuffer | number[]>("open_windows_media", { folderId, path: hit.path, expected: hit.digest });
+      if (g !== generation.current) return;
+      const data = Array.isArray(response) ? Uint8Array.from(response).buffer : response;
+      if (hit.path.toLowerCase().endsWith(".wav")) {
+        const ctx = new AudioContext(); audio.current = ctx;
+        const wav = await ctx.decodeAudioData(data);
+        if (g !== generation.current || ctx.state === "closed") return;
+        const player = ctx.createBufferSource(); player.buffer = wav; player.connect(ctx.destination); await ctx.resume(); player.start();
+        say(`Playing ${hit.path}`);
+      } else {
+        const reader = new FileReader();
+        reader.onload = () => { if (g === generation.current && typeof reader.result === "string") show({ name: hit.path, uri: reader.result }); };
+        reader.readAsDataURL(new Blob([data], { type: "image/png" }));
+      }
+    });
+  }
+
+  return (
+    <section aria-label="Media search" className="space-y-3">
+      <h2 className="text-xl font-semibold">Media search</h2>
+      <p>Find PNG screenshots and WAV recordings up to 10 seconds in an approved Library folder.</p>
+      <button className="cloak-btn-secondary" disabled={busy} onClick={() => void run(async (g) => { if ((await rpc<boolean>("choose_windows_media_pack")) && g === generation.current) say("Offline media pack verified."); })}>Choose offline media pack</button>
+      <form className="space-y-3" onSubmit={(e) => {
+        e.preventDefault();
+        void run(async (g) => { rank([]); show(null); const r = await rpc<{ matches: Hit[]; skipped: number }>("search_windows_media", { folderId, query }); if (g === generation.current) { rank(r.matches); say(`${r.matches.length} ranked sources. ${r.skipped} skipped.`); } });
+      }}>
+        <label className="block">Media collection
+          <select className="cloak-input block w-full" value={folderId} onChange={(e) => choose(e.target.value)}>
+            {!folders.length && <option value="">Approve a folder in Library first</option>}
+            {folders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+          </select>
+        </label>
+        <label className="block">Describe the screenshot or sound<input className="cloak-input w-full" value={query} onChange={(e) => edit(e.target.value)} /></label>
+        <button type="submit" className="cloak-btn-primary" disabled={busy || !folderId || !query.trim()}>{busy ? "Working…" : "Search media"}</button>
+      </form>
+      {error && <p role="alert">{error}</p>}{message && <p role="status">{message}</p>}
+      {hits.length > 0 && <ol className="space-y-1">{hits.map((hit) => <li key={hit.path}><button className="cloak-btn-secondary" disabled={busy} onClick={() => void preview(hit)}>{hit.path}</button></li>)}</ol>}
+      {image && <figure><img src={image.uri} alt={image.name} className="max-h-[400px] max-w-full" /><figcaption>{image.name}</figcaption></figure>}
     </section>
   );
 }
@@ -229,7 +256,7 @@ export default function WindowsWorkspaceTools({ folders, onOpenInChat }: { folde
       <nav aria-label="Workspace tools" className="flex flex-wrap gap-2">
         {tabs.map((tab) => <button key={tab} className={current === tab ? "cloak-btn-primary" : "cloak-btn-secondary"} aria-pressed={current === tab} onClick={() => select(tab)}>{tab}</button>)}
       </nav>
-      {current === "Voice Inbox" ? <VoiceInbox onOpenInChat={onOpenInChat} /> : current === "Translate" ? <Translate /> : <WindowsMediaSearch folders={folders} />}
+      {current === "Voice Inbox" ? <VoiceInbox onOpenInChat={onOpenInChat} /> : current === "Translate" ? <Translate /> : <MediaSearch folders={folders} />}
     </div>
   );
 }

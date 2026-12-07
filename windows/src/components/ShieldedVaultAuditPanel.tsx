@@ -2,10 +2,7 @@ import { useCallback, useEffect, useId, useState } from "react";
 import { AlertTriangle, ArrowDownToLine, CheckCircle2, Copy, Info, Loader2, RefreshCw, ShieldCheck, Vault } from "lucide-react";
 import { StatusPill } from "./Controls";
 import { AlertBanner, SectionCard, SubtlePanel } from "./primitives";
-import type {
-  EphemeralVaultStatusDto, EphemeralVaultsResponseDto, LeanPcsWhirResponseDto,
-  PrivacyAuditResponseDto, ShieldedChainId, SweepEphemeralResponseDto,
-} from "../types/shieldedWallet";
+import type { EphemeralVaultStatusDto, EphemeralVaultsResponseDto, LeanPcsWhirResponseDto, PrivacyAuditResponseDto, ShieldedChainId, SweepEphemeralResponseDto } from "../types/shieldedWallet";
 import { chainDisplayName, evaluatePrivacyAuditChecks, formatAiTargetLabel, isSweepDestinationAllowed0zk, shortShieldedAddress } from "../lib/shieldedWallet";
 import { shieldedWalletIpc } from "../lib/shieldedWalletIpc";
 import { errText } from "../lib/format";
@@ -29,10 +26,8 @@ export function ShieldedVaultAuditPanel({ ownPrivateAddress, onlineAllowed, canS
     setLoading(true); setErrorMsg(null);
     try {
       const [v, a] = await Promise.all([shieldedWalletIpc.ephemeralVaults().catch(() => null), shieldedWalletIpc.privacyAudit().catch(() => null)]);
-      if (v) setVaultsData(v);
-      if (a) setAuditData(a);
-    } catch (err) { setErrorMsg(errText(err)); }
-    finally { setLoading(false); }
+      if (v) setVaultsData(v); if (a) setAuditData(a);
+    } catch (err) { setErrorMsg(errText(err)); } finally { setLoading(false); }
   }, []);
   useEffect(() => { void refreshAll(); }, [refreshAll]);
 
@@ -47,25 +42,19 @@ export function ShieldedVaultAuditPanel({ ownPrivateAddress, onlineAllowed, canS
       setLastSweep(receipt);
       onAnnounce(`Swept ${receipt.sweptAmountDecimal} ${receipt.sweptTokenSymbol} from ephemeral vault #${receipt.addressIndex} back into your 0zk pool`);
       onCompleted?.(); await refreshAll();
-    } catch (err) { setErrorMsg(errText(err)); }
-    finally { setSweepingIndex(null); }
+    } catch (err) { setErrorMsg(errText(err)); } finally { setSweepingIndex(null); }
   };
 
-  const auditReport = auditData?.report ?? null;
-  const auditChecks = auditReport ? evaluatePrivacyAuditChecks(auditReport) : [];
-  const allAuditPassed = auditChecks.length > 0 && auditChecks.every((i) => i.passed);
-  const posture = auditReport?.cryptoPosture;
+  const auditReport = auditData?.report ?? null, auditChecks = auditReport ? evaluatePrivacyAuditChecks(auditReport) : [];
+  const allAuditPassed = auditChecks.length > 0 && auditChecks.every((i) => i.passed), posture = auditReport?.cryptoPosture;
 
   return (
     <div className="space-y-4">
       {errorMsg && <AlertBanner tone="err" role="alert"><span>{errorMsg}</span></AlertBanner>}
       <SectionCard headingId={`${idPrefix}-vaults-heading`} title="Ephemeral AI Funding Vaults" icon={<Vault aria-hidden="true" className="h-4 w-4 shrink-0" />}
         subtitle={<>Re-shield leftover balances from one-time AI funding vaults directly back into your own <code className="font-mono-cloak">0zk</code> shielded pool. Sweeping to any public <code className="font-mono-cloak">0x</code> EOA is refused fail-closed to prevent linking your identity.</>}
-        actions={
-          <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={loading} onClick={() => void refreshAll()}>
-            <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /><span>{loading ? "Refreshing…" : "Refresh"}</span>
-          </button>
-        } className="p-5 space-y-4">
+        actions={<button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={loading} onClick={() => void refreshAll()}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /><span>{loading ? "Refreshing…" : "Refresh"}</span></button>}
+        className="p-5 space-y-4">
         {lastSweep && (
           <AlertBanner tone="ok" role="status" actions={<code className="font-mono-cloak text-[11.5px]">{shortShieldedAddress(lastSweep.txHash)}</code>}>
             <span className="font-medium text-ok">Swept {lastSweep.sweptAmountDecimal} {lastSweep.sweptTokenSymbol} from vault #{lastSweep.addressIndex} to {shortShieldedAddress(lastSweep.destinationPrivateAddress)}</span>
@@ -73,7 +62,7 @@ export function ShieldedVaultAuditPanel({ ownPrivateAddress, onlineAllowed, canS
         )}
         {vaultsData?.status === "unavailable" ? (
           <SubtlePanel className="flex items-start gap-2 p-3.5 text-[12.5px] text-sec"><Info aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" /><span>{vaultsData.reason}</span></SubtlePanel>
-        ) : !vaultsData || vaultsData.vaults.length === 0 ? (
+        ) : !vaultsData?.vaults.length ? (
           <p className="text-[12.5px] py-2 text-sec">No ephemeral funding vaults recorded yet. Vaults created by 1-Click Fund Private AI will appear here with their live sweepable balances.</p>
         ) : (
           <ul className="space-y-2.5" aria-label="Ephemeral funding vaults">
@@ -84,13 +73,8 @@ export function ShieldedVaultAuditPanel({ ownPrivateAddress, onlineAllowed, canS
                 <li key={`${vault.addressIndex}-${vault.ephemeralAddress}`} className="cloak-subtle p-3.5 space-y-2.5">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="space-y-0.5 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[13px] font-semibold">Vault #{vault.addressIndex} · {formatAiTargetLabel(vault.target)}</span>
-                        <StatusPill tone={isSwept ? "green" : vault.status === "activated" ? "neutral" : "amber"}>{vault.status}</StatusPill>
-                      </div>
-                      <p className="text-[12px] tabular-nums text-sec">
-                        {chainDisplayName(vault.destinationChainId as ShieldedChainId)} · Funded {vault.fundedAmountDecimal} {vault.tokenSymbol} · Live leftover <strong className="text-ink">{liveBalanceText}</strong>
-                      </p>
+                      <div className="flex flex-wrap items-center gap-2"><span className="text-[13px] font-semibold">Vault #{vault.addressIndex} · {formatAiTargetLabel(vault.target)}</span><StatusPill tone={isSwept ? "green" : vault.status === "activated" ? "neutral" : "amber"}>{vault.status}</StatusPill></div>
+                      <p className="text-[12px] tabular-nums text-sec">{chainDisplayName(vault.destinationChainId as ShieldedChainId)} · Funded {vault.fundedAmountDecimal} {vault.tokenSymbol} · Live leftover <strong className="text-ink">{liveBalanceText}</strong></p>
                     </div>
                     {!isSwept && canSend && ownPrivateAddress && (
                       <button type="button" className="cloak-btn-primary inline-flex items-center gap-1.5 shrink-0" disabled={!onlineAllowed || sweepingIndex !== null} onClick={() => void handleSweep(vault)}>
@@ -104,8 +88,7 @@ export function ShieldedVaultAuditPanel({ ownPrivateAddress, onlineAllowed, canS
                       {vault.sweepTxHash && <span>Sweep tx: <code className="font-mono-cloak">{shortShieldedAddress(vault.sweepTxHash)}</code></span>}
                       {vault.activationTxHash && <span>Activation: <code className="font-mono-cloak">{shortShieldedAddress(vault.activationTxHash)}</code></span>}
                     </div>
-                    <button type="button" aria-label={`Copy ephemeral address for Vault #${vault.addressIndex}`} className="inline-flex items-center gap-1 underline cursor-pointer shrink-0"
-                      onClick={() => onCopyAddress(vault.ephemeralAddress, `Ephemeral vault #${vault.addressIndex}`)}>
+                    <button type="button" aria-label={`Copy ephemeral address for Vault #${vault.addressIndex}`} className="inline-flex items-center gap-1 underline cursor-pointer shrink-0" onClick={() => onCopyAddress(vault.ephemeralAddress, `Ephemeral vault #${vault.addressIndex}`)}>
                       <Copy aria-hidden="true" className="h-3 w-3" /><span>Copy address</span>
                     </button>
                   </div>
@@ -118,8 +101,7 @@ export function ShieldedVaultAuditPanel({ ownPrivateAddress, onlineAllowed, canS
 
       <SectionCard headingId={`${idPrefix}-audit-heading`} title="Live Privacy Self-Audit" icon={<ShieldCheck aria-hidden="true" className="h-4 w-4 shrink-0" />}
         badge={auditReport && (allAuditPassed ? <span className="text-[12px] text-sec">All checks passed</span> : <StatusPill tone="amber">Attention required</StatusPill>)}
-        subtitle={auditReport ? `Chain ${auditReport.chainId} · Audited ${new Date(auditReport.auditedAtUnix * 1000).toLocaleTimeString()}`
-          : "Cryptographic verification of local state encryption, pinned ZK artifacts, RPC quorum, Chainlink oracle, and ephemeral isolation."}
+        subtitle={auditReport ? `Chain ${auditReport.chainId} · Audited ${new Date(auditReport.auditedAtUnix * 1000).toLocaleTimeString()}` : "Cryptographic verification of local state encryption, pinned ZK artifacts, RPC quorum, Chainlink oracle, and ephemeral isolation."}
         className="p-5 space-y-4">
         {auditData?.status === "unavailable" || !auditReport ? (
           <SubtlePanel className="flex items-start gap-2 p-3.5 text-[12.5px] text-sec"><Info aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" /><span>{auditData?.reason ?? "Live privacy self-audit is not available yet for the current session."}</span></SubtlePanel>
@@ -146,10 +128,7 @@ export function ShieldedVaultAuditPanel({ ownPrivateAddress, onlineAllowed, canS
         )}
         <SubtlePanel className="p-3.5 space-y-2.5 text-[11.5px] text-sec">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[12.5px] font-semibold text-ink">Experimental leanPCS WHIR Lab</span>
-              <StatusPill tone="amber">Non-ZK Prototype GF(2^192) · Test Data Only</StatusPill>
-            </div>
+            <div className="flex flex-wrap items-center gap-2"><span className="text-[12.5px] font-semibold text-ink">Experimental leanPCS WHIR Lab</span><StatusPill tone="amber">Non-ZK Prototype GF(2^192) · Test Data Only</StatusPill></div>
             <div className="flex items-center gap-2">
               <select aria-label="WHIR variables" value={whirVars} onChange={(e) => setWhirVars(Number(e.target.value))} className="rounded-[6px] bg-canvas border border-hairline px-2 py-1 text-[11.5px] text-ink">
                 {[15, 16, 17, 18].map((n) => <option key={n} value={n}>n={n} (2^{n})</option>)}

@@ -1,10 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { BellRing, KeyRound, Lock, Plus, RefreshCw, ShieldBan, ShieldCheck, Trash2 } from "lucide-react";
-import {
-  formatMicroUsd, formatRelativeTime, parseUsdToMicro, type ConnectedAppDto,
-  type ContextPermissionScope, type PermissionAuditEntry, type PermissionDuration,
-  type PermissionGrant, type RagFolderDto,
-} from "../types/cloak";
+import { formatMicroUsd, formatRelativeTime, parseUsdToMicro, type ConnectedAppDto, type ContextPermissionScope, type PermissionAuditEntry, type PermissionDuration, type PermissionGrant, type RagFolderDto } from "../types/cloak";
 import { errText } from "../lib/format";
 import { useAsyncAction } from "../lib/hooks";
 import { cloakIpc } from "../lib/ipc";
@@ -23,23 +19,17 @@ const HARD_BLOCKED_SCOPES: Array<{ id: ContextPermissionScope; title: string; en
   { id: "external_publication", title: "Publish or post externally", endpoint: "/v1/context/publish → 403" },
 ];
 
-export function PermissionsCenterPanel({
-  doorPort, apps, onPreviewHud, onAnnounce,
-}: { doorPort: number; apps: ConnectedAppDto[]; onPreviewHud: () => Promise<void>; onAnnounce: (msg: string) => void }) {
-  const [grants, setGrants] = useState<PermissionGrant[]>([]);
-  const [audit, setAudit] = useState<PermissionAuditEntry[]>([]);
+export function PermissionsCenterPanel({ doorPort, apps, onPreviewHud, onAnnounce }: { doorPort: number; apps: ConnectedAppDto[]; onPreviewHud: () => Promise<void>; onAnnounce: (msg: string) => void }) {
+  const [grants, setGrants] = useState<PermissionGrant[]>([]), [audit, setAudit] = useState<PermissionAuditEntry[]>([]);
   const [selectedAppId, setSelectedAppId] = useState(apps[0]?.id ?? "app-claude-code");
   const [selectedScope, setSelectedScope] = useState<ContextPermissionScope>("read_ai_profile");
   const [selectedDuration, setSelectedDuration] = useState<PermissionDuration>("one_hour");
-  const [outputFolder, setOutputFolder] = useState("");
-  const [budgetUsd, setBudgetUsd] = useState("");
-  const [folders, setFolders] = useState<RagFolderDto[]>([]);
+  const [outputFolder, setOutputFolder] = useState(""), [budgetUsd, setBudgetUsd] = useState(""), [folders, setFolders] = useState<RagFolderDto[]>([]);
 
   const load = useCallback(async () => {
     const [nextGrants, nextAudit] = await Promise.all([cloakIpc.listPermissionGrants(), cloakIpc.listPermissionAudit()]);
     setGrants(nextGrants); setAudit(nextAudit);
   }, []);
-
   const grantAct = useAsyncAction(async () => {
     let budgetMicroUsd: number | null = null;
     if (budgetUsd.trim()) {
@@ -48,13 +38,8 @@ export function PermissionsCenterPanel({
       budgetMicroUsd = parsed;
     }
     const appName = apps.find((a) => a.id === selectedAppId)?.name ?? "Connected App";
-    await cloakIpc.grantContextPermission(
-      selectedAppId, selectedScope, selectedDuration, [], appName,
-      selectedScope === "write_drafts" && outputFolder ? outputFolder : null, budgetMicroUsd,
-    );
-    setBudgetUsd("");
-    await load();
-    onAnnounce(`Granted ${selectedScope.replaceAll("_", " ")} to ${appName}.`);
+    await cloakIpc.grantContextPermission(selectedAppId, selectedScope, selectedDuration, [], appName, selectedScope === "write_drafts" && outputFolder ? outputFolder : null, budgetMicroUsd);
+    setBudgetUsd(""); await load(); onAnnounce(`Granted ${selectedScope.replaceAll("_", " ")} to ${appName}.`);
   });
 
   useEffect(() => { void cloakIpc.listRagFolders().then(setFolders).catch(() => {}); }, []);
@@ -63,24 +48,13 @@ export function PermissionsCenterPanel({
 
   return (
     <div className="space-y-4">
-      <SectionCard
-        headingId="context-api-heading"
-        title="Personal Permission Center & Local Context API"
-        icon={<KeyRound aria-hidden="true" className="h-4 w-4 text-info" />}
-        badge={<StatusPill tone="green">Host Loopback Only</StatusPill>}
+      <SectionCard headingId="context-api-heading" title="Personal Permission Center & Local Context API" icon={<KeyRound aria-hidden="true" className="h-4 w-4 text-info" />}
+        badge={<StatusPill tone="green">Host Loopback Only</StatusPill>} className="p-5 space-y-3.5"
         subtitle="Connected coding agents can read approved local context over REST or Streamable HTTP MCP with your explicit approval. Never exposed inside the Sealed VM."
-        className="p-5 space-y-3.5"
-        actions={
-          <>
-            <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" onClick={() => void onPreviewHud()}>
-              <BellRing aria-hidden="true" className="h-3.5 w-3.5" />Test Permission HUD
-            </button>
-            <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1" onClick={() => void load().catch((e) => grantAct.setError(errText(e)))}>
-              <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />Refresh
-            </button>
-          </>
-        }
-      >
+        actions={<>
+          <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" onClick={() => void onPreviewHud()}><BellRing aria-hidden="true" className="h-3.5 w-3.5" />Test Permission HUD</button>
+          <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1" onClick={() => void load().catch((e) => grantAct.setError(errText(e)))}><RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />Refresh</button>
+        </>}>
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           <CopySnippet label="Local Context REST base" value={`http://127.0.0.1:${doorPort}/v1/context/capabilities`} />
           <CopySnippet label="Streamable HTTP MCP endpoint" value={`http://127.0.0.1:${doorPort}/v1/context/mcp`} />
@@ -88,25 +62,16 @@ export function PermissionsCenterPanel({
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           <SubtlePanel className="rounded-[9px] space-y-1.5">
             <p className="flex items-center gap-1.5 text-[12px] font-semibold"><ShieldCheck aria-hidden="true" className="h-3.5 w-3.5 text-ok" />Grantable scopes (prompted on demand)</p>
-            <ul className="space-y-1 text-[11.5px] text-sec">
-              {GRANTABLE_SCOPES.map((s) => (
-                <li key={s.id} className="flex items-center justify-between gap-2"><span>{s.title}</span><code className="font-mono-cloak text-[10.5px] text-muted">{s.endpoint}</code></li>
-              ))}
-            </ul>
+            <ul className="space-y-1 text-[11.5px] text-sec">{GRANTABLE_SCOPES.map((s) => <li key={s.id} className="flex items-center justify-between gap-2"><span>{s.title}</span><code className="font-mono-cloak text-[10.5px] text-muted">{s.endpoint}</code></li>)}</ul>
           </SubtlePanel>
           <div className="rounded-[9px] p-3 space-y-1.5 cloak-tone-err">
             <p className="flex items-center gap-1.5 text-[12px] font-semibold text-err"><ShieldBan aria-hidden="true" className="h-3.5 w-3.5" />Permanently hard-blocked scopes</p>
-            <ul className="space-y-1 text-[11.5px] text-sec">
-              {HARD_BLOCKED_SCOPES.map((s) => (
-                <li key={s.id} className="flex items-center justify-between gap-2"><span>{s.title}</span><code className="font-mono-cloak text-[10.5px] text-err">{s.endpoint}</code></li>
-              ))}
-            </ul>
+            <ul className="space-y-1 text-[11.5px] text-sec">{HARD_BLOCKED_SCOPES.map((s) => <li key={s.id} className="flex items-center justify-between gap-2"><span>{s.title}</span><code className="font-mono-cloak text-[10.5px] text-err">{s.endpoint}</code></li>)}</ul>
           </div>
         </div>
       </SectionCard>
 
-      <SectionCard headingId="active-grants-heading" title={`Active Grants (${grants.length})`}
-        actions={<span className="text-[11.5px] text-muted">Unmatched requests pop up the 25s fail-closed HUD.</span>} className="p-5 space-y-3.5">
+      <SectionCard headingId="active-grants-heading" title={`Active Grants (${grants.length})`} actions={<span className="text-[11.5px] text-muted">Unmatched requests pop up the 25s fail-closed HUD.</span>} className="p-5 space-y-3.5">
         <div className="flex flex-wrap items-center gap-2">
           <select aria-label="Connected app for permission grant" value={selectedAppId} onChange={(e) => setSelectedAppId(e.target.value)} className="cloak-input">
             {apps.length > 0 ? apps.map((a) => <option key={a.id} value={a.id}>{a.name}</option>) : <option value="app-claude-code">Claude Code</option>}
@@ -115,26 +80,18 @@ export function PermissionsCenterPanel({
             {GRANTABLE_SCOPES.map((s) => <option key={s.id} value={s.id}>{s.title}</option>)}
           </select>
           <select aria-label="Permission duration" value={selectedDuration} onChange={(e) => setSelectedDuration(e.target.value as PermissionDuration)} className="cloak-input">
-            <option value="once">Once (5m / 1 use)</option>
-            <option value="one_hour">1 hour</option>
-            <option value="until_revoked">Until revoked</option>
+            <option value="once">Once (5m / 1 use)</option><option value="one_hour">1 hour</option><option value="until_revoked">Until revoked</option>
           </select>
           {selectedScope === "write_drafts" && (
             <select aria-label="Approved draft output folder" value={outputFolder} onChange={(e) => setOutputFolder(e.target.value)} className="cloak-input">
-              <option value="">Drafts → Private Inbox</option>
-              {folders.map((f) => <option key={f.id} value={f.path}>Drafts → {f.name}</option>)}
+              <option value="">Drafts → Private Inbox</option>{folders.map((f) => <option key={f.id} value={f.path}>Drafts → {f.name}</option>)}
             </select>
           )}
-          <input aria-label="Temporary inference spend cap in USD (optional)" value={budgetUsd} onChange={(e) => setBudgetUsd(e.target.value)}
-            placeholder="Temp cap $ (e.g. 0.50)" className="cloak-input w-[150px] tabular-nums" />
-          <button type="button" className="cloak-btn-primary inline-flex items-center gap-1" disabled={grantAct.busy} onClick={() => void grantAct.run()}>
-            <Plus aria-hidden="true" className="h-3.5 w-3.5" />Grant
-          </button>
+          <input aria-label="Temporary inference spend cap in USD (optional)" value={budgetUsd} onChange={(e) => setBudgetUsd(e.target.value)} placeholder="Temp cap $ (e.g. 0.50)" className="cloak-input w-[150px] tabular-nums" />
+          <button type="button" className="cloak-btn-primary inline-flex items-center gap-1" disabled={grantAct.busy} onClick={() => void grantAct.run()}><Plus aria-hidden="true" className="h-3.5 w-3.5" />Grant</button>
         </div>
-
         {grantAct.error && <p role="alert" className="text-[12px] text-err">{grantAct.error}</p>}
-
-        {grants.length === 0 ? <p className="py-3 text-[12.5px] text-muted">No active grants. Connected apps must request permission interactively.</p> : (
+        {!grants.length ? <p className="py-3 text-[12.5px] text-muted">No active grants. Connected apps must request permission interactively.</p> : (
           <ul className="space-y-2">
             {grants.map((g) => (
               <li key={g.id} className="flex flex-wrap items-center justify-between gap-2 rounded-[9px] bg-subtle border border-hairline p-3">
@@ -143,15 +100,10 @@ export function PermissionsCenterPanel({
                     <span className="text-[13px] font-semibold">{g.appName}</span>
                     <StatusPill tone="green">{g.scope.replaceAll("_", " ")}</StatusPill>
                     <StatusPill tone="neutral">{g.duration.replaceAll("_", " ")}</StatusPill>
-                    {typeof g.inferenceBudgetMicroUsd === "number" && (
-                      <StatusPill tone="amber">Cap {formatMicroUsd(g.inferenceSpentMicroUsd ?? 0)} / {formatMicroUsd(g.inferenceBudgetMicroUsd)}</StatusPill>
-                    )}
+                    {typeof g.inferenceBudgetMicroUsd === "number" && <StatusPill tone="amber">Cap {formatMicroUsd(g.inferenceSpentMicroUsd ?? 0)} / {formatMicroUsd(g.inferenceBudgetMicroUsd)}</StatusPill>}
                     {g.allowedOutputFolder && <StatusPill tone="neutral">Output folder pinned</StatusPill>}
                   </div>
-                  <p className="text-[11.5px] text-sec">
-                    Granted {formatRelativeTime(g.grantedAt)}
-                    {g.expiresAt ? ` · Expires ${new Date(g.expiresAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : " · Active until revoked"}
-                  </p>
+                  <p className="text-[11.5px] text-sec">Granted {formatRelativeTime(g.grantedAt)}{g.expiresAt ? ` · Expires ${new Date(g.expiresAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : " · Active until revoked"}</p>
                 </div>
                 <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1 text-[11.5px]"
                   onClick={() => void cloakIpc.revokeContextPermission(g.id).then(async () => { await load(); onAnnounce(`Revoked ${g.scope.replaceAll("_", " ")} for ${g.appName}.`); })}>
@@ -163,9 +115,8 @@ export function PermissionsCenterPanel({
         )}
       </SectionCard>
 
-      <SectionCard headingId="perm-audit-heading" title={`Permission Audit Log (${audit.length})`}
-        icon={<Lock aria-hidden="true" className="h-4 w-4 text-sec" />} className="p-5 space-y-3">
-        {audit.length === 0 ? <p className="text-[12.5px] text-muted">No permission events recorded yet.</p> : (
+      <SectionCard headingId="perm-audit-heading" title={`Permission Audit Log (${audit.length})`} icon={<Lock aria-hidden="true" className="h-4 w-4 text-sec" />} className="p-5 space-y-3">
+        {!audit.length ? <p className="text-[12.5px] text-muted">No permission events recorded yet.</p> : (
           <ul className="max-h-60 space-y-1.5 overflow-y-auto overscroll-contain">
             {audit.map((a) => (
               <li key={a.id} className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] bg-subtle border border-hairline px-3 py-2 text-[12px]">

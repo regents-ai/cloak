@@ -24,6 +24,27 @@ export function CodingAgentQuickstartButton({ completed, onClick }: { completed:
   );
 }
 
+const StepHead = ({ num, title, desc }: { num: number; title: string; desc: string }) => (
+  <div>
+    <p className="text-[10.5px] font-semibold uppercase tracking-wider text-info">Step {num}</p>
+    <h3 className="text-[15px] font-semibold">{title}</h3>
+    <p className="mt-0.5 text-[12.5px] text-sec">{desc}</p>
+  </div>
+);
+
+const SnippetBlock = ({ title, code, buttonLabel, caption, onAnnounce, announceMsg }: {
+  title: string; code: string; buttonLabel: string; caption?: string; onAnnounce: (msg: string) => void; announceMsg: string;
+}) => (
+  <SubtlePanel className="rounded-[10px] space-y-2">
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-[12px] font-semibold text-sec">{title}</span>
+      <CopyButton value={code} label={buttonLabel} onAnnounce={onAnnounce} announceMsg={announceMsg} className="cloak-btn-secondary text-[11.5px]" />
+    </div>
+    <pre className="overflow-x-auto rounded-[8px] bg-card border border-hairline p-2.5 font-mono-cloak text-[11.5px] leading-relaxed select-all text-ink">{code}</pre>
+    {caption && <p className="text-[11px] text-muted">{caption}</p>}
+  </SubtlePanel>
+);
+
 export function CodingAgentQuickstartModal({
   open, state, onStateUpdated, onOpenConnectedApps, onOpenLiveTraffic, onAnnounce, onClose,
 }: {
@@ -42,29 +63,19 @@ export function CodingAgentQuickstartModal({
   const [completing, setCompleting] = useState(false);
   const contentRef = useRef<HTMLDivElement | null>(null);
 
-  const doorPort = state.doorPort || 8742;
-  const device = deviceNoun(state.platform);
-
+  const doorPort = state.doorPort || 8742, device = deviceNoun(state.platform);
   const scanTools = useCallback(async () => {
     setScanningTools(true);
-    try { setFeaturedTools(selectFeaturedCodingTools(await cloakIpc.detectCodingTools())); }
-    catch { setFeaturedTools([]); }
+    try { setFeaturedTools(selectFeaturedCodingTools(await cloakIpc.detectCodingTools())); } catch { setFeaturedTools([]); }
     finally { setScanningTools(false); }
   }, []);
-
   const runDemo = useCallback(async () => {
     setRunningDemo(true); setDemoError(null);
-    try { setDemoReport(await cloakIpc.runSecretFirewallDemo()); }
-    catch (err) { setDemoError(errText(err)); }
+    try { setDemoReport(await cloakIpc.runSecretFirewallDemo()); } catch (err) { setDemoError(errText(err)); }
     finally { setRunningDemo(false); }
   }, []);
 
-  useEffect(() => {
-    if (!open) return;
-    setStep("connect"); setShell(defaultQuickstartShell(state.platform)); setWireMsg({});
-    void scanTools();
-  }, [open, state.platform, scanTools]);
-
+  useEffect(() => { if (open) { setStep("connect"); setShell(defaultQuickstartShell(state.platform)); setWireMsg({}); void scanTools(); } }, [open, state.platform, scanTools]);
   useEffect(() => {
     if (!open) return;
     contentRef.current?.closest("dialog")?.scrollTo({ top: 0 });
@@ -75,21 +86,16 @@ export function CodingAgentQuickstartModal({
     setWiringToolId(tool.id); setWireMsg({});
     try {
       const outcome = await cloakIpc.wireCodingTool(tool.id);
-      setWireMsg({ ok: outcome.summary }); onAnnounce(`Connected ${tool.name} through Cloak`);
-      await scanTools();
-    } catch (err) { setWireMsg({ err: errText(err) }); }
-    finally { setWiringToolId(null); }
+      setWireMsg({ ok: outcome.summary }); onAnnounce(`Connected ${tool.name} through Cloak`); await scanTools();
+    } catch (err) { setWireMsg({ err: errText(err) }); } finally { setWiringToolId(null); }
   };
-
   const handleComplete = async () => {
     if (state.completedCodingAgentQuickstart) return onClose();
     setCompleting(true);
     try {
       onStateUpdated(await cloakIpc.updateSettings({ completedCodingAgentQuickstart: true }));
-      onAnnounce("Coding-Agent Protection Quickstart completed");
-      onClose();
-    } catch (err) { onAnnounce(errText(err)); }
-    finally { setCompleting(false); }
+      onAnnounce("Coding-Agent Protection Quickstart completed"); onClose();
+    } catch (err) { onAnnounce(errText(err)); } finally { setCompleting(false); }
   };
 
   const stepIndex = QUICKSTART_STEPS.findIndex((s) => s.id === step);
@@ -121,12 +127,8 @@ export function CodingAgentQuickstartModal({
             const active = item.id === step;
             return (
               <button key={item.id} type="button" aria-current={active ? "step" : undefined} onClick={() => setStep(item.id)}
-                className={`flex items-center justify-center gap-2 rounded-[8px] border px-2.5 py-2 text-[12px] cursor-pointer transition-colors ${
-                  active ? "bg-[color-mix(in_srgb,var(--status-blue)_12%,var(--bg-card))] border-[color-mix(in_srgb,var(--status-blue)_38%,transparent)] text-ink" : "bg-subtle border-hairline text-sec"
-                }`}>
-                <span className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold tabular-nums ${
-                  active ? "bg-info text-white" : idx < stepIndex ? "bg-ok-bg text-ok" : "bg-hover text-muted"
-                }`}>{item.stepNumber}</span>
+                className={`flex items-center justify-center gap-2 rounded-[8px] border px-2.5 py-2 text-[12px] cursor-pointer transition-colors ${active ? "bg-[color-mix(in_srgb,var(--status-blue)_12%,var(--bg-card))] border-[color-mix(in_srgb,var(--status-blue)_38%,transparent)] text-ink" : "bg-subtle border-hairline text-sec"}`}>
+                <span className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold tabular-nums ${active ? "bg-info text-white" : idx < stepIndex ? "bg-ok-bg text-ok" : "bg-hover text-muted"}`}>{item.stepNumber}</span>
                 <span className={active ? "font-semibold" : "font-medium"}>{item.shortTitle}</span>
               </button>
             );
@@ -135,11 +137,8 @@ export function CodingAgentQuickstartModal({
 
         {step === "connect" && (
           <div className="space-y-3.5">
-            <div>
-              <p className="text-[10.5px] font-semibold uppercase tracking-wider text-info">Step 1</p>
-              <h3 className="text-[15px] font-semibold">Connect Your Coding Agent (127.0.0.1:{doorPort})</h3>
-              <p className="mt-0.5 text-[12.5px] text-sec">Point your coding CLI at Cloak&apos;s localhost gateway so every outbound request goes through secret blocking and PII masking.</p>
-            </div>
+            <StepHead num={1} title={`Connect Your Coding Agent (127.0.0.1:${doorPort})`}
+              desc="Point your coding CLI at Cloak's localhost gateway so every outbound request goes through secret blocking and PII masking." />
             <SubtlePanel className="rounded-[10px] p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-sec"><Terminal aria-hidden="true" className="h-3.5 w-3.5" />Detected Coding CLIs on PATH</span>
@@ -149,7 +148,7 @@ export function CodingAgentQuickstartModal({
               </div>
               {scanningTools ? (
                 <p className="flex items-center gap-2 text-[12px] text-sec"><LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />Scanning PATH for claude, codex, opencode, goose, and grok…</p>
-              ) : featuredTools.length === 0 ? (
+              ) : !featuredTools.length ? (
                 <p className="text-[12px] text-sec">No featured coding CLIs found on PATH yet (checked claude, codex, opencode, goose, grok). You can still copy an env snippet below or connect any app in Connected Apps.</p>
               ) : (
                 <ul className="space-y-2">
@@ -161,11 +160,7 @@ export function CodingAgentQuickstartModal({
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
                         <StatusPill tone={tool.wired ? "green" : "neutral"}>{tool.wired ? "Connected" : "Detected"}</StatusPill>
-                        {!tool.wired && (
-                          <button type="button" className="cloak-btn-secondary text-[11.5px]" disabled={wiringToolId === tool.id} onClick={() => void handleWireTool(tool)}>
-                            {wiringToolId === tool.id ? "Connecting…" : "Connect"}
-                          </button>
-                        )}
+                        {!tool.wired && <button type="button" className="cloak-btn-secondary text-[11.5px]" disabled={wiringToolId === tool.id} onClick={() => void handleWireTool(tool)}>{wiringToolId === tool.id ? "Connecting…" : "Connect"}</button>}
                       </div>
                     </li>
                   ))}
@@ -181,11 +176,8 @@ export function CodingAgentQuickstartModal({
 
         {step === "verifySecret" && (
           <div className="space-y-3.5">
-            <div>
-              <p className="text-[10.5px] font-semibold uppercase tracking-wider text-info">Step 2</p>
-              <h3 className="text-[15px] font-semibold">Verify Secret Interception</h3>
-              <p className="mt-0.5 text-[12.5px] text-sec">Run Cloak&apos;s local firewall check with sample Stripe and AWS keys, then optionally test your localhost gateway.</p>
-            </div>
+            <StepHead num={2} title="Verify Secret Interception"
+              desc="Run Cloak's local firewall check with sample Stripe and AWS keys, then optionally test your localhost gateway." />
             <SubtlePanel className="rounded-[10px] p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -219,23 +211,20 @@ export function CodingAgentQuickstartModal({
 
         {step === "inspectOutbound" && (
           <div className="space-y-3.5">
-            <div>
-              <p className="text-[10.5px] font-semibold uppercase tracking-wider text-info">Step 3</p>
-              <h3 className="text-[15px] font-semibold">Inspect What Was Sent Onward</h3>
-              <p className="mt-0.5 text-[12.5px] text-sec">Sensitive emails, local paths, private IPs, and private terms are replaced with reversible aliases before leaving this {device}.</p>
-            </div>
+            <StepHead num={3} title="Inspect What Was Sent Onward"
+              desc={`Sensitive emails, local paths, private IPs, and private terms are replaced with reversible aliases before leaving this ${device}.`} />
             {demoReport ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <SubtlePanel className="rounded-[10px] space-y-2">
-                  <div className="flex items-center justify-between gap-2"><span className="text-[12px] font-semibold">Masked Outbound</span><StatusPill tone="green">{demoReport.shieldedEntityCount} masked</StatusPill></div>
-                  <p className="rounded-[8px] bg-card border border-hairline p-2.5 font-mono-cloak text-[11.5px] leading-relaxed break-words text-sec">{demoReport.maskedPiiOutput}</p>
-                  <p className="text-[11px] text-muted">Raw contact, path, and private project terms never appear on the wire.</p>
-                </SubtlePanel>
-                <SubtlePanel className="rounded-[10px] space-y-2">
-                  <div className="flex items-center justify-between gap-2"><span className="text-[12px] font-semibold">Restored Locally</span><StatusPill tone="green">{demoReport.piiRoundtripExact ? "Exact restore" : "Restored"}</StatusPill></div>
-                  <p className="rounded-[8px] bg-card border border-hairline p-2.5 text-[12px] leading-relaxed break-words text-ink">{demoReport.restoredPiiOutput}</p>
-                  <p className="text-[11px] text-muted">Restored only in human-facing replies on this {device}; tool-call arguments stay masked.</p>
-                </SubtlePanel>
+                {[
+                  { title: "Masked Outbound", pill: `${demoReport.shieldedEntityCount} masked`, body: demoReport.maskedPiiOutput, mono: true, note: "Raw contact, path, and private project terms never appear on the wire." },
+                  { title: "Restored Locally", pill: demoReport.piiRoundtripExact ? "Exact restore" : "Restored", body: demoReport.restoredPiiOutput, mono: false, note: `Restored only in human-facing replies on this ${device}; tool-call arguments stay masked.` },
+                ].map((c) => (
+                  <SubtlePanel key={c.title} className="rounded-[10px] space-y-2">
+                    <div className="flex items-center justify-between gap-2"><span className="text-[12px] font-semibold">{c.title}</span><StatusPill tone="green">{c.pill}</StatusPill></div>
+                    <p className={`rounded-[8px] bg-card border border-hairline p-2.5 leading-relaxed break-words ${c.mono ? "font-mono-cloak text-[11.5px] text-sec" : "text-[12px] text-ink"}`}>{c.body}</p>
+                    <p className="text-[11px] text-muted">{c.note}</p>
+                  </SubtlePanel>
+                ))}
               </div>
             ) : <p className="flex items-center gap-2 text-[12px] text-sec"><LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />Running Privacy Shield verification…</p>}
 
@@ -243,46 +232,24 @@ export function CodingAgentQuickstartModal({
               <div className="flex items-center gap-1.5 text-[12px] font-semibold"><List aria-hidden="true" className="h-3.5 w-3.5 text-sec" />Inspect Activity &amp; Receipts</div>
               <p className="text-[12px] text-sec">Open Activity to see blocked secrets, masked entity counts, and &ldquo;What Cloak sent&rdquo; receipts for connected agents.</p>
               <div className="flex flex-wrap gap-2">
-                <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5 text-[12px]" onClick={() => { onClose(); onOpenLiveTraffic(); }}>
-                  <List aria-hidden="true" className="h-3.5 w-3.5" />Open Activity
-                </button>
-                <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5 text-[12px]" onClick={() => { onClose(); onOpenConnectedApps(); }}>
-                  <Shield aria-hidden="true" className="h-3.5 w-3.5" />Connected Apps
-                </button>
+                <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5 text-[12px]" onClick={() => { onClose(); onOpenLiveTraffic(); }}><List aria-hidden="true" className="h-3.5 w-3.5" />Open Activity</button>
+                <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5 text-[12px]" onClick={() => { onClose(); onOpenConnectedApps(); }}><Shield aria-hidden="true" className="h-3.5 w-3.5" />Connected Apps</button>
               </div>
             </SubtlePanel>
           </div>
         )}
 
         <div className="flex items-center justify-between gap-2 pt-3 border-t border-hairline">
-          {prevStep
-            ? <button type="button" className="cloak-btn-secondary" onClick={() => setStep(prevStep.id)}>Back</button>
-            : <button type="button" className="cloak-btn-secondary" onClick={onClose}>Not Now</button>}
+          <button type="button" className="cloak-btn-secondary" onClick={prevStep ? () => setStep(prevStep.id) : onClose}>{prevStep ? "Back" : "Not Now"}</button>
           {nextStep ? (
             <button type="button" data-autofocus="" className="cloak-btn-primary" onClick={() => setStep(nextStep.id)}>Next</button>
           ) : (
             <button type="button" data-autofocus="" className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={completing} onClick={() => void handleComplete()}>
-              <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5" />
-              {state.completedCodingAgentQuickstart ? "Done" : completing ? "Saving…" : "Mark Complete"}
+              <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5" />{state.completedCodingAgentQuickstart ? "Done" : completing ? "Saving…" : "Mark Complete"}
             </button>
           )}
         </div>
       </div>
     </Modal>
-  );
-}
-
-function SnippetBlock({ title, code, buttonLabel, caption, onAnnounce, announceMsg }: {
-  title: string; code: string; buttonLabel: string; caption?: string; onAnnounce: (msg: string) => void; announceMsg: string;
-}) {
-  return (
-    <SubtlePanel className="rounded-[10px] space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[12px] font-semibold text-sec">{title}</span>
-        <CopyButton value={code} label={buttonLabel} onAnnounce={onAnnounce} announceMsg={announceMsg} className="cloak-btn-secondary text-[11.5px]" />
-      </div>
-      <pre className="overflow-x-auto rounded-[8px] bg-card border border-hairline p-2.5 font-mono-cloak text-[11.5px] leading-relaxed select-all text-ink">{code}</pre>
-      {caption && <p className="text-[11px] text-muted">{caption}</p>}
-    </SubtlePanel>
   );
 }

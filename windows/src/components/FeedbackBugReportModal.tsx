@@ -7,8 +7,7 @@ import { useAsyncAction, useCopyText } from "../lib/hooks";
 
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 const openExternal = (url: string) => { window.open(url, "_blank", "noopener,noreferrer"); };
-
-interface AttachedImage { id: string; name: string; size: number; previewUrl: string; isCurrentScreen?: boolean; }
+interface AttachedImage { id: string; name: string; size: number; previewUrl: string; isCurrentScreen?: boolean }
 
 const XBrandMark = () => (
   <svg aria-hidden="true" viewBox="0 0 24 24" className="h-3.5 w-3.5 fill-current">
@@ -62,16 +61,12 @@ export default function FeedbackBugReportModal({
     }
     const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/png"));
     if (!blob) throw new Error("Could not encode screen PNG.");
-    if (totalBytes + blob.size > MAX_ATTACHMENT_BYTES) { setError("Adding the screen image would exceed the 25 MB attachment limit."); return; }
-    setAttachments((p) => [
-      { id: `screen-${Date.now()}`, name: `cloak-${version}-screen.png`, size: blob.size, previewUrl: URL.createObjectURL(blob), isCurrentScreen: true },
-      ...p.filter((i) => !i.isCurrentScreen),
-    ]);
+    if (totalBytes + blob.size > MAX_ATTACHMENT_BYTES) return setError("Adding the screen image would exceed the 25 MB attachment limit.");
+    setAttachments((p) => [{ id: `screen-${Date.now()}`, name: `cloak-${version}-screen.png`, size: blob.size, previewUrl: URL.createObjectURL(blob), isCurrentScreen: true }, ...p.filter((i) => !i.isCurrentScreen)]);
     try {
       if ("ClipboardItem" in window && navigator.clipboard?.write) {
         await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-        onAnnounce("Captured current Cloak screen image and copied to clipboard.");
-        return;
+        return onAnnounce("Captured current Cloak screen image and copied to clipboard.");
       }
     } catch { /* fall through */ }
     onAnnounce("Captured current Cloak screen image and attached to feedback.");
@@ -86,14 +81,9 @@ export default function FeedbackBugReportModal({
     <Modal open={open} onClose={onClose} title="Feedback & Bug Report" maxWidth="max-w-[580px]">
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-2 text-[12px] text-sec">
-          <span className="inline-flex items-center gap-1.5">
-            <Bug aria-hidden="true" className="h-3.5 w-3.5 text-warn" />Cloak v{version} · Nothing leaves your device automatically.
-          </span>
-          <a href={SUPPORT_URLS.x} onClick={(e) => { e.preventDefault(); openExternal(SUPPORT_URLS.x); }}
-            aria-label="Follow Regents on X (x.com/regents_sh)" title="Open x.com/regents_sh"
-            className="inline-flex items-center gap-1.5 rounded-full border border-hairline px-2.5 py-1 text-[11.5px] font-medium text-ink hover:bg-hover transition-colors">
-            <XBrandMark /><span>@regents_sh</span>
-          </a>
+          <span className="inline-flex items-center gap-1.5"><Bug aria-hidden="true" className="h-3.5 w-3.5 text-warn" />Cloak v{version} · Nothing leaves your device automatically.</span>
+          <a href={SUPPORT_URLS.x} onClick={(e) => { e.preventDefault(); openExternal(SUPPORT_URLS.x); }} aria-label="Follow Regents on X (x.com/regents_sh)" title="Open x.com/regents_sh"
+            className="inline-flex items-center gap-1.5 rounded-full border border-hairline px-2.5 py-1 text-[11.5px] font-medium text-ink hover:bg-hover transition-colors"><XBrandMark /><span>@regents_sh</span></a>
         </div>
 
         <section className="rounded-[10px] border border-hairline bg-subtle p-3.5 space-y-2.5">
@@ -101,21 +91,13 @@ export default function FeedbackBugReportModal({
             <h3 className="text-[13px] font-semibold text-ink">Feedback</h3>
             <span className={`text-[11px] tabular-nums ${totalBytes > MAX_ATTACHMENT_BYTES ? "text-err" : "text-muted"}`}>{formatBytes(totalBytes)} / 25 MB</span>
           </div>
-          <textarea value={feedbackText} onChange={(e) => setFeedbackText(e.target.value)} rows={4} aria-label="Feedback details"
-            placeholder="Share feedback, describe a bug, or suggest an improvement…"
+          <textarea value={feedbackText} onChange={(e) => setFeedbackText(e.target.value)} rows={4} aria-label="Feedback details" placeholder="Share feedback, describe a bug, or suggest an improvement…"
             className="w-full rounded-[8px] border border-hairline bg-canvas px-3 py-2 text-[12.5px] text-ink placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-cta/40" />
           <input ref={fileInputRef} type="file" accept="image/*" multiple className="hidden" onChange={(e) => handleFiles(e.target.files)} />
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5 text-[12px]" onClick={() => fileInputRef.current?.click()}>
-              <ImagePlus aria-hidden="true" className="h-3.5 w-3.5" />Attach Images (up to 25 MB)
-            </button>
-            <button type="button" disabled={!feedbackText.trim()} className="cloak-btn-secondary inline-flex items-center gap-1.5 text-[12px] disabled:opacity-50"
-              onClick={() => void copy(feedbackText.trim(), "feedback text", "feedback")}>
-              <Copy aria-hidden="true" className="h-3.5 w-3.5" />Copy Text
-            </button>
-            <a href={mailtoUrl} onClick={(e) => { e.preventDefault(); openExternal(mailtoUrl); }} className="cloak-btn-secondary inline-flex items-center gap-1.5 text-[12px]">
-              <Mail aria-hidden="true" className="h-3.5 w-3.5" />Email…
-            </a>
+            <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5 text-[12px]" onClick={() => fileInputRef.current?.click()}><ImagePlus aria-hidden="true" className="h-3.5 w-3.5" />Attach Images (up to 25 MB)</button>
+            <button type="button" disabled={!feedbackText.trim()} className="cloak-btn-secondary inline-flex items-center gap-1.5 text-[12px] disabled:opacity-50" onClick={() => void copy(feedbackText.trim(), "feedback text", "feedback")}><Copy aria-hidden="true" className="h-3.5 w-3.5" />Copy Text</button>
+            <a href={mailtoUrl} onClick={(e) => { e.preventDefault(); openExternal(mailtoUrl); }} className="cloak-btn-secondary inline-flex items-center gap-1.5 text-[12px]"><Mail aria-hidden="true" className="h-3.5 w-3.5" />Email…</a>
           </div>
           {error && <p role="alert" className="text-[11.5px] text-warn">{error}</p>}
           {attachments.length > 0 && (
@@ -127,10 +109,7 @@ export default function FeedbackBugReportModal({
                     <span className="truncate font-medium text-ink">{item.name}</span>
                     <span className="text-[11px] tabular-nums text-muted shrink-0">{formatBytes(item.size)}</span>
                   </div>
-                  <button type="button" aria-label={`Remove ${item.name}`} onClick={() => removeAttachment(item.id)}
-                    className="inline-flex h-6 w-6 items-center justify-center rounded hover:bg-hover text-muted hover:text-ink cursor-pointer">
-                    <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
-                  </button>
+                  <button type="button" aria-label={`Remove ${item.name}`} onClick={() => removeAttachment(item.id)} className="inline-flex h-6 w-6 items-center justify-center rounded hover:bg-hover text-muted hover:text-ink cursor-pointer"><Trash2 aria-hidden="true" className="h-3.5 w-3.5" /></button>
                 </li>
               ))}
             </ul>
@@ -144,43 +123,28 @@ export default function FeedbackBugReportModal({
               <p className="text-[12.5px] font-medium text-ink">Send current Cloak screen image</p>
               <p className="text-[11.5px] text-muted">Captures your current Cloak screen locally so you can attach or paste it.</p>
             </div>
-            <button type="button" disabled={captureAction.busy} onClick={() => void captureAction.run()} className="cloak-btn-primary inline-flex items-center gap-1.5 text-[12px] shrink-0">
-              <Camera aria-hidden="true" className="h-3.5 w-3.5" />{captureAction.busy ? "Capturing…" : "Capture & Attach"}
-            </button>
+            <button type="button" disabled={captureAction.busy} onClick={() => void captureAction.run()} className="cloak-btn-primary inline-flex items-center gap-1.5 text-[12px] shrink-0"><Camera aria-hidden="true" className="h-3.5 w-3.5" />{captureAction.busy ? "Capturing…" : "Capture & Attach"}</button>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-hairline bg-canvas px-3 py-2.5">
             <div className="flex items-center gap-2 min-w-0">
-              <div className="min-w-0">
-                <p className="text-[12.5px] font-medium text-ink">Post on regents.sh/patchbay board</p>
-                <p className="text-[11.5px] text-muted truncate">regents.sh/patchbay/cloak</p>
-              </div>
-              <button type="button" aria-label="Copy Patchbay board URL" title={`Copy ${SUPPORT_URLS.patchbay}`}
-                onClick={() => void copy(SUPPORT_URLS.patchbay, "Patchbay board URL", "url")}
+              <div className="min-w-0"><p className="text-[12.5px] font-medium text-ink">Post on regents.sh/patchbay board</p><p className="text-[11.5px] text-muted truncate">regents.sh/patchbay/cloak</p></div>
+              <button type="button" aria-label="Copy Patchbay board URL" title={`Copy ${SUPPORT_URLS.patchbay}`} onClick={() => void copy(SUPPORT_URLS.patchbay, "Patchbay board URL", "url")}
                 className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] border border-hairline text-sec hover:bg-hover hover:text-ink cursor-pointer shrink-0">
                 {copiedKey === "url" ? <Check aria-hidden="true" className="h-3.5 w-3.5 text-ok" /> : <Copy aria-hidden="true" className="h-3.5 w-3.5" />}
               </button>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
-              <button type="button" onClick={() => void copy(agentPrompt, "agent prompt for Patchbay", "agent")}
-                className="cloak-btn-secondary inline-flex items-center gap-1.5 text-[12px]" title="Copy a Patchbay prompt for your AI agent">
-                {copiedKey === "agent" ? <Check aria-hidden="true" className="h-3.5 w-3.5 text-ok" /> : <Copy aria-hidden="true" className="h-3.5 w-3.5" />}
-                <span>{copiedKey === "agent" ? "Copied" : "Agent copy"}</span>
+              <button type="button" onClick={() => void copy(agentPrompt, "agent prompt for Patchbay", "agent")} className="cloak-btn-secondary inline-flex items-center gap-1.5 text-[12px]" title="Copy a Patchbay prompt for your AI agent">
+                {copiedKey === "agent" ? <Check aria-hidden="true" className="h-3.5 w-3.5 text-ok" /> : <Copy aria-hidden="true" className="h-3.5 w-3.5" />}<span>{copiedKey === "agent" ? "Copied" : "Agent copy"}</span>
               </button>
-              <button type="button" onClick={() => openExternal(SUPPORT_URLS.patchbay)} className="cloak-btn-primary inline-flex items-center gap-1 text-[12px]">
-                <span>Open</span><ExternalLink aria-hidden="true" className="h-3 w-3" />
-              </button>
+              <button type="button" onClick={() => openExternal(SUPPORT_URLS.patchbay)} className="cloak-btn-primary inline-flex items-center gap-1 text-[12px]"><span>Open</span><ExternalLink aria-hidden="true" className="h-3 w-3" /></button>
             </div>
           </div>
         </section>
 
         <div className="flex items-center justify-between gap-2 pt-1 text-[11.5px] text-muted">
-          <a href={SUPPORT_URLS.x} onClick={(e) => { e.preventDefault(); openExternal(SUPPORT_URLS.x); }}
-            className="inline-flex items-center gap-1.5 text-sec hover:text-ink transition-colors" aria-label="Open x.com/regents_sh">
-            <XBrandMark /><span>x.com/regents_sh</span>
-          </a>
-          <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1 text-[12px]" onClick={onClose}>
-            <X aria-hidden="true" className="h-3.5 w-3.5" />Done
-          </button>
+          <a href={SUPPORT_URLS.x} onClick={(e) => { e.preventDefault(); openExternal(SUPPORT_URLS.x); }} className="inline-flex items-center gap-1.5 text-sec hover:text-ink transition-colors" aria-label="Open x.com/regents_sh"><XBrandMark /><span>x.com/regents_sh</span></a>
+          <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1 text-[12px]" onClick={onClose}><X aria-hidden="true" className="h-3.5 w-3.5" />Done</button>
         </div>
       </div>
     </Modal>

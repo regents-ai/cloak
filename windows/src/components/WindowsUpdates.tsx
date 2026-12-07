@@ -6,27 +6,16 @@ import { deviceNoun, updatesCheckingLabel, updatesHeading, type CloakPlatform } 
 import { Switch } from "./Controls";
 import { OutsideLink } from "./Feedback";
 
-export default function WindowsUpdates({
-  checkNow, onCheckStarted, checksAutomatically, updateAvailable, platform = "windows",
-}: {
+export default function WindowsUpdates({ checkNow, onCheckStarted, checksAutomatically, updateAvailable, platform = "windows" }: {
   checkNow: boolean; onCheckStarted: () => void; checksAutomatically: boolean; updateAvailable: string | null; platform?: CloakPlatform;
 }) {
-  const [version, setVersion] = useState("");
-  const [available, setAvailable] = useState("");
-  const [status, setStatus] = useState("");
-  const [busy, setBusy] = useState(false);
-  const mounted = useRef(false);
-  const running = useRef(false);
-  const candidate = useRef<Update | null>(null);
+  const [version, setVersion] = useState(""), [available, setAvailable] = useState(""), [status, setStatus] = useState(""), [busy, setBusy] = useState(false);
+  const mounted = useRef(false), running = useRef(false), candidate = useRef<Update | null>(null);
 
   useEffect(() => {
     mounted.current = true;
     if (isTauriRuntime()) void getVersion().then((v) => { if (mounted.current) setVersion(v); }).catch(() => {});
-    return () => {
-      mounted.current = false;
-      void candidate.current?.close().catch(() => {});
-      candidate.current = null;
-    };
+    return () => { mounted.current = false; void candidate.current?.close().catch(() => {}); candidate.current = null; };
   }, []);
 
   async function checkOrInstall() {
@@ -42,23 +31,18 @@ export default function WindowsUpdates({
         setStatus(updatesCheckingLabel(platform));
         const next = await check({ timeout: 15000 });
         if (!mounted.current) { await next?.close(); return; }
-        candidate.current = next;
-        setAvailable(next?.version ?? "");
+        candidate.current = next; setAvailable(next?.version ?? "");
         setStatus(next ? `Version ${next.version} is available.` : "You’re up to date.");
       }
     } catch {
       if (!mounted.current) return;
       if (update) { await update.close().catch(() => {}); candidate.current = null; setAvailable(""); }
       setStatus(update ? "Cloak couldn’t verify or install the update. You can check again." : "Cloak couldn’t check for updates. Check your connection and try again.");
-    } finally {
-      running.current = false;
-      if (mounted.current) setBusy(false);
-    }
+    } finally { running.current = false; if (mounted.current) setBusy(false); }
   }
 
   const startCheck = useEffectEvent(() => { onCheckStarted(); if (!candidate.current) void checkOrInstall(); });
   useEffect(() => { if (checkNow) startCheck(); }, [checkNow]);
-
   const offerFound = useEffectEvent(() => { if (isTauriRuntime() && !candidate.current) void checkOrInstall(); });
   useEffect(() => { if (updateAvailable) offerFound(); }, [updateAvailable]);
 
@@ -78,9 +62,7 @@ export default function WindowsUpdates({
           onChange={(on) => void cloakIpc.updateSettings({ checkUpdatesAutomatically: on }).catch((err) => setStatus(String(err)))} />
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className="cloak-btn-secondary" disabled={busy || !isTauriRuntime()} onClick={checkOrInstall}>
-          {available ? "Install and restart" : "Check for updates"}
-        </button>
+        <button type="button" className="cloak-btn-secondary" disabled={busy || !isTauriRuntime()} onClick={checkOrInstall}>{available ? "Install and restart" : "Check for updates"}</button>
         <OutsideLink href="https://github.com/regents-ai/cloak/releases" label="Changelog" />
       </div>
       <p role="status" aria-live="polite" className="min-h-[1lh] text-[13px]">{status}</p>

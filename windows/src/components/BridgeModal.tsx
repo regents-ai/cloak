@@ -31,25 +31,16 @@ export function BridgeModal({
 
   const quoteAct = useAsyncAction(async () => {
     setSuccess(null); setQuote(null);
-    setQuote(await cloakIpc.quoteChainBridge({
-      origin, destination, amountText: amountText.trim(),
-      customRecipient: useCustomRecipient ? customRecipient.trim() : null,
-    }));
+    setQuote(await cloakIpc.quoteChainBridge({ origin, destination, amountText: amountText.trim(), customRecipient: useCustomRecipient ? customRecipient.trim() : null }));
   });
-
   const execAct = useAsyncAction(async () => {
     if (!quote) return;
     setSuccess(null);
-    const rec = await cloakIpc.executeChainBridge({
-      requestId: quote.requestId, origin: quote.origin, destination: quote.destination,
-      amountText: amountText.trim(), customRecipient: useCustomRecipient ? customRecipient.trim() : null,
-    });
+    const rec = await cloakIpc.executeChainBridge({ requestId: quote.requestId, origin: quote.origin, destination: quote.destination, amountText: amountText.trim(), customRecipient: useCustomRecipient ? customRecipient.trim() : null });
     setQuote(null); setSuccess(rec.summary);
     setRecords((prev) => [rec, ...prev.filter((r) => r.requestId !== rec.requestId)]);
-    await onBalancesChanged();
-    onAnnounce(rec.summary);
+    await onBalancesChanged(); onAnnounce(rec.summary);
   });
-
   const refreshAct = useAsyncAction(async (requestId: string) => {
     setCheckingId(requestId);
     try {
@@ -61,31 +52,20 @@ export function BridgeModal({
   });
 
   const clearFeedback = () => { setQuote(null); setSuccess(null); quoteAct.clearError(); execAct.clearError(); refreshAct.clearError(); };
-  useEffect(() => {
-    if (!open) return;
-    clearFeedback();
-    void cloakIpc.listBridgeTransfers().then(setRecords).catch(() => setRecords([]));
-  }, [open]);
+  useEffect(() => { if (open) { clearFeedback(); void cloakIpc.listBridgeTransfers().then(setRecords).catch(() => setRecords([])); } }, [open]);
 
-  const originMeta = BRIDGE_ASSET_META[origin];
-  const destMeta = BRIDGE_ASSET_META[destination];
+  const originMeta = BRIDGE_ASSET_META[origin], destMeta = BRIDGE_ASSET_META[destination];
   const originChainRow = balances?.chains.find((c) => c.id === CHAIN_FOR_ASSET[origin]);
   const destChainRow = balances?.chains.find((c) => c.id === CHAIN_FOR_ASSET[destination]);
   const error = execAct.error ?? quoteAct.error ?? refreshAct.error;
-
   const setPair = (nextOrigin: BridgeAsset, nextDest: BridgeAsset) => {
-    setOrigin(nextOrigin); setDestination(nextDest);
-    setAmountText(BRIDGE_ASSET_META[nextOrigin].presets[0]); clearFeedback();
+    setOrigin(nextOrigin); setDestination(nextDest); setAmountText(BRIDGE_ASSET_META[nextOrigin].presets[0]); clearFeedback();
   };
 
   return (
-    <Modal open={open} title="Bridge"
-      subtitle="Move funds between Arc USDC, Venice Base USDC, Boundless Tempo USDC.e, and zkAPI ETH."
-      onClose={onClose} maxWidth="max-w-[620px]">
+    <Modal open={open} title="Bridge" subtitle="Move funds between Arc USDC, Venice Base USDC, Boundless Tempo USDC.e, and zkAPI ETH." onClose={onClose} maxWidth="max-w-[620px]">
       {securityProfile !== "privateCloud" ? (
-        <AlertBanner tone="warn" role="status">
-          <p>Bridging needs <strong>Allowed connections</strong> set to <strong>Cloud allowed</strong> in General.</p>
-        </AlertBanner>
+        <AlertBanner tone="warn" role="status"><p>Bridging needs <strong>Allowed connections</strong> set to <strong>Cloud allowed</strong> in General.</p></AlertBanner>
       ) : (
         <div className="space-y-4">
           <form onSubmit={(e) => { e.preventDefault(); void quoteAct.run(); }} className="space-y-3.5">
@@ -97,12 +77,9 @@ export function BridgeModal({
                 </select>
               </FormRow>
               <button type="button" onClick={() => setPair(destination, origin)} aria-label="Swap source and destination chains" title="Swap chains"
-                className="cloak-btn-secondary inline-flex h-[34px] w-[34px] items-center justify-center p-0">
-                <ArrowLeftRight aria-hidden="true" className="h-3.5 w-3.5" />
-              </button>
+                className="cloak-btn-secondary inline-flex h-[34px] w-[34px] items-center justify-center p-0"><ArrowLeftRight aria-hidden="true" className="h-3.5 w-3.5" /></button>
               <FormRow label="To" htmlFor="bridge-destination" className="min-w-0">
-                <select id="bridge-destination" value={destination} className="cloak-input w-full"
-                  onChange={(e) => { setDestination(e.target.value as BridgeAsset); clearFeedback(); }}>
+                <select id="bridge-destination" value={destination} className="cloak-input w-full" onChange={(e) => { setDestination(e.target.value as BridgeAsset); clearFeedback(); }}>
                   {ALL_BRIDGE_ASSETS.filter((a) => a !== origin).map((a) => <option key={a} value={a}>{BRIDGE_ASSET_META[a].displayName}</option>)}
                 </select>
               </FormRow>
@@ -121,30 +98,23 @@ export function BridgeModal({
 
             <FormRow label={`Amount (${originMeta.symbol})`} htmlFor="bridge-amount"
               actions={<PresetChips options={originMeta.presets} selected={amountText} format={(p) => (originMeta.isUsdStablecoin ? `$${p}` : `${p} ETH`)} onSelect={(p) => { setAmountText(p); setQuote(null); }} />}>
-              <input id="bridge-amount" type="text" inputMode="decimal" value={amountText}
-                onChange={(e) => { setAmountText(e.target.value); setQuote(null); }}
+              <input id="bridge-amount" type="text" inputMode="decimal" value={amountText} onChange={(e) => { setAmountText(e.target.value); setQuote(null); }}
                 placeholder={originMeta.presets[0]} className="cloak-input font-mono-cloak tabular-nums w-full" />
             </FormRow>
 
             <div className="space-y-2">
               <label className="inline-flex items-center gap-2 text-[12px] cursor-pointer">
-                <input type="checkbox" checked={useCustomRecipient} onChange={(e) => { setUseCustomRecipient(e.target.checked); setQuote(null); }} />
-                <span>Send to another address</span>
+                <input type="checkbox" checked={useCustomRecipient} onChange={(e) => { setUseCustomRecipient(e.target.checked); setQuote(null); }} /><span>Send to another address</span>
               </label>
               {useCustomRecipient ? (
-                <input type="text" aria-label="Recipient address" value={customRecipient}
-                  onChange={(e) => { setCustomRecipient(e.target.value); setQuote(null); }} placeholder="0x…" className="cloak-input font-mono-cloak w-full" />
-              ) : destChainRow?.address ? (
-                <CopyableField label={`Destination (${destMeta.shortLabel})`} value={destChainRow.address} onAnnounce={onAnnounce} />
-              ) : (
-                <p className="text-[11.5px] text-muted">Destination ({destMeta.shortLabel}): Your Cloak wallet</p>
-              )}
+                <input type="text" aria-label="Recipient address" value={customRecipient} onChange={(e) => { setCustomRecipient(e.target.value); setQuote(null); }} placeholder="0x…" className="cloak-input font-mono-cloak w-full" />
+              ) : destChainRow?.address ? <CopyableField label={`Destination (${destMeta.shortLabel})`} value={destChainRow.address} onAnnounce={onAnnounce} />
+                : <p className="text-[11.5px] text-muted">Destination ({destMeta.shortLabel}): Your Cloak wallet</p>}
             </div>
 
             <div className="flex items-center justify-end gap-2">
               <button type="submit" disabled={quoteAct.busy || execAct.busy || !amountText.trim()} className="cloak-btn-primary inline-flex items-center gap-1.5">
-                <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${quoteAct.busy ? "animate-spin" : ""}`} />
-                {quoteAct.busy ? "Fetching Quote…" : "Get Quote"}
+                <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${quoteAct.busy ? "animate-spin" : ""}`} />{quoteAct.busy ? "Fetching Quote…" : "Get Quote"}
               </button>
             </div>
           </form>
@@ -165,15 +135,11 @@ export function BridgeModal({
                 { label: "Estimated arrival", value: `~${quote.etaSeconds} seconds` },
               ]} />
               <CopyableField label="Deposit address" value={quote.depositAddress} onAnnounce={onAnnounce} />
-              <AlertBanner tone="neutral">
-                <p>{quote.privacyNotice}</p>
-                {quote.circleNote && <p className="text-muted">{quote.circleNote}</p>}
-              </AlertBanner>
+              <AlertBanner tone="neutral"><p>{quote.privacyNotice}</p>{quote.circleNote && <p className="text-muted">{quote.circleNote}</p>}</AlertBanner>
               <div className="flex justify-end gap-2">
                 <button type="button" onClick={() => setQuote(null)} className="cloak-btn-secondary">Discard</button>
                 <button type="button" disabled={execAct.busy} onClick={() => void execAct.run()} className="cloak-btn-primary inline-flex items-center gap-1.5">
-                  <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5" />
-                  {execAct.busy ? "Bridging…" : "Confirm & Bridge"}
+                  <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5" />{execAct.busy ? "Bridging…" : "Confirm & Bridge"}
                 </button>
               </div>
             </div>
@@ -200,9 +166,7 @@ export function BridgeModal({
                         <span className="font-medium">{rec.amountInFormatted} {rec.amountInSymbol} → {rec.amountOutFormatted} {rec.amountOutSymbol}</span>
                         <StatusPill tone={rec.status === "completed" ? "green" : rec.status === "failed" ? "red" : "amber"}>{rec.status}</StatusPill>
                       </div>
-                      <p className="text-[11px] truncate text-muted">
-                        {BRIDGE_ASSET_META[rec.origin].shortLabel} → {BRIDGE_ASSET_META[rec.destination].shortLabel} · Fee {rec.feeUsd} · {formatRelativeTime(rec.updatedAt)}
-                      </p>
+                      <p className="text-[11px] truncate text-muted">{BRIDGE_ASSET_META[rec.origin].shortLabel} → {BRIDGE_ASSET_META[rec.destination].shortLabel} · Fee {rec.feeUsd} · {formatRelativeTime(rec.updatedAt)}</p>
                     </div>
                     <button type="button" disabled={checkingId === rec.requestId} onClick={() => void refreshAct.run(rec.requestId)} className="cloak-btn-secondary py-1 px-2 text-[11.5px]">
                       {checkingId === rec.requestId ? "Checking…" : "Check"}
