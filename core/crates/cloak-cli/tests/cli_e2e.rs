@@ -392,8 +392,15 @@ fn binary_trust_status_and_verify_mac_0613_receipt_bundle_end_to_end() {
     );
     let status_json: serde_json::Value = serde_json::from_slice(&status_out.stdout).unwrap();
     assert_eq!(status_json["executableSha256"].as_str().unwrap().len(), 64);
-    assert_eq!(status_json["formalVerification"]["tlaModelCount"], 14);
-    assert_eq!(status_json["formalVerification"]["tlaConfigCount"], 61);
+    assert_eq!(status_json["regentsAccountConnected"], false);
+    assert!(
+        status_json["regentsAccountSummary"]
+            .as_str()
+            .unwrap()
+            .contains("needs no Regents account")
+    );
+    assert_eq!(status_json["formalVerification"]["tlaModelCount"], 17);
+    assert_eq!(status_json["formalVerification"]["tlaConfigCount"], 77);
     assert_eq!(status_json["formalVerification"]["z3EvaluatedCount"], 6);
     assert_eq!(status_json["formalVerification"]["z3UnsupportedCount"], 0);
 

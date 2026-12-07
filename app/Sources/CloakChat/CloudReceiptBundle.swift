@@ -331,7 +331,7 @@ public enum FormalVerificationCatalog {
         public let invariants: [String]
     }
 
-    public static let tlaConfigCount = 66
+    public static let tlaConfigCount = 77
     public static let z3EvaluatedCount = 6
     public static let z3UnsupportedCount = 0
 
@@ -513,6 +513,33 @@ public enum FormalVerificationCatalog {
                 "NoUnverifiedSignatureDerivation",
                 "NoUndisclosedOrUnwrappedKeyPersistence",
                 "HardwareDerivationEventuallyResolves",
+            ]
+        ),
+        SpecItem(
+            id: "PrivacyPoolsV2Lifecycle",
+            name: "PrivacyPoolsV2Lifecycle.tla",
+            engine: "Everystate TLA+ (safety + liveness)",
+            mappedCode: "wallet/engine/src/{privacy_pools,privacy_pools_lifecycle}.rs · wallet/privacy-pools-worker",
+            invariants: [
+                "NoProvingWithMismatchedVerifier",
+                "NoSpendOfPendingAspNote",
+                "NoSubmitWithExpiredQuoteOrStaleAspRoot",
+                "NoSilentSelfRelayOrRagequitFallback",
+                "NoDoubleSpendAfterTimeoutOrCrash",
+                "InFlightOpEventuallyReconciles",
+            ]
+        ),
+        SpecItem(
+            id: "RegentsAccountLink",
+            name: "RegentsAccountLink.tla",
+            engine: "Everystate TLA+ (safety + liveness)",
+            mappedCode: "core/crates/cloak-core/src/regents_account.rs · docs/regents-account-privy-spec.md",
+            invariants: [
+                "NoNetworkInRestrictedProfiles",
+                "NoReplayOrExpiredApproval",
+                "DisconnectClearsLocalToken",
+                "StrictCustodyIsolation",
+                "PendingChallengeEventuallyResolves",
             ]
         ),
     ]

@@ -217,7 +217,8 @@ pub use trust_bundle::{
     REDACTION_POLICY, ReceiptBundle, ReceiptBundleCheck, ReceiptEntry as TrustReceiptEntry,
     ReceiptId, ReceiptTime, ReceiptUsageTotals, SignatureSummary as TrustSignatureSummary,
     UsageSummary as TrustUsageSummary, formal_verification_catalog, mac_pretty_json, read_capped,
-    sha256_file_hex, sha256_hex, verify_receipt_bundle_bytes, verify_receipt_bundle_file,
+    regents_account_trust_line, sha256_file_hex, sha256_hex, verify_receipt_bundle_bytes,
+    verify_receipt_bundle_file,
 };
 pub use vault::{
     VaultEntry, VaultEnvelope, VaultError, VaultPayload, WalletKind, WalletRecoveryVault,

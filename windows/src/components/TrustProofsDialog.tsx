@@ -58,7 +58,7 @@ const SIGNATURE_PILL: Record<SignatureStatus, { label: string; tone: Tone }> = {
 
 const HELPER_MISSING = "The part of Cloak that checks NEAR is missing. Reinstall Cloak.";
 
-/** The checks in Cloak's repository `formal/` suite (14 Everystate TLA+ models / 61 configs + 6 OpenShell Z3 checks). */
+/** The checks in Cloak's repository `formal/` suite (17 Everystate TLA+ models / 77 configs + 6 OpenShell Z3 checks). */
 const FORMAL_CHECKS: {
   title: string;
   spec: string;
@@ -160,6 +160,27 @@ const FORMAL_CHECKS: {
     spec: "SurplusPaymentAndPrivacy.tla",
     covers:
       "Surplus stays inside Private Cloud, never silently downgrades ZDR, never double-signs while uncertain, caps per-turn spend, and enforces Permit2 allowances.",
+    scope: "Shared core",
+  },
+  {
+    title: "Hardware custody",
+    spec: "ShieldedWalletHardwareCustody.tla",
+    covers:
+      "USB HID only (blocks Bluetooth/wireless), enforces safe Ledger/Trezor firmware and app versions, requires verified EIP-191 ecrecover signatures, and requires custody disclosure plus OS key wrapping.",
+    scope: "Shared engine",
+  },
+  {
+    title: "Privacy Pools v2",
+    spec: "PrivacyPoolsV2Lifecycle.tla",
+    covers:
+      "Refuses mismatched verifiers, blocks spending ASP-pending notes, blocks expired quotes or stale ASP roots, forbids silent self-relay or ragequit fallback, and prevents double-spends after timeouts or crashes.",
+    scope: "Shared engine",
+  },
+  {
+    title: "Regents account link",
+    spec: "RegentsAccountLink.tla",
+    covers:
+      "Zero Regents/Privy network calls outside All modes, single-use expiring QR/PKCE challenges, immediate offline local token wipe on disconnect, and strict custody isolation from Shielded Wallet, zkAPI, and Library keys.",
     scope: "Shared core",
   },
   {
@@ -493,9 +514,15 @@ function FormalCard() {
     <section className="cloak-card space-y-2.5 p-4">
       <CardHeader icon={<FunctionSquare aria-hidden="true" className="h-3.5 w-3.5" />} title="Formal Checks" />
       <div className="flex flex-wrap items-center gap-2">
-        <StatusPill tone="neutral">14 models (61 configs)</StatusPill>
+        <StatusPill tone="neutral">17 models (77 configs)</StatusPill>
         <StatusPill tone="green">6 VM checks · 0 undecided</StatusPill>
       </div>
+      <KvRow label="Account">
+        <StatusPill tone="neutral">Not linked</StatusPill>
+        <span className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+          Cloak needs no Regents account.
+        </span>
+      </KvRow>
       <Muted>
         Everystate TLA+ and OpenShell Z3 checks run in the repository&apos;s formal/ suite at build and review
         time, not inside this app at runtime. Bounded models verify stated invariants within each spec&apos;s

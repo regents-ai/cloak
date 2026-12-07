@@ -720,6 +720,49 @@ pub fn formal_verification_catalog() -> FormalVerificationCatalog {
                 "Permit2UptoRequiresAllowance",
             ],
         },
+        FormalSpecItem {
+            id: "ShieldedWalletHardwareCustody",
+            name: "ShieldedWalletHardwareCustody.tla",
+            engine: "Everystate TLA+ (safety + liveness)",
+            scope: "Shared engine",
+            mapped_code: "wallet/engine/src/hardware.rs · ShieldedWalletHardwareCustody.swift · windows/src-tauri/src/shielded_hw.rs",
+            invariants: &[
+                "NoBluetoothOrWirelessDerivation",
+                "NoUnsafeFirmwareOrAppDerivation",
+                "NoUnverifiedSignatureDerivation",
+                "NoUndisclosedOrUnwrappedKeyPersistence",
+                "HardwareDerivationEventuallyResolves",
+            ],
+        },
+        FormalSpecItem {
+            id: "PrivacyPoolsV2Lifecycle",
+            name: "PrivacyPoolsV2Lifecycle.tla",
+            engine: "Everystate TLA+ (safety + liveness)",
+            scope: "Shared engine",
+            mapped_code: "wallet/engine/src/{privacy_pools,privacy_pools_lifecycle}.rs · wallet/privacy-pools-worker",
+            invariants: &[
+                "NoProvingWithMismatchedVerifier",
+                "NoSpendOfPendingAspNote",
+                "NoSubmitWithExpiredQuoteOrStaleAspRoot",
+                "NoSilentSelfRelayOrRagequitFallback",
+                "NoDoubleSpendAfterTimeoutOrCrash",
+                "InFlightOpEventuallyReconciles",
+            ],
+        },
+        FormalSpecItem {
+            id: "RegentsAccountLink",
+            name: "RegentsAccountLink.tla",
+            engine: "Everystate TLA+ (safety + liveness)",
+            scope: "Shared core",
+            mapped_code: "core/crates/cloak-core/src/regents_account.rs · docs/regents-account-privy-spec.md",
+            invariants: &[
+                "NoNetworkInRestrictedProfiles",
+                "NoReplayOrExpiredApproval",
+                "DisconnectClearsLocalToken",
+                "StrictCustodyIsolation",
+                "PendingChallengeEventuallyResolves",
+            ],
+        },
     ];
 
     let containment_policies = vec![
@@ -751,7 +794,7 @@ pub fn formal_verification_catalog() -> FormalVerificationCatalog {
 
     FormalVerificationCatalog {
         tla_model_count: state_machines.len(),
-        tla_config_count: 61,
+        tla_config_count: 77,
         z3_evaluated_count: 6,
         z3_unsupported_count: 0,
         z3_summary_note: "6 OpenShell Z3 checks pass in repo CI with zero unsupported outcomes: 4 against cloak-guest-boundary.yaml (valid candidate + network/L4/root rejections) and 2 read-only filesystem write-denial checks against cloak-guest-readonly-boundary.yaml (/opt/cloak/wrapper and /var/lib/cloak-pay). Writable /workspace + /tmp isolation with symlink canonicalization is modeled in GuestFilesystemIsolation.tla.",
@@ -759,6 +802,17 @@ pub fn formal_verification_catalog() -> FormalVerificationCatalog {
         state_machines,
         containment_policies,
     }
+}
+
+/// Honest single-line Regents Account summary for Trust & Proofs and `cloak trust status`.
+pub fn regents_account_trust_line(status: &crate::RegentsAccountStatusDto) -> String {
+    if !status.connected {
+        return "Not linked (Cloak needs no Regents account)".to_string();
+    }
+    if status.suspended_by_profile {
+        return "Regents account linked (paused outside All modes) — Disconnect".to_string();
+    }
+    "Regents account linked (All modes only) — Disconnect".to_string()
 }
 
 #[cfg(test)]
@@ -981,17 +1035,64 @@ mod tests {
     #[test]
     fn formal_verification_catalog_matches_repo_suite() {
         let catalog = formal_verification_catalog();
-        assert_eq!(catalog.tla_model_count, 14);
-        assert_eq!(catalog.state_machines.len(), 14);
-        assert_eq!(catalog.tla_config_count, 61);
+        assert_eq!(catalog.tla_model_count, 17);
+        assert_eq!(catalog.state_machines.len(), 17);
+        assert_eq!(catalog.tla_config_count, 77);
         assert_eq!(catalog.z3_evaluated_count, 6);
         assert_eq!(catalog.z3_unsupported_count, 0);
         assert_eq!(catalog.containment_policies.len(), 2);
-        assert!(
-            catalog
-                .state_machines
-                .iter()
-                .any(|item| item.id == "GuestFilesystemIsolation")
+        for expected in [
+            "GuestFilesystemIsolation",
+            "ShieldedWalletHardwareCustody",
+            "PrivacyPoolsV2Lifecycle",
+            "RegentsAccountLink",
+        ] {
+            assert!(
+                catalog.state_machines.iter().any(|item| item.id == expected),
+                "missing expected formal spec {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn regents_account_trust_line_is_honest_for_every_state() {
+        let disconnected = crate::RegentsAccountStatusDto {
+            connected: false,
+            suspended_by_profile: false,
+            allowed_in_current_profile: true,
+            profile_notice: None,
+            device_id: None,
+            account: None,
+            session_expires_at_unix: None,
+        };
+        assert_eq!(
+            regents_account_trust_line(&disconnected),
+            "Not linked (Cloak needs no Regents account)"
         );
+
+        let linked = crate::RegentsAccountStatusDto {
+            connected: true,
+            suspended_by_profile: false,
+            allowed_in_current_profile: true,
+            profile_notice: None,
+            device_id: Some("dev_1".to_string()),
+            account: None,
+            session_expires_at_unix: Some(1_800_000_000),
+        };
+        assert_eq!(
+            regents_account_trust_line(&linked),
+            "Regents account linked (All modes only) — Disconnect"
+        );
+
+        let suspended = crate::RegentsAccountStatusDto {
+            connected: true,
+            suspended_by_profile: true,
+            allowed_in_current_profile: false,
+            profile_notice: Some("paused".to_string()),
+            device_id: Some("dev_1".to_string()),
+            account: None,
+            session_expires_at_unix: Some(1_800_000_000),
+        };
+        assert!(regents_account_trust_line(&suspended).contains("paused outside All modes"));
     }
 }

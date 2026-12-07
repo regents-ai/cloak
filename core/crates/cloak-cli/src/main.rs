@@ -14,11 +14,12 @@ use cloak_core::{
     FormalVerificationCatalog, GpuBackend, InstalledModelStatus, LocalFolderRagIndex,
     LocalToolDetector, MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy,
     PermissionCenter, PermissionDuration, PlatformKind, PrivacyShieldPolicy, PrivateInboxSource,
-    PrivateInboxStore, ReceiptBundleCheck, ScrubEngine, ScrubSecretHit, SecretStore,
-    SecurityProfile, SpendLedger, SpendPolicy, check_hyperv_preflight, control,
+    PrivateInboxStore, ReceiptBundleCheck, RegentsAccountManager, ScrubEngine, ScrubSecretHit,
+    SecretStore, SecurityProfile, SpendLedger, SpendPolicy, check_hyperv_preflight, control,
     default_models_dir, detect_gpu_backend, formal_verification_catalog, generate_app_api_key,
-    is_valid_evm_address, locate_tor_binary, parse_usd_to_micro, run_secret_firewall_demo,
-    scan_installed_models, sha256_file_hex, storage, verify_receipt_bundle_file,
+    is_valid_evm_address, locate_tor_binary, parse_usd_to_micro, regents_account_trust_line,
+    run_secret_firewall_demo, scan_installed_models, sha256_file_hex, storage,
+    verify_receipt_bundle_file,
 };
 use cloak_door::{
     CloudRouteSettings, CompositeUpstreamAdapter, DoorServer, DoorState, LoopbackUpstreamAdapter,
@@ -1858,6 +1859,9 @@ struct TrustStatusCliDocument {
     firewall_level: String,
     tor_binary_found: bool,
     tor_socks_addr: Option<String>,
+    regents_account_connected: bool,
+    regents_account_suspended: bool,
+    regents_account_summary: String,
     formal_verification: FormalVerificationCatalog,
 }
 
@@ -1873,11 +1877,30 @@ fn run_trust(args: TrustArgs) -> ExitCode {
     match args.action {
         TrustAction::Status { config, json } => {
             let cfg_path = config.unwrap_or_else(CloakConfig::default_path);
+            let data_dir = cfg_path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(storage::default_data_dir);
             let cfg = CloakConfig::load_or_default(&cfg_path);
             let profile = cfg.security_profile();
             let exe = std::env::current_exe().ok();
             let executable_sha256 = exe.as_deref().and_then(|p| sha256_file_hex(p).ok());
             let tor_binary = locate_tor_binary();
+            let (regents_account_connected, regents_account_suspended, regents_account_summary) =
+                match RegentsAccountManager::new(&data_dir, SecretStore::new(&data_dir))
+                    .and_then(|mgr| mgr.status(profile))
+                {
+                    Ok(status) => (
+                        status.connected,
+                        status.suspended_by_profile,
+                        regents_account_trust_line(&status),
+                    ),
+                    Err(_) => (
+                        false,
+                        false,
+                        "Not linked (Cloak needs no Regents account)".to_string(),
+                    ),
+                };
             let catalog = formal_verification_catalog();
             let doc = TrustStatusCliDocument {
                 version: env!("CARGO_PKG_VERSION"),
@@ -1891,6 +1914,9 @@ fn run_trust(args: TrustArgs) -> ExitCode {
                     .to_string(),
                 tor_binary_found: tor_binary.is_some(),
                 tor_socks_addr: None,
+                regents_account_connected,
+                regents_account_suspended,
+                regents_account_summary,
                 formal_verification: catalog,
             };
 
@@ -1912,6 +1938,7 @@ fn run_trust(args: TrustArgs) -> ExitCode {
                 );
                 println!("Profile:        {}", doc.security_profile_title);
                 println!("Firewall:       {}", doc.firewall_level);
+                println!("Account:        {}", doc.regents_account_summary);
                 println!(
                     "Tor:            {}",
                     doc.tor_socks_addr.as_deref().unwrap_or(if doc.tor_binary_found {

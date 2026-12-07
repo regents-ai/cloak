@@ -428,6 +428,10 @@ struct TrustProofsSheet: View {
                     label: "Active Safeguards",
                     value: "\(settings.firewallLevel.title) firewall · Secret Tripwire \(settings.doorBlockSecrets ? "on" : "off") · PII \(settings.doorNeuralPII ? "on" : "off")")
 
+                TrustKVRow(
+                    label: "Regents Account",
+                    value: "Not linked · Cloak needs no Regents account")
+
                 if let guestCheck = supervisor.status.check {
                     TrustKVRow(
                         label: "Linux VM Check",
