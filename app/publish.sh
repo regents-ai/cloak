@@ -4,10 +4,11 @@
 # produced the build. Attaches the signed/notarized disk images (versioned and
 # unversioned Regents-Cloak.dmg for /releases/latest/download/), the Sparkle
 # appcast.xml, SHA256SUMS.txt, and checksums.json atomically to the release
-# with no auto-commits to main.
+# with no auto-commits to main, then updates Casks/regents-cloak.rb in
+# regents-ai/homebrew-tap.
 #
-# Needs `gh` signed in with write access to regents-ai/cloak and HEAD already
-# pushed to origin/main.
+# Needs `gh` signed in with write access to regents-ai/cloak and
+# regents-ai/homebrew-tap, and HEAD already pushed to origin/main.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -92,4 +93,11 @@ until curl --silent --fail --location "$feed" | grep -qF "/releases/download/$ta
 	fi
 	sleep 10
 done
-echo "Published $tag on $repo (commit ${commit}); $feed names it."
+
+if ! app/update-homebrew-tap.sh --tag "$tag" --sha256 "$dmg_sha256"; then
+	echo "GitHub release $tag is live, but updating regents-ai/homebrew-tap failed." >&2
+	echo "Retry once fixed: app/update-homebrew-tap.sh --tag $tag --sha256 $dmg_sha256" >&2
+	exit 1
+fi
+
+echo "Published $tag on $repo (commit ${commit}); $feed and regents-ai/homebrew-tap name it."
