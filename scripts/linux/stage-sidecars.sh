@@ -12,6 +12,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
 BIN_DIR="${REPO_ROOT}/windows/src-tauri/binaries"
 TARGET_DIR="${REPO_ROOT}/windows/src-tauri/target"
+CLOUD_BIN_DIR="${TARGET_DIR}/cloud-binaries"
 
 HOST_ARCH="$(uname -m)"
 case "${HOST_ARCH}" in
@@ -71,13 +72,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-mkdir -p "${BIN_DIR}" "${TARGET_DIR}"
+mkdir -p "${BIN_DIR}" "${TARGET_DIR}" "${CLOUD_BIN_DIR}"
 
-stage_bin() {
+stage_external_bin() {
   local src="$1"
   local name="$2"
   if [[ ! -f "${src}" ]]; then
-    echo "Sidecar binary not found: ${src}" >&2
+    echo "External binary not found: ${src}" >&2
     exit 1
   fi
   local dst="${BIN_DIR}/${name}-${TARGET_TRIPLE}"
@@ -85,49 +86,67 @@ stage_bin() {
   echo "[staged] ${dst}"
 }
 
-echo "Staging Regents Cloak Linux sidecars into ${BIN_DIR} (${TARGET_TRIPLE})..."
+stage_pinned_bin() {
+  local src="$1"
+  local name="$2"
+  if [[ ! -f "${src}" ]]; then
+    echo "Pinned sidecar binary not found: ${src}" >&2
+    exit 1
+  fi
+  local dst="${CLOUD_BIN_DIR}/${name}"
+  install -m 0755 "${src}" "${dst}"
+  echo "[staged] ${dst}"
+}
 
-# 1. Build and stage cloak-near (guest/near)
+echo "Staging Regents Cloak Linux binaries into ${CLOUD_BIN_DIR} & ${BIN_DIR} (${TARGET_TRIPLE})..."
+
+# 1. Build and stage cloak CLI onto PATH via Tauri externalBin (`/usr/bin/cloak`).
+if [[ "${SKIP_BUILD}" -eq 0 ]]; then
+  echo "Building cloak CLI (release)..."
+  cargo build --release --manifest-path "${REPO_ROOT}/core/Cargo.toml" -p cloak-cli
+fi
+stage_external_bin "${REPO_ROOT}/core/target/release/cloak" "cloak"
+
+# 2. Build and stage cloak-near (guest/near) into pinned target/cloud-binaries/
 if [[ "${SKIP_BUILD}" -eq 0 ]]; then
   echo "Building cloak-near (release)..."
   cargo build --release --manifest-path "${REPO_ROOT}/guest/near/Cargo.toml"
 fi
-stage_bin "${REPO_ROOT}/guest/near/target/release/cloak-near" "cloak-near"
+stage_pinned_bin "${REPO_ROOT}/guest/near/target/release/cloak-near" "cloak-near"
 
-# 2. Build and stage cloak-sender (guest/sender)
+# 3. Build and stage cloak-sender (guest/sender) into pinned target/cloud-binaries/
 if [[ "${SKIP_BUILD}" -eq 0 ]]; then
   echo "Building cloak-sender (release)..."
   cargo build --release --manifest-path "${REPO_ROOT}/guest/sender/Cargo.toml"
 fi
-stage_bin "${REPO_ROOT}/guest/sender/target/release/cloak-sender" "cloak-sender"
+stage_pinned_bin "${REPO_ROOT}/guest/sender/target/release/cloak-sender" "cloak-sender"
 
-# 3. Optional Tor binary
-if [[ -z "${TOR_PATH}" ]]; then
-  if command -v tor >/dev/null 2>&1; then
-    TOR_PATH="$(command -v tor)"
-  elif [[ -f "/usr/bin/tor" ]]; then
-    TOR_PATH="/usr/bin/tor"
-  fi
-fi
-if [[ -n "${TOR_PATH}" && -f "${TOR_PATH}" ]]; then
-  stage_bin "${TOR_PATH}" "tor"
+# 4. Stage standalone pinned Tor Expert Bundle (`tor` + bundled `.so*`) into target/cloud-binaries/
+if [[ -n "${TOR_PATH}" ]]; then
+  stage_pinned_bin "${TOR_PATH}" "tor"
+  TOR_DIR="$(dirname -- "${TOR_PATH}")"
+  shopt -s nullglob
+  for lib in "${TOR_DIR}"/*.so "${TOR_DIR}"/*.so.*; do
+    cp -a "${lib}" "${CLOUD_BIN_DIR}/"
+  done
+  shopt -u nullglob
 else
-  echo "[warn] tor binary not found; pass --tor-path /path/to/tor to bundle Tor." >&2
+  python3 "${SCRIPT_DIR}/stage-tor.py" "${CLOUD_BIN_DIR}" --arch "${DEFAULT_LLAMA_ARCH}"
 fi
 
-# 4. Optional Firecracker static VMM binary (Phase 2 KVM microVM)
+# 5. Optional Firecracker static VMM binary (Phase 2 KVM microVM)
 if [[ -z "${FIRECRACKER_PATH}" ]]; then
   if command -v firecracker >/dev/null 2>&1; then
     FIRECRACKER_PATH="$(command -v firecracker)"
   fi
 fi
 if [[ -n "${FIRECRACKER_PATH}" && -f "${FIRECRACKER_PATH}" ]]; then
-  stage_bin "${FIRECRACKER_PATH}" "firecracker"
+  stage_pinned_bin "${FIRECRACKER_PATH}" "firecracker"
 else
-  echo "[warn] firecracker binary not found; pass --firecracker-path /path/to/firecracker when staging Phase 2 KVM bundles." >&2
+  echo "[info] firecracker binary not present; pass --firecracker-path when staging Phase 2 KVM bundles." >&2
 fi
 
-# 5. Optional guest kernel + initrd staging
+# 6. Optional guest kernel + initrd staging
 GUEST_SRC="${REPO_ROOT}/guest/build/${DEFAULT_GUEST_ARCH}"
 if [[ -f "${GUEST_SRC}/Image" && -f "${GUEST_SRC}/initrd.gz" ]]; then
   mkdir -p "${TARGET_DIR}/installer-guest"
@@ -136,7 +155,7 @@ if [[ -f "${GUEST_SRC}/Image" && -f "${GUEST_SRC}/initrd.gz" ]]; then
   echo "[staged] ${TARGET_DIR}/installer-guest/{Image,initrd.gz}"
 fi
 
-# 6. Optional llama-runtime staging via pinned SHA-256 downloader
+# 7. Optional llama-runtime staging via pinned SHA-256 downloader
 if [[ "${STAGE_LLAMA}" -eq 1 ]]; then
   python3 "${SCRIPT_DIR}/stage-llama.py" \
     "${TARGET_DIR}/llama-runtime" \

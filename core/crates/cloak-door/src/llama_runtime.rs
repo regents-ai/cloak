@@ -62,6 +62,8 @@ pub fn locate_llama_server() -> Option<PathBuf> {
             ];
             #[cfg(target_os = "linux")]
             {
+                candidates.push(parent.join("../lib/Regents Cloak/llama-runtime").join(name));
+                candidates.push(parent.join("../lib/Regents Cloak").join(name));
                 candidates.push(parent.join("../lib/regents-cloak/llama-runtime").join(name));
                 candidates.push(parent.join("../lib/regents-cloak").join(name));
             }
@@ -77,6 +79,8 @@ pub fn locate_llama_server() -> Option<PathBuf> {
     {
         for name in names {
             for standard in [
+                PathBuf::from("/usr/lib/Regents Cloak/llama-runtime").join(name),
+                PathBuf::from("/usr/lib/Regents Cloak").join(name),
                 PathBuf::from("/usr/lib/regents-cloak/llama-runtime").join(name),
                 PathBuf::from("/usr/lib/regents-cloak").join(name),
             ] {
@@ -292,13 +296,78 @@ fn engine_command(binary: &Path, vulkan_plugin: Option<&Path>) -> Command {
     cmd
 }
 
-/// Only select a device actually enumerated by the packaged Vulkan backend.
+/// Resolves packaged GPU ggml backends inside a bundled `llama-runtime` directory, in
+/// preference order: CUDA -> ROCm/HIP -> isolated Vulkan.
+///
+/// The second tuple element is `Some(plugin_path)` only when the backend plugin is isolated
+/// into a subdirectory (such as `vulkan/libggml-vulkan.so`) and requires `GGML_BACKEND_PATH`;
+/// CUDA/ROCm libraries placed beside `llama-server` are auto-loaded via `LD_LIBRARY_PATH`.
+pub fn bundled_gpu_candidates(bundle_dir: &Path) -> Vec<(GpuBackend, Option<PathBuf>)> {
+    let mut candidates = Vec::new();
+    let has_any = |names: &[&str]| names.iter().any(|n| bundle_dir.join(n).is_file());
+
+    #[cfg(windows)]
+    let (cuda_names, rocm_names): (&[&str], &[&str]) = (&["ggml-cuda.dll"], &["ggml-hip.dll"]);
+    #[cfg(not(windows))]
+    let (cuda_names, rocm_names): (&[&str], &[&str]) = (
+        &["libggml-cuda.so", "libggml-cuda.so.0"],
+        &["libggml-hip.so", "libggml-hip.so.0"],
+    );
+
+    if has_any(cuda_names) {
+        candidates.push((GpuBackend::Cuda, None));
+    }
+    if has_any(rocm_names) {
+        candidates.push((GpuBackend::Rocm, None));
+    }
+    let vulkan_plugin = bundled_vulkan_plugin_path(bundle_dir);
+    if vulkan_plugin.is_file() {
+        candidates.push((GpuBackend::Vulkan, Some(vulkan_plugin)));
+    }
+    candidates
+}
+
+/// Parses `llama-server --list-devices` output and returns the first real hardware device
+/// matching `backend`, excluding software Vulkan rasterizers so CPU handles those PCs.
+pub fn parse_listed_device(stdout: &str, backend: GpuBackend) -> Option<String> {
+    const SOFTWARE: [&str; 5] = [
+        "llvmpipe",
+        "lavapipe",
+        "swiftshader",
+        "basic render",
+        "software rasterizer",
+    ];
+    let prefixes: &[&str] = match backend {
+        GpuBackend::Cuda => &["CUDA"],
+        GpuBackend::Rocm => &["ROCm", "HIP"],
+        GpuBackend::Vulkan => &["Vulkan"],
+        _ => return None,
+    };
+    stdout.lines().find_map(|line| {
+        let (name, description) = line.trim().split_once(':')?;
+        let index = prefixes.iter().find_map(|prefix| name.strip_prefix(prefix))?;
+        let is_software = backend == GpuBackend::Vulkan
+            && SOFTWARE
+                .iter()
+                .any(|s| description.to_ascii_lowercase().contains(s));
+        (!index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()) && !is_software)
+            .then(|| name.to_owned())
+    })
+}
+
+/// Only select a device actually enumerated by the packaged GPU backend.
 /// Exclude software Vulkan implementations so the optimized CPU backend handles those PCs.
-async fn vulkan_device(binary: &Path, plugin: &Path) -> Option<String> {
-    if !plugin.is_file() {
+async fn probe_bundled_device(
+    binary: &Path,
+    backend: GpuBackend,
+    plugin: Option<&Path>,
+) -> Option<String> {
+    if let Some(path) = plugin
+        && !path.is_file()
+    {
         return None;
     }
-    let mut probe = tokio::process::Command::from(engine_command(binary, Some(plugin)));
+    let mut probe = tokio::process::Command::from(engine_command(binary, plugin));
     let result = tokio::time::timeout(
         Duration::from_secs(8),
         probe.arg("--list-devices").kill_on_drop(true).output(),
@@ -309,25 +378,7 @@ async fn vulkan_device(binary: &Path, plugin: &Path) -> Option<String> {
     if !result.status.success() {
         return None;
     }
-    String::from_utf8_lossy(&result.stdout)
-        .lines()
-        .find_map(|line| {
-            let (name, description) = line.trim().split_once(':')?;
-            let index = name.strip_prefix("Vulkan")?;
-            let software = [
-                "llvmpipe",
-                "lavapipe",
-                "swiftshader",
-                "basic render",
-                "software rasterizer",
-            ];
-            (!index.is_empty()
-                && index.bytes().all(|b| b.is_ascii_digit())
-                && !software
-                    .iter()
-                    .any(|s| description.to_ascii_lowercase().contains(s)))
-            .then(|| name.to_owned())
-        })
+    parse_listed_device(&String::from_utf8_lossy(&result.stdout), backend)
 }
 
 struct ActiveLlamaInner {
@@ -423,22 +474,27 @@ impl ManagedLlamaRuntime {
         };
         let bundle = binary.parent().filter(|p| p.ends_with("llama-runtime"));
         if let Some(dir) = bundle {
-            let plugin = bundled_vulkan_plugin_path(dir);
-            if let Some(device) = vulkan_device(&binary, &plugin).await {
-                match self
-                    .launch(
-                        &cfg,
-                        &binary,
-                        generation,
-                        GpuBackend::Vulkan,
-                        Some(&device),
-                        Some(&plugin),
-                    )
-                    .await
+            for (backend, plugin) in bundled_gpu_candidates(dir) {
+                if let Some(device) =
+                    probe_bundled_device(&binary, backend, plugin.as_deref()).await
                 {
-                    Ok(status) => return Ok(status),
-                    Err(LlamaRuntimeError::Cancelled) => return Err(LlamaRuntimeError::Cancelled),
-                    Err(_) => {} // A driver can enumerate but fail to load this model. Retry locally on CPU.
+                    match self
+                        .launch(
+                            &cfg,
+                            &binary,
+                            generation,
+                            backend,
+                            Some(&device),
+                            plugin.as_deref(),
+                        )
+                        .await
+                    {
+                        Ok(status) => return Ok(status),
+                        Err(LlamaRuntimeError::Cancelled) => {
+                            return Err(LlamaRuntimeError::Cancelled);
+                        }
+                        Err(_) => {} // A driver can enumerate but fail to load this model. Try next backend / CPU.
+                    }
                 }
             }
             self.launch(
@@ -710,6 +766,32 @@ mod tests {
                 PathBuf::from("/opt/regents-cloak/llama-runtime/vulkan"),
                 PathBuf::from("/usr/local/lib"),
             ]
+        );
+    }
+
+    #[test]
+    fn parses_cuda_rocm_and_hardware_vulkan_devices_and_skips_software_vulkan() {
+        let cuda_out = "Available devices:\n  CUDA0: NVIDIA GeForce RTX 4090 (24564 MiB)\n";
+        assert_eq!(
+            parse_listed_device(cuda_out, GpuBackend::Cuda).as_deref(),
+            Some("CUDA0")
+        );
+        let rocm_out = "Available devices:\n  ROCm0: AMD Radeon RX 7900 XTX (24576 MiB)\n";
+        assert_eq!(
+            parse_listed_device(rocm_out, GpuBackend::Rocm).as_deref(),
+            Some("ROCm0")
+        );
+        let hip_out = "Available devices:\n  HIP0: AMD Instinct MI300X\n";
+        assert_eq!(
+            parse_listed_device(hip_out, GpuBackend::Rocm).as_deref(),
+            Some("HIP0")
+        );
+        let sw_vk = "Available devices:\n  Vulkan0: llvmpipe (LLVM 18.1.3, 256 bits)\n  Vulkan1: lavapipe\n";
+        assert_eq!(parse_listed_device(sw_vk, GpuBackend::Vulkan), None);
+        let hw_vk = "Available devices:\n  Vulkan0: llvmpipe\n  Vulkan1: AMD Radeon RX 7800 XT (RADV NAVI32)\n";
+        assert_eq!(
+            parse_listed_device(hw_vk, GpuBackend::Vulkan).as_deref(),
+            Some("Vulkan1")
         );
     }
 

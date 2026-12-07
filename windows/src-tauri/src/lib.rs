@@ -439,7 +439,12 @@ impl CloakRuntime {
         let cloud_settings = Arc::new(Mutex::new(CloudRouteSettings::from_config(&config)));
         let helper = Helper::default();
         let (door_helper, helper_dir) = (Arc::clone(&helper), data_dir.clone());
-        let tor_manager = Arc::new(TorManager::new(&data_dir));
+        let tor_manager = Arc::new({
+            let mgr = TorManager::new(&data_dir);
+            #[cfg(target_os = "linux")]
+            let mgr = mgr.with_unix_socket_dir(storage::default_runtime_dir());
+            mgr
+        });
         let door_tor = Arc::clone(&tor_manager);
         let composite_upstream = Arc::new(
             CompositeUpstreamAdapter::new(
@@ -6984,12 +6989,13 @@ pub fn render_linux_autostart_desktop_entry(exec_path: &Path) -> String {
          Version=1.0\n\
          Name=Regents Cloak\n\
          Comment=Private local and cloud AI firewall\n\
-         Exec=\"{escaped_exec}\"\n\
+         Exec=\"{escaped_exec}\" {bg}\n\
          Icon=sh.regents.cloak\n\
          Terminal=false\n\
          Categories=Development;Security;Utility;\n\
          X-GNOME-Autostart-enabled=true\n\
-         StartupNotify=false\n"
+         StartupNotify=false\n",
+        bg = login_item::BACKGROUND_FLAG,
     )
 }
 
@@ -7144,6 +7150,22 @@ fn toggle_tray_panel(app: &AppHandle, pointer: PhysicalPosition<f64>) {
         let y = (pointer.y as i32 - size.height - margin).clamp(top, bottom.max(top));
         let _ = panel.set_position(PhysicalPosition::new(x, y));
     }
+    let _ = panel.show();
+    let _ = panel.set_focus();
+}
+
+/// Opens or closes the tray panel centered on the current monitor (used on Linux where
+/// StatusNotifierItem / AppIndicator opens its menu on left click without pointer coordinates).
+#[cfg(target_os = "linux")]
+fn toggle_tray_panel_centered(app: &AppHandle) {
+    let Some(panel) = app.get_webview_window("traypanel") else {
+        return;
+    };
+    if panel.is_visible().unwrap_or(false) {
+        let _ = panel.hide();
+        return;
+    }
+    let _ = panel.center();
     let _ = panel.show();
     let _ = panel.set_focus();
 }
@@ -7409,6 +7431,8 @@ fn tray_menu<M: Manager<tauri::Wry>>(
         Some(keys) => format!("Quick Bar ({keys})"),
         None => "Quick Bar".to_string(),
     };
+    #[cfg(target_os = "linux")]
+    menu.append(&item("panel", "Show Cloak Panel")?)?;
     menu.append_items(&[
         &item("chat", "Open Chat")?,
         &item("quickbar", &quick_bar)?,
@@ -7528,6 +7552,8 @@ fn setup_tray(
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
+            #[cfg(target_os = "linux")]
+            "panel" => toggle_tray_panel_centered(app),
             "chat" => open_screen(app, "chat"),
             "apps" => open_screen(app, "apps"),
             "funds" => open_screen(app, "cloud"),
@@ -7585,6 +7611,14 @@ fn setup_tray(
                 toggle_tray_panel(tray.app_handle(), position);
             }
         });
+
+    #[cfg(target_os = "linux")]
+    {
+        let tray_dir = runtime.data_dir.join("tray-icons");
+        if storage::make_owner_only_dir(&tray_dir).is_ok() {
+            builder = builder.temp_dir_path(tray_dir);
+        }
+    }
 
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
@@ -7682,7 +7716,12 @@ pub fn run() {
             runtime.parity.attach_app_handle(app.handle().clone());
 
             let initial_snapshot = runtime.snapshot();
-            setup_tray(app, &runtime, &initial_snapshot)?;
+            if let Err(err) = setup_tray(app, &runtime, &initial_snapshot) {
+                #[cfg(target_os = "linux")]
+                session_log::note("tray", format!("system tray unavailable: {err}"));
+                #[cfg(not(target_os = "linux"))]
+                return Err(err.into());
+            }
 
             if let Some(text) = runtime.door_state.config().quick_bar_shortcut {
                 let taken = text
@@ -9414,7 +9453,7 @@ mod tests {
         assert!(path.is_file());
         let content = fs::read_to_string(&path).unwrap();
         assert!(content.contains("[Desktop Entry]"));
-        assert!(content.contains("Exec=\"/usr/bin/regents-cloak\""));
+        assert!(content.contains("Exec=\"/usr/bin/regents-cloak\" --background"));
         assert!(content.contains("X-GNOME-Autostart-enabled=true"));
 
         assert!(!set_linux_autostart_in(Some(&xdg), &home, exe, false).unwrap());

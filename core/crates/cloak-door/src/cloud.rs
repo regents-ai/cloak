@@ -76,16 +76,39 @@ fn locate_sidecar(env_var: &str, stem: &str, guest_subdir: &str) -> Option<PathB
     let bin_name = sidecar_filename(stem);
 
     // The installed app keeps its helpers in `binaries`, beside it; the `cloak` command sits
-    // in `cli`, beside that folder. Development builds also place helpers beside the executable.
+    // in `cli` (Windows) or `/usr/bin` (Linux), beside that folder. Development builds also place
+    // helpers beside the executable.
     if let Ok(exe) = std::env::current_exe()
         && let Some(parent) = exe.parent()
     {
-        let beside = parent.join("binaries").join(&bin_name);
-        let from_cli = parent.with_file_name("binaries").join(&bin_name);
-        let sibling = parent.join(&bin_name);
-        for candidate in [beside, from_cli, sibling] {
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut candidates = vec![
+            parent.join("binaries").join(&bin_name),
+            parent.with_file_name("binaries").join(&bin_name),
+            parent.join(&bin_name),
+        ];
+        #[cfg(target_os = "linux")]
+        {
+            candidates.push(parent.join("../lib/Regents Cloak/binaries").join(&bin_name));
+            candidates.push(parent.join("../lib/regents-cloak/binaries").join(&bin_name));
+            candidates.push(parent.join("../lib/Regents Cloak").join(&bin_name));
+            candidates.push(parent.join("../lib/regents-cloak").join(&bin_name));
+        }
+        for candidate in candidates {
             if candidate.is_file() {
                 return Some(candidate);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        for standard in [
+            PathBuf::from("/usr/lib/Regents Cloak/binaries").join(&bin_name),
+            PathBuf::from("/usr/lib/regents-cloak/binaries").join(&bin_name),
+        ] {
+            if standard.is_file() {
+                return Some(standard);
             }
         }
     }
@@ -104,6 +127,15 @@ fn locate_sidecar(env_var: &str, stem: &str, guest_subdir: &str) -> Option<PathB
     for start in roots {
         let mut dir = start;
         for _ in 0..6 {
+            let staged = dir
+                .join("windows")
+                .join("src-tauri")
+                .join("target")
+                .join("cloud-binaries")
+                .join(&bin_name);
+            if staged.is_file() {
+                return Some(staged);
+            }
             for profile in ["release", "debug"] {
                 let candidate = dir
                     .join("guest")
@@ -513,6 +545,7 @@ impl NearSidecarClient {
             .kill_on_drop(true);
         #[cfg(windows)]
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW: the helper is kept running.
+        cloak_core::configure_child_death_signal(command.as_std_mut());
         let mut child = command.spawn().map_err(|err| {
             DoorFailure::new(
                 StatusCode::SERVICE_UNAVAILABLE,

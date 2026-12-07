@@ -519,24 +519,201 @@ mod pipe {
     }
 }
 
-/// The channel is a Windows named pipe; elsewhere there is none.
-#[cfg(not(windows))]
+/// Owner-only Unix domain socket control channel (`$XDG_RUNTIME_DIR/regents-cloak/control.sock`).
+/// Enforces `0o700` directory + `0o600` socket permissions and kernel peer UID verification
+/// (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` / `peer_cred()` on Unix) on every connection.
+#[cfg(unix)]
+mod pipe {
+    use std::convert::Infallible;
+    use std::future::Future;
+    use std::io;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::net::UnixStream as StdUnixStream;
+    use std::path::{Path, PathBuf};
+
+    use tokio::net::UnixListener;
+
+    use super::{Command, ControlError, Response, serve_connection};
+    use crate::storage::{default_runtime_dir, make_owner_only_dir};
+
+    pub(super) fn keep_own_streams() {}
+
+    pub(super) fn socket_path() -> PathBuf {
+        if let Ok(explicit) = std::env::var("CLOAK_CONTROL_SOCKET") {
+            let trimmed = explicit.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+        default_runtime_dir().join("control.sock")
+    }
+
+    fn current_euid() -> io::Result<u32> {
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: `geteuid` is an always-safe POSIX syscall with no preconditions.
+            Ok(unsafe { libc::geteuid() })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            // Read current effective UID via `/dev/null`? No: inspect our own runtime dir or
+            // fall back to `id -u`? Even better: `tokio::net::UnixStream::pair()` exposes
+            // `peer_cred()` on every Unix, or `std::fs::metadata` of a fresh temp file.
+            // On macOS/BSD we compare against the socket's owning UID via `peer_cred` on the
+            // async server side and socket metadata ownership on the sync client side.
+            let tmp = tempfile::NamedTempFile::new()?;
+            Ok(tmp.as_file().metadata()?.uid())
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn verify_server_peer_uid(stream: &StdUnixStream, expected_uid: u32) -> Result<(), ControlError> {
+        use std::os::unix::io::AsRawFd;
+
+        let mut cred = libc::ucred {
+            pid: 0,
+            uid: u32::MAX,
+            gid: u32::MAX,
+        };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: `stream` is a live Unix domain socket fd and `cred`/`len` are valid buffers.
+        let rc = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&mut cred as *mut libc::ucred).cast(),
+                &mut len,
+            )
+        };
+        if rc != 0 {
+            return Err(ControlError::Failed(format!(
+                "cannot confirm who answered for Cloak: {}",
+                io::Error::last_os_error()
+            )));
+        }
+        if cred.uid != expected_uid {
+            return Err(ControlError::Failed(
+                "A program from another account answered in place of Cloak, so nothing was sent."
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn verify_server_peer_uid(_stream: &StdUnixStream, _expected_uid: u32) -> Result<(), ControlError> {
+        Ok(())
+    }
+
+    pub(super) fn open() -> Result<StdUnixStream, ControlError> {
+        open_at(&socket_path())
+    }
+
+    pub(super) fn open_at(path: &Path) -> Result<StdUnixStream, ControlError> {
+        let expected_uid = current_euid()
+            .map_err(|error| ControlError::Failed(format!("cannot read this account: {error}")))?;
+        let meta = std::fs::symlink_metadata(path).map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => ControlError::NotRunning,
+            _ => ControlError::Failed(format!("cannot inspect {}: {error}", path.display())),
+        })?;
+        if meta.uid() != expected_uid {
+            return Err(ControlError::Failed(
+                "A program from another account owns Cloak's control socket, so nothing was sent."
+                    .to_string(),
+            ));
+        }
+        let stream = StdUnixStream::connect(path).map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => ControlError::NotRunning,
+            _ => ControlError::Failed(format!("cannot reach {}: {error}", path.display())),
+        })?;
+        verify_server_peer_uid(&stream, expected_uid)?;
+        Ok(stream)
+    }
+
+    struct SocketGuard(PathBuf);
+
+    impl Drop for SocketGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    pub(super) async fn listen<H, F>(handler: H) -> io::Result<Infallible>
+    where
+        H: Fn(Command) -> F + Clone + Send + 'static,
+        F: Future<Output = Response> + Send + 'static,
+    {
+        listen_at(socket_path(), handler).await
+    }
+
+    pub(super) async fn listen_at<H, F>(path: PathBuf, handler: H) -> io::Result<Infallible>
+    where
+        H: Fn(Command) -> F + Clone + Send + 'static,
+        F: Future<Output = Response> + Send + 'static,
+    {
+        let expected_uid = current_euid()?;
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            make_owner_only_dir(parent)?;
+        }
+        if path.exists() {
+            match StdUnixStream::connect(&path) {
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AddrInUse,
+                        format!(
+                            "another Cloak instance is already listening on {}",
+                            path.display()
+                        ),
+                    ));
+                }
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+                    ) =>
+                {
+                    let _ = std::fs::remove_file(&path);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        let listener = UnixListener::bind(&path)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        let _guard = SocketGuard(path);
+        loop {
+            let (stream, _) = listener.accept().await?;
+            let Ok(cred) = stream.peer_cred() else {
+                continue;
+            };
+            if cred.uid() != expected_uid {
+                continue;
+            }
+            tokio::spawn(serve_connection(stream, handler.clone()));
+        }
+    }
+}
+
+/// Fallback when neither Windows named pipes nor Unix domain sockets are available.
+#[cfg(not(any(windows, unix)))]
 mod pipe {
     use std::convert::Infallible;
     use std::io;
 
     use super::ControlError;
 
-    const WINDOWS_ONLY: &str = "Cloak's control channel is on Windows only.";
+    const UNSUPPORTED: &str = "Cloak's control channel is not supported on this platform.";
 
     pub(super) fn keep_own_streams() {}
 
     pub(super) fn open() -> Result<std::fs::File, ControlError> {
-        Err(ControlError::Failed(WINDOWS_ONLY.to_string()))
+        Err(ControlError::Failed(UNSUPPORTED.to_string()))
     }
 
     pub(super) async fn listen<H>(_handler: H) -> io::Result<Infallible> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, WINDOWS_ONLY))
+        Err(io::Error::new(io::ErrorKind::Unsupported, UNSUPPORTED))
     }
 }
 
@@ -632,5 +809,70 @@ mod tests {
             let response: Response = serde_json::from_slice(&back).unwrap();
             assert_eq!(response, answer());
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_control_socket_roundtrips_and_enforces_single_listener_and_perms() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("rt").join("control.sock");
+
+        // No listener yet => NotRunning.
+        assert_eq!(pipe::open_at(&sock).err(), Some(ControlError::NotRunning));
+
+        // Stale socket file is cleaned up and rebound cleanly.
+        std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
+        std::fs::write(&sock, b"stale").unwrap();
+        // Actually create a real stale Unix socket (write() creates a regular file -> ConnectionRefused only for socket).
+        std::fs::remove_file(&sock).unwrap();
+        {
+            let _stale = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        }
+        assert!(sock.exists());
+
+        let sock_for_server = sock.clone();
+        let server = tokio::spawn(async move {
+            let _ = pipe::listen_at(sock_for_server, |cmd| async move {
+                assert_eq!(cmd, Command::Status);
+                answer()
+            })
+            .await;
+        });
+
+        // Wait briefly for listener to bind.
+        let mut connected = None;
+        for _ in 0..40 {
+            if let Ok(stream) = pipe::open_at(&sock) {
+                connected = Some(stream);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let stream = connected.expect("connect to Unix control socket");
+
+        // Verify owner-only 0o700 dir and 0o600 socket permissions.
+        let dir_mode = std::fs::metadata(sock.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let sock_mode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(sock_mode, 0o600);
+
+        // Exchange Status command synchronously on blocking pool.
+        let resp = tokio::task::spawn_blocking(move || exchange(stream, Command::Status))
+            .await
+            .unwrap()
+            .expect("exchange Status");
+        assert_eq!(resp, answer());
+
+        // Second listener on active socket must fail with AddrInUse.
+        let dup = pipe::listen_at(sock.clone(), |_| async { answer() }).await;
+        assert_eq!(dup.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+
+        server.abort();
     }
 }

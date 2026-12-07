@@ -47,23 +47,72 @@ pub const INITRD: Part = Part {
 pub const TOR: Part = Part {
     name: "tor",
     folder: "binaries",
+    #[cfg(windows)]
     program: "tor.exe",
+    #[cfg(not(windows))]
+    program: "tor",
 };
 pub const NEAR: Part = Part {
     name: "near",
     folder: "binaries",
+    #[cfg(windows)]
     program: "cloak-near.exe",
+    #[cfg(not(windows))]
+    program: "cloak-near",
 };
 pub const SENDER: Part = Part {
     name: "sender",
     folder: "binaries",
+    #[cfg(windows)]
     program: "cloak-sender.exe",
+    #[cfg(not(windows))]
+    program: "cloak-sender",
 };
 pub const WORKER: Part = Part {
     name: "worker",
     folder: "llama-runtime",
+    #[cfg(windows)]
     program: "llama-server.exe",
+    #[cfg(not(windows))]
+    program: "llama-server",
 };
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+pub const FIRECRACKER: Part = Part {
+    name: "firecracker",
+    folder: "binaries",
+    program: "firecracker",
+};
+
+fn is_shared_library(file: &str) -> bool {
+    #[cfg(windows)]
+    {
+        Path::new(file)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("dll"))
+    }
+    #[cfg(not(windows))]
+    {
+        is_elf_shared_library(file)
+    }
+}
+
+#[cfg(any(not(windows), test))]
+fn is_elf_shared_library(file: &str) -> bool {
+    let Some(name) = Path::new(file).file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".sig")
+        || lower.ends_with(".sha256")
+        || lower.ends_with(".txt")
+        || lower.ends_with(".json")
+        || lower.ends_with(".debug")
+    {
+        return false;
+    }
+    lower.ends_with(".so") || lower.contains(".so.")
+}
 
 /// `cloak doctor`'s line for `part` at `program`, the file Cloak would run, with the failure
 /// it gives a start: as the Mac, no pin or no file is a missing part, and other bytes a
@@ -114,11 +163,10 @@ fn verify(pins: &[Pin], part: Part, program: Option<&Path>) -> Result<String, Fa
         return Err((Reason::PartMissing, format!("{} is missing", part.program)));
     };
     matches(pin, program)?;
-    let libraries = pins.iter().filter(in_folder).filter(|pin| {
-        Path::new(pin.file)
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("dll"))
-    });
+    let libraries = pins
+        .iter()
+        .filter(in_folder)
+        .filter(|pin| is_shared_library(pin.file));
     let mut count = 0;
     for library in libraries {
         matches(library, &program.with_file_name(library.file))?;
@@ -179,14 +227,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let binaries = dir.path().join("binaries");
         std::fs::create_dir_all(binaries.join("extra")).unwrap();
-        let tor = binaries.join("tor.exe");
-        let library = binaries.join("extra").join("libevent.dll");
+        let tor_name = TOR.program;
+        let near_name = NEAR.program;
+        let lib_rel = if cfg!(windows) {
+            "extra/libevent.dll"
+        } else {
+            "extra/libevent-2.1.so.7"
+        };
+        let tor = binaries.join(tor_name);
+        let library = binaries.join(lib_rel);
         std::fs::write(&tor, b"tor").unwrap();
         std::fs::write(&library, b"libevent").unwrap();
         std::fs::write(binaries.join("cloak.exe"), b"not a part").unwrap();
         let pins = [
-            pin("binaries", "tor.exe", b"tor"),
-            pin("binaries", "extra/libevent.dll", b"libevent"),
+            pin("binaries", tor_name, b"tor"),
+            pin("binaries", lib_rel, b"libevent"),
             pin("guest", "initrd.gz", b"other folder"),
         ];
 
@@ -210,13 +265,25 @@ mod tests {
 
         // No file found, no pin for the part, or a build with no pins at all.
         assert_eq!(reason(&pins, TOR, None), Some(Reason::PartMissing));
-        assert_eq!(reason(&pins, TOR, Some(&binaries.join("gone.exe"))), Some(Reason::PartMissing));
-        let near = binaries.join("cloak-near.exe");
+        assert_eq!(reason(&pins, TOR, Some(&binaries.join("gone"))), Some(Reason::PartMissing));
+        let near = binaries.join(near_name);
         std::fs::write(&near, b"near").unwrap();
         assert_eq!(reason(&pins, NEAR, Some(&near)), Some(Reason::PartMissing));
         assert_eq!(reason(&[], TOR, Some(&tor)), Some(Reason::PartMissing));
         let (found, failure) = finding(&[], TOR, Some(&tor));
         assert!(!found.passed);
         assert_eq!(failure.map(|(reason, _)| reason), Some(Reason::PartMissing));
+    }
+
+    #[test]
+    fn recognizes_linux_unversioned_versioned_and_nested_shared_libraries() {
+        assert!(is_elf_shared_library("libllama.so"));
+        assert!(is_elf_shared_library("libevent-2.1.so.7"));
+        assert!(is_elf_shared_library("libcrypto.so.3"));
+        assert!(is_elf_shared_library("vulkan/libggml-vulkan.so"));
+        assert!(!is_elf_shared_library("tor"));
+        assert!(!is_elf_shared_library("llama-server"));
+        assert!(!is_elf_shared_library("libllama.so.sig"));
+        assert!(!is_elf_shared_library("LICENSE-llama.cpp"));
     }
 }
