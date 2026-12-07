@@ -1150,18 +1150,21 @@ struct V03Tests {
     }
 
     @Test func walletRecoveryVaultRoundTripTamperRejectionAndPermissions() throws {
+        let addr1 = try #require(WalletRecoveryVault.deriveEVMAddress(privateKey: Data(repeating: 0x11, count: 32)))
+        let addr2 = try #require(WalletRecoveryVault.deriveEVMAddress(privateKey: Data(repeating: 0x22, count: 32)))
+        let addr3 = try #require(WalletRecoveryVault.deriveEVMAddress(privateKey: Data(repeating: 0x33, count: 32)))
         let entries: [WalletRecoveryVault.Entry] = [
             WalletRecoveryVault.Entry(
                 kind: .venice,
-                address: "0x1111111111111111111111111111111111111111",
+                address: addr1,
                 privateKeyHex: "0x" + String(repeating: "11", count: 32)),
             WalletRecoveryVault.Entry(
                 kind: .tempo,
-                address: "0x2222222222222222222222222222222222222222",
+                address: addr2,
                 privateKeyHex: "0x" + String(repeating: "22", count: 32)),
             WalletRecoveryVault.Entry(
                 kind: .arc,
-                address: "0x3333333333333333333333333333333333333333",
+                address: addr3,
                 privateKeyHex: "0x" + String(repeating: "33", count: 32)),
         ]
         let pass = "correct-horse-battery-staple-2026"
@@ -1181,7 +1184,7 @@ struct V03Tests {
         }
         #expect(throws: WalletRecoveryVault.VaultError.self) {
             _ = try WalletRecoveryVault.seal(
-                entries: [WalletRecoveryVault.Entry(kind: .arc, address: "0x1111111111111111111111111111111111111111", privateKeyHex: "0x1234")],
+                entries: [WalletRecoveryVault.Entry(kind: .arc, address: addr1, privateKeyHex: "0x1234")],
                 passphrase: pass,
                 rounds: 100_000)
         }
@@ -1191,7 +1194,7 @@ struct V03Tests {
         let sealed = try WalletRecoveryVault.seal(entries: entries, passphrase: pass, rounds: 100_000)
         let rawString = String(decoding: sealed, as: UTF8.self)
         #expect(!rawString.contains(String(repeating: "11", count: 32)))
-        #expect(!rawString.contains("0x1111111111111111111111111111111111111111"))
+        #expect(!rawString.contains(addr1))
 
         let opened = try WalletRecoveryVault.open(data: sealed, passphrase: pass)
         #expect(opened.entries == entries)

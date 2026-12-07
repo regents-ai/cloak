@@ -150,10 +150,10 @@ public enum WalletPresence: Sendable, Equatable {
 /// Sealed with ChaChaPoly under the conversations' key in one owner-only
 /// file, which is gone while there is no deposit. The sender waits until
 /// each change is on disk before it goes on, so a deposit about to open is
-/// Serializes host-side Tempo (`complete`/`close`/`withdraw`) operations so
-/// concurrent sends or rapid button clicks can never open duplicate on-chain
+/// Serializes host-side Tempo (`complete`/`close`/`withdraw`/`relay_tempo_deposit`) operations so
+/// concurrent sends, bridge deposits, or rapid button clicks can never open duplicate on-chain
 /// Tempo channels, clobber voucher `cumulativeAmount`, or collide on nonces.
-private actor TempoGate {
+actor TempoGate {
     static let shared = TempoGate()
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -304,6 +304,20 @@ public struct Amount: Sendable, Equatable, Comparable, Codable {
         let (units, past) = scaled.addingReportingOverflow(micros)
         guard !over, !past, units > 0 else { return nil }
         self.units = units
+    }
+
+    /// Parses an unsigned decimal token string into `Amount`, saturating huge
+    /// values (such as external `uint256::MAX` / `u128::MAX` Permit2 allowances)
+    /// cleanly to `UInt64.max` while still rejecting non-digits or empty input.
+    public static func parseSaturatedDecimal(_ text: String) -> Amount? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.allSatisfy(\.isASCII), trimmed.allSatisfy(\.isNumber) else {
+            return nil
+        }
+        if let exact = UInt64(trimmed) {
+            return Amount(units: exact)
+        }
+        return Amount(units: UInt64.max)
     }
 
     public var dollars: Decimal { Decimal(units) / 1_000_000 }
@@ -638,6 +652,21 @@ public enum Remote {
     /// readiness for Surplus x402 `upto` exact-usage billing (`surplus_permit2_status`).
     public static func surplusPermit2Status(address: String, exchange: Exchange) async throws(RemoteStop) -> SurplusPermit2Status {
         try await run(exchange, keep: { _ in }) { ["op": "surplus_permit2_status", "address": address] }
+    }
+
+    /// Queries on-chain Base Mainnet settlement state for a signed Surplus x402 nonce
+    /// (`BASE_USDC.authorizationState` for `exact`, `PERMIT2.nonceBitmap` for `upto`).
+    public static func surplusPaymentNonceSettled(
+        address: String,
+        scheme: String,
+        nonce: String,
+        exchange: Exchange
+    ) async throws(RemoteStop) -> Bool {
+        struct NonceStatus: Decodable { let settled: Bool }
+        let status: NonceStatus = try await run(exchange, keep: { _ in }) {
+            ["op": "surplus_payment_nonce_status", "address": address, "scheme": scheme, "nonce": nonce]
+        }
+        return status.settled
     }
 
     /// Broadcasts an explicit bounded `BASE_USDC.approve(PERMIT2, amount)` on Base Mainnet

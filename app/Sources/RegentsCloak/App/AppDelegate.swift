@@ -557,8 +557,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
                 },
                 surplusComplete: { body, identity in
-                    let (useTor, pays, privacyLevel, requireZDR, trustedOnly, objective, capMicro, preferExactUsage, cachedAllowance) = await MainActor.run {
+                    if let mode = await MainActor.run(body: { self.madeChat?.surplusMode }) {
+                        return try await mode.completeForDoor(body: body, identity: identity)
+                    }
+                    // Fallback when Chat has not been constructed yet: still enforce
+                    // SurplusPaymentGuard + SpendPolicy.perCallLimit strictly fail-closed.
+                    let (useTor, pays, privacyLevel, requireZDR, trustedOnly, objective, capMicro, preferExactUsage, existingGuard) = await MainActor.run {
                         let s = AppSettings.standard
+                        let policy = AppSettings.spendPolicy(in: .standard)
+                        let effectiveCap = policy.enabled
+                            ? min(s.surplusMaxTurnMicroUSD, policy.perCallLimitMicroUSD)
+                            : s.surplusMaxTurnMicroUSD
                         return (
                             s.tokenTor,
                             s.surplusPays,
@@ -566,9 +575,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             s.surplusRequireZDR,
                             s.surplusTrustedOnly,
                             s.surplusRouteObjective,
-                            s.surplusMaxTurnMicroUSD,
+                            effectiveCap,
                             s.surplusPreferExactUsage,
-                            self.madeChat?.surplusMode.permit2Allowance?.units ?? 0
+                            s.surplusUncertainPayment
                         )
                     }
                     let exchange: Exchange = { request, keep in
@@ -586,17 +595,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         }
                     }
                     let auth: SurplusAuth
-                    var allowanceMicro = cachedAllowance
+                    var allowanceMicro: UInt64 = 0
+                    var walletAddress: String?
+                    var beforeFunds: Amount?
                     switch pays {
                     case .key:
-                        auth = .key(try ProviderKeychain.surplus.key())
-                    case .wallet:
-                        guard let address = try await SurplusWalletKeychain.address() else {
-                            throw LocalServerDiscovery.DiscoveryError.unreachable("Create and fund your Surplus Base USDC wallet in Settings → Cloud → Surplus first.")
+                        guard let key = try? ProviderKeychain.surplus.key(), !key.isEmpty else {
+                            throw SurplusStop(.badKey, sent: false, "Surplus API key not saved in Keychain")
                         }
-                        if preferExactUsage, allowanceMicro == 0,
-                           let status = try? await Remote.surplusPermit2Status(address: address, exchange: exchange) {
+                        auth = .key(key)
+                    case .wallet:
+                        if let existingGuard, existingGuard.expiresAt > .now {
+                            throw SurplusStop(.uncertainPaymentPending, sent: false, "earlier signed x402 authorization still pending")
+                        }
+                        guard let address = try await SurplusWalletKeychain.address() else {
+                            throw SurplusStop(.noFunds, sent: false, "Create and fund your Surplus Base USDC wallet in Settings → Cloud → Surplus first.")
+                        }
+                        walletAddress = address
+                        if let status = try? await Remote.surplusPermit2Status(address: address, exchange: exchange) {
                             allowanceMicro = status.permit2Allowance.units
+                            beforeFunds = status.usdcBalance
                         }
                         auth = .wallet(
                             Remote.veniceSigner(address: address, key: { try SurplusWalletKeychain.key() }, exchange: exchange),
@@ -614,15 +632,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         trustedOnly: trustedOnly,
                         routeObjective: objective
                     )
-                    let result = try await Surplus(auth: auth, transport: transport).complete(
-                        body: body,
-                        chat: chatConfig,
-                        providers: catalog,
-                        maxTurnCapMicroUSD: capMicro,
-                        preferPermit2Upto: preferExactUsage && allowanceMicro > 0,
-                        permit2AllowanceMicroUSD: allowanceMicro
-                    )
-                    return result.data
+                    let signedFlag = OSAllocatedUnfairLock(initialState: false)
+                    do {
+                        let result = try await Surplus(auth: auth, transport: transport).complete(
+                            body: body,
+                            chat: chatConfig,
+                            providers: catalog,
+                            maxTurnCapMicroUSD: capMicro,
+                            preferPermit2Upto: preferExactUsage && allowanceMicro > 0,
+                            permit2AllowanceMicroUSD: allowanceMicro,
+                            onSigning: { terms in
+                                signedFlag.withLock { $0 = true }
+                                await MainActor.run {
+                                    AppSettings.standard.surplusUncertainPayment = SurplusPaymentGuard(
+                                        address: walletAddress,
+                                        amount: terms.amount,
+                                        beforeUsdc: beforeFunds,
+                                        submittedAt: .now,
+                                        timeoutSeconds: terms.maxTimeoutSeconds,
+                                        scheme: terms.scheme,
+                                        nonce: terms.signedNonce
+                                    )
+                                }
+                            }
+                        )
+                        if signedFlag.withLock({ $0 }) {
+                            await MainActor.run { AppSettings.standard.surplusUncertainPayment = nil }
+                        }
+                        return result.data
+                    } catch let stop as SurplusStop {
+                        if signedFlag.withLock({ $0 }) {
+                            switch stop.kind {
+                            case .badKey, .noFunds, .zdrUnavailable, .privacyLevelUnavailable, .modelGone, .notUSDC, .exceedsTurnSpendCap, .permit2AllowanceRequired:
+                                await MainActor.run { AppSettings.standard.surplusUncertainPayment = nil }
+                            default:
+                                break
+                            }
+                        }
+                        throw stop
+                    }
                 },
                 preferredSurplusModel: {
                     guard let data = UserDefaults.standard.data(forKey: AppSettings.Key.surplusModel.rawValue),

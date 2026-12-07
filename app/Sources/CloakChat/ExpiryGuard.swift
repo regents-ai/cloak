@@ -34,13 +34,24 @@ public final class ExpiryGuard {
         public var state: Payer.State
         public var paused: Bool
         public var busy: Bool
+        /// Live funding wallet ETH balance in wei, when known; changes wake a
+        /// gas-shortfall deferral immediately when external ETH lands.
+        public var fundingBalanceWei: String?
 
-        public init(expiry: Date?, autoWithdraw: Bool, state: Payer.State, paused: Bool, busy: Bool = false) {
+        public init(
+            expiry: Date?,
+            autoWithdraw: Bool,
+            state: Payer.State,
+            paused: Bool,
+            busy: Bool = false,
+            fundingBalanceWei: String? = nil
+        ) {
             self.expiry = expiry
             self.autoWithdraw = autoWithdraw
             self.state = state
             self.paused = paused
             self.busy = busy
+            self.fundingBalanceWei = fundingBalanceWei
         }
     }
 
@@ -118,17 +129,29 @@ public final class ExpiryGuard {
     /// Automatically withdraw 3 days before expiry when opted in.
     public static let autoWithdrawLead: TimeInterval = 3 * 24 * 60 * 60
 
+    /// Minimum backoff between automatic retries after a transient gas-fee
+    /// estimation error or temporary gas shortfall (unless funding balance changes).
+    public static let deferralRetryCooldown: TimeInterval = 15 * 60
+
     private let parts: Parts
     private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "expiry")
     private var watchTask: Task<Void, Never>?
     private var autoWithdrawTask: Task<Void, Never>?
-    private var scheduledKey: (expiry: Date, paused: Bool)?
+    private var scheduledKey: (expiry: Date, paused: Bool, fundingBalanceWei: String?)?
+    /// Tracks a transient deferral (RPC/Tor fee-estimate error or temporary gas
+    /// shortfall) without permanently burning `attemptedExpiry`.
+    private var deferredExpiry: Date?
+    private var deferredAt: Date?
+    private var deferredBalanceWei: String?
+    private var notifiedEstimateErrorExpiry: Date?
+    private var notifiedShortfallExpiry: Date?
     /// True while `autoWithdrawTask` is actively executing `quoteWithdrawal()` /
     /// `confirmWithdrawal()`, so the resulting `.ready -> .withdrawing("quoted")` state
     /// transition never self-cancels our own in-flight confirmation.
     public private(set) var isExecutingAutoWithdraw = false
-    /// The expiry timestamp we already attempted an automatic withdrawal for,
-    /// so we never loop if a quote/withdrawal fails.
+    /// The expiry timestamp we actually entered `quoteWithdrawal()` for,
+    /// so we never loop after quoting/withdrawing while still allowing recovery
+    /// from transient pre-quote fee-estimate failures or temporary gas shortfalls.
     public private(set) var attemptedExpiry: Date?
 
     public init(parts: Parts) {
@@ -252,17 +275,38 @@ public final class ExpiryGuard {
         if autoWithdrawTask != nil,
             let key = scheduledKey,
             key.expiry == expiry,
-            key.paused == snapshot.paused
+            key.paused == snapshot.paused,
+            key.fundingBalanceWei == snapshot.fundingBalanceWei
         {
             return
         }
 
+        // If we recently deferred for a transient RPC error or gas shortfall,
+        // retry immediately when the funding balance changes (e.g. external ETH
+        // lands); otherwise honor the bounded retry cooldown so frequent
+        // observation ticks don't hammer RPC.
+        let now = parts.now()
+        var initialRetryDelay: TimeInterval = 0
+        if deferredExpiry == expiry, let lastDefer = deferredAt {
+            let balanceChanged = snapshot.fundingBalanceWei != nil && snapshot.fundingBalanceWei != deferredBalanceWei
+            if balanceChanged {
+                deferredExpiry = nil
+                deferredAt = nil
+                deferredBalanceWei = nil
+            } else {
+                let elapsed = now.timeIntervalSince(lastDefer)
+                if elapsed < Self.deferralRetryCooldown {
+                    initialRetryDelay = Self.deferralRetryCooldown - elapsed
+                }
+            }
+        }
+
         autoWithdrawTask?.cancel()
         autoWithdrawTask = nil
-        scheduledKey = (expiry, snapshot.paused)
+        scheduledKey = (expiry, snapshot.paused, snapshot.fundingBalanceWei)
 
         let withdrawAt = expiry.addingTimeInterval(-Self.autoWithdrawLead)
-        let token = UUID()
+        let capturedBalanceWei = snapshot.fundingBalanceWei
         autoWithdrawTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
@@ -271,7 +315,9 @@ public final class ExpiryGuard {
                     self.scheduledKey = nil
                 }
             }
-            _ = token
+            if initialRetryDelay > 0 {
+                guard await self.parts.sleep(initialRetryDelay), !Task.isCancelled else { return }
+            }
             // Sleep in bounded chunks so system sleep/clock jumps wake promptly.
             while self.parts.now() < withdrawAt {
                 guard !Task.isCancelled else { return }
@@ -329,22 +375,35 @@ public final class ExpiryGuard {
                     continue
                 }
                 guard let estimate else {
-                    self.attemptedExpiry = expiry
-                    self.logger.notice("auto-withdraw deferred before quoting: could not estimate live Ethereum gas fee")
-                    self.parts.notifyAttention(
-                        "Cloak couldn't check Ethereum gas fees for automatic Anon Inference withdrawal. Open Funds to withdraw before expiry.")
+                    self.deferredExpiry = expiry
+                    self.deferredAt = self.parts.now()
+                    self.deferredBalanceWei = capturedBalanceWei
+                    self.logger.notice("auto-withdraw deferred before quoting: could not estimate live Ethereum gas fee (will retry)")
+                    if self.notifiedEstimateErrorExpiry != expiry {
+                        self.notifiedEstimateErrorExpiry = expiry
+                        self.parts.notifyAttention(
+                            "Cloak couldn't check Ethereum gas fees for automatic Anon Inference withdrawal. Cloak will retry automatically, or open Funds to withdraw before expiry.")
+                    }
                     return
                 }
                 if let shortfall = Decimal(string: estimate.shortfallWei, locale: Locale(identifier: "en_US_POSIX")),
                     shortfall > 0
                 {
-                    self.attemptedExpiry = expiry
-                    self.logger.notice("auto-withdraw skipped before quoting: wallet balance short of live gas reserve by \(estimate.shortfallWei, privacy: .public) wei")
-                    let needed = self.parts.formatWei(estimate.shortfallWei) ?? "a small amount of ETH"
-                    self.parts.notifyAttention(
-                        "Add at least \(needed) more ETH for Ethereum gas in Cloak Funds, then withdraw your expiring Anon Inference deposit.")
+                    self.deferredExpiry = expiry
+                    self.deferredAt = self.parts.now()
+                    self.deferredBalanceWei = capturedBalanceWei ?? estimate.balanceWei
+                    self.logger.notice("auto-withdraw deferred before quoting: wallet balance short of live gas reserve by \(estimate.shortfallWei, privacy: .public) wei (will retry if ETH lands)")
+                    if self.notifiedShortfallExpiry != expiry {
+                        self.notifiedShortfallExpiry = expiry
+                        let needed = self.parts.formatWei(estimate.shortfallWei) ?? "a small amount of ETH"
+                        self.parts.notifyAttention(
+                            "Add at least \(needed) more ETH for Ethereum gas in Cloak Funds; Cloak will retry automatic withdrawal once ETH arrives.")
+                    }
                     return
                 }
+                self.deferredExpiry = nil
+                self.deferredAt = nil
+                self.deferredBalanceWei = nil
                 self.attemptedExpiry = expiry
                 self.isExecutingAutoWithdraw = true
                 defer { self.isExecutingAutoWithdraw = false }

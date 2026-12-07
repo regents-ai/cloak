@@ -259,6 +259,18 @@ public enum VeniceTokenHoldingsClient {
             viaTor: viaTor)
     }
 
+    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+
     private static func makeSessionTransport(torSocket: String?) -> RPCTransport {
         return { url, body in
             let config = URLSessionConfiguration.ephemeral
@@ -268,9 +280,14 @@ public enum VeniceTokenHoldingsClient {
             config.httpShouldSetCookies = false
             config.urlCache = nil
             if let torSocket, !torSocket.isEmpty {
-                config.proxyConfigurations = [ProxyConfiguration(socksv5Proxy: .unix(path: torSocket))]
+                let proxy = ProxyConfiguration(socksv5Proxy: .unix(path: torSocket))
+                // Assign a fresh per-call IsolateSOCKSAuth credential so Base RPC
+                // holdings reads never share a Tor circuit with chat or wallet traffic.
+                proxy.applyCredential(username: UUID().uuidString.replacingOccurrences(of: "-", with: ""), password: "cloak")
+                config.proxyConfigurations = [proxy]
             }
-            let session = URLSession(configuration: config)
+            let delegate = NoRedirectDelegate()
+            let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
             defer { session.finishTasksAndInvalidate() }
             var req = URLRequest(url: url)
             req.httpMethod = "POST"

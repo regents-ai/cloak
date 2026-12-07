@@ -19,6 +19,7 @@ struct ArcFundsSections: View {
     @State private var recoveryBurnTxHash = ""
     @State private var showRecoveryInput = false
     @State private var confirmingAction: PendingAction?
+    @State private var mintGasWallet: ArcMode.MintGasWallet = .veniceBase
 
     private enum BridgeRail: String, CaseIterable, Identifiable {
         case gateway
@@ -393,37 +394,58 @@ struct ArcFundsSections: View {
                     .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
                 }
 
-                if let pending = arc.pendingCCTPBurn {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            let labelAmount = pending.amount.microUnits > 0 ? "\(pending.amount.formattedUSD) " : ""
-                            Text("Pending CCTP V2 Burn: \(labelAmount)USDC → Base")
+                if !arc.queuedCCTPBurns.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Text("Pending CCTP V2 Burns (\(arc.queuedCCTPBurns.count))")
                                 .font(.caption.weight(.semibold))
                             Spacer()
-                            Button("Clear") { arc.dismissPendingCCTPBurn() }
-                                .buttonStyle(.borderless)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        Text(pending.burnTxHash)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        HStack(spacing: 8) {
-                            Button(arc.activeAction == .pollingAttestation ? "Checking IRIS…" : "Check IRIS v2 Attestation") {
-                                Task { await arc.pollPendingCCTPAttestation() }
-                            }
-                            .controlSize(.small)
-                            .disabled(arc.working)
-                            if pending.attestation?.isReady == true {
-                                Button(arc.activeAction == .mintingCCTP ? "Minting…" : "Complete Base Mint") {
-                                    Task { await arc.completePendingCCTPMint() }
+                            Picker("Base mint gas wallet", selection: $mintGasWallet) {
+                                ForEach(ArcMode.MintGasWallet.allCases) { wallet in
+                                    Text(wallet.title).tag(wallet)
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                                .disabled(arc.working)
                             }
+                            .labelsHidden()
+                            .controlSize(.small)
+                            .frame(maxWidth: 180)
+                            .help("Choose which local wallet pays Base ETH gas for MessageTransmitterV2.receiveMessage (USDC always mints to the burn's recipient).")
+                        }
+                        ForEach(arc.queuedCCTPBurns, id: \.burnTxHash) { record in
+                            let att = arc.attestation(for: record.burnTxHash)
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    let labelAmount = record.amount.microUnits > 0 ? "\(record.amount.formattedUSD) " : ""
+                                    Text("Burn: \(labelAmount)USDC → Base")
+                                        .font(.caption.weight(.medium))
+                                    Spacer()
+                                    Button("Clear") { arc.dismissCCTPBurn(txHash: record.burnTxHash) }
+                                        .buttonStyle(.borderless)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(record.burnTxHash)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                HStack(spacing: 8) {
+                                    Button(arc.activeAction == .pollingAttestation ? "Checking IRIS…" : "Check IRIS v2 Attestation") {
+                                        Task { await arc.pollCCTPAttestation(for: record.burnTxHash) }
+                                    }
+                                    .controlSize(.small)
+                                    .disabled(arc.working)
+                                    if att?.isReady == true {
+                                        Button(arc.activeAction == .mintingCCTP ? "Minting…" : "Complete Base Mint") {
+                                            Task { await arc.completeCCTPMint(for: record.burnTxHash, gasWallet: mintGasWallet) }
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                        .disabled(arc.working)
+                                    }
+                                }
+                            }
+                            .padding(8)
+                            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
                         }
                     }
                     .padding(.vertical, 4)
@@ -451,7 +473,7 @@ struct ArcFundsSections: View {
                     }
                 }
 
-                if bridgeProtocol == .cctpV2 && arc.pendingCCTPBurn == nil {
+                if bridgeProtocol == .cctpV2 {
                     DisclosureGroup("Resume Burn", isExpanded: $showRecoveryInput) {
                         HStack(spacing: 6) {
                             TextField("0x… 66-char Arc burn txHash", text: $recoveryBurnTxHash)

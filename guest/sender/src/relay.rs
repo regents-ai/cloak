@@ -16,7 +16,7 @@
 //!   `from = signer.address()` and `value = exactReviewedAmount` — never signing arbitrary
 //!   typed data or token approvals.
 
-use alloy::network::{EthereumWallet, TransactionBuilder};
+use alloy::network::{EthereumWallet, ReceiptResponse, TransactionBuilder};
 use alloy::primitives::{Address, Bytes, TxKind, B256, U256};
 use alloy::providers::{Provider, ProviderBuilder, RootProvider};
 use alloy::rpc::client::ClientBuilder;
@@ -37,8 +37,9 @@ use crate::arc::{
     ARC_CHAIN_ID, ARC_MIN_GAS_RESERVE_MICROS, ARC_RPC_URL, ETH_CHAIN_ID,
 };
 use crate::{
-    fresh, hex, signer, usdc as tempo_usdc, usdc_on_base, Amount, Code, Network, Stop, BASE_CHAIN,
-    BASE_RPC_FALLBACKS, BASE_RPC_URL, BASE_USDC, TEMPO_RPC_FALLBACK, TEMPO_RPC_URL,
+    fresh, hex, signer, tempo_fee_with_headroom, usdc as tempo_usdc, usdc_on_base, Amount, Code,
+    Network, Stop, BASE_CHAIN, BASE_RPC_FALLBACKS, BASE_RPC_URL, BASE_USDC, TEMPO_RPC_FALLBACK,
+    TEMPO_RPC_URL,
 };
 
 pub const RELAY_API_BASE: &str = "https://api.relay.link";
@@ -163,7 +164,6 @@ pub async fn relay_quote(
     let client = network.rpc_client(&fresh())?;
     let resp = client
         .post(format!("{RELAY_API_BASE}/quote/v2"))
-        .header(reqwest::header::USER_AGENT, "RegentsCloak/0.6")
         .json(&body)
         .send()
         .await?;
@@ -441,7 +441,6 @@ pub async fn relay_status(network: &Network, request_id: &str) -> Result<Value, 
     let client = network.rpc_client(&fresh())?;
     let resp = client
         .get(format!("{RELAY_API_BASE}/intents/status/v3?requestId={trimmed}"))
-        .header(reqwest::header::USER_AGENT, "RegentsCloak/0.6")
         .send()
         .await?;
     let status = resp.status();
@@ -546,22 +545,29 @@ pub async fn relay_arc_deposit(
         .with_to(to)
         .with_value(value_wei);
     let pending = provider.send_transaction(tx).await?;
-    let receipt = pending
-        .get_receipt()
-        .await
-        .map_err(|e| Stop::failed(format!("Arc Relay deposit receipt: {e}")))?;
-    if !receipt.status() {
-        return Err(Stop::failed(format!(
-            "Arc Relay deposit reverted on-chain (tx {:#x})",
-            receipt.transaction_hash
-        )));
-    }
+    let tx_hash = *pending.tx_hash();
+    let confirmed = match pending.get_receipt().await {
+        Ok(receipt) => {
+            if !receipt.status() {
+                return Err(Stop::failed(format!(
+                    "Arc Relay deposit reverted on-chain (tx {:#x})",
+                    receipt.transaction_hash
+                )));
+            }
+            true
+        }
+        Err(_) => {
+            // Preserve broadcast tx_hash on RPC timeout so callers always journal and track it.
+            false
+        }
+    };
     Ok(json!({
-        "txHash": format!("{:#x}", receipt.transaction_hash),
+        "txHash": format!("{tx_hash:#x}"),
         "chainId": ARC_CHAIN_ID,
         "from": format!("{from:#x}"),
         "to": format!("{to:#x}"),
         "amountMicros": amount_micros,
+        "confirmed": confirmed,
     }))
 }
 
@@ -645,6 +651,7 @@ pub async fn relay_tempo_deposit(
     }];
     let nonce = rpc.get_transaction_count(from).pending().await?;
     let price = rpc.get_gas_price().await?;
+    let max_fee = tempo_fee_with_headroom(price);
     let mut options = TempoTxOptions {
         calls,
         chain_id: TEMPO_CHAIN_ID,
@@ -652,7 +659,7 @@ pub async fn relay_tempo_deposit(
         nonce,
         nonce_key: U256::ZERO,
         gas_limit: 0,
-        max_fee_per_gas: price,
+        max_fee_per_gas: max_fee,
         max_priority_fee_per_gas: price,
         fee_payer: false,
         valid_before: None,
@@ -666,18 +673,29 @@ pub async fn relay_tempo_deposit(
     estimate.inner.from = Some(from);
     estimate.inner.chain_id = Some(TEMPO_CHAIN_ID);
     estimate.inner.nonce = Some(nonce);
-    estimate.inner.max_fee_per_gas = Some(price);
+    estimate.inner.max_fee_per_gas = Some(max_fee);
     estimate.inner.max_priority_fee_per_gas = Some(price);
     options.gas_limit = estimate_gas(&rpc, estimate).await?;
     let signed = sign_and_encode(build_tempo_tx(options), &pk_signer, &TempoSigningMode::Direct)?;
     let pending = rpc.send_raw_transaction(&signed).await?;
     let tx_hash = *pending.tx_hash();
+    let receipt = pending.get_receipt().await.map_err(|e| {
+        Stop::failed(format!(
+            "Tempo Relay deposit broadcast (tx {tx_hash:#x}) but receipt confirmation failed: {e}"
+        ))
+    })?;
+    if !receipt.status() {
+        return Err(Stop::failed(format!(
+            "Tempo Relay deposit reverted on-chain (tx {tx_hash:#x})"
+        )));
+    }
     Ok(json!({
         "txHash": format!("{tx_hash:#x}"),
         "chainId": TEMPO_CHAIN_ID,
         "from": format!("{from:#x}"),
         "to": format!("{to:#x}"),
         "amountMicros": amount_micros,
+        "confirmed": true,
     }))
 }
 
@@ -760,7 +778,6 @@ pub async fn relay_base_permit(
     let client = network.client(&fresh())?;
     let resp = client
         .post(format!("{RELAY_API_BASE}/execute/permits?signature={sig_hex}"))
-        .header(reqwest::header::USER_AGENT, "RegentsCloak/0.6")
         .json(&json!({
             "kind": "eip3009",
             "requestId": request_id,

@@ -170,7 +170,8 @@ extension ExpiryGuard {
                     autoWithdraw: settings.autoWithdrawBeforeExpiry,
                     state: payer.state,
                     paused: payer.withdrawBlock == .paused,
-                    busy: isBusy())
+                    busy: isBusy(),
+                    fundingBalanceWei: payer.funding?.ethBalance)
             }) {
                 self.handle(snapshot)
             }

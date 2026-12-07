@@ -178,12 +178,22 @@ struct SurplusFundsSections: View {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(result.receipt.mismatchReportText(), forType: .string)
                             copiedMismatch = true
+                            Task {
+                                try? await Task.sleep(for: .seconds(2))
+                                copiedMismatch = false
+                            }
                         }
                         .controlSize(.mini)
                     }
                     if let buyer = result.receipt.buyerCostMicro {
                         let savings = result.receipt.savingsPercent.map { " (-\($0)% vs list)" } ?? ""
-                        Text("Cost: \(Money.dollars(microUSD: buyer))\(savings) · Request ID: \(result.receipt.requestID ?? "—")")
+                        let reqSuffix: String = {
+                            guard let reqID = result.receipt.requestID?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                !reqID.isEmpty
+                            else { return "" }
+                            return " · Request ID: \(reqID)"
+                        }()
+                        Text("Cost: \(Money.dollars(microUSD: buyer))\(savings)\(reqSuffix)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -229,6 +239,10 @@ struct SurplusFundsSections: View {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(address, forType: .string)
                         copiedAddress = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(2))
+                            copiedAddress = false
+                        }
                     }
                     .controlSize(.small)
                 }

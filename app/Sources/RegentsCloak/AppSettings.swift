@@ -243,6 +243,7 @@ final class AppSettings {
             case .privateCloud:
                 break
             }
+            NotificationCenter.default.post(name: .cloakSecurityProfileChanged, object: nil)
         }
     }
 

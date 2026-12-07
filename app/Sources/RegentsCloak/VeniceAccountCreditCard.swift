@@ -337,14 +337,20 @@ struct VeniceAccountCreditSection: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private static func formatCompactCount(_ n: Int) -> String {
-        if n >= 1_000_000 {
+    static func formatCompactCount(_ n: Int) -> String {
+        if n >= 999_950 {
             let m = Double(n) / 1_000_000.0
-            return m.rounded() == m ? "\(Int(m))M" : String(format: "%.1fM", m)
+            let roundedTenths = (m * 10.0).rounded() / 10.0
+            return roundedTenths.truncatingRemainder(dividingBy: 1.0) == 0
+                ? "\(Int(roundedTenths))M"
+                : String(format: "%.1fM", roundedTenths)
         }
         if n >= 1_000 {
             let k = Double(n) / 1_000.0
-            return k.rounded() == k ? "\(Int(k))K" : String(format: "%.1fK", k)
+            let roundedTenths = (k * 10.0).rounded() / 10.0
+            return roundedTenths.truncatingRemainder(dividingBy: 1.0) == 0
+                ? "\(Int(roundedTenths))K"
+                : String(format: "%.1fK", roundedTenths)
         }
         return "\(n)"
     }

@@ -19,6 +19,33 @@ import os
 @MainActor
 @Observable
 final class ArcMode {
+    /// Which local self-custodial wallet pays native ETH gas on Base when calling
+    /// `MessageTransmitterV2.receiveMessage` (permissionless caller — USDC always
+    /// mints to the burn's original `recipient`).
+    enum MintGasWallet: String, CaseIterable, Identifiable {
+        case veniceBase
+        case surplusBase
+        case arc
+
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .veniceBase: "Venice Base Wallet"
+            case .surplusBase: "Surplus Base Wallet"
+            case .arc: "Arc Wallet"
+            }
+        }
+
+        nonisolated func loadKey() throws -> Data {
+            switch self {
+            case .veniceBase: try VeniceWalletKeychain.key()
+            case .surplusBase: try SurplusWalletKeychain.key()
+            case .arc: try ArcWalletKeychain.key()
+            }
+        }
+    }
+
     enum ActionKind: Equatable {
         case transferring
         case depositingGateway
@@ -66,6 +93,7 @@ final class ArcMode {
     private(set) var stop: RemoteStop?
     private(set) var pendingCCTPBurn: PendingCCTPBurn?
     private(set) var queuedCCTPBurns: [ArcBridgeJournal.PendingCCTPBurn] = []
+    private(set) var attestationsByBurnHash: [String: CircleCCTPAttestation] = [:]
     private(set) var recentGatewayTransfers: [ArcBridgeJournal.GatewayTransferRecord] = []
     private(set) var recentTransfers: [ArcTransferReceipt] = []
     private(set) var journalCorruption: CorruptLedgerState?
@@ -112,17 +140,28 @@ final class ArcMode {
         settings.securityProfile == .privateCloud
     }
 
+    var transportReady: Bool {
+        !settings.tokenTor || supervisor.phase == .running
+    }
+
     var canUseNetwork: Bool {
-        isAllowedByProfile && settings.walletTermsAccepted
+        isAllowedByProfile && settings.walletTermsAccepted && transportReady
     }
 
     var working: Bool {
         reading || activeAction != nil || presence == .creating
     }
 
-    private var directExchange: Exchange {
-        { [supervisor] request, keep in
-            try await supervisor.exchangeDirect(request: request, keep: keep)
+    /// Respects `settings.tokenTor`: routes through Tor-isolated guest `cloak-sender`
+    /// whenever Tor is enabled, and only uses host direct HTTPS when Tor is off.
+    private var activeExchange: Exchange {
+        let useTor = settings.tokenTor
+        return { [supervisor] request, keep in
+            if useTor {
+                try await supervisor.exchange(request: request, keep: keep)
+            } else {
+                try await supervisor.exchangeDirect(request: request, keep: keep)
+            }
         }
     }
 
@@ -194,22 +233,34 @@ final class ArcMode {
         persistJournal()
     }
 
-    private func removeActivePendingCCTPBurn() {
-        if let active = pendingCCTPBurn {
-            queuedCCTPBurns.removeAll { $0.burnTxHash.lowercased() == active.burnTxHash.lowercased() }
-        }
-        if let next = queuedCCTPBurns.first {
-            pendingCCTPBurn = PendingCCTPBurn(
-                burnTxHash: next.burnTxHash,
-                sourceDomain: next.sourceDomain,
-                destinationDomain: next.destinationDomain,
-                recipient: next.recipient,
-                amount: next.amount,
-                attestation: nil)
-        } else {
-            pendingCCTPBurn = nil
+    private func removePendingCCTPBurn(txHash: String) {
+        let normalized = txHash.lowercased()
+        queuedCCTPBurns.removeAll { $0.burnTxHash.lowercased() == normalized }
+        attestationsByBurnHash.removeValue(forKey: normalized)
+        if pendingCCTPBurn?.burnTxHash.lowercased() == normalized {
+            if let next = queuedCCTPBurns.first {
+                pendingCCTPBurn = PendingCCTPBurn(
+                    burnTxHash: next.burnTxHash,
+                    sourceDomain: next.sourceDomain,
+                    destinationDomain: next.destinationDomain,
+                    recipient: next.recipient,
+                    amount: next.amount,
+                    attestation: attestationsByBurnHash[next.burnTxHash.lowercased()])
+            } else {
+                pendingCCTPBurn = nil
+            }
         }
         persistJournal()
+    }
+
+    private func removeActivePendingCCTPBurn() {
+        if let active = pendingCCTPBurn {
+            removePendingCCTPBurn(txHash: active.burnTxHash)
+        }
+    }
+
+    func attestation(for burnTxHash: String) -> CircleCCTPAttestation? {
+        attestationsByBurnHash[burnTxHash.lowercased()]
     }
 
     /// Enforces Cloak's Spend Guardrails network allowlist (`Allowed networks`)
@@ -251,7 +302,7 @@ final class ArcMode {
         stop = nil
         lastNotice = nil
         do throws(RemoteStop) {
-            let address = try await Remote.create(exchange: directExchange) { key, address in
+            let address = try await Remote.create(exchange: activeExchange) { key, address in
                 try await ArcWalletKeychain.store(key: key, address: address)
             }
             presence = .held(address: address)
@@ -270,7 +321,7 @@ final class ArcMode {
         reading = true
         defer { if refreshGeneration == gen { reading = false } }
         do throws(RemoteStop) {
-            let live = try await ArcClient.status(address: address, exchange: directExchange)
+            let live = try await ArcClient.status(address: address, exchange: activeExchange)
             guard refreshGeneration == gen, canUseNetwork else { return }
             status = live
             stop = nil
@@ -293,7 +344,7 @@ final class ArcMode {
                 to: recipient,
                 amount: amount,
                 key: { try ArcWalletKeychain.key() },
-                exchange: directExchange)
+                exchange: activeExchange)
             if deduplicator.recordIfNew(receipt.deduplicationKey) {
                 recentTransfers.insert(receipt, at: 0)
                 if recentTransfers.count > 10 { recentTransfers.removeLast() }
@@ -317,7 +368,7 @@ final class ArcMode {
                 source: .arc,
                 amount: amount,
                 key: { try ArcWalletKeychain.key() },
-                exchange: directExchange)
+                exchange: activeExchange)
             lastNotice = "Deposited \(amount.formattedUSD) USDC into Circle Gateway (~0.5s Arc finality) · tx \(Self.shortHash(receipt.depositTxHash))"
             await refresh()
         } catch {
@@ -340,7 +391,7 @@ final class ArcMode {
                 recipient: recipient,
                 amount: amount,
                 enableForwarder: true,
-                exchange: directExchange)
+                exchange: activeExchange)
         } catch {
             stop = error
             return nil
@@ -355,6 +406,12 @@ final class ArcMode {
         maxFee: ArcUSDC = ArcUSDC(microUnits: 250_000)
     ) async {
         guard canUseNetwork, activeAction == nil, presence.address != nil else { return }
+        guard journalCorruption == nil else {
+            stop = RemoteStop(
+                code: .failed,
+                detail: "Arc bridge journal is quarantined. Reset the corrupt journal before starting a new bridge.")
+            return
+        }
         guard checkSpendNetworks([.arc, .base]) else { return }
         stop = nil
         lastNotice = nil
@@ -370,7 +427,7 @@ final class ArcMode {
                 enableForwarder: true,
                 executeMint: false,
                 key: { try ArcWalletKeychain.key() },
-                exchange: directExchange)
+                exchange: activeExchange)
             if let transferId = receipt.transferId, !transferId.isEmpty {
                 let record = ArcBridgeJournal.GatewayTransferRecord(
                     transferId: transferId,
@@ -400,7 +457,7 @@ final class ArcMode {
         activeAction = .checkingGatewayStatus
         defer { activeAction = nil }
         do throws(RemoteStop) {
-            let live = try await ArcClient.gatewayStatus(transferId: transferId, exchange: directExchange)
+            let live = try await ArcClient.gatewayStatus(transferId: transferId, exchange: activeExchange)
             if let idx = recentGatewayTransfers.firstIndex(where: { $0.transferId == transferId }) {
                 recentGatewayTransfers[idx].status = live.status
                 if let mint = live.mintTxHash {
@@ -432,21 +489,31 @@ final class ArcMode {
         activeAction = .bridgingCCTP
         defer { activeAction = nil }
         do throws(RemoteStop) {
+            let dynamicMaxFee = ArcClient.recommendedCCTPMaxFee(
+                amount: amount,
+                fastFeeBps: status?.cctpArcToBaseFastFeeBps,
+                fastTransfer: true)
             let burn = try await ArcClient.cctpBurn(
                 source: .arc,
                 destination: .base,
                 recipient: recipient,
                 amount: amount,
+                maxFee: dynamicMaxFee,
+                fastFeeBps: status?.cctpArcToBaseFastFeeBps,
                 fastTransfer: true,
                 key: { try ArcWalletKeychain.key() },
-                exchange: directExchange)
+                exchange: activeExchange)
             recordPendingCCTPBurn(PendingCCTPBurn(
                 burnTxHash: burn.burnTxHash,
                 sourceDomain: burn.sourceDomain,
                 destinationDomain: burn.destinationDomain,
                 recipient: burn.recipient,
                 amount: amount))
-            lastNotice = "CCTP V2 burn confirmed on Arc · tx \(Self.shortHash(burn.burnTxHash)). Poll IRIS v2 attestation to mint on Base."
+            if burn.confirmed == false {
+                lastNotice = "CCTP V2 burn broadcast on Arc · tx \(Self.shortHash(burn.burnTxHash)) (confirmation timed out; saved to journal). Poll IRIS v2 attestation to mint on Base."
+            } else {
+                lastNotice = "CCTP V2 burn confirmed on Arc · tx \(Self.shortHash(burn.burnTxHash)). Poll IRIS v2 attestation to mint on Base."
+            }
             await refresh()
         } catch {
             stop = error
@@ -457,6 +524,12 @@ final class ArcMode {
     /// and immediately checks Circle IRIS v2 for its attestation.
     func recoverCCTPBurn(txHash: String) async {
         guard canUseNetwork, activeAction == nil else { return }
+        guard journalCorruption == nil else {
+            stop = RemoteStop(
+                code: .failed,
+                detail: "Arc bridge journal is quarantined. Reset the corrupt journal before recovering a burn.")
+            return
+        }
         let cleaned = txHash.trimmingCharacters(in: .whitespacesAndNewlines)
         guard ArcClient.isValidTxHash(cleaned) else {
             stop = RemoteStop(code: .failed, detail: "Enter a valid 32-byte 0x Arc burn transaction hash (66 characters).")
@@ -471,28 +544,54 @@ final class ArcMode {
             recipient: presence.address ?? "",
             amount: .zero,
             attestation: nil))
-        await pollPendingCCTPAttestation()
+        await pollCCTPAttestation(for: cleaned)
     }
 
     func dismissPendingCCTPBurn() {
         removeActivePendingCCTPBurn()
     }
 
+    func dismissCCTPBurn(txHash: String) {
+        removePendingCCTPBurn(txHash: txHash)
+    }
+
     func pollPendingCCTPAttestation() async {
-        guard canUseNetwork, activeAction == nil, var pending = pendingCCTPBurn else { return }
-        let sourceNetwork = PaymentNetwork.network(circleDomain: pending.sourceDomain) ?? .arc
+        guard let active = pendingCCTPBurn else { return }
+        await pollCCTPAttestation(for: active.burnTxHash)
+    }
+
+    func pollCCTPAttestation(for burnTxHash: String) async {
+        guard canUseNetwork, activeAction == nil,
+            let record = queuedCCTPBurns.first(where: { $0.burnTxHash.lowercased() == burnTxHash.lowercased() })
+        else { return }
+        let sourceNetwork = PaymentNetwork.network(circleDomain: record.sourceDomain) ?? .arc
         stop = nil
         activeAction = .pollingAttestation
         defer { activeAction = nil }
         do throws(RemoteStop) {
             let att = try await ArcClient.cctpAttestation(
                 source: sourceNetwork,
-                burnTxHash: pending.burnTxHash,
-                exchange: directExchange)
-            pending.attestation = att
-            pendingCCTPBurn = pending
+                burnTxHash: record.burnTxHash,
+                exchange: activeExchange)
+            let normalized = record.burnTxHash.lowercased()
+            if att.isAlreadyMinted {
+                claimedCCTPBurnHashes.insert(normalized)
+                persistClaimedBurns()
+                removePendingCCTPBurn(txHash: record.burnTxHash)
+                lastNotice = "CCTP V2 burn \(Self.shortHash(record.burnTxHash)) was already minted on Base — cleared from pending queue."
+                await refresh()
+                return
+            }
+            attestationsByBurnHash[normalized] = att
+            pendingCCTPBurn = PendingCCTPBurn(
+                burnTxHash: record.burnTxHash,
+                sourceDomain: record.sourceDomain,
+                destinationDomain: record.destinationDomain,
+                recipient: record.recipient,
+                amount: record.amount,
+                attestation: att)
             if att.isReady {
-                lastNotice = "Circle IRIS v2 attestation ready — press Complete Base Mint (requires Base ETH gas)."
+                lastNotice = "Circle IRIS v2 attestation ready — choose a Base ETH wallet and press Complete Base Mint."
             } else {
                 lastNotice = "IRIS v2 status: \(att.status). Try again in a few seconds."
             }
@@ -501,21 +600,26 @@ final class ArcMode {
         }
     }
 
-    func completePendingCCTPMint() async {
+    func completePendingCCTPMint(gasWallet: MintGasWallet = .veniceBase) async {
+        guard let active = pendingCCTPBurn else { return }
+        await completeCCTPMint(for: active.burnTxHash, gasWallet: gasWallet)
+    }
+
+    func completeCCTPMint(for burnTxHash: String, gasWallet: MintGasWallet = .veniceBase) async {
+        let normalizedHash = burnTxHash.lowercased()
         guard canUseNetwork, activeAction == nil,
-            let pending = pendingCCTPBurn,
-            let att = pending.attestation,
+            let record = queuedCCTPBurns.first(where: { $0.burnTxHash.lowercased() == normalizedHash }),
+            let att = attestationsByBurnHash[normalizedHash],
             att.isReady,
             let message = att.message,
             let attestation = att.attestation
         else { return }
-        let normalizedHash = pending.burnTxHash.lowercased()
         guard !claimedCCTPBurnHashes.contains(normalizedHash) else {
-            removeActivePendingCCTPBurn()
+            removePendingCCTPBurn(txHash: record.burnTxHash)
             stop = RemoteStop(code: .failed, detail: "This CCTP burn has already been minted.")
             return
         }
-        let destinationNetwork = PaymentNetwork.network(circleDomain: pending.destinationDomain) ?? .base
+        let destinationNetwork = PaymentNetwork.network(circleDomain: record.destinationDomain) ?? .base
         guard checkSpendNetworks([destinationNetwork.id]) else { return }
         stop = nil
         activeAction = .mintingCCTP
@@ -525,13 +629,17 @@ final class ArcMode {
                 destination: destinationNetwork,
                 message: message,
                 attestation: attestation,
-                key: { try ArcWalletKeychain.key() },
-                exchange: directExchange)
+                key: { try gasWallet.loadKey() },
+                exchange: activeExchange)
             claimedCCTPBurnHashes.insert(normalizedHash)
             persistClaimedBurns()
-            removeActivePendingCCTPBurn()
-            let amountLabel = pending.amount.microUnits > 0 ? "\(pending.amount.formattedUSD) " : ""
-            lastNotice = "Minted \(amountLabel)USDC on \(destinationNetwork.name) · tx \(Self.shortHash(receipt.mintTxHash))"
+            removePendingCCTPBurn(txHash: record.burnTxHash)
+            let amountLabel = record.amount.microUnits > 0 ? "\(record.amount.formattedUSD) " : ""
+            if receipt.alreadyMinted == true || receipt.mintTxHash.isEmpty {
+                lastNotice = "CCTP V2 burn (\(amountLabel)USDC) was already minted on \(destinationNetwork.name) — queue updated."
+            } else {
+                lastNotice = "Minted \(amountLabel)USDC on \(destinationNetwork.name) · tx \(Self.shortHash(receipt.mintTxHash))"
+            }
             await refresh()
         } catch {
             stop = error

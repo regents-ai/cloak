@@ -2253,7 +2253,18 @@ public final class Door {
                 dispatchedPaidRequest = true
                 do {
                     completion = try await parts.surplusComplete(ready.body, ready.identity)
+                } catch let stop as SurplusStop {
+                    if !stop.sent { definitePreChargeStop = true }
+                    logger.error("door Surplus stopped: \(stop.kind.rawValue, privacy: .public) \(stop.text, privacy: .private)")
+                    if stop.kind == .badKey {
+                        throw Failure(401, "surplus_auth_failed", stop.text)
+                    }
+                    if stop.kind == .noFunds || stop.kind == .exceedsTurnSpendCap || stop.kind == .permit2AllowanceRequired {
+                        throw Failure(402, "surplus_\(stop.kind.rawValue)", stop.text)
+                    }
+                    throw Failure(stop.sent ? 502 : 503, "surplus_\(stop.kind.rawValue)", stop.text)
                 } catch let failure as Failure {
+                    if failure.code == "surplus_unavailable" { definitePreChargeStop = true }
                     throw failure
                 } catch {
                     logger.error("door Surplus completion failed: \(String(describing: error), privacy: .private)")
@@ -2433,6 +2444,41 @@ public final class Door {
                             entry.sentReceipt?.spending = CloudSpendingSummary(
                                 method: usageReceipt.spendingSummaryMethod,
                                 detail: "Usage unknown — NEAR omitted token counts (conservatively counted up to \(ArcUSDC(microUnits: ready.estimatedMaxMicroUSD).formattedUSD)).")
+                        }
+                    }
+                } else if case .surplus = ready.way {
+                    if let estimated = Self.estimatedMicroUSDFromUsage(from: completion, pricing: ready.pricing) {
+                        await parts.spendLedger.settle(
+                            reservationID: reservationID,
+                            actualMicroUSD: estimated,
+                            costSource: .estimated)
+                        spendSnapshot = await parts.spendLedger.snapshot()
+                        let usageReceipt = CloudUsageReceipt(
+                            fundingKind: .walletPayment,
+                            costSource: .estimated,
+                            status: .estimated,
+                            computeValueMicroUSD: estimated,
+                            railLabel: "Surplus · Base USDC x402 / Key",
+                            note: "Estimated \(ArcUSDC(microUnits: estimated).formattedUSD) compute value from Surplus token counts.")
+                        note(ready.listed) { entry in
+                            entry.chargedMicroUSD = estimated
+                            entry.spendStatus = .settled
+                            entry.sentReceipt?.usage = usageReceipt
+                            entry.sentReceipt?.spending = CloudSpendingSummary(
+                                method: usageReceipt.spendingSummaryMethod,
+                                detail: "Estimated \(ArcUSDC(microUnits: estimated).formattedUSD) compute usage on Surplus (reserved up to \(ArcUSDC(microUnits: ready.estimatedMaxMicroUSD).formattedUSD)).")
+                        }
+                    } else {
+                        await parts.spendLedger.markAmbiguous(reservationID: reservationID)
+                        spendSnapshot = await parts.spendLedger.snapshot()
+                        let usageReceipt = CloudUsageReceipt.unresolvedSurplus(reason: "provider omitted token counts")
+                        note(ready.listed) { entry in
+                            entry.chargedMicroUSD = ready.estimatedMaxMicroUSD
+                            entry.spendStatus = .ambiguous
+                            entry.sentReceipt?.usage = usageReceipt
+                            entry.sentReceipt?.spending = CloudSpendingSummary(
+                                method: usageReceipt.spendingSummaryMethod,
+                                detail: "Usage unknown — Surplus omitted token counts (conservatively counted up to \(ArcUSDC(microUnits: ready.estimatedMaxMicroUSD).formattedUSD)).")
                         }
                     }
                 } else {

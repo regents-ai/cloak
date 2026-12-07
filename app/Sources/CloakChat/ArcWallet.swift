@@ -85,6 +85,25 @@ public struct CircleCCTPBurnReceipt: Sendable, Equatable, Decodable {
     public let destinationDomain: UInt32
     public let recipient: String
     public let amount: Amount
+    /// `false` if broadcast succeeded and `burnTxHash` was captured, but receipt lookup
+    /// timed out over RPC (safe to journal and poll IRIS v2 directly).
+    public let confirmed: Bool?
+
+    public init(
+        burnTxHash: String,
+        sourceDomain: UInt32,
+        destinationDomain: UInt32,
+        recipient: String,
+        amount: Amount,
+        confirmed: Bool? = true
+    ) {
+        self.burnTxHash = burnTxHash
+        self.sourceDomain = sourceDomain
+        self.destinationDomain = destinationDomain
+        self.recipient = recipient
+        self.amount = amount
+        self.confirmed = confirmed
+    }
 }
 
 /// Circle IRIS v2 attestation polling response for a CCTP V2 burn.
@@ -92,15 +111,24 @@ public struct CircleCCTPAttestation: Sendable, Equatable, Decodable {
     public let status: String
     public let message: String?
     public let attestation: String?
+    /// `true` when `MessageTransmitterV2.usedNonces(nonce)` on the destination chain
+    /// is already non-zero (e.g., completed by a relayer or prior session).
+    public let alreadyMinted: Bool?
 
-    public init(status: String, message: String?, attestation: String?) {
+    public init(status: String, message: String?, attestation: String?, alreadyMinted: Bool? = nil) {
         self.status = status
         self.message = message
         self.attestation = attestation
+        self.alreadyMinted = alreadyMinted
+    }
+
+    public var isAlreadyMinted: Bool {
+        alreadyMinted == true
     }
 
     public var isReady: Bool {
-        guard status.lowercased() == "complete",
+        guard !isAlreadyMinted,
+            status.lowercased() == "complete",
             let message, message.hasPrefix("0x"), message.count > 2,
             let attestation, attestation.hasPrefix("0x"), attestation.count > 2
         else { return false }
@@ -112,6 +140,13 @@ public struct CircleCCTPAttestation: Sendable, Equatable, Decodable {
 public struct CircleCCTPMintReceipt: Sendable, Equatable, Decodable {
     public let mintTxHash: String
     public let destinationDomain: UInt32
+    public let alreadyMinted: Bool?
+
+    public init(mintTxHash: String, destinationDomain: UInt32, alreadyMinted: Bool? = nil) {
+        self.mintTxHash = mintTxHash
+        self.destinationDomain = destinationDomain
+        self.alreadyMinted = alreadyMinted
+    }
 }
 
 /// Result of a Circle `GatewayWallet.deposit(token, value)` transaction.
@@ -444,6 +479,29 @@ public enum ArcClient {
         }
     }
 
+    /// Computes a safe dynamic CCTP V2 `maxFee` from the live IRIS fast-transfer fee
+    /// quote (`fastFeeBps`), guaranteed strictly `< amount.microUnits` so micro-burns
+    /// (`<= $0.10`) never fail validation and large fast burns (`> $1,000`) are never
+    /// under-quoted by a hardcoded `$0.10` cap.
+    public static func recommendedCCTPMaxFee(
+        amount: ArcUSDC,
+        fastFeeBps: UInt64?,
+        fastTransfer: Bool = true
+    ) -> ArcUSDC {
+        guard fastTransfer, amount.microUnits > 1 else {
+            return .zero
+        }
+        // Use at least 2 bps baseline + 2x safety buffer for fee ticks during confirmation,
+        // floored at $0.01 (10,000 micro-USDC) when the burn amount permits, and strictly
+        // clamped below `amount.microUnits`.
+        let effectiveBps = max(fastFeeBps ?? 2, 2)
+        let (scaled, overflow) = amount.microUnits.multipliedReportingOverflow(by: effectiveBps)
+        let quotedFee: UInt64 = overflow ? amount.microUnits - 1 : (scaled + 9_999) / 10_000
+        let buffered = quotedFee.multipliedReportingOverflow(by: 2).overflow ? amount.microUnits - 1 : quotedFee * 2
+        let candidate = max(buffered, 10_000)
+        return ArcUSDC(microUnits: min(candidate, amount.microUnits - 1))
+    }
+
     /// Burns USDC via Circle CCTP V2 (`TokenMessengerV2.depositForBurn`) on `source` domain
     /// (e.g. Arc domain `26` → Base domain `6` to fund Venice AI).
     public static func cctpBurn(
@@ -451,7 +509,8 @@ public enum ArcClient {
         destination: PaymentNetwork = .base,
         recipient: String,
         amount: ArcUSDC,
-        maxFee: ArcUSDC = ArcUSDC(microUnits: 100_000),
+        maxFee: ArcUSDC? = nil,
+        fastFeeBps: UInt64? = nil,
         fastTransfer: Bool = true,
         key: @escaping Remote.Key,
         exchange: Exchange
@@ -465,6 +524,10 @@ public enum ArcClient {
         guard amount.microUnits > 0 else {
             throw RemoteStop(code: .failed, detail: "Bridge amount must be greater than $0.00.")
         }
+        let resolvedMaxFee = maxFee ?? recommendedCCTPMaxFee(amount: amount, fastFeeBps: fastFeeBps, fastTransfer: fastTransfer)
+        guard resolvedMaxFee.microUnits < amount.microUnits else {
+            throw RemoteStop(code: .failed, detail: "CCTP maxFee must be strictly less than burn amount.")
+        }
         return try await run(exchange) {
             [
                 "op": "circle_cctp_burn",
@@ -473,7 +536,7 @@ public enum ArcClient {
                 "destinationDomain": dstDomain,
                 "recipient": recipient.trimmingCharacters(in: .whitespacesAndNewlines),
                 "amount": String(amount.erc20Units),
-                "maxFee": String(maxFee.erc20Units),
+                "maxFee": String(resolvedMaxFee.erc20Units),
                 "minFinalityThreshold": fastTransfer
                     ? CircleContracts.fastTransferFinalityThreshold
                     : CircleContracts.standardFinalityThreshold,

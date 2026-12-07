@@ -567,15 +567,17 @@ public enum CrossRailBridgeClient {
         to depositAddress: String,
         amountMicros: UInt64,
         key: @escaping Remote.Key,
-        exchange: Exchange
+        exchange: @escaping Exchange
     ) async throws(RemoteStop) -> RelayDepositReceipt {
-        try await Remote.run(exchange) {
-            [
-                "op": "relay_tempo_deposit",
-                "key": try Remote.hexKey(key),
-                "to": depositAddress.trimmingCharacters(in: .whitespacesAndNewlines),
-                "amount": String(amountMicros),
-            ]
+        try await TempoGate.shared.run { () async throws(RemoteStop) -> RelayDepositReceipt in
+            try await Remote.run(exchange) {
+                [
+                    "op": "relay_tempo_deposit",
+                    "key": try Remote.hexKey(key),
+                    "to": depositAddress.trimmingCharacters(in: .whitespacesAndNewlines),
+                    "amount": String(amountMicros),
+                ]
+            }
         }
     }
 

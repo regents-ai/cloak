@@ -1,8 +1,13 @@
 import AppKit
+import CloakChat
 import CloakControl
 import os
 import Sparkle
 import SwiftUI
+
+extension Notification.Name {
+    static let cloakSecurityProfileChanged = Notification.Name("sh.regents.cloak.securityProfileChanged")
+}
 
 /// Updates, through Sparkle: its window, its own setting for checking by
 /// itself (`checksAutomatically`; Sparkle keeps it and asks the person on
@@ -47,28 +52,65 @@ final class Updates: NSObject {
     private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "updates")
 
     private let updatesEnabled = !Places.isDev && Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil
+    private var updaterStarted = false
+    private var profileObserver: NSObjectProtocol?
+
+    private var profileAllowsClearnetUpdates: Bool {
+        AppSettings.securityProfile(in: .standard) == .privateCloud
+    }
 
     /// Started once its User-Agent is set, so no check goes out with
     /// Sparkle's own, which names the app and its version. Disabled completely
-    /// in isolated `Cloak Dev.app` builds so they never compete with release updates.
+    /// in isolated `Cloak Dev.app` builds and suppressed from clearnet background
+    /// checks whenever Security Profile is `Local only` or `Anon only`.
     override init() {
         super.init()
         guard updatesEnabled else { return }
         updater.userAgentString = "curl/8.7.1"
+        applySecurityProfile()
+        profileObserver = NotificationCenter.default.addObserver(
+            forName: .cloakSecurityProfileChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.applySecurityProfile()
+            }
+        }
+    }
+
+    private func startUpdaterIfNeeded() {
+        guard updatesEnabled, !updaterStarted else { return }
         do {
             try updater.start()
+            updaterStarted = true
         } catch {
             logger.error("updater could not start: \(String(describing: error), privacy: .public)")
         }
     }
 
+    private func applySecurityProfile() {
+        guard updatesEnabled else { return }
+        if profileAllowsClearnetUpdates {
+            startUpdaterIfNeeded()
+        } else {
+            // Suppress automatic background clearnet appcast checks under Local only / Anon only.
+            updater.automaticallyChecksForUpdates = false
+        }
+    }
+
     /// Whether Sparkle checks by itself, once a day. Off until the person
-    /// answers Sparkle's question or turns it on.
+    /// answers Sparkle's question or turns it on, and locked off under
+    /// `Local only` and `Anon only`.
     var checksAutomatically: Bool {
-        get { updatesEnabled ? updater.automaticallyChecksForUpdates : false }
+        get { (updatesEnabled && profileAllowsClearnetUpdates) ? updater.automaticallyChecksForUpdates : false }
         set {
             guard updatesEnabled else { return }
-            updater.automaticallyChecksForUpdates = newValue
+            let effective = profileAllowsClearnetUpdates ? newValue : false
+            updater.automaticallyChecksForUpdates = effective
+            if effective {
+                startUpdaterIfNeeded()
+            }
         }
     }
 
@@ -85,6 +127,19 @@ final class Updates: NSObject {
             )
             return
         }
+        guard profileAllowsClearnetUpdates else {
+            let profile = AppSettings.securityProfile(in: .standard)
+            statusPresenter.show(
+                title: "Updates Paused in \(profile.title)",
+                message:
+                    "Sparkle update checks connect directly over clearnet HTTPS and are paused while \(profile.title) is active. Switch Security Profile to All modes to check for updates.",
+                notes: nil,
+                changelogURL: Self.changelogURL,
+                onDismiss: {}
+            )
+            return
+        }
+        startUpdaterIfNeeded()
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         updater.checkForUpdates()

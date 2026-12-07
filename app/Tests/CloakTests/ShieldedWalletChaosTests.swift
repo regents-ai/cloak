@@ -30,12 +30,15 @@ struct ShieldedWalletChaosTests {
 
         let passphrase = "correct-horse-battery-staple-chaos"
         let secretKeyHex = "0x11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff"
+        let tempoKeyHex = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let veniceDerived = try #require(WalletRecoveryVault.Entry(kind: .venice, address: "0x0", privateKeyHex: secretKeyHex).keyData.flatMap { WalletRecoveryVault.deriveEVMAddress(privateKey: $0) })
+        let tempoDerived = try #require(WalletRecoveryVault.Entry(kind: .tempo, address: "0x0", privateKeyHex: tempoKeyHex).keyData.flatMap { WalletRecoveryVault.deriveEVMAddress(privateKey: $0) })
         let entries = [
-            WalletRecoveryVault.Entry(kind: .venice, address: Self.mainEOA, privateKeyHex: secretKeyHex),
+            WalletRecoveryVault.Entry(kind: .venice, address: veniceDerived, privateKeyHex: secretKeyHex),
             WalletRecoveryVault.Entry(
                 kind: .tempo,
-                address: Self.ephemeralBoundless,
-                privateKeyHex: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                address: tempoDerived,
+                privateKeyHex: tempoKeyHex
             ),
         ]
         // Use minimum valid KDF rounds (100_000) so the chaos matrix stays fast and deterministic.
@@ -109,10 +112,12 @@ struct ShieldedWalletChaosTests {
     @Test("Vector 1B: .cloakvault AAD downgrade, salt/nonce/ciphertext/tag bit-flips, and wrong passphrase fail closed")
     func vector1VaultBitFlipAndDowngradeMatrixFailsClosed() throws {
         let passphrase = "chaos-vault-passphrase-2026"
+        let keyHex = "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+        let derived = try #require(WalletRecoveryVault.Entry(kind: .venice, address: "0x0", privateKeyHex: keyHex).keyData.flatMap { WalletRecoveryVault.deriveEVMAddress(privateKey: $0) })
         let entry = WalletRecoveryVault.Entry(
             kind: .venice,
-            address: Self.mainEOA,
-            privateKeyHex: "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+            address: derived,
+            privateKeyHex: keyHex
         )
         let sealed = try WalletRecoveryVault.seal(entries: [entry], passphrase: passphrase, rounds: 100_000)
         let envelope = try JSONDecoder().decode(WalletRecoveryVault.Envelope.self, from: sealed)

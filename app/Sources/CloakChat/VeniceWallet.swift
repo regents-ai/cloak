@@ -294,7 +294,16 @@ extension Venice {
     /// a USDC transfer of exactly `amount` to Venice, which Venice settles
     /// on Base when it takes it. An amount below the terms' least stops with
     /// `belowLeast`, unsigned.
-    public func topUp(_ amount: Amount, on terms: VeniceTopUpTerms, by signer: VeniceSigner) async throws(VeniceStop) -> VeniceTopUp {
+    ///
+    /// When `onSigning` is supplied, it runs right after signing and BEFORE
+    /// transmitting the signed authorization over the wire so the caller can
+    /// persist `VeniceTopUpGuard` against a mid-flight crash or force-quit.
+    public func topUp(
+        _ amount: Amount,
+        on terms: VeniceTopUpTerms,
+        by signer: VeniceSigner,
+        onSigning: (@Sendable () async -> Void)? = nil
+    ) async throws(VeniceStop) -> VeniceTopUp {
         guard amount >= terms.least else { throw VeniceStop(.belowLeast, sent: false, "below Venice's least") }
         let now = Int(self.now().timeIntervalSince1970)
         let transfer = VeniceTransfer(
@@ -305,6 +314,9 @@ extension Venice {
             signature = try await signer.typed(VeniceWallet.authorization(transfer, terms: terms))
         } catch {
             throw VeniceStop(.signing, sent: false, "the signer did not sign the payment")
+        }
+        if let onSigning {
+            await onSigning()
         }
         let request = VeniceRequest(
             method: "POST", url: URL(string: Self.base + "x402/top-up")!,

@@ -128,6 +128,7 @@ struct WalletRecoverySheet: View {
         .task {
             await wallet.find()
             await veniceMode.findWallet()
+            await surplusMode?.findWallet()
             await arcMode.findWallet()
         }
         .onChange(of: mode) { _, _ in
@@ -151,13 +152,20 @@ struct WalletRecoverySheet: View {
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(exportableWallets, id: \.kind) { item in
-                    LabeledContent(item.kind.title) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(item.kind.title)
+                                .fontWeight(.medium)
+                            Spacer()
+                            CopyButton("Copy \(item.kind.title) address", side: 20, text: item.address)
+                        }
                         Text(item.address)
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                    .padding(.vertical, 2)
                 }
             }
         }
@@ -228,19 +236,21 @@ struct WalletRecoverySheet: View {
             Section {
                 ForEach(payload.entries) { entry in
                     let status = existingStatus(for: entry)
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
                             Text(entry.kind.title)
                                 .fontWeight(.medium)
-                            Text(entry.address)
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
+                            Spacer()
+                            CopyButton("Copy \(entry.kind.title) address", side: 20, text: entry.address)
+                            StatusPill(status.label, status.tone)
                         }
-                        Spacer()
-                        StatusPill(status.label, status.tone)
+                        Text(entry.address)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                    .padding(.vertical, 2)
                 }
                 HStack {
                     Spacer()
@@ -259,19 +269,28 @@ struct WalletRecoverySheet: View {
     }
 
     private func existingStatus(for entry: WalletRecoveryVault.Entry) -> (label: String, tone: Tone, canImport: Bool) {
-        let currentAddress: String? = switch entry.kind {
-        case .venice: veniceMode.presence.address
-        case .surplus: surplusMode?.presence.address
-        case .tempo: wallet.presence.address
-        case .arc: arcMode.presence.address
+        let presence: WalletPresence? = switch entry.kind {
+        case .venice: veniceMode.presence
+        case .surplus: surplusMode?.presence
+        case .tempo: wallet.presence
+        case .arc: arcMode.presence
         }
-        guard let currentAddress else {
+        guard let presence else {
+            return ("Unavailable", .off, false)
+        }
+        switch presence {
+        case .absent:
             return ("Ready", .ready, true)
+        case .held(let currentAddress):
+            if currentAddress.lowercased() == entry.address.lowercased() {
+                return ("Already here", .off, false)
+            }
+            return ("Different wallet", .attention, false)
+        case .looking, .creating:
+            return ("Checking…", .working, false)
+        case .unreadable:
+            return ("Keychain locked", .attention, false)
         }
-        if currentAddress.lowercased() == entry.address.lowercased() {
-            return ("Already here", .off, false)
-        }
-        return ("Different wallet", .attention, false)
     }
 
     private func exportVault() {

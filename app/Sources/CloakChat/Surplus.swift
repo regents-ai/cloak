@@ -908,15 +908,17 @@ public struct Surplus: Sendable {
             // Step 2: Sign Permit2 `upto` (exact-usage settlement) or EIP-3009 `exact`.
             let epoch = Int(now().timeIntervalSince1970)
             let paymentHeader: String
+            let signedNonce: String
             if terms.scheme == "upto",
                let facilitator = terms.facilitatorAddress,
                let signPermit2 = permit2Typed {
+                let permit2Nonce = SurplusWallet.decimalUint256(from: random(32))
                 let permit2Transfer = SurplusPermit2Transfer(
                     from: signer.address,
                     token: terms.asset,
                     amount: terms.amount,
                     spender: SurplusWallet.uptoPermit2Proxy,
-                    nonce: SurplusWallet.decimalUint256(from: random(32)),
+                    nonce: permit2Nonce,
                     deadline: epoch + terms.maxTimeoutSeconds,
                     to: terms.payTo,
                     facilitator: facilitator,
@@ -933,14 +935,16 @@ public struct Surplus: Sendable {
                     signature: signature,
                     terms: terms
                 )
+                signedNonce = permit2Nonce
             } else {
+                let eip3009Nonce = "0x" + VeniceWallet.hex(random(32))
                 let transfer = VeniceTransfer(
                     from: signer.address,
                     to: terms.payTo,
                     value: terms.amount,
                     validAfter: epoch - 600,
                     validBefore: epoch + terms.maxTimeoutSeconds,
-                    nonce: "0x" + VeniceWallet.hex(random(32))
+                    nonce: eip3009Nonce
                 )
                 let signature: String
                 do {
@@ -949,11 +953,14 @@ public struct Surplus: Sendable {
                     throw SurplusStop(.signing, sent: false, "Base USDC signer refused x402 authorization")
                 }
                 paymentHeader = try SurplusWallet.paymentSignatureHeader(transfer, signature: signature, terms: terms)
+                signedNonce = eip3009Nonce
             }
 
             // Persist the uncertain-payment guard BEFORE sending the signed authorization over the wire.
             if let onSigning {
-                await onSigning(terms)
+                var signedTerms = terms
+                signedTerms.signedNonce = signedNonce
+                await onSigning(signedTerms)
             }
 
             // Step 3: Retry identical request body with PAYMENT-SIGNATURE header.
