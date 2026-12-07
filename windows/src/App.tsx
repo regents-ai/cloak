@@ -645,7 +645,7 @@ function MainShell() {
         <Suspense fallback={null}>
           <FeedbackBugReportModal
             open={bugReportOpen}
-            version="0.8.0"
+            version="0.9.0"
             currentScreenLabel={NAV_ITEMS.find((n) => n.id === section)?.label ?? section}
             onClose={() => setBugReportOpen(false)}
             onAnnounce={announce}

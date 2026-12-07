@@ -116,6 +116,8 @@ const STATIC_RESPONSES: Record<string, unknown> = {
   generate_diagnostic_report: { generatedAt: new Date().toISOString(), hasCrash: false, text: "Regents Cloak v0.8.0 preview diagnostic report (0 secrets)." } satisfies T.DiagnosticReportDto,
   read_license_notices: "See Credits dialog in the desktop app.",
   scrub_clipboard_secrets: { scrubbedCount: 1 },
+  submit_cloak_feedback: { ok: true, id: "fb_preview000000000", riskLevel: "clean", attachmentCount: 0, secretsRedacted: false, message: "Preview mode feedback received." },
+  scrub_feedback_secrets: { scrubbed: "", count: 0 },
 };
 
 export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): TRes {

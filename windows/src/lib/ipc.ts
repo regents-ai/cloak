@@ -239,6 +239,16 @@ export const cloakIpc = {
   checkLatestCrash: (): Promise<T.CrashNoticeDto | null> => rpc("check_latest_crash"),
   generateDiagnosticReport: (): Promise<T.DiagnosticReportDto> => rpc("generate_diagnostic_report"),
   readLicenseNotices: (): Promise<string> => rpc("read_license_notices"),
+  submitCloakFeedback: (input: {
+    kind: "feedback" | "bug_report" | "screenshot";
+    message: string;
+    appVersion: string;
+    activeView?: string | null;
+    images: { name: string; base64Data: string; isCurrentScreen?: boolean }[];
+  }): Promise<{ ok: boolean; id: string; riskLevel: string; attachmentCount: number; secretsRedacted: boolean; message: string }> =>
+    rpc("submit_cloak_feedback", { input }),
+  scrubFeedbackSecrets: (text: string): Promise<{ scrubbed: string; count: number }> =>
+    rpc("scrub_feedback_secrets", { text }),
   acceptWalletTerms: (): Promise<T.AppStateSnapshot> => rpc("accept_wallet_terms"),
   revealWalletPrivateKey: (walletId: string): Promise<T.RevealedPrivateKeyDto | null> => rpc("reveal_wallet_private_key", { walletId }),
   getZkapiWalletStatus: (retry = false): Promise<T.ZkApiWalletStatusDto> => rpc("get_zkapi_wallet_status", { retry }),

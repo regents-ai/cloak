@@ -150,7 +150,7 @@ macro_rules! tauri_async_cmd {
 }
 
 mod agent_tasks; mod attachments; mod chat_history; mod clipboard_guard; pub mod contract;
-mod control; mod cover_traffic; mod diagnostics; mod expiry_care; mod funds; mod guest_tor;
+mod control; mod cover_traffic; mod diagnostics; mod expiry_care; mod feedback; mod funds; mod guest_tor;
 mod library; mod library_agent; mod local_memory; mod login_item; mod media_transcript;
 mod memory; mod near_traces; mod offline_data; mod parity_070; mod phone_companion;
 mod picture_text; mod pins; mod read_aloud; mod recipes; mod regents_account; mod rewording;
@@ -4337,6 +4337,7 @@ pub fn run() {
             offline_data::get_offline_data, offline_data::set_offline_data_level, offline_data::download_offline_data, offline_data::cancel_offline_data, offline_data::remove_offline_data, offline_data::open_offline_data_folder,
             local_memory::read_local_memory, local_memory::save_local_memory, local_memory::import_hermes_memory, local_memory::open_local_memory_folder, local_memory::set_local_context_settings,
             diagnostics::check_latest_crash, diagnostics::generate_diagnostic_report, diagnostics::read_license_notices,
+            feedback::submit_cloak_feedback, feedback::scrub_feedback_secrets,
             funds::accept_wallet_terms, funds::reveal_wallet_private_key, funds::get_zkapi_wallet_status,
             funds::quote_zkapi_deposit, funds::estimate_zkapi_withdrawal_fee, funds::quote_zkapi_withdrawal, funds::quote_zkapi_send_eth, funds::approve_zkapi_quote,
             expiry_care::set_auto_withdraw_before_expiry,
