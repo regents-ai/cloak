@@ -11,6 +11,7 @@ pub mod keys;
 mod network;
 pub mod phase2_views;
 pub mod phase3_swap_ai;
+pub mod pq_frames;
 pub mod privacy_pools;
 pub mod privacy_pools_lifecycle;
 pub mod privacy_pools_tx;
