@@ -30,6 +30,7 @@ use crate::{
     protocol::{ArtifactStatus, Code, Failure, Progress},
     session::Report,
     state::csw2,
+    sync_cache::SyncCacheV2Store,
 };
 
 /// Pinned upstream Kohaku artifact commit (matching `kohaku-railgun` `RemoteArtifactLoader::default`).
@@ -314,11 +315,14 @@ struct RelayConfig {
     token: String,
     subsquid_endpoint: Option<String>,
     poi_endpoint: Option<String>,
+    sync_cache: Option<(Arc<SyncCacheV2Store>, u64)>,
 }
 
 /// In-process loopback HTTP/1.1 server passed to `RailgunBuilder::with_artifact_base_url`
 /// and (on live POI networks) to `SubsquidSyncer` / `PoiProvider`.
 /// - `GET /<pinned-artifact>` serves SHA-256-verified cached artifacts with zero outbound calls.
+/// - `GET /_cloak_relay/<128-bit-token>/sync-cache/<path>` serves locally verified
+///   `sync-cache-v2` snapshot objects re-hashed on every read with zero outbound traffic.
 /// - `POST /_cloak_relay/<128-bit-token>/{subsquid,poi}` forwards Kohaku GraphQL / JSON-RPC
 ///   traffic strictly to pinned upstream endpoints via a fresh `crate::http::build_client(...)`
 ///   (`Resumption::disabled()`, `pool_max_idle_per_host(0)`, `redirect::Policy::none()`,
@@ -328,6 +332,7 @@ pub struct ArtifactServer {
     base_url: String,
     subsquid_relay_url: Option<String>,
     poi_relay_url: Option<String>,
+    sync_cache_relay_url: Option<String>,
     task: JoinHandle<()>,
 }
 
@@ -340,6 +345,15 @@ impl ArtifactServer {
         store: ArtifactStore,
         subsquid_endpoint: Option<String>,
         poi_endpoint: Option<String>,
+    ) -> Result<Self, Failure> {
+        Self::start_with_relay_and_sync_cache(store, subsquid_endpoint, poi_endpoint, None).await
+    }
+
+    pub async fn start_with_relay_and_sync_cache(
+        store: ArtifactStore,
+        subsquid_endpoint: Option<String>,
+        poi_endpoint: Option<String>,
+        sync_cache: Option<(SyncCacheV2Store, u64)>,
     ) -> Result<Self, Failure> {
         let port_hint = std::env::var("CLOAK_WALLET_ARTIFACT_PORT")
             .ok()
@@ -378,11 +392,16 @@ impl ArtifactServer {
         let poi_relay_url = poi_endpoint
             .as_ref()
             .map(|_| format!("{base_url}/_cloak_relay/{token}/poi"));
+        let sync_cache_relay_url = sync_cache
+            .as_ref()
+            .map(|_| format!("{base_url}/_cloak_relay/{token}/sync-cache"));
+        let sync_cache = sync_cache.map(|(s, cid)| (Arc::new(s), cid));
 
         let relay = Arc::new(RelayConfig {
             token,
             subsquid_endpoint,
             poi_endpoint,
+            sync_cache,
         });
         let store = Arc::new(store);
         let task = tokio::spawn(async move {
@@ -401,6 +420,7 @@ impl ArtifactServer {
             base_url,
             subsquid_relay_url,
             poi_relay_url,
+            sync_cache_relay_url,
             task,
         })
     }
@@ -415,6 +435,10 @@ impl ArtifactServer {
 
     pub fn poi_relay_url(&self) -> Option<&str> {
         self.poi_relay_url.as_deref()
+    }
+
+    pub fn sync_cache_relay_url(&self) -> Option<&str> {
+        self.sync_cache_relay_url.as_deref()
     }
 }
 
@@ -539,7 +563,25 @@ async fn handle_connection(
     };
 
     if method == "GET" {
-        let rel_path = raw_path.trim_start_matches('/');
+        let path_only = raw_path.split('?').next().unwrap_or(raw_path);
+        let sync_cache_prefix = format!("/_cloak_relay/{}/sync-cache/", relay.token);
+        if let Some(cache_rel) = path_only.strip_prefix(&sync_cache_prefix) {
+            let Some((ref cache_store, chain_id)) = relay.sync_cache else {
+                return write_response(&mut stream, "404 Not Found", None, b"").await;
+            };
+            return match cache_store.read_verified_by_path(chain_id, cache_rel) {
+                Ok(Some(bytes)) => {
+                    write_response(&mut stream, "200 OK", Some("application/octet-stream"), &bytes)
+                        .await
+                }
+                Ok(None) => write_response(&mut stream, "404 Not Found", None, b"").await,
+                Err(_) => {
+                    write_response(&mut stream, "500 Internal Server Error", None, b"").await
+                }
+            };
+        }
+
+        let rel_path = path_only.trim_start_matches('/');
         if find_pin(rel_path).is_none() {
             // Strictly reject any unpinned or traversal path.
             return write_response(&mut stream, "404 Not Found", None, b"").await;

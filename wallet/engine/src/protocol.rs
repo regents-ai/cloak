@@ -94,6 +94,20 @@ pub enum Op {
     LeanPcsBuildEnvelope,
     #[serde(alias = "lean_pcs_benchmark")]
     LeanPcsBenchmark,
+    // Kohaku-hardening ops: signed sync-cache-v2, atomic ERC-5564 stealth + Tor ENS,
+    // typed constrained intents (blocking raw tail-calls), and BN254 security advisory.
+    #[serde(alias = "sync_cache_status")]
+    SyncCacheStatus,
+    #[serde(alias = "install_sync_cache")]
+    InstallSyncCache,
+    #[serde(alias = "stealth_address")]
+    StealthAddress,
+    #[serde(alias = "resolve_ens")]
+    ResolveEns,
+    #[serde(alias = "prepare_typed_intent")]
+    PrepareTypedIntent,
+    #[serde(alias = "bn254_advisory")]
+    Bn254Advisory,
 }
 
 #[derive(Deserialize)]
@@ -705,6 +719,16 @@ pub struct PrivacyAuditReport {
     pub crypto_posture: Option<crate::lean_pcs::CryptoPostureDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_privacy_inventory: Option<crate::lean_pcs::NetworkPrivacyInventoryDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_cache_installed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_cache_finalized_block: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eip7702_collision_guard_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_tail_calls_blocked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bn254_advisory: Option<crate::typed_intents::Bn254AdvisoryReply>,
 }
 
 /// The value of an `ok` line.
@@ -727,7 +751,7 @@ pub enum Reply {
     PrivateAIFundingExecute(PrivateAIFundingExecuteResponse),
     EphemeralVaults(EphemeralVaultsResponse),
     SweepEphemeral(SweepEphemeralResponse),
-    PrivacyAudit(PrivacyAuditReport),
+    PrivacyAudit(Box<PrivacyAuditReport>),
     HardwareDevices(crate::hardware::HardwareDevicesResponse),
     HardwareDeriveWallet(crate::hardware::HardwareDeriveWalletResponse),
     PrivacyPoolsManifests(crate::privacy_pools_tx::PrivacyPoolsManifestsReply),
@@ -740,6 +764,11 @@ pub enum Reply {
     LeanPcsProveWhirClaim(crate::lean_pcs::LeanPcsWhirResponse),
     LeanPcsBuildEnvelope(crate::lean_pcs::LeanPcsBuildEnvelopeResponse),
     LeanPcsBenchmark(crate::lean_pcs::LeanPcsBenchmarkResponse),
+    SyncCacheStatus(crate::sync_cache::SyncCacheStatusReply),
+    StealthAddress(crate::stealth::StealthAddressReply),
+    ResolvedEns(crate::stealth::ResolvedEnsRecord),
+    TypedIntentDryRun(crate::typed_intents::TypedIntentDryRunV1),
+    Bn254Advisory(crate::typed_intents::Bn254AdvisoryReply),
 }
 
 #[derive(Clone, Serialize)]

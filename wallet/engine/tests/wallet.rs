@@ -33,6 +33,7 @@ fn between(progress: &[(Duration, Value)], from: &str, to: &str) -> f64 {
     (at(to) - at(from)).as_secs_f64()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn bc_quote(
     action: Value,
     url: &str,
@@ -54,6 +55,7 @@ fn bc_quote(
     json!({"op": "quote", "action": action, "broadcast": bc})
 }
 
+#[allow(clippy::too_many_arguments)]
 fn hw_derive_req(
     vendor: &str,
     model: &str,

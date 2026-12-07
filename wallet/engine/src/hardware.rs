@@ -257,7 +257,7 @@ pub fn validate_device_policy(
     firmware_raw: &str,
     app_raw: Option<&str>,
 ) -> Result<(String, String, SemVer, Option<SemVer>), Failure> {
-    if transport_raw.trim().to_ascii_lowercase() != "usb_hid" {
+    if !transport_raw.trim().eq_ignore_ascii_case("usb_hid") {
         return Err(Failure::rejected(
             "Hardware custody requires a direct USB connection. Bluetooth and wireless transports are blocked.",
             "hw transport",

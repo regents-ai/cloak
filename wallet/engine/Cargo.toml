@@ -15,6 +15,7 @@ lean-pcs-experimental = ["cloak-lean-interop/leanpcs-proto", "cloak-lean-interop
 
 [dependencies]
 aes-gcm = "0.10.3"
+aws-lc-rs = "1.18.1"
 cloak-lean-interop = { path = "../lean-interop", default-features = false, features = ["daisugi-profile", "leanvm-native"] }
 alloy = { workspace = true, features = [
     "std",
@@ -36,6 +37,7 @@ ark-ff = "0.6.0"
 async-trait = "0.1.92"
 hex = "0.4.3"
 hmac = "0.12.1"
+k256 = { version = "0.13.4", features = ["arithmetic", "ecdsa"] }
 kohaku-railgun = { workspace = true, features = ["parallel"] }
 kohaku-railgun-poi = { workspace = true }
 kohaku-railgun-sync = { workspace = true }

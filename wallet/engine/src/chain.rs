@@ -191,6 +191,77 @@ impl QuorumRpc {
         C::abi_decode_returns(&agreed)
             .map_err(|_| Failure::new(Code::Network, "The network gave a wrong answer.", "contract call quorum"))
     }
+
+    /// Reads the canonical block hash at `number`, requiring multi-RPC agreement when quorum is active.
+    pub async fn block_hash(&self, number: u64) -> Result<B256, Failure> {
+        if !self.quorum_active() {
+            let block = self
+                .primary()
+                .get_block_by_number(number.into())
+                .await
+                .map_err(|_| Failure::network("eth_getBlockByNumber hash"))?
+                .ok_or_else(|| Failure::network("eth_getBlockByNumber hash"))?;
+            return Ok(block.header.hash);
+        }
+        let mut hashes = Vec::with_capacity(self.providers.len());
+        for p in &self.providers {
+            if let Ok(Some(b)) = p.get_block_by_number(number.into()).await {
+                hashes.push(b.header.hash);
+            }
+        }
+        require_quorum_agreement(&hashes, "eth_getBlockByNumber hash quorum")
+    }
+
+    /// Reads on-chain bytecode at `address`, requiring multi-RPC agreement when quorum is active.
+    pub async fn code_at(&self, address: Address, block: BlockId) -> Result<Bytes, Failure> {
+        if !self.quorum_active() {
+            return self
+                .primary()
+                .get_code_at(address)
+                .block_id(block)
+                .await
+                .map_err(|_| Failure::network("eth_getCode"));
+        }
+        let mut codes = Vec::with_capacity(self.providers.len());
+        for p in &self.providers {
+            if let Ok(code) = p.get_code_at(address).block_id(block).await {
+                codes.push(code);
+            }
+        }
+        require_quorum_agreement(&codes, "eth_getCode quorum")
+    }
+
+    /// Reads a transaction receipt, enforcing agreement on `(status, block_hash, block_number)`
+    /// across >= 2 RPC endpoints when quorum is active.
+    pub async fn transaction_receipt(
+        &self,
+        tx_hash: B256,
+    ) -> Result<Option<alloy::rpc::types::TransactionReceipt>, Failure> {
+        if !self.quorum_active() {
+            return self
+                .primary()
+                .get_transaction_receipt(tx_hash)
+                .await
+                .map_err(|_| Failure::network("eth_getTransactionReceipt"));
+        }
+        let mut receipts = Vec::with_capacity(self.providers.len());
+        let mut keys = Vec::with_capacity(self.providers.len());
+        for p in &self.providers {
+            if let Ok(Some(r)) = p.get_transaction_receipt(tx_hash).await {
+                keys.push((r.status(), r.block_hash, r.block_number));
+                receipts.push(r);
+            }
+        }
+        if receipts.is_empty() {
+            return Ok(None);
+        }
+        let agreed_key = require_quorum_agreement(&keys, "eth_getTransactionReceipt quorum")?;
+        let matched = receipts
+            .into_iter()
+            .find(|r| (r.status(), r.block_hash, r.block_number) == agreed_key)
+            .ok_or_else(|| Failure::network("eth_getTransactionReceipt quorum"))?;
+        Ok(Some(matched))
+    }
 }
 
 fn quorum_within_window(

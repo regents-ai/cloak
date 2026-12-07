@@ -134,7 +134,11 @@ impl Session {
                 let req: SweepEphemeralRequest = parse(line)?;
                 self.wallet()?.sweep_ephemeral(req.address_index, report).await.map(Reply::SweepEphemeral)
             }
-            Op::PrivacyAudit => self.wallet()?.privacy_audit().await.map(Reply::PrivacyAudit),
+            Op::PrivacyAudit => self
+                .wallet()?
+                .privacy_audit()
+                .await
+                .map(|r| Reply::PrivacyAudit(Box::new(r))),
             Op::HardwareDevices => {
                 let req: hardware::HardwareDevicesRequest = parse(line)?;
                 Ok(Reply::HardwareDevices(hardware::hardware_devices(&req)))
@@ -207,6 +211,29 @@ impl Session {
                 let w = self.wallet()?;
                 crate::lean_pcs::handle_benchmark(&w.keys, w.network.chain_id()).map(Reply::LeanPcsBenchmark)
             }
+            Op::SyncCacheStatus => {
+                let w = self.wallet()?;
+                Ok(Reply::SyncCacheStatus(w.sync_cache.status(w.network.chain_id())))
+            }
+            Op::InstallSyncCache => {
+                let req: crate::sync_cache::InstallSyncCacheRequest = parse(line)?;
+                self.wallet()?
+                    .install_sync_cache(&req)
+                    .await
+                    .map(Reply::SyncCacheStatus)
+            }
+            Op::StealthAddress => self.wallet()?.stealth_address().map(Reply::StealthAddress),
+            Op::ResolveEns => {
+                let req: crate::stealth::ResolveEnsRequest = parse(line)?;
+                self.wallet()?.resolve_ens(&req).await.map(Reply::ResolvedEns)
+            }
+            Op::PrepareTypedIntent => {
+                let req: crate::typed_intents::PrepareTypedIntentRequest = parse(line)?;
+                self.wallet()?
+                    .prepare_typed_intent(&req)
+                    .map(Reply::TypedIntentDryRun)
+            }
+            Op::Bn254Advisory => Ok(Reply::Bn254Advisory(crate::typed_intents::bn254_advisory())),
         }
     }
 
@@ -242,6 +269,7 @@ struct WalletMeta {
     lean_pcs_submissions: Vec<LeanPcsSubmissionRecord>,
     pq_key_reservations: BTreeMap<String, u64>,
     recovery_complete: bool,
+    stealth_start_block: Option<u64>,
 }
 
 impl WalletMeta {
@@ -262,6 +290,7 @@ impl WalletMeta {
                     lean_pcs_submissions: s.lean_pcs_submissions,
                     pq_key_reservations: s.pq_key_reservations,
                     recovery_complete: s.recovery_complete,
+                    stealth_start_block: s.stealth_start_block,
                 },
             ),
             None => (
@@ -279,6 +308,7 @@ impl WalletMeta {
                     lean_pcs_submissions: Vec::new(),
                     pq_key_reservations: BTreeMap::new(),
                     recovery_complete: true,
+                    stealth_start_block: None,
                 },
             ),
         }
@@ -299,6 +329,7 @@ impl WalletMeta {
             lean_pcs_submissions: self.lean_pcs_submissions.clone(),
             pq_key_reservations: self.pq_key_reservations.clone(),
             recovery_complete: self.recovery_complete,
+            stealth_start_block: self.stealth_start_block,
         }
     }
 
@@ -313,6 +344,7 @@ impl WalletMeta {
         saved.lean_pcs_submissions = self.lean_pcs_submissions.clone();
         saved.pq_key_reservations = self.pq_key_reservations.clone();
         saved.recovery_complete = self.recovery_complete;
+        saved.stealth_start_block = self.stealth_start_block;
     }
 }
 
@@ -322,6 +354,7 @@ struct Wallet {
     keys: Keys,
     state: StateFile,
     artifacts: ArtifactStore,
+    sync_cache: crate::sync_cache::SyncCacheV2Store,
     _artifact_server: ArtifactServer,
     railgun: Railgun,
     last_snapshot: Option<Snapshot>,
@@ -382,9 +415,17 @@ impl Wallet {
         if let Some(prefix) = instance_prefix {
             crate::state::remove_other_instances(&state_directory, &prefix, &legacy_name, state.path())?;
         }
-        let (checkpoint, snapshot, meta) = WalletMeta::from_saved(state.load()?);
+        let (checkpoint, snapshot, mut meta) = WalletMeta::from_saved(state.load()?);
+        if meta.stealth_start_block.is_none() {
+            let initial = snapshot.as_ref().map_or(0, |s| s.block);
+            meta.stealth_start_block = Some(crate::stealth::clamp_stealth_start_block(
+                network.chain_id(),
+                initial,
+            ));
+        }
 
         let artifacts = ArtifactStore::new(&state_directory, require_prewarmed_artifacts)?;
+        let sync_cache = crate::sync_cache::SyncCacheV2Store::new(&state_directory)?;
         let artifact_status = artifacts.status();
         let (subsquid_ep, poi_ep) = if network.is_test() {
             (None, None)
@@ -392,8 +433,13 @@ impl Wallet {
             let cfg = network.config();
             (Some(cfg.subsquid_endpoint), Some(cfg.poi_endpoint))
         };
-        let artifact_server =
-            ArtifactServer::start_with_relay(artifacts.clone(), subsquid_ep, poi_ep).await?;
+        let artifact_server = ArtifactServer::start_with_relay_and_sync_cache(
+            artifacts.clone(),
+            subsquid_ep,
+            poi_ep,
+            Some((sync_cache.clone(), network.chain_id())),
+        )
+        .await?;
         let rpc = QuorumRpc::new(&rpc_urls)?;
         let railgun = Railgun::open(
             &network,
@@ -422,6 +468,7 @@ impl Wallet {
             keys,
             state,
             artifacts,
+            sync_cache,
             _artifact_server: artifact_server,
             railgun,
             last_snapshot: snapshot,
@@ -654,6 +701,7 @@ impl Wallet {
                         primary_nullifiers.clone(),
                         Some(spec.url.clone()),
                         Some(spec.max_fee_cap.clone()),
+                        None,
                         &proved.proved_operations,
                     )
                     .await?;
@@ -772,7 +820,7 @@ impl Wallet {
                 };
                 report(Progress::Step { step: Step::Confirming });
                 let confirmed = self
-                    .confirm_or_abort(tx_hash, &recovery_key, &proved.proved_operations)
+                    .confirm_or_abort(tx_hash, None, &recovery_key, &proved.proved_operations)
                     .await?;
                 self.finalize_sent(
                     quote,
@@ -797,6 +845,14 @@ impl Wallet {
                 let contract = hex_address(&spec.contract).expect("validated contract");
                 let max_tip = digits::<u128>(&spec.max_coinbase_tip).expect("validated tip");
                 let ephemeral = PrivateKeySigner::random();
+                // Pre-sign EIP-7702 collision guard: verify target delegate has deployed bytecode
+                // and the delegated account has no foreign 0xef0100 delegation or contract bytecode.
+                broadcast::assert_safe_eip7702_delegation_target(
+                    &self.rpc,
+                    ephemeral.address(),
+                    contract,
+                )
+                .await?;
                 let adapt_params =
                     broadcast::compute_7702_adapt_params(max_tip, gas[0].max_fee, ephemeral.address());
                 report(Progress::Step { step: Step::Proving });
@@ -808,7 +864,7 @@ impl Wallet {
                     .input
                     .input()
                     .ok_or_else(|| Failure::internal("7702 calldata"))?;
-                let (_tx_hash, raw_tx) = broadcast::build_signed_eip7702_tx(
+                let (expected_tx_hash, raw_tx) = broadcast::build_signed_eip7702_tx(
                     self.network.chain_id(),
                     contract,
                     calldata,
@@ -827,22 +883,30 @@ impl Wallet {
                         primary_nullifiers,
                         Some(spec.builder_rpc.clone()),
                         Some(spec.max_coinbase_tip.clone()),
+                        Some(format!("{expected_tx_hash:#x}")),
                         &proved.proved_operations,
                     )
                     .await?;
                 report(Progress::Step { step: Step::Sending });
-                let submitted = match broadcast::submit_eip7702_to_builder(spec, &raw_tx).await {
-                    Ok(hash) => hash,
-                    Err(err) => {
-                        if matches!(err.code, Code::Rejected) {
-                            self.abort_recovery_row(&recovery_key, &proved.proved_operations).await;
+                let submitted =
+                    match broadcast::submit_eip7702_to_builder(spec, expected_tx_hash, &raw_tx).await
+                    {
+                        Ok(hash) => hash,
+                        Err(err) => {
+                            if matches!(err.code, Code::Rejected) {
+                                self.abort_recovery_row(&recovery_key, &proved.proved_operations).await;
+                            }
+                            return Err(err);
                         }
-                        return Err(err);
-                    }
-                };
+                    };
                 report(Progress::Step { step: Step::Confirming });
                 let confirmed = self
-                    .confirm_or_abort(submitted, &recovery_key, &proved.proved_operations)
+                    .confirm_or_abort(
+                        submitted,
+                        Some(&spec.builder_rpc),
+                        &recovery_key,
+                        &proved.proved_operations,
+                    )
                     .await?;
                 self.finalize_sent(
                     quote,
@@ -1003,6 +1067,7 @@ impl Wallet {
         nullifiers: Vec<String>,
         broadcaster_url: Option<String>,
         fee_cap: Option<String>,
+        expected_tx_hash: Option<String>,
         ops: &[ProvedOperation],
     ) -> Result<String, Failure> {
         let key = self.state.recovery_row_key(tree, &nullifiers);
@@ -1016,6 +1081,7 @@ impl Wallet {
                 broadcaster_url,
                 fee_cap,
                 created_at_unix: unix_now(),
+                expected_tx_hash,
             },
         );
         if let Err(err) = self.persist_metadata_if_saved() {
@@ -1035,10 +1101,11 @@ impl Wallet {
     async fn confirm_or_abort(
         &mut self,
         tx_hash: B256,
+        secondary_rpc_url: Option<&str>,
         recovery_key: &str,
         ops: &[ProvedOperation],
     ) -> Result<B256, Failure> {
-        match broadcast::confirm_by_hash(self.rpc.primary(), tx_hash).await {
+        match broadcast::confirm_dual_receipt(&self.rpc, secondary_rpc_url, tx_hash).await {
             Ok(hash) => Ok(hash),
             Err(err) => {
                 if matches!(err.code, Code::Reverted) {
@@ -2212,6 +2279,8 @@ impl Wallet {
             }
         }
 
+        let sync_cache_status = self.sync_cache.status(self.network.chain_id());
+
         Ok(PrivacyAuditReport {
             chain_id: self.network.chain_id(),
             audited_at_unix: now_unix,
@@ -2237,7 +2306,127 @@ impl Wallet {
             network_privacy_inventory: Some(
                 crate::lean_pcs::NetworkPrivacyInventoryDto::default_cloak_inventory(),
             ),
+            sync_cache_installed: Some(sync_cache_status.installed),
+            sync_cache_finalized_block: sync_cache_status.finalized_block_number,
+            eip7702_collision_guard_enabled: Some(true),
+            raw_tail_calls_blocked: Some(true),
+            bn254_advisory: Some(crate::typed_intents::bn254_advisory()),
         })
+    }
+
+    async fn install_sync_cache(
+        &self,
+        req: &crate::sync_cache::InstallSyncCacheRequest,
+    ) -> Result<crate::sync_cache::SyncCacheStatusReply, Failure> {
+        let pinned = if self.network.is_test() {
+            match &req.test_pinned_keys {
+                Some(k) => k.decode()?,
+                None => crate::sync_cache::live_pinned_snapshot_keys().ok_or_else(|| {
+                    Failure::rejected(
+                        "No pinned sync-cache release keys are configured for this test chain.",
+                        "sync_cache release_keys_unprovisioned",
+                    )
+                })?,
+            }
+        } else {
+            if req.test_pinned_keys.is_some() {
+                return Err(Failure::rejected(
+                    "Custom sync-cache signing keys are forbidden on live networks.",
+                    "sync_cache live_custom_key_forbidden",
+                ));
+            }
+            crate::sync_cache::live_pinned_snapshot_keys().ok_or_else(|| {
+                Failure::rejected(
+                    "Official Cloak dual-signed sync-cache release keys are not yet provisioned for live networks.",
+                    "sync_cache release_keys_unprovisioned",
+                )
+            })?
+        };
+        let chain_id = self.network.chain_id();
+        let (manifest, finalized_hash) =
+            crate::sync_cache::verify_dual_signed_manifest(&req.bundle, &pinned, chain_id)?;
+        crate::sync_cache::verify_manifest_quorum_anchor(&self.rpc, &manifest, finalized_hash)
+            .await?;
+        for file in &manifest.files {
+            if let Some(hex_body) = req.objects_hex.get(&file.path) {
+                let raw_bytes = hex::decode(hex_body.trim().strip_prefix("0x").unwrap_or(hex_body.trim()))
+                    .map_err(|_| {
+                        Failure::invalid_request(
+                            "Sync-cache object payload must be valid hex.",
+                            "sync_cache object_hex",
+                        )
+                    })?;
+                self.sync_cache.install_object(file, &raw_bytes)?;
+            }
+        }
+        self.sync_cache
+            .activate_verified_manifest(&manifest, &req.bundle.manifest_json)?;
+        Ok(self.sync_cache.status(chain_id))
+    }
+
+    fn stealth_address(&self) -> Result<crate::stealth::StealthAddressReply, Failure> {
+        let chain_id = self.network.chain_id();
+        let stealth_keys = self.keys.stealth_keys()?;
+        let prefix = match chain_id {
+            1 => "eth",
+            42_161 => "arb",
+            137 => "matic",
+            8_453 => "base",
+            11_155_111 => "sep",
+            _ => "dev",
+        };
+        let start_block = self
+            .meta
+            .stealth_start_block
+            .unwrap_or_else(|| crate::stealth::announcer_deploy_block(chain_id));
+        Ok(crate::stealth::StealthAddressReply {
+            schema_version: "cloak-wallet/v1".to_owned(),
+            chain_id,
+            scheme_id: crate::stealth::ERC5564_SCHEME_ID,
+            stealth_meta_address_uri: stealth_keys.meta_address.to_uri(prefix),
+            spending_pubkey_hex: format!("0x{}", hex::encode(stealth_keys.meta_address.spending_pubkey)),
+            viewing_pubkey_hex: format!("0x{}", hex::encode(stealth_keys.meta_address.viewing_pubkey)),
+            stealth_start_block: start_block,
+            announcer_address: crate::stealth::ERC5564_ANNOUNCER_ADDRESS.to_checksum(None),
+            registry_address: crate::stealth::ERC6538_REGISTRY_ADDRESS.to_checksum(None),
+            register_keys_calldata_hex: format!(
+                "0x{}",
+                hex::encode(stealth_keys.register_keys_calldata())
+            ),
+            atomic_announce_enforced: true,
+        })
+    }
+
+    async fn resolve_ens(
+        &self,
+        req: &crate::stealth::ResolveEnsRequest,
+    ) -> Result<crate::stealth::ResolvedEnsRecord, Failure> {
+        let registry_override = match &req.ens_registry_override {
+            Some(raw) if self.network.is_test() => Some(hex_address(raw).ok_or_else(|| {
+                Failure::invalid_request("Invalid ENS registry override address.", "ens registry")
+            })?),
+            Some(_) => {
+                return Err(Failure::rejected(
+                    "ENS registry override is forbidden on live networks.",
+                    "ens live_registry_override_forbidden",
+                ));
+            }
+            None => None,
+        };
+        crate::stealth::resolve_ens_over_tor(&self.rpc, &req.name, registry_override).await
+    }
+
+    fn prepare_typed_intent(
+        &self,
+        req: &crate::typed_intents::PrepareTypedIntentRequest,
+    ) -> Result<crate::typed_intents::TypedIntentDryRunV1, Failure> {
+        let sender = self
+            .keys
+            .public
+            .as_ref()
+            .map(PrivateKeySigner::address)
+            .unwrap_or(Address::ZERO);
+        crate::typed_intents::prepare_typed_intent_dry_run(self.network.chain_id(), sender, req)
     }
 
     fn resolve_token_by_symbol_or_addr(

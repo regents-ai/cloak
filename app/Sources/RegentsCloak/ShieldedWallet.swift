@@ -96,6 +96,9 @@ final class ShieldedWallet {
     private(set) var activitySnapshot: ShieldedActivitySnapshot?
     private(set) var ephemeralVaults: [EphemeralVaultStatus] = []
     private(set) var latestAudit: PrivacyAuditReport?
+    private(set) var stealthAddressInfo: ShieldedStealthAddressInfo?
+    private(set) var syncCacheStatus: ShieldedSyncCacheStatus?
+    private(set) var bn254Advisory: ShieldedBn254Advisory = .standard
     private(set) var custodyMetadata: HardwareCustodyMetadata?
     @ObservationIgnored let phase3Ledger = ConsumedSwapQuoteLedger()
     private(set) var savedAt: Date?
@@ -215,6 +218,7 @@ final class ShieldedWallet {
     }
     private func resetSnapshots() {
         snapshot = nil; poolSnapshot = nil; notesSnapshot = nil; activitySnapshot = nil; ephemeralVaults = []; latestAudit = nil
+        stealthAddressInfo = nil; syncCacheStatus = nil
         custodyMetadata = ShieldedWalletVault.custodyMetadata(); savedAt = nil; artifactStatus = nil; problem = nil
     }
 
@@ -333,6 +337,16 @@ final class ShieldedWallet {
         let res = try await engine().sweepEphemeral(addressIndex: addressIndex); await syncAfterMutation(reloadVaults: true); return res
     }
     func runPrivacyAudit() async throws -> PrivacyAuditReport { let r = try await engine().privacyAudit(); latestAudit = r; return r }
+    func loadHardeningMetadataQuietly() async {
+        guard case .ready(let opened) = phase else { return }
+        if let adv = try? await engine().bn254Advisory() { bn254Advisory = adv }
+        if let sc = try? await engine().syncCacheStatus() { syncCacheStatus = sc }
+        if opened.canSend, let st = try? await engine().stealthAddress() { stealthAddressInfo = st }
+    }
+    func resolveEnsOverTor(name: String) async throws -> ShieldedResolvedEnsRecord {
+        guard online else { throw ShieldedWalletProblem.offline }
+        return try await engine().resolveEns(name: name)
+    }
     func runLeanPcsWhirClaim(numVariables: UInt8 = 15) async throws -> LeanPcsWhirResponse { try await engine().leanPcsProveWhirClaim(numVariables: numVariables) }
     func queryHardwareDevices(accountIndex: UInt32 = 0) async throws -> HardwareDevicesResponse {
         let e = try await ShieldedWalletEngine.start(network: nil, allowArtifactLoopback: false); defer { e.end() }

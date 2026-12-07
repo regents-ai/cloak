@@ -68,7 +68,10 @@ pub struct EnvGuard {
 impl EnvGuard {
     pub fn set(vars: &[(&'static str, Option<&str>)]) -> Self {
         let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut guard = Self { _lock: lock, saved: Vec::new() };
+        let mut guard = Self {
+            _lock: lock,
+            saved: Vec::new(),
+        };
         guard.apply(vars);
         guard
     }
@@ -114,17 +117,25 @@ impl Drop for EnvGuard {
 
 pub fn binary(name: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_BIN_EXE_cloak-wallet")).with_file_name(name);
-    assert!(path.exists(), "build the whole workspace first: {name} is missing");
+    assert!(
+        path.exists(),
+        "build the whole workspace first: {name} is missing"
+    );
     path
 }
 
 pub fn unique_nanos() -> u128 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos())
 }
 
 pub fn temp_dir(prefix: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("{prefix}-{}-{}", std::process::id(), unique_nanos()));
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "{prefix}-{}-{}",
+        std::process::id(),
+        unique_nanos()
+    ));
     fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -132,7 +143,11 @@ pub fn temp_dir(prefix: &str) -> PathBuf {
 pub fn temp_stderr_log(tag: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
     fs::create_dir_all(dir).unwrap();
-    dir.join(format!("ppv2-{tag}-{}-{}.stderr.log", std::process::id(), unique_nanos()))
+    dir.join(format!(
+        "ppv2-{tag}-{}-{}.stderr.log",
+        std::process::id(),
+        unique_nanos()
+    ))
 }
 
 pub fn default_pp_cache_dir(fallback_name: &str) -> PathBuf {
@@ -234,10 +249,20 @@ impl TestChain {
             .spawn()
             .unwrap();
         let mut ready = String::new();
-        BufReader::new(child.stdout.take().unwrap()).read_line(&mut ready).unwrap();
-        assert!(ready.contains("ready"), "the test chain did not start: {ready}");
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert!(
+            ready.contains("ready"),
+            "the test chain did not start: {ready}"
+        );
         let description = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-        Self { input: child.stdin.take(), child, file, description }
+        Self {
+            input: child.stdin.take(),
+            child,
+            file,
+            description,
+        }
     }
 
     pub fn network(&self) -> Value {
@@ -253,7 +278,14 @@ impl TestChain {
     }
 
     pub fn anvil_port(&self) -> u16 {
-        self.description["rpc"].as_str().unwrap().rsplit(':').next().unwrap().parse().unwrap()
+        self.description["rpc"]
+            .as_str()
+            .unwrap()
+            .rsplit(':')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
     }
 
     pub fn aggregator_base(&self) -> String {
@@ -285,7 +317,11 @@ pub struct Chain {
 
 impl Chain {
     pub fn new(test_chain: &TestChain) -> Self {
-        let url = test_chain.description["rpc"].as_str().unwrap().parse().unwrap();
+        let url = test_chain.description["rpc"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
         Self {
             runtime: tokio::runtime::Runtime::new().unwrap(),
             provider: RootProvider::new_http(url).erased(),
@@ -299,18 +335,29 @@ impl Chain {
     }
 
     pub fn eth_balance(&self, owner: Address) -> U256 {
-        self.runtime.block_on(async { self.provider.get_balance(owner).latest().await }).unwrap()
+        self.runtime
+            .block_on(async { self.provider.get_balance(owner).latest().await })
+            .unwrap()
     }
 
     pub fn token_balance(&self, token: Address, owner: Address) -> U256 {
-        let call = TransactionRequest::default().to(token).input(balanceOfCall { owner }.abi_encode().into());
-        let out = self.runtime.block_on(async { self.provider.call(call).block(BlockId::latest()).await }).unwrap();
+        let call = TransactionRequest::default()
+            .to(token)
+            .input(balanceOfCall { owner }.abi_encode().into());
+        let out = self
+            .runtime
+            .block_on(async { self.provider.call(call).block(BlockId::latest()).await })
+            .unwrap();
         balanceOfCall::abi_decode_returns(&out).unwrap()
     }
 
     pub fn latest_block_timestamp(&self) -> u64 {
         self.runtime
-            .block_on(async { self.provider.get_block_by_number(BlockNumberOrTag::Latest).await })
+            .block_on(async {
+                self.provider
+                    .get_block_by_number(BlockNumberOrTag::Latest)
+                    .await
+            })
             .unwrap()
             .unwrap()
             .header
@@ -341,9 +388,12 @@ impl Engine {
 
     fn spawn_inner(envs: &[(&str, &str)], clear_proxy: bool) -> Self {
         let mut cmd = Command::new(binary("cloak-wallet"));
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
         if clear_proxy {
-            cmd.env_remove("HTTPS_PROXY").env_remove("CLOAK_WALLET_NO_PROXY");
+            cmd.env_remove("HTTPS_PROXY")
+                .env_remove("CLOAK_WALLET_NO_PROXY");
         }
         for (k, v) in envs {
             cmd.env(k, v);
@@ -365,7 +415,11 @@ impl Engine {
     pub fn read_next_json(&mut self) -> Option<Value> {
         let mut line = String::new();
         let n = self.output.read_line(&mut line).unwrap();
-        if n == 0 { None } else { Some(serde_json::from_str(&line).unwrap()) }
+        if n == 0 {
+            None
+        } else {
+            Some(serde_json::from_str(&line).unwrap())
+        }
     }
 
     pub fn call(&mut self, request: &Value) -> Answer {
@@ -405,11 +459,16 @@ impl Engine {
     }
 
     pub fn phrase(&mut self) -> String {
-        self.ok(json!({"op": "phrase"}))["phrase"].as_str().unwrap().to_owned()
+        self.ok(json!({"op": "phrase"}))["phrase"]
+            .as_str()
+            .unwrap()
+            .to_owned()
     }
 
     pub fn open(&mut self, secret: Value, network: Value, folder: &str) -> Value {
-        self.ok(json!({"op": "open", "secret": secret, "network": network, "stateDirectory": folder}))
+        self.ok(
+            json!({"op": "open", "secret": secret, "network": network, "stateDirectory": folder}),
+        )
     }
 
     pub fn finish(mut self) {
@@ -467,7 +526,10 @@ pub fn public_usdc(snapshot: &Value) -> U256 {
     amount(&snapshot["public"][1]["amount"])
 }
 
-pub fn quote_and_send(engine: &mut Engine, action: Value) -> (Value, Value, Vec<(Duration, Value)>) {
+pub fn quote_and_send(
+    engine: &mut Engine,
+    action: Value,
+) -> (Value, Value, Vec<(Duration, Value)>) {
     let quote = engine.ok(json!({"op": "quote", "action": action}));
     let (progress, answer) = engine.call(&json!({"op": "send", "quote": quote}));
     let sent = answer.unwrap_or_else(|(c, m)| panic!("send failed: {c}: {m}"));
@@ -493,9 +555,16 @@ pub fn seed_zero_eth_shielded_wallet(
     let usdc = test_chain.usdc().to_checksum(None);
     let mut wallet_a = Engine::start();
     let phrase_a = wallet_a.phrase();
-    wallet_a.open(json!({"phrase": phrase_a}), test_chain.network(), &folder.join(&format!("{tag}-a")));
+    wallet_a.open(
+        json!({"phrase": phrase_a}),
+        test_chain.network(),
+        &folder.join(&format!("{tag}-a")),
+    );
     wallet_a.ok(json!({"op": "faucet"}));
-    quote_and_send(&mut wallet_a, json!({"kind": "deposit", "token": usdc, "amount": "100000000"}));
+    quote_and_send(
+        &mut wallet_a,
+        json!({"kind": "deposit", "token": usdc, "amount": "100000000"}),
+    );
 
     let dir_b = folder.join(&format!("{tag}-b"));
     let mut wallet_b = Engine::start();
@@ -504,7 +573,10 @@ pub fn seed_zero_eth_shielded_wallet(
     let owner_b: Address = opened_b["publicAddress"].as_str().unwrap().parse().unwrap();
     let addr_b = opened_b["privateAddress"].as_str().unwrap().to_owned();
 
-    quote_and_send(&mut wallet_a, json!({"kind": "send", "token": usdc, "amount": amount_usdc, "to": addr_b}));
+    quote_and_send(
+        &mut wallet_a,
+        json!({"kind": "send", "token": usdc, "amount": amount_usdc, "to": addr_b}),
+    );
     wallet_a.finish();
 
     let synced = wallet_b.ok(json!({"op": "sync"}));
@@ -522,7 +594,10 @@ fn parse_content_length(head: &str) -> usize {
         .skip(1)
         .find_map(|line| {
             let (k, v) = line.split_once(':')?;
-            k.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok()).flatten()
+            k.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| v.trim().parse().ok())
+                .flatten()
         })
         .unwrap_or(0)
 }
@@ -561,7 +636,9 @@ pub fn write_http_json(stream: &mut TcpStream, status: &str, body: &str) {
     let _ = stream.write_all(resp.as_bytes());
 }
 
-pub async fn read_http_request_async(stream: &mut tokio::net::TcpStream) -> Option<(String, Vec<u8>)> {
+pub async fn read_http_request_async(
+    stream: &mut tokio::net::TcpStream,
+) -> Option<(String, Vec<u8>)> {
     let mut buf = Vec::with_capacity(8192);
     let mut chunk = [0u8; 8192];
     let header_end = loop {
@@ -676,7 +753,8 @@ pub fn spawn_connect_proxy() -> (u16, Arc<Mutex<Vec<String>>>) {
                     return;
                 };
                 let _ = client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n");
-                let (mut c_read, mut u_write) = (client.try_clone().unwrap(), upstream.try_clone().unwrap());
+                let (mut c_read, mut u_write) =
+                    (client.try_clone().unwrap(), upstream.try_clone().unwrap());
                 let t1 = std::thread::spawn(move || {
                     let _ = std::io::copy(&mut c_read, &mut u_write);
                     let _ = u_write.shutdown(Shutdown::Write);
@@ -693,7 +771,10 @@ pub fn spawn_connect_proxy() -> (u16, Arc<Mutex<Vec<String>>>) {
 pub fn eip712_secret_derivation_hash(purpose: &str, address_hash: B256, salt: B256) -> B256 {
     let mut dom = [0u8; 32 * 5];
     dom[0..32].copy_from_slice(
-        keccak256(b"EIP712Domain(string name,string version,address verifyingContract,bytes32 salt)").as_slice(),
+        keccak256(
+            b"EIP712Domain(string name,string version,address verifyingContract,bytes32 salt)",
+        )
+        .as_slice(),
     );
     dom[32..64].copy_from_slice(keccak256(b"Standardized Secret Derivation").as_slice());
     dom[64..96].copy_from_slice(keccak256(b"1").as_slice());
@@ -701,7 +782,9 @@ pub fn eip712_secret_derivation_hash(purpose: &str, address_hash: B256, salt: B2
     let domain_sep = keccak256(dom);
 
     let mut st = [0u8; 32 * 3];
-    st[0..32].copy_from_slice(keccak256(b"SecretDerivation(string purpose,bytes32 addressHash)").as_slice());
+    st[0..32].copy_from_slice(
+        keccak256(b"SecretDerivation(string purpose,bytes32 addressHash)").as_slice(),
+    );
     st[32..64].copy_from_slice(keccak256(purpose.as_bytes()).as_slice());
     st[64..96].copy_from_slice(address_hash.as_slice());
     let struct_hash = keccak256(st);
@@ -718,7 +801,13 @@ pub fn sign_pp_derivation(signer: &PrivateKeySigner) -> (String, String, String)
     let addr = signer.address().to_checksum(None);
     let address_hash = keccak256(signer.address().as_slice());
     let salt = keccak256(b"TODO-privacy-pools-v2");
-    let sig = signer.sign_hash_sync(&eip712_secret_derivation_hash(PP_PURPOSE, address_hash, salt)).unwrap();
+    let sig = signer
+        .sign_hash_sync(&eip712_secret_derivation_hash(
+            PP_PURPOSE,
+            address_hash,
+            salt,
+        ))
+        .unwrap();
     (
         format!("0x{}", hex::encode(sig.as_bytes())),
         addr,
@@ -732,7 +821,11 @@ pub fn allow_all_pp_roles(policy: &mut BrokerPolicy, url: &str) {
     }
 }
 
-pub fn build_rpc_broker(rpc_url: &str, allow_loopback: bool, timeout_secs: u64) -> PrivacyPoolsBroker {
+pub fn build_rpc_broker(
+    rpc_url: &str,
+    allow_loopback: bool,
+    timeout_secs: u64,
+) -> PrivacyPoolsBroker {
     let mut policy = BrokerPolicy::new(Duration::from_secs(timeout_secs));
     policy.allow_loopback_http_for_tests = allow_loopback;
     policy.allow_url(BrokerRole::PpRpc, rpc_url).unwrap();
@@ -757,7 +850,9 @@ pub async fn broker_rpc_raw(
     method: &str,
     params: Value,
 ) -> Value {
-    let payload = serde_json::to_vec(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})).unwrap();
+    let payload =
+        serde_json::to_vec(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
+            .unwrap();
     let headers = BTreeMap::from([("content-type".to_owned(), "application/json".to_owned())]);
     let resp = broker
         .execute(&BrokerHttpRequest {
@@ -769,7 +864,12 @@ pub async fn broker_rpc_raw(
             body_base64: Some(base64_encode(&payload)),
         })
         .await
-        .unwrap_or_else(|e| panic!("broker RPC {method} ({op_id}) failed: {e:?}, trace={:?}", broker.trace().last()));
+        .unwrap_or_else(|e| {
+            panic!(
+                "broker RPC {method} ({op_id}) failed: {e:?}, trace={:?}",
+                broker.trace().last()
+            )
+        });
     assert_eq!(resp.status, 200, "unexpected HTTP status on {method}");
     let body = base64_decode(&resp.body_base64).expect("base64 decode");
     serde_json::from_slice(&body).expect("json decode")
@@ -783,7 +883,10 @@ pub async fn broker_rpc(
     params: Value,
 ) -> Value {
     let parsed = broker_rpc_raw(broker, rpc_url, op_id, method, params).await;
-    assert!(parsed.get("error").is_none() || parsed["error"].is_null(), "RPC error on {method}: {parsed}");
+    assert!(
+        parsed.get("error").is_none() || parsed["error"].is_null(),
+        "RPC error on {method}: {parsed}"
+    );
     parsed["result"].clone()
 }
 
@@ -813,12 +916,20 @@ pub async fn wait_for_live_receipt(
 
 pub fn parse_u256_hex(hex_str: &str) -> U256 {
     let trimmed = hex_str.trim().trim_start_matches("0x");
-    if trimmed.is_empty() { U256::ZERO } else { U256::from_str_radix(trimmed, 16).unwrap() }
+    if trimmed.is_empty() {
+        U256::ZERO
+    } else {
+        U256::from_str_radix(trimmed, 16).unwrap()
+    }
 }
 
 pub fn parse_u64_hex(hex_str: &str) -> u64 {
     let trimmed = hex_str.trim().trim_start_matches("0x");
-    if trimmed.is_empty() { 0 } else { u64::from_str_radix(trimmed, 16).unwrap() }
+    if trimmed.is_empty() {
+        0
+    } else {
+        u64::from_str_radix(trimmed, 16).unwrap()
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -846,7 +957,10 @@ pub fn sign_eip1559_raw(
     };
     let sig = signer.sign_hash_sync(&tx.signature_hash()).unwrap();
     let raw = TxEnvelope::Eip1559(tx.into_signed(sig)).encoded_2718();
-    (format!("{:#x}", keccak256(&raw)), format!("0x{}", hex::encode(raw)))
+    (
+        format!("{:#x}", keccak256(&raw)),
+        format!("0x{}", hex::encode(raw)),
+    )
 }
 
 pub struct AnvilGuard {
@@ -862,9 +976,23 @@ impl Drop for AnvilGuard {
 }
 
 pub fn curl_rpc(url: &str, method: &str, params: Value) -> Result<Value, String> {
-    let body = serde_json::to_string(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})).unwrap();
+    let body = serde_json::to_string(
+        &json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}),
+    )
+    .unwrap();
     let out = Command::new("curl")
-        .args(["-sS", "--max-time", "30", "--noproxy", "*", "-H", "content-type: application/json", "-d", &body, url])
+        .args([
+            "-sS",
+            "--max-time",
+            "30",
+            "--noproxy",
+            "*",
+            "-H",
+            "content-type: application/json",
+            "-d",
+            &body,
+            url,
+        ])
         .output()
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
@@ -875,18 +1003,37 @@ pub fn curl_rpc(url: &str, method: &str, params: Value) -> Result<Value, String>
 
 pub fn spawn_anvil_fork(fork_url: &str, chain_id: u64) -> AnvilGuard {
     let anvil = find_bin("anvil", Some(".foundry/bin/anvil"));
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let rpc_url = format!("http://127.0.0.1:{port}");
     let child = Command::new(anvil)
-        .args(["--fork-url", fork_url, "--chain-id", &chain_id.to_string(), "--port", &port.to_string(), "--host", "127.0.0.1", "--silent"])
+        .args([
+            "--fork-url",
+            fork_url,
+            "--chain-id",
+            &chain_id.to_string(),
+            "--port",
+            &port.to_string(),
+            "--host",
+            "127.0.0.1",
+            "--silent",
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn anvil fork");
+    let guard = AnvilGuard { child, rpc_url };
     for _ in 0..80 {
-        if curl_rpc(&rpc_url, "eth_chainId", json!([])).ok().and_then(|v| v.get("result").cloned()).is_some() {
-            return AnvilGuard { child, rpc_url };
+        if curl_rpc(&guard.rpc_url, "eth_chainId", json!([]))
+            .ok()
+            .and_then(|v| v.get("result").cloned())
+            .is_some()
+        {
+            return guard;
         }
         std::thread::sleep(Duration::from_millis(250));
     }
@@ -894,14 +1041,26 @@ pub fn spawn_anvil_fork(fork_url: &str, chain_id: u64) -> AnvilGuard {
 }
 
 pub fn fork_max_fee(rpc_url: &str) -> u128 {
-    let block = curl_rpc(rpc_url, "eth_getBlockByNumber", json!(["latest", false])).unwrap()["result"].clone();
-    let base_fee = block.get("baseFeePerGas").and_then(Value::as_str).map(parse_u256_hex).unwrap_or(U256::from(1_000_000_000u64));
-    base_fee.saturating_mul(U256::from(4u64)).saturating_add(U256::from(20_000_000_000u64)).try_into().unwrap()
+    let block =
+        curl_rpc(rpc_url, "eth_getBlockByNumber", json!(["latest", false])).unwrap()["result"]
+            .clone();
+    let base_fee = block
+        .get("baseFeePerGas")
+        .and_then(Value::as_str)
+        .map(parse_u256_hex)
+        .unwrap_or(U256::from(1_000_000_000u64));
+    base_fee
+        .saturating_mul(U256::from(4u64))
+        .saturating_add(U256::from(20_000_000_000u64))
+        .try_into()
+        .unwrap()
 }
 
 pub fn wait_for_mined_receipt(rpc_url: &str, tx_hash: &str) -> Value {
     for _ in 0..30 {
-        let rcpt = curl_rpc(rpc_url, "eth_getTransactionReceipt", json!([tx_hash])).unwrap()["result"].clone();
+        let rcpt =
+            curl_rpc(rpc_url, "eth_getTransactionReceipt", json!([tx_hash])).unwrap()["result"]
+                .clone();
         if !rcpt.is_null() {
             return rcpt;
         }

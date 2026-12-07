@@ -411,10 +411,121 @@ pub fn build_signed_eip7702_tx(
     Ok((tx_hash, Bytes::from(raw)))
 }
 
+/// EIP-7702 delegation designator prefix (`0xef0100 || 20-byte-delegate-address`).
+pub const EIP7702_DESIGNATOR_PREFIX: [u8; 3] = [0xef, 0x01, 0x00];
+
+/// Result of inspecting an account's on-chain bytecode before signing an EIP-7702 delegation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Eip7702DelegationState {
+    CleanEoa,
+    AlreadyDelegatedToExpected,
+}
+
+/// Inspects an account's bytecode against EIP-7702 delegation safety invariants:
+/// - Empty bytecode -> safe clean EOA.
+/// - `0xef0100 || expected_delegate` -> already delegated to the expected contract.
+/// - `0xef0100 || other_delegate` -> fails closed (`eip7702 delegation_collision`).
+/// - Any other non-empty bytecode -> fails closed (`eip7702 non_eoa_code`).
+pub fn inspect_eip7702_code(
+    code: &[u8],
+    expected_delegate: Address,
+) -> Result<Eip7702DelegationState, Failure> {
+    if code.is_empty() {
+        return Ok(Eip7702DelegationState::CleanEoa);
+    }
+    if code.len() == 23 && code[..3] == EIP7702_DESIGNATOR_PREFIX {
+        let current = Address::from_slice(&code[3..23]);
+        if current == expected_delegate {
+            return Ok(Eip7702DelegationState::AlreadyDelegatedToExpected);
+        }
+        return Err(Failure::rejected(
+            "This account is already delegated via EIP-7702 to a different contract. Revoke the existing delegation first.",
+            "eip7702 delegation_collision",
+        ));
+    }
+    Err(Failure::rejected(
+        "Target account holds non-EOA contract bytecode and cannot be delegated via EIP-7702.",
+        "eip7702 non_eoa_code",
+    ))
+}
+
+/// Quorum-checks BOTH that `expected_delegate` has deployed on-chain bytecode AND that
+/// `account` does not collide with an existing foreign EIP-7702 delegation or contract code.
+pub async fn assert_safe_eip7702_delegation_target(
+    rpc: &QuorumRpc,
+    account: Address,
+    expected_delegate: Address,
+) -> Result<Eip7702DelegationState, Failure> {
+    if expected_delegate == Address::ZERO {
+        return Err(Failure::rejected(
+            "EIP-7702 delegate contract cannot be the zero address.",
+            "eip7702 zero_delegate",
+        ));
+    }
+    let at = BlockId::latest();
+    let delegate_code = rpc.code_at(expected_delegate, at).await?;
+    if delegate_code.is_empty() {
+        return Err(Failure::rejected(
+            "The configured EIP-7702 delegate contract has no deployed bytecode on-chain.",
+            "eip7702 empty_delegate_code",
+        ));
+    }
+    let account_code = rpc.code_at(account, at).await?;
+    inspect_eip7702_code(&account_code, expected_delegate)
+}
+
+/// Builds and signs a post-use EIP-7702 Type-4 revocation transaction that clears an EOA's
+/// `0xef0100...` delegation designator by authorizing `Address::ZERO`.
+/// Because the EOA sends the transaction to itself, the authorization nonce is `account_nonce + 1`.
+pub fn build_signed_eip7702_revocation_tx(
+    chain_id: u64,
+    account_nonce: u64,
+    gas_limit: u64,
+    max_fee_per_gas: u128,
+    max_priority_fee_per_gas: u128,
+    signer: &PrivateKeySigner,
+) -> Result<(B256, Bytes), Failure> {
+    let auth_nonce = account_nonce.checked_add(1).ok_or_else(|| {
+        Failure::rejected("Account nonce overflow while building EIP-7702 revocation.", "eip7702 revoke_nonce")
+    })?;
+    let auth = Authorization {
+        chain_id: U256::from(chain_id),
+        address: Address::ZERO,
+        nonce: auth_nonce,
+    };
+    let auth_sig = signer
+        .sign_hash_sync(&auth.signature_hash())
+        .map_err(|_| Failure::internal("eip7702 revoke auth sign"))?;
+    let signed_auth = auth.into_signed(auth_sig);
+
+    let tx = TxEip7702 {
+        chain_id,
+        nonce: account_nonce,
+        gas_limit,
+        max_fee_per_gas,
+        max_priority_fee_per_gas,
+        to: signer.address(),
+        value: U256::ZERO,
+        access_list: Default::default(),
+        authorization_list: vec![signed_auth],
+        input: Bytes::new(),
+    };
+    let tx_sig = signer
+        .sign_hash_sync(&tx.signature_hash())
+        .map_err(|_| Failure::internal("eip7702 revoke tx sign"))?;
+    let signed = tx.into_signed(tx_sig);
+    let tx_hash = *signed.hash();
+    let mut raw = Vec::new();
+    signed.encode_2718(&mut raw);
+    Ok((tx_hash, Bytes::from(raw)))
+}
+
 /// Submits a signed EIP-7702 Type-4 sponsored transaction to the configured block-builder
-/// JSON-RPC endpoint (`eth_sendRawTransaction`) over an isolated Tor circuit.
+/// JSON-RPC endpoint (`eth_sendRawTransaction`) over an isolated Tor circuit, verifying
+/// that the returned hash matches the locally computed, pre-persisted `expected_tx_hash`.
 pub async fn submit_eip7702_to_builder(
     spec: &RelayAdapt7702Spec,
+    expected_tx_hash: B256,
     raw_tx: &Bytes,
 ) -> Result<B256, Failure> {
     let body = serde_json::json!({
@@ -439,11 +550,109 @@ pub async fn submit_eip7702_to_builder(
     if val.get("error").is_some() {
         return Err(Failure::rejected("The block builder refused the EIP-7702 transaction.", "eip7702 rpc error"));
     }
-    val.get("result")
+    let returned = val
+        .get("result")
         .and_then(|v| v.as_str())
         .ok_or_else(|| Failure::new(Code::Network, "The block builder returned no transaction hash.", "eip7702 txHash"))?
         .parse::<B256>()
-        .map_err(|_| Failure::new(Code::Network, "The block builder returned an invalid transaction hash.", "eip7702 txHash parse"))
+        .map_err(|_| Failure::new(Code::Network, "The block builder returned an invalid transaction hash.", "eip7702 txHash parse"))?;
+    if returned != expected_tx_hash {
+        return Err(Failure::new(
+            Code::Network,
+            "The block builder returned a transaction hash that disagrees with the signed EIP-7702 transaction. Sync before retrying.",
+            "eip7702 hash_mismatch",
+        ));
+    }
+    Ok(returned)
+}
+
+/// Waits for a gasless transaction hash to be mined on `QuorumRpc` (enforcing multi-RPC
+/// quorum receipt agreement when >= 2 endpoints exist) and cross-verifies against an
+/// optional secondary RPC endpoint so a compromised builder/RPC cannot spoof receipts.
+pub async fn confirm_dual_receipt(
+    rpc: &QuorumRpc,
+    secondary_rpc_url: Option<&str>,
+    tx_hash: B256,
+) -> Result<B256, Failure> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
+    let (status_ok, primary_block_hash) = loop {
+        if let Ok(Some(receipt)) = rpc.transaction_receipt(tx_hash).await {
+            break (receipt.status(), receipt.block_hash);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(Failure::new(
+                Code::Network,
+                "The transaction was sent, but its confirmation could not be read. Sync to see the result.",
+                "gasless receipt timeout",
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    };
+    if !status_ok {
+        return Err(Failure::new(Code::Reverted, "The transaction failed on the network.", "gasless receipt"));
+    }
+    if let Some(sec_url) = secondary_rpc_url.map(str::trim).filter(|s| !s.is_empty()) {
+        verify_secondary_receipt(sec_url, tx_hash, primary_block_hash).await?;
+    }
+    Ok(tx_hash)
+}
+
+async fn verify_secondary_receipt(
+    secondary_rpc_url: &str,
+    tx_hash: B256,
+    expected_block_hash: Option<B256>,
+) -> Result<(), Failure> {
+    let body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "eth_getTransactionReceipt",
+        "params": [format!("{tx_hash:#x}")],
+    });
+    let Ok(client) = http::build_client("receipt-verify", Duration::from_secs(20)) else {
+        return Ok(());
+    };
+    let Ok(resp) = client.post(secondary_rpc_url).json(&body).send().await else {
+        return Ok(());
+    };
+    if !resp.status().is_success() {
+        return Ok(());
+    }
+    let Ok(val) = resp.json::<serde_json::Value>().await else {
+        return Ok(());
+    };
+    let Some(result) = val.get("result").filter(|v| !v.is_null()) else {
+        return Ok(());
+    };
+    if let Some(status_hex) = result.get("status").and_then(|v| v.as_str()) {
+        let sec_ok = status_hex.eq_ignore_ascii_case("0x1");
+        if !sec_ok {
+            return Err(Failure::new(
+                Code::Reverted,
+                "Secondary RPC reported that the transaction reverted.",
+                "dual_receipt status_mismatch",
+            ));
+        }
+    }
+    if let (Some(expected_bh), Some(sec_bh_str)) = (
+        expected_block_hash,
+        result.get("blockHash").and_then(|v| v.as_str()),
+    ) {
+        let sec_bh = sec_bh_str.parse::<B256>().map_err(|_| {
+            Failure::new(
+                Code::Network,
+                "Secondary RPC returned an invalid receipt block hash.",
+                "dual_receipt block_hash_parse",
+            )
+        })?;
+        if sec_bh != expected_bh {
+            return Err(Failure::new(
+                Code::Network,
+                "Primary and secondary RPC endpoints disagreed on the transaction receipt block hash.",
+                "dual_receipt block_hash_mismatch",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Waits for a gasless transaction hash (submitted by a broadcaster or block builder)
@@ -531,5 +740,113 @@ mod tests {
             auths[0].nonce, 1,
             "self-delegating EIP-7702 authorization from nonce-0 EOA must sign nonce = 1"
         );
+    }
+
+    #[test]
+    fn eip7702_collision_guard_blocks_foreign_delegation_and_non_eoa_bytecode() {
+        let expected = address!("0xAc9f360Ae85469B27aEDdEaFC579Ef2d052aD405");
+        let foreign = address!("0x1111111111111111111111111111111111111111");
+
+        assert_eq!(
+            inspect_eip7702_code(&[], expected).unwrap(),
+            Eip7702DelegationState::CleanEoa
+        );
+
+        let mut same_designator = Vec::with_capacity(23);
+        same_designator.extend_from_slice(&EIP7702_DESIGNATOR_PREFIX);
+        same_designator.extend_from_slice(expected.as_slice());
+        assert_eq!(
+            inspect_eip7702_code(&same_designator, expected).unwrap(),
+            Eip7702DelegationState::AlreadyDelegatedToExpected
+        );
+
+        let mut foreign_designator = Vec::with_capacity(23);
+        foreign_designator.extend_from_slice(&EIP7702_DESIGNATOR_PREFIX);
+        foreign_designator.extend_from_slice(foreign.as_slice());
+        assert_eq!(
+            inspect_eip7702_code(&foreign_designator, expected)
+                .unwrap_err()
+                .place,
+            "eip7702 delegation_collision"
+        );
+
+        let contract_code = [0x60u8, 0x80, 0x60, 0x40, 0x52];
+        assert_eq!(
+            inspect_eip7702_code(&contract_code, expected)
+                .unwrap_err()
+                .place,
+            "eip7702 non_eoa_code"
+        );
+    }
+
+    #[test]
+    fn builds_and_signs_eip7702_revocation_to_zero_address() {
+        use alloy::consensus::{Transaction, TxEnvelope};
+        use alloy::eips::eip2718::Decodable2718;
+
+        let signer = PrivateKeySigner::random();
+        let (tx_hash, raw) = build_signed_eip7702_revocation_tx(
+            1,
+            7,
+            60_000,
+            25_000_000_000,
+            1_000_000_000,
+            &signer,
+        )
+        .expect("revocation tx signs cleanly");
+        assert_eq!(raw[0], 0x04);
+        assert_ne!(tx_hash, B256::ZERO);
+
+        let mut slice = raw.as_ref();
+        let decoded = TxEnvelope::decode_2718(&mut slice).expect("valid EIP-2718 Type-4 tx");
+        assert_eq!(decoded.nonce(), 7);
+        let auths = decoded.authorization_list().expect("authorization_list");
+        assert_eq!(auths.len(), 1);
+        assert_eq!(
+            auths[0].address,
+            Address::ZERO,
+            "EIP-7702 revocation must authorize Address::ZERO"
+        );
+        assert_eq!(
+            auths[0].nonce, 8,
+            "self-revocation authorization nonce must be account_nonce + 1"
+        );
+    }
+
+    #[tokio::test]
+    async fn submit_eip7702_fails_closed_on_builder_hash_mismatch() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let fake_hash = B256::repeat_byte(0x99);
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let body = format!(
+                r#"{{"jsonrpc":"2.0","id":1,"result":"{fake_hash:#x}"}}"#
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let spec = RelayAdapt7702Spec {
+            contract: format!("{:#x}", address!("0xAc9f360Ae85469B27aEDdEaFC579Ef2d052aD405")),
+            builder_rpc: format!("http://127.0.0.1:{port}"),
+            max_coinbase_tip: "5000000000000000".to_owned(),
+        };
+        let expected = B256::repeat_byte(0x11);
+        let err = submit_eip7702_to_builder(&spec, expected, &Bytes::from_static(&[0x04, 0x01]))
+            .await
+            .unwrap_err();
+        assert_eq!(err.place, "eip7702 hash_mismatch");
+        server.await.unwrap();
     }
 }

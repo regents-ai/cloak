@@ -3,7 +3,7 @@
 mod action;
 pub mod artifacts;
 pub mod broadcast;
-mod chain;
+pub mod chain;
 pub mod chains;
 pub mod frames_account;
 pub mod hardware;
@@ -24,3 +24,6 @@ pub mod protocol;
 pub mod real_rails;
 pub mod session;
 mod state;
+pub mod stealth;
+pub mod sync_cache;
+pub mod typed_intents;

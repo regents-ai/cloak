@@ -112,6 +112,15 @@ final class ShieldedWalletEngine {
     func leanPcsProveWhirClaim(numVariables: UInt8 = 15, syntheticSeedTag: UInt64 = 42) async throws -> LeanPcsWhirResponse {
         try decodeRPC(await request("leanPcsProveWhirClaim", [("numVariables", try ShieldedWalletJSON.value(numVariables)), ("syntheticSeedTag", try ShieldedWalletJSON.value(syntheticSeedTag)), ("witnessClassification", try ShieldedWalletJSON.value("synthetic_test_fixture"))]), LeanPcsWhirResponse.decodeRPC)
     }
+    func bn254Advisory() async throws -> ShieldedBn254Advisory { try decodeRPC(await request("bn254Advisory"), ShieldedBn254Advisory.decodeRPC) }
+    func syncCacheStatus() async throws -> ShieldedSyncCacheStatus { try decodeRPC(await request("syncCacheStatus"), ShieldedSyncCacheStatus.decodeRPC) }
+    func stealthAddress() async throws -> ShieldedStealthAddressInfo { try decodeRPC(await request("stealthAddress"), ShieldedStealthAddressInfo.decodeRPC) }
+    func resolveEns(name: String) async throws -> ShieldedResolvedEnsRecord {
+        try decodeRPC(await request("resolveEns", [("name", try ShieldedWalletJSON.value(name))]), ShieldedResolvedEnsRecord.decodeRPC)
+    }
+    func prepareTypedIntent(payload: Data) async throws -> ShieldedTypedIntentDryRun {
+        try decodeRPC(await request("prepareTypedIntent", merging: payload), ShieldedTypedIntentDryRun.decodeRPC)
+    }
 
     private func request(_ op: String, _ fields: [(key: String, value: Data)] = [], progress: @escaping (Data) throws -> Void = { _ in }) async throws -> Data {
         guard isRunning else { throw stoppedWith }

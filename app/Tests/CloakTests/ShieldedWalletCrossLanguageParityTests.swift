@@ -162,6 +162,9 @@ struct ShieldedWalletCrossLanguageParityTests {
             #"{"op":"activityHistory"}"#,
             #"{"op":"ephemeralVaults"}"#,
             #"{"op":"privacyAudit"}"#,
+            #"{"op":"bn254Advisory"}"#,
+            #"{"op":"syncCacheStatus"}"#,
+            #"{"op":"stealthAddress"}"#,
         ]
         for line in session2Lines {
             try in2.fileHandleForWriting.write(contentsOf: Data((line + "\n").utf8))
@@ -173,7 +176,7 @@ struct ShieldedWalletCrossLanguageParityTests {
         let out2Lines = String(decoding: out2.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             .split(separator: "\n")
             .map(String.init)
-        #expect(out2Lines.count == 5)
+        #expect(out2Lines.count == 8)
 
         let notes = try ShieldedNotesSnapshot.decodeRPC(extractOkPayload(from: out2Lines[1]))
         #expect(notes.chainId == 1)
@@ -189,10 +192,147 @@ struct ShieldedWalletCrossLanguageParityTests {
         #expect(audit.ephemeralReuseCount == 0)
         #expect(audit.mainEoaCollisionCount == 0)
         #expect(audit.artifactsTotalPinned == 33)
+        #expect(audit.eip7702CollisionGuardEnabled == true)
+        #expect(audit.rawTailCallsBlocked == true)
+        #expect(audit.bn254Advisory?.advisoryDate == "2026-12-06")
+
+        let advisory = try ShieldedBn254Advisory.decodeRPC(extractOkPayload(from: out2Lines[5]))
+        #expect(advisory.schemaVersion == "cloak-wallet/v1")
+        #expect(advisory.affectedProtocols.count == 2)
+
+        let syncCache = try ShieldedSyncCacheStatus.decodeRPC(extractOkPayload(from: out2Lines[6]))
+        #expect(syncCache.dualSignatureRequired == true)
+        #expect(syncCache.quorumAnchorRequired == true)
+        #expect(syncCache.installed == false)
+
+        let stealth = try ShieldedStealthAddressInfo.decodeRPC(extractOkPayload(from: out2Lines[7]))
+        #expect(stealth.stealthMetaAddressUri.hasPrefix("st:eth:0x"))
+        #expect(stealth.atomicAnnounceEnforced == true)
+        #expect(stealth.stealthStartBlock >= 19_856_000)
+
+        // 4. Third session: test prepareTypedIntent atomic stealth dry-run + raw --tail-calls refusal!
+        let proc3 = Process()
+        proc3.executableURL = binary
+        let in3 = Pipe()
+        let out3 = Pipe()
+        proc3.standardInput = in3
+        proc3.standardOutput = out3
+        proc3.standardError = FileHandle.nullDevice
+        try proc3.run()
+
+        let atomicIntentLine = String(
+            decoding: try JSONSerialization.data(withJSONObject: [
+                "op": "prepareTypedIntent",
+                "intent": [
+                    "kind": "atomicStealthSend",
+                    "stealthMetaAddressUri": stealth.stealthMetaAddressUri,
+                    "amountRaw": "1000000000000000",
+                ],
+                "maxEthValueWei": "2000000000000000",
+                "dryRun": true,
+                "revokeDelegationAfterUse": true,
+            ]),
+            as: UTF8.self
+        )
+        let rawTailBlockedLine = String(
+            decoding: try JSONSerialization.data(withJSONObject: [
+                "op": "prepareTypedIntent",
+                "intent": [
+                    "kind": "nativeEthTransfer",
+                    "to": "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
+                    "amountWei": "1000",
+                ],
+                "rawTailCalls": ["0xdeadbeef"],
+            ]),
+            as: UTF8.self
+        )
+        for line in [openLine, atomicIntentLine, rawTailBlockedLine] {
+            try in3.fileHandleForWriting.write(contentsOf: Data((line + "\n").utf8))
+        }
+        try in3.fileHandleForWriting.close()
+        proc3.waitUntilExit()
+        #expect(proc3.terminationStatus == 0)
+
+        let out3Lines = String(decoding: out3.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .split(separator: "\n")
+            .map(String.init)
+        #expect(out3Lines.count == 3)
+
+        let dryRun = try ShieldedTypedIntentDryRun.decodeRPC(extractOkPayload(from: out3Lines[1]))
+        #expect(dryRun.schemaVersion == "cloak-wallet/v1")
+        #expect(dryRun.dryRun == true)
+        #expect(dryRun.broadcast == false)
+        #expect(dryRun.atomicBatch == true)
+        #expect(dryRun.rawTailCallsBlocked == true)
+        #expect(dryRun.revokeDelegationAfterUse == true)
+        #expect(dryRun.calls.count == 2)
+
+        let blockedObj = try #require(
+            try JSONSerialization.jsonObject(with: Data(out3Lines[2].utf8)) as? [String: Any]
+        )
+        let blockedErr = try #require(blockedObj["error"] as? [String: Any])
+        #expect((blockedErr["code"] as? String) == "rejected")
 
         let summary = audit.redactedProofSummary(torStatus: "Tor Isolated", securityProfileTitle: "Anon only")
         #expect(summary.contains("CSW2 AEAD"))
+        #expect(summary.contains("EIP7702Guard=true"))
+        #expect(summary.contains("RawTailCallsBlocked=true"))
         #expect(!summary.contains(phraseReply.phrase))
+    }
+
+    @Test("Decodes Kohaku-hardening models in both camelCase and snake_case")
+    func decodesKohakuHardeningModels() throws {
+        let advSnake = """
+        {
+          "schema_version": "cloak-wallet/v1",
+          "advisory_date": "2026-12-06",
+          "affected_protocols": ["RAILGUN v2 (Groth16 BN254)", "Privacy Pools v2 (Groth16 BN254)"],
+          "title": "BN254 cryptography advisory",
+          "summary": "Balanced summary.",
+          "guidance": "Keep balances modest.",
+          "migration_status": "PQ migration active.",
+          "reference_url": "https://blog.ethereum.org/2026/12/06/bn254-security-warning"
+        }
+        """
+        let adv = try ShieldedBn254Advisory.decodeRPC(Data(advSnake.utf8))
+        #expect(adv.advisoryDate == "2026-12-06")
+        #expect(adv.affectedProtocols.count == 2)
+
+        let syncSnake = """
+        {
+          "schema_version": "cloak-wallet/v1",
+          "installed": true,
+          "chain_id": 1,
+          "release": "2026-12-07-mainnet",
+          "finalized_block_number": 26559011,
+          "finalized_block_hash": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "verified_file_count": 4,
+          "total_file_count": 4,
+          "dual_signature_required": true,
+          "quorum_anchor_required": true
+        }
+        """
+        let sync = try ShieldedSyncCacheStatus.decodeRPC(Data(syncSnake.utf8))
+        #expect(sync.installed == true)
+        #expect(sync.finalizedBlockNumber == 26_559_011)
+        #expect(sync.dualSignatureRequired == true)
+        #expect(sync.quorumAnchorRequired == true)
+
+        let ensCamel = """
+        {
+          "schemaVersion": "cloak-wallet/v1",
+          "name": "vitalik.eth",
+          "namehash": "0xee6c4522aab0003e8d14cd40a6af439055fd2577951148c14b6cea9a53475835",
+          "resolver": "0x231b0Ee14048e9dCcD1d247744d114a4EB5E8E63",
+          "address": "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+          "stealthMetaAddress": null,
+          "routedViaIsolatedTor": true,
+          "ccipUsed": false
+        }
+        """
+        let ens = try ShieldedResolvedEnsRecord.decodeRPC(Data(ensCamel.utf8))
+        #expect(ens.routedViaIsolatedTor == true)
+        #expect(ens.name == "vitalik.eth")
     }
 
     private func extractOkPayload(from jsonLine: String) throws -> Data {

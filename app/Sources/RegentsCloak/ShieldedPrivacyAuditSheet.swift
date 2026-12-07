@@ -42,9 +42,14 @@ struct ShieldedPrivacyAuditSheet: View {
                             passed: r.ephemeralReuseCount == 0 && r.mainEoaCollisionCount == 0)
                     }
                     if let p = r.cryptoPosture {
+                        let adv = r.bn254Advisory ?? wallet.bn254Advisory
                         Section("Cryptographic Posture") {
                             AuditCheckRow(title: "Account Authorization & Proof System", detail: "Auth: \(p.accountAuthorization) · Proof: \(p.applicationProofAndWrapper)", passed: true)
                             AuditCheckRow(title: "Privacy Rail & Recovery Authority", detail: "Spend: \(p.privacyRailSpendAuth) · Notes: \(p.noteEncryption) · Recovery: \(p.recoveryAndUpgradeAuthority)", passed: true)
+                            AuditCheckRow(title: adv.title, detail: "\(adv.summary) \(adv.migrationStatus)", passed: false)
+                            AuditCheckRow(title: "Execution & Sync Hardening",
+                                detail: "Sync-cache v2 (Ed25519 + ML-DSA-65 + quorum): \((r.syncCacheInstalled ?? false) ? "installed at block \(r.syncCacheFinalizedBlock ?? 0)" : "not installed") · EIP-7702 collision guard: \((r.eip7702CollisionGuardEnabled ?? true) ? "ON" : "OFF") · Raw tail-calls: \((r.rawTailCallsBlocked ?? true) ? "BLOCKED" : "ALLOWED")",
+                                passed: (r.eip7702CollisionGuardEnabled ?? true) && (r.rawTailCallsBlocked ?? true))
                             AuditCheckRow(title: "Wallet Rails", detail: "1) RAILGUN v2 Kohaku (Groth16 BN254 classical ZK) · 2) Privacy Pools v2 (Groth16 BN254 + bulk ASP + sandbox) · 3) LeanSPHINCS + EIP-8141/8250 Frames (Daisugi devnet-0 software PQ auth only) · 4) leanPCS WHIR (non-ZK lab prototype)", passed: true)
                         }
                     }

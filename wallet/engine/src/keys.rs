@@ -57,6 +57,31 @@ impl Keys {
         let child = Zeroizing::new(mac.finalize().into_bytes());
         PrivateKeySigner::from_slice(&child).ok()
     }
+
+    /// Derives deterministic, domain-separated ERC-5564 Scheme 1 secp256k1 stealth spending
+    /// and viewing keys (zeroized on drop). Refuses view-only wallets.
+    pub fn stealth_keys(&self) -> Result<crate::stealth::StealthKeySet, crate::protocol::Failure> {
+        let root = self.ephemeral_root.as_ref().ok_or_else(|| {
+            crate::protocol::Failure::new(
+                crate::protocol::Code::ViewOnly,
+                "Stealth key derivation requires a spending recovery phrase.",
+                "stealth view_only",
+            )
+        })?;
+        let mut spend_mac = <Hmac<Sha256> as Mac>::new_from_slice(root.as_slice())
+            .expect("HMAC-SHA256 accepts 32-byte key");
+        spend_mac.update(b"cloak-erc5564-scheme1:spending:v1");
+        let mut spend_raw = Zeroizing::new([0u8; 32]);
+        spend_raw.copy_from_slice(&spend_mac.finalize().into_bytes());
+
+        let mut view_mac = <Hmac<Sha256> as Mac>::new_from_slice(root.as_slice())
+            .expect("HMAC-SHA256 accepts 32-byte key");
+        view_mac.update(b"cloak-erc5564-scheme1:viewing:v1");
+        let mut view_raw = Zeroizing::new([0u8; 32]);
+        view_raw.copy_from_slice(&view_mac.finalize().into_bytes());
+
+        crate::stealth::StealthKeySet::from_raw_keys(spend_raw, view_raw)
+    }
 }
 
 /// Why a secret was refused.

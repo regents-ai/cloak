@@ -200,6 +200,10 @@ pub struct RecoveryRow {
     pub broadcaster_url: Option<String>,
     pub fee_cap: Option<String>,
     pub created_at_unix: u64,
+    /// Pre-computed canonical tx hash persisted BEFORE network submission so crash recovery
+    /// and builder hash-mismatch checks can verify on-chain state deterministically.
+    #[serde(default)]
+    pub expected_tx_hash: Option<String>,
 }
 
 /// Persisted record of a single-use Private AI funding ephemeral HD address so
@@ -269,6 +273,9 @@ pub struct Saved {
     pub pq_key_reservations: BTreeMap<String, u64>,
     #[serde(default = "default_true")]
     pub recovery_complete: bool,
+    /// Encrypted ERC-5564 stealth scan start block (stored inside CSW2, never as a plaintext dotfile).
+    #[serde(default)]
+    pub stealth_start_block: Option<u64>,
 }
 
 pub struct StateFile {

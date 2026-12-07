@@ -381,6 +381,74 @@ public struct LeanPcsWhirResponse: ShieldedRPCModel, Hashable, Sendable {
     public let streamElements, merkleBatchCount: Int; public let verifiedByUpstreamWhir: Bool; public let peakRssBytes: UInt64; public let warning: String
 }
 
+public struct ShieldedBn254Advisory: ShieldedRPCModel, Hashable, Sendable {
+    public let schemaVersion, advisoryDate, title, summary, guidance, migrationStatus, referenceUrl: String
+    public let affectedProtocols: [String]
+
+    public init(
+        schemaVersion: String = "cloak-wallet/v1",
+        advisoryDate: String,
+        affectedProtocols: [String],
+        title: String,
+        summary: String,
+        guidance: String,
+        migrationStatus: String,
+        referenceUrl: String
+    ) {
+        self.schemaVersion = schemaVersion; self.advisoryDate = advisoryDate; self.affectedProtocols = affectedProtocols
+        self.title = title; self.summary = summary; self.guidance = guidance
+        self.migrationStatus = migrationStatus; self.referenceUrl = referenceUrl
+    }
+
+    public static let standard = Self(
+        advisoryDate: "2026-12-06",
+        affectedProtocols: ["RAILGUN v2 (Groth16 BN254)", "Privacy Pools v2 (Groth16 BN254)"],
+        title: "BN254 cryptography advisory",
+        summary: "On Dec 6, 2026, Ethereum Foundation researchers warned that the BN254 curve used by RAILGUN and Privacy Pools has lower-than-intended classical security. RAILGUN maintainers consider the protocol usable and Privacy Pools notes modest deposits remain low-risk with no known exploit.",
+        guidance: "Keep shielded balances modest while non-BN254 and post-quantum proving matures. Standard ETH/ERC-20, Base x402, and Tempo MPP rails are unaffected.",
+        migrationStatus: "LeanSPHINCS + EIP-8141 Frames and leanPCS/WHIR prototypes active on main; non-BN254 pool migration prioritized.",
+        referenceUrl: "https://blog.ethereum.org/2026/12/06/bn254-security-warning"
+    )
+}
+
+public struct ShieldedSyncCacheStatus: ShieldedRPCModel, Hashable, Sendable {
+    public let schemaVersion: String
+    public let installed, dualSignatureRequired, quorumAnchorRequired: Bool
+    public let chainId: UInt64
+    public let release, finalizedBlockHash: String?
+    public let finalizedBlockNumber: UInt64?
+    public let verifiedFileCount, totalFileCount: Int
+}
+
+public struct ShieldedStealthAddressInfo: ShieldedRPCModel, Hashable, Sendable {
+    public let schemaVersion, stealthMetaAddressUri, spendingPubkeyHex, viewingPubkeyHex: String
+    public let announcerAddress, registryAddress, registerKeysCalldataHex: String
+    public let chainId, schemeId, stealthStartBlock: UInt64
+    public let atomicAnnounceEnforced: Bool
+}
+
+public struct ShieldedResolvedEnsRecord: ShieldedRPCModel, Hashable, Sendable {
+    public let schemaVersion, name, namehash, resolver: String
+    public let address, stealthMetaAddress: String?
+    public let routedViaIsolatedTor, ccipUsed: Bool
+}
+
+public struct ShieldedDecodedCallPreview: Codable, Hashable, Sendable, Identifiable {
+    public let index: Int
+    public let to, valueWei, selectorHex, summary: String
+    public let calldataBytes: Int
+    public var id: Int { index }
+}
+
+public struct ShieldedTypedIntentDryRun: ShieldedRPCModel, Hashable, Sendable {
+    public let schemaVersion, intentSha256: String
+    public let chainId: UInt64
+    public let dryRun, broadcast, atomicBatch, rawTailCallsBlocked, revokeDelegationAfterUse: Bool
+    public let stealthAddress: String?
+    public let stealthViewTag: UInt8?
+    public let calls: [ShieldedDecodedCallPreview]
+}
+
 public struct PrivacyAuditReport: ShieldedRPCModel, Hashable, Sendable {
     public let chainId: UInt64; public let auditedAtUnix: Int64
     public let stateFileEncryptedV2, opaqueStateFilename, rpcQuorumAgreed, chainlinkLive, tlsResumptionDisabled: Bool
@@ -388,13 +456,19 @@ public struct PrivacyAuditReport: ShieldedRPCModel, Hashable, Sendable {
     public let artifactsVerifiedCount, artifactsTotalPinned, rpcQuorumCount, ephemeralVaultCount, ephemeralReuseCount, mainEoaCollisionCount, consumedQuoteCount: Int
     public let tamperedArtifactPaths: [String]; public let ethUsdPrice, usdcUsdPrice: String?; public let oracleAgeSeconds: Int64?
     public let cryptoPosture: ShieldedCryptoPosture?; public let networkPrivacyInventory: NetworkPrivacyInventory?
+    public let syncCacheInstalled, eip7702CollisionGuardEnabled, rawTailCallsBlocked: Bool?
+    public let syncCacheFinalizedBlock: UInt64?
+    public let bn254Advisory: ShieldedBn254Advisory?
 
     public init(
         chainId: UInt64, auditedAtUnix: Int64, stateFileEncryptedV2: Bool, statePermissionsOctal: String, opaqueStateFilename: Bool,
         artifactsVerifiedCount: Int, artifactsTotalPinned: Int, tamperedArtifactPaths: [String], rpcQuorumCount: Int, rpcQuorumAgreed: Bool,
         chainlinkLive: Bool, ethUsdPrice: String?, usdcUsdPrice: String?, oracleAgeSeconds: Int64?, poiPosture: String, tlsResumptionDisabled: Bool,
         ephemeralVaultCount: Int, ephemeralReuseCount: Int, mainEoaCollisionCount: Int, consumedQuoteCount: Int,
-        cryptoPosture: ShieldedCryptoPosture? = nil, networkPrivacyInventory: NetworkPrivacyInventory? = nil
+        cryptoPosture: ShieldedCryptoPosture? = nil, networkPrivacyInventory: NetworkPrivacyInventory? = nil,
+        syncCacheInstalled: Bool? = nil, syncCacheFinalizedBlock: UInt64? = nil,
+        eip7702CollisionGuardEnabled: Bool? = nil, rawTailCallsBlocked: Bool? = nil,
+        bn254Advisory: ShieldedBn254Advisory? = nil
     ) {
         self.chainId = chainId; self.auditedAtUnix = auditedAtUnix; self.stateFileEncryptedV2 = stateFileEncryptedV2
         self.statePermissionsOctal = statePermissionsOctal; self.opaqueStateFilename = opaqueStateFilename
@@ -405,6 +479,9 @@ public struct PrivacyAuditReport: ShieldedRPCModel, Hashable, Sendable {
         self.ephemeralVaultCount = ephemeralVaultCount; self.ephemeralReuseCount = ephemeralReuseCount
         self.mainEoaCollisionCount = mainEoaCollisionCount; self.consumedQuoteCount = consumedQuoteCount
         self.cryptoPosture = cryptoPosture; self.networkPrivacyInventory = networkPrivacyInventory
+        self.syncCacheInstalled = syncCacheInstalled; self.syncCacheFinalizedBlock = syncCacheFinalizedBlock
+        self.eip7702CollisionGuardEnabled = eip7702CollisionGuardEnabled; self.rawTailCallsBlocked = rawTailCallsBlocked
+        self.bn254Advisory = bn254Advisory
     }
 
     public var allCriticalChecksPassing: Bool {
@@ -414,6 +491,7 @@ public struct PrivacyAuditReport: ShieldedRPCModel, Hashable, Sendable {
     public func redactedProofSummary(torStatus: String, securityProfileTitle: String) -> String {
         let iso = Date(timeIntervalSince1970: TimeInterval(auditedAtUnix)).formatted(Date.ISO8601FormatStyle(timeZone: .gmt))
         let oracle = (chainlinkLive ? ethUsdPrice.flatMap { e in usdcUsdPrice.map { "LIVE (ETH/USD=\(e), USDC/USD=\($0), age=\(oracleAgeSeconds ?? 0)s)" } } : nil) ?? "UNAVAILABLE"
+        let syncLabel = (syncCacheInstalled ?? false) ? "installed (block \(syncCacheFinalizedBlock ?? 0))" : "not installed"
         return [
             "Regents Cloak Shielded Wallet — Live Privacy Self-Audit (Redacted)", "Audited UTC: \(iso)",
             "Chain ID: \(chainId) | Profile: \(securityProfileTitle)",
@@ -422,6 +500,7 @@ public struct PrivacyAuditReport: ShieldedRPCModel, Hashable, Sendable {
             "Circuit Artifacts (SHA-256): \(artifactsVerifiedCount)/\(artifactsTotalPinned) verified | Tampered=\(tamperedArtifactPaths.count)",
             "RPC Quorum: \(rpcQuorumCount) endpoint(s) | LiveAgreement=\(rpcQuorumAgreed)", "Chainlink Oracles: \(oracle)", "POI Posture: \(poiPosture)",
             "Ephemeral AI Vaults: \(ephemeralVaultCount) derived | Reuse=\(ephemeralReuseCount) | MainEOACollisions=\(mainEoaCollisionCount) | BurnedQuotes=\(consumedQuoteCount)",
+            "Hardening: SyncCacheV2=\(syncLabel) | EIP7702Guard=\(eip7702CollisionGuardEnabled ?? true) | RawTailCallsBlocked=\(rawTailCallsBlocked ?? true)",
         ].joined(separator: "\n")
     }
 }

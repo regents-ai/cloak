@@ -121,6 +121,7 @@ private struct WalletForm: View {
     @Bindable var wallet: ShieldedWallet; let opened: ShieldedWalletOpened
     @State private var selectedTab: WalletTab = .overview; @State private var sheetLaunch: SheetLaunch?; @State private var phrase: String?
     @State private var showingNodes = false; @State private var showingAudit = false; @State private var showingEphemeralVaults = false
+    @State private var advisoryExpanded = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -202,6 +203,9 @@ private struct WalletForm: View {
                     ProblemText(wallet: wallet, place: .testFunds)
                 }
             } footer: { ShieldedWalletOfflineNote(wallet: wallet) }
+            Section {
+                ShieldedBn254AdvisoryRow(advisory: wallet.bn254Advisory, isExpanded: $advisoryExpanded)
+            }
             if opened.canSend, let snap = wallet.snapshot, !snap.publicTokens.isEmpty {
                 Section("Public") {
                     ForEach(snap.publicTokens, id: \.token) { t in
@@ -213,6 +217,9 @@ private struct WalletForm: View {
             PrivacyAndNodesSection(wallet: wallet, opened: opened, showingNodes: $showingNodes)
             Section("Addresses") {
                 LabeledContent("Private address") { ShieldedWalletAddress(address: opened.privateAddress) }
+                if let stealth = wallet.stealthAddressInfo {
+                    LabeledContent("Stealth address") { ShieldedWalletAddress(address: stealth.stealthMetaAddressUri) }
+                }
                 if let addr = opened.publicAddress { LabeledContent("Public address") { ShieldedWalletAddress(address: addr) } }
             }
             Section {
@@ -220,6 +227,7 @@ private struct WalletForm: View {
                 ForgetButton(wallet: wallet); ProblemText(wallet: wallet, place: .forget)
             }
         }.formStyle(.grouped)
+            .task(id: opened.walletID) { await wallet.loadHardeningMetadataQuietly() }
     }
 
     private func viewOnlyUnavailableForm(feature: String) -> some View {
@@ -231,6 +239,29 @@ private struct WalletForm: View {
                 }.padding(.vertical, 6)
             }
         }.formStyle(.grouped)
+    }
+}
+
+private struct ShieldedBn254AdvisoryRow: View {
+    let advisory: ShieldedBn254Advisory
+    @Binding var isExpanded: Bool
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $isExpanded) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(advisory.summary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(advisory.guidance).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("Migration: \(advisory.migrationStatus)").font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+            }.padding(.top, 4)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(advisory.title).font(.callout.weight(.medium))
+                    Text("Dec 6, 2026 EF warning · keep shielded balances modest").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 }
 

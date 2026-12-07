@@ -351,6 +351,7 @@ impl FramesAccountAdapter {
         rpc_method: &str,
         raw_tx_hex: String,
         canonical_tx_hash: String,
+        accepted_alt_tx_hash: Option<&str>,
         sig_hash_hex: String,
         signature_len: usize,
     ) -> Result<SubmittedFramesTx, Failure> {
@@ -373,13 +374,29 @@ impl FramesAccountAdapter {
             }
         };
         let final_tx_hash = if rpc_res.starts_with("0x") && rpc_res.len() == 66 {
-            if !rpc_res.eq_ignore_ascii_case(&canonical_tx_hash) {
+            let matches_canonical = rpc_res.eq_ignore_ascii_case(&canonical_tx_hash);
+            let matches_alt = accepted_alt_tx_hash
+                .is_some_and(|alt| rpc_res.eq_ignore_ascii_case(alt));
+            if !matches_canonical && !matches_alt {
+                // Keep the journal in `Submitted` with `canonical_tx_hash` so operators can
+                // safely reconcile on-chain without risking double-signing.
+                return Err(Failure::new(
+                    Code::Network,
+                    "The RPC endpoint returned a transaction hash that disagrees with the locally computed EIP-8141 canonical hash.",
+                    "frames hash_mismatch",
+                ));
+            }
+            if !matches_canonical {
                 self.journal
                     .record_attempt(&plan.op_id, recomputed_intent, &rpc_res)?;
             }
             rpc_res
         } else {
-            canonical_tx_hash
+            return Err(Failure::new(
+                Code::Network,
+                "The RPC endpoint returned an invalid transaction hash for the EIP-8141 submission.",
+                "frames invalid_tx_hash",
+            ));
         };
         Ok(SubmittedFramesTx {
             op_id: plan.op_id.clone(),
@@ -427,6 +444,7 @@ impl FramesAccountAdapter {
         let raw_bytes = self.abort_on_err(&plan.op_id, signed_tx.encode_eip2718())?;
         let canonical_tx_hash =
             format!("{:#x}", self.abort_on_err(&plan.op_id, signed_tx.compute_tx_hash())?);
+        let raw_envelope_hash = format!("{:#x}", keccak256(&raw_bytes));
 
         self.broadcast_and_record(
             plan,
@@ -435,6 +453,7 @@ impl FramesAccountAdapter {
             "eth_sendRawTransaction",
             format!("0x{}", hex::encode(&raw_bytes)),
             canonical_tx_hash,
+            Some(&raw_envelope_hash),
             sig_hash_hex,
             tagged.signature_bytes.len(),
         )
@@ -442,6 +461,17 @@ impl FramesAccountAdapter {
     }
 
     pub async fn reconcile(&mut self, op_id: &str) -> Result<ReconciledFramesReceipt, Failure> {
+        self.reconcile_dual(op_id, None).await
+    }
+
+    /// Reconciles an EIP-8141 Frames receipt on the primary RPC and optionally cross-verifies
+    /// `blockHash` and per-frame statuses against a secondary verifier RPC (failing closed on
+    /// any disagreement).
+    pub async fn reconcile_dual(
+        &mut self,
+        op_id: &str,
+        secondary_rpc_url: Option<&str>,
+    ) -> Result<ReconciledFramesReceipt, Failure> {
         validate_op_id(op_id)?;
         let entry = self.journal.get(op_id).cloned().ok_or_else(|| {
             Failure::rejected(
@@ -469,6 +499,30 @@ impl FramesAccountAdapter {
             });
         }
         let frame_statuses = parse_frame_receipt_statuses(&receipt)?;
+        if let Some(sec_url) = secondary_rpc_url.map(str::trim).filter(|s| !s.is_empty()) {
+            let sec_receipt = self
+                .rpc_call_value_at(
+                    sec_url,
+                    &format!("{op_id}_rcpt2"),
+                    "eth_getTransactionReceipt",
+                    json!([tx_hash]),
+                )
+                .await?;
+            if !sec_receipt.is_null() {
+                let sec_statuses = parse_frame_receipt_statuses(&sec_receipt)?;
+                let primary_bh = receipt.get("blockHash").and_then(Value::as_str);
+                let sec_bh = sec_receipt.get("blockHash").and_then(Value::as_str);
+                if sec_statuses != frame_statuses
+                    || (primary_bh.is_some() && sec_bh.is_some() && primary_bh != sec_bh)
+                {
+                    return Err(Failure::new(
+                        Code::Network,
+                        "Primary and secondary RPC endpoints disagreed on the EIP-8141 frame receipt.",
+                        "frames dual_receipt_mismatch",
+                    ));
+                }
+            }
+        }
         let outcome = interpret_frame_receipts(&frame_statuses)?;
         let journal_status = self.journal.reconcile_outcome(op_id, &outcome)?;
         Ok(ReconciledFramesReceipt {
@@ -538,13 +592,16 @@ impl FramesAccountAdapter {
             return Err(Failure::internal("frames sig_hash_invariant"));
         }
 
+        let raw_bytes = daisugi_tx.encode_eip2718(false);
+        let raw_envelope_hash = format!("{:#x}", keccak256(&raw_bytes));
         self.broadcast_and_record(
             plan,
             &recomputed_intent,
             "submit",
             "eth_sendRawTransaction",
-            format!("0x{}", hex::encode(daisugi_tx.encode_eip2718(false))),
+            format!("0x{}", hex::encode(&raw_bytes)),
             format!("0x{}", hex::encode(daisugi_tx.tx_hash())),
+            Some(&raw_envelope_hash),
             format!("0x{}", hex::encode(sig_hash)),
             tagged.signature_bytes.len(),
         )
@@ -593,6 +650,7 @@ impl FramesAccountAdapter {
         let mut direct_witness = Vec::with_capacity(32 + tagged.signature_bytes.len());
         direct_witness.extend_from_slice(&pk_bytes);
         direct_witness.extend_from_slice(&tagged.signature_bytes);
+        let inner_tx_hash = format!("0x{}", hex::encode(daisugi_tx.tx_hash()));
         let wrapper = DaisugiMempoolWrapper {
             transactions: vec![daisugi_tx],
             deps: vec![DependencyTriple {
@@ -616,6 +674,7 @@ impl FramesAccountAdapter {
             "eth_sendProofWrapper",
             format!("0x{}", hex::encode(&wrapper_rlp)),
             format!("{:#x}", keccak256(&wrapper_rlp)),
+            Some(&inner_tx_hash),
             format!("0x{}", hex::encode(daisugi_sig_hash)),
             tagged.signature_bytes.len(),
         )
@@ -624,6 +683,17 @@ impl FramesAccountAdapter {
 
     async fn rpc_call_value(
         &mut self,
+        op_id: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, Failure> {
+        let url = self.rpc_url.clone();
+        self.rpc_call_value_at(&url, op_id, method, params).await
+    }
+
+    async fn rpc_call_value_at(
+        &mut self,
+        url: &str,
         op_id: &str,
         method: &str,
         params: Value,
@@ -644,7 +714,7 @@ impl FramesAccountAdapter {
                 role: BrokerRole::PpRpc,
                 op_id: op_id.to_owned(),
                 method: "POST".to_owned(),
-                url: self.rpc_url.clone(),
+                url: url.to_owned(),
                 headers,
                 body_base64: Some(base64_encode(&payload)),
             })
