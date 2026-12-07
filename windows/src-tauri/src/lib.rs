@@ -3019,7 +3019,6 @@ fn present_tripwire_hud(app: &AppHandle, runtime: &CloakRuntime, prompt: Tripwir
 
 tauri_async_cmd!(toggle_quick_bar(app: AppHandle) -> Result<(), AppError> => toggle_quickbar_window(&app));
 tauri_async_cmd!(toggle_command_wheel(app: AppHandle) -> Result<(), AppError> => toggle_command_wheel_window(&app, false));
-tauri_rt_cmd!(get_memory_governor_snapshot() -> cloak_core::MemoryGovernorSnapshot, |rt| Ok(rt.memory_governor.snapshot()));
 
 tauri_async_cmd!(open_chat_with_draft(app: AppHandle, text: String) -> Result<(), AppError> => {
     let created = show_main_window(&app);
@@ -3810,16 +3809,15 @@ pub fn run() {
             get_rag_index_size, clear_rag_index, delete_gguf_model, started_commands,
             get_managed_llama_status, start_managed_llama, stop_managed_llama,
             get_phase3_runtime_status, start_tor_daemon, stop_tor_daemon, start_zkapi_vm, stop_zkapi_vm,
-            toggle_quick_bar, toggle_command_wheel, get_memory_governor_snapshot, open_chat_with_draft, get_pinned_apps, set_pinned_app_cloud, open_main_window, open_new_chat,
+            toggle_quick_bar, toggle_command_wheel, open_chat_with_draft, get_pinned_apps, set_pinned_app_cloud, open_main_window, open_new_chat,
             preview_tripwire_hud, resolve_tripwire_decision, prepare_for_update,
             trust_proofs::get_trust_proofs_snapshot, trust_proofs::export_trust_receipt_bundle, trust_proofs::verify_trust_receipt_file, trust_proofs::send_expiry_test_alert,
             smart_private_suggestions, set_smart_private_preset, memory::read_memory, show_gguf_model,
             rewording::get_rewording_model, rewording::download_rewording_model, rewording::reword_texts, rewording::cancel_reword,
-            parity_070::set_surplus_api_key, parity_070::update_surplus_settings, parity_070::list_surplus_models, parity_070::list_surplus_providers,
+            parity_070::set_surplus_api_key, parity_070::update_surplus_settings, parity_070::list_surplus_providers,
             parity_070::surplus_permit2_status, parity_070::surplus_permit2_approve, parity_070::probe_surplus_route, parity_070::clear_surplus_uncertain_payment,
-            parity_070::get_venice_account_status, parity_070::estimate_cloud_turn_cost, parity_070::get_cloud_spend_analytics, parity_070::export_cloud_activity, parity_070::get_tray_credit_glance,
             parity_070::list_private_inbox, parity_070::add_private_inbox_item, parity_070::add_private_inbox_file, parity_070::set_private_inbox_status, parity_070::promote_inbox_item, parity_070::delete_private_inbox_item,
-            parity_070::get_ai_profile, parity_070::add_ai_profile_entry, parity_070::approve_ai_profile_entry, parity_070::update_ai_profile_entry, parity_070::delete_ai_profile_entry,
+            parity_070::get_ai_profile, parity_070::add_ai_profile_entry, parity_070::approve_ai_profile_entry, parity_070::delete_ai_profile_entry,
             parity_070::toggle_ai_profile_category, parity_070::import_ai_profile_file, parity_070::export_ai_profile,
             parity_070::list_knowledge_snapshots, parity_070::capture_knowledge_snapshot, parity_070::rollback_knowledge_snapshot,
             parity_070::run_secret_firewall_demo, parity_070::list_unified_activity,

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { AlertTriangle, Check, CheckCircle2, Copy, Info, ShieldAlert } from "lucide-react";
+import { useId, useMemo, useState, type ReactNode } from "react";
+import { AlertTriangle, Check, CheckCircle2, Clock, Copy, Info, Loader2, Lock, ShieldAlert, ShieldCheck } from "lucide-react";
 import { encodeQrCode, qrMatrixToSvgPath } from "../lib/qrCode";
+import { useCopyText, useQuoteCountdown } from "../lib/hooks";
 import { summarizeTechnicalError, type PrivacyHint } from "../lib/shieldedWallet";
 import { Modal, StatusPill, Switch } from "./Controls";
 
@@ -78,22 +79,12 @@ export function TechnicalErrorBanner({ error, className = "" }: { error: string 
   );
 }
 
-export interface MetricItem {
+interface MetricItem {
   label: string;
   value: ReactNode;
   sub?: ReactNode;
   tone?: Tone;
   mono?: boolean;
-}
-
-export function MetricTile({ label, value, sub, tone, mono = false, className = "" }: MetricItem & { className?: string }) {
-  return (
-    <div className={`cloak-subtle px-3 py-2 min-w-0 ${className}`}>
-      <p className="text-[11px] text-muted truncate">{label}</p>
-      <p className={`mt-0.5 text-[13px] font-semibold tabular-nums truncate ${mono ? "font-mono-cloak" : ""} ${tone ? TONE_TEXT[tone] : ""}`}>{value}</p>
-      {sub && <p className="mt-0.5 text-[11px] text-sec truncate">{sub}</p>}
-    </div>
-  );
 }
 
 export function MetricStrip({ items, cols = "grid-cols-2 sm:grid-cols-4", className = "" }: { items: MetricItem[]; cols?: string; className?: string }) {
@@ -333,57 +324,49 @@ export function PrivacyHintsList({ hints, title = "Privacy Hints", compact = fal
   );
 }
 
-export function RailFundCard({
-  title, subtitle, badge, metrics, actions, children,
+/** Shared fail-closed quote review shell for Shielded Private Swaps and 1-Click Private AI Funding. */
+export function ShieldedQuoteReviewCard({
+  ariaLabel, approved, expired, secondsLeft, titles, approvedDetail, reasons,
+  confirmLabel, confirmed, onConfirmedChange, canCheck, canConfirm, executing, busyLabel, actionLabel, onExecute, children,
 }: {
-  title: ReactNode; subtitle?: ReactNode; badge?: ReactNode; metrics?: MetricItem[]; actions?: ReactNode; children?: ReactNode;
+  ariaLabel: string; approved: boolean; expired: boolean; secondsLeft: number;
+  titles: { expired: string; approved: string; blocked: string };
+  approvedDetail: ReactNode; reasons: Array<{ code: string; message: string }>;
+  confirmLabel: ReactNode; confirmed: boolean; onConfirmedChange: (next: boolean) => void;
+  canCheck: boolean; canConfirm: boolean; executing: boolean; busyLabel: string; actionLabel: string;
+  onExecute: () => void; children: ReactNode;
 }) {
   return (
-    <SectionCard title={title} subtitle={subtitle} badge={badge} actions={actions}>
-      {metrics && metrics.length > 0 && <MetricStrip items={metrics} cols="grid-cols-2 sm:grid-cols-3" />}
+    <section className="cloak-card p-5 space-y-4" aria-label={ariaLabel}>
+      <AlertBanner
+        tone={approved && !expired ? "ok" : "err"} role={approved ? "status" : "alert"}
+        icon={approved && !expired ? <ShieldCheck aria-hidden="true" className="h-4 w-4" /> : <ShieldAlert aria-hidden="true" className="h-4 w-4" />}
+        title={expired ? titles.expired : approved ? titles.approved : titles.blocked}
+        actions={
+          <StatusPill tone={expired ? "red" : secondsLeft <= 25 ? "amber" : "neutral"} icon={<Clock aria-hidden="true" className="h-3 w-3" />}>
+            {expired ? "Expired" : `${secondsLeft}s left`}
+          </StatusPill>
+        }
+      >
+        {approved ? <p className="font-mono-cloak text-[11.5px] text-sec">{approvedDetail}</p> : (
+          <ul className="list-disc pl-4 space-y-0.5 text-[12px] text-err">
+            {reasons.map((r, i) => <li key={`${r.code}-${i}`}>{r.message}</li>)}
+          </ul>
+        )}
+      </AlertBanner>
       {children}
-    </SectionCard>
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-hairline">
+        <label className="inline-flex items-center gap-2 text-[12.5px] cursor-pointer">
+          <input type="checkbox" checked={confirmed} disabled={!canCheck} onChange={(e) => onConfirmedChange(e.target.checked)} />
+          <span>{confirmLabel}</span>
+        </label>
+        <button type="button" className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={!canConfirm} onClick={onExecute}>
+          {executing ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" /> : <Lock aria-hidden="true" className="h-3.5 w-3.5" />}
+          <span>{executing ? busyLabel : actionLabel}</span>
+        </button>
+      </div>
+    </section>
   );
 }
 
-export function useQuoteCountdown(expiresAtUnix: number | null | undefined) {
-  const [nowUnix, setNowUnix] = useState(() => Math.floor(Date.now() / 1000));
-  useEffect(() => {
-    if (!expiresAtUnix) return;
-    setNowUnix(Math.floor(Date.now() / 1000));
-    const timer = window.setInterval(() => setNowUnix(Math.floor(Date.now() / 1000)), 1000);
-    return () => window.clearInterval(timer);
-  }, [expiresAtUnix]);
-  return { nowUnix, secondsLeft: expiresAtUnix ? Math.max(0, expiresAtUnix - nowUnix) : 0, expired: Boolean(expiresAtUnix && nowUnix >= expiresAtUnix) };
-}
-
-export function usePrefersReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(() => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
-  useEffect(() => {
-    const mq = window.matchMedia?.("(prefers-reduced-motion: reduce)");
-    if (!mq) return;
-    const onChange = () => setReduced(mq.matches);
-    mq.addEventListener?.("change", onChange);
-    return () => mq.removeEventListener?.("change", onChange);
-  }, []);
-  return reduced;
-}
-
-export function useCopyFeedback(onAnnounce?: (msg: string) => void) {
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const copy = useCallback(async (text: string, label: string, key = label) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedKey(key);
-      onAnnounce?.(`Copied ${label}`);
-      window.setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1600);
-      return true;
-    } catch {
-      onAnnounce?.(`Couldn't copy ${label}. Select text to copy manually.`);
-      return false;
-    }
-  }, [onAnnounce]);
-  return { copiedKey, copy };
-}
-
-export { StatusPill };
+export { StatusPill, useCopyText as useCopyFeedback, useQuoteCountdown };

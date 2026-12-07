@@ -72,49 +72,7 @@
   --shadow-card: 0 1px 2px rgba(10, 10, 10, 0.04), 0 4px 12px rgba(10, 10, 10, 0.03);
   --shadow-float: 0 10px 30px rgba(10, 10, 10, 0.14), 0 2px 8px rgba(10, 10, 10, 0.08);
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --bg-mica: #141413;
-    --bg-canvas: #1a1a18;
-    --bg-card: #222220;
-    --bg-card-subtle: #1d1d1b;
-    --bg-input: #171715;
-    --bg-hover: rgba(245, 245, 242, 0.055);
-    --bg-active: rgba(245, 245, 242, 0.10);
-    --border-hairline: rgba(245, 245, 242, 0.09);
-    --border-strong: rgba(245, 245, 242, 0.17);
-
-    --text-primary: #f5f5f2;
-    --text-secondary: #a8a8a1;
-    --text-muted: #82827b;
-
-    --cta-bg: #f5f5f2;
-    --cta-bg-hover: #e5e5df;
-    --cta-text: #0a0a0a;
-
-    --status-green: #34d399;
-    --status-green-bg: rgba(52, 211, 153, 0.13);
-    --status-green-border: rgba(52, 211, 153, 0.30);
-
-    --status-amber: #fbbf24;
-    --status-amber-bg: rgba(251, 191, 36, 0.14);
-    --status-amber-border: rgba(251, 191, 36, 0.32);
-
-    --status-red: #f87171;
-    --status-red-bg: rgba(248, 113, 113, 0.14);
-    --status-red-border: rgba(248, 113, 113, 0.34);
-
-    --status-blue: #60cdff;
-
-    --focus-ring: #f5f5f2;
-
-    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25), 0 6px 18px rgba(0, 0, 0, 0.18);
-    --shadow-float: 0 14px 36px rgba(0, 0, 0, 0.45), 0 2px 10px rgba(0, 0, 0, 0.30);
-  }
 }
 
 :root[data-theme="dark"] {
@@ -467,14 +425,6 @@ html[data-window="commandwheel"], html[data-window="commandwheel"] body, html[da
   --wheel-surface-active: rgba(240, 240, 236, 0.98);
   --wheel-stroke: rgba(10, 10, 10, 0.12);
   --wheel-shadow: drop-shadow(0 8px 20px rgba(10, 10, 10, 0.14));
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .cloak-wheel-root {
-    --wheel-surface: rgba(30, 30, 28, 0.92);
-    --wheel-surface-active: rgba(44, 44, 41, 0.97);
-    --wheel-stroke: rgba(245, 245, 242, 0.14);
-    --wheel-shadow: drop-shadow(0 10px 24px rgba(0, 0, 0, 0.42));
-  }
 }
 :root[data-theme="dark"] .cloak-wheel-root {
   --wheel-surface: rgba(30, 30, 28, 0.92);

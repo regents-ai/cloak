@@ -46,7 +46,7 @@ const ARRAY_CMDS = new Set([
 ]);
 const NULL_CMDS = new Set([
   "check_latest_crash", "reveal_wallet_private_key", "export_chat_receipt", "export_trust_receipt_bundle",
-  "verify_trust_receipt_file", "export_cloud_spend_report", "get_tray_credit_glance", "get_active_permission_prompt",
+  "verify_trust_receipt_file", "export_cloud_spend_report", "get_active_permission_prompt",
 ]);
 const STATE_MUTATION_CMDS = new Set([
   "get_app_state", "mark_welcomed", "mark_coding_agent_quickstart_completed", "set_response_effort",

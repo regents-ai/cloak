@@ -84,13 +84,6 @@ pub const WORKER: Part = Part {
     #[cfg(not(windows))]
     program: "llama-server",
 };
-#[cfg(target_os = "linux")]
-#[allow(dead_code)]
-pub const FIRECRACKER: Part = Part {
-    name: "firecracker",
-    folder: "binaries",
-    program: "firecracker",
-};
 
 fn is_shared_library(file: &str) -> bool {
     #[cfg(windows)]

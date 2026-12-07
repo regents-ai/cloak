@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "test": "node --test tests/shieldedWallet.test.ts tests/creditsAndParity.test.ts tests/codingAgentQuickstart.test.ts tests/commandWheel.test.ts",
+    "test": "node --test tests/shieldedWallet.test.ts tests/creditsAndParity.test.ts tests/codingAgentQuickstart.test.ts tests/commandWheel.test.ts tests/qrCode.test.ts",
     "preview": "vite preview",
     "tauri": "tauri"
   },

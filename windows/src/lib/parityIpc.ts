@@ -5,13 +5,6 @@ import type * as T from "../types/cloak";
 
 export const SURPLUS_DEFAULT_MODEL = "openai/gpt-4o-mini";
 
-export const SAMPLE_SURPLUS_MODELS: T.SurplusCatalogModel[] = [
-  { id: "openai/gpt-4o-mini", displayName: "GPT-4o Mini", providerFamily: "openai", listInputUsdPerMtok: 0.15, listOutputUsdPerMtok: 0.6, surplusInputUsdPerMtok: 0.09, surplusOutputUsdPerMtok: 0.36, discountPct: 40, zdrSupported: true, minPrivacy: "private", contextLength: 128_000 },
-  { id: "anthropic/claude-sonnet-4", displayName: "Claude Sonnet 4", providerFamily: "anthropic", listInputUsdPerMtok: 3.0, listOutputUsdPerMtok: 15.0, surplusInputUsdPerMtok: 1.95, surplusOutputUsdPerMtok: 9.75, discountPct: 35, zdrSupported: true, minPrivacy: "private", contextLength: 200_000 },
-  { id: "deepseek/deepseek-r1", displayName: "DeepSeek R1", providerFamily: "deepseek", listInputUsdPerMtok: 0.55, listOutputUsdPerMtok: 2.19, surplusInputUsdPerMtok: 0.28, surplusOutputUsdPerMtok: 1.1, discountPct: 49, zdrSupported: true, minPrivacy: "confidential", contextLength: 128_000 },
-  { id: "meta-llama/llama-3.3-70b-instruct", displayName: "Llama 3.3 70B Instruct", providerFamily: "meta-llama", listInputUsdPerMtok: 0.4, listOutputUsdPerMtok: 0.6, surplusInputUsdPerMtok: 0.16, surplusOutputUsdPerMtok: 0.24, discountPct: 60, zdrSupported: true, minPrivacy: "private", contextLength: 131_072 },
-];
-
 export function triggerTextDownload(exportDto: T.CloudActivityExportDto): void {
   const url = URL.createObjectURL(new Blob([exportDto.content], { type: exportDto.mimeType }));
   const a = Object.assign(document.createElement("a"), { href: url, download: exportDto.filename });
@@ -28,14 +21,11 @@ export async function pickLocalFile(title: string, extensions?: string[]): Promi
 export const parityIpc = {
   setSurplusApiKey: (apiKey: string | null): Promise<T.ProviderCredentialsStatusDto> => rpc("set_surplus_api_key", { apiKey }),
   updateSurplusSettings: (patch: T.SurplusSettingsPatchDto, _cur?: T.AppStateSnapshot): Promise<T.AppStateSnapshot> => rpc("update_surplus_settings", { patch }),
-  listSurplusModels: (): Promise<T.SurplusCatalogModel[]> => rpc("list_surplus_models", undefined, () => structuredClone(SAMPLE_SURPLUS_MODELS)),
   listSurplusProviders: (): Promise<T.SurplusProviderCatalog> => rpc("list_surplus_providers"),
   surplusPermit2Status: (): Promise<T.SurplusPermit2Status> => rpc("surplus_permit2_status"),
   surplusPermit2Approve: (amountMicroUsd: number): Promise<string> => rpc("surplus_permit2_approve", { amountMicroUsd }),
   probeSurplusRoute: (model?: string | null): Promise<T.SurplusRouteProbeResult> => rpc("probe_surplus_route", { model: model ?? null }),
   clearSurplusUncertainPayment: (_cur?: T.AppStateSnapshot): Promise<T.AppStateSnapshot> => rpc("clear_surplus_uncertain_payment"),
-  estimateCloudTurnCost: (route: T.DoorRoute, model: string, messages: string[]): Promise<T.CloudCostEstimate> => rpc("estimate_cloud_turn_cost", { route, model, messages }),
-  getTrayCreditGlance: (): Promise<T.CloudCreditGlance | null> => rpc("get_tray_credit_glance"),
   listPrivateInbox: (): Promise<T.PrivateInboxItem[]> => rpc("list_private_inbox"),
   addPrivateInboxItem: (title: string | null, content: string, source: T.PrivateInboxSource, sourceLabel: string | null = null): Promise<T.PrivateInboxItem> =>
     rpc("add_private_inbox_item", { title, content, source, sourceLabel }),
@@ -47,7 +37,6 @@ export const parityIpc = {
   getAiProfile: (): Promise<T.AiProfileData> => rpc("get_ai_profile"),
   addAiProfileEntry: (category: T.AiProfileCategory, text: string): Promise<T.AiProfileEntry> => rpc("add_ai_profile_entry", { category, text }),
   approveAiProfileEntry: (id: string): Promise<T.AiProfileEntry> => rpc("approve_ai_profile_entry", { id }),
-  updateAiProfileEntry: (id: string, category: T.AiProfileCategory, text: string): Promise<T.AiProfileEntry> => rpc("update_ai_profile_entry", { id, category, text }),
   deleteAiProfileEntry: (id: string): Promise<void> => rpc("delete_ai_profile_entry", { id }),
   toggleAiProfileCategory: (category: T.AiProfileCategory, enabled: boolean): Promise<T.AiProfileData> => rpc("toggle_ai_profile_category", { category, enabled }),
   importAiProfileFile: (path: string): Promise<T.AiProfileEntry[]> => rpc("import_ai_profile_file", { path }),

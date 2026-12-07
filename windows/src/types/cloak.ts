@@ -695,12 +695,6 @@ export interface SurplusTurnReceipt {
   buyerCostMicroUsd: number | null; listCostMicroUsd: number | null; costUsd: string | null;
   discountPct: number | null; paymentScheme: SurplusPaymentScheme | null; adaptedParams: string | null; modelMismatch: boolean;
 }
-export interface SurplusCatalogModel {
-  id: string; displayName: string; providerFamily: string;
-  listInputUsdPerMtok: number | null; listOutputUsdPerMtok: number | null;
-  surplusInputUsdPerMtok: number | null; surplusOutputUsdPerMtok: number | null;
-  discountPct: number | null; zdrSupported: boolean; minPrivacy: string | null; contextLength: number | null;
-}
 export interface SurplusUpstreamProvider { id: string; name: string; trusted: boolean; zdr: boolean; privacyLevel: string | null; }
 export interface SurplusProviderCatalog { zdrRoutingAvailable: boolean; minPrivacyAvailable: boolean; providers: SurplusUpstreamProvider[]; }
 export interface SurplusPermit2Status { address: string; usdcBalanceMicroUsd: number; ethBalanceWei: string; allowanceMicroUsd: number; approved: boolean; }

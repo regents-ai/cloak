@@ -36,12 +36,10 @@ const PermissionPromptHudWindow = lazy(() => import("./windows/PermissionPromptH
 const CommandWheelWindow = lazy(() => import("./windows/CommandWheelWindow").then((m) => ({ default: m.CommandWheelWindow })));
 const WelcomeTour = lazy(() => import("./components/WelcomeTour").then((m) => ({ default: m.WelcomeTour })));
 const LibraryView = lazy(() => import("./views/LibraryView"));
-const WindowsWorkspaceTools = lazy(() => import("./views/WindowsWorkspaceTools"));
-const WebsitesView = lazy(() => import("./views/WebsitesView"));
 const ShieldedWalletView = lazy(() => import("./views/ShieldedWalletView"));
 const FeedbackBugReportModal = lazy(() => import("./components/FeedbackBugReportModal"));
 
-type NavSection = "chat" | "apps" | "local" | "websites" | "workspaceTools" | "library" | "cloud" | "shieldedWallet" | "general";
+type NavSection = "chat" | "apps" | "local" | "library" | "cloud" | "shieldedWallet" | "general";
 
 const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof MessageSquare }> = [
   { id: "chat", label: "Chat", icon: MessageSquare },
@@ -214,8 +212,8 @@ function MainShell() {
 
   useEffect(() => {
     const root = document.documentElement;
-    if (theme === "system") root.removeAttribute("data-theme");
-    else root.setAttribute("data-theme", theme);
+    root.dataset.themePref = theme;
+    root.dataset.theme = theme === "system" ? (window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light") : theme;
   }, [theme]);
 
   useEffect(() => {
@@ -508,10 +506,6 @@ function MainShell() {
               onAnnounce={announce}
             />
           )}
-          {section === "workspaceTools" && (
-            <WindowsWorkspaceTools folders={ragFolders} onOpenInChat={(text) => { setChatRequest({ kind: "compose", text }); setSection("chat"); }} />
-          )}
-          {section === "websites" && <WebsitesView localModel={state.defaultModel} />}
           {section === "chat" && (
             <ChatView
               history={history} state={state} localServers={localServers} ragFolders={ragFolders}
