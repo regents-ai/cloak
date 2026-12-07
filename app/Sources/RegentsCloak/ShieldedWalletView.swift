@@ -149,7 +149,7 @@ private struct TorPosturePill: View {
     var body: some View {
         switch posture {
         case .connected:
-            ShieldedWalletPill(words: "Tor isolated", color: .green)
+            EmptyView()
         case .bootstrapping:
             ShieldedWalletPill(words: "Tor connecting…", color: .blue)
         case .directClearnet:
@@ -262,20 +262,17 @@ private struct WalletForm: View {
                         )
                         Divider()
                         HStack(spacing: 10) {
-                            Image(systemName: "arrow.uturn.backward.circle")
-                                .foregroundStyle(.secondary)
-                                .accessibilityHidden(true)
                             let vaultCount = wallet.ephemeralVaults.count
                             Text(
                                 vaultCount == 0
-                                    ? "One-time ephemeral AI addresses can always be re-shielded back to 0zk."
-                                    : "\(vaultCount) one-time ephemeral \(vaultCount == 1 ? "vault" : "vaults") tracked for 0zk recovery."
+                                    ? "Ephemeral vaults"
+                                    : "\(vaultCount) ephemeral \(vaultCount == 1 ? "vault" : "vaults")"
                             )
                             .font(.caption)
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                             Spacer()
-                            Button("Ephemeral Vaults…") {
+                            Button("Manage…") {
                                 showingEphemeralVaults = true
                             }
                             .controlSize(.small)
@@ -288,7 +285,7 @@ private struct WalletForm: View {
                         _ = try? await wallet.loadEphemeralVaults()
                     }
                 } else {
-                    viewOnlyUnavailableForm(feature: "1-click Private AI funding")
+                    viewOnlyUnavailableForm(feature: "Private AI funding")
                 }
             }
         }
@@ -481,7 +478,8 @@ private struct PrivacyAndNodesSection: View {
                                 .foregroundStyle(.secondary)
                         }
                     } else if status.ready {
-                        ShieldedWalletPill(words: "SHA-256 verified", color: .green)
+                        Text("Ready")
+                            .foregroundStyle(.secondary)
                     } else {
                         Text("\(status.cachedCircuits.count)/\(status.cachedCircuits.count + status.missingCircuits.count) cached")
                             .monospacedDigit()
@@ -496,7 +494,9 @@ private struct PrivacyAndNodesSection: View {
             LabeledContent("RPC quorum") {
                 HStack(spacing: 8) {
                     if opened.rpcQuorumCount >= 2 {
-                        ShieldedWalletPill(words: "\(opened.rpcQuorumCount)-RPC quorum", color: .green)
+                        Text("\(opened.rpcQuorumCount) RPCs")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
                     } else {
                         Text("Single RPC")
                             .foregroundStyle(.secondary)
@@ -512,11 +512,11 @@ private struct PrivacyAndNodesSection: View {
             Text("Privacy & Nodes")
         } footer: {
             if wallet.isTorLocked {
-                Text("Anon only locks Tor ON for every connection with per-operation circuit isolation and remote DNS. Clearnet fallback is disabled.")
+                Text("Tor is locked on by your Anon only profile.")
             } else if wallet.allowDirectWithoutTor && wallet.online {
-                Text("Direct clearnet exposes your IP address to RPC, indexer, and broadcaster servers. Turn this off to restore Tor isolation.")
+                Text("Direct clearnet exposes your IP address. Turn this off to restore Tor.")
             } else {
-                Text("Tor isolation is ON by default (remote DNS, TLS session resumption off, fail-closed on Tor errors). Pre-warmed circuit artifacts are SHA-256 pinned locally.")
+                Text("Traffic routes through Tor by default.")
             }
         }
     }
@@ -655,11 +655,8 @@ private struct ShieldedVaultHeroCard: View {
                     ShieldedWalletPill(words: "View only", color: .gray)
                 }
                 Spacer()
-                Button {
+                Button("Privacy Audit…") {
                     onVerifyPrivacy()
-                } label: {
-                    Label("Verify Privacy…", systemImage: "checkmark.shield")
-                        .font(.caption.weight(.medium))
                 }
                 .controlSize(.small)
                 .buttonStyle(.bordered)
@@ -731,22 +728,19 @@ private struct ShieldedVaultHeroCard: View {
                 .disabled(!wallet.online)
             }
 
-            HStack(spacing: 6) {
-                ShieldedWalletPill(words: "CSW2 0600", color: .green)
-                ShieldedWalletPill(
-                    words: artifactReady ? "SHA-256 Pinned" : "Artifacts Pending",
-                    color: artifactReady ? .green : .secondary
-                )
-                if !wallet.configuredBroadcasterURL.isEmpty {
-                    ShieldedWalletPill(words: "0-ETH Gasless", color: .green)
+            if !artifactReady || wallet.custodyMetadata != nil {
+                HStack(spacing: 6) {
+                    if !artifactReady {
+                        ShieldedWalletPill(words: "Artifacts pending", color: .secondary)
+                    }
+                    if let hw = wallet.custodyMetadata {
+                        ShieldedWalletPill(words: hw.badgeLabel, color: .blue)
+                            .tip(ShieldedHardwareDisclosure.summary)
+                    }
+                    Spacer()
                 }
-                if let hw = wallet.custodyMetadata {
-                    ShieldedWalletPill(words: hw.badgeLabel, color: .blue)
-                        .tip(ShieldedHardwareDisclosure.summary)
-                }
-                Spacer()
+                .padding(.top, 2)
             }
-            .padding(.top, 2)
         }
         .padding(.vertical, 6)
     }
