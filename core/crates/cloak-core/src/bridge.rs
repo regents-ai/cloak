@@ -590,6 +590,8 @@ pub struct BridgeTransferRecord {
 pub struct BridgeTransferJournal {
     path: PathBuf,
     records: Vec<BridgeTransferRecord>,
+    corruption_error: Option<String>,
+    quarantined_backup: Option<PathBuf>,
 }
 
 impl BridgeTransferJournal {
@@ -601,11 +603,54 @@ impl BridgeTransferJournal {
 
     pub fn open(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
-        let records = fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Vec<BridgeTransferRecord>>(&bytes).ok())
-            .unwrap_or_default();
-        Self { path, records }
+        match fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<Vec<BridgeTransferRecord>>(&bytes) {
+                Ok(records) => Self {
+                    path,
+                    records,
+                    corruption_error: None,
+                    quarantined_backup: None,
+                },
+                Err(err) => {
+                    let backup = quarantine_corrupt_journal(&path, &bytes);
+                    let detail = format!(
+                        "Bridge transfer journal is unreadable and was kept intact fail-closed ({err})."
+                    );
+                    Self {
+                        path,
+                        records: Vec::new(),
+                        corruption_error: Some(detail),
+                        quarantined_backup: backup,
+                    }
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Self {
+                path,
+                records: Vec::new(),
+                corruption_error: None,
+                quarantined_backup: None,
+            },
+            Err(err) => Self {
+                path,
+                records: Vec::new(),
+                corruption_error: Some(format!(
+                    "Bridge transfer journal could not be read fail-closed ({err})."
+                )),
+                quarantined_backup: None,
+            },
+        }
+    }
+
+    pub fn is_corrupted(&self) -> bool {
+        self.corruption_error.is_some()
+    }
+
+    pub fn corruption_error(&self) -> Option<&str> {
+        self.corruption_error.as_deref()
+    }
+
+    pub fn quarantined_backup(&self) -> Option<&Path> {
+        self.quarantined_backup.as_deref()
     }
 
     pub fn path(&self) -> &Path {
@@ -621,6 +666,9 @@ impl BridgeTransferJournal {
     }
 
     pub fn record(&mut self, entry: BridgeTransferRecord) -> Result<(), StorageError> {
+        if let Some(ref err) = self.corruption_error {
+            return Err(StorageError::Crypto(err.clone()));
+        }
         self.records.retain(|r| r.request_id != entry.request_id);
         self.records.insert(0, entry);
         if self.records.len() > Self::MAX_RECORDS {
@@ -636,6 +684,9 @@ impl BridgeTransferJournal {
         origin_tx_hash: Option<String>,
         destination_tx_hash: Option<String>,
     ) -> Result<Option<BridgeTransferRecord>, StorageError> {
+        if let Some(ref err) = self.corruption_error {
+            return Err(StorageError::Crypto(err.clone()));
+        }
         let Some(rec) = self
             .records
             .iter_mut()
@@ -657,6 +708,9 @@ impl BridgeTransferJournal {
     }
 
     fn persist(&self) -> Result<(), StorageError> {
+        if let Some(ref err) = self.corruption_error {
+            return Err(StorageError::Crypto(err.clone()));
+        }
         let bytes = serde_json::to_vec_pretty(&self.records)
             .map_err(|e| StorageError::Crypto(format!("failed to serialize bridge journal: {e}")))?;
         write_owner_only_atomically(&self.path, &bytes)?;
@@ -702,6 +756,8 @@ pub struct ArcBridgeSnapshot {
 pub struct ArcBridgeJournal {
     path: PathBuf,
     snapshot: ArcBridgeSnapshot,
+    corruption_error: Option<String>,
+    quarantined_backup: Option<PathBuf>,
 }
 
 impl ArcBridgeJournal {
@@ -713,11 +769,54 @@ impl ArcBridgeJournal {
 
     pub fn open(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
-        let snapshot = fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<ArcBridgeSnapshot>(&bytes).ok())
-            .unwrap_or_default();
-        Self { path, snapshot }
+        match fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<ArcBridgeSnapshot>(&bytes) {
+                Ok(snapshot) => Self {
+                    path,
+                    snapshot,
+                    corruption_error: None,
+                    quarantined_backup: None,
+                },
+                Err(err) => {
+                    let backup = quarantine_corrupt_journal(&path, &bytes);
+                    let detail = format!(
+                        "Arc bridge journal is unreadable and was kept intact fail-closed ({err})."
+                    );
+                    Self {
+                        path,
+                        snapshot: ArcBridgeSnapshot::default(),
+                        corruption_error: Some(detail),
+                        quarantined_backup: backup,
+                    }
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Self {
+                path,
+                snapshot: ArcBridgeSnapshot::default(),
+                corruption_error: None,
+                quarantined_backup: None,
+            },
+            Err(err) => Self {
+                path,
+                snapshot: ArcBridgeSnapshot::default(),
+                corruption_error: Some(format!(
+                    "Arc bridge journal could not be read fail-closed ({err})."
+                )),
+                quarantined_backup: None,
+            },
+        }
+    }
+
+    pub fn is_corrupted(&self) -> bool {
+        self.corruption_error.is_some()
+    }
+
+    pub fn corruption_error(&self) -> Option<&str> {
+        self.corruption_error.as_deref()
+    }
+
+    pub fn quarantined_backup(&self) -> Option<&Path> {
+        self.quarantined_backup.as_deref()
     }
 
     pub fn snapshot(&self) -> &ArcBridgeSnapshot {
@@ -732,6 +831,9 @@ impl ArcBridgeJournal {
     }
 
     pub fn record_cctp_burn(&mut self, entry: PendingCctpBurn) -> Result<(), StorageError> {
+        if let Some(ref err) = self.corruption_error {
+            return Err(StorageError::Crypto(err.clone()));
+        }
         let burns = &mut self.snapshot.pending_cctp_burns;
         burns.retain(|b| !b.burn_tx_hash.eq_ignore_ascii_case(&entry.burn_tx_hash));
         burns.insert(0, entry);
@@ -740,6 +842,9 @@ impl ArcBridgeJournal {
     }
 
     pub fn remove_cctp_burn(&mut self, burn_tx_hash: &str) -> Result<(), StorageError> {
+        if let Some(ref err) = self.corruption_error {
+            return Err(StorageError::Crypto(err.clone()));
+        }
         self.snapshot
             .pending_cctp_burns
             .retain(|b| !b.burn_tx_hash.eq_ignore_ascii_case(burn_tx_hash));
@@ -750,6 +855,9 @@ impl ArcBridgeJournal {
         &mut self,
         entry: GatewayTransferRecord,
     ) -> Result<(), StorageError> {
+        if let Some(ref err) = self.corruption_error {
+            return Err(StorageError::Crypto(err.clone()));
+        }
         let transfers = &mut self.snapshot.recent_gateway_transfers;
         transfers.retain(|t| t.transfer_id != entry.transfer_id);
         transfers.insert(0, entry);
@@ -763,6 +871,9 @@ impl ArcBridgeJournal {
         status: &str,
         mint_tx_hash: Option<String>,
     ) -> Result<Option<GatewayTransferRecord>, StorageError> {
+        if let Some(ref err) = self.corruption_error {
+            return Err(StorageError::Crypto(err.clone()));
+        }
         let Some(rec) = self
             .snapshot
             .recent_gateway_transfers
@@ -781,12 +892,27 @@ impl ArcBridgeJournal {
     }
 
     fn persist(&self) -> Result<(), StorageError> {
+        if let Some(ref err) = self.corruption_error {
+            return Err(StorageError::Crypto(err.clone()));
+        }
         let bytes = serde_json::to_vec_pretty(&self.snapshot).map_err(|e| {
             StorageError::Crypto(format!("failed to serialize arc bridge journal: {e}"))
         })?;
         write_owner_only_atomically(&self.path, &bytes)?;
         Ok(())
     }
+}
+
+/// Preserves an unreadable bridge journal file into an owner-only `.corrupt-<unix>.json`
+/// backup copy while leaving the original file untouched on disk.
+fn quarantine_corrupt_journal(path: &Path, raw: &[u8]) -> Option<PathBuf> {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("journal");
+    let ts = Utc::now().timestamp().max(0);
+    let backup = path.with_file_name(format!("{stem}.corrupt-{ts}.json"));
+    write_owner_only_atomically(&backup, raw).ok().map(|()| backup)
 }
 
 /// Self-custodial chain identifiers matching macOS `v0.6.4` `UnifiedBalanceSummary.ChainID`.
@@ -1491,5 +1617,92 @@ mod tests {
         });
         assert!(!high.is_low_balance);
         assert!(high.exceeds_beta_guidance);
+    }
+
+    #[test]
+    fn corrupt_bridge_journals_preserve_backup_and_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let wallet_dir = dir.path().join("wallet");
+        std::fs::create_dir_all(&wallet_dir).unwrap();
+
+        let bridge_path = wallet_dir.join("bridge-journal.json");
+        let arc_path = wallet_dir.join("arc-bridge-journal.json");
+        std::fs::write(&bridge_path, b"{truncated-bridge-json").unwrap();
+        std::fs::write(&arc_path, b"{truncated-arc-json").unwrap();
+
+        let mut bridge_journal = BridgeTransferJournal::in_data_dir(dir.path());
+        assert!(bridge_journal.is_corrupted());
+        assert!(bridge_journal.corruption_error().is_some());
+        let bridge_backup = bridge_journal
+            .quarantined_backup()
+            .expect("corrupt bridge backup created")
+            .to_path_buf();
+        assert_eq!(
+            std::fs::read(&bridge_backup).unwrap(),
+            b"{truncated-bridge-json"
+        );
+        assert_eq!(
+            std::fs::read(&bridge_path).unwrap(),
+            b"{truncated-bridge-json",
+            "original corrupt bridge file must remain untouched"
+        );
+        assert!(
+            bridge_journal
+                .record(BridgeTransferRecord {
+                    request_id: "0x1111111111".into(),
+                    origin: BridgeAsset::BaseUsdc,
+                    destination: BridgeAsset::TempoUsdce,
+                    amount_in_formatted: "1.00".into(),
+                    amount_in_symbol: "USDC".into(),
+                    amount_out_formatted: "0.99".into(),
+                    amount_out_symbol: "USDC.e".into(),
+                    recipient: "0x1111111111111111111111111111111111111111".into(),
+                    deposit_address: None,
+                    origin_tx_hash: None,
+                    destination_tx_hash: None,
+                    status: "pending".into(),
+                    created_at: Utc::now(),
+                    updated_at: Utc::now(),
+                    gasless_permit: false,
+                })
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read(&bridge_path).unwrap(),
+            b"{truncated-bridge-json"
+        );
+
+        let mut arc_journal = ArcBridgeJournal::in_data_dir(dir.path());
+        assert!(arc_journal.is_corrupted());
+        assert!(arc_journal.corruption_error().is_some());
+        let arc_backup = arc_journal
+            .quarantined_backup()
+            .expect("corrupt arc backup created")
+            .to_path_buf();
+        assert_eq!(std::fs::read(&arc_backup).unwrap(), b"{truncated-arc-json");
+        assert!(
+            arc_journal
+                .record_cctp_burn(PendingCctpBurn {
+                    burn_tx_hash: format!("0x{:064x}", 1),
+                    recipient: "0x1111111111111111111111111111111111111111".into(),
+                    amount_micro_units: 1_000_000,
+                    created_at: Utc::now(),
+                })
+                .is_err()
+        );
+        assert!(
+            arc_journal
+                .record_gateway_transfer(GatewayTransferRecord {
+                    transfer_id: "gw-1".into(),
+                    recipient: "0x1111111111111111111111111111111111111111".into(),
+                    amount_micro_units: 1_000_000,
+                    fee_usdc: None,
+                    status: "pending".into(),
+                    mint_tx_hash: None,
+                    created_at: Utc::now(),
+                })
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&arc_path).unwrap(), b"{truncated-arc-json");
     }
 }

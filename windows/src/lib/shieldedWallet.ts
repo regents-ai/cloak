@@ -14,8 +14,95 @@ import type {
   ShieldedChainId,
   ShieldedNoteDto,
   ShieldedWalletNetwork,
+  SupportedChainInfoDto,
   TransportMode,
 } from "../types/shieldedWallet.ts";
+
+export const FALLBACK_SHIELDED_CHAINS: SupportedChainInfoDto[] = [
+  {
+    chainId: 1,
+    name: "Ethereum",
+    nativeSymbol: "ETH",
+    isTestnet: false,
+    hasNativeRailgunPool: true,
+    availableRails: ["direct", "cow", "across", "cctp"],
+    supportedTokens: ["ETH", "USDC"],
+    enabled: true,
+  },
+  {
+    chainId: 42161,
+    name: "Arbitrum",
+    nativeSymbol: "ETH",
+    isTestnet: false,
+    hasNativeRailgunPool: true,
+    availableRails: ["direct", "cow", "across"],
+    supportedTokens: ["ETH", "USDC"],
+    enabled: true,
+  },
+  {
+    chainId: 137,
+    name: "Polygon",
+    nativeSymbol: "POL",
+    isTestnet: false,
+    hasNativeRailgunPool: true,
+    availableRails: ["direct", "across"],
+    supportedTokens: ["POL", "USDC"],
+    enabled: true,
+  },
+  {
+    chainId: 8453,
+    name: "Base",
+    nativeSymbol: "ETH",
+    isTestnet: false,
+    hasNativeRailgunPool: false,
+    availableRails: ["cow", "across", "cctp"],
+    supportedTokens: ["ETH", "USDC"],
+    enabled: true,
+  },
+  {
+    chainId: 5042,
+    name: "Arc",
+    nativeSymbol: "USDC",
+    isTestnet: false,
+    hasNativeRailgunPool: false,
+    availableRails: ["cctp", "across"],
+    supportedTokens: ["USDC"],
+    enabled: true,
+  },
+  {
+    chainId: 11155111,
+    name: "Sepolia",
+    nativeSymbol: "ETH",
+    isTestnet: true,
+    hasNativeRailgunPool: true,
+    availableRails: ["direct", "cow"],
+    supportedTokens: ["ETH", "USDC"],
+    enabled: true,
+  },
+];
+
+/**
+ * Splits verbose RPC / contract errors into a readable 1–2 line plain-English summary
+ * plus an optional collapsible technical details block.
+ */
+export function summarizeTechnicalError(raw: string): {
+  summary: string;
+  detail: string | null;
+} {
+  const cleaned = raw.trim().replace(/^Error:\s*/i, "");
+  if (!cleaned) return { summary: "Something went wrong. Try again.", detail: null };
+  const firstLine = cleaned.split(/\r?\n/)[0]?.trim() ?? cleaned;
+  const looksVerbose =
+    cleaned.length > 160 ||
+    cleaned.includes("\n") ||
+    /\{.*"|0x[0-9a-fA-F]{24,}|revert data|stack trace/i.test(cleaned);
+  if (!looksVerbose) {
+    return { summary: cleaned, detail: null };
+  }
+  const summary =
+    firstLine.length <= 150 ? firstLine : `${firstLine.slice(0, 147).trimEnd()}…`;
+  return { summary, detail: cleaned };
+}
 
 export interface ParsedAmountResult {
   ok: boolean;
@@ -52,6 +139,10 @@ export function formatShieldedUnits(
   const whole = safeDecimals === 0 ? padded : padded.slice(0, -safeDecimals);
   let fraction = safeDecimals === 0 ? "" : padded.slice(-safeDecimals).slice(0, maxPlaces);
   fraction = fraction.replace(/0+$/, "");
+  if (digits !== "0" && whole === "0" && !fraction && maxPlaces > 0) {
+    const threshold = `0.${"0".repeat(maxPlaces - 1)}1`;
+    return symbol ? `<${threshold} ${symbol}` : `<${threshold}`;
+  }
   const formattedNumber = fraction
     ? `${groupIntegerDigits(whole)}.${fraction}`
     : groupIntegerDigits(whole);

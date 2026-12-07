@@ -81,8 +81,9 @@ pub fn hardware_challenge_message(account_index: u32) -> String {
 }
 
 /// Standard BIP-44 Ethereum derivation path for the one-time hardware derivation signature.
+/// Matches `wallet/engine/src/hardware.rs` (`m/44'/60'/0'/0/{account_index}`).
 pub fn hardware_derivation_path(account_index: u32) -> String {
-    format!("m/44'/60'/{account_index}'/0/0")
+    format!("m/44'/60'/0'/0/{account_index}")
 }
 
 // ---------------------------------------------------------------------------
@@ -740,6 +741,12 @@ pub fn evaluate_hardware_policy(
 }
 
 /// Evaluates a raw HID descriptor into a `HardwareDeviceDto` (returning `None` for non-wallet HID devices).
+///
+/// Transport (USB-only) and EOL/bootloader model blocks are always enforced fail-closed.
+/// When an OS HID registry scan cannot read live firmware/app versions before opening the
+/// device (`firmware_version == None && app_version == None`), the detected USB device
+/// remains selectable so the user can confirm on-device versions; `validate_hardware_derive_request`
+/// still enforces strict SemVer minimums fail-closed before calling `cloak-wallet`.
 pub fn evaluate_hid_descriptor(desc: &RawHidDescriptor) -> Option<HardwareDeviceDto> {
     let (vendor, model, static_block) = identify_usb_hardware_wallet(
         desc.vendor_id,
@@ -749,6 +756,23 @@ pub fn evaluate_hid_descriptor(desc: &RawHidDescriptor) -> Option<HardwareDevice
 
     let block_reason = if let Some(msg) = static_block {
         Some(msg.to_string())
+    } else if desc.transport != HardwareTransport::UsbHid {
+        evaluate_hardware_policy(vendor, model, desc.transport, None, None)
+            .err()
+            .map(|e| e.to_string())
+    } else if desc.firmware_version.is_none() && desc.app_version.is_none() {
+        // Defer version check until derive time (device screen confirmation), while
+        // still enforcing model allowlist (e.g., EOL Ledger Nano S stays blocked).
+        match evaluate_hardware_policy(
+            vendor,
+            model,
+            desc.transport,
+            Some("99.99.99"),
+            (vendor == HardwareVendor::Ledger).then_some("99.99.99"),
+        ) {
+            Ok(()) => None,
+            Err(err) => Some(err.to_string()),
+        }
     } else {
         evaluate_hardware_policy(
             vendor,
@@ -1416,5 +1440,59 @@ mod tests {
             parse_windows_hid_instance_id("BTHLEDEVICE\\VID_2C97&PID_4011", None),
             Some((LEDGER_USB_VID, 0x4011, HardwareTransport::Bluetooth))
         );
+    }
+
+    #[test]
+    fn bip44_derivation_path_matches_wallet_engine_for_all_account_indices() {
+        assert_eq!(hardware_derivation_path(0), "m/44'/60'/0'/0/0");
+        assert_eq!(hardware_derivation_path(1), "m/44'/60'/0'/0/1");
+        assert_eq!(hardware_derivation_path(7), "m/44'/60'/0'/0/7");
+    }
+
+    #[test]
+    fn registry_usb_scan_without_live_firmware_remains_selectable_while_derive_fails_closed() {
+        let usb_registry_ledger = RawHidDescriptor {
+            device_id: "win-hid-ledger-x".into(),
+            vendor_id: LEDGER_USB_VID,
+            product_id: 0x4011,
+            transport: HardwareTransport::UsbHid,
+            product_name: Some("Ledger Nano X".into()),
+            firmware_version: None,
+            app_version: None,
+        };
+        let dto = evaluate_hid_descriptor(&usb_registry_ledger).expect("ledger detected");
+        assert!(dto.version_allowed, "registry-detected USB device should be selectable");
+        assert!(dto.block_reason.is_none());
+
+        // Bluetooth and EOL Nano S remain strictly blocked even when versions are None.
+        let ble_registry = RawHidDescriptor {
+            transport: HardwareTransport::Bluetooth,
+            ..usb_registry_ledger.clone()
+        };
+        assert!(!evaluate_hid_descriptor(&ble_registry).unwrap().version_allowed);
+
+        let eol_registry = RawHidDescriptor {
+            product_id: 0x1011,
+            product_name: Some("Ledger Nano S".into()),
+            ..usb_registry_ledger
+        };
+        assert!(!evaluate_hid_descriptor(&eol_registry).unwrap().version_allowed);
+
+        // Actual derive request STILL fails closed if firmware/app versions are empty or outdated.
+        let bad_derive = HardwareDeriveRequestDto {
+            vendor: "ledger".into(),
+            model: "nano_x".into(),
+            transport: "usb_hid".into(),
+            firmware_version: String::new(),
+            app_version: None,
+            account_index: 1,
+            device_address: "0x742d35Cc6634C0532925a3b844Bc454e4438f44e".into(),
+            signature_hex: format!("0x{}", "ab".repeat(65)),
+            disclosure_acknowledged: true,
+        };
+        assert!(matches!(
+            validate_hardware_derive_request(&bad_derive),
+            Err(HardwareCustodyError::VersionBlocked(_))
+        ));
     }
 }

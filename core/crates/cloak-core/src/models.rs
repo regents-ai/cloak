@@ -867,7 +867,7 @@ where
 
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(30))
-        .user_agent("RegentsCloak/0.6.4")
+        .user_agent("curl/8.7.1")
         .build()
         .map_err(|e| ModelError::Download {
             path: id.to_string(),

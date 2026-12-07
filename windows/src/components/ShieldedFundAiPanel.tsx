@@ -24,6 +24,7 @@ import {
   chainDisplayName,
   isQuoteExpired,
   shortShieldedAddress,
+  summarizeTechnicalError,
 } from "../lib/shieldedWallet";
 import { shieldedWalletIpc } from "../lib/shieldedWalletIpc";
 
@@ -67,6 +68,12 @@ const AI_TARGETS: TargetMeta[] = [
   },
 ];
 
+function presetsForSourceToken(symbol: string): string[] {
+  const upper = symbol.trim().toUpperCase();
+  if (upper === "ETH" || upper === "WETH") return ["0.005", "0.01", "0.05"];
+  return ["5", "15", "50"];
+}
+
 export function ShieldedFundAiPanel({
   chains,
   activeChainId,
@@ -75,6 +82,7 @@ export function ShieldedFundAiPanel({
   sidecarVerified,
   canSend,
   onCopyAddress,
+  onCompleted,
   onAnnounce,
 }: {
   chains: SupportedChainInfoDto[];
@@ -84,6 +92,7 @@ export function ShieldedFundAiPanel({
   sidecarVerified: boolean;
   canSend: boolean;
   onCopyAddress: (addr: string, label: string) => void;
+  onCompleted?: () => void;
   onAnnounce: (msg: string) => void;
 }) {
   const sourceChains = useMemo(
@@ -109,6 +118,7 @@ export function ShieldedFundAiPanel({
 
   const idPrefix = useId();
   const activeTarget = AI_TARGETS.find((t) => t.id === target) ?? AI_TARGETS[0];
+  const tokenPresets = presetsForSourceToken(sourceToken);
 
   useEffect(() => {
     if (!quoteResp?.quote) return;
@@ -126,7 +136,8 @@ export function ShieldedFundAiPanel({
   const selectTarget = (next: TargetMeta) => {
     setTarget(next.id);
     setSourceToken(next.defaultSourceToken);
-    setAmount(next.presets[1] ?? next.presets[0]);
+    const nextPresets = presetsForSourceToken(next.defaultSourceToken);
+    setAmount(nextPresets[1] ?? nextPresets[0]);
     setQuoteResp(null);
     setReceipt(null);
     setConfirmed(false);
@@ -178,6 +189,7 @@ export function ShieldedFundAiPanel({
       });
       setReceipt(res);
       setConfirmed(false);
+      onCompleted?.();
       onAnnounce(`Private AI funding submitted (${res.status})`);
     } catch (err) {
       setErrorMsg(String(err));
@@ -298,7 +310,10 @@ export function ShieldedFundAiPanel({
                 className="cloak-input w-full"
                 value={sourceToken}
                 onChange={(e) => {
-                  setSourceToken(e.target.value);
+                  const nextToken = e.target.value;
+                  setSourceToken(nextToken);
+                  const nextPresets = presetsForSourceToken(nextToken);
+                  setAmount(nextPresets[1] ?? nextPresets[0]);
                   setQuoteResp(null);
                 }}
               >
@@ -335,9 +350,9 @@ export function ShieldedFundAiPanel({
               <span className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
                 Presets:
               </span>
-              {activeTarget.presets.map((preset) => (
+              {tokenPresets.map((preset) => (
                 <button
-                  key={preset}
+                  key={`${sourceToken}-${preset}`}
                   type="button"
                   onClick={() => {
                     setAmount(preset);
@@ -375,20 +390,36 @@ export function ShieldedFundAiPanel({
         </form>
       </section>
 
-      {errorMsg && (
-        <div
-          role="alert"
-          className="flex items-start gap-2.5 rounded-[9px] px-4 py-3 text-[12.5px]"
-          style={{
-            background: "var(--status-red-bg)",
-            border: "1px solid var(--status-red-border)",
-            color: "var(--status-red)",
-          }}
-        >
-          <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{errorMsg}</span>
-        </div>
-      )}
+      {errorMsg && (() => {
+        const formatted = summarizeTechnicalError(errorMsg);
+        return (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-[9px] px-4 py-3 text-[12.5px]"
+            style={{
+              background: "var(--status-red-bg)",
+              border: "1px solid var(--status-red-border)",
+              color: "var(--status-red)",
+            }}
+          >
+            <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+            <div className="min-w-0 flex-1 space-y-1.5 [overflow-wrap:anywhere]">
+              <p>{formatted.summary}</p>
+              {formatted.detail && (
+                <details className="text-[11.5px]">
+                  <summary className="cursor-pointer underline">Technical details</summary>
+                  <pre
+                    className="mt-1.5 max-h-28 overflow-auto rounded p-2 font-mono-cloak text-[11px] whitespace-pre-wrap [overflow-wrap:anywhere]"
+                    style={{ background: "var(--bg-card)", color: "var(--text-secondary)" }}
+                  >
+                    {formatted.detail}
+                  </pre>
+                </details>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {quoteResp?.status === "unavailable" && (
         <section

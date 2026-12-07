@@ -751,6 +751,7 @@ pub struct AppStateSnapshot {
     pub surplus_max_turn_micro_usd: u64,
     pub surplus_prefer_permit2_upto: bool,
     pub surplus_uncertain_payment: Option<SurplusPaymentGuard>,
+    pub venice_uncertain_top_up: Option<cloak_core::VeniceTopUpGuard>,
     /// Inject approved Portable AI Profile categories into Local AI chats only (never cloud).
     pub local_use_ai_profile: bool,
     /// Highest-priority cloud credit glance for the tray header (Priority 1 zkAPI, Priority 2 Venice DIEM/key).
@@ -1816,7 +1817,7 @@ pub fn normalize_bridge_status(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "success" | "completed" | "settled" => "completed".to_string(),
         "failure" | "failed" | "refund" | "refunded" => "failed".to_string(),
-        "submitted" | "waiting" | "pending" | "depositing" | "" => "pending".to_string(),
+        "submitted" | "waiting" | "pending" | "depositing" | "delayed" | "" => "pending".to_string(),
         other => other.to_string(),
     }
 }

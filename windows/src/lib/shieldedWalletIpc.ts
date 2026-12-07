@@ -375,7 +375,7 @@ class BrowserMockShieldedWallet {
       bluetoothBlocked: true,
       custodyModel: "hardware_derived_software",
       challengeMessage: `Cloak Shielded Wallet Key Derivation v1\nAccount: ${accountIndex}\nChain: RAILGUN 0zk\nOnly sign this message in Cloak to derive your shielded wallet viewing and spending keys.`,
-      derivationPath: `m/44'/60'/${accountIndex}'/0/0`,
+      derivationPath: `m/44'/60'/0'/0/${accountIndex}`,
       minimumVersions: {
         ledgerEthereumApp: "1.11.0",
         ledgerNanoSPlus: "1.1.0",
@@ -476,7 +476,7 @@ class BrowserMockShieldedWallet {
       firmwareVersion: request.firmwareVersion,
       appVersion: request.appVersion,
       accountIndex: request.accountIndex,
-      derivationPath: `m/44'/60'/${request.accountIndex}'/0/0`,
+      derivationPath: `m/44'/60'/0'/0/${request.accountIndex}`,
       deviceAddress: request.deviceAddress,
       derivedAtUnix: Math.floor(Date.now() / 1000),
       disclosureSummary:

@@ -27,16 +27,17 @@ import { parityIpc, SURPLUS_DEFAULT_MODEL } from "../lib/parityIpc";
 import { Disclosure, SegmentedControl, StatusPill, Switch } from "./Controls";
 
 const PRIVACY_LEVELS: Array<{ value: SurplusPrivacyLevel; label: string }> = [
-  { value: "default", label: "Default" },
-  { value: "standard", label: "Standard" },
-  { value: "private", label: "Private" },
+  { value: "none", label: "Default" },
+  { value: "seller_private", label: "Seller Private" },
+  { value: "zero_retention", label: "Zero Retention" },
   { value: "confidential", label: "Confidential" },
 ];
 
 const ROUTE_OBJECTIVES: Array<{ value: SurplusRouteObjective; label: string }> = [
-  { value: "balanced", label: "Balanced" },
-  { value: "cheapest", label: "Cheapest" },
-  { value: "fastest", label: "Fastest" },
+  { value: "price", label: "Cheapest" },
+  { value: "latency", label: "Fastest" },
+  { value: "reliability", label: "Reliable" },
+  { value: "cache", label: "Cache" },
 ];
 
 interface SurplusProviderSectionProps {
@@ -84,8 +85,8 @@ export function SurplusProviderSection({
 
   const requireZdr = state.surplusRequireZdr ?? true;
   const trustedOnly = state.surplusTrustedOnly ?? true;
-  const privacyLevel = state.surplusPrivacyLevel ?? "private";
-  const routeObjective = state.surplusRouteObjective ?? "balanced";
+  const privacyLevel = state.surplusPrivacyLevel ?? "zero_retention";
+  const routeObjective = state.surplusRouteObjective ?? "price";
   const preferPermit2 = state.surplusPreferPermit2Upto ?? false;
   const uncertainPayment = state.surplusUncertainPayment ?? null;
   const hasKey = creds?.hasSurplusKey ?? false;
@@ -582,7 +583,7 @@ export function SurplusProviderSection({
       )}
 
       {error && (
-        <p role="alert" className="text-[12px]" style={{ color: "var(--status-red)" }}>
+        <p role="alert" className="text-[12px] min-w-0 [overflow-wrap:anywhere]" style={{ color: "var(--status-red)" }}>
           {error}
         </p>
       )}

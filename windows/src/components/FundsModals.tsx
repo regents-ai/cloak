@@ -19,6 +19,7 @@ import {
   type Stop,
   type VaultWalletDto,
   type VeniceCreditBalanceDto,
+  type VeniceTopUpGuard,
   type ZkApiQuote,
   type ZkApiRoute,
   type ZkApiWalletStatusDto,
@@ -1142,12 +1143,16 @@ function topUpSettled(sent: SentTopUp, usdcMicro: number, creditUsd: number): bo
 export function VeniceTopUpModal({
   open,
   credit,
+  uncertainTopUp = null,
+  onStateUpdated,
   onRefresh,
   onAnnounce,
   onClose,
 }: {
   open: boolean;
   credit: VeniceCreditBalanceDto | null;
+  uncertainTopUp?: VeniceTopUpGuard | null;
+  onStateUpdated?: (next: AppStateSnapshot) => void;
   onRefresh: () => Promise<VeniceCreditBalanceDto | null>;
   onAnnounce: (msg: string) => void;
   onClose: () => void;
@@ -1156,16 +1161,30 @@ export function VeniceTopUpModal({
   const [note, setNote] = useState<Note | null>(null);
   const [confirming, setConfirming] = useState<Confirmation | null>(null);
   const [sent, setSent] = useState<SentTopUp | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const least = credit?.topUpLeastMicroUsd ?? null;
   const funds = credit?.walletBaseUsdcMicro ?? null;
+  const persistedGuard: SentTopUp | null = uncertainTopUp
+    ? {
+        amountMicroUsd: uncertainTopUp.amountMicroUsd,
+        beforeUsdcMicro: uncertainTopUp.beforeUsdcMicroUsd,
+        beforeCreditUsd:
+          uncertainTopUp.beforeCreditMicroUsd !== null
+            ? uncertainTopUp.beforeCreditMicroUsd / 1_000_000
+            : null,
+      }
+    : null;
+  const activeUncertain = sent ?? persistedGuard;
 
   const topUp = async (micros: number) => {
+    if (busy) return;
     const before: SentTopUp = {
       amountMicroUsd: micros,
       beforeUsdcMicro: funds,
       beforeCreditUsd: credit?.walletCreditUsd ?? null,
     };
+    setBusy(true);
     setSent(null);
     setNote({ tone: "muted", text: "Topping up…" });
     try {
@@ -1183,10 +1202,29 @@ export function VeniceTopUpModal({
       await onRefresh();
     } catch (err) {
       setNote({ tone: "error", text: fundsErrorText(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const clearUncertainGuard = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const next = await cloakIpc.clearVeniceUncertainTopUp();
+      onStateUpdated?.(next);
+      setSent(null);
+      setNote({ tone: "ok", text: "Cleared uncertain top-up alert. You can try again if balances stayed unchanged." });
+      onAnnounce("Cleared Venice uncertain top-up alert");
+    } catch (err) {
+      setNote({ tone: "error", text: fundsErrorText(err) });
+    } finally {
+      setBusy(false);
     }
   };
 
   const prepareTopUp = () => {
+    if (busy || activeUncertain) return;
     const micros = parseTopUpUsd(amountUsd);
     if (micros === null) {
       setNote({ tone: "error", text: "Enter a valid dollar amount (e.g. 5)." });
@@ -1214,19 +1252,27 @@ export function VeniceTopUpModal({
   };
 
   const verifyBalances = async () => {
-    const next = await onRefresh();
-    if (!sent || next?.walletBaseUsdcMicro == null || next.walletCreditUsd === null) return;
-    if (topUpSettled(sent, next.walletBaseUsdcMicro, next.walletCreditUsd)) {
-      setSent(null);
-      setNote({
-        tone: "ok",
-        text: `Earlier ${dollarsToCents(sent.amountMicroUsd / 1_000_000)} top-up settled. Balances updated.`,
-      });
-    } else {
-      setNote({
-        tone: "warn",
-        text: "Balances haven't changed yet. Your signed transfer may still settle on Base. Check again before trying again.",
-      });
+    if (busy) return;
+    setBusy(true);
+    try {
+      const next = await onRefresh();
+      if (!activeUncertain || next?.walletBaseUsdcMicro == null || next.walletCreditUsd === null) return;
+      if (topUpSettled(activeUncertain, next.walletBaseUsdcMicro, next.walletCreditUsd)) {
+        const cleared = await cloakIpc.clearVeniceUncertainTopUp().catch(() => null);
+        if (cleared) onStateUpdated?.(cleared);
+        setSent(null);
+        setNote({
+          tone: "ok",
+          text: `Earlier ${dollarsToCents(activeUncertain.amountMicroUsd / 1_000_000)} top-up settled. Balances updated.`,
+        });
+      } else {
+        setNote({
+          tone: "warn",
+          text: "Balances haven't changed yet. Your signed transfer may still settle on Base. Check again before clearing the alert.",
+        });
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -1293,19 +1339,61 @@ export function VeniceTopUpModal({
             <p>Beta: top-ups are Base USDC transfers that can't be undone. Move only what you expect to spend.</p>
           </div>
 
+          {activeUncertain && (
+            <div
+              role="alert"
+              className="space-y-2 rounded-[8px] p-3 text-[12px]"
+              style={{
+                background: "var(--status-amber-bg)",
+                border: "1px solid var(--status-amber-border)",
+              }}
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle
+                  aria-hidden="true"
+                  className="mt-0.5 h-4 w-4 shrink-0"
+                  style={{ color: "var(--status-amber)" }}
+                />
+                <p className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                  A {dollarsToCents(activeUncertain.amountMicroUsd / 1_000_000)} Venice top-up is
+                  unconfirmed on Base. New top-ups are paused to prevent double-signing until you
+                  verify balances or clear this alert.
+                </p>
+              </div>
+              <div className="flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void verifyBalances()}
+                  className="cloak-btn-secondary"
+                >
+                  Verify Balances
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void clearUncertainGuard()}
+                  className="cloak-btn-secondary"
+                >
+                  Clear Alert
+                </button>
+              </div>
+            </div>
+          )}
+
           <NoteLine note={note} lines={3} />
 
           <div className="flex justify-end gap-2">
-            {sent && (
-              <button type="button" onClick={() => void verifyBalances()} className="cloak-btn-secondary">
-                Verify Balances
-              </button>
-            )}
             <button type="button" onClick={onClose} className="cloak-btn-secondary">
               Close
             </button>
-            <button type="button" onClick={prepareTopUp} className="cloak-btn-primary">
-              Top Up
+            <button
+              type="button"
+              disabled={busy || Boolean(activeUncertain)}
+              onClick={prepareTopUp}
+              className="cloak-btn-primary"
+            >
+              {busy ? "Working…" : "Top Up"}
             </button>
           </div>
         </div>
@@ -1365,6 +1453,7 @@ export function ArcTransfersModal({
   const [kept, setKept] = useState<ArcBridges>({ cctpBurns: [], gatewayTransfers: [] });
   const [note, setNote] = useState<Note | null>(null);
   const [confirming, setConfirming] = useState<Confirmation | null>(null);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (open && veniceAddress && bridgeRecipient === "") setBridgeRecipient(veniceAddress);
@@ -1385,6 +1474,8 @@ export function ArcTransfersModal({
 
   /** Runs one wallet action, says how it ended, and reads balances and kept bridges again. */
   const run = async (working: string, action: () => Promise<string>) => {
+    if (busy) return;
+    setBusy(true);
     setNote({ tone: "muted", text: working });
     try {
       const text = await action();
@@ -1393,6 +1484,8 @@ export function ArcTransfersModal({
       await onBalancesChanged();
     } catch (err) {
       setNote({ tone: "error", text: fundsErrorText(err) });
+    } finally {
+      setBusy(false);
     }
     await loadKept();
   };
@@ -1444,11 +1537,13 @@ export function ArcTransfersModal({
   };
 
   const prepareBridge = async () => {
+    if (busy) return;
     const micros = parseArcUsd(bridgeAmount);
     if (!micros) return setNote({ tone: "error", text: BAD_AMOUNT });
     const recipient = bridgeRecipient.trim();
     if (!isArcAddress(recipient)) return setNote({ tone: "error", text: BAD_ADDRESS });
     if (route === "cctp") return prepareBurn(recipient, micros);
+    setBusy(true);
     setNote({ tone: "muted", text: "Getting Circle's fee…" });
     try {
       const quote = await cloakIpc.circleGatewayEstimate(recipient, micros);
@@ -1462,6 +1557,8 @@ export function ArcTransfersModal({
       });
     } catch (err) {
       setNote({ tone: "error", text: fundsErrorText(err) });
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -1574,7 +1671,7 @@ export function ArcTransfersModal({
               </div>
               <div className="flex items-center justify-between gap-2">
                 {amountField("arc-amount", "Amount", sendAmount, setSendAmount)}
-                <button type="button" onClick={prepareSend} className="cloak-btn-primary">
+                <button type="button" disabled={busy} onClick={prepareSend} className="cloak-btn-primary">
                   Send
                 </button>
               </div>
@@ -1599,7 +1696,7 @@ export function ArcTransfersModal({
                   inert={route !== "gateway"}
                 >
                   {amountField("gw-deposit", "Deposit", depositAmount, setDepositAmount)}
-                  <button type="button" onClick={prepareDeposit} className="cloak-btn-secondary">
+                  <button type="button" disabled={busy} onClick={prepareDeposit} className="cloak-btn-secondary">
                     Deposit
                   </button>
                 </div>
@@ -1621,7 +1718,7 @@ export function ArcTransfersModal({
                     placeholder="0x… burn transaction"
                     className="cloak-input font-mono-cloak min-w-0 flex-1"
                   />
-                  <button type="button" onClick={() => checkBurn(resumeHash)} className="cloak-btn-secondary shrink-0">
+                  <button type="button" disabled={busy} onClick={() => checkBurn(resumeHash)} className="cloak-btn-secondary shrink-0">
                     Check
                   </button>
                 </div>
@@ -1649,7 +1746,7 @@ export function ArcTransfersModal({
               </div>
               <div className="flex items-center justify-between gap-2">
                 {amountField("gw-amount", route === "gateway" ? "Bridge" : "Burn", bridgeAmount, setBridgeAmount)}
-                <button type="button" onClick={() => void prepareBridge()} className="cloak-btn-primary">
+                <button type="button" disabled={busy} onClick={() => void prepareBridge()} className="cloak-btn-primary">
                   {route === "gateway" ? "Bridge" : "Burn"}
                 </button>
               </div>
@@ -1664,17 +1761,18 @@ export function ArcTransfersModal({
                       {burn.burnTxHash}
                     </p>
                     <div className="flex shrink-0 gap-2">
-                      <button type="button" onClick={() => checkBurn(burn.burnTxHash)} className="cloak-btn-secondary">
+                      <button type="button" disabled={busy} onClick={() => checkBurn(burn.burnTxHash)} className="cloak-btn-secondary">
                         Check Status
                       </button>
                       <button
                         type="button"
+                        disabled={busy}
                         onClick={() => mintBurn(burn.burnTxHash, burn.amountMicroUnits)}
                         className="cloak-btn-primary"
                       >
                         Mint
                       </button>
-                      <button type="button" onClick={() => clearBurn(burn.burnTxHash)} className="cloak-btn-secondary">
+                      <button type="button" disabled={busy} onClick={() => clearBurn(burn.burnTxHash)} className="cloak-btn-secondary">
                         Clear
                       </button>
                     </div>
@@ -1694,7 +1792,7 @@ export function ArcTransfersModal({
                       {record.mintTxHash ?? record.transferId}
                     </p>
                   </div>
-                  <button type="button" onClick={() => checkStatus(record.transferId)} className="cloak-btn-secondary shrink-0">
+                  <button type="button" disabled={busy} onClick={() => checkStatus(record.transferId)} className="cloak-btn-secondary shrink-0">
                     Check Status
                   </button>
                 </div>

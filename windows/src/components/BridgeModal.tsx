@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   CheckCircle2,
   Clock,
+  Copy,
   Eye,
   Info,
   RefreshCw,
@@ -20,6 +21,7 @@ import {
   type SecurityProfile,
 } from "../types/cloak";
 import { cloakIpc } from "../lib/ipc";
+import { summarizeTechnicalError } from "../lib/shieldedWallet";
 import { Modal, StatusPill } from "./Controls";
 
 interface BridgeModalProps {
@@ -70,6 +72,7 @@ export function BridgeModal({
   const [executing, setExecuting] = useState(false);
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [records, setRecords] = useState<BridgeTransferRecordDto[]>([]);
+  const [showAllRecords, setShowAllRecords] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -216,8 +219,8 @@ export function BridgeModal({
         <div className="space-y-4">
           {/* Route & Amount Form */}
           <form onSubmit={(e) => void handleGetQuote(e)} className="space-y-3.5">
-            <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-2">
-              <div className="space-y-1">
+            <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] items-end gap-2">
+              <div className="min-w-0 space-y-1">
                 <label htmlFor="bridge-origin" className="text-[12px] font-medium block">
                   From
                 </label>
@@ -245,7 +248,7 @@ export function BridgeModal({
                 <ArrowLeftRight aria-hidden="true" className="h-3.5 w-3.5" />
               </button>
 
-              <div className="space-y-1">
+              <div className="min-w-0 space-y-1">
                 <label htmlFor="bridge-destination" className="text-[12px] font-medium block">
                   To
                 </label>
@@ -383,12 +386,27 @@ export function BridgeModal({
                   className="cloak-input font-mono-cloak w-full"
                 />
               ) : (
-                <p className="text-[11.5px] truncate" style={{ color: "var(--text-muted)" }}>
-                  Destination ({destMeta.shortLabel}):{" "}
-                  <code className="font-mono-cloak">
+                <div className="space-y-1 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span>Destination ({destMeta.shortLabel}):</span>
+                    {destChainRow?.address && (
+                      <button
+                        type="button"
+                        className="cloak-btn-secondary inline-flex items-center gap-1 py-0.5 px-2 text-[11px]"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(destChainRow.address!);
+                          onAnnounce("Copied destination address");
+                        }}
+                      >
+                        <Copy aria-hidden="true" className="h-3 w-3" />
+                        <span>Copy</span>
+                      </button>
+                    )}
+                  </div>
+                  <code className="block font-mono-cloak [overflow-wrap:anywhere] select-all">
                     {destChainRow?.address ?? "Your Cloak wallet"}
                   </code>
-                </p>
+                </div>
               )}
             </div>
 
@@ -436,7 +454,7 @@ export function BridgeModal({
                 </div>
               </div>
 
-              <dl className="grid grid-cols-2 gap-2 text-[12px] tabular-nums">
+              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[12px] tabular-nums">
                 <QuoteCell
                   label="You send"
                   value={`${quote.amountInFormatted} ${quote.amountInSymbol}`}
@@ -452,9 +470,25 @@ export function BridgeModal({
                 />
               </dl>
 
-              <p className="text-[11.5px] font-mono-cloak truncate" style={{ color: "var(--text-muted)" }}>
-                Deposit address: {quote.depositAddress}
-              </p>
+              <div className="space-y-1 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                <div className="flex items-center justify-between gap-2">
+                  <span>Deposit address</span>
+                  <button
+                    type="button"
+                    className="cloak-btn-secondary inline-flex items-center gap-1 py-0.5 px-2 text-[11px]"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(quote.depositAddress);
+                      onAnnounce("Copied bridge deposit address");
+                    }}
+                  >
+                    <Copy aria-hidden="true" className="h-3 w-3" />
+                    <span>Copy</span>
+                  </button>
+                </div>
+                <code className="block font-mono-cloak [overflow-wrap:anywhere] select-all">
+                  {quote.depositAddress}
+                </code>
+              </div>
 
               <div
                 className="flex items-start gap-2 rounded-[7px] p-2.5 text-[11.5px]"
@@ -494,11 +528,33 @@ export function BridgeModal({
             </div>
           )}
 
-          {error && (
-            <p role="alert" className="text-[12px]" style={{ color: "var(--status-red)" }}>
-              {error}
-            </p>
-          )}
+          {error && (() => {
+            const formatted = summarizeTechnicalError(error);
+            return (
+              <div
+                role="alert"
+                className="rounded-[8px] p-3 text-[12px] min-w-0 [overflow-wrap:anywhere] space-y-1.5"
+                style={{
+                  background: "var(--status-red-bg)",
+                  border: "1px solid var(--status-red-border)",
+                  color: "var(--status-red)",
+                }}
+              >
+                <p>{formatted.summary}</p>
+                {formatted.detail && (
+                  <details className="text-[11.5px]">
+                    <summary className="cursor-pointer underline">Technical details</summary>
+                    <pre
+                      className="mt-1.5 max-h-28 overflow-auto rounded p-2 font-mono-cloak text-[11px] whitespace-pre-wrap [overflow-wrap:anywhere]"
+                      style={{ background: "var(--bg-card)", color: "var(--text-secondary)" }}
+                    >
+                      {formatted.detail}
+                    </pre>
+                  </details>
+                )}
+              </div>
+            );
+          })()}
 
           {success && (
             <div
@@ -521,7 +577,21 @@ export function BridgeModal({
           {/* Recent Bridge Transfers */}
           {records.length > 0 && (
             <div className="space-y-2 pt-1">
-              <h3 className="text-[12.5px] font-semibold">Transfers</h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-[12.5px] font-semibold">
+                  Transfers ({records.length} {records.length === 1 ? "transfer" : "transfers"})
+                </h3>
+                {records.length > 6 && (
+                  <button
+                    type="button"
+                    className="text-[11.5px] underline cursor-pointer"
+                    style={{ color: "var(--text-secondary)" }}
+                    onClick={() => setShowAllRecords((v) => !v)}
+                  >
+                    {showAllRecords ? "Show recent (6)" : `Show all (${records.length})`}
+                  </button>
+                )}
+              </div>
               <div
                 className="divide-y rounded-[8px]"
                 style={{
@@ -529,7 +599,7 @@ export function BridgeModal({
                   background: "var(--bg-card-subtle)",
                 }}
               >
-                {records.slice(0, 6).map((rec, idx) => {
+                {(showAllRecords ? records : records.slice(0, 6)).map((rec, idx) => {
                   const isChecking = checkingId === rec.requestId;
                   return (
                     <div

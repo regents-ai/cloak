@@ -1820,6 +1820,8 @@ export function PrivateCloudView({
       <VeniceTopUpModal
         open={showVeniceTopUp}
         credit={veniceCredit}
+        uncertainTopUp={state.veniceUncertainTopUp ?? null}
+        onStateUpdated={onStateUpdated}
         onRefresh={refreshBalances}
         onAnnounce={onAnnounce}
         onClose={() => setShowVeniceTopUp(false)}

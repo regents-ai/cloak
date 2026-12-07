@@ -858,14 +858,15 @@ class BrowserMockBackend {
       localSyncHermesMemory: false,
       localShareMachineInfo: false,
       surplusRequireZdr: true,
-      surplusPrivacyLevel: "private",
+      surplusPrivacyLevel: "zero_retention",
       surplusTrustedOnly: true,
-      surplusRouteObjective: "balanced",
+      surplusRouteObjective: "price",
       surplusMinDiscountPct: null,
       surplusProviderPin: null,
       surplusMaxTurnMicroUSD: 250_000,
       surplusPreferPermit2Upto: false,
       surplusUncertainPayment: null,
+      veniceUncertainTopUp: null,
       trayCreditGlance: {
         kind: "veniceDiem",
         tone: "green",
@@ -4071,9 +4072,21 @@ class BrowserMockBackend {
 
   topUpVeniceCredit(amountMicroUsd: number): VeniceTopUpOutcome {
     if (!this.state.walletTermsAccepted) throw new Error("Accept the wallet terms in Private Cloud first.");
+    if (this.state.veniceUncertainTopUp) {
+      return {
+        outcome: "stopped",
+        message: "An earlier Venice top-up is still unconfirmed. Check balances or clear the alert before trying again.",
+        uncertain: true,
+      };
+    }
     const credited = amountMicroUsd / 1_000_000;
     this.veniceCreditUsd = Number((this.veniceCreditUsd + credited).toFixed(2));
     return { outcome: "added", credited, balance: this.veniceCreditUsd };
+  }
+
+  clearVeniceUncertainTopUp(): AppStateSnapshot {
+    this.state = { ...this.state, veniceUncertainTopUp: null };
+    return structuredClone(this.state);
   }
 
   withdrawBoundlessChannel(): BoundlessWithdrawReceipt {
@@ -5588,6 +5601,11 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("top_up_venice_credit", { amountMicroUsd })
       : Promise.resolve(mock.topUpVeniceCredit(amountMicroUsd)),
+
+  clearVeniceUncertainTopUp: (): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("clear_venice_uncertain_top_up")
+      : Promise.resolve(mock.clearVeniceUncertainTopUp()),
 
   closeBoundlessChannel: (model: string): Promise<void> =>
     isTauriRuntime() ? invoke("close_boundless_channel", { model }) : Promise.resolve(),

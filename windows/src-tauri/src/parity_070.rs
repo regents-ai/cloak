@@ -852,13 +852,35 @@ pub async fn surplus_permit2_status(
             AppError::InvalidInput("Create a Surplus wallet in Private Cloud first.".to_string())
         })?;
     let sender = runtime.ensure_sender_client().await?;
-    sender
+    let status = sender
         .surplus_permit2_status(&address)
         .await
         .map_err(|err| {
             note_failure("surplus", &err);
             AppError::Runtime(err.message)
-        })
+        })?;
+    // Re-evaluate any persisted SurplusPaymentGuard against live Base USDC balance.
+    if let Some(guard) = cfg.surplus_uncertain_payment {
+        let now_unix = Utc::now().timestamp().max(0) as u64;
+        match guard.evaluate(status.usdc_balance_micro_usd, now_unix) {
+            cloak_core::SurplusPaymentGuardResolution::Settled
+            | cloak_core::SurplusPaymentGuardResolution::ExpiredUnchanged => {
+                let updated = runtime.door_state.update_config(|c| {
+                    c.surplus_uncertain_payment = None;
+                });
+                let _ = runtime.save_config_and_sync(&updated);
+            }
+            cloak_core::SurplusPaymentGuardResolution::StillPending => {
+                let updated = runtime.door_state.update_config(|c| {
+                    if let Some(ref mut g) = c.surplus_uncertain_payment {
+                        g.checked_unchanged = true;
+                    }
+                });
+                let _ = runtime.save_config_and_sync(&updated);
+            }
+        }
+    }
+    Ok(status)
 }
 
 #[tauri::command]
@@ -866,8 +888,14 @@ pub async fn surplus_permit2_approve(
     amount_micro_usd: u64,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<String, AppError> {
+    let _surplus_lock = runtime.surplus_gate.lock().await;
     let cfg = runtime.door_state.config();
     crate::funds::ensure_token_wallet(&cfg, runtime.vm_sender().is_some())?;
+    cloak_core::validate_permit2_approval_cap(
+        amount_micro_usd,
+        cfg.surplus_uncertain_payment.is_some(),
+    )
+    .map_err(|err| AppError::InvalidInput(err.to_string()))?;
     let mut key = runtime
         .credentials
         .lock()
@@ -877,7 +905,13 @@ pub async fn surplus_permit2_approve(
         .ok_or_else(|| {
             AppError::InvalidInput("Create a Surplus wallet in Private Cloud first.".to_string())
         })?;
-    let sender = runtime.ensure_sender_client().await?;
+    let sender = match runtime.ensure_sender_client().await {
+        Ok(s) => s,
+        Err(err) => {
+            crate::wipe_secret_string(&mut key);
+            return Err(err);
+        }
+    };
     let res = sender
         .surplus_permit2_approve(&key, amount_micro_usd)
         .await
@@ -894,6 +928,7 @@ pub async fn probe_surplus_route(
     model: Option<String>,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<SurplusRouteProbeResult, AppError> {
+    let _surplus_lock = runtime.surplus_gate.lock().await;
     let cfg = runtime.door_state.config();
     if let Some(refusal) = cfg
         .security_profile()
@@ -941,7 +976,8 @@ pub async fn probe_surplus_route(
     let sender = runtime.ensure_sender_client().await?;
     let client = SurplusClient::new(sender, fresh_64_hex_identity(), fw.token_tor);
     let wallet_ref = signing_wallet.as_ref().map(|(a, k)| (a.as_str(), k));
-    client
+    let mut signed_guard = false;
+    let res = client
         .probe_route(
             &target_model,
             cfg.surplus_require_zdr,
@@ -952,12 +988,33 @@ pub async fn probe_surplus_route(
             api_key.as_deref(),
             wallet_ref,
             cfg.surplus_prefer_permit2_upto,
+            Some(&cfg.spend_policy),
+            |guard| {
+                signed_guard = true;
+                let updated = runtime.door_state.update_config(|c| {
+                    c.surplus_uncertain_payment = Some(guard);
+                });
+                runtime
+                    .save_config_and_sync(&updated)
+                    .map_err(|e| e.to_string())
+            },
         )
-        .await
-        .map_err(|err| {
+        .await;
+    match res {
+        Ok(probe) => {
+            if signed_guard {
+                let cleared = runtime.door_state.update_config(|c| {
+                    c.surplus_uncertain_payment = None;
+                });
+                let _ = runtime.save_config_and_sync(&cleared);
+            }
+            Ok(probe)
+        }
+        Err(err) => {
             note_failure("surplus", &err);
-            AppError::Runtime(err.message)
-        })
+            Err(AppError::Runtime(err.message))
+        }
+    }
 }
 
 #[tauri::command]

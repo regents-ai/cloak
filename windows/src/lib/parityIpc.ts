@@ -672,10 +672,10 @@ export const parityIpc = {
     }
     return {
       ...(currentState as AppStateSnapshot),
-      surplusPrivacyLevel: patch.privacyLevel ?? currentState?.surplusPrivacyLevel ?? "private",
+      surplusPrivacyLevel: patch.privacyLevel ?? currentState?.surplusPrivacyLevel ?? "zero_retention",
       surplusRequireZdr: patch.requireZdr ?? currentState?.surplusRequireZdr ?? true,
       surplusTrustedOnly: patch.trustedOnly ?? currentState?.surplusTrustedOnly ?? true,
-      surplusRouteObjective: patch.routeObjective ?? currentState?.surplusRouteObjective ?? "balanced",
+      surplusRouteObjective: patch.routeObjective ?? currentState?.surplusRouteObjective ?? "price",
       surplusMinDiscountPct:
         patch.minDiscountPct !== undefined ? patch.minDiscountPct : (currentState?.surplusMinDiscountPct ?? null),
       surplusProviderPin:
