@@ -28,6 +28,7 @@ import { Modal, SegmentedControl, StatusPill, Switch } from "../components/Contr
 import { KnowledgeHistoryModal } from "../components/KnowledgeHistoryModal";
 import { LocalMemoryModal } from "../components/LocalMemoryModal";
 import { ProjectsModal } from "../components/ProjectsModal";
+import { RegentsAccountCard } from "../components/RegentsAccountCard";
 import { cloakIpc } from "../lib/ipc";
 import type { ShieldedWalletDevStatusDto } from "../types/shieldedWallet";
 import {
@@ -710,6 +711,11 @@ export function GeneralView({
           />
         </div>
       </section>
+      <RegentsAccountCard
+        securityProfile={state.securityProfile}
+        onAnnounce={onAnnounce}
+      />
+
       <WindowsUpdates
         checkNow={checkUpdates}
         onCheckStarted={onUpdatesChecked}

@@ -2090,3 +2090,61 @@ export interface ContextPermissionDecision {
   duration: PermissionDuration | null;
   allowedProfileCategories: AiProfileCategory[];
 }
+
+// ---------------------------------------------------------------------------
+// Optional Regents Account (Privy QR / Browser PKCE Device Link — v1)
+// ---------------------------------------------------------------------------
+
+export interface LinkedPrivyWallet {
+  chainType: string;
+  address: string;
+  walletClientType: string;
+  readOnly: boolean;
+}
+
+export interface LinkedRegentsDevice {
+  deviceId: string;
+  platform: string;
+  label: string;
+  boxPubKeyB64Url: string;
+  lastSeenAtUnix: number;
+}
+
+export interface RegentsAccountSummary {
+  privyUserId: string;
+  handle: string | null;
+  displayName: string | null;
+  linkedWallets: LinkedPrivyWallet[];
+  linkedDevices: LinkedRegentsDevice[];
+}
+
+export interface RegentsAccountStatusDto {
+  connected: boolean;
+  suspendedByProfile: boolean;
+  allowedInCurrentProfile: boolean;
+  profileNotice: string | null;
+  deviceId: string | null;
+  account: RegentsAccountSummary | null;
+  sessionExpiresAtUnix: number | null;
+}
+
+export interface PendingDeviceLinkDto {
+  linkId: string;
+  shortCode: string;
+  qrUrl: string;
+  pollIntervalSeconds: number;
+  expiresAtUnix: number;
+  requestedScopes: string[];
+}
+
+export type DeviceLinkPollOutcomeDto =
+  | { state: "pending"; expiresAtUnix: number }
+  | { state: "approved"; deviceId: string; account: RegentsAccountSummary }
+  | { state: "denied" }
+  | { state: "expired" }
+  | { state: "consumed" };
+
+export interface RegentsAccountPollResultDto {
+  poll: DeviceLinkPollOutcomeDto;
+  status: RegentsAccountStatusDto;
+}
