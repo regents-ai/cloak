@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
@@ -56,28 +57,55 @@ func main() {
 	if !validName(name) {
 		name = "Cloak"
 	}
-	bindHost := listenHost
-	if override := strings.TrimSpace(os.Getenv("CLOAK_HANDOFF_BIND")); override == "127.0.0.1" || override == "0.0.0.0" {
-		bindHost = override
-	}
-	ln, err := net.Listen("tcp4", bindHost+":"+listenPort)
-	if err != nil {
-		fail("could not open local handoff port")
-		return
-	}
+	override := strings.TrimSpace(os.Getenv("CLOAK_HANDOFF_BIND"))
+	persistTS := os.Getenv("CLOAK_HANDOFF_TAILSCALE_PERSIST") == "1" || store.data.TailscaleOrigin != ""
 	tlsCfg, tlsPin, err := loadOptionalTLSConfig(os.Getenv("CLOAK_HANDOFF_TLS_CERT"), os.Getenv("CLOAK_HANDOFF_TLS_KEY"))
 	if err != nil {
 		fail("invalid handoff TLS configuration")
 		return
 	}
-	if tlsCfg != nil {
-		ln = tls.NewListener(ln, tlsCfg)
-	}
 	s := newServer(store, name)
 	s.tlsSPKIPin = tlsPin
+	wrap := func(l net.Listener) net.Listener {
+		if tlsCfg != nil {
+			return tls.NewListener(l, tlsCfg)
+		}
+		return l
+	}
+	bindHost, watchTS := listenHost, false
+	if override == "127.0.0.1" || override == "0.0.0.0" {
+		bindHost = override
+	} else if persistTS {
+		initCtx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		origin, tsIP, tsErr := ResolveTailscaleOrigin(initCtx, store.data.TailscaleOrigin, nil, 250*time.Millisecond)
+		cancel()
+		if tsErr == nil && tsIP != "" {
+			bindHost = tsIP
+			_ = s.persistTailscaleOrigin(origin)
+		} else {
+			bindHost, watchTS = "127.0.0.1", true // never fall back to 0.0.0.0 while waiting for Tailscale
+		}
+	}
+	ln, err := net.Listen("tcp", net.JoinHostPort(bindHost, listenPort))
+	if err != nil {
+		fail("could not open local handoff port")
+		return
+	}
 	httpd := &http.Server{Handler: s, TLSConfig: tlsCfg, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 12 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
-	go httpd.Serve(ln)
+	go httpd.Serve(wrap(ln))
 	defer httpd.Close()
+	if watchTS {
+		watchCtx, watchCancel := context.WithCancel(context.Background())
+		defer watchCancel()
+		go func() {
+			if origin, tsIP, tsErr := ResolveTailscaleOrigin(watchCtx, store.data.TailscaleOrigin, nil, 2*time.Second); tsErr == nil && tsIP != "" {
+				_ = s.persistTailscaleOrigin(origin)
+				if tsLn, lErr := net.Listen("tcp", net.JoinHostPort(tsIP, listenPort)); lErr == nil {
+					_ = httpd.Serve(wrap(tsLn))
+				}
+			}
+		}()
+	}
 	_ = out.Encode(struct{}{})
 	for lines.Scan() {
 		var c command

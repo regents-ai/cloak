@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/hmac"
+	crand "crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
@@ -14,10 +17,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"runtime"
 	"slices"
@@ -26,17 +31,58 @@ import (
 )
 
 var (
-	evmAddressPattern = regexp.MustCompile(`^0x[0-9a-fA-F]{40}$`)
-	privKeyHexPattern = regexp.MustCompile(`0x[0-9a-fA-F]{64}`)
-	fingerprintRegex  = regexp.MustCompile(`^[0-9a-f]{16}$`)
-	sha256HexRegex    = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	evmAddressPattern       = regexp.MustCompile(`^0x[0-9a-fA-F]{40}$`)
+	privKeyHexPattern       = regexp.MustCompile(`0x[0-9a-fA-F]{64}`)
+	fingerprintRegex        = regexp.MustCompile(`^[0-9a-f]{16}$`)
+	sha256HexRegex          = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	defaultMeshCapabilities = []string{"chat", "stream", "models", "embeddings", "decisions"}
+	allowedDeviceKinds      = map[string]bool{"phone": true, "desktop": true}
+	allowedCapabilities     = map[string]bool{
+		"chat": true, "stream": true, "models": true, "embeddings": true, "decisions": true,
+		"wallets": true, "approvals": true, "control": true, "screenshots": true, "transfers": true,
+	}
+	errStreamLeakBlocked = errors.New("response blocked by privacy leak guard")
 )
 
-func companionSignature(deviceHashHex string, body []byte) string {
+func companionSignatureHex(deviceHashHex string, body []byte) string {
 	key := sha256.Sum256([]byte("cloak-companion-sig-v1:" + deviceHashHex))
 	mac := hmac.New(sha256.New, key[:])
 	_, _ = mac.Write(body)
-	return "hmac-sha256=" + hex.EncodeToString(mac.Sum(nil))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func companionSignature(deviceHashHex string, body []byte) string {
+	return "hmac-sha256=" + companionSignatureHex(deviceHashHex, body)
+}
+
+func normalizeDeviceKind(raw string) (string, bool) {
+	k := strings.ToLower(strings.TrimSpace(raw))
+	if k == "" {
+		return "phone", true
+	}
+	return k, allowedDeviceKinds[k]
+}
+
+func normalizeCapabilities(raw []string) ([]string, bool) {
+	if len(raw) == 0 {
+		return append([]string(nil), defaultMeshCapabilities...), true
+	}
+	if len(raw) > 16 {
+		return nil, false
+	}
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	for _, c := range raw {
+		norm := strings.ToLower(strings.TrimSpace(c))
+		if !allowedCapabilities[norm] {
+			return nil, false
+		}
+		if !seen[norm] {
+			seen[norm] = true
+			out = append(out, norm)
+		}
+	}
+	return out, true
 }
 
 func writeSignedJSON(w http.ResponseWriter, code int, deviceHashHex string, body []byte) {
@@ -639,7 +685,8 @@ func (s *server) serveApprovals(w http.ResponseWriter, r *http.Request, subpath 
 		return
 	}
 
-	if _, ok := s.requirePairedLocked(w, r); !ok {
+	dev, ok := s.requirePairedDeviceLocked(w, r)
+	if !ok {
 		return
 	}
 	defer s.mu.Unlock()
@@ -663,7 +710,7 @@ func (s *server) serveApprovals(w http.ResponseWriter, r *http.Request, subpath 
 		http.Error(w, "challenge nonce mismatch", 403)
 		return
 	}
-	if dev := s.store.data.Device; dev != nil && dev.PublicKey != "" {
+	if dev.PublicKey != "" {
 		if req.Signature == nil || strings.TrimSpace(*req.Signature) == "" {
 			http.Error(w, "approval signature required", 403)
 			return
@@ -675,7 +722,7 @@ func (s *server) serveApprovals(w http.ResponseWriter, r *http.Request, subpath 
 	}
 	decidedAt, deviceName := now.Format(time.RFC3339), req.DecidedByDevice
 	if deviceName == "" {
-		deviceName = s.store.data.Device.Name
+		deviceName = dev.Name
 	}
 	target.Status, target.DecidedAt, target.DecidedByDevice = req.Decision, &decidedAt, &deviceName
 	target.BiometricVerified, target.Signature, target.Note = req.BiometricVerified, req.Signature, req.Note
@@ -833,6 +880,8 @@ type companionRequest struct {
 	ControlApps            *controlAppsRequest            `json:"controlApps,omitempty"`
 	ControlEarn            *controlEarnRequest            `json:"controlEarn,omitempty"`
 	ControlSecurityProfile *controlSecurityProfileRequest `json:"controlSecurityProfile,omitempty"`
+	RawPayload             json.RawMessage                `json:"rawPayload,omitempty"`
+	YieldDarkbloom         bool                           `json:"yieldDarkbloom,omitempty"`
 }
 
 type companionResponse struct {
@@ -840,8 +889,47 @@ type companionResponse struct {
 	Body []byte `json:"body,omitempty"`
 }
 
+func (s *server) cancelActiveStreamsLocked() {
+	for id, cancel := range s.activeStreams {
+		cancel()
+		delete(s.activeStreams, id)
+	}
+}
+
+func (s *server) registerStreamLocked(parent context.Context) (context.Context, func()) {
+	if s.activeStreams == nil {
+		s.activeStreams = make(map[uint64]context.CancelFunc)
+	}
+	ctx, cancel := context.WithCancel(parent)
+	s.nextStreamID++
+	id := s.nextStreamID
+	s.activeStreams[id] = cancel
+	return ctx, func() {
+		cancel()
+		s.mu.Lock()
+		delete(s.activeStreams, id)
+		s.mu.Unlock()
+	}
+}
+
+func (s *server) activateEmergencyLock() {
+	s.mu.Lock()
+	s.meshLocked = true
+	s.cancelActiveStreamsLocked()
+	s.mu.Unlock()
+}
+
+func (s *server) isMeshLocked() bool {
+	s.mu.Lock()
+	locked := s.meshLocked
+	s.mu.Unlock()
+	return locked
+}
+
 func (s *server) resetCompanionLocked() {
 	s.walletCache = nil
+	s.meshLocked = false
+	s.cancelActiveStreamsLocked()
 	s.companion.reset(companionResponse{Code: 403})
 }
 
@@ -900,7 +988,7 @@ func validateChatTurnRequest(req *chatTurnRequest) error {
 		return errors.New("invalid prompt")
 	case len(req.History) > 64:
 		return errors.New("too many history messages")
-	case req.Model != nil && (len(*req.Model) > 128 || strings.ContainsAny(*req.Model, "\r\n")):
+	case req.Model != nil && (len(*req.Model) > 128 || strings.ContainsAny(*req.Model, "\r\n") || containsForbiddenLeak(*req.Model)):
 		return errors.New("invalid model name")
 	case req.MaxTokens != nil && (*req.MaxTokens < 64 || *req.MaxTokens > 8192):
 		return errors.New("maxTokens must be between 64 and 8192")
@@ -960,6 +1048,11 @@ func (s *server) serveChatTurn(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requirePairedLocked(w, r); !ok {
 		return
 	}
+	if s.meshLocked {
+		s.mu.Unlock()
+		writeMeshLockedError(w)
+		return
+	}
 	for _, fid := range req.SharedFolderIDs {
 		if !slices.Contains(s.store.data.ScreenshotFolders, fid) {
 			s.mu.Unlock()
@@ -967,9 +1060,28 @@ func (s *server) serveChatTurn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	turnCtx, endStream := s.registerStreamLocked(r.Context())
+	defer endStream()
+	yieldFn := s.YieldDarkbloomForMeshTurn
+	s.mu.Unlock()
+
+	yielded, releaseDarkbloom := invokeDarkbloomYield(turnCtx, yieldFn, "chat-turn")
+	defer releaseDarkbloom()
+	if yielded {
+		w.Header().Set("X-Cloak-Darkbloom-Yielded", "true")
+	}
+
+	if _, ok := s.requirePairedLocked(w, r); !ok {
+		return
+	}
+	if s.meshLocked {
+		s.mu.Unlock()
+		writeMeshLockedError(w)
+		return
+	}
 	ticket := token()
-	res, ok := dispatchCallLocked(s, &s.companion, w, r, 4, 75*time.Second, 504, "Cloak local model timed out", "companion session changed",
-		ticket, companionRequest{Ticket: ticket, Operation: "chat-turn", ChatTurn: &req})
+	res, ok := dispatchCallLocked(s, &s.companion, w, r.WithContext(turnCtx), 4, 75*time.Second, 504, "Cloak local model timed out", "companion session changed",
+		ticket, companionRequest{Ticket: ticket, Operation: "chat-turn", ChatTurn: &req, YieldDarkbloom: yielded})
 	if !ok {
 		return
 	}
@@ -1131,6 +1243,7 @@ func (s *server) serveControl(w http.ResponseWriter, r *http.Request, subpath st
 			})
 			return
 		}
+		s.activateEmergencyLock()
 		op = "control-security-profile"
 		reqPayload.ControlSecurityProfile = &body
 	default:
@@ -1164,4 +1277,603 @@ func (s *server) serveControl(w http.ResponseWriter, r *http.Request, subpath st
 		return
 	}
 	writeSignedJSON(w, 200, deviceHash, clean)
+}
+
+// --- Cloak Mesh: Streaming Inference, Model Discovery, Embeddings, Decisions & Tailscale Persistence ---
+
+type ChatStreamMeta struct {
+	Route            string   `json:"route"`
+	Model            string   `json:"model"`
+	SecurityProfile  string   `json:"securityProfile,omitempty"`
+	UsedFolderIDs    []string `json:"usedFolderIDs,omitempty"`
+	DarkbloomYielded bool     `json:"darkbloomYielded"`
+}
+
+type (
+	ChatStreamCallback     func(ctx context.Context, req *chatTurnRequest, emit func(delta string) error) (*ChatStreamMeta, error)
+	ModelsCallback         func(ctx context.Context) ([]meshModelInfo, error)
+	ModelBridgeCallback    func(ctx context.Context, operation string, body []byte) (int, []byte, error)
+	DarkbloomYieldCallback func(ctx context.Context, operation string) (yielded bool, release func())
+	TailscaleProbe         func(ctx context.Context) (origin string, bindIP string, err error)
+)
+
+type chatStreamMetaEvent struct {
+	Route            string `json:"route"`
+	Model            string `json:"model"`
+	DarkbloomYielded bool   `json:"darkbloomYielded"`
+}
+
+type chatStreamDoneEvent struct {
+	Reply         string   `json:"reply"`
+	Route         string   `json:"route"`
+	Model         string   `json:"model"`
+	UsedFolderIDs []string `json:"usedFolderIDs"`
+	LatencyMs     int64    `json:"latencyMs"`
+	Signature     string   `json:"signature,omitempty"`
+}
+
+type meshModelInfo struct {
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Family       string   `json:"family"`
+	SizeBytes    int64    `json:"sizeBytes"`
+	Loaded       bool     `json:"loaded"`
+	Pinned       bool     `json:"pinned"`
+	Capabilities []string `json:"capabilities"`
+	Quant        string   `json:"quant"`
+}
+
+type meshModelsResponse struct {
+	Models []meshModelInfo `json:"models"`
+}
+
+func writeMeshLockedError(w http.ResponseWriter) {
+	reply(w, 403, map[string]string{"error": "emergency_local_lock_active", "message": "Cloak Desktop is locked to Local only."})
+}
+
+func invokeDarkbloomYield(ctx context.Context, fn DarkbloomYieldCallback, op string) (bool, func()) {
+	if fn == nil {
+		return false, func() {}
+	}
+	yielded, release := fn(ctx, op)
+	if release == nil {
+		release = func() {}
+	}
+	return yielded, release
+}
+
+func randomUUIDv4() string {
+	var b [16]byte
+	_, _ = crand.Read(b[:])
+	b[6], b[8] = (b[6]&0x0f)|0x40, (b[8]&0x3f)|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func writeSSE(w http.ResponseWriter, flusher http.Flusher, event string, payload any) error {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b); err != nil {
+		return err
+	}
+	if flusher != nil {
+		flusher.Flush()
+	}
+	return nil
+}
+
+func writeSSEErr(w http.ResponseWriter, flusher http.Flusher, msg string) {
+	if msg == "" || len(msg) > 256 || containsForbiddenLeak(msg) {
+		msg = "local inference error"
+	}
+	_ = writeSSE(w, flusher, "error", map[string]string{"error": msg})
+}
+
+func (s *server) emitCancelOrErr(w http.ResponseWriter, flusher http.Flusher, ctx context.Context, err error) {
+	if ctx.Err() != nil {
+		if s.isMeshLocked() {
+			writeSSEErr(w, flusher, "emergency local lock active")
+		}
+		return
+	}
+	if err != nil {
+		writeSSEErr(w, flusher, strings.TrimSpace(err.Error()))
+	}
+}
+
+func (s *server) dispatchBrokerCtx(ctx context.Context, limit int, timeout time.Duration, req companionRequest) (companionResponse, error) {
+	s.mu.Lock()
+	if len(s.companion.calls) >= limit {
+		s.mu.Unlock()
+		return companionResponse{Code: 429}, errors.New("desktop host is busy")
+	}
+	epoch := s.companion.epoch
+	call := &pendingCall[companionRequest, companionResponse]{ticket: req.Ticket, request: req, done: make(chan companionResponse, 1)}
+	s.companion.calls = append(s.companion.calls, call)
+	wakeDesktop()
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.companion.calls = slices.DeleteFunc(s.companion.calls, func(p *pendingCall[companionRequest, companionResponse]) bool { return p == call })
+		s.mu.Unlock()
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case res := <-call.done:
+		s.mu.Lock()
+		current := s.companion.epoch == epoch
+		s.mu.Unlock()
+		if !current {
+			return companionResponse{Code: 403}, errors.New("companion session changed")
+		}
+		return res, nil
+	case <-ctx.Done():
+		return companionResponse{}, ctx.Err()
+	case <-timer.C:
+		return companionResponse{Code: 504}, errors.New("Cloak Desktop timed out")
+	}
+}
+
+func (s *server) serveChatStream(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		http.NotFound(w, r)
+		return
+	}
+	if !s.requirePaired(w, r) {
+		return
+	}
+	var req chatTurnRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.TurnID == "" {
+		req.TurnID = randomUUIDv4()
+	}
+	if err := validateChatTurnRequest(&req); err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	deviceHash, ok := s.requirePairedLocked(w, r)
+	if !ok {
+		return
+	}
+	if s.meshLocked {
+		s.mu.Unlock()
+		writeMeshLockedError(w)
+		return
+	}
+	for _, fid := range req.SharedFolderIDs {
+		if !slices.Contains(s.store.data.ScreenshotFolders, fid) {
+			s.mu.Unlock()
+			http.Error(w, "folder unavailable", 403)
+			return
+		}
+	}
+	cb, yieldFn := s.ChatStreamCallback, s.YieldDarkbloomForMeshTurn
+	turnCtx, endStream := s.registerStreamLocked(r.Context())
+	defer endStream()
+	s.mu.Unlock()
+
+	yielded, releaseDarkbloom := invokeDarkbloomYield(turnCtx, yieldFn, "chat-stream")
+	defer releaseDarkbloom()
+
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	if yielded {
+		w.Header().Set("X-Cloak-Darkbloom-Yielded", "true")
+	}
+	w.WriteHeader(200)
+	flusher, _ := w.(http.Flusher)
+
+	start, route, model := time.Now(), desktopLocalRoute(), "local"
+	if req.Model != nil && strings.TrimSpace(*req.Model) != "" {
+		model = strings.TrimSpace(*req.Model)
+	}
+	if writeSSE(w, flusher, "meta", chatStreamMetaEvent{Route: route, Model: model, DarkbloomYielded: yielded}) != nil {
+		return
+	}
+	var replyBuf strings.Builder
+	usedFolders := append([]string{}, req.SharedFolderIDs...)
+	if usedFolders == nil {
+		usedFolders = []string{}
+	}
+
+	if cb != nil {
+		leaked := false
+		emit := func(delta string) error {
+			if err := turnCtx.Err(); err != nil || delta == "" {
+				return err
+			}
+			if containsForbiddenLeak(delta) || containsForbiddenLeak(replyBuf.String()+delta) {
+				leaked = true
+				endStream()
+				return errStreamLeakBlocked
+			}
+			replyBuf.WriteString(delta)
+			return writeSSE(w, flusher, "delta", map[string]string{"text": delta})
+		}
+		meta, err := cb(turnCtx, &req, emit)
+		if leaked {
+			writeSSEErr(w, flusher, errStreamLeakBlocked.Error())
+			return
+		}
+		if err != nil {
+			s.emitCancelOrErr(w, flusher, turnCtx, err)
+			return
+		}
+		if meta != nil {
+			if meta.Route != "" {
+				if !allowedLocalChatRoutes[meta.Route] {
+					writeSSEErr(w, flusher, "chat stream must execute on local route")
+					return
+				}
+				route = meta.Route
+			}
+			if meta.SecurityProfile != "" && !allowedSecurityProfiles[meta.SecurityProfile] {
+				writeSSEErr(w, flusher, "invalid security profile")
+				return
+			}
+			if meta.Model != "" {
+				if containsForbiddenLeak(meta.Model) {
+					writeSSEErr(w, flusher, errStreamLeakBlocked.Error())
+					return
+				}
+				model = meta.Model
+			}
+			if meta.UsedFolderIDs != nil {
+				usedFolders = append([]string{}, meta.UsedFolderIDs...)
+			}
+		}
+	} else {
+		res, err := s.dispatchBrokerCtx(turnCtx, 4, 75*time.Second, companionRequest{
+			Ticket: token(), Operation: "chat-turn", ChatTurn: &req, YieldDarkbloom: yielded,
+		})
+		if err != nil {
+			s.emitCancelOrErr(w, flusher, turnCtx, err)
+			return
+		}
+		if res.Code != 200 {
+			writeSSEErr(w, flusher, fmt.Sprintf("local model returned %d", res.Code))
+			return
+		}
+		clean, err := validateChatTurnResponse(res.Body, req.TurnID)
+		if err != nil {
+			writeSSEErr(w, flusher, "local model reply invalid")
+			return
+		}
+		var resp chatTurnResponse
+		_ = json.Unmarshal(clean, &resp)
+		if containsForbiddenLeak(resp.Answer) {
+			writeSSEErr(w, flusher, errStreamLeakBlocked.Error())
+			return
+		}
+		route, model = resp.Route, resp.Model
+		for runes, i := []rune(resp.Answer), 0; i < len(runes); i += 64 {
+			if turnCtx.Err() != nil {
+				s.emitCancelOrErr(w, flusher, turnCtx, nil)
+				return
+			}
+			chunk := string(runes[i:min(i+64, len(runes))])
+			replyBuf.WriteString(chunk)
+			if writeSSE(w, flusher, "delta", map[string]string{"text": chunk}) != nil {
+				return
+			}
+		}
+	}
+
+	if turnCtx.Err() != nil {
+		s.emitCancelOrErr(w, flusher, turnCtx, nil)
+		return
+	}
+	for _, f := range usedFolders {
+		if strings.ContainsAny(f, `/\`) || strings.Contains(f, "..") || containsForbiddenLeak(f) {
+			writeSSEErr(w, flusher, errStreamLeakBlocked.Error())
+			return
+		}
+	}
+	done := chatStreamDoneEvent{
+		Reply: replyBuf.String(), Route: route, Model: model,
+		UsedFolderIDs: usedFolders, LatencyMs: max(time.Since(start).Milliseconds(), 0),
+	}
+	unsigned, err := marshalRedacted(done, errStreamLeakBlocked.Error())
+	if err != nil {
+		writeSSEErr(w, flusher, errStreamLeakBlocked.Error())
+		return
+	}
+	done.Signature = companionSignatureHex(deviceHash, unsigned)
+	_ = writeSSE(w, flusher, "done", done)
+}
+
+func validLoopbackDoorURL(raw string) string {
+	u, ok := parseBareOrigin(strings.TrimRight(strings.TrimSpace(raw), "/"), 256)
+	if !ok || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	if h := strings.ToLower(u.Hostname()); h != "127.0.0.1" && h != "localhost" && h != "::1" {
+		return ""
+	}
+	return strings.TrimRight(u.String(), "/")
+}
+
+func (s *server) doorBaseURL() string {
+	if s.doorURL != "" {
+		return validLoopbackDoorURL(s.doorURL)
+	}
+	return validLoopbackDoorURL(os.Getenv("CLOAK_DOOR_URL"))
+}
+
+func proxyLoopbackDoor(ctx context.Context, method, targetURL string, body []byte) (int, []byte, error) {
+	var r io.Reader
+	if body != nil {
+		r = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, targetURL, r)
+	if err != nil {
+		return 502, nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if tok := strings.TrimSpace(os.Getenv("CLOAK_DOOR_TOKEN")); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return 502, nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	if err != nil || len(data) > maxBody {
+		return 502, nil, errors.New("upstream response too large")
+	}
+	return resp.StatusCode, data, nil
+}
+
+func (s *server) callBridge(ctx context.Context, method, op string, rawBody []byte, yielded bool, bridgeCB ModelBridgeCallback, door string) (int, []byte, error) {
+	switch {
+	case bridgeCB != nil:
+		return bridgeCB(ctx, op, rawBody)
+	case door != "":
+		return proxyLoopbackDoor(ctx, method, door+"/v1/"+op, rawBody)
+	default:
+		res, err := s.dispatchBrokerCtx(ctx, 4, 30*time.Second, companionRequest{
+			Ticket: token(), Operation: "mesh-" + op, RawPayload: json.RawMessage(rawBody), YieldDarkbloom: yielded,
+		})
+		return res.Code, res.Body, err
+	}
+}
+
+func normalizeModelsResponse(raw []byte) ([]byte, error) {
+	if len(raw) > maxBody || containsForbiddenLeak(string(raw)) {
+		return nil, errors.New("models response failed redaction")
+	}
+	var payload struct {
+		Models []meshModelInfo `json:"models"`
+		Data   []meshModelInfo `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, err
+	}
+	models := payload.Models
+	if models == nil {
+		models = payload.Data
+	}
+	if models == nil {
+		models = []meshModelInfo{}
+	}
+	for i := range models {
+		if models[i].Name == "" {
+			models[i].Name = models[i].ID
+		}
+		if len(models[i].Capabilities) == 0 {
+			models[i].Capabilities = []string{"chat"}
+		}
+	}
+	return marshalRedacted(meshModelsResponse{Models: models}, "models response failed redaction")
+}
+
+func (s *server) serveModels(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "GET" {
+		http.NotFound(w, r)
+		return
+	}
+	deviceHash, ok := s.requirePairedLocked(w, r)
+	if !ok {
+		return
+	}
+	if s.meshLocked {
+		s.mu.Unlock()
+		writeMeshLockedError(w)
+		return
+	}
+	modelsCB, bridgeCB, door := s.ModelsCallback, s.ModelBridgeCallback, s.doorBaseURL()
+	turnCtx, endStream := s.registerStreamLocked(r.Context())
+	defer endStream()
+	s.mu.Unlock()
+
+	var (
+		code int
+		raw  []byte
+		err  error
+	)
+	if modelsCB != nil {
+		var list []meshModelInfo
+		if list, err = modelsCB(turnCtx); err == nil {
+			if list == nil {
+				list = []meshModelInfo{}
+			}
+			raw, err = json.Marshal(meshModelsResponse{Models: list})
+			code = 200
+		}
+	} else {
+		code, raw, err = s.callBridge(turnCtx, "GET", "models", nil, false, bridgeCB, door)
+	}
+	if err != nil {
+		if turnCtx.Err() == nil {
+			http.Error(w, "models unavailable", 503)
+		}
+		return
+	}
+	if code != 200 {
+		http.Error(w, http.StatusText(code), code)
+		return
+	}
+	clean, err := normalizeModelsResponse(raw)
+	if err != nil {
+		http.Error(w, "models response invalid", 500)
+		return
+	}
+	writeSignedJSON(w, 200, deviceHash, clean)
+}
+
+func (s *server) serveModelBridge(w http.ResponseWriter, r *http.Request, op string) {
+	if r.Method != "POST" {
+		http.NotFound(w, r)
+		return
+	}
+	if !s.requirePaired(w, r) {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+	rawBody, err := io.ReadAll(r.Body)
+	rawBody = bytes.TrimSpace(rawBody)
+	if err != nil || len(rawBody) == 0 || rawBody[0] != '{' || !json.Valid(rawBody) {
+		http.Error(w, "invalid request", 400)
+		return
+	}
+	deviceHash, ok := s.requirePairedLocked(w, r)
+	if !ok {
+		return
+	}
+	if s.meshLocked {
+		s.mu.Unlock()
+		writeMeshLockedError(w)
+		return
+	}
+	bridgeCB, yieldFn, door := s.ModelBridgeCallback, s.YieldDarkbloomForMeshTurn, s.doorBaseURL()
+	turnCtx, endStream := s.registerStreamLocked(r.Context())
+	defer endStream()
+	s.mu.Unlock()
+
+	yielded, releaseDarkbloom := invokeDarkbloomYield(turnCtx, yieldFn, op)
+	defer releaseDarkbloom()
+	if yielded {
+		w.Header().Set("X-Cloak-Darkbloom-Yielded", "true")
+	}
+
+	code, resp, err := s.callBridge(turnCtx, "POST", op, rawBody, yielded, bridgeCB, door)
+	if err != nil {
+		if turnCtx.Err() == nil {
+			http.Error(w, "local inference bridge unavailable", 503)
+		}
+		return
+	}
+	if len(resp) > maxBody || containsForbiddenLeak(string(resp)) {
+		http.Error(w, "response failed redaction", 500)
+		return
+	}
+	if (code == 200 || (code >= 400 && code < 600)) && json.Valid(resp) {
+		writeSignedJSON(w, code, deviceHash, resp)
+		return
+	}
+	if code == 200 {
+		http.Error(w, "invalid bridge response", 500)
+		return
+	}
+	http.Error(w, http.StatusText(code), code)
+}
+
+func isTailscaleIP(ip net.IP) bool {
+	if ip == nil || ip.IsUnspecified() || ip.IsLoopback() {
+		return false
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		return ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127
+	}
+	return len(ip) == net.IPv6len && ip[0] == 0xfd && ip[1] == 0x7a && ip[2] == 0x11 && ip[3] == 0x5c && ip[4] == 0xa1 && ip[5] == 0xe0
+}
+
+func detectTailscaleBindIP() string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	var v6 string
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, _ := iface.Addrs()
+		for _, a := range addrs {
+			if ipNet, ok := a.(*net.IPNet); ok && isTailscaleIP(ipNet.IP) {
+				if ip4 := ipNet.IP.To4(); ip4 != nil {
+					return ip4.String()
+				}
+				if v6 == "" {
+					v6 = ipNet.IP.String()
+				}
+			}
+		}
+	}
+	return v6
+}
+
+func defaultTailscaleProbe(_ context.Context) (string, string, error) {
+	ip := detectTailscaleBindIP()
+	if ip == "" {
+		return "", "", errors.New("tailscale interface not ready")
+	}
+	return strings.TrimRight(strings.TrimSpace(os.Getenv("CLOAK_HANDOFF_TAILSCALE_ORIGIN")), "/"), ip, nil
+}
+
+// ResolveTailscaleOrigin waits cleanly for Tailscale readiness without ever falling back to 0.0.0.0.
+func ResolveTailscaleOrigin(ctx context.Context, savedOrigin string, probe TailscaleProbe, retryInterval time.Duration) (string, string, error) {
+	if probe == nil {
+		probe = defaultTailscaleProbe
+	}
+	if retryInterval <= 0 {
+		retryInterval = time.Second
+	}
+	saved := strings.TrimRight(strings.TrimSpace(savedOrigin), "/")
+	if !validTailscaleOrigin(saved) {
+		saved = ""
+	}
+	for {
+		if origin, bindIP, err := probe(ctx); err == nil {
+			ip := net.ParseIP(strings.TrimSpace(bindIP))
+			origin = strings.TrimRight(strings.TrimSpace(origin), "/")
+			if origin == "" {
+				origin = saved
+			}
+			if isTailscaleIP(ip) && (origin == "" || validTailscaleOrigin(origin)) {
+				return origin, ip.String(), nil
+			}
+		}
+		timer := time.NewTimer(retryInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return "", "", ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func (s *server) persistTailscaleOrigin(origin string) error {
+	origin = strings.TrimRight(strings.TrimSpace(origin), "/")
+	if origin == "" || !validTailscaleOrigin(origin) {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.store.data.TailscaleOrigin == origin {
+		return nil
+	}
+	db := s.store.data
+	db.TailscaleOrigin = origin
+	return s.store.save(db)
 }

@@ -135,7 +135,7 @@ func (s *server) disconnect() error {
 
 func (s *server) shareFolder(c command) (any, error) {
 	db := s.store.data
-	if db.Device == nil || c.ID != db.Device.Hash || !folderIDPattern.MatchString(c.FolderID) {
+	if !db.hasDeviceHash(c.ID) || !folderIDPattern.MatchString(c.FolderID) {
 		return nil, errors.New("the paired phone or folder changed")
 	}
 	folders := slices.Clone(db.ScreenshotFolders)

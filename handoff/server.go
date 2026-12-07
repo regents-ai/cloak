@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -16,12 +17,20 @@ import (
 
 type server struct {
 	*service
-	mu          sync.Mutex
-	screens     callBroker[screenRequest, screenResponse]
-	companion   callBroker[companionRequest, companionResponse]
-	walletCache []byte
-	clock       func() time.Time
-	tlsSPKIPin  string
+	mu                        sync.Mutex
+	screens                   callBroker[screenRequest, screenResponse]
+	companion                 callBroker[companionRequest, companionResponse]
+	walletCache               []byte
+	clock                     func() time.Time
+	tlsSPKIPin                string
+	doorURL                   string
+	meshLocked                bool
+	activeStreams             map[uint64]context.CancelFunc
+	nextStreamID              uint64
+	ChatStreamCallback        ChatStreamCallback
+	ModelsCallback            ModelsCallback
+	ModelBridgeCallback       ModelBridgeCallback
+	YieldDarkbloomForMeshTurn DarkbloomYieldCallback
 }
 
 func auth(r *http.Request, hash string) bool {
@@ -29,22 +38,36 @@ func auth(r *http.Request, hash string) bool {
 	return ok && validToken(v) && hash != "" && subtle.ConstantTimeCompare([]byte(digest(v)), []byte(hash)) == 1
 }
 
+func (s *server) pairedDeviceLocked(r *http.Request) (device, bool) {
+	for _, d := range s.store.data.pairedDevices() {
+		if auth(r, d.Hash) {
+			return d, true
+		}
+	}
+	return device{}, false
+}
+
 func (s *server) pairedHashLocked(r *http.Request) (string, bool) {
-	if d := s.store.data.Device; d != nil && auth(r, d.Hash) {
+	if d, ok := s.pairedDeviceLocked(r); ok {
 		return d.Hash, true
 	}
 	return "", false
 }
 
-// requirePairedLocked acquires s.mu and validates the paired bearer token; on failure it writes 401 and unlocks.
-func (s *server) requirePairedLocked(w http.ResponseWriter, r *http.Request) (string, bool) {
+func (s *server) requirePairedDeviceLocked(w http.ResponseWriter, r *http.Request) (device, bool) {
 	s.mu.Lock()
-	if hash, ok := s.pairedHashLocked(r); ok {
-		return hash, true
+	if d, ok := s.pairedDeviceLocked(r); ok {
+		return d, true
 	}
 	s.mu.Unlock()
 	http.Error(w, "device not paired", 401)
-	return "", false
+	return device{}, false
+}
+
+// requirePairedLocked acquires s.mu and validates the paired bearer token; on failure it writes 401 and unlocks.
+func (s *server) requirePairedLocked(w http.ResponseWriter, r *http.Request) (string, bool) {
+	d, ok := s.requirePairedDeviceLocked(w, r)
+	return d.Hash, ok
 }
 
 // requirePaired validates the paired bearer token without holding s.mu across body reads.
@@ -96,6 +119,15 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/chat/turn":
 		s.serveChatTurn(w, r)
 		return
+	case p == "/chat/stream":
+		s.serveChatStream(w, r)
+		return
+	case p == "/models":
+		s.serveModels(w, r)
+		return
+	case p == "/embeddings" || p == "/decisions" || p == "/systemone":
+		s.serveModelBridge(w, r, p[1:])
+		return
 	case strings.HasPrefix(p, "/control/"):
 		s.serveControl(w, r, strings.TrimPrefix(p, "/control/"))
 		return
@@ -104,9 +136,11 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Read bounded body before locking so a slow sender cannot block desktop actions.
 	var body any
 	var pair struct {
-		Name      string
-		Token     string
-		PublicKey string `json:"publicKey,omitempty"`
+		Name         string
+		Token        string
+		PublicKey    string   `json:"publicKey,omitempty"`
+		DeviceKind   string   `json:"deviceKind,omitempty"`
+		Capabilities []string `json:"capabilities,omitempty"`
 	}
 	var t transfer
 	if r.Method == "POST" && r.URL.Path == "/v1/pair" {
@@ -122,7 +156,9 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	db := s.store.data
 	if r.Method == "POST" && r.URL.Path == "/v1/pair" {
-		if !validName(pair.Name) || !validToken(pair.Token) || (pair.PublicKey != "" && !validDevicePublicKey(pair.PublicKey)) {
+		kind, kindOK := normalizeDeviceKind(pair.DeviceKind)
+		caps, capsOK := normalizeCapabilities(pair.Capabilities)
+		if !validName(pair.Name) || !validToken(pair.Token) || (pair.PublicKey != "" && !validDevicePublicKey(pair.PublicKey)) || !kindOK || !capsOK {
 			http.Error(w, "invalid device", 400)
 			return
 		}
@@ -130,16 +166,21 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reply(w, 202, map[string]string{"name": s.desktop, "platform": desktopPlatform()})
 			return
 		}
-		if db.Device != nil || !time.Now().Before(s.until) || !auth(r, s.inviteHash) {
+		if len(db.pairedDevices()) >= maxPairedDevices || !time.Now().Before(s.until) || !auth(r, s.inviteHash) {
 			http.Error(w, "invitation unavailable", 401)
 			return
 		}
-		s.pending = &pending{device{Name: pair.Name, Hash: digest(pair.Token), PublicKey: strings.TrimSpace(pair.PublicKey)}, s.inviteHash, s.until}
+		s.pending = &pending{
+			device:     device{Name: pair.Name, Hash: digest(pair.Token), PublicKey: strings.TrimSpace(pair.PublicKey), DeviceKind: kind, Capabilities: caps},
+			InviteHash: s.inviteHash,
+			Until:      s.until,
+		}
 		s.inviteHash = ""
 		reply(w, 202, map[string]string{"name": s.desktop, "platform": desktopPlatform()})
 		return
 	}
-	if _, ok := s.pairedHashLocked(r); !ok {
+	dev, ok := s.pairedDeviceLocked(r)
+	if !ok {
 		if r.Method == "GET" && r.URL.Path == "/v1/device" && s.pending != nil && time.Now().Before(s.pending.Until) && auth(r, s.pending.Hash) {
 			reply(w, 202, map[string]string{"name": s.desktop, "platform": desktopPlatform()})
 			return
@@ -151,10 +192,18 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch {
 	case r.Method == "GET" && r.URL.Path == "/v1/device":
-		reply(w, 200, map[string]string{"name": s.desktop, "platform": desktopPlatform()})
+		reply(w, 200, map[string]string{
+			"name": s.desktop, "platform": desktopPlatform(),
+			"deviceKind": dev.effectiveKind(), "capabilities": strings.Join(dev.effectiveCapabilities(), ","),
+		})
 		return
 	case r.Method == "DELETE" && r.URL.Path == "/v1/device":
-		err = s.disconnect()
+		if len(db.pairedDevices()) <= 1 {
+			err = s.disconnect()
+		} else {
+			db.removeDevice(dev.Hash)
+			err = s.store.save(db)
+		}
 	case r.Method == "GET" && r.URL.Path == "/v1/transfers":
 		q, size := []transfer{}, 2
 		for _, item := range db.Outbox {
@@ -230,16 +279,26 @@ type command struct {
 	GuardianBundle    *guardianBundle      `json:"guardianBundle,omitempty"`
 }
 
+type pairedDeviceSummary struct {
+	Name         string   `json:"name"`
+	ID           string   `json:"id"`
+	DeviceKind   string   `json:"deviceKind"`
+	Capabilities []string `json:"capabilities"`
+	HasPublicKey bool     `json:"hasPublicKey,omitempty"`
+}
+
 type status struct {
-	SharedFolders     []string         `json:"sharedFolders,omitempty"`
-	Name              string           `json:"name,omitempty"`
-	Pending           string           `json:"pending,omitempty"`
-	RequestID         string           `json:"requestID,omitempty"`
-	Inbox             []transfer       `json:"inbox,omitempty"`
-	Outbox            int              `json:"outbox"`
-	Inviting          bool             `json:"inviting,omitempty"`
-	Approvals         []approvalRecord `json:"approvals,omitempty"`
-	HasGuardianBundle bool             `json:"hasGuardianBundle,omitempty"`
+	SharedFolders     []string              `json:"sharedFolders,omitempty"`
+	Name              string                `json:"name,omitempty"`
+	Pending           string                `json:"pending,omitempty"`
+	RequestID         string                `json:"requestID,omitempty"`
+	Devices           []pairedDeviceSummary `json:"devices,omitempty"`
+	Inbox             []transfer            `json:"inbox,omitempty"`
+	Outbox            int                   `json:"outbox"`
+	Inviting          bool                  `json:"inviting,omitempty"`
+	Approvals         []approvalRecord      `json:"approvals,omitempty"`
+	HasGuardianBundle bool                  `json:"hasGuardianBundle,omitempty"`
+	TailscaleOrigin   string                `json:"tailscaleOrigin,omitempty"`
 }
 
 func (s *server) control(c command) (any, error) {
@@ -268,6 +327,12 @@ func (s *server) control(c command) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		if ts := strings.TrimRight(c.Server, "/"); ts != "" && ts != db.TailscaleOrigin {
+			db.TailscaleOrigin = ts
+			if err := s.store.save(db); err != nil {
+				return nil, err
+			}
+		}
 		res := map[string]string{"invite": inv, "expiresAt": s.until.UTC().Format(time.RFC3339)}
 		for k, v := range map[string]string{
 			"lan": strings.TrimRight(c.LAN, "/"), "server": strings.TrimRight(c.Server, "/"),
@@ -293,6 +358,13 @@ func (s *server) control(c command) (any, error) {
 			SharedFolders: db.ScreenshotFolders, Inbox: db.Inbox, Outbox: len(db.Outbox),
 			Inviting:  s.inviteHash != "" && time.Now().Before(s.until),
 			Approvals: db.Approvals, HasGuardianBundle: db.GuardianBundle != nil,
+			TailscaleOrigin: db.TailscaleOrigin,
+		}
+		for _, dev := range db.pairedDevices() {
+			st.Devices = append(st.Devices, pairedDeviceSummary{
+				Name: dev.Name, ID: dev.Hash, DeviceKind: dev.effectiveKind(),
+				Capabilities: dev.effectiveCapabilities(), HasPublicKey: dev.PublicKey != "",
+			})
 		}
 		if db.Device != nil {
 			st.Name, st.RequestID = db.Device.Name, db.Device.Hash
@@ -305,13 +377,35 @@ func (s *server) control(c command) (any, error) {
 		if s.pending == nil || time.Now().After(s.pending.Until) || s.pending.Hash != c.ID {
 			return nil, errors.New("pairing request expired or changed")
 		}
-		if err := s.store.save(disk{Device: &s.pending.device, Seen: map[string]string{}}); err != nil {
+		next := db
+		if len(db.pairedDevices()) == 0 {
+			next = disk{Seen: map[string]string{}, TailscaleOrigin: db.TailscaleOrigin}
+		}
+		next.addDevice(s.pending.device)
+		if err := s.store.save(next); err != nil {
 			return nil, err
 		}
 		s.pending = nil
 		return struct{}{}, nil
 	case "revoke":
+		if c.ID != "" {
+			if !db.removeDevice(c.ID) {
+				return nil, errors.New("paired device not found")
+			}
+			if len(db.Devices) == 0 {
+				return struct{}{}, s.disconnect()
+			}
+			return struct{}{}, s.store.save(db)
+		}
 		return struct{}{}, s.disconnect()
+	case "tailscale-origin-set":
+		if c.Server != "" && !validTailscaleOrigin(c.Server) {
+			return nil, errors.New("enter the desktop’s HTTPS Tailscale address")
+		}
+		db.TailscaleOrigin = strings.TrimRight(c.Server, "/")
+	case "mesh-unlock":
+		s.meshLocked = false
+		return struct{}{}, nil
 	case "share-folder":
 		return s.shareFolder(c)
 	case "screens-next":
@@ -348,7 +442,7 @@ func (s *server) control(c command) (any, error) {
 	case "ack":
 		db.Inbox = remove(db.Inbox, c.ID)
 	case "send":
-		if db.Device == nil || !validTokenHash(c.ID) || c.ID != db.Device.Hash {
+		if !validTokenHash(c.ID) || !db.hasDeviceHash(c.ID) {
 			return nil, errors.New("paired device changed")
 		}
 		if c.Transfer == nil || !c.Transfer.valid() {

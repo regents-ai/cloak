@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
@@ -9,11 +11,14 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -511,4 +516,376 @@ func TestControlAuthOrderingApprovalSignaturePinningAndPlatformRoutes(t *testing
 	if _, err := validateChatTurnResponse(cloudBody, turnID); err == nil {
 		t.Fatal("expected cloud route to be rejected")
 	}
+}
+
+type sseEvent struct{ Event, Data string }
+
+func parseSSEEvents(raw string) []sseEvent {
+	var events []sseEvent
+	var cur sseEvent
+	for sc := bufio.NewScanner(strings.NewReader(raw)); sc.Scan(); {
+		switch line := sc.Text(); {
+		case line == "":
+			if cur.Event != "" || cur.Data != "" {
+				events, cur = append(events, cur), sseEvent{}
+			}
+		case strings.HasPrefix(line, "event: "):
+			cur.Event = strings.TrimPrefix(line, "event: ")
+		case strings.HasPrefix(line, "data: "):
+			cur.Data = strings.TrimPrefix(line, "data: ")
+		}
+	}
+	if cur.Event != "" || cur.Data != "" {
+		events = append(events, cur)
+	}
+	return events
+}
+
+func TestChatStreamSSEFlowSignatureAndDarkbloomYield(t *testing.T) {
+	srv, tok, _ := newTestPairedServer(t)
+	sharedFolder := strings.Repeat("a", 64)
+	mustControl(t, srv, command{Command: "share-folder", ID: srv.store.data.Device.Hash, FolderID: sharedFolder, Shared: true})
+
+	wantStatus(t, doReq(srv, "", "POST", "/v1/chat/stream", chatTurnRequest{Prompt: "hi"}), 401)
+	badOrigin := httptest.NewRequest("POST", "/v1/chat/stream", strings.NewReader(`{"prompt":"hi"}`))
+	badOrigin.Header.Set("Authorization", "Bearer "+tok)
+	badOrigin.Header.Set("Origin", "https://evil.example")
+	recOrigin := httptest.NewRecorder()
+	srv.ServeHTTP(recOrigin, badOrigin)
+	wantStatus(t, recOrigin, 403)
+	wantStatus(t, doReq(srv, tok, "POST", "/v1/chat/stream", chatTurnRequest{Prompt: "hi", SharedFolderIDs: []string{strings.Repeat("b", 64)}}), 403)
+
+	var yieldCalled, releaseCalled atomic.Bool
+	srv.YieldDarkbloomForMeshTurn = func(_ context.Context, op string) (bool, func()) {
+		yieldCalled.Store(op == "chat-stream")
+		return true, func() { releaseCalled.Store(true) }
+	}
+	srv.ChatStreamCallback = func(_ context.Context, req *chatTurnRequest, emit func(string) error) (*ChatStreamMeta, error) {
+		for _, c := range []string{"Hello ", "from ", "Cloak Mesh!"} {
+			if err := emit(c); err != nil {
+				return nil, err
+			}
+		}
+		return &ChatStreamMeta{Route: desktopLocalRoute(), Model: *req.Model, UsedFolderIDs: req.SharedFolderIDs}, nil
+	}
+
+	modelName := "qwen-3.8-27b-q4"
+	rec := wantStatus(t, doReq(srv, tok, "POST", "/v1/chat/stream", chatTurnRequest{
+		Prompt: "Stream test", Model: &modelName, SharedFolderIDs: []string{sharedFolder},
+	}), 200)
+	if !yieldCalled.Load() || !releaseCalled.Load() || rec.Header().Get("Content-Type") != "text/event-stream" ||
+		rec.Header().Get("Cache-Control") != "no-cache" || rec.Header().Get("X-Accel-Buffering") != "no" ||
+		rec.Header().Get("X-Cloak-Darkbloom-Yielded") != "true" {
+		t.Fatalf("unexpected yield/headers: yield=%v release=%v hdr=%v", yieldCalled.Load(), releaseCalled.Load(), rec.Header())
+	}
+
+	events := parseSSEEvents(rec.Body.String())
+	if len(events) != 5 || events[0].Event != "meta" || events[4].Event != "done" {
+		t.Fatalf("unexpected SSE events: %+v", events)
+	}
+	var meta chatStreamMetaEvent
+	if json.Unmarshal([]byte(events[0].Data), &meta) != nil || !meta.DarkbloomYielded || meta.Model != modelName || meta.Route != desktopLocalRoute() {
+		t.Fatalf("unexpected meta event: %+v", meta)
+	}
+	var assembled strings.Builder
+	for _, ev := range events[1:4] {
+		var d struct{ Text string }
+		if ev.Event != "delta" || json.Unmarshal([]byte(ev.Data), &d) != nil {
+			t.Fatalf("unexpected delta event: %+v", ev)
+		}
+		assembled.WriteString(d.Text)
+	}
+	var doneEv chatStreamDoneEvent
+	if json.Unmarshal([]byte(events[4].Data), &doneEv) != nil || assembled.String() != "Hello from Cloak Mesh!" ||
+		doneEv.Reply != "Hello from Cloak Mesh!" || doneEv.Model != modelName || len(doneEv.UsedFolderIDs) != 1 || doneEv.UsedFolderIDs[0] != sharedFolder {
+		t.Fatalf("unexpected done event: assembled=%q done=%+v", assembled.String(), doneEv)
+	}
+	unsigned := doneEv
+	unsigned.Signature = ""
+	unsignedBytes, _ := json.Marshal(unsigned)
+	if wantSig := companionSignatureHex(digest(tok), unsignedBytes); doneEv.Signature != wantSig {
+		t.Fatalf("done signature mismatch: got %q want %q", doneEv.Signature, wantSig)
+	}
+
+	// Broker fallback streams cleanly over SSE
+	srv.ChatStreamCallback = nil
+	turnID := "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+	brokerDone := asyncReq(srv, tok, "POST", "/v1/chat/stream", chatTurnRequest{TurnID: turnID, Prompt: "Broker SSE"})
+	replyCompanion(t, srv, pollCompanionNext(t, srv, "chat-turn"), 200, chatTurnResponse{
+		TurnID: turnID, ThreadID: turnID, Answer: "Chunked broker reply", Model: "gemma-4",
+		Route: desktopLocalRoute(), SecurityProfile: "localOnly", GroundedFolderNames: []string{}, LatencyMs: 25, CompletedAt: "2026-12-07T20:00:00Z",
+	})
+	bRec := wantStatus(t, <-brokerDone, 200)
+	if bEv := parseSSEEvents(bRec.Body.String()); len(bEv) < 3 || bEv[len(bEv)-1].Event != "done" || !strings.Contains(bRec.Body.String(), "Chunked broker reply") {
+		t.Fatalf("unexpected broker SSE events: %+v", bEv)
+	}
+}
+
+func TestChatStreamLeakGuardClientCancelAndEmergencyLock(t *testing.T) {
+	srv, tok, _ := newTestPairedServer(t)
+	for _, chunks := range [][]string{
+		{"Safe prefix ", "/Users/alice/secret.key"},
+		{"key=0x0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef"},
+	} {
+		srv.ChatStreamCallback = func(_ context.Context, _ *chatTurnRequest, emit func(string) error) (*ChatStreamMeta, error) {
+			for _, c := range chunks {
+				if err := emit(c); err != nil {
+					return nil, err
+				}
+			}
+			return nil, nil
+		}
+		rec := wantStatus(t, doReq(srv, tok, "POST", "/v1/chat/stream", chatTurnRequest{Prompt: "leak"}), 200)
+		ev := parseSSEEvents(rec.Body.String())
+		if strings.Contains(rec.Body.String(), "/Users/alice") ||
+			strings.Contains(rec.Body.String(), "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef") ||
+			ev[len(ev)-1].Event != "error" {
+			t.Fatalf("leak guard failed: %s", rec.Body.String())
+		}
+	}
+
+	// Client disconnect cancels generation promptly
+	started, cancelled := make(chan struct{}), make(chan struct{})
+	srv.ChatStreamCallback = func(ctx context.Context, _ *chatTurnRequest, emit func(string) error) (*ChatStreamMeta, error) {
+		_ = emit("partial ")
+		close(started)
+		<-ctx.Done()
+		close(cancelled)
+		return nil, ctx.Err()
+	}
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	req := httptest.NewRequest("POST", "/v1/chat/stream", strings.NewReader(`{"prompt":"slow"}`)).WithContext(reqCtx)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	doneCh := make(chan struct{})
+	go func() { srv.ServeHTTP(httptest.NewRecorder(), req); close(doneCh) }()
+	<-started
+	cancelReq()
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("client disconnect did not cancel stream callback")
+	}
+	<-doneCh
+
+	// Emergency Local Lock cancels active stream & blocks mesh endpoints (escalation remains 403)
+	started2, cancelled2 := make(chan struct{}), make(chan struct{})
+	srv.ChatStreamCallback = func(ctx context.Context, _ *chatTurnRequest, emit func(string) error) (*ChatStreamMeta, error) {
+		_ = emit("working ")
+		close(started2)
+		<-ctx.Done()
+		close(cancelled2)
+		return nil, ctx.Err()
+	}
+	streamDone := asyncReq(srv, tok, "POST", "/v1/chat/stream", chatTurnRequest{Prompt: "lock me"})
+	<-started2
+	lockDone := asyncReq(srv, tok, "POST", "/v1/control/security-profile", controlSecurityProfileRequest{SecurityProfile: "localOnly"})
+	select {
+	case <-cancelled2:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Emergency Local Lock did not cancel active stream")
+	}
+	replyCompanion(t, srv, pollCompanionNext(t, srv, "control-security-profile"), 200, sampleControlStatus("localOnly", true, "stopped"))
+	wantStatus(t, <-lockDone, 200)
+	<-streamDone
+
+	for _, tc := range []struct {
+		method, path string
+		body         any
+	}{
+		{"POST", "/v1/chat/stream", chatTurnRequest{Prompt: "after lock"}},
+		{"GET", "/v1/models", nil},
+		{"POST", "/v1/embeddings", map[string]any{"input": "hi"}},
+		{"POST", "/v1/decisions", map[string]any{"input": "hi"}},
+		{"POST", "/v1/control/security-profile", controlSecurityProfileRequest{SecurityProfile: "privateCloud"}},
+	} {
+		wantStatus(t, doReq(srv, tok, tc.method, tc.path, tc.body), 403)
+	}
+	mustControl(t, srv, command{Command: "mesh-unlock"})
+	srv.ModelsCallback = func(context.Context) ([]meshModelInfo, error) { return []meshModelInfo{}, nil }
+	wantStatus(t, doReq(srv, tok, "GET", "/v1/models", nil), 200)
+}
+
+func TestMeshModelsEmbeddingsDecisionsAndLoopbackProxy(t *testing.T) {
+	srv, tok, _ := newTestPairedServer(t)
+	for _, tc := range []struct {
+		method, path string
+		body         any
+	}{
+		{"GET", "/v1/models", nil}, {"POST", "/v1/embeddings", map[string]any{"input": "hi"}},
+		{"POST", "/v1/decisions", map[string]any{"input": "hi"}}, {"POST", "/v1/systemone", map[string]any{"input": "hi"}},
+	} {
+		wantStatus(t, doReq(srv, "", tc.method, tc.path, tc.body), 401)
+	}
+	if validLoopbackDoorURL("http://192.168.1.10:8742") != "" || validLoopbackDoorURL("https://evil.example") != "" {
+		t.Fatal("expected non-loopback door URLs to be rejected")
+	}
+
+	srv.ModelsCallback = func(context.Context) ([]meshModelInfo, error) {
+		return []meshModelInfo{{
+			ID: "qwen-3.8-27b", Name: "Qwen 3.8 27B", Family: "qwen", SizeBytes: 16_000_000_000,
+			Loaded: true, Pinned: true, Capabilities: []string{"chat", "vision"}, Quant: "Q4_K_M",
+		}}, nil
+	}
+	mRec := wantStatus(t, doReq(srv, tok, "GET", "/v1/models", nil), 200)
+	verifySignature(t, tok, mRec.Body.Bytes(), mRec.Header().Get("X-Cloak-Signature"))
+	var mResp meshModelsResponse
+	if json.Unmarshal(mRec.Body.Bytes(), &mResp) != nil || len(mResp.Models) != 1 || !mResp.Models[0].Pinned || mResp.Models[0].Quant != "Q4_K_M" {
+		t.Fatalf("unexpected /v1/models response: %s", mRec.Body.String())
+	}
+	srv.ModelsCallback = func(context.Context) ([]meshModelInfo, error) {
+		return []meshModelInfo{{ID: "/Users/alice/models/qwen.gguf", Name: "leaked"}}, nil
+	}
+	wantStatus(t, doReq(srv, tok, "GET", "/v1/models", nil), 500)
+	srv.ModelsCallback = nil
+
+	mockDoor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"nomic-embed","family":"nomic","loaded":true,"capabilities":["embeddings"],"quant":"F16"}]}`))
+		case "/v1/embeddings":
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"embedding":[0.1,0.2,0.3],"index":0}]}`))
+		case "/v1/decisions":
+			_, _ = w.Write([]byte(`{"decision":"local_fast","confidence":0.94}`))
+		case "/v1/systemone":
+			_, _ = w.Write([]byte(`{"choice":"local_heavy","score":0.91}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockDoor.Close()
+	srv.doorURL = mockDoor.URL
+
+	var yieldCount, releaseCount int
+	srv.YieldDarkbloomForMeshTurn = func(context.Context, string) (bool, func()) {
+		yieldCount++
+		return true, func() { releaseCount++ }
+	}
+	dmRec := wantStatus(t, doReq(srv, tok, "GET", "/v1/models", nil), 200)
+	verifySignature(t, tok, dmRec.Body.Bytes(), dmRec.Header().Get("X-Cloak-Signature"))
+	if !strings.Contains(dmRec.Body.String(), `"nomic-embed"`) {
+		t.Fatalf("expected normalized door models, got %s", dmRec.Body.String())
+	}
+	for _, tc := range []struct{ path, want string }{
+		{"/v1/embeddings", `"embedding":[0.1,0.2,0.3]`},
+		{"/v1/decisions", `"decision":"local_fast"`},
+		{"/v1/systemone", `"choice":"local_heavy"`},
+	} {
+		rec := wantStatus(t, doReq(srv, tok, "POST", tc.path, map[string]any{"input": "test"}), 200)
+		verifySignature(t, tok, rec.Body.Bytes(), rec.Header().Get("X-Cloak-Signature"))
+		if rec.Header().Get("X-Cloak-Darkbloom-Yielded") != "true" || !strings.Contains(rec.Body.String(), tc.want) {
+			t.Fatalf("unexpected %s response: %s", tc.path, rec.Body.String())
+		}
+	}
+	if yieldCount != 3 || releaseCount != 3 {
+		t.Fatalf("expected 3 Darkbloom yield+release cycles, got %d/%d", yieldCount, releaseCount)
+	}
+	srv.ModelBridgeCallback = func(context.Context, string, []byte) (int, []byte, error) {
+		return 200, []byte(`{"note":"loaded from /home/alice/.config/secret"}`), nil
+	}
+	wantStatus(t, doReq(srv, tok, "POST", "/v1/decisions", map[string]any{"input": "x"}), 500)
+}
+
+func TestMultiDevicePhoneAndDesktopPairingNoClobber(t *testing.T) {
+	srv, _ := newTestServer(t, "GPU Rig")
+	phonePub, phonePriv, _ := ed25519.GenerateKey(rand.Reader)
+	phoneTok := token()
+	inv1 := mustControl(t, srv, command{Command: "invite", LAN: "http://192.168.1.50:17654"}).(map[string]string)["invite"]
+	wantStatus(t, doReq(srv, inv1, "POST", "/v1/pair", map[string]any{
+		"name": "Companion iPhone", "token": phoneTok, "publicKey": base64.StdEncoding.EncodeToString(phonePub),
+	}), 202)
+	mustControl(t, srv, command{Command: "approve", ID: mustControl(t, srv, command{Command: "status"}).(status).RequestID})
+
+	inv2 := mustControl(t, srv, command{Command: "invite", LAN: "http://192.168.1.50:17654"}).(map[string]string)["invite"]
+	wantStatus(t, doReq(srv, inv2, "POST", "/v1/pair", map[string]any{"name": "Bad", "token": token(), "deviceKind": "toaster"}), 400)
+
+	laptopPub, laptopPriv, _ := ed25519.GenerateKey(rand.Reader)
+	laptopTok := token()
+	wantStatus(t, doReq(srv, inv2, "POST", "/v1/pair", map[string]any{
+		"name": "Thin MacBook Air", "token": laptopTok, "publicKey": base64.StdEncoding.EncodeToString(laptopPub),
+		"deviceKind": "desktop", "capabilities": []string{"chat", "stream", "models", "embeddings", "decisions"},
+	}), 202)
+	mustControl(t, srv, command{Command: "approve", ID: mustControl(t, srv, command{Command: "status"}).(status).RequestID})
+
+	st := mustControl(t, srv, command{Command: "status"}).(status)
+	if st.Name != "Companion iPhone" || len(st.Devices) != 2 || st.Devices[0].DeviceKind != "phone" || st.Devices[1].DeviceKind != "desktop" {
+		t.Fatalf("unexpected multi-device status: %+v", st)
+	}
+	srv.ModelsCallback = func(context.Context) ([]meshModelInfo, error) { return []meshModelInfo{}, nil }
+	for _, tc := range []struct{ tok, kind string }{{phoneTok, "phone"}, {laptopTok, "desktop"}} {
+		var dm map[string]string
+		devRec := wantStatus(t, doReq(srv, tc.tok, "GET", "/v1/device", nil), 200)
+		if json.Unmarshal(devRec.Body.Bytes(), &dm) != nil || dm["deviceKind"] != tc.kind {
+			t.Fatalf("expected deviceKind %q, got %s", tc.kind, devRec.Body.String())
+		}
+		mRec := wantStatus(t, doReq(srv, tc.tok, "GET", "/v1/models", nil), 200)
+		verifySignature(t, tc.tok, mRec.Body.Bytes(), mRec.Header().Get("X-Cloak-Signature"))
+	}
+
+	ap := mustControl(t, srv, command{Command: "approval-create", Approval: &approvalCreateInput{
+		ID: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", Kind: "arc_bridge", Title: "Bridge",
+		Summary: "Arc bridge", AmountMicroUSD: 1_000_000, FormattedAmount: "$1.00",
+		SourceRail: "arc", DestinationRail: "base", Reason: "Co-sign", TTLSeconds: 300,
+	}}).(*approvalRecord)
+	phoneSig := base64.StdEncoding.EncodeToString(ed25519.Sign(phonePriv, []byte(ap.ID+"|"+ap.ChallengeNonce+"|approved")))
+	laptopSig := base64.StdEncoding.EncodeToString(ed25519.Sign(laptopPriv, []byte(ap.ID+"|"+ap.ChallengeNonce+"|approved")))
+	wantStatus(t, doReq(srv, laptopTok, "POST", "/v1/approvals/"+ap.ID+"/decision", approvalDecisionRequest{
+		Decision: "approved", ChallengeNonce: ap.ChallengeNonce, BiometricVerified: true, Signature: &phoneSig,
+	}), 403)
+	wantStatus(t, doReq(srv, laptopTok, "POST", "/v1/approvals/"+ap.ID+"/decision", approvalDecisionRequest{
+		Decision: "approved", ChallengeNonce: ap.ChallengeNonce, BiometricVerified: true, Signature: &laptopSig,
+	}), 200)
+
+	wantStatus(t, doReq(srv, laptopTok, "DELETE", "/v1/device", nil), 204)
+	wantStatus(t, doReq(srv, laptopTok, "GET", "/v1/device", nil), 401)
+	wantStatus(t, doReq(srv, phoneTok, "GET", "/v1/device", nil), 200)
+}
+
+func TestTailscaleOriginResolutionAndPersistenceRoundTrip(t *testing.T) {
+	var attempts int
+	origin, bindIP, err := ResolveTailscaleOrigin(context.Background(), "https://saved-rig.tailnet.ts.net:8443", func(context.Context) (string, string, error) {
+		attempts++
+		switch attempts {
+		case 1:
+			return "", "", errors.New("tailscaled starting")
+		case 2:
+			return "https://saved-rig.tailnet.ts.net:8443", "0.0.0.0", nil
+		default:
+			return "", "100.88.12.34", nil
+		}
+	}, 5*time.Millisecond)
+	if err != nil || attempts != 3 || bindIP != "100.88.12.34" || origin != "https://saved-rig.tailnet.ts.net:8443" {
+		t.Fatalf("unexpected ResolveTailscaleOrigin: attempts=%d origin=%q bindIP=%q err=%v", attempts, origin, bindIP, err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, ip, err := ResolveTailscaleOrigin(ctx, "", func(context.Context) (string, string, error) { return "", "0.0.0.0", nil }, 5*time.Millisecond); err == nil || ip != "" {
+		t.Fatalf("expected timeout without 0.0.0.0 fallback, got ip=%q err=%v", ip, err)
+	}
+
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+	storePath := filepath.Join(t.TempDir(), "handoff.sealed")
+	st1, err := openStorage(storePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv1 := newServer(st1, "Home GPU Rig")
+	wantOrigin := "https://gpu-rig.tail9999.ts.net:8443"
+	mustControl(t, srv1, command{Command: "tailscale-origin-set", Server: wantOrigin})
+	inv := mustControl(t, srv1, command{Command: "invite", Server: wantOrigin}).(map[string]string)["invite"]
+	devTok := token()
+	wantStatus(t, doReq(srv1, inv, "POST", "/v1/pair", map[string]any{"name": "Travel Laptop", "token": devTok, "deviceKind": "desktop"}), 202)
+	mustControl(t, srv1, command{Command: "approve", ID: mustControl(t, srv1, command{Command: "status"}).(status).RequestID})
+
+	st2, err := openStorage(storePath, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv2 := newServer(st2, "Home GPU Rig")
+	statusAfter := mustControl(t, srv2, command{Command: "status"}).(status)
+	if statusAfter.TailscaleOrigin != wantOrigin || len(statusAfter.Devices) != 1 || statusAfter.Devices[0].DeviceKind != "desktop" {
+		t.Fatalf("unexpected restored state after reboot: %+v", statusAfter)
+	}
+	wantStatus(t, doReq(srv2, devTok, "GET", "/v1/device", nil), 200)
 }

@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	maxBody        = 1 << 20
-	maxQueuedBytes = 8 << 20
-	storageAAD     = "cloak-phone-handoff-v1"
+	maxBody          = 1 << 20
+	maxQueuedBytes   = 8 << 20
+	maxPairedDevices = 8
+	storageAAD       = "cloak-phone-handoff-v1"
 )
 
 var uuid = regexp.MustCompile("^(?i:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$")
@@ -89,19 +90,96 @@ func (t transfer) valid() bool {
 }
 
 type device struct {
-	Name      string
-	Hash      string
-	PublicKey string `json:"publicKey,omitempty"`
+	Name         string
+	Hash         string
+	PublicKey    string   `json:"publicKey,omitempty"`
+	DeviceKind   string   `json:"deviceKind,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
+}
+
+func (d device) effectiveKind() string {
+	if d.DeviceKind != "" {
+		return d.DeviceKind
+	}
+	return "phone"
+}
+
+func (d device) effectiveCapabilities() []string {
+	if len(d.Capabilities) > 0 {
+		return append([]string(nil), d.Capabilities...)
+	}
+	return append([]string(nil), defaultMeshCapabilities...)
 }
 
 type disk struct {
 	Device            *device
+	Devices           []device `json:"devices,omitempty"`
 	ScreenshotFolders []string `json:",omitempty"`
 	Inbox             []transfer
 	Outbox            []transfer
 	Seen              map[string]string
 	Approvals         []approvalRecord `json:",omitempty"`
 	GuardianBundle    *guardianBundle  `json:",omitempty"`
+	TailscaleOrigin   string           `json:"tailscaleOrigin,omitempty"`
+}
+
+func (d disk) pairedDevices() []device {
+	out, seen := make([]device, 0, len(d.Devices)+1), make(map[string]bool, len(d.Devices)+1)
+	if d.Device != nil {
+		out, seen[d.Device.Hash] = append(out, *d.Device), true
+	}
+	for _, dev := range d.Devices {
+		if !seen[dev.Hash] {
+			out, seen[dev.Hash] = append(out, dev), true
+		}
+	}
+	return out
+}
+
+func (d disk) hasDeviceHash(hash string) bool {
+	for _, dev := range d.pairedDevices() {
+		if hash != "" && dev.Hash == hash {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *disk) addDevice(dev device) {
+	all, replaced := d.pairedDevices(), false
+	for i := range all {
+		if all[i].Hash == dev.Hash {
+			all[i], replaced = dev, true
+			break
+		}
+	}
+	if !replaced {
+		all = append(all, dev)
+	}
+	d.Devices = all
+	if d.Device == nil || d.Device.Hash == dev.Hash {
+		first := all[0]
+		d.Device = &first
+	}
+}
+
+func (d *disk) removeDevice(hash string) bool {
+	all := d.pairedDevices()
+	next := make([]device, 0, len(all))
+	for _, dev := range all {
+		if dev.Hash != hash {
+			next = append(next, dev)
+		}
+	}
+	if len(next) == len(all) {
+		return false
+	}
+	d.Devices, d.Device = next, nil
+	if len(next) > 0 {
+		first := next[0]
+		d.Device = &first
+	}
+	return true
 }
 
 type storage struct {
@@ -234,7 +312,7 @@ type service struct {
 }
 
 func (s *service) revoke() error {
-	if err := s.store.save(disk{Seen: map[string]string{}}); err != nil {
+	if err := s.store.save(disk{Seen: map[string]string{}, TailscaleOrigin: s.store.data.TailscaleOrigin}); err != nil {
 		return err
 	}
 	s.pending, s.inviteHash = nil, ""
@@ -242,8 +320,8 @@ func (s *service) revoke() error {
 }
 
 func (s *service) issue() (string, error) {
-	if s.store.data.Device != nil {
-		return "", fmt.Errorf("disconnect the current phone first")
+	if len(s.store.data.pairedDevices()) >= maxPairedDevices {
+		return "", fmt.Errorf("maximum paired devices reached")
 	}
 	a := token()
 	s.inviteHash, s.until, s.pending = digest(a), time.Now().Add(5*time.Minute), nil
