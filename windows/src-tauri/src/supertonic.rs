@@ -11,8 +11,11 @@ use ort::session::Session;
 use ort::value::Tensor;
 use rand::Rng;
 use serde::Deserialize;
+use tauri::{AppHandle, Emitter};
 use tokio::sync::oneshot;
 use unicode_normalization::UnicodeNormalization;
+
+use crate::{AppError, CloakRuntime};
 
 pub const SUPERTONIC_REPO: &str = "Supertone/supertonic-3";
 pub const SUPERTONIC_REVISION: &str = "3cadd1ee6394adea1bd021217a0e650ede09a323";
@@ -485,6 +488,72 @@ fn scan_disk_state(root: &Path) -> (OfflineVoiceState, u64) {
 }
 
 fn delete_partial_files(root: &Path) { for p in &SUPERTONIC_PINS { let _ = fs::remove_file(part_path_for(&root.join(p.rel_path))); } }
+
+fn emit_voice(app: &AppHandle, status: OfflineVoiceStatusDto) -> Result<OfflineVoiceStatusDto, AppError> {
+    let _ = app.emit(EVENT_VOICE_DOWNLOAD_PROGRESS, &status);
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn synthesize_speech(text: String, runtime: tauri::State<'_, Arc<CloakRuntime>>) -> Result<tauri::ipc::Response, AppError> {
+    if text.trim().is_empty() { return Err(AppError::InvalidInput("There is nothing to read aloud.".into())); }
+    let wav = if runtime.door_state.config().local_use_downloaded_voice {
+        let voice = Arc::clone(&runtime.supertonic_voice);
+        tokio::task::spawn_blocking(move || voice.synthesize_wav(&text, SUPERTONIC_READ_ALOUD_SPEED).map_err(AppError::Runtime)).await??
+    } else {
+        tokio::task::spawn_blocking(move || speak_system(&text)).await??
+    };
+    Ok(tauri::ipc::Response::new(wav))
+}
+
+tauri_rt_cmd!(pub get_offline_voice_status() -> OfflineVoiceStatusDto, |rt| Ok(rt.supertonic_voice.status()));
+
+#[tauri::command]
+pub async fn download_offline_voice(app: AppHandle, runtime: tauri::State<'_, Arc<CloakRuntime>>) -> Result<OfflineVoiceStatusDto, AppError> {
+    let (voice, emit_app) = (Arc::clone(&runtime.supertonic_voice), app.clone());
+    let status = voice.download(move |p| { let _ = emit_app.emit(EVENT_VOICE_DOWNLOAD_PROGRESS, p); }).await.map_err(AppError::Model)?;
+    emit_voice(&app, status)
+}
+
+#[tauri::command]
+pub async fn pause_offline_voice_download(app: AppHandle, runtime: tauri::State<'_, Arc<CloakRuntime>>) -> Result<OfflineVoiceStatusDto, AppError> {
+    emit_voice(&app, runtime.supertonic_voice.pause_download())
+}
+
+#[tauri::command]
+pub async fn cancel_offline_voice_download(app: AppHandle, runtime: tauri::State<'_, Arc<CloakRuntime>>) -> Result<OfflineVoiceStatusDto, AppError> {
+    emit_voice(&app, runtime.supertonic_voice.cancel_download())
+}
+
+#[tauri::command]
+pub async fn remove_offline_voice(app: AppHandle, runtime: tauri::State<'_, Arc<CloakRuntime>>) -> Result<OfflineVoiceStatusDto, AppError> {
+    let cfg = runtime.door_state.update_config(|c| c.local_use_downloaded_voice = false);
+    runtime.save_config_and_sync(&cfg)?;
+    emit_voice(&app, runtime.supertonic_voice.remove_voice())
+}
+
+#[cfg(windows)]
+fn speak_system(text: &str) -> Result<Vec<u8>, AppError> {
+    use windows::{Media::SpeechSynthesis::SpeechSynthesizer, Storage::Streams::DataReader, core::HSTRING};
+    let failed = |e: windows::core::Error| {
+        crate::session_log::note("read-aloud", format!("Windows couldn't read a reply aloud: {e:?}"));
+        AppError::Runtime("Windows couldn't read this reply aloud. Try again.".into())
+    };
+    let synth = SpeechSynthesizer::new().map_err(failed)?;
+    synth.Options().and_then(|o| o.SetSpeakingRate(1.5)).map_err(failed)?;
+    let stream = synth.SynthesizeTextToStreamAsync(&HSTRING::from(text)).and_then(|op| op.get()).map_err(failed)?;
+    let size = u32::try_from(stream.Size().map_err(failed)?).map_err(|_| AppError::Runtime("This reply is too long to read aloud.".into()))?;
+    let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).map_err(failed)?).map_err(failed)?;
+    let loaded = reader.LoadAsync(size).and_then(|op| op.get()).map_err(failed)?;
+    let mut wav = vec![0; loaded as usize];
+    reader.ReadBytes(&mut wav).map_err(failed)?;
+    Ok(wav)
+}
+
+#[cfg(not(windows))]
+fn speak_system(_text: &str) -> Result<Vec<u8>, AppError> {
+    Err(AppError::Runtime("Built-in read-aloud needs Windows, or enable the downloaded Supertonic 3 voice in General → Local Voice.".into()))
+}
 
 #[cfg(test)]
 mod tests {

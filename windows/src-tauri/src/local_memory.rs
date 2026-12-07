@@ -11,7 +11,7 @@ use cloak_core::{
     CloakConfig, detect_system_memory_gib, make_owner_only_dir, user_home_dir,
     write_owner_only_atomically,
 };
-use crate::near_traces::open_folder_in_os;
+use crate::platform_io::open_folder_in_os;
 use crate::AppError;
 
 pub const USER_MEMORY_LIMIT: usize = 1_375;
@@ -64,7 +64,7 @@ fn has_hermes_files(hermes_dir: Option<&Path>) -> bool {
 
 #[cfg(windows)]
 mod pc {
-    use crate::win_registry::{Hive, read_text, wide};
+    use crate::platform_io::win_registry::{Hive, read_text, wide};
     fn described(key: &str, name: &str) -> Option<String> {
         read_text(Hive::LocalMachine, key, name).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
     }

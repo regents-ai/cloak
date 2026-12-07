@@ -16,7 +16,7 @@ use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 
-use crate::near_traces::open_folder_in_os;
+use crate::platform_io::open_folder_in_os;
 use crate::{AppError, CloakRuntime, lock_state, session_log};
 
 const EVENT_OFFLINE_DATA_CHANGED: &str = "cloak://offline-data-changed";

@@ -29,15 +29,15 @@ use cloak_door::{
     SurplusClient, fresh_64_hex_identity,
 };
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow};
-use tauri_plugin_dialog::DialogExt;
+use tauri::{AppHandle, Manager, State};
 use tokio::sync::oneshot;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::contract::{
     CloudActivityExportDto, DoorRoute, ProviderCredentialsStatusDto, UnifiedActivityEntryDto,
 };
-use crate::{AppError, CloakRuntime, local_memory, lock_state, note_failure, sync_tray_and_emit};
+use crate::{AppError, CloakRuntime, local_memory, lock_state, note_failure, platform_io, sync_tray_and_emit};
 
 pub const EVENT_PERMISSION_PROMPT: &str = "cloak://permission-prompt";
 const PERMISSION_PROMPT_TIMEOUT_SECS: u64 = 25;
@@ -110,16 +110,9 @@ impl Parity070State {
         let cb: PermissionHudCallback = Arc::new(move |prompt: Option<&ContextPermissionPrompt>| {
             if let Some(prompt) = prompt {
                 if let Some((win, created)) = crate::ensure_permission_window(&handle) {
-                    position_permission_window(&win);
+                    crate::position_hud_window(&win, 290.0);
                     let _ = win.show();
-                    let _ = handle.emit(EVENT_PERMISSION_PROMPT, prompt);
-                    if created {
-                        let (h, p) = (handle.clone(), prompt.clone());
-                        tauri::async_runtime::spawn(async move {
-                            tokio::time::sleep(Duration::from_millis(300)).await;
-                            let _ = h.emit(EVENT_PERMISSION_PROMPT, &p);
-                        });
-                    }
+                    crate::emit_with_retry(&handle, None, EVENT_PERMISSION_PROMPT, prompt.clone(), created, 300);
                 }
             } else if let Some(win) = handle.get_webview_window("permission") {
                 let _ = win.hide();
@@ -223,19 +216,6 @@ impl Parity070State {
 }
 
 camel_struct!(@plain struct MemorySnapshotPayload { user_md: String, memory_md: String });
-
-fn position_permission_window(window: &WebviewWindow) {
-    if let Ok(Some(monitor)) = window.current_monitor() {
-        let (work, scale) = (monitor.work_area(), monitor.scale_factor().max(1.0));
-        let (hud_w, margin) = ((440.0 * scale).round() as i32, (16.0 * scale).round() as i32);
-        let x = (work.position.x + work.size.width as i32 - hud_w - margin).max(work.position.x);
-        #[cfg(target_os = "windows")]
-        let y = (work.position.y + work.size.height as i32 - (290.0 * scale).round() as i32 - margin).max(work.position.y);
-        #[cfg(not(target_os = "windows"))]
-        let y = work.position.y + margin;
-        let _ = window.set_position(PhysicalPosition::new(x, y));
-    }
-}
 
 pub struct TauriContextBackend {
     parity: Arc<Parity070State>,
@@ -430,15 +410,9 @@ tauri_rt_cmd!(pub surplus_permit2_approve(amount_micro_usd: u64) -> String, |rt|
     crate::funds::ensure_token_wallet(&cfg, rt.vm_sender().is_some())?;
     cloak_core::validate_permit2_approval_cap(amount_micro_usd, cfg.surplus_uncertain_payment.is_some())
         .map_err(|err| AppError::InvalidInput(err.to_string()))?;
-    let mut key = lock_state(&rt.credentials)?.wallet_private_key_for_kind(WalletKind::Surplus).map(str::to_string)
-        .ok_or_else(|| AppError::InvalidInput("Create a Surplus wallet in Private Cloud first.".to_string()))?;
-    let sender = match rt.ensure_sender_client().await {
-        Ok(s) => s,
-        Err(err) => { crate::wipe_secret_string(&mut key); return Err(err); }
-    };
-    let res = sender.surplus_permit2_approve(&key, amount_micro_usd).await.map_err(map_surplus_err);
-    crate::wipe_secret_string(&mut key);
-    res
+    let key = Zeroizing::new(lock_state(&rt.credentials)?.wallet_private_key_for_kind(WalletKind::Surplus).map(str::to_string)
+        .ok_or_else(|| AppError::InvalidInput("Create a Surplus wallet in Private Cloud first.".to_string()))?);
+    rt.ensure_sender_client().await?.surplus_permit2_approve(&key, amount_micro_usd).await.map_err(map_surplus_err)
 });
 
 tauri_rt_cmd!(pub probe_surplus_route(model: Option<String>) -> SurplusRouteProbeResult, |rt| {
@@ -504,16 +478,23 @@ tauri_rt_cmd!(pub add_private_inbox_item(title: Option<String>, content: String,
     rt.parity.lock_inbox()?.add_item(title, content, source, source_label).map_err(|e| AppError::InvalidInput(e.to_string()))
 });
 
-tauri_rt_cmd!(pub add_private_inbox_file(path: String) -> PrivateInboxItem, |rt| {
+fn read_capped_plain_file(path: &str, max_bytes: u64, type_err: &str, size_err: &str, check_secret: bool) -> Result<(PathBuf, String, Vec<u8>), AppError> {
     let file_path = PathBuf::from(path.trim());
-    let name = file_path.file_name().and_then(|s| s.to_str()).unwrap_or("Dropped file").to_string();
-    if is_refused_secret_file(&file_path) {
+    let name = file_path.file_name().and_then(|s| s.to_str()).unwrap_or("file").to_string();
+    if check_secret && is_refused_secret_file(&file_path) {
         return Err(AppError::SecurityProfileBlocked(format!("Refused sensitive file '{name}': Private Inbox never ingests .env or key material.")));
     }
     let meta = fs::symlink_metadata(&file_path).map_err(|_| AppError::InvalidInput("Could not read that file.".to_string()))?;
-    if !meta.file_type().is_file() { return Err(AppError::InvalidInput("Choose a plain file to drop into Private Inbox.".to_string())); }
-    if meta.len() > MAX_INBOX_FILE_BYTES { return Err(AppError::InvalidInput("Private Inbox files must be 25 MB or smaller.".to_string())); }
+    if !meta.file_type().is_file() { return Err(AppError::InvalidInput(type_err.to_string())); }
+    if meta.len() > max_bytes { return Err(AppError::InvalidInput(size_err.to_string())); }
     let bytes = fs::read(&file_path).map_err(|_| AppError::InvalidInput("Could not read file contents.".to_string()))?;
+    Ok((file_path, name, bytes))
+}
+
+tauri_rt_cmd!(pub add_private_inbox_file(path: String) -> PrivateInboxItem, |rt| {
+    let (file_path, name, bytes) = read_capped_plain_file(
+        &path, MAX_INBOX_FILE_BYTES, "Choose a plain file to drop into Private Inbox.", "Private Inbox files must be 25 MB or smaller.", true,
+    )?;
     let source = if file_path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
         PrivateInboxSource::Pdf
     } else { PrivateInboxSource::File };
@@ -586,12 +567,9 @@ tauri_rt_cmd!(pub toggle_ai_profile_category(category: AiProfileCategory, enable
 });
 
 tauri_rt_cmd!(pub import_ai_profile_file(path: String) -> Vec<AiProfileEntry>, |rt| {
-    let file_path = PathBuf::from(path.trim());
-    let meta = fs::symlink_metadata(&file_path).map_err(|_| AppError::InvalidInput("Could not read that import file.".to_string()))?;
-    if !meta.file_type().is_file() { return Err(AppError::InvalidInput("Choose a ChatGPT/Claude JSON or Markdown file to import.".to_string())); }
-    if meta.len() > MAX_PROFILE_IMPORT_FILE_BYTES { return Err(AppError::InvalidInput("Profile import files cannot exceed 250 MB.".to_string())); }
-    let bytes = fs::read(&file_path).map_err(|_| AppError::InvalidInput("Could not read import bytes.".to_string()))?;
-    let label = file_path.file_name().and_then(|s| s.to_str()).unwrap_or("external-export").to_string();
+    let (_, label, bytes) = read_capped_plain_file(
+        &path, MAX_PROFILE_IMPORT_FILE_BYTES, "Choose a ChatGPT/Claude JSON or Markdown file to import.", "Profile import files cannot exceed 250 MB.", false,
+    )?;
     let _ = rt.parity.capture_profile_snapshot(&format!("Before importing {label}"));
     rt.parity.lock_profile()?.import_external_bytes(&bytes, &label).map_err(|e| AppError::InvalidInput(e.to_string()))
 });
@@ -850,29 +828,23 @@ pub fn restore_intelligence_backup_from_path(
 pub async fn export_intelligence_backup_v2(
     app: AppHandle, password: String, include_inbox: bool, runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<IntelligenceBackupExportResultDto, AppError> {
+    let Some(path) = platform_io::save_file_path_dialog(app, "Export encrypted intelligence backup (v2)", "Cloak-Intelligence.cloaklibrary", "Cloak Intelligence Archive", "cloaklibrary").await?
+    else { return Ok(IntelligenceBackupExportResultDto::default()); };
     let rt = Arc::clone(&runtime);
-    tokio::task::spawn_blocking(move || {
-        let Some(dest) = app.dialog().file().set_title("Export encrypted intelligence backup (v2)")
-            .set_file_name("Cloak-Intelligence.cloaklibrary").add_filter("Cloak Intelligence Archive", &["cloaklibrary"])
-            .blocking_save_file() else { return Ok(IntelligenceBackupExportResultDto::default()); };
-        let path = dest.into_path().map_err(|e| AppError::InvalidInput(e.to_string()))?;
-        export_intelligence_backup_to_path(&rt, &path, &password, include_inbox)
-    }).await.map_err(|_| AppError::InvalidInput("Background export interrupted.".into()))?
+    tokio::task::spawn_blocking(move || export_intelligence_backup_to_path(&rt, &path, &password, include_inbox))
+        .await.map_err(|_| AppError::InvalidInput("Background export interrupted.".into()))?
 }
 
 #[tauri::command]
 pub async fn restore_intelligence_backup_v2(
     app: AppHandle, password: String, merge_profile: bool, runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<IntelligenceBackupRestoreResultDto, AppError> {
-    let (rt, app_for_emit) = (Arc::clone(&runtime), app.clone());
-    let res = tokio::task::spawn_blocking(move || {
-        let Some(src) = app.dialog().file().set_title("Restore encrypted intelligence backup (.cloaklibrary)")
-            .add_filter("Cloak Intelligence Archive", &["cloaklibrary"]).blocking_pick_file()
-        else { return Ok(IntelligenceBackupRestoreResultDto::default()); };
-        let path = src.into_path().map_err(|e| AppError::InvalidInput(e.to_string()))?;
-        restore_intelligence_backup_from_path(&rt, &path, &password, merge_profile)
-    }).await.map_err(|_| AppError::InvalidInput("Background restore interrupted.".into()))??;
-    if res.restored { sync_tray_and_emit(&app_for_emit, &runtime.snapshot()); }
+    let Some(path) = platform_io::pick_file_dialog(app.clone(), "Restore encrypted intelligence backup (.cloaklibrary)", "Cloak Intelligence Archive", "cloaklibrary").await?
+    else { return Ok(IntelligenceBackupRestoreResultDto::default()); };
+    let rt = Arc::clone(&runtime);
+    let res = tokio::task::spawn_blocking(move || restore_intelligence_backup_from_path(&rt, &path, &password, merge_profile))
+        .await.map_err(|_| AppError::InvalidInput("Background restore interrupted.".into()))??;
+    if res.restored { sync_tray_and_emit(&app, &runtime.snapshot()); }
     Ok(res)
 }
 

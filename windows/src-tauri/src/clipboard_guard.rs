@@ -53,7 +53,7 @@ pub fn detect_clipboard_secret_kinds(text: &str) -> Vec<String> {
 #[cfg(windows)]
 fn clipboard_is_concealed() -> bool {
     use windows_sys::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
-    let name = crate::win_registry::wide("ExcludeClipboardContentFromMonitorProcessing");
+    let name = crate::platform_io::win_registry::wide("ExcludeClipboardContentFromMonitorProcessing");
     unsafe {
         let fmt = RegisterClipboardFormatW(name.as_ptr());
         fmt != 0 && IsClipboardFormatAvailable(fmt) != 0

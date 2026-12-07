@@ -106,10 +106,7 @@ impl RegentsAccountRuntime {
 fn device_platform_and_label() -> (&'static str, String) {
     let (platform, os_pretty) = if cfg!(windows) { ("windows", "Windows") }
         else if cfg!(target_os = "linux") { ("linux", "Linux") } else { ("macos", "macOS") };
-    let host = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).ok()
-        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
-        .map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "This PC".into());
-    (platform, format!("{host} ({os_pretty})"))
+    (platform, format!("{} ({os_pretty})", crate::platform_io::host_device_name("This PC")))
 }
 
 fn map_account_error(err: RegentsAccountError) -> AppError {

@@ -1,47 +1,29 @@
-//! Explicit website imports and on-device snapshots for the Windows desktop.
-use std::io::ErrorKind;
-use std::path::Path;
-use std::process::Stdio;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
+//! Explicit website imports and on-device snapshots for the desktop workspace.
+use std::{io::ErrorKind, path::Path, process::Stdio, sync::Mutex, time::Duration};
 use chrono::Utc;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State, Url, ipc::Channel};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
-use tokio::sync::mpsc;
+use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, process::{Child, Command}, sync::mpsc};
 use uuid::Uuid;
 
-use super::{CloakRuntime, noted, session_log};
+use crate::{noted, platform_io::{configure_hidden_tokio, open_sqlite}, session_log};
 
 const TOOLS_MISSING: &str = "The website tools are missing. Reinstall Cloak to use website import.";
 const TOOLS_UNOPENED: &str = "Cloak couldn't open the website tools. Restart Cloak, then try again.";
 const TOOLS_STOPPED: &str = "The website tools stopped before they finished. Try again.";
 const RESTART: &str = "Cloak needs to restart. Quit Cloak, then open it again.";
-const INTERRUPTED: &str = "Cloak was interrupted. Try again.";
 const SHELF_UNREADABLE: &str = "Cloak couldn't read your saved websites. Restart Cloak, then try again.";
 const UNSAVED: &str = "Cloak couldn't save this website. Try again.";
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Deserialize)] #[serde(rename_all = "camelCase")]
 pub enum ImportMode { Page, Site, Browse }
-
-#[derive(Deserialize, Serialize)]
-pub struct Page { url: String, title: String, text: String }
-
-#[derive(Deserialize, Serialize)]
-pub struct Preview { pages: Vec<Page>, warnings: Vec<String> }
-
+#[derive(Deserialize, Serialize)] pub struct Page { url: String, title: String, text: String }
+#[derive(Deserialize, Serialize)] pub struct Preview { pages: Vec<Page>, warnings: Vec<String> }
 camel_struct!(@ser pub struct SavedWebsite { id: String, url: String, title: String, page_count: usize, saved_at: String });
-
-#[derive(Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[derive(Serialize)] #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ImportEvent { Ready, Preview { preview: Preview }, Failed { message: String } }
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Deserialize)] #[serde(rename_all = "camelCase")]
 pub enum ImportAction { Capture, Cancel }
 
 #[derive(Default)]
@@ -69,17 +51,15 @@ pub async fn start_website_import(
 ) -> Result<String, String> {
     let url = import_url(&url)?;
     let helper = app.path().resource_dir().map_err(noted("websites", TOOLS_MISSING))?.join("web-tools").join(WEB_HELPER_BIN);
-    let mut command = Command::new(helper);
+    let mut cmd = Command::new(helper);
     match mode {
-        ImportMode::Page => command.args(["import", "--scope", "page"]),
-        ImportMode::Site => command.args(["import", "--scope", "site"]),
-        ImportMode::Browse => command.arg("browse"),
+        ImportMode::Page => cmd.args(["import", "--scope", "page"]),
+        ImportMode::Site => cmd.args(["import", "--scope", "site"]),
+        ImportMode::Browse => cmd.arg("browse"),
     };
-    #[cfg(windows)]
-    command.creation_flags(0x08000000);
-    cloak_core::configure_child_death_signal(command.as_std_mut());
-    let child = command.args(["--url", url.as_str()]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
-        .kill_on_drop(true).spawn().map_err(|err| {
+    configure_hidden_tokio(&mut cmd);
+    let child = cmd.args(["--url", url.as_str()]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().map_err(|err| {
             session_log::note("websites", format!("starting cloak-web: {err:?}"));
             if err.kind() == ErrorKind::NotFound { TOOLS_MISSING } else { TOOLS_UNOPENED }
         })?;
@@ -91,9 +71,7 @@ pub async fn start_website_import(
     tauri::async_runtime::spawn(async move {
         let _job = job;
         let result = read_preview(child, rx, &events).await;
-        if let Ok(mut slot) = app.state::<ActiveImport>().0.lock() && slot.as_ref().is_some_and(|(cur, _)| cur == &task_id) {
-            slot.take();
-        }
+        if let Ok(mut slot) = app.state::<ActiveImport>().0.lock() && slot.as_ref().is_some_and(|(cur, _)| cur == &task_id) { slot.take(); }
         match result {
             Ok(Some(preview)) => { let _ = events.send(ImportEvent::Preview { preview }); }
             Ok(None) => (),
@@ -105,11 +83,13 @@ pub async fn start_website_import(
 
 async fn read_preview(mut child: Child, mut actions: mpsc::UnboundedReceiver<ImportAction>, events: &Channel<ImportEvent>) -> Result<Option<Preview>, String> {
     let unopened = |p: &str| { session_log::note("websites", format!("no {p} pipe to cloak-web")); TOOLS_UNOPENED };
-    let mut input = child.stdin.take().ok_or_else(|| unopened("stdin"))?;
-    let mut output = child.stdout.take().ok_or_else(|| unopened("stdout"))?;
-    let errors = child.stderr.take().ok_or_else(|| unopened("stderr"))?;
-    let read_output = async { let mut bytes = Vec::new(); output.read_to_end(&mut bytes).await?; Ok(bytes) };
-    let read_errors = async {
+    let (mut input, mut output, errors) = (
+        child.stdin.take().ok_or_else(|| unopened("stdin"))?,
+        child.stdout.take().ok_or_else(|| unopened("stdout"))?,
+        child.stderr.take().ok_or_else(|| unopened("stderr"))?,
+    );
+    let read_out = async { let mut b = Vec::new(); output.read_to_end(&mut b).await?; Ok(b) };
+    let read_err = async {
         let (mut lines, mut last) = (BufReader::new(errors).lines(), String::new());
         while let Some(line) = lines.next_line().await? {
             if line == "READY" { let _ = events.send(ImportEvent::Ready); }
@@ -132,11 +112,9 @@ async fn read_preview(mut child: Child, mut actions: mpsc::UnboundedReceiver<Imp
             }
         }
     };
-    let (bytes, error, status) = tokio::try_join!(read_output, read_errors, wait).map_err(noted::<std::io::Error>("websites", TOOLS_STOPPED))?;
+    let (bytes, error, status) = tokio::try_join!(read_out, read_err, wait).map_err(noted::<std::io::Error>("websites", TOOLS_STOPPED))?;
     let Some(status) = status else { return Ok(None); };
-    if !status.success() {
-        return Err(if error.is_empty() { "The website could not be read. Check the address and try again.".into() } else { error });
-    }
+    if !status.success() { return Err(if error.is_empty() { "The website could not be read. Check the address and try again.".into() } else { error }); }
     let preview: Preview = serde_json::from_slice(&bytes).map_err(|_| "The website tools returned an unreadable preview.")?;
     if preview.pages.is_empty() {
         let w = preview.warnings.join(" ");
@@ -148,58 +126,35 @@ async fn read_preview(mut child: Child, mut actions: mpsc::UnboundedReceiver<Imp
 #[tauri::command]
 pub fn control_website_import(active: State<'_, ActiveImport>, id: String, action: ImportAction) -> Result<(), String> {
     let slot = active.0.lock().map_err(noted("websites", RESTART))?;
-    if let Some((current, tx)) = slot.as_ref() && current == &id {
-        return tx.send(action).map_err(|_| "The website session has ended.".into());
-    }
+    if let Some((cur, tx)) = slot.as_ref() && cur == &id { return tx.send(action).map_err(|_| "The website session has ended.".into()); }
     match action { ImportAction::Cancel => Ok(()), ImportAction::Capture => Err("The website session has ended.".into()) }
 }
 
 fn library(data_dir: &Path) -> Result<Connection, String> {
-    let db = Connection::open(data_dir.join("websites.sqlite3")).map_err(noted("websites", SHELF_UNREADABLE))?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS websites (id TEXT PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, page_count INTEGER NOT NULL, saved_at TEXT NOT NULL, pages TEXT NOT NULL)")
-        .map_err(noted("websites", SHELF_UNREADABLE))?;
-    Ok(db)
+    open_sqlite(&data_dir.join("websites.sqlite3"), "CREATE TABLE IF NOT EXISTS websites (id TEXT PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, page_count INTEGER NOT NULL, saved_at TEXT NOT NULL, pages TEXT NOT NULL)")
+        .map_err(noted("websites", SHELF_UNREADABLE))
 }
 
-async fn run_db<T: Send + 'static>(runtime: &CloakRuntime, f: impl FnOnce(&Path) -> Result<T, String> + Send + 'static) -> Result<T, String> {
-    let dir = runtime.data_dir.clone();
-    tokio::task::spawn_blocking(move || f(&dir)).await.map_err(noted("websites", INTERRUPTED))?
-}
+blocking_rt_cmd!(pub list_websites() -> Result<Vec<SavedWebsite>, String>, |rt| {
+    let db = library(&rt.data_dir)?;
+    let mut q = db.prepare("SELECT id,url,title,page_count,saved_at FROM websites ORDER BY saved_at DESC,id").map_err(noted("websites", SHELF_UNREADABLE))?;
+    q.query_map([], |r| Ok(SavedWebsite { id: r.get(0)?, url: r.get(1)?, title: r.get(2)?, page_count: r.get(3)?, saved_at: r.get(4)? }))
+        .map_err(noted("websites", SHELF_UNREADABLE))?.collect::<rusqlite::Result<Vec<_>>>().map_err(noted("websites", SHELF_UNREADABLE))
+});
 
-#[tauri::command]
-pub async fn list_websites(runtime: State<'_, Arc<CloakRuntime>>) -> Result<Vec<SavedWebsite>, String> {
-    run_db(&runtime, |dir| {
-        let db = library(dir)?;
-        let mut q = db.prepare("SELECT id,url,title,page_count,saved_at FROM websites ORDER BY saved_at DESC,id").map_err(noted("websites", SHELF_UNREADABLE))?;
-        q.query_map([], |r| Ok(SavedWebsite { id: r.get(0)?, url: r.get(1)?, title: r.get(2)?, page_count: r.get(3)?, saved_at: r.get(4)? }))
-            .map_err(noted("websites", SHELF_UNREADABLE))?.collect::<rusqlite::Result<Vec<_>>>().map_err(noted("websites", SHELF_UNREADABLE))
-    }).await
-}
+blocking_rt_cmd!(pub save_website(id: String, preview: Preview) -> Result<(), String>, |rt| {
+    let first = preview.pages.first().ok_or("There are no pages to save.")?;
+    let pages = serde_json::to_string(&preview.pages).map_err(noted("websites", UNSAVED))?;
+    library(&rt.data_dir)?.execute("INSERT INTO websites (id,url,title,page_count,saved_at,pages) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO NOTHING",
+        params![id, first.url, first.title, preview.pages.len(), Utc::now().to_rfc3339(), pages]).map(|_| ()).map_err(noted("websites", UNSAVED))
+});
 
-#[tauri::command]
-pub async fn save_website(runtime: State<'_, Arc<CloakRuntime>>, id: String, preview: Preview) -> Result<(), String> {
-    run_db(&runtime, move |dir| {
-        let first = preview.pages.first().ok_or("There are no pages to save.")?;
-        let pages = serde_json::to_string(&preview.pages).map_err(noted("websites", UNSAVED))?;
-        library(dir)?.execute(
-            "INSERT INTO websites (id,url,title,page_count,saved_at,pages) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO NOTHING",
-            params![id, first.url, first.title, preview.pages.len(), Utc::now().to_rfc3339(), pages],
-        ).map(|_| ()).map_err(noted("websites", UNSAVED))
-    }).await
-}
+blocking_rt_cmd!(pub read_website(id: String) -> Result<Vec<Page>, String>, |rt| {
+    let pages: String = library(&rt.data_dir)?.query_row("SELECT pages FROM websites WHERE id=?1", [id], |r| r.get(0)).map_err(noted("websites", SHELF_UNREADABLE))?;
+    serde_json::from_str(&pages).map_err(noted("websites", SHELF_UNREADABLE))
+});
 
-#[tauri::command]
-pub async fn read_website(runtime: State<'_, Arc<CloakRuntime>>, id: String) -> Result<Vec<Page>, String> {
-    run_db(&runtime, move |dir| {
-        let pages: String = library(dir)?.query_row("SELECT pages FROM websites WHERE id=?1", [id], |r| r.get(0)).map_err(noted("websites", SHELF_UNREADABLE))?;
-        serde_json::from_str(&pages).map_err(noted("websites", SHELF_UNREADABLE))
-    }).await
-}
-
-#[tauri::command]
-pub async fn remove_website(runtime: State<'_, Arc<CloakRuntime>>, id: String) -> Result<(), String> {
-    run_db(&runtime, move |dir| {
-        library(dir)?.execute("DELETE FROM websites WHERE id=?1", [id]).map(|_| ())
-            .map_err(noted("websites", "Cloak couldn't remove this website. Try again."))
-    }).await
-}
+blocking_rt_cmd!(pub remove_website(id: String) -> Result<(), String>, |rt| {
+    library(&rt.data_dir)?.execute("DELETE FROM websites WHERE id=?1", [id]).map(|_| ())
+        .map_err(noted("websites", "Cloak couldn't remove this website. Try again."))
+});

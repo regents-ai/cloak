@@ -18,7 +18,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use chrono::{SecondsFormat, Utc};
 use cloak_core::{
     DoorRoute as CoreDoorRoute, ProcessJobObject, SecretStore, SecurityProfile, VaultEntry,
-    VaultEnvelope, VenicePays, WalletKind, WalletRecoveryVault, configure_child_death_signal,
+    VaultEnvelope, VenicePays, WalletKind, WalletRecoveryVault,
     format_micro_usd, is_valid_evm_address, write_owner_only_atomically,
 };
 use cloak_door::locate_handoff_sidecar;
@@ -69,15 +69,6 @@ camel_struct!(pub struct PhonePairingInviteDto {
 });
 
 // Internal Go Helper Wire Payloads (`handoff/server.go`, `handoff/companion.go`)
-camel_struct!(@de struct GoTransferMessage { text: String });
-camel_struct!(@de struct GoTransfer { id: String, #[serde(rename = "threadID")] thread_id: String, title: String, messages: Vec<GoTransferMessage> });
-camel_struct!(@de #[derive(Default)] struct GoStatus {
-    #[serde(default)] name: Option<String>, #[serde(default)] pending: Option<String>,
-    #[serde(rename = "requestID", default)] request_id: Option<String>,
-    #[serde(default)] inbox: Vec<GoTransfer>, #[serde(default)] outbox: usize,
-    #[serde(default)] inviting: bool, #[serde(default)] approvals: Vec<PhoneRemoteApprovalDto>,
-    #[serde(default)] has_guardian_bundle: bool,
-});
 camel_struct!(@de struct GoChatHistoryMessage { role: String, text: String });
 camel_struct!(@de struct GoChatTurnRequest {
     #[serde(rename = "turnID")] turn_id: String, #[serde(rename = "threadID", default)] thread_id: Option<String>,
@@ -94,9 +85,6 @@ camel_struct!(@de struct GoCompanionRequest {
     #[serde(default)] control_earn: Option<GoControlEarnRequest>,
     #[serde(default)] control_security_profile: Option<GoControlSecurityProfileRequest>,
 });
-camel_struct!(@de struct GoCompanionDelivery { request: Option<GoCompanionRequest> });
-camel_struct!(@de struct GoScreenRequest { ticket: String, operation: String });
-camel_struct!(@de struct GoScreenDelivery { request: Option<GoScreenRequest> });
 
 struct HelperProcess { child: Child, _job: Option<ProcessJobObject>, input: ChildStdin, output: BufReader<ChildStdout> }
 impl Drop for HelperProcess { fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); } }
@@ -192,9 +180,7 @@ impl PhoneCompanionRuntime {
             if let Some(parent) = store_path.parent() { let _ = fs::create_dir_all(parent); }
             let mut cmd = Command::new(&binary);
             cmd.arg(&store_path).arg(&device).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-            #[cfg(windows)]
-            { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
-            configure_child_death_signal(&mut cmd);
+            crate::platform_io::configure_hidden_std(&mut cmd);
             let mut child = cmd.spawn().map_err(|e| {
                 key.zeroize();
                 session_log::note("phone", format!("spawn cloak-handoff failed: {e}"));
@@ -240,7 +226,8 @@ impl PhoneCompanionRuntime {
         for _ in 0..16 {
             let mut handled_any = false;
             if let Ok(raw) = self.helper_command(json!({ "command": "companion-next" }))
-                && let Ok(GoCompanionDelivery { request: Some(req) }) = serde_json::from_value(raw)
+                && let Some(req_val) = raw.get("request").filter(|v| !v.is_null())
+                && let Ok(req) = serde_json::from_value::<GoCompanionRequest>(req_val.clone())
             {
                 handled_any = true;
                 let (code, body) = handle_companion_callback(runtime, &req).await;
@@ -249,13 +236,14 @@ impl PhoneCompanionRuntime {
                 let _ = self.helper_command(json!({ "command": "companion-reply", "id": req.ticket, "companionResponse": resp }));
             }
             if let Ok(raw) = self.helper_command(json!({ "command": "screens-next" }))
-                && let Ok(GoScreenDelivery { request: Some(req) }) = serde_json::from_value(raw)
+                && let Some(req) = raw.get("request").filter(|v| v.is_object())
+                && let Some(ticket) = req.get("ticket").and_then(Value::as_str)
             {
                 handled_any = true;
-                let resp = if req.operation == "folders" {
+                let resp = if req.get("operation").and_then(Value::as_str) == Some("folders") {
                     json!({ "code": 200, "body": BASE64.encode(br#"{"folders":[]}"#) })
                 } else { json!({ "code": 404 }) };
-                let _ = self.helper_command(json!({ "command": "screens-reply", "id": req.ticket, "response": resp }));
+                let _ = self.helper_command(json!({ "command": "screens-reply", "id": ticket, "response": resp }));
             }
             if !handled_any { break; }
         }
@@ -301,19 +289,30 @@ impl PhoneCompanionRuntime {
             .await.unwrap_or_else(|e| Err(e.to_string()));
         match raw_status {
             Ok(val) => {
-                let parsed: GoStatus = serde_json::from_value(val).unwrap_or_default();
-                if parsed.name.is_some() && let Ok(summary) = build_redacted_wallet_summary(runtime).await {
+                let s = |k| val.get(k).and_then(Value::as_str).map(str::to_string);
+                let paired_device_name = s("name");
+                if paired_device_name.is_some() && let Ok(summary) = build_redacted_wallet_summary(runtime).await {
                     let _ = self.run_cmd(json!({ "command": "wallets-summary-set", "walletSummary": summary })).await;
                 }
+                let approvals = val.get("approvals").cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+                let inbox = val.get("inbox").and_then(Value::as_array).into_iter().flatten().map(|t| {
+                    let msgs = t.get("messages").and_then(Value::as_array);
+                    PhoneTransferDto {
+                        id: t.get("id").and_then(Value::as_str).unwrap_or_default().into(),
+                        thread_id: t.get("threadID").and_then(Value::as_str).unwrap_or_default().into(),
+                        title: t.get("title").and_then(Value::as_str).unwrap_or_default().into(),
+                        message_count: msgs.map_or(0, Vec::len),
+                        preview: msgs.and_then(|m| m.last()).and_then(|m| m.get("text")).and_then(Value::as_str)
+                            .map(|txt| txt.chars().take(160).collect()).unwrap_or_default(),
+                    }
+                }).collect();
                 PhoneCompanionStatusDto {
-                    available: true, device_name, detected_lan_origin: lan, saved_tailscale_origin: ts,
-                    fingerprint: fp, paired_device_name: parsed.name, pending_device_name: parsed.pending,
-                    request_id: parsed.request_id, inviting: parsed.inviting, has_guardian_bundle: parsed.has_guardian_bundle,
-                    outbox_count: parsed.outbox, approvals: parsed.approvals, problem: None,
-                    inbox: parsed.inbox.into_iter().map(|t| PhoneTransferDto {
-                        id: t.id, thread_id: t.thread_id, title: t.title, message_count: t.messages.len(),
-                        preview: t.messages.last().map(|m| m.text.chars().take(160).collect()).unwrap_or_default(),
-                    }).collect(),
+                    available: true, device_name, detected_lan_origin: lan, saved_tailscale_origin: ts, fingerprint: fp,
+                    paired_device_name, pending_device_name: s("pending"), request_id: s("requestID"),
+                    inviting: val.get("inviting").and_then(Value::as_bool).unwrap_or(false),
+                    has_guardian_bundle: val.get("hasGuardianBundle").and_then(Value::as_bool).unwrap_or(false),
+                    outbox_count: val.get("outbox").and_then(Value::as_u64).unwrap_or(0) as usize,
+                    approvals, inbox, problem: None,
                 }
             }
             Err(err) => self.empty_status(available, device_name, lan, ts, fp, Some(err)),
@@ -593,11 +592,8 @@ fn sanitize_model_label(raw: &str) -> String {
 
 fn device_display_name() -> String {
     let default_name = if cfg!(windows) { "Cloak on Windows" } else if cfg!(target_os = "linux") { "Cloak on Linux" } else { "Cloak Desktop" };
-    std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).ok()
-        .or_else(|| fs::read_to_string("/etc/hostname").ok())
-        .map(|s| s.trim().replace(['\r', '\n'], ""))
-        .filter(|s| !s.is_empty() && s.len() <= 80 && !contains_forbidden_leak(s))
-        .unwrap_or_else(|| default_name.to_string())
+    let name = crate::platform_io::host_device_name(default_name);
+    if contains_forbidden_leak(&name) { default_name.to_string() } else { name }
 }
 
 fn wallet_kind_wire_name(kind: WalletKind) -> &'static str {
