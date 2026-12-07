@@ -213,7 +213,7 @@ struct TrustProofsSheet: View {
                 let note = onDemand.isEmpty ? "Matches manifest.json." : "Matches manifest.json (\(onDemand.count) optional not installed)."
                 ProofBadgeRow("Bundled Files", badge: ("\(verified.count) Verified", .ready), detail: note)
             } else {
-                ProofBadgeRow("Bundled Files", badge: ("\(failed.count) Mismatch", .blocked), detail: failed.map(\.name).joined(separator: ", "))
+                ProofBadgeRow("Bundled Files", badge: ("\(failed.count) \(failed.count == 1 ? "Mismatch" : "Mismatches")", .blocked), detail: failed.map(\.name).joined(separator: ", "))
             }
         }
     }

@@ -177,6 +177,8 @@ struct TrustProofsTests {
             #expect(spec.mappedCode.contains("guest/image/init"))
         }
         #expect(FormalVerificationCatalog.scopeDisclaimer.contains("not executed inside the Mac app"))
+        #expect(UnifiedBalanceSummary.formatUSD(.max).hasPrefix("$"))
+        #expect(UnifiedBalanceSummary.formatUSD(4_999) == "<$0.01")
     }
 
     private func runCodesign(args: [String]) throws {

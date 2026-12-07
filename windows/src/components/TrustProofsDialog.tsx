@@ -90,11 +90,11 @@ const Muted = ({ children }: { children: ReactNode }) => <p className="text-[12p
 function NoteLine({ note }: { note: Note | null }) {
   const Icon = note?.tone === "green" ? CheckCircle2 : note?.tone === "red" ? XCircle : TriangleAlert;
   return (
-    <p role="status" className={`flex h-9 items-start gap-1.5 overflow-hidden text-[12px] leading-[18px] ${note ? TONE_COLOR[note.tone] : "text-sec"}`}>
+    <p role="status" className={`flex min-h-9 items-start gap-1.5 text-[12px] leading-[18px] ${note ? TONE_COLOR[note.tone] : "text-sec"}`}>
       {note && (
         <>
           {note.tone !== "neutral" && <Icon aria-hidden="true" className="mt-[2px] h-3.5 w-3.5 shrink-0" />}
-          <span className="line-clamp-2" title={note.text}>{note.text}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]" title={note.text}>{note.text}</span>
         </>
       )}
     </p>
@@ -157,15 +157,14 @@ function HardwareCard({
             </KvRow>
             <div className="grid grid-cols-1 gap-1 text-[12.5px] sm:grid-cols-[112px_minmax(0,1fr)] sm:gap-3">
               <span className="text-sec">Sessions</span>
-              <div className="h-20 min-w-0 text-[12px] leading-4 text-sec">
+              <div className="min-h-20 max-h-28 min-w-0 overflow-y-auto text-[12px] leading-4 text-sec">
                 {hardware.sessions.length === 0 ? <p>No NEAR session recorded yet</p> : (
                   <>
                     <p>Recent local sessions ({hardware.sessions.length}, in-memory only)</p>
-                    {hardware.sessions.slice(0, 4).map((s) => (
-                      <p key={s.recordedAt} className="truncate font-mono-cloak text-[11px]">
-                        {new Date(s.recordedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} · {s.viaTor ? "Tor" : "Direct"} · {s.tlsProtocol} · {s.tlsKeyExchange}
-                      </p>
-                    ))}
+                    {hardware.sessions.slice(0, 4).map((s) => {
+                      const line = `${new Date(s.recordedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} · ${s.viaTor ? "Tor" : "Direct"} · ${s.tlsProtocol} · ${s.tlsKeyExchange}`;
+                      return <p key={s.recordedAt} className="truncate font-mono-cloak text-[11px]" title={line}>{line}</p>;
+                    })}
                   </>
                 )}
               </div>
@@ -296,7 +295,7 @@ function ExpiryCard({
         action={<ActionButton busy={testing} label="Test Alert" busyLabel="Testing…" onClick={onTest} />} />
       <div className="flex flex-wrap items-center gap-2">
         <StatusPill tone={state.tone}>{state.pill}</StatusPill>
-        <span className="min-w-0 truncate text-[12px] text-sec" title={state.text}>{state.text}</span>
+        <span className="min-w-0 text-[12px] text-sec [overflow-wrap:anywhere]">{state.text}</span>
       </div>
       <div className="space-y-1.5 pt-0.5">
         <KvRow label="Reminders">
@@ -401,12 +400,13 @@ function ReceiptsCard({
             return (
               <li key={r.receiptID} className="flex flex-wrap items-center justify-between gap-2 rounded-[7px] bg-subtle border border-hairline px-2.5 py-2">
                 <div className="min-w-0">
-                  <p className="truncate text-[12px] font-medium">{r.providerName} · {r.modelName}</p>
-                  <p className="truncate text-[11.5px] text-sec">
-                    {r.destination} · {r.transport} · {formatRelativeTime(r.sentAt)}
-                    {r.rewrittenLocally ? " · Rewritten" : ""}
-                    {r.replacementCount > 0 ? ` · ${r.replacementCount} masked` : ""}
-                    {usage ? ` · ${usage}` : ""}
+                  <p className="truncate text-[12px] font-medium" title={`${r.providerName} · ${r.modelName}`}>{r.providerName} · {r.modelName}</p>
+                  <p className="truncate text-[11.5px] text-sec" title={r.destination}>{r.destination}</p>
+                  <p className="flex flex-wrap gap-x-1.5 text-[11px] tabular-nums text-muted">
+                    <span>{r.transport}</span><span>·</span><span>{formatRelativeTime(r.sentAt)}</span>
+                    {r.rewrittenLocally && <><span>·</span><span>Rewritten</span></>}
+                    {r.replacementCount > 0 && <><span>·</span><span>{r.replacementCount} masked</span></>}
+                    {usage && <><span>·</span><span>{usage}</span></>}
                   </p>
                 </div>
                 {sig && <StatusPill tone={sig.tone}>{sig.label}</StatusPill>}

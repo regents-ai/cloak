@@ -1,9 +1,9 @@
 {
   "schema": "cloak-formal/claims-manifest/v1",
   "inspiredBy": "Plonky3/Plonky3-lean",
-  "checkedDateUtc": "2026-12-06",
+  "checkedDateUtc": "2026-12-07",
   "checker": "everystate@0.4.4",
-  "pinnedBaselineCommit": "028811f1",
+  "pinnedBaselineCommit": "f4d43cb6",
   "suiteSummary": {
     "tlaModelCount": 19,
     "tlaConfigCount": 89,
@@ -31,6 +31,7 @@
       "codeMapped": [
         "wallet/engine/src/privacy_pools.rs",
         "wallet/engine/src/privacy_pools_lifecycle.rs",
+        "wallet/engine/src/privacy_pools_live.rs",
         "wallet/privacy-pools-worker/src/worker.mjs"
       ],
       "bounds": "Pinned Sepolia staging vs. Base/Ethereum production ceremony verifier codehashes",
@@ -45,7 +46,9 @@
       "conformanceBugTrace": "formal/conformance/privacy-pools-asp-pending-bug.jsonl",
       "codeMapped": [
         "wallet/engine/src/privacy_pools_lifecycle.rs",
-        "app/Sources/CloakChat/ShieldedWalletPrivacyPools.swift"
+        "wallet/engine/src/privacy_pools_live.rs",
+        "app/Sources/CloakChat/ShieldedWalletPrivacyPools.swift",
+        "app/Sources/RegentsCloak/ShieldedPrivacyPoolsView.swift"
       ],
       "bounds": "Single note lifecycle across aspScreeningPending -> aspApprovedSpendable -> spent/ragequitExited",
       "notClaimed": "Does not prove ASP operator honesty or absence of on-chain timing correlation"

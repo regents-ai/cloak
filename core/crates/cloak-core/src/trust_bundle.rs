@@ -553,7 +553,7 @@ const STATE_MACHINE_SPECS: &[FormalSpecItem] = &[
         "wallet/engine/src/hardware.rs · ShieldedWalletHardwareCustody.swift · windows/src-tauri/src/shielded_hw.rs",
         &["NoBluetoothOrWirelessDerivation", "NoUnsafeFirmwareOrAppDerivation", "NoUnverifiedSignatureDerivation", "NoUndisclosedOrUnwrappedKeyPersistence", "HardwareDerivationEventuallyResolves"]),
     spec("PrivacyPoolsV2Lifecycle", "PrivacyPoolsV2Lifecycle.tla", TLA_SL, "Shared engine",
-        "wallet/engine/src/{privacy_pools,privacy_pools_lifecycle}.rs · wallet/privacy-pools-worker",
+        "wallet/engine/src/{privacy_pools,privacy_pools_lifecycle,privacy_pools_live}.rs · wallet/privacy-pools-worker",
         &["NoProvingWithMismatchedVerifier", "NoSpendOfPendingAspNote", "NoSubmitWithExpiredQuoteOrStaleAspRoot", "NoSilentSelfRelayOrRagequitFallback", "NoDoubleSpendAfterTimeoutOrCrash", "InFlightOpEventuallyReconciles"]),
     spec("RegentsAccountLink", "RegentsAccountLink.tla", TLA_SL, "Shared core",
         "core/crates/cloak-core/src/regents_account.rs · app/Sources/CloakChat/RegentsAccount.swift · windows/src-tauri/src/regents_account.rs",

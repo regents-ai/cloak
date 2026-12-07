@@ -146,7 +146,7 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
     public var zkAPIETHText: String? { totalZkAPIGwei > 0 ? Self.formatETH(gwei: totalZkAPIGwei) : nil }
     public static func formatUSD(_ microUSD: UInt64) -> String {
         if microUSD > 0 && microUSD < 5_000 { return "<$0.01" }
-        let c = (microUSD + 5_000) / 10_000; return String(format: "$%llu.%02llu", c / 100, c % 100)
+        let c = (microUSD / 10_000) + (microUSD % 10_000 >= 5_000 ? 1 : 0); return String(format: "$%llu.%02llu", c / 100, c % 100)
     }
     public static func formatETH(gwei: UInt64) -> String {
         if gwei > 0 && gwei < 50_000 { return "<0.0001 ETH" }

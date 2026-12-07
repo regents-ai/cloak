@@ -41,7 +41,10 @@ struct RegentsAccountSection: View {
             if let notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
         }
         .onAppear { reloadLocalStatus() }
-        .onChange(of: profile) { _, _ in reloadLocalStatus() }
+        .onChange(of: profile) { _, next in
+            if !next.allowsCloudIntegrations { showingLinkSheet = false }
+            reloadLocalStatus()
+        }
         .sheet(isPresented: $showingLinkSheet) {
             RegentsAccountLinkSheet(profile: profile) { showingLinkSheet = false; reloadLocalStatus() }
         }
@@ -67,6 +70,7 @@ struct RegentsAccountSection: View {
 private struct RegentsAccountLinkSheet: View {
     let profile: SecurityProfile; let onFinish: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var liveProfile: SecurityProfile
     @State private var pending: PendingRegentsDeviceLink?
     @State private var qrCGImage: CGImage?
     @State private var statusText = "Generating single-use QR link…"
@@ -74,11 +78,15 @@ private struct RegentsAccountLinkSheet: View {
     @State private var pollTask: Task<Void, Never>?
     @State private var remainingSeconds = 300
 
+    init(profile: SecurityProfile, onFinish: @escaping () -> Void) {
+        self.profile = profile; self.onFinish = onFinish; _liveProfile = State(initialValue: profile)
+    }
+
     private static var deviceLabel: String {
         let raw = ProcessInfo.processInfo.hostName.replacingOccurrences(of: ".local", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
         return "\(raw.isEmpty ? "Mac" : raw) (macOS)"
     }
-    private static var appVersion: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.8.0" }
+    private static var appVersion: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.9.0" }
 
     var body: some View {
         ActionSheetChrome(title: "Connect Regents Account", subtitle: "Scan with Regents iOS or approve in your browser using Privy.", width: 480) {
@@ -94,7 +102,8 @@ private struct RegentsAccountLinkSheet: View {
                             Text("Verification code").font(.caption).foregroundStyle(.secondary)
                             Text(pending.shortCode).font(.title2.monospaced().weight(.semibold)).textSelection(.enabled)
                             Text("Expires in \(max(0, remainingSeconds))s · Single-use").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            Button { NSWorkspace.shared.open(pending.qrUrl) } label: { Label("Open in Browser", systemImage: "arrow.up.right.square") }
+                            Button { if liveProfile.allowsCloudIntegrations { NSWorkspace.shared.open(pending.qrUrl) } } label: { Label("Open in Browser", systemImage: "arrow.up.right.square") }
+                                .disabled(!liveProfile.allowsCloudIntegrations)
                             Text(statusText).font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -115,7 +124,13 @@ private struct RegentsAccountLinkSheet: View {
         } footer: {
             Spacer(); Button("Close") { pollTask?.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
         }
-        .onAppear { startLinkFlow() }
+        .onAppear { liveProfile = profile; startLinkFlow() }
+        .onChange(of: profile) { _, next in
+            liveProfile = next
+            if !next.allowsCloudIntegrations {
+                pollTask?.cancel(); pending = nil; errorText = "Paused under \(next.title)."; dismiss()
+            }
+        }
         .onDisappear { pollTask?.cancel() }
     }
 
@@ -123,19 +138,33 @@ private struct RegentsAccountLinkSheet: View {
         pollTask?.cancel(); pending = nil; qrCGImage = nil; errorText = nil; statusText = "Requesting single-use Privy QR link…"
         pollTask = Task {
             do {
+                guard liveProfile.allowsCloudIntegrations else { errorText = "Paused under \(liveProfile.title)."; return }
                 let client = try RegentsAccountClient()
-                let started = try await client.startDeviceLink(profile: profile, deviceLabel: Self.deviceLabel, platform: "macos", cloakVersion: Self.appVersion)
+                let started = try await client.startDeviceLink(profile: liveProfile, deviceLabel: Self.deviceLabel, platform: "macos", cloakVersion: Self.appVersion)
+                guard liveProfile.allowsCloudIntegrations else { return }
                 pending = started; qrCGImage = QRCode.image(for: started.qrUrl.absoluteString)
                 remainingSeconds = Int(max(0, started.expiresAtUnix - Int64(Date().timeIntervalSince1970)))
                 statusText = "Waiting for approval on Regents iOS or browser…"
                 while !Task.isCancelled {
                     try await Task.sleep(for: .seconds(started.pollIntervalSeconds))
+                    guard liveProfile.allowsCloudIntegrations else { pending = nil; errorText = "Paused under \(liveProfile.title)."; return }
                     remainingSeconds = Int(max(0, started.expiresAtUnix - Int64(Date().timeIntervalSince1970)))
-                    switch try await client.pollDeviceLink(profile: profile, pending: started) {
-                    case .pending: continue
-                    case .approved: onFinish(); return
-                    case .denied: errorText = "Link request was declined."; pending = nil; return
-                    case .expired, .consumed: errorText = "This QR code expired or was already used."; pending = nil; return
+                    do {
+                        switch try await client.pollDeviceLink(profile: liveProfile, pending: started) {
+                        case .pending: statusText = "Waiting for approval on Regents iOS or browser…"; continue
+                        case .approved:
+                            guard liveProfile.allowsCloudIntegrations else { pending = nil; return }
+                            onFinish(); return
+                        case .denied: errorText = "Link request was declined."; pending = nil; return
+                        case .expired, .consumed: errorText = "This QR code expired or was already used."; pending = nil; return
+                        }
+                    } catch is CancellationError { return }
+                    catch let err as RegentsAccountError {
+                        if case .network = err, remainingSeconds > 0 { statusText = "Connection hiccup — retrying…"; continue }
+                        errorText = err.localizedDescription; pending = nil; return
+                    } catch {
+                        if remainingSeconds > 0 { statusText = "Connection hiccup — retrying…"; continue }
+                        errorText = error.localizedDescription; pending = nil; return
                     }
                 }
             } catch is CancellationError { return }
