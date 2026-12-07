@@ -2645,6 +2645,8 @@ fn run_desktop_overlay(
     label: &str,
     cli_hint: &str,
 ) -> ExitCode {
+    #[cfg(not(unix))]
+    let _ = (socket_cmd, label);
     #[cfg(unix)]
     {
         use std::os::unix::net::UnixStream;
