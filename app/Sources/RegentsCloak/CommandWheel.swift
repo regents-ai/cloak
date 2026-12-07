@@ -312,15 +312,19 @@ private struct CommandWheelView: View {
     private var centerHub: some View {
         let radius = CommandWheelGeometry.hubRadius
         let title = hoveredRing2Item?.title ?? activeQuadrant?.title ?? state.snapshot.hubTitle
-        let subtitle = hoveredRing2Item.map { $0.disabledReason ?? "Release to run" } ?? (activeQuadrant != nil ? "Flick outward · 1–4" : state.snapshot.hubSubtitle)
+        let subtitle: String? = if let item = hoveredRing2Item { item.disabledReason }
+            else if activeQuadrant != nil { nil }
+            else { state.snapshot.hubSubtitle.isEmpty ? nil : state.snapshot.hubSubtitle }
         return ZStack {
             Circle().fill(surfaceFill).overlay(Circle().stroke(dividerStroke, lineWidth: 1)).frame(width: radius * 2, height: radius * 2)
             VStack(spacing: 2) {
-                Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.8)
-                Text(subtitle).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.center).minimumScaleFactor(0.8)
+                Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary).lineLimit(2).multilineTextAlignment(.center).minimumScaleFactor(0.8)
+                if let subtitle {
+                    Text(subtitle).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.center).minimumScaleFactor(0.8)
+                }
             }.padding(.horizontal, 10).frame(width: radius * 1.9)
         }
         .contentShape(Circle()).onTapGesture { onCancel() }
-        .accessibilityLabel("Cancel Command Wheel").accessibilityValue("\(title), \(subtitle)")
+        .accessibilityLabel("Cancel Command Wheel").accessibilityValue(subtitle.map { "\(title), \($0)" } ?? title)
     }
 }
