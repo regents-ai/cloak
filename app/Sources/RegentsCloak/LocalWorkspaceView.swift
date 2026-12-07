@@ -2,6 +2,7 @@ import AppKit
 import CloakChat
 import CloakControl
 import CloakDoor
+import CloakSupervisor
 import Observation
 import SwiftUI
 
@@ -9,28 +10,83 @@ struct LocalWorkspaceView: View {
     @MainActor
     @Observable
     final class Selection {
-        var page: Page? = .overview
+        var page: Page? = .library
     }
 
     let chat: Chat
+    let supervisor: Supervisor
+    let downloads: [ModelDownload]
     let door: Door
     let showChat: @MainActor () -> Void
     @Bindable var selection: Selection
 
+    /// Five calm top-level Library pillars grouping all local-only features cleanly.
+    enum Pillar: String, CaseIterable, Identifiable {
+        case files = "Files"
+        case voiceMedia = "Voice & Media"
+        case inboxProfile = "Inbox & Profile"
+        case offlinePacks = "Offline Packs"
+        case activityAccess = "Activity & Access"
+
+        var id: Self { self }
+
+        var symbol: String {
+            switch self {
+            case .files: "books.vertical"
+            case .voiceMedia: "waveform"
+            case .inboxProfile: "tray.and.arrow.down"
+            case .offlinePacks: "externaldrive"
+            case .activityAccess: "waveform.path.ecg"
+            }
+        }
+
+        var defaultPage: Page {
+            switch self {
+            case .files: .library
+            case .voiceMedia: .voiceNotes
+            case .inboxProfile: .inbox
+            case .offlinePacks: .datasets
+            case .activityAccess: .activity
+            }
+        }
+
+        var subPages: [Page] {
+            switch self {
+            case .files: [.library, .recipes]
+            case .voiceMedia: Places.isDev ? [.voiceNotes, .media] : [.voiceNotes]
+            case .inboxProfile: [.inbox, .aiProfile, .memoryProjects]
+            case .offlinePacks: [.datasets, .archive]
+            case .activityAccess: [.activity, .permissions, .localAccess, .overview]
+            }
+        }
+    }
+
     enum Page: String, CaseIterable, Identifiable {
-        case overview = "Overview"
+        case overview = "Summary"
         case activity = "Activity"
-        case library = "Library"
+        case library = "Files & Search"
         case inbox = "Private Inbox"
         case aiProfile = "AI Profile"
         case memoryProjects = "Memory & Projects"
         case recipes = "Recipes"
+        case voiceNotes = "Voice Notes"
         case media = "Media"
         case permissions = "Permissions"
-        case datasets = "Offline Data"
+        case localAccess = "Local Access"
+        case datasets = "Offline Packs"
         case archive = "Backup & Restore"
 
         var id: Self { self }
+
+        var pillar: Pillar {
+            switch self {
+            case .library, .recipes: .files
+            case .voiceNotes, .media: .voiceMedia
+            case .inbox, .aiProfile, .memoryProjects: .inboxProfile
+            case .datasets, .archive: .offlinePacks
+            case .overview, .activity, .permissions, .localAccess: .activityAccess
+            }
+        }
 
         var symbol: String {
             switch self {
@@ -41,8 +97,10 @@ struct LocalWorkspaceView: View {
             case .aiProfile: "person.text.rectangle"
             case .memoryProjects: "tray.full"
             case .recipes: "list.bullet.rectangle"
+            case .voiceNotes: "waveform"
             case .media: "photo.on.rectangle"
             case .permissions: "hand.raised"
+            case .localAccess: "calendar.badge.clock"
             case .datasets: "externaldrive"
             case .archive: "lock.doc"
             }
@@ -54,38 +112,51 @@ struct LocalWorkspaceView: View {
     @State private var inboxPendingCount = 0
     @State private var appleFMStatus: AppleFoundationStatus = .unavailable("Checking availability…")
 
+    private var activePage: Page {
+        selection.page ?? .library
+    }
+
+    private var activePillar: Pillar {
+        activePage.pillar
+    }
+
     var body: some View {
         NavigationSplitView {
-            List(selection: $selection.page) {
-                Section("Home") {
-                    sidebarRow(.overview)
-                    sidebarRow(.activity)
+            List(Pillar.allCases, selection: Binding<Pillar?>(
+                get: { activePillar },
+                set: { picked in
+                    guard let picked, picked != activePillar else { return }
+                    selection.page = picked.defaultPage
                 }
-                Section("Knowledge") {
-                    sidebarRow(.library)
-                    sidebarRow(.inbox)
-                    sidebarRow(.aiProfile)
-                    sidebarRow(.memoryProjects)
-                }
-                Section("Work") {
-                    sidebarRow(.recipes)
-                    if Places.isDev {
-                        sidebarRow(.media)
-                    }
-                }
-                Section("Control & Backup") {
-                    sidebarRow(.permissions)
-                    sidebarRow(.datasets)
-                    sidebarRow(.archive)
-                }
+            )) { pillar in
+                pillarRow(pillar)
             }
             .listStyle(.sidebar)
             .navigationSplitViewColumnWidth(min: 185, ideal: 205, max: 245)
         } detail: {
-            AppKitPaneDeck(selection: selection.page ?? .overview) { active in
-                AnyView(pageContent(for: active))
+            VStack(spacing: 0) {
+                let tabs = activePillar.subPages
+                if tabs.count > 1 {
+                    Picker("Section", selection: Binding<Page>(
+                        get: { activePage },
+                        set: { selection.page = $0 }
+                    )) {
+                        ForEach(tabs) { tab in
+                            Text(tab.rawValue).tag(tab)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
+                    Divider()
+                }
+                AppKitPaneDeck(selection: activePage) { active in
+                    AnyView(pageContent(for: active))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .navigationTitle(activePillar.rawValue)
         }
         .frame(minWidth: 840, minHeight: 540)
         .onAppear { refreshCounts() }
@@ -94,16 +165,16 @@ struct LocalWorkspaceView: View {
         }
     }
 
-    private func sidebarRow(_ item: Page) -> some View {
+    private func pillarRow(_ pillar: Pillar) -> some View {
         HStack(spacing: 6) {
-            Label(item.rawValue, systemImage: item.symbol)
-            if item == .aiProfile, profileSummary.pendingCount > 0 {
-                Spacer()
-                sidebarBadge("\(profileSummary.pendingCount)", tint: .orange)
-            } else if item == .inbox, inboxPendingCount > 0 {
-                Spacer()
-                sidebarBadge("\(inboxPendingCount)", tint: .blue)
-            } else if item == .permissions {
+            Label(pillar.rawValue, systemImage: pillar.symbol)
+            if pillar == .inboxProfile {
+                let badgeTotal = inboxPendingCount + profileSummary.pendingCount
+                if badgeTotal > 0 {
+                    Spacer()
+                    sidebarBadge("\(badgeTotal)", tint: .blue)
+                }
+            } else if pillar == .activityAccess {
                 let active = door.permissionCenter.activeGrants.count
                 if active > 0 {
                     Spacer()
@@ -111,8 +182,8 @@ struct LocalWorkspaceView: View {
                 }
             }
         }
-        .tag(item)
-        .sidebarHover(selected: selection.page == item)
+        .tag(pillar)
+        .sidebarHover(selected: activePillar == pillar)
     }
 
     private func sidebarBadge(_ text: String, tint: Color) -> some View {
@@ -181,8 +252,21 @@ struct LocalWorkspaceView: View {
                     )
                 }
             )
+        case .voiceNotes:
+            VoiceNotesView(
+                supervisor: supervisor,
+                downloads: downloads,
+                openInChat: { draft in
+                    AppDelegate.current?.openLocalChatWithDraft(draft)
+                },
+                openModels: { AppDelegate.current?.showLocalModelsSettings(.models) }
+            )
+            .formStyle(.grouped)
         case .media:
             MediaLibraryView()
+        case .localAccess:
+            LocalAccessPane(settings: chat.settings)
+                .formStyle(.grouped)
         case .datasets:
             OfflineDataPane(settings: chat.settings, manager: .shared)
                 .formStyle(.grouped)

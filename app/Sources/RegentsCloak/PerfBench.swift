@@ -230,7 +230,8 @@ enum PerfBench {
 
         #if DARKBLOOM
         results["settings_pane_darkbloom_cold_ms"] = await measureDrawn {
-            delegate.settingsSelection.pane = .serving
+            delegate.settingsSelection.pane = .general
+            delegate.settingsSelection.generalTab = .darkbloom
         }
         await settle()
         #endif

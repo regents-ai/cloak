@@ -144,7 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func showDarkbloom() {
-        showSettings(on: .serving)
+        showGeneralSettings(.darkbloom)
         publishWidgetSnapshot()
     }
     #endif
@@ -158,14 +158,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 wallet: chat.wallet, veniceMode: chat.veniceMode, surplusMode: chat.surplusMode, arcMode: chat.arcMode, payer: chat.payer,
                 download: download, downloads: downloads, adapterDownloads: adapterDownloads,
                 darkbloom: { @MainActor [unowned self] in self.darkbloomMode },
-                openDoor: { self.turnDoor() }, showChat: { self.showChat() }, showFunds: { self.showFunds() }, showTour: { self.showTour() },
+                openDoor: { self.turnDoor() }, showChat: { self.showChat() }, showFunds: { self.showCloudAndFunds() }, showLibrary: { self.showLocalWorkspace() }, showTour: { self.showTour() },
                 selection: settingsSelection)
             #else
             return SettingsView.window(
                 .standard, prompt: prompt, supervisor: supervisor, door: door, updates: updates, near: nearMode,
                 wallet: chat.wallet, veniceMode: chat.veniceMode, surplusMode: chat.surplusMode, arcMode: chat.arcMode, payer: chat.payer,
                 download: download, downloads: downloads, adapterDownloads: adapterDownloads,
-                openDoor: { self.turnDoor() }, showChat: { self.showChat() }, showFunds: { self.showFunds() }, showTour: { self.showTour() },
+                openDoor: { self.turnDoor() }, showChat: { self.showChat() }, showFunds: { self.showCloudAndFunds() }, showLibrary: { self.showLocalWorkspace() }, showTour: { self.showTour() },
                 selection: settingsSelection)
             #endif
         }
@@ -174,17 +174,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.madeDarkbloomMode?.close()
         }
         window.onBecomeKey = { [weak self] in
-            guard let self, self.settingsSelection.pane == .serving else { return }
+            guard let self, self.settingsSelection.pane == .general, self.settingsSelection.generalTab == .darkbloom else { return }
             self.madeDarkbloomMode?.open()
         }
         #endif
         return window
     }()
     lazy var credits = AppWindow { CreditsView.window() }
+    lazy var trustProofsWindow: AppWindow = {
+        var closing: (() -> Void)?
+        let appWindow = AppWindow { [unowned self] in
+            let chat = self.conversations
+            let window = ClosingWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 720, height: 640),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            window.title = "Trust & Proofs"
+            window.setFrameAutosaveName("sh.regents.cloak.window.trustProofs.v1")
+            let sheet = TrustProofsSheet(
+                supervisor: self.supervisor,
+                near: self.nearMode,
+                door: self.door,
+                payer: chat.payer,
+                settings: .standard,
+                chatReceipts: { [weak self] in self?.chatSentCloudReceipts ?? [] },
+                onClose: { [weak window] in window?.close() }
+            )
+            window.contentViewController = NSHostingController(rootView: sheet)
+            window.contentMinSize = NSSize(width: 640, height: 480)
+            window.setContentSize(NSSize(width: 720, height: 640))
+            return window
+        }
+        _ = closing
+        return appWindow
+    }()
     let localWorkspaceSelection = LocalWorkspaceView.Selection()
     lazy var localWorkspace = AppWindow { [unowned self] in
         let view = LocalWorkspaceView(
             chat: self.conversations,
+            supervisor: self.supervisor,
+            downloads: self.downloads,
             door: self.door,
             showChat: self.showChat,
             selection: self.localWorkspaceSelection)
@@ -194,7 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             backing: .buffered,
             defer: false
         )
-        window.title = "Local AI & Data"
+        window.title = "Library"
         let content = NSHostingController(rootView: view)
         content.sizingOptions = []
         window.contentViewController = content
@@ -222,6 +253,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }()
 
     lazy var prompt: QuickPrompt = makeQuickPrompt()
+    lazy var commandWheel: CommandWheelController = makeCommandWheel()
     lazy var servicesProvider = CloakServicesProvider { [unowned self] attachedText, autoPrompt in
         self.prompt.present(withAttachedContext: attachedText, autoPrompt: autoPrompt)
     }

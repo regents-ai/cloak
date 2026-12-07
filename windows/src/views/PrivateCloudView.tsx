@@ -602,7 +602,7 @@ export function PrivateCloudView({
   return (
     <div className="mx-auto max-w-[860px] space-y-5 pb-8">
       <header className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-[22px] font-semibold tracking-tight">Private Cloud</h1>
+        <h1 className="text-[22px] font-semibold tracking-tight">Cloud &amp; Funds</h1>
         {termsAccepted && (
           <button
             type="button"

@@ -51,11 +51,16 @@ extension AppDelegate {
         chat.show()
     }
 
-    /// Opens the unified Funds sheet over Chat.
+    /// Opens the unified Cloud & Funds view (Settings → Cloud & Funds → Overview).
+    func showCloudAndFunds() {
+        settingsSelection.cloudProvider = .wallets
+        settingsSelection.pane = .privateCloud
+        settings.show()
+    }
+
+    /// Opens the unified Cloud & Funds view (eliminating the duplicated Funds vs Cloud hierarchy).
     func showFunds() {
-        conversations.showingTour = false
-        conversations.showingWallet = true
-        chat.show()
+        showCloudAndFunds()
     }
 
     func showAgents() {
@@ -114,9 +119,10 @@ extension AppDelegate {
         showChat()
     }
 
-    /// Opens Settings → Local Models → Voice Notes directly.
+    /// Opens Library → Voice & Media directly.
     func showVoiceNotes() {
-        showLocalModelsSettings(.voiceNotes)
+        localWorkspaceSelection.page = .voiceNotes
+        localWorkspace.show()
     }
 
     /// Settings, on General with a specific sub-tab selected.
@@ -126,11 +132,27 @@ extension AppDelegate {
         settings.show()
     }
 
-    /// Settings, on Local Models with a specific sub-tab selected.
+    /// Opens Local Models engine room (`.models`) or routes local data sub-tabs cleanly
+    /// into the unified Library window.
     func showLocalModelsSettings(_ tab: SettingsView.LocalSubTab) {
-        settingsSelection.localTab = tab
-        settingsSelection.pane = .llama
-        settings.show()
+        switch tab {
+        case .models:
+            settingsSelection.localTab = .models
+            settingsSelection.pane = .llama
+            settings.show()
+        case .voiceNotes:
+            localWorkspaceSelection.page = .voiceNotes
+            localWorkspace.show()
+        case .localAccess:
+            localWorkspaceSelection.page = .localAccess
+            localWorkspace.show()
+        case .projects:
+            localWorkspaceSelection.page = .memoryProjects
+            localWorkspace.show()
+        case .offlineData:
+            localWorkspaceSelection.page = .datasets
+            localWorkspace.show()
+        }
     }
 
     /// Settings, on Private Cloud with `provider` selected.

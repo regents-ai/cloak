@@ -24,7 +24,7 @@ import {
   type RagFolderDto,
   type SecurityProfile,
 } from "../types/cloak";
-import { Modal, SegmentedControl, StatusPill, Switch } from "../components/Controls";
+import { Disclosure, Modal, SegmentedControl, StatusPill, Switch } from "../components/Controls";
 import { KnowledgeHistoryModal } from "../components/KnowledgeHistoryModal";
 import { LocalMemoryModal } from "../components/LocalMemoryModal";
 import { PhoneCompanionCard } from "../components/PhoneCompanionCard";
@@ -300,6 +300,7 @@ export function GeneralView({
   };
 
   const [restoring, setRestoring] = useState(false);
+  const [inspectAdvancedOpen, setInspectAdvancedOpen] = useState(false);
   const closeRestore = useCallback(() => setRestoring(false), []);
   const restore = async () => {
     setRestoring(false);
@@ -758,59 +759,66 @@ export function GeneralView({
         </section>
       )}
 
-      <section aria-labelledby="about-heading" className="cloak-card">
-        <h2 id="about-heading" className="px-4 pt-4 text-[14px] font-semibold">
-          About
-        </h2>
-        <div className="flex items-center justify-between gap-4 px-4 pb-3 pt-3">
-          <div>
-            <p className="text-[13.5px] font-medium">Trust &amp; Proofs</p>
-            <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              Proof of what Cloak runs and sends.
-            </p>
-          </div>
-          <button type="button" className="cloak-btn-secondary" onClick={() => setTrustProofsOpen(true)}>
-            Open…
-          </button>
-        </div>
-        <div
-          className="flex items-center justify-between gap-4 px-4 py-3"
-          style={{ borderTop: "1px solid var(--border-hairline)" }}
-        >
-          <p className="text-[13.5px] font-medium">Welcome Tour</p>
-          <button type="button" className="cloak-btn-secondary" onClick={onOpenTour}>
-            Open Tour…
-          </button>
-        </div>
-        <div
-          className="flex items-center justify-between gap-4 px-4 py-3"
-          style={{ borderTop: "1px solid var(--border-hairline)" }}
-        >
-          <p className="text-[13.5px] font-medium">Credits &amp; Licenses</p>
-          <button type="button" className="cloak-btn-secondary" onClick={() => setCreditsOpen(true)}>
-            Open Credits…
-          </button>
-        </div>
-      </section>
-
-      <Feedback onAnnounce={onAnnounce} platform={state.platform} />
-
-      <CoverLog onAnnounce={onAnnounce} />
-
-      <StartedCommands onAnnounce={onAnnounce} />
-
-      <SessionLog onAnnounce={onAnnounce} />
-
-      <section aria-labelledby="defaults-heading" className="cloak-card">
-        <div className="flex items-center justify-between gap-4 p-4">
-          <h2 id="defaults-heading" className="text-[14px] font-semibold">
-            Defaults
+      <Disclosure
+        title="Inspect & Advanced"
+        subtitle="Trust & Proofs (19 TLA+ models), Cover Log, Commands, Session Log, Feedback & Defaults"
+        open={inspectAdvancedOpen}
+        onToggle={() => setInspectAdvancedOpen((v) => !v)}
+      >
+        <section aria-labelledby="about-heading" className="cloak-card">
+          <h2 id="about-heading" className="px-4 pt-4 text-[14px] font-semibold">
+            Verification &amp; About
           </h2>
-          <button type="button" className="cloak-btn-secondary" onClick={() => setRestoring(true)}>
-            Restore Defaults…
-          </button>
-        </div>
-      </section>
+          <div className="flex items-center justify-between gap-4 px-4 pb-3 pt-3">
+            <div>
+              <p className="text-[13.5px] font-medium">Trust &amp; Proofs</p>
+              <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                Proof of what Cloak runs and sends (TEE attestation, manifest pins, 19 TLA+ &amp; Z3 formal proofs).
+              </p>
+            </div>
+            <button type="button" className="cloak-btn-secondary" onClick={() => setTrustProofsOpen(true)}>
+              Open…
+            </button>
+          </div>
+          <div
+            className="flex items-center justify-between gap-4 px-4 py-3"
+            style={{ borderTop: "1px solid var(--border-hairline)" }}
+          >
+            <p className="text-[13.5px] font-medium">Welcome Tour</p>
+            <button type="button" className="cloak-btn-secondary" onClick={onOpenTour}>
+              Open Tour…
+            </button>
+          </div>
+          <div
+            className="flex items-center justify-between gap-4 px-4 py-3"
+            style={{ borderTop: "1px solid var(--border-hairline)" }}
+          >
+            <p className="text-[13.5px] font-medium">Credits &amp; Licenses</p>
+            <button type="button" className="cloak-btn-secondary" onClick={() => setCreditsOpen(true)}>
+              Open Credits…
+            </button>
+          </div>
+        </section>
+
+        <Feedback onAnnounce={onAnnounce} platform={state.platform} />
+
+        <CoverLog onAnnounce={onAnnounce} />
+
+        <StartedCommands onAnnounce={onAnnounce} />
+
+        <SessionLog onAnnounce={onAnnounce} />
+
+        <section aria-labelledby="defaults-heading" className="cloak-card">
+          <div className="flex items-center justify-between gap-4 p-4">
+            <h2 id="defaults-heading" className="text-[14px] font-semibold">
+              Defaults
+            </h2>
+            <button type="button" className="cloak-btn-secondary" onClick={() => setRestoring(true)}>
+              Restore Defaults…
+            </button>
+          </div>
+        </section>
+      </Disclosure>
 
       <Modal open={restoring} title="Restore Defaults" onClose={closeRestore} maxWidth="max-w-sm">
         <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>

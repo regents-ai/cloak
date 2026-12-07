@@ -40,8 +40,8 @@ extension AppDelegate {
             supervisor: supervisor, download: download, settings: .standard,
             door: door,
             indicator: menuBarIndicator,
-            showChat: showChat, showConnectedApps: showAgents, showLocalWorkspace: showLocalWorkspace, showShieldedWallet: showShieldedWallet, inspectDoorRequest: inspectDoorRequest, showFunds: showFunds, showTour: showTour,
-            showDetails: showDetails, showSettings: showSettings, checkForUpdates: updates.check,
+            showChat: showChat, showConnectedApps: showAgents, showLocalWorkspace: showLocalWorkspace, showShieldedWallet: showShieldedWallet, inspectDoorRequest: inspectDoorRequest, showFunds: showCloudAndFunds, showTour: showTour,
+            showDetails: showDetails, showSettings: showSettings, showCommandWheel: { [unowned self] in self.presentCommandWheel() }, checkForUpdates: updates.check,
             submitPrompt: { [unowned self] text in
                 conversations.compose(text)
                 showChat()
@@ -199,8 +199,9 @@ extension AppDelegate {
             startWidgetSync()
             registerWidgetCommandObserver()
         }
-        // Made now, so the shortcut chosen works from launch.
+        // Made now, so the Quick Bar and Command Wheel shortcuts work from launch.
         _ = prompt
+        _ = commandWheel
         // A pressed notice opens Chat, on the conversation it is about.
         Notifier.shared.onOpen = { [unowned self] conversation in
             if let conversation { conversations.show(conversation) }

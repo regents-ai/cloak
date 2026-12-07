@@ -315,8 +315,8 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
     await appsTabs.getByRole("radio", { name: "Apps & Firewall", exact: true }).click();
     summary.screensWalked.push("Apps & Firewall (Secret Firewall Demo 0 bytes sent + Smart masking opt-in + Activity + Permissions)");
 
-    // 7. Private Cloud (Surplus Intelligence + Cloud Spend & Activity).
-    await button("Private Cloud").click();
+    // 7. Cloud & Funds (Surplus Intelligence + Cloud Spend & Activity).
+    await button("Cloud & Funds").click();
     await page.getByRole("heading", { name: /Surplus Intelligence/i }).first().waitFor();
     await page.getByRole("heading", { name: /Cloud Spend & Activity/i }).first().waitFor();
     const spendSection = page.locator("section[aria-labelledby='cloud-spend-activity-heading']");

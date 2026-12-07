@@ -35,6 +35,7 @@ final class MenuPanelController: NSObject {
         let showTour: () -> Void
         let showDetails: () -> Void
         let showSettings: () -> Void
+        let showCommandWheel: () -> Void
         let checkForUpdates: () -> Void
         let submitPrompt: (String) -> Void
         let tryCloudModel: () -> Void
@@ -642,6 +643,17 @@ private struct MenuPanelView: View {
                 StatusPill(statusPresentation.title, statusTone)
             }
             Spacer(minLength: 8)
+            Button {
+                dismiss()
+                actions.showCommandWheel()
+            } label: {
+                Image(systemName: "circle.grid.cross")
+                    .font(.caption.weight(.medium))
+            }
+            .buttonStyle(.glass)
+            .controlSize(.small)
+            .accessibilityLabel("Command Wheel")
+            .tip("Open Cloak Command Wheel (⌥⇧Space or right-click menu bar icon).")
             if settings.doorPaused {
                 Button {
                     settings.doorPaused = false

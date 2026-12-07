@@ -24,6 +24,8 @@ struct WalletsPane: View {
     @State private var showingTerms = false
     @State private var showingRecovery = false
     @State private var showingCrossRailBridge = false
+    @State private var showInspectBridgeAndBackup = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// A provider's symbol column, which grows with its name.
     @ScaledMetric(relativeTo: .body) private var providerSymbolWidth: CGFloat = 18
 
@@ -188,8 +190,8 @@ struct WalletsPane: View {
                 Form {
                     UnifiedBalanceCard(
                         summary: unified,
-                        primaryActionTitle: "Open Funds",
-                        primaryAction: showFunds
+                        primaryActionTitle: (running || tokenReady) ? "Refresh All" : nil,
+                        primaryAction: (running || tokenReady) ? { refreshAll() } : nil
                     )
 
                     if settings.securityProfile.allowsTokenInference && settings.venicePays == .key && veniceMode.hasKey == true {
@@ -202,57 +204,13 @@ struct WalletsPane: View {
                         }
                     }
 
-                    Section {
-                        BetaWalletNotice(includeZkAPILimit: true)
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("All Cloak wallets stay on this Mac only (never synced to iCloud).")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            HStack(spacing: 8) {
-                                if settings.securityProfile == .privateCloud {
-                                    Button {
-                                        showingCrossRailBridge = true
-                                    } label: {
-                                        Label("Bridge…", systemImage: "arrow.left.arrow.right")
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .controlSize(.small)
-                                    .tip("Move funds between Arc USDC, Venice Base USDC (gasless), Boundless Tempo USDC.e and Anon Inference ETH in 1–5 seconds through Relay.link.")
-                                }
-                                Button {
-                                    showingRecovery = true
-                                } label: {
-                                    Label("Encrypted Backup…", systemImage: "lock.shield")
-                                }
-                                .controlSize(.small)
-                                .tip("Export or restore a password-encrypted .cloakvault backup of your self-custodial EVM wallets.")
-                                Button("Terms & Privacy") {
-                                    showingTerms = true
-                                }
-                                .controlSize(.small)
-                                if running || tokenReady {
-                                    Button {
-                                        refreshAll()
-                                    } label: {
-                                        Label("Refresh All", systemImage: "arrow.clockwise")
-                                    }
-                                    .controlSize(.small)
-                                }
-                                Spacer(minLength: 0)
-                            }
-                        }
-                    } header: {
-                        Text("Backup")
-                    }
-
                     if !running {
                         Section {
                             StartRow(supervisor: supervisor, download: download, showDetails: showStatus)
                         }
                     }
 
-                    // One row for each of the four cloud providers.
+                    // One row for each of the five cloud providers.
                     Section {
                         if settings.securityProfile.allowsTokenInference {
                             walletOverviewRow(
@@ -292,19 +250,74 @@ struct WalletsPane: View {
                     } header: {
                         Text("Providers")
                     } footer: {
-                        Text("Models, Tor and keys are set in each provider's tab.")
+                        Text("Keys, balances, models, and Tor routing live together inside each provider's tab.")
                             .foregroundStyle(.secondary)
                     }
 
-                    // Arc Mainnet (chainID: 5042) & Circle CCTP V2 / Gateway Bridge
-                    if settings.securityProfile == .privateCloud {
-                        Section {
-                            WalletGroupHeader(
-                                symbol: "arrow.triangle.2.circlepath.circle",
-                                title: "Arc",
-                                subtitle: "A USDC wallet on Arc, with a quick bridge to Base. Arc is a public ledger.")
+                    // Two-tier progressive disclosure: Arc Bridge, Cross-Rail Bridge,
+                    // encrypted .cloakvault backup, and terms stay one click deeper.
+                    Section {
+                        DisclosureGroup(
+                            isExpanded: Binding(
+                                get: { showInspectBridgeAndBackup },
+                                set: { next in
+                                    withAnimation(reduceMotion ? nil : Motion.settle) {
+                                        showInspectBridgeAndBackup = next
+                                    }
+                                }
+                            )
+                        ) {
+                            BetaWalletNotice(includeZkAPILimit: true)
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("All Cloak wallets stay on this Mac only (never synced to iCloud).")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                HStack(spacing: 8) {
+                                    if settings.securityProfile == .privateCloud {
+                                        Button {
+                                            showingCrossRailBridge = true
+                                        } label: {
+                                            Label("Bridge…", systemImage: "arrow.left.arrow.right")
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                        .tip("Move funds between Arc USDC, Venice Base USDC (gasless), Boundless Tempo USDC.e and Anon Inference ETH in 1–5 seconds through Relay.link.")
+                                    }
+                                    Button {
+                                        showingRecovery = true
+                                    } label: {
+                                        Label("Encrypted Backup…", systemImage: "lock.shield")
+                                    }
+                                    .controlSize(.small)
+                                    .tip("Export or restore a password-encrypted .cloakvault backup of your self-custodial EVM wallets.")
+                                    Button("Terms & Privacy") {
+                                        showingTerms = true
+                                    }
+                                    .controlSize(.small)
+                                    Spacer(minLength: 0)
+                                }
+                            }
+                            if settings.securityProfile == .privateCloud {
+                                Divider()
+                                WalletGroupHeader(
+                                    symbol: "arrow.triangle.2.circlepath.circle",
+                                    title: "Arc",
+                                    subtitle: "A USDC wallet on Arc, with a quick bridge to Base. Arc is a public ledger.")
+                                ArcFundsSections(arc: arcMode, veniceAddress: veniceMode.presence.address, settings: settings)
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.left.arrow.right.circle")
+                                    .foregroundStyle(.secondary)
+                                Text("Inspect, Bridge & Backup")
+                                    .fontWeight(.medium)
+                                Spacer()
+                                Text("Arc · Cross-Rail · .cloakvault")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                        ArcFundsSections(arc: arcMode, veniceAddress: veniceMode.presence.address, settings: settings)
                     }
 
                     if settings.securityProfile == .anonCloud {

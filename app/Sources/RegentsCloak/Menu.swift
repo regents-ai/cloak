@@ -78,6 +78,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private let showTour: () -> Void
     private let showDetails: () -> Void
     private let showSettings: () -> Void
+    private let showCommandWheel: () -> Void
     private let checkForUpdates: () -> Void
     private let menuStatusSnapshot: () -> CloakMenuStatus.Snapshot
     // As wide as its icon, which is wider than the bar is tall.
@@ -100,7 +101,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         inspectDoorRequest: @escaping (UUID) -> Void,
         showFunds: @escaping () -> Void,
         showTour: @escaping () -> Void, showDetails: @escaping () -> Void,
-        showSettings: @escaping () -> Void, checkForUpdates: @escaping () -> Void,
+        showSettings: @escaping () -> Void,
+        showCommandWheel: @escaping () -> Void = {},
+        checkForUpdates: @escaping () -> Void,
         submitPrompt: @escaping (String) -> Void,
         tryCloudModel: @escaping () -> Void,
         selectMode: @escaping (Chat.Kind) -> Void,
@@ -122,6 +125,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         self.showTour = showTour
         self.showDetails = showDetails
         self.showSettings = showSettings
+        self.showCommandWheel = showCommandWheel
         self.checkForUpdates = checkForUpdates
         self.menuStatusSnapshot = menuStatusSnapshot
         super.init()
@@ -152,7 +156,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             #if DARKBLOOM
             let actions = MenuPanelController.Actions(
                 showChat: showChat, showConnectedApps: showConnectedApps, showLocalWorkspace: showLocalWorkspace, showShieldedWallet: showShieldedWallet, inspectDoorRequest: inspectDoorRequest, showFunds: showFunds, showTour: showTour,
-                showDetails: showDetails, showSettings: showSettings, checkForUpdates: checkForUpdates,
+                showDetails: showDetails, showSettings: showSettings, showCommandWheel: showCommandWheel, checkForUpdates: checkForUpdates,
                 submitPrompt: submitPrompt, tryCloudModel: tryCloudModel, selectMode: selectMode, activeMode: activeMode,
                 lastChat: { AppDelegate.current.lastChat?.at }, continueLastChat: { AppDelegate.current.continueLastChat() },
                 fundsBadge: fundsBadge,
@@ -163,7 +167,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             #else
             let actions = MenuPanelController.Actions(
                 showChat: showChat, showConnectedApps: showConnectedApps, showLocalWorkspace: showLocalWorkspace, showShieldedWallet: showShieldedWallet, inspectDoorRequest: inspectDoorRequest, showFunds: showFunds, showTour: showTour,
-                showDetails: showDetails, showSettings: showSettings, checkForUpdates: checkForUpdates,
+                showDetails: showDetails, showSettings: showSettings, showCommandWheel: showCommandWheel, checkForUpdates: checkForUpdates,
                 submitPrompt: submitPrompt, tryCloudModel: tryCloudModel, selectMode: selectMode, activeMode: activeMode,
                 lastChat: { AppDelegate.current.lastChat?.at }, continueLastChat: { AppDelegate.current.continueLastChat() },
                 fundsBadge: fundsBadge,
@@ -176,12 +180,15 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             item.expandedInterfaceDelegate = self
             rightClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .rightMouseDown) { [weak self] event in
                 guard let self, let button = self.item.button, event.window === button.window else { return event }
-                // Dispatch out of the NSEvent monitor before running `NSMenu.popUp`,
-                // which starts a nested modal tracking runloop that freezes/blocks
-                // event delivery if invoked synchronously inside a local monitor.
+                let classicMenu = event.modifierFlags.contains(.option)
                 Task { @MainActor [weak self, weak button] in
                     guard let self, let button else { return }
-                    self.showContextMenu(below: button)
+                    if classicMenu {
+                        self.showContextMenu(below: button)
+                    } else {
+                        self.item.expandedInterfaceSession?.cancel()
+                        self.showCommandWheel()
+                    }
                 }
                 return nil
             }
@@ -359,8 +366,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         if AppDelegate.current.lastChat != nil {
             menu.addItem(Action("Continue Chat", symbol: "arrow.uturn.forward") { AppDelegate.current.continueLastChat() })
         }
+        menu.addItem(Action("Command Wheel (⌥⇧Space)", symbol: "circle.grid.cross", run: showCommandWheel))
         menu.addItem(Action("Open Chat", symbol: "bubble.left", run: showChat))
-        menu.addItem(Action("Local AI & Data", symbol: "books.vertical", run: showLocalWorkspace))
+        menu.addItem(Action("Library", symbol: "books.vertical", run: showLocalWorkspace))
         if ShieldedWalletView.isAvailable {
             menu.addItem(Action("Shielded Wallet", symbol: "lock.shield", run: showShieldedWallet))
         }
@@ -370,7 +378,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             settings.doorPaused.toggle()
         })
         if settings.securityProfile.allowsAnyCloud, (door.hasSpendOrActivityToday || phase == .running) {
-            menu.addItem(Action("Funds", symbol: "creditcard", run: showFunds))
+            menu.addItem(Action("Cloud & Funds", symbol: "creditcard", run: showFunds))
         }
         #if DARKBLOOM
         if indicator.isDarkbloomServing {
@@ -425,10 +433,15 @@ extension StatusMenu: NSStatusItemExpandedInterfaceDelegate {
                 event.type == .rightMouseDown || event.type == .rightMouseUp || event.modifierFlags.contains(.control),
                 let button = item.button
             {
+                let classicMenu = event.modifierFlags.contains(.option)
                 item.expandedInterfaceSession?.cancel()
                 Task { @MainActor [weak self, weak button] in
                     guard let self, let button else { return }
-                    self.showContextMenu(below: button)
+                    if classicMenu {
+                        self.showContextMenu(below: button)
+                    } else {
+                        self.showCommandWheel()
+                    }
                 }
                 return
             }

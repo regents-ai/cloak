@@ -19,11 +19,14 @@ import SwiftUI
 /// port on this Mac that the door answers on, how Cloak started its
 /// parts, this session's log, and Restore Defaults).
 struct SettingsView: View {
-    /// Sub-tabs inside Settings → General so primary sidebar stays calm (5 tabs).
+    /// Sub-tabs inside Settings → General so primary sidebar stays calm (4 pillars).
     enum GeneralSubTab: String, CaseIterable, Identifiable {
         case preferences
         case status
         case advanced
+        #if DARKBLOOM
+        case darkbloom
+        #endif
         case feedback
 
         var id: Self { self }
@@ -31,8 +34,11 @@ struct SettingsView: View {
         var title: String {
             switch self {
             case .preferences: "Preferences"
-            case .status: "Status"
+            case .status: "Status & Proofs"
             case .advanced: "Advanced"
+            #if DARKBLOOM
+            case .darkbloom: "Darkbloom Earn"
+            #endif
             case .feedback: "Feedback"
             }
         }
@@ -59,45 +65,46 @@ struct SettingsView: View {
         }
     }
 
-    /// Equal peer tabs inside Settings → Cloud: the cloud providers, plus Wallets.
+    /// Unified Cloud & Funds tabs: Overview (Unified Balance, Wallets & Bridge) first,
+    /// followed by each cloud provider's balance, key/wallet, and privacy settings in one place.
     enum CloudProviderTab: String, CaseIterable, Identifiable {
+        case wallets
         case boundless
         case near
         case surplus
         case venice
         case zkapi
-        case wallets
 
         var id: Self { self }
 
         var title: String {
             switch self {
+            case .wallets: "Overview"
             case .boundless: "Boundless"
             case .near: "NEAR AI"
             case .surplus: "Surplus"
             case .venice: "Venice"
             case .zkapi: "Anon Inference"
-            case .wallets: "Wallets"
             }
         }
 
         var symbol: String {
             switch self {
+            case .wallets: "creditcard"
             case .boundless: "arrow.triangle.branch"
             case .near: "cpu"
             case .surplus: "chart.line.downtrend.xyaxis"
             case .venice: "bolt.shield"
             case .zkapi: "theatermasks"
-            case .wallets: "wallet.bifold"
             }
         }
 
         func isAllowed(in profile: SecurityProfile) -> Bool {
             switch self {
+            case .wallets: profile.allowsAnyCloud
             case .boundless, .surplus, .venice: profile.allowsTokenInference
             case .near: profile.allowsNear
             case .zkapi: profile.allowsZkAPI
-            case .wallets: profile.allowsAnyCloud
             }
         }
     }
@@ -115,7 +122,7 @@ struct SettingsView: View {
         var localTab: LocalSubTab = .models {
             didSet { if localTab != oldValue { Speed.untilDrawn("settings tab") } }
         }
-        var cloudProvider: CloudProviderTab = .boundless {
+        var cloudProvider: CloudProviderTab = .wallets {
             didSet { if cloudProvider != oldValue { Speed.untilDrawn("settings tab") } }
         }
         var pendingInspectRequestID: UUID?
@@ -141,6 +148,7 @@ struct SettingsView: View {
     let openDoor: () -> Void
     let showChat: () -> Void
     let showFunds: () -> Void
+    let showLibrary: () -> Void
     let showTour: () -> Void
     #if DARKBLOOM
     let darkbloom: @MainActor () -> DarkbloomMode
@@ -168,36 +176,33 @@ struct SettingsView: View {
         wallet: Wallet, veniceMode: VeniceMode, surplusMode: SurplusMode, arcMode: ArcMode, payer: Payer,
         download: ModelDownload, downloads: [ModelDownload], adapterDownloads: [String: ModelDownload] = [:],
         darkbloom: @escaping @MainActor () -> DarkbloomMode,
-        openDoor: @escaping () -> Void, showChat: @escaping () -> Void, showFunds: @escaping () -> Void, showTour: @escaping () -> Void,
+        openDoor: @escaping () -> Void, showChat: @escaping () -> Void, showFunds: @escaping () -> Void, showLibrary: @escaping () -> Void = {}, showTour: @escaping () -> Void,
         selection: Selection
     ) -> NSWindow {
         makeWindow(rootView: SettingsView(
             settings: settings, prompt: prompt, supervisor: supervisor, door: door, updates: updates, near: near,
             wallet: wallet, veniceMode: veniceMode, surplusMode: surplusMode, arcMode: arcMode, payer: payer,
             download: download, downloads: downloads, adapterDownloads: adapterDownloads,
-            openDoor: openDoor, showChat: showChat, showFunds: showFunds, showTour: showTour, darkbloom: darkbloom, selection: selection))
+            openDoor: openDoor, showChat: showChat, showFunds: showFunds, showLibrary: showLibrary, showTour: showTour, darkbloom: darkbloom, selection: selection))
     }
     #else
     static func window(
         _ settings: AppSettings, prompt: QuickPrompt, supervisor: Supervisor, door: Door, updates: Updates, near: NearMode,
         wallet: Wallet, veniceMode: VeniceMode, surplusMode: SurplusMode, arcMode: ArcMode, payer: Payer,
         download: ModelDownload, downloads: [ModelDownload], adapterDownloads: [String: ModelDownload] = [:],
-        openDoor: @escaping () -> Void, showChat: @escaping () -> Void, showFunds: @escaping () -> Void, showTour: @escaping () -> Void,
+        openDoor: @escaping () -> Void, showChat: @escaping () -> Void, showFunds: @escaping () -> Void, showLibrary: @escaping () -> Void = {}, showTour: @escaping () -> Void,
         selection: Selection
     ) -> NSWindow {
         makeWindow(rootView: SettingsView(
             settings: settings, prompt: prompt, supervisor: supervisor, door: door, updates: updates, near: near,
             wallet: wallet, veniceMode: veniceMode, surplusMode: surplusMode, arcMode: arcMode, payer: payer,
             download: download, downloads: downloads, adapterDownloads: adapterDownloads,
-            openDoor: openDoor, showChat: showChat, showFunds: showFunds, showTour: showTour, selection: selection))
+            openDoor: openDoor, showChat: showChat, showFunds: showFunds, showLibrary: showLibrary, showTour: showTour, selection: selection))
     }
     #endif
 
     enum Pane: String, CaseIterable, Identifiable {
         case general, llama, privateCloud, connectedApps
-        #if DARKBLOOM
-        case serving
-        #endif
 
         var id: Self { self }
 
@@ -205,11 +210,8 @@ struct SettingsView: View {
             switch self {
             case .general: "General"
             case .llama: "Local Models"
-            case .privateCloud: "Cloud"
+            case .privateCloud: "Cloud & Funds"
             case .connectedApps: "Connected Apps"
-            #if DARKBLOOM
-            case .serving: "Darkbloom Earn"
-            #endif
             }
         }
 
@@ -221,11 +223,8 @@ struct SettingsView: View {
             switch self {
             case .general: "gearshape"
             case .llama: "laptopcomputer"
-            case .privateCloud: "cloud"
+            case .privateCloud: "creditcard"
             case .connectedApps: "cable.connector"
-            #if DARKBLOOM
-            case .serving: "server.rack"
-            #endif
             }
         }
     }
@@ -272,12 +271,14 @@ struct SettingsView: View {
                 selection: shown,
                 onVisibilityChange: { pane, visible in
                     #if DARKBLOOM
-                    if pane == .serving {
+                    if pane == .general && selection.generalTab == .darkbloom {
                         if visible {
                             darkbloom().open()
                         } else {
                             AppDelegate.current?.madeDarkbloomMode?.close()
                         }
+                    } else if !visible && pane == .general {
+                        AppDelegate.current?.madeDarkbloomMode?.close()
                     }
                     #else
                     _ = (pane, visible)
@@ -303,8 +304,25 @@ struct SettingsView: View {
                     AnyView(generalTabContent(tab))
                 }
             case .llama:
-                LocalPaneHost(selection: selection) { tab in
-                    AnyView(localTabContent(tab))
+                VStack(spacing: 0) {
+                    HStack(spacing: 10) {
+                        Text("Built-in and loopback local inference engines.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            showLibrary()
+                        } label: {
+                            Label("Open Library (Files, Voice, Inbox, Offline Packs)…", systemImage: "books.vertical")
+                        }
+                        .controlSize(.small)
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 8)
+                    Divider()
+                    LlamaPane(
+                        settings: settings, downloads: downloads, adapterDownloads: adapterDownloads,
+                        rewording: supervisor.manifest.rewordingModel)
                 }
             case .privateCloud:
                 CloudPaneHost(
@@ -320,10 +338,6 @@ struct SettingsView: View {
                     door: door, supervisor: supervisor, settings: settings, download: download, openDoor: openDoor,
                     showDetails: { openGeneral(.status) }, showDoorSettings: { openGeneral(.advanced) }, showFunds: showFunds,
                     pendingInspectRequestID: $selection.pendingInspectRequestID)
-            #if DARKBLOOM
-            case .serving:
-                DarkbloomView(mode: darkbloom(), settings: settings, embedded: true, isVisible: true)
-            #endif
             }
         }
         .formStyle(.grouped)
@@ -355,6 +369,10 @@ struct SettingsView: View {
                     showTour: showTour)
             case .advanced:
                 AdvancedPane(settings: settings, prompt: prompt, supervisor: supervisor, door: door, updates: updates)
+            #if DARKBLOOM
+            case .darkbloom:
+                DarkbloomView(mode: darkbloom(), settings: settings, embedded: true, isVisible: true)
+            #endif
             case .feedback:
                 FeedbackPane(supervisor: supervisor, near: near)
             }

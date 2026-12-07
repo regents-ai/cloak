@@ -17,7 +17,6 @@ import {
   Lock,
   MessageSquare,
   Moon,
-  AudioLines,
   Settings,
   Shield,
   ShieldCheck,
@@ -87,11 +86,9 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: "chat", label: "Chat", icon: MessageSquare },
   { id: "apps", label: "Apps & Firewall", icon: Shield },
-  { id: "local", label: "Local Models", icon: Cpu },
   { id: "library", label: "Library", icon: BookOpen },
-  { id: "workspaceTools", label: "Voice & media", icon: AudioLines },
-  { id: "websites", label: "Websites", icon: BookOpen },
-  { id: "cloud", label: "Private Cloud", icon: Cloud },
+  { id: "local", label: "Local Models", icon: Cpu },
+  { id: "cloud", label: "Cloud & Funds", icon: Cloud },
   { id: "general", label: "General", icon: Settings },
 ];
 
@@ -729,14 +726,14 @@ function MainShell() {
             </button>
           </div>
 
-          {/* Primary Sections (+ dev-gated Shielded Wallet when enabled) */}
+          {/* Primary Pillars (+ dev-gated Shielded Wallet when enabled) */}
           <nav aria-label="Cloak sections" className="space-y-0.5">
             {[
-              ...NAV_ITEMS.slice(0, 7),
+              ...NAV_ITEMS.slice(0, 5),
               ...(shieldedDev?.enabled
                 ? [{ id: "shieldedWallet" as const, label: "Shielded Wallet", icon: Lock }]
                 : []),
-              ...NAV_ITEMS.slice(7),
+              ...NAV_ITEMS.slice(5),
             ].map((item) => {
               const Icon = item.icon;
               const active = section === item.id;
@@ -901,7 +898,16 @@ function MainShell() {
 
         {section === "library" && (
           <Suspense fallback={<p role="status">Opening Library…</p>}>
-            <LibraryView folders={ragFolders} refresh={refreshRagFolders} onAnnounce={announce} />
+            <LibraryView
+              folders={ragFolders}
+              refresh={refreshRagFolders}
+              localModel={state.defaultModel}
+              onOpenInChat={(text) => {
+                setChatRequest({ kind: "compose", text });
+                setSection("chat");
+              }}
+              onAnnounce={announce}
+            />
           </Suspense>
         )}
 
