@@ -261,11 +261,12 @@ final class PhoneHandoff {
                 let (wire, detail, canToggle): (String, String, Bool) = switch dm.state {
                 case .serving: ("serving", "Serving idle compute (0% Regents cut)", true)
                 case .loading, .connecting, .looking: ("starting", "Starting Darkbloom runtime", true)
+                case .downloading: ("starting", "Downloading Darkbloom model", false)
                 case .stopping: ("stopping", "Draining active requests", false)
                 case .stopped: (dm.pausedByQoS ? "paused_qos" : "stopped", dm.pausedByQoS ? "Paused by battery, thermal, or Quiet Hours QoS" : "Ready to serve when idle", settings.securityProfile.allowsNetworkServing)
                 case .notSetUp, .noModel, .needsUpdate, .notConnected, .installing: ("not_set_up", "Finish Darkbloom setup in Cloak Desktop", false)
                 case .unsupported: ("unavailable", "Requires macOS 27+ Apple silicon", false)
-                case .failed(let f): ("error", CloakCompanionRedactor.containsForbiddenLeak(f.title) ? "Darkbloom needs attention" : f.title, settings.securityProfile.allowsNetworkServing)
+                case .failed(let f): ("error", CloakCompanionRedactor.containsForbiddenLeak(f.words) ? "Darkbloom needs attention" : f.words, settings.securityProfile.allowsNetworkServing)
                 }
                 let model = dm.recommended?.displayName
                 let reqs = dm.snapshot?.liveMetrics?.resolvedRequests ?? 0
