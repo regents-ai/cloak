@@ -24,10 +24,11 @@ pub async fn library_search(
     question: String,
 ) -> Result<Vec<RagHit>, String> {
     let index = runtime.rag_index.clone();
+    let query_embedding = runtime.embed_query_if_ready(&question).await;
     work(move || {
         let mut db = index.lock().map_err(|_| "The Library is unavailable.")?;
         db.reindex_folder(&folder_id).map_err(|e| e.to_string())?;
-        db.scoped_search(Some(&folder_id), &question, 12)
+        db.hybrid_search(Some(&folder_id), &question, query_embedding.as_deref(), 12)
             .map_err(|e| e.to_string())
     })
     .await

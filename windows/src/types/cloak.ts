@@ -318,6 +318,40 @@ export interface GgufModelStatusDto {
   capabilities: string[]; hasVisionMmproj: boolean; recommended: boolean; installed: boolean;
   downloadedBytes: number; totalBytes: number; localPath: string | null; sha256Prefix: string | null;
   unfiltered: UnfilteredAdapterDto | null;
+  ggufCapabilities?: string[]; pinned?: boolean; hardwareRecommended?: boolean; isUserOverride?: boolean;
+}
+export interface ModelUpdateInfoDto {
+  modelId: string; repo: string; filePath: string; installedSha256: string;
+  upstreamSha256: string; updateAvailable: boolean; deltaBytes: number;
+}
+export interface UserModelOverrideDto {
+  id: string; displayName?: string | null; ggufPath?: string | null; ctxSize?: number | null;
+  temp?: number | null; cacheTypeK?: string | null; cacheTypeV?: string | null;
+  specDraftModel?: string | null; moeResidentRatio?: number | null; pinned: boolean;
+}
+export interface UserOverrideDiagnosticDto { line: number; key: string; severity: string; message: string; }
+export interface UserModelOverridesReportDto {
+  path?: string | null; overrides: UserModelOverrideDto[]; diagnostics: UserOverrideDiagnosticDto[];
+}
+export interface EncryptedKvCacheStatusDto {
+  directory: string; mode: "ephemeral" | "sealed" | string; entryCount: number; usedBytes: number; maxBytes: number;
+}
+export interface ShredKvCacheOutcomeDto { shreddedCount: number; status: EncryptedKvCacheStatusDto; }
+export interface LoadedHeavySlotInfoDto { kind: string; modelId: string; estimatedBytes: number; inFlight: number; }
+export interface MemoryGovernorSnapshotDto {
+  activeHeavy: string | null; activeHeavyModelId: string | null; activeHeavyBytes: number;
+  residentHeavySlots?: LoadedHeavySlotInfoDto[]; memoryBudgetBytes?: number | null;
+  activeAuxiliaries: string[]; activeAuxiliaryBytes: number; totalEstimatedBytes: number;
+  heavyIdleTimeoutSecs: number; pressureEvictions: number;
+}
+export interface LocalModelsEnhancedDto {
+  catalog: GgufCatalogSnapshotDto; recommendedModelIds: string[]; pinnedModelIds: string[];
+  userOverrides: UserModelOverridesReportDto; kvCache: EncryptedKvCacheStatusDto;
+  memoryGovernor: MemoryGovernorSnapshotDto;
+}
+export interface MeshPeerConfigDto {
+  id: string; name: string; baseUrl: string; spkiSha256Pin: string;
+  ed25519PubkeyHex: string; hmacSecretHex?: string | null; tailscaleHost?: string | null; enabled: boolean;
 }
 export interface RewordingModelDto {
   id: string; name: string; state: RewordingModelState; totalBytes: number; downloadedBytes: number;
@@ -784,11 +818,14 @@ export interface PhoneRemoteApprovalDto {
   status: "pending" | "approved" | "rejected" | "expired" | "cancelled" | string; createdAt: string; expiresAt: string;
 }
 export interface PhoneTransferDto { id: string; threadId: string; title: string; messageCount: number; preview: string; }
+export interface PhonePairedDeviceDto {
+  name: string; id: string; deviceKind: string; capabilities: string[]; hasPublicKey?: boolean;
+}
 export interface PhoneCompanionStatusDto {
   available: boolean; deviceName: string; detectedLanOrigin: string | null; savedTailscaleOrigin: string | null;
   fingerprint: string; pairedDeviceName: string | null; pendingDeviceName: string | null; requestId: string | null;
   inviting: boolean; hasGuardianBundle: boolean; outboxCount: number; inbox: PhoneTransferDto[];
-  approvals: PhoneRemoteApprovalDto[]; problem: string | null;
+  approvals: PhoneRemoteApprovalDto[]; devices?: PhonePairedDeviceDto[]; problem: string | null;
 }
 export interface PhonePairingInviteDto {
   url: string; invite: string; lanOrigin: string | null; tailscaleOrigin: string | null; fingerprint: string; expiresAt: string;

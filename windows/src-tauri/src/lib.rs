@@ -172,16 +172,22 @@ use cloak_core::{
     AgentAutoWirer, ArcBridgeJournal, BAD_QUOTE_WORDS, BridgeAsset, BridgeExecutionKind,
     BridgeTransferJournal, BridgeTransferRecord, ChainBalanceInputs, ChainBalanceSummary,
     CloakConfig, CloudSpendSummary, ConnectedAppPolicy, ConnectedAppRecord, CoverTrafficPolicy,
-    CrossRailBridgePolicy, CrossRailBridgeViolation, DEFAULT_DOOR_PORT, EncryptedCredentialStore,
-    HyperVGuestConfig, HyperVGuestSupervisor, LocalFolderRagIndex, LocalToolDetector, ModelError,
-    ModelFileSpec, PlatformKind, PrivacyShield, PrivacyShieldError, PrivacyShieldPolicy,
-    RagWatcher, RedactionMap, RelayBridgeQuote, ScrubEngine, SecretStore, SpendLedger,
-    SpendPolicyPatch as CoreSpendPatch, StreamingUnscrubber, TorManager, WalletKind,
-    default_models_dir, delete_model_files, detect_system_memory_gib, download_files,
+    CrossRailBridgePolicy, CrossRailBridgeViolation, DEFAULT_DOOR_PORT,
+    DEFAULT_HUGGINGFACE_BASE_URL, DEFAULT_KV_CACHE_MAX_BYTES, EncryptedCredentialStore,
+    EncryptedKvCache, EncryptedKvCacheStatus, GgufMetadata, HyperVGuestConfig,
+    HyperVGuestSupervisor, KvCacheKeyMode, LocalFolderRagIndex, LocalToolDetector, ModelError,
+    ModelFileSpec, ModelUpdateInfo, PlatformKind, PrivacyShield, PrivacyShieldError,
+    PrivacyShieldPolicy, RagWatcher, RedactionMap, RelayBridgeQuote, ScrubEngine, SecretStore,
+    SpendLedger, SpendPolicyPatch as CoreSpendPatch, StreamingUnscrubber, TorManager,
+    UserModelOverride, UserModelOverridesReport, WalletKind, autofit_context_tokens,
+    check_model_updates, default_models_dir, delete_model_files,
+    delete_model_preserving_shared_sidecars, detect_system_memory_gib, download_files,
     export_spend_receipts_csv, export_spend_receipts_json, find_curated_model, format_diem,
     format_micro_usd, generate_app_api_key, inspect_adapter_on_disk, inspect_model_on_disk,
-    is_safe_model_id, is_valid_evm_address, is_valid_relay_request_id, scan_installed_models,
-    sha256_hex, storage, summarize_spend_receipts, verify_adapter, write_owner_only_atomically,
+    is_safe_model_id, is_valid_evm_address, is_valid_relay_request_id, load_curated_catalog,
+    load_user_model_overrides, moe_offload_override_arg, parse_gguf_header_path,
+    recommended_for_hardware, scan_installed_models, sha256_hex, storage, summarize_spend_receipts,
+    verify_adapter, write_owner_only_atomically,
 };
 use cloak_door::{
     CircleCctpAttestation, CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL,
@@ -215,11 +221,11 @@ use crate::contract::{
     ConnectedAppDto, CreatedAppResponse, DetectedCodingTool, DiscoveredLocalServerDto,
     DoorConnectionCheck, DoorRefusalDto, DoorRoute, DoorStateDto, FirewallLevel, FirewallPreset,
     FirewallRewriteMode, FirewallRulePatch, FreeMemory, GgufCatalogSnapshotDto, GgufModelStatusDto,
-    ManagedLlamaStatusDto, ModelDownloadProgressEvent, ModelStopDto, NearAttestationResultDto,
+    LocalModelsEnhancedDto, ManagedLlamaStatusDto, ModelDownloadProgressEvent, ModelStopDto, NearAttestationResultDto,
     NearSignatureDto, NeuralPiiStatusSnapshot, Phase3RuntimeStatusDto, ProjectProfileDto,
     ProjectProfileInputDto, ProofFreshness, ProviderCredentialsStatusDto, RagCitationDto,
     RagFolderDto, RagHitDto, RagIndexSize, ResponseEffort, ReviewMessageDto, ScrubPreviewResult,
-    SecurityProfile, SentRequestDto, SmartPrivatePreset, SmartPrivateSuggestionDto, SpendPolicyDto,
+    SecurityProfile, SentRequestDto, ShredKvCacheOutcomeDto, SmartPrivatePreset, SmartPrivateSuggestionDto, SpendPolicyDto,
     SpendPolicyPatch, SpendSnapshot, TripwireDecision, TripwirePromptEvent, TurnWording,
     UnfilteredAdapterDto, VaultExportResultDto, VaultImportResultDto, VaultInspectResultDto,
     VaultWalletDto, VaultWalletKind, VeniceConnectionCheckDto, VenicePays, WireOutcome,
@@ -367,6 +373,9 @@ pub struct CloakRuntime {
     pub(crate) neural_pii: Arc<cloak_core::NeuralPiiManager>,
     pub(crate) supertonic_voice: Arc<supertonic::SupertonicVoiceManager>,
     pub(crate) memory_governor: Arc<cloak_core::MemoryGovernor>,
+    kv_cache: Mutex<Arc<EncryptedKvCache>>,
+    pub(crate) mesh_peers: cloak_door::MeshPeerRegistry,
+    user_overrides_path: PathBuf,
     expiry_schedule: expiry_care::ExpiryScheduleTracker,
     pub(crate) regents_account: regents_account::RegentsAccountRuntime,
     pub(crate) phone_companion: Arc<phone_companion::PhoneCompanionRuntime>,
@@ -397,6 +406,66 @@ impl HeavyLeaseGuard {
 impl Drop for HeavyLeaseGuard {
     fn drop(&mut self) {
         self.governor.release_heavy(self.kind, Instant::now());
+    }
+}
+
+pub(crate) fn open_kv_cache_for_dir(data_dir: &Path) -> EncryptedKvCache {
+    const KV_KEY_DOMAIN: &[u8] = b"regents-cloak/kv-cache-key/v1";
+    let dir = EncryptedKvCache::default_dir(data_dir);
+    let mode_raw = fs::read_to_string(data_dir.join("kv-cache-mode.txt")).unwrap_or_default();
+    let mode = if mode_raw.trim() == "sealed" {
+        let store = SecretStore::new(data_dir);
+        let key_path = data_dir.join("kv-cache.key");
+        let raw_key = fs::read(&key_path).ok()
+            .and_then(|enc| store.unprotect(&enc, KV_KEY_DOMAIN).ok())
+            .filter(|b| b.len() == 32)
+            .or_else(|| {
+                let mut k = [0u8; 32];
+                rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut k);
+                let enc = store.protect(&k, KV_KEY_DOMAIN).ok()?;
+                write_owner_only_atomically(&key_path, &enc).ok()?;
+                Some(k.to_vec())
+            });
+        raw_key.and_then(|b| <[u8; 32]>::try_from(b).ok()).map_or(KvCacheKeyMode::Ephemeral, KvCacheKeyMode::Sealed)
+    } else {
+        KvCacheKeyMode::Ephemeral
+    };
+    EncryptedKvCache::open(&dir, DEFAULT_KV_CACHE_MAX_BYTES, mode)
+        .unwrap_or_else(|_| EncryptedKvCache::open(std::env::temp_dir().join("cloak-kv-cache-fallback"), DEFAULT_KV_CACHE_MAX_BYTES, KvCacheKeyMode::Ephemeral).expect("open fallback kv cache"))
+}
+
+pub(crate) fn inspect_gguf_file(path: &Path) -> Result<GgufMetadata, cloak_core::GgufError> {
+    parse_gguf_header_path(path)
+}
+
+pub(crate) fn extract_gguf_capabilities(weights_path: Option<&Path>, has_mmproj: bool, has_drafters: bool) -> Vec<String> {
+    let mut caps = weights_path.and_then(|p| inspect_gguf_file(p).ok()).map(|m| m.capabilities).unwrap_or_default();
+    if has_mmproj && !caps.iter().any(|c| c == "vision") { caps.push("vision".into()); }
+    if has_drafters && !caps.iter().any(|c| c == "speculative") { caps.push("speculative".into()); }
+    caps
+}
+
+fn build_custom_override_model_dto(ov: &UserModelOverride, path: &Path, pinned: bool) -> GgufModelStatusDto {
+    let installed = path.is_file();
+    let total_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let download_gb = ((total_bytes as f64 / 1_073_741_824.0) * 10.0).round() / 10.0;
+    let working_memory_gb = (download_gb * 1.2).max(1.0);
+    let meta = installed.then(|| inspect_gguf_file(path).ok()).flatten();
+    let ctx = ov.ctx_size.or_else(|| meta.as_ref().and_then(|m| m.context_length)).unwrap_or(8_192);
+    let gguf_capabilities = meta.as_ref().map(|m| m.capabilities.clone()).unwrap_or_default();
+    let filename = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| format!("{}.gguf", ov.id));
+    GgufModelStatusDto {
+        id: ov.id.clone(),
+        name: ov.display_name.clone().or_else(|| meta.and_then(|m| m.name)).unwrap_or_else(|| ov.id.clone()),
+        role: "specialist".into(), quant: "Custom GGUF".into(), repo: "local/models.user.toml".into(),
+        filename, download_gb, working_memory_gb, needs_memory_gb: (working_memory_gb + 6.0).ceil() as u64,
+        tested_context: format!("{}k", (ctx / 1024).max(1)),
+        capabilities: vec!["Custom override".into()],
+        has_vision_mmproj: gguf_capabilities.iter().any(|c| c == "vision"),
+        recommended: false, installed, downloaded_bytes: if installed { total_bytes } else { 0 },
+        total_bytes, local_path: Some(path.to_string_lossy().into_owned()), sha256_prefix: None,
+        unfiltered: None, gguf_capabilities, pinned: pinned || ov.pinned, hardware_recommended: false,
+        is_user_override: true,
     }
 }
 
@@ -572,6 +641,14 @@ impl CloakRuntime {
 
         let memory_governor = Arc::new(cloak_core::MemoryGovernor::default());
         memory_governor.set_heavy_idle_timeout(door_state.config().free_memory.after());
+        if let Some(gib) = detect_system_memory_gib() {
+            let usable = gib.saturating_mul(1_073_741_824);
+            let vm_reserve = if gib >= 24 { 2u64 << 30 } else { 1u64 << 30 };
+            memory_governor.set_memory_budget(usable, vm_reserve, 0, 2u64 << 30);
+        }
+        let kv_cache = Arc::new(open_kv_cache_for_dir(&data_dir));
+        let mesh_peers = cloak_door::MeshPeerRegistry::open(data_dir.join("mesh-peers.json"));
+        let user_overrides_path = home_dir.join(".config").join("regents-cloak").join("models.user.toml");
         Self {
             bridge_journal: Mutex::new(BridgeTransferJournal::in_data_dir(&data_dir)),
             arc_bridge_journal: Mutex::new(ArcBridgeJournal::in_data_dir(&data_dir)),
@@ -591,7 +668,7 @@ impl CloakRuntime {
             model_stop: Mutex::new(None), quick_bar_refusal: Mutex::new(None),
             update_found: Mutex::new(None), trust_state: trust_proofs::TrustState::default(),
             expiry_nudge: tokio::sync::Notify::new(), parity, neural_pii, supertonic_voice,
-            memory_governor,
+            memory_governor, kv_cache: Mutex::new(kv_cache), mesh_peers, user_overrides_path,
             expiry_schedule: expiry_care::ExpiryScheduleTracker::default(), regents_account,
             phone_companion, tempo_gate, surplus_gate, venice_top_up_gate,
             app_handle: std::sync::OnceLock::new(),
@@ -678,6 +755,9 @@ impl CloakRuntime {
     }
 
     fn shutdown_subprocesses(&self) {
+        if self.kv_cache_status_internal().mode == "ephemeral" {
+            let _ = self.shred_kv_cache_internal();
+        }
         let _ = self.managed_llama.stop();
         self.rewording.close();
         self.set_zkapi_client(None);
@@ -975,17 +1055,29 @@ impl CloakRuntime {
         self.search_rag_scoped(query, limit, None)
     }
 
+    pub async fn embed_query_if_ready(&self, query: &str) -> Option<Vec<f32>> {
+        let base = self.managed_llama.status().base_url
+            .or_else(|| self.door_state.config().local_server_url.clone())?;
+        let client = LocalLoopbackClient::new(base).ok()?;
+        let body = serde_json::to_vec(&serde_json::json!({ "input": query })).ok()?;
+        let raw = tokio::time::timeout(Duration::from_millis(1200), client.embeddings(&body)).await.ok()?.ok()?;
+        let parsed: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+        let arr = parsed.get("data")?.as_array()?.first()?.get("embedding")?.as_array()?;
+        let vec: Vec<f32> = arr.iter().filter_map(|v| v.as_f64().map(|f| f as f32)).collect();
+        (!vec.is_empty()).then_some(vec)
+    }
+
     pub fn search_rag_scoped(&self, query: &str, limit: usize, approved_folders: Option<&[String]>) -> Result<Vec<cloak_core::RagHit>, AppError> {
         let guard = lock_state(&self.rag_index)?;
         let Some(folders) = approved_folders else {
-            return guard.search(query, limit).map_err(|e| AppError::Rag(e.to_string()));
+            return guard.hybrid_search(None, query, None, limit).map_err(|e| AppError::Rag(e.to_string()));
         };
         let norm = |s: &str| s.trim().trim_end_matches(['/', '\\']).replace('\\', "/").to_ascii_lowercase();
         let wanted: HashSet<String> = folders.iter().map(|f| norm(f)).collect();
         let allowed_ids: HashSet<String> = guard.list_folders().map_err(logged("library", AppError::Rag))?
             .into_iter().filter(|f| wanted.contains(&norm(&f.id)) || wanted.contains(&norm(&f.path))).map(|f| f.id).collect();
         if allowed_ids.is_empty() { return Ok(Vec::new()); }
-        let mut hits = guard.search(query, limit.saturating_mul(4).max(16)).map_err(|e| AppError::Rag(e.to_string()))?;
+        let mut hits = guard.hybrid_search(None, query, None, limit.saturating_mul(4).max(16)).map_err(|e| AppError::Rag(e.to_string()))?;
         hits.retain(|hit| allowed_ids.contains(&hit.folder_id));
         hits.truncate(limit);
         Ok(hits)
@@ -1318,15 +1410,127 @@ impl CloakRuntime {
         let (llama_status, llama_path) = (self.managed_llama.status(), locate_llama_server());
         let mut active_downloads: Vec<String> = self.downloads.lock().ok().map(|g| g.keys().cloned().collect()).unwrap_or_default();
         active_downloads.sort();
+        let pinned_ids: HashSet<String> = self.pinned_model_ids_internal().into_iter().collect();
+        let catalog_specs: Vec<_> = installed.iter().map(|m| m.spec.clone()).collect();
+        let ram_bytes = detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824);
+        let rec_ids: HashSet<String> = recommended_for_hardware(&catalog_specs, ram_bytes, u32::MAX).into_iter().map(|m| m.id).collect();
+        let mut models: Vec<GgufModelStatusDto> = installed.iter().map(|st| {
+            let mut dto = GgufModelStatusDto::from(st);
+            dto.pinned = pinned_ids.contains(&dto.id);
+            dto.hardware_recommended = rec_ids.contains(&dto.id);
+            dto.gguf_capabilities = extract_gguf_capabilities(st.weights_path.as_deref(), st.spec.has_mmproj, !st.spec.drafters.is_empty());
+            dto
+        }).collect();
+        let overrides = self.user_model_overrides_internal();
+        for ov in &overrides.overrides {
+            if let Some(existing) = models.iter_mut().find(|m| m.id == ov.id) {
+                if ov.pinned { existing.pinned = true; }
+                if let Some(name) = &ov.display_name { existing.name = name.clone(); }
+                if let Some(ctx) = ov.ctx_size { existing.tested_context = format!("{}k", (ctx / 1024).max(1)); }
+            } else if let Some(path) = &ov.gguf_path {
+                models.push(build_custom_override_model_dto(ov, path, pinned_ids.contains(&ov.id)));
+            }
+        }
         Ok(GgufCatalogSnapshotDto {
             gpu_backend: if llama_status.running { llama_status.gpu_backend.label() } else { "Automatic (CPU / Vulkan)" }.to_string(),
             models_dir: models_dir.to_string_lossy().into_owned(),
             llama_server_available: llama_path.is_some(),
             llama_server_path: llama_path.map(|p| p.to_string_lossy().into_owned()),
             memory_gb: detect_system_memory_gib(),
-            models: installed.iter().map(GgufModelStatusDto::from).collect(),
+            models,
             active_downloads,
         })
+    }
+
+    pub fn local_models_enhanced_internal(&self) -> Result<LocalModelsEnhancedDto, AppError> {
+        let catalog = self.list_gguf_catalog_internal()?;
+        let recommended_model_ids = catalog.models.iter().filter(|m| m.hardware_recommended).map(|m| m.id.clone()).collect();
+        let pinned_model_ids = catalog.models.iter().filter(|m| m.pinned).map(|m| m.id.clone()).collect();
+        Ok(LocalModelsEnhancedDto {
+            catalog, recommended_model_ids, pinned_model_ids,
+            user_overrides: self.user_model_overrides_internal(),
+            kv_cache: self.kv_cache_status_internal(),
+            memory_governor: self.memory_governor.snapshot(),
+        })
+    }
+
+    pub async fn check_local_model_updates_internal(&self, base_url: &str) -> Result<Vec<ModelUpdateInfo>, AppError> {
+        let profile = self.door_state.config().security_profile();
+        require_clearnet_allowed(profile, "Model update checks")?;
+        let models_dir = default_models_dir(&self.data_dir);
+        let installed = tokio::task::spawn_blocking(move || scan_installed_models(&models_dir, None))
+            .await.map_err(|e| AppError::Model(e.to_string()))?
+            .map_err(logged("model", AppError::Model))?;
+        check_model_updates(profile, &installed, base_url).await.map_err(logged("model", AppError::Model))
+    }
+
+    fn pinned_models_path(&self) -> PathBuf { self.data_dir.join("pinned-models.json") }
+
+    pub fn pinned_model_ids_internal(&self) -> Vec<String> {
+        let mut ids: Vec<String> = fs::read(self.pinned_models_path()).ok()
+            .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        for ov in self.user_model_overrides_internal().overrides {
+            if ov.pinned && !ids.contains(&ov.id) { ids.push(ov.id); }
+        }
+        ids
+    }
+
+    pub fn toggle_pin_local_model_internal(&self, model_id: &str) -> Result<Vec<String>, AppError> {
+        let id = model_id.trim();
+        if !is_safe_model_id(id) { return Err(AppError::InvalidInput(format!("Invalid model id '{id}'."))); }
+        let mut ids: Vec<String> = fs::read(self.pinned_models_path()).ok()
+            .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        if let Some(pos) = ids.iter().position(|x| x == id) { ids.remove(pos); } else { ids.push(id.to_string()); }
+        let bytes = serde_json::to_vec_pretty(&ids).map_err(|e| AppError::Storage(e.to_string()))?;
+        write_owner_only_atomically(&self.pinned_models_path(), &bytes).map_err(|e| AppError::Storage(e.to_string()))?;
+        Ok(ids)
+    }
+
+    pub fn user_model_overrides_internal(&self) -> UserModelOverridesReport {
+        load_user_model_overrides(&self.user_overrides_path)
+    }
+
+    pub fn ensure_user_model_overrides_template(&self) -> Result<PathBuf, AppError> {
+        if let Some(parent) = self.user_overrides_path.parent() {
+            storage::make_owner_only_dir(parent).map_err(|e| AppError::Storage(e.to_string()))?;
+        }
+        if !self.user_overrides_path.exists() {
+            const TEMPLATE: &str = "# Regents Cloak custom local model overrides (~/.config/regents-cloak/models.user.toml)\n\
+# Uncomment to register custom/obliterated local GGUFs (e.g. RedCat, ARTEX) or tune context/MoE/speculative decoding.\n\n\
+# [models.redcat-custom]\n\
+# display_name = \"RedCat Custom 8B\"\n\
+# gguf_path = \"/path/to/redcat-8b-q4_k_m.gguf\"\n\
+# ctx_size = 16384\n\
+# temp = 0.6\n\
+# cache_type_k = \"q8_0\"\n\
+# cache_type_v = \"q8_0\"\n\
+# spec_draft_model = \"/path/to/draft-0.5b.gguf\"\n\
+# moe_resident_ratio = 0.75\n\
+# pinned = true\n";
+            write_owner_only_atomically(&self.user_overrides_path, TEMPLATE.as_bytes())
+                .map_err(|e| AppError::Storage(e.to_string()))?;
+        }
+        Ok(self.user_overrides_path.clone())
+    }
+
+    pub fn kv_cache_status_internal(&self) -> EncryptedKvCacheStatus {
+        self.kv_cache.lock().unwrap_or_else(PoisonError::into_inner).status()
+    }
+
+    pub fn shred_kv_cache_internal(&self) -> Result<usize, AppError> {
+        self.kv_cache.lock().unwrap_or_else(PoisonError::into_inner)
+            .shred_all().map_err(|e| AppError::Storage(e.to_string()))
+    }
+
+    pub fn set_kv_cache_persistent_internal(&self, persistent: bool) -> Result<EncryptedKvCacheStatus, AppError> {
+        let _ = self.shred_kv_cache_internal();
+        let mode_path = self.data_dir.join("kv-cache-mode.txt");
+        write_owner_only_atomically(&mode_path, if persistent { b"sealed" } else { b"ephemeral" })
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        let next = Arc::new(open_kv_cache_for_dir(&self.data_dir));
+        let status = next.status();
+        *self.kv_cache.lock().unwrap_or_else(PoisonError::into_inner) = next;
+        Ok(status)
     }
 
     pub fn delete_gguf_model_internal(&self, model_id: &str) -> Result<bool, AppError> {
@@ -1337,7 +1541,15 @@ impl CloakRuntime {
             let _ = self.managed_llama.stop();
             self.point_local_upstream()?;
         }
-        let deleted = delete_model_files(&default_models_dir(&self.data_dir), trimmed).map_err(logged("model", AppError::Model))?;
+        let models_dir = default_models_dir(&self.data_dir);
+        let deleted = match load_curated_catalog(None) {
+            Ok(cat) => {
+                let outcome = delete_model_preserving_shared_sidecars(&models_dir, trimmed, &cat)
+                    .map_err(logged("model", AppError::Model))?;
+                outcome.removed_dir || !outcome.removed_files.is_empty()
+            }
+            Err(_) => delete_model_files(&models_dir, trimmed).map_err(logged("model", AppError::Model))?,
+        };
         self.clear_model_stop(trimmed);
         Ok(deleted)
     }
@@ -2955,6 +3167,25 @@ tauri_emit_cmd!(execute_chain_bridge(request: BridgeExecuteRequestDto) -> Bridge
 tauri_rt_cmd!(list_bridge_transfers() -> Vec<BridgeTransferRecordDto>, |rt| rt.list_bridge_transfers_internal());
 tauri_rt_cmd!(refresh_bridge_transfer_status(request_id: String) -> BridgeTransferRecordDto, |rt| rt.refresh_bridge_transfer_status_internal(&request_id).await);
 blocking_rt_cmd!(list_gguf_catalog() -> GgufCatalogSnapshotDto, |rt| rt.list_gguf_catalog_internal());
+blocking_rt_cmd!(get_local_models_enhanced() -> LocalModelsEnhancedDto, |rt| rt.local_models_enhanced_internal());
+tauri_rt_cmd!(check_local_model_updates() -> Vec<ModelUpdateInfo>, |rt| rt.check_local_model_updates_internal(DEFAULT_HUGGINGFACE_BASE_URL).await);
+blocking_rt_cmd!(toggle_pin_local_model(model_id: String) -> Vec<String>, |rt| rt.toggle_pin_local_model_internal(&model_id));
+blocking_rt_cmd!(get_user_model_overrides() -> UserModelOverridesReport, |rt| Ok(rt.user_model_overrides_internal()));
+tauri_rt_cmd!(get_kv_cache_status() -> EncryptedKvCacheStatus, |rt| Ok(rt.kv_cache_status_internal()));
+tauri_rt_cmd!(shred_kv_cache() -> ShredKvCacheOutcomeDto, |rt| {
+    let shredded_count = rt.shred_kv_cache_internal()?;
+    Ok(ShredKvCacheOutcomeDto { shredded_count, status: rt.kv_cache_status_internal() })
+});
+blocking_rt_cmd!(set_kv_cache_persistent(persistent: bool) -> EncryptedKvCacheStatus, |rt| rt.set_kv_cache_persistent_internal(persistent));
+
+#[tauri::command]
+async fn open_user_model_overrides(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<UserModelOverridesReport, AppError> {
+    let rt = Arc::clone(&runtime);
+    let path = tokio::task::spawn_blocking(move || rt.ensure_user_model_overrides_template()).await??;
+    let _ = app.opener().open_path(path.to_string_lossy().into_owned(), None::<&str>)
+        .or_else(|_| app.opener().reveal_item_in_dir(&path));
+    Ok(runtime.user_model_overrides_internal())
+}
 
 #[tauri::command]
 async fn download_gguf_model(model_id: String, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<GgufModelStatusDto, AppError> {
@@ -3075,39 +3306,91 @@ tauri_rt_cmd!(get_managed_llama_status() -> ManagedLlamaStatusDto, |rt| Ok(rt.ma
 async fn start_managed_llama_internal(runtime: &Arc<CloakRuntime>, model_id: &str, load_vision_mmproj: bool) -> Result<(cloak_door::ManagedLlamaStatus, String), AppError> {
     runtime.workspace_runs.invalidate();
     runtime.set_model_stop(None);
-    let spec = find_curated_model(model_id.trim(), None).map_err(logged("model", AppError::Model))?;
+    let trimmed_id = model_id.trim();
     let models_dir = default_models_dir(&runtime.data_dir);
-    let inspected = inspect_model_on_disk(&models_dir, spec.clone());
-    let weights_path = match (inspected.installed, inspected.weights_path) {
-        (true, Some(p)) => p,
-        _ => { runtime.set_model_stop(Some(ModelStopDto::missing(&spec.id, &spec.display_name))); return Err(AppError::Model(format!("Download {} to start it.", spec.display_name))); }
-    };
-    let adapter = inspected.unfiltered.filter(|_| runtime.door_state.config().unfiltered_local);
-    if adapter.as_ref().is_some_and(|a| !a.installed) {
-        return Err(AppError::Model(format!("Download the Unfiltered adapter to start {}, or turn Unfiltered off.", spec.display_name)));
-    }
-    let (verify_dir, verify_spec) = (models_dir.clone(), spec.clone());
-    let checked = tokio::task::spawn_blocking(move || {
-        cloak_core::models::verify_installed_model(&verify_dir, &verify_spec)
-            .map(|()| adapter.map(|a| verify_adapter(&verify_dir, &a.spec)).transpose())
-    }).await?;
-    let lora_path = checked
-        .inspect_err(|err| if matches!(err, ModelError::ModifiedModel(_)) { runtime.set_model_stop(Some(ModelStopDto::changed(&spec.id, &spec.display_name))); })
-        .and_then(|a| a).map_err(logged("model", AppError::Model))?;
+    let user_ov = runtime.user_model_overrides_internal().overrides.into_iter().find(|o| o.id == trimmed_id);
+    let (resolved_id, display_name, weights_path, mmproj_path, lora_path, spec_ctx, est_bytes, drafter_path, drafter_spec_type) =
+        if let Ok(spec) = find_curated_model(trimmed_id, None) {
+            let inspected = inspect_model_on_disk(&models_dir, spec.clone());
+            let wp = match (inspected.installed, inspected.weights_path) {
+                (true, Some(p)) => p,
+                _ => { runtime.set_model_stop(Some(ModelStopDto::missing(&spec.id, &spec.display_name))); return Err(AppError::Model(format!("Download {} to start it.", spec.display_name))); }
+            };
+            let adapter = inspected.unfiltered.filter(|_| runtime.door_state.config().unfiltered_local);
+            if adapter.as_ref().is_some_and(|a| !a.installed) {
+                return Err(AppError::Model(format!("Download the Unfiltered adapter to start {}, or turn Unfiltered off.", spec.display_name)));
+            }
+            let (verify_dir, verify_spec) = (models_dir.clone(), spec.clone());
+            let checked = tokio::task::spawn_blocking(move || {
+                cloak_core::models::verify_installed_model(&verify_dir, &verify_spec)
+                    .map(|()| adapter.map(|a| verify_adapter(&verify_dir, &a.spec)).transpose())
+            }).await?;
+            let lora = checked
+                .inspect_err(|err| if matches!(err, ModelError::ModifiedModel(_)) { runtime.set_model_stop(Some(ModelStopDto::changed(&spec.id, &spec.display_name))); })
+                .and_then(|a| a).map_err(logged("model", AppError::Model))?;
+            let drafter = spec.drafters.first().and_then(|d| {
+                let dp = cloak_core::models::installed_model_dir(&models_dir, &spec).join(&d.path);
+                dp.is_file().then(|| (dp, d.spec_type.clone()))
+            });
+            let (dp, dst) = drafter.map_or((None, None), |(p, t)| (Some(p), t));
+            let est = (spec.memory_gib.max(1.0) * 1_073_741_824.0) as u64;
+            (spec.id, spec.display_name, wp, inspected.mmproj_path, lora, spec.context_tokens, est, dp, dst)
+        } else if let Some(ov) = user_ov.as_ref() && let Some(custom_path) = ov.gguf_path.clone() {
+            if !custom_path.is_file() {
+                return Err(AppError::Model(format!("Custom model file not found at {}.", custom_path.display())));
+            }
+            let file_bytes = fs::metadata(&custom_path).map(|m| m.len()).unwrap_or(2 << 30);
+            let name = ov.display_name.clone().unwrap_or_else(|| ov.id.clone());
+            (ov.id.clone(), name, custom_path, None, None, ov.ctx_size.unwrap_or(8_192), file_bytes.max(1 << 30), None, None)
+        } else {
+            return Err(AppError::Model(format!("Unknown local model '{trimmed_id}'.")));
+        };
     let worker = pins::checked(pins::WORKER, locate_llama_server()).await.map_err(|(r, d)| { session_log::note("model", d); AppError::Model(r.to_string()) })?;
     let effective_worker = maybe_wrap_llama_with_bwrap(&worker, &models_dir);
-    let mut cfg = ManagedLlamaConfig::new(&spec.id, &spec.display_name, weights_path);
+    let mut cfg = ManagedLlamaConfig::new(&resolved_id, &display_name, weights_path.clone());
     cfg.binary_override = Some(effective_worker);
     // Load vision projector (`mmproj`) strictly on-demand when a turn carries image attachments
     // rather than permanently pinning hundreds of MB in RAM/VRAM during text-only chats.
-    cfg.mmproj_path = if load_vision_mmproj { inspected.mmproj_path } else { None };
+    cfg.mmproj_path = if load_vision_mmproj { mmproj_path } else { None };
     cfg.lora_path = lora_path;
-    let max_ctx = detect_system_memory_gib().map_or(8_192, |gb| if gb <= 16 { 8_192 } else { 16_384 });
-    cfg.ctx_size = spec.context_tokens.clamp(4_096, max_ctx);
+    let ram_gib = detect_system_memory_gib().unwrap_or(16);
+    cfg.parallel_slots = if ram_gib >= 24 { 4 } else if ram_gib >= 16 { 2 } else { 1 };
+    cfg.kv_unified = true;
+    cfg.fit_target_mib = Some(if ram_gib >= 24 { 2048 } else { 1024 });
+    let kv_type = user_ov.as_ref().and_then(|o| o.cache_type_k.clone()).unwrap_or_else(|| "q8_0".into());
+    cfg.kv_cache_type = Some(kv_type.clone());
+    let budget_bytes = runtime.memory_governor.snapshot().memory_budget_bytes
+        .unwrap_or_else(|| ram_gib.saturating_mul(1_073_741_824) * 7 / 10);
+    let gguf_meta = parse_gguf_header_path(&weights_path).ok();
+    let max_ctx = if ram_gib <= 16 { 8_192 } else { 32_768 };
+    cfg.ctx_size = if let Some(ov_ctx) = user_ov.as_ref().and_then(|o| o.ctx_size) {
+        ov_ctx.clamp(512, 131_072)
+    } else if let Some(meta) = gguf_meta.as_ref() {
+        let free_for_kv = budget_bytes.saturating_sub(est_bytes).max(512 << 20);
+        autofit_context_tokens(meta, free_for_kv, &kv_type, cfg.parallel_slots).min(max_ctx)
+    } else {
+        spec_ctx.clamp(4_096, max_ctx)
+    };
+    if let Some(meta) = gguf_meta.as_ref() {
+        cfg.tensor_override = moe_offload_override_arg(
+            meta, budget_bytes, est_bytes, user_ov.as_ref().and_then(|o| o.moe_resident_ratio),
+        );
+    }
+    if let Some(draft) = user_ov.as_ref().and_then(|o| o.spec_draft_model.clone()).filter(|p| p.is_file()) {
+        cfg.draft_model_path = Some(draft);
+        cfg.draft_max = Some(8);
+    } else if let Some(dp) = drafter_path {
+        cfg.draft_model_path = Some(dp);
+        cfg.draft_max = Some(8);
+        cfg.spec_type = drafter_spec_type;
+    }
     cfg.sleep_idle = runtime.door_state.config().free_memory.after();
-    runtime.rewording.stop();
-    let est_bytes = (spec.memory_gib.max(1.0) * 1_073_741_824.0) as u64;
-    runtime.memory_governor.acquire_heavy(cloak_core::HeavyModelKind::LocalChat, &spec.id, est_bytes, Instant::now());
+    let plan = runtime.memory_governor.acquire_heavy(cloak_core::HeavyModelKind::LocalChat, &resolved_id, est_bytes, Instant::now());
+    let evict_rewriter = plan.evict_previous == Some(cloak_core::HeavyModelKind::Rewriter)
+        || plan.evict_models.iter().any(|(k, _)| *k == cloak_core::HeavyModelKind::Rewriter);
+    if evict_rewriter {
+        runtime.rewording.stop();
+    }
     let has_mmproj = cfg.mmproj_path.is_some();
     if has_mmproj {
         runtime.memory_governor.acquire_auxiliary(cloak_core::AuxiliaryRuntimeKind::VisionProjector, 512 << 20, Instant::now());
@@ -3115,15 +3398,15 @@ async fn start_managed_llama_internal(runtime: &Arc<CloakRuntime>, model_id: &st
     let status = runtime.managed_llama.start(cfg).await.map_err(|e| {
         runtime.memory_governor.clear_heavy(Some(cloak_core::HeavyModelKind::LocalChat));
         if has_mmproj { runtime.memory_governor.release_auxiliary(cloak_core::AuxiliaryRuntimeKind::VisionProjector, Instant::now()); }
-        session_log::note("model", format!("could not start {}: {e:?}", spec.display_name));
+        session_log::note("model", format!("could not start {display_name}: {e:?}"));
         AppError::Model(e.to_string())
     })?;
     runtime.memory_governor.release_heavy(cloak_core::HeavyModelKind::LocalChat, Instant::now());
     if has_mmproj {
         runtime.memory_governor.release_auxiliary(cloak_core::AuxiliaryRuntimeKind::VisionProjector, Instant::now());
     }
-    session_log::note("model", format!("started {}{}", spec.display_name, if load_vision_mmproj { " (vision mmproj)" } else { "" }));
-    Ok((status, spec.display_name))
+    session_log::note("model", format!("started {display_name}{}", if load_vision_mmproj { " (vision mmproj)" } else { "" }));
+    Ok((status, display_name))
 }
 
 #[tauri::command]
@@ -4086,7 +4369,9 @@ pub fn run() {
             get_provider_credentials_status, set_near_api_key, verify_near_tee, set_venice_api_key, test_venice_connection, list_provider_models,
             list_vault_wallets, create_local_wallet, export_cloakvault, inspect_cloakvault, import_cloakvault,
             get_wallet_balances, quote_chain_bridge, execute_chain_bridge, list_bridge_transfers, refresh_bridge_transfer_status,
-            list_gguf_catalog, download_gguf_model, pause_gguf_download, cancel_gguf_download,
+            list_gguf_catalog, get_local_models_enhanced, check_local_model_updates, toggle_pin_local_model,
+            get_user_model_overrides, open_user_model_overrides, get_kv_cache_status, shred_kv_cache, set_kv_cache_persistent,
+            download_gguf_model, pause_gguf_download, cancel_gguf_download,
             set_free_memory, set_quick_bar_shortcut, set_check_updates_automatically, set_unfiltered_local, download_unfiltered_adapter,
             get_rag_index_size, clear_rag_index, delete_gguf_model, started_commands,
             get_managed_llama_status, start_managed_llama, stop_managed_llama,
@@ -4112,6 +4397,7 @@ pub fn run() {
             phone_companion::get_phone_companion_status, phone_companion::create_phone_pairing_invite, phone_companion::approve_phone_pairing,
             phone_companion::revoke_phone_pairing, phone_companion::stage_phone_guardian_vault, phone_companion::clear_phone_guardian_vault,
             phone_companion::cancel_phone_approval, phone_companion::ack_phone_transfer,
+            phone_companion::list_mesh_peers, phone_companion::pair_mesh_peer, phone_companion::unpair_mesh_peer,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Regents Cloak")
@@ -4856,5 +5142,93 @@ mod tests {
         let (mut server, _) = listener.accept().unwrap();
         assert_eq!(read_quickbar_command(&mut server), None);
         t2.join().unwrap();
+    }
+
+    #[test]
+    fn user_model_overrides_template_parses_custom_gguf_and_diagnostics() {
+        let (_tmp, rt) = test_rt("overrides");
+        let path = rt.ensure_user_model_overrides_template().expect("create template");
+        assert!(path.is_file());
+        let gguf_path = rt.data_dir.join("redcat-8b.gguf");
+        let mut raw = [b"GGUF".as_slice(), &3u32.to_le_bytes(), &4u64.to_le_bytes(), &5u64.to_le_bytes()].concat();
+        let ps = |b: &mut Vec<u8>, s: &str| { b.extend_from_slice(&(s.len() as u64).to_le_bytes()); b.extend_from_slice(s.as_bytes()); };
+        let kv_s = |b: &mut Vec<u8>, k: &str, v: &str| { ps(b, k); b.extend_from_slice(&8u32.to_le_bytes()); ps(b, v); };
+        let kv_u = |b: &mut Vec<u8>, k: &str, v: u32| { ps(b, k); b.extend_from_slice(&4u32.to_le_bytes()); b.extend_from_slice(&v.to_le_bytes()); };
+        let kv_b = |b: &mut Vec<u8>, k: &str, v: bool| { ps(b, k); b.extend_from_slice(&7u32.to_le_bytes()); b.push(u8::from(v)); };
+        kv_s(&mut raw, "general.architecture", "qwen3moe");
+        kv_u(&mut raw, "qwen3moe.expert_count", 64);
+        kv_u(&mut raw, "qwen3moe.nextn_predict_layers", 2);
+        kv_b(&mut raw, "clip.has_vision_encoder", true);
+        kv_b(&mut raw, "clip.has_audio_encoder", true);
+        fs::write(&gguf_path, &raw).expect("write synthetic gguf");
+
+        let toml = format!(
+            "[models.redcat-8b]\ndisplay_name = \"RedCat 8B\"\ngguf_path = \"{}\"\nctx_size = 16384\npinned = true\nunknown_key = 1\n",
+            gguf_path.display()
+        );
+        fs::write(&path, toml).expect("write overrides");
+        let rep = rt.user_model_overrides_internal();
+        assert_eq!(rep.overrides.len(), 1);
+        assert_eq!(rep.diagnostics.len(), 1);
+        assert_eq!(rep.diagnostics[0].severity, "warning");
+
+        let enhanced = rt.local_models_enhanced_internal().expect("enhanced catalog");
+        assert!(enhanced.recommended_model_ids.len() <= 5);
+        assert!(enhanced.pinned_model_ids.contains(&"redcat-8b".to_string()));
+        let custom = enhanced.catalog.models.iter().find(|m| m.id == "redcat-8b").expect("custom model present");
+        assert!(custom.is_user_override && custom.pinned && custom.installed);
+        for badge in ["vision", "audio", "speculative", "moe"] {
+            assert!(custom.gguf_capabilities.iter().any(|c| c == badge), "missing badge {badge}");
+        }
+
+        let pins = rt.toggle_pin_local_model_internal("qwen3-4b").expect("pin");
+        assert!(pins.contains(&"qwen3-4b".to_string()));
+        let pins2 = rt.toggle_pin_local_model_internal("qwen3-4b").expect("unpin");
+        assert!(!pins2.contains(&"qwen3-4b".to_string()));
+    }
+
+    #[test]
+    fn encrypted_kv_cache_shreds_and_switches_persistence_mode() {
+        let (_tmp, rt) = test_rt("kv-cache");
+        assert_eq!(rt.kv_cache_status_internal().mode, "ephemeral");
+        {
+            let cache = rt.kv_cache.lock().unwrap();
+            cache.put("sha-1", b"prefix-a", b"SECRET_KV_TENSOR").expect("put");
+        }
+        assert_eq!(rt.kv_cache_status_internal().entry_count, 1);
+        let shredded = rt.shred_kv_cache_internal().expect("shred");
+        assert_eq!(shredded, 1);
+        assert_eq!(rt.kv_cache_status_internal().entry_count, 0);
+
+        let sealed = rt.set_kv_cache_persistent_internal(true).expect("enable sealed");
+        assert_eq!(sealed.mode, "sealed");
+        let ephemeral = rt.set_kv_cache_persistent_internal(false).expect("restore ephemeral");
+        assert_eq!(ephemeral.mode, "ephemeral");
+    }
+
+    #[tokio::test]
+    async fn model_update_check_is_strictly_profile_gated() {
+        let (_tmp, rt) = test_rt("update-gate");
+        for profile in [SecurityProfile::LocalOnly, SecurityProfile::AnonCloud] {
+            rt.door_state.update_config(|c| c.set_security_profile(profile));
+            let err = rt.check_local_model_updates_internal("http://127.0.0.1:1").await.unwrap_err();
+            assert!(matches!(err, AppError::SecurityProfileBlocked(_)));
+        }
+    }
+
+    #[test]
+    fn mesh_peer_registry_validates_pinning_and_roundtrips() {
+        let (_tmp, rt) = test_rt("mesh-peers");
+        let mut peer = cloak_door::MeshPeerConfig {
+            id: "rig-1".into(), name: "Home GPU".into(), base_url: "http://100.64.0.1:9443".into(),
+            spki_sha256_pin: "a".repeat(64), ed25519_pubkey_hex: "b".repeat(64),
+            hmac_secret_hex: None, tailscale_host: Some("rig-1.ts.net".into()), enabled: true,
+        };
+        assert!(rt.mesh_peers.pair(peer.clone()).is_err());
+        peer.base_url = "https://rig-1.ts.net:9443".into();
+        rt.mesh_peers.pair(peer).expect("pair valid https pinned peer");
+        assert_eq!(rt.mesh_peers.list().len(), 1);
+        assert!(rt.mesh_peers.unpair("rig-1").expect("unpair"));
+        assert!(rt.mesh_peers.list().is_empty());
     }
 }

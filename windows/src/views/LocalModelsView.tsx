@@ -1,18 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  ArrowUpRight, BookOpen, CheckCircle2, Cpu, Download, FolderPlus, HardDrive, Hash, Link2,
-  MemoryStick, Pause, Play, RefreshCw, Search, Server, Square, Trash2, X,
+  ArrowUpRight, BookOpen, CheckCircle2, Cpu, Download, FileCode2, FolderPlus, HardDrive, Hash, Link2,
+  MemoryStick, Pause, Pin, Play, RefreshCw, Search, Server, ShieldAlert, Square, Trash2, X,
 } from "lucide-react";
 import {
   RESPONSE_EFFORT_META, formatRelativeTime, type AppStateSnapshot, type DiscoveredLocalServerDto,
-  type FreeMemory, type GgufCatalogSnapshotDto, type GgufModelStatusDto, type ManagedLlamaStatusDto,
-  type ModelDownloadProgressEvent, type RagFolderDto, type RagHitDto, type RagIndexSize,
-  type ResponseEffort, type RewordingModelDto, type UnfilteredAdapterDto,
+  type EncryptedKvCacheStatusDto, type FreeMemory, type GgufCatalogSnapshotDto, type GgufModelStatusDto,
+  type ManagedLlamaStatusDto, type ModelDownloadProgressEvent, type ModelUpdateInfoDto,
+  type RagFolderDto, type RagHitDto, type RagIndexSize, type ResponseEffort, type RewordingModelDto,
+  type UnfilteredAdapterDto, type UserModelOverridesReportDto,
 } from "../types/cloak";
 import { cloakIpc, isTauriRuntime, pickFolderDialog, plural } from "../lib/ipc";
 import { MODEL_CANDIDATES, candidateResources } from "../lib/modelCandidates";
 import { Disclosure, Modal, SegmentedControl, StatusPill, Switch } from "../components/Controls";
-import { ConfirmActionBar, FormRow, SectionCard, SubtlePanel } from "../components/primitives";
+import { AlertBanner, ConfirmActionBar, FormRow, SectionCard, SubtlePanel, ToggleRow } from "../components/primitives";
 
 interface LocalModelsViewProps {
   state: AppStateSnapshot;
@@ -26,6 +27,9 @@ interface LocalModelsViewProps {
 
 const STANDARD_LOCAL_SERVERS = ["Ollama", "LM Studio", "llama-server", "Splash", "Jan"];
 const ROLE_LABELS: Record<string, string> = { everyday: "Everyday", fastSmall: "Fast & small", codingTools: "Coding & tools", specialist: "Specialist" };
+const GGUF_BADGE_LABELS: Record<string, string> = {
+  vision: "Vision", audio: "Audio", embeddings: "Embeddings", decision: "Decision", speculative: "Speculative", moe: "MoE",
+};
 const FREE_MEMORY_OPTIONS: Array<{ value: FreeMemory; label: string }> = [
   { value: "twoMinutes", label: "2 min" }, { value: "fiveMinutes", label: "5 min" },
   { value: "fifteenMinutes", label: "15 min" }, { value: "oneHour", label: "1 hour" }, { value: "never", label: "Never" },
@@ -81,6 +85,15 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
   const [rewording, setRewording] = useState<RewordingModelDto | null>(null);
   const [rewordingBusy, setRewordingBusy] = useState(false);
   const [rewordingError, setRewordingError] = useState<string | null>(null);
+  const [recommendedIds, setRecommendedIds] = useState<string[]>([]);
+  const [pinnedIds, setPinnedIds] = useState<string[]>([]);
+  const [userOverrides, setUserOverrides] = useState<UserModelOverridesReportDto | null>(null);
+  const [kvCache, setKvCache] = useState<EncryptedKvCacheStatusDto | null>(null);
+  const [kvBusy, setKvBusy] = useState(false);
+  const [updates, setUpdates] = useState<Record<string, ModelUpdateInfoDto>>({});
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
   const [addingFolder, setAddingFolder] = useState(false);
   const [showManualFolderModal, setShowManualFolderModal] = useState(false);
@@ -95,8 +108,13 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
 
   const refreshCatalogAndRuntime = useCallback(async () => {
     try {
-      const [cat, llama] = await Promise.all([cloakIpc.listGgufCatalog(), cloakIpc.getManagedLlamaStatus()]);
-      setCatalog(cat); setManagedLlama(llama); setCatalogError(null);
+      const [enhanced, llama] = await Promise.all([cloakIpc.getLocalModelsEnhanced(), cloakIpc.getManagedLlamaStatus()]);
+      setCatalog(enhanced.catalog); setManagedLlama(llama);
+      setRecommendedIds(enhanced.recommendedModelIds ?? []);
+      setPinnedIds(enhanced.pinnedModelIds ?? []);
+      setUserOverrides(enhanced.userOverrides ?? null);
+      setKvCache(enhanced.kvCache ?? null);
+      setCatalogError(null);
     } catch (err) { setCatalogError(String(err)); }
     finally { setCatalogLoading(false); }
   }, []);
@@ -122,9 +140,68 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
     void cloakIpc.getRagIndexSize().then(setRagSize, (err) => setRagError(String(err)));
   }, [ragFolders]);
 
-  const allModels = (catalog?.models ?? []).filter((m) => m.installed || m.filename.toLowerCase().endsWith(".gguf"));
-  const primaryModels = allModels.filter((m) => m.role !== "specialist");
-  const specialistModels = allModels.filter((m) => m.role === "specialist");
+  const allModels = (catalog?.models ?? []).filter((m) => m.installed || m.isUserOverride || m.filename.toLowerCase().endsWith(".gguf"));
+  const pinnedSet = new Set(pinnedIds);
+  const recSet = new Set(recommendedIds);
+  const isPinned = (m: GgufModelStatusDto) => Boolean(m.pinned || pinnedSet.has(m.id));
+  const pinnedModels = allModels.filter(isPinned);
+  const unpinnedModels = allModels.filter((m) => !isPinned(m));
+  const hardwarePicks = unpinnedModels.filter((m) => Boolean(m.hardwareRecommended || recSet.has(m.id)));
+  const hardwarePickIds = new Set(hardwarePicks.map((m) => m.id));
+  const primaryModels = unpinnedModels.filter((m) => m.role !== "specialist" && !hardwarePickIds.has(m.id));
+  const specialistModels = unpinnedModels.filter((m) => m.role === "specialist" && !hardwarePickIds.has(m.id));
+  const canCheckUpdates = state.securityProfile === "privateCloud";
+
+  const handleTogglePin = async (model: GgufModelStatusDto) => {
+    try {
+      const next = await cloakIpc.togglePinLocalModel(model.id);
+      setPinnedIds(next);
+      onAnnounce(`${next.includes(model.id) ? "Pinned" : "Unpinned"} ${model.name}`);
+      await refreshCatalogAndRuntime();
+    } catch (err) { setCatalogError(String(err)); }
+  };
+
+  const handleCheckUpdates = async () => {
+    if (!canCheckUpdates) return;
+    setCheckingUpdates(true); setCatalogError(null); setUpdateMsg(null);
+    try {
+      const list = await cloakIpc.checkLocalModelUpdates();
+      const map: Record<string, ModelUpdateInfoDto> = {};
+      for (const u of list) { if (u.updateAvailable) map[u.modelId] = u; }
+      setUpdates(map);
+      const count = Object.keys(map).length;
+      const msg = count ? `${plural(count, "model update", "model updates")} available` : "All installed models match upstream SHA-256.";
+      setUpdateMsg(msg); onAnnounce(msg);
+    } catch (err) { setCatalogError(String(err)); }
+    finally { setCheckingUpdates(false); }
+  };
+
+  const handleOpenOverrides = async () => {
+    try {
+      const rep = await cloakIpc.openUserModelOverrides();
+      setUserOverrides(rep);
+      onAnnounce("Opened models.user.toml");
+    } catch (err) { setCatalogError(String(err)); }
+  };
+
+  const handleShredKv = async () => {
+    setKvBusy(true); setCatalogError(null);
+    try {
+      const res = await cloakIpc.shredKvCache();
+      setKvCache(res.status);
+      onAnnounce(`Shredded ${plural(res.shreddedCount, "KV cache entry", "KV cache entries")}`);
+    } catch (err) { setCatalogError(String(err)); }
+    finally { setKvBusy(false); }
+  };
+
+  const handleToggleKvPersist = async (persistent: boolean) => {
+    setKvBusy(true); setCatalogError(null);
+    try {
+      setKvCache(await cloakIpc.setKvCachePersistent(persistent));
+      onAnnounce(persistent ? "KV prefix cache switched to OS-sealed persistent mode" : "KV prefix cache switched to ephemeral mode");
+    } catch (err) { setCatalogError(String(err)); }
+    finally { setKvBusy(false); }
+  };
   const activeDownloadSet = new Set<string>(catalog?.activeDownloads ?? []);
   if (downloadingId) activeDownloadSet.add(downloadingId);
   for (const [id, ev] of Object.entries(downloadProgress)) {
@@ -343,6 +420,9 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
     const paused = !model.installed && !downloading && model.downloadedBytes > 0;
     const bytes = prog?.downloadedBytes ?? model.downloadedBytes;
     const word = downloadWord(paused ? "paused" : prog?.phase);
+    const pinned = isPinned(model);
+    const update = updates[model.id];
+    const ggufBadges = (model.ggufCapabilities ?? []).filter((c) => c in GGUF_BADGE_LABELS);
 
     return (
       <div key={model.id} className={`rounded-[8px] p-3.5 space-y-2.5 border ${running || selected ? "bg-subtle border-strong" : "bg-card border-hairline"}`}>
@@ -351,7 +431,9 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted">{ROLE_LABELS[model.role] ?? model.role}</span>
               <span className="text-[13.5px] font-semibold">{model.name}</span>
-              {model.recommended && <StatusPill tone="green">Recommended</StatusPill>}
+              {(model.recommended || model.hardwareRecommended || recSet.has(model.id)) && <StatusPill tone="green">Recommended</StatusPill>}
+              {model.isUserOverride && <StatusPill tone="neutral">models.user.toml</StatusPill>}
+              {update?.updateAvailable && <StatusPill tone="amber">Update available · {formatFileSize(update.deltaBytes)}</StatusPill>}
               {catalog?.memoryGb != null && catalog.memoryGb < model.needsMemoryGb && (
                 <span className="inline-flex" title="Needs more memory than this PC has"><StatusPill tone="amber">Needs {model.needsMemoryGb} GB RAM</StatusPill></span>
               )}
@@ -359,10 +441,13 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
               {!running && model.installed && <StatusPill tone="neutral">Installed</StatusPill>}
             </div>
             <p className="text-[12px] text-sec">
-              {model.quant}{model.sha256Prefix ? ` · sha256:${model.sha256Prefix}` : ""} · <HfLink repo={model.repo} label={`View ${model.name} on Hugging Face`} />
+              {model.quant}{model.sha256Prefix ? ` · sha256:${model.sha256Prefix}` : ""}{!model.isUserOverride && <> · <HfLink repo={model.repo} label={`View ${model.name} on Hugging Face`} /></>}
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            <button type="button" aria-label={`${pinned ? "Unpin" : "Pin"} ${model.name}`} title={pinned ? "Unpin favorite" : "Pin to top"} onClick={() => void handleTogglePin(model)} className={`cloak-btn-secondary inline-flex items-center gap-1 ${pinned ? "border-strong text-ink" : ""}`}>
+              <Pin aria-hidden="true" className="h-3 w-3" />{pinned ? "Pinned" : "Pin"}
+            </button>
             {model.installed ? (
               <>
                 {running ? (
@@ -412,7 +497,12 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
             </div>
           )}
           <div className="flex flex-wrap gap-1.5">
-            {model.hasVisionMmproj && <span className="rounded-full bg-ok-bg px-2 py-0.5 text-[11px] font-medium text-ok">Vision</span>}
+            {ggufBadges.map((cap) => (
+              <span key={`gguf-${cap}`} className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${cap === "vision" || cap === "audio" ? "bg-ok-bg text-ok" : "bg-subtle border border-hairline text-ink"}`}>
+                {GGUF_BADGE_LABELS[cap]}
+              </span>
+            ))}
+            {model.hasVisionMmproj && !ggufBadges.includes("vision") && <span className="rounded-full bg-ok-bg px-2 py-0.5 text-[11px] font-medium text-ok">Vision</span>}
             {model.capabilities.map((cap) => <span key={cap} className="rounded-full bg-hover px-2 py-0.5 text-[11px] font-medium text-sec">{cap}</span>)}
           </div>
         </div>
@@ -472,6 +562,9 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
             <StatusPill tone="green" icon={<Cpu aria-hidden="true" className="h-3 w-3" />}>{catalog?.gpuBackend ?? "Detecting GPU…"}</StatusPill>
             {catalog?.memoryGb != null && <StatusPill tone="neutral" icon={<MemoryStick aria-hidden="true" className="h-3 w-3" />}>{catalog.memoryGb} GB RAM</StatusPill>}
             <StatusPill tone={catalog?.llamaServerAvailable ? "green" : "amber"}>{catalog?.llamaServerAvailable ? "Engine ready" : "Engine unavailable"}</StatusPill>
+            <button type="button" disabled={!canCheckUpdates || checkingUpdates} title={canCheckUpdates ? "Check Hugging Face blob SHA-256 for updates" : "Blocked in LocalOnly / zkAPI-only security profile"} onClick={() => void handleCheckUpdates()} className="cloak-btn-secondary inline-flex items-center gap-1">
+              <RefreshCw aria-hidden="true" className={`h-3 w-3 ${checkingUpdates ? "animate-spin" : ""}`} />{checkingUpdates ? "Checking…" : "Check Updates"}
+            </button>
           </>
         )}
       >
@@ -532,18 +625,76 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
         {unfilteredModel?.unfiltered && renderUnfiltered(unfilteredModel, unfilteredModel.unfiltered)}
         {catalogError && <p role="alert" className="text-[12.5px] text-err">{catalogError}</p>}
 
+        {!canCheckUpdates && <p className="text-[11.5px] text-muted">Model update checks are disabled under {state.securityProfile === "localOnly" ? "LocalOnly" : "zkAPI only"} profile.</p>}
+        {updateMsg && <p className="text-[12px] text-sec">{updateMsg}</p>}
         {catalogLoading ? (
           <div className="space-y-2.5" aria-busy="true">
             {[1, 2, 3].map((k) => <div key={k} className="cloak-subtle h-[88px]" />)}
           </div>
         ) : (
           <>
-            <div className="space-y-2.5">{primaryModels.map(renderModelCard)}</div>
+            {pinnedModels.length > 0 && (
+              <div className="space-y-2.5">
+                <p className="text-[11.5px] font-semibold uppercase tracking-[0.05em] text-muted">Pinned Favorites</p>
+                {pinnedModels.map(renderModelCard)}
+                <hr className="border-hairline" />
+              </div>
+            )}
+            {hardwarePicks.length > 0 && (
+              <div className="space-y-2.5">
+                <p className="text-[11.5px] font-semibold uppercase tracking-[0.05em] text-muted">Recommended for This PC ({hardwarePicks.length})</p>
+                {hardwarePicks.map(renderModelCard)}
+              </div>
+            )}
+            {primaryModels.length > 0 && <div className="space-y-2.5">{primaryModels.map(renderModelCard)}</div>}
             {specialistModels.length > 0 && (
               <Disclosure title="More models" subtitle={`${specialistModels.length} models`} open={showMoreModels} onToggle={() => setShowMoreModels((v) => !v)}>
                 <div className="space-y-2.5">{specialistModels.map(renderModelCard)}</div>
               </Disclosure>
             )}
+            <Disclosure title="Advanced · Overrides & Encrypted KV Cache" subtitle={userOverrides?.diagnostics.length ? `${userOverrides.diagnostics.length} diagnostic` : "models.user.toml · XChaCha20 KV"} open={showAdvanced} onToggle={() => setShowAdvanced((v) => !v)}>
+              <div className="space-y-3.5">
+                <SubtlePanel className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-[13px] font-medium">Custom Model Overrides (<code className="font-mono-cloak">models.user.toml</code>)</p>
+                      <p className="text-[11.5px] text-sec">Register local GGUFs (e.g. RedCat/ARTEX), draft models, context overrides, and MoE offload ratios.</p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button type="button" onClick={() => void refreshCatalogAndRuntime()} className="cloak-btn-secondary">Reload</button>
+                      <button type="button" onClick={() => void handleOpenOverrides()} className="cloak-btn-primary inline-flex items-center gap-1.5">
+                        <FileCode2 aria-hidden="true" className="h-3.5 w-3.5" />Edit models.user.toml
+                      </button>
+                    </div>
+                  </div>
+                  {userOverrides?.path && <p className="font-mono-cloak truncate text-[11px] text-muted">{userOverrides.path} · {plural(userOverrides.overrides.length, "override", "overrides")}</p>}
+                  {(userOverrides?.diagnostics.length ?? 0) > 0 && (
+                    <AlertBanner tone={userOverrides!.diagnostics.some((d) => d.severity === "error") ? "err" : "warn"} title="models.user.toml diagnostics" icon={<ShieldAlert aria-hidden="true" className="h-4 w-4" />}>
+                      <ul className="space-y-0.5 font-mono-cloak text-[11px]">
+                        {userOverrides!.diagnostics.map((d, i) => <li key={`${d.line}-${d.key}-${i}`}>L{d.line} [{d.severity}] {d.key}: {d.message}</li>)}
+                      </ul>
+                    </AlertBanner>
+                  )}
+                </SubtlePanel>
+
+                {kvCache && (
+                  <SubtlePanel className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-[13px] font-medium">Encrypted KV Prefix Cache (XChaCha20-Poly1305)</p>
+                        <p className="text-[11.5px] tabular-nums text-sec">
+                          Mode: <strong>{kvCache.mode === "sealed" ? "OS-sealed persistent" : "Ephemeral session key"}</strong> · {plural(kvCache.entryCount, "prefix", "prefixes")} · {formatFileSize(kvCache.usedBytes)} / {formatFileSize(kvCache.maxBytes)}
+                        </p>
+                      </div>
+                      <button type="button" disabled={kvBusy} onClick={() => void handleShredKv()} className="cloak-btn-secondary inline-flex items-center gap-1">
+                        <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />{kvBusy ? "Shredding…" : "Shred Now"}
+                      </button>
+                    </div>
+                    <ToggleRow title="Persist encrypted KV cache across restarts" description="Default is ephemeral (wiped on quit, chat delete, or Emergency Local Lock). Turning this on seals the cache key in your OS vault." checked={kvCache.mode === "sealed"} disabled={kvBusy} onChange={(on) => void handleToggleKvPersist(on)} bordered />
+                  </SubtlePanel>
+                )}
+              </div>
+            </Disclosure>
             <Disclosure title="Candidates" subtitle={`${MODEL_CANDIDATES.length} models`} open={showCandidates} onToggle={() => setShowCandidates((v) => !v)}>
               <ul className="space-y-3">
                 {MODEL_CANDIDATES.map((m) => {

@@ -21,7 +21,7 @@ use cloak_core::{
     VaultEnvelope, VenicePays, WalletKind, WalletRecoveryVault, configure_child_death_signal,
     format_micro_usd, is_valid_evm_address, write_owner_only_atomically,
 };
-use cloak_door::locate_handoff_sidecar;
+use cloak_door::{LocalLoopbackClient, MeshPeerConfig, locate_handoff_sidecar};
 use rand::RngCore;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -55,13 +55,19 @@ camel_struct!(pub struct PhoneRemoteApprovalDto {
 camel_struct!(pub struct PhoneTransferDto {
     pub id: String, pub thread_id: String, pub title: String, pub message_count: usize, pub preview: String,
 });
+camel_struct!(pub struct PhonePairedDeviceDto {
+    pub name: String, pub id: String, pub device_kind: String,
+    pub capabilities: Vec<String>, #[serde(default)] pub has_public_key: bool,
+});
 camel_struct!(pub struct PhoneCompanionStatusDto {
     pub available: bool, pub device_name: String, pub detected_lan_origin: Option<String>,
     pub saved_tailscale_origin: Option<String>, pub fingerprint: String,
     pub paired_device_name: Option<String>, pub pending_device_name: Option<String>,
     pub request_id: Option<String>, pub inviting: bool, pub has_guardian_bundle: bool,
     pub outbox_count: usize, pub inbox: Vec<PhoneTransferDto>,
-    pub approvals: Vec<PhoneRemoteApprovalDto>, pub problem: Option<String>,
+    pub approvals: Vec<PhoneRemoteApprovalDto>,
+    #[serde(default)] pub devices: Vec<PhonePairedDeviceDto>,
+    pub problem: Option<String>,
 });
 camel_struct!(pub struct PhonePairingInviteDto {
     pub url: String, pub invite: String, pub lan_origin: Option<String>,
@@ -74,9 +80,11 @@ camel_struct!(@de struct GoTransfer { id: String, #[serde(rename = "threadID")] 
 camel_struct!(@de #[derive(Default)] struct GoStatus {
     #[serde(default)] name: Option<String>, #[serde(default)] pending: Option<String>,
     #[serde(rename = "requestID", default)] request_id: Option<String>,
+    #[serde(default)] devices: Vec<PhonePairedDeviceDto>,
     #[serde(default)] inbox: Vec<GoTransfer>, #[serde(default)] outbox: usize,
     #[serde(default)] inviting: bool, #[serde(default)] approvals: Vec<PhoneRemoteApprovalDto>,
     #[serde(default)] has_guardian_bundle: bool,
+    #[serde(default)] tailscale_origin: Option<String>,
 });
 camel_struct!(@de struct GoChatHistoryMessage { role: String, text: String });
 camel_struct!(@de struct GoChatTurnRequest {
@@ -93,6 +101,8 @@ camel_struct!(@de struct GoCompanionRequest {
     #[serde(default)] control_apps: Option<GoControlAppsRequest>,
     #[serde(default)] control_earn: Option<GoControlEarnRequest>,
     #[serde(default)] control_security_profile: Option<GoControlSecurityProfileRequest>,
+    #[serde(default)] raw_payload: Option<Value>,
+    #[serde(default)] yield_darkbloom: bool,
 });
 camel_struct!(@de struct GoCompanionDelivery { request: Option<GoCompanionRequest> });
 camel_struct!(@de struct GoScreenRequest { ticket: String, operation: String });
@@ -141,6 +151,13 @@ impl PhoneCompanionRuntime {
     pub fn app_handle(&self) -> Option<&AppHandle> { self.app_handle.get() }
     pub fn has_persisted_pairing(&self) -> bool { self.data_dir.join(STORE_FILE).is_file() }
     pub fn shutdown(&self) { if let Ok(mut slot) = self.helper.lock() { *slot = None; } }
+    pub fn lock_mesh_on_emergency(&self) {
+        if let Ok(mut slot) = self.helper.lock()
+            && let Some(proc) = slot.as_mut()
+        {
+            let _ = proc.exchange(&json!({ "command": "mesh-lock" }));
+        }
+    }
 
     fn saved_tailscale_origin(&self) -> Option<String> {
         let raw = fs::read_to_string(self.data_dir.join(TAILSCALE_ORIGIN_FILE)).ok()?;
@@ -274,7 +291,8 @@ impl PhoneCompanionRuntime {
         PhoneCompanionStatusDto {
             available, device_name, detected_lan_origin, saved_tailscale_origin, fingerprint,
             paired_device_name: None, pending_device_name: None, request_id: None, inviting: false,
-            has_guardian_bundle: false, outbox_count: 0, inbox: Vec::new(), approvals: Vec::new(), problem,
+            has_guardian_bundle: false, outbox_count: 0, inbox: Vec::new(), approvals: Vec::new(),
+            devices: Vec::new(), problem,
         }
     }
 
@@ -310,10 +328,11 @@ impl PhoneCompanionRuntime {
                     let _ = self.run_cmd(json!({ "command": "wallets-summary-set", "walletSummary": summary })).await;
                 }
                 PhoneCompanionStatusDto {
-                    available: true, device_name, detected_lan_origin: lan, saved_tailscale_origin: ts,
+                    available: true, device_name, detected_lan_origin: lan,
+                    saved_tailscale_origin: parsed.tailscale_origin.or(ts),
                     fingerprint: fp, paired_device_name: parsed.name, pending_device_name: parsed.pending,
                     request_id: parsed.request_id, inviting: parsed.inviting, has_guardian_bundle: parsed.has_guardian_bundle,
-                    outbox_count: parsed.outbox, approvals: parsed.approvals, problem: None,
+                    outbox_count: parsed.outbox, approvals: parsed.approvals, devices: parsed.devices, problem: None,
                     inbox: parsed.inbox.into_iter().map(|t| PhoneTransferDto {
                         id: t.id, thread_id: t.thread_id, title: t.title, message_count: t.messages.len(),
                         preview: t.messages.last().map(|m| m.text.chars().take(160).collect()).unwrap_or_default(),
@@ -331,10 +350,23 @@ async fn handle_companion_callback(runtime: &Arc<CloakRuntime>, req: &GoCompanio
             Ok(s) => serde_json::to_vec(&s).map(|b| (200, Some(b))).unwrap_or((500, None)),
             Err(_) => (503, None),
         },
-        "chat-turn" => match req.chat_turn.as_ref() {
-            Some(turn) => handle_remote_local_chat_turn(runtime, turn).await,
+        "chat-turn" | "chat-stream" => match req.chat_turn.as_ref() {
+            Some(turn) => {
+                note_darkbloom_yield_for_mesh_turn(&req.operation, req.yield_darkbloom);
+                handle_remote_local_chat_turn(runtime, turn).await
+            }
             None => (400, None),
         },
+        "mesh-models" => handle_mesh_models(runtime),
+        "mesh-embeddings" => {
+            note_darkbloom_yield_for_mesh_turn("embeddings", req.yield_darkbloom);
+            handle_mesh_embeddings(runtime, req.raw_payload.as_ref()).await
+        }
+        "mesh-decisions" | "mesh-systemone" => {
+            let op = req.operation.strip_prefix("mesh-").unwrap_or("decisions");
+            note_darkbloom_yield_for_mesh_turn(op, req.yield_darkbloom);
+            handle_mesh_door_bridge(runtime, op, req.raw_payload.as_ref()).await
+        }
         "control-status" => serde_json::to_vec(&build_control_status_json(runtime)).map(|b| (200, Some(b))).unwrap_or((500, None)),
         "control-apps" => match req.control_apps.as_ref() {
             Some(body) => {
@@ -375,6 +407,8 @@ async fn handle_companion_callback(runtime: &Arc<CloakRuntime>, req: &GoCompanio
                     let rt = Arc::clone(runtime);
                     let _ = tokio::task::spawn_blocking(move || { let _ = rt.stop_tor_daemon_internal(); let _ = rt.stop_zkapi_vm_internal(); }).await;
                     runtime.invalidate_sender_client().await;
+                    let _ = runtime.shred_kv_cache_internal();
+                    runtime.phone_companion.lock_mesh_on_emergency();
                     runtime.door_nudge.notify_one();
                 }
                 serde_json::to_vec(&build_control_status_json(runtime)).map(|b| (200, Some(b))).unwrap_or((500, None))
@@ -427,6 +461,68 @@ fn build_control_status_json(runtime: &Arc<CloakRuntime>) -> Value {
         },
         "updatedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
     })
+}
+
+pub fn note_darkbloom_yield_for_mesh_turn(operation: &str, requested: bool) -> bool {
+    if requested {
+        session_log::note("mesh", format!("Darkbloom idle-earn yield hook invoked for mesh {operation}"));
+    }
+    false
+}
+
+fn handle_mesh_models(runtime: &Arc<CloakRuntime>) -> (u16, Option<Vec<u8>>) {
+    let Ok(enhanced) = runtime.local_models_enhanced_internal() else { return (503, None); };
+    let loaded_id = runtime.managed_llama.status().model_id;
+    let models: Vec<Value> = enhanced.catalog.models.into_iter().filter(|m| m.installed).map(|m| {
+        let mut caps = m.gguf_capabilities.clone();
+        if m.has_vision_mmproj && !caps.iter().any(|c| c == "vision") { caps.push("vision".into()); }
+        if caps.is_empty() { caps.push("chat".into()); }
+        json!({
+            "id": m.id, "name": sanitize_model_label(&m.name), "family": m.role,
+            "sizeBytes": m.total_bytes, "loaded": loaded_id.as_deref() == Some(m.id.as_str()),
+            "pinned": m.pinned, "capabilities": caps, "quant": m.quant,
+        })
+    }).collect();
+    let payload = json!({ "models": models });
+    match serde_json::to_vec(&payload) {
+        Ok(b) if !contains_forbidden_leak(&String::from_utf8_lossy(&b)) => (200, Some(b)),
+        _ => (500, None),
+    }
+}
+
+async fn handle_mesh_embeddings(runtime: &Arc<CloakRuntime>, payload: Option<&Value>) -> (u16, Option<Vec<u8>>) {
+    let Some(body) = payload.and_then(|v| serde_json::to_vec(v).ok()) else { return (400, None); };
+    let base = runtime.managed_llama.status().base_url
+        .or_else(|| runtime.door_state.config().local_server_url.clone());
+    let Some(url) = base else {
+        return (503, serde_json::to_vec(&json!({ "error": "No local model server is running for embeddings." })).ok());
+    };
+    let Ok(client) = LocalLoopbackClient::new(url) else { return (503, None); };
+    match client.embeddings(&body).await {
+        Ok(raw) if !contains_forbidden_leak(&String::from_utf8_lossy(&raw)) => (200, Some(raw)),
+        Ok(_) => (500, serde_json::to_vec(&json!({ "error": "Embeddings response blocked by leak guard." })).ok()),
+        Err(e) => (503, serde_json::to_vec(&json!({ "error": sanitize_model_label(&e.to_string()) })).ok()),
+    }
+}
+
+async fn handle_mesh_door_bridge(runtime: &Arc<CloakRuntime>, op: &str, payload: Option<&Value>) -> (u16, Option<Vec<u8>>) {
+    let Some(body) = payload.and_then(|v| serde_json::to_vec(v).ok()) else { return (400, None); };
+    let crate::contract::DoorStateDto::Open { port } = runtime.door() else {
+        return (503, serde_json::to_vec(&json!({ "error": "Cloak Door is not listening locally." })).ok());
+    };
+    let Ok(http) = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30)).build() else { return (500, None); };
+    let url = format!("http://127.0.0.1:{port}/v1/{op}");
+    match http.post(&url).header("Content-Type", "application/json").body(body).send().await {
+        Ok(resp) => {
+            let code = resp.status().as_u16();
+            match resp.bytes().await {
+                Ok(b) if !contains_forbidden_leak(&String::from_utf8_lossy(&b)) => (code, Some(b.to_vec())),
+                _ => (500, serde_json::to_vec(&json!({ "error": "Response blocked by leak guard." })).ok()),
+            }
+        }
+        Err(_) => (503, serde_json::to_vec(&json!({ "error": "Local decision engine unreachable." })).ok()),
+    }
 }
 
 async fn handle_remote_local_chat_turn(runtime: &Arc<CloakRuntime>, turn: &GoChatTurnRequest) -> (u16, Option<Vec<u8>>) {
@@ -707,6 +803,13 @@ tauri_rt_cmd!(pub cancel_phone_approval(approval_id: String) -> PhoneCompanionSt
 });
 tauri_rt_cmd!(pub ack_phone_transfer(transfer_id: String) -> PhoneCompanionStatusDto, |rt| {
     rt.phone_companion.run_cmd_and_status(rt, json!({ "command": "ack", "id": transfer_id }), true, false).await
+});
+tauri_rt_cmd!(pub list_mesh_peers() -> Vec<MeshPeerConfig>, |rt| Ok(rt.mesh_peers.list()));
+tauri_rt_cmd!(pub pair_mesh_peer(peer: MeshPeerConfig) -> MeshPeerConfig, |rt| {
+    rt.mesh_peers.pair(peer).map_err(|e| AppError::InvalidInput(e.to_string()))
+});
+tauri_rt_cmd!(pub unpair_mesh_peer(peer_id: String) -> bool, |rt| {
+    rt.mesh_peers.unpair(peer_id.trim()).map_err(|e| AppError::InvalidInput(e.to_string()))
 });
 
 #[cfg(test)]

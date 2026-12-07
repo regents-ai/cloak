@@ -706,6 +706,10 @@ camel_struct!(@f pub struct GgufModelStatusDto {
     pub has_vision_mmproj: bool, pub recommended: bool, pub installed: bool,
     pub downloaded_bytes: u64, pub total_bytes: u64, pub local_path: Option<String>,
     pub sha256_prefix: Option<String>, pub unfiltered: Option<UnfilteredAdapterDto>,
+    #[serde(default)] pub gguf_capabilities: Vec<String>,
+    #[serde(default)] pub pinned: bool,
+    #[serde(default)] pub hardware_recommended: bool,
+    #[serde(default)] pub is_user_override: bool,
 });
 
 camel_struct!(@f pub struct UnfilteredAdapterDto {
@@ -787,6 +791,7 @@ impl From<&InstalledModelStatus> for GgufModelStatusDto {
             total_bytes: spec.total_bytes,
             local_path: status.weights_path.as_ref().map(|p| p.to_string_lossy().into_owned()),
             sha256_prefix, unfiltered: status.unfiltered.as_ref().map(UnfilteredAdapterDto::from),
+            gguf_capabilities: Vec::new(), pinned: false, hardware_recommended: false, is_user_override: false,
         }
     }
 }
@@ -795,6 +800,20 @@ camel_struct!(@f pub struct GgufCatalogSnapshotDto {
     pub gpu_backend: String, pub models_dir: String, pub llama_server_available: bool,
     pub llama_server_path: Option<String>, pub memory_gb: Option<u64>,
     #[serde(default)] pub active_downloads: Vec<String>, pub models: Vec<GgufModelStatusDto>,
+});
+
+camel_struct!(@f pub struct LocalModelsEnhancedDto {
+    pub catalog: GgufCatalogSnapshotDto,
+    pub recommended_model_ids: Vec<String>,
+    pub pinned_model_ids: Vec<String>,
+    pub user_overrides: cloak_core::UserModelOverridesReport,
+    pub kv_cache: cloak_core::EncryptedKvCacheStatus,
+    pub memory_governor: cloak_core::MemoryGovernorSnapshot,
+});
+
+camel_struct!(pub struct ShredKvCacheOutcomeDto {
+    pub shredded_count: usize,
+    pub status: cloak_core::EncryptedKvCacheStatus,
 });
 
 camel_struct!(@f pub struct ModelDownloadProgressEvent {

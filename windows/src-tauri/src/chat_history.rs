@@ -234,6 +234,7 @@ pub async fn delete_chat(
     }
     delete(&db, &id).map_err(|e| e.to_string())?;
     runtime.trust_state.remove_receipts_by_str(&ids);
+    let _ = runtime.shred_kv_cache_internal();
     Ok(())
 }
 
@@ -257,6 +258,7 @@ pub async fn set_chat_saving(
     set_saving(&mut db, saving).map_err(|e| e.to_string())?;
     if !saving {
         runtime.trust_state.remove_receipts_by_str(&saved_ids);
+        let _ = runtime.shred_kv_cache_internal();
     }
     Ok(())
 }

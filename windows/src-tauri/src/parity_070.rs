@@ -353,7 +353,7 @@ impl ContextBackend for TauriContextBackend {
     fn read_projects(&self) -> Vec<ProjectProfile> { self.door_state.config().project_profiles }
     fn search_library(&self, query: &str, limit: usize) -> Vec<ContextSearchHit> {
         let Ok(idx) = self.rag_index.lock() else { return Vec::new(); };
-        idx.search(query, limit.clamp(1, 20)).unwrap_or_default().into_iter()
+        idx.hybrid_search(None, query, None, limit.clamp(1, 20)).unwrap_or_default().into_iter()
             .map(|h| ContextSearchHit { path: h.relative_path, title: h.title.unwrap_or(h.citation), snippet: h.snippet })
             .collect()
     }

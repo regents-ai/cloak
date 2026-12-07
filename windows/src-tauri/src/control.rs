@@ -237,6 +237,8 @@ impl Control {
         let _ = run_vm(&self.app, &self.runtime, false).await;
         let _ = run_tor(&self.app, &self.runtime, false).await;
         self.runtime.invalidate_sender_client().await;
+        let _ = self.runtime.shred_kv_cache_internal();
+        self.runtime.phone_companion.lock_mesh_on_emergency();
         if let Some(w) = self.app.try_state::<Arc<crate::shielded_wallet::ShieldedWalletManager>>() {
             w.stop_session().await;
         }

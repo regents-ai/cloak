@@ -207,10 +207,21 @@ impl CloakRuntime {
             file: pin.dir(&models_dir).join("chat_template.jinja"),
             kwargs: pin.chat_template_kwargs,
         });
-        // Single-active-model mutual exclusion: stop any resident Local Chat llama-server
-        // before spawning the rewriter worker so two multi-GB GGUFs never overlap in VRAM/RAM.
-        let _ = self.managed_llama.stop();
-        self.memory_governor.clear_heavy(Some(cloak_core::HeavyModelKind::LocalChat));
+        // Respect MemoryGovernor multi-model budget: evict Local Chat llama-server only when
+        // combined residency exceeds the machine's RAM budget (high-RAM PCs keep both resident).
+        let est_bytes = pin.total_bytes.max(1_073_741_824);
+        let plan = self.memory_governor.acquire_heavy(
+            cloak_core::HeavyModelKind::Rewriter,
+            &pin.name,
+            est_bytes,
+            Instant::now(),
+        );
+        let evict_local = plan.evict_previous == Some(cloak_core::HeavyModelKind::LocalChat)
+            || plan.evict_models.iter().any(|(k, _)| *k == cloak_core::HeavyModelKind::LocalChat);
+        if evict_local {
+            let _ = self.managed_llama.stop();
+            self.memory_governor.clear_heavy(Some(cloak_core::HeavyModelKind::LocalChat));
+        }
         let status = self
             .rewording
             .worker
@@ -221,6 +232,11 @@ impl CloakRuntime {
                 cannot_start(e);
             })
             .ok()?;
+        self.memory_governor.release_heavy_model(
+            cloak_core::HeavyModelKind::Rewriter,
+            &pin.name,
+            Instant::now(),
+        );
         session_log::note("reword", format!("started the rewording model, {}", status.summary));
         status.base_url
     }

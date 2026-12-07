@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { KeyRound, QrCode, RefreshCw, ShieldCheck, Smartphone, Trash2, Unlink, Wifi } from "lucide-react";
+import { KeyRound, Plus, QrCode, RefreshCw, Server, ShieldCheck, Smartphone, Trash2, Unlink, Wifi } from "lucide-react";
 import { Modal, StatusPill } from "./Controls";
 import { AlertBanner, CopyButton, FormRow, QrCodeSvg, SubtlePanel } from "./primitives";
 import { cloakIpc } from "../lib/ipc";
-import type { PhoneCompanionStatusDto, PhonePairingInviteDto } from "../types/cloak";
+import type { MeshPeerConfigDto, PhoneCompanionStatusDto, PhonePairingInviteDto } from "../types/cloak";
 import { type CloakPlatform, deviceNoun } from "../lib/platform";
 
 interface PhoneCompanionCardProps { platform: CloakPlatform; onAnnounce: (msg: string) => void }
@@ -29,10 +29,16 @@ export function PhoneCompanionCard({ platform, onAnnounce }: PhoneCompanionCardP
   const [guardianConfirm, setGuardianConfirm] = useState("");
   const [guardianError, setGuardianError] = useState<string | null>(null);
   const [guardianBusy, setGuardianBusy] = useState(false);
+  const [meshPeers, setMeshPeers] = useState<MeshPeerConfigDto[]>([]);
+  const [meshModalOpen, setMeshModalOpen] = useState(false);
+  const [meshBusy, setMeshBusy] = useState(false);
+  const [meshError, setMeshError] = useState<string | null>(null);
+  const [meshForm, setMeshForm] = useState({ id: "", name: "", baseUrl: "", spkiSha256Pin: "", ed25519PubkeyHex: "", tailscaleHost: "" });
   const [nowMs, setNowMs] = useState(() => Date.now());
   const mountedRef = useRef(true);
   const busyRef = useRef(false);
   const guardianBusyRef = useRef(false);
+  const meshBusyRef = useRef(false);
   const pollingRef = useRef(false);
 
   useEffect(() => {
@@ -50,15 +56,23 @@ export function PhoneCompanionCard({ platform, onAnnounce }: PhoneCompanionCardP
     } catch { /* keep last known local status */ }
   }, []);
 
+  const loadMeshPeers = useCallback(async () => {
+    try {
+      const next = await cloakIpc.listMeshPeers();
+      if (mountedRef.current) setMeshPeers(next);
+    } catch { /* keep last known peers */ }
+  }, []);
+
   useEffect(() => {
     void loadStatus(false);
+    void loadMeshPeers();
     let active = true;
     let unlisten: (() => void) | undefined;
-    void cloakIpc.onPhoneCompanionUpdated(() => { if (active) void loadStatus(false); }).then((fn) => {
+    void cloakIpc.onPhoneCompanionUpdated(() => { if (active) { void loadStatus(false); void loadMeshPeers(); } }).then((fn) => {
       if (active) unlisten = fn; else fn();
     });
     return () => { active = false; unlisten?.(); };
-  }, [loadStatus]);
+  }, [loadStatus, loadMeshPeers]);
 
   const pairedName = status?.pairedDeviceName ?? null;
   const inviteExpired = invite ? formatCountdown(invite.expiresAt, nowMs).expired : false;
@@ -146,6 +160,44 @@ export function PhoneCompanionCard({ platform, onAnnounce }: PhoneCompanionCardP
     } finally {
       guardianBusyRef.current = false;
       if (mountedRef.current) setGuardianBusy(false);
+    }
+  };
+
+  const handlePairMeshPeer = async () => {
+    if (meshBusyRef.current) return;
+    meshBusyRef.current = true; setMeshBusy(true); setMeshError(null);
+    try {
+      const peer = await cloakIpc.pairMeshPeer({
+        id: meshForm.id.trim(), name: meshForm.name.trim(), baseUrl: meshForm.baseUrl.trim(),
+        spkiSha256Pin: meshForm.spkiSha256Pin.trim(), ed25519PubkeyHex: meshForm.ed25519PubkeyHex.trim(),
+        tailscaleHost: meshForm.tailscaleHost.trim() || null, enabled: true,
+      });
+      if (!mountedRef.current) return;
+      setMeshModalOpen(false);
+      setMeshForm({ id: "", name: "", baseUrl: "", spkiSha256Pin: "", ed25519PubkeyHex: "", tailscaleHost: "" });
+      await loadMeshPeers();
+      onAnnounce(`Paired Cloak Mesh peer ${peer.name}.`);
+    } catch (err) {
+      if (mountedRef.current) setMeshError(err instanceof Error ? err.message : String(err));
+    } finally {
+      meshBusyRef.current = false;
+      if (mountedRef.current) setMeshBusy(false);
+    }
+  };
+
+  const handleUnpairMeshPeer = async (peer: MeshPeerConfigDto) => {
+    if (meshBusyRef.current) return;
+    meshBusyRef.current = true; setMeshBusy(true); setError(null);
+    try {
+      await cloakIpc.unpairMeshPeer(peer.id);
+      if (!mountedRef.current) return;
+      await loadMeshPeers();
+      onAnnounce(`Unpaired Cloak Mesh peer ${peer.name}.`);
+    } catch (err) {
+      if (mountedRef.current) setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      meshBusyRef.current = false;
+      if (mountedRef.current) setMeshBusy(false);
     }
   };
 
@@ -295,8 +347,70 @@ export function PhoneCompanionCard({ platform, onAnnounce }: PhoneCompanionCardP
           </div>
         )}
 
+        <div className="space-y-2.5 border-t border-hairline pt-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-[13px] font-semibold">Cloak Mesh · Desktop &amp; GPU Rigs</p>
+              <p className="text-[11.5px] text-sec">Pair a remote Cloak Desktop or headless GPU host over pinned TLS 1.3 + Ed25519 Tailscale while keeping Privacy Shield local.</p>
+            </div>
+            <button type="button" className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1" disabled={meshBusy} onClick={() => { setMeshError(null); setMeshModalOpen(true); }}>
+              <Plus aria-hidden="true" className="h-3.5 w-3.5" />Pair GPU Rig…
+            </button>
+          </div>
+          {meshPeers.length === 0 ? (
+            <p className="text-[12px] text-muted">No desktop mesh peers paired yet.</p>
+          ) : (
+            <ul className="space-y-1.5">
+              {meshPeers.map((peer) => (
+                <li key={peer.id} className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-hairline bg-subtle px-3 py-2 text-[12px]">
+                  <div className="min-w-0">
+                    <p className="flex items-center gap-1.5 font-medium truncate">
+                      <Server aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-sec" />
+                      <span>{peer.name}</span>
+                      <StatusPill tone={peer.enabled ? "green" : "neutral"}>{peer.enabled ? "Pinned TLS" : "Disabled"}</StatusPill>
+                    </p>
+                    <p className="font-mono-cloak truncate text-[11px] text-muted">{peer.baseUrl} · spki:{peer.spkiSha256Pin.slice(0, 12)}…</p>
+                  </div>
+                  <button type="button" className="cloak-btn-secondary shrink-0 inline-flex items-center gap-1" disabled={meshBusy} onClick={() => void handleUnpairMeshPeer(peer)}>
+                    <Unlink aria-hidden="true" className="h-3 w-3" />Unpair
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
         {(error || status?.problem) && <p role="alert" className="text-[12px] text-err">{error ?? status?.problem}</p>}
       </section>
+
+      <Modal open={meshModalOpen} title="Pair Cloak Mesh Desktop / GPU Rig" onClose={() => setMeshModalOpen(false)} maxWidth="max-w-md">
+        <div className="space-y-3">
+          <p className="text-[12px] text-sec">Requires credential-free <code className="font-mono-cloak">https://</code> with a 64-hex TLS 1.3 SPKI pin and Ed25519 public key.</p>
+          <FormRow label="Peer ID" htmlFor="mesh-peer-id">
+            <input id="mesh-peer-id" value={meshForm.id} onChange={(e) => setMeshForm((p) => ({ ...p, id: e.target.value }))} placeholder="home-gpu-4090" className="cloak-input w-full font-mono-cloak" data-autofocus />
+          </FormRow>
+          <FormRow label="Display name" htmlFor="mesh-peer-name">
+            <input id="mesh-peer-name" value={meshForm.name} onChange={(e) => setMeshForm((p) => ({ ...p, name: e.target.value }))} placeholder="Home RTX 4090" className="cloak-input w-full" />
+          </FormRow>
+          <FormRow label="HTTPS Mesh URL" htmlFor="mesh-peer-url">
+            <input id="mesh-peer-url" type="url" value={meshForm.baseUrl} onChange={(e) => setMeshForm((p) => ({ ...p, baseUrl: e.target.value }))} placeholder="https://gpu-rig.tailnet.ts.net:9443" className="cloak-input w-full font-mono-cloak" />
+          </FormRow>
+          <FormRow label="TLS SPKI SHA-256 Pin (64 hex)" htmlFor="mesh-peer-spki">
+            <input id="mesh-peer-spki" value={meshForm.spkiSha256Pin} onChange={(e) => setMeshForm((p) => ({ ...p, spkiSha256Pin: e.target.value }))} placeholder="64 lowercase hex characters" className="cloak-input w-full font-mono-cloak" />
+          </FormRow>
+          <FormRow label="Ed25519 Public Key (64 hex)" htmlFor="mesh-peer-ed25519">
+            <input id="mesh-peer-ed25519" value={meshForm.ed25519PubkeyHex} onChange={(e) => setMeshForm((p) => ({ ...p, ed25519PubkeyHex: e.target.value }))} placeholder="64 lowercase hex characters" className="cloak-input w-full font-mono-cloak" />
+          </FormRow>
+          <FormRow label="Optional Tailscale Hostname" htmlFor="mesh-peer-ts">
+            <input id="mesh-peer-ts" value={meshForm.tailscaleHost} onChange={(e) => setMeshForm((p) => ({ ...p, tailscaleHost: e.target.value }))} placeholder="gpu-rig.tailnet.ts.net" className="cloak-input w-full font-mono-cloak" />
+          </FormRow>
+          {meshError && <p role="alert" className="text-[12px] text-err">{meshError}</p>}
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button type="button" className="cloak-btn-secondary" disabled={meshBusy} onClick={() => setMeshModalOpen(false)}>Cancel</button>
+            <button type="button" className="cloak-btn-primary" disabled={meshBusy} onClick={() => void handlePairMeshPeer()}>{meshBusy ? "Pairing…" : "Pair Peer"}</button>
+          </div>
+        </div>
+      </Modal>
 
       <Modal open={pairModalOpen} title="Pair Regents Mobile (iPhone)" onClose={() => setPairModalOpen(false)} maxWidth="max-w-md">
         <div className="space-y-4">

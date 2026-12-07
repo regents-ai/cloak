@@ -4,9 +4,10 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import type * as T from "../types/cloak";
 import type { ChatLink, ChatMessage, SavedChats } from "./chatHistory";
 import type { CloudRoute } from "./models";
+import { parityIpc, pickLocalFile, triggerTextDownload } from "./parityIpc";
 import { isTauriRuntime, onEvent, onSignal, rpc } from "./rpc";
 
-export { isTauriRuntime };
+export { isTauriRuntime, pickLocalFile, triggerTextDownload };
 export type TrayScreen = "chat" | "apps" | "activity" | "library" | "voice" | "cloud" | "general" | "trust-proofs" | "tour" | "updates";
 export const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
@@ -151,6 +152,14 @@ export const cloakIpc = {
   listBridgeTransfers: (): Promise<T.BridgeTransferRecordDto[]> => rpc("list_bridge_transfers"),
   refreshBridgeTransferStatus: (requestId: string): Promise<T.BridgeTransferRecordDto> => rpc("refresh_bridge_transfer_status", { requestId }),
   listGgufCatalog: (): Promise<T.GgufCatalogSnapshotDto> => rpc("list_gguf_catalog"),
+  getLocalModelsEnhanced: (): Promise<T.LocalModelsEnhancedDto> => rpc("get_local_models_enhanced"),
+  checkLocalModelUpdates: (): Promise<T.ModelUpdateInfoDto[]> => rpc("check_local_model_updates"),
+  togglePinLocalModel: (modelId: string): Promise<string[]> => rpc("toggle_pin_local_model", { modelId }),
+  getUserModelOverrides: (): Promise<T.UserModelOverridesReportDto> => rpc("get_user_model_overrides"),
+  openUserModelOverrides: (): Promise<T.UserModelOverridesReportDto> => rpc("open_user_model_overrides"),
+  getKvCacheStatus: (): Promise<T.EncryptedKvCacheStatusDto> => rpc("get_kv_cache_status"),
+  shredKvCache: (): Promise<T.ShredKvCacheOutcomeDto> => rpc("shred_kv_cache"),
+  setKvCachePersistent: (persistent: boolean): Promise<T.EncryptedKvCacheStatusDto> => rpc("set_kv_cache_persistent", { persistent }),
   downloadGgufModel: (modelId: string): Promise<T.GgufModelStatusDto> => rpc("download_gguf_model", { modelId }),
   downloadUnfilteredAdapter: (modelId: string): Promise<T.UnfilteredAdapterDto> => rpc("download_unfiltered_adapter", { modelId }),
   pauseGgufDownload: (modelId: string): Promise<boolean> => rpc("pause_gguf_download", { modelId }),
@@ -276,5 +285,9 @@ export const cloakIpc = {
   clearPhoneGuardianVault: (): Promise<T.PhoneCompanionStatusDto> => rpc("clear_phone_guardian_vault"),
   cancelPhoneApproval: (approvalId: string): Promise<T.PhoneCompanionStatusDto> => rpc("cancel_phone_approval", { approvalId }),
   ackPhoneTransfer: (transferId: string): Promise<T.PhoneCompanionStatusDto> => rpc("ack_phone_transfer", { transferId }),
+  listMeshPeers: (): Promise<T.MeshPeerConfigDto[]> => rpc("list_mesh_peers"),
+  pairMeshPeer: (peer: T.MeshPeerConfigDto): Promise<T.MeshPeerConfigDto> => rpc("pair_mesh_peer", { peer }),
+  unpairMeshPeer: (peerId: string): Promise<boolean> => rpc("unpair_mesh_peer", { peerId }),
   onPhoneCompanionUpdated: (h: () => void): Promise<UnlistenFn> => onSignal("cloak://phone-companion-updated", h),
+  ...parityIpc,
 };
