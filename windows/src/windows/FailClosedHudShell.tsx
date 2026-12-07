@@ -1,4 +1,39 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { isTauriRuntime } from "../lib/ipc";
+import { useTauriEvent } from "../lib/hooks";
+
+/** Shared state machine for fail-closed HUD windows (single-decision latch + Tauri event wiring). */
+export function useHudPrompt<P extends { id?: string; promptId?: string }, D>({
+  initialPrompt, samplePrompt, subscribe, resolveIpc, failClosedDecision, onIncoming, onResolvedBrowserPreview,
+}: {
+  initialPrompt?: P; samplePrompt: P; subscribe: (cb: (p: P) => void) => Promise<() => void>;
+  resolveIpc: (p: P, decision: D) => Promise<void>; failClosedDecision: D;
+  onIncoming?: (p: P) => void; onResolvedBrowserPreview?: (decision: D) => void;
+}) {
+  const [prompt, setPrompt] = useState<P | null>(() => initialPrompt ?? (isTauriRuntime() ? null : samplePrompt));
+  const resolvedRef = useRef(false);
+
+  const acceptPrompt = useCallback((incoming: P) => {
+    resolvedRef.current = false;
+    setPrompt(incoming);
+    onIncoming?.(incoming);
+  }, [onIncoming]);
+
+  const decide = useCallback(async (decision: D) => {
+    if (!prompt || resolvedRef.current) return;
+    resolvedRef.current = true;
+    try {
+      await resolveIpc(prompt, decision);
+      if (isTauriRuntime()) setPrompt(null);
+      onResolvedBrowserPreview?.(decision);
+    } catch { resolvedRef.current = false; }
+  }, [prompt, resolveIpc, onResolvedBrowserPreview]);
+
+  useTauriEvent(subscribe, acceptPrompt);
+  const failClosed = useCallback(() => { void decide(failClosedDecision); }, [decide, failClosedDecision]);
+
+  return { prompt, acceptPrompt, decide, failClosed };
+}
 
 /** Shared fail-closed floating HUD frame for Tripwire & Permission prompts (Escape + timeout always fail closed). */
 export function FailClosedHudShell({

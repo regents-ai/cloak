@@ -35,14 +35,6 @@ function spendLine(state: AppStateSnapshot): string | null {
   const { enabled, dailyLimitMicroUsd } = state.spendPolicy;
   return `Today: ${formatMicroUsd(spent)}${enabled && dailyLimitMicroUsd > 0 ? ` of ${formatMicroUsd(dailyLimitMicroUsd)}` : ""}${pending > 0 ? ` · ${formatMicroUsd(pending)} pending` : ""}`;
 }
-function Tile({ icon, title, wide = false, onClick }: { icon: ReactNode; title: string; wide?: boolean; onClick: () => void }) {
-  return (
-    <button type="button" onClick={onClick}
-      className={`${CARD} flex h-9 items-center gap-2 px-2.5 text-[12.5px] font-medium cursor-pointer transition-colors duration-150 hover:bg-hover ${wide ? "col-span-2" : ""}`}>
-      <span aria-hidden="true" className="text-sec">{icon}</span><span className="truncate">{title}</span>
-    </button>
-  );
-}
 function StopBanner({ title, remedy, action }: { title: string; remedy: string; action?: ReactNode }) {
   return (
     <section className="space-y-2 rounded-[10px] border px-3 py-2.5 cloak-tone-warn">
@@ -73,23 +65,24 @@ export function TrayPanelWindow() {
   const [problem, setProblem] = useState<string | null>(null);
 
   const fail = (e: unknown) => setProblem(errText(e));
-  const refresh = useEffectEvent(() => {
-    setProblem(null);
+  const run = <T,>(p: Promise<T>, onOk?: (v: T) => void) => { setProblem(null); p.then(onOk, fail); };
+  const refresh = useEffectEvent(() => run(
     Promise.all([
       cloakIpc.getAppState(), cloakIpc.listConnectedApps(), cloakIpc.getPinnedApps(),
       cloakIpc.listRecentActivity(), cloakIpc.getPhase3RuntimeStatus(), cloakIpc.getManagedLlamaStatus(), cloakIpc.listGgufCatalog(),
-    ]).then(([snap, connected, pins, recent, p3, managed, catalog]) => {
+    ]),
+    ([snap, connected, pins, recent, p3, managed, catalog]) => {
       setState(snap); setApps(connected); setPinned(pins); setActivity(recent);
       setPhase3(p3); setLlama(managed); setModels(catalog.models);
-    }, fail);
-  });
+    },
+  ));
   const dismiss = async () => { if (isTauriRuntime()) await getCurrentWindow().hide(); };
   const onKeyDown = useEffectEvent((e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); void dismiss(); } });
 
   useTauriEvent(cloakIpc.onStateChanged, (snap) => {
     setState(snap);
     Promise.all([cloakIpc.listConnectedApps(), cloakIpc.getPinnedApps(), cloakIpc.listRecentActivity()])
-      .then(([connected, pins, recent]) => { setApps(connected); setPinned(pins); setActivity(recent); }, fail);
+      .then(([c, p, r]) => { setApps(c); setPinned(p); setActivity(r); }, fail);
   });
   useTauriEvent(cloakIpc.onTorChanged, () => { cloakIpc.getPhase3RuntimeStatus().then(setPhase3, fail); });
   useTauriEvent(cloakIpc.onModelDownloadProgress, (ev) => setDownloads((prev) => ({ ...prev, [ev.modelId]: ev })));
@@ -98,7 +91,7 @@ export function TrayPanelWindow() {
     refresh();
     let stopFocus: (() => void) | undefined, live = true;
     if (isTauriRuntime()) {
-      void getCurrentWindow().onFocusChanged(({ payload: focused }) => { if (focused) refresh(); }).then((u) => { if (live) stopFocus = u; else u(); });
+      void getCurrentWindow().onFocusChanged(({ payload: f }) => { if (f) refresh(); }).then((u) => { if (live) stopFocus = u; else u(); });
       getVersion().then(setVersion, fail);
     }
     const onKey = (e: KeyboardEvent) => onKeyDown(e);
@@ -107,7 +100,6 @@ export function TrayPanelWindow() {
   }, []);
 
   const openMain = (screen: TrayScreen) => { dismiss().then(() => cloakIpc.openMainWindow(screen)).catch(fail); };
-  const setPaused = (paused: boolean) => { setProblem(null); cloakIpc.updateSettings({ doorPaused: paused }).then(setState, fail); };
   const startAgain = async (part: StopPart) => {
     setStartingAgain(true); setProblem(null);
     try { setPhase3(part === "tor" ? await cloakIpc.startTorDaemon() : await cloakIpc.startZkapiVm()); }
@@ -116,7 +108,6 @@ export function TrayPanelWindow() {
       if (!(part === "tor" ? refreshed.torStop : refreshed.vmStop)) fail(err);
     } finally { setStartingAgain(false); }
   };
-  const fixModel = (modelId: string) => { setProblem(null); cloakIpc.downloadGgufModel(modelId).then(() => cloakIpc.getManagedLlamaStatus()).then(setLlama).catch(fail); };
   const openCloudChat = (profile: SecurityProfile) => { dismiss().then(() => cloakIpc.openNewChat(profile === "anonCloud" ? "zkapi" : "near")).catch(fail); };
   const submitDraft = (e: FormEvent) => {
     e.preventDefault();
@@ -135,6 +126,12 @@ export function TrayPanelWindow() {
   const spent = state ? spendLine(state) : null;
   const status = state ? panelStatus(state, phase3, modelStop !== null, active.length > 0) : null;
   const blockedEntry = activity.find((entry) => entry.status === "blocked");
+  const tiles: Array<{ Icon: typeof MessageSquare; title: string; screen: TrayScreen; wide?: boolean; show?: boolean }> = [
+    { Icon: MessageSquare, title: "Open Chat", screen: "chat" },
+    { Icon: Cable, title: "Connected Apps", screen: "apps" },
+    { Icon: Settings, title: "Settings", screen: "general", wide: !cloudAllowed },
+    { Icon: CreditCard, title: "Cloud & Funds", screen: "cloud", show: cloudAllowed },
+  ];
 
   return (
     <div className="mx-auto flex h-full max-h-[560px] w-full max-w-[360px] flex-col overflow-hidden rounded-[12px] bg-card border border-strong shadow-[var(--shadow-float)]">
@@ -144,15 +141,15 @@ export function TrayPanelWindow() {
           {status && <StatusPill tone={status.tone}>{status.title}</StatusPill>}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          <button type="button" onClick={() => { setProblem(null); dismiss().then(() => cloakIpc.toggleCommandWheel()).catch(fail); }}
+          <button type="button" onClick={() => run(dismiss().then(() => cloakIpc.toggleCommandWheel()))}
             aria-label="Command Wheel" title="Open Cloak Command Wheel (Alt+Shift+Space)"
             className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] border border-hairline bg-card text-sec cursor-pointer transition-colors duration-150 hover:bg-hover hover:text-ink">
             <Compass aria-hidden="true" className="h-3.5 w-3.5" />
           </button>
           {state?.doorPaused ? (
-            <button type="button" onClick={() => setPaused(false)} className="cloak-btn-primary inline-flex shrink-0 items-center gap-1.5"><Play aria-hidden="true" className="h-3 w-3" />Resume apps</button>
+            <button type="button" onClick={() => run(cloakIpc.updateSettings({ doorPaused: false }), setState)} className="cloak-btn-primary inline-flex shrink-0 items-center gap-1.5"><Play aria-hidden="true" className="h-3 w-3" />Resume apps</button>
           ) : (apps.length > 0 || activity.length > 0) && (
-            <button type="button" onClick={() => setPaused(true)} className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1.5"><Pause aria-hidden="true" className="h-3 w-3" />Pause apps</button>
+            <button type="button" onClick={() => run(cloakIpc.updateSettings({ doorPaused: true }), setState)} className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1.5"><Pause aria-hidden="true" className="h-3 w-3" />Pause apps</button>
           )}
         </div>
       </header>
@@ -181,7 +178,7 @@ export function TrayPanelWindow() {
                     </div>
                     {app.cloud.kind === "switch" ? (
                       <Switch checked={app.cloud.enabled} disabled={!app.cloud.canSwitch} label={`Private cloud for ${app.name}`}
-                        onChange={(on) => { setProblem(null); cloakIpc.setPinnedAppCloud(app.id, on, null).catch(fail); }} />
+                        onChange={(on) => run(cloakIpc.setPinnedAppCloud(app.id, on, null))} />
                     ) : (
                       <button type="button" aria-expanded={choosingFor === app.id} aria-label={`Choose a private cloud provider for ${app.name}`}
                         onClick={() => setChoosingFor(choosingFor === app.id ? null : app.id)} className="cloak-btn-secondary shrink-0">
@@ -192,7 +189,7 @@ export function TrayPanelWindow() {
                   {app.cloud.kind === "chooseProvider" && choosingFor === app.id && (
                     <div className="flex flex-wrap gap-1.5 pb-2">
                       {app.cloud.providers.map((route) => (
-                        <button key={route} type="button" onClick={() => { setChoosingFor(null); setProblem(null); cloakIpc.setPinnedAppCloud(app.id, true, route).catch(fail); }} className="cloak-btn-secondary">
+                        <button key={route} type="button" onClick={() => { setChoosingFor(null); run(cloakIpc.setPinnedAppCloud(app.id, true, route)); }} className="cloak-btn-secondary">
                           {DOOR_ROUTE_META[route].shortLabel}
                         </button>
                       ))}
@@ -213,7 +210,9 @@ export function TrayPanelWindow() {
         )}
         {modelStop && (
           <StopBanner title={modelStop.title} remedy={modelStop.remedy} action={
-            <button type="button" disabled={modelDownloading} onClick={() => fixModel(modelStop.modelId)} className="cloak-btn-secondary">{modelFixTitle(modelStop.fix, modelDownloading)}</button>
+            <button type="button" disabled={modelDownloading} onClick={() => run(cloakIpc.downloadGgufModel(modelStop.modelId).then(() => cloakIpc.getManagedLlamaStatus()), setLlama)} className="cloak-btn-secondary">
+              {modelFixTitle(modelStop.fix, modelDownloading)}
+            </button>
           } />
         )}
 
@@ -225,7 +224,7 @@ export function TrayPanelWindow() {
               <div className="flex h-7 items-center gap-2">
                 <LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-sec motion-safe:animate-spin" />
                 <p className="min-w-0 flex-1 truncate text-[12px] font-medium">{title}</p>
-                {d.phase === "downloading" && <button type="button" onClick={() => { setProblem(null); cloakIpc.cancelGgufDownload(d.modelId).catch(fail); }} className="cloak-btn-secondary shrink-0">Cancel</button>}
+                {d.phase === "downloading" && <button type="button" onClick={() => run(cloakIpc.cancelGgufDownload(d.modelId))} className="cloak-btn-secondary shrink-0">Cancel</button>}
               </div>
               <div className="flex items-center gap-2 text-[11.5px] tabular-nums text-sec">
                 <ProgressBar percent={percent} label={title} className="flex-1" />
@@ -237,10 +236,12 @@ export function TrayPanelWindow() {
 
         <div className="space-y-1.5">
           <div className="grid grid-cols-2 gap-1.5">
-            <Tile icon={<MessageSquare className="h-4 w-4" />} title="Open Chat" onClick={() => openMain("chat")} />
-            <Tile icon={<Cable className="h-4 w-4" />} title="Connected Apps" onClick={() => openMain("apps")} />
-            <Tile icon={<Settings className="h-4 w-4" />} title="Settings" wide={!cloudAllowed} onClick={() => openMain("general")} />
-            {cloudAllowed && <Tile icon={<CreditCard className="h-4 w-4" />} title="Cloud & Funds" onClick={() => openMain("cloud")} />}
+            {tiles.filter((t) => t.show !== false).map(({ Icon, title, screen, wide }) => (
+              <button key={screen} type="button" onClick={() => openMain(screen)}
+                className={`${CARD} flex h-9 items-center gap-2 px-2.5 text-[12.5px] font-medium cursor-pointer transition-colors duration-150 hover:bg-hover ${wide ? "col-span-2" : ""}`}>
+                <Icon aria-hidden="true" className="h-4 w-4 text-sec" /><span className="truncate">{title}</span>
+              </button>
+            ))}
           </div>
           {state && cloudAllowed && (
             <button type="button" onClick={() => openCloudChat(state.securityProfile)}
@@ -257,7 +258,7 @@ export function TrayPanelWindow() {
               <p className="truncate text-[12px] font-medium">{llama.modelName}</p>
               <p className="truncate text-[11px] tabular-nums text-sec">{runningModel ? `Running · ~${runningModel.workingMemoryGb.toFixed(1)} GB` : "Running"}</p>
             </div>
-            <button type="button" onClick={() => { setProblem(null); cloakIpc.stopManagedLlama().then(setLlama, fail); }} className="cloak-btn-secondary shrink-0">Stop</button>
+            <button type="button" onClick={() => run(cloakIpc.stopManagedLlama(), setLlama)} className="cloak-btn-secondary shrink-0">Stop</button>
           </section>
         )}
 

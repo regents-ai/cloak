@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Check, Clock, ShieldBan, ShieldCheck } from "lucide-react";
 import { AI_PROFILE_CATEGORIES, type AiProfileCategory, type ContextPermissionDecision, type ContextPermissionPrompt } from "../types/cloak";
 import { cloakIpc, isTauriRuntime } from "../lib/ipc";
-import { useTauriEvent } from "../lib/hooks";
-import { FailClosedHudShell } from "./FailClosedHudShell";
+import { FailClosedHudShell, useHudPrompt } from "./FailClosedHudShell";
 
 const SAMPLE_PROMPT: ContextPermissionPrompt = {
   promptId: "preview-perm-1", appId: "app-claude-code", appName: "Claude Code", scope: "read_ai_profile",
@@ -11,38 +10,25 @@ const SAMPLE_PROMPT: ContextPermissionPrompt = {
 };
 const ALL_CATEGORIES = AI_PROFILE_CATEGORIES.map((c) => c.id);
 const DENY_DECISION: ContextPermissionDecision = { allowed: false, duration: null, allowedProfileCategories: [] };
+const respondPermission = (p: ContextPermissionPrompt, d: ContextPermissionDecision) => cloakIpc.respondPermissionPrompt(p.promptId, d);
 
 export function PermissionPromptHudWindow({
   initialPrompt, onResolvedBrowserPreview,
 }: { initialPrompt?: ContextPermissionPrompt; onResolvedBrowserPreview?: (decision: ContextPermissionDecision) => void }) {
-  const [prompt, setPrompt] = useState<ContextPermissionPrompt | null>(() => initialPrompt ?? (isTauriRuntime() ? null : SAMPLE_PROMPT));
   const [selectedCategories, setSelectedCategories] = useState<AiProfileCategory[]>(ALL_CATEGORIES);
-  const resolvedRef = useRef(false);
-
-  const decide = useCallback(async (decision: ContextPermissionDecision) => {
-    if (!prompt || resolvedRef.current) return;
-    resolvedRef.current = true;
-    try {
-      await cloakIpc.respondPermissionPrompt(prompt.promptId, decision);
-      if (isTauriRuntime()) setPrompt(null);
-      onResolvedBrowserPreview?.(decision);
-    } catch { resolvedRef.current = false; }
-  }, [prompt, onResolvedBrowserPreview]);
+  const resetCategories = useCallback(() => setSelectedCategories(ALL_CATEGORIES), []);
+  const { prompt, acceptPrompt, decide, failClosed } = useHudPrompt({
+    initialPrompt, samplePrompt: SAMPLE_PROMPT, subscribe: cloakIpc.onPermissionPrompt,
+    resolveIpc: respondPermission, failClosedDecision: DENY_DECISION,
+    onIncoming: resetCategories, onResolvedBrowserPreview,
+  });
 
   useEffect(() => {
+    if (!isTauriRuntime()) return;
     let active = true;
-    if (isTauriRuntime()) {
-      void cloakIpc.getActivePermissionPrompt().then((cur) => {
-        if (active && cur) { resolvedRef.current = false; setPrompt(cur); }
-      });
-    }
+    void cloakIpc.getActivePermissionPrompt().then((cur) => { if (active && cur) acceptPrompt(cur); });
     return () => { active = false; };
-  }, []);
-
-  useTauriEvent(cloakIpc.onPermissionPrompt, (incoming) => {
-    resolvedRef.current = false; setPrompt(incoming); setSelectedCategories(ALL_CATEGORIES);
-  });
-  const failClosed = useCallback(() => { void decide(DENY_DECISION); }, [decide]);
+  }, [acceptPrompt]);
 
   if (!prompt) return null;
   const isProfileScope = prompt.scope === "read_ai_profile";
