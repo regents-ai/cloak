@@ -15,7 +15,7 @@ struct ShieldedWalletActionSheet: View {
     private enum Field { case amount, to, broadcast, action }
     private struct Problem { let field: Field; let message: String }
     private struct Token: Identifiable {
-        let id: String; let address: String?; let symbol: String; let decimals: Int; let balance: ShieldedUnits
+        let id: String; let address: String?; let symbol: String; let decimals: Int; let balance: ShieldedUnits; let pending: ShieldedUnits
         func shieldedAmount(_ u: ShieldedUnits) -> ShieldedAmount { ShieldedAmount(units: u, decimals: decimals, symbol: symbol) }
         func amount(_ u: ShieldedUnits) -> String { shieldedAmount(u).formatted }
     }
@@ -42,8 +42,8 @@ struct ShieldedWalletActionSheet: View {
     private var tokens: [Token] {
         guard let snap = wallet.snapshot else { return [] }
         return kind == .deposit
-            ? snap.publicTokens.map { Token(id: $0.token ?? "ETH", address: $0.token, symbol: $0.symbol, decimals: $0.decimals, balance: $0.amount) }
-            : snap.privateTokens.map { Token(id: $0.token, address: $0.token, symbol: $0.symbol, decimals: $0.decimals, balance: $0.available) }
+            ? snap.publicTokens.map { Token(id: $0.token ?? "ETH", address: $0.token, symbol: $0.symbol, decimals: $0.decimals, balance: $0.amount, pending: ShieldedUnits(0)) }
+            : snap.privateTokens.map { Token(id: $0.token, address: $0.token, symbol: $0.symbol, decimals: $0.decimals, balance: $0.available, pending: $0.pending) }
     }
 
     private var form: some View {
@@ -59,6 +59,10 @@ struct ShieldedWalletActionSheet: View {
                             .disabled(selected == nil)
                             .tip(selected == nil ? "Sync wallet first to load token balance." : "Fill your full available balance.")
                     }
+                    if kind != .deposit, let selected, !selected.pending.isZero {
+                        Label("Locked / POI pending: \(selected.amount(selected.pending)) (not spendable until innocence check clears).", systemImage: "clock")
+                            .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    }
                     problemText(.amount)
                     if kind != .deposit {
                         HStack {
@@ -69,10 +73,19 @@ struct ShieldedWalletActionSheet: View {
                     }
                 }
                 if let selected {
-                    let hints = ShieldedPrivacyHintEngine.evaluate(ShieldedHintContext(action: kind.phase2ActionKind, tokenSymbol: selected.symbol, amountDecimal: amount,
-                        poolSnapshot: wallet.poolSnapshot, recentActivity: wallet.activitySnapshot?.entries ?? [], spendableNotes: wallet.notesSnapshot?.spendableNotes ?? [],
-                        transport: wallet.phase2TransportPosture, nowUnix: Int64(Date().timeIntervalSince1970)))
-                    if !hints.isEmpty { Section("Privacy guidance") { ShieldedPrivacyHintsBanner(hints: hints, tokenSymbol: selected.symbol) { amount = $0 } } }
+                    let ownDeps: [Decimal] = (wallet.notesSnapshot?.notes ?? [])
+                        .filter { $0.lockReason != .spent && ($0.tokenSymbol.caseInsensitiveCompare(selected.symbol) == .orderedSame || (selected.symbol.uppercased() == "WETH" && $0.tokenSymbol.uppercased() == "ETH")) }
+                        .compactMap { ShieldedDecimalParser.parsePositiveAmount($0.amountDecimal) }
+                    let report = ShieldedPoolAdvisor.evaluate(
+                        isPrivacyPoolsV2: false, isDeposit: kind == .deposit, isPrivateTransfer: kind == .send,
+                        usesRelayerOrBroadcaster: broadcastMode != .selfEoa, isRagequit: false,
+                        tokenSymbol: selected.symbol, amountDecimal: amount,
+                        availableBalanceDecimal: selected.shieldedAmount(selected.balance).entry,
+                        poolSnapshot: wallet.poolSnapshot, ownDepositAmounts: ownDeps,
+                        viaTor: wallet.phase2TransportPosture.viaTor)
+                    Section("Privacy checks") {
+                        ShieldedPrivacyChecksCard(report: report) { amount = $0 }
+                    }
                 }
                 if kind != .deposit { broadcastSection(selected: selected) }
                 if let problem, problem.field == .action { Section { ShieldedWalletProblemText(message: problem.message) } }
@@ -253,8 +266,10 @@ struct ShieldedWalletActionSheet: View {
 
     private func show(_ error: any Error) {
         guard let msg = ShieldedWallet.message(for: error) else { return }
-        let f: Field = switch (error as? ShieldedWalletFailure)?.code { case "invalid-address": .to; case "invalid-amount", "insufficient-funds": .amount; default: .action }
-        problem = Problem(field: f, message: msg)
+        let code = (error as? ShieldedWalletFailure)?.code
+        let f: Field = switch code { case "invalid-address": .to; case "invalid-amount", "insufficient-funds": .amount; default: .action }
+        let extra = (sends > 0 && code == "network") ? " Sync and check Activity before sending again so you don’t submit twice." : ""
+        problem = Problem(field: f, message: msg + extra)
     }
 }
 

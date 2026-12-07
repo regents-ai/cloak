@@ -287,6 +287,7 @@ struct ShieldedWalletCrossLanguageParityTests {
         #expect(basePP.chainId == 8_453)
         #expect(basePP.chainName == "base")
         #expect(basePP.routes.count == 3)
+        #expect(basePP.aspLeafCount == 0)
         let baseStealth = try ShieldedStealthAddressInfo.decodeRPC(extractOkPayload(from: out3Lines[5]))
         #expect(baseStealth.stealthMetaAddressUri.hasPrefix("st:base:0x"))
 

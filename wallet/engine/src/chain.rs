@@ -47,6 +47,8 @@ sol! {
 
 const METHOD_NOT_FOUND: i64 = -32601;
 const CONFIRMATION_WAIT: Duration = Duration::from_secs(600);
+const FEE_HISTORY_BLOCKS: u64 = 5;
+const FEE_HISTORY_PERCENTILES: [f64; 3] = [10.0, 25.0, 50.0];
 
 /// Hardened HTTP RPC provider (TLS session resumption disabled, isolated Tor circuit tag).
 pub fn provider_scoped(rpc: Url, scope: &str) -> Result<DynProvider, Failure> {
@@ -373,7 +375,31 @@ pub async fn estimate_gas(provider: &DynProvider, tx: TransactionRequest) -> Res
         .map_err(|e| refusal_or_network(&e, "eth_estimateGas"))
 }
 
+/// Bounds `eth_feeHistory` reward samples per RPC so a malicious endpoint cannot
+/// outvote honest peers in the lower-quartile priority fee calculation.
+pub fn bounded_priority_fee_from_rewards(per_rpc_rewards: &[Vec<Vec<u128>>]) -> Option<u128> {
+    let mut pooled = Vec::new();
+    for rpc_rows in per_rpc_rewards {
+        for row in rpc_rows.iter().take(FEE_HISTORY_BLOCKS as usize) {
+            pooled.extend(row.iter().take(FEE_HISTORY_PERCENTILES.len()).copied());
+        }
+    }
+    if pooled.is_empty() { return None; }
+    pooled.sort_unstable();
+    Some(pooled[pooled.len() / 4])
+}
+
 pub async fn fees(provider: &DynProvider) -> Result<(u128, u128), Failure> {
+    if let Ok(hist) = provider
+        .get_fee_history(FEE_HISTORY_BLOCKS, alloy::eips::BlockNumberOrTag::Latest, &FEE_HISTORY_PERCENTILES)
+        .await
+        && let Some(&next_base) = hist.base_fee_per_gas.last()
+    {
+        let rewards = hist.reward.unwrap_or_default();
+        let tip = bounded_priority_fee_from_rewards(&[rewards]).unwrap_or(1_000_000_000);
+        let max_fee = next_base.saturating_mul(2).saturating_add(tip);
+        return Ok((max_fee.max(tip), tip));
+    }
     let e = provider.estimate_eip1559_fees().await.map_err(|_| Failure::network("eth_feeHistory"))?;
     Ok((e.max_fee_per_gas, e.max_priority_fee_per_gas))
 }
@@ -501,5 +527,12 @@ mod tests {
         assert_eq!(require_quorum_agreement(&[100u64, 200, 100], "test").unwrap(), 100);
         assert!(require_quorum_agreement(&[100u64], "test").is_err());
         assert!(require_quorum_agreement(&[100u64, 200], "test").is_err());
+    }
+
+    #[test]
+    fn oversized_fee_history_from_malicious_rpc_cannot_inflate_priority_tip() {
+        let honest = vec![vec![2_000_000_000u128; 3]; 5];
+        let flooding = vec![vec![1_000_000_000_000u128; 100]; 100];
+        assert_eq!(bounded_priority_fee_from_rewards(&[honest, flooding]), Some(2_000_000_000));
     }
 }

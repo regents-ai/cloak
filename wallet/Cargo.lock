@@ -1815,6 +1815,7 @@ dependencies = [
  "cloak-lean-interop",
  "hex",
  "hmac",
+ "http",
  "k256",
  "kohaku-railgun",
  "kohaku-railgun-poi",
@@ -1822,11 +1823,12 @@ dependencies = [
  "rand 0.10.2",
  "rmp-serde",
  "rustls",
- "rustls-platform-verifier",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
+ "webpki-root-certs",
  "zeroize",
 ]
 

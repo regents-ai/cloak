@@ -87,7 +87,10 @@ final class ShieldedWalletEngine {
     }
     func faucet() async throws -> ShieldedWalletSnapshot { try decode(ShieldedWalletSnapshot.self, from: await request("faucet")) }
 
-    func poolStats() async throws -> PoolAnonymitySnapshot { try decodeRPC(await request("poolStats"), PoolAnonymitySnapshot.decodeRPC) }
+    func poolStats(protocol proto: String? = nil) async throws -> PoolAnonymitySnapshot {
+        let f: [(key: String, value: Data)] = try proto.map { [("protocol", try ShieldedWalletJSON.value($0))] } ?? []
+        return try decodeRPC(await request("poolStats", f), PoolAnonymitySnapshot.decodeRPC)
+    }
     func notesAndUTXOs() async throws -> ShieldedNotesSnapshot { try decodeRPC(await request("notesAndUtxos"), ShieldedNotesSnapshot.decodeRPC) }
     func activityHistory() async throws -> ShieldedActivitySnapshot { try decodeRPC(await request("activityHistory"), ShieldedActivitySnapshot.decodeRPC) }
     func supportedChains() async throws -> SupportedChainsResponse { try decodeRPC(await request("supportedChains"), SupportedChainsResponse.decodeRPC) }

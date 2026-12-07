@@ -114,11 +114,14 @@ struct ShieldedPrivacyPoolsTabView: View {
     @Bindable var wallet: ShieldedWallet
     let opened: ShieldedWalletOpened
     @State private var opSheet: OpLaunch?
+    @State private var loadingPoolStats = false
 
     private struct OpLaunch: Identifiable {
         let id = UUID()
         let kind: PrivacyPoolsOperationKind
         let note: PrivacyPoolsNoteView?
+        var presetSymbol: String? = nil
+        var presetAmount: String? = nil
     }
 
     var body: some View {
@@ -147,6 +150,7 @@ struct ShieldedPrivacyPoolsTabView: View {
             } else if let pp = wallet.privacyPoolsState {
                 statusAndActionsSection(pp)
                 balancesSection(pp)
+                poolExplorerSection(pp)
                 notesSection(pp)
                 if !pp.inFlightOps.isEmpty { recoverySection(pp) }
             } else {
@@ -156,10 +160,16 @@ struct ShieldedPrivacyPoolsTabView: View {
             }
         }
         .formStyle(.grouped)
-        .task(id: wallet.network) { await wallet.refreshPrivacyPoolsState() }
+        .task(id: wallet.network) {
+            await wallet.refreshPrivacyPoolsState()
+            if wallet.privacyPoolsState?.supportedOnChain == true && wallet.privacyPoolsPoolSnapshot == nil && wallet.online {
+                loadingPoolStats = true; defer { loadingPoolStats = false }
+                await wallet.loadPrivacyPoolsStats()
+            }
+        }
         .sheet(item: $opSheet) { launch in
             if let pp = wallet.privacyPoolsState {
-                PrivacyPoolsOperationSheet(wallet: wallet, state: pp, kind: launch.kind, presetNote: launch.note)
+                PrivacyPoolsOperationSheet(wallet: wallet, state: pp, kind: launch.kind, presetNote: launch.note, presetSymbol: launch.presetSymbol, presetAmount: launch.presetAmount)
             }
         }
     }
@@ -185,7 +195,8 @@ struct ShieldedPrivacyPoolsTabView: View {
             LabeledContent("ASP Association Set") {
                 HStack(spacing: 8) {
                     if pp.syncedBlock > 0 && !pp.lastVerifiedAspRoot.isEmpty {
-                        Text("Block \(pp.syncedBlock.formatted())").monospacedDigit().foregroundStyle(.secondary)
+                        let leaves = (pp.aspLeafCount ?? 0) > 0 ? " · \(pp.aspLeafCount!.formatted()) leaves" : ""
+                        Text("Block \(pp.syncedBlock.formatted())\(leaves)").monospacedDigit().foregroundStyle(.secondary)
                     } else {
                         Text("Not synced").foregroundStyle(.secondary)
                     }
@@ -256,6 +267,28 @@ struct ShieldedPrivacyPoolsTabView: View {
         }
     }
 
+    private func poolExplorerSection(_ pp: PrivacyPoolsLiveState) -> some View {
+        let ownMap: [String: [Decimal]] = pp.notes.reduce(into: [:]) { acc, n in
+            if n.status != .spent && n.status != .ragequitExited, let d = ShieldedDecimalParser.parsePositiveAmount(n.amountDecimal) {
+                acc[n.assetSymbol.uppercased(), default: []].append(d)
+            }
+        }
+        let canDeposit = wallet.online && opened.canSend && pp.workerAvailable && pp.artifactsReady && pp.verifierCodehashVerified && !pp.lastVerifiedAspRoot.isEmpty
+        return Section {
+            ShieldedWalletPoolView(
+                snapshot: wallet.privacyPoolsPoolSnapshot ?? pp.poolStats,
+                isLoading: loadingPoolStats,
+                ownDepositAmounts: ownMap,
+                onRefresh: wallet.online ? {
+                    Task { loadingPoolStats = true; defer { loadingPoolStats = false }; await wallet.loadPrivacyPoolsStats() }
+                } : nil,
+                onSelectBucketAmount: canDeposit ? { sym, amt in
+                    opSheet = OpLaunch(kind: .deposit, note: nil, presetSymbol: sym, presetAmount: amt)
+                } : nil
+            )
+        }
+    }
+
     private func notesSection(_ pp: PrivacyPoolsLiveState) -> some View {
         Section("Notes (\(pp.notes.count))") {
             if pp.notes.isEmpty {
@@ -303,6 +336,8 @@ private struct PrivacyPoolsOperationSheet: View {
     let state: PrivacyPoolsLiveState
     let kind: PrivacyPoolsOperationKind
     let presetNote: PrivacyPoolsNoteView?
+    var presetSymbol: String? = nil
+    var presetAmount: String? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedRouteId = ""
@@ -321,7 +356,7 @@ private struct PrivacyPoolsOperationSheet: View {
     }
 
     var body: some View {
-        ActionSheetChrome(title: "Privacy Pools · \(kind.title)", width: 480) {
+        ActionSheetChrome(title: "Privacy Pools · \(kind.title)", width: 520) {
             VStack(alignment: .leading, spacing: 14) {
                 if let executed {
                     Label("Submitted via isolated Tor circuit", systemImage: "checkmark.circle.fill").foregroundStyle(.green).font(.headline)
@@ -356,7 +391,31 @@ private struct PrivacyPoolsOperationSheet: View {
                     }
                     if kind == .relayedWithdraw || kind == .privateTransfer {
                         TextField("Destination 0x address", text: $recipient, prompt: Text("0x…")).textFieldStyle(.roundedBorder)
+                        let sym = selectedRoute?.displaySymbol ?? "ETH"
+                        if let pendingAmt = state.pendingByAsset[sym], !pendingAmt.isEmpty {
+                            Label("ASP screening pending: \(pendingAmt) \(sym) (not spendable until Sync ASP clears; Ragequit remains available).", systemImage: "clock")
+                                .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
+                    let activeSym = kind == .ragequitPublicExit
+                        ? (presetNote?.assetSymbol ?? state.notes.first(where: { $0.ragequitEligible })?.assetSymbol ?? "ETH")
+                        : (selectedRoute?.displaySymbol ?? "ETH")
+                    let ownDeps: [Decimal] = state.notes
+                        .filter { $0.assetSymbol.caseInsensitiveCompare(activeSym) == .orderedSame && $0.status != .spent && $0.status != .ragequitExited }
+                        .compactMap { ShieldedDecimalParser.parsePositiveAmount($0.amountDecimal) }
+                    let availBal = kind == .deposit ? nil : state.spendableByAsset[activeSym]
+                    let report = ShieldedPoolAdvisor.evaluate(
+                        isPrivacyPoolsV2: true, isDeposit: kind == .deposit, isPrivateTransfer: kind == .privateTransfer,
+                        usesRelayerOrBroadcaster: kind != .ragequitPublicExit && kind != .deposit,
+                        isRagequit: kind == .ragequitPublicExit,
+                        tokenSymbol: activeSym,
+                        amountDecimal: kind == .ragequitPublicExit ? (presetNote?.amountDecimal ?? amountText) : amountText,
+                        availableBalanceDecimal: availBal,
+                        poolSnapshot: wallet.privacyPoolsPoolSnapshot ?? state.poolStats,
+                        ownDepositAmounts: ownDeps,
+                        viaTor: state.perTxTorIsolated || wallet.phase2TransportPosture.viaTor,
+                        aspLeafCount: state.aspLeafCount)
+                    ShieldedPrivacyChecksCard(report: report, onSelectAmount: kind == .ragequitPublicExit ? nil : { amountText = $0 })
                 }
                 if let errorMessage { ShieldedWalletProblemText(message: errorMessage) }
             }.padding(20)
@@ -386,8 +445,13 @@ private struct PrivacyPoolsOperationSheet: View {
             }
         }
         .onAppear {
-            if selectedRouteId.isEmpty { selectedRouteId = state.routes.first?.id ?? "" }
-            if let note = presetNote { amountText = note.amountDecimal }
+            if let presetSymbol, let match = state.routes.first(where: { $0.displaySymbol.caseInsensitiveCompare(presetSymbol) == .orderedSame }) {
+                selectedRouteId = match.id
+            } else if selectedRouteId.isEmpty {
+                selectedRouteId = state.routes.first?.id ?? ""
+            }
+            if let presetAmount, !presetAmount.isEmpty { amountText = presetAmount }
+            else if let note = presetNote { amountText = note.amountDecimal }
         }
     }
 

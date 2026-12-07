@@ -198,7 +198,7 @@ async fn session_ipc_ops_stealth_typed_intents_bn254_advisory_and_base_privacy_p
     let base_st: Value = serde_json::to_value(Line::Ok(&session.handle(r#"{"op":"stealthAddress"}"#, &rep).await.unwrap())).unwrap()["ok"].clone();
     assert!(base_st["stealthMetaAddressUri"].as_str().unwrap().starts_with("st:base:0x"));
     let pp: Value = serde_json::to_value(Line::Ok(&session.handle(r#"{"op":"privacyPoolsState"}"#, &rep).await.unwrap())).unwrap()["ok"].clone();
-    assert_eq!((pp["supportedOnChain"].as_bool(), pp["chainId"].as_u64(), pp["chainName"].as_str()), (Some(true), Some(8453), Some("base")));
+    assert_eq!((pp["supportedOnChain"].as_bool(), pp["chainId"].as_u64(), pp["chainName"].as_str(), pp["aspLeafCount"].as_u64()), (Some(true), Some(8453), Some("base"), Some(0)));
     assert_eq!(pp["routes"].as_array().unwrap().len(), 3);
     assert_eq!(session.handle(&json!({"op":"privacyPoolsPrepare","kind":"deposit","assetSymbol":"USDC","amountDecimal":"10"}).to_string(), &rep).await.err().unwrap().place, "pp prepare prewarm_required");
     assert_eq!(session.handle(&json!({"op":"quote","action":{"kind":"deposit","token":null,"amount":"1000000000000000"}}).to_string(), &rep).await.err().unwrap().place, "railgun no_base_pool");

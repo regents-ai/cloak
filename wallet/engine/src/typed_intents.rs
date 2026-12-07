@@ -83,11 +83,24 @@ pub struct TypedIntentDryRunV1 {
 }
 
 pub fn validate_compiled_batch(sender: Address, calls: &[AtomicBatchCall], max_eth_value_wei: U256, max_erc20_approval: Option<U256>) -> Result<(), Failure> {
+    validate_compiled_batch_with_delegate(sender, None, calls, max_eth_value_wei, max_erc20_approval)
+}
+
+pub fn validate_compiled_batch_with_delegate(
+    sender: Address,
+    active_delegate: Option<Address>,
+    calls: &[AtomicBatchCall],
+    max_eth_value_wei: U256,
+    max_erc20_approval: Option<U256>,
+) -> Result<(), Failure> {
     if calls.is_empty() { return Err(Failure::invalid_request("Execution batch cannot be empty.", "intent empty_batch")); }
     let mut total_value = U256::ZERO;
     for call in calls {
         if call.to == Address::ZERO { return Err(Failure::rejected("Refused call targeting the zero address.", "intent zero_target")); }
         if call.to == sender { return Err(Failure::rejected("Refused self-call targeting the delegated EOA address.", "intent self_call")); }
+        if active_delegate.is_some_and(|d| d != Address::ZERO && call.to == d) {
+            return Err(Failure::rejected("Refused call targeting the EOA's own EIP-7702 delegate contract.", "intent delegate_self_call"));
+        }
         if call.to == ENTRYPOINT_V07 || call.to == ENTRYPOINT_V08 { return Err(Failure::rejected("Refused direct call targeting ERC-4337 EntryPoint.", "intent entrypoint_target")); }
         total_value = total_value.checked_add(call.value).ok_or_else(|| Failure::rejected("Batch ETH value overflowed uint256.", "intent value_overflow"))?;
         if total_value > max_eth_value_wei { return Err(Failure::rejected("Batch ETH value exceeds the owner-approved spend ceiling.", "intent value_exceeds_ceiling")); }
@@ -227,6 +240,7 @@ mod tests {
         assert_eq!(validate_compiled_batch(sender, &call(target, U256::ZERO, unlim), U256::ZERO, Some(U256::from(100u64))).unwrap_err().place, "intent unlimited_approval");
         assert_eq!(validate_compiled_batch(sender, &call(target, U256::ZERO, vec![0x36, 0x59, 0xcf, 0xe6, 0]), U256::ZERO, None).unwrap_err().place, "intent forbidden_selector");
         assert_eq!(validate_compiled_batch(sender, &call(target, U256::from(500u64), vec![]), U256::from(100u64), None).unwrap_err().place, "intent value_exceeds_ceiling");
+        assert_eq!(validate_compiled_batch_with_delegate(sender, Some(target), &call(target, U256::ZERO, vec![1, 2, 3, 4]), U256::ZERO, None).unwrap_err().place, "intent delegate_self_call");
     }
 
     #[test]
