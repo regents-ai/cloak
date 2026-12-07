@@ -40,7 +40,7 @@ private enum ClientPreset: String, CaseIterable, Identifiable {
              "Starts Goose with Cloak's OpenAI address on this Mac, or set these with `goose configure`.")
         case .openAI:
             ("OpenAI Setup", "OPENAI_BASE_URL=\(door.address) OPENAI_API_KEY=\(pass)",
-             "Works with Antigravity, Grok Build, ChatGPT, Hermes, Cline, Continue, Aider, Zed ACP agents, and OpenAI SDKs.")
+             "Works with Antigravity, ChatGPT, Pi, Grok Build, Hermes, Cline, Continue, Aider, Zed ACP agents, and OpenAI SDKs.")
         }
     }
 }
@@ -56,7 +56,7 @@ struct AddApp: View {
     @State private var preset: ClientPreset = .claudeCode
     @State private var showContextMCP = false
 
-    private static let quickNames = ["Claude Code", "Antigravity", "ChatGPT", "Grok Build", "OpenCode", "Goose"]
+    private static let quickNames = ["Claude Code", "Antigravity", "ChatGPT", "Pi", "OpenCode"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {

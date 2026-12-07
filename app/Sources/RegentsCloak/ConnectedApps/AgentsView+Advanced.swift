@@ -29,7 +29,7 @@ extension AgentsView {
                                     "Uses your Connected App Bearer key and optional X-Cloak-Purpose header.",
                                 ])
                 copyableInfoRow("Context MCP URL", value: door.contextMCPURL, about: "About Context MCP Endpoint",
-                                hint: "Streamable HTTP MCP JSON-RPC 2.0 endpoint for Claude Code, Antigravity, ChatGPT, Hermes, and MCP clients.",
+                                hint: "Streamable HTTP MCP JSON-RPC 2.0 endpoint for Claude Code, Antigravity, ChatGPT, Pi, Hermes, and MCP clients.",
                                 noteTitle: "Context MCP Server", bullets: [
                                     "Exposes cloak_get_profile, cloak_search_library, cloak_get_memory, and cloak_get_projects.",
                                     "Every tool call checks active grants or asks for approval before reading personal data.",
@@ -69,7 +69,7 @@ extension AgentsView {
                                 about: "About MCP Firewall",
                                 hint: "Puts any MCP server on this Mac behind the Firewall and a read-only tool rule.",
                                 noteTitle: "MCP Firewall (cloak mcp-proxy)", bullets: [
-                                    "Sits between Claude Code, Antigravity, ChatGPT, Grok Build, Prime Agent, Goose, or Zed and any local MCP server.",
+                                    "Sits between Claude Code, Antigravity, ChatGPT, Pi, Grok Build, Prime Agent, Goose, or Zed and any local MCP server.",
                                     "Hard-blocks secrets/keys in outbound tools/call arguments (-32001) and scrubs secrets out of untrusted tool responses.",
                                     "Supports --read-only, --allow-tools, --deny-tools, --mask-entities, and owner-only redacted audit logs (mcp-audit.jsonl).",
                                     "Run `cloak mcp-proxy --print-config --read-only -- npx -y <server>` for a drop-in JSON snippet.",
