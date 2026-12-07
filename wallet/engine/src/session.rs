@@ -179,6 +179,17 @@ impl Session {
                 crate::privacy_pools_tx::routes_reply(request.chain_id)
                     .map(Reply::PrivacyPoolsRoutes)
             }
+            Op::PqFramesCapabilities => {
+                let request: crate::frames_account::PqFramesCapabilitiesRequest = parse(line)?;
+                Ok(Reply::PqFramesCapabilities(
+                    crate::frames_account::capabilities_reply(request.chain_id),
+                ))
+            }
+            Op::PqFramesPlanPreview => {
+                let request: crate::frames_account::PqFramesPlanPreviewRequest = parse(line)?;
+                crate::frames_account::build_dev_plan_preview(&request)
+                    .map(|plan| Reply::PqFramesPlanPreview(Box::new(plan)))
+            }
         }
     }
 

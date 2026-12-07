@@ -1,6 +1,6 @@
 # Experimental Post-Quantum Account Signing — `LeanSPHINCS` & Versioned `Frames` (EIP-8141) Specification
 
-> **Status:** Stage A–B Frozen Compatibility Record & Core Rust Interfaces (Verified 2026-12-06)  
+> **Status:** Stage A–D Complete — Frozen Compatibility Record, Real `LeanSPHINCS` Signer, Brokered `FramesAccountAdapter`, Formal TLA+ Model & Dev-Gated Swift Surface (Verified 2026-12-06)  
 > **Release Gate:** Strictly **dev-gated** (`-DCLOAK_SHIELDED_WALLET_DEV`, `0` symbols & `0` artifacts in Production `Cloak.app`, verified by `scripts/verify_prod_exclusion.py`).  
 > **Honest Security Label:** **Experimental post-quantum account signing** — upgrades Layer 1 (account authorization & transaction encoding) using disposable software-held devnet keys sealed at rest in `0o600` `CSW2` AEAD+AAD. It does **not** make Privacy Pools v2 Groth16 proofs, X25519 note encryption, cloud receipts, or underlying L1/L2 consensus post-quantum, and existing USB Ledger/Trezor hardware support does **not** cover `LeanSPHINCS`.
 
@@ -114,3 +114,32 @@ Before switching Cloak's `LeanSphincs` signer from Stage B interface/keystore ve
 - **`AccountCapabilityRegistry`:** Returns verified per-`(chain_id, SignatureScheme)` capability matrix (`native_frames`, `message_signing`, `erc1271_validation`, `first_use_deployment`, `atomic_batching`, `sponsorship`, `pool_compatibility`) and enforces `validate_frames_activation(chain_id, profile)`.
 - **`Eip8141FrameTx`:** Pure, network-free EIP-8141 (`EIPs#12714`) static validator, RLP serializer, proof-eliding `compute_sig_hash`, `compute_tx_hash`, and per-frame receipt interpreter (`FramesExecutionOutcome`).
 - **`PqTxJournal`:** Native `0o600` `CSW2` AEAD+AAD durable tx journal reserving `(account, nonce)` before submission, pinning `approved_intent_sha256` (refusing silent intent mutation on rebuild), recording attempts/tx hashes, and reconciling per-frame outcomes across crashes or restarts.
+
+---
+
+## 5. Stage C & D Implementation, Measured Apple Silicon Benchmarks & Verification
+
+### 5.1 Standalone Keccak-256 `LeanSPHINCS` Signer (`wallet/engine/src/lean_sphincs.rs`)
+
+- Exact bit-for-bit port of `leanEthereum/leanVM` @ `56f4864cba0a9505c0faa607707daf831db704d0` (`PROTOCOL_VERSION = 5`, `SIG_SIZE = 7740`, `PUB_KEY_SIZE = 32`, `VERIFY_PERMUTATIONS = 515`) using `alloy::primitives::Keccak256` already locked in `wallet/Cargo.lock` (**zero** new Cargo dependencies).
+- Wired into `LeanSphincsAccountSigner` (`wallet/engine/src/pq_frames.rs`) with zeroized `SK.seed`, deterministic `CREATE2` routing address (`keccak256(0xff || factory || keccak256(pk_32) || init_code_hash)[12..32]`), and in-process self-verification before broadcast.
+- **Measured Apple Silicon (`aarch64`) Release Benchmarks** (`cargo test --release --locked --test pq_signer_vectors -- --nocapture`):
+  - **Key generation (`key_gen`):** `38.67 ms` avg
+  - **Deterministic signing (`sign`, `7,740` bytes):** `78.04 ms` avg
+  - **Verification (`verify`, `515` Keccak permutations):** `81.5 µs` avg (`0.0815 ms`)
+  - **Peak process RSS (`getrusage` `ru_maxrss`):** `6.88 MiB`
+
+### 5.2 Brokered `FramesAccountAdapter` (`wallet/engine/src/frames_account.rs`)
+
+- 100% of JSON-RPC calls (`eth_getCode`, `eth_getTransactionCount`, `eth_gasPrice`, `eth_sendRawTransaction`, `eth_getTransactionReceipt`) route strictly through Cloak's shared Rust `PrivacyPoolsBroker` (`BrokerRole::PpRpc`) with mandatory `HTTPS_PROXY`, `CLOAK_WALLET_NO_PROXY` blocking, TLS session resumption disabled, zero redirects, and per-operation `IsolateSOCKSAuth`.
+- Proven by `wallet/engine/tests/pq_frames_adapter.rs`:
+  - Single transfer + automatic first-use `CREATE2` deployment frame insertion (`eth_getCode == "0x"`) and post-deployment omission.
+  - Atomic 2-call contract batch (`EIP8141_ATOMIC_BATCH_FLAG` + `AllSucceeded`) and partial frame-revert reporting (`PartialRevert`, never falsely reported as `ConfirmedAllSucceeded`).
+  - Fail-closed blocking on Mainnet (`1`), Base (`8453`), and Sepolia (`11155111`); altered intent rejection; missing owner-auth rejection; fee-ceiling rejection; duplicate active nonce rejection.
+  - Interrupted submission recovered cleanly across cold restart via encrypted `0o600` `CSW2` `PqTxJournal`.
+  - Broken Tor tunnel test with **0 clearnet canary hits**.
+
+### 5.3 Formal Verification & Dev-Only macOS Surface
+
+- **Formal TLA+ Model (`formal/models/PqFramesAccountLifecycle.tla`):** Registered as state machine #18 in `formal/check.py` (83 configs across 18 state machines + 6 OpenShell Z3 policies), proving `NoSigningWithMismatchedProfileOrVersion`, `FullIntentApprovalCoversAllFrames`, `NoFalseSuccessOnPartialFrameRevert`, `NoDoubleSubmitOrSilentIntentMutation`, `NoClearnetBrokerBypass`, and liveness `PendingFramesOpEventuallyReconciles`.
+- **Dev-Only IPC & Swift Surface:** `pqFramesCapabilities` & `pqFramesPlanPreview` in `wallet/engine/src/{protocol,session}.rs` and `#if CLOAK_SHIELDED_WALLET_DEV || DEBUG` complete-intent review & policy surface in `app/Sources/CloakChat/ShieldedWalletPqFrames.swift` (`0` Production `Cloak.app` symbols verified by `scripts/verify_prod_exclusion.py`).

@@ -72,6 +72,11 @@ pub enum Op {
     PrivacyPoolsManifests,
     #[serde(alias = "privacy_pools_routes")]
     PrivacyPoolsRoutes,
+    // Experimental PQ LeanSPHINCS + EIP-8141 Frames dev-only IPC surface (Stage C/D).
+    #[serde(alias = "pq_frames_capabilities")]
+    PqFramesCapabilities,
+    #[serde(alias = "pq_frames_plan_preview")]
+    PqFramesPlanPreview,
 }
 
 #[derive(Deserialize)]
@@ -704,6 +709,8 @@ pub enum Reply {
     HardwareDeriveWallet(crate::hardware::HardwareDeriveWalletResponse),
     PrivacyPoolsManifests(crate::privacy_pools_tx::PrivacyPoolsManifestsReply),
     PrivacyPoolsRoutes(crate::privacy_pools_tx::PrivacyPoolsRoutesReply),
+    PqFramesCapabilities(crate::frames_account::PqFramesCapabilitiesReply),
+    PqFramesPlanPreview(Box<crate::frames_account::PreparedFramesPlan>),
 }
 
 #[derive(Clone, Serialize)]

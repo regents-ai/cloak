@@ -34,7 +34,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::protocol::{Code, Failure};
+use crate::{
+    lean_sphincs::{self, LeanSphincsPublicKey, LeanSphincsSignature, PUB_KEY_SIZE, SIG_SIZE},
+    protocol::{Code, Failure},
+};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -212,6 +215,192 @@ impl AccountSigner for EcdsaAccountSigner {
             .recover_address_from_prehash(&B256::from_slice(digest))
             .map_err(|_| Failure::invalid_request("ECDSA recovery failed.", "ecdsa verify"))?;
         Ok(recovered == self.signer.address())
+    }
+}
+
+/// Computes a deterministic EIP-1014 `CREATE2` smart-account routing address bound to the
+/// full 32-byte authorized `LeanSPHINCS` public key (`PK.seed || PK.root`).
+///
+/// `salt = keccak256(authorized_pq_pubkey.0)`
+/// `address = keccak256(0xff || factory || salt || init_code_hash)[12..32]`
+pub fn compute_pq_create2_address(
+    factory: Address,
+    authorized_pq_pubkey: PqPublicKey32,
+    init_code_hash: B256,
+) -> Address {
+    let salt = keccak256(authorized_pq_pubkey.0);
+    let mut preimage = [0u8; 1 + 20 + 32 + 32];
+    preimage[0] = 0xff;
+    preimage[1..21].copy_from_slice(factory.as_slice());
+    preimage[21..53].copy_from_slice(salt.as_slice());
+    preimage[53..85].copy_from_slice(init_code_hash.as_slice());
+    let hash = keccak256(preimage);
+    Address::from_slice(&hash.as_slice()[12..32])
+}
+
+/// Standalone verifier for an algorithm-tagged `LeanSPHINCS` signature (`PROTOCOL_VERSION = 5`,
+/// `SIG_SIZE = 7740`), rejecting mismatched versions, parameter profiles, or byte lengths fail-closed.
+pub fn verify_lean_sphincs_tagged(
+    digest: &[u8; 32],
+    tagged: &TaggedSignature,
+) -> Result<bool, Failure> {
+    if tagged.scheme != SignatureScheme::pinned_lean_sphincs() {
+        return Err(Failure::new(
+            Code::Rejected,
+            "LeanSPHINCS signature scheme or PROTOCOL_VERSION does not match pinned leanVM build.",
+            "pq signer protocol_mismatch",
+        ));
+    }
+    if tagged.public_key_bytes.len() != PUB_KEY_SIZE || tagged.signature_bytes.len() != SIG_SIZE {
+        return Err(Failure::new(
+            Code::Rejected,
+            "Malformed LeanSPHINCS public key or signature length (expected 32B pubkey and 7740B sig).",
+            "pq signer invalid_length",
+        ));
+    }
+    let pk_arr: [u8; PUB_KEY_SIZE] = tagged
+        .public_key_bytes
+        .as_slice()
+        .try_into()
+        .expect("32B pk");
+    let sig_arr: [u8; SIG_SIZE] = tagged
+        .signature_bytes
+        .as_slice()
+        .try_into()
+        .expect("7740B sig");
+    let pk = LeanSphincsPublicKey::from_bytes(&pk_arr);
+    let sig = LeanSphincsSignature::from_bytes(&sig_arr);
+    Ok(lean_sphincs::verify(&pk, digest, &sig))
+}
+
+/// Real stateless Keccak-256 `LeanSPHINCS` (`PROTOCOL_VERSION = 5`, `SIG_SIZE = 7740`)
+/// implementation behind Cloak's shared [`AccountSigner`] trait.
+///
+/// Holds disposable software-held devnet `SK.seed` in zeroized memory and derives a
+/// deterministic `CREATE2` EVM routing address strictly distinct from the 32-byte PQ pubkey.
+pub struct LeanSphincsAccountSigner {
+    sk_seed: Zeroizing<[u8; LEAN_SPHINCS_SECRET_KEY_LEN]>,
+    public_key: PqPublicKey32,
+    routing_address: Address,
+    scheme: SignatureScheme,
+}
+
+impl LeanSphincsAccountSigner {
+    pub fn from_seed(
+        sk_seed: [u8; LEAN_SPHINCS_SECRET_KEY_LEN],
+        factory: Address,
+        init_code_hash: B256,
+    ) -> Self {
+        let pk = lean_sphincs::key_gen(&sk_seed);
+        let public_key = PqPublicKey32(pk.to_bytes());
+        let routing_address = compute_pq_create2_address(factory, public_key, init_code_hash);
+        Self {
+            sk_seed: Zeroizing::new(sk_seed),
+            public_key,
+            routing_address,
+            scheme: SignatureScheme::pinned_lean_sphincs(),
+        }
+    }
+
+    pub fn from_sealed_record(record: &SealedLeanSphincsRecord) -> Result<Self, Failure> {
+        if record.protocol_version != PINNED_LEAN_VM_PROTOCOL_VERSION
+            || record.param_profile != LeanSphincsParamProfile::KeccakN16W2V64T128H8810F24A10
+        {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Sealed LeanSPHINCS record PROTOCOL_VERSION or parameter profile mismatch.",
+                "pq signer protocol_mismatch",
+            ));
+        }
+        let derived_pk = PqPublicKey32(lean_sphincs::key_gen(&record.sk_seed).to_bytes());
+        if derived_pk != record.authorized_pq_pubkey {
+            return Err(Failure::new(
+                Code::StateUnreadable,
+                "Sealed LeanSPHINCS public key does not match re-derived SK.seed public key.",
+                "pq keystore pubkey_mismatch",
+            ));
+        }
+        let routing_address: Address = record
+            .predicted_routing_address
+            .parse()
+            .map_err(|_| Failure::state_unreadable("pq keystore routing_address"))?;
+        Ok(Self {
+            sk_seed: Zeroizing::new(record.sk_seed),
+            public_key: derived_pk,
+            routing_address,
+            scheme: SignatureScheme::pinned_lean_sphincs(),
+        })
+    }
+
+    pub fn to_sealed_record(&self, created_at_unix: i64) -> SealedLeanSphincsRecord {
+        SealedLeanSphincsRecord {
+            protocol_version: PINNED_LEAN_VM_PROTOCOL_VERSION,
+            param_profile: LeanSphincsParamProfile::KeccakN16W2V64T128H8810F24A10,
+            sk_seed: *self.sk_seed,
+            predicted_routing_address: self.routing_address.to_checksum(None),
+            authorized_pq_pubkey: self.public_key,
+            created_at_unix,
+        }
+    }
+
+    pub fn routing_address(&self) -> Address {
+        self.routing_address
+    }
+
+    pub fn public_key(&self) -> PqPublicKey32 {
+        self.public_key
+    }
+}
+
+impl AccountSigner for LeanSphincsAccountSigner {
+    fn identity(&self) -> AccountIdentity {
+        AccountIdentity {
+            routing_address: self.routing_address.to_checksum(None),
+            authorized_pq_pubkey: Some(self.public_key),
+            scheme: self.scheme,
+        }
+    }
+
+    fn scheme(&self) -> SignatureScheme {
+        self.scheme
+    }
+
+    fn sign_digest(
+        &self,
+        digest: &[u8; 32],
+        expected_scheme: &SignatureScheme,
+    ) -> Result<TaggedSignature, Failure> {
+        if *expected_scheme != self.scheme {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Requested signature scheme or PROTOCOL_VERSION does not match LeanSPHINCS signer.",
+                "pq signer protocol_mismatch",
+            ));
+        }
+        let sig = lean_sphincs::sign(&self.sk_seed, digest);
+        let pk = LeanSphincsPublicKey::from_bytes(&self.public_key.0);
+        if !lean_sphincs::verify(&pk, digest, &sig) {
+            return Err(Failure::internal("lean_sphincs self_verify"));
+        }
+        Ok(TaggedSignature {
+            scheme: self.scheme,
+            public_key_bytes: self.public_key.0.to_vec(),
+            signature_bytes: sig.to_bytes().to_vec(),
+        })
+    }
+
+    fn verify_digest(&self, digest: &[u8; 32], tagged: &TaggedSignature) -> Result<bool, Failure> {
+        if tagged.scheme != self.scheme {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Invalid scheme or PROTOCOL_VERSION for LeanSPHINCS signature verification.",
+                "pq signer protocol_mismatch",
+            ));
+        }
+        if tagged.public_key_bytes.as_slice() != self.public_key.0.as_slice() {
+            return Ok(false);
+        }
+        verify_lean_sphincs_tagged(digest, tagged)
     }
 }
 
