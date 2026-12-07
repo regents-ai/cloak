@@ -153,6 +153,21 @@ def models() -> list[dict]:
             "version": entry["repo"],
             "licence": MODEL_LICENCES.get(licence, licence),
         })
+    # Optional on-demand Windows helper models outside the LLM GGUF catalog (rows 42 & 36).
+    supertonic_repo = first(r'pub const SUPERTONIC_REPO: &str = "([^"]+)"', WINDOWS / "src-tauri/src/supertonic.rs")
+    supertonic_rev = first(r'pub const SUPERTONIC_REVISION: &str = "([^"]+)"', WINDOWS / "src-tauri/src/supertonic.rs")
+    out.extend([
+        {
+            "name": "Newmean PII Medium (Smart masking)",
+            "version": "newmean-ai/pii-medium",
+            "licence": "Apache-2.0",
+        },
+        {
+            "name": "Supertonic 3 (Offline Voice · ONNX)",
+            "version": f"{supertonic_repo}@{supertonic_rev[:8]}",
+            "licence": "OpenRAIL-M",
+        },
+    ])
     return out
 
 
@@ -173,9 +188,11 @@ def programs() -> list[dict]:
 def sealed_vm() -> list[dict]:
     """The parts guest/build.sh builds into the sealed VM; each licence is the one THIRD_PARTY_NOTICES.md states."""
     sources = {s["name"]: s for s in json.loads((ROOT / "reference/sources.json").read_text())["sources"]}
-    initramfs = ROOT / "guest/image/build-initramfs.sh"
+    node_match = re.search(r"node-v(\d+(?:\.\d+)+)-linux", sources["node"]["url"])
+    if node_match is None:
+        sys.exit(f"reference/sources.json node url no longer names a version: {sources['node']['url']}")
     return [
-        {"name": "Node.js", "version": first(r"node=node-v(\d+(?:\.\d+)+)-linux", initramfs), "licence": "MIT"},
+        {"name": "Node.js", "version": node_match.group(1), "licence": "MIT"},
         {"name": "Pi", "version": sources["pi"]["version"], "licence": "MIT"},
         {"name": "SoL-Pi", "version": sources["sol-pi"]["commit"][:8], "licence": "MIT"},
         {"name": "Everystate", "version": sources["everystate"]["version"], "licence": "MIT"},

@@ -733,6 +733,8 @@ class BrowserMockBackend {
   private exportedTraces = new Map<string, NearTraceFileDto>();
   private localUserMd = "";
   private localMemoryMd = "";
+  private neuralPiiInstalled = false;
+  private offlineVoiceInstalled = false;
   private veniceCreditUsd = 4.85;
   /** The Arc bridges the stand-in keeps, newest first, ten of each at most. */
   private arcBridges: ArcBridges = { cctpBurns: [], gatewayTransfers: [] };
@@ -2047,10 +2049,89 @@ class BrowserMockBackend {
     );
   }
 
+  getNeuralPiiStatus(): NeuralPiiStatusSnapshot {
+    const installed = this.neuralPiiInstalled;
+    const loaded = installed && Boolean(this.state.neuralPii);
+    return {
+      status: installed ? (loaded ? { state: "ready" } : { state: "installed" }) : { state: "notDownloaded" },
+      totalBytes: 12_110_000,
+      formattedSize: "12.1 MB",
+      modelVersion: "1.1.0",
+      isInstalledOnDisk: installed,
+      isLoaded: loaded,
+      buildInfo: installed ? "preview" : null,
+    };
+  }
+
+  downloadNeuralPiiModel(): NeuralPiiStatusSnapshot {
+    this.neuralPiiInstalled = true;
+    this.updateFirewallRule({ neuralPii: true });
+    return this.getNeuralPiiStatus();
+  }
+
+  removeNeuralPiiModel(): NeuralPiiStatusSnapshot {
+    this.neuralPiiInstalled = false;
+    this.updateFirewallRule({ neuralPii: false });
+    return this.getNeuralPiiStatus();
+  }
+
+  getOfflineVoiceStatus(): OfflineVoiceStatusDto {
+    const installed = this.offlineVoiceInstalled;
+    return {
+      state: installed ? "installed" : "notDownloaded",
+      downloadedBytes: installed ? 398_653_248 : 0,
+      totalBytes: 398_653_248,
+      currentFile: null,
+      error: null,
+      modelId: "supertonic-3",
+      revision: "3cadd1ee6394adea1bd021217a0e650ede09a323",
+      voiceName: "F1",
+      loaded: false,
+    };
+  }
+
+  downloadOfflineVoice(): OfflineVoiceStatusDto {
+    this.offlineVoiceInstalled = true;
+    return this.getOfflineVoiceStatus();
+  }
+
+  removeOfflineVoice(): OfflineVoiceStatusDto {
+    this.offlineVoiceInstalled = false;
+    this.setLocalUseDownloadedVoice(false);
+    return this.getOfflineVoiceStatus();
+  }
+
+  private neuralPiiCheck(request: ChatTurnRequest): {
+    blockedReason: string | null;
+    degradedReason: string | null;
+  } {
+    if (
+      request.route === "local" ||
+      !this.state.firewallSnapshot.maskEntities ||
+      !this.state.neuralPii ||
+      this.neuralPiiInstalled
+    ) {
+      return { blockedReason: null, degradedReason: null };
+    }
+    const unavailable =
+      "Smart masking is unavailable (not downloaded). Download the 12.1 MB model in Apps & Firewall or send with basic regex checks.";
+    if (this.state.firewallSnapshot.neuralPiiFailurePolicyIsBlock && !request.allowDegradedNeural) {
+      return { blockedReason: unavailable, degradedReason: null };
+    }
+    return {
+      blockedReason: null,
+      degradedReason: "Smart masking is unavailable; basic regex masking was used.",
+    };
+  }
+
   reviewChatTurn(request: ChatTurnRequest): ChatTurnReview {
     if (request.route === "local") throw new Error("Local AI requests stay on this PC.");
     const scrub = this.prepareTurn(request);
     if (this.blocksBeforeSend(request, scrub)) return { state: "blocked", reason: secretBlockReason(scrub) };
+    const neural = this.neuralPiiCheck(request);
+    if (neural.blockedReason) {
+      return { state: "blocked", reason: neural.blockedReason, neuralPiiBlocked: true };
+    }
     const sent = this.sentRequestFor(request, scrub);
     const earlier = request.history.map((m) => ({
       role: m.role,
@@ -2094,7 +2175,14 @@ class BrowserMockBackend {
       isCapacityWarning: overCap,
       displayRange: `Est. $${(lowMicroUSD / 1_000_000).toFixed(4)} – $${(highMicroUSD / 1_000_000).toFixed(4)}`,
     };
-    return { state: "ready", request: sent, earlier, fingerprint, costEstimate };
+    return {
+      state: "ready",
+      request: sent,
+      earlier,
+      fingerprint,
+      costEstimate,
+      degradedPrivacyReason: neural.degradedReason,
+    };
   }
 
   private async answerChatTurn(
@@ -2143,6 +2231,31 @@ class BrowserMockBackend {
         nearSignature: null,
         sentRequest: null,
         guarantees: ["Nothing sent", "Secret never saved"],
+        timestamp,
+        failure: null,
+        stopped: false,
+      };
+    }
+
+    const neural = this.neuralPiiCheck(request);
+    if (neural.blockedReason) {
+      return {
+        id,
+        route: request.route,
+        model: request.model,
+        reply: neural.blockedReason,
+        blocked: true,
+        blockReason: neural.blockedReason,
+        neuralPiiBlocked: true,
+        secretsDetected: scrub.secretCount,
+        secretKinds: scrub.secretKinds,
+        entitiesMasked: scrub.entityCount,
+        costMicroUsd: 0,
+        tokens: null,
+        restoredCount: 0,
+        nearSignature: null,
+        sentRequest: null,
+        guarantees: ["Nothing sent", "Smart masking required"],
         timestamp,
         failure: null,
         stopped: false,
@@ -2427,6 +2540,7 @@ class BrowserMockBackend {
       attestationSummary,
       surplusReceipt,
       usageReceipt,
+      degradedPrivacyReason: neural.degradedReason,
     };
   }
 
@@ -4254,47 +4368,17 @@ export const cloakIpc = {
   getNeuralPiiStatus: (): Promise<NeuralPiiStatusSnapshot> =>
     isTauriRuntime()
       ? invoke("get_neural_pii_status")
-      : Promise.resolve({
-          status: mock.getAppState().neuralPii ? { state: "ready" } : { state: "notDownloaded" },
-          totalBytes: 12_110_000,
-          formattedSize: "12.1 MB",
-          modelVersion: "1.1.0",
-          isInstalledOnDisk: Boolean(mock.getAppState().neuralPii),
-          isLoaded: Boolean(mock.getAppState().neuralPii),
-          buildInfo: "preview",
-        }),
+      : Promise.resolve(mock.getNeuralPiiStatus()),
 
   downloadNeuralPiiModel: (): Promise<NeuralPiiStatusSnapshot> =>
     isTauriRuntime()
       ? invoke("download_neural_pii_model")
-      : Promise.resolve().then(() => {
-          mock.updateFirewallRule({ neuralPii: true });
-          return {
-            status: { state: "ready" },
-            totalBytes: 12_110_000,
-            formattedSize: "12.1 MB",
-            modelVersion: "1.1.0",
-            isInstalledOnDisk: true,
-            isLoaded: true,
-            buildInfo: "preview",
-          };
-        }),
+      : Promise.resolve().then(() => mock.downloadNeuralPiiModel()),
 
   removeNeuralPiiModel: (): Promise<NeuralPiiStatusSnapshot> =>
     isTauriRuntime()
       ? invoke("remove_neural_pii_model")
-      : Promise.resolve().then(() => {
-          mock.updateFirewallRule({ neuralPii: false });
-          return {
-            status: { state: "notDownloaded" },
-            totalBytes: 12_110_000,
-            formattedSize: "12.1 MB",
-            modelVersion: "1.1.0",
-            isInstalledOnDisk: false,
-            isLoaded: false,
-            buildInfo: null,
-          };
-        }),
+      : Promise.resolve().then(() => mock.removeNeuralPiiModel()),
 
   updateSpendPolicy: (patch: SpendPolicyPatch): Promise<AppStateSnapshot> =>
     isTauriRuntime()
@@ -4319,32 +4403,12 @@ export const cloakIpc = {
   getOfflineVoiceStatus: (): Promise<OfflineVoiceStatusDto> =>
     isTauriRuntime()
       ? invoke("get_offline_voice_status")
-      : Promise.resolve({
-          state: mock.getAppState().localUseDownloadedVoice ? "installed" : "notDownloaded",
-          downloadedBytes: mock.getAppState().localUseDownloadedVoice ? 398_653_248 : 0,
-          totalBytes: 398_653_248,
-          currentFile: null,
-          error: null,
-          modelId: "supertonic-3",
-          revision: "3cadd1ee6394adea1bd021217a0e650ede09a323",
-          voiceName: "F1",
-          loaded: false,
-        }),
+      : Promise.resolve(mock.getOfflineVoiceStatus()),
 
   downloadOfflineVoice: (): Promise<OfflineVoiceStatusDto> =>
     isTauriRuntime()
       ? invoke("download_offline_voice")
-      : Promise.resolve({
-          state: "installed",
-          downloadedBytes: 398_653_248,
-          totalBytes: 398_653_248,
-          currentFile: null,
-          error: null,
-          modelId: "supertonic-3",
-          revision: "3cadd1ee6394adea1bd021217a0e650ede09a323",
-          voiceName: "F1",
-          loaded: false,
-        }),
+      : Promise.resolve().then(() => mock.downloadOfflineVoice()),
 
   pauseOfflineVoiceDownload: (): Promise<OfflineVoiceStatusDto> =>
     isTauriRuntime()
@@ -4379,20 +4443,7 @@ export const cloakIpc = {
   removeOfflineVoice: (): Promise<OfflineVoiceStatusDto> =>
     isTauriRuntime()
       ? invoke("remove_offline_voice")
-      : Promise.resolve().then(() => {
-          mock.setLocalUseDownloadedVoice(false);
-          return {
-            state: "notDownloaded",
-            downloadedBytes: 0,
-            totalBytes: 398_653_248,
-            currentFile: null,
-            error: null,
-            modelId: "supertonic-3",
-            revision: "3cadd1ee6394adea1bd021217a0e650ede09a323",
-            voiceName: "F1",
-            loaded: false,
-          };
-        }),
+      : Promise.resolve().then(() => mock.removeOfflineVoice()),
 
   onVoiceDownloadProgress: async (
     cb: (status: OfflineVoiceStatusDto) => void

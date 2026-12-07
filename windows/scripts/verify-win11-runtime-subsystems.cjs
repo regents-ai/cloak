@@ -226,7 +226,33 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
     // Switch to Cloud allowed via the real UI radio so React state + Rust state stay in sync.
     await page.getByRole("radio", { name: "Cloud allowed", exact: true }).click();
     await page.getByRole("radio", { name: "Cloud allowed", exact: true, checked: true }).waitFor();
-    summary.screensWalked.push("General (Portable AI Profile + Version History + no dev preview)");
+    // Row 36: Supertonic 3 offline neural voice must stay strictly opt-in (zero silent download).
+    const offlineVoice = await page.evaluate(() =>
+      window.__TAURI_INTERNALS__.invoke("get_offline_voice_status")
+    );
+    assert.equal(offlineVoice.state, "notDownloaded", `Expected Supertonic 3 notDownloaded by default, got ${JSON.stringify(offlineVoice)}`);
+    assert.equal(offlineVoice.downloadedBytes, 0, "Supertonic 3 must not download bytes silently");
+    assert.equal(offlineVoice.totalBytes, 398_653_248, "Supertonic 3 manifest size mismatch");
+    assert.equal(
+      offlineVoice.revision,
+      "3cadd1ee6394adea1bd021217a0e650ede09a323",
+      "Supertonic 3 pinned Hugging Face revision mismatch"
+    );
+    assert.equal(offlineVoice.voiceName, "F1");
+    assert.equal(offlineVoice.loaded, false);
+    const supertonicSwitch = page.getByRole("switch", {
+      name: "Use downloaded neural voice (Supertonic 3)",
+      exact: true,
+    });
+    await supertonicSwitch.waitFor();
+    assert.equal(
+      await supertonicSwitch.isDisabled(),
+      true,
+      "Supertonic 3 switch must remain disabled until the voice bundle is downloaded"
+    );
+    await button("Download 398.7 MB").waitFor();
+    summary.offlineVoiceStatus = offlineVoice;
+    summary.screensWalked.push("General (Portable AI Profile + Version History + Supertonic 3 opt-in + no dev preview)");
 
     // 3. Library | Private Inbox | AI Profile segmented control.
     await button("Library").click();
@@ -268,13 +294,26 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
     await demoStatus.getByText(/Masked wire:/i).waitFor();
     await demoStatus.getByText(/Restored locally:/i).waitFor();
     await page.screenshot({ path: path.join(proofDir, "secret-firewall-demo-win11.png") });
+    // Row 42: On-device Smart masking (NewmeanPII) must stay opt-in (zero silent download).
+    const neuralPii = await page.evaluate(() =>
+      window.__TAURI_INTERNALS__.invoke("get_neural_pii_status")
+    );
+    assert.equal(
+      neuralPii.status?.state,
+      "notDownloaded",
+      `Expected Smart masking notDownloaded by default, got ${JSON.stringify(neuralPii)}`
+    );
+    assert.equal(neuralPii.isInstalledOnDisk, false, "NewmeanPII must not download silently");
+    assert.equal(neuralPii.isLoaded, false, "NewmeanPII must not load silently");
+    assert.ok(neuralPii.totalBytes > 10_000_000, `Unexpected NewmeanPII size: ${neuralPii.totalBytes}`);
+    summary.neuralPiiStatus = neuralPii;
     const appsTabs = page.getByRole("radiogroup", { name: "Apps and Firewall section", exact: true });
     await appsTabs.getByRole("radio", { name: "Activity", exact: true }).click();
     await page.getByRole("heading", { name: "Unified Activity", exact: true }).waitFor();
     await appsTabs.getByRole("radio", { name: "Permissions", exact: true }).click();
     await page.getByText("Read Portable AI Profile", { exact: true }).first().waitFor();
     await appsTabs.getByRole("radio", { name: "Apps & Firewall", exact: true }).click();
-    summary.screensWalked.push("Apps & Firewall (Secret Firewall Demo 0 bytes sent + Activity + Permissions)");
+    summary.screensWalked.push("Apps & Firewall (Secret Firewall Demo 0 bytes sent + Smart masking opt-in + Activity + Permissions)");
 
     // 7. Private Cloud (Surplus Intelligence + Cloud Spend & Activity).
     await button("Private Cloud").click();
@@ -285,8 +324,29 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
       .getByRole("radiogroup", { name: "Spend activity provider filter", exact: true })
       .getByRole("radio", { name: "Surplus", exact: true })
       .click();
+    // Zero-network verification of Venice DIEM / account credit / wallet spend separation & tray glance.
+    const spendSummary = await page.evaluate(() =>
+      window.__TAURI_INTERNALS__.invoke("get_cloud_spend_summary", { timeframe: "month", providerFilter: "all" })
+    );
+    assert.equal(typeof spendSummary.diemCreditsMicroUsd, "number");
+    assert.equal(typeof spendSummary.accountCreditsUsdMicroUsd, "number");
+    assert.equal(typeof spendSummary.walletStablecoinMicroUsd, "number");
+    assert.equal(typeof spendSummary.totalComputeMicroUsd, "number");
+    assert.ok(Array.isArray(spendSummary.providerBreakdowns), "providerBreakdowns must be an array");
+    const trayGlance = await page.evaluate(() =>
+      window.__TAURI_INTERNALS__.invoke("get_tray_credit_glance")
+    );
+    assert.equal(typeof trayGlance?.kind, "string", `Unexpected tray credit glance: ${JSON.stringify(trayGlance)}`);
+    assert.equal(typeof trayGlance?.headline, "string");
+    summary.cloudSpendSummary = {
+      totalRequests: spendSummary.totalRequests,
+      diemCreditsMicroUsd: spendSummary.diemCreditsMicroUsd,
+      accountCreditsUsdMicroUsd: spendSummary.accountCreditsUsdMicroUsd,
+      walletStablecoinMicroUsd: spendSummary.walletStablecoinMicroUsd,
+      trayGlanceKind: trayGlance.kind,
+    };
     await page.screenshot({ path: path.join(proofDir, "private-cloud-071-win11.png") });
-    summary.screensWalked.push("Private Cloud (Surplus Intelligence + Cloud Spend & Activity)");
+    summary.screensWalked.push("Private Cloud (Surplus Intelligence + Cloud Spend & Activity + DIEM/Wallet separation)");
 
     // 8. Live Tray Panel WebView2 window (?window=traypanel) if present in CDP pages.
     const browser = getBrowser && getBrowser();

@@ -257,7 +257,7 @@ SOFTWARE.
 
 Local model weights are downloaded directly from HuggingFace on user request and verified by SHA-256 against `reference/models.json`.
 
-The optional **Supertonic 3** English voice is by Supertone, with Core ML conversion by FluidInference. [Model source and OpenRAIL-M license](https://huggingface.co/FluidInference/supertonic-3-coreml/tree/2b5b939dfa1bca362c5212dcafeb8aadde90b1bc).
+The optional **Supertonic 3** English voice is by Supertone, with Core ML conversion by FluidInference for macOS ([Model source and OpenRAIL-M license](https://huggingface.co/FluidInference/supertonic-3-coreml/tree/2b5b939dfa1bca362c5212dcafeb8aadde90b1bc)). On Windows and Linux, the optional **Supertonic 3** offline voice downloads the pinned ONNX bundle from [Supertone/supertonic-3](https://huggingface.co/Supertone/supertonic-3/tree/3cadd1ee6394adea1bd021217a0e650ede09a323) (OpenRAIL-M) and synthesizes locally through [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT License, via `ort`).
 
 | Model | Maintainer / Quantizer | Repository | License |
 |---|---|---|---|
@@ -272,6 +272,7 @@ The optional **Supertonic 3** English voice is by Supertone, with Core ML conver
 | **Qwen 3.5 4B (Fast + Vision)** | Qwen · mlx-community | https://huggingface.co/Qwen/Qwen3.5-4B · https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit | Apache-2.0 |
 | **Qwen 3.5 9B (Prompt Rewriter)** | Qwen · Unsloth | https://huggingface.co/Qwen/Qwen3.5-9B · https://huggingface.co/unsloth/Qwen3.5-9B-GGUF | Apache-2.0 |
 | **Newmean PII Medium (`v1.1.0`)** | Newmean AI | https://huggingface.co/newmean-ai/pii-medium | Apache-2.0 |
+| **Supertonic 3 (Offline Voice · ONNX)** | Supertone | https://huggingface.co/Supertone/supertonic-3 | OpenRAIL-M |
 
 Full text of the Apache License, Version 2.0 is available at https://www.apache.org/licenses/LICENSE-2.0.
 

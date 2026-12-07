@@ -120,6 +120,16 @@ export const MODELS: CreditEntry[] = [
     "name": "Inkling 2 Mini Cyber (36 GB+ · Q6_K)",
     "version": "sergiogmn/Inkling-2-Mini-Cyber-GGUF",
     "licence": "Apache-2.0"
+  },
+  {
+    "name": "Newmean PII Medium (Smart masking)",
+    "version": "newmean-ai/pii-medium",
+    "licence": "Apache-2.0"
+  },
+  {
+    "name": "Supertonic 3 (Offline Voice · ONNX)",
+    "version": "Supertone/supertonic-3@3cadd1ee",
+    "licence": "OpenRAIL-M"
   }
 ];
 
@@ -2388,6 +2398,11 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT"
   },
   {
+    "name": "newmean-pii",
+    "version": "1.7.2",
+    "licence": "Apache-2.0"
+  },
+  {
     "name": "nix",
     "version": "0.31.3",
     "licence": "MIT"
@@ -2481,6 +2496,16 @@ export const RUST: CreditEntry[] = [
     "name": "option-ext",
     "version": "0.2.0",
     "licence": "MPL-2.0"
+  },
+  {
+    "name": "ort",
+    "version": "2.0.0-rc.15",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "ort-sys",
+    "version": "2.0.0-rc.15",
+    "licence": "MIT OR Apache-2.0"
   },
   {
     "name": "p256",
