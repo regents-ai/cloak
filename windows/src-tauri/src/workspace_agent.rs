@@ -28,8 +28,11 @@ pub async fn select<Fut: Future<Output = Result<Value, String>>>(
     valid()?;
     if *revoked.borrow() { return Err("The source selection was stopped.".into()); }
     let mut cmd = Command::new(helper);
-    cmd.env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    crate::platform_io::configure_hidden_tokio(&mut cmd);
+    // Standalone module: also compiled via `#[path]` in `cloak-door/examples/windows_workspace_selection.rs`.
+    cmd.env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    cloak_core::configure_child_death_signal(cmd.as_std_mut());
     let mut child = cmd.spawn().map_err(|_| "The local source-selection helper is unavailable.")?;
     let _job = child.id().and_then(|pid| cloak_core::ProcessJobObject::attach_pid(pid).ok());
     let mut input = child.stdin.take().ok_or("The local helper has no input.")?;
