@@ -12,7 +12,7 @@ struct ActivityDashboardView: View {
     private enum Filter: String, CaseIterable, Identifiable {
         case all = "All"
         case contextAPI = "Context API"
-        case firewallCloud = "Firewall & Cloud"
+        case firewallCloud = "Firewall"
         case blocked = "Blocked"
         case spend = "Spend"
         var id: Self { self }
@@ -107,7 +107,7 @@ struct ActivityDashboardView: View {
             Button("Manage Apps…", action: openConnectedApps).controlSize(.small)
         } content: {
             if summary.appSummaries.isEmpty {
-                Text("No connected agents yet. Connect Claude Code, Codex, OpenCode, Goose, or Hermes to track usage, permissions, and disclosures here.")
+                Text("No connected agents yet. Connect Claude Code, Antigravity, ChatGPT, OpenCode, Goose, or Hermes to track usage, permissions, and disclosures here.")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 VStack(spacing: 0) {
@@ -148,7 +148,7 @@ struct ActivityDashboardView: View {
             Picker("Timeline filter", selection: $filter) {
                 ForEach(Filter.allCases) { item in Text(item.rawValue).tag(item) }
             }
-            .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420)
+            .pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize(horizontal: true, vertical: false)
         } content: {
             if filteredTimeline.isEmpty {
                 Text("No events recorded for this filter yet. Outbound requests stay in memory only, and Context API audit entries never store raw prompt or file text.")

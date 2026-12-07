@@ -106,7 +106,7 @@ struct LocalWorkspaceView: View {
                     Picker("Section", selection: Binding<Page>(get: { activePage }, set: { selection.page = $0 })) {
                         ForEach(tabs) { Text($0.rawValue).tag($0) }
                     }
-                    .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 20).padding(.vertical, 10)
+                    .pickerStyle(.segmented).labelsHidden().fixedSize(horizontal: true, vertical: false).padding(.horizontal, 20).padding(.vertical, 10)
                     Divider()
                 }
                 AppKitPaneDeck(selection: activePage) { AnyView(pageContent(for: $0)) }
@@ -115,6 +115,7 @@ struct LocalWorkspaceView: View {
             .navigationTitle(activePillar.rawValue)
         }
         .frame(minWidth: 840, minHeight: 540)
+        .bugReportCornerButton()
         .onAppear { refreshCounts() }
         .onReceive(NotificationCenter.default.publisher(for: KnowledgeSnapshotCoordinator.notification)) { _ in refreshCounts() }
     }

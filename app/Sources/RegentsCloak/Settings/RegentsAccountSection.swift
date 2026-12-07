@@ -78,7 +78,7 @@ private struct RegentsAccountLinkSheet: View {
         let raw = ProcessInfo.processInfo.hostName.replacingOccurrences(of: ".local", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
         return "\(raw.isEmpty ? "Mac" : raw) (macOS)"
     }
-    private static var appVersion: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.7.3" }
+    private static var appVersion: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.8.0" }
 
     var body: some View {
         ActionSheetChrome(title: "Connect Regents Account", subtitle: "Scan with Regents iOS or approve in your browser using Privy.", width: 480) {

@@ -49,6 +49,7 @@ extension AppDelegate {
     func showAgents() { showSettings(on: .connectedApps) }
     func showDetails() { showGeneralSettings(.status) }
     func showLocalWorkspace() { localWorkspace.show() }
+    func showPermissions() { localWorkspaceSelection.page = .permissions; localWorkspace.show() }
     func showActivityDashboard() { localWorkspaceSelection.page = .activity; localWorkspace.show() }
     func showSettings() { settings.show() }
     func showCredits() { credits.show() }

@@ -1,5 +1,5 @@
-Cloak 0.7.2 Beta for Mac
+Cloak 0.8.0 Beta for Mac
 
-- Added a direct View Changelog on GitHub link inside the You're up to date! window.
-- Tightened Portable AI Profile imports to verify quotes strictly within a single user message.
-- Updated Trust & Proofs to reflect all 15 verified formal models (66 configs) and 6 Z3 checks.
+- Cut memory use in half with automatic model eviction, VM ballooning, and lazy windows.
+- Unified macOS onto Cloak's shared Rust core with full 11-range invisible-Unicode smuggling defense.
+- Added the native 2-ring Radial Command Wheel, consolidated Cloud & Funds, and 5-step UI polish.

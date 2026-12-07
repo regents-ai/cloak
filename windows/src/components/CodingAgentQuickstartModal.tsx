@@ -111,7 +111,7 @@ export function CodingAgentQuickstartModal({
 
   return (
     <Modal open={open} onClose={onClose} maxWidth="max-w-2xl" title="Coding-Agent Protection Quickstart"
-      subtitle={`Route Claude Code, Codex, OpenCode, Goose, or Grok through Cloak (127.0.0.1:${doorPort}) — no cloud account or VM required.`}>
+      subtitle={`Route Claude Code, Antigravity, ChatGPT, OpenCode, Goose, or Grok through Cloak (127.0.0.1:${doorPort}) — no cloud account or VM required.`}>
       <div ref={contentRef} className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -198,7 +198,7 @@ export function CodingAgentQuickstartModal({
 
             <SnippetBlock title="Claude Code (Anthropic Messages API)" code={claudeSnippet} copied={copiedKey === "claude-env"}
               buttonLabel="Copy Env Snippet" onCopy={() => void copy(claudeSnippet, "Claude Code env snippet", "claude-env")} />
-            <SnippetBlock title="OpenAI-Compatible CLIs (Codex, OpenCode, Goose, Grok)" code={openAiSnippet} copied={copiedKey === "openai-env"}
+            <SnippetBlock title="OpenAI-Compatible CLIs (ChatGPT, Antigravity, OpenCode, Goose, Grok)" code={openAiSnippet} copied={copiedKey === "openai-env"}
               buttonLabel="Copy Env Snippet" onCopy={() => void copy(openAiSnippet, "OpenAI env snippet", "openai-env")} />
           </div>
         )}

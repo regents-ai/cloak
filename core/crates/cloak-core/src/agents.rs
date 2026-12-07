@@ -37,6 +37,14 @@ const fn cli_tool(id: &'static str, name: &'static str, binaries: &'static [&'st
 impl LocalToolDetector {
     pub const KNOWN_SPECS: &'static [ToolSpec] = &[
         cli_tool("claude-code", "Claude Code", &["claude"]),
+        ToolSpec {
+            id: "antigravity",
+            name: "Antigravity",
+            binaries: &["agy", "antigravity"],
+            mac_app_bundles: &["/Applications/Antigravity.app", "/Applications/Antigravity IDE.app"],
+            windows_app_rel_paths: &[r"AppData\Local\Programs\Antigravity\Antigravity.exe", r"AppData\Local\Programs\Antigravity IDE\Antigravity IDE.exe"],
+            linux_config_rel_paths: &[".gemini/antigravity", ".config/Antigravity"],
+        },
         cli_tool("opencode", "OpenCode", &["opencode"]),
         ToolSpec { id: "goose", name: "Goose", binaries: &["goose"], mac_app_bundles: &[], windows_app_rel_paths: &[], linux_config_rel_paths: &[".config/goose"] },
         ToolSpec {
@@ -47,7 +55,7 @@ impl LocalToolDetector {
             windows_app_rel_paths: &[r"AppData\Local\Programs\cursor\Cursor.exe", r"AppData\Local\Programs\Grok Build\Grok Build.exe"],
             linux_config_rel_paths: &[".config/Cursor", ".config/Windsurf"],
         },
-        cli_tool("codex", "Codex", &["codex"]),
+        cli_tool("codex", "ChatGPT", &["codex"]),
         cli_tool("prime-agent", "Prime Agent", &["prime-agent"]),
         cli_tool("fx", "fx (Vercel Labs)", &["fx"]),
         cli_tool("hermes", "Hermes", &["hermes"]),
@@ -563,6 +571,28 @@ impl AgentAutoWirer {
                     launch_hint: Some(format!("In Zed Settings → Agent Panel → OpenAI Compatible, set api_url to {openai_base_url} (or load {}).", env_path.display())),
                 })
             }
+            "antigravity" => {
+                let env_path = write_env_profiles(
+                    &tool.id,
+                    &[("OPENAI_BASE_URL", openai_base_url), ("OPENAI_API_KEY", api_key), ("ANTHROPIC_BASE_URL", base_url), ("ANTHROPIC_API_KEY", api_key)],
+                    home, shell,
+                )?;
+                let lower = tool.path.to_ascii_lowercase();
+                let is_gui = tool.path.ends_with(".app") || lower.ends_with("antigravity.exe") || lower.ends_with("antigravity ide.exe") || tool.path.contains(".gemini/antigravity");
+                let hint = if is_gui {
+                    format!("In Antigravity Settings → Custom Provider / MCP, use {openai_base_url} and your Cloak API key (or load {}).", env_path.display())
+                } else {
+                    shell_source_cmd(shell, "antigravity", "agy")
+                };
+                Ok(WireOutcome {
+                    tool_id: tool.id.clone(),
+                    tool_name: tool.name.clone(),
+                    mode: WiringMode::EnvProfile,
+                    config_path: env_path.to_string_lossy().into_owned(),
+                    summary: format!("Saved owner-only Cloak credentials to {}.", env_path.display()),
+                    launch_hint: Some(hint),
+                })
+            }
             "grok-build" => {
                 let env_path = write_env_profiles(
                     &tool.id,
@@ -926,10 +956,10 @@ mod tests {
     }
 
     #[test]
-    fn knows_all_twelve_coding_tools() {
-        assert_eq!(LocalToolDetector::KNOWN_SPECS.len(), 12);
+    fn knows_all_thirteen_coding_tools() {
+        assert_eq!(LocalToolDetector::KNOWN_SPECS.len(), 13);
         let actual: Vec<&str> = LocalToolDetector::KNOWN_SPECS.iter().map(|s| s.id).collect();
-        assert_eq!(actual, ["claude-code", "opencode", "goose", "grok-build", "codex", "prime-agent", "fx", "hermes", "aider", "cline", "continue", "zed"]);
+        assert_eq!(actual, ["claude-code", "antigravity", "opencode", "goose", "grok-build", "codex", "prime-agent", "fx", "hermes", "aider", "cline", "continue", "zed"]);
     }
 
     #[test]

@@ -74,7 +74,7 @@ struct PermissionsView: View {
             if activeGrants.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("No active agent grants.").font(.callout.weight(.medium))
-                    Text(door.apps.isEmpty ? "Connect Claude Code, Codex, Hermes, or another agent in Connected Apps first." : "Connected agents cannot read your Library, AI Profile, Memory, or Projects until you approve a prompt or add a grant.")
+                    Text(door.apps.isEmpty ? "Connect Claude Code, Antigravity, ChatGPT, Hermes, or another agent in Connected Apps first." : "Connected agents cannot read your Library, AI Profile, Memory, or Projects until you approve a prompt or add a grant.")
                         .font(.caption).foregroundStyle(.secondary)
                 }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10)).overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))

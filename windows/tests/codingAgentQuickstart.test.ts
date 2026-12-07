@@ -30,13 +30,14 @@ test("quickstart badge state stays calm and static regardless of completion or r
   assert.match(done.tooltip, /completed/i);
 });
 
-test("quickstart exposes 3 sequential steps and 5 featured coding agent IDs", () => {
+test("quickstart exposes 3 sequential steps and 6 featured coding agent IDs", () => {
   assert.deepEqual(
     QUICKSTART_STEPS.map((s) => s.shortTitle),
     ["Connect", "Intercept", "Inspect"]
   );
   assert.deepEqual(FEATURED_CODING_AGENT_IDS, [
     "claude-code",
+    "antigravity",
     "codex",
     "opencode",
     "goose",
@@ -49,12 +50,13 @@ test("selectFeaturedCodingTools preserves canonical order and filters non-featur
     { id: "cursor", name: "Cursor", path: "C:\\Cursor.exe", wired: false, wsl: false },
     { id: "goose", name: "Goose", path: "C:\\goose.exe", wired: false, wsl: false },
     { id: "claude-code", name: "Claude Code", path: "C:\\claude.exe", wired: true, wsl: false },
-    { id: "codex", name: "Codex", path: "C:\\codex.exe", wired: false, wsl: true },
+    { id: "codex", name: "ChatGPT", path: "C:\\codex.exe", wired: false, wsl: true },
+    { id: "antigravity", name: "Antigravity", path: "C:\\Antigravity.exe", wired: false, wsl: false },
   ];
   const ordered = selectFeaturedCodingTools(sample);
   assert.deepEqual(
     ordered.map((t) => t.id),
-    ["claude-code", "codex", "goose"]
+    ["claude-code", "antigravity", "codex", "goose"]
   );
 });
 

@@ -161,12 +161,16 @@ struct PrivateCloudPane: View {
                 }
             }
             if !nearMode.selectedModel.compactSummary.isEmpty {
-                LabeledContent("Details") { Text(nearMode.selectedModel.compactSummary).font(.caption).foregroundStyle(.secondary) }
+                LabeledContent("Details") {
+                    Text(nearMode.selectedModel.compactSummary).font(.caption).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
+                }
             }
             if let err = nearMode.modelsError {
                 HStack(spacing: 8) {
-                    Text(err).font(.caption).foregroundStyle(.secondary); Spacer(minLength: 8)
-                    Button("Try Again") { Task { await nearMode.refreshModels() } }.controlSize(.small)
+                    Text(err).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Try Again") { Task { await nearMode.refreshModels() } }.controlSize(.small).fixedSize()
                 }
             }
             SettingsDisclosureButton(title: "Connection · \(settings.nearTor ? "Tor" : "Direct")", isExpanded: $showProviderAdvanced)
@@ -178,7 +182,7 @@ struct PrivateCloudPane: View {
             }
         } footer: {
             HStack(spacing: 4) {
-                Text("NEAR's hardware check proves the server and its key, not the model.")
+                Text("NEAR's hardware check proves the server and its key, not the model.").fixedSize(horizontal: false, vertical: true)
                 InfoButton("About NEAR") {
                     LinkNote(text: "Hardware attestation verifies the enclave server and its Ed25519 signing and encryption key, not model weights. Powered by [NEAR AI Cloud](https://cloud.near.ai), [NEAR AI Gateway](https://gateway.near.ai), [Trace Commons](https://github.com/TraceCommons/trace-commons) and [Dstack](https://github.com/Dstack-TEE/dstack).")
                 }

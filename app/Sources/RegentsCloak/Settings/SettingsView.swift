@@ -93,8 +93,9 @@ struct SettingsView: View {
         content.sceneBridgingOptions = [.toolbars]; content.sizingOptions = []
         window.contentViewController = content
         window.contentMinSize = NSSize(width: 780, height: 480)
-        window.setContentSize(NSSize(width: 860, height: 560))
-        window.setFrameAutosaveName("sh.regents.cloak.window.settings.v3")
+        window.minSize = NSSize(width: 780, height: 480)
+        window.setContentSize(NSSize(width: 900, height: 600))
+        window.setFrameAutosaveName("sh.regents.cloak.window.settings.v4")
         return window
     }
 
@@ -163,7 +164,7 @@ struct SettingsView: View {
                     Button(action: showChat) { Label("Back to Chat", systemImage: "square.and.pencil") }.help("Back to Chat")
                 }
             }
-            .navigationSplitViewColumnWidth(min: 195, ideal: 210, max: 250)
+            .navigationSplitViewColumnWidth(min: 175, ideal: 195, max: 230)
         } detail: {
             AppKitPaneDeck(selection: shown, onVisibilityChange: { pane, visible in
                 #if DARKBLOOM
@@ -177,11 +178,12 @@ struct SettingsView: View {
                 #endif
             }) { pane in AnyView(paneContent(for: pane)) }
             .navigationTitle(shown.pageTitle)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         }
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 780, minHeight: 480)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .bugReportCornerButton()
     }
 
     @ViewBuilder
@@ -286,8 +288,27 @@ private struct SettingsSubTabBar<Tab: Hashable & Identifiable>: View {
     let tabs: [Tab]; @Binding var selection: Tab; let title: (Tab) -> String
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Section", selection: $selection) { ForEach(tabs) { Text(title($0)).tag($0) } }
-                .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 20).padding(.vertical, 10)
+            ViewThatFits(in: .horizontal) {
+                Picker("Section", selection: $selection) { ForEach(tabs) { Text(title($0)).tag($0) } }
+                    .pickerStyle(.segmented).labelsHidden().fixedSize(horizontal: true, vertical: false)
+                Picker("Section", selection: $selection) { ForEach(tabs) { Text(title($0)).tag($0) } }
+                    .pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize(horizontal: true, vertical: false)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(tabs) { tab in
+                            let active = selection == tab
+                            Button(title(tab)) { selection = tab }
+                                .buttonStyle(.plain)
+                                .font(.caption.weight(active ? .semibold : .medium))
+                                .padding(.horizontal, 10).padding(.vertical, 4)
+                                .background(active ? Color.accentColor : Color.primary.opacity(0.08), in: Capsule())
+                                .foregroundStyle(active ? Color.white : Color.primary)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .frame(minWidth: 0, maxWidth: .infinity)
             Divider()
         }
     }

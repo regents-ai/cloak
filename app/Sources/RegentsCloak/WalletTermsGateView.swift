@@ -78,10 +78,9 @@ struct WalletTermsGateView: View {
             Image(systemName: "doc.text.magnifyingglass").font(.title2).foregroundStyle(.orange).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) { Text("Terms & Privacy").font(.headline); StatusPill("Beta", .attention) }
-                Text(headerSubtitle).font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Link(destination: Self.walletGuideURL) { HStack(spacing: 3) { Text("Wallet guide"); Image(systemName: "arrow.up.right").font(.caption2).accessibilityHidden(true) }.font(.caption) }
+                Text(headerSubtitle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            Link(destination: Self.walletGuideURL) { HStack(spacing: 3) { Text("Wallet guide"); Image(systemName: "arrow.up.right").font(.caption2).accessibilityHidden(true) }.font(.caption) }.fixedSize()
         }
     }
 

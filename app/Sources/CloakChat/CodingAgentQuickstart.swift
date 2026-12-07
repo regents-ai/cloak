@@ -2,7 +2,7 @@ import Foundation
 
 public enum CodingAgentQuickstart {
     public static let completedUserDefaultsKey = "completedCodingAgentQuickstart"
-    public static let featuredToolIDs = ["claude-code", "codex", "opencode", "goose", "grok-build"]
+    public static let featuredToolIDs = ["claude-code", "antigravity", "codex", "opencode", "goose", "grok-build"]
 
     public static var featuredSpecs: [LocalToolDetector.Spec] {
         let byID = Dictionary(uniqueKeysWithValues: LocalToolDetector.knownSpecs.map { ($0.id, $0) })
@@ -35,7 +35,7 @@ public enum CodingAgentQuickstart {
         public var symbolName: String { completed ? "checkmark.shield" : "shield.lefthalf.filled" }
         public var tooltip: String {
             completed ? "Coding-Agent Protection Quickstart (completed) — click to review or re-run checks."
-                : "Protect Claude Code & Codex (5-min check)"
+                : "Protect Claude Code, Antigravity & ChatGPT (5-min check)"
         }
         public var accessibilityValue: String { completed ? "Completed" : "Quickstart available" }
     }

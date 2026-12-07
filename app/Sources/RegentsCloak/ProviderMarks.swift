@@ -169,16 +169,25 @@ private struct PartnerLockupLink: View {
 
 struct PrivateCloudBrandHeader: View {
     let spec: IntegrationCardSpec; let showFunds: () -> Void
+    private var pillBar: some View {
+        HStack(spacing: 6) {
+            ForEach(spec.pills) { pill in ExternalPillLink(title: pill.title, url: pill.url, tip: "Open \(pill.url.host() ?? pill.title)") { EmptyView() } }
+            Button("Funds…", action: showFunds).controlSize(.small).fixedSize()
+        }
+    }
     var body: some View {
         Section {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Text("\(spec.eyebrow) · \(spec.note)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
-                    Spacer(minLength: 8)
-                    HStack(spacing: 6) {
-                        ForEach(spec.pills) { pill in ExternalPillLink(title: pill.title, url: pill.url, tip: "Open \(pill.url.host() ?? pill.title)") { EmptyView() } }
-                        Button("Funds…", action: showFunds).controlSize(.small).fixedSize()
-                    }.fixedSize(horizontal: true, vertical: false).layoutPriority(1)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Text("\(spec.eyebrow) · \(spec.note)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                        Spacer(minLength: 8)
+                        pillBar.fixedSize(horizontal: true, vertical: false)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("\(spec.eyebrow) · \(spec.note)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(2)
+                        pillBar
+                    }
                 }
                 HStack(spacing: 6) {
                     ForEach(Array(spec.partners.enumerated()), id: \.element.id) { idx, p in

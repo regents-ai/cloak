@@ -16,6 +16,7 @@ struct ShieldedWalletView: View {
         WalletScreens(wallet: .shared)
             .id(ShieldedWallet.shared.visit)
             .frame(minWidth: 620, idealWidth: 660, minHeight: 620, idealHeight: 700)
+            .bugReportCornerButton()
         #else
         EmptyView()
         #endif

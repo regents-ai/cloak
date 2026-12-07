@@ -16,10 +16,11 @@ public enum LocalToolDetector {
 
     public static let knownSpecs: [Spec] = [
         Spec(id: "claude-code", name: "Claude Code", binaries: ["claude"]),
+        Spec(id: "antigravity", name: "Antigravity", binaries: ["agy", "antigravity"], appBundles: ["/Applications/Antigravity.app", "/Applications/Antigravity IDE.app"]),
         Spec(id: "opencode", name: "OpenCode", binaries: ["opencode"]),
         Spec(id: "goose", name: "Goose", binaries: ["goose"]),
         Spec(id: "grok-build", name: "Grok Build", binaries: ["grok", "grok-build", "cursor"], appBundles: ["/Applications/Grok Build.app", "/Applications/Cursor.app"]),
-        Spec(id: "codex", name: "Codex", binaries: ["codex"]),
+        Spec(id: "codex", name: "ChatGPT", binaries: ["codex"]),
         Spec(id: "prime-agent", name: "Prime Agent", binaries: ["prime-agent"]),
         Spec(id: "fx", name: "fx (Vercel Labs)", binaries: ["fx"]),
         Spec(id: "hermes", name: "Hermes", binaries: ["hermes"]),

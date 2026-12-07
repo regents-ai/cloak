@@ -772,7 +772,7 @@ private struct Account: View {
 
 struct BetaWalletNotice: View {
     var includeZkAPILimit: Bool = false
-    private static var versionLabel: String { "Cloak v\((Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5")" }
+    private static var versionLabel: String { "Cloak v\((Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.0")" }
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).padding(.top, 1).accessibilityHidden(true)

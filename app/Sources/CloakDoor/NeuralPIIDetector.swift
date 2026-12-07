@@ -50,7 +50,7 @@ public final class NeuralPIIManager {
         "GitHub", "GitLab", "Docker", "Linux", "Postgres", "PostgreSQL", "Redis", "SQLite",
         "OpenAI", "Anthropic", "Claude", "Gemini", "Venice", "Boundless", "NEAR", "Tor",
         "Cloak", "Regents", "Regents Cloak", "Darkbloom", "Sparkle", "Stripe", "Circle",
-        "Cloudflare", "Alloy", "Hugging Face", "Ollama", "LM Studio", "Grok Build", "Cursor", "Codex", "OpenCode", "Goose", "Hermes", "Prime Agent", "Aider", "Cline", "Roo Code", "Continue", "Zed", "Obsidian", "MCP",
+        "Cloudflare", "Alloy", "Hugging Face", "Ollama", "LM Studio", "Antigravity", "Grok Build", "Cursor", "ChatGPT", "Codex", "OpenCode", "Goose", "Hermes", "Prime Agent", "Aider", "Cline", "Roo Code", "Continue", "Zed", "Obsidian", "MCP",
     ]
 
     public let directory: URL

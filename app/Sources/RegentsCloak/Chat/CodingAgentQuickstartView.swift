@@ -44,7 +44,7 @@ struct CodingAgentQuickstartSheet: View {
     var body: some View {
         ActionSheetChrome(
             title: "Coding-Agent Protection Quickstart",
-            subtitle: "Route Claude Code, Codex, OpenCode, Goose, or Grok through Cloak (127.0.0.1:\(doorPort)) — no cloud account or VM required.",
+            subtitle: "Route Claude Code, Antigravity, ChatGPT, OpenCode, Goose, or Grok through Cloak (127.0.0.1:\(doorPort)) — no cloud account or VM required.",
             symbol: settings.completedCodingAgentQuickstart ? "checkmark.shield.fill" : "shield.lefthalf.filled",
             symbolTint: settings.completedCodingAgentQuickstart ? .green : .accentColor,
             width: 580,
@@ -151,7 +151,7 @@ struct CodingAgentQuickstartSheet: View {
             }
             Divider()
             CodeSnippetBox(title: "Claude Code (Anthropic Messages API)", code: CodingAgentQuickstart.claudeCodeEnvSnippet(port: doorPort), buttonTitle: "Copy Env Snippet")
-            CodeSnippetBox(title: "OpenAI-Compatible CLIs (Codex, OpenCode, Goose, Grok)", code: CodingAgentQuickstart.openAICompatibleEnvSnippet(port: doorPort), buttonTitle: "Copy Env Snippet")
+            CodeSnippetBox(title: "OpenAI-Compatible CLIs (ChatGPT, Antigravity, OpenCode, Goose, Grok)", code: CodingAgentQuickstart.openAICompatibleEnvSnippet(port: doorPort), buttonTitle: "Copy Env Snippet")
         }
     }
 

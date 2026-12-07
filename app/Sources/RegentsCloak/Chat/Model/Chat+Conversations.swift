@@ -1,4 +1,6 @@
 import CloakChat
+import CloakControl
+import CryptoKit
 import Foundation
 import os
 
@@ -24,9 +26,11 @@ extension Chat {
         switch access {
         case .unopened: again = false
         case .failed, .missingKey: again = true
+        case .open where ephemeralSession: again = true
         case .opening, .open: return
         }
         access = .opening(again: again)
+        keychainErrorStatus = nil
         let folder = self.folder
         do {
             guard let key = try await ConversationStore.key(
@@ -49,6 +53,7 @@ extension Chat {
                 }
             }
             if !broken.isEmpty { logger.error("\(broken.count) conversation files did not open; they are left as they are") }
+            ephemeralSession = false
             conversations = loaded.sorted { $0.created > $1.created }
             unreadable = broken
             access = .open(store)
@@ -61,9 +66,36 @@ extension Chat {
             wallet.deposits = DepositStore(folder: wallet.folder, key: key)
             await wallet.find()
         } catch {
+            if let kc = error as? Keychain.Failure {
+                keychainErrorStatus = kc.status
+                // In isolated dev mode (no login keychain) with zero existing sealed chats on disk,
+                // open an ephemeral in-memory session so dev testing is never bricked.
+                if Places.isDev, KeychainStore.shouldSkipLegacyKeychain(),
+                   ((try? ConversationStore.ids(in: folder).isEmpty) ?? false) {
+                    openWithoutKeychain()
+                    return
+                }
+            }
             logger.error("cannot open the conversations: \(String(describing: error), privacy: .public)")
             access = .failed(again: again)
         }
+    }
+
+    /// Opens Chat strictly in memory without reading or writing any sealed conversation files on disk.
+    func openWithoutKeychain() {
+        let ephemeralKey = SymmetricKey(size: .bits256)
+        ephemeralSession = true
+        access = .open(ConversationStore(folder: folder, key: ephemeralKey))
+        if conversations.isEmpty {
+            let fresh = Conversation()
+            conversations = [fresh]
+            unsaved.insert(fresh.id)
+            selection = fresh.id
+        } else if selection == nil {
+            selection = conversations.first?.id
+        }
+        let chooseModel = chooseModelWhenOpened; chooseModelWhenOpened = false
+        if chooseModel { showingModelPicker = true }
     }
 
     func show(_ id: UUID) {
@@ -112,9 +144,11 @@ extension Chat {
         agent.stop(id)
         identities[id] = nil
         privacyMaps[id] = nil
-        do { try store.delete(id) } catch {
-            logger.error("cannot delete a conversation: \(String(describing: error), privacy: .public)")
-            problem = .delete; return
+        if !ephemeralSession {
+            do { try store.delete(id) } catch {
+                logger.error("cannot delete a conversation: \(String(describing: error), privacy: .public)")
+                problem = .delete; return
+            }
         }
         forget(id)
         if quickBarOffer?.conversation == id { quickBarOffer = nil }
@@ -197,7 +231,7 @@ extension Chat {
         var conversation = conversation
         conversation.draft = conversations[index].draft
         conversations[index] = conversation
-        guard settings.savedChats, !unsaved.contains(conversation.id) else { unsaved.insert(conversation.id); return }
+        guard !ephemeralSession, settings.savedChats, !unsaved.contains(conversation.id) else { unsaved.insert(conversation.id); return }
         do { try store.save(conversation); problem = nil }
         catch {
             logger.error("cannot save a conversation: \(String(describing: error), privacy: .public)")

@@ -25,7 +25,18 @@ final class AppWindow: NSObject, NSWindowDelegate {
             window.isReleasedWhenClosed = false
             window.delegate = self
             let autosave = window.frameAutosaveName
-            if autosave.isEmpty || !window.setFrameUsingName(autosave) { window.center() }
+            if autosave.isEmpty || !window.setFrameUsingName(autosave) {
+                window.center()
+            } else {
+                var f = window.frame
+                let minW = max(window.minSize.width, window.contentMinSize.width)
+                let minH = max(window.minSize.height, window.contentMinSize.height)
+                if f.size.width < minW || f.size.height < minH {
+                    f.size.width = max(f.size.width, minW)
+                    f.size.height = max(f.size.height, minH)
+                    window.setFrame(f, display: false)
+                }
+            }
             self.window = window
         }
         let wasAccessory = NSApp.activationPolicy() != .regular

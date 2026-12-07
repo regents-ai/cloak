@@ -12,11 +12,11 @@ export const QUICKSTART_STEPS: readonly QuickstartStepMeta[] = [
   { id: "inspectOutbound", stepNumber: 3, shortTitle: "Inspect", title: "Inspect What Was Sent Onward" },
 ] as const;
 
-export const FEATURED_CODING_AGENT_IDS: readonly string[] = ["claude-code", "codex", "opencode", "goose", "grok-build"] as const;
+export const FEATURED_CODING_AGENT_IDS: readonly string[] = ["claude-code", "antigravity", "codex", "opencode", "goose", "grok-build"] as const;
 
 export const getQuickstartBadgeState = (completed: boolean, reduceMotion: boolean): QuickstartBadgeState => ({
   completed, reduceMotion, showsAccentHalo: false, animatesShimmer: false,
-  tooltip: completed ? "Coding-Agent Protection Quickstart (completed) — click to review or re-run checks." : "Protect Claude Code & Codex (5-min check)",
+  tooltip: completed ? "Coding-Agent Protection Quickstart (completed) — click to review or re-run checks." : "Protect Claude Code, Antigravity & ChatGPT (5-min check)",
   accessibilityValue: completed ? "Completed" : "Quickstart available",
 });
 

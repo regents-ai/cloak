@@ -84,10 +84,12 @@ if [ -n "$dev" ]; then
 		--bin cloak-wallet --bin cloak-wallet-testchain)
 	wallet_flags="-Xswiftc -DCLOAK_SHIELDED_WALLET_DEV"
 fi
+# Build the shared Rust core staticlib before SwiftPM links RegentsCloak / cloak.
+lockf /tmp/cloak-build.lock nice -n 10 ./scripts/build_cloak_ffi.sh release
 # Unquoted: two words or none.
 # shellcheck disable=SC2086
-lockf /tmp/cloak-build.lock nice -n 10 swift build --package-path app -c release -j 2 $darkbloom $wallet_flags
-bin=$(swift build --package-path app -c release --show-bin-path)
+lockf /tmp/cloak-build.lock nice -n 10 env CLOAK_FFI_PROFILE=release swift build --package-path app -c release -j 2 $darkbloom $wallet_flags
+bin=$(CLOAK_FFI_PROFILE=release swift build --package-path app -c release --show-bin-path)
 
 if [ -n "$dev" ]; then
 	app="app/build/Cloak Dev.app"

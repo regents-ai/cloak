@@ -6,19 +6,28 @@ import SwiftUI
 struct FeedbackPane: View {
     let supervisor: Supervisor; let near: NearMode
     @State private var showingDiagnostics = false
+    @State private var showingFeedbackSheet = false
+    @State private var capturedScreen: (image: NSImage, pngData: Data)?
     @State private var recentCrash: DiagnosticReport.CrashInfo?
 
-    private static let release = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.4"
-    private static let email = "build@regents.sh"
+    private static let release = FeedbackBugReportSheet.release
+    private static let email = FeedbackBugReportSheet.email
     private static let emailURL = URL(string: "mailto:build@regents.sh?subject=Cloak%20\(release)%20Feedback")!
-    private static let patchbayURL = URL(string: "https://regents.sh/patchbay/cloak")!
-    private static let xURL = URL(string: "https://x.com/regents_sh")!
+    private static let patchbayURL = FeedbackBugReportSheet.patchbayURL
+    private static let xURL = FeedbackBugReportSheet.xURL
     private static let githubURL = URL(string: "https://github.com/regents-ai/cloak")!
     private static let agentPrompt = "Post my feedback about the Regents Cloak Mac app, version \(release), on Patchbay at https://regents.sh/patchbay/cloak. Ask me what I was doing, what happened and what I expected, and post exactly that. Leave out keys, passwords, wallet addresses and what my chats said."
 
     var body: some View {
         Form {
-            Section { Text("Tell us about a bug, a question or an idea for Cloak \(Self.release).").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            Section {
+                ActionRow(title: "Feedback & Bug Report", subtitle: "Write feedback, attach images (up to 25 MB), or capture the current Cloak screen.") {
+                    Button("Open Form…") {
+                        capturedScreen = CloakWindowSnapshot.captureActiveWindow()
+                        showingFeedbackSheet = true
+                    }.buttonStyle(.borderedProminent)
+                }
+            }
             Section("Diagnostics") {
                 ActionRow(title: "Diagnostic Report", subtitle: "Nothing is sent. You read and copy the redacted logs and crash report before you share them.") {
                     if recentCrash != nil { StatusPill("Crash found", .attention) }
@@ -26,20 +35,24 @@ struct FeedbackPane: View {
                 }
             }
             Section("Contact") {
-                ActionRow(title: "Patchbay", subtitle: "regents.sh/patchbay/cloak") {
-                    CopyButton("Copy Agent Prompt", side: 26, text: Self.agentPrompt)
+                ActionRow(title: "Post on regents.sh/patchbay board", subtitle: "regents.sh/patchbay/cloak") {
+                    CopyButton("Copy Board URL", side: 26, text: FeedbackBugReportSheet.patchbayURLString)
+                    Button { Clipboard.copy(Self.agentPrompt) } label: { Label("Agent copy", systemImage: "doc.on.doc") }.controlSize(.small)
                     Button("Open Patchbay…") { NSWorkspace.shared.open(Self.patchbayURL) }.buttonStyle(.borderedProminent)
                 }
                 ActionRow(title: "Email", subtitle: Self.email) {
                     CopyButton("Copy Email", side: 26, text: Self.email)
                     Button("Email…") { NSWorkspace.shared.open(Self.emailURL) }
                 }
-                ActionRow(title: "X", subtitle: "x.com/regents_sh") { Button("Open…") { NSWorkspace.shared.open(Self.xURL) } }
+                ActionRow(title: "X", subtitle: "x.com/regents_sh") {
+                    Button { NSWorkspace.shared.open(Self.xURL) } label: { HStack(spacing: 5) { XBrandIcon(size: 12); Text("Open…") } }
+                }
                 ActionRow(title: "GitHub", subtitle: "github.com/regents-ai/cloak") { Button("Open…") { NSWorkspace.shared.open(Self.githubURL) } }
             }
             Section { Text("Patchbay, X and GitHub are public. Leave out keys, recovery phrases, wallet addresses and chats.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
         }
         .sheet(isPresented: $showingDiagnostics) { DiagnosticReportSheet(supervisor: supervisor, negotiatedCryptoSummary: near.negotiatedCryptoSummary) }
+        .sheet(isPresented: $showingFeedbackSheet) { FeedbackBugReportSheet(initialScreenCapture: capturedScreen, onClose: { showingFeedbackSheet = false }) }
         .task { recentCrash = await Task.detached(priority: .utility) { DiagnosticReport.latestCrash() }.value }
     }
 }

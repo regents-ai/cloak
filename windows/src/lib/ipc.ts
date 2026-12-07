@@ -96,6 +96,7 @@ export const cloakIpc = {
   readClipboardText: (): Promise<string | null> =>
     (isTauriRuntime() ? invoke<string>("plugin:clipboard-manager|read_text") : navigator.clipboard.readText()).catch(() => null),
   sendChatTurn: (request: T.ChatTurnRequest, onReply: (piece: string) => void): Promise<T.ChatTurnResponse> => {
+    if (!isTauriRuntime()) return rpc("send_chat_turn", { request });
     const pieces = new Channel<string>(); pieces.onmessage = onReply;
     return rpc("send_chat_turn", { request, onReply: pieces });
   },
@@ -103,6 +104,7 @@ export const cloakIpc = {
   readChatAttachment: (path: string): Promise<T.ChatAttachment> => rpc("read_chat_attachment", { path }),
   stopChatTurn: (turnId: string): Promise<void> => rpc("stop_chat_turn", { turnId }),
   startAgentTask: (request: T.AgentTaskRequest, onUpdate: (u: T.AgentTaskUpdate) => void): Promise<T.AgentTaskEnd> => {
+    if (!isTauriRuntime()) return rpc("start_agent_task", { request });
     const updates = new Channel<T.AgentTaskUpdate>(); updates.onmessage = onUpdate;
     return rpc("start_agent_task", { request, onUpdate: updates });
   },

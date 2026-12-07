@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "cloak-core"
-version = "0.6.4"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "cap-primitives",
@@ -776,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "cloak-door"
-version = "0.6.4"
+version = "0.8.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4163,7 +4163,7 @@ dependencies = [
 
 [[package]]
 name = "regents-cloak"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",

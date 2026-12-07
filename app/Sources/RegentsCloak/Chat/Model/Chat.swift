@@ -14,6 +14,9 @@ final class Chat {
         case unopened, opening(again: Bool), open(ConversationStore), missingKey, failed(again: Bool)
     }
 
+    var ephemeralSession = false
+    var keychainErrorStatus: OSStatus?
+
     struct Rewording {
         let conversation: UUID
         let original: String

@@ -2,7 +2,7 @@ import {
   Component, lazy, Suspense, useCallback, useEffect, useEffectEvent, useRef, useState,
   type ErrorInfo, type ReactNode,
 } from "react";
-import { BookOpen, Cloud, Cpu, Lock, MessageSquare, Moon, Settings, Shield, ShieldCheck, Sun } from "lucide-react";
+import { BookOpen, Bug, Cloud, Cpu, Lock, MessageSquare, Moon, Settings, Shield, ShieldCheck, Sun } from "lucide-react";
 import {
   SECURITY_PROFILE_META, type ActivityEntryDto, type AppStateSnapshot, type ConnectedAppDto,
   type ContextPermissionDecision, type DetectedCodingTool, type DiscoveredLocalServerDto, type DoorRoute,
@@ -36,6 +36,7 @@ const LibraryView = lazy(() => import("./views/LibraryView"));
 const WindowsWorkspaceTools = lazy(() => import("./views/WindowsWorkspaceTools"));
 const WebsitesView = lazy(() => import("./views/WebsitesView"));
 const ShieldedWalletView = lazy(() => import("./views/ShieldedWalletView"));
+const FeedbackBugReportModal = lazy(() => import("./components/FeedbackBugReportModal"));
 
 type NavSection = "chat" | "apps" | "local" | "websites" | "workspaceTools" | "library" | "cloud" | "shieldedWallet" | "general";
 
@@ -75,9 +76,9 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { error: strin
 
 export function App() {
   const windowKind = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("window") : null;
-  if (windowKind === "traypanel") return <Suspense fallback={null}><TrayPanelWindow /></Suspense>;
   const content =
-    windowKind === "quickbar" ? <QuickBarWindow />
+    windowKind === "traypanel" || windowKind === "tray" ? <TrayPanelWindow />
+    : windowKind === "quickbar" ? <QuickBarWindow />
     : windowKind === "tripwire" ? <TripwireHudWindow />
     : windowKind === "permission" ? <PermissionPromptHudWindow />
     : <MainShell />;
@@ -103,6 +104,7 @@ function MainShell() {
   const [browserTripwireOpen, setBrowserTripwireOpen] = useState(false);
   const [browserPermissionOpen, setBrowserPermissionOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
+  const [bugReportOpen, setBugReportOpen] = useState(false);
   const [checkUpdates, setCheckUpdates] = useState(false);
   const [chatRequest, setChatRequest] = useState<ChatOpenRequest | null>(null);
   const [appsTabRequest, setAppsTabRequest] = useState<{ tab: AppsViewTab; seq: number } | null>(null);
@@ -353,7 +355,7 @@ function MainShell() {
               <CloakTileLogo size={28} />
               <div className="min-w-0">
                 <p className="truncate text-[13.5px] font-semibold tracking-tight leading-tight">Regents&nbsp;Cloak</p>
-                <p className="text-[11px] tabular-nums text-muted">v0.7.3 · {platformLabel(state.platform)}</p>
+                <p className="text-[11px] tabular-nums text-muted">v0.8.0 · {platformLabel(state.platform)}</p>
               </div>
             </div>
             <button type="button" onClick={() => setTheme((p) => (p === "system" ? "dark" : p === "dark" ? "light" : "system"))}
@@ -500,7 +502,7 @@ function MainShell() {
 
       <ClipboardGuardToast onAnnounce={announce} />
 
-      <div role="status" aria-live="polite" className="fixed bottom-4 right-6 z-40 pointer-events-none">
+      <div role="status" aria-live="polite" className="fixed bottom-14 right-4 z-50 pointer-events-none">
         {statusMessage && (
           <div className="rounded-[8px] bg-cta text-cta-text shadow-[var(--shadow-float)] px-3 py-1.5 text-[12px] font-medium">
             {statusMessage}
@@ -548,6 +550,27 @@ function MainShell() {
             }} />
           </Suspense>
         </div>
+      )}
+      <button
+        type="button"
+        onClick={() => setBugReportOpen(true)}
+        aria-label="Feedback & Bug Report"
+        title="Feedback & Bug Report"
+        className="fixed right-4 bottom-4 z-40 inline-flex h-8 w-8 items-center justify-center rounded-full border border-strong bg-card/95 text-sec shadow-[var(--shadow-float)] backdrop-blur hover:bg-hover hover:text-ink transition-colors cursor-pointer"
+      >
+        <Bug aria-hidden="true" className="h-4 w-4" />
+      </button>
+
+      {bugReportOpen && (
+        <Suspense fallback={null}>
+          <FeedbackBugReportModal
+            open={bugReportOpen}
+            version="0.8.0"
+            currentScreenLabel={NAV_ITEMS.find((n) => n.id === section)?.label ?? section}
+            onClose={() => setBugReportOpen(false)}
+            onAnnounce={announce}
+          />
+        </Suspense>
       )}
     </div>
   );

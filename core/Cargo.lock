@@ -461,7 +461,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "cloak-cli"
-version = "0.6.4"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "clap",
@@ -476,7 +476,7 @@ dependencies = [
 
 [[package]]
 name = "cloak-core"
-version = "0.6.4"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "cap-primitives",
@@ -517,7 +517,7 @@ dependencies = [
 
 [[package]]
 name = "cloak-door"
-version = "0.6.4"
+version = "0.8.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -539,7 +539,7 @@ dependencies = [
 
 [[package]]
 name = "cloak-ffi"
-version = "0.6.4"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",

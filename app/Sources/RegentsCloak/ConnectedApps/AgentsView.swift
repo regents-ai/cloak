@@ -133,14 +133,20 @@ struct AgentsView: View {
             defaultDestinationRows
         } header: {
             let state = doorState(line)
-            HStack(spacing: 8) {
-                Text("Apps")
-                StatusPill(state.text, state.tone)
-                Spacer()
-                Button("Permissions…") { AppDelegate.current?.showLocalWorkspace() }.controlSize(.small)
+            let actions = HStack(spacing: 8) {
+                Button("Permissions…") { AppDelegate.current?.showPermissions() }.controlSize(.small)
                 Button(settings.doorPaused ? "Resume" : "Pause") { settings.doorPaused.toggle() }.controlSize(.small)
                     .tip(settings.doorPaused ? "Lets apps send through Cloak again." : "Stops new requests through Cloak and cancels queued ones. Local chat stays ready.")
                 Button { showingAddApp = true } label: { Label("Connect App…", systemImage: "plus").font(.caption.weight(.medium)) }.buttonStyle(.borderless)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Text("Apps"); StatusPill(state.text, state.tone); Spacer(minLength: 8); actions.fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) { Text("Apps"); StatusPill(state.text, state.tone) }
+                    actions
+                }
             }
         } footer: {
             Text("Connect gives each app its own key and backs up its settings, so Disconnect puts them back.")
@@ -216,7 +222,7 @@ struct AgentsView: View {
         if let mcpOutcome = lastMCPOutcome {
             HStack(spacing: 8) {
                 Text(mcpOutcome.summary).font(.caption).foregroundStyle(.secondary); Spacer(minLength: 4)
-                Button("Permissions…") { AppDelegate.current?.showLocalWorkspace() }.controlSize(.mini)
+                Button("Permissions…") { AppDelegate.current?.showPermissions() }.controlSize(.mini)
             }.padding(.vertical, 2)
         }
         if let wireError { Text(wireError).font(.caption).foregroundStyle(.orange) }

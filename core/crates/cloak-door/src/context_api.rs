@@ -201,7 +201,7 @@ pub async fn handle_mcp_jsonrpc(backend: &Arc<dyn ContextBackend>, app_id: Uuid,
     match method {
         "initialize" => rpc_ok(id, json!({
             "protocolVersion": "2025-03-26",
-            "serverInfo": {"name": "regents-cloak-context", "version": "0.7.0"},
+            "serverInfo": {"name": "regents-cloak-context", "version": "0.8.0"},
             "capabilities": {"tools": {}}
         })),
         "tools/list" => rpc_ok(id, json!({"tools": [

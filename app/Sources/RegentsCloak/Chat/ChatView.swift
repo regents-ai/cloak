@@ -134,6 +134,7 @@ private struct Detail: View {
             .task(id: chat.supervisor.phase == .running) {
                 if chat.settings.payProvider == .boundless, chat.settings.securityProfile.allowsTokenInference, chat.settings.walletTermsAccepted { await chat.wallet.refresh() }
             }
+            .bugReportCornerButton()
     }
 
     @ViewBuilder private var content: some View {
@@ -149,11 +150,39 @@ private struct Detail: View {
             }
         case .failed(let again):
             ContentUnavailableView { Label("Can't open", systemImage: "lock") } description: {
-                Text(again ? "Tried again, and your saved chats still couldn't be opened. The keychain may have said no." : "Your saved chats couldn't be opened. The keychain may have said no.")
-            } actions: { Button("Try Again") { Task { await chat.open() } } }
+                let reason: String = {
+                    if let code = chat.keychainErrorStatus {
+                        if code == errSecNoSuchKeychain { return "No login keychain is available (status \(code))." }
+                        if code == errSecAuthFailed || code == errSecUserCanceled { return "macOS Keychain denied access (status \(code)). Unlock your login keychain, then press Try Again." }
+                        return "macOS Keychain returned status \(code)."
+                    }
+                    return "The keychain may have said no."
+                }()
+                Text(again ? "Tried again, and your saved chats still couldn't be opened. \(reason)" : "Your saved chats couldn't be opened. \(reason)")
+            } actions: {
+                HStack(spacing: 8) {
+                    Button("Try Again") { Task { await chat.open() } }.buttonStyle(.borderedProminent)
+                    Button("Continue Without Saving") { chat.openWithoutKeychain() }
+                    Button("Keychain Access…") {
+                        NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Keychain Access.app"))
+                    }
+                }
+            }
         case .open:
             if let conversation = chat.selected {
                 VStack(spacing: 0) {
+                    if chat.ephemeralSession {
+                        HStack(spacing: 8) {
+                            Image(systemName: "lock.slash").font(.caption).foregroundStyle(.orange).accessibilityHidden(true)
+                            Text("Keychain unavailable — chatting in memory only. Existing saved chats remain untouched.")
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            Spacer(minLength: 6)
+                            Button("Retry Keychain") { Task { await chat.open() } }.controlSize(.mini)
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 6)
+                        .background(Color.orange.opacity(0.08))
+                        Divider()
+                    }
                     if kind == .near { NearGatewayTabBar(selection: $nearTab, chat: chat, showNearSettings: showNearSettings); Divider() }
                     if kind == .near && nearTab == .traces {
                         NearGatewayTracesView(chat: chat, showNearSettings: showNearSettings) { if let id = $0 { chat.selection = id }; nearTab = .chat }
