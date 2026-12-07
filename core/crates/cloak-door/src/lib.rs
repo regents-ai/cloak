@@ -52,10 +52,11 @@ pub use sender::{
     CircleGatewayEstimate, CircleGatewayStatus, CircleGatewayTransferReceipt,
     SENDER_FRAME_ANSWER, SENDER_FRAME_HEAD, SENDER_FRAME_KEEP, SENDER_FRAME_KEPT,
     SENDER_FRAME_PIECE, SENDER_FRAME_REQUEST, SENDER_FRAME_TURN, SENDER_IO_TIMEOUT,
-    SENDER_MAX_FRAME_BYTES, SenderSidecarClient, SenderStreamOpener, TempoWalletSnapshot,
-    ValidatedBridgeExecution, VeniceOnChainTokens, VeniceStop, VeniceStopKind, VeniceTopUp,
-    VeniceWalletBalance, exchange_sender_frames, fresh_64_hex_identity, is_nonzero_evm_address,
-    is_tx_hash, read_wire_frame, recommended_gateway_max_fee, write_wire_frame,
+    SENDER_MAX_FRAME_BYTES, SenderSidecarClient, SenderStreamOpener, SurplusPaymentNonceStatus,
+    TempoWalletSnapshot, ValidatedBridgeExecution, VeniceOnChainTokens, VeniceStop, VeniceStopKind,
+    VeniceTopUp, VeniceWalletBalance, exchange_sender_frames, fresh_64_hex_identity,
+    is_nonzero_evm_address, is_tx_hash, read_wire_frame, recommended_cctp_max_fee,
+    recommended_gateway_max_fee, write_wire_frame,
 };
 pub use server::{
     BoxFuture, DoorServer, DoorState, GuestDoor, GuestLine, LoopbackUpstreamAdapter,

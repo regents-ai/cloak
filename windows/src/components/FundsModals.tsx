@@ -1450,6 +1450,7 @@ export function ArcTransfersModal({
   const [bridgeRecipient, setBridgeRecipient] = useState("");
   const [bridgeAmount, setBridgeAmount] = useState("5");
   const [resumeHash, setResumeHash] = useState("");
+  const [gasWallet, setGasWallet] = useState<"venice" | "surplus" | "arc">(veniceAddress ? "venice" : "arc");
   const [kept, setKept] = useState<ArcBridges>({ cctpBurns: [], gatewayTransfers: [] });
   const [note, setNote] = useState<Note | null>(null);
   const [confirming, setConfirming] = useState<Confirmation | null>(null);
@@ -1574,11 +1575,14 @@ export function ArcTransfersModal({
     setNote(null);
     setConfirming({
       title: "Burn",
-      message: `Burn ${amount} USDC on Arc for ${recipient} on Base?\n\nCircle can keep up to $0.10 of it for a fast transfer. When Circle is ready, press Mint to receive it on Base. Minting pays a small fee in ETH on Base from this wallet.\n\nCloak keeps the burn after it closes, so you can mint later.`,
+      message: `Burn ${amount} USDC on Arc for ${recipient} on Base?\n\nCircle takes a small dynamic fast-transfer fee from the burn. When Circle is ready, choose a Base ETH wallet and press Mint to receive it on Base.\n\nCloak keeps the burn after it closes, so you can mint later.`,
       confirmLabel: "Confirm & Sign",
       onConfirm: () =>
         void run("Signing…", async () => {
           const receipt = await cloakIpc.circleCctpBurn(recipient, micros);
+          if (receipt.confirmed === false) {
+            return `Broadcast ${amount} USDC burn on Arc (${shortHash(receipt.burnTxHash)}; confirmation timed out and was saved to journal). Check Status once Circle attests it.`;
+          }
           return `Burned ${amount} USDC on Arc. Transaction ${shortHash(receipt.burnTxHash)}. Press Mint once Circle has finished it.`;
         }),
     });
@@ -1587,14 +1591,20 @@ export function ArcTransfersModal({
   const checkBurn = (burnTxHash: string) =>
     void run("Checking…", async () => {
       const check = await cloakIpc.checkCctpBurn(burnTxHash);
+      if (check.alreadyMinted) {
+        return `Burn ${shortHash(burnTxHash.trim())} was already minted on Base — cleared from pending queue.`;
+      }
       return check.ready
-        ? `Circle is ready. Press Mint to receive it on Base.`
+        ? `Circle is ready. Choose a Base ETH gas wallet and press Mint to receive it on Base.`
         : `Circle hasn't finished burn ${shortHash(burnTxHash.trim())} yet. Check again in a few seconds.`;
     });
 
   const mintBurn = (burnTxHash: string, amountMicroUnits: number) =>
     void run("Signing…", async () => {
-      const receipt = await cloakIpc.circleCctpMint(burnTxHash);
+      const receipt = await cloakIpc.circleCctpMint(burnTxHash, gasWallet);
+      if (receipt.alreadyMinted) {
+        return `Burn ${shortHash(burnTxHash.trim())} was already minted on Base — cleared from pending queue.`;
+      }
       const amount = amountMicroUnits > 0 ? `${exactUsd(amountMicroUnits)} ` : "";
       return `Minted ${amount}USDC on Base. Transaction ${shortHash(receipt.mintTxHash)}.`;
     });
@@ -1605,7 +1615,7 @@ export function ArcTransfersModal({
       return `Cleared. To finish it later, use Resume with ${burnTxHash}.`;
     });
 
-  const burn = kept.cctpBurns[0];
+  const pendingBurns = kept.cctpBurns;
 
   const amountField = (id: string, label: string, value: string, onChange: (next: string) => void) => (
     <div className="flex items-center gap-2">
@@ -1750,33 +1760,53 @@ export function ArcTransfersModal({
                   {route === "gateway" ? "Bridge" : "Burn"}
                 </button>
               </div>
-              {burn && (
-                <div className="space-y-1 text-[12px]">
-                  <p className="flex items-center gap-2 font-medium tabular-nums">
-                    {burn.amountMicroUnits > 0 ? `Burn ${exactUsd(burn.amountMicroUnits)} USDC to Base` : "Burn to Base"}
-                    {burn.ready ? <StatusPill tone="green">Ready</StatusPill> : <StatusPill tone="amber">Waiting</StatusPill>}
-                  </p>
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="font-mono-cloak min-w-0 truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
-                      {burn.burnTxHash}
-                    </p>
-                    <div className="flex shrink-0 gap-2">
-                      <button type="button" disabled={busy} onClick={() => checkBurn(burn.burnTxHash)} className="cloak-btn-secondary">
-                        Check Status
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => mintBurn(burn.burnTxHash, burn.amountMicroUnits)}
-                        className="cloak-btn-primary"
-                      >
-                        Mint
-                      </button>
-                      <button type="button" disabled={busy} onClick={() => clearBurn(burn.burnTxHash)} className="cloak-btn-secondary">
-                        Clear
-                      </button>
-                    </div>
+              {pendingBurns.length > 0 && (
+                <div className="space-y-2.5 pt-1 text-[12px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label htmlFor="cctp-mint-gas-wallet" className="text-[11.5px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                      Base ETH gas wallet for Mint
+                    </label>
+                    <select
+                      id="cctp-mint-gas-wallet"
+                      value={gasWallet}
+                      disabled={busy}
+                      onChange={(e) => setGasWallet(e.target.value as "venice" | "surplus" | "arc")}
+                      className="cloak-input py-1 text-[11.5px]"
+                    >
+                      <option value="venice">Venice Base Wallet</option>
+                      <option value="surplus">Surplus Base Wallet</option>
+                      <option value="arc">Arc Wallet</option>
+                    </select>
                   </div>
+                  {pendingBurns.map((burn) => (
+                    <div key={burn.burnTxHash} className="space-y-1">
+                      <p className="flex items-center gap-2 font-medium tabular-nums">
+                        {burn.amountMicroUnits > 0 ? `Burn ${exactUsd(burn.amountMicroUnits)} USDC to Base` : "Burn to Base"}
+                        {burn.ready ? <StatusPill tone="green">Ready</StatusPill> : <StatusPill tone="amber">Waiting</StatusPill>}
+                      </p>
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-mono-cloak min-w-0 truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
+                          {burn.burnTxHash}
+                        </p>
+                        <div className="flex shrink-0 gap-2">
+                          <button type="button" disabled={busy} onClick={() => checkBurn(burn.burnTxHash)} className="cloak-btn-secondary">
+                            Check Status
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => mintBurn(burn.burnTxHash, burn.amountMicroUnits)}
+                            className="cloak-btn-primary"
+                          >
+                            Mint
+                          </button>
+                          <button type="button" disabled={busy} onClick={() => clearBurn(burn.burnTxHash)} className="cloak-btn-secondary">
+                            Clear
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
               {kept.gatewayTransfers.slice(0, 3).map((record) => (

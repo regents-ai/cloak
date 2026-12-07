@@ -1584,17 +1584,15 @@ mod tests {
 
     #[test]
     fn guardian_bundle_checksum_and_redaction_match_handoff_and_ios() {
+        let venice_key = "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let venice_bytes: [u8; 32] = hex::decode(&venice_key[2..]).unwrap().try_into().unwrap();
+        let venice_addr = cloak_core::derive_evm_address_from_key(&venice_bytes).unwrap();
+        let tempo_key = "0xfedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        let tempo_bytes: [u8; 32] = hex::decode(&tempo_key[2..]).unwrap().try_into().unwrap();
+        let tempo_addr = cloak_core::derive_evm_address_from_key(&tempo_bytes).unwrap();
         let entries = vec![
-            VaultEntry::new(
-                WalletKind::Venice,
-                "0x1111111111111111111111111111111111111111",
-                "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-            ),
-            VaultEntry::new(
-                WalletKind::Tempo,
-                "0x2222222222222222222222222222222222222222",
-                "0xfedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
-            ),
+            VaultEntry::new(WalletKind::Venice, venice_addr, venice_key),
+            VaultEntry::new(WalletKind::Tempo, tempo_addr, tempo_key),
         ];
         let bundle = build_guardian_bundle_value(
             &entries,

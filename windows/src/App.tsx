@@ -692,7 +692,7 @@ function MainShell() {
       {/* Windows 11 Mica Sidebar */}
       <aside
         aria-label="Primary navigation"
-        className="flex w-[224px] shrink-0 flex-col justify-between p-3 select-none"
+        className="flex w-[180px] sm:w-[224px] shrink-0 flex-col justify-between p-3 select-none"
         style={{
           background: "var(--bg-mica)",
           borderRight: "1px solid var(--border-hairline)",

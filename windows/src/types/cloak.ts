@@ -1374,17 +1374,23 @@ export interface CircleCctpBurnReceipt {
   destinationDomain: number;
   recipient: string;
   amount: string;
+  confirmed?: boolean | null;
 }
 
 export interface CircleCctpMintReceipt {
   mintTxHash: string;
   destinationDomain: number;
+  alreadyMinted?: boolean | null;
 }
+
+/** Local Base ETH wallet chosen to pay permissionless CCTP V2 receiveMessage gas. */
+export type CctpMintGasWallet = "venice" | "surplus" | "arc";
 
 /** Where a kept burn has got to with Circle; ready once it can mint on Base. */
 export interface CctpBurnCheck {
   status: string;
   ready: boolean;
+  alreadyMinted?: boolean;
 }
 
 /** A CCTP V2 burn Cloak keeps until it is minted or cleared; 0 when resumed by its transaction. */
@@ -1874,6 +1880,8 @@ export interface SurplusPaymentGuard {
   amountMicroUsd: number;
   expiresAtUnix: number;
   checkedUnchanged: boolean;
+  scheme?: string | null;
+  nonce?: string | null;
 }
 
 export interface SurplusTurnReceipt {

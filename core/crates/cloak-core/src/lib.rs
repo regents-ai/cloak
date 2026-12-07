@@ -223,5 +223,5 @@ pub use trust_bundle::{
 };
 pub use vault::{
     VaultEntry, VaultEnvelope, VaultError, VaultPayload, WalletKind, WalletRecoveryVault,
-    additional_authenticated_data, is_valid_evm_address,
+    additional_authenticated_data, derive_evm_address_from_key, is_valid_evm_address,
 };

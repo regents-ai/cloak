@@ -1432,17 +1432,18 @@ impl SurplusClient {
             })?;
 
         let now_unix = chrono::Utc::now().timestamp().max(0) as u64;
-        let payment_header = match terms.scheme {
+        let (payment_header, signed_scheme, signed_nonce) = match terms.scheme {
             SurplusPaymentScheme::Exact => {
                 let mut nonce = [0u8; 32];
                 OsRng.fill_bytes(&mut nonce);
+                let nonce_hex = format!("0x{}", hex::encode(nonce));
                 let transfer = SurplusEip3009Transfer {
                     from: wallet_address.to_string(),
                     to: terms.pay_to.clone(),
                     value_micro_usd: terms.amount_micro_usd,
                     valid_after: now_unix.saturating_sub(60),
                     valid_before: now_unix.saturating_add(terms.max_timeout_seconds),
-                    nonce_hex: format!("0x{}", hex::encode(nonce)),
+                    nonce_hex: nonce_hex.clone(),
                 };
                 let sig = sign_eip3009_exact(
                     wallet_key,
@@ -1453,19 +1454,22 @@ impl SurplusClient {
                 .map_err(|e| {
                     DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "surplus_sign_failed", e.to_string())
                 })?;
-                encode_exact_payment_signature_header(&transfer, &sig, &terms).map_err(|e| {
-                    DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "surplus_encode_failed", e.to_string())
-                })?
+                let header =
+                    encode_exact_payment_signature_header(&transfer, &sig, &terms).map_err(|e| {
+                        DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "surplus_encode_failed", e.to_string())
+                    })?;
+                (header, "exact", nonce_hex)
             }
             SurplusPaymentScheme::Upto => {
                 let mut nonce = [0u8; 32];
                 OsRng.fill_bytes(&mut nonce);
+                let nonce_decimal = decimal_uint256_from_bytes(&nonce);
                 let transfer = SurplusPermit2Transfer {
                     from: wallet_address.to_string(),
                     token: SURPLUS_BASE_USDC.to_string(),
                     amount_micro_usd: terms.amount_micro_usd,
                     spender: SURPLUS_UPTO_PERMIT2_PROXY.to_string(),
-                    nonce_decimal: decimal_uint256_from_bytes(&nonce),
+                    nonce_decimal: nonce_decimal.clone(),
                     deadline: now_unix.saturating_add(terms.max_timeout_seconds),
                     to: terms.pay_to.clone(),
                     facilitator: terms.facilitator_address.clone().unwrap_or_default(),
@@ -1474,9 +1478,11 @@ impl SurplusClient {
                 let sig = sign_permit2_upto(wallet_key, &transfer).map_err(|e| {
                     DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "surplus_sign_failed", e.to_string())
                 })?;
-                encode_permit2_payment_signature_header(&transfer, &sig, &terms).map_err(|e| {
-                    DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "surplus_encode_failed", e.to_string())
-                })?
+                let header =
+                    encode_permit2_payment_signature_header(&transfer, &sig, &terms).map_err(|e| {
+                        DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "surplus_encode_failed", e.to_string())
+                    })?;
+                (header, "upto", nonce_decimal)
             }
         };
 
@@ -1488,7 +1494,8 @@ impl SurplusClient {
             before_usdc,
             now_unix,
             Some(terms.max_timeout_seconds),
-        );
+        )
+        .with_signed_auth(signed_scheme, signed_nonce);
         on_signing(guard_entry).map_err(|reason| {
             DoorFailure::new(
                 StatusCode::INTERNAL_SERVER_ERROR,

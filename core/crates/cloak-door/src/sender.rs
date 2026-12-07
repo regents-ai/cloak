@@ -282,6 +282,10 @@ pub struct CircleCctpBurnReceipt {
     pub destination_domain: u32,
     pub recipient: String,
     pub amount: String,
+    /// `false` if broadcast succeeded and `burn_tx_hash` was captured, but receipt lookup
+    /// timed out over RPC (safe to journal and poll IRIS v2 directly).
+    #[serde(default)]
+    pub confirmed: Option<bool>,
 }
 
 /// Circle's attestation of a CCTP V2 burn, as IRIS v2 reports it (`CircleCCTPAttestation`).
@@ -291,9 +295,17 @@ pub struct CircleCctpAttestation {
     pub status: String,
     pub message: Option<String>,
     pub attestation: Option<String>,
+    /// `true` when `MessageTransmitterV2.usedNonces(nonce)` on Base is already non-zero.
+    #[serde(default)]
+    pub already_minted: Option<bool>,
 }
 
 impl CircleCctpAttestation {
+    /// True when the destination chain's `MessageTransmitterV2` already recorded this nonce.
+    pub fn is_already_minted(&self) -> bool {
+        self.already_minted == Some(true)
+    }
+
     /// Circle has finished the burn and given the message and its signature,
     /// which the mint on Base needs (`CircleCCTPAttestation.isReady`).
     pub fn is_ready(&self) -> bool {
@@ -302,7 +314,8 @@ impl CircleCctpAttestation {
                 .as_deref()
                 .is_some_and(|v| v.starts_with("0x") && v.len() > 2)
         };
-        self.status.eq_ignore_ascii_case("complete")
+        !self.is_already_minted()
+            && self.status.eq_ignore_ascii_case("complete")
             && signed(&self.message)
             && signed(&self.attestation)
     }
@@ -314,6 +327,18 @@ impl CircleCctpAttestation {
 pub struct CircleCctpMintReceipt {
     pub mint_tx_hash: String,
     pub destination_domain: u32,
+    /// `true` when the nonce was already minted on Base before submission.
+    #[serde(default)]
+    pub already_minted: Option<bool>,
+}
+
+/// On-chain settlement check for a signed Surplus x402 authorization nonce
+/// (`op: "surplus_payment_nonce_status"`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurplusPaymentNonceStatus {
+    pub settled: bool,
+    pub scheme: String,
 }
 
 /// One press of Boundless's Withdraw: `requested` asks the network to close
@@ -363,10 +388,31 @@ fn is_gateway_transfer_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// The most Circle may keep from a CCTP V2 burn (`ArcClient.cctpBurn`'s `maxFee`).
-const CCTP_MAX_FEE: u64 = 100_000;
 /// Circle's fast finality for a CCTP V2 burn (`CircleContracts.fastTransferFinalityThreshold`).
 const CCTP_FAST_FINALITY: u32 = 1000;
+
+/// Computes a safe dynamic CCTP V2 `maxFee` from the live IRIS fast-transfer fee
+/// quote (`fast_fee_bps`), guaranteed strictly `< amount_micros` so micro-burns
+/// (`<= $0.10`) never fail validation and large fast burns (`> $1,000`) are never
+/// under-quoted by a hardcoded `$0.10` cap (`ArcClient.recommendedCCTPMaxFee`).
+pub fn recommended_cctp_max_fee(
+    amount_micros: u64,
+    fast_fee_bps: Option<u64>,
+    fast_transfer: bool,
+) -> u64 {
+    if !fast_transfer || amount_micros <= 1 {
+        return 0;
+    }
+    let effective_bps = fast_fee_bps.unwrap_or(2).max(2);
+    let quoted_fee = u128::from(amount_micros)
+        .saturating_mul(u128::from(effective_bps))
+        .saturating_add(9_999)
+        / 10_000;
+    let buffered = quoted_fee.saturating_mul(2);
+    let candidate = buffered.max(10_000);
+    let cap = u128::from(amount_micros - 1);
+    u64::try_from(candidate.min(cap)).unwrap_or(amount_micros - 1)
+}
 
 /// A transaction hash once trimmed: `0x` and sixty-four hex digits (`ArcClient.isValidTxHash`).
 pub fn is_tx_hash(hash: &str) -> bool {
@@ -1912,19 +1958,23 @@ impl SenderSidecarClient {
     }
 
     /// Burns Arc USDC through Circle's TokenMessengerV2 for `recipient` on
-    /// Base, a fast transfer of which Circle may keep up to $0.10
+    /// Base, computing a dynamic fast-transfer `maxFee` strictly below `amount_micros`
     /// (`ArcClient.cctpBurn`, as `ArcMode.bridgeArcToBaseViaCCTP` calls it).
     pub async fn circle_cctp_burn(
         &self,
         private_key_hex: &str,
         recipient: &str,
         amount_micros: u64,
+        fast_fee_bps: Option<u64>,
     ) -> Result<CircleCctpBurnReceipt, DoorFailure> {
         let key = normalize_b256_hex(private_key_hex)?;
         let recipient = gateway_recipient(recipient)?;
-        // The sender turns away a burn no larger than the fee Circle may keep.
-        if amount_micros <= CCTP_MAX_FEE {
-            return Err(DoorFailure::invalid("Enter an amount above $0.10."));
+        if amount_micros == 0 {
+            return Err(DoorFailure::invalid("Bridge amount must be greater than $0.00."));
+        }
+        let max_fee = recommended_cctp_max_fee(amount_micros, fast_fee_bps, true);
+        if max_fee >= amount_micros {
+            return Err(DoorFailure::invalid("CCTP maxFee must be strictly less than burn amount."));
         }
         let ok = self
             .call_op(
@@ -1935,7 +1985,7 @@ impl SenderSidecarClient {
                     "destinationDomain": BASE_DOMAIN,
                     "recipient": recipient,
                     "amount": amount_micros.to_string(),
-                    "maxFee": CCTP_MAX_FEE.to_string(),
+                    "maxFee": max_fee.to_string(),
                     "minFinalityThreshold": CCTP_FAST_FINALITY,
                 }),
                 |_| Ok(()),
@@ -2165,6 +2215,35 @@ impl SenderSidecarClient {
             )
             .await?;
         Ok(parse_surplus_permit2_status_json(address, &ok))
+    }
+
+    /// Checks on-chain whether a signed Surplus x402 authorization nonce (`"exact"`
+    /// EIP-3009 or `"upto"` Permit2) has already been consumed on Base (`8453`) via
+    /// `cloak-sender` (`op: "surplus_payment_nonce_status"`).
+    pub async fn surplus_payment_nonce_status(
+        &self,
+        address: &str,
+        scheme: &str,
+        nonce: &str,
+    ) -> Result<SurplusPaymentNonceStatus, DoorFailure> {
+        ensure_valid_address(address, "Surplus wallet address")?;
+        let trimmed_scheme = scheme.trim();
+        let trimmed_nonce = nonce.trim();
+        if trimmed_nonce.is_empty() {
+            return Err(DoorFailure::invalid("Signed Surplus nonce is missing."));
+        }
+        let ok = self
+            .call_op(
+                json!({
+                    "op": "surplus_payment_nonce_status",
+                    "address": address,
+                    "scheme": trimmed_scheme,
+                    "nonce": trimmed_nonce,
+                }),
+                |_| Ok(()),
+            )
+            .await?;
+        serde_json::from_value(ok).map_err(|_| DoorFailure::invalid_upstream())
     }
 
     /// Submits a bounded Base USDC Permit2 `approve` transaction via `cloak-sender`
@@ -2886,25 +2965,28 @@ mod tests {
                 status: status.to_string(),
                 message: message.map(str::to_string),
                 attestation: attestation.map(str::to_string),
+                already_minted: None,
             }
         };
 
         // Refused before the sender hears of them.
         for to in ["not-an-address", "0x0000000000000000000000000000000000000000"] {
-            assert!(client.circle_cctp_burn(key, to, 1_000_000).await.is_err());
+            assert!(client.circle_cctp_burn(key, to, 1_000_000, None).await.is_err());
         }
-        for amount in [0, CCTP_MAX_FEE] {
-            assert!(client.circle_cctp_burn(key, dest, amount).await.is_err());
-        }
+        assert!(client.circle_cctp_burn(key, dest, 0, None).await.is_err());
         for hash in ["", "0xabc", &format!("0x{}", "zz".repeat(32)), &"ab".repeat(33)] {
             assert!(client.circle_cctp_attestation(hash).await.is_err());
         }
+        let mut already = attested("complete", Some("0x0102"), Some("0x0304"));
+        already.already_minted = Some(true);
+        assert!(already.is_already_minted());
         for unfinished in [
             attested("pending", None, None),
             attested("pending_confirmations", Some("0x0102"), Some("0x0304")),
             attested("complete", Some("0x"), Some("0x0304")),
             attested("complete", Some("0x0102"), None),
             attested("complete", Some("0102"), Some("0x0304")),
+            already,
         ] {
             assert!(!unfinished.is_ready());
             assert!(client.circle_cctp_mint(key, &unfinished).await.is_err());
@@ -2912,10 +2994,10 @@ mod tests {
         assert!(seen.lock().unwrap().is_empty());
 
         let receipt = client
-            .circle_cctp_burn(key, &format!(" {dest}\n"), CCTP_MAX_FEE + 1)
+            .circle_cctp_burn(key, &format!(" {dest}\n"), 50_000, Some(2))
             .await
             .unwrap();
-        assert_eq!((receipt.burn_tx_hash.as_str(), receipt.amount.as_str()), (burn.as_str(), "100001"));
+        assert_eq!((receipt.burn_tx_hash.as_str(), receipt.amount.as_str()), (burn.as_str(), "50000"));
         let finished = client.circle_cctp_attestation(&format!(" {burn} ")).await.unwrap();
         assert!(finished.is_ready());
         assert!(attested("COMPLETE", Some("0x0102"), Some("0x0304")).is_ready());
@@ -2935,7 +3017,7 @@ mod tests {
             vec![
                 json!({
                     "op": "circle_cctp_burn", "sourceDomain": 26, "destinationDomain": 6,
-                    "recipient": dest, "amount": "100001", "maxFee": "100000",
+                    "recipient": dest, "amount": "50000", "maxFee": "10000",
                     "minFinalityThreshold": 1000
                 }),
                 json!({"op": "circle_cctp_attestation", "sourceDomain": 26, "txHash": burn}),
@@ -2945,6 +3027,38 @@ mod tests {
                 }),
             ]
         );
+    }
+
+    #[test]
+    fn recommended_cctp_max_fee_scales_dynamically_and_stays_below_amount() {
+        assert_eq!(recommended_cctp_max_fee(0, Some(2), true), 0);
+        assert_eq!(recommended_cctp_max_fee(1, Some(2), true), 0);
+        assert_eq!(recommended_cctp_max_fee(5_000_000, Some(2), false), 0);
+        // Micro-burn ($0.005): clamped strictly below amount (4,999 < 5,000)
+        assert_eq!(recommended_cctp_max_fee(5_000, Some(2), true), 4_999);
+        // Small burn ($0.05): $0.01 floor (10,000)
+        assert_eq!(recommended_cctp_max_fee(50_000, Some(2), true), 10_000);
+        // $10,000 burn at 5 bps: 0.05% = $5.00, 2x safety buffer = $10.00 (exceeds old $0.10 cap!)
+        assert_eq!(recommended_cctp_max_fee(10_000_000_000, Some(5), true), 10_000_000);
+    }
+
+    #[tokio::test]
+    async fn surplus_payment_nonce_status_queries_sender_op() {
+        let addr = spawn_mock_sender_server(|req, _stream| {
+            if req["op"] == "surplus_payment_nonce_status" {
+                json!({"ok": {"settled": true, "scheme": req["scheme"]}})
+            } else {
+                json!({"stop": {"code": "failed", "detail": "unexpected op"}})
+            }
+        });
+        let client = SenderSidecarClient::connect_tcp(addr).unwrap();
+        let wallet = "0x1111111111111111111111111111111111111111";
+        let status = client
+            .surplus_payment_nonce_status(wallet, "upto", "424242")
+            .await
+            .unwrap();
+        assert!(status.settled);
+        assert_eq!(status.scheme, "upto");
     }
 
     #[test]

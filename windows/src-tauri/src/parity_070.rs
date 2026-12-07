@@ -859,10 +859,22 @@ pub async fn surplus_permit2_status(
             note_failure("surplus", &err);
             AppError::Runtime(err.message)
         })?;
-    // Re-evaluate any persisted SurplusPaymentGuard against live Base USDC balance.
+    // Re-evaluate any persisted SurplusPaymentGuard using exact on-chain nonce status
+    // (USDC.authorizationState / Permit2.nonceBitmap) when recorded, plus live Base USDC balance.
     if let Some(guard) = cfg.surplus_uncertain_payment {
+        let nonce_settled = if let (Some(scheme), Some(nonce)) =
+            (guard.scheme.as_deref(), guard.nonce.as_deref())
+        {
+            sender
+                .surplus_payment_nonce_status(&address, scheme, nonce)
+                .await
+                .ok()
+                .map(|r| r.settled)
+        } else {
+            None
+        };
         let now_unix = Utc::now().timestamp().max(0) as u64;
-        match guard.evaluate(status.usdc_balance_micro_usd, now_unix) {
+        match guard.evaluate_with_nonce(status.usdc_balance_micro_usd, nonce_settled, now_unix) {
             cloak_core::SurplusPaymentGuardResolution::Settled
             | cloak_core::SurplusPaymentGuardResolution::ExpiredUnchanged => {
                 let updated = runtime.door_state.update_config(|c| {
@@ -2296,6 +2308,8 @@ mod tests {
                 amount_micro_usd: 42_000,
                 expires_at_unix: Utc::now().timestamp().max(0) as u64 + 300,
                 checked_unchanged: false,
+                scheme: Some("exact".to_string()),
+                nonce: Some(format!("0x{}", "ab".repeat(32))),
             }),
             ..CloakConfig::default()
         };

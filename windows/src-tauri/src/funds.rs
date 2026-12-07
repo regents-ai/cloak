@@ -1049,6 +1049,7 @@ pub struct ArcBridgesDto {
 pub struct CctpBurnCheckDto {
     pub status: String,
     pub ready: bool,
+    pub already_minted: bool,
 }
 
 fn arc_bridges(runtime: &CloakRuntime) -> Result<ArcBridgesDto, AppError> {
@@ -1112,11 +1113,28 @@ pub async fn circle_cctp_burn(
             return Err(AppError::Storage(err.to_string()));
         }
     }
-    let mut key = wallet_key(&runtime, WalletKind::Arc, "Create an Arc wallet first.")?;
-    let receipt = runtime
-        .ensure_sender_client()
-        .await?
-        .circle_cctp_burn(&key, &recipient, amount_micro_usd)
+    let (arc_address, mut key) = {
+        let guard = runtime.credentials.lock().map_err(|_| AppError::StateLock)?;
+        guard
+            .wallet_address_for_kind(WalletKind::Arc)
+            .zip(guard.wallet_private_key_for_kind(WalletKind::Arc))
+            .map(|(a, k)| (a.to_string(), k.to_string()))
+            .ok_or_else(|| AppError::NotFound("Create an Arc wallet first.".to_string()))?
+    };
+    let helper = match runtime.ensure_sender_client().await {
+        Ok(s) => s,
+        Err(err) => {
+            crate::wipe_secret_string(&mut key);
+            return Err(err);
+        }
+    };
+    let fast_fee_bps = helper
+        .read_arc_balance(&arc_address)
+        .await
+        .ok()
+        .and_then(|snap| snap.cctp_arc_to_base_fast_fee_bps);
+    let receipt = helper
+        .circle_cctp_burn(&key, &recipient, amount_micro_usd, fast_fee_bps)
         .await
         .map_err(|f| wallet_stop(f, "USDC on Arc", cfg.firewall_snapshot.token_tor, true));
     crate::wipe_secret_string(&mut key);
@@ -1165,6 +1183,9 @@ pub async fn check_cctp_burn(
     };
     {
         let mut journal = runtime.arc_bridge_journal.lock().map_err(|_| AppError::StateLock)?;
+        if let Some(err) = journal.corruption_error() {
+            return Err(AppError::Storage(err.to_string()));
+        }
         if journal.cctp_burn(hash).is_none() {
             journal
                 .record_cctp_burn(PendingCctpBurn {
@@ -1184,9 +1205,22 @@ pub async fn check_cctp_burn(
         .circle_cctp_attestation(hash)
         .await
         .map_err(|f| wallet_stop(f, "USDC on Arc", cfg.firewall_snapshot.token_tor, false))?;
+    if attestation.is_already_minted() {
+        let _ = forget_cctp_burn(
+            &runtime,
+            hash,
+            "This burn was already minted on Base, but Cloak couldn't take it off its list. Press Clear.",
+        );
+        return Ok(CctpBurnCheckDto {
+            status: "already_minted".to_string(),
+            ready: false,
+            already_minted: true,
+        });
+    }
     let check = CctpBurnCheckDto {
         status: attestation.status.clone(),
         ready: attestation.is_ready(),
+        already_minted: false,
     };
     runtime
         .cctp_attestations
@@ -1196,20 +1230,60 @@ pub async fn check_cctp_burn(
     Ok(check)
 }
 
+/// Resolves which local wallet pays native Base ETH gas for permissionless
+/// `MessageTransmitterV2.receiveMessage` (`ArcMode.MintGasWallet`).
+fn resolve_cctp_mint_gas_key(
+    runtime: &CloakRuntime,
+    gas_wallet: Option<&str>,
+) -> Result<String, AppError> {
+    let requested = gas_wallet.map(str::trim).filter(|s| !s.is_empty());
+    match requested {
+        Some("venice") | Some("veniceBase") => wallet_key(
+            runtime,
+            WalletKind::Venice,
+            "Create a Venice Base wallet first, or pick another wallet for Base ETH gas.",
+        ),
+        Some("surplus") | Some("surplusBase") => wallet_key(
+            runtime,
+            WalletKind::Surplus,
+            "Create a Surplus Base wallet first, or pick another wallet for Base ETH gas.",
+        ),
+        Some("arc") => wallet_key(
+            runtime,
+            WalletKind::Arc,
+            "Create an Arc wallet first, or pick another wallet for Base ETH gas.",
+        ),
+        Some(other) => Err(AppError::InvalidInput(format!(
+            "Unknown Base gas wallet '{other}'. Choose Venice Base, Surplus Base, or Arc."
+        ))),
+        None => wallet_key(runtime, WalletKind::Venice, "")
+            .or_else(|_| wallet_key(runtime, WalletKind::Arc, ""))
+            .or_else(|_| {
+                wallet_key(
+                    runtime,
+                    WalletKind::Surplus,
+                    "Create an Arc, Venice Base, or Surplus Base wallet with Base ETH for gas first.",
+                )
+            }),
+    }
+}
+
 /// Mints a burn's USDC on Base with Circle's attestation, read at this press,
-/// paying Base gas from the Arc wallet's key, then lets the burn go
+/// paying Base gas from the chosen Base ETH wallet, then lets the burn go
 /// (`ArcMode.completePendingCCTPMint`). A burn Circle has not finished is
-/// refused in plain words and stays on the list.
+/// refused in plain words and stays on the list; a burn already minted on-chain
+/// is cleared without broadcasting a reverting transaction.
 #[tauri::command]
 pub async fn circle_cctp_mint(
     burn_tx_hash: String,
+    gas_wallet: Option<String>,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<CircleCctpMintReceipt, AppError> {
     let cfg = runtime.door_state.config();
     ensure_token_wallet(&cfg, runtime.vm_sender().is_some())?;
     ensure_spend_networks(&cfg, &[PaymentNetworkId::Base])?;
     let hash = burn_tx_hash.trim();
-    let mut key = wallet_key(&runtime, WalletKind::Arc, "Create an Arc wallet first.")?;
+    let mut key = resolve_cctp_mint_gas_key(&runtime, gas_wallet.as_deref())?;
     let helper = match runtime.ensure_sender_client().await {
         Ok(s) => s,
         Err(err) => {
@@ -1228,6 +1302,19 @@ pub async fn circle_cctp_mint(
             return Err(err);
         }
     };
+    if attestation.is_already_minted() {
+        crate::wipe_secret_string(&mut key);
+        let _ = forget_cctp_burn(
+            &runtime,
+            hash,
+            "This burn was already minted on Base, but Cloak couldn't take it off its list. Press Clear.",
+        );
+        return Ok(CircleCctpMintReceipt {
+            mint_tx_hash: String::new(),
+            destination_domain: 6,
+            already_minted: Some(true),
+        });
+    }
     runtime
         .cctp_attestations
         .lock()
@@ -1350,6 +1437,7 @@ mod tests {
                     status: "complete".to_string(),
                     message: Some("0x0102".to_string()),
                     attestation: Some("0x0304".to_string()),
+                    already_minted: None,
                 },
             );
             assert!(arc_bridges(&rt).unwrap().cctp_burns[0].ready);
@@ -1508,5 +1596,29 @@ mod tests {
             ensure_spend_networks(&net_cfg, &[PaymentNetworkId::Arc, PaymentNetworkId::Base])
                 .is_err()
         );
+
+        // CCTP V2 Base mint gas wallet selection honors explicit wallet choice, rejects unknown values,
+        // and falls back cleanly (Venice -> Arc -> Surplus) when omitted.
+        assert!(matches!(
+            resolve_cctp_mint_gas_key(&rt, Some("bogus")),
+            Err(AppError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            resolve_cctp_mint_gas_key(&rt, None),
+            Err(AppError::NotFound(_))
+        ));
+        {
+            let mut creds = rt.credentials.lock().unwrap();
+            creds.create_wallet(WalletKind::Arc, "Arc").unwrap();
+            creds.create_wallet(WalletKind::Venice, "Venice").unwrap();
+            creds.create_wallet(WalletKind::Surplus, "Surplus").unwrap();
+        }
+        let arc_key = wallet_key(&rt, WalletKind::Arc, "").unwrap();
+        let venice_key = wallet_key(&rt, WalletKind::Venice, "").unwrap();
+        let surplus_key = wallet_key(&rt, WalletKind::Surplus, "").unwrap();
+        assert_eq!(resolve_cctp_mint_gas_key(&rt, None).unwrap(), venice_key);
+        assert_eq!(resolve_cctp_mint_gas_key(&rt, Some("venice")).unwrap(), venice_key);
+        assert_eq!(resolve_cctp_mint_gas_key(&rt, Some("surplus")).unwrap(), surplus_key);
+        assert_eq!(resolve_cctp_mint_gas_key(&rt, Some("arc")).unwrap(), arc_key);
     }
 }

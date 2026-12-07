@@ -340,6 +340,10 @@ pub struct RelayDepositReceipt {
     pub from: String,
     pub to: String,
     pub amount_micros: String,
+    /// `false` if broadcast succeeded and `tx_hash` was captured, but receipt lookup
+    /// timed out over RPC (safe to journal and poll Relay intent status directly).
+    #[serde(default)]
+    pub confirmed: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1133,16 +1137,23 @@ impl ChainBalanceSummary {
     }
 
     /// Exact integer micro-USD 2-decimal formatter matching `UnifiedBalanceSummary.formatUSD`
-    /// (`1_500_000` -> `"$1.50"`, half-up cent rounding).
+    /// (`1_500_000` -> `"$1.50"`, half-up cent rounding, positive dust `< $0.01` -> `"<$0.01"`).
     pub fn format_usd_2dp(micro_usd: u64) -> String {
+        if micro_usd > 0 && micro_usd < 10_000 {
+            return "<$0.01".to_string();
+        }
         let cents = micro_usd.saturating_add(5_000) / 10_000;
         let dollars = cents / 100;
         let rem = cents % 100;
         format!("${dollars}.{rem:02}")
     }
 
-    /// Formats gwei cleanly as ETH (`1_000_000_000` gwei = `1 ETH`).
+    /// Formats gwei cleanly as ETH (`1_000_000_000` gwei = `1 ETH`), with an honest
+    /// positive dust floor (`<0.0001 ETH`) so small non-zero balances never render as `0.0000 ETH`.
     pub fn format_eth_gwei(gwei: u64) -> String {
+        if gwei > 0 && gwei < 100_000 {
+            return "<0.0001 ETH".to_string();
+        }
         let eth = (gwei as f64) / 1_000_000_000.0;
         if eth >= 0.1 {
             format!("{eth:.3} ETH")
@@ -1617,6 +1628,24 @@ mod tests {
         });
         assert!(!high.is_low_balance);
         assert!(high.exceeds_beta_guidance);
+
+        // Positive dust floors and > 18.45 ETH (u128 wei) balances never truncate or display as zero.
+        let dust = ChainBalanceSummary::compute(&ChainBalanceInputs {
+            profile: SecurityProfile::PrivateCloud,
+            arc_bridge_micro_usd: 4_200,
+            zkapi_private_gwei: 25_000,
+            ..Default::default()
+        });
+        assert_eq!(dust.total_formatted_usd, "<$0.01");
+        assert_eq!(dust.total_eth_text.as_deref(), Some("<0.0001 ETH"));
+
+        let large_eth = ChainBalanceSummary::compute(&ChainBalanceInputs {
+            profile: SecurityProfile::PrivateCloud,
+            zkapi_funding_wei: 25_000_000_000_000_000_000u128,
+            ..Default::default()
+        });
+        assert_eq!(large_eth.total_zkapi_gwei, 25_000_000_000);
+        assert_eq!(large_eth.total_eth_text.as_deref(), Some("25.000 ETH"));
     }
 
     #[test]

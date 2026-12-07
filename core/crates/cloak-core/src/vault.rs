@@ -6,6 +6,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use chacha20poly1305::aead::{Aead, KeyInit, OsRng, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 use chrono::{DateTime, SecondsFormat, Utc};
+use k256::ecdsa::SigningKey;
 use pbkdf2::pbkdf2_hmac;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,7 @@ use sha2::Sha512;
 use thiserror::Error;
 use zeroize::Zeroize;
 
+use crate::credentials::derive_eip55_address;
 use crate::storage;
 
 /// Portable, password-encrypted self-custodial wallet recovery vault (`.cloakvault`).
@@ -328,6 +330,13 @@ pub fn is_valid_evm_address(address: &str) -> bool {
     hex_part.len() == 40 && hex_part.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Derives the canonical EIP-55 checksummed Ethereum address from a 32-byte
+/// secp256k1 private key (`0 < k < n`), returning `None` for out-of-range scalars.
+pub fn derive_evm_address_from_key(private_key: &[u8; 32]) -> Option<String> {
+    let signing_key = SigningKey::from_slice(private_key).ok()?;
+    Some(derive_eip55_address(&signing_key))
+}
+
 fn validate_entries(entries: &[VaultEntry]) -> Result<(), VaultError> {
     let mut seen = HashSet::new();
     for entry in entries {
@@ -349,14 +358,29 @@ fn validate_entries(entries: &[VaultEntry]) -> Result<(), VaultError> {
                 entry.kind.title()
             )));
         }
-        match entry.key_bytes() {
-            Some(bytes) if bytes.iter().any(|&b| b != 0) => {}
+        let mut bytes = match entry.key_bytes() {
+            Some(bytes) if bytes.iter().any(|&b| b != 0) => bytes,
             _ => {
                 return Err(VaultError::InvalidEntry(format!(
                     "{} key must be a non-zero 32-byte key.",
                     entry.kind.title()
                 )));
             }
+        };
+        let derived = derive_evm_address_from_key(&bytes);
+        bytes.zeroize();
+        let Some(derived) = derived else {
+            return Err(VaultError::InvalidEntry(format!(
+                "{} private key is outside the secp256k1 scalar range.",
+                entry.kind.title()
+            )));
+        };
+        if !derived.eq_ignore_ascii_case(&entry.address) {
+            return Err(VaultError::InvalidEntry(format!(
+                "{} private key does not match address {} (derived {derived}).",
+                entry.kind.title(),
+                entry.address
+            )));
         }
     }
     Ok(())
@@ -384,21 +408,25 @@ fn derive_key(passphrase: &str, salt: &[u8], rounds: u32) -> [u8; 32] {
 mod tests {
     use super::*;
 
+    fn entry_for_key(kind: WalletKind, private_key_hex: &str) -> VaultEntry {
+        let trimmed = private_key_hex.strip_prefix("0x").unwrap_or(private_key_hex);
+        let bytes: [u8; 32] = hex::decode(trimmed).unwrap().try_into().unwrap();
+        let addr = derive_evm_address_from_key(&bytes).unwrap();
+        VaultEntry::new(kind, addr, private_key_hex)
+    }
+
     fn sample_entries() -> Vec<VaultEntry> {
         vec![
-            VaultEntry::new(
+            entry_for_key(
                 WalletKind::Venice,
-                "0x1111111111111111111111111111111111111111",
                 "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
             ),
-            VaultEntry::new(
+            entry_for_key(
                 WalletKind::Tempo,
-                "0x2222222222222222222222222222222222222222",
                 "0xfedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
             ),
-            VaultEntry::new(
+            entry_for_key(
                 WalletKind::Arc,
-                "0x3333333333333333333333333333333333333333",
                 "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             ),
         ]
@@ -496,5 +524,35 @@ mod tests {
             WalletRecoveryVault::seal(&zero_entry, "long-enough-passphrase", 100_000, now),
             Err(VaultError::InvalidEntry(_))
         ));
+    }
+
+    #[test]
+    fn rejects_mismatched_address_and_out_of_range_secp256k1_scalar() {
+        let now = Utc::now();
+        // Valid secp256k1 key = 1 derives 0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf, NOT 0x1111...
+        let mismatched = vec![VaultEntry::new(
+            WalletKind::Venice,
+            "0x1111111111111111111111111111111111111111",
+            "0x0000000000000000000000000000000000000000000000000000000000000001",
+        )];
+        let err = WalletRecoveryVault::seal(&mismatched, "long-enough-passphrase", 100_000, now)
+            .unwrap_err();
+        assert!(
+            matches!(err, VaultError::InvalidEntry(ref msg) if msg.contains("does not match address")),
+            "unexpected error: {err:?}"
+        );
+
+        // secp256k1 curve order n is outside the valid private key scalar range (0 < k < n).
+        let out_of_range = vec![VaultEntry::new(
+            WalletKind::Arc,
+            "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+            "0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141",
+        )];
+        let err = WalletRecoveryVault::seal(&out_of_range, "long-enough-passphrase", 100_000, now)
+            .unwrap_err();
+        assert!(
+            matches!(err, VaultError::InvalidEntry(ref msg) if msg.contains("secp256k1 scalar range")),
+            "unexpected error: {err:?}"
+        );
     }
 }

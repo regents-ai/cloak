@@ -22,6 +22,7 @@ import type {
   ChatTurnResponse,
   ChatTurnReview,
   CctpBurnCheck,
+  CctpMintGasWallet,
   CircleCctpBurnReceipt,
   CircleCctpMintReceipt,
   CircleGatewayDepositReceipt,
@@ -4171,10 +4172,17 @@ class BrowserMockBackend {
 
   circleCctpBurn(recipient: string, amountMicroUsd: number): CircleCctpBurnReceipt {
     if (!this.state.walletTermsAccepted) throw new Error("Accept the wallet terms in Private Cloud first.");
-    if (amountMicroUsd <= 100_000) throw new Error("Enter an amount above $0.10.");
+    if (amountMicroUsd <= 0) throw new Error("Bridge amount must be greater than $0.00.");
     const burnTxHash = `0x${Date.now().toString(16).padStart(64, "e")}`;
     this.keepCctpBurn(burnTxHash, recipient.trim().toLowerCase(), amountMicroUsd);
-    return { burnTxHash, sourceDomain: 26, destinationDomain: 6, recipient: recipient.trim().toLowerCase(), amount: String(amountMicroUsd) };
+    return {
+      burnTxHash,
+      sourceDomain: 26,
+      destinationDomain: 6,
+      recipient: recipient.trim().toLowerCase(),
+      amount: String(amountMicroUsd),
+      confirmed: true,
+    };
   }
 
   /** The stand-in Circle finishes every burn at once. */
@@ -4187,15 +4195,15 @@ class BrowserMockBackend {
     this.arcBridges.cctpBurns = this.arcBridges.cctpBurns.map((b) =>
       b.burnTxHash.toLowerCase() === hash.toLowerCase() ? { ...b, ready: true } : b
     );
-    return { status: "complete", ready: true };
+    return { status: "complete", ready: true, alreadyMinted: false };
   }
 
   /** Reads the burn with the stand-in Circle, which has finished every burn, then mints. */
-  circleCctpMint(burnTxHash: string): CircleCctpMintReceipt {
+  circleCctpMint(burnTxHash: string, _gasWallet?: CctpMintGasWallet): CircleCctpMintReceipt {
     const hash = burnTxHash.trim().toLowerCase();
     this.checkCctpBurn(hash);
     this.clearCctpBurn(hash);
-    return { mintTxHash: `0x${"f".repeat(64)}`, destinationDomain: 6 };
+    return { mintTxHash: `0x${"f".repeat(64)}`, destinationDomain: 6, alreadyMinted: false };
   }
 
   clearCctpBurn(burnTxHash: string): void {
@@ -5657,10 +5665,10 @@ export const cloakIpc = {
       ? invoke("check_cctp_burn", { burnTxHash })
       : Promise.resolve(mock.checkCctpBurn(burnTxHash)),
 
-  circleCctpMint: (burnTxHash: string): Promise<CircleCctpMintReceipt> =>
+  circleCctpMint: (burnTxHash: string, gasWallet?: CctpMintGasWallet): Promise<CircleCctpMintReceipt> =>
     isTauriRuntime()
-      ? invoke("circle_cctp_mint", { burnTxHash })
-      : Promise.resolve(mock.circleCctpMint(burnTxHash)),
+      ? invoke("circle_cctp_mint", { burnTxHash, gasWallet: gasWallet ?? null })
+      : Promise.resolve(mock.circleCctpMint(burnTxHash, gasWallet)),
 
   clearCctpBurn: (burnTxHash: string): Promise<void> =>
     isTauriRuntime() ? invoke("clear_cctp_burn", { burnTxHash }) : Promise.resolve(mock.clearCctpBurn(burnTxHash)),

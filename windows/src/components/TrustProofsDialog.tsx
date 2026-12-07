@@ -59,7 +59,7 @@ const SIGNATURE_PILL: Record<SignatureStatus, { label: string; tone: Tone }> = {
 
 const HELPER_MISSING = "The part of Cloak that checks NEAR is missing. Reinstall Cloak.";
 
-/** The checks in Cloak's repository `formal/` suite (18 Everystate TLA+ models / 83 configs + 6 OpenShell Z3 checks). */
+/** The checks in Cloak's repository `formal/` suite (19 Everystate TLA+ models / 89 configs + 6 OpenShell Z3 checks). */
 const FORMAL_CHECKS: {
   title: string;
   spec: string;

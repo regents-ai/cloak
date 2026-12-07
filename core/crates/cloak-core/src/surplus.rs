@@ -1082,11 +1082,17 @@ pub struct SurplusPaymentGuard {
     pub expires_at_unix: u64,
     #[serde(default)]
     pub checked_unchanged: bool,
+    /// x402 settlement scheme (`"exact"` or `"upto"`), recorded at signing time.
+    #[serde(default)]
+    pub scheme: Option<String>,
+    /// Signed authorization nonce (`0x...` bytes32 for EIP-3009 `exact`, or base-10 uint256 for Permit2 `upto`).
+    #[serde(default)]
+    pub nonce: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SurplusPaymentGuardResolution {
-    /// Base USDC balance dropped by at least `amount_micro_usd` — prior authorization settled.
+    /// On-chain nonce consumption or balance drop proved the earlier authorization settled.
     Settled,
     /// Authorization validity window plus skew margin expired without settling — safe to retry.
     ExpiredUnchanged,
@@ -1116,15 +1122,44 @@ impl SurplusPaymentGuard {
             before_usdc_micro_usd,
             expires_at_unix: submitted_at_unix.saturating_add(window),
             checked_unchanged: false,
+            scheme: None,
+            nonce: None,
         }
     }
 
-    pub fn evaluate(
+    pub fn with_signed_auth(
+        mut self,
+        scheme: impl Into<String>,
+        nonce: impl Into<String>,
+    ) -> Self {
+        self.scheme = Some(scheme.into());
+        self.nonce = Some(nonce.into());
+        self
+    }
+
+    /// Evaluates whether the guarded authorization has settled, expired, or remains pending.
+    ///
+    /// When `nonce_settled` is available from on-chain `USDC.authorizationState` (`exact`)
+    /// or `Permit2.nonceBitmap` (`upto`), it is authoritative; otherwise falls back to the
+    /// Base USDC balance delta (any drop for `upto` partial settlement, full `amount_micro_usd`
+    /// drop for `exact`).
+    pub fn evaluate_with_nonce(
         &self,
         current_usdc_micro_usd: u64,
+        nonce_settled: Option<bool>,
         now_unix: u64,
     ) -> SurplusPaymentGuardResolution {
-        if let Some(before) = self.before_usdc_micro_usd
+        if nonce_settled == Some(true) {
+            return SurplusPaymentGuardResolution::Settled;
+        }
+        if self.scheme.as_deref() == Some("upto") {
+            if nonce_settled.is_none()
+                && let Some(before) = self.before_usdc_micro_usd
+                && before > current_usdc_micro_usd
+            {
+                return SurplusPaymentGuardResolution::Settled;
+            }
+        } else if let Some(before) = self.before_usdc_micro_usd
             && before >= current_usdc_micro_usd
             && (before - current_usdc_micro_usd) >= self.amount_micro_usd
         {
@@ -1134,6 +1169,14 @@ impl SurplusPaymentGuard {
             return SurplusPaymentGuardResolution::ExpiredUnchanged;
         }
         SurplusPaymentGuardResolution::StillPending
+    }
+
+    pub fn evaluate(
+        &self,
+        current_usdc_micro_usd: u64,
+        now_unix: u64,
+    ) -> SurplusPaymentGuardResolution {
+        self.evaluate_with_nonce(current_usdc_micro_usd, None, now_unix)
     }
 }
 
@@ -1903,6 +1946,41 @@ mod tests {
             guard.evaluate(500_000, 1_150),
             SurplusPaymentGuardResolution::ExpiredUnchanged
         );
+
+        // On-chain nonce check settles immediately even when balance hasn't dropped by the full cap.
+        let upto_guard = SurplusPaymentGuard::new(
+            Some("0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266".into()),
+            100_000,
+            Some(500_000),
+            1_000,
+            Some(120),
+        )
+        .with_signed_auth("upto", "1234567890");
+        assert_eq!(
+            upto_guard.evaluate_with_nonce(500_000, Some(true), 1_050),
+            SurplusPaymentGuardResolution::Settled
+        );
+        // When on-chain Permit2 bitmap confirms nonce is NOT yet consumed, stay pending even on balance delta.
+        assert_eq!(
+            upto_guard.evaluate_with_nonce(480_000, Some(false), 1_050),
+            SurplusPaymentGuardResolution::StillPending
+        );
+        // Legacy fallback without on-chain nonce check treats any non-zero upto partial drop as settled.
+        assert_eq!(
+            upto_guard.evaluate_with_nonce(480_000, None, 1_050),
+            SurplusPaymentGuardResolution::Settled
+        );
+        // Backwards-compatible deserialization without scheme/nonce fields.
+        let legacy_guard: SurplusPaymentGuard = serde_json::from_value(json!({
+            "address": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+            "amountMicroUsd": 100000,
+            "beforeUsdcMicroUsd": 500000,
+            "expiresAtUnix": 1150,
+            "checkedUnchanged": false
+        }))
+        .unwrap();
+        assert_eq!(legacy_guard.scheme, None);
+        assert_eq!(legacy_guard.nonce, None);
 
         // Permit2 revoke blocked while uncertain (matches TLA+ Permit2UptoRequiresAllowance).
         assert_eq!(
