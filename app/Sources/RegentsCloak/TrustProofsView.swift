@@ -36,6 +36,7 @@ struct TrustProofsSheet: View {
     @State private var showFormalSpecs = false
     @State private var showVerifyCommands = false
     @State private var showBundledPins = false
+    @State private var regentsAccountStatus: RegentsAccountStatus?
 
     private var allReceipts: [SentCloudReceipt] {
         let doorReceipts = door.requests.compactMap(\.sentReceipt)
@@ -55,6 +56,17 @@ struct TrustProofsSheet: View {
 
     private var activeExpiry: Date? {
         payer.expiry ?? settings.depositExpires
+    }
+
+    private var regentsAccountTrustValue: String {
+        guard let status = regentsAccountStatus, status.connected else {
+            return "Not linked · Cloak needs no Regents account"
+        }
+        let label = status.account?.primaryLabel ?? "Regents account"
+        if status.suspendedByProfile {
+            return "Linked (\(label)) · Paused outside All modes (zero network)"
+        }
+        return "Linked (\(label), All modes only) · Disconnect in Settings → General"
     }
 
     var body: some View {
@@ -90,7 +102,11 @@ struct TrustProofsSheet: View {
             await refreshVerificationAndAlerts()
             for await _ in NotificationCenter.default.notifications(named: NSApplication.didBecomeActiveNotification) {
                 await refreshNotifications()
+                reloadRegentsAccountStatus()
             }
+        }
+        .onChange(of: settings.securityProfile) { _, _ in
+            reloadRegentsAccountStatus()
         }
         .sheet(item: $inspectedReceipt) { receipt in
             SentCloudReceiptSheet(receipt: receipt) {
@@ -106,7 +122,12 @@ struct TrustProofsSheet: View {
         async let doctorResponse = supervisor.handle(Request(.doctor))
         verification = await bundleCheck
         bundledFindings = (await doctorResponse).findings ?? []
+        reloadRegentsAccountStatus()
         await refreshNotifications()
+    }
+
+    private func reloadRegentsAccountStatus() {
+        regentsAccountStatus = try? RegentsAccountClient().status(in: settings.securityProfile)
     }
 
     private func refreshNotifications() async {
@@ -430,7 +451,7 @@ struct TrustProofsSheet: View {
 
                 TrustKVRow(
                     label: "Regents Account",
-                    value: "Not linked · Cloak needs no Regents account")
+                    value: regentsAccountTrustValue)
 
                 if let guestCheck = supervisor.status.check {
                     TrustKVRow(

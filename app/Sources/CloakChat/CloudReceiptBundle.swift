@@ -533,7 +533,7 @@ public enum FormalVerificationCatalog {
             id: "RegentsAccountLink",
             name: "RegentsAccountLink.tla",
             engine: "Everystate TLA+ (safety + liveness)",
-            mappedCode: "core/crates/cloak-core/src/regents_account.rs · docs/regents-account-privy-spec.md",
+            mappedCode: "core/crates/cloak-core/src/regents_account.rs · app/Sources/CloakChat/RegentsAccount.swift · docs/regents-account-privy-spec.md",
             invariants: [
                 "NoNetworkInRestrictedProfiles",
                 "NoReplayOrExpiredApproval",

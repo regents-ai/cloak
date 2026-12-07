@@ -104,6 +104,8 @@ struct GeneralPane: View {
                 Text("Firewall")
             }
 
+            RegentsAccountSection(profile: profile)
+
             Section {
                 Row("Launch at login", note: "Opens Cloak ready in the menu bar — local models load on demand, and Tor starts only when you pick a Tor route.") {
                     VStack(alignment: .trailing, spacing: 4) {
