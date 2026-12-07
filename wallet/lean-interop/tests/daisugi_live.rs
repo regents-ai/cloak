@@ -14,15 +14,20 @@
 //! Run with:
 //! `cargo test -p cloak-lean-interop --release --test daisugi_live -- --ignored --nocapture`
 
+use alloy::signers::{SignerSync, local::MnemonicBuilder, local::coins_bip39::English};
 use cloak_lean_interop::{
     auth_pq::LeanSphincsProvider,
-    daisugi_rlp::{DaisugiFrame, DaisugiFrameTx, DaisugiMempoolWrapper, DaisugiWrapperContent},
+    daisugi_rlp::{
+        DaisugiFrame, DaisugiFrameSignature, DaisugiFrameTx, DaisugiMempoolWrapper,
+        DaisugiWrapperContent, FRAME_MODE_SENDER, FRAME_MODE_VERIFY,
+    },
     derivation::{DerivationProfile, Erc8499Root},
     envelope::DependencyTriple,
     spec_profile::SpecFingerprint,
     traits::AuthorizationProvider,
 };
 use serde_json::{Value, json};
+use sha3::{Digest, Keccak256};
 
 const DAISUGI_RPC: &str = "https://rpc.daisugi-devnet-0.ethpandaops.io";
 const EIP8141_EXPIRY_VERIFIER: &str = "0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf";
@@ -177,4 +182,138 @@ async fn live_daisugi_devnet_0_matches_pinned_spec_genesis_predeploys_and_rlp_wr
         !rlp_err.contains("legacy nonce is not allowed"),
         "Nethermind rejected our EIP-8250 keyed-nonce encoding: {rlp_resp}"
     );
+}
+
+#[tokio::test]
+#[ignore = "live funded network broadcast"]
+async fn live_daisugi_devnet_0_broadcasts_and_mines_funded_eip8141_eip8250_frame_tx() {
+    let mnemonic = std::env::var("CLOAK_DAISUGI_FUNDED_MNEMONIC")
+        .expect("set CLOAK_DAISUGI_FUNDED_MNEMONIC to broadcast a live funded FrameTx");
+    let spec = SpecFingerprint::daisugi_devnet_0();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .unwrap();
+
+    // Derive EOA signer at m/44'/60'/0'/0/0 (standard BIP-44).
+    let signer = MnemonicBuilder::<English>::default()
+        .phrase(mnemonic.trim())
+        .index(0)
+        .unwrap()
+        .build()
+        .unwrap();
+    let sender: [u8; 20] = signer.address().into_array();
+    let sender_hex = format!("0x{}", hex::encode(sender));
+
+    // Also derive this same wallet's ERC-8499 leanSPHINCS address as the Frame 1 recipient!
+    let root = Erc8499Root::from_bip39(mnemonic.trim(), "").unwrap();
+    let (pq_signer, _) = LeanSphincsProvider::from_erc8499(
+        &root,
+        0,
+        DerivationProfile::erc8499_leansphincs_primary(),
+    )
+    .unwrap();
+    let pq_pk: [u8; 32] = pq_signer.public_key_bytes().try_into().unwrap();
+    let pq_recipient: [u8; 20] = pq_pk[12..32].try_into().unwrap();
+
+    // Check funded balance.
+    let bal_resp = rpc_call(&client, "eth_getBalance", json!([sender_hex, "latest"])).await;
+    let bal_hex = bal_resp["result"].as_str().expect("balance hex");
+    let bal_wei = u128::from_str_radix(bal_hex.trim_start_matches("0x"), 16).unwrap();
+    assert!(
+        bal_wei >= 50_000_000_000_000_000,
+        "fund {sender_hex} on daisugi-devnet-0 first (current balance = {bal_wei} wei)"
+    );
+
+    // Use a real EIP-8250 2D keyed nonce (key = 0x01) and read its current sequence from NONCE_MANAGER.
+    let mut nonce_key = [0u8; 32];
+    nonce_key[31] = 1;
+    let mut slot_preimage = [0u8; 64];
+    slot_preimage[12..32].copy_from_slice(&sender);
+    slot_preimage[32..64].copy_from_slice(&nonce_key);
+    let slot_hash: [u8; 32] = Keccak256::digest(slot_preimage).into();
+    let slot_hex = format!("0x{}", hex::encode(slot_hash));
+    let stored_seq_resp = rpc_call(
+        &client,
+        "eth_getStorageAt",
+        json!([EIP8250_NONCE_MANAGER, slot_hex, "latest"]),
+    )
+    .await;
+    let stored_seq_hex = stored_seq_resp["result"].as_str().unwrap_or("0x0");
+    let nonce_seq = u64::from_str_radix(stored_seq_hex.trim_start_matches("0x"), 16).unwrap_or(0);
+
+    // Build EIP-8141 (0x06) FrameTx:
+    //   Frame 0: VERIFY (flags=0x03 ApproveExecutionAndPayment, target=sender, state_gas=100_000 for EIP-8250 slot)
+    //   Frame 1: SENDER (send 0.001 ETH to our ERC-8499 PQ address with Cloak memo)
+    let mut tx = DaisugiFrameTx {
+        chain_id: spec.chain_id,
+        nonce_keys: Some(vec![nonce_key]),
+        nonce: nonce_seq,
+        sender,
+        frames: vec![
+            DaisugiFrame {
+                mode: FRAME_MODE_VERIFY,
+                flags: 0x03, // ApproveExecutionAndPayment
+                target: None,
+                execution_gas_limit: 100_000,
+                state_gas_limit: 100_000,
+                value_wei: 0,
+                data: vec![],
+            },
+            DaisugiFrame {
+                mode: FRAME_MODE_SENDER,
+                flags: 0x00,
+                target: Some(pq_recipient),
+                execution_gas_limit: 50_000,
+                state_gas_limit: 0,
+                value_wei: 1_000_000_000_000_000, // 0.001 ETH
+                data: b"cloak-lean-interop EIP-8141+8250 live frame tx".to_vec(),
+            },
+        ],
+        signatures: vec![DaisugiFrameSignature {
+            scheme: 0x01, // SchemeSecp256k1
+            signer: Some(sender),
+            msg: vec![],
+            signature: vec![0u8; 65],
+        }],
+        max_fee_per_gas: 10_000_000_000,         // 10 gwei
+        max_priority_fee_per_gas: 2_000_000_000, // 2 gwei
+        blob_versioned_hashes: vec![],
+    };
+
+    // Compute canonical EIP-8141 sig_hash (commits to 65-byte length per EIPs#12502) and sign.
+    let sig_hash = tx.compute_sig_hash();
+    let alloy_sig = signer.sign_hash_sync(&sig_hash.into()).unwrap();
+    let mut sig_bytes = [0u8; 65];
+    sig_bytes[0] = u8::from(alloy_sig.v()); // 0 or 1 recovery id (v || r || s per Nethermind)
+    sig_bytes[1..33].copy_from_slice(&alloy_sig.r().to_be_bytes::<32>());
+    sig_bytes[33..65].copy_from_slice(&alloy_sig.s().to_be_bytes::<32>());
+    tx.signatures[0].signature = sig_bytes.to_vec();
+
+    let raw_hex = format!("0x{}", hex::encode(tx.encode_eip2718(false)));
+    let expected_hash = format!("0x{}", hex::encode(tx.tx_hash()));
+    let send_resp = rpc_call(&client, "eth_sendRawTransaction", json!([raw_hex])).await;
+    eprintln!(
+        "Daisugi devnet-0 live EIP-8141+8250 FrameTx broadcast:\n  sender={sender_hex}\n  pq_recipient=0x{}\n  nonce_key=0x01 nonce_seq={nonce_seq}\n  expected_hash={expected_hash}\n  send_resp={send_resp}",
+        hex::encode(pq_recipient)
+    );
+    let tx_hash = send_resp["result"]
+        .as_str()
+        .unwrap_or_else(|| panic!("eth_sendRawTransaction failed: {send_resp}"));
+    assert_eq!(tx_hash.to_lowercase(), expected_hash.to_lowercase());
+
+    // Poll until mined (up to 60s = 5 Daisugi slots).
+    let mut receipt = Value::Null;
+    for _ in 0..30 {
+        let r = rpc_call(&client, "eth_getTransactionReceipt", json!([tx_hash])).await;
+        if !r["result"].is_null() {
+            receipt = r["result"].clone();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+    eprintln!("Daisugi devnet-0 MINED receipt:\n{}", serde_json::to_string_pretty(&receipt).unwrap());
+    assert!(!receipt.is_null(), "tx {tx_hash} was not mined within 60s");
+    assert_eq!(receipt["status"].as_str(), Some("0x1"), "tx reverted: {receipt}");
+    assert_eq!(receipt["type"].as_str(), Some("0x6"), "expected type 0x6 FrameTx receipt");
 }
