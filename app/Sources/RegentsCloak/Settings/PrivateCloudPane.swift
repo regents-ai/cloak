@@ -56,6 +56,7 @@ struct PrivateCloudPane: View {
     let showStatus: () -> Void
     @State private var confirmingDisableTraces = false
     @State private var showProviderAdvanced = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var allowedProviders: [SettingsView.CloudProviderTab] {
         SettingsView.CloudProviderTab.allCases.filter { $0.isAllowed(in: settings.securityProfile) }
@@ -306,7 +307,7 @@ struct PrivateCloudPane: View {
                     .onChange(of: payer.review) { _, review in
                         guard activeProvider == .zkapi, review != nil else { return }
                         DispatchQueue.main.async {
-                            withAnimation(Motion.settle) {
+                            withAnimation(reduceMotion ? nil : Motion.settle) {
                                 proxy.scrollTo("v-review-actions", anchor: .bottom)
                             }
                         }
@@ -314,7 +315,7 @@ struct PrivateCloudPane: View {
                     .onChange(of: payer.stop) { _, stop in
                         guard activeProvider == .zkapi, stop != nil else { return }
                         DispatchQueue.main.async {
-                            withAnimation(Motion.settle) {
+                            withAnimation(reduceMotion ? nil : Motion.settle) {
                                 proxy.scrollTo("v-stop-banner", anchor: .center)
                             }
                         }

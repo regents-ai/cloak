@@ -90,7 +90,7 @@ export function WelcomeTour({
         onClose();
       }}
       onClose={onClose}
-      className="m-auto w-[min(640px,calc(100vw-2rem))] max-h-[90vh] overflow-hidden rounded-[12px] p-0 backdrop:bg-[rgba(10,10,10,0.45)] backdrop:backdrop-blur-[3px]"
+      className="cloak-modal m-auto w-[min(640px,calc(100vw-2rem))] max-h-[90vh] overflow-hidden rounded-[12px] p-0 backdrop:bg-[rgba(10,10,10,0.45)] backdrop:backdrop-blur-[3px]"
       style={{
         background: "var(--bg-card)",
         color: "var(--text-primary)",

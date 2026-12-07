@@ -27,7 +27,7 @@ import {
 } from "../types/cloak";
 import { cloakIpc } from "../lib/ipc";
 import { generateQrMatrix } from "../lib/qr";
-import { Disclosure, Modal, SegmentedControl, StatusPill, Switch } from "./Controls";
+import { Disclosure, HoldToConfirmButton, Modal, SegmentedControl, StatusPill, Switch } from "./Controls";
 
 // ---------------------------------------------------------------------------
 // Row 70: Wallet QR Code Modal (sharp SVG with 4-module white quiet zone)
@@ -198,15 +198,20 @@ export function PrivateKeyRevealModal({
             <button type="button" onClick={handleClose} className="cloak-btn-secondary">
               Cancel
             </button>
-            <button
-              type="button"
+            <HoldToConfirmButton
               disabled={busy}
-              onClick={() => void handleReveal()}
+              onConfirm={handleReveal}
+              holdingLabel={
+                <>
+                  <Eye aria-hidden="true" className="h-3.5 w-3.5" />
+                  Keep holding…
+                </>
+              }
               className="cloak-btn-danger inline-flex items-center gap-1.5"
             >
               <Eye aria-hidden="true" className="h-3.5 w-3.5" />
-              {busy ? "Confirming…" : "Reveal Key"}
-            </button>
+              {busy ? "Confirming…" : "Hold to Reveal Key"}
+            </HoldToConfirmButton>
           </div>
         ) : (
           <div className="space-y-3">

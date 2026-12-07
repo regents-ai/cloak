@@ -373,7 +373,6 @@ private struct ServingModeControl: View {
 
     @Namespace private var thumbSpace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var glowHigh = false
 
     private var activeFill: Color {
         switch selection {
@@ -395,7 +394,7 @@ private struct ServingModeControl: View {
         switch selection {
         case .off: Color.primary.opacity(0.12)
         case .localOnly: Color.green.opacity(0.22)
-        case .network: Color.green.opacity(glowHigh ? 0.55 : 0.32)
+        case .network: Color.green.opacity(0.40)
         }
     }
 
@@ -413,7 +412,6 @@ private struct ServingModeControl: View {
                             Circle()
                                 .fill(Color.white)
                                 .frame(width: 6, height: 6)
-                                .opacity(glowHigh ? 1.0 : 0.65)
                         }
                         Text(option.label)
                             .font(.callout.weight(isSelected ? .semibold : .regular))
@@ -427,10 +425,6 @@ private struct ServingModeControl: View {
                             Capsule()
                                 .fill(activeFill)
                                 .overlay(Capsule().strokeBorder(activeStroke, lineWidth: 1))
-                                .shadow(
-                                    color: selection == .network ? Color.green.opacity(glowHigh ? 0.55 : 0.22) : .clear,
-                                    radius: selection == .network ? (glowHigh ? 9 : 4) : 0
-                                )
                                 .matchedGeometryEffect(id: "servingModeThumb", in: thumbSpace)
                         }
                     }
@@ -444,14 +438,7 @@ private struct ServingModeControl: View {
         .padding(3)
         .background(Color.primary.opacity(0.06), in: Capsule())
         .overlay(Capsule().strokeBorder(containerStroke, lineWidth: 1))
-        .shadow(
-            color: selection == .network ? Color.green.opacity(glowHigh ? 0.28 : 0.10) : .clear,
-            radius: selection == .network ? (glowHigh ? 12 : 5) : 0
-        )
         .animation(reduceMotion ? nil : Motion.quick, value: selection)
-        .onAppear { syncGlow() }
-        .onChange(of: selection) { _, _ in syncGlow() }
-        .onChange(of: reduceMotion) { _, _ in syncGlow() }
     }
 
     private func labelColor(for option: DarkbloomMode.ServingMode, selected: Bool, disabled: Bool) -> Color {
@@ -461,17 +448,6 @@ private struct ServingModeControl: View {
         case .off: return .primary.opacity(0.82)
         case .localOnly: return .primary.opacity(0.90)
         case .network: return .white
-        }
-    }
-
-    private func syncGlow() {
-        guard selection == .network, !reduceMotion else {
-            withAnimation(Motion.settle) { glowHigh = false }
-            return
-        }
-        glowHigh = false
-        withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) {
-            glowHigh = true
         }
     }
 }

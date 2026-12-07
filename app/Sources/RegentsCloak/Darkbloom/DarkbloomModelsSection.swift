@@ -12,7 +12,7 @@ struct DarkbloomModelsSection: View {
     let onRequestCancelDownload: (String) -> Void
 
     @State private var showAllModels = false
-    @State private var hoveringDownloadPrompt = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The chevron's column, which grows with its title.
     @ScaledMetric(relativeTo: .caption) private var chevronWidth: CGFloat = 12
 
@@ -43,7 +43,7 @@ struct DarkbloomModelsSection: View {
                 }
                 if hiddenCount > 0 || showAllModels && fitting.count > 3 {
                     Button {
-                        withAnimation(Motion.settle) { showAllModels.toggle() }
+                        withAnimation(reduceMotion ? nil : Motion.settle) { showAllModels.toggle() }
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "chevron.right")
@@ -227,7 +227,6 @@ struct DarkbloomModelsSection: View {
                     .accessibilityLabel("Downloaded")
             }
         } else if isSelected {
-            let emphasized = hoveringDownloadPrompt || flashDownload
             Button {
                 mode.downloadModel(model.id)
             } label: {
@@ -235,19 +234,13 @@ struct DarkbloomModelsSection: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
-            .scaleEffect(flashDownload ? 1.08 : (hoveringDownloadPrompt ? 1.03 : 1.0))
             .overlay(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .stroke(Color.accentColor, lineWidth: emphasized ? 2.5 : 0)
+                    .stroke(Color.accentColor, lineWidth: flashDownload ? 2 : 0)
                     .padding(-3)
-                    .opacity(emphasized ? 1 : 0)
+                    .opacity(flashDownload ? 1 : 0)
             )
-            .shadow(
-                color: Color.accentColor.opacity(flashDownload ? 0.85 : (hoveringDownloadPrompt ? 0.45 : 0)),
-                radius: flashDownload ? 10 : 6
-            )
-            .animation(Motion.quick, value: flashDownload)
-            .animation(Motion.quick, value: hoveringDownloadPrompt)
+            .animation(reduceMotion ? nil : Motion.quick, value: flashDownload)
         } else {
             Button("Download") { mode.downloadModel(model.id) }
                 .controlSize(.small)

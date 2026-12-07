@@ -114,7 +114,7 @@ export function ShieldedNotesDrawer({
           e.clientY > box.bottom;
         if (outside) onClose();
       }}
-      className="ml-auto mr-0 my-0 h-screen max-h-screen w-full max-w-[460px] overflow-hidden p-0 backdrop:bg-[rgba(10,10,10,0.42)] backdrop:backdrop-blur-[2px]"
+      className="cloak-drawer ml-auto mr-0 my-0 h-screen max-h-screen w-full max-w-[460px] overflow-hidden p-0 backdrop:bg-[rgba(10,10,10,0.42)] backdrop:backdrop-blur-[2px]"
       style={{
         background: "var(--bg-card)",
         color: "var(--text-primary)",

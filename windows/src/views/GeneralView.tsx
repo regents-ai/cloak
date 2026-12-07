@@ -1087,9 +1087,9 @@ function OfflineVoiceRow({
             style={{ background: "var(--bg-active)" }}
           >
             <div
-              className="h-full transition-all duration-150"
+              className="h-full w-full origin-left transition-transform duration-150 ease-[var(--ease-out)]"
               style={{
-                width: `${pct}%`,
+                transform: `scaleX(${Math.max(0, Math.min(1, pct / 100))})`,
                 background: state === "paused" ? "var(--status-amber)" : "var(--accent)",
               }}
             />

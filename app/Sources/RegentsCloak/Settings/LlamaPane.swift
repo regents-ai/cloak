@@ -17,6 +17,7 @@ struct LlamaPane: View {
     @State private var discovered: [DiscoveredLocalModel] = []
     @State private var scanningServers = false
     @State private var showMoreModels = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The model rows' symbol column and More Models' chevron column, which
     /// grow with the text beside them.
     @ScaledMetric(relativeTo: .body) private var roleSymbolWidth: CGFloat = 16
@@ -399,14 +400,15 @@ struct LlamaPane: View {
             Section {
                 let catalogExtras = LocalModelCatalog.records.filter { $0.builtInModelName == nil }
                 Button {
-                    withAnimation(Motion.settle) {
+                    withAnimation(reduceMotion ? nil : Motion.settle) {
                         showMoreModels.toggle()
                     }
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: showMoreModels ? "chevron.down" : "chevron.right")
+                        Image(systemName: "chevron.right")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(showMoreModels ? 90 : 0))
                             .frame(width: chevronWidth)
                             .accessibilityHidden(true)
                         Text("More Models")

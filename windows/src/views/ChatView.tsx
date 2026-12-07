@@ -759,7 +759,7 @@ function SendOptions({
       {open && (
         <div
           role="menu"
-          className="absolute right-0 bottom-full z-20 mb-1.5 w-48 rounded-[10px] p-1"
+          className="cloak-popover absolute right-0 bottom-full z-20 mb-1.5 w-48 rounded-[10px] p-1"
           style={{ background: "var(--bg-card)", border: "1px solid var(--border-strong)", boxShadow: "var(--shadow-float)" }}
         >
           <button
@@ -2669,7 +2669,7 @@ export function ChatView({
                     aria-pressed={selected}
                     title={m.enabled && opensChat ? "Opens a new chat" : m.tooltip}
                     onClick={() => chooseRoute(m.route)}
-                    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer transition-colors duration-150 disabled:opacity-45 disabled:cursor-not-allowed"
+                    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                     style={
                       selected
                         ? {
@@ -3118,7 +3118,7 @@ export function ChatView({
                                   </span>
                                   <ChevronDown
                                     aria-hidden="true"
-                                    className="h-3 w-3 transition-transform duration-150"
+                                    className="h-3 w-3 transition-transform duration-150 ease-[var(--ease-out)] cloak-reduce-no-transform"
                                     style={{
                                       transform: isOpen ? "rotate(180deg)" : "rotate(0deg)",
                                     }}

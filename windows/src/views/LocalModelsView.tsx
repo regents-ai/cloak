@@ -828,9 +828,9 @@ export function LocalModelsView({
                 aria-valuenow={Math.round(shownPercent)}
               >
                 <div
-                  className="h-full rounded-full transition-[width] duration-150 ease-out"
+                  className="h-full w-full origin-left rounded-full transition-transform duration-150 ease-[var(--ease-out)]"
                   style={{
-                    width: `${shownPercent}%`,
+                    transform: `scaleX(${Math.max(0, Math.min(1, shownPercent / 100))})`,
                     background: isPaused ? "var(--text-muted)" : "var(--status-green)",
                   }}
                 />
@@ -966,9 +966,9 @@ export function LocalModelsView({
               aria-valuenow={Math.round(shownPercent)}
             >
               <div
-                className="h-full rounded-full transition-[width] duration-150 ease-out"
+                className="h-full w-full origin-left rounded-full transition-transform duration-150 ease-[var(--ease-out)]"
                 style={{
-                  width: `${shownPercent}%`,
+                  transform: `scaleX(${Math.max(0, Math.min(1, shownPercent / 100))})`,
                   background: isPaused ? "var(--text-muted)" : "var(--status-green)",
                 }}
               />

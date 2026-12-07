@@ -44,6 +44,11 @@
 
   --shadow-card: 0 1px 2px rgba(10, 10, 10, 0.04), 0 4px 12px rgba(10, 10, 10, 0.03);
   --shadow-float: 0 10px 30px rgba(10, 10, 10, 0.14), 0 2px 8px rgba(10, 10, 10, 0.08);
+
+  /* Shared motion tokens (Emil Kowalski / Cloak crisp desktop curves) */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -172,7 +177,7 @@ body,
   color: var(--text-primary);
   font-size: 13px;
   padding: 6px 10px;
-  transition: border-color 140ms ease-out;
+  transition: border-color 140ms ease;
 }
 
 .cloak-input:focus-visible {
@@ -207,15 +212,11 @@ summary:focus-visible {
   font-size: 12.5px;
   padding: 5px 11px;
   cursor: pointer;
-  transition: background-color 140ms ease-out, transform 100ms ease-out;
-}
-
-.cloak-btn-primary:hover:not(:disabled) {
-  background: var(--cta-bg-hover);
+  transition: background-color 140ms ease, transform 160ms var(--ease-out);
 }
 
 .cloak-btn-primary:active:not(:disabled) {
-  transform: scale(0.985);
+  transform: scale(0.97);
 }
 
 .cloak-btn-primary:disabled {
@@ -232,15 +233,11 @@ summary:focus-visible {
   font-size: 12.5px;
   padding: 5px 11px;
   cursor: pointer;
-  transition: background-color 140ms ease-out, border-color 140ms ease-out, transform 100ms ease-out;
-}
-
-.cloak-btn-secondary:hover:not(:disabled) {
-  background: var(--bg-hover);
+  transition: background-color 140ms ease, border-color 140ms ease, transform 160ms var(--ease-out);
 }
 
 .cloak-btn-secondary:active:not(:disabled) {
-  transform: scale(0.985);
+  transform: scale(0.97);
 }
 
 .cloak-btn-secondary:disabled {
@@ -257,15 +254,148 @@ summary:focus-visible {
   font-size: 12.5px;
   padding: 5px 11px;
   cursor: pointer;
-  transition: background-color 140ms ease-out, transform 100ms ease-out;
-}
-
-.cloak-btn-danger:hover:not(:disabled) {
-  filter: brightness(1.06);
+  transition: background-color 140ms ease, transform 160ms var(--ease-out);
 }
 
 .cloak-btn-danger:active:not(:disabled) {
-  transform: scale(0.985);
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cloak-btn-primary:hover:not(:disabled) {
+    background: var(--cta-bg-hover);
+  }
+
+  .cloak-btn-secondary:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+
+  .cloak-btn-danger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--status-red) 18%, transparent);
+  }
+}
+
+@keyframes cloak-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.cloak-countdown-bar {
+  width: 100%;
+  transform-origin: left center;
+  animation-name: cloak-countdown;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+/* Modal entrance (native <dialog> via @starting-style; modals stay centered) */
+.cloak-modal[open] {
+  transform-origin: center;
+  opacity: 1;
+  transform: scale(1);
+  transition: opacity 220ms var(--ease-out), transform 220ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+.cloak-modal[open]::backdrop {
+  opacity: 1;
+  transition: opacity 220ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+/* Right-edge drawer entrance (ShieldedNotesDrawer) */
+.cloak-drawer[open] {
+  transform: translateX(0);
+  transition: transform 350ms var(--ease-drawer);
+
+  @starting-style {
+    transform: translateX(100%);
+  }
+}
+
+.cloak-drawer[open]::backdrop {
+  opacity: 1;
+  transition: opacity 250ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+/* Floating top-right toast (enters and exits through the same top edge) */
+.cloak-toast {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 360ms ease, transform 360ms ease;
+
+  @starting-style {
+    opacity: 0;
+    transform: translateY(-100%);
+  }
+}
+
+.cloak-toast[data-exiting="true"] {
+  opacity: 0;
+  transform: translateY(-100%);
+  transition: opacity 220ms ease, transform 220ms ease;
+  pointer-events: none;
+}
+
+/* Trigger-anchored popover menu (scales from bottom-right trigger) */
+.cloak-popover {
+  transform-origin: bottom right;
+  opacity: 1;
+  transform: scale(1) translateY(0);
+  transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: scale(0.95) translateY(4px);
+  }
+}
+
+/* Progressive-disclosure panel content (GPU-only, zero height layout thrash) */
+.cloak-disclosure-panel {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+/* Asymmetric hold-to-confirm button (deliberate linear fill, snappy release) */
+.cloak-hold-btn {
+  position: relative;
+  overflow: hidden;
+  user-select: none;
+}
+
+.cloak-hold-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--status-red) 28%, transparent);
+  clip-path: inset(0 100% 0 0);
+  transition: clip-path 200ms var(--ease-out);
+}
+
+.cloak-hold-btn[data-holding="true"] .cloak-hold-overlay {
+  clip-path: inset(0 0 0 0);
+  transition: clip-path 1500ms linear;
 }
 
 .skip-link {
@@ -300,14 +430,43 @@ summary:focus-visible {
   border-radius: 999px;
 }
 
+/* Reduced motion: gentler, not zero — drop movement/scale while preserving
+   subtle opacity/color feedback and functional countdown/loading indicators. */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+  html {
     scroll-behavior: auto !important;
+  }
+
+  .cloak-btn-primary:active:not(:disabled),
+  .cloak-btn-secondary:active:not(:disabled),
+  .cloak-btn-danger:active:not(:disabled) {
+    transform: none;
+  }
+
+  .cloak-reduce-no-transform {
+    transition-property: opacity, background-color, border-color, color !important;
+    transition-duration: 120ms !important;
+    transition-timing-function: ease !important;
+  }
+
+  .cloak-modal[open],
+  .cloak-drawer[open],
+  .cloak-toast,
+  .cloak-popover,
+  .cloak-disclosure-panel {
+    transform: none;
+    transition: opacity 160ms ease;
+
+    @starting-style {
+      opacity: 0;
+      transform: none;
+    }
+  }
+
+  .cloak-toast[data-exiting="true"] {
+    opacity: 0;
+    transform: none;
+    transition: opacity 140ms ease;
   }
 }
 
@@ -329,7 +488,9 @@ summary:focus-visible {
 .web-saved > h2 { margin-bottom: 10px; }
 .web-saved li + li { border-top: 1px solid var(--border-hairline); }
 .web-saved li button { width: 100%; display: flex; align-items: center; gap: 12px; text-align: left; padding: 12px 6px; border-radius: 5px; cursor: pointer; }
-.web-saved li button:hover { background: var(--bg-hover); }
+@media (hover: hover) and (pointer: fine) {
+  .web-saved li button:hover { background: var(--bg-hover); }
+}
 .web-saved li span { flex: 1; min-width: 0; }
 .web-saved strong, .web-saved small { display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
 .web-saved strong { font-size: 14px; font-weight: 550; }
@@ -363,7 +524,10 @@ summary:focus-visible {
 .answer-code { position: relative; }
 .answer-code pre { overflow-x: auto; padding: 10px 44px 10px 12px; border-radius: 8px; border: 1px solid var(--border-hairline); background: var(--bg-card-subtle); font-family: var(--font-mono); font-size: 12.5px; line-height: 1.5; overflow-wrap: normal; }
 .answer-code button { position: absolute; top: 6px; right: 6px; display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 999px; font-size: 11px; font-weight: 500; color: var(--text-secondary); background: var(--bg-card); border: 1px solid var(--border-hairline); opacity: .45; cursor: pointer; transition: opacity 150ms ease; }
-.answer-code button:hover, .answer-code button:focus-visible, .answer-code button[data-copied] { opacity: 1; }
+.answer-code button:focus-visible, .answer-code button[data-copied] { opacity: 1; }
+@media (hover: hover) and (pointer: fine) {
+  .answer-code button:hover { opacity: 1; }
+}
 .answer-table { overflow-x: auto; border: 1px solid var(--border-hairline); border-radius: 8px; }
 .answer-table table { min-width: 100%; border-collapse: collapse; }
 .answer-table :is(th,td) { padding: 6px 10px; text-align: left; overflow-wrap: normal; }

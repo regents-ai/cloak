@@ -71,7 +71,7 @@ export function SegmentedControl<T extends string>({
             tabIndex={tabIndex}
             onKeyDown={(e) => handleKeyDown(idx, e)}
             onClick={() => !opt.disabled && onChange(opt.value)}
-            className="flex-1 shrink-0 whitespace-nowrap rounded-[5px] px-3 py-1.5 text-[12.5px] font-medium transition-[background-color,color,box-shadow] duration-150 ease-out cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            className="flex-1 shrink-0 whitespace-nowrap rounded-[5px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             style={
               selected
                 ? {
@@ -118,14 +118,14 @@ export function Switch({
       aria-label={label}
       disabled={disabled}
       onClick={() => !disabled && onChange(!checked)}
-      className="relative inline-flex h-[22px] w-[40px] shrink-0 items-center rounded-full transition-colors duration-150 ease-out cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+      className="relative inline-flex h-[22px] w-[40px] shrink-0 items-center rounded-full transition-colors duration-150 ease-[var(--ease-out)] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
       style={{
         background: checked ? "var(--status-green)" : "var(--border-strong)",
       }}
     >
       <span
         aria-hidden="true"
-        className="inline-block h-[16px] w-[16px] rounded-full bg-white shadow-xs transition-transform duration-150 ease-out"
+        className="inline-block h-[16px] w-[16px] rounded-full bg-white shadow-xs transition-transform duration-150 ease-[var(--ease-out)] cloak-reduce-no-transform"
         style={{
           transform: checked ? "translateX(21px)" : "translateX(3px)",
         }}
@@ -170,7 +170,7 @@ export function Disclosure({
         <span className="flex items-center gap-2 min-w-0">
           <ChevronRight
             aria-hidden="true"
-            className="h-4 w-4 shrink-0 transition-transform duration-150 ease-out"
+            className="h-4 w-4 shrink-0 transition-transform duration-150 ease-[var(--ease-out)] cloak-reduce-no-transform"
             style={{
               color: "var(--text-muted)",
               transform: open ? "rotate(90deg)" : "rotate(0deg)",
@@ -190,7 +190,7 @@ export function Disclosure({
       {open && (
         <div
           id={panelId}
-          className="px-3.5 pb-3.5 pt-2 space-y-3"
+          className="cloak-disclosure-panel px-3.5 pb-3.5 pt-2 space-y-3"
           style={{ borderTop: "1px solid var(--border-hairline)" }}
         >
           {children}
@@ -379,7 +379,7 @@ export function Modal({
         const outside = e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom;
         if (outside) onClose();
       }}
-      className={`m-auto w-[calc(100vw-2rem)] ${maxWidth} max-h-[85vh] overflow-y-auto overscroll-contain rounded-[12px] p-5 backdrop:bg-[rgba(10,10,10,0.45)] backdrop:backdrop-blur-[3px]`}
+      className={`cloak-modal m-auto w-[calc(100vw-2rem)] ${maxWidth} max-h-[85vh] overflow-y-auto overscroll-contain rounded-[12px] p-5 backdrop:bg-[rgba(10,10,10,0.45)] backdrop:backdrop-blur-[3px]`}
       style={{
         background: "var(--bg-card)",
         color: "var(--text-primary)",
@@ -410,5 +410,104 @@ export function Modal({
       </div>
       <div className="pt-4">{children}</div>
     </dialog>
+  );
+}
+
+/**
+ * High-stakes destructive confirmation button with asymmetric press-and-hold timing:
+ * slow linear `clip-path` fill while held (`durationMs`), snappy `200ms var(--ease-out)`
+ * snap-back if released early. Supports both pointer hold and keyboard Space/Enter hold.
+ */
+export function HoldToConfirmButton({
+  onConfirm,
+  children,
+  holdingLabel,
+  durationMs = 1500,
+  disabled = false,
+  className = "cloak-btn-danger",
+}: {
+  onConfirm: () => void | Promise<void>;
+  children: ReactNode;
+  holdingLabel?: ReactNode;
+  durationMs?: number;
+  disabled?: boolean;
+  className?: string;
+}) {
+  const [holding, setHolding] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  const confirmedRef = useRef(false);
+
+  const cancel = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setHolding(false);
+  };
+
+  useEffect(() => cancel, []);
+
+  useEffect(() => {
+    if (disabled) cancel();
+  }, [disabled]);
+
+  const begin = () => {
+    if (disabled || holding) return;
+    confirmedRef.current = false;
+    setHolding(true);
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      confirmedRef.current = true;
+      setHolding(false);
+      void onConfirm();
+    }, durationMs);
+  };
+
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      data-holding={holding ? "true" : undefined}
+      aria-description={`Press and hold for ${(durationMs / 1000).toFixed(1)} seconds to confirm`}
+      title={`Hold ${(durationMs / 1000).toFixed(1)}s to confirm`}
+      onPointerDown={(e) => {
+        if (e.button !== 0 && e.pointerType === "mouse") return;
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+        begin();
+      }}
+      onPointerUp={(e) => {
+        e.currentTarget.releasePointerCapture?.(e.pointerId);
+        cancel();
+      }}
+      onPointerCancel={cancel}
+      onLostPointerCapture={cancel}
+      onKeyDown={(e) => {
+        if ((e.key === " " || e.key === "Enter") && !e.repeat) {
+          e.preventDefault();
+          begin();
+        }
+      }}
+      onKeyUp={(e) => {
+        if (e.key === " " || e.key === "Enter") {
+          e.preventDefault();
+          cancel();
+        }
+      }}
+      onBlur={cancel}
+      onClick={(e) => {
+        // Prevent plain single clicks from bypassing the hold confirmation.
+        if (!confirmedRef.current) e.preventDefault();
+      }}
+      className={`cloak-hold-btn ${className}`}
+    >
+      <span
+        aria-hidden="true"
+        className="cloak-hold-overlay"
+        style={holding && durationMs !== 1500 ? { transitionDuration: `${durationMs}ms` } : undefined}
+      />
+      <span className="relative z-10 inline-flex items-center gap-1.5">
+        {holding && holdingLabel ? holdingLabel : children}
+      </span>
+    </button>
   );
 }

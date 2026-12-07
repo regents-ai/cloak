@@ -478,8 +478,8 @@ export function TrayPanelWindow() {
                   aria-valuenow={Math.round(percent)}
                 >
                   <div
-                    className="h-full rounded-full bg-[var(--status-green)] transition-[width] duration-150 ease-out"
-                    style={{ width: `${percent}%` }}
+                    className="h-full w-full origin-left rounded-full bg-[var(--status-green)] transition-transform duration-150 ease-[var(--ease-out)]"
+                    style={{ transform: `scaleX(${Math.max(0, Math.min(1, percent / 100))})` }}
                   />
                 </div>
                 <span className="shrink-0">{formatBytesProgress(d.downloadedBytes, d.totalBytes)}</span>

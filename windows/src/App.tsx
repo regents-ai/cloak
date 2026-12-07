@@ -749,7 +749,7 @@ function MainShell() {
                     setSection(item.id);
                     mainRef.current?.scrollTo({ top: 0 });
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-[7px] px-2.5 py-2 text-[13px] font-medium cursor-pointer transition-colors duration-150"
+                  className="flex w-full items-center gap-2.5 rounded-[7px] px-2.5 py-2 text-[13px] font-medium cursor-pointer"
                   style={
                     active
                       ? {

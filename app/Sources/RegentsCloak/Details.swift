@@ -22,6 +22,7 @@ struct DetailsView: View {
     @State private var showingTrustProofs = false
     @State private var showVerifySteps = false
     @State private var technical = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The disclosure chevrons' column, which grows with their titles.
     @ScaledMetric(relativeTo: .caption) private var chevronWidth: CGFloat = 12
 
@@ -152,7 +153,7 @@ struct DetailsView: View {
             negotiatedCryptoSection
             Section {
                 Button {
-                    withAnimation(Motion.settle) { technical.toggle() }
+                    withAnimation(reduceMotion ? nil : Motion.settle) { technical.toggle() }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "chevron.right")
@@ -413,7 +414,7 @@ struct DetailsView: View {
                     }
                 }
                 Button {
-                    withAnimation(Motion.settle) { showVerifySteps.toggle() }
+                    withAnimation(reduceMotion ? nil : Motion.settle) { showVerifySteps.toggle() }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "chevron.right")

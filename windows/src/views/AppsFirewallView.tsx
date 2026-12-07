@@ -1811,7 +1811,7 @@ export function AppsFirewallView({
                 key={entry.id}
                 type="button"
                 onClick={() => setInspectingEntry(entry)}
-                className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left cursor-pointer transition-colors duration-150 hover:bg-[var(--bg-hover)]"
+                className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left cursor-pointer hover:bg-[var(--bg-hover)]"
                 style={
                   idx > 0
                     ? { borderTop: "1px solid var(--border-hairline)" }

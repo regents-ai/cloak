@@ -1371,9 +1371,9 @@ export function PrivateCloudView({
               aria-valuenow={phase3Status?.torBootstrapPercent ?? 0}
             >
               <div
-                className="h-full rounded-full transition-[width] duration-200 ease-out"
+                className="h-full w-full origin-left rounded-full transition-transform duration-200 ease-[var(--ease-out)]"
                 style={{
-                  width: `${Math.min(100, Math.max(0, phase3Status?.torBootstrapPercent ?? 0))}%`,
+                  transform: `scaleX(${Math.min(1, Math.max(0, (phase3Status?.torBootstrapPercent ?? 0) / 100))})`,
                   background: "var(--status-green)",
                 }}
               />

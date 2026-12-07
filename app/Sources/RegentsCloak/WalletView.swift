@@ -93,6 +93,7 @@ struct WalletView: View {
     let showDetails: () -> Void
     let showNearSettings: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var tab: FundsTab
     @State private var showingTerms = false
     @State private var showingRecovery = false
@@ -352,7 +353,7 @@ struct WalletView: View {
                 .onChange(of: payer.review) { _, review in
                     guard review != nil else { return }
                     DispatchQueue.main.async {
-                        withAnimation(Motion.settle) {
+                        withAnimation(reduceMotion ? nil : Motion.settle) {
                             proxy.scrollTo("v-review-actions", anchor: .bottom)
                         }
                     }
@@ -360,7 +361,7 @@ struct WalletView: View {
                 .onChange(of: payer.stop) { _, stop in
                     guard stop != nil else { return }
                     DispatchQueue.main.async {
-                        withAnimation(Motion.settle) {
+                        withAnimation(reduceMotion ? nil : Motion.settle) {
                             proxy.scrollTo("v-stop-banner", anchor: .center)
                         }
                     }

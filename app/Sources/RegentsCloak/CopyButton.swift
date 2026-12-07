@@ -46,14 +46,14 @@ struct CopyButton: View {
         // A press while the checkmark shows starts its second and a half again.
         .task(id: copied) {
             guard copied != nil, (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }
-            withAnimation { copied = nil }
+            withAnimation(reduceMotion ? nil : Motion.quick) { copied = nil }
         }
     }
 
     private func copy() async {
         guard let text = await text() else { return }
         Clipboard.copy(text)
-        withAnimation { copied = .now }
+        withAnimation(reduceMotion ? nil : Motion.quick) { copied = .now }
         AccessibilityNotification.Announcement("Copied").post()
     }
 }

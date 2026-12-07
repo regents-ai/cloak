@@ -698,6 +698,7 @@ struct PrivateCloudBrandHeader: View {
 struct IntegrationCardView: View {
     let spec: IntegrationCardSpec
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -771,6 +772,6 @@ struct IntegrationCardView: View {
             shape.stroke(Color.primary.opacity(hovering ? 0.22 : 0.11), lineWidth: 1)
         )
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.14), value: hovering)
+        .animation(reduceMotion ? nil : Motion.quick, value: hovering)
     }
 }

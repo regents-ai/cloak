@@ -180,7 +180,7 @@ export function TaskCard({
             >
               <ChevronRight
                 aria-hidden="true"
-                className="h-3.5 w-3.5 transition-transform duration-150"
+                className="h-3.5 w-3.5 transition-transform duration-150 ease-[var(--ease-out)] cloak-reduce-no-transform"
                 style={{ color: "var(--text-secondary)", transform: showingSteps ? "rotate(90deg)" : undefined }}
               />
               {steps.length === 1 ? "1 step" : `${steps.length} steps`}

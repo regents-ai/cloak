@@ -32,8 +32,8 @@ export function PermissionPromptHudWindow({
   const [selectedCategories, setSelectedCategories] = useState<AiProfileCategory[]>(
     AI_PROFILE_CATEGORIES.map((c) => c.id)
   );
-  const [remainingMs, setRemainingMs] = useState(
-    (initialPrompt?.timeoutSeconds ?? SAMPLE_PROMPT.timeoutSeconds) * 1000
+  const [secondsLeft, setSecondsLeft] = useState(
+    Math.max(5, initialPrompt?.timeoutSeconds ?? SAMPLE_PROMPT.timeoutSeconds)
   );
   const resolvedRef = useRef(false);
 
@@ -63,7 +63,7 @@ export function PermissionPromptHudWindow({
         if (active && current) {
           resolvedRef.current = false;
           setPrompt(current);
-          setRemainingMs(Math.max(5, current.timeoutSeconds) * 1000);
+          setSecondsLeft(Math.max(5, current.timeoutSeconds));
         }
       });
     }
@@ -73,7 +73,7 @@ export function PermissionPromptHudWindow({
         resolvedRef.current = false;
         setPrompt(incoming);
         setSelectedCategories(AI_PROFILE_CATEGORIES.map((c) => c.id));
-        setRemainingMs(Math.max(5, incoming.timeoutSeconds) * 1000);
+        setSecondsLeft(Math.max(5, incoming.timeoutSeconds));
       })
       .then((fn) => {
         if (active) unlisten = fn;
@@ -98,21 +98,24 @@ export function PermissionPromptHudWindow({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [prompt, decide]);
 
-  // 25-second fail-closed countdown timer
+  // 25-second fail-closed countdown timer (updates React state once per whole second;
+  // progress bar runs off-main-thread via GPU-composited `.cloak-countdown-bar`).
   useEffect(() => {
     if (!prompt) return;
     const startedAt = performance.now();
     const totalMs = Math.max(5, prompt.timeoutSeconds) * 1000;
     resolvedRef.current = false;
+    setSecondsLeft(Math.ceil(totalMs / 1000));
 
     const timer = window.setInterval(() => {
       const left = Math.max(0, totalMs - (performance.now() - startedAt));
-      setRemainingMs(left);
+      const nextSec = Math.ceil(left / 1000);
+      setSecondsLeft((prev) => (prev === nextSec ? prev : nextSec));
       if (left <= 0) {
         window.clearInterval(timer);
         void decide({ allowed: false, duration: null, allowedProfileCategories: [] });
       }
-    }, 80);
+    }, 200);
 
     return () => window.clearInterval(timer);
   }, [prompt, decide]);
@@ -120,8 +123,6 @@ export function PermissionPromptHudWindow({
   if (!prompt) return null;
 
   const totalMs = Math.max(5, prompt.timeoutSeconds) * 1000;
-  const progress = Math.max(0, Math.min(1, remainingMs / totalMs));
-  const secondsLeft = Math.ceil(remainingMs / 1000);
   const isProfileScope = prompt.scope === "read_ai_profile";
 
   const toggleCategory = (id: AiProfileCategory) => {
@@ -211,8 +212,9 @@ export function PermissionPromptHudWindow({
           aria-hidden="true"
         >
           <div
-            className="h-full rounded-full"
-            style={{ width: `${progress * 100}%`, background: "var(--status-blue)" }}
+            key={prompt.promptId}
+            className="cloak-countdown-bar h-full rounded-full"
+            style={{ animationDuration: `${totalMs}ms`, background: "var(--status-blue)" }}
           />
         </div>
 

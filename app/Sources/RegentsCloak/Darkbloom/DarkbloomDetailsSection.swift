@@ -110,6 +110,7 @@ struct DarkbloomDetailsSection: View {
     let onRequestRemoveModel: (DarkbloomSnapshot.Model) -> Void
 
     @State private var more = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The chevron's column, which grows with its title.
     @ScaledMetric(relativeTo: .caption) private var chevronWidth: CGFloat = 12
 
@@ -130,7 +131,7 @@ struct DarkbloomDetailsSection: View {
         let downloadedModels = mode.eligibleModels.filter(\.downloaded)
         Section {
             Button {
-                withAnimation(Motion.settle) { more.toggle() }
+                withAnimation(reduceMotion ? nil : Motion.settle) { more.toggle() }
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.right")

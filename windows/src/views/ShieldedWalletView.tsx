@@ -24,7 +24,7 @@ import {
   Trash2,
   Vault,
 } from "lucide-react";
-import { Modal, SegmentedControl, StatusPill } from "../components/Controls";
+import { HoldToConfirmButton, Modal, SegmentedControl, StatusPill } from "../components/Controls";
 import { ShieldedWalletActionModal } from "../components/ShieldedWalletActionModal";
 import { ShieldedNotesDrawer } from "../components/ShieldedNotesDrawer";
 import { ShieldedPrivateSwapPanel } from "../components/ShieldedPrivateSwapPanel";
@@ -1713,13 +1713,13 @@ export function ShieldedWalletView({
             >
               Cancel
             </button>
-            <button
-              type="button"
+            <HoldToConfirmButton
               className="cloak-btn-danger"
-              onClick={() => void handleForgetWallet()}
+              onConfirm={handleForgetWallet}
+              holdingLabel="Keep holding…"
             >
-              Forget wallet
-            </button>
+              Hold to Forget Wallet
+            </HoldToConfirmButton>
           </div>
         </div>
       </Modal>

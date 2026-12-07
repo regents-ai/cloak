@@ -139,7 +139,7 @@ function Chip({
       aria-describedby={describedBy}
       disabled={disabled}
       onClick={onClick}
-      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11.5px] font-medium cursor-pointer transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-40 ${shrinks ? "min-w-0" : "shrink-0"} ${CHIP_TONES[tone]}`}
+      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11.5px] font-medium cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${shrinks ? "min-w-0" : "shrink-0"} ${CHIP_TONES[tone]}`}
     >
       {icon}
       <span className="truncate">{label}</span>
