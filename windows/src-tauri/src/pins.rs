@@ -3,12 +3,11 @@
 //! `app/Sources/CloakSupervisor/Checks.swift:107`). `build.rs` writes the pins from the
 //! staged parts.
 
-use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use cloak_core::control::{Finding, Reason};
-use sha2::{Digest, Sha256};
+use cloak_core::sha256_file_hex;
 
 /// A part that can't start: why, and the technical detail.
 pub type Failure = (Reason, String);
@@ -188,7 +187,7 @@ fn verify(pins: &[Pin], part: Part, program: Option<&Path>) -> Result<String, Fa
 }
 
 fn matches(pin: &Pin, path: &Path) -> Result<(), Failure> {
-    let digest = sha256(path).map_err(|error| {
+    let digest = sha256_file_hex(path).map_err(|error| {
         let detail = match error.kind() {
             io::ErrorKind::NotFound => format!("{} is missing", path.display()),
             _ => format!("cannot read {}: {error}", path.display()),
@@ -202,15 +201,10 @@ fn matches(pin: &Pin, path: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
-fn sha256(path: &Path) -> io::Result<String> {
-    let mut hasher = Sha256::new();
-    io::copy(&mut File::open(path)?, &mut hasher)?;
-    Ok(format!("{:x}", hasher.finalize()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
 
     /// A pin for `bytes` at `file` in `folder`.
     fn pin(folder: &'static str, file: &'static str, bytes: &[u8]) -> Pin {

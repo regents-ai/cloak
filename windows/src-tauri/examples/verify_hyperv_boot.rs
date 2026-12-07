@@ -3,20 +3,12 @@
 
 use std::error::Error;
 use std::fs::{self, File};
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use chrono::Utc;
-use cloak_core::{CloakConfig, SecurityProfile};
+use cloak_core::{CloakConfig, SecurityProfile, sha256_file_hex};
 use regents_cloak_lib::CloakRuntime;
 use serde_json::json;
-use sha2::{Digest, Sha256};
-
-fn sha256(path: &Path) -> io::Result<String> {
-    let mut hash = Sha256::new();
-    io::copy(&mut File::open(path)?, &mut hash)?;
-    Ok(format!("{:x}", hash.finalize()))
-}
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args_os().skip(1).map(PathBuf::from);
@@ -38,8 +30,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     for name in ["Image", "initrd.gz"] {
         fs::copy(images.join(name), guest.join(name))?;
     }
-    let kernel_hash = sha256(&guest.join("Image"))?;
-    let initrd_hash = sha256(&guest.join("initrd.gz"))?;
+    let kernel_hash = sha256_file_hex(&guest.join("Image"))?;
+    let initrd_hash = sha256_file_hex(&guest.join("initrd.gz"))?;
     let mut config = CloakConfig::default();
     config.set_security_profile(SecurityProfile::AnonCloud);
     config.save(&data.join("config.json"))?;

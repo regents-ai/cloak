@@ -15,21 +15,6 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::{AppError, CloakRuntime, lock_state};
 
-camel_struct!(@ser pub struct PendingDeviceLinkDto {
-    pub link_id: String, pub short_code: String, pub qr_url: String,
-    pub poll_interval_seconds: u64, pub expires_at_unix: i64, pub requested_scopes: Vec<String>,
-});
-
-impl From<&PendingDeviceLink> for PendingDeviceLinkDto {
-    fn from(p: &PendingDeviceLink) -> Self {
-        Self {
-            link_id: p.link_id.clone(), short_code: p.short_code.clone(), qr_url: p.qr_url.clone(),
-            poll_interval_seconds: p.poll_interval_seconds, expires_at_unix: p.expires_at_unix,
-            requested_scopes: p.requested_scopes.clone(),
-        }
-    }
-}
-
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum DeviceLinkPollOutcomeDto {
@@ -57,7 +42,7 @@ pub struct RegentsAccountRuntime { manager: RegentsAccountManager, pending: Mute
 impl RegentsAccountRuntime {
     pub fn open(data_dir: &Path) -> Self {
         let api_base = std::env::var("CLOAK_REGENTS_API_BASE").ok().map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty()).unwrap_or_else(|| DEFAULT_REGENTS_API_BASE.to_string());
+            .filter(|v| !v.is_empty()).unwrap_or_else(|| DEFAULT_REGENTS_API_BASE.into());
         let manager = RegentsAccountManager::with_api_base(data_dir, SecretStore::new(data_dir), &api_base, false)
             .unwrap_or_else(|_| RegentsAccountManager::new(data_dir, SecretStore::new(data_dir)).expect("default HTTPS manager"));
         Self { manager, pending: Mutex::new(None) }
@@ -78,18 +63,17 @@ impl RegentsAccountRuntime {
         self.manager.status(profile).map_err(map_account_error)
     }
 
-    pub async fn start_link(&self, profile: SecurityProfile, cloak_version: &str) -> Result<PendingDeviceLinkDto, AppError> {
+    pub async fn start_link(&self, profile: SecurityProfile, cloak_version: &str) -> Result<PendingDeviceLink, AppError> {
         let (platform, label) = device_platform_and_label();
         let pending = self.manager.start_device_link(profile, &label, platform, cloak_version).await.map_err(map_account_error)?;
-        let dto = PendingDeviceLinkDto::from(&pending);
-        *lock_state(&self.pending)? = Some(pending);
-        Ok(dto)
+        *lock_state(&self.pending)? = Some(pending.clone());
+        Ok(pending)
     }
 
     pub async fn poll_link(&self, profile: SecurityProfile) -> Result<RegentsAccountPollResultDto, AppError> {
         if !profile.allows_cloud_integrations() { self.clear_pending(); }
         let pending = lock_state(&self.pending)?.clone().ok_or_else(|| {
-            AppError::InvalidInput("No active Regents device link challenge. Start a new QR code.".to_string())
+            AppError::InvalidInput("No active Regents device link challenge. Start a new QR code.".into())
         })?;
         match self.manager.poll_device_link(profile, &pending).await {
             Ok(outcome) => {
@@ -104,7 +88,7 @@ impl RegentsAccountRuntime {
     pub fn active_qr_url(&self, profile: SecurityProfile) -> Result<String, AppError> {
         assert_profile_allows_regents_account(profile).map_err(map_account_error)?;
         Ok(lock_state(&self.pending)?.as_ref()
-            .ok_or_else(|| AppError::InvalidInput("Start a Regents Account QR code first.".to_string()))?.qr_url.clone())
+            .ok_or_else(|| AppError::InvalidInput("Start a Regents Account QR code first.".into()))?.qr_url.clone())
     }
 
     pub async fn refresh(&self, profile: SecurityProfile) -> Result<RegentsAccountStatusDto, AppError> {
@@ -124,7 +108,7 @@ fn device_platform_and_label() -> (&'static str, String) {
         else if cfg!(target_os = "linux") { ("linux", "Linux") } else { ("macos", "macOS") };
     let host = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).ok()
         .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
-        .map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "This PC".to_string());
+        .map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "This PC".into());
     (platform, format!("{host} ({os_pretty})"))
 }
 
@@ -140,7 +124,7 @@ fn map_account_error(err: RegentsAccountError) -> AppError {
 
 tauri_rt_cmd!(pub get_regents_account_state() -> RegentsAccountStatusDto, |rt| rt.regents_account.status(rt.door_state.config().security_profile()));
 #[tauri::command]
-pub async fn start_regents_device_link(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<PendingDeviceLinkDto, AppError> {
+pub async fn start_regents_device_link(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<PendingDeviceLink, AppError> {
     runtime.regents_account.start_link(runtime.door_state.config().security_profile(), &app.package_info().version.to_string()).await
 }
 tauri_rt_cmd!(pub poll_regents_device_link() -> RegentsAccountPollResultDto, |rt| rt.regents_account.poll_link(rt.door_state.config().security_profile()).await);

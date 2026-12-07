@@ -200,13 +200,13 @@ use crate::contract::{
     DoorConnectionCheck, DoorRefusalDto, DoorRoute, DoorStateDto, FirewallLevel, FirewallPreset,
     FirewallRewriteMode, FirewallRulePatch, GgufCatalogSnapshotDto, GgufModelStatusDto,
     ManagedLlamaStatusDto, ModelDownloadProgressEvent, ModelStopDto, NearAttestationResultDto,
-    NearSignatureDto, NeuralPiiStatusSnapshot, Phase3RuntimeStatusDto, ProjectProfileDto,
+    NearSignatureDto, NeuralPiiStatusSnapshot, Phase3RuntimeStatusDto,
     ProjectProfileInputDto, ProviderCredentialsStatusDto, RagCitationDto,
     RagFolderDto, RagHitDto, RagIndexSize, ResponseEffort, ReviewMessageDto, ScrubPreviewResult,
     SecurityProfile, SentRequestDto, SmartPrivatePreset, SmartPrivateSuggestionDto, SpendPolicyDto,
     SpendPolicyPatch, SpendSnapshot, TripwireDecision, TripwirePromptEvent, TurnWording,
     UnfilteredAdapterDto, VaultExportResultDto, VaultImportResultDto, VaultInspectResultDto,
-    VaultWalletDto, VaultWalletKind, VeniceConnectionCheckDto, VenicePays, WireOutcome,
+    VaultWalletDto, VeniceConnectionCheckDto, VenicePays, WireOutcome,
     normalize_bridge_status, parse_network_id, takes_response_effort,
 };
 use crate::control::{Control, Part};
@@ -651,7 +651,7 @@ impl CloakRuntime {
             check_updates_automatically: cfg.check_updates_automatically,
             update_available: self.update_found.lock().ok().and_then(|v| v.clone()),
             unfiltered_local: cfg.unfiltered_local,
-            project_profiles: cfg.project_profiles.iter().map(ProjectProfileDto::from).collect(),
+            project_profiles: cfg.project_profiles.clone(),
             active_project_id: cfg.active_project_id.map(|id| id.to_string()),
             near_share_traces: cfg.near_share_traces, local_use_memory: cfg.local_use_memory,
             local_sync_hermes_memory: cfg.local_sync_hermes_memory,
@@ -962,7 +962,7 @@ impl CloakRuntime {
         let backups = self.backups_dir();
         let outcome = AgentAutoWirer::wire(&detected, &base_url, &openai_base_url, &created.one_time_api_key, &self.home_dir, Some(&backups))
             .map_err(logged("apps", AppError::AgentWire))?;
-        Ok(WireOutcome::from(outcome))
+        Ok(outcome)
     }
 
     pub fn unwire_coding_tool_internal(&self, tool_id: &str) -> Result<bool, AppError> {
@@ -1338,8 +1338,8 @@ pub fn scrub_with_cloak_core(text: &str, mask_entities: bool, private_words_csv:
     }
     let result = ScrubEngine::scrub_text(text, mask_entities, &PrivacyShieldPolicy::parse_private_terms(private_words_csv));
     ScrubPreviewResult {
-        scrubbed: result.scrubbed, secret_count: result.secret_count.max(secret_kinds.len()) as u32,
-        secret_kinds, entity_count: result.entity_count as u32,
+        scrubbed: result.scrubbed, secret_count: result.secret_count.max(secret_kinds.len()),
+        secret_kinds, entity_count: result.entity_count,
     }
 }
 
@@ -1925,7 +1925,7 @@ fn prepare_cloud_request(request: &ChatTurnRequest, cfg: &CloakConfig, turn: &Pr
         message: protected_prompt(&protected.data).ok_or_else(unreadable_message)?,
         rewritten_locally: matches!(request.wording, TurnWording::Reworded { .. }),
         masked_count: protected.masked_count as u32, masked_kinds: masked_kinds(&redaction_map),
-        secrets_scrubbed: if scrub_secrets { turn.scrub.secret_count } else { 0 },
+        secrets_scrubbed: if scrub_secrets { turn.scrub.secret_count as u32 } else { 0 },
         secret_kinds: if scrub_secrets { turn.scrub.secret_kinds.clone() } else { Vec::new() },
         earlier_messages: turn.history.len() as u32, note_files,
         spending_method: spending_method.to_string(), spending_detail: spending_detail.to_string(),
@@ -1996,7 +1996,7 @@ async fn answer_chat_turn(
             n => format!("Blocked {n} secrets before {}", request.route.display_name()),
         };
         runtime.record_ui_activity(make_chat_activity(
-            &turn_id, &now, request.route, &request.model, "blocked", scrub.secret_count, scrub.entity_count,
+            &turn_id, &now, request.route, &request.model, "blocked", scrub.secret_count as u32, scrub.entity_count as u32,
             scrub.secret_kinds.clone(), 0, summary, "Blocked before sending".to_string(), None,
             format!("Found {}. Nothing was sent.", scrub.secret_kinds.join(", ")),
         ));
@@ -2009,8 +2009,8 @@ async fn answer_chat_turn(
         emit_snapshot(app, runtime);
         return Ok(ChatTurnResponse {
             id: turn_id, route: request.route, model: request.model, reply: reason.clone(),
-            blocked: true, block_reason: Some(reason), secrets_detected: scrub.secret_count,
-            secret_kinds: scrub.secret_kinds, entities_masked: scrub.entity_count,
+            blocked: true, block_reason: Some(reason), secrets_detected: scrub.secret_count as u32,
+            secret_kinds: scrub.secret_kinds, entities_masked: scrub.entity_count as u32,
             guarantees: vec!["Nothing sent".to_string(), "Secret never saved".to_string()],
             timestamp: now, citations, ..ChatTurnResponse::default()
         });
@@ -2036,7 +2036,7 @@ async fn answer_chat_turn(
         emit_snapshot(app, runtime);
         return Ok(ChatTurnResponse {
             id: turn_id, route: DoorRoute::Local, model: used_model, reply, failure, stopped: local_stopped,
-            secrets_detected: scrub.secret_count, secret_kinds: scrub.secret_kinds, guarantees,
+            secrets_detected: scrub.secret_count as u32, secret_kinds: scrub.secret_kinds, guarantees,
             timestamp: now, citations, ..ChatTurnResponse::default()
         });
     }
@@ -2053,7 +2053,7 @@ async fn answer_chat_turn(
             return Ok(ChatTurnResponse {
                 id: turn_id, route: request.route, model: request.model.clone(), reply: message.clone(),
                 blocked: true, block_reason: Some(message), failure: Some(ChatTurnFailure::NotSent),
-                secrets_detected: turn.scrub.secret_count, secret_kinds: turn.scrub.secret_kinds,
+                secrets_detected: turn.scrub.secret_count as u32, secret_kinds: turn.scrub.secret_kinds,
                 guarantees: vec!["Nothing sent".to_string(), "Smart masking unavailable".to_string()],
                 timestamp: now, citations, neural_pii_blocked: true, degraded_privacy_reason: Some(reason),
                 ..ChatTurnResponse::default()
@@ -2368,7 +2368,7 @@ async fn answer_chat_turn(
 
     let effective_cost = if cloud.cost_micro_usd > 0 { cloud.cost_micro_usd } else { reported_cost_micro_usd };
     runtime.record_ui_activity(make_chat_activity(
-        &turn_id, &now, request.route, &requested_model, status, scrub.secret_count, masked_count as u32,
+        &turn_id, &now, request.route, &requested_model, status, scrub.secret_count as u32, masked_count as u32,
         scrub.secret_kinds.clone(), effective_cost, cloud.activity_summary, cloud.guarantees.join(" · "),
         cloud.near_signature.as_ref().map(|s| s.title().to_string()), truncate_preview(&scrub.scrubbed, 260),
     ));
@@ -2384,7 +2384,7 @@ async fn answer_chat_turn(
     if degraded_privacy_reason.is_some() { final_guarantees.push("Regex-only (Smart masking unavailable)".to_string()); }
     Ok(ChatTurnResponse {
         id: turn_id, route: request.route, model: requested_model, reply: cloud.reply, failure: cloud.failure,
-        stopped: cloud.stopped, secrets_detected: scrub.secret_count, secret_kinds: scrub.secret_kinds,
+        stopped: cloud.stopped, secrets_detected: scrub.secret_count as u32, secret_kinds: scrub.secret_kinds,
         entities_masked: masked_count as u32, cost_micro_usd: effective_cost, tokens: cloud.tokens,
         restored_count: cloud.restored_count, near_signature: cloud.near_signature, sent_request: sent_request_out,
         guarantees: final_guarantees, timestamp: now, citations, attestation_summary: cloud.attestation_summary,
@@ -2519,7 +2519,7 @@ fn local_chat_messages(local_context: Option<&str>, notes: Option<&str>, history
     out.push(json!({ "role": "user", "content": local_message_content(prompt, attachments) }));
     out
 }
-fn blocks_before_send(request: &ChatTurnRequest, block_secrets: bool, secret_count: u32) -> bool {
+fn blocks_before_send(request: &ChatTurnRequest, block_secrets: bool, secret_count: usize) -> bool {
     request.route != DoorRoute::Local && block_secrets && secret_count > 0 && !request.allow_scrub_and_send
 }
 fn chat_messages(notes: Option<&str>, history: &[ChatHistoryMessage], prompt: &str) -> Vec<Value> {
@@ -2542,7 +2542,7 @@ fn local_request_body(model: &str, messages: &[Value], effort: ResponseEffort, b
     }
     body
 }
-async fn dispatch_local_loopback(runtime: &CloakRuntime, cfg: &CloakConfig, requested_model: &str, messages: &[Value], local_secret_count: u32, on_text: impl FnMut(&str)) -> LocalReply {
+async fn dispatch_local_loopback(runtime: &CloakRuntime, cfg: &CloakConfig, requested_model: &str, messages: &[Value], local_secret_count: usize, on_text: impl FnMut(&str)) -> LocalReply {
     let target = match cfg.local_server_url.as_deref() {
         Some(url) => is_loopback_url(url).then(|| ("Local server".to_string(), url.to_string(), requested_model.to_string(), false)),
         None => {
@@ -2737,13 +2737,14 @@ tauri_rt_cmd!(list_provider_models(route: DoorRoute) -> Value, |rt| {
     })
 });
 
-tauri_rt_cmd!(list_vault_wallets() -> Vec<VaultWalletDto>, |rt| {
-    Ok(lock_state(&rt.credentials)?.list_wallets().into_iter().map(VaultWalletDto::from).collect())
-});
+tauri_rt_cmd!(list_vault_wallets() -> Vec<VaultWalletDto>, |rt| Ok(lock_state(&rt.credentials)?.list_wallets()));
 
-blocking_rt_cmd!(create_local_wallet(kind: VaultWalletKind, label: String) -> VaultWalletDto, |rt| {
-    let core_kind = WalletKind::try_from(kind).map_err(AppError::InvalidInput)?;
-    Ok(VaultWalletDto::from(lock_state(&rt.credentials)?.create_wallet(core_kind, label).map_err(|e| AppError::Vault(e.to_string()))?))
+blocking_rt_cmd!(create_local_wallet(kind: String, label: String) -> VaultWalletDto, |rt| {
+    if kind.eq_ignore_ascii_case("zkapi") {
+        return Err(AppError::InvalidInput("zkAPI uses a sealed LUKS2 payment disk inside the Phase-3 Hyper-V microVM rather than a host .cloakvault wallet. Create a Tempo, Venice, Surplus, or Arc wallet here.".into()));
+    }
+    let core_kind: WalletKind = serde_json::from_value(Value::String(kind)).map_err(|_| AppError::InvalidInput("Unknown wallet kind.".into()))?;
+    lock_state(&rt.credentials)?.create_wallet(core_kind, label).map_err(|e| AppError::Vault(e.to_string()))
 });
 
 blocking_rt_cmd!(export_cloakvault(passphrase: String, destination_path: String) -> VaultExportResultDto, |rt| {
@@ -2756,14 +2757,14 @@ tauri_async_cmd!(inspect_cloakvault(source_path: String, passphrase: String) -> 
     let trimmed = source_path.trim().to_string();
     if trimmed.is_empty() { return Err(AppError::InvalidInput(NO_BACKUP_FILE.to_string())); }
     tokio::task::spawn_blocking(move || {
-        Ok(VaultInspectResultDto::from(EncryptedCredentialStore::inspect_cloakvault(Path::new(&trimmed), &passphrase).map_err(|e| AppError::Vault(e.to_string()))?))
+        EncryptedCredentialStore::inspect_cloakvault(Path::new(&trimmed), &passphrase).map_err(|e| AppError::Vault(e.to_string()))
     }).await?
 });
 
 blocking_rt_cmd!(import_cloakvault(source_path: String, passphrase: String) -> VaultImportResultDto, |rt| {
     let trimmed = source_path.trim();
     if trimmed.is_empty() { return Err(AppError::InvalidInput(NO_BACKUP_FILE.to_string())); }
-    Ok(VaultImportResultDto::from(lock_state(&rt.credentials)?.import_cloakvault(Path::new(trimmed), &passphrase).map_err(|e| AppError::Vault(e.to_string()))?))
+    lock_state(&rt.credentials)?.import_cloakvault(Path::new(trimmed), &passphrase).map_err(|e| AppError::Vault(e.to_string()))
 });
 
 tauri_rt_cmd!(get_wallet_balances() -> ChainBalanceSummaryDto, |rt| rt.compute_wallet_balances().await);
@@ -3767,18 +3768,7 @@ pub fn run() {
             funds::close_boundless_channel, funds::withdraw_boundless_channel, funds::send_arc_usdc,
             funds::circle_gateway_deposit, funds::circle_gateway_estimate, funds::circle_gateway_transfer, funds::circle_gateway_status,
             funds::list_arc_bridges, funds::circle_cctp_burn, funds::check_cctp_burn, funds::circle_cctp_mint, funds::clear_cctp_burn,
-            shielded_wallet::shielded_wallet_dev_status, shielded_wallet::shielded_wallet_set_dev_enabled, shielded_wallet::shielded_wallet_status,
-            shielded_wallet::shielded_wallet_set_network, shielded_wallet::shielded_wallet_new_phrase, shielded_wallet::shielded_wallet_create,
-            shielded_wallet::shielded_wallet_import, shielded_wallet::shielded_wallet_open, shielded_wallet::shielded_wallet_close,
-            shielded_wallet::shielded_wallet_sync, shielded_wallet::shielded_wallet_quote, shielded_wallet::shielded_wallet_send,
-            shielded_wallet::shielded_wallet_faucet, shielded_wallet::shielded_wallet_reveal_phrase, shielded_wallet::shielded_wallet_forget,
-            shielded_wallet::shielded_wallet_pool_stats, shielded_wallet::shielded_wallet_notes_and_utxos, shielded_wallet::shielded_wallet_activity_history,
-            shielded_wallet::shielded_wallet_copy_secret, shielded_wallet::shielded_wallet_clear_clipboard, shielded_wallet::shielded_wallet_export_activity,
-            shielded_wallet::shielded_wallet_supported_chains, shielded_wallet::shielded_wallet_private_swap_quote, shielded_wallet::shielded_wallet_private_swap_execute,
-            shielded_wallet::shielded_wallet_fund_ai_quote, shielded_wallet::shielded_wallet_fund_ai_execute,
-            shielded_wallet::shielded_wallet_hardware_devices, shielded_wallet::shielded_wallet_hardware_derive,
-            shielded_wallet::shielded_wallet_ephemeral_vaults, shielded_wallet::shielded_wallet_sweep_ephemeral,
-            shielded_wallet::shielded_wallet_privacy_audit, shielded_wallet::shielded_wallet_lean_pcs_prove_whir,
+            shielded_wallet::shielded_wallet_dev_status, shielded_wallet::shielded_wallet_set_dev_enabled, shielded_wallet::shielded_wallet_call,
             workspace_translation::translate_workspace_text,
             workspace_media::choose_windows_media_pack, workspace_media::search_windows_media, workspace_media::open_windows_media,
             read_aloud::synthesize_speech, read_aloud::get_offline_voice_status, read_aloud::download_offline_voice,
@@ -3963,7 +3953,7 @@ mod tests {
         fs::write(&settings_path, r#"{"theme":"dark"}"#).unwrap();
         let rt = CloakRuntime::open_in_dir(data_dir, home_dir);
         let outcome = rt.wire_coding_tool_internal("claude-code").expect("wire");
-        assert_eq!((outcome.tool_id.as_str(), outcome.mode.as_str(), rt.list_connected_apps_dto().len()), ("claude-code", "nativeConfig", 1));
+        assert_eq!((outcome.tool_id.as_str(), outcome.mode, rt.list_connected_apps_dto().len()), ("claude-code", cloak_core::WiringMode::NativeConfig, 1));
         let wired: Value = serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
         assert_eq!(wired["theme"], "dark");
         assert_eq!(wired["env"]["ANTHROPIC_BASE_URL"], "http://127.0.0.1:8742");

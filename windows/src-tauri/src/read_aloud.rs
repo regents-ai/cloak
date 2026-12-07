@@ -59,7 +59,7 @@ pub async fn download_offline_voice(
     let voice = Arc::clone(&runtime.supertonic_voice);
     let app_for_emit = app.clone();
     let status = voice
-        .download(None, move |progress| {
+        .download(move |progress| {
             let _ = app_for_emit.emit(EVENT_VOICE_DOWNLOAD_PROGRESS, progress);
         })
         .await
