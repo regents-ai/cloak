@@ -25,7 +25,13 @@ public struct PhoneScreenshotFolder: Identifiable, Sendable {
     }
     private struct Reply: Encodable { let command = "screens-reply"; let id: String; let response: Response }
     private struct Share: Encodable { let command = "share-folder"; let id, folderID: String; let shared: Bool }
-    private struct CompanionRequest: Decodable { let ticket, operation: String; let chatTurn: CloakRemoteChatTurnRequest? }
+    private struct CompanionRequest: Decodable {
+        let ticket, operation: String
+        let chatTurn: CloakRemoteChatTurnRequest?
+        let controlApps: CloakControlAppsRequest?
+        let controlEarn: CloakControlEarnRequest?
+        let controlSecurityProfile: CloakControlSecurityProfileRequest?
+    }
     private struct CompanionDelivery: Decodable { let epoch: String; let shared: [String]; let request: CompanionRequest? }
     private struct CompanionResponsePayload: Encodable { let code: Int; var body: Data? }
     private struct CompanionReply: Encodable { let command = "companion-reply"; let id: String; let companionResponse: CompanionResponsePayload }
@@ -43,6 +49,10 @@ public struct PhoneScreenshotFolder: Identifiable, Sendable {
     private let folders: @MainActor () -> [PhoneScreenshotFolder]
     public var walletSummaryProvider: (@MainActor () async -> CloakCompanionWalletsSummary?)?
     public var remoteChatTurnHandler: (@MainActor (CloakRemoteChatTurnRequest, [PhoneScreenshotFolder]) async throws -> CloakRemoteChatTurnResponse)?
+    public var controlStatusProvider: (@MainActor () -> CloakCompanionControlStatus?)?
+    public var controlAppsHandler: (@MainActor (Bool) -> CloakCompanionControlStatus?)?
+    public var controlEarnHandler: (@MainActor (CloakControlEarnRequest) -> Result<CloakCompanionControlStatus, CloakControlRejection>)?
+    public var controlSecurityProfileHandler: (@MainActor (SecurityProfile) -> CloakCompanionControlStatus?)?
     public var onCompanionWake: (@MainActor () -> Void)?
     private var epoch = "", draining = false, notified = false
     private var search: Search?
@@ -121,6 +131,34 @@ public struct PhoneScreenshotFolder: Identifiable, Sendable {
                 let safeMsg = CloakCompanionRedactor.containsForbiddenLeak(msg) ? "Cloak local model is unavailable." : msg
                 return CompanionResponsePayload(code: 503, body: try? JSONSerialization.data(withJSONObject: ["error": safeMsg]))
             }
+        case "control-status":
+            guard let status = controlStatusProvider?(),
+                  let data = try? CloakCompanionRedactor.validatedControlStatusData(status) else { return CompanionResponsePayload(code: 503) }
+            return CompanionResponsePayload(code: 200, body: data)
+        case "control-apps":
+            guard let req = request.controlApps, let status = controlAppsHandler?(req.paused),
+                  let data = try? CloakCompanionRedactor.validatedControlStatusData(status) else { return CompanionResponsePayload(code: 503) }
+            return CompanionResponsePayload(code: 200, body: data)
+        case "control-earn":
+            guard let req = request.controlEarn, let handler = controlEarnHandler else { return CompanionResponsePayload(code: 503) }
+            switch handler(req) {
+            case .success(let status):
+                guard let data = try? CloakCompanionRedactor.validatedControlStatusData(status) else { return CompanionResponsePayload(code: 500) }
+                return CompanionResponsePayload(code: 200, body: data)
+            case .failure(let rej):
+                let safeMsg = CloakCompanionRedactor.containsForbiddenLeak(rej.message) ? "Earn control unavailable." : rej.message
+                return CompanionResponsePayload(code: rej.code, body: try? JSONSerialization.data(withJSONObject: ["error": rej.error, "message": safeMsg]))
+            }
+        case "control-security-profile":
+            guard let req = request.controlSecurityProfile, req.securityProfile == SecurityProfile.localOnly.rawValue else {
+                return CompanionResponsePayload(code: 403, body: try? JSONSerialization.data(withJSONObject: [
+                    "error": "security_profile_escalation_blocked",
+                    "message": "Remote mobile control can only lock Cloak Desktop to Local only.",
+                ]))
+            }
+            guard let status = controlSecurityProfileHandler?(.localOnly),
+                  let data = try? CloakCompanionRedactor.validatedControlStatusData(status) else { return CompanionResponsePayload(code: 503) }
+            return CompanionResponsePayload(code: 200, body: data)
         default: return CompanionResponsePayload(code: 404)
         }
     }

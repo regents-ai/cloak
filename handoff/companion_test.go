@@ -371,3 +371,70 @@ func TestCompanionRejectsWindowsAndLinuxPathLeaks(t *testing.T) {
 		}
 	}
 }
+
+func sampleControlStatus(profile string, appsPaused bool, darkbloomStatus string) remoteControlStatus {
+	model := "Qwen 3.8 27B"
+	earned := "$3.40"
+	return remoteControlStatus{
+		Version: 1, Platform: desktopPlatform(), DeviceName: "Sean Studio",
+		SecurityProfile: profile, AppsPaused: appsPaused, ConnectedAppCount: 2,
+		Earn: earnStatus{Providers: []earnProviderStatus{
+			{
+				ID: "darkbloom", Name: "Darkbloom", Status: darkbloomStatus, CanControl: true,
+				ActiveModel: &model, PausedByQoS: false, RequestsServed: 48, FormattedEarnedUSD: &earned,
+				Settlement: "0% Regents cut · EigenLayer", Detail: "Serving idle compute",
+			},
+			{
+				ID: "antseed", Name: "Antseed", Status: "coming_soon", CanControl: false,
+				Settlement: "P2P USDC on Base", Detail: "Peer-to-peer inference marketplace",
+			},
+		}},
+		UpdatedAt: "2026-12-07T19:00:00Z",
+	}
+}
+
+func TestControlStatusAppsEarnAndFailClosedEmergencyLock(t *testing.T) {
+	srv, tok, _ := newTestPairedServer(t)
+
+	// GET /v1/device includes cross-platform field
+	devW := wantStatus(t, doReq(srv, tok, "GET", "/v1/device", nil), 200)
+	var dev map[string]string
+	if err := json.Unmarshal(devW.Body.Bytes(), &dev); err != nil || dev["platform"] != desktopPlatform() {
+		t.Fatalf("expected platform %q in /v1/device, got %s", desktopPlatform(), devW.Body.String())
+	}
+
+	// GET /v1/control/status returns HMAC-signed redacted status
+	stDone := asyncReq(srv, tok, "GET", "/v1/control/status", nil)
+	replyCompanion(t, srv, pollCompanionNext(t, srv, "control-status"), 200, sampleControlStatus("privateCloud", false, "serving"))
+	stW := wantStatus(t, <-stDone, 200)
+	verifySignature(t, tok, stW.Body.Bytes(), stW.Header().Get("X-Cloak-Signature"))
+
+	// POST /v1/control/apps toggles CloakDoor pause
+	pauseDone := asyncReq(srv, tok, "POST", "/v1/control/apps", controlAppsRequest{Paused: true})
+	replyCompanion(t, srv, pollCompanionNext(t, srv, "control-apps"), 200, sampleControlStatus("privateCloud", true, "serving"))
+	pauseW := wantStatus(t, <-pauseDone, 200)
+	verifySignature(t, tok, pauseW.Body.Bytes(), pauseW.Header().Get("X-Cloak-Signature"))
+
+	// POST /v1/control/earn validates provider & action and proxies Darkbloom/Antseed control
+	wantStatus(t, doReq(srv, tok, "POST", "/v1/control/earn", controlEarnRequest{Provider: "unknown", Action: "start"}), 400)
+	earnDone := asyncReq(srv, tok, "POST", "/v1/control/earn", controlEarnRequest{Provider: "darkbloom", Action: "stop"})
+	replyCompanion(t, srv, pollCompanionNext(t, srv, "control-earn"), 200, sampleControlStatus("privateCloud", true, "stopped"))
+	earnW := wantStatus(t, <-earnDone, 200)
+	verifySignature(t, tok, earnW.Body.Bytes(), earnW.Header().Get("X-Cloak-Signature"))
+
+	// POST /v1/control/security-profile strictly rejects weakening profiles (fail-closed)
+	wantStatus(t, doReq(srv, tok, "POST", "/v1/control/security-profile", controlSecurityProfileRequest{SecurityProfile: "privateCloud"}), 403)
+	wantStatus(t, doReq(srv, tok, "POST", "/v1/control/security-profile", controlSecurityProfileRequest{SecurityProfile: "anonCloud"}), 403)
+	lockDone := asyncReq(srv, tok, "POST", "/v1/control/security-profile", controlSecurityProfileRequest{SecurityProfile: "localOnly"})
+	replyCompanion(t, srv, pollCompanionNext(t, srv, "control-security-profile"), 200, sampleControlStatus("localOnly", true, "stopped"))
+	lockW := wantStatus(t, <-lockDone, 200)
+	verifySignature(t, tok, lockW.Body.Bytes(), lockW.Header().Get("X-Cloak-Signature"))
+
+	// Redaction check rejects local filesystem leaks in control status
+	bad := sampleControlStatus("privateCloud", false, "serving")
+	bad.DeviceName = "/Users/alice/MacStudio"
+	badBytes, _ := json.Marshal(bad)
+	if _, err := validateControlStatus(badBytes); err == nil {
+		t.Fatalf("expected validateControlStatus to reject leaked filesystem path")
+	}
+}
