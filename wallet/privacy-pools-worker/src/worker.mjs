@@ -20,9 +20,14 @@ import {
   checkNullifiersSpent,
   computeNoteCommitmentAndNullifier,
   deriveAccountFromSignature,
+  fetchLiveRelayerQuote,
   getSdkMetadata,
+  inspectBasePPRouterReadOnly,
   probeDirectNetwork,
   probeDiskWrite,
+  proveAndEncodeDeposit,
+  proveAndEncodeRagequit,
+  proveAndEncodeTransact1x1,
   proveDepositFromLocalCache,
   syncBulkAspAndVerifyOnChain,
   verifyRelayerDetails,
@@ -146,6 +151,82 @@ async function handleCommand(op, params) {
         circuitFiles: params.circuitFiles,
         witness: params.witness,
         verifyOnChain: params.verifyOnChain ?? null,
+        brokerHttp,
+      });
+    }
+
+    case "prove_and_encode_deposit": {
+      return await proveAndEncodeDeposit({
+        circuitFiles: params.circuitFiles,
+        witness: params.witness,
+        noteData: params.noteData,
+        aspCiphertext: params.aspCiphertext,
+        verifyOnChain: params.verifyOnChain ?? null,
+        brokerHttp,
+      });
+    }
+
+    case "prove_and_encode_ragequit": {
+      return await proveAndEncodeRagequit({
+        circuitFiles: params.circuitFiles,
+        volatileKeys: volatileSessionKeys,
+        ownerAddress: params.ownerAddress,
+        tokenId: params.tokenId,
+        valueHex: params.valueHex,
+        labelHex: params.labelHex,
+        noteSecretHex: params.noteSecretHex,
+        createdAtBlockHex: params.createdAtBlockHex,
+        txHashHex: params.txHashHex,
+        verifyOnChain: params.verifyOnChain ?? null,
+        brokerHttp,
+      });
+    }
+
+    case "prove_and_encode_transact_1x1": {
+      return await proveAndEncodeTransact1x1({
+        circuitFiles: params.circuitFiles,
+        volatileKeys: volatileSessionKeys,
+        ownerAddress: params.ownerAddress,
+        tokenId: params.tokenId,
+        inputValueHex: params.inputValueHex,
+        changeValueHex: params.changeValueHex,
+        amountOutHex: params.amountOutHex,
+        labelHex: params.labelHex,
+        inputNoteSecretHex: params.inputNoteSecretHex,
+        changeNoteSecretHex: params.changeNoteSecretHex,
+        contextHex: params.contextHex,
+        processorAddress: params.processorAddress,
+        transactParamsDataHex: params.transactParamsDataHex,
+        signedFeeCommitment: params.signedFeeCommitment ?? null,
+        minUnderlyingOut: params.minUnderlyingOut ?? null,
+        createdAtBlockHex: params.createdAtBlockHex,
+        txHashHex: params.txHashHex,
+      });
+    }
+
+    case "fetch_live_relayer_quote": {
+      return await fetchLiveRelayerQuote({
+        relayerBaseUrl: params.relayerBaseUrl,
+        chainId: params.chainId,
+        kind: params.kind,
+        asset: params.asset,
+        amount: params.amount ?? null,
+        recipient: params.recipient ?? null,
+        inputs: params.inputs ?? 1,
+        outputs: params.outputs ?? 1,
+        commit: params.commit ?? true,
+        extraGas: params.extraGas ?? false,
+        opId: params.opId,
+        brokerHttp,
+      });
+    }
+
+    case "inspect_base_pp_router": {
+      return await inspectBasePPRouterReadOnly({
+        rpcUrl: params.rpcUrl,
+        ppUsdcAddress: params.ppUsdcAddress,
+        ppRouterAddress: params.ppRouterAddress,
+        opId: params.opId,
         brokerHttp,
       });
     }

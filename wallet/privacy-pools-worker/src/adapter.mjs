@@ -20,17 +20,31 @@ import fs from "node:fs";
 import net from "node:net";
 import {
   APP_IDENTIFIER,
+  AddressSchema,
+  COMMITMENT_LEAF_TAG,
   CryptoService,
   DEFAULT_CIRCUIT_MANIFEST,
   DEPLOYMENTS,
+  ENTRYPOINT_DEPOSIT_ABI,
   Groth16Prover,
   KeystoreManager,
+  METADATA_STANDARD,
   MerkleService,
+  NoteComputationService,
   PoseidonHashService,
   ProofService,
+  WitnessPreparationService,
   bigintToHex,
 } from "@0xbow/privacy-pools-v2-sdk";
-import { decodeFunctionResult, encodeFunctionData, keccak256, toBytes, toHex } from "viem";
+import {
+  decodeFunctionData,
+  decodeFunctionResult,
+  encodeFunctionData,
+  keccak256,
+  toBytes,
+  toFunctionSelector,
+  toHex,
+} from "viem";
 
 /**
  * Byte-for-byte canonical EIP-712 purpose string matching 0xbow's reference
@@ -652,5 +666,587 @@ export async function computeNoteCommitmentAndNullifier({
   return {
     commitment: BigInt(commitment).toString(),
     nullifier: BigInt(nullifier).toString(),
+  };
+}
+
+const RAGEQUIT_VERIFIER_ABI = [
+  {
+    type: "function",
+    name: "verifyProof",
+    inputs: [
+      { name: "_pA", type: "uint256[2]" },
+      { name: "_pB", type: "uint256[2][2]" },
+      { name: "_pC", type: "uint256[2]" },
+      { name: "_pubSignals", type: "uint256[7]" },
+    ],
+    outputs: [{ name: "", type: "bool" }],
+    stateMutability: "view",
+  },
+];
+
+const POOL_VAULT_RAGEQUIT_ABI = [
+  {
+    type: "function",
+    name: "ragequit",
+    inputs: [
+      {
+        name: "_proof",
+        type: "tuple",
+        components: [
+          { name: "pA", type: "uint256[2]" },
+          { name: "pB", type: "uint256[2][2]" },
+          { name: "pC", type: "uint256[2]" },
+          { name: "pubSignals", type: "uint256[7]" },
+        ],
+      },
+    ],
+    outputs: [],
+    stateMutability: "nonpayable",
+  },
+];
+
+const POOL_VAULT_TRANSACT_ABI = [
+  {
+    type: "function",
+    name: "transact",
+    inputs: [
+      {
+        name: "_proof",
+        type: "tuple",
+        components: [
+          { name: "pA", type: "uint256[2]" },
+          { name: "pB", type: "uint256[2][2]" },
+          { name: "pC", type: "uint256[2]" },
+          { name: "pubSignals", type: "uint256[][]" },
+        ],
+      },
+      {
+        name: "_transactParams",
+        type: "tuple",
+        components: [
+          { name: "processor", type: "address" },
+          { name: "data", type: "bytes" },
+        ],
+      },
+      {
+        name: "_noteData",
+        type: "tuple[]",
+        components: [
+          { name: "hint", type: "bytes32" },
+          { name: "data", type: "bytes" },
+        ],
+      },
+    ],
+    outputs: [],
+    stateMutability: "nonpayable",
+  },
+];
+
+const PP_ROUTER_WITHDRAW_ABI = [
+  {
+    type: "function",
+    name: "withdrawToUnderlying",
+    inputs: [
+      {
+        name: "proof",
+        type: "tuple",
+        components: [
+          { name: "pA", type: "uint256[2]" },
+          { name: "pB", type: "uint256[2][2]" },
+          { name: "pC", type: "uint256[2]" },
+          { name: "pubSignals", type: "uint256[][]" },
+        ],
+      },
+      {
+        name: "transactParams",
+        type: "tuple",
+        components: [
+          { name: "processor", type: "address" },
+          { name: "data", type: "bytes" },
+        ],
+      },
+      {
+        name: "noteData",
+        type: "tuple[]",
+        components: [
+          { name: "hint", type: "bytes32" },
+          { name: "data", type: "bytes" },
+        ],
+      },
+      { name: "minUnderlyingOut", type: "uint256" },
+    ],
+    outputs: [
+      { name: "toRecipient", type: "uint256" },
+      { name: "fee", type: "uint256" },
+    ],
+    stateMutability: "payable",
+  },
+];
+
+const PP_YIELD_TOKEN_VIEW_ABI = [
+  {
+    type: "function",
+    name: "symbol",
+    inputs: [],
+    outputs: [{ name: "", type: "string" }],
+    stateMutability: "view",
+  },
+  {
+    type: "function",
+    name: "decimals",
+    inputs: [],
+    outputs: [{ name: "", type: "uint8" }],
+    stateMutability: "view",
+  },
+  {
+    type: "function",
+    name: "exchangeRate",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+    stateMutability: "view",
+  },
+];
+
+/**
+ * Generates a real Groth16 `deposit` proof from verified read-only cache paths,
+ * verifies locally (and optionally on-chain via `depositVerifier.verifyProof`),
+ * and ABI-encodes exact `Entrypoint.deposit(_proof, _noteData, _aspCiphertext)` calldata.
+ */
+export async function proveAndEncodeDeposit({
+  circuitFiles,
+  witness,
+  noteData = { hint: `0x${"00".repeat(32)}`, data: "0x" },
+  aspCiphertext = "0x",
+  verifyOnChain = null,
+  brokerHttp = null,
+}) {
+  const artifacts = new VerifiedLocalPathArtifacts({ deposit: circuitFiles });
+  const proofService = new ProofService({
+    circuitArtifacts: artifacts,
+    groth16Prover: new Groth16Prover(),
+  });
+  const t0 = Date.now();
+  const proofResult = await proofService.proveDeposit(witness);
+  const proveMs = Date.now() - t0;
+  const localVerified = await proofService.verifyDeposit(proofResult);
+  if (!localVerified) {
+    throw new Error("Local Groth16 deposit verification failed");
+  }
+  const formatted = proofService.formatForChain(proofResult);
+
+  let onChainVerified = null;
+  if (verifyOnChain) {
+    if (!brokerHttp) throw new Error("brokerHttp required for on-chain depositVerifier check");
+    const rpc = new BrokerRpcInteractor(verifyOnChain.rpcUrl, brokerHttp, verifyOnChain.opId);
+    onChainVerified = Boolean(
+      await rpc.readContract({
+        address: verifyOnChain.verifierAddress,
+        abi: DEPOSIT_VERIFIER_ABI,
+        functionName: "verifyProof",
+        args: [formatted.pA, formatted.pB, formatted.pC, formatted.pubSignals],
+      }),
+    );
+  }
+
+  const calldata = encodeFunctionData({
+    abi: ENTRYPOINT_DEPOSIT_ABI,
+    functionName: "deposit",
+    args: [formatted, noteData, aspCiphertext],
+  });
+  const decoded = decodeFunctionData({ abi: ENTRYPOINT_DEPOSIT_ABI, data: calldata });
+
+  return {
+    localVerified,
+    onChainVerified,
+    proveMs,
+    selector: calldata.slice(0, 10),
+    functionName: decoded.functionName,
+    calldata,
+    pubSignals: formatted.pubSignals.map((v) => v.toString()),
+  };
+}
+
+/**
+ * Generates a real Groth16 `ragequit` proof from verified read-only cache paths,
+ * verifies locally (and optionally live on-chain via `ragequitVerifier.verifyProof`),
+ * and ABI-encodes exact `PoolVault.ragequit(_proof)` calldata.
+ */
+export async function proveAndEncodeRagequit({
+  circuitFiles,
+  volatileKeys,
+  ownerAddress,
+  tokenId,
+  valueHex,
+  labelHex,
+  noteSecretHex,
+  createdAtBlockHex = "0xa7d000",
+  txHashHex = `0x${"11".repeat(32)}`,
+  verifyOnChain = null,
+  brokerHttp = null,
+}) {
+  if (!volatileKeys?.privateNullifyingKey || !volatileKeys?.privateRevocableKey) {
+    throw new Error("Worker session locked; derive/unlock account before ragequit proving");
+  }
+  const hashService = await getPoseidonService();
+  const cryptoService = new CryptoService();
+  const merkleService = new MerkleService({ hashService });
+  const ncs = new NoteComputationService({ hashService, cryptoService });
+  const witnessSvc = new WitnessPreparationService({
+    noteComputationService: ncs,
+    hashService,
+    merkleService,
+    addressSchema: AddressSchema,
+  });
+
+  const authDigest = ncs.computeAuthDigest(volatileKeys.privateRevocableKey);
+  const nullifyingKeyHash = hashService.hash([volatileKeys.privateNullifyingKey]);
+  const keystoreLeaf = hashService.hash([ownerAddress, nullifyingKeyHash, authDigest]);
+  const noteAddressHash = ncs.computeNoteAddressHash(ownerAddress, noteSecretHex);
+  const commitment = ncs.computeFullCommitment({
+    noteAddressHash,
+    tokenId,
+    value: valueHex,
+    label: labelHex,
+  });
+
+  const note = {
+    noteAddressHash,
+    commitment,
+    value: valueHex,
+    tokenId,
+    label: labelHex,
+    noteSecret: noteSecretHex,
+    ownerAddress,
+    metadata: METADATA_STANDARD,
+    status: "ACTIVE",
+    isOwned: true,
+    createdAtBlock: createdAtBlockHex,
+    spentAtBlock: null,
+    txHash: txHashHex,
+  };
+
+  const rqWitness = await witnessSvc.buildRagequitWitness({
+    note,
+    ownerAddress,
+    privateNullifyingKey: volatileKeys.privateNullifyingKey,
+    privateRevocableKey: volatileKeys.privateRevocableKey,
+    tokenId,
+    label: labelHex,
+    keystoreLeaves: [keystoreLeaf],
+  });
+
+  const artifacts = new VerifiedLocalPathArtifacts({ ragequit: circuitFiles });
+  const proofService = new ProofService({
+    circuitArtifacts: artifacts,
+    groth16Prover: new Groth16Prover(),
+  });
+  const t0 = Date.now();
+  const rqProof = await proofService.proveRagequit(rqWitness.witness);
+  const proveMs = Date.now() - t0;
+  const localVerified = await proofService.verifyRagequit(rqProof);
+  if (!localVerified) {
+    throw new Error("Local Groth16 ragequit verification failed");
+  }
+  const formatted = proofService.formatForChain(rqProof);
+
+  let onChainVerified = null;
+  if (verifyOnChain) {
+    if (!brokerHttp) throw new Error("brokerHttp required for on-chain ragequitVerifier check");
+    const rpc = new BrokerRpcInteractor(verifyOnChain.rpcUrl, brokerHttp, verifyOnChain.opId);
+    onChainVerified = Boolean(
+      await rpc.readContract({
+        address: verifyOnChain.verifierAddress,
+        abi: RAGEQUIT_VERIFIER_ABI,
+        functionName: "verifyProof",
+        args: [formatted.pA, formatted.pB, formatted.pC, formatted.pubSignals],
+      }),
+    );
+  }
+
+  const calldata = encodeFunctionData({
+    abi: POOL_VAULT_RAGEQUIT_ABI,
+    functionName: "ragequit",
+    args: [formatted],
+  });
+  const decoded = decodeFunctionData({ abi: POOL_VAULT_RAGEQUIT_ABI, data: calldata });
+
+  return {
+    localVerified,
+    onChainVerified,
+    proveMs,
+    selector: calldata.slice(0, 10),
+    functionName: decoded.functionName,
+    calldata,
+    nullifierHash: String(rqWitness.nullifierHash),
+    commitment: String(rqWitness.commitment),
+    pubSignals: formatted.pubSignals.map((v) => v.toString()),
+  };
+}
+
+/**
+ * Generates a real Groth16 `transact_1x1` proof from verified read-only cache paths,
+ * verifies locally, constructs the exact live-staging relayer `/v1/relay/evm/{chainId}/{kind}`
+ * JSON payload, AND ABI-encodes both `PoolVault.transact(...)` and optional Base `ppUSDC`
+ * `PPRouter.withdrawToUnderlying(...)` calldata.
+ */
+export async function proveAndEncodeTransact1x1({
+  circuitFiles,
+  volatileKeys,
+  ownerAddress,
+  tokenId,
+  inputValueHex,
+  changeValueHex,
+  amountOutHex,
+  labelHex,
+  inputNoteSecretHex,
+  changeNoteSecretHex,
+  contextHex,
+  processorAddress,
+  transactParamsDataHex = "0x",
+  signedFeeCommitment = null,
+  minUnderlyingOut = null,
+  createdAtBlockHex = "0xa7d000",
+  txHashHex = `0x${"11".repeat(32)}`,
+}) {
+  if (!volatileKeys?.privateNullifyingKey || !volatileKeys?.privateRevocableKey) {
+    throw new Error("Worker session locked; derive/unlock account before transact proving");
+  }
+  const hashService = await getPoseidonService();
+  const cryptoService = new CryptoService();
+  const merkleService = new MerkleService({ hashService });
+  const ncs = new NoteComputationService({ hashService, cryptoService });
+  const witnessSvc = new WitnessPreparationService({
+    noteComputationService: ncs,
+    hashService,
+    merkleService,
+    addressSchema: AddressSchema,
+  });
+
+  const authDigest = ncs.computeAuthDigest(volatileKeys.privateRevocableKey);
+  const nullifyingKeyHash = hashService.hash([volatileKeys.privateNullifyingKey]);
+  const keystoreLeaf = hashService.hash([ownerAddress, nullifyingKeyHash, authDigest]);
+
+  const inAddrHash = ncs.computeNoteAddressHash(ownerAddress, inputNoteSecretHex);
+  const inCommitment = ncs.computeFullCommitment({
+    noteAddressHash: inAddrHash,
+    tokenId,
+    value: inputValueHex,
+    label: labelHex,
+  });
+  const stateLeaf = hashService.hash([COMMITMENT_LEAF_TAG, inCommitment, createdAtBlockHex]);
+  const aspLeaf = ncs.computeLabelHash(labelHex);
+
+  const inputNote = {
+    noteAddressHash: inAddrHash,
+    commitment: inCommitment,
+    value: inputValueHex,
+    tokenId,
+    label: labelHex,
+    noteSecret: inputNoteSecretHex,
+    ownerAddress,
+    metadata: METADATA_STANDARD,
+    status: "ACTIVE",
+    isOwned: true,
+    createdAtBlock: createdAtBlockHex,
+    spentAtBlock: null,
+    txHash: txHashHex,
+  };
+
+  const outAddrHash = ncs.computeNoteAddressHash(ownerAddress, changeNoteSecretHex);
+  const outCommitment = ncs.computeFullCommitment({
+    noteAddressHash: outAddrHash,
+    tokenId,
+    value: changeValueHex,
+    label: labelHex,
+  });
+  const changeNote = {
+    noteAddressHash: outAddrHash,
+    commitment: outCommitment,
+    value: changeValueHex,
+    tokenId,
+    label: labelHex,
+    noteSecret: changeNoteSecretHex,
+    ownerAddress,
+    metadata: METADATA_STANDARD,
+    status: "PENDING",
+    isOwned: true,
+  };
+
+  const txWitness = await witnessSvc.buildTransactWitness({
+    inputNotes: [inputNote],
+    changeNotes: [changeNote],
+    recipientNotes: [],
+    ownerAddress,
+    privateNullifyingKey: volatileKeys.privateNullifyingKey,
+    privateRevocableKey: volatileKeys.privateRevocableKey,
+    tokenId,
+    amountOut: amountOutHex,
+    tokenIdOut: tokenId,
+    context: contextHex,
+    stateLeaves: [stateLeaf],
+    keystoreLeaves: [keystoreLeaf],
+    aspLeaves: [aspLeaf],
+  });
+
+  const artifacts = new VerifiedLocalPathArtifacts({ transact_1x1: circuitFiles });
+  const proofService = new ProofService({
+    circuitArtifacts: artifacts,
+    groth16Prover: new Groth16Prover(),
+  });
+  const t0 = Date.now();
+  const txProof = await proofService.proveTransact(txWitness, 1, 1);
+  const proveMs = Date.now() - t0;
+  const localVerified = await proofService.verifyTransact(txProof, 1, 1);
+  if (!localVerified) {
+    throw new Error("Local Groth16 transact_1x1 verification failed");
+  }
+
+  const formatted = proofService.formatForChain(txProof);
+  // PoolVault.transact / PPRouter.withdrawToUnderlying group pubSignals as `uint256[][]`
+  // (one inner array per circuit proof slice).
+  const vaultProofTuple = {
+    pA: formatted.pA,
+    pB: formatted.pB,
+    pC: formatted.pC,
+    pubSignals: [formatted.pubSignals],
+  };
+  const transactParams = {
+    processor: processorAddress,
+    data: transactParamsDataHex,
+  };
+  const noteData = [{ hint: `0x${"00".repeat(32)}`, data: "0x" }];
+
+  const transactCalldata = encodeFunctionData({
+    abi: POOL_VAULT_TRANSACT_ABI,
+    functionName: "transact",
+    args: [vaultProofTuple, transactParams, noteData],
+  });
+
+  let ppRouterWithdrawCalldata = null;
+  let ppRouterWithdrawSelector = null;
+  if (minUnderlyingOut !== null && minUnderlyingOut !== undefined) {
+    ppRouterWithdrawCalldata = encodeFunctionData({
+      abi: PP_ROUTER_WITHDRAW_ABI,
+      functionName: "withdrawToUnderlying",
+      args: [vaultProofTuple, transactParams, noteData, BigInt(minUnderlyingOut)],
+    });
+    ppRouterWithdrawSelector = ppRouterWithdrawCalldata.slice(0, 10);
+  }
+
+  const relayPayload = {
+    proof: {
+      ...txProof.proof,
+      publicSignals: txProof.publicSignals,
+    },
+    noteData,
+    signedFeeCommitment,
+    inputNullifierNumber: 1,
+    outputCommitmentNumber: 1,
+    ...(minUnderlyingOut !== null && minUnderlyingOut !== undefined
+      ? {
+          processorAddress,
+          minUnderlyingOut: bigintToHex(BigInt(minUnderlyingOut)),
+        }
+      : {}),
+  };
+
+  return {
+    localVerified,
+    proveMs,
+    pubSignalsCount: txProof.publicSignals.length,
+    transactSelector: transactCalldata.slice(0, 10),
+    transactCalldata,
+    ppRouterWithdrawSelector,
+    ppRouterWithdrawCalldata,
+    relayPayload,
+  };
+}
+
+/**
+ * Requests a real signed relayer quote over `pp_relayer` matching the live
+ * `/v1/quote/evm/{chainId}/{transfer|receive}` API schema.
+ */
+export async function fetchLiveRelayerQuote({
+  relayerBaseUrl,
+  chainId,
+  kind,
+  asset,
+  amount = null,
+  recipient = null,
+  inputs = 1,
+  outputs = 1,
+  commit = true,
+  extraGas = false,
+  opId,
+  brokerHttp,
+}) {
+  const relayerHttp = new BrokerHttpClient(brokerHttp, "pp_relayer", opId);
+  const base = relayerBaseUrl.replace(/\/$/, "");
+  const isWithdraw = kind === "relayed_withdraw" || kind === "receive" || kind === "withdrawal";
+  const path = isWithdraw
+    ? `${base}/v1/quote/evm/${chainId}/receive`
+    : `${base}/v1/quote/evm/${chainId}/transfer`;
+  const body = isWithdraw
+    ? { asset, commit, recipient, extraGas, amount: String(amount), inputs, outputs }
+    : { asset, commit, inputs, outputs };
+  const quote = await relayerHttp.post(path, body);
+  if (!quote?.feeCommitment?.signedRelayerCommitment || !quote?.processor) {
+    throw new Error("Relayer quote missing signedRelayerCommitment or processor");
+  }
+  return {
+    endpoint: path,
+    processor: quote.processor,
+    feeAmount: String(quote.feeAmount ?? quote.feeCommitment.feeAmount),
+    expirationMs: Number(quote.feeCommitment.expiration),
+    feeCommitment: quote.feeCommitment,
+  };
+}
+
+/**
+ * Read-only verification of Base `ppUSDC` (`symbol`, `decimals`, `exchangeRate`)
+ * and `PPRouter` (`withdrawToUnderlying` `0x23b370bb` & `depositExactShares` `0xc63148e8`)
+ * routed strictly through `pp_rpc`.
+ */
+export async function inspectBasePPRouterReadOnly({
+  rpcUrl,
+  ppUsdcAddress,
+  ppRouterAddress,
+  opId,
+  brokerHttp,
+}) {
+  const rpc = new BrokerRpcInteractor(rpcUrl, brokerHttp, opId);
+  const [symbol, decimals, exchangeRate, routerCode] = await Promise.all([
+    rpc.readContract({
+      address: ppUsdcAddress,
+      abi: PP_YIELD_TOKEN_VIEW_ABI,
+      functionName: "symbol",
+    }),
+    rpc.readContract({
+      address: ppUsdcAddress,
+      abi: PP_YIELD_TOKEN_VIEW_ABI,
+      functionName: "decimals",
+    }),
+    rpc.readContract({
+      address: ppUsdcAddress,
+      abi: PP_YIELD_TOKEN_VIEW_ABI,
+      functionName: "exchangeRate",
+    }),
+    rpc.rpcCall("eth_getCode", [ppRouterAddress, "latest"]),
+  ]);
+  const withdrawSelector = toFunctionSelector(
+    "withdrawToUnderlying((uint256[2],uint256[2][2],uint256[2],uint256[][]),(address,bytes),(bytes32,bytes)[],uint256)",
+  );
+  const depositSelector = toFunctionSelector(
+    "depositExactShares((uint256[2],uint256[2][2],uint256[2],uint256[4]),(bytes32,bytes),bytes,uint256)",
+  );
+  return {
+    symbol: String(symbol),
+    decimals: Number(decimals),
+    exchangeRate: BigInt(exchangeRate).toString(),
+    routerCodehash: keccak256(routerCode),
+    withdrawToUnderlyingSelector: withdrawSelector,
+    withdrawToUnderlyingPresent: String(routerCode).includes(withdrawSelector.slice(2)),
+    depositExactSharesSelector: depositSelector,
+    depositExactSharesPresent: String(routerCode).includes(depositSelector.slice(2)),
   };
 }

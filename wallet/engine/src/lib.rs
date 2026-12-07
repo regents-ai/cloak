@@ -13,6 +13,7 @@ pub mod phase2_views;
 pub mod phase3_swap_ai;
 pub mod privacy_pools;
 pub mod privacy_pools_lifecycle;
+pub mod privacy_pools_tx;
 pub mod protocol;
 pub mod real_rails;
 pub mod session;
