@@ -90,7 +90,7 @@ struct ShieldedArtifactProgress: Decodable, Equatable, Sendable { let circuit: S
 
 struct ShieldedWalletOpened: Decodable {
     let walletID, privateAddress: String; let publicAddress: String?; let canSend: Bool; let snapshot: ShieldedWalletSnapshot?
-    let artifacts: ShieldedArtifactStatus; let poiPosture: String; let rpcQuorumCount: Int; let pendingRecoveryKeys: [String]?
+    let artifacts: ShieldedArtifactStatus; let poiPosture: String; let rpcQuorumCount: Int; let syncedBlock: UInt64?; let pendingRecoveryKeys: [String]?
 }
 
 struct ShieldedWalletSnapshot: Decodable {

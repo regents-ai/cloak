@@ -120,6 +120,7 @@ final class ShieldedWallet {
     private(set) var custodyMetadata: HardwareCustodyMetadata?
     @ObservationIgnored let phase3Ledger = ConsumedSwapQuoteLedger()
     private(set) var savedAt: Date?
+    private(set) var syncedCheckpointBlock: UInt64 = 0
     private(set) var syncs = 0
     private(set) var syncProgress: ShieldedWalletSyncProgress?
     private(set) var faucets = 0
@@ -133,6 +134,7 @@ final class ShieldedWallet {
     private(set) var visit = 0
 
     @ObservationIgnored private var showing = false
+    @ObservationIgnored private var sessionGeneration = 0
     @ObservationIgnored private var session: Task<ShieldedWalletEngine, any Error>?
     @ObservationIgnored private var live: ShieldedWalletEngine?
     @ObservationIgnored private var tor: ShieldedWalletTor?
@@ -237,7 +239,7 @@ final class ShieldedWallet {
     private func resetSnapshots() {
         snapshot = nil; poolSnapshot = nil; notesSnapshot = nil; activitySnapshot = nil; ephemeralVaults = []; latestAudit = nil
         stealthAddressInfo = nil; syncCacheStatus = nil; privacyPoolsState = nil; privacyPoolsPoolSnapshot = nil; ppProgress = nil
-        custodyMetadata = ShieldedWalletVault.custodyMetadata(); savedAt = nil; artifactStatus = nil; problem = nil
+        custodyMetadata = ShieldedWalletVault.custodyMetadata(); savedAt = nil; syncedCheckpointBlock = 0; syncProgress = nil; artifactStatus = nil; problem = nil
     }
 
     func stopForQuit() {
@@ -275,11 +277,27 @@ final class ShieldedWallet {
 
     func sync() {
         guard online else { show(ShieldedWalletProblem.offline, at: .sync); return }
+        let gen = sessionGeneration
         syncs += 1; problem = nil
         Task {
-            defer { syncs -= 1; if syncs == 0 { syncProgress = nil } }
-            do { apply(try await engine().sync { self.syncProgress = $0 }, justSaved: true); await refreshPhase2ReadModelsQuietly() }
-            catch { show(error, at: .sync) }
+            defer {
+                if self.sessionGeneration == gen {
+                    self.syncs = max(0, self.syncs - 1)
+                    if self.syncs == 0 { self.syncProgress = nil }
+                }
+            }
+            do {
+                let snap = try await engine().sync { p in
+                    guard self.sessionGeneration == gen else { return }
+                    self.syncProgress = p
+                    self.syncedCheckpointBlock = max(self.syncedCheckpointBlock, p.block)
+                }
+                guard self.sessionGeneration == gen else { return }
+                apply(snap, justSaved: true); await refreshPhase2ReadModelsQuietly()
+            } catch {
+                guard self.sessionGeneration == gen else { return }
+                show(error, at: .sync)
+            }
         }
     }
 
@@ -492,6 +510,7 @@ final class ShieldedWallet {
 
     func reopen() {
         guard showing else { return }
+        sessionGeneration += 1; syncs = 0
         stopEngine(); resetSnapshots(); testChainMetadata = nil
         do {
             if network == .testChain {
@@ -558,12 +577,16 @@ final class ShieldedWallet {
         do {
             let opened = try await eng.open(secret: secret, network: cfg.json, stateDirectory: folder, requirePrewarmedArtifacts: requirePrewarmedArtifacts)
             try Task.checkCancellation()
-            live = eng; artifactStatus = opened.artifacts; phase = .ready(opened); apply(opened.snapshot, justSaved: false); return eng
+            live = eng; artifactStatus = opened.artifacts; phase = .ready(opened)
+            apply(opened.snapshot, justSaved: false)
+            syncedCheckpointBlock = max(opened.syncedBlock ?? 0, opened.snapshot?.block ?? 0)
+            return eng
         } catch { eng.end(); throw error }
     }
 
     private func apply(_ snapshot: ShieldedWalletSnapshot?, justSaved: Bool) {
         self.snapshot = snapshot
+        if let block = snapshot?.block { syncedCheckpointBlock = max(syncedCheckpointBlock, block) }
         savedAt = justSaved ? Date() : (snapshot != nil ? latestStateModificationDate() : nil)
     }
 

@@ -336,6 +336,8 @@ pub struct Opened {
     pub artifacts: ArtifactStatus,
     pub poi_posture: String,
     pub rpc_quorum_count: usize,
+    #[serde(default)]
+    pub synced_block: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_recovery_keys: Vec<String>,
 }

@@ -507,6 +507,7 @@ impl Wallet {
             artifacts: artifact_status,
             poi_posture: network.poi_posture().to_owned(),
             rpc_quorum_count: rpc.endpoint_count(),
+            synced_block: railgun.synced_block(),
             pending_recovery_keys: meta.recovery_rows.keys().cloned().collect(),
         };
         let mut pp_secret = [0u8; 32];
@@ -1286,6 +1287,21 @@ impl Wallet {
 
     fn save_state(&self, snapshot: &Snapshot) -> Result<(), Failure> {
         self.state.save(&self.meta.to_saved(self.railgun.checkpoint(), snapshot.clone()))
+    }
+
+    /// Atomically persists the current Merkle/POI checkpoint mid-sync so switching networks,
+    /// cancelling, quitting, or transient Tor errors never reset sync progress back to 0.
+    fn save_checkpoint_progress(&self) {
+        let synced = self.railgun.synced_block();
+        if synced == 0 {
+            return;
+        }
+        let snapshot = self.last_snapshot.clone().unwrap_or(Snapshot {
+            block: synced,
+            private: Vec::new(),
+            public: Vec::new(),
+        });
+        let _ = self.save_state(&snapshot);
     }
 
     fn persist_metadata_if_saved(&self) -> Result<(), Failure> {
@@ -2818,15 +2834,38 @@ impl Wallet {
 
     async fn sync_to(&mut self, target: u64, report: &Report) -> Result<(), Failure> {
         let mut cursor = self.railgun.synced_block();
-        let step = if self.network.is_test() { 5_000 } else { 50_000 };
-        report(Progress::Sync { block: cursor, target });
+        let deployment_block = self.network.config().deployment_block;
+        let step = sync_step_blocks(&self.network);
+        let mut last_saved_block = cursor;
+        let mut last_saved_at: Option<std::time::Instant> = None;
+        report(Progress::Sync {
+            block: cursor.max(deployment_block.saturating_sub(1)).min(target),
+            target,
+        });
         while cursor < target {
-            let next = target.min(cursor.saturating_add(step));
-            beating(self.railgun.sync_history_to(next), report, Progress::Sync { block: cursor, target }).await?;
-            cursor = self.railgun.synced_block().max(next);
+            let next = next_sync_cursor(cursor, deployment_block, step, target);
+            let display_block = cursor.max(deployment_block.saturating_sub(1)).min(target);
+            beating(
+                self.railgun.sync_history_to(next),
+                report,
+                Progress::Sync { block: display_block, target },
+            )
+            .await?;
+            let actual_synced = self.railgun.synced_block();
+            cursor = actual_synced.max(next);
             report(Progress::Sync { block: cursor, target });
+            if actual_synced > last_saved_block
+                && (!self.network.is_test() || last_saved_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)))
+            {
+                self.save_checkpoint_progress();
+                last_saved_block = actual_synced;
+                last_saved_at = Some(std::time::Instant::now());
+            }
         }
         let synced_block = self.railgun.synced_block();
+        if synced_block > last_saved_block {
+            self.save_checkpoint_progress();
+        }
         beating(self.railgun.refresh_proofs(), report, Progress::Sync { block: synced_block, target }).await
     }
 
@@ -3223,4 +3262,35 @@ fn short(message: impl Into<String>) -> Failure {
 
 fn out_of_date() -> Failure {
     Failure::rejected("This quote is out of date. Get a new quote.", "quote")
+}
+
+fn sync_step_blocks(network: &Network) -> u64 {
+    match network {
+        Network::Test(_) => 5_000,
+        Network::Arbitrum | Network::Polygon => 250_000,
+        Network::Ethereum | Network::Sepolia | Network::Base => 100_000,
+    }
+}
+
+/// Computes the next history-sync target block, skipping empty pre-deployment blocks on a
+/// fresh wallet while never advancing past `target`.
+fn next_sync_cursor(cursor: u64, deployment_block: u64, step: u64, target: u64) -> u64 {
+    let floor = deployment_block.saturating_sub(1);
+    let base = if cursor < floor { floor } else { cursor };
+    target.min(base.saturating_add(step.max(1)))
+}
+
+#[cfg(test)]
+mod sync_cursor_tests {
+    use super::next_sync_cursor;
+
+    #[test]
+    fn skips_pre_deployment_blocks_and_resumes_from_saved_checkpoint() {
+        // Fresh Ethereum wallet starts past pre-deployment block 14,693,013 in one jump.
+        assert_eq!(next_sync_cursor(0, 14_693_013, 100_000, 26_581_635), 14_793_012);
+        // Resumed wallet continues incrementally from its persisted checkpoint.
+        assert_eq!(next_sync_cursor(19_400_000, 14_693_013, 100_000, 26_581_635), 19_500_000);
+        // Never overshoots target head block.
+        assert_eq!(next_sync_cursor(26_550_000, 14_693_013, 100_000, 26_581_635), 26_581_635);
+    }
 }
