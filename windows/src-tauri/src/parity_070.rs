@@ -1094,6 +1094,19 @@ mod tests {
         let server = cloak_door::DoorServer::bind(runtime.door_state.clone(), 0).await.unwrap();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
+        // Exhausted inference budget on the grant must fail closed (403) before renewal.
+        let exhausted_resp = client.post(format!("{}/v1/context/drafts", server.base_url()))
+            .header("Authorization", format!("Bearer {api_key}"))
+            .json(&serde_json::json!({ "title": "Exhausted", "content": "Blocked once budget hits zero.", "destination": "inbox" }))
+            .send().await.unwrap();
+        assert_eq!(exhausted_resp.status(), 403);
+
+        // Renew active WriteDrafts grant (still with no approved output folder) so inbox drafts succeed.
+        {
+            let mut perms = runtime.parity.permissions.lock().unwrap();
+            perms.grant_with_options(app_id, "Claude Code", ContextPermissionScope::WriteDrafts, PermissionDuration::OneHour, Vec::new(), None, Some(50_000), Utc::now()).unwrap();
+        }
+
         let draft_resp = client.post(format!("{}/v1/context/drafts", server.base_url()))
             .header("Authorization", format!("Bearer {api_key}"))
             .json(&serde_json::json!({ "title": "Weekly Update", "content": "Shipped v2 intelligence archives and CLI commands.", "destination": "inbox" }))
