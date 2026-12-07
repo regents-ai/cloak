@@ -86,6 +86,9 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/chat/turn":
 		s.serveChatTurn(w, r)
 		return
+	case strings.HasPrefix(p, "/control/"):
+		s.serveControl(w, r, strings.TrimPrefix(p, "/control/"))
+		return
 	}
 
 	// Read bounded body before locking so a slow sender cannot block desktop actions.
@@ -110,7 +113,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if s.pending != nil && time.Now().Before(s.pending.Until) && auth(r, s.pending.InviteHash) && s.pending.Hash == digest(pair.Token) {
-			reply(w, 202, map[string]string{"name": s.desktop})
+			reply(w, 202, map[string]string{"name": s.desktop, "platform": desktopPlatform()})
 			return
 		}
 		if db.Device != nil || !time.Now().Before(s.until) || !auth(r, s.inviteHash) {
@@ -119,12 +122,12 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.pending = &pending{device{pair.Name, digest(pair.Token)}, s.inviteHash, s.until}
 		s.inviteHash = ""
-		reply(w, 202, map[string]string{"name": s.desktop})
+		reply(w, 202, map[string]string{"name": s.desktop, "platform": desktopPlatform()})
 		return
 	}
 	if _, ok := s.pairedHashLocked(r); !ok {
 		if r.Method == "GET" && r.URL.Path == "/v1/device" && s.pending != nil && time.Now().Before(s.pending.Until) && auth(r, s.pending.Hash) {
-			reply(w, 202, map[string]string{"name": s.desktop})
+			reply(w, 202, map[string]string{"name": s.desktop, "platform": desktopPlatform()})
 			return
 		}
 		http.Error(w, "device not paired", 401)
@@ -134,7 +137,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch {
 	case r.Method == "GET" && r.URL.Path == "/v1/device":
-		reply(w, 200, map[string]string{"name": s.desktop})
+		reply(w, 200, map[string]string{"name": s.desktop, "platform": desktopPlatform()})
 		return
 	case r.Method == "DELETE" && r.URL.Path == "/v1/device":
 		err = s.disconnect()

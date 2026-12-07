@@ -6,23 +6,28 @@ import os
 public enum CloakBonjourConstants {
     public static let serviceType = "_cloak-handoff._tcp.", domain = "local."
     public static let defaultPort: UInt16 = 17654, protocolVersion = 2
-    public static let capabilities = "wallets,approvals,guardian,chat,screenshots,transfers"
+    public static let capabilities = "wallets,approvals,guardian,chat,screenshots,transfers,control,earn"
+}
+
+public enum CloakDesktopPlatform: String, Codable, CaseIterable, Sendable {
+    case macos, windows, linux, unknown
 }
 
 public struct CloakBonjourMetadata: Equatable, Sendable {
-    public let version: Int, proto: String, deviceName: String, fingerprint: String, tailscaleOrigin: String?, capabilities: [String]
+    public let version: Int, proto: String, deviceName: String, fingerprint: String, tailscaleOrigin: String?, capabilities: [String], platform: CloakDesktopPlatform
 
     public init(
         version: Int = CloakBonjourConstants.protocolVersion, proto: String = "cloak-handoff", deviceName: String,
-        fingerprint: String, tailscaleOrigin: String? = nil, capabilities: [String] = CloakBonjourConstants.capabilities.split(separator: ",").map(String.init)
+        fingerprint: String, tailscaleOrigin: String? = nil, capabilities: [String] = CloakBonjourConstants.capabilities.split(separator: ",").map(String.init),
+        platform: CloakDesktopPlatform = .macos
     ) {
-        self.version = version; self.proto = proto; self.deviceName = deviceName; self.fingerprint = fingerprint; self.tailscaleOrigin = tailscaleOrigin; self.capabilities = capabilities
+        self.version = version; self.proto = proto; self.deviceName = deviceName; self.fingerprint = fingerprint; self.tailscaleOrigin = tailscaleOrigin; self.capabilities = capabilities; self.platform = platform
     }
 
     public func txtRecordDictionary() -> [String: Data] {
         var dict: [String: Data] = [
             "v": Data("\(version)".utf8), "proto": Data(proto.utf8), "device": Data(String(deviceName.prefix(64)).utf8),
-            "fp": Data(fingerprint.utf8), "caps": Data(capabilities.joined(separator: ",").utf8),
+            "fp": Data(fingerprint.utf8), "caps": Data(capabilities.joined(separator: ",").utf8), "os": Data(platform.rawValue.utf8),
         ]
         if let ts = tailscaleOrigin, CloakPairingPayload.isValidTailscaleOrigin(ts) { dict["ts"] = Data(ts.utf8) }
         return dict
@@ -34,7 +39,8 @@ public struct CloakBonjourMetadata: Equatable, Sendable {
               let device = str("device"), !device.isEmpty, let fp = str("fp"), CloakPairingPayload.isValidFingerprint(fp) else { return nil }
         self.init(version: v, proto: proto, deviceName: device, fingerprint: fp,
                   tailscaleOrigin: str("ts").flatMap { CloakPairingPayload.isValidTailscaleOrigin($0) ? $0 : nil },
-                  capabilities: (str("caps") ?? "").split(separator: ",").map(String.init).filter { !$0.isEmpty })
+                  capabilities: (str("caps") ?? "").split(separator: ",").map(String.init).filter { !$0.isEmpty },
+                  platform: str("os").flatMap(CloakDesktopPlatform.init(rawValue:)) ?? .macos)
     }
 }
 
@@ -296,6 +302,12 @@ public enum CloakCompanionRedactor {
         guard let data = try? enc.encode(summary), let text = String(data: data, encoding: .utf8), !containsForbiddenLeak(text) else { throw .forbiddenSecretOrPathDetected }
         return data
     }
+
+    public static func validatedControlStatusData(_ status: CloakCompanionControlStatus) throws(RedactionError) -> Data {
+        let enc = JSONEncoder(); enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? enc.encode(status), let text = String(data: data, encoding: .utf8), !containsForbiddenLeak(text) else { throw .forbiddenSecretOrPathDetected }
+        return data
+    }
 }
 
 public enum CloakRemoteApprovalKind: String, Codable, CaseIterable, Sendable {
@@ -435,4 +447,73 @@ public enum CloakRemoteChatPolicy {
         }
         return resolved
     }
+}
+
+// MARK: - Remote Desktop Control & Idle Earn (CloakDoor Pause, Darkbloom/Antseed, Emergency Lock)
+
+public struct CloakEarnProviderStatus: Codable, Equatable, Sendable {
+    public let id, name, status: String
+    public let canControl: Bool
+    public let activeModel: String?
+    public let pausedByQoS: Bool
+    public let requestsServed: Int
+    public let formattedEarnedUSD: String?
+    public let settlement, detail: String
+
+    public init(
+        id: String, name: String, status: String, canControl: Bool, activeModel: String? = nil,
+        pausedByQoS: Bool = false, requestsServed: Int = 0, formattedEarnedUSD: String? = nil,
+        settlement: String, detail: String
+    ) {
+        self.id = id; self.name = name; self.status = status; self.canControl = canControl
+        self.activeModel = activeModel; self.pausedByQoS = pausedByQoS; self.requestsServed = requestsServed
+        self.formattedEarnedUSD = formattedEarnedUSD; self.settlement = settlement; self.detail = detail
+    }
+}
+
+public struct CloakEarnStatus: Codable, Equatable, Sendable {
+    public let providers: [CloakEarnProviderStatus]
+    public init(providers: [CloakEarnProviderStatus]) { self.providers = providers }
+}
+
+public struct CloakCompanionControlStatus: Codable, Equatable, Sendable {
+    public let version: Int
+    public let platform: CloakDesktopPlatform
+    public let deviceName: String
+    public let securityProfile: SecurityProfile
+    public let appsPaused: Bool
+    public let connectedAppCount: Int
+    public let earn: CloakEarnStatus
+    public let updatedAt: String
+
+    public init(
+        version: Int = 1, platform: CloakDesktopPlatform = .macos, deviceName: String,
+        securityProfile: SecurityProfile, appsPaused: Bool, connectedAppCount: Int,
+        earn: CloakEarnStatus, updatedAt: String
+    ) {
+        self.version = version; self.platform = platform; self.deviceName = deviceName
+        self.securityProfile = securityProfile; self.appsPaused = appsPaused
+        self.connectedAppCount = connectedAppCount; self.earn = earn; self.updatedAt = updatedAt
+    }
+}
+
+public struct CloakControlAppsRequest: Codable, Equatable, Sendable {
+    public let paused: Bool
+    public init(paused: Bool) { self.paused = paused }
+}
+
+public struct CloakControlEarnRequest: Codable, Equatable, Sendable {
+    public let provider, action: String
+    public init(provider: String, action: String) { self.provider = provider; self.action = action }
+}
+
+public struct CloakControlSecurityProfileRequest: Codable, Equatable, Sendable {
+    public let securityProfile: String
+    public init(securityProfile: String) { self.securityProfile = securityProfile }
+}
+
+public struct CloakControlRejection: Error, Equatable, Sendable {
+    public let code: Int
+    public let error, message: String
+    public init(code: Int, error: String, message: String) { self.code = code; self.error = error; self.message = message }
 }

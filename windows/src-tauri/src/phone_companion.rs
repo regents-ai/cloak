@@ -84,7 +84,16 @@ camel_struct!(@de struct GoChatTurnRequest {
     prompt: String, #[serde(default)] history: Vec<GoChatHistoryMessage>,
     #[serde(default)] model: Option<String>, #[serde(rename = "sharedFolderIDs", default)] shared_folder_ids: Vec<String>,
 });
-camel_struct!(@de struct GoCompanionRequest { ticket: String, operation: String, chat_turn: Option<GoChatTurnRequest> });
+camel_struct!(@de struct GoControlAppsRequest { paused: bool });
+camel_struct!(@de struct GoControlEarnRequest { provider: String, action: String });
+camel_struct!(@de struct GoControlSecurityProfileRequest { security_profile: String });
+camel_struct!(@de struct GoCompanionRequest {
+    ticket: String, operation: String,
+    #[serde(default)] chat_turn: Option<GoChatTurnRequest>,
+    #[serde(default)] control_apps: Option<GoControlAppsRequest>,
+    #[serde(default)] control_earn: Option<GoControlEarnRequest>,
+    #[serde(default)] control_security_profile: Option<GoControlSecurityProfileRequest>,
+});
 camel_struct!(@de struct GoCompanionDelivery { request: Option<GoCompanionRequest> });
 camel_struct!(@de struct GoScreenRequest { ticket: String, operation: String });
 camel_struct!(@de struct GoScreenDelivery { request: Option<GoScreenRequest> });
@@ -322,8 +331,81 @@ async fn handle_companion_callback(runtime: &Arc<CloakRuntime>, req: &GoCompanio
             Some(turn) => handle_remote_local_chat_turn(runtime, turn).await,
             None => (400, None),
         },
+        "control-status" => serde_json::to_vec(&build_control_status_json(runtime)).map(|b| (200, Some(b))).unwrap_or((500, None)),
+        "control-apps" => match req.control_apps.as_ref() {
+            Some(body) => {
+                let updated = runtime.door_state.update_config(|cfg| cfg.door_paused = body.paused);
+                if runtime.save_config_and_sync(&updated).is_err() { return (500, None); }
+                serde_json::to_vec(&build_control_status_json(runtime)).map(|b| (200, Some(b))).unwrap_or((500, None))
+            }
+            None => (400, None),
+        },
+        "control-earn" => match req.control_earn.as_ref() {
+            Some(body) if matches!(body.action.as_str(), "start" | "stop") => {
+                let msg = if body.provider == "antseed" {
+                    "Antseed P2P serving is not enabled in this Cloak Desktop version yet."
+                } else {
+                    "Idle compute earning is currently available on macOS 27+ Apple silicon."
+                };
+                (501, serde_json::to_vec(&json!({ "error": "provider_not_enabled", "message": msg })).ok())
+            }
+            Some(_) | None => (400, None),
+        },
+        "control-security-profile" => match req.control_security_profile.as_ref() {
+            Some(body) if body.security_profile == "localOnly" => {
+                let updated = runtime.door_state.update_config(|cfg| {
+                    cfg.set_security_profile(SecurityProfile::LocalOnly);
+                    crate::enforce_core_profile_invariants(cfg);
+                });
+                runtime.trust_state.clear_checks();
+                if runtime.save_config_and_sync(&updated).is_err() { return (500, None); }
+                let rt = Arc::clone(runtime);
+                let _ = tokio::task::spawn_blocking(move || { let _ = rt.stop_tor_daemon_internal(); let _ = rt.stop_zkapi_vm_internal(); }).await;
+                runtime.invalidate_sender_client().await;
+                serde_json::to_vec(&build_control_status_json(runtime)).map(|b| (200, Some(b))).unwrap_or((500, None))
+            }
+            Some(_) => (403, serde_json::to_vec(&json!({
+                "error": "security_profile_escalation_blocked",
+                "message": "Remote mobile control can only lock Cloak Desktop to Local only.",
+            })).ok()),
+            None => (400, None),
+        },
         _ => (404, None),
     }
+}
+
+fn desktop_platform_wire_name() -> &'static str {
+    if cfg!(windows) { "windows" } else if cfg!(target_os = "linux") { "linux" } else if cfg!(target_os = "macos") { "macos" } else { "unknown" }
+}
+
+fn build_control_status_json(runtime: &Arc<CloakRuntime>) -> Value {
+    let cfg = runtime.door_state.config();
+    let app_count = runtime.door_state.list_apps().len();
+    json!({
+        "version": 1,
+        "platform": desktop_platform_wire_name(),
+        "deviceName": device_display_name(),
+        "securityProfile": security_profile_wire_name(cfg.security_profile()),
+        "appsPaused": cfg.door_paused,
+        "connectedAppCount": app_count,
+        "earn": {
+            "providers": [
+                {
+                    "id": "darkbloom", "name": "Darkbloom", "status": "unavailable", "canControl": false,
+                    "pausedByQoS": false, "requestsServed": 0,
+                    "settlement": "0% Regents cut · EigenLayer",
+                    "detail": "Idle compute serving currently requires macOS 27+ Apple silicon"
+                },
+                {
+                    "id": "antseed", "name": "Antseed", "status": "coming_soon", "canControl": false,
+                    "pausedByQoS": false, "requestsServed": 0,
+                    "settlement": "P2P USDC on Base",
+                    "detail": "Peer-to-peer AI inference marketplace"
+                }
+            ]
+        },
+        "updatedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
+    })
 }
 
 async fn handle_remote_local_chat_turn(runtime: &Arc<CloakRuntime>, turn: &GoChatTurnRequest) -> (u16, Option<Vec<u8>>) {

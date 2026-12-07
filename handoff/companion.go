@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -75,8 +76,21 @@ func validLANOrigin(raw string) bool {
 
 func validFingerprint(fp string) bool { return fingerprintRegex.MatchString(fp) }
 
+func desktopPlatform() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "macos"
+	case "windows":
+		return "windows"
+	case "linux":
+		return "linux"
+	default:
+		return "unknown"
+	}
+}
+
 func buildPairingURL(invite, lan, serverOrigin, bonjour, desktopName, fp string) string {
-	q := url.Values{"v": {"2"}, "invite": {invite}}
+	q := url.Values{"v": {"2"}, "invite": {invite}, "platform": {desktopPlatform()}}
 	for _, kv := range [][2]string{
 		{"lan", strings.TrimRight(lan, "/")}, {"server", strings.TrimRight(serverOrigin, "/")},
 		{"bonjour", bonjour}, {"name", desktopName}, {"fp", fp},
@@ -629,9 +643,12 @@ type chatTurnResponse struct {
 }
 
 type companionRequest struct {
-	Ticket    string           `json:"ticket"`
-	Operation string           `json:"operation"`
-	ChatTurn  *chatTurnRequest `json:"chatTurn,omitempty"`
+	Ticket                 string                         `json:"ticket"`
+	Operation              string                         `json:"operation"`
+	ChatTurn               *chatTurnRequest               `json:"chatTurn,omitempty"`
+	ControlApps            *controlAppsRequest            `json:"controlApps,omitempty"`
+	ControlEarn            *controlEarnRequest            `json:"controlEarn,omitempty"`
+	ControlSecurityProfile *controlSecurityProfileRequest `json:"controlSecurityProfile,omitempty"`
 }
 
 type companionResponse struct {
@@ -786,4 +803,178 @@ func (s *server) serveChatTurn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeSignedJSON(w, 200, "", clean)
+}
+
+// --- Remote Desktop Control & Idle Earn (CloakDoor Pause, Darkbloom/Antseed, Emergency Lock) ---
+
+var (
+	allowedDesktopPlatforms = map[string]bool{"macos": true, "windows": true, "linux": true, "unknown": true}
+	allowedEarnProviders    = map[string]bool{"darkbloom": true, "antseed": true}
+	allowedEarnActions      = map[string]bool{"start": true, "stop": true}
+	allowedEarnStatuses     = map[string]bool{
+		"serving": true, "starting": true, "stopping": true, "stopped": true,
+		"paused_qos": true, "not_set_up": true, "coming_soon": true, "unavailable": true, "error": true,
+	}
+)
+
+type earnProviderStatus struct {
+	ID                 string  `json:"id"`
+	Name               string  `json:"name"`
+	Status             string  `json:"status"`
+	CanControl         bool    `json:"canControl"`
+	ActiveModel        *string `json:"activeModel,omitempty"`
+	PausedByQoS        bool    `json:"pausedByQoS"`
+	RequestsServed     int     `json:"requestsServed"`
+	FormattedEarnedUSD *string `json:"formattedEarnedUSD,omitempty"`
+	Settlement         string  `json:"settlement"`
+	Detail             string  `json:"detail"`
+}
+
+type earnStatus struct {
+	Providers []earnProviderStatus `json:"providers"`
+}
+
+type remoteControlStatus struct {
+	Version           int        `json:"version"`
+	Platform          string     `json:"platform"`
+	DeviceName        string     `json:"deviceName"`
+	SecurityProfile   string     `json:"securityProfile"`
+	AppsPaused        bool       `json:"appsPaused"`
+	ConnectedAppCount int        `json:"connectedAppCount"`
+	Earn              earnStatus `json:"earn"`
+	UpdatedAt         string     `json:"updatedAt"`
+}
+
+type controlAppsRequest struct {
+	Paused bool `json:"paused"`
+}
+
+type controlEarnRequest struct {
+	Provider string `json:"provider"`
+	Action   string `json:"action"`
+}
+
+type controlSecurityProfileRequest struct {
+	SecurityProfile string `json:"securityProfile"`
+}
+
+func validateControlStatus(body []byte) ([]byte, error) {
+	var st remoteControlStatus
+	if err := strict(strings.NewReader(string(body)), &st); err != nil {
+		return nil, err
+	}
+	if st.Version == 0 {
+		st.Version = 1
+	}
+	if st.Platform == "" {
+		st.Platform = desktopPlatform()
+	}
+	switch {
+	case st.Version != 1:
+		return nil, errors.New("unsupported control status version")
+	case !allowedDesktopPlatforms[st.Platform]:
+		return nil, errors.New("invalid desktop platform")
+	case !nonEmptyBounded(st.DeviceName, 128):
+		return nil, errors.New("invalid deviceName")
+	case !allowedSecurityProfiles[st.SecurityProfile]:
+		return nil, errors.New("invalid securityProfile")
+	case st.ConnectedAppCount < 0 || st.ConnectedAppCount > 1000:
+		return nil, errors.New("invalid connectedAppCount")
+	case func() bool { _, err := time.Parse(time.RFC3339, st.UpdatedAt); return err != nil }():
+		return nil, errors.New("invalid updatedAt timestamp")
+	case len(st.Earn.Providers) > 8:
+		return nil, errors.New("too many earn providers")
+	}
+	if st.Earn.Providers == nil {
+		st.Earn.Providers = []earnProviderStatus{}
+	}
+	for _, p := range st.Earn.Providers {
+		switch {
+		case !allowedEarnProviders[p.ID]:
+			return nil, errors.New("unsupported earn provider id")
+		case !nonEmptyBounded(p.Name, 64) || !allowedEarnStatuses[p.Status]:
+			return nil, errors.New("invalid earn provider state")
+		case p.RequestsServed < 0 || len(p.Settlement) > 128 || len(p.Detail) > 256:
+			return nil, errors.New("invalid earn provider metadata")
+		case p.ActiveModel != nil && len(*p.ActiveModel) > 128:
+			return nil, errors.New("invalid activeModel")
+		case p.FormattedEarnedUSD != nil && len(*p.FormattedEarnedUSD) > 32:
+			return nil, errors.New("invalid formattedEarnedUSD")
+		}
+	}
+	return marshalRedacted(st, "control status failed redaction check")
+}
+
+func (s *server) serveControl(w http.ResponseWriter, r *http.Request, subpath string) {
+	var op string
+	var reqPayload companionRequest
+
+	switch {
+	case r.Method == "GET" && subpath == "status":
+		op = "control-status"
+	case r.Method == "POST" && subpath == "apps":
+		var body controlAppsRequest
+		if !decode(w, r, &body) {
+			return
+		}
+		op = "control-apps"
+		reqPayload.ControlApps = &body
+	case r.Method == "POST" && subpath == "earn":
+		var body controlEarnRequest
+		if !decode(w, r, &body) {
+			return
+		}
+		body.Provider = strings.ToLower(strings.TrimSpace(body.Provider))
+		body.Action = strings.ToLower(strings.TrimSpace(body.Action))
+		if !allowedEarnProviders[body.Provider] || !allowedEarnActions[body.Action] {
+			http.Error(w, "invalid earn control request", 400)
+			return
+		}
+		op = "control-earn"
+		reqPayload.ControlEarn = &body
+	case r.Method == "POST" && subpath == "security-profile":
+		var body controlSecurityProfileRequest
+		if !decode(w, r, &body) {
+			return
+		}
+		if body.SecurityProfile != "localOnly" {
+			reply(w, 403, map[string]string{
+				"error":   "security_profile_escalation_blocked",
+				"message": "Remote mobile control can only lock Cloak Desktop to Local only.",
+			})
+			return
+		}
+		op = "control-security-profile"
+		reqPayload.ControlSecurityProfile = &body
+	default:
+		http.NotFound(w, r)
+		return
+	}
+
+	deviceHash, ok := s.requirePairedLocked(w, r)
+	if !ok {
+		return
+	}
+	ticket := token()
+	reqPayload.Ticket = ticket
+	reqPayload.Operation = op
+	res, ok := dispatchCallLocked(s, &s.companion, w, r, 4, 10*time.Second, 503, "Cloak Desktop is unavailable", "companion session changed",
+		ticket, reqPayload)
+	if !ok {
+		return
+	}
+	if res.Code != 200 {
+		if len(res.Body) > 0 && res.Code >= 400 && res.Code < 600 && !containsForbiddenLeak(string(res.Body)) {
+			writeSignedJSON(w, res.Code, deviceHash, res.Body)
+			return
+		}
+		http.Error(w, http.StatusText(res.Code), res.Code)
+		return
+	}
+	clean, err := validateControlStatus(res.Body)
+	if err != nil {
+		http.Error(w, "control status invalid", 500)
+		return
+	}
+	writeSignedJSON(w, 200, deviceHash, clean)
 }

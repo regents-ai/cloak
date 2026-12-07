@@ -1,5 +1,8 @@
 import AppKit
 import CloakChat
+#if DARKBLOOM
+import CloakDarkbloom
+#endif
 import CryptoKit
 import Foundation
 import Observation
@@ -86,9 +89,15 @@ final class PhoneHandoff {
         guard let host else { return }
         host.walletSummaryProvider = { [weak self] in self?.buildLocalWalletsSummary() }
         host.remoteChatTurnHandler = { [weak self] request, authorizedFolders in
-            guard let chat = self?.attachedChat else { throw Failure("Open Cloak on Mac to answer local chats.") }
+            guard let chat = self?.attachedChat else { throw Failure("Open Cloak Desktop to answer local chats.") }
             return try await chat.answerRemotePhoneTurn(request, authorizedFolders: authorizedFolders)
         }
+        host.controlStatusProvider = { [weak self] in self?.buildControlStatus() }
+        host.controlAppsHandler = { [weak self] paused in self?.handleControlApps(paused: paused) }
+        host.controlEarnHandler = { [weak self] req in
+            self?.handleControlEarn(req) ?? .failure(.init(code: 503, error: "unavailable", message: "Cloak Desktop is unavailable."))
+        }
+        host.controlSecurityProfileHandler = { [weak self] profile in self?.handleEmergencySecurityProfile(profile) }
     }
 
     private func requireHost() throws -> PhoneScreenshotHost {
@@ -240,6 +249,113 @@ final class PhoneHandoff {
     private func sanitizedAddress(_ raw: String?) -> String? {
         guard let raw, CloakCompanionRedactor.isValidEVMAddress(raw) else { return nil }
         return raw
+    }
+
+    // MARK: - Remote Desktop Control & Idle Earn
+
+    func buildControlStatus() -> CloakCompanionControlStatus {
+        let settings = AppSettings.standard
+        let iso = ISO8601DateFormatter(); iso.formatOptions = [.withInternetDateTime]
+        let appCount = AppDelegate.current?.door.apps.count ?? 0
+        var providers: [CloakEarnProviderStatus] = []
+
+        #if DARKBLOOM
+        let darkbloomStatus: CloakEarnProviderStatus = {
+            if let dm = AppDelegate.current?.madeDarkbloomMode {
+                let (wire, detail, canToggle): (String, String, Bool) = switch dm.state {
+                case .serving: ("serving", "Serving idle compute (0% Regents cut)", true)
+                case .loading, .connecting, .looking: ("starting", "Starting Darkbloom runtime", true)
+                case .stopping: ("stopping", "Draining active requests", false)
+                case .stopped: (dm.pausedByQoS ? "paused_qos" : "stopped", dm.pausedByQoS ? "Paused by battery, thermal, or Quiet Hours QoS" : "Ready to serve when idle", settings.securityProfile.allowsNetworkServing)
+                case .notSetUp, .noModel, .needsUpdate, .notConnected, .installing: ("not_set_up", "Finish Darkbloom setup in Cloak Desktop", false)
+                case .unsupported: ("unavailable", "Requires macOS 27+ Apple silicon", false)
+                case .failed(let f): ("error", CloakCompanionRedactor.containsForbiddenLeak(f.title) ? "Darkbloom needs attention" : f.title, settings.securityProfile.allowsNetworkServing)
+                }
+                let model = dm.recommended?.displayName
+                let reqs = dm.snapshot?.liveMetrics?.resolvedRequests ?? 0
+                return CloakEarnProviderStatus(
+                    id: "darkbloom", name: "Darkbloom", status: wire, canControl: canToggle,
+                    activeModel: model, pausedByQoS: dm.pausedByQoS, requestsServed: reqs,
+                    formattedEarnedUSD: nil, settlement: "0% Regents cut · EigenLayer", detail: detail
+                )
+            }
+            let fits = Darkbloom.systemFits
+            return CloakEarnProviderStatus(
+                id: "darkbloom", name: "Darkbloom", status: fits ? "stopped" : "unavailable",
+                canControl: fits && settings.securityProfile.allowsNetworkServing,
+                settlement: "0% Regents cut · EigenLayer",
+                detail: fits ? (settings.securityProfile.allowsNetworkServing ? "Ready to serve when idle" : "Switch to All modes to serve") : "Requires macOS 27+ Apple silicon"
+            )
+        }()
+        providers.append(darkbloomStatus)
+        #else
+        providers.append(CloakEarnProviderStatus(
+            id: "darkbloom", name: "Darkbloom", status: "unavailable", canControl: false,
+            settlement: "0% Regents cut · EigenLayer", detail: "Darkbloom module not included in this build"
+        ))
+        #endif
+
+        providers.append(CloakEarnProviderStatus(
+            id: "antseed", name: "Antseed", status: "coming_soon", canControl: false,
+            settlement: "P2P USDC on Base", detail: "Peer-to-peer AI inference marketplace"
+        ))
+
+        return CloakCompanionControlStatus(
+            version: 1, platform: .macos, deviceName: Host.current().localizedName ?? "Cloak Desktop",
+            securityProfile: settings.securityProfile, appsPaused: settings.doorPaused,
+            connectedAppCount: appCount, earn: CloakEarnStatus(providers: providers),
+            updatedAt: iso.string(from: .now)
+        )
+    }
+
+    private func handleControlApps(paused: Bool) -> CloakCompanionControlStatus {
+        AppSettings.standard.doorPaused = paused
+        AppDelegate.current?.door.setPaused(paused)
+        AppDelegate.current?.publishWidgetSnapshot()
+        return buildControlStatus()
+    }
+
+    private func handleControlEarn(_ request: CloakControlEarnRequest) -> Result<CloakCompanionControlStatus, CloakControlRejection> {
+        guard request.provider == "darkbloom" else {
+            return .failure(.init(code: 501, error: "provider_not_enabled", message: "Antseed P2P serving is not enabled in this Cloak Desktop version yet."))
+        }
+        let settings = AppSettings.standard
+        if request.action == "start", !settings.securityProfile.allowsNetworkServing {
+            return .failure(.init(code: 403, error: "security_profile_blocked", message: "Switch Cloak Desktop to All modes before starting idle compute earning."))
+        }
+        #if DARKBLOOM
+        guard let delegate = AppDelegate.current else {
+            return .failure(.init(code: 503, error: "unavailable", message: "Cloak Desktop is unavailable."))
+        }
+        let dm = delegate.darkbloomMode
+        if request.action == "stop" {
+            dm.setServingMode(.off)
+            delegate.publishWidgetSnapshot()
+            return .success(buildControlStatus())
+        }
+        switch dm.state {
+        case .unsupported:
+            return .failure(.init(code: 409, error: "darkbloom_unsupported", message: "Darkbloom requires macOS 27+ on Apple silicon."))
+        case .notSetUp, .noModel, .needsUpdate:
+            return .failure(.init(code: 409, error: "darkbloom_not_ready", message: "Finish Darkbloom setup in Cloak Desktop before starting remotely."))
+        default:
+            dm.setServingMode(.network)
+            delegate.publishWidgetSnapshot()
+            return .success(buildControlStatus())
+        }
+        #else
+        return .failure(.init(code: 501, error: "provider_not_enabled", message: "Darkbloom is not included in this build."))
+        #endif
+    }
+
+    private func handleEmergencySecurityProfile(_ profile: SecurityProfile) -> CloakCompanionControlStatus {
+        guard profile == .localOnly else { return buildControlStatus() }
+        AppSettings.standard.securityProfile = .localOnly
+        #if DARKBLOOM
+        if let dm = AppDelegate.current?.madeDarkbloomMode, dm.isOn { dm.setServingMode(.off) }
+        #endif
+        AppDelegate.current?.publishWidgetSnapshot()
+        return buildControlStatus()
     }
 }
 

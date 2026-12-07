@@ -330,4 +330,53 @@ struct CloakCompanionBridgeTests {
         )
         #expect(denied == nil)
     }
+
+    // MARK: - Companion v3 Remote Control & Idle Earn
+
+    @Test("Bonjour metadata carries cross-platform os key and control/earn capabilities")
+    func bonjourCrossPlatformMetadata() throws {
+        let meta = CloakBonjourMetadata(
+            deviceName: "Sean Workstation",
+            fingerprint: "0123456789abcdef",
+            platform: .linux
+        )
+        let txt = meta.txtRecordDictionary()
+        let parsed = try #require(CloakBonjourMetadata(txtRecord: txt))
+        #expect(parsed.platform == .linux)
+        #expect(parsed.capabilities.contains("control"))
+        #expect(parsed.capabilities.contains("earn"))
+    }
+
+    @Test("Control status redactor allows clean Darkbloom/Antseed status and rejects local path leaks")
+    func controlStatusRedaction() throws {
+        let clean = CloakCompanionControlStatus(
+            platform: .macos,
+            deviceName: "Sean Mac Studio",
+            securityProfile: .privateCloud,
+            appsPaused: false,
+            connectedAppCount: 2,
+            earn: .init(providers: [
+                .init(id: "darkbloom", name: "Darkbloom", status: "serving", canControl: true,
+                      activeModel: "Qwen 3.8 27B", requestsServed: 14, settlement: "0% Regents cut", detail: "Serving"),
+                .init(id: "antseed", name: "Antseed", status: "coming_soon", canControl: false,
+                      settlement: "P2P USDC on Base", detail: "Peer-to-peer inference marketplace"),
+            ]),
+            updatedAt: "2026-12-07T19:00:00Z"
+        )
+        let encoded = try CloakCompanionRedactor.validatedControlStatusData(clean)
+        #expect(!encoded.isEmpty)
+
+        let leaked = CloakCompanionControlStatus(
+            platform: .macos,
+            deviceName: "/Users/sean/MacStudio",
+            securityProfile: .localOnly,
+            appsPaused: true,
+            connectedAppCount: 0,
+            earn: .init(providers: []),
+            updatedAt: "2026-12-07T19:00:00Z"
+        )
+        #expect(throws: CloakCompanionRedactor.RedactionError.forbiddenSecretOrPathDetected) {
+            try CloakCompanionRedactor.validatedControlStatusData(leaked)
+        }
+    }
 }
