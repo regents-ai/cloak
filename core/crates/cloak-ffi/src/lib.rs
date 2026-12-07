@@ -105,6 +105,9 @@ pub fn invoke_json(request_json: &str) -> String {
 }
 
 /// Free any UTF-8 C string returned by `cloak_ffi_*`. Safe to pass NULL.
+///
+/// # Safety
+/// `ptr` must either be null or a pointer previously returned by a `cloak_ffi_*` function and not yet freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cloak_ffi_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
@@ -121,6 +124,9 @@ pub extern "C" fn cloak_ffi_version() -> *mut c_char {
 }
 
 /// Dispatch a stateless JSON request `{"op":"<domain.method>","params":{...}}`.
+///
+/// # Safety
+/// `request_json` must be a valid, NUL-terminated UTF-8 C string (or null, which returns an error JSON).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cloak_ffi_invoke(request_json: *const c_char) -> *mut c_char {
     let out = catch_unwind(AssertUnwindSafe(|| {
@@ -136,6 +142,9 @@ pub unsafe extern "C" fn cloak_ffi_invoke(request_json: *const c_char) -> *mut c
 }
 
 /// Open a stateful engine handle. Returns handle > 0 on success, 0 on error.
+///
+/// # Safety
+/// `kind` and non-null `config_json` must be valid NUL-terminated UTF-8 C strings; non-null `out_error_json` must be writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cloak_ffi_handle_open(
     kind: *const c_char,
@@ -178,6 +187,9 @@ pub unsafe extern "C" fn cloak_ffi_handle_open(
 }
 
 /// Invoke an operation on an open handle.
+///
+/// # Safety
+/// `op` and non-null `params_json` must be valid NUL-terminated UTF-8 C strings.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cloak_ffi_handle_invoke(
     handle: u64,

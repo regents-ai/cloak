@@ -7,7 +7,7 @@ import type { CloudRoute } from "./models";
 import { isTauriRuntime, onEvent, onSignal, rpc } from "./rpc";
 
 export { isTauriRuntime };
-export type TrayScreen = "chat" | "apps" | "cloud" | "general" | "tour" | "updates";
+export type TrayScreen = "chat" | "apps" | "activity" | "library" | "voice" | "cloud" | "general" | "trust-proofs" | "tour" | "updates";
 export const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
 const firstPicked = (v: string | string[] | null) => (typeof v === "string" ? v : Array.isArray(v) ? (v[0] ?? null) : null);
@@ -119,6 +119,7 @@ export const cloakIpc = {
   prepareForUpdate: (): Promise<void> => rpc("prepare_for_update"),
   saveChatMessage: (chat: string, message: ChatMessage): Promise<void> => rpc("save_chat_message", { chat, message }),
   toggleQuickBar: (): Promise<void> => rpc("toggle_quick_bar"),
+  toggleCommandWheel: (): Promise<void> => rpc("toggle_command_wheel"),
   openChatWithDraft: (text: string): Promise<void> => rpc("open_chat_with_draft", { text }),
   openMainWindow: (screen: TrayScreen): Promise<void> => rpc("open_main_window", { screen }),
   openNewChat: (route: T.DoorRoute): Promise<void> => rpc("open_new_chat", { route }),
@@ -191,6 +192,9 @@ export const cloakIpc = {
   getLaunchAtLogin: (): Promise<boolean> => rpc("get_launch_at_login"),
   setLaunchAtLogin: (on: boolean): Promise<boolean> => rpc("set_launch_at_login", { on }),
   onQuickBarHidden: (h: () => void): Promise<UnlistenFn> => onSignal("cloak://quickbar-hidden", h),
+  onCommandWheelOpened: (h: (p: { holdMode: boolean }) => void): Promise<UnlistenFn> => onEvent("cloak://commandwheel-opened", h),
+  onCommandWheelReleased: (h: () => void): Promise<UnlistenFn> => onSignal("cloak://commandwheel-released", h),
+  onCommandWheelHidden: (h: () => void): Promise<UnlistenFn> => onSignal("cloak://commandwheel-hidden", h),
   getTrustProofsSnapshot: (): Promise<T.TrustProofsSnapshotDto> => rpc("get_trust_proofs_snapshot"),
   exportTrustReceiptBundle: (): Promise<T.ExportTrustBundleResultDto | null> => rpc("export_trust_receipt_bundle"),
   verifyTrustReceiptFile: (): Promise<T.VerifyReceiptBundleResultDto | null> => rpc("verify_trust_receipt_file"),

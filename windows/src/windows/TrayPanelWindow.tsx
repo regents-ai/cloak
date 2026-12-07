@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useState, type FormEvent, type ReactNode } f
 import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  Cable, ChevronRight, CircleArrowUp, Cloud, CreditCard, LoaderCircle,
+  Cable, ChevronRight, CircleArrowUp, Cloud, Compass, CreditCard, LoaderCircle,
   Lock, MemoryStick, MessageSquare, Pause, Play, Settings, ShieldAlert, TriangleAlert,
 } from "lucide-react";
 import {
@@ -131,6 +131,7 @@ export function TrayPanelWindow() {
     dismiss().then(() => cloakIpc.openNewChat(profile === "anonCloud" ? "zkapi" : "near")).catch((err) => setProblem(String(err)));
   };
 
+  const openCommandWheel = () => { setProblem(null); dismiss().then(() => cloakIpc.toggleCommandWheel()).catch((err) => setProblem(String(err))); };
   const submitDraft = (e: FormEvent) => {
     e.preventDefault();
     const text = draft.trim();
@@ -157,15 +158,22 @@ export function TrayPanelWindow() {
           <h1 className="text-[13.5px] font-semibold tracking-tight">Cloak</h1>
           {status && <StatusPill tone={status.tone}>{status.title}</StatusPill>}
         </div>
-        {state?.doorPaused ? (
-          <button type="button" onClick={() => setPaused(false)} className="cloak-btn-primary inline-flex shrink-0 items-center gap-1.5">
-            <Play aria-hidden="true" className="h-3 w-3" />Resume apps
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button type="button" onClick={openCommandWheel} aria-label="Command Wheel"
+            title="Open Cloak Command Wheel (Alt+Shift+Space)"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] border border-hairline bg-card text-sec cursor-pointer transition-colors duration-150 hover:bg-hover hover:text-ink">
+            <Compass aria-hidden="true" className="h-3.5 w-3.5" />
           </button>
-        ) : (apps.length > 0 || activity.length > 0) && (
-          <button type="button" onClick={() => setPaused(true)} className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1.5">
-            <Pause aria-hidden="true" className="h-3 w-3" />Pause apps
-          </button>
-        )}
+          {state?.doorPaused ? (
+            <button type="button" onClick={() => setPaused(false)} className="cloak-btn-primary inline-flex shrink-0 items-center gap-1.5">
+              <Play aria-hidden="true" className="h-3 w-3" />Resume apps
+            </button>
+          ) : (apps.length > 0 || activity.length > 0) && (
+            <button type="button" onClick={() => setPaused(true)} className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1.5">
+              <Pause aria-hidden="true" className="h-3 w-3" />Pause apps
+            </button>
+          )}
+        </div>
       </header>
 
       <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-3 py-3">
@@ -265,7 +273,7 @@ export function TrayPanelWindow() {
             <Tile icon={<MessageSquare className="h-4 w-4" />} title="Open Chat" onClick={() => openMain("chat")} />
             <Tile icon={<Cable className="h-4 w-4" />} title="Connected Apps" onClick={() => openMain("apps")} />
             <Tile icon={<Settings className="h-4 w-4" />} title="Settings" wide={!cloudAllowed} onClick={() => openMain("general")} />
-            {cloudAllowed && <Tile icon={<CreditCard className="h-4 w-4" />} title="Funds" onClick={() => openMain("cloud")} />}
+            {cloudAllowed && <Tile icon={<CreditCard className="h-4 w-4" />} title="Cloud & Funds" onClick={() => openMain("cloud")} />}
           </div>
           {state && cloudAllowed && (
             <button type="button" onClick={() => openCloudChat(state.securityProfile)}

@@ -119,10 +119,8 @@ struct PersistedCredentials {
 
 impl Drop for PersistedCredentials {
     fn drop(&mut self) {
-        for slot in [&mut self.near_api_key, &mut self.venice_api_key, &mut self.surplus_api_key] {
-            if let Some(k) = slot {
-                k.zeroize();
-            }
+        for k in [&mut self.near_api_key, &mut self.venice_api_key, &mut self.surplus_api_key].into_iter().flatten() {
+            k.zeroize();
         }
     }
 }

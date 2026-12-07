@@ -244,7 +244,8 @@ mod tests {
     #[test]
     fn single_knob_divergence_detects_custom_with_highlight() {
         let baseline = FirewallSettingsSnapshot::fresh_defaults();
-        let mutations: [(&str, fn(&mut FirewallSettingsSnapshot)); 12] = [
+        type Mutation = (&'static str, fn(&mut FirewallSettingsSnapshot));
+        let mutations: [Mutation; 12] = [
             ("blockSecrets=false", |s| s.block_secrets = false),
             ("tripwireHUD=false", |s| s.tripwire_hud = false),
             ("maskEntities=false", |s| s.mask_entities = false),

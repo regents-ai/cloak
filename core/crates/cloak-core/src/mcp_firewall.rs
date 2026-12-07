@@ -498,7 +498,7 @@ mod tests {
         }
 
         // Soft-hyphen (\u{00AD}) smuggled secret in response must also be detected and scrubbed.
-        let smuggled = format!("AKIA\u{00AD}IOSFODNN7EXAMPLE");
+        let smuggled = "AKIA\u{00AD}IOSFODNN7EXAMPLE";
         let sresp = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":8,"result":{"text":smuggled}})).unwrap();
         match mask.inspect_server_message(&sresp) {
             MCPFirewallDecision::Forward { payload, audit } => {

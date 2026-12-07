@@ -89,12 +89,17 @@ pub use firewall::{
     FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallSettingsSnapshot,
 };
 pub use hyperv_guest::{
-    AF_HYPERV, ALLOWLISTED_VSOCK_PORTS, GUEST_MEMORY_MIB, HV_GUID_VSOCK_SUFFIX, HV_PROTOCOL_RAW,
-    HyperVError, HyperVGuestConfig, HyperVGuestSupervisor, HyperVPreflightReport, SockAddrHv,
-    StartupCheck, VSOCK_PORT_DOOR, VSOCK_PORT_PAY, VSOCK_PORT_RELAY, VSOCK_PORT_RUNNER,
-    VSOCK_PORT_SENDER, VSOCK_PORT_TOR, VmState, VmStatus, WinGuid, build_hcs_compute_system_json,
-    check_hyperv_preflight, validate_socks5_greeting, vsock_port_to_hv_guid,
+    AF_HYPERV, ALLOWLISTED_VSOCK_PORTS, FIRECRACKER_IDLE_RECLAIM_MIB, GUEST_MEMORY_MAX_MIB,
+    GUEST_MEMORY_MIB, GUEST_MEMORY_MIN_MIB, HV_GUID_VSOCK_SUFFIX, HV_PROTOCOL_RAW, HyperVError,
+    HyperVGuestConfig, HyperVGuestSupervisor, HyperVPreflightReport, SockAddrHv, StartupCheck,
+    VSOCK_PORT_DOOR, VSOCK_PORT_PAY, VSOCK_PORT_RELAY, VSOCK_PORT_RUNNER, VSOCK_PORT_SENDER,
+    VSOCK_PORT_TOR, VmState, VmStatus, WinGuid, build_firecracker_balloon_patch_json,
+    build_firecracker_balloon_put_json, build_hcs_compute_system_json,
+    build_hcs_memory_modify_json, check_hyperv_preflight, validate_socks5_greeting,
+    vsock_port_to_hv_guid,
 };
+#[cfg(unix)]
+pub use hyperv_guest::send_firecracker_balloon_patch;
 pub use linux_sandbox::{
     LandlockEnforcement, LinuxSandboxCapabilities, LinuxSandboxError, LinuxSandboxPolicy,
     STANDARD_READ_ONLY_SYSTEM_PATHS, SandboxNetworkPolicy, apply_landlock_to_current_process,
@@ -108,7 +113,8 @@ pub use memory_governor::{
     AcquireHeavyPlan, AuxiliaryRuntimeKind, DEFAULT_AUXILIARY_IDLE_TIMEOUT,
     DEFAULT_HEAVY_IDLE_TIMEOUT, DEFAULT_SIDECAR_PROVER_IDLE_TIMEOUT,
     DEFAULT_WEBVIEW_HIBERNATE_DELAY, HeavyModelKind, MemoryGovernor, MemoryGovernorSnapshot,
-    MemoryPressureLevel,
+    MemoryPressureLevel, classify_linux_cgroup_events, classify_linux_meminfo, classify_linux_psi,
+    max_memory_pressure, probe_linux_memory_pressure,
 };
 pub use models::{
     AdapterSpec, AdapterStatus, CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL, GpuBackend,

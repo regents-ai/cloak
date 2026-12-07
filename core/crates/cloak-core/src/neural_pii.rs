@@ -263,7 +263,7 @@ impl NeuralPiiManager {
         if g.redactor.is_none() || g.status == NeuralPiiStatus::Downloading {
             return false;
         }
-        if !g.last_used.map_or(true, |t| t.elapsed() >= max_idle) {
+        if g.last_used.is_some_and(|t| t.elapsed() < max_idle) {
             return false;
         }
         g.clear(self.disk_idle_status());

@@ -417,16 +417,12 @@ impl RedactionMap {
         let mut cleaned = Vec::new();
         for raw in private_terms {
             let trimmed = raw.trim();
-            if trimmed.chars().count() >= 2
-                && canonical_by_lower
-                    .entry(trimmed.to_lowercase())
-                    .or_insert_with(|| {
-                        cleaned.push(trimmed.to_string());
-                        trimmed.to_string()
-                    })
-                    .len()
-                    > 0
-            {}
+            if trimmed.chars().count() >= 2 {
+                canonical_by_lower.entry(trimmed.to_lowercase()).or_insert_with(|| {
+                    cleaned.push(trimmed.to_string());
+                    trimmed.to_string()
+                });
+            }
         }
         cleaned.sort_by_key(|b| std::cmp::Reverse(b.len()));
         let Some(combined) = build_combined_terms_regex(&cleaned, true) else {
@@ -791,7 +787,8 @@ enum RuleFilter {
     BearerPlaceholderCheck,
 }
 
-const SECRET_RULE_SPECS: &[(&str, &str, fn(&str) -> bool, RuleFilter)] = &[
+type SecretRuleSpec = (&'static str, &'static str, fn(&str) -> bool, RuleFilter);
+const SECRET_RULE_SPECS: &[SecretRuleSpec] = &[
     ("Private Key (PEM)", r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----", |s| s.contains("PRIVATE KEY"), RuleFilter::None),
     ("AWS Access Key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", |s| s.contains("AKIA") || s.contains("ASIA"), RuleFilter::None),
     ("Anthropic API Key", r"\bsk-ant-[A-Za-z0-9_-]{20,}\b", |s| s.contains("sk-ant-"), RuleFilter::None),
@@ -1314,8 +1311,8 @@ fn next_byte_matches(s: &str, end: usize, pred: fn(u8) -> bool) -> bool {
 
 fn term_word_boundaries_ok(text: &str, start: usize, end: usize, matched: &str) -> bool {
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    !(matched.chars().next().is_some_and(is_word) && prev_byte_matches(text, start, is_ascii_word_byte))
-        && !(matched.chars().last().is_some_and(is_word) && next_byte_matches(text, end, is_ascii_word_byte))
+    !(matched.chars().next().is_some_and(is_word) && prev_byte_matches(text, start, is_ascii_word_byte)
+        || matched.chars().last().is_some_and(is_word) && next_byte_matches(text, end, is_ascii_word_byte))
 }
 
 fn build_combined_terms_regex(terms: &[String], case_insensitive: bool) -> Option<Regex> {

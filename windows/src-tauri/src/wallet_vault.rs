@@ -152,7 +152,7 @@ impl ShieldedWalletVault {
         }
     }
 
-    fn profile_hash_hex(&self) -> String { hex::encode(Sha256::digest(&self.entropy_bytes())) }
+    fn profile_hash_hex(&self) -> String { hex::encode(Sha256::digest(self.entropy_bytes())) }
     fn entropy_bytes(&self) -> Vec<u8> {
         let key = canonical_profile_key(&self.data_dir);
         let mut out = Vec::with_capacity(ENTROPY_DOMAIN.len() + key.len());

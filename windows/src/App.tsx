@@ -16,6 +16,8 @@ import { platformLabel } from "./lib/platform";
 import { CloakTileLogo } from "./components/BrandMark";
 import type { AppsViewTab } from "./views/AppsFirewallView";
 import type { ChatOpenRequest } from "./views/ChatView";
+import type { LibraryTab } from "./views/LibraryView";
+import type { CommandWheelActionId } from "./lib/commandWheel";
 import { useChatHistory } from "./lib/chatHistory";
 import { ClipboardGuardToast } from "./components/ClipboardGuardToast";
 import { chatBlockedReason, shortcutFor, type ShortcutRoute } from "./lib/shortcuts";
@@ -31,6 +33,7 @@ const QuickBarWindow = lazy(() => import("./windows/QuickBarWindow").then((m) =>
 const TrayPanelWindow = lazy(() => import("./windows/TrayPanelWindow").then((m) => ({ default: m.TrayPanelWindow })));
 const TripwireHudWindow = lazy(() => import("./windows/TripwireHudWindow").then((m) => ({ default: m.TripwireHudWindow })));
 const PermissionPromptHudWindow = lazy(() => import("./windows/PermissionPromptHudWindow").then((m) => ({ default: m.PermissionPromptHudWindow })));
+const CommandWheelWindow = lazy(() => import("./windows/CommandWheelWindow").then((m) => ({ default: m.CommandWheelWindow })));
 const WelcomeTour = lazy(() => import("./components/WelcomeTour").then((m) => ({ default: m.WelcomeTour })));
 const LibraryView = lazy(() => import("./views/LibraryView"));
 const WindowsWorkspaceTools = lazy(() => import("./views/WindowsWorkspaceTools"));
@@ -81,6 +84,7 @@ export function App() {
     : windowKind === "quickbar" ? <QuickBarWindow />
     : windowKind === "tripwire" ? <TripwireHudWindow />
     : windowKind === "permission" ? <PermissionPromptHudWindow />
+    : windowKind === "commandwheel" ? <CommandWheelWindow />
     : <MainShell />;
   return <AppErrorBoundary><Suspense fallback={null}>{content}</Suspense></AppErrorBoundary>;
 }
@@ -103,11 +107,14 @@ function MainShell() {
   const [browserQuickBarOpen, setBrowserQuickBarOpen] = useState(false);
   const [browserTripwireOpen, setBrowserTripwireOpen] = useState(false);
   const [browserPermissionOpen, setBrowserPermissionOpen] = useState(false);
+  const [browserCommandWheelOpen, setBrowserCommandWheelOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
   const [bugReportOpen, setBugReportOpen] = useState(false);
   const [checkUpdates, setCheckUpdates] = useState(false);
+  const [trustProofsRequestSeq, setTrustProofsRequestSeq] = useState(0);
   const [chatRequest, setChatRequest] = useState<ChatOpenRequest | null>(null);
   const [appsTabRequest, setAppsTabRequest] = useState<{ tab: AppsViewTab; seq: number } | null>(null);
+  const [libraryTabRequest, setLibraryTabRequest] = useState<{ tab: LibraryTab; seq: number } | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -191,6 +198,10 @@ function MainShell() {
     void cloakIpc.onOpenScreen((screen) => {
       if (screen === "tour") setTourOpen(true);
       else if (screen === "updates") { setSection("general"); setCheckUpdates(true); }
+      else if (screen === "trust-proofs") { setSection("general"); setTrustProofsRequestSeq((n) => n + 1); }
+      else if (screen === "activity") { setSection("apps"); setAppsTabRequest((p) => ({ tab: "activity", seq: (p?.seq ?? 0) + 1 })); }
+      else if (screen === "voice") { setSection("library"); setLibraryTabRequest((p) => ({ tab: "voice", seq: (p?.seq ?? 0) + 1 })); }
+      else if (screen === "library") { setSection("library"); setLibraryTabRequest((p) => ({ tab: "library", seq: (p?.seq ?? 0) + 1 })); }
       else setSection(screen);
     }).then(keep);
     void cloakIpc.onChatNew((route) => { setChatRequest({ kind: "new", route }); setSection("chat"); }).then(keep);
@@ -304,7 +315,50 @@ function MainShell() {
     return run;
   };
 
+  const handleBrowserWheelAction = async (actionId: CommandWheelActionId) => {
+    const profile = state?.securityProfile ?? "privateCloud";
+    const paused = state?.doorPaused ?? false;
+    switch (actionId) {
+      case "quickBar": await handleOpenQuickBar(); break;
+      case "newLocalChat": openChat("local"); break;
+      case "newCloudChat":
+        if (profile === "localOnly") { setSection("general"); announce("Cloud Chat is disabled in Local only"); }
+        else openChat(profile === "anonCloud" ? "zkapi" : "near");
+        break;
+      case "voiceNote": setSection("library"); setLibraryTabRequest((p) => ({ tab: "voice", seq: (p?.seq ?? 0) + 1 })); break;
+      case "profileLocalOnly": await handleSelectProfile("localOnly"); break;
+      case "profileAnonOnly": await handleSelectProfile("anonCloud"); break;
+      case "profileAllModes": await handleSelectProfile("privateCloud"); break;
+      case "togglePauseApps": await runState(() => cloakIpc.setDoorPaused(!paused), !paused ? "Connected apps paused" : "Connected apps resumed"); break;
+      case "scrubClipboard":
+        try {
+          const r = await cloakIpc.scrubClipboardSecrets();
+          announce(r.scrubbedCount > 0 ? `Scrubbed ${r.scrubbedCount} secret${r.scrubbedCount === 1 ? "" : "s"} from clipboard.` : "Clipboard clean — no secrets detected.");
+        } catch (err) { announce(String(err)); }
+        break;
+      case "testSecretBlock":
+        try {
+          await parityIpc.runSecretFirewallDemo();
+          setSection("apps"); setAppsTabRequest((p) => ({ tab: "activity", seq: (p?.seq ?? 0) + 1 }));
+          announce("Test secret blocked locally.");
+        } catch (err) { announce(String(err)); }
+        break;
+      case "liveActivity": setSection("apps"); setAppsTabRequest((p) => ({ tab: "activity", seq: (p?.seq ?? 0) + 1 })); break;
+      case "trustProofs": setSection("general"); setTrustProofsRequestSeq((n) => n + 1); break;
+      case "connectedApps": setSection("apps"); setAppsTabRequest((p) => ({ tab: "apps", seq: (p?.seq ?? 0) + 1 })); break;
+      case "cloudAndFunds": setSection("cloud"); break;
+      case "library": setSection("library"); setLibraryTabRequest((p) => ({ tab: "library", seq: (p?.seq ?? 0) + 1 })); break;
+      case "settings": setSection("general"); break;
+    }
+  };
+
   const onShortcut = useEffectEvent((e: KeyboardEvent) => {
+    if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === "Space") {
+      e.preventDefault();
+      if (isTauriRuntime()) void cloakIpc.toggleCommandWheel();
+      else setBrowserCommandWheelOpen((v) => !v);
+      return;
+    }
     const shortcut = shortcutFor(e);
     if (!shortcut || !state || document.querySelector("dialog[open]")) return;
     if (shortcut.kind === "newChat" && shortcut.route === null && section === "chat") return;
@@ -422,6 +476,7 @@ function MainShell() {
               onAnnounce={announce}
               checkUpdates={checkUpdates}
               onUpdatesChecked={() => setCheckUpdates(false)}
+              trustProofsRequestSeq={trustProofsRequestSeq}
               shieldedDev={shieldedDev}
               onToggleShieldedDev={handleToggleShieldedWalletDev}
             />
@@ -448,6 +503,7 @@ function MainShell() {
               folders={ragFolders}
               refresh={refreshRagFolders}
               localModel={state.defaultModel}
+              requestedTab={libraryTabRequest}
               onOpenInChat={(text) => { setChatRequest({ kind: "compose", text }); setSection("chat"); }}
               onAnnounce={announce}
             />
@@ -571,6 +627,17 @@ function MainShell() {
             onAnnounce={announce}
           />
         </Suspense>
+      )}
+
+      {browserCommandWheelOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/20"
+          onMouseDown={(e) => { if (e.target === e.currentTarget) setBrowserCommandWheelOpen(false); }}>
+          <div className="h-[464px] w-[464px] max-w-full">
+            <Suspense fallback={null}>
+              <CommandWheelWindow onCloseBrowserPreview={() => setBrowserCommandWheelOpen(false)} onBrowserAction={handleBrowserWheelAction} />
+            </Suspense>
+          </div>
+        </div>
       )}
     </div>
   );

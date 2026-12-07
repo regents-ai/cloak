@@ -26,6 +26,63 @@ pub const ALLOWLISTED_VSOCK_PORTS: [u32; 6] = [
 pub const GUEST_MEMORY_MIB: u64 = 512;
 pub const GUEST_MEMORY_MIN_MIB: u64 = 256;
 pub const GUEST_MEMORY_MAX_MIB: u64 = 1024;
+/// Balloon inflation MiB when idle on Linux Firecracker (`512 -> 256 MiB`, matching macOS `Guest.reclaimIdleMemory`).
+pub const FIRECRACKER_IDLE_RECLAIM_MIB: u64 = GUEST_MEMORY_MIB - GUEST_MEMORY_MIN_MIB;
+
+/// HCS v2 `ModifySettingRequest` payload for resizing Windows Hyper-V dynamic memory.
+pub fn build_hcs_memory_modify_json(target_mib: u64) -> Value {
+    let clamped = target_mib.clamp(GUEST_MEMORY_MIN_MIB, GUEST_MEMORY_MAX_MIB);
+    json!({
+        "ResourcePath": "VirtualMachine/ComputeTopology/Memory/SizeInMB",
+        "RequestType": "Update",
+        "Settings": clamped
+    })
+}
+
+/// Firecracker `PUT /balloon` device config attached at boot (virtio-balloon with OOM deflate + free page hinting).
+pub fn build_firecracker_balloon_put_json() -> Value {
+    json!({
+        "amount_mib": 0,
+        "deflate_on_oom": true,
+        "stats_polling_interval_s": 5,
+        "free_page_hinting": true
+    })
+}
+
+/// Firecracker `PATCH /balloon` payload to reclaim idle memory (`256 MiB`) or restore full guest RAM (`0 MiB`).
+pub fn build_firecracker_balloon_patch_json(reclaim_mib: u64) -> Value {
+    json!({
+        "amount_mib": reclaim_mib.min(FIRECRACKER_IDLE_RECLAIM_MIB)
+    })
+}
+
+/// Sends a Firecracker `PATCH /balloon` request over `api_socket` to reclaim idle guest pages or deflate back to full RAM.
+#[cfg(unix)]
+pub fn send_firecracker_balloon_patch(api_socket: &Path, reclaim_mib: u64) -> Result<(), HyperVError> {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    let body = build_firecracker_balloon_patch_json(reclaim_mib).to_string();
+    let req = format!(
+        "PATCH /balloon HTTP/1.1\r\nHost: localhost\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let mut stream = UnixStream::connect(api_socket)
+        .map_err(|e| HyperVError::Hcs(format!("connect Firecracker balloon socket {}: {e}", api_socket.display())))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    stream.write_all(req.as_bytes()).map_err(|e| HyperVError::Hcs(format!("write Firecracker balloon PATCH: {e}")))?;
+    let mut resp = String::new();
+    let _ = stream.read_to_string(&mut resp);
+    let status_line = resp.lines().next().unwrap_or("");
+    if status_line.contains(" 200 ") || status_line.contains(" 204 ") {
+        Ok(())
+    } else {
+        Err(HyperVError::Hcs(format!("Firecracker balloon PATCH refused: {status_line}")))
+    }
+}
 
 pub const AF_HYPERV: i32 = 34;
 pub const HV_PROTOCOL_RAW: i32 = 1;
@@ -345,6 +402,33 @@ impl HyperVGuestSupervisor {
         build_hcs_compute_system_json(&HyperVGuestConfig::for_data_dir(&self.data_dir))
     }
 
+    /// Reclaims idle Sealed VM RAM down to `GUEST_MEMORY_MIN_MIB` (`256 MiB`, matching macOS `Guest.reclaimIdleMemory`).
+    pub fn reclaim_idle_memory(&self) -> Result<u64, HyperVError> {
+        self.set_dynamic_memory_mib(GUEST_MEMORY_MIN_MIB)
+    }
+
+    /// Restores full Sealed VM startup RAM (`GUEST_MEMORY_MIB` = `512 MiB`, matching macOS `Guest.restoreFullMemory`).
+    pub fn restore_full_memory(&self) -> Result<u64, HyperVError> {
+        self.set_dynamic_memory_mib(GUEST_MEMORY_MIB)
+    }
+
+    fn set_dynamic_memory_mib(&self, target_mib: u64) -> Result<u64, HyperVError> {
+        let clamped = target_mib.clamp(GUEST_MEMORY_MIN_MIB, GUEST_MEMORY_MAX_MIB);
+        let guard = self.lock_inner();
+        #[cfg(windows)]
+        {
+            if let Some(vm) = guard.hcs_handle.as_ref() {
+                return vm.modify_memory_mib(clamped);
+            }
+            Err(HyperVError::NotRunning)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (&guard, clamped);
+            Err(HyperVError::NotRunning)
+        }
+    }
+
     pub fn status(&self) -> VmStatus {
         let mut guard = self.lock_inner();
         self.refresh_and_describe(&mut guard)
@@ -548,6 +632,7 @@ pub mod windows_hcs {
     type HcsCloseOperationFn = unsafe extern "system" fn(HcsOperation);
     type HcsCreateComputeSystemFn = unsafe extern "system" fn(*const u16, *const u16, HcsOperation, *const c_void, *mut HcsSystem) -> i32;
     type HcsStartComputeSystemFn = unsafe extern "system" fn(HcsSystem, HcsOperation, *const u16) -> i32;
+    type HcsModifyComputeSystemFn = unsafe extern "system" fn(HcsSystem, HcsOperation, *const u16, *const c_void) -> i32;
     type HcsTerminateComputeSystemFn = unsafe extern "system" fn(HcsSystem, HcsOperation, *const u16) -> i32;
     type HcsCloseComputeSystemFn = unsafe extern "system" fn(HcsSystem);
     type HcsWaitForOperationResultFn = unsafe extern "system" fn(HcsOperation, u32, *mut *mut u16) -> i32;
@@ -611,6 +696,7 @@ pub mod windows_hcs {
         close_system: HcsCloseComputeSystemFn,
         wait_op: HcsWaitForOperationResultFn,
         properties: HcsStartComputeSystemFn,
+        modify: Option<HcsModifyComputeSystemFn>,
         wait_exit: Option<HcsWaitForComputeSystemExitFn>,
     }
     unsafe impl Send for ActiveHcsVm {}
@@ -654,6 +740,14 @@ pub mod windows_hcs {
             }
         }
 
+        pub(super) fn modify_memory_mib(&self, target_mib: u64) -> Result<u64, HyperVError> {
+            let clamped = target_mib.clamp(super::GUEST_MEMORY_MIN_MIB, super::GUEST_MEMORY_MAX_MIB);
+            let Some(modify) = self.modify else { return Ok(clamped); };
+            let doc = to_wide_null(&super::build_hcs_memory_modify_json(clamped).to_string());
+            self.operation("modify VM memory", 5_000, |op| unsafe { modify(self.system, op, doc.as_ptr(), ptr::null()) })?;
+            Ok(clamped)
+        }
+
         pub(super) fn stop(&self) -> Result<(), HyperVError> {
             match self.operation("terminate VM", 15_000, |op| unsafe { (self.terminate)(self.system, op, ptr::null()) }) {
                 Ok(_) => {}
@@ -691,6 +785,7 @@ pub mod windows_hcs {
                 close_system: library.require(c"HcsCloseComputeSystem")?,
                 wait_op: library.require(c"HcsWaitForOperationResult")?,
                 properties: library.require(c"HcsGetComputeSystemProperties")?,
+                modify: load_symbol(library.0, c"HcsModifyComputeSystem"),
                 wait_exit: load_symbol(library.0, c"HcsWaitForComputeSystemExit"),
                 library,
             }
@@ -855,5 +950,40 @@ mod tests {
         assert_eq!((sup.status().vm_id, sup.status().stop_reason, sup.stop().stop_reason), (None, Some(Reason::PartChanged), Some(Reason::PartChanged)));
         assert!(sup.start(|_| Ok(())).is_err());
         assert_eq!(sup.status().stop_reason, None);
+    }
+
+    #[test]
+    fn guest_balloon_and_hcs_memory_modify_builders_clamp_and_match_mac_budget() {
+        let low = build_hcs_memory_modify_json(64);
+        assert_eq!(low["Settings"], json!(GUEST_MEMORY_MIN_MIB));
+        assert_eq!(low["ResourcePath"], json!("VirtualMachine/ComputeTopology/Memory/SizeInMB"));
+        let high = build_hcs_memory_modify_json(4096);
+        assert_eq!(high["Settings"], json!(GUEST_MEMORY_MAX_MIB));
+
+        let fc_put = build_firecracker_balloon_put_json();
+        assert_eq!((&fc_put["amount_mib"], &fc_put["deflate_on_oom"], &fc_put["free_page_hinting"]), (&json!(0), &json!(true), &json!(true)));
+        assert_eq!(build_firecracker_balloon_patch_json(256)["amount_mib"], json!(256));
+        assert_eq!(build_firecracker_balloon_patch_json(999)["amount_mib"], json!(FIRECRACKER_IDLE_RECLAIM_MIB));
+        assert_eq!(build_firecracker_balloon_patch_json(0)["amount_mib"], json!(0));
+
+        #[cfg(unix)]
+        {
+            use std::io::{Read, Write};
+            use std::os::unix::net::UnixListener;
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join("firecracker.sock");
+            let listener = UnixListener::bind(&sock).unwrap();
+            let handle = std::thread::spawn(move || {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 512];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let _ = s.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+                req
+            });
+            send_firecracker_balloon_patch(&sock, FIRECRACKER_IDLE_RECLAIM_MIB).unwrap();
+            let req = handle.join().unwrap();
+            assert!(req.starts_with("PATCH /balloon HTTP/1.1\r\n") && req.contains("\"amount_mib\":256"));
+        }
     }
 }

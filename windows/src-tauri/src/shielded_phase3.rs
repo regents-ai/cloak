@@ -406,6 +406,7 @@ fn check_oracle_freshness(oracle: &ChainlinkOracleReferenceDto, now_unix: i64, r
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_expiry_hash_replay(
     now_unix: i64, expires_at_unix: i64, expired_msg: &str, expected_hash: &str, provided_hash: &str,
     consumed: &HashSet<String>, replay_msg: &str, reasons: &mut Vec<Phase3RejectionItemDto>,

@@ -109,7 +109,36 @@ fn main() {
     pins.push(']');
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
     std::fs::write(out.join("pins.rs"), pins).expect("write the pins");
-    tauri_build::build();
+    if target_os == "windows"
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        // Embed Common Controls v6 in all MSVC link targets (including `--lib` unit test
+        // harnesses, which `tauri-winres` skips) to prevent `STATUS_ENTRYPOINT_NOT_FOUND`
+        // (`0xc0000139`) on `comctl32.dll` (`TaskDialogIndirect`) while avoiding duplicate
+        // `RT_MANIFEST` resources on app binaries.
+        let manifest_path = out.join("windows-app-manifest.xml");
+        std::fs::write(
+            &manifest_path,
+            concat!(
+                "<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\n",
+                "  <dependency><dependentAssembly><assemblyIdentity\n",
+                "    type=\"win32\" name=\"Microsoft.Windows.Common-Controls\" version=\"6.0.0.0\"\n",
+                "    processorArchitecture=\"*\" publicKeyToken=\"6595b64144ccf1df\" language=\"*\"/>\n",
+                "  </dependentAssembly></dependency>\n",
+                "</assembly>\n",
+            ),
+        )
+        .expect("write Windows Common Controls v6 manifest");
+        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest_path.display());
+        tauri_build::try_build(
+            tauri_build::Attributes::new()
+                .windows_attributes(tauri_build::WindowsAttributes::new_without_app_manifest()),
+        )
+        .expect("failed to run tauri-build");
+    } else {
+        tauri_build::build();
+    }
 }
 
 /// Every file under `dir`, in name order.

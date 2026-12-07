@@ -44,7 +44,6 @@ uuid.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-cpio = "0.4"
 landlock = "0.4"
 libc = "0.2"
 socket2 = "0.6"

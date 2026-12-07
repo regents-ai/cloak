@@ -115,6 +115,7 @@ const STATIC_RESPONSES: Record<string, unknown> = {
   } satisfies T.SecretFirewallDemoResult,
   generate_diagnostic_report: { generatedAt: new Date().toISOString(), hasCrash: false, text: "Regents Cloak v0.8.0 preview diagnostic report (0 secrets)." } satisfies T.DiagnosticReportDto,
   read_license_notices: "See Credits dialog in the desktop app.",
+  scrub_clipboard_secrets: { scrubbedCount: 1 },
 };
 
 export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): TRes {
