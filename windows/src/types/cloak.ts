@@ -2048,6 +2048,7 @@ export type ContextPermissionScope =
   | "read_ai_profile"
   | "read_memory"
   | "read_projects"
+  | "write_drafts"
   | "read_financial_info"
   | "external_publication";
 
@@ -2063,6 +2064,9 @@ export interface PermissionGrant {
   expiresAt: string | null;
   remainingUses: number | null;
   allowedProfileCategories: AiProfileCategory[];
+  allowedOutputFolder?: string | null;
+  inferenceBudgetMicroUsd?: number | null;
+  inferenceSpentMicroUsd?: number;
 }
 
 export interface PermissionAuditEntry {

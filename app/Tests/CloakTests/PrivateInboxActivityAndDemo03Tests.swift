@@ -1,5 +1,7 @@
 import CloakChat
 import CloakDoor
+import CommonCrypto
+import CryptoKit
 import Foundation
 import Testing
 
@@ -123,6 +125,95 @@ struct PrivateInboxActivityAndDemo03Tests {
         #expect(opened.version == 2)
         #expect(opened.intelligence?.inboxItems?.count == allItems.count)
         #expect(opened.intelligence?.inboxItems?.contains(where: { $0.id == note.id }) == true)
+    }
+
+    @Test("LibraryArchive v2 decodes cross-platform ISO-8601 timestamps from Windows/Linux exports")
+    func libraryArchiveV2DecodesCrossPlatformISO8601Dates() throws {
+        // Seal a v2 archive whose JSON plaintext uses ISO-8601 date strings (matching cross-platform exports)
+        // and verify macOS `LibraryArchive.open` decodes it cleanly alongside Apple reference-date floats.
+        let isoJson = """
+        {
+          "files": [],
+          "intelligence": {
+            "profile": {
+              "version": 1,
+              "updatedAt": "2026-12-06T18:00:00Z",
+              "items": [
+                {
+                  "id": "11111111-2222-4333-8444-555555555555",
+                  "category": "how_i_work",
+                  "text": "Cross-platform backup verified.",
+                  "isEnabled": true,
+                  "reviewState": "approved",
+                  "provenance": { "kind": "manual", "flags": [] },
+                  "createdAt": "2026-12-06T18:00:00.123Z",
+                  "updatedAt": "2026-12-06T18:00:00Z"
+                }
+              ]
+            },
+            "userMemory": "Cross-platform owner",
+            "notesMemory": "- Works across Mac, Windows, and Linux",
+            "projects": [],
+            "recipes": [{ "title": "Renewals", "phrases": ["renew"] }],
+            "inboxItems": [
+              {
+                "id": "44444444-2222-4333-8444-555555555555",
+                "createdAt": "2026-12-06T18:00:00Z",
+                "updatedAt": "2026-12-06T18:00:00Z",
+                "title": "Windows note",
+                "body": "Exported with ISO-8601 dates.",
+                "source": "note",
+                "sourceName": null,
+                "detailBadge": null,
+                "status": "inbox",
+                "promotedTo": []
+              }
+            ],
+            "exportedAt": "2026-12-06T18:00:00Z"
+          }
+        }
+        """
+        let pass = Array("correct horse battery staple".utf8)
+        let salt = Data(repeating: 0x2A, count: 16)
+        var derived = [UInt8](repeating: 0, count: 32)
+        let status = pass.withUnsafeBytes { p in
+            salt.withUnsafeBytes { s in
+                CCKeyDerivationPBKDF(
+                    CCPBKDFAlgorithm(kCCPBKDF2),
+                    p.bindMemory(to: Int8.self).baseAddress,
+                    p.count,
+                    s.bindMemory(to: UInt8.self).baseAddress,
+                    salt.count,
+                    CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
+                    600_000,
+                    &derived,
+                    32
+                )
+            }
+        }
+        #expect(status == kCCSuccess)
+        let key = SymmetricKey(data: derived)
+        let box = try AES.GCM.seal(
+            Data(isoJson.utf8),
+            using: key,
+            authenticating: Data("sh.regents.cloak.library/2".utf8)
+        )
+        let envelope: [String: Any] = [
+            "format": "sh.regents.cloak.library",
+            "version": 2,
+            "salt": salt.base64EncodedString(),
+            "nonce": Data(box.nonce).base64EncodedString(),
+            "ciphertext": (box.ciphertext + box.tag).base64EncodedString(),
+        ]
+        let sealed = try JSONSerialization.data(withJSONObject: envelope)
+
+        let opened = try LibraryArchive.open(sealed, password: "correct horse battery staple", into: nil)
+        #expect(opened.version == 2)
+        #expect(opened.intelligence?.profile.items.count == 1)
+        #expect(opened.intelligence?.profile.items.first?.text == "Cross-platform backup verified.")
+        #expect(opened.intelligence?.inboxItems?.count == 1)
+        #expect(opened.intelligence?.inboxItems?.first?.body == "Exported with ISO-8601 dates.")
+        #expect(opened.intelligence?.recipes.count == 1)
     }
 
     @Test("SecretFirewallDemo (Demo 03) blocks synthetic Stripe & AWS credentials before dispatch and reversibly masks/restores PII locally")

@@ -1779,6 +1779,8 @@ pub async fn grant_context_permission(
     scope: ContextPermissionScope,
     duration: PermissionDuration,
     allowed_profile_categories: Option<Vec<AiProfileCategory>>,
+    allowed_output_folder: Option<String>,
+    inference_budget_micro_usd: Option<u64>,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<PermissionGrant, AppError> {
     let app_name = runtime
@@ -1794,12 +1796,14 @@ pub async fn grant_context_permission(
         .lock()
         .map_err(|_| AppError::StateLock)?;
     center
-        .grant(
+        .grant_with_options(
             app_id,
             app_name,
             scope,
             duration,
             allowed_profile_categories.unwrap_or_default(),
+            allowed_output_folder,
+            inference_budget_micro_usd,
             Utc::now(),
         )
         .map_err(AppError::SecurityProfileBlocked)

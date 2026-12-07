@@ -257,6 +257,24 @@ public enum LibraryArchive {
         }
 
         let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { dec in
+            let container = try dec.singleValueContainer()
+            if let refSeconds = try? container.decode(Double.self) {
+                return Date(timeIntervalSinceReferenceDate: refSeconds)
+            }
+            if let iso = try? container.decode(String.self) {
+                let frac = ISO8601DateFormatter()
+                frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                if let d = frac.date(from: iso) { return d }
+                let plain = ISO8601DateFormatter()
+                plain.formatOptions = [.withInternetDateTime]
+                if let d = plain.date(from: iso) { return d }
+            }
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Expected Apple reference-date number or ISO-8601 date string."
+            )
+        }
         let payload = try decoder.decode(IntelligencePayload.self, from: plain)
         try validate(payload.files, allowEmpty: true)
         let restoredFolder: URL?

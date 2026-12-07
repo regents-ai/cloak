@@ -10,21 +10,26 @@ import {
   Trash2,
 } from "lucide-react";
 import {
+  formatMicroUsd,
   formatRelativeTime,
+  parseUsdToMicro,
   type ConnectedAppDto,
   type ContextPermissionScope,
   type PermissionAuditEntry,
   type PermissionDuration,
   type PermissionGrant,
+  type RagFolderDto,
 } from "../types/cloak";
+import { cloakIpc } from "../lib/ipc";
 import { parityIpc } from "../lib/parityIpc";
 import { CopySnippet, StatusPill } from "./Controls";
 
 const GRANTABLE_SCOPES: Array<{ id: ContextPermissionScope; title: string; endpoint: string }> = [
-  { id: "read_library_files", title: "Read approved library files", endpoint: "GET /v1/context/search" },
+  { id: "read_library_files", title: "Read approved library files", endpoint: "POST /v1/context/search" },
   { id: "read_ai_profile", title: "Read Portable AI Profile", endpoint: "GET /v1/context/profile" },
   { id: "read_memory", title: "Read local memory", endpoint: "GET /v1/context/memory" },
   { id: "read_projects", title: "Read saved projects", endpoint: "GET /v1/context/projects" },
+  { id: "write_drafts", title: "Write drafts to approved output", endpoint: "POST /v1/context/drafts" },
 ];
 
 const HARD_BLOCKED_SCOPES: Array<{ id: ContextPermissionScope; title: string; endpoint: string }> = [
@@ -48,8 +53,15 @@ export function PermissionsCenterPanel({
   const [selectedAppId, setSelectedAppId] = useState(apps[0]?.id ?? "app-claude-code");
   const [selectedScope, setSelectedScope] = useState<ContextPermissionScope>("read_ai_profile");
   const [selectedDuration, setSelectedDuration] = useState<PermissionDuration>("one_hour");
+  const [outputFolder, setOutputFolder] = useState("");
+  const [budgetUsd, setBudgetUsd] = useState("");
+  const [folders, setFolders] = useState<RagFolderDto[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    void cloakIpc.listRagFolders().then(setFolders).catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (apps.length > 0 && !apps.some((a) => a.id === selectedAppId)) {
@@ -78,14 +90,25 @@ export function PermissionsCenterPanel({
     setBusy(true);
     setError(null);
     try {
+      let budgetMicroUsd: number | null = null;
+      if (budgetUsd.trim()) {
+        const parsed = parseUsdToMicro(budgetUsd.trim());
+        if (parsed === null || parsed <= 0) {
+          throw new Error("Enter a valid positive USD cap (e.g. 0.50) or leave blank.");
+        }
+        budgetMicroUsd = parsed;
+      }
       const appName = apps.find((a) => a.id === selectedAppId)?.name ?? "Connected App";
       await parityIpc.grantContextPermission(
         selectedAppId,
         selectedScope,
         selectedDuration,
         [],
-        appName
+        appName,
+        selectedScope === "write_drafts" && outputFolder ? outputFolder : null,
+        budgetMicroUsd
       );
+      setBudgetUsd("");
       await load();
       onAnnounce(`Granted ${selectedScope.replaceAll("_", " ")} to ${appName}.`);
     } catch (err) {
@@ -236,6 +259,28 @@ export function PermissionsCenterPanel({
             <option value="one_hour">1 hour</option>
             <option value="until_revoked">Until revoked</option>
           </select>
+          {selectedScope === "write_drafts" && (
+            <select
+              aria-label="Approved draft output folder"
+              value={outputFolder}
+              onChange={(e) => setOutputFolder(e.target.value)}
+              className="cloak-input"
+            >
+              <option value="">Drafts → Private Inbox</option>
+              {folders.map((f) => (
+                <option key={f.id} value={f.path}>
+                  Drafts → {f.name}
+                </option>
+              ))}
+            </select>
+          )}
+          <input
+            aria-label="Temporary inference spend cap in USD (optional)"
+            value={budgetUsd}
+            onChange={(e) => setBudgetUsd(e.target.value)}
+            placeholder="Temp cap $ (e.g. 0.50)"
+            className="cloak-input w-[150px] tabular-nums"
+          />
           <button
             type="button"
             className="cloak-btn-primary inline-flex items-center gap-1"
@@ -270,6 +315,14 @@ export function PermissionsCenterPanel({
                     <span className="text-[13px] font-semibold">{g.appName}</span>
                     <StatusPill tone="green">{g.scope.replaceAll("_", " ")}</StatusPill>
                     <StatusPill tone="neutral">{g.duration.replaceAll("_", " ")}</StatusPill>
+                    {typeof g.inferenceBudgetMicroUsd === "number" && (
+                      <StatusPill tone="amber">
+                        Cap {formatMicroUsd(g.inferenceSpentMicroUsd ?? 0)} / {formatMicroUsd(g.inferenceBudgetMicroUsd)}
+                      </StatusPill>
+                    )}
+                    {g.allowedOutputFolder && (
+                      <StatusPill tone="neutral">Output folder pinned</StatusPill>
+                    )}
                   </div>
                   <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
                     Granted {formatRelativeTime(g.grantedAt)}

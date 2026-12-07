@@ -506,7 +506,9 @@ class ParityBrowserMock {
     appName: string,
     scope: ContextPermissionScope,
     duration: PermissionDuration,
-    allowedProfileCategories: AiProfileCategory[]
+    allowedProfileCategories: AiProfileCategory[],
+    allowedOutputFolder: string | null = null,
+    inferenceBudgetMicroUsd: number | null = null
   ): PermissionGrant {
     if (scope === "read_financial_info" || scope === "external_publication") {
       throw new Error("This scope is permanently hard-blocked and can never be granted.");
@@ -531,6 +533,10 @@ class ParityBrowserMock {
         scope === "read_ai_profile" && allowedProfileCategories.length === 0
           ? ["about_me", "how_i_work", "my_projects", "what_ive_learned", "my_instructions"]
           : allowedProfileCategories,
+      allowedOutputFolder: allowedOutputFolder?.trim() || null,
+      inferenceBudgetMicroUsd:
+        inferenceBudgetMicroUsd && inferenceBudgetMicroUsd > 0 ? inferenceBudgetMicroUsd : null,
+      inferenceSpentMicroUsd: 0,
     };
     this.grants = this.grants.filter((g) => !(g.appId === appId && g.scope === scope));
     this.grants.unshift(grant);
@@ -879,7 +885,9 @@ export const parityIpc = {
     scope: ContextPermissionScope,
     duration: PermissionDuration,
     allowedProfileCategories: AiProfileCategory[] = [],
-    appName = "Connected App"
+    appName = "Connected App",
+    allowedOutputFolder: string | null = null,
+    inferenceBudgetMicroUsd: number | null = null
   ): Promise<PermissionGrant> =>
     isTauriRuntime()
       ? invoke("grant_context_permission", {
@@ -887,9 +895,19 @@ export const parityIpc = {
           scope,
           duration,
           allowedProfileCategories,
+          allowedOutputFolder,
+          inferenceBudgetMicroUsd,
         })
       : Promise.resolve().then(() =>
-          mock.grantPermission(appId, appName, scope, duration, allowedProfileCategories)
+          mock.grantPermission(
+            appId,
+            appName,
+            scope,
+            duration,
+            allowedProfileCategories,
+            allowedOutputFolder,
+            inferenceBudgetMicroUsd
+          )
         ),
 
   revokeContextPermission: (grantId: string): Promise<boolean> =>

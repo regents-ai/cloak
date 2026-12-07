@@ -486,3 +486,190 @@ fn binary_trust_status_and_verify_mac_0613_receipt_bundle_end_to_end() {
     let bad_json: serde_json::Value = serde_json::from_slice(&verify_bad.stdout).unwrap();
     assert_eq!(bad_json["outcome"], "altered");
 }
+
+#[test]
+fn binary_homebase_profile_inbox_permissions_and_demo_firewall_end_to_end() {
+    let bin = env!("CARGO_BIN_EXE_cloak");
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("cloak-data");
+    let data_arg = data_dir.to_str().unwrap();
+
+    // 1. Zero-network Secret Firewall Demo 03
+    let demo_out = Command::new(bin)
+        .args(["demo", "firewall", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        demo_out.status.success(),
+        "cloak demo firewall failed: {}",
+        String::from_utf8_lossy(&demo_out.stderr)
+    );
+    let demo_json: serde_json::Value = serde_json::from_slice(&demo_out.stdout).unwrap();
+    assert_eq!(demo_json["secretBlocked"], true);
+    assert_eq!(demo_json["bytesSent"], 0);
+    assert_eq!(demo_json["piiRoundtripExact"], true);
+
+    // 2. Portable AI Profile add -> list -> import (with secret scrubbing) -> approve -> export
+    let add_out = Command::new(bin)
+        .args([
+            "profile",
+            "--data-dir",
+            data_arg,
+            "add",
+            "--category",
+            "how_i_work",
+            "Prefer strict clippy and verifiable E2E tests.",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(add_out.status.success());
+
+    let synthetic_key = format!("{}_{}_{}", "sk", "live", "51AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
+    let import_file = dir.path().join("notes.txt");
+    fs::write(
+        &import_file,
+        format!("- Always review leases carefully without leaking {synthetic_key}\n"),
+    )
+    .unwrap();
+    let import_out = Command::new(bin)
+        .args([
+            "profile",
+            "--data-dir",
+            data_arg,
+            "import",
+            import_file.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(import_out.status.success());
+    let imported: serde_json::Value = serde_json::from_slice(&import_out.stdout).unwrap();
+    assert_eq!(imported["stagedCount"], 1);
+    let pending_id = imported["entries"][0]["id"].as_str().unwrap().to_string();
+    let staged_text = imported["entries"][0]["text"].as_str().unwrap();
+    assert!(!staged_text.contains(&synthetic_key));
+
+    let approve_out = Command::new(bin)
+        .args(["profile", "--data-dir", data_arg, "approve", &pending_id, "--json"])
+        .output()
+        .unwrap();
+    assert!(approve_out.status.success());
+
+    let export_out = Command::new(bin)
+        .args(["profile", "--data-dir", data_arg, "export", "--json"])
+        .output()
+        .unwrap();
+    assert!(export_out.status.success());
+    let exported: serde_json::Value = serde_json::from_slice(&export_out.stdout).unwrap();
+    assert_eq!(exported["entries"].as_array().unwrap().len(), 2);
+
+    // 3. Private Inbox capture -> triage-profile + hard refusal on `.env` files
+    let cap_out = Command::new(bin)
+        .args([
+            "inbox",
+            "--data-dir",
+            data_arg,
+            "capture",
+            "--title",
+            "Lease renewal",
+            "Verify 60-day written notice clause.",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(cap_out.status.success());
+    let captured: serde_json::Value = serde_json::from_slice(&cap_out.stdout).unwrap();
+    let inbox_id = captured["id"].as_str().unwrap();
+
+    let triage_out = Command::new(bin)
+        .args([
+            "inbox",
+            "--data-dir",
+            data_arg,
+            "triage-profile",
+            inbox_id,
+            "--category",
+            "my_projects",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(triage_out.status.success());
+
+    let env_file = dir.path().join(".env");
+    fs::write(&env_file, "SECRET=do_not_import\n").unwrap();
+    let refused_env = Command::new(bin)
+        .args([
+            "inbox",
+            "--data-dir",
+            data_arg,
+            "import-file",
+            env_file.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(!refused_env.status.success());
+
+    // 4. Permissions grant (`write_drafts` + $0.50 temp budget) -> list -> revoke + hard-block refusal
+    let app_id = "11111111-2222-4333-8444-555555555555";
+    let grant_out = Command::new(bin)
+        .args([
+            "permissions",
+            "--data-dir",
+            data_arg,
+            "grant",
+            "--app-id",
+            app_id,
+            "--app-name",
+            "Claude Code",
+            "--scope",
+            "write_drafts",
+            "--budget-usd",
+            "0.50",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        grant_out.status.success(),
+        "permissions grant failed: {}",
+        String::from_utf8_lossy(&grant_out.stderr)
+    );
+    let granted: serde_json::Value = serde_json::from_slice(&grant_out.stdout).unwrap();
+    assert_eq!(granted["scope"], "write_drafts");
+    assert_eq!(granted["inferenceBudgetMicroUsd"], 500_000);
+    let grant_id = granted["id"].as_str().unwrap();
+
+    let blocked_grant = Command::new(bin)
+        .args([
+            "permissions",
+            "--data-dir",
+            data_arg,
+            "grant",
+            "--app-id",
+            app_id,
+            "--app-name",
+            "Claude Code",
+            "--scope",
+            "read_financial_info",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(!blocked_grant.status.success());
+
+    let revoke_out = Command::new(bin)
+        .args([
+            "permissions",
+            "--data-dir",
+            data_arg,
+            "revoke",
+            grant_id,
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(revoke_out.status.success());
+}
