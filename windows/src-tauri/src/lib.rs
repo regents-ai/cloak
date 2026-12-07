@@ -589,12 +589,16 @@ impl CloakRuntime {
         }
     }
 
-    pub fn set_local_server_internal(&self, base_url: Option<String>, model: Option<String>) -> Result<AppStateSnapshot, AppError> {
-        let cleaned = base_url.map(|u| u.trim().trim_end_matches('/').to_string()).filter(|u| !u.is_empty());
-        self.local_upstream.set_local_server_url(cleaned.clone()).map_err(|e| {
+    fn set_local_url(&self, url: Option<String>) -> Result<(), AppError> {
+        self.local_upstream.set_local_server_url(url).map_err(|e| {
             session_log::note("model", format!("{e:?}"));
             AppError::InvalidInput(LOCAL_ONLY_WORDS.to_string())
-        })?;
+        })
+    }
+
+    pub fn set_local_server_internal(&self, base_url: Option<String>, model: Option<String>) -> Result<AppStateSnapshot, AppError> {
+        let cleaned = base_url.map(|u| u.trim().trim_end_matches('/').to_string()).filter(|u| !u.is_empty());
+        self.set_local_url(cleaned.clone())?;
         let updated = self.door_state.update_config(|cfg| {
             cfg.local_server_url = cleaned;
             if let Some(m) = model.as_deref().map(str::trim).filter(|s| !s.is_empty()) { cfg.default_model = m.to_string(); }
@@ -605,11 +609,7 @@ impl CloakRuntime {
     }
 
     fn point_local_upstream(&self) -> Result<(), AppError> {
-        let url = self.door_state.config().local_server_url.or_else(|| self.managed_llama.base_url());
-        self.local_upstream.set_local_server_url(url).map_err(|e| {
-            session_log::note("model", format!("{e:?}"));
-            AppError::InvalidInput(LOCAL_ONLY_WORDS.to_string())
-        })
+        self.set_local_url(self.door_state.config().local_server_url.or_else(|| self.managed_llama.base_url()))
     }
 
     pub fn provider_credentials_status(&self) -> Result<ProviderCredentialsStatusDto, AppError> {
@@ -1357,26 +1357,17 @@ async fn update_firewall_rule(
 }
 
 tauri_rt_cmd!(get_neural_pii_status() -> NeuralPiiStatusSnapshot, |rt| Ok(rt.neural_pii.snapshot()));
-
-#[tauri::command]
-async fn download_neural_pii_model(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<NeuralPiiStatusSnapshot, AppError> {
-    update_cfg_and_emit(&app, &runtime, |cfg| cfg.neural_pii = true)?;
-    let status = runtime.neural_pii.download_and_load().await.map_err(AppError::Model)?;
-    emit_snapshot(&app, &runtime);
-    Ok(status)
-}
-
-#[tauri::command]
-async fn remove_neural_pii_model(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<NeuralPiiStatusSnapshot, AppError> {
-    let updated = runtime.door_state.update_config(|cfg| cfg.neural_pii = false);
-    runtime.save_config_and_sync(&updated)?;
-    let _ = runtime.neural_pii.remove_model();
-    emit_snapshot(&app, &runtime);
-    Ok(runtime.neural_pii.snapshot())
-}
-
-#[tauri::command]
-async fn update_spend_policy(patch: SpendPolicyPatch, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
+tauri_emit_cmd!(download_neural_pii_model() -> NeuralPiiStatusSnapshot, |app, rt| {
+    update_cfg_and_emit(&app, rt, |cfg| cfg.neural_pii = true)?;
+    rt.neural_pii.download_and_load().await.map_err(AppError::Model)
+});
+tauri_emit_cmd!(remove_neural_pii_model() -> NeuralPiiStatusSnapshot, |_app, rt| {
+    let updated = rt.door_state.update_config(|cfg| cfg.neural_pii = false);
+    rt.save_config_and_sync(&updated)?;
+    let _ = rt.neural_pii.remove_model();
+    Ok(rt.neural_pii.snapshot())
+});
+tauri_emit_cmd!(update_spend_policy(patch: SpendPolicyPatch) -> AppStateSnapshot, |app, rt| {
     let monthly_override = if patch.clear_monthly_limit == Some(true) { Some(None) } else { patch.monthly_limit_micro_usd.map(Some) };
     let core_patch = CoreSpendPatch {
         enabled: patch.enabled, daily_limit_micro_usd: patch.daily_limit_micro_usd,
@@ -1384,8 +1375,8 @@ async fn update_spend_policy(patch: SpendPolicyPatch, app: AppHandle, runtime: S
         allowed_networks: patch.allowed_networks.map(|l| l.iter().filter_map(|s| parse_network_id(s)).collect()),
         allowed_providers: None, allowed_recipients: None,
     };
-    update_cfg_and_emit(&app, &runtime, |cfg| cfg.apply_spend_policy_patch(core_patch))
-}
+    update_cfg_and_emit(&app, rt, |cfg| cfg.apply_spend_policy_patch(core_patch))
+});
 
 fn emit_snapshot(app: &AppHandle, runtime: &CloakRuntime) -> AppStateSnapshot {
     let snapshot = runtime.snapshot();
@@ -1472,20 +1463,9 @@ async fn look_for_update(app: AppHandle) {
     emit_snapshot(&app, &runtime);
 }
 
-#[tauri::command]
-async fn set_door_port(port: u16, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
-    runtime.move_door(port)?;
-    Ok(emit_snapshot(&app, &runtime))
-}
-
+tauri_emit_cmd!(set_door_port(port: u16) -> AppStateSnapshot, |_app, rt| { rt.move_door(port)?; Ok(rt.snapshot()) });
 tauri_sync_cmd!(open_door_again(runtime: State<'_, Arc<CloakRuntime>>) => runtime.door_nudge.notify_one());
-
-#[tauri::command]
-async fn clear_spend_receipts(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
-    runtime.door_state.clear_spend_receipts();
-    Ok(emit_snapshot(&app, &runtime))
-}
-
+tauri_emit_cmd!(clear_spend_receipts() -> AppStateSnapshot, |_app, rt| { rt.door_state.clear_spend_receipts(); Ok(rt.snapshot()) });
 tauri_rt_cmd!(get_cloud_spend_summary(timeframe: String, provider: String) -> CloudSpendSummary, |rt| {
     Ok(summarize_spend_receipts(&rt.door_state.all_spend_receipts(), &timeframe, &provider, Utc::now()))
 });
@@ -1499,18 +1479,12 @@ async fn export_cloud_spend_report(format: String, timeframe: String, provider: 
     let now = Utc::now();
     let summary = summarize_spend_receipts(&runtime.door_state.all_spend_receipts(), &timeframe, &provider, now);
     let entry_count = summary.receipts.len();
-    let bytes = if is_json {
-        export_spend_receipts_json(&summary).map_err(|e| AppError::Storage(format!("Failed to encode JSON report: {e}")))?
-    } else {
-        export_spend_receipts_csv(&summary).into_bytes()
-    };
+    let bytes = if is_json { export_spend_receipts_json(&summary).map_err(|e| AppError::Storage(format!("Failed to encode JSON report: {e}")))? }
+        else { export_spend_receipts_csv(&summary).into_bytes() };
     let (ext, filter_name) = if is_json { ("json", "JSON Report") } else { ("csv", "CSV Spreadsheet") };
     let file_name = format!("cloak-cloud-activity-{}.{ext}", now.format("%Y-%m-%dT%H-%M-%SZ"));
-    let saved_path = platform_io::save_owner_only_dialog(
-        app, "Export Cloud Activity", file_name, filter_name, ext, bytes,
-        "Couldn't write the activity export. Check free space and permissions.",
-    ).await?;
-    Ok(saved_path.map(|file_name| CloudSpendExportResultDto { file_name, entry_count, format: ext.to_string() }))
+    Ok(platform_io::save_owner_only_dialog(app, "Export Cloud Activity", file_name, filter_name, ext, bytes, "Couldn't write the activity export. Check free space and permissions.").await?
+        .map(|file_name| CloudSpendExportResultDto { file_name, entry_count, format: ext.to_string() }))
 }
 
 #[tauri::command]
@@ -1519,19 +1493,14 @@ async fn reveal_ledger_backup(app: AppHandle, runtime: State<'_, Arc<CloakRuntim
     app.opener().reveal_item_in_dir(&backup).map_err(|_| AppError::Runtime("Couldn't show the backup in File Explorer. Try again.".to_string()))
 }
 
-#[tauri::command]
-async fn reset_spend_ledger(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
-    runtime.door_state.recover_corrupt_spend_ledger(0);
-    Ok(emit_snapshot(&app, &runtime))
-}
+tauri_emit_cmd!(reset_spend_ledger() -> AppStateSnapshot, |_app, rt| { rt.door_state.recover_corrupt_spend_ledger(0); Ok(rt.snapshot()) });
 
 fn saved_project_id(cfg: &CloakConfig, raw: &str) -> Result<Uuid, AppError> {
     Uuid::parse_str(raw.trim()).ok().filter(|id| cfg.project_by_id(*id).is_some())
         .ok_or_else(|| AppError::InvalidInput(PROJECT_GONE.to_string()))
 }
 
-#[tauri::command]
-async fn upsert_project_profile(input: ProjectProfileInputDto, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
+tauri_emit_cmd!(upsert_project_profile(input: ProjectProfileInputDto) -> AppStateSnapshot, |_app, rt| {
     let name = input.name.trim();
     if name.is_empty() { return Err(AppError::InvalidInput("Project name cannot be empty.".to_string())); }
     if name.chars().count() > 80 { return Err(AppError::InvalidInput("Project name must be 80 characters or fewer.".to_string())); }
@@ -1540,7 +1509,7 @@ async fn upsert_project_profile(input: ProjectProfileInputDto, app: AppHandle, r
         None => Uuid::new_v4(),
     };
     let now = Utc::now();
-    update_cfg_and_emit(&app, &runtime, |cfg| {
+    let updated = rt.door_state.update_config(|cfg| {
         let created_at = cfg.project_profiles.iter().find(|p| p.id == id).map(|p| p.created_at).unwrap_or(now);
         let profile = cloak_core::ProjectProfile {
             id, name: name.to_string(), approved_folders: input.approved_folders.clone(),
@@ -1548,33 +1517,33 @@ async fn upsert_project_profile(input: ProjectProfileInputDto, app: AppHandle, r
             door_model_override: input.door_model_override.clone(), local_notes: input.local_notes.clone(),
             created_at, updated_at: now,
         }.normalized();
-        if let Some(existing) = cfg.project_profiles.iter_mut().find(|p| p.id == id) { *existing = profile; }
-        else { cfg.project_profiles.push(profile); }
-    })
-}
+        if let Some(existing) = cfg.project_profiles.iter_mut().find(|p| p.id == id) { *existing = profile; } else { cfg.project_profiles.push(profile); }
+    });
+    rt.save_config_and_sync(&updated)?;
+    Ok(rt.snapshot())
+});
 
-#[tauri::command]
-async fn delete_project_profile(project_id: String, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
+tauri_emit_cmd!(delete_project_profile(project_id: String) -> AppStateSnapshot, |_app, rt| {
     let id = Uuid::parse_str(project_id.trim()).map_err(|_| AppError::InvalidInput(PROJECT_GONE.to_string()))?;
-    let updated = runtime.door_state.update_config(|cfg| {
+    let updated = rt.door_state.update_config(|cfg| {
         cfg.project_profiles.retain(|p| p.id != id);
         if cfg.active_project_id == Some(id) { cfg.active_project_id = None; }
     });
-    runtime.save_config_and_sync(&updated)?;
-    for app_id in runtime.door_state.list_apps().into_iter().filter(|a| a.policy.project_id == Some(id)).map(|a| a.id) {
-        let _ = runtime.update_app_policy(app_id, |p| if p.project_id == Some(id) { p.project_id = None; });
+    rt.save_config_and_sync(&updated)?;
+    for app_id in rt.door_state.list_apps().into_iter().filter(|a| a.policy.project_id == Some(id)).map(|a| a.id) {
+        let _ = rt.update_app_policy(app_id, |p| if p.project_id == Some(id) { p.project_id = None; });
     }
-    Ok(emit_snapshot(&app, &runtime))
-}
+    Ok(rt.snapshot())
+});
 
-#[tauri::command]
-async fn set_active_project_profile(project_id: Option<String>, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
+tauri_emit_cmd!(set_active_project_profile(project_id: Option<String>) -> AppStateSnapshot, |_app, rt| {
     let parsed = match project_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => Some(saved_project_id(&runtime.door_state.config(), raw)?),
-        None => None,
+        Some(raw) => Some(saved_project_id(&rt.door_state.config(), raw)?), None => None,
     };
-    update_cfg_and_emit(&app, &runtime, |cfg| cfg.active_project_id = parsed)
-}
+    let updated = rt.door_state.update_config(|cfg| cfg.active_project_id = parsed);
+    rt.save_config_and_sync(&updated)?;
+    Ok(rt.snapshot())
+});
 
 #[tauri::command]
 async fn restore_defaults(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
@@ -1583,60 +1552,47 @@ async fn restore_defaults(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>)
     runtime.invalidate_sender_client().await;
     let rt = Arc::clone(&runtime);
     let forgotten = tokio::task::spawn_blocking(move || rt.forget_rag_folders()).await.map_err(AppError::from).and_then(std::convert::identity);
-    let moved = runtime.move_door(DEFAULT_DOOR_PORT);
-    let login = login_item::turn(false).map(|_| ());
-    let snapshot = emit_snapshot(&app, &runtime);
+    let (moved, login, snapshot) = (runtime.move_door(DEFAULT_DOOR_PORT), login_item::turn(false).map(|_| ()), emit_snapshot(&app, &runtime));
     forgotten.and(moved).and(login).map(|()| snapshot)
 }
 
 tauri_rt_cmd!(smart_private_suggestions() -> Vec<SmartPrivateSuggestionDto>, |rt| rt.smart_private_suggestions().await);
 
-#[tauri::command]
-async fn set_chat_model(route: DoorRoute, model: String, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
+tauri_emit_cmd!(set_chat_model(route: DoorRoute, model: String) -> AppStateSnapshot, |_app, rt| {
     let model = model.trim().to_string();
-    if !route.is_cloud() || model.is_empty() {
-        return Err(AppError::InvalidInput("Pick a model for a cloud provider.".to_string()));
-    }
-    update_cfg_and_emit(&app, &runtime, |cfg| { cfg.chat_models.insert(route, model); })
-}
+    if !route.is_cloud() || model.is_empty() { return Err(AppError::InvalidInput("Pick a model for a cloud provider.".to_string())); }
+    let updated = rt.door_state.update_config(|cfg| { cfg.chat_models.insert(route, model); });
+    rt.save_config_and_sync(&updated)?;
+    Ok(rt.snapshot())
+});
 
-#[tauri::command]
-async fn set_default_route(route: DoorRoute, smart_auto_failover: Option<bool>, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
-    if let Some(refusal) = runtime.door_state.config().security_profile().route_refusal(route) {
+tauri_emit_cmd!(set_default_route(route: DoorRoute, smart_auto_failover: Option<bool>) -> AppStateSnapshot, |_app, rt| {
+    if let Some(refusal) = rt.door_state.config().security_profile().route_refusal(route) {
         return Err(AppError::SecurityProfileBlocked(refusal));
     }
-    update_cfg_and_emit(&app, &runtime, |cfg| {
+    let updated = rt.door_state.update_config(|cfg| {
         cfg.default_route = route;
         if let Some(f) = smart_auto_failover { cfg.smart_auto_failover = f; }
         enforce_core_profile_invariants(cfg);
-    })
-}
+    });
+    rt.save_config_and_sync(&updated)?;
+    Ok(rt.snapshot())
+});
 
 blocking_rt_cmd!(detect_coding_tools() -> Vec<DetectedCodingTool>, |rt| {
     let base = format!("http://127.0.0.1:{}", rt.door_port());
     let mut combined = LocalToolDetector::detect_installed(&rt.home_dir, &base, &format!("{base}/v1"), None, true);
     let mut seen: HashSet<(String, bool)> = combined.iter().map(|t| (t.id.clone(), t.wsl)).collect();
-    for t in LocalToolDetector::detect_wsl_tools() {
-        if seen.insert((t.id.clone(), t.wsl)) { combined.push(t); }
-    }
+    for t in LocalToolDetector::detect_wsl_tools() { if seen.insert((t.id.clone(), t.wsl)) { combined.push(t); } }
     Ok(combined)
 });
 
-#[tauri::command]
-async fn wire_coding_tool(tool_id: String, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<WireOutcome, AppError> {
-    let rt = Arc::clone(&runtime);
-    let out = tokio::task::spawn_blocking(move || rt.wire_coding_tool_internal(&tool_id)).await??;
-    emit_snapshot(&app, &runtime);
-    Ok(out)
-}
-
-#[tauri::command]
-async fn unwire_coding_tool(tool_id: String, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<bool, AppError> {
-    let rt = Arc::clone(&runtime);
-    let out = tokio::task::spawn_blocking(move || rt.unwire_coding_tool_internal(&tool_id)).await??;
-    emit_snapshot(&app, &runtime);
-    Ok(out)
-}
+tauri_emit_cmd!(wire_coding_tool(tool_id: String) -> WireOutcome, |_app, rt| {
+    let r = Arc::clone(rt); tokio::task::spawn_blocking(move || r.wire_coding_tool_internal(&tool_id)).await?
+});
+tauri_emit_cmd!(unwire_coding_tool(tool_id: String) -> bool, |_app, rt| {
+    let r = Arc::clone(rt); tokio::task::spawn_blocking(move || r.unwire_coding_tool_internal(&tool_id)).await?
+});
 
 tauri_rt_cmd!(test_door_connection() -> DoorConnectionCheck, |rt| {
     let (cfg, port) = (rt.door_state.config(), rt.door_port());
@@ -1974,6 +1930,11 @@ async fn answer_chat_turn(
     let sent_flag = AtomicBool::new(false);
     let announce_sending = || { sent_flag.store(true, Ordering::SeqCst); let _ = app.emit(EVENT_CHAT_OUTGOING, &sent_request); };
     let stopped_reply = |rail: &str, g| CloudReply::stopped(rail, sent_flag.load(Ordering::SeqCst), g);
+    let not_sent = |reply: &str, g, summary: &str| CloudReply::failed(ChatTurnFailure::NotSent, reply.into(), g, summary.into());
+    let not_started = |rail: &str, g| {
+        let host = if cfg!(windows) || rail != "Boundless" { "PC" } else { "machine" };
+        not_sent(&format!("{rail} couldn't start on this {host}. Restart Cloak, then try again."), g, &format!("{rail} couldn't start"))
+    };
 
     let cloud = match request.route {
         DoorRoute::Near => {
@@ -1981,8 +1942,8 @@ async fn answer_chat_turn(
             let mut g = vec!["Encrypted end to end".to_string(), transport_chip(fw.near_tor)];
             append_context_chips(&mut g, masked_count, citations.as_deref());
             match (near_key, NearRoute::pick(fw.near_tor, runtime.tor_manager.socks_addr()), near_client().await) {
-                (None, _, _) => CloudReply::failed(ChatTurnFailure::NotSent, NEAR_KEY_WORDS.to_string(), g, "No NEAR key".to_string()),
-                (Some(_), None, _) => CloudReply::failed(ChatTurnFailure::NotSent, NEAR_TOR_WORDS.to_string(), g, "Tor isn't running".to_string()),
+                (None, _, _) => not_sent(NEAR_KEY_WORDS, g, "No NEAR key"),
+                (Some(_), None, _) => not_sent(NEAR_TOR_WORDS, g, "Tor isn't running"),
                 (Some(key), Some(via), Ok(client)) => match unless_stopped(&stopped, async {
                     announce_sending();
                     client.ask(&requested_model, &key, &body, via, cfg.proof_freshness.seconds(), false, fw.near_require_signature).await
@@ -1990,26 +1951,24 @@ async fn answer_chat_turn(
                     None => stopped_reply("NEAR TEE", g),
                     Some(Ok(res)) => {
                         runtime.trust_state.check_passed(&requested_model, &res.proof, fw.near_tor);
-                        let tokens = completion_tokens(&res.reply_bytes);
-                        let (restored_bytes, restored_count) = restore_bytes_if(restores, res.reply_bytes, &redaction_map);
-                        let att = res.proof.summary();
+                        let (tokens, (rb, rc), att) = (completion_tokens(&res.reply_bytes), restore_bytes_if(restores, res.reply_bytes, &redaction_map), res.proof.summary());
                         g.push(att.clone());
-                        CloudReply { tokens, restored_count, ..CloudReply::completed("NEAR TEE", &requested_model, extract_assistant_text(&restored_bytes), Some(res.signature.into()), Some(att), g) }
+                        CloudReply { tokens, restored_count: rc, ..CloudReply::completed("NEAR TEE", &requested_model, extract_assistant_text(&rb), Some(res.signature.into()), Some(att), g) }
                     }
                     Some(Err(stop)) => {
                         note_failure("near", &stop.failure);
                         if trust_proofs::stop_drops_check(stop.failure.code) { runtime.trust_state.check_stopped(&requested_model, stop.failure.code); }
-                        let failure = if stop.sent { ChatTurnFailure::MayHaveSent } else { ChatTurnFailure::NotSent };
+                        let f = if stop.sent { ChatTurnFailure::MayHaveSent } else { ChatTurnFailure::NotSent };
                         match stop.signature_block {
-                            Some(b) => CloudReply { near_signature: Some(b.into()), ..CloudReply::failed(failure, "Cloak blocked this NEAR reply before showing it.".to_string(), g, "NEAR reply blocked by its signature check".to_string()) },
-                            None => CloudReply::failed(failure, format!("NEAR stopped before it answered. {}", stop.failure.message), g, "NEAR didn't answer".to_string()),
+                            Some(b) => CloudReply { near_signature: Some(b.into()), ..CloudReply::failed(f, "Cloak blocked this NEAR reply before showing it.".into(), g, "NEAR reply blocked by its signature check".into()) },
+                            None => CloudReply::failed(f, format!("NEAR stopped before it answered. {}", stop.failure.message), g, "NEAR didn't answer".into()),
                         }
                     }
                 },
                 (Some(_), Some(_), Err(err)) => {
                     note_failure("near", &err);
                     runtime.trust_state.check_stopped(&requested_model, err.code);
-                    CloudReply::failed(ChatTurnFailure::NotSent, format!("Nothing was sent. {}", err.message), g, "NEAR helper missing".to_string())
+                    not_sent(&format!("Nothing was sent. {}", err.message), g, "NEAR helper missing")
                 }
             }
         }
@@ -2018,25 +1977,20 @@ async fn answer_chat_turn(
             if pays == VenicePays::Wallet { g.push("Pays per prompt in USDC on Base".to_string()); }
             append_context_chips(&mut g, masked_count, citations.as_deref());
             let identity = runtime.chat_identity(&request.chat_id, DoorRoute::Venice)?;
-            let not_started = |g| CloudReply::failed(ChatTurnFailure::NotSent, "Venice couldn't start on this PC. Restart Cloak, then try again.".to_string(), g, "Venice couldn't start".to_string());
             let mut shown = StreamingUnscrubber::new(redaction_map.clone());
-            let mut show = |piece: &str| {
-                let safe = if restores { shown.push(piece) } else { piece.to_string() };
-                if !safe.is_empty() { let _ = on_reply.send(safe); }
-            };
+            let mut show = |piece: &str| { let s = if restores { shown.push(piece) } else { piece.into() }; if !s.is_empty() { let _ = on_reply.send(s); } };
             let answered = |raw: StreamedReply, g: Vec<String>| {
-                let (answer, restored_count) = if restores { redaction_map.restore_counting(&raw.text) } else { (raw.text, 0) };
-                CloudReply {
-                    tokens: raw.tokens, venice_cost: raw.cost, restored_count: restored_count as u32,
-                    ..CloudReply::completed("Direct Venice", &requested_model, Some(answer).filter(|t| !t.trim().is_empty()), None, None, g)
-                }
+                let (ans, rc) = if restores { redaction_map.restore_counting(&raw.text) } else { (raw.text, 0) };
+                CloudReply { tokens: raw.tokens, venice_cost: raw.cost, restored_count: rc as u32, ..CloudReply::completed("Direct Venice", &requested_model, Some(ans).filter(|t| !t.trim().is_empty()), None, None, g) }
             };
             match pays {
                 VenicePays::Key => {
                     let venice_key = lock_state(&runtime.credentials)?.venice_api_key().map(str::to_string);
                     match venice_key {
-                        Some(_) if fw.token_tor && runtime.vm_sender().is_none() => CloudReply::failed(ChatTurnFailure::NotSent, START_CLOAK_WORDS.to_string(), g, "Cloak isn't running".to_string()),
+                        None => not_sent(VENICE_KEY_WORDS, g, "No Venice key"),
+                        Some(_) if fw.token_tor && runtime.vm_sender().is_none() => not_sent(START_CLOAK_WORDS, g, "Cloak isn't running"),
                         Some(key) => match runtime.ensure_sender_client().await {
+                            Err(_) => not_started("Venice", g),
                             Ok(sender) => {
                                 let client = VeniceClient::new(sender, identity, fw.token_tor);
                                 match unless_stopped(&stopped, async { announce_sending(); client.stream_chat_completions(&key, &requested_model, &body, &mut show).await }).await {
@@ -2044,54 +1998,45 @@ async fn answer_chat_turn(
                                     Some(Ok(raw)) => answered(raw, g),
                                     Some(Err(err)) => {
                                         note_failure("venice", &err);
-                                        if matches!(err.code, "venice_unavailable" | "venice_failed" | "venice_stream_failed" | "venice_upstream_error") {
-                                            runtime.forget_chat_identity(&request.chat_id);
-                                        }
+                                        if matches!(err.code, "venice_unavailable" | "venice_failed" | "venice_stream_failed" | "venice_upstream_error") { runtime.forget_chat_identity(&request.chat_id); }
                                         CloudReply::failed(
                                             if err.code == "venice_unavailable" { ChatTurnFailure::NotSent } else { ChatTurnFailure::MayHaveSent },
                                             if err.code == "venice_other_model" { err.message } else { format!("Venice stopped before it answered. {}", err.message) },
-                                            g, "Venice didn't answer".to_string(),
+                                            g, "Venice didn't answer".into(),
                                         )
                                     }
                                 }
                             }
-                            Err(_) => not_started(g),
                         },
-                        None => CloudReply::failed(ChatTurnFailure::NotSent, VENICE_KEY_WORDS.to_string(), g, "No Venice key".to_string()),
                     }
                 }
                 VenicePays::Wallet => {
                     funds::ensure_token_wallet(&cfg, runtime.vm_sender().is_some())?;
                     let wallet = {
                         let guard = lock_state(&runtime.credentials)?;
-                        guard.wallet_address_for_kind(WalletKind::Venice).zip(guard.wallet_private_key_for_kind(WalletKind::Venice)).map(|(a, k)| (a.to_string(), k.to_string()))
+                        guard.wallet_address_for_kind(WalletKind::Venice).zip(guard.wallet_private_key_for_kind(WalletKind::Venice)).map(|(a, k)| (a.to_string(), Zeroizing::new(k.to_string())))
                     };
                     match wallet {
-                        None => CloudReply::failed(ChatTurnFailure::NotSent, VENICE_WALLET_WORDS.to_string(), g, "No Venice wallet".to_string()),
-                        Some((address, key)) => {
-                            let key = Zeroizing::new(key);
-                            match runtime.ensure_sender_client().await {
-                                Ok(sender) => {
-                                    let client = VeniceClient::new(Arc::clone(&sender), identity, fw.token_tor);
-                                    match unless_stopped(&stopped, async {
-                                        let sign_in = sender.venice_sign_in(&key, &address, &client.chat_url()).await?;
-                                        announce_sending();
-                                        client.stream_wallet_chat_completions(&sign_in, &requested_model, &body, &mut show).await
-                                    }).await {
-                                        None => stopped_reply("Direct Venice", g),
-                                        Some(Ok(raw)) => answered(raw, g),
-                                        Some(Err(stop)) => {
-                                            session_log::note("venice", stop.detail);
-                                            if matches!(stop.kind, VeniceStopKind::Unreachable | VeniceStopKind::Failed | VeniceStopKind::TorExitBlocked) {
-                                                runtime.forget_chat_identity(&request.chat_id);
-                                            }
-                                            CloudReply::failed(if stop.sent { ChatTurnFailure::MayHaveSent } else { ChatTurnFailure::NotSent }, stop.kind.words(fw.token_tor).to_string(), g, stop.kind.title(fw.token_tor).to_string())
-                                        }
+                        None => not_sent(VENICE_WALLET_WORDS, g, "No Venice wallet"),
+                        Some((address, key)) => match runtime.ensure_sender_client().await {
+                            Err(_) => not_started("Venice", g),
+                            Ok(sender) => {
+                                let client = VeniceClient::new(Arc::clone(&sender), identity, fw.token_tor);
+                                match unless_stopped(&stopped, async {
+                                    let sign_in = sender.venice_sign_in(&key, &address, &client.chat_url()).await?;
+                                    announce_sending();
+                                    client.stream_wallet_chat_completions(&sign_in, &requested_model, &body, &mut show).await
+                                }).await {
+                                    None => stopped_reply("Direct Venice", g),
+                                    Some(Ok(raw)) => answered(raw, g),
+                                    Some(Err(stop)) => {
+                                        session_log::note("venice", stop.detail);
+                                        if matches!(stop.kind, VeniceStopKind::Unreachable | VeniceStopKind::Failed | VeniceStopKind::TorExitBlocked) { runtime.forget_chat_identity(&request.chat_id); }
+                                        CloudReply::failed(if stop.sent { ChatTurnFailure::MayHaveSent } else { ChatTurnFailure::NotSent }, stop.kind.words(fw.token_tor).into(), g, stop.kind.title(fw.token_tor).into())
                                     }
                                 }
-                                Err(_) => not_started(g),
                             }
-                        }
+                        },
                     }
                 }
             }
@@ -2101,108 +2046,78 @@ async fn answer_chat_turn(
             let mut g = vec![transport_chip(fw.token_tor), "Pays per prompt in USDC.e on Tempo".to_string()];
             append_context_chips(&mut g, masked_count, citations.as_deref());
             match tempo_key.as_deref() {
-                None => CloudReply::failed(ChatTurnFailure::NotSent, "Set up your Boundless Tempo wallet.\n\nCreate a local Tempo wallet in **Private Cloud** and add USDC.e to pay per request through Boundless over Tor.".to_string(), g, "Boundless Tempo wallet required".to_string()),
-                Some(_) if fw.token_tor && runtime.vm_sender().is_none() => CloudReply::failed(ChatTurnFailure::NotSent, START_CLOAK_WORDS.to_string(), g, "Cloak isn't running".to_string()),
+                None => not_sent("Set up your Boundless Tempo wallet.\n\nCreate a local Tempo wallet in **Private Cloud** and add USDC.e to pay per request through Boundless over Tor.", g, "Boundless Tempo wallet required"),
+                Some(_) if fw.token_tor && runtime.vm_sender().is_none() => not_sent(START_CLOAK_WORDS, g, "Cloak isn't running"),
                 Some(key) => match runtime.ensure_sender_client().await {
+                    Err(_) => not_started("Boundless", g),
                     Ok(sender) => {
                         let _tempo_lock = runtime.tempo_gate.lock().await;
-                        let (deposit, deposit_path) = (runtime.load_tempo_deposit(), runtime.tempo_deposit_path());
-                        let identity = runtime.chat_identity(&request.chat_id, DoorRoute::Tempo)?;
+                        let (deposit, deposit_path, identity) = (runtime.load_tempo_deposit(), runtime.tempo_deposit_path(), runtime.chat_identity(&request.chat_id, DoorRoute::Tempo)?);
                         announce_sending();
-                        match sender.boundless_chat_completion(key, deposit, &body, &identity, fw.boundless_attribution && profile.allows_boundless_attribution(), move |s| {
-                            storage::write_owner_only_atomically(&deposit_path, s).map_err(|e| e.to_string())
-                        }).await {
-                            Ok(raw) => {
-                                let (rb, rc) = restore_bytes_if(restores, raw, &redaction_map);
-                                CloudReply { restored_count: rc, ..CloudReply::completed("Boundless Tempo", &requested_model, extract_assistant_text(&rb), None, None, g) }
-                            }
+                        match sender.boundless_chat_completion(key, deposit, &body, &identity, fw.boundless_attribution && profile.allows_boundless_attribution(), move |s| storage::write_owner_only_atomically(&deposit_path, s).map_err(|e| e.to_string())).await {
+                            Ok(raw) => { let (rb, rc) = restore_bytes_if(restores, raw, &redaction_map); CloudReply { restored_count: rc, ..CloudReply::completed("Boundless Tempo", &requested_model, extract_assistant_text(&rb), None, None, g) } }
                             Err(err) => {
                                 note_failure("payment", &err);
                                 if matches!(err.code, "tor_down" | "tor_exit_blocked" | "sender_failed") { runtime.forget_chat_identity(&request.chat_id); }
-                                CloudReply::failed(ChatTurnFailure::MayHaveSent, format!("Boundless stopped before it answered. {}", err.message), g, "Boundless didn't answer".to_string())
+                                CloudReply::failed(ChatTurnFailure::MayHaveSent, format!("Boundless stopped before it answered. {}", err.message), g, "Boundless didn't answer".into())
                             }
                         }
                     }
-                    Err(_) => CloudReply::failed(ChatTurnFailure::NotSent, if cfg!(windows) { "Boundless couldn't start on this PC. Restart Cloak, then try again." } else { "Boundless couldn't start on this machine. Restart Cloak, then try again." }.to_string(), g, "Boundless couldn't start".to_string()),
                 },
             }
         }
         DoorRoute::Surplus => {
-            const SURPLUS_UNCERTAIN_MSG: &str = "An earlier Surplus x402 payment has an uncertain status. Check your Surplus Base USDC balance in Private Cloud and clear the alert before sending again.";
+            const SURPLUS_UNCERTAIN: &str = "An earlier Surplus x402 payment has an uncertain status. Check your Surplus Base USDC balance in Private Cloud and clear the alert before sending again.";
             let mut g = vec![transport_chip(fw.token_tor), if cfg.surplus_require_zdr { "Zero Data Retention" } else { "Surplus marketplace" }.to_string()];
             append_context_chips(&mut g, masked_count, citations.as_deref());
-            if cfg.surplus_uncertain_payment.is_some() {
-                CloudReply::failed(ChatTurnFailure::NotSent, SURPLUS_UNCERTAIN_MSG.to_string(), g, "Surplus uncertain payment guard active".to_string())
-            } else if fw.token_tor && runtime.vm_sender().is_none() {
-                CloudReply::failed(ChatTurnFailure::NotSent, START_CLOAK_WORDS.to_string(), g, "Cloak isn't running".to_string())
-            } else {
-                let (api_key, wallet_pair) = {
-                    let guard = lock_state(&runtime.credentials)?;
-                    (guard.surplus_api_key().map(str::to_string),
-                     guard.wallet_address_for_kind(WalletKind::Surplus).zip(guard.wallet_private_key_for_kind(WalletKind::Surplus)).map(|(a, k)| (a.to_string(), k.to_string())))
-                };
-                let signing_wallet = wallet_pair.map(|(a, k)| (a, cloak_core::WalletSigningKey::new(k)));
-                if api_key.is_none() && signing_wallet.is_none() {
-                    CloudReply::failed(ChatTurnFailure::NotSent, cloak_door::SURPLUS_WALLET_WORDS.to_string(), g, "No Surplus wallet or key".to_string())
-                } else if let Ok(sender) = runtime.ensure_sender_client().await {
-                    let _surplus_lock = runtime.surplus_gate.lock().await;
-                    let live_cfg = runtime.door_state.config();
-                    if live_cfg.surplus_uncertain_payment.is_some() {
-                        CloudReply::failed(ChatTurnFailure::NotSent, SURPLUS_UNCERTAIN_MSG.to_string(), g, "Surplus uncertain payment guard active".to_string())
-                    } else {
-                        let client = cloak_door::SurplusClient::new(sender, runtime.chat_identity(&request.chat_id, DoorRoute::Surplus)?, fw.token_tor);
-                        let wallet_ref = signing_wallet.as_ref().map(|(a, k)| (a.as_str(), k));
-                        let signed_guard = Arc::new(AtomicBool::new(false));
-                        let signed_guard_cb = Arc::clone(&signed_guard);
-                        match unless_stopped(&stopped, async {
-                            announce_sending();
-                            client.chat_completions(
-                                &body, Some(&requested_model), live_cfg.surplus_require_zdr, live_cfg.surplus_privacy_level,
-                                live_cfg.surplus_route_objective, live_cfg.surplus_min_discount_pct, live_cfg.surplus_provider_pin.as_deref(),
-                                api_key.as_deref(), wallet_ref, live_cfg.surplus_max_turn_micro_usd, live_cfg.surplus_prefer_permit2_upto,
-                                Some(&live_cfg.spend_policy), |entry| {
-                                    signed_guard_cb.store(true, Ordering::SeqCst);
-                                    let updated = runtime.door_state.update_config(|c| c.surplus_uncertain_payment = Some(entry));
-                                    runtime.save_config_and_sync(&updated).map_err(|e| e.to_string())
-                                },
-                            ).await
-                        }).await {
-                            None => stopped_reply("Surplus", g),
-                            Some(Ok(res)) => {
-                                if signed_guard.load(Ordering::SeqCst) {
-                                    let cleared = runtime.door_state.update_config(|c| c.surplus_uncertain_payment = None);
-                                    let _ = runtime.save_config_and_sync(&cleared);
-                                }
-                                let tokens = completion_tokens(&res.body);
-                                let (rb, rc) = restore_bytes_if(restores, res.body, &redaction_map);
-                                if let Some(ref p) = res.receipt.provider { g.push(format!("Served by {p}")); }
-                                if let Some(ref c) = res.receipt.cost_usd { g.push(format!("Paid {c}")); }
-                                CloudReply {
-                                    tokens, restored_count: rc, cost_micro_usd: res.receipt.buyer_cost_micro_usd.unwrap_or(0),
-                                    surplus_receipt: Some(res.receipt),
-                                    ..CloudReply::completed("Surplus", &requested_model, extract_assistant_text(&rb), None, None, g)
-                                }
-                            }
-                            Some(Err(err)) => {
-                                note_failure("surplus", &err);
-                                let fail = if matches!(err.code, "surplus_unreachable" | "surplus_cap_exceeded" | "surplus_guard_persist_failed") { ChatTurnFailure::NotSent } else { ChatTurnFailure::MayHaveSent };
-                                CloudReply::failed(fail, format!("Surplus stopped before it answered. {}", err.message), g, "Surplus didn't answer".to_string())
-                            }
+            let (api_key, signing_wallet) = {
+                let guard = lock_state(&runtime.credentials)?;
+                (guard.surplus_api_key().map(str::to_string),
+                 guard.wallet_address_for_kind(WalletKind::Surplus).zip(guard.wallet_private_key_for_kind(WalletKind::Surplus)).map(|(a, k)| (a.to_string(), cloak_core::WalletSigningKey::new(k.to_string()))))
+            };
+            if cfg.surplus_uncertain_payment.is_some() { not_sent(SURPLUS_UNCERTAIN, g, "Surplus uncertain payment guard active") }
+            else if fw.token_tor && runtime.vm_sender().is_none() { not_sent(START_CLOAK_WORDS, g, "Cloak isn't running") }
+            else if api_key.is_none() && signing_wallet.is_none() { not_sent(cloak_door::SURPLUS_WALLET_WORDS, g, "No Surplus wallet or key") }
+            else if let Ok(sender) = runtime.ensure_sender_client().await {
+                let _surplus_lock = runtime.surplus_gate.lock().await;
+                let live_cfg = runtime.door_state.config();
+                if live_cfg.surplus_uncertain_payment.is_some() { not_sent(SURPLUS_UNCERTAIN, g, "Surplus uncertain payment guard active") }
+                else {
+                    let client = cloak_door::SurplusClient::new(sender, runtime.chat_identity(&request.chat_id, DoorRoute::Surplus)?, fw.token_tor);
+                    let signed_guard = Arc::new(AtomicBool::new(false));
+                    let sg_cb = Arc::clone(&signed_guard);
+                    match unless_stopped(&stopped, async {
+                        announce_sending();
+                        client.chat_completions(
+                            &body, Some(&requested_model), live_cfg.surplus_require_zdr, live_cfg.surplus_privacy_level,
+                            live_cfg.surplus_route_objective, live_cfg.surplus_min_discount_pct, live_cfg.surplus_provider_pin.as_deref(),
+                            api_key.as_deref(), signing_wallet.as_ref().map(|(a, k)| (a.as_str(), k)),
+                            live_cfg.surplus_max_turn_micro_usd, live_cfg.surplus_prefer_permit2_upto, Some(&live_cfg.spend_policy),
+                            |entry| { sg_cb.store(true, Ordering::SeqCst); let u = runtime.door_state.update_config(|c| c.surplus_uncertain_payment = Some(entry)); runtime.save_config_and_sync(&u).map_err(|e| e.to_string()) },
+                        ).await
+                    }).await {
+                        None => stopped_reply("Surplus", g),
+                        Some(Ok(res)) => {
+                            if signed_guard.load(Ordering::SeqCst) { let _ = runtime.save_config_and_sync(&runtime.door_state.update_config(|c| c.surplus_uncertain_payment = None)); }
+                            let (tokens, (rb, rc)) = (completion_tokens(&res.body), restore_bytes_if(restores, res.body, &redaction_map));
+                            if let Some(ref p) = res.receipt.provider { g.push(format!("Served by {p}")); }
+                            if let Some(ref c) = res.receipt.cost_usd { g.push(format!("Paid {c}")); }
+                            CloudReply { tokens, restored_count: rc, cost_micro_usd: res.receipt.buyer_cost_micro_usd.unwrap_or(0), surplus_receipt: Some(res.receipt), ..CloudReply::completed("Surplus", &requested_model, extract_assistant_text(&rb), None, None, g) }
+                        }
+                        Some(Err(err)) => {
+                            note_failure("surplus", &err);
+                            let f = if matches!(err.code, "surplus_unreachable" | "surplus_cap_exceeded" | "surplus_guard_persist_failed") { ChatTurnFailure::NotSent } else { ChatTurnFailure::MayHaveSent };
+                            CloudReply::failed(f, format!("Surplus stopped before it answered. {}", err.message), g, "Surplus didn't answer".into())
                         }
                     }
-                } else {
-                    CloudReply::failed(ChatTurnFailure::NotSent, "Surplus couldn't start on this PC. Restart Cloak, then try again.".to_string(), g, "Surplus couldn't start".to_string())
                 }
-            }
+            } else { not_started("Surplus", g) }
         }
         DoorRoute::Zkapi => {
-            let mut g = vec![
-                "Runs in the Sealed VM, which has no network card".to_string(),
-                "Tor and Cover Traffic always on".to_string(),
-                "Nothing links to your account or wallet".to_string(),
-            ];
+            let mut g = vec!["Runs in the Sealed VM, which has no network card".into(), "Tor and Cover Traffic always on".into(), "Nothing links to your account or wallet".into()];
             append_context_chips(&mut g, masked_count, citations.as_deref());
             match runtime.current_zkapi_client() {
+                None => not_sent("zkAPI Anon Inference needs the Sealed VM. Start it in **Private Cloud**, then try again.", g, "zkAPI sealed VM stopped"),
                 Some(_) if *stopped.borrow() => stopped_reply("zkAPI sealed VM", g),
                 Some(zkapi) => {
                     let identity = runtime.chat_identity(&request.chat_id, DoorRoute::Zkapi)?;
@@ -2213,17 +2128,10 @@ async fn answer_chat_turn(
                     }
                     match asked {
                         Err(_) if *stopped.borrow() => stopped_reply("zkAPI sealed VM", g),
-                        Ok(raw) => {
-                            let (rb, rc) = restore_bytes_if(restores, raw, &redaction_map);
-                            CloudReply { restored_count: rc, ..CloudReply::completed("zkAPI sealed VM", &requested_model, extract_assistant_text(&rb), None, None, g) }
-                        }
-                        Err(err) => {
-                            note_failure("zkapi", &err);
-                            CloudReply::failed(ChatTurnFailure::MayHaveSent, format!("zkAPI stopped before it answered. {}\n\nCheck that Tor is connected and your zkAPI deposit is funded in **Private Cloud**.", err.message), g, "zkAPI didn't answer".to_string())
-                        }
+                        Ok(raw) => { let (rb, rc) = restore_bytes_if(restores, raw, &redaction_map); CloudReply { restored_count: rc, ..CloudReply::completed("zkAPI sealed VM", &requested_model, extract_assistant_text(&rb), None, None, g) } }
+                        Err(err) => { note_failure("zkapi", &err); CloudReply::failed(ChatTurnFailure::MayHaveSent, format!("zkAPI stopped before it answered. {}\n\nCheck that Tor is connected and your zkAPI deposit is funded in **Private Cloud**.", err.message), g, "zkAPI didn't answer".into()) }
                     }
                 }
-                None => CloudReply::failed(ChatTurnFailure::NotSent, "zkAPI Anon Inference needs the Sealed VM. Start it in **Private Cloud**, then try again.".to_string(), g, "zkAPI sealed VM stopped".to_string()),
             }
         }
         DoorRoute::Local => unreachable!(),
@@ -2505,12 +2413,7 @@ tauri_rt_cmd!(discover_local_servers() -> Vec<DiscoveredLocalServerDto>, |rt| {
     }).collect())
 });
 
-#[tauri::command]
-async fn set_local_server(base_url: Option<String>, model: Option<String>, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
-    let snapshot = runtime.set_local_server_internal(base_url, model)?;
-    sync_tray_and_emit(&app, &snapshot);
-    Ok(snapshot)
-}
+tauri_emit_cmd!(set_local_server(base_url: Option<String>, model: Option<String>) -> AppStateSnapshot, |_app, rt| rt.set_local_server_internal(base_url, model));
 
 blocking_rt_cmd!(list_rag_folders() -> Vec<RagFolderDto>, |rt| rt.list_rag_folders_internal());
 blocking_rt_cmd!(add_rag_folder(path: String) -> RagFolderDto, |rt| rt.add_rag_folder_internal(&path));
@@ -2520,16 +2423,11 @@ blocking_rt_cmd!(get_rag_index_size() -> RagIndexSize, |rt| rt.rag_index_size_in
 blocking_rt_cmd!(clear_rag_index() -> RagIndexSize, |rt| rt.clear_rag_index_internal());
 blocking_rt_cmd!(get_provider_credentials_status() -> ProviderCredentialsStatusDto, |rt| rt.provider_credentials_status());
 blocking_rt_cmd!(search_rag(query: String, limit: Option<usize>) -> Vec<RagHitDto>, |rt| rt.search_rag_internal(&query, limit.unwrap_or(6).clamp(1, 50)));
-
-#[tauri::command]
-async fn set_near_api_key(api_key: Option<String>, runtime: State<'_, Arc<CloakRuntime>>) -> Result<ProviderCredentialsStatusDto, AppError> {
-    runtime.workspace_runs.invalidate();
-    let rt = Arc::clone(&runtime);
-    tokio::task::spawn_blocking(move || {
-        lock_state(&rt.credentials)?.set_near_api_key(api_key).map_err(|e| AppError::Storage(e.to_string()))?;
-        rt.provider_credentials_status()
-    }).await?
-}
+blocking_rt_cmd!(set_near_api_key(api_key: Option<String>) -> ProviderCredentialsStatusDto, |rt| {
+    rt.workspace_runs.invalidate();
+    lock_state(&rt.credentials)?.set_near_api_key(api_key).map_err(|e| AppError::Storage(e.to_string()))?;
+    rt.provider_credentials_status()
+});
 
 tauri_rt_cmd!(verify_near_tee(model: Option<String>) -> NearAttestationResultDto, |rt| {
     let cfg = rt.door_state.config();
@@ -2563,16 +2461,15 @@ tauri_rt_cmd!(verify_near_tee(model: Option<String>) -> NearAttestationResultDto
     }
 });
 
-#[tauri::command]
-async fn set_venice_api_key(api_key: Option<String>, runtime: State<'_, Arc<CloakRuntime>>) -> Result<ProviderCredentialsStatusDto, AppError> {
-    let rt = Arc::clone(&runtime);
+tauri_rt_cmd!(set_venice_api_key(api_key: Option<String>) -> ProviderCredentialsStatusDto, |rt| {
+    let r = Arc::clone(rt);
     let status = tokio::task::spawn_blocking(move || {
-        lock_state(&rt.credentials)?.set_venice_api_key(api_key).map_err(|e| AppError::Storage(e.to_string()))?;
-        rt.provider_credentials_status()
+        lock_state(&r.credentials)?.set_venice_api_key(api_key).map_err(|e| AppError::Storage(e.to_string()))?;
+        r.provider_credentials_status()
     }).await??;
-    expiry_care::sync_venice_key_expiry(&runtime, None).await;
+    expiry_care::sync_venice_key_expiry(rt, None).await;
     Ok(status)
-}
+});
 
 tauri_rt_cmd!(test_venice_connection() -> VeniceConnectionCheckDto, |rt| {
     let cfg = rt.door_state.config();
@@ -3269,15 +3166,15 @@ fn open_screen(app: &AppHandle, screen: &str) {
     let created = show_main_window(app);
     emit_with_retry(app, Some("main"), EVENT_OPEN_SCREEN, screen.to_string(), created, 350);
 }
+fn hide_and_hibernate(app: &AppHandle, win: &WebviewWindow, label: &'static str, event: Option<&'static str>) {
+    let _ = win.hide();
+    if let Some(ev) = event { let _ = app.emit_to(label, ev, ()); }
+    schedule_window_hibernation(app, label);
+}
 fn toggle_quickbar_window(app: &AppHandle) -> Result<(), AppError> {
     let (win, _) = ensure_quickbar_window(app).ok_or(AppError::Window)?;
-    if win.is_visible().unwrap_or(false) {
-        win.hide()?;
-        app.emit_to("quickbar", EVENT_QUICKBAR_HIDDEN, ())?;
-        schedule_window_hibernation(app, "quickbar");
-    } else {
-        let _ = win.center(); win.show()?; let _ = win.set_focus();
-    }
+    if win.is_visible().unwrap_or(false) { hide_and_hibernate(app, &win, "quickbar", Some(EVENT_QUICKBAR_HIDDEN)); }
+    else { let _ = win.center(); win.show()?; let _ = win.set_focus(); }
     Ok(())
 }
 
@@ -3286,28 +3183,25 @@ struct TrayPanelHidden(Mutex<Option<Instant>>);
 
 fn toggle_tray_panel(app: &AppHandle, pointer: PhysicalPosition<f64>) {
     if app.state::<TrayPanelHidden>().0.lock().is_ok_and(|h| matches!(*h, Some(at) if at.elapsed() < TRAY_PANEL_REOPEN_DELAY)) {
-        if let Some(p) = app.get_webview_window("traypanel") { let _ = p.hide(); schedule_window_hibernation(app, "traypanel"); }
+        if let Some(p) = app.get_webview_window("traypanel") { hide_and_hibernate(app, &p, "traypanel", None); }
         return;
     }
     let Some((panel, _)) = ensure_traypanel_window(app) else { return; };
-    if panel.is_visible().unwrap_or(false) { let _ = panel.hide(); schedule_window_hibernation(app, "traypanel"); return; }
+    if panel.is_visible().unwrap_or(false) { hide_and_hibernate(app, &panel, "traypanel", None); return; }
     if let (Ok(Some(monitor)), Ok(size), Ok(scale)) = (panel.monitor_from_point(pointer.x, pointer.y), panel.outer_size(), panel.scale_factor()) {
         let size = size.to_logical::<f64>(scale).to_physical::<i32>(monitor.scale_factor());
         let (work, margin) = (monitor.work_area(), (12.0 * monitor.scale_factor()) as i32);
         let (left, top) = (work.position.x + margin, work.position.y + margin);
         let (right, bottom) = (work.position.x + work.size.width as i32 - size.width - margin, work.position.y + work.size.height as i32 - size.height - margin);
-        let x = (pointer.x as i32 - size.width / 2).clamp(left, right.max(left));
-        let y = (pointer.y as i32 - size.height - margin).clamp(top, bottom.max(top));
-        let _ = panel.set_position(PhysicalPosition::new(x, y));
+        let _ = panel.set_position(PhysicalPosition::new((pointer.x as i32 - size.width / 2).clamp(left, right.max(left)), (pointer.y as i32 - size.height - margin).clamp(top, bottom.max(top))));
     }
-    let _ = panel.show();
-    let _ = panel.set_focus();
+    let _ = panel.show(); let _ = panel.set_focus();
 }
 
 #[cfg(target_os = "linux")]
 fn toggle_tray_panel_centered(app: &AppHandle) {
     let Some((panel, _)) = ensure_traypanel_window(app) else { return; };
-    if panel.is_visible().unwrap_or(false) { let _ = panel.hide(); schedule_window_hibernation(app, "traypanel"); return; }
+    if panel.is_visible().unwrap_or(false) { hide_and_hibernate(app, &panel, "traypanel", None); return; }
     let _ = panel.center(); let _ = panel.show(); let _ = panel.set_focus();
 }
 

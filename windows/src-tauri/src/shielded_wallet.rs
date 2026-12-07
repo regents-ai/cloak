@@ -713,28 +713,28 @@ impl ShieldedEngineClient {
         let req = serde_json::to_vec(&json!({ "op": "send", "quote": raw_quote })).map_err(|_| AppError::InvalidInput("Could not encode send request.".into()))?;
         Ok(self.transport.request(Zeroizing::new(req), on_progress)?)
     }
+    fn unavailable_obj(reason: &str, extra: Value) -> Value {
+        let mut map = match extra { Value::Object(m) => m, _ => serde_json::Map::new() };
+        map.insert("status".into(), Value::String("unavailable".into()));
+        map.insert("reason".into(), Value::String(reason.into()));
+        Value::Object(map)
+    }
     pub fn pool_stats(&mut self, net: ShieldedWalletNetwork) -> Result<Value, AppError> {
-        Ok(match self.call_method::<_, Value>(&["poolStats", "pool_stats"], &json!({}), None, "The wallet returned unreadable pool stats.")? {
-            Some(p) => normalize_pool_stats(&p, net),
-            None => pool_stats_unavailable(net, "This cloak-wallet build does not expose pool_stats yet. Pool anonymity buckets will appear automatically once the Phase 2 engine RPC lands.".into()),
-        })
+        Ok(self.call_method::<_, Value>(&["poolStats", "pool_stats"], &json!({}), None, "The wallet returned unreadable pool stats.")?
+            .map_or_else(|| pool_stats_unavailable(net, "This cloak-wallet build does not expose pool_stats yet. Pool anonymity buckets will appear automatically once the Phase 2 engine RPC lands.".into()), |p| normalize_pool_stats(&p, net)))
     }
     pub fn notes_and_utxos(&mut self) -> Result<Value, AppError> {
-        Ok(match self.call_method::<_, Value>(&["notesAndUtxos", "notes_and_utxos"], &json!({}), None, "The wallet returned unreadable notes data.")? {
-            Some(p) => normalize_notes(&p),
-            None => json!({ "status": "unavailable", "reason": "This cloak-wallet build does not expose notes_and_utxos yet. Per-note POI lock windows will appear once the Phase 2 engine RPC lands.", "asOfBlock": null, "notes": [] }),
-        })
+        Ok(self.call_method::<_, Value>(&["notesAndUtxos", "notes_and_utxos"], &json!({}), None, "The wallet returned unreadable notes data.")?
+            .map_or_else(|| Self::unavailable_obj("This cloak-wallet build does not expose notes_and_utxos yet. Per-note POI lock windows will appear once the Phase 2 engine RPC lands.", json!({ "asOfBlock": null, "notes": [] })), |p| normalize_notes(&p)))
     }
     pub fn activity_history(&mut self) -> Result<Value, AppError> {
-        Ok(match self.call_method::<_, Value>(&["activityHistory", "activity_history"], &json!({}), None, "The wallet returned unreadable activity history.")? {
-            Some(p) => normalize_activity(&p),
-            None => json!({ "status": "unavailable", "reason": "This cloak-wallet build does not expose activity_history yet. Shielded timeline entries will appear once the Phase 2 engine RPC lands.", "entries": [] }),
-        })
+        Ok(self.call_method::<_, Value>(&["activityHistory", "activity_history"], &json!({}), None, "The wallet returned unreadable activity history.")?
+            .map_or_else(|| Self::unavailable_obj("This cloak-wallet build does not expose activity_history yet. Shielded timeline entries will appear once the Phase 2 engine RPC lands.", json!({ "entries": [] })), |p| normalize_activity(&p)))
     }
     pub fn supported_chains(&mut self) -> Result<Value, AppError> {
         Ok(match self.call_method::<_, Vec<Value>>(&["supportedChains", "supported_chains"], &json!({}), Some("chains"), "The wallet returned an unreadable supported_chains payload.")? {
             Some(chains) => json!({ "status": if chains.is_empty() { "empty" } else { "available" }, "reason": null, "chains": chains, "isFallbackCatalog": false }),
-            None => json!({ "status": "unavailable", "reason": "This cloak-wallet build does not expose supported_chains yet. Showing Cloak's canonical multi-chain capability table.", "chains": fallback_supported_chains(), "isFallbackCatalog": true }),
+            None => Self::unavailable_obj("This cloak-wallet build does not expose supported_chains yet. Showing Cloak's canonical multi-chain capability table.", json!({ "chains": fallback_supported_chains(), "isFallbackCatalog": true })),
         })
     }
     pub fn private_swap_quote(&mut self, req: &PrivateSwapQuoteRequestDto) -> Result<Option<PrivateSwapQuoteDto>, AppError> {
@@ -772,7 +772,7 @@ impl ShieldedEngineClient {
     pub fn ephemeral_vaults(&mut self) -> Result<Value, AppError> {
         Ok(match self.call_method::<_, Vec<Value>>(&["ephemeralVaults", "ephemeral_vaults"], &json!({}), Some("vaults"), "The wallet returned an unreadable ephemeralVaults payload.")? {
             Some(vaults) => json!({ "status": if vaults.is_empty() { "empty" } else { "available" }, "reason": null, "vaults": vaults }),
-            None => json!({ "status": "unavailable", "reason": "This cloak-wallet build does not expose ephemeralVaults yet. Ephemeral funding vault inspection and 0zk-only sweeping will appear once the Phase 4B engine binary is staged.", "vaults": [] }),
+            None => Self::unavailable_obj("This cloak-wallet build does not expose ephemeralVaults yet. Ephemeral funding vault inspection and 0zk-only sweeping will appear once the Phase 4B engine binary is staged.", json!({ "vaults": [] })),
         })
     }
     pub fn sweep_ephemeral(&mut self, address_index: u32) -> Result<Option<Value>, AppError> {
@@ -781,14 +781,14 @@ impl ShieldedEngineClient {
     pub fn privacy_audit(&mut self) -> Result<Value, AppError> {
         Ok(match self.call_method::<_, Value>(&["privacyAudit", "privacy_audit"], &json!({}), Some("report"), "The wallet returned an unreadable privacyAudit report.")? {
             Some(report) => json!({ "status": "available", "reason": null, "report": report }),
-            None => json!({ "status": "unavailable", "reason": "This cloak-wallet build does not expose privacyAudit yet. Live cryptographic self-audit diagnostics will appear once the Phase 4B engine binary is staged.", "report": null }),
+            None => Self::unavailable_obj("This cloak-wallet build does not expose privacyAudit yet. Live cryptographic self-audit diagnostics will appear once the Phase 4B engine binary is staged.", json!({ "report": null })),
         })
     }
     pub fn lean_pcs_prove_whir(&mut self, req: &LeanPcsWhirRequestDto) -> Result<Value, AppError> {
         let params = json!({ "numVariables": req.num_variables, "syntheticSeedTag": req.synthetic_seed_tag.unwrap_or(42), "witnessClassification": req.witness_classification.as_deref().unwrap_or("synthetic_test_fixture") });
         Ok(match self.call_method::<_, Value>(&["leanPcsProveWhirClaim", "lean_pcs_prove_whir_claim"], &params, None, "The wallet returned an unreadable leanPcsProveWhirClaim payload.")? {
             Some(result) => json!({ "status": "available", "reason": null, "result": result }),
-            None => json!({ "status": "unavailable", "reason": "This cloak-wallet build was compiled without --features lean-pcs-experimental.", "result": null }),
+            None => Self::unavailable_obj("This cloak-wallet build was compiled without --features lean-pcs-experimental.", json!({ "result": null })),
         })
     }
 }
@@ -1013,6 +1013,16 @@ impl ShieldedWalletManager {
         res
     }
 
+    async fn live_or_unavail(
+        &self, runtime: &CloakRuntime, label: &str, fallback: Value,
+        f: impl FnOnce(&mut LiveSession) -> Result<Value, AppError> + Send + 'static,
+    ) -> Result<Value, AppError> {
+        if let Err(e) = self.ensure_open_session(runtime, false).await {
+            return Ok(ShieldedEngineClient::unavailable_obj(&e.to_string(), fallback));
+        }
+        self.with_live_session(label, f).await
+    }
+
     async fn run_offline_engine<T: Send + 'static, F: FnOnce(&mut ShieldedEngineClient) -> Result<T, AppError> + Send + 'static>(&self, runtime: &CloakRuntime, label: &str, f: F) -> Result<T, AppError> {
         let (mut client, _) = self.spawn_engine_for_network(runtime, None, false).await?;
         tokio::task::spawn_blocking(move || { let r = f(&mut client); client.stop(); r }).await.map_err(|e| AppError::Runtime(format!("{label} worker failed: {e}")))?
@@ -1173,19 +1183,9 @@ pub async fn shielded_wallet_call(
             }
         }
         "forget" => { w.stop_session().await; w.vault.forget_all().map_err(vault_err)?; clear_custody_metadata(&w.data_dir); to_val(w.status(rt).await?) }
-        "poolStats" => {
-            let net = w.current_network();
-            if let Err(e) = w.ensure_open_session(rt, false).await { return Ok(pool_stats_unavailable(net, e.to_string())); }
-            w.with_live_session("Pool stats", move |live| live.client.pool_stats(net)).await
-        }
-        "notesAndUtxos" => {
-            if let Err(e) = w.ensure_open_session(rt, false).await { return Ok(json!({ "status": "unavailable", "reason": e.to_string(), "asOfBlock": null, "notes": [] })); }
-            w.with_live_session("Notes", |live| live.client.notes_and_utxos()).await
-        }
-        "activityHistory" => {
-            if let Err(e) = w.ensure_open_session(rt, false).await { return Ok(json!({ "status": "unavailable", "reason": e.to_string(), "entries": [] })); }
-            w.with_live_session("Activity", |live| live.client.activity_history()).await
-        }
+        "poolStats" => { let net = w.current_network(); w.live_or_unavail(rt, "Pool stats", json!({ "network": net.network_name(), "asOfBlock": null, "updatedAt": null, "isStale": false, "staleReason": null, "buckets": [], "totalShieldedEvents": 0, "disclaimer": POOL_DISCLAIMER }), move |l| l.client.pool_stats(net)).await }
+        "notesAndUtxos" => w.live_or_unavail(rt, "Notes", json!({ "asOfBlock": null, "notes": [] }), |l| l.client.notes_and_utxos()).await,
+        "activityHistory" => w.live_or_unavail(rt, "Activity", json!({ "entries": [] }), |l| l.client.activity_history()).await,
         "copySecret" => {
             let text = p.get("text").and_then(Value::as_str).unwrap_or_default();
             let sensitive = p.get("sensitive").and_then(Value::as_bool).unwrap_or(true);
@@ -1316,10 +1316,7 @@ pub async fn shielded_wallet_call(
             w.stop_session().await; let _ = w.ensure_open_session(rt, false).await;
             to_val(HardwareDeriveResultDto { wallet_id: reply.wallet_id.clone(), private_address: reply.private_address.clone(), public_address: reply.public_address.clone(), custody: meta })
         }
-        "ephemeralVaults" => {
-            if let Err(e) = w.ensure_open_session(rt, false).await { return Ok(json!({ "status": "unavailable", "reason": e.to_string(), "vaults": [] })); }
-            w.with_live_session("Ephemeral vaults", |live| live.client.ephemeral_vaults()).await
-        }
+        "ephemeralVaults" => w.live_or_unavail(rt, "Ephemeral vaults", json!({ "vaults": [] }), |l| l.client.ephemeral_vaults()).await,
         "sweepEphemeral" => {
             let req: SweepEphemeralRequestDto = parse_payload(Some(p))?;
             require_owner(&app, "Confirm it's you to sweep ephemeral funds back to your shielded 0zk address.", "Owner verification was canceled, so the ephemeral sweep was not sent.").await?;
@@ -1330,19 +1327,11 @@ pub async fn shielded_wallet_call(
                 Ok((own_0zk, live.client.sweep_ephemeral(req.address_index)?))
             }).await?;
             let receipt = res_opt.ok_or_else(|| AppError::Runtime("This cloak-wallet build does not expose sweepEphemeral yet. Stage the Phase 4B engine binary first.".into()))?;
-            let dest_addr = v_str(&receipt, &["destinationPrivateAddress", "destination_private_address"]).unwrap_or_default();
-            validate_sweep_destination_is_0zk(&dest_addr, &own_0zk).map_err(hw_err)?;
+            validate_sweep_destination_is_0zk(&v_str(&receipt, &["destinationPrivateAddress", "destination_private_address"]).unwrap_or_default(), &own_0zk).map_err(hw_err)?;
             Ok(receipt)
         }
-        "privacyAudit" => {
-            if let Err(e) = w.ensure_open_session(rt, false).await { return Ok(json!({ "status": "unavailable", "reason": e.to_string(), "report": null })); }
-            w.with_live_session("Privacy audit", |live| live.client.privacy_audit()).await
-        }
-        "leanPcsProveWhir" => {
-            let req: LeanPcsWhirRequestDto = parse_payload(Some(p))?;
-            if let Err(e) = w.ensure_open_session(rt, false).await { return Ok(json!({ "status": "unavailable", "reason": e.to_string(), "result": null })); }
-            w.with_live_session("leanPCS WHIR", move |live| live.client.lean_pcs_prove_whir(&req)).await
-        }
+        "privacyAudit" => w.live_or_unavail(rt, "Privacy audit", json!({ "report": null }), |l| l.client.privacy_audit()).await,
+        "leanPcsProveWhir" => { let req: LeanPcsWhirRequestDto = parse_payload(Some(p))?; w.live_or_unavail(rt, "leanPCS WHIR", json!({ "result": null }), move |l| l.client.lean_pcs_prove_whir(&req)).await }
         other => Err(AppError::InvalidInput(format!("Unknown Shielded Wallet op '{other}'."))),
     }
 }
