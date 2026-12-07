@@ -171,6 +171,14 @@ impl Session {
                 let request: hardware::HardwareDeriveWalletRequest = parse(line)?;
                 hardware::hardware_derive_wallet(&request).map(Reply::HardwareDeriveWallet)
             }
+            Op::PrivacyPoolsManifests => Ok(Reply::PrivacyPoolsManifests(
+                crate::privacy_pools_tx::manifests_reply(),
+            )),
+            Op::PrivacyPoolsRoutes => {
+                let request: crate::privacy_pools_tx::PrivacyPoolsRoutesRequest = parse(line)?;
+                crate::privacy_pools_tx::routes_reply(request.chain_id)
+                    .map(Reply::PrivacyPoolsRoutes)
+            }
         }
     }
 

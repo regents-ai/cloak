@@ -67,6 +67,11 @@ pub enum Op {
         alias = "hardware_derive_seed"
     )]
     HardwareDeriveWallet,
+    // Privacy Pools v2 Phase 1B dev-only IPC surface (camelCase + snake_case).
+    #[serde(alias = "privacy_pools_manifests")]
+    PrivacyPoolsManifests,
+    #[serde(alias = "privacy_pools_routes")]
+    PrivacyPoolsRoutes,
 }
 
 #[derive(Deserialize)]
@@ -697,6 +702,8 @@ pub enum Reply {
     PrivacyAudit(PrivacyAuditReport),
     HardwareDevices(crate::hardware::HardwareDevicesResponse),
     HardwareDeriveWallet(crate::hardware::HardwareDeriveWalletResponse),
+    PrivacyPoolsManifests(crate::privacy_pools_tx::PrivacyPoolsManifestsReply),
+    PrivacyPoolsRoutes(crate::privacy_pools_tx::PrivacyPoolsRoutesReply),
 }
 
 #[derive(Clone, Serialize)]
