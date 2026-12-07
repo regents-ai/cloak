@@ -26,12 +26,13 @@ pub struct ToolSpec {
     pub mac_app_bundles: &'static [&'static str],
     pub windows_app_rel_paths: &'static [&'static str],
     pub linux_config_rel_paths: &'static [&'static str],
+    pub config_rel_paths: &'static [&'static str],
 }
 
 pub struct LocalToolDetector;
 
 const fn cli_tool(id: &'static str, name: &'static str, binaries: &'static [&'static str]) -> ToolSpec {
-    ToolSpec { id, name, binaries, mac_app_bundles: &[], windows_app_rel_paths: &[], linux_config_rel_paths: &[] }
+    ToolSpec { id, name, binaries, mac_app_bundles: &[], windows_app_rel_paths: &[], linux_config_rel_paths: &[], config_rel_paths: &[] }
 }
 
 impl LocalToolDetector {
@@ -44,9 +45,10 @@ impl LocalToolDetector {
             mac_app_bundles: &["/Applications/Antigravity.app", "/Applications/Antigravity IDE.app"],
             windows_app_rel_paths: &[r"AppData\Local\Programs\Antigravity\Antigravity.exe", r"AppData\Local\Programs\Antigravity IDE\Antigravity IDE.exe"],
             linux_config_rel_paths: &[".gemini/antigravity", ".config/Antigravity"],
+            config_rel_paths: &[".gemini/antigravity"],
         },
         cli_tool("opencode", "OpenCode", &["opencode"]),
-        ToolSpec { id: "goose", name: "Goose", binaries: &["goose"], mac_app_bundles: &[], windows_app_rel_paths: &[], linux_config_rel_paths: &[".config/goose"] },
+        ToolSpec { id: "goose", name: "Goose", binaries: &["goose"], mac_app_bundles: &[], windows_app_rel_paths: &[], linux_config_rel_paths: &[".config/goose"], config_rel_paths: &[] },
         ToolSpec {
             id: "grok-build",
             name: "Grok Build",
@@ -54,8 +56,10 @@ impl LocalToolDetector {
             mac_app_bundles: &["/Applications/Grok Build.app", "/Applications/Cursor.app"],
             windows_app_rel_paths: &[r"AppData\Local\Programs\cursor\Cursor.exe", r"AppData\Local\Programs\Grok Build\Grok Build.exe"],
             linux_config_rel_paths: &[".config/Cursor", ".config/Windsurf"],
+            config_rel_paths: &[],
         },
-        cli_tool("codex", "ChatGPT", &["codex"]),
+        ToolSpec { id: "codex", name: "ChatGPT", binaries: &["codex"], mac_app_bundles: &["/Applications/ChatGPT.app"], windows_app_rel_paths: &[], linux_config_rel_paths: &[], config_rel_paths: &[] },
+        ToolSpec { id: "pi", name: "Pi", binaries: &["pi"], mac_app_bundles: &[], windows_app_rel_paths: &[], linux_config_rel_paths: &[".pi/agent"], config_rel_paths: &[".pi/agent"] },
         cli_tool("prime-agent", "Prime Agent", &["prime-agent"]),
         cli_tool("fx", "fx (Vercel Labs)", &["fx"]),
         cli_tool("hermes", "Hermes", &["hermes"]),
@@ -71,6 +75,7 @@ impl LocalToolDetector {
                 ".config/Cursor/User/globalStorage/saoudrizwan.claude-dev",
                 ".config/Windsurf/User/globalStorage/saoudrizwan.claude-dev",
             ],
+            config_rel_paths: &[],
         },
         cli_tool("continue", "Continue", &["cn", "continue"]),
         ToolSpec {
@@ -80,6 +85,7 @@ impl LocalToolDetector {
             mac_app_bundles: &["/Applications/Zed.app"],
             windows_app_rel_paths: &[r"AppData\Local\Programs\Zed\Zed.exe"],
             linux_config_rel_paths: &[".config/zed", ".config/Zed"],
+            config_rel_paths: &[],
         },
     ];
 
@@ -135,6 +141,7 @@ impl LocalToolDetector {
             home.join(".npm-global/bin"),
             home.join(".bun/bin"),
             home.join(".cargo/bin"),
+            home.join(".gemini/antigravity/bin"),
         ];
         #[cfg(windows)]
         {
@@ -275,6 +282,12 @@ impl LocalToolDetector {
                     return Some(candidate.to_string_lossy().into_owned());
                 }
             }
+            for rel in spec.config_rel_paths {
+                let candidate = home.join(rel);
+                if candidate.is_dir() {
+                    return Some(candidate.to_string_lossy().into_owned());
+                }
+            }
             let _ = home;
         }
         None
@@ -390,6 +403,7 @@ impl AgentAutoWirer {
         match tool_id {
             "claude-code" => json_str_at(&home.join(".claude/settings.json"), &["env", "ANTHROPIC_BASE_URL"]).as_deref() == Some(base_url),
             "opencode" => json_str_at(&home.join(".config/opencode/opencode.json"), &["provider", "cloak", "options", "baseURL"]).as_deref() == Some(openai_base_url),
+            "pi" => json_str_at(&home.join(".pi/agent/models.json"), &["providers", "cloak", "baseUrl"]).as_deref() == Some(openai_base_url),
             "prime-agent" => json_str_at(&home.join(".prime/agent/models.json"), &["providers", "cloak", "baseUrl"]).as_deref() == Some(openai_base_url),
             "fx" => json_str_at(&home.join(".fx/settings.json"), &["providers", "cloak", "base_url"]).as_deref() == Some(openai_base_url),
             "goose" => fs::read_to_string(goose_config_path(home, TargetShell::current()))
@@ -411,6 +425,7 @@ impl AgentAutoWirer {
         match tool_id {
             "claude-code" => non_empty(json_str_at(&home.join(".claude/settings.json"), &["env", "ANTHROPIC_API_KEY"])),
             "opencode" => non_empty(json_str_at(&home.join(".config/opencode/opencode.json"), &["provider", "cloak", "options", "apiKey"])),
+            "pi" => non_empty(json_str_at(&home.join(".pi/agent/models.json"), &["providers", "cloak", "apiKey"])),
             "prime-agent" => non_empty(json_str_at(&home.join(".prime/agent/models.json"), &["providers", "cloak", "apiKey"])),
             "goose" => fs::read_to_string(goose_config_path(home, TargetShell::current())).ok()?.lines().find_map(|line| {
                 let rest = line.trim().strip_prefix("OPENAI_API_KEY:")?.trim().trim_matches(['"', '\'']);
@@ -514,6 +529,23 @@ impl AgentAutoWirer {
                     &target,
                     format!("Added `[model_providers.cloak]` to {} and saved a Cloak profile to {}.", target.display(), env_path.display()),
                     hint.into(),
+                ))
+            }
+            "pi" => {
+                let target = home.join(".pi/agent/models.json");
+                merge_provider_entry(
+                    &target,
+                    "providers",
+                    json!({
+                        "name": "Regents Cloak", "baseUrl": openai_base_url, "api": "openai-completions",
+                        "apiKey": api_key, "models": [{ "id": "cloak", "name": "Cloak (Active Rail)" }],
+                    }),
+                    &backups.join("pi.json"),
+                )?;
+                Ok(native(
+                    &target,
+                    "Added the `cloak` provider to ~/.pi/agent/models.json (owner-only).".into(),
+                    "Run `pi --provider cloak --model cloak` (or select Cloak in `/model`). Requests now go through Cloak.".into(),
                 ))
             }
             "prime-agent" => {
@@ -652,6 +684,7 @@ impl AgentAutoWirer {
             "opencode" => restore_provider_entry(&home.join(".config/opencode/opencode.json"), "provider", "cloak", &backups.join("opencode.json"))?,
             "goose" => remove_managed_block(&goose_config_path(home, TargetShell::current()), &backups.join("goose.json"))?,
             "codex" => remove_managed_block(&home.join(".codex/config.toml"), &backups.join("codex.json"))? | remove_env_profiles("codex", home),
+            "pi" => restore_provider_entry(&home.join(".pi/agent/models.json"), "providers", "cloak", &backups.join("pi.json"))?,
             "prime-agent" => restore_provider_entry(&home.join(".prime/agent/models.json"), "providers", "cloak", &backups.join("prime-agent.json"))?,
             "fx" => restore_provider_entry(&home.join(".fx/settings.json"), "providers", "cloak", &backups.join("fx.json"))? | remove_env_profiles("fx", home),
             _ => remove_env_profiles(tool_id, home),
@@ -956,10 +989,13 @@ mod tests {
     }
 
     #[test]
-    fn knows_all_thirteen_coding_tools() {
-        assert_eq!(LocalToolDetector::KNOWN_SPECS.len(), 13);
+    fn knows_all_fourteen_coding_tools() {
+        assert_eq!(LocalToolDetector::KNOWN_SPECS.len(), 14);
         let actual: Vec<&str> = LocalToolDetector::KNOWN_SPECS.iter().map(|s| s.id).collect();
-        assert_eq!(actual, ["claude-code", "antigravity", "opencode", "goose", "grok-build", "codex", "prime-agent", "fx", "hermes", "aider", "cline", "continue", "zed"]);
+        assert_eq!(actual, ["claude-code", "antigravity", "opencode", "goose", "grok-build", "codex", "pi", "prime-agent", "fx", "hermes", "aider", "cline", "continue", "zed"]);
+        assert_eq!(LocalToolDetector::spec_by_id("codex").map(|s| s.name), Some("ChatGPT"));
+        assert_eq!(LocalToolDetector::spec_by_id("antigravity").map(|s| s.name), Some("Antigravity"));
+        assert_eq!(LocalToolDetector::spec_by_id("pi").map(|s| s.name), Some("Pi"));
     }
 
     #[test]
@@ -1005,6 +1041,13 @@ mod tests {
             assert!(AgentAutoWirer::unwire(spec.id, home, None).unwrap(), "{} unwire", spec.id);
             assert!(!AgentAutoWirer::is_wired(spec.id, base_url, openai_url, home), "{} unwired", spec.id);
         }
+
+        let detect_home = tempfile::tempdir().unwrap();
+        fs::create_dir_all(detect_home.path().join(".gemini/antigravity")).unwrap();
+        fs::create_dir_all(detect_home.path().join(".pi/agent")).unwrap();
+        let detected = LocalToolDetector::detect_installed(detect_home.path(), base_url, openai_url, Some(&[]), true);
+        assert!(detected.iter().any(|t| t.id == "antigravity" && t.name == "Antigravity"));
+        assert!(detected.iter().any(|t| t.id == "pi" && t.name == "Pi"));
     }
 
     #[test]

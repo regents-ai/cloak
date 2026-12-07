@@ -32,6 +32,7 @@ public enum AgentAutoWirer {
         case "opencode": jsonString(at: home.appending(path: ".config/opencode/opencode.json"), path: ["provider", "cloak", "options", "baseURL"]) == openAIBaseURL
         case "goose": fileContains(home.appending(path: ".config/goose/config.yaml"), [managedStart, baseURL])
         case "codex": fileContains(home.appending(path: ".codex/config.toml"), [managedStart, openAIBaseURL])
+        case "pi": jsonString(at: home.appending(path: ".pi/agent/models.json"), path: ["providers", "cloak", "baseUrl"]) == openAIBaseURL
         case "prime-agent": jsonString(at: home.appending(path: ".prime/agent/models.json"), path: ["providers", "cloak", "baseUrl"]) == openAIBaseURL
         case "fx": jsonString(at: home.appending(path: ".fx/settings.json"), path: ["providers", "cloak", "base_url"]) == openAIBaseURL
         default: ((try? String(contentsOf: home.appending(path: ".cloak/agents/\(toolID).env"), encoding: .utf8)).map { $0.contains(openAIBaseURL) || $0.contains(baseURL) }) ?? false
@@ -43,6 +44,7 @@ public enum AgentAutoWirer {
         case "claude-code": jsonString(at: home.appending(path: ".claude/settings.json"), path: ["env", "ANTHROPIC_API_KEY"]).flatMap { $0.isEmpty ? nil : $0 }
         case "opencode": jsonString(at: home.appending(path: ".config/opencode/opencode.json"), path: ["provider", "cloak", "options", "apiKey"]).flatMap { $0.isEmpty ? nil : $0 }
         case "goose": extractPrefixedLine(at: home.appending(path: ".config/goose/config.yaml"), prefixes: ["OPENAI_API_KEY:"])
+        case "pi": jsonString(at: home.appending(path: ".pi/agent/models.json"), path: ["providers", "cloak", "apiKey"]).flatMap { $0.isEmpty ? nil : $0 }
         case "prime-agent": jsonString(at: home.appending(path: ".prime/agent/models.json"), path: ["providers", "cloak", "apiKey"]).flatMap { $0.isEmpty ? nil : $0 }
         default: extractPrefixedLine(at: home.appending(path: ".cloak/agents/\(toolID).env"), prefixes: ["export CLOAK_CODEX_API_KEY=", "export CLOAK_FX_API_KEY=", "export OPENAI_API_KEY="])
         }
@@ -87,6 +89,12 @@ public enum AgentAutoWirer {
             let block = "\(managedStart)\n[model_providers.cloak]\nname = \"Cloak\"\nbase_url = \"\(openAIBaseURL)\"\nenv_key = \"CLOAK_CODEX_API_KEY\"\nwire_api = \"chat\"\n\(managedEnd)"
             try mergeManagedBlock(at: target, block: block, backupFile: backups.appending(path: "codex.json"))
             return native(target, "Added `[model_providers.cloak]` to ~/.codex/config.toml and saved scoped env to \(envFile.path).", "Run `source ~/.cloak/agents/codex.env && codex -c model_provider=cloak`.")
+        case "pi":
+            let target = home.appending(path: ".pi/agent/models.json")
+            try mergeJSONDictionaryEntry(at: target, containerKey: "providers", entryKey: "cloak",
+                                         entryValue: ["name": "Regents Cloak", "baseUrl": openAIBaseURL, "api": "openai-completions", "apiKey": apiKey, "models": [["id": "cloak", "name": "Cloak (Active Rail)"]]],
+                                         backupFile: backups.appending(path: "pi.json"))
+            return native(target, "Added the `cloak` provider to ~/.pi/agent/models.json (0600).", "Run `pi --provider cloak --model cloak` (or select Cloak in `/model`) — requests now route through Cloak.")
         case "prime-agent":
             let target = home.appending(path: ".prime/agent/models.json")
             try mergeJSONDictionaryEntry(at: target, containerKey: "providers", entryKey: "cloak",
@@ -128,6 +136,7 @@ public enum AgentAutoWirer {
         case "opencode": changed = try restoreJSONDictionaryEntry(at: home.appending(path: ".config/opencode/opencode.json"), containerKey: "provider", entryKey: "cloak", requireEntry: false, backupFile: backups.appending(path: "opencode.json"))
         case "goose": changed = try removeManagedBlock(at: home.appending(path: ".config/goose/config.yaml"), backupFile: backups.appending(path: "goose.json"))
         case "codex": changed = try removeManagedBlock(at: home.appending(path: ".codex/config.toml"), backupFile: backups.appending(path: "codex.json")); try removeEnv("codex")
+        case "pi": changed = try restoreJSONDictionaryEntry(at: home.appending(path: ".pi/agent/models.json"), containerKey: "providers", entryKey: "cloak", requireEntry: false, backupFile: backups.appending(path: "pi.json"))
         case "prime-agent": changed = try restoreJSONDictionaryEntry(at: home.appending(path: ".prime/agent/models.json"), containerKey: "providers", entryKey: "cloak", requireEntry: false, backupFile: backups.appending(path: "prime-agent.json"))
         case "fx": changed = try restoreJSONDictionaryEntry(at: home.appending(path: ".fx/settings.json"), containerKey: "providers", entryKey: "cloak", requireEntry: false, backupFile: backups.appending(path: "fx.json")); try removeEnv("fx")
         default: try removeEnv(toolID, throwOnErr: true)
@@ -138,11 +147,12 @@ public enum AgentAutoWirer {
 
     // MARK: - Reversible 1-Click Context API (MCP) Wiring
 
-    public static func supportsNativeContextMCP(toolID: String) -> Bool { ["claude-code", "opencode", "codex"].contains(toolID) }
+    public static func supportsNativeContextMCP(toolID: String) -> Bool { ["claude-code", "antigravity", "opencode", "codex"].contains(toolID) }
 
     public static func isContextMCPWired(toolID: String, contextMCPURL: String, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
         switch toolID {
         case "claude-code": jsonString(at: home.appending(path: ".claude.json"), path: ["mcpServers", contextMCPServerName, "url"]) == contextMCPURL
+        case "antigravity": jsonString(at: home.appending(path: ".gemini/config/mcp_config.json"), path: ["mcpServers", contextMCPServerName, "url"]) == contextMCPURL
         case "opencode": jsonString(at: home.appending(path: ".config/opencode/opencode.json"), path: ["mcp", contextMCPServerName, "url"]) == contextMCPURL
         case "codex": fileContains(home.appending(path: ".codex/config.toml"), [mcpManagedStart, contextMCPURL])
         default: jsonString(at: home.appending(path: ".cloak/agents/\(toolID)-mcp.json"), path: ["mcpServers", contextMCPServerName, "url"]) == contextMCPURL
@@ -161,6 +171,11 @@ public enum AgentAutoWirer {
             try mergeJSONDictionaryEntry(at: target, containerKey: "mcpServers", entryKey: contextMCPServerName,
                                          entryValue: ["type": "http", "url": contextMCPURL, "headers": ["Authorization": "Bearer \(apiKey)"]], backupFile: backups.appending(path: "claude-code-mcp.json"))
             return ContextMCPWireOutcome(toolID: toolID, toolName: toolName, configPath: target.path, summary: "Added `\(contextMCPServerName)` Streamable HTTP MCP server to ~/.claude.json (0600).")
+        case "antigravity":
+            let target = home.appending(path: ".gemini/config/mcp_config.json")
+            try mergeJSONDictionaryEntry(at: target, containerKey: "mcpServers", entryKey: contextMCPServerName,
+                                         entryValue: ["url": contextMCPURL, "headers": ["Authorization": "Bearer \(apiKey)"]], backupFile: backups.appending(path: "antigravity-mcp.json"))
+            return ContextMCPWireOutcome(toolID: toolID, toolName: toolName, configPath: target.path, summary: "Added `\(contextMCPServerName)` Streamable HTTP MCP server to ~/.gemini/config/mcp_config.json (0600).")
         case "opencode":
             let target = home.appending(path: ".config/opencode/opencode.json")
             try mergeJSONDictionaryEntry(at: target, containerKey: "mcp", entryKey: contextMCPServerName,
@@ -185,6 +200,7 @@ public enum AgentAutoWirer {
         let backups = backupDir ?? home.appending(path: ".cloak/agent-backups")
         switch toolID {
         case "claude-code": return try restoreJSONDictionaryEntry(at: home.appending(path: ".claude.json"), containerKey: "mcpServers", entryKey: contextMCPServerName, backupFile: backups.appending(path: "claude-code-mcp.json"))
+        case "antigravity": return try restoreJSONDictionaryEntry(at: home.appending(path: ".gemini/config/mcp_config.json"), containerKey: "mcpServers", entryKey: contextMCPServerName, backupFile: backups.appending(path: "antigravity-mcp.json"))
         case "opencode": return try restoreJSONDictionaryEntry(at: home.appending(path: ".config/opencode/opencode.json"), containerKey: "mcp", entryKey: contextMCPServerName, backupFile: backups.appending(path: "opencode-mcp.json"))
         case "codex": return try removeManagedBlock(at: home.appending(path: ".codex/config.toml"), start: mcpManagedStart, end: mcpManagedEnd, backupFile: backups.appending(path: "codex-mcp.json"))
         default:

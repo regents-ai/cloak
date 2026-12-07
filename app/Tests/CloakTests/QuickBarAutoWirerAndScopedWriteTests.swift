@@ -109,7 +109,68 @@ struct QuickBarAutoWirerAndScopedWriteTests {
             home: home
         ))
 
-        // D. Non-native agent (Hermes) writes owner-only ~/.cloak/agents/hermes-mcp.json and removes cleanly.
+        // D. Antigravity (~/.gemini/config/mcp_config.json) preserves existing MCP servers on wire/unwire.
+        let agyDir = home.appending(path: ".gemini/config", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: agyDir, withIntermediateDirectories: true)
+        let agyMCPFile = agyDir.appending(path: "mcp_config.json")
+        let initialAgy: [String: Any] = [
+            "mcpServers": [
+                "existing-tool": ["command": "node", "args": ["server.js"]],
+            ],
+        ]
+        try JSONSerialization.data(withJSONObject: initialAgy, options: [.prettyPrinted])
+            .write(to: agyMCPFile, options: .atomic)
+        #expect(AgentAutoWirer.supportsNativeContextMCP(toolID: "antigravity"))
+        let agyOut = try AgentAutoWirer.wireContextMCP(
+            toolID: "antigravity",
+            toolName: "Antigravity",
+            contextMCPURL: mcpURL,
+            apiKey: apiKey,
+            home: home,
+            backupDir: backups
+        )
+        #expect(agyOut.configPath == agyMCPFile.path)
+        #expect(AgentAutoWirer.isContextMCPWired(toolID: "antigravity", contextMCPURL: mcpURL, home: home))
+        #expect(try AgentAutoWirer.unwireContextMCP(toolID: "antigravity", home: home, backupDir: backups))
+        #expect(!AgentAutoWirer.isContextMCPWired(toolID: "antigravity", contextMCPURL: mcpURL, home: home))
+        let restoredAgy = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: agyMCPFile)) as? [String: Any])
+        let restoredAgyServers = try #require(restoredAgy["mcpServers"] as? [String: Any])
+        #expect(restoredAgyServers["existing-tool"] != nil)
+        #expect(restoredAgyServers[AgentAutoWirer.contextMCPServerName] == nil)
+
+        // E. Pi (~/.pi/agent/models.json) wires & cleanly unwinds native provider config, and LocalToolDetector detects Antigravity, ChatGPT, and Pi.
+        try FileManager.default.createDirectory(at: home.appending(path: ".gemini/antigravity"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: home.appending(path: ".pi/agent"), withIntermediateDirectories: true)
+        let binDir = root.appending(path: "bin", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        let codexBin = binDir.appending(path: "codex")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: codexBin)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: codexBin.path)
+        let detected = LocalToolDetector.detectInstalled(
+            specs: LocalToolDetector.knownSpecs.filter { ["antigravity", "codex", "pi"].contains($0.id) },
+            searchDirectories: [binDir],
+            checkAppBundles: true,
+            home: home
+        )
+        #expect(detected.map(\.id) == ["antigravity", "codex", "pi"])
+        #expect(detected.map(\.name) == ["Antigravity", "ChatGPT", "Pi"])
+
+        let piTool = DetectedCodingTool(id: "pi", name: "Pi", path: home.appending(path: ".pi/agent").path)
+        let piOut = try AgentAutoWirer.wire(
+            tool: piTool,
+            baseURL: "http://127.0.0.1:41932",
+            openAIBaseURL: "http://127.0.0.1:41932/v1",
+            apiKey: apiKey,
+            home: home,
+            backupDir: backups
+        )
+        #expect(piOut.mode == .nativeConfig)
+        #expect(AgentAutoWirer.isWired(toolID: "pi", baseURL: "http://127.0.0.1:41932", openAIBaseURL: "http://127.0.0.1:41932/v1", home: home))
+        #expect(AgentAutoWirer.wiredAPIKey(toolID: "pi", home: home) == apiKey)
+        #expect(try AgentAutoWirer.unwire(toolID: "pi", home: home, backupDir: backups))
+        #expect(!AgentAutoWirer.isWired(toolID: "pi", baseURL: "http://127.0.0.1:41932", openAIBaseURL: "http://127.0.0.1:41932/v1", home: home))
+
+        // F. Non-native agent (Hermes) writes owner-only ~/.cloak/agents/hermes-mcp.json and removes cleanly.
         _ = try AgentAutoWirer.wireContextMCP(
             toolID: "hermes",
             toolName: "Hermes",

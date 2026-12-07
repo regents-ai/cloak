@@ -299,7 +299,7 @@ export function AppsFirewallView({
               <div className="divide-y divide-hairline rounded-[8px] border border-hairline bg-card">
                 {filteredTools.length === 0 ? (
                   <div className="px-3.5 py-4 text-[12.5px] text-sec">
-                    {toolFilter === "all" ? `No coding agents found on this ${deviceNoun(state.platform)} yet. Install Claude Code, Antigravity, ChatGPT, OpenCode, Goose, Aider, Cline, Continue or Zed, or use Connect app… for any other tool.` : `No ${toolFilter === "wired" ? "wired" : "WSL2"} coding agents detected yet.`}
+                    {toolFilter === "all" ? `No coding agents found on this ${deviceNoun(state.platform)} yet. Install Claude Code, Antigravity, ChatGPT, Pi, OpenCode, Goose, Aider, Cline, Continue or Zed, or use Connect app… for any other tool.` : `No ${toolFilter === "wired" ? "wired" : "WSL2"} coding agents detected yet.`}
                   </div>
                 ) : filteredTools.map((tool) => {
                   const busy = busyToolId === tool.id, testing = testingToolId === tool.id, testRes = toolTestMap[tool.id];
@@ -732,7 +732,7 @@ const SETUPS: Array<SegmentedOption<Setup>> = [
   { value: "claudeCode", label: "Claude Code" }, { value: "openCode", label: "OpenCode" },
   { value: "goose", label: "Goose" }, { value: "openAI", label: "OpenAI / Other" },
 ];
-const QUICK_NAMES = ["Claude Code", "Antigravity", "ChatGPT", "Grok Build", "OpenCode", "Goose"];
+const QUICK_NAMES = ["Claude Code", "Antigravity", "ChatGPT", "Pi", "OpenCode", "Goose"];
 
 function setupFor(name: string): Setup {
   const l = name.toLowerCase();
@@ -743,7 +743,7 @@ function setupGuide(setup: Setup, baseUrl: string, key: string): { title: string
   if (setup === "claudeCode") return { title: "PowerShell", text: `$env:ANTHROPIC_BASE_URL = "${baseUrl}"\n$env:ANTHROPIC_API_KEY = "${key}"\n$env:CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"\nclaude`, note: "Starts Claude Code through Cloak, with its usage reports turned off." };
   if (setup === "openCode") return { title: "opencode.json", text: JSON.stringify({ provider: { cloak: { npm: "@ai-sdk/openai-compatible", name: "Cloak", options: { baseURL: `${baseUrl}/v1`, apiKey: key } } } }, null, 2), note: "Add to opencode.json, or to %USERPROFILE%\\.config\\opencode\\opencode.json, then pick the Cloak provider in OpenCode." };
   if (setup === "goose") return { title: "PowerShell", text: `$env:GOOSE_PROVIDER = "openai"\n$env:OPENAI_HOST = "${baseUrl}"\n$env:OPENAI_BASE_PATH = "v1/chat/completions"\n$env:OPENAI_API_KEY = "${key}"\ngoose session`, note: "Starts Goose through Cloak. You can also enter these values in goose configure." };
-  return { title: "PowerShell", text: `$env:OPENAI_BASE_URL = "${baseUrl}/v1"\n$env:OPENAI_API_KEY = "${key}"`, note: "Start the app from this window, or enter the same values in its settings. Works with Antigravity, Grok Build, ChatGPT, Hermes, Cline, Continue, Aider, Zed agents and OpenAI's libraries." };
+  return { title: "PowerShell", text: `$env:OPENAI_BASE_URL = "${baseUrl}/v1"\n$env:OPENAI_API_KEY = "${key}"`, note: "Start the app from this window, or enter the same values in its settings. Works with Antigravity, ChatGPT, Pi, Grok Build, Hermes, Cline, Continue, Aider, Zed agents and OpenAI's libraries." };
 }
 
 function ConnectAppDialog({ port, onCreated, onAnnounce, onClose }: { port: number; onCreated: (n: string) => Promise<void>; onAnnounce: (m: string) => void; onClose: () => void }) {
