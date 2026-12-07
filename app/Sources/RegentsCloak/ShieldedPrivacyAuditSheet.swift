@@ -35,17 +35,8 @@ struct ShieldedPrivacyAuditSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: "checkmark.shield.fill")
-                    .font(.title2)
-                    .foregroundStyle(overallColor)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Live Privacy Self-Audit")
-                        .font(.title2.weight(.semibold))
-                    Text("Real cryptographic checks run inside the sandboxed wallet engine.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Text("Privacy Audit")
+                    .font(.title2.weight(.semibold))
                 Spacer()
                 if isRunning {
                     ProgressView()
@@ -119,7 +110,7 @@ struct ShieldedPrivacyAuditSheet: View {
                     }
 
                     if let posture = report.cryptoPosture {
-                        Section("Cryptographic Posture (5-Layer · 4 Unified Rails)") {
+                        Section("Cryptographic Posture") {
                             AuditCheckRow(
                                 title: "Account Authorization & Proof System",
                                 detail: "Auth: \(posture.accountAuthorization) · Proof: \(posture.applicationProofAndWrapper)",
@@ -131,15 +122,15 @@ struct ShieldedPrivacyAuditSheet: View {
                                 passed: true
                             )
                             AuditCheckRow(
-                                title: "Registered Wallet Rails (Honest Boundaries)",
-                                detail: "1) RAILGUN v2 Kohaku (Groth16 BN254 classical ZK) · 2) Privacy Pools v2 @0xbow/sdk@1.1.0 (Groth16 BN254 + bulk ASP + Seatbelt) · 3) LeanSPHINCS + EIP-8141/8250 Frames (Daisugi devnet-0 software PQ auth only; no PQ pool claim) · 4) leanPCS WHIR PR #15 (synthetic non-ZK lab only)",
+                                title: "Wallet Rails",
+                                detail: "1) RAILGUN v2 Kohaku (Groth16 BN254 classical ZK) · 2) Privacy Pools v2 (Groth16 BN254 + bulk ASP + sandbox) · 3) LeanSPHINCS + EIP-8141/8250 Frames (Daisugi devnet-0 software PQ auth only) · 4) leanPCS WHIR (non-ZK lab prototype)",
                                 passed: true
                             )
                         }
                     }
 
                     if let inv = report.networkPrivacyInventory {
-                        Section("Complete Network-Privacy Request Inventory") {
+                        Section("Network Request Inventory") {
                             AuditCheckRow(
                                 title: "Isolated Tor Request Classes (\(inv.isolatedTorRequestClasses.count))",
                                 detail: "\(inv.isolatedTorRequestClasses.joined(separator: ", ")) · Zero witness egress guard \(inv.zeroWitnessEgressGuard ? "ON" : "OFF")",
@@ -148,11 +139,10 @@ struct ShieldedPrivacyAuditSheet: View {
                         }
                     }
 
-                    Section("Experimental leanPCS WHIR Lab (Non-ZK Synthetic Only)") {
+                    Section("WHIR Lab (Non-ZK Prototype)") {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 6) {
-                                ShieldedWalletPill(words: "Non-ZK Prototype GF(2^192)", color: .orange)
-                                ShieldedWalletPill(words: "Synthetic Data Only", color: .secondary)
+                                ShieldedWalletPill(words: "Non-ZK prototype · synthetic data only", color: .orange)
                                 Spacer()
                             }
                             HStack(spacing: 8) {
@@ -171,7 +161,7 @@ struct ShieldedPrivacyAuditSheet: View {
                                 .buttonStyle(.borderedProminent)
                                 .disabled(whirRunning)
                             }
-                            Text("Executes real upstream leanEthereum/leanPCS WHIR commit/open/verify inside the sandbox. Real wallet notes are hard-blocked until ZK-WHIR v1.")
+                            Text("Runs a local WHIR commit, open, and verify check on synthetic data. Real wallet notes are blocked.")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                             if let whirError {
@@ -224,11 +214,6 @@ struct ShieldedPrivacyAuditSheet: View {
         .task {
             await runAudit()
         }
-    }
-
-    private var overallColor: Color {
-        guard let report else { return .secondary }
-        return (report.allCriticalChecksPassing && torIsHealthy) ? .green : .orange
     }
 
     private func oracleDetail(_ report: PrivacyAuditReport) -> String {
@@ -335,8 +320,10 @@ struct ShieldedEphemeralVaultsRecoveryView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                LazyVStack(spacing: 8) {
-                    ForEach(wallet.ephemeralVaults.prefix(visibleVaultCount)) { vault in
+                let visibleVaults = Array(wallet.ephemeralVaults.prefix(visibleVaultCount))
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(visibleVaults.enumerated()), id: \.element.id) { idx, vault in
+                        if idx > 0 { Divider() }
                         EphemeralVaultRow(
                             vault: vault,
                             isSweeping: sweepingIndex == vault.addressIndex,
@@ -351,7 +338,7 @@ struct ShieldedEphemeralVaultsRecoveryView: View {
                             visibleVaultCount += Self.pageSize
                         }
                         .controlSize(.small)
-                        .padding(.top, 4)
+                        .padding(.top, 8)
                     }
                 }
             }
@@ -412,24 +399,35 @@ private struct EphemeralVaultRow: View {
         }
     }
 
-    private var statusBadge: (words: String, color: Color) {
-        if vault.isSwept { return ("Swept to 0zk", .secondary) }
+    private var statusBadge: (words: String, color: Color)? {
         if vault.status == "order_submitted" || vault.activationStatus == "order_submitted" {
             return ("Order submitted", .orange)
         }
-        if vault.isActivated { return ("Activated (2-hop)", .blue) }
-        return ("Funded", .green)
+        return nil
+    }
+
+    private var statusSummary: String {
+        if vault.isSwept { return "Swept to 0zk" }
+        if vault.isActivated { return "Activated" }
+        return "Funded"
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                ShieldedWalletPill(words: "#\(vault.addressIndex)", color: .secondary)
+                Text("#\(vault.addressIndex)")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
                 Text(targetDisplayTitle)
                     .font(.callout.weight(.medium))
                     .lineLimit(1)
-                let badge = statusBadge
-                ShieldedWalletPill(words: badge.words, color: badge.color)
+                if let badge = statusBadge {
+                    ShieldedWalletPill(words: badge.words, color: badge.color)
+                } else {
+                    Text(statusSummary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
                 ShieldedWalletAddress(address: vault.ephemeralAddress)
             }
@@ -468,12 +466,7 @@ private struct EphemeralVaultRow: View {
                 }
             }
         }
-        .padding(10)
-        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-        )
+        .padding(.vertical, 10)
     }
 }
 #endif

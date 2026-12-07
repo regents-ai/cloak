@@ -548,8 +548,10 @@ struct ShieldedWalletNotesView: View {
 
                     if !spent.isEmpty {
                         DisclosureGroup(isExpanded: $showSpentNotes) {
-                            LazyVStack(spacing: 6) {
-                                ForEach(spent.prefix(visibleSpentCount)) { note in
+                            let visibleSpent = Array(spent.prefix(visibleSpentCount))
+                            LazyVStack(spacing: 0) {
+                                ForEach(Array(visibleSpent.enumerated()), id: \.element.id) { idx, note in
+                                    if idx > 0 { Divider() }
                                     ShieldedNoteRow(note: note, nowUnix: nowUnix)
                                 }
                                 if spent.count > visibleSpentCount {
@@ -558,7 +560,7 @@ struct ShieldedWalletNotesView: View {
                                         visibleSpentCount += Self.pageSize
                                     }
                                     .controlSize(.small)
-                                    .padding(.top, 4)
+                                    .padding(.top, 8)
                                 }
                             }
                             .padding(.top, 6)
@@ -617,8 +619,10 @@ struct ShieldedWalletNotesView: View {
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 2)
             } else {
-                LazyVStack(spacing: 6) {
-                    ForEach(notes.prefix(visibleCount.wrappedValue)) { note in
+                let visibleNotes = Array(notes.prefix(visibleCount.wrappedValue))
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(visibleNotes.enumerated()), id: \.element.id) { idx, note in
+                        if idx > 0 { Divider() }
                         ShieldedNoteRow(note: note, nowUnix: nowUnix)
                     }
                     if notes.count > visibleCount.wrappedValue {
@@ -627,7 +631,7 @@ struct ShieldedWalletNotesView: View {
                             visibleCount.wrappedValue += Self.pageSize
                         }
                         .controlSize(.small)
-                        .padding(.top, 4)
+                        .padding(.top, 8)
                     }
                 }
             }
@@ -649,12 +653,19 @@ private struct ShieldedNoteRow: View {
         }
     }
 
+    private var showsStatusPill: Bool {
+        switch note.lockReason {
+        case .spendable, .spent: false
+        case .poiStandby, .inFlightBroadcast, .unconfirmedBlock: true
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: note.lockReason.systemImage)
                     .font(.callout)
-                    .foregroundStyle(statusColor)
+                    .foregroundStyle(showsStatusPill ? statusColor : .secondary)
                     .accessibilityHidden(true)
 
                 Text(note.formattedAmount)
@@ -662,7 +673,9 @@ private struct ShieldedNoteRow: View {
                     .monospacedDigit()
                     .privacySensitive()
 
-                ShieldedWalletPill(words: note.lockReason.shortTitle, color: statusColor)
+                if showsStatusPill {
+                    ShieldedWalletPill(words: note.lockReason.shortTitle, color: statusColor)
+                }
 
                 Spacer()
 
@@ -697,13 +710,7 @@ private struct ShieldedNoteRow: View {
             }
             .padding(.leading, 22)
         }
-        .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-        )
         .accessibilityElement(children: .contain)
     }
 }
@@ -766,8 +773,10 @@ struct ShieldedWalletActivityView: View {
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 8)
                 } else {
-                    LazyVStack(spacing: 6) {
-                        ForEach(entries.prefix(visibleEntryCount)) { entry in
+                    let visibleEntries = Array(entries.prefix(visibleEntryCount))
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(visibleEntries.enumerated()), id: \.element.id) { idx, entry in
+                            if idx > 0 { Divider() }
                             ShieldedActivityRow(entry: entry)
                         }
                         if entries.count > visibleEntryCount {
@@ -776,7 +785,7 @@ struct ShieldedWalletActivityView: View {
                                 visibleEntryCount += Self.pageSize
                             }
                             .controlSize(.small)
-                            .padding(.top, 4)
+                            .padding(.top, 8)
                         }
                     }
                 }
@@ -812,13 +821,6 @@ struct ShieldedWalletActivityView: View {
         HStack(spacing: 8) {
             Text("Activity")
                 .font(.headline)
-
-            if snapshot?.isEncryptedAtRest == true {
-                Label("Encrypted locally", systemImage: "lock.fill")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .tip("Saved encrypted on this Mac. Never uploaded or shared.")
-            }
 
             Spacer()
 
@@ -929,7 +931,9 @@ private struct ShieldedActivityRow: View {
                 Text(entry.kind.title)
                     .font(.body.weight(.medium))
 
-                ShieldedWalletPill(words: entry.status.title, color: statusColor)
+                if entry.status != .confirmed {
+                    ShieldedWalletPill(words: entry.status.title, color: statusColor)
+                }
 
                 Spacer()
 
@@ -995,13 +999,7 @@ private struct ShieldedActivityRow: View {
             }
             .padding(.leading, 22)
         }
-        .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-        )
         .accessibilityElement(children: .contain)
     }
 }

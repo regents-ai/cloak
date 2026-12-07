@@ -306,8 +306,6 @@ struct ShieldedWalletActionSheet: View {
                             Text(mode.title)
                             if mode == .selfEoa && kind != .deposit {
                                 ShieldedWalletPill(words: "EOA linked", color: .orange)
-                            } else if mode != .selfEoa {
-                                ShieldedWalletPill(words: "Gasless", color: .green)
                             }
                         }
                     }
@@ -325,16 +323,16 @@ struct ShieldedWalletActionSheet: View {
                         }
                         if let fallbacks = broadcaster.fallbackBroadcasters, !fallbacks.isEmpty {
                             LabeledContent("Auto-failover") {
-                                ShieldedWalletPill(
-                                    words: "\(fallbacks.count) fallback\(fallbacks.count == 1 ? "" : "s") · shared-nullifier",
-                                    color: .green
-                                )
+                                Text("\(fallbacks.count) fallback\(fallbacks.count == 1 ? "" : "s")")
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
                             }
                         }
                     }
                     if let oracle = terms.oracleSanity, oracle.verified {
                         LabeledContent("Oracle fee check") {
-                            ShieldedWalletPill(words: "Chainlink verified", color: .green)
+                            Text("Chainlink")
+                                .foregroundStyle(.secondary)
                         }
                     }
                     if let spec7702 = terms.relayAdapt7702 {

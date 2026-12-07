@@ -288,7 +288,7 @@ struct ShieldedPrivateSwapView: View {
                         ProgressView()
                             .controlSize(.small)
                     }
-                    Button(activeQuote == nil ? "Get Verified Quote" : "Refresh Quote") {
+                    Button(activeQuote == nil ? "Get quote" : "Refresh quote") {
                         fetchQuote()
                     }
                     .disabled(!securityProfile.allowsAnyCloud || isLoadingQuote || isSubmitting || ShieldedDecimalParser.parsePositiveAmount(sellAmount) == nil)
@@ -370,9 +370,7 @@ struct ShieldedPrivateSwapView: View {
                 Label(quote.rail.title, systemImage: quote.rail.systemImage)
                     .font(.headline)
                 Spacer()
-                if verification.isApproved {
-                    ShieldedWalletPill(words: "Quote verified", color: .green)
-                } else {
+                if !verification.isApproved {
                     ShieldedWalletPill(words: "Blocked", color: .red)
                 }
             }
@@ -462,7 +460,7 @@ struct ShieldedPrivateSwapView: View {
                 .disabled(!verification.isApproved || isSubmitting)
             }
         } header: {
-            Text("Verified quote review")
+            Text("Review")
         }
     }
 
@@ -638,8 +636,10 @@ struct ShieldedFundPrivateAIView: View {
     private func content(nowUnix: Int64) -> some View {
         Form {
             Section {
-                VStack(spacing: 8) {
-                    ForEach(PrivateAIFundingTarget.allCases) { target in
+                let targets = Array(PrivateAIFundingTarget.allCases)
+                VStack(spacing: 0) {
+                    ForEach(Array(targets.enumerated()), id: \.element.id) { idx, target in
+                        if idx > 0 { Divider() }
                         PrivateAITargetCard(
                             target: target,
                             isSelected: selectedTarget == target,
@@ -652,11 +652,10 @@ struct ShieldedFundPrivateAIView: View {
                         }
                     }
                 }
-                .padding(.vertical, 2)
             } header: {
-                Text("Fund Private AI from shielded pool")
+                Text("Destination")
             } footer: {
-                Text("Each funding transfer derives a fresh one-time ephemeral address so your Private AI rail cannot be linked to your main public wallet.")
+                Text("Uses a fresh one-time address so funding is not linked to your public wallet.")
             }
 
             Section {
@@ -700,7 +699,7 @@ struct ShieldedFundPrivateAIView: View {
                         ProgressView()
                             .controlSize(.small)
                     }
-                    Button(activeQuote == nil ? "Prepare 1-Click Funding Quote" : "Refresh Quote") {
+                    Button(activeQuote == nil ? "Get quote" : "Refresh quote") {
                         fetchFundingQuote()
                     }
                     .disabled(
@@ -777,26 +776,27 @@ struct ShieldedFundPrivateAIView: View {
         verification: PrivateAIFundingVerificationResult,
         nowUnix: Int64
     ) -> some View {
-        Section("Verified 1-click funding review") {
+        Section("Review") {
             HStack(spacing: 8) {
                 Label(quote.target.title, systemImage: quote.target.systemImage)
                     .font(.headline)
                 Spacer()
-                if verification.isApproved {
-                    ShieldedWalletPill(words: "Verified", color: .green)
-                } else {
+                if !verification.isApproved {
                     ShieldedWalletPill(words: "Blocked", color: .red)
                 }
             }
 
-            LabeledContent("Fresh one-time address") {
+            LabeledContent("One-time address") {
                 VStack(alignment: .trailing, spacing: 4) {
                     ShieldedWalletAddress(address: quote.freshEphemeralAddress, sensitive: true, wrappedFull: true)
                     HStack(spacing: 6) {
-                        ShieldedWalletPill(words: "Index #\(quote.addressIndex) · One-time", color: .green)
+                        Text("Address #\(quote.addressIndex)")
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
                         InfoButton(
                             "One-time ephemeral funding address",
-                            note: "Derived exclusively for this funding event. Cloak hard-blocks address reuse and refuses any address matching your public EOA."
+                            note: "Derived exclusively for this funding event. Cloak refuses reused addresses or any address matching your public wallet."
                         )
                     }
                 }
@@ -1025,13 +1025,16 @@ private struct PrivateAITargetCard: View {
                     HStack(spacing: 6) {
                         Text(target.title)
                             .font(.body.weight(.semibold))
-                        ShieldedWalletPill(words: target.destinationChainId.shortName, color: .secondary)
+                        Text(target.destinationChainId.shortName)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         if !isAllowed {
                             ShieldedWalletPill(words: "Blocked by profile", color: .orange)
                         }
                         Spacer()
                         if isSelected {
-                            Image(systemName: "checkmark.circle.fill")
+                            Image(systemName: "checkmark")
+                                .font(.callout.weight(.semibold))
                                 .foregroundStyle(Color.accentColor)
                                 .accessibilityHidden(true)
                         }
@@ -1044,20 +1047,10 @@ private struct PrivateAITargetCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(10)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                isSelected ? Color.accentColor.opacity(0.09) : Color.primary.opacity(0.03),
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(
-                        isSelected ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08),
-                        lineWidth: isSelected ? 1.5 : 1
-                    )
-            )
-            .opacity(isAllowed ? 1 : 0.65)
+            .contentShape(Rectangle())
+            .opacity(isAllowed ? 1 : 0.6)
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
@@ -1067,10 +1060,9 @@ private struct PrivateAITargetCard: View {
     }
 }
 
-/// Compact badge showing the dedicated isolated Tor circuit bound to a quote.
+/// Compact label showing the dedicated Tor circuit bound to a quote.
 struct ShieldedIsolatedTorBadge: View {
     let circuitId: String
-    @Environment(\.colorScheme) private var scheme
 
     private var shortCircuit: String {
         let trimmed = circuitId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1079,22 +1071,13 @@ struct ShieldedIsolatedTorBadge: View {
     }
 
     var body: some View {
-        HStack(spacing: 5) {
-            Image(systemName: "lock.shield.fill")
-                .font(.caption2)
-                .accessibilityHidden(true)
-            Text("Isolated Tor · \(shortCircuit)")
-                .font(.caption2.weight(.semibold).monospaced())
-                .lineLimit(1)
-        }
-        .foregroundStyle(scheme == .dark ? Color.green.mix(with: .white, by: 0.25) : Color.green.mix(with: .black, by: 0.38))
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(Color.green.opacity(scheme == .dark ? 0.22 : 0.14), in: Capsule())
-        .fixedSize()
-        .tip("Dedicated Tor circuit: \(circuitId)")
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Isolated Tor circuit \(shortCircuit)")
+        Text("Tor · \(shortCircuit)")
+            .font(.caption.monospaced())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .tip("Dedicated Tor circuit: \(circuitId)")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Isolated Tor circuit \(shortCircuit)")
     }
 }
 #endif
