@@ -2,14 +2,22 @@ import AppKit
 import CloakChat
 import CloakControl
 import CloakDoor
+import Observation
 import SwiftUI
 
 struct LocalWorkspaceView: View {
+    @MainActor
+    @Observable
+    final class Selection {
+        var page: Page? = .overview
+    }
+
     let chat: Chat
     let door: Door
     let showChat: @MainActor () -> Void
+    @Bindable var selection: Selection
 
-    private enum Page: String, CaseIterable, Identifiable {
+    enum Page: String, CaseIterable, Identifiable {
         case overview = "Overview"
         case activity = "Activity"
         case library = "Library"
@@ -41,7 +49,6 @@ struct LocalWorkspaceView: View {
         }
     }
 
-    @State private var page: Page? = .overview
     @State private var profileSummary = PortableAIProfile()
     @State private var snapshotCount = 0
     @State private var inboxPendingCount = 0
@@ -49,7 +56,7 @@ struct LocalWorkspaceView: View {
 
     var body: some View {
         NavigationSplitView {
-            List(selection: $page) {
+            List(selection: $selection.page) {
                 Section("Home") {
                     sidebarRow(.overview)
                     sidebarRow(.activity)
@@ -75,7 +82,7 @@ struct LocalWorkspaceView: View {
             .listStyle(.sidebar)
             .navigationSplitViewColumnWidth(min: 185, ideal: 205, max: 245)
         } detail: {
-            AppKitPaneDeck(selection: page ?? .overview) { active in
+            AppKitPaneDeck(selection: selection.page ?? .overview) { active in
                 AnyView(pageContent(for: active))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -105,7 +112,7 @@ struct LocalWorkspaceView: View {
             }
         }
         .tag(item)
-        .sidebarHover(selected: page == item)
+        .sidebarHover(selected: selection.page == item)
     }
 
     private func sidebarBadge(_ text: String, tint: Color) -> some View {
@@ -125,7 +132,7 @@ struct LocalWorkspaceView: View {
             ActivityDashboardView(
                 door: door,
                 settings: chat.settings,
-                openPermissions: { page = .permissions },
+                openPermissions: { selection.page = .permissions },
                 openConnectedApps: { AppDelegate.current?.showAgents() }
             )
         case .library:
@@ -138,7 +145,7 @@ struct LocalWorkspaceView: View {
                 openInChat: { draft in
                     AppDelegate.current?.openLocalChatWithDraft(draft)
                 },
-                openAIProfile: { page = .aiProfile },
+                openAIProfile: { selection.page = .aiProfile },
                 openModels: {
                     AppDelegate.current?.showLocalModelsSettings(.models)
                 }
@@ -157,7 +164,7 @@ struct LocalWorkspaceView: View {
             RecipesWorkspaceView(
                 chat: chat,
                 showChat: showChat,
-                openLibrary: { page = .library },
+                openLibrary: { selection.page = .library },
                 openModels: { AppDelegate.current?.showLocalModelsSettings(.models) },
                 runWithAgent: { folder, question in
                     try await runApprovedRecipe(folder: folder, question: question) { hits in
@@ -330,10 +337,10 @@ struct LocalWorkspaceView: View {
                     StatusPill(count == 0 ? "None active" : "\(count) active", count == 0 ? .off : .ready)
                 }
                 HStack(spacing: 8) {
-                    Button("Private Inbox") { page = .inbox }
-                    Button("AI Profile") { page = .aiProfile }
-                    Button("Permissions") { page = .permissions }
-                    Button("Activity") { page = .activity }
+                    Button("Private Inbox") { selection.page = .inbox }
+                    Button("AI Profile") { selection.page = .aiProfile }
+                    Button("Permissions") { selection.page = .permissions }
+                    Button("Activity") { selection.page = .activity }
                 }
             }
 
@@ -341,8 +348,8 @@ struct LocalWorkspaceView: View {
                 LabeledContent("Privacy mode", value: chat.settings.securityProfile.title)
                 LabeledContent("Approved Library folders", value: chat.settings.localContextOptions.approvedFolders.count.formatted())
                 HStack(spacing: 8) {
-                    Button("Open Library") { page = .library }
-                    Button("Recipes & offline") { page = .recipes }
+                    Button("Open Library") { selection.page = .library }
+                    Button("Recipes & offline") { selection.page = .recipes }
                     Button("Manage local access…") { AppDelegate.current?.showLocalModelsSettings(.localAccess) }
                 }
             }

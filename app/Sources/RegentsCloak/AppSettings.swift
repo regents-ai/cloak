@@ -115,6 +115,7 @@ final class AppSettings {
         case betterModelOfferClosed
         case notifyWhenReady
         case quickBarOffered
+        case completedCodingAgentQuickstart
         case pinnedChats
         case lastChat
         case releaseNotesSeen
@@ -501,6 +502,26 @@ final class AppSettings {
         set {
             withMutation(keyPath: \.quickBarOffered) { defaults.set(newValue, forKey: Key.quickBarOffered.rawValue) }
         }
+    }
+
+    /// Whether the user has completed the non-blocking 3-step Coding-Agent
+    /// Protection Quickstart from the Chat bar. While `false`, the Chat-bar
+    /// shield icon renders a subtle shimmer-glow invitation; once `true`, it
+    /// settles into a quiet status icon. A fact kept, not a setting.
+    var completedCodingAgentQuickstart: Bool {
+        get {
+            access(keyPath: \.completedCodingAgentQuickstart)
+            return Self.completedCodingAgentQuickstart(in: defaults)
+        }
+        set {
+            withMutation(keyPath: \.completedCodingAgentQuickstart) {
+                CodingAgentQuickstart.setCompleted(newValue, in: defaults)
+            }
+        }
+    }
+
+    nonisolated static func completedCodingAgentQuickstart(in defaults: UserDefaults) -> Bool {
+        CodingAgentQuickstart.isCompleted(in: defaults)
     }
 
     /// The chats pinned at the top of Chat's sidebar, in the order pinned.
@@ -1983,7 +2004,7 @@ final class AppSettings {
             case .projectProfiles, .vModel, .depositExpires, .payProvider, .veniceModel, .venicePays,
                 .surplusModel, .surplusPays,
                 .walletTermsVersion, .walletTermsAcceptedAt, .lastChatMode, .betterModelOfferClosed,
-                .quickBarOffered, .pinnedChats, .lastChat, .releaseNotesSeen: break
+                .quickBarOffered, .completedCodingAgentQuickstart, .pinnedChats, .lastChat, .releaseNotesSeen: break
             }
         }
     }

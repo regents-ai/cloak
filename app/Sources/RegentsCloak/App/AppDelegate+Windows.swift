@@ -70,6 +70,11 @@ extension AppDelegate {
         localWorkspace.show()
     }
 
+    func showActivityDashboard() {
+        localWorkspaceSelection.page = .activity
+        localWorkspace.show()
+    }
+
     func showSettings() {
         settings.show()
     }

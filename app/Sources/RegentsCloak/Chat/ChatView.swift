@@ -132,6 +132,7 @@ private struct Detail: View {
     let showLlamaSettings: () -> Void
     let showLocalAccessSettings: () -> Void
     @State private var showingPhone = false
+    @State private var showingCodingAgentQuickstart = false
     @State private var deletingUnreadable: UUID?
     @State private var nearTab: NearGatewayTab = .chat
 
@@ -212,6 +213,14 @@ private struct Detail: View {
                         .help("Connect an iPhone or review a chat handoff")
                 }
                 ToolbarItem {
+                    CodingAgentQuickstartButton(
+                        completed: chat.settings.completedCodingAgentQuickstart
+                    ) {
+                        showingCodingAgentQuickstart = true
+                    }
+                }
+                .preferredVisibilityPriority(high: true)
+                ToolbarItem {
                     Button {
                         openModeSettings()
                     } label: {
@@ -238,6 +247,12 @@ private struct Detail: View {
                 TourView(chat: chat, showConnectedApps: showAgents)
             }
             .sheet(isPresented: $showingPhone) { PhoneHandoffView(chat: chat) }
+            .sheet(isPresented: $showingCodingAgentQuickstart) {
+                CodingAgentQuickstartSheet(
+                    settings: chat.settings,
+                    showConnectedApps: showAgents,
+                    showLiveTraffic: { AppDelegate.current?.showActivityDashboard() })
+            }
             .sheet(item: $chat.reviewingCloudRequest) { session in
                 CloudRequestReviewSheet(
                     prepared: session.prepared,

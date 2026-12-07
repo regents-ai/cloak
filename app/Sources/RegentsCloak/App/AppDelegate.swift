@@ -181,8 +181,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return window
     }()
     lazy var credits = AppWindow { CreditsView.window() }
+    let localWorkspaceSelection = LocalWorkspaceView.Selection()
     lazy var localWorkspace = AppWindow { [unowned self] in
-        let view = LocalWorkspaceView(chat: self.conversations, door: self.door, showChat: self.showChat)
+        let view = LocalWorkspaceView(
+            chat: self.conversations,
+            door: self.door,
+            showChat: self.showChat,
+            selection: self.localWorkspaceSelection)
         let window = ClosingWindow(
             contentRect: NSRect(x: 0, y: 0, width: 940, height: 680),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],

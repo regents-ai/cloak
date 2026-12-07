@@ -39,10 +39,10 @@ The `cloak-wallet` Rust helper runs inside a macOS `sandbox-exec` profile that d
 
 ---
 
-## 3. Gasless, Unlinkable Broadcasting
+## 3. Gasless, Relayer-Funded Broadcasting
 
 ### `public_broadcaster` (Gasless Broadcaster)
-- **Unlinkable gas:** The broadcaster pays ETH gas from its own relayer address; your wallet's public EOA requires **0 ETH** and never signs an on-chain transaction (`nonce == 0`).
+- **Decoupled gas funding:** The broadcaster pays ETH gas from its own relayer address so your wallet's public EOA requires **0 ETH** and never signs an on-chain transaction (`nonce == 0`); timing and value correlation boundaries still apply.
 - **Shielded fee inside ZK proof:** The broadcaster's fee is encoded as an additional shielded `AmountIntents::transfer` output to the broadcaster's pinned `0zk` address inside the exact same RAILGUN Groth16 proof.
 - **Fee pinning & Chainlink sanity check:** Both `quote` and `send` enforce `feeAmount <= maxFeeCap` and query on-chain Chainlink `AggregatorV3Interface` feeds (`ETH/USD` + `USDC/USD`, checking round completeness, non-zero positive answer, and freshness) to reject abusive fees (> 3.0× fair on-chain gas ceiling) before proving.
 - **Automatic Multi-Broadcaster Failover & Zero Double-Payment on Retry:** Before network submission, the engine writes an encrypted, opaque HMAC-keyed `RecoveryRow` (recording the proof's tree and input nullifiers) into the v2 `.state2` file. When fallback broadcasters (`fallbackBroadcasters: [{ url, railgunAddress }]`) are pinned and the primary broadcaster fails with a network or 5xx error, the engine automatically queries on-chain `RailgunSmartWallet.nullifiers(tree, nf)` first, then fails over to each pinned fallback broadcaster (reusing the proof when fee addresses match, or re-proving with `require_shared_nullifier` guaranteed when fee addresses differ) so RAILGUN's on-chain nullifier set enforces mutual exclusion: even if a hung primary broadcaster later mines, at most **one** transaction can ever confirm. Every pinned primary and fallback HTTPS host is explicitly allowlisted in `ShieldedWalletTunnel`.
