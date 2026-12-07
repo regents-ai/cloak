@@ -4,53 +4,46 @@ import { useCopyText } from "../lib/hooks";
 
 export interface SegmentedOption<T extends string> { value: T; label: string; disabled?: boolean; }
 
-/** WAI-ARIA radiogroup segmented control with Left/Right arrow navigation. */
-export function SegmentedControl<T extends string>({
-  ariaLabel, options, value, onChange,
-}: { ariaLabel: string; options: Array<SegmentedOption<T>>; value: T | null; onChange: (next: T) => void }) {
-  const buttonsRef = useRef<Array<HTMLButtonElement | null>>([]);
-  const handleKeyDown = (index: number, e: React.KeyboardEvent) => {
-    const enabled = options.map((opt, idx) => ({ opt, idx })).filter(({ opt }) => !opt.disabled);
-    const delta = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
-    if (!enabled.length || !delta) return;
+export function SegmentedControl<T extends string>({ ariaLabel, options, value, onChange }: {
+  ariaLabel: string; options: Array<SegmentedOption<T>>; value: T | null; onChange: (next: T) => void;
+}) {
+  const refs = useRef<Array<HTMLButtonElement | null>>([]);
+  const onKey = (idx: number, e: React.KeyboardEvent) => {
+    const enabled = options.map((opt, i) => ({ opt, i })).filter(({ opt }) => !opt.disabled);
+    const d = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+    if (!enabled.length || !d) return;
     e.preventDefault();
-    const target = enabled[(enabled.findIndex((x) => x.idx === index) + delta + enabled.length) % enabled.length];
-    onChange(target.opt.value);
-    buttonsRef.current[target.idx]?.focus();
+    const t = enabled[(enabled.findIndex((x) => x.i === idx) + d + enabled.length) % enabled.length];
+    onChange(t.opt.value); refs.current[t.i]?.focus();
   };
   return (
     <div role="radiogroup" aria-label={ariaLabel} className="flex max-w-full overflow-x-auto items-center gap-1 rounded-[7px] p-1 bg-subtle border border-hairline">
       {options.map((opt, idx) => {
         const selected = value === opt.value;
         return (
-          <button key={opt.value} ref={(el) => { buttonsRef.current[idx] = el; }} type="button" role="radio"
-            aria-checked={selected} disabled={opt.disabled} tabIndex={selected || (value === null && idx === 0) ? 0 : -1}
-            onKeyDown={(e) => handleKeyDown(idx, e)} onClick={() => !opt.disabled && onChange(opt.value)}
+          <button key={opt.value} ref={(el) => { refs.current[idx] = el; }} type="button" role="radio" aria-checked={selected}
+            disabled={opt.disabled} tabIndex={selected || (value === null && idx === 0) ? 0 : -1}
+            onKeyDown={(e) => onKey(idx, e)} onClick={() => !opt.disabled && onChange(opt.value)}
             className={`flex-1 shrink-0 whitespace-nowrap rounded-[5px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
               selected ? "bg-cta text-cta-text shadow-[0_1px_2px_rgba(0,0,0,0.12)]" : "bg-transparent text-sec"
-            }`}>
-            {opt.label}
-          </button>
+            }`}>{opt.label}</button>
         );
       })}
     </div>
   );
 }
 
-/** Accessible toggle switch (`role="switch"`). */
 export function Switch({ checked, onChange, label, disabled = false, id }: {
   checked: boolean; onChange: (next: boolean) => void; label: string; disabled?: boolean; id?: string;
 }) {
   return (
-    <button id={id} type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled}
-      onClick={() => !disabled && onChange(!checked)}
+    <button id={id} type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} onClick={() => !disabled && onChange(!checked)}
       className={`relative inline-flex h-[22px] w-[40px] shrink-0 items-center rounded-full transition-colors duration-150 ease-[var(--ease-out)] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${checked ? "bg-ok" : "bg-strong"}`}>
       <span aria-hidden="true" className={`inline-block h-[16px] w-[16px] rounded-full bg-white shadow-xs transition-transform duration-150 ease-[var(--ease-out)] cloak-reduce-no-transform ${checked ? "translate-x-[21px]" : "translate-x-[3px]"}`} />
     </button>
   );
 }
 
-/** Progressive-disclosure accordion row. */
 export function Disclosure({ title, subtitle, open, onToggle, children }: {
   title: string; subtitle?: string; open: boolean; onToggle: () => void; children: ReactNode;
 }) {
@@ -70,17 +63,13 @@ export function Disclosure({ title, subtitle, open, onToggle, children }: {
   );
 }
 
-/** Monospace copyable code snippet with visual checkmark feedback. */
 export function CopySnippet({ value, label, onCopied, multiline = false, autoFocus = false }: {
   value: string; label?: string; onCopied?: (msg: string) => void; multiline?: boolean; autoFocus?: boolean;
 }) {
-  const { copiedKey, copy } = useCopyText(onCopied);
-  const copied = copiedKey !== null;
+  const { copiedKey, copy } = useCopyText(onCopied), copied = copiedKey !== null;
   return (
     <div className={`flex justify-between gap-2 rounded-[6px] px-2.5 py-1.5 bg-input border border-hairline ${multiline ? "items-start" : "items-center"}`}>
-      <code className={`font-mono-cloak min-w-0 flex-1 text-[12px] select-all ${multiline ? "max-h-[8lh] overflow-y-auto whitespace-pre-wrap leading-[1.5] [overflow-wrap:anywhere]" : "truncate"}`}>
-        {value}
-      </code>
+      <code className={`font-mono-cloak min-w-0 flex-1 text-[12px] select-all ${multiline ? "max-h-[8lh] overflow-y-auto whitespace-pre-wrap leading-[1.5] [overflow-wrap:anywhere]" : "truncate"}`}>{value}</code>
       <button type="button" autoFocus={autoFocus} onClick={() => void copy(value, label)} aria-label={label ? `Copy ${label}` : "Copy snippet"}
         className={`inline-flex shrink-0 items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-medium cursor-pointer transition-colors duration-150 ${copied ? "bg-ok-bg text-ok" : "bg-hover text-sec"}`}>
         {copied ? <Check aria-hidden="true" className="h-3.5 w-3.5" /> : <Copy aria-hidden="true" className="h-3.5 w-3.5" />}
@@ -91,14 +80,10 @@ export function CopySnippet({ value, label, onCopied, multiline = false, autoFoc
 }
 
 const PILL_CLASS = {
-  green: "text-ok bg-ok-bg border-ok-border",
-  amber: "text-warn bg-warn-bg border-warn-border",
-  red: "text-err bg-err-bg border-err-border",
-  blue: "text-info cloak-tone-info",
-  neutral: "text-sec bg-hover border-hairline",
+  green: "text-ok bg-ok-bg border-ok-border", amber: "text-warn bg-warn-bg border-warn-border",
+  red: "text-err bg-err-bg border-err-border", blue: "text-info cloak-tone-info", neutral: "text-sec bg-hover border-hairline",
 } as const;
 
-/** Status pill that always pairs an icon/dot and visible text (WCAG 1.4.1). */
 export function StatusPill({ tone, icon, children }: { tone: keyof typeof PILL_CLASS; icon?: ReactNode; children: ReactNode }) {
   return (
     <span className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-full border px-2 py-0.5 text-[11.5px] font-semibold leading-tight ${PILL_CLASS[tone]}`}>
@@ -107,17 +92,11 @@ export function StatusPill({ tone, icon, children }: { tone: keyof typeof PILL_C
   );
 }
 
-/** Accessible modal or side drawer backed by native `<dialog>`. */
-export function Modal({
-  open, title, titleIcon, subtitle, headerActions, hideHeader = false, onClose, children,
-  maxWidth = "max-w-lg", variant = "modal", id, closeLabel = "Close dialog", bodyClassName,
-}: {
+export function Modal({ open, title, titleIcon, subtitle, headerActions, hideHeader = false, onClose, children, maxWidth = "max-w-lg", variant = "modal", id, closeLabel = "Close dialog", bodyClassName }: {
   open: boolean; title?: string; titleIcon?: ReactNode; subtitle?: string; headerActions?: ReactNode; hideHeader?: boolean;
-  onClose: () => void; children: ReactNode; maxWidth?: string; variant?: "modal" | "drawer"; id?: string;
-  closeLabel?: string; bodyClassName?: string;
+  onClose: () => void; children: ReactNode; maxWidth?: string; variant?: "modal" | "drawer"; id?: string; closeLabel?: string; bodyClassName?: string;
 }) {
-  const titleId = useId();
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const titleId = useId(), dialogRef = useRef<HTMLDialogElement | null>(null);
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!open || !dialog) return;
@@ -133,10 +112,7 @@ export function Modal({
   return (
     <dialog id={id} ref={dialogRef} aria-modal="true" aria-labelledby={hideHeader ? undefined : titleId} tabIndex={-1}
       onCancel={(e) => { e.preventDefault(); onClose(); }} onClose={onClose}
-      onMouseDown={(e) => {
-        const b = e.currentTarget.getBoundingClientRect();
-        if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom) onClose();
-      }}
+      onMouseDown={(e) => { const b = e.currentTarget.getBoundingClientRect(); if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom) onClose(); }}
       className={`${frame} p-0 backdrop:bg-[rgba(10,10,10,0.45)] backdrop:backdrop-blur-[3px]`}>
       <div className={`flex flex-col ${variant === "drawer" ? "h-full" : "max-h-[88vh]"}`}>
         {!hideHeader && (
@@ -147,8 +123,7 @@ export function Modal({
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
               {headerActions}
-              <button type="button" onClick={onClose} aria-label={closeLabel}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] cursor-pointer text-sec bg-hover">
+              <button type="button" onClick={onClose} aria-label={closeLabel} className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] cursor-pointer text-sec bg-hover">
                 <X aria-hidden="true" className="h-4 w-4" />
               </button>
             </div>
@@ -160,10 +135,7 @@ export function Modal({
   );
 }
 
-/** Shared confirmation dialog backed by `<Modal>`. */
-export function ConfirmModal({
-  open, title, body, confirmLabel, busyLabel, cancelLabel = "Cancel", busy = false, danger = false, onConfirm, onClose,
-}: {
+export function ConfirmModal({ open, title, body, confirmLabel, busyLabel, cancelLabel = "Cancel", busy = false, danger = false, onConfirm, onClose }: {
   open: boolean; title: string; body: ReactNode; confirmLabel: string; busyLabel?: string; cancelLabel?: string;
   busy?: boolean; danger?: boolean; onConfirm: () => void; onClose: () => void;
 }) {
@@ -173,19 +145,14 @@ export function ConfirmModal({
         <div className="text-[13px] text-sec leading-relaxed">{body}</div>
         <div className="flex justify-end gap-2">
           <button type="button" className="cloak-btn-secondary" disabled={busy} onClick={onClose}>{cancelLabel}</button>
-          <button type="button" className={danger ? "cloak-btn-danger" : "cloak-btn-primary"} disabled={busy} onClick={onConfirm}>
-            {busy ? (busyLabel ?? `${confirmLabel}…`) : confirmLabel}
-          </button>
+          <button type="button" className={danger ? "cloak-btn-danger" : "cloak-btn-primary"} disabled={busy} onClick={onConfirm}>{busy ? (busyLabel ?? `${confirmLabel}…`) : confirmLabel}</button>
         </div>
       </div>
     </Modal>
   );
 }
 
-/** Shared auto-scrolling monospace log card used by Cover Traffic & Session Log panels. */
-export function MonospaceLogCard({
-  headingId, title, subtitle, ariaLabel, text, emptyText, heightClass = "h-[140px]", headerActions, footer,
-}: {
+export function MonospaceLogCard({ headingId, title, subtitle, ariaLabel, text, emptyText, heightClass = "h-[140px]", headerActions, footer }: {
   headingId: string; title: string; subtitle?: string; ariaLabel: string; text: string | null; emptyText: string;
   heightClass?: string; headerActions?: ReactNode; footer?: ReactNode;
 }) {
@@ -211,20 +178,12 @@ export function MonospaceLogCard({
   );
 }
 
-/** High-stakes destructive confirmation button with asymmetric press-and-hold timing. */
-export function HoldToConfirmButton({
-  onConfirm, children, holdingLabel, durationMs = 1500, disabled = false, className = "cloak-btn-danger",
-}: {
-  onConfirm: () => void | Promise<void>; children: ReactNode; holdingLabel?: ReactNode;
-  durationMs?: number; disabled?: boolean; className?: string;
+export function HoldToConfirmButton({ onConfirm, children, holdingLabel, durationMs = 1500, disabled = false, className = "cloak-btn-danger" }: {
+  onConfirm: () => void | Promise<void>; children: ReactNode; holdingLabel?: ReactNode; durationMs?: number; disabled?: boolean; className?: string;
 }) {
   const [holding, setHolding] = useState(false);
-  const timerRef = useRef<number | null>(null);
-  const confirmedRef = useRef(false);
-  const cancel = () => {
-    if (timerRef.current !== null) { window.clearTimeout(timerRef.current); timerRef.current = null; }
-    setHolding(false);
-  };
+  const timerRef = useRef<number | null>(null), confirmedRef = useRef(false);
+  const cancel = () => { if (timerRef.current !== null) { window.clearTimeout(timerRef.current); timerRef.current = null; } setHolding(false); };
   useEffect(() => cancel, []);
   useEffect(() => { if (disabled) cancel(); }, [disabled]);
   const begin = () => {
@@ -232,10 +191,10 @@ export function HoldToConfirmButton({
     confirmedRef.current = false; setHolding(true);
     timerRef.current = window.setTimeout(() => { timerRef.current = null; confirmedRef.current = true; setHolding(false); void onConfirm(); }, durationMs);
   };
+  const secs = (durationMs / 1000).toFixed(1);
   return (
     <button type="button" disabled={disabled} data-holding={holding ? "true" : undefined}
-      aria-description={`Press and hold for ${(durationMs / 1000).toFixed(1)} seconds to confirm`}
-      title={`Hold ${(durationMs / 1000).toFixed(1)}s to confirm`}
+      aria-description={`Press and hold for ${secs} seconds to confirm`} title={`Hold ${secs}s to confirm`}
       onPointerDown={(e) => { if (e.button !== 0 && e.pointerType === "mouse") return; e.currentTarget.setPointerCapture?.(e.pointerId); begin(); }}
       onPointerUp={(e) => { e.currentTarget.releasePointerCapture?.(e.pointerId); cancel(); }}
       onPointerCancel={cancel} onLostPointerCapture={cancel} onBlur={cancel}

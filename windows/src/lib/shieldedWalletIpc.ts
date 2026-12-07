@@ -37,20 +37,17 @@ export const shieldedWalletIpc = {
   sweepEphemeral: (request: SW.SweepEphemeralRequestDto): Promise<SW.SweepEphemeralResponseDto> => sw("sweepEphemeral", request),
   privacyAudit: (): Promise<SW.PrivacyAuditResponseDto> => sw("privacyAudit"),
   leanPcsProveWhir: (request: SW.LeanPcsWhirRequestDto): Promise<SW.LeanPcsWhirResponseDto> =>
-    sw("leanPcsProveWhir", request, () => ({
-      status: "unavailable", reason: "Upstream leanPCS WHIR proving requires the native cloak-wallet desktop binary.", result: null,
-    })),
+    sw("leanPcsProveWhir", request, () => ({ status: "unavailable", reason: "Upstream leanPCS WHIR proving requires the native cloak-wallet desktop binary.", result: null })),
   copySecret: (text: string, sensitive = true): Promise<number> => sw("copySecret", { text, sensitive }),
   clearClipboard: (): Promise<boolean> => sw("clearClipboard", undefined, () => true),
   async exportActivity(format: "csv" | "json", includeUnredacted: boolean, entries: SW.ShieldedActivityEntryDto[]): Promise<string | null> {
-    const ext = format === "csv" ? "csv" : "json";
-    const filename = `cloak-shielded-activity-${includeUnredacted ? "unredacted" : "redacted"}.${ext}`;
+    const filename = `cloak-shielded-activity-${includeUnredacted ? "unredacted" : "redacted"}.${format}`;
     if (!isTauriRuntime()) {
       const content = format === "csv" ? buildActivityCsv(entries, includeUnredacted) : buildActivityReceiptJson(entries, includeUnredacted);
       triggerTextDownload({ filename, mimeType: format === "csv" ? "text/csv;charset=utf-8" : "application/json;charset=utf-8", content });
       return filename;
     }
-    const dest = await save({ defaultPath: filename, filters: [{ name: format === "csv" ? "CSV spreadsheet" : "JSON receipt", extensions: [ext] }] });
+    const dest = await save({ defaultPath: filename, filters: [{ name: format === "csv" ? "CSV spreadsheet" : "JSON receipt", extensions: [format] }] });
     return dest ? sw<string>("exportActivity", { path: dest, format, includeUnredacted, entries }) : null;
   },
   onProgress: (cb: (evt: SW.ShieldedProgressEventDto) => void): Promise<() => void> => onEvent("cloak://shielded-wallet-progress", cb),
