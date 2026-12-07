@@ -385,6 +385,8 @@ In **General → Windows updates**, select **Check for updates**, then **Install
 
 For a release, Authenticode-sign and timestamp the final setup file first. On the release Mac, run `uv run windows/scripts/sign-update.py --tag <windows-release-tag> --output <staged-feed.json> <final-setup.exe>` on those exact bytes. The optional MSI can be passed alongside the setup. This writes detached signatures and the feed, including installer hashes. The Windows update signing identity is stored in the release Mac's login Keychain, service `sh.regents.cloak.windows.updates`, account `release`. Back up that identity through the release owner's secure backup process. Its public key is in the Tauri configuration.
 
+> **Windows 11 Beta Cut 1 (`0.7.3`) signing note:** Beta Cut 1 ships signed with Cloak's Tauri Minisign update key (`sh.regents.cloak.windows.updates` + verified SHA-256 digests in `windows/beta-update.json`) while a Windows Authenticode certificate is provisioned for general release. First-time beta installers will therefore show a standard Windows SmartScreen "Unknown publisher" prompt (*More info → Run anyway*) and **Trust & Proofs → Release** will honestly report `unsigned` for Authenticode alongside the verified SHA-256 and pinned Minisign updater key ID.
+
 Upload the signed installer to the Windows draft release, verify that exact download on a clean Windows account, then publish the prerelease and its staged feed at `windows/beta-update.json` on main. The separate updater QA kit uses a disposable signing identity and a loopback feed. Only release installers go on the download page.
 
 ## Parity with Mac 0.6.11

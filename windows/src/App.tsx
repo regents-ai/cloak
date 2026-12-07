@@ -704,7 +704,7 @@ function MainShell() {
                   Regents&nbsp;Cloak
                 </p>
                 <p className="text-[11px] tabular-nums" style={{ color: "var(--text-muted)" }}>
-                  v0.7.1 · {platformLabel(state.platform)}
+                  v0.7.3 · {platformLabel(state.platform)}
                 </p>
               </div>
             </div>
