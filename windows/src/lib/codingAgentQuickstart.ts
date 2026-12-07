@@ -57,9 +57,7 @@ export interface QuickstartBadgeState {
 
 /**
  * Deterministic visual presentation state for the Chat-bar quickstart shield icon.
- * - Incomplete + motion allowed -> ambient accent halo + subtle periodic sheen sweep.
- * - Incomplete + reduce motion -> static accent halo with zero motion.
- * - Completed -> quiet shield-check icon with shimmer completely off.
+ * Always calm and static (no ambient glow halo or sweeping shimmer animation).
  */
 export function getQuickstartBadgeState(
   completed: boolean,
@@ -68,8 +66,8 @@ export function getQuickstartBadgeState(
   return {
     completed,
     reduceMotion,
-    showsAccentHalo: !completed,
-    animatesShimmer: !completed && !reduceMotion,
+    showsAccentHalo: false,
+    animatesShimmer: false,
     tooltip: completed
       ? "Coding-Agent Protection Quickstart (completed) — click to review or re-run checks."
       : "Protect Claude Code & Codex (5-min check)",

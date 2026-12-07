@@ -29,6 +29,7 @@ export function AiProfilePanel({
     entries: [],
   });
   const [category, setCategory] = useState<AiProfileCategory>("how_i_work");
+  const [activeFilter, setActiveFilter] = useState<AiProfileCategory>("how_i_work");
   const [textDraft, setTextDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -108,14 +109,13 @@ export function AiProfilePanel({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
-              <UserCheck aria-hidden="true" className="h-4 w-4" style={{ color: "var(--status-green)" }} />
+              <UserCheck aria-hidden="true" className="h-4 w-4" style={{ color: "var(--text-secondary)" }} />
               <h2 id="ai-profile-header" className="text-[15px] font-semibold">
-                Portable AI Profile
+                AI Profile
               </h2>
-              <StatusPill tone="green">Local Only</StatusPill>
             </div>
             <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              Structured context injected only into Local AI chats (never sent to cloud providers) and shareable selectively with connected apps through the Personal Permission Center.
+              Used in Local AI chats on this PC, and shared with connected apps only when you grant permission.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -126,7 +126,7 @@ export function AiProfilePanel({
               onClick={() => void handleImport()}
             >
               <Upload aria-hidden="true" className="h-3.5 w-3.5" />
-              Import export…
+              Import…
             </button>
             <button
               type="button"
@@ -134,7 +134,7 @@ export function AiProfilePanel({
               onClick={() => void handleExport("markdown")}
             >
               <Download aria-hidden="true" className="h-3.5 w-3.5" />
-              Export MD
+              Export MD…
             </button>
             <button
               type="button"
@@ -142,7 +142,7 @@ export function AiProfilePanel({
               onClick={() => void handleExport("json")}
             >
               <Download aria-hidden="true" className="h-3.5 w-3.5" />
-              Export JSON
+              Export JSON…
             </button>
             <button
               type="button"
@@ -150,7 +150,7 @@ export function AiProfilePanel({
               onClick={() => setShowHistory(true)}
             >
               <History aria-hidden="true" className="h-3.5 w-3.5" />
-              Version History…
+              History…
             </button>
           </div>
         </div>
@@ -269,18 +269,55 @@ export function AiProfilePanel({
         </section>
       )}
 
-      {/* 5 Structured Categories with Per-Category Toggles */}
-      <div className="space-y-3">
-        {AI_PROFILE_CATEGORIES.map((cat) => {
+      {/* Compact Horizontal Category Filter Strip + Single Hairline List */}
+      <section aria-label="AI profile categories" className="cloak-card p-5 space-y-3.5">
+        <div
+          role="tablist"
+          aria-label="Profile categories"
+          className="flex items-center gap-1.5 overflow-x-auto pb-1"
+        >
+          {AI_PROFILE_CATEGORIES.map((cat) => {
+            const count = approvedEntries.filter((e) => e.category === cat.id).length;
+            const selected = activeFilter === cat.id;
+            const enabled = profile.enabledCategories.includes(cat.id);
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => {
+                  setActiveFilter(cat.id);
+                  setCategory(cat.id);
+                }}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-[7px] px-2.5 py-1.5 text-[12px] font-medium cursor-pointer transition-colors"
+                style={
+                  selected
+                    ? { background: "var(--cta-bg)", color: "var(--cta-text)" }
+                    : {
+                        background: "var(--bg-card-subtle)",
+                        border: "1px solid var(--border-hairline)",
+                        color: enabled ? "var(--text-primary)" : "var(--text-muted)",
+                      }
+                }
+              >
+                <span className="whitespace-nowrap">{cat.title}</span>
+                <span className="tabular-nums opacity-75">({count})</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {(() => {
+          const cat =
+            AI_PROFILE_CATEGORIES.find((c) => c.id === activeFilter) ?? AI_PROFILE_CATEGORIES[0];
           const enabled = profile.enabledCategories.includes(cat.id);
           const catEntries = approvedEntries.filter((e) => e.category === cat.id);
           return (
-            <section key={cat.id} className="cloak-card p-4 space-y-2.5">
+            <div className="space-y-3">
               <div className="flex items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-[13.5px] font-semibold">
-                    {cat.title} ({catEntries.length})
-                  </h3>
+                  <h3 className="text-[13.5px] font-semibold">{cat.title}</h3>
                   <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
                     {cat.hint}
                   </p>
@@ -295,13 +332,20 @@ export function AiProfilePanel({
                 />
               </div>
 
-              {catEntries.length > 0 && (
-                <ul className="space-y-1.5">
+              {catEntries.length === 0 ? (
+                <p className="py-3 text-[12px]" style={{ color: "var(--text-muted)" }}>
+                  No items saved in {cat.title} yet.
+                </p>
+              ) : (
+                <ul
+                  className="divide-y rounded-[8px]"
+                  style={{ border: "1px solid var(--border-hairline)" }}
+                >
                   {catEntries.map((entry) => (
                     <li
                       key={entry.id}
-                      className="flex items-center justify-between gap-2 rounded-[8px] px-3 py-2 text-[12.5px]"
-                      style={{ background: "var(--bg-card-subtle)", border: "1px solid var(--border-hairline)" }}
+                      className="flex items-center justify-between gap-2 px-3 py-2 text-[12.5px]"
+                      style={{ borderColor: "var(--border-hairline)" }}
                     >
                       <span className="min-w-0 flex-1 break-words">{entry.text}</span>
                       <button
@@ -319,10 +363,10 @@ export function AiProfilePanel({
                   ))}
                 </ul>
               )}
-            </section>
+            </div>
           );
-        })}
-      </div>
+        })()}
+      </section>
 
       <KnowledgeHistoryModal
         open={showHistory}

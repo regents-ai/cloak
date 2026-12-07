@@ -156,83 +156,65 @@ export function CloudSpendActivitySection({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4 tabular-nums">
-        <div
-          className="rounded-[8px] p-3"
-          style={{
-            background: "var(--bg-card-subtle)",
-            border: "1px solid var(--border-hairline)",
-          }}
-        >
-          <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+      <dl
+        className="grid grid-cols-1 divide-y sm:grid-cols-2 lg:grid-cols-4 sm:divide-y-0 sm:divide-x rounded-[8px] tabular-nums"
+        style={{
+          background: "var(--bg-card-subtle)",
+          border: "1px solid var(--border-hairline)",
+        }}
+      >
+        <div className="px-3.5 py-2.5" style={{ borderColor: "var(--border-hairline)" }}>
+          <dt className="text-[11px]" style={{ color: "var(--text-muted)" }}>
             Venice DIEM credits
-          </p>
-          <p className="mt-0.5 text-[15px] font-semibold">
+          </dt>
+          <dd className="mt-0.5 text-[15px] font-semibold">
             {formatDiemMicro(summary?.diemCreditsMicroUsd ?? 0)}
-          </p>
+          </dd>
           <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
             ≈ {formatMicroUsd(summary?.diemCreditsMicroUsd ?? 0)} compute value
           </p>
         </div>
 
-        <div
-          className="rounded-[8px] p-3"
-          style={{
-            background: "var(--bg-card-subtle)",
-            border: "1px solid var(--border-hairline)",
-          }}
-        >
-          <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+        <div className="px-3.5 py-2.5" style={{ borderColor: "var(--border-hairline)" }}>
+          <dt className="text-[11px]" style={{ color: "var(--text-muted)" }}>
             Account USD credits
-          </p>
-          <p className="mt-0.5 text-[15px] font-semibold">
+          </dt>
+          <dd className="mt-0.5 text-[15px] font-semibold">
             {formatMicroUsd(summary?.accountCreditsUsdMicroUsd ?? 0)}
-          </p>
+          </dd>
           <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
             Venice / NEAR account billing
           </p>
         </div>
 
-        <div
-          className="rounded-[8px] p-3"
-          style={{
-            background: "var(--bg-card-subtle)",
-            border: "1px solid var(--border-hairline)",
-          }}
-        >
-          <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+        <div className="px-3.5 py-2.5" style={{ borderColor: "var(--border-hairline)" }}>
+          <dt className="text-[11px]" style={{ color: "var(--text-muted)" }}>
             Wallet stablecoins
-          </p>
-          <p className="mt-0.5 text-[15px] font-semibold">
+          </dt>
+          <dd className="mt-0.5 text-[15px] font-semibold">
             {formatMicroUsd(summary?.walletStablecoinMicroUsd ?? 0)}
-          </p>
+          </dd>
           <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
             Base USDC · Tempo USDC.e
           </p>
         </div>
 
-        <div
-          className="rounded-[8px] p-3"
-          style={{
-            background: "var(--bg-card-subtle)",
-            border: "1px solid var(--border-hairline)",
-          }}
-        >
-          <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+        <div className="px-3.5 py-2.5" style={{ borderColor: "var(--border-hairline)" }}>
+          <dt className="text-[11px]" style={{ color: "var(--text-muted)" }}>
             Unresolved / Unknown
-          </p>
-          <p className="mt-0.5 text-[15px] font-semibold">
+          </dt>
+          <dd className="mt-0.5 text-[15px] font-semibold">
             {summary && summary.unresolvedCount > 0
               ? `${summary.unresolvedCount} unresolved`
               : "None"}
-          </p>
+          </dd>
           <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
             {summary
               ? `${summary.reportedCount} reported · ${summary.estimatedCount} estimated`
               : "Never miscounted as settled"}
           </p>
         </div>
-      </div>
+      </dl>
 
       {breakdowns.length > 0 && (
         <div className="space-y-2">

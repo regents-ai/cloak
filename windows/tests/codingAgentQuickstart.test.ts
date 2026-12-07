@@ -13,14 +13,14 @@ import {
 } from "../src/lib/codingAgentQuickstart.ts";
 import type { DetectedCodingTool } from "../src/types/cloak.ts";
 
-test("quickstart badge state respects completion and reduce-motion", () => {
+test("quickstart badge state stays calm and static regardless of completion or reduce-motion", () => {
   const active = getQuickstartBadgeState(false, false);
-  assert.equal(active.showsAccentHalo, true);
-  assert.equal(active.animatesShimmer, true);
+  assert.equal(active.showsAccentHalo, false);
+  assert.equal(active.animatesShimmer, false);
   assert.equal(active.accessibilityValue, "Quickstart available");
 
   const reduced = getQuickstartBadgeState(false, true);
-  assert.equal(reduced.showsAccentHalo, true);
+  assert.equal(reduced.showsAccentHalo, false);
   assert.equal(reduced.animatesShimmer, false);
 
   const done = getQuickstartBadgeState(true, false);

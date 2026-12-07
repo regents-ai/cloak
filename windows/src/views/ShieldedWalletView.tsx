@@ -5,7 +5,6 @@ import {
   ArrowLeftRight,
   ArrowUpRight,
   BarChart3,
-  CheckCircle2,
   Clock,
   Copy,
   Download,
@@ -416,11 +415,7 @@ export function ShieldedWalletView({
     status.transportMode === "tor" || status.transportMode === "directDegraded";
   const transportBadge =
     status.transportMode === "tor"
-      ? {
-          tone: "green" as const,
-          label: "Tor SOCKS5",
-          Icon: ShieldCheck,
-        }
+      ? null
       : status.transportMode === "directDegraded"
         ? {
             tone: "amber" as const,
@@ -438,7 +433,7 @@ export function ShieldedWalletView({
               label: "Offline · Local Only",
               Icon: Lock,
             };
-  const TransportIcon = transportBadge.Icon;
+  const TransportIcon = transportBadge?.Icon ?? null;
 
   return (
     <div className="mx-auto max-w-[880px] space-y-5 pb-10">
@@ -455,18 +450,21 @@ export function ShieldedWalletView({
             )}
           </div>
           <p className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-            Shared Rust <code className="font-mono-cloak">cloak-wallet</code> engine ·
-            Windows DPAPI vault · Loopback host-allowlist tunnel
+            {status.transportMode === "tor"
+              ? "Private shielded balances routed through Tor."
+              : "Private shielded balances stored locally."}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <StatusPill
-            tone={transportBadge.tone}
-            icon={<TransportIcon aria-hidden="true" className="h-3 w-3" />}
-          >
-            {transportBadge.label}
-          </StatusPill>
+          {transportBadge && TransportIcon && (
+            <StatusPill
+              tone={transportBadge.tone}
+              icon={<TransportIcon aria-hidden="true" className="h-3 w-3" />}
+            >
+              {transportBadge.label}
+            </StatusPill>
+          )}
 
           {status.hasWallet && (
             <>
@@ -665,9 +663,6 @@ export function ShieldedWalletView({
                     : "Not synced yet"}
             </p>
           </div>
-          {chainsData?.isFallbackCatalog && (
-            <StatusPill tone="neutral">Canonical chain table</StatusPill>
-          )}
         </div>
 
         <div
@@ -1530,26 +1525,24 @@ export function ShieldedWalletView({
                         </div>
 
                         <div className="flex items-center gap-3">
-                          <StatusPill
-                            tone={tone}
-                            icon={
-                              tone === "green" ? (
-                                <CheckCircle2 aria-hidden="true" className="h-3 w-3" />
-                              ) : (
-                                <Clock aria-hidden="true" className="h-3 w-3" />
-                              )
-                            }
-                          >
-                            {entry.status === "poi_standby"
-                              ? "POI standby"
-                              : entry.status === "confirmed"
-                                ? "Confirmed"
+                          {entry.status === "confirmed" ? (
+                            <span className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                              Confirmed
+                            </span>
+                          ) : (
+                            <StatusPill
+                              tone={tone}
+                              icon={<Clock aria-hidden="true" className="h-3 w-3" />}
+                            >
+                              {entry.status === "poi_standby"
+                                ? "POI standby"
                                 : entry.status === "pending"
                                   ? "Pending"
                                   : entry.status === "failed"
                                     ? "Failed"
                                     : entry.status}
-                          </StatusPill>
+                            </StatusPill>
+                          )}
                           <span className="text-[13.5px] font-semibold tabular-nums">
                             {formatShieldedUnits(
                               entry.amountUnits,

@@ -221,7 +221,7 @@ export function ShieldedNotesDrawer({
               <p className="font-semibold">Note breakdown unavailable on this engine build</p>
               <p style={{ color: "var(--text-secondary)" }}>
                 {data.reason ??
-                  "Upgrade cloak-wallet to the Phase 2 engine build to inspect per-note POI standby windows and UTXO commitments."}
+                  "Update the wallet engine to inspect per-note POI standby windows and note details."}
               </p>
             </div>
           ) : visibleNotes.length === 0 ? (

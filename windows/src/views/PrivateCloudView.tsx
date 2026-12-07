@@ -1510,7 +1510,7 @@ export function PrivateCloudView({
           {preflight && !preflight.ready && state.platform === "linux" ? (
             <div className="space-y-1.5">
               <p className="text-[11.5px] font-medium" style={{ color: "var(--status-amber)" }}>
-                Linux KVM sealed microVM requires unprivileged <code className="font-mono-cloak">/dev/kvm</code> access (Phase 2). Grant your user KVM access with:
+                Linux KVM sealed microVM requires unprivileged <code className="font-mono-cloak">/dev/kvm</code> access. Grant your user KVM access with:
               </p>
               <CopySnippet
                 value='sudo usermod -aG kvm "$USER"'

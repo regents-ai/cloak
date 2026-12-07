@@ -537,7 +537,13 @@ export function ShieldedFundAiPanel({
           </div>
 
           {/* Numeric Breakdown */}
-          <dl className="grid grid-cols-1 gap-2.5 sm:grid-cols-4 text-[12.5px]">
+          <dl
+            className="grid grid-cols-1 divide-y sm:grid-cols-4 sm:divide-y-0 sm:divide-x rounded-[8px] text-[12.5px]"
+            style={{
+              background: "var(--bg-card-subtle)",
+              border: "1px solid var(--border-hairline)",
+            }}
+          >
             <MetricBox label="Est. AI credits" value={`$${quote.estimatedAiCreditsUsd} USD`} />
             <MetricBox
               label="Minimum received"
@@ -653,13 +659,7 @@ export function ShieldedFundAiPanel({
 
 function MetricBox({ label, value }: { label: string; value: string }) {
   return (
-    <div
-      className="rounded-[8px] px-3 py-2 space-y-0.5"
-      style={{
-        background: "var(--bg-card-subtle)",
-        border: "1px solid var(--border-hairline)",
-      }}
-    >
+    <div className="px-3 py-2 space-y-0.5" style={{ borderColor: "var(--border-hairline)" }}>
       <dt className="text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>
         {label}
       </dt>

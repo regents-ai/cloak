@@ -544,7 +544,7 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
             <div
               role="group"
               aria-label="Quick Bar route"
-              title="Switch between 100% offline local answers and Private Cloud (with local secret scrubbing)."
+              title="Switch between local answers on this PC and Private Cloud."
               className="inline-flex rounded-[6px] p-0.5"
               style={{
                 background: "var(--bg-card)",

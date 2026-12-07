@@ -743,9 +743,9 @@ export function GeneralView({
                 Shielded Wallet (CLOAK_SHIELDED_WALLET_DEV)
               </label>
               <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                Dev-gated RAILGUN shielded wallet powered by the shared{" "}
+                Developer-gated RAILGUN shielded wallet powered by the local{" "}
                 <code className="font-mono-cloak">cloak-wallet</code> engine. Hidden in
-                release builds until Phase 1 audit closes.
+                standard release builds.
               </p>
             </div>
             <Switch

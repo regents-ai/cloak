@@ -358,7 +358,7 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
               title={
                 ready === false
                   ? NO_LOCAL_MODEL
-                  : "Generate a summary and action items 100% locally on this PC."
+                  : "Generate a summary and action items on this PC."
               }
               onClick={() => void summarize(active.id)}
             >

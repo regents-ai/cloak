@@ -2873,7 +2873,7 @@ export function ChatView({
                     </h1>
                     <p className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
                       {route === "local"
-                        ? `Answered on this ${deviceNoun(state.platform)}. Zero bytes leave it.`
+                        ? `Local on this ${deviceNoun(state.platform)}.`
                         : `Privacy Shield checks every message on this ${deviceNoun(state.platform)} before it is sent.`}
                     </p>
                   </div>

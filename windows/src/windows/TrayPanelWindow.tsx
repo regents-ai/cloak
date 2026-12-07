@@ -2,11 +2,9 @@ import { useEffect, useEffectEvent, useState, type FormEvent, type ReactNode } f
 import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  Activity,
   Cable,
   ChevronRight,
   CircleArrowUp,
-  CircleCheck,
   Cloud,
   CreditCard,
   LoaderCircle,
@@ -81,46 +79,6 @@ function Tile({ icon, title, wide = false, onClick }: { icon: ReactNode; title: 
       </span>
       <span className="truncate">{title}</span>
     </button>
-  );
-}
-
-/** A request in Live Traffic, two lines high whatever it says (`MenuPanel.swift:891`). */
-function TrafficRow({ entry }: { entry: ActivityEntryDto }) {
-  const blocked = entry.status === "blocked";
-  return (
-    <li className="flex h-10 items-center gap-2">
-      {blocked ? (
-        <ShieldAlert aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--status-red)]" />
-      ) : (
-        <CircleCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--status-green)]" />
-      )}
-      <div className="min-w-0 flex-1">
-        <p className="flex min-w-0 items-baseline gap-1 text-[12px]">
-          <span className="truncate font-medium">{entry.appName}</span>
-          <span className="shrink-0 text-[11px] text-[var(--text-secondary)]">
-            → {DOOR_ROUTE_META[entry.route].shortLabel}
-          </span>
-        </p>
-        <p className="flex gap-1.5 truncate text-[11px] tabular-nums text-[var(--text-secondary)]">
-          {blocked ? (
-            <span className="font-medium text-[var(--status-red)]">
-              {entry.secretKinds.length > 0 ? `Blocked: ${entry.secretKinds[0]}` : "Blocked"}
-            </span>
-          ) : (
-            <>
-              {entry.entitiesMasked > 0 && (
-                <span className="font-medium text-[var(--status-green)]">{entry.entitiesMasked} masked</span>
-              )}
-              {entry.costMicroUsd > 0 ? (
-                <span>{formatMicroUsd(entry.costMicroUsd)}</span>
-              ) : (
-                entry.route === "local" && <span>$0 local</span>
-              )}
-            </>
-          )}
-        </p>
-      </div>
-    </li>
   );
 }
 
@@ -572,28 +530,27 @@ export function TrayPanelWindow() {
 
         {spent && <p className="truncate px-1 text-[11.5px] tabular-nums text-[var(--text-secondary)]">{spent}</p>}
 
-        {activity.length > 0 && (
-          <section aria-labelledby="traypanel-traffic" className={`${CARD} px-3 py-1.5`}>
-            <div className="flex h-6 items-center gap-1.5">
-              <Activity aria-hidden="true" className="h-3 w-3 text-[var(--text-secondary)]" />
-              <h2 id="traypanel-traffic" className="flex-1 text-[11.5px] font-semibold text-[var(--text-secondary)]">
-                Live Traffic
-              </h2>
+        {(() => {
+          const blockedEntry = activity.find((entry) => entry.status === "blocked");
+          if (!blockedEntry) return null;
+          return (
+            <section aria-label="Blocked secret alert" className={`${CARD} flex items-center gap-2 px-3 py-2`}>
+              <ShieldAlert aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--status-red)]" />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[12px] font-medium">
+                  Blocked {blockedEntry.secretKinds[0] ?? "secret"} from {blockedEntry.appName}
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => openMain("apps")}
-                className="text-[11.5px] font-medium text-[var(--status-blue)] cursor-pointer hover:underline"
+                className="shrink-0 text-[11.5px] font-medium text-[var(--status-blue)] cursor-pointer hover:underline"
               >
                 Inspect
               </button>
-            </div>
-            <ul>
-              {activity.slice(0, 3).map((entry) => (
-                <TrafficRow key={entry.id} entry={entry} />
-              ))}
-            </ul>
-          </section>
-        )}
+            </section>
+          );
+        })()}
       </div>
 
       <form

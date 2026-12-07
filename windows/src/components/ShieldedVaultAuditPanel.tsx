@@ -133,21 +133,13 @@ export function ShieldedVaultAuditPanel({
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1 min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h3
-                id={`${idPrefix}-vaults-heading`}
-                className="text-[14.5px] font-semibold tracking-tight flex items-center gap-1.5"
-              >
-                <Vault aria-hidden="true" className="h-4 w-4 shrink-0" />
-                <span>Ephemeral AI Funding Vaults</span>
-              </h3>
-              <StatusPill
-                tone="green"
-                icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}
-              >
-                0zk-only sweep · Public 0x EOA refused
-              </StatusPill>
-            </div>
+            <h3
+              id={`${idPrefix}-vaults-heading`}
+              className="text-[14.5px] font-semibold tracking-tight flex items-center gap-1.5"
+            >
+              <Vault aria-hidden="true" className="h-4 w-4 shrink-0" />
+              <span>Ephemeral AI Funding Vaults</span>
+            </h3>
             <p className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
               Re-shield leftover balances from one-time AI funding vaults directly back into your
               own <code className="font-mono-cloak">0zk</code> shielded pool. Sweeping to any public{" "}
@@ -342,9 +334,13 @@ export function ShieldedVaultAuditPanel({
                 <span>Live Privacy Self-Audit</span>
               </h3>
               {auditReport && (
-                <StatusPill tone={allAuditPassed ? "green" : "amber"}>
-                  {allAuditPassed ? "All checks passing" : "Attention required"}
-                </StatusPill>
+                allAuditPassed ? (
+                  <span className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                    All checks passed
+                  </span>
+                ) : (
+                  <StatusPill tone="amber">Attention required</StatusPill>
+                )
               )}
             </div>
             <p className="text-[12px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
@@ -459,7 +455,7 @@ export function ShieldedVaultAuditPanel({
               <span className="text-[12.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
                 Experimental leanPCS WHIR Lab
               </span>
-              <StatusPill tone="amber">Non-ZK Prototype GF(2^192) · Synthetic Only</StatusPill>
+              <StatusPill tone="amber">Non-ZK Prototype GF(2^192) · Test Data Only</StatusPill>
             </div>
             <div className="flex items-center gap-2">
               <select

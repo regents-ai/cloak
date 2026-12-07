@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Activity,
   ArrowUpRight,
   Check,
   CheckCircle2,
   Copy,
   FlaskConical,
+  List,
   LoaderCircle,
   Shield,
   ShieldCheck,
@@ -32,32 +32,9 @@ import {
 } from "../lib/codingAgentQuickstart";
 import { Modal, StatusPill } from "./Controls";
 
-function usePrefersReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(() =>
-    typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      : false
-  );
-
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const update = () => setReduced(mq.matches);
-    update();
-    mq.addEventListener?.("change", update);
-    return () => mq.removeEventListener?.("change", update);
-  }, []);
-
-  return reduced;
-}
-
 /**
- * Subtle, non-blocking Chat-bar shield icon inviting the user to run the
+ * Calm, static Chat-bar shield button inviting the user to run the
  * 3-step Coding-Agent Protection Quickstart when they choose.
- *
- * - Incomplete + motion allowed: ambient blue halo + gentle periodic sheen sweep.
- * - Incomplete + reduced motion: static ambient halo with zero animation.
- * - Completed: shimmer completely off; settles into a quiet ShieldCheck icon.
  */
 export function CodingAgentQuickstartButton({
   completed,
@@ -66,11 +43,7 @@ export function CodingAgentQuickstartButton({
   completed: boolean;
   onClick: () => void;
 }) {
-  const reduceMotion = usePrefersReducedMotion();
-  const badge = useMemo(
-    () => getQuickstartBadgeState(completed, reduceMotion),
-    [completed, reduceMotion]
-  );
+  const badge = useMemo(() => getQuickstartBadgeState(completed, true), [completed]);
 
   return (
     <button
@@ -79,8 +52,6 @@ export function CodingAgentQuickstartButton({
       title={badge.tooltip}
       aria-label={`Coding-Agent Protection Quickstart (${badge.accessibilityValue})`}
       data-testid="coding-agent-quickstart-button"
-      data-active={badge.showsAccentHalo ? "true" : "false"}
-      data-shimmer={badge.animatesShimmer ? "true" : "false"}
       className="cloak-quickstart-btn inline-flex h-[30px] items-center gap-1.5 px-2.5 text-[12px] font-medium cursor-pointer shrink-0"
     >
       {completed ? (
@@ -270,7 +241,7 @@ export function CodingAgentQuickstartModal({
       onClose={onClose}
       maxWidth="max-w-2xl"
       title="Coding-Agent Protection Quickstart"
-      subtitle={`Route Claude Code, Codex, OpenCode, Goose, or Grok through CloakDoor (127.0.0.1:${doorPort}) — no cloud account or VM required.`}
+      subtitle={`Route Claude Code, Codex, OpenCode, Goose, or Grok through Cloak (127.0.0.1:${doorPort}) — no cloud account or VM required.`}
     >
       <div ref={contentRef} className="space-y-4">
         {/* Status + 3-Step Bar */}
@@ -370,7 +341,7 @@ export function CodingAgentQuickstartModal({
                 Connect Your Coding Agent (127.0.0.1:{doorPort})
               </h3>
               <p className="mt-0.5 text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-                Point your coding CLI at CloakDoor&apos;s localhost gateway so every outbound
+                Point your coding CLI at Cloak&apos;s localhost gateway so every outbound
                 request goes through secret blocking and PII masking.
               </p>
             </div>
@@ -503,8 +474,8 @@ export function CodingAgentQuickstartModal({
               </p>
               <h3 className="text-[15px] font-semibold">Verify Secret Interception</h3>
               <p className="mt-0.5 text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-                Run Cloak&apos;s real in-memory Firewall check with synthetic Stripe and AWS keys,
-                then optionally test your live localhost gateway.
+                Run Cloak&apos;s local firewall check with sample Stripe and AWS keys,
+                then optionally test your localhost gateway.
               </p>
             </div>
 
@@ -589,13 +560,13 @@ export function CodingAgentQuickstartModal({
             </section>
 
             <SnippetBlock
-              title="Try Live Local Interception (Synthetic Canaries Only)"
+              title="Try Local Interception (Test Keys Only)"
               code={secretCheckSnippet}
               copied={copiedId === "secret-check"}
               buttonLabel={shell === "powershell" ? "Copy PowerShell Check" : "Copy curl Command"}
-              caption={`Sends synthetic Stripe and AWS keys in a simulated tool_result to 127.0.0.1:${doorPort}/v1/messages. CloakDoor refuses locally (secret_blocked, 0 bytes sent upstream).`}
+              caption={`Sends sample Stripe and AWS keys in a simulated tool_result to 127.0.0.1:${doorPort}/v1/messages. Cloak refuses locally (secret_blocked, nothing sent upstream).`}
               onCopy={() =>
-                void copySnippet(secretCheckSnippet, "secret-check", "synthetic secret check")
+                void copySnippet(secretCheckSnippet, "secret-check", "secret interception check")
               }
             />
           </div>
@@ -693,16 +664,16 @@ export function CodingAgentQuickstartModal({
               }}
             >
               <div className="flex items-center gap-1.5 text-[12px] font-semibold">
-                <Activity
+                <List
                   aria-hidden="true"
                   className="h-3.5 w-3.5"
-                  style={{ color: "var(--status-blue)" }}
+                  style={{ color: "var(--text-secondary)" }}
                 />
-                Inspect Live Traffic &amp; Receipts
+                Inspect Activity &amp; Receipts
               </div>
               <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                Open Live Traffic to see blocked secrets, masked entity counts, and immutable
-                &ldquo;What Cloak sent&rdquo; receipts for every connected agent.
+                Open Activity to see blocked secrets, masked entity counts, and
+                &ldquo;What Cloak sent&rdquo; receipts for connected agents.
               </p>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -713,8 +684,8 @@ export function CodingAgentQuickstartModal({
                     onOpenLiveTraffic();
                   }}
                 >
-                  <Activity aria-hidden="true" className="h-3.5 w-3.5" />
-                  Open Live Traffic
+                  <List aria-hidden="true" className="h-3.5 w-3.5" />
+                  Open Activity
                 </button>
                 <button
                   type="button"
