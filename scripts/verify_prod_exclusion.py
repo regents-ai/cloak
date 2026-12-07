@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 FORBIDDEN_SYMBOL_RE = re.compile(
-    r"(ShieldedWallet|RAILGUN|Railgun|ShieldedHardware|ShieldedMacUSB|PrivacyPools|PrivacyPoolV2|0xbow|LeanSphincs|LeanSPHINCS|lean_vm|FramesAccount|FramesEncoder|Eip8141|Daisugi|PqFrames|PqSigner)",
+    r"(ShieldedWallet|RAILGUN|Railgun|ShieldedHardware|ShieldedMacUSB|PrivacyPools|PrivacyPoolV2|0xbow|LeanSphincs|LeanSPHINCS|lean_vm|FramesAccount|FramesEncoder|Eip8141|Eip8250|Eip8288|Daisugi|PqFrames|PqSigner|LeanPcs|Whir|PcsClaim|PrivacyRail)",
     re.IGNORECASE,
 )
 
@@ -28,6 +28,7 @@ FORBIDDEN_FILENAME_EXACT = {
     "cloak-wallet-testchain",
     "cloak-privacy-pools",
     "cloak-pq-frames",
+    "cloak-lean-bench",
     "shielded-wallet-notices.txt",
     "node",
     "bun",
@@ -52,6 +53,12 @@ FORBIDDEN_PATH_SUBSTRINGS = (
     "eip8141",
     "pq-frames",
     "pq_frames",
+    "lean-interop",
+    "lean_interop",
+    "lean-pcs",
+    "lean_pcs",
+    "privacy-rail",
+    "privacy_rail",
     "snarkjs",
     "circomlib",
     "railgun",
@@ -66,7 +73,7 @@ FORBIDDEN_EXTENSIONS = {
 }
 
 FORBIDDEN_DYLIB_RE = re.compile(
-    r"(libnode|libbun|cloak-wallet|privacy-pools|railgun|rapidsnark|lean_vm|leansphincs)",
+    r"(libnode|libbun|cloak-wallet|privacy-pools|railgun|rapidsnark|lean_vm|leansphincs|lean-interop|lean_pcs|pcs_claim)",
     re.IGNORECASE,
 )
 
