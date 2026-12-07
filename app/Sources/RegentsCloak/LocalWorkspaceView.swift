@@ -87,6 +87,7 @@ struct LocalWorkspaceView: View {
     @State private var snapshotCount = 0
     @State private var inboxPendingCount = 0
     @State private var appleFMStatus: AppleFoundationStatus = .unavailable("Checking availability…")
+    @State private var appleFMCheckedAt: Date?
 
     private var activePage: Page { selection.page ?? .library }
     private var activePillar: Pillar { activePage.pillar }
@@ -235,7 +236,13 @@ struct LocalWorkspaceView: View {
                 Toggle("Use Apple Foundation Models for Library, Profile & Recipes", isOn: Binding(get: { chat.settings.localUseAppleFoundationModels }, set: { chat.settings.localUseAppleFoundationModels = $0 }))
                 Text(appleFMStatus.explanation).font(.caption).foregroundStyle(.secondary)
                 HStack(spacing: 8) {
-                    Button("Refresh Status") { appleFMStatus = AppleFoundationEngine.currentStatus() }.controlSize(.small)
+                    Button("Refresh Status") {
+                        appleFMStatus = AppleFoundationEngine.currentStatus()
+                        appleFMCheckedAt = .now
+                    }.controlSize(.small).tip("Re-check macOS Apple Intelligence availability on this Mac.")
+                    if let checked = appleFMCheckedAt {
+                        Text("Checked \(checked.formatted(date: .omitted, time: .standard))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    }
                     if appleFMStatus.canOpenSystemSettings {
                         Button("Apple Intelligence Settings…") {
                             if let url = URL(string: "x-apple.systempreferences:com.apple.Siri-Settings.extension") { NSWorkspace.shared.open(url) }

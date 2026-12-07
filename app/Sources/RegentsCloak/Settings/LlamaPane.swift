@@ -10,6 +10,7 @@ struct LlamaPane: View {
     let rewording: Manifest.Model
     @State private var discovered: [DiscoveredLocalModel] = []
     @State private var scanningServers = false
+    @State private var lastScannedAt: Date?
     @State private var showMoreModels = false
     @ScaledMetric(relativeTo: .body) private var roleSymbolWidth: CGFloat = 16
 
@@ -223,8 +224,10 @@ struct LlamaPane: View {
                 }
             }
         } header: {
-            HStack {
+            HStack(spacing: 6) {
                 Text("Local Servers"); Spacer()
+                if scanningServers { ProgressView().controlSize(.mini) }
+                else if let lastScannedAt { Text("Checked \(lastScannedAt.formatted(date: .omitted, time: .standard))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary) }
                 if externalSelection != nil { Button("Use Built-in") { settings.selectExternalLocal(nil) }.buttonStyle(.borderless).font(.caption) }
                 Button { scanLocalServers() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                     .buttonStyle(.borderless).accessibilityLabel("Refresh local server models").disabled(scanningServers).tip("Look for server apps running on this Mac.")
@@ -268,7 +271,7 @@ struct LlamaPane: View {
     }
     private func scanLocalServers() {
         guard !scanningServers else { return }; scanningServers = true
-        Task { discovered = await LocalServerDiscovery.discover(); scanningServers = false }
+        Task { discovered = await LocalServerDiscovery.discover(); lastScannedAt = .now; scanningServers = false }
     }
 }
 

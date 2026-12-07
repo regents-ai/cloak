@@ -66,7 +66,7 @@ struct MediaLibraryView: View {
 private struct MediaSourceView: View {
     let hit: LocalMediaMatch; let folder: URL
     @Environment(\.dismiss) private var dismiss
-    @State private var picture: NSImage?; @State private var player: AVAudioPlayer?; @State private var error = ""
+    @State private var picture: NSImage?; @State private var player: AVAudioPlayer?; @State private var isPlaying = false; @State private var error = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -74,7 +74,10 @@ private struct MediaSourceView: View {
             if let picture { Image(nsImage: picture).resizable().scaledToFit().accessibilityLabel("Original screenshot") }
             else if let player {
                 Text("Original recording · \(player.duration.formatted(.number.precision(.fractionLength(1)))) seconds")
-                HStack { Button("Play recording") { player.currentTime = 0; player.play() }; Button("Stop") { player.stop() } }
+                HStack {
+                    Button(isPlaying ? "Restart" : "Play recording") { player.currentTime = 0; isPlaying = player.play() }
+                    Button("Stop") { player.stop(); isPlaying = false }.disabled(!isPlaying)
+                }
             } else if !error.isEmpty { Text(error).foregroundStyle(.secondary) }
         }.padding().frame(minWidth: 420, minHeight: 180)
         .task {

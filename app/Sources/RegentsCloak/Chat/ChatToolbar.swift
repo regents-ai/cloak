@@ -25,6 +25,7 @@ struct TitlebarModePill: View {
                 Image(systemName: "chevron.down").font(.system(size: chevronSize, weight: .semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
             }.padding(.horizontal, 4)
         }
+        .arrivalPulse(kind == .llama ? .localChatComposer : .cloudChatComposer, cornerRadius: 8)
         .popover(isPresented: $chat.showingModelPicker, arrowEdge: .bottom) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {

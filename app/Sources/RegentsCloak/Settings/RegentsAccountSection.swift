@@ -8,8 +8,13 @@ struct RegentsAccountSection: View {
     @State private var status: RegentsAccountStatus?
     @State private var showingLinkSheet = false
     @State private var busy = false
+    @State private var confirmingDisconnect = false
     @State private var notice: String?
-    private var client: RegentsAccountClient? { try? RegentsAccountClient() }
+
+    private func makeClient() -> RegentsAccountClient? {
+        do { return try RegentsAccountClient() }
+        catch { notice = "Regents account unavailable: \(error.localizedDescription)"; return nil }
+    }
 
     var body: some View {
         Section("Regents Account (Optional)") {
@@ -17,8 +22,9 @@ struct RegentsAccountSection: View {
                 Row(account.primaryLabel, note: status.suspendedByProfile ? (status.profileNotice ?? "Paused under \(profile.title). Zero background requests.") : "Connected via Privy (All modes only). Never accesses Shielded Wallet, zkAPI, or local Library keys.") {
                     HStack(spacing: 6) {
                         StatusPill(status.suspendedByProfile ? "Paused" : "Linked", status.suspendedByProfile ? .attention : .ready)
+                        if busy { ProgressView().controlSize(.mini) }
                         if !status.suspendedByProfile { Button("Refresh") { Task { await refreshAccount() } }.controlSize(.small).disabled(busy) }
-                        Button("Disconnect") { Task { await disconnectAccount() } }.controlSize(.small).disabled(busy)
+                        Button("Disconnect") { confirmingDisconnect = true }.controlSize(.small).disabled(busy)
                     }
                 }
                 if !account.linkedDevices.isEmpty {
@@ -48,19 +54,23 @@ struct RegentsAccountSection: View {
         .sheet(isPresented: $showingLinkSheet) {
             RegentsAccountLinkSheet(profile: profile) { showingLinkSheet = false; reloadLocalStatus() }
         }
+        .confirmationDialog("Disconnect Regents Account?", isPresented: $confirmingDisconnect) {
+            Button("Disconnect", role: .destructive) { Task { await disconnectAccount() } }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Revokes this Mac's Regents session and clears the local link. Your local Cloak wallets, chats, and models stay untouched.") }
     }
 
-    private func reloadLocalStatus() { status = try? client?.status(in: profile) }
+    private func reloadLocalStatus() { status = try? RegentsAccountClient().status(in: profile) }
 
     private func refreshAccount() async {
-        guard let client else { return }
+        guard let client = makeClient() else { return }
         busy = true; defer { busy = false; reloadLocalStatus() }
-        do { _ = try await client.refreshSummary(profile: profile); notice = nil }
+        do { _ = try await client.refreshSummary(profile: profile); notice = "Updated \(Date.now.formatted(date: .omitted, time: .standard))." }
         catch { notice = error.localizedDescription }
     }
 
     private func disconnectAccount() async {
-        guard let client else { return }
+        guard let client = makeClient() else { return }
         busy = true; defer { busy = false; reloadLocalStatus() }
         do { notice = try await client.disconnect(profile: profile) ? "Disconnected and revoked on Regents." : "Local session cleared on this Mac." }
         catch { notice = error.localizedDescription }

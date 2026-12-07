@@ -55,6 +55,8 @@ struct WalletView: View {
     @State private var showingTerms = false
     @State private var showingRecovery = false
     @State private var showingCrossRailBridge = false
+    @State private var refreshingTab = false
+    @State private var lastRefreshedAt: Date?
 
     init(
         wallet: Wallet, veniceMode: VeniceMode, surplusMode: SurplusMode, arcMode: ArcMode, payer: Payer, settings: AppSettings, nearMode: NearMode,
@@ -212,7 +214,8 @@ struct WalletView: View {
     }
 
     private func footerBar(running: Bool, tokenReady: Bool) -> some View {
-        let busy = (tab == .boundless && (wallet.working > 0 || wallet.presence == .creating))
+        let busy = refreshingTab
+            || (tab == .boundless && (wallet.working > 0 || wallet.presence == .creating))
             || (tab == .venice && veniceMode.working > 0)
             || (tab == .surplus && surplusMode.working > 0)
             || (tab == .zkapi && payer.working > 0 && payer.activity == nil)
@@ -227,6 +230,9 @@ struct WalletView: View {
         }
         return HStack(spacing: 10) {
             if busy { ProgressView().controlSize(.small) }
+            else if let lastRefreshedAt {
+                Text("Updated \(lastRefreshedAt.formatted(date: .omitted, time: .standard))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            }
             Spacer()
             Button { showingRecovery = true } label: { Label("Encrypted Backup…", systemImage: "lock.shield") }
                 .controlSize(.small).tip("Back up or restore your wallet keys with a password.")
@@ -234,18 +240,27 @@ struct WalletView: View {
             if canRefresh {
                 SymbolButton(tab == .overview ? "Refresh All" : "Refresh", symbol: "arrow.clockwise") {
                     Task { await refreshActiveTab(running: running, tokenReady: tokenReady, ensureLoaded: false) }
-                }
+                }.disabled(busy)
             }
             Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
         }.padding(.horizontal, 20).padding(.vertical, 16)
     }
 
     private func refreshActiveTab(running: Bool, tokenReady: Bool, ensureLoaded: Bool) async {
+        refreshingTab = true; defer { refreshingTab = false; lastRefreshedAt = .now }
         switch tab {
         case .overview:
             if ensureLoaded { await wallet.ensureLoaded() }
-            if tokenReady { await wallet.refresh(); await veniceMode.refresh(); await surplusMode.refresh() }
-            await arcMode.refresh()
+            if tokenReady {
+                await withTaskGroup(of: Void.self) { g in
+                    g.addTask { await wallet.refresh() }
+                    g.addTask { await veniceMode.refresh() }
+                    g.addTask { await surplusMode.refresh() }
+                    g.addTask { await arcMode.refresh() }
+                }
+            } else {
+                await arcMode.refresh()
+            }
             if running { payer.follow() }
         case .boundless:
             if ensureLoaded { await wallet.ensureLoaded() }
@@ -459,6 +474,7 @@ struct VeniceFundsSections: View {
     let venice: VeniceMode; @Bindable var settings: AppSettings; let running: Bool
     @State private var onRampTarget: CardOnRamp.Target?; @State private var topUpText = "5"; @State private var topUpError: String?
     @State private var pendingTopUp: Amount?; @State private var apiKeyInput = ""; @State private var keyBusy = false; @State private var keyError: String?
+    @State private var confirmingRemoveKey = false
     private static let onlyBaseUSDC = "Send USDC on Base only — other assets can't be recovered."
 
     var body: some View {
@@ -497,7 +513,7 @@ struct VeniceFundsSections: View {
                     else if venice.fundsFailed {
                         HStack(spacing: 6) {
                             Text("Couldn't read over Tor").foregroundStyle(.secondary)
-                            if running { Button("Try Again") { Task { await venice.refreshBalances() } }.controlSize(.small) }
+                            if running { Button(venice.working > 0 ? "Checking…" : "Try Again") { Task { await venice.refreshBalances() } }.controlSize(.small).disabled(venice.working > 0) }
                         }
                     } else { Unread(running: running, what: "Base USDC balance") }
                 }
@@ -557,7 +573,7 @@ struct VeniceFundsSections: View {
                         }
                         HStack(alignment: .top, spacing: 8) {
                             Label(message, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor).font(.callout).fixedSize(horizontal: false, vertical: true)
-                            if running { Spacer(minLength: 4); Button("Verify Balances") { Task { await venice.refreshBalances() } }.controlSize(.small) }
+                            if running { Spacer(minLength: 4); Button(venice.working > 0 ? "Verifying…" : "Verify Balances") { Task { await venice.refreshBalances() } }.controlSize(.small).disabled(venice.working > 0) }
                         }
                     }
                 } else if let stop = venice.topUpStop {
@@ -574,16 +590,23 @@ struct VeniceFundsSections: View {
                 LabeledContent("Inference API Key") {
                     HStack(spacing: 8) {
                         StatusPill("Saved", .ready)
-                        Button("Remove", role: .destructive) {
-                            keyBusy = true; keyError = nil
-                            Task { do { try await venice.removeKey() } catch { keyError = "Couldn't remove key." }; keyBusy = false }
-                        }.disabled(keyBusy)
+                        Button("Remove", role: .destructive) { confirmingRemoveKey = true }.disabled(keyBusy)
                     }
                 }
+                .confirmationDialog("Remove Venice API Key?", isPresented: $confirmingRemoveKey) {
+                    Button("Remove", role: .destructive) {
+                        keyBusy = true; keyError = nil
+                        Task { do { try await venice.removeKey() } catch { keyError = "Couldn't remove key." }; keyBusy = false }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: { Text("Venice account DIEM and credit billing stop until you save a key again or switch to Base USDC wallet.") }
             } else if venice.hasKey == nil {
                 HStack(spacing: 8) {
                     Text("Couldn't check Venice API key in Keychain.").foregroundStyle(.secondary); Spacer()
-                    Button("Try Again") { Task { await venice.findKey() } }.controlSize(.small)
+                    Button(keyBusy ? "Checking…" : "Try Again") {
+                        keyBusy = true
+                        Task { await venice.findKey(); keyBusy = false }
+                    }.controlSize(.small).disabled(keyBusy)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 6) {
@@ -629,7 +652,7 @@ struct VeniceFundsSections: View {
                     ForEach(offered) { m in Text(label(m)).tag(m.id) }
                 }.tip("Prices per million tokens (in | out). Only Private and TEE models are listed by default.")
             } else if let stop = venice.listStop {
-                HStack { Text("Couldn't load Venice models (\(stop.kind.title)).").foregroundStyle(.secondary); Spacer(); Button("Try Again") { Task { await venice.refreshModels() } } }
+                HStack { Text("Couldn't load Venice models (\(stop.kind.title)).").foregroundStyle(.secondary); Spacer(); Button(venice.working > 0 ? "Retrying…" : "Try Again") { Task { await venice.refreshModels() } }.disabled(venice.working > 0) }
             } else if running {
                 LabeledContent("Model") { ProgressView().controlSize(.small) }
             } else { Text("Start Cloak to load Venice models.").foregroundStyle(.secondary) }
@@ -695,13 +718,14 @@ private struct Unread: View {
 
 struct NearPayment: View {
     let mode: NearMode; let tokens: Tokens?; let openSettings: () -> Void
-    @State private var unread = false
+    @State private var unread = false; @State private var reading = false
     var body: some View {
         Section {
             LabeledContent("Key") {
                 HStack(spacing: 6) {
                     StatusPill(key.word, key.tone)
-                    if unread { SymbolButton("Try Again", symbol: "arrow.clockwise") { Task { await read() } }.overhanging() }
+                    if reading { ProgressView().controlSize(.mini) }
+                    else if unread { SymbolButton("Try Again", symbol: "arrow.clockwise") { Task { await read() } }.overhanging() }
                     if mode.hasKey == false { Button("Set Up Key…", action: openSettings).controlSize(.small) }
                     else { SymbolButton("Open Settings", symbol: "gearshape", action: openSettings).overhanging() }
                 }
@@ -723,7 +747,7 @@ struct NearPayment: View {
             Text("Paid with your key from [NEAR AI Cloud](https://cloud.near.ai) ([NEAR AI Gateway](https://gateway.near.ai) · [Trace Commons](https://github.com/TraceCommons/trace-commons)).").foregroundStyle(.secondary)
         }.task { await read() }
     }
-    private func read() async { unread = false; do { try await mode.find() } catch { unread = true } }
+    private func read() async { reading = true; defer { reading = false }; unread = false; do { try await mode.find() } catch { unread = true } }
     private var key: (word: String, tone: Tone) {
         if unread { return ("Couldn't check", .attention) }
         return switch mode.hasKey {
@@ -929,13 +953,19 @@ private struct Models: View {
 
 struct StopRow: View {
     let stop: RemoteStop; var viaTor: Bool = true; var showWallet: (() -> Void)?; var retry: (() -> Void)?; let dismiss: () -> Void
+    @State private var retrying = false
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) { Text(stop.title(viaTor: viaTor)).fontWeight(.medium); Text(stop.words(viaTor: viaTor)).foregroundStyle(.secondary) }
             Spacer()
             if stop.code == .noFunds || stop.code == .modelUnavailable, let showWallet { Button("Funds…", action: showWallet) }
-            if let retry { Button("Try Again", action: retry) }
+            if let retry {
+                Button(retrying ? "Retrying…" : "Try Again") {
+                    retrying = true; retry()
+                    Task { try? await Task.sleep(for: .milliseconds(900)); retrying = false }
+                }.disabled(retrying)
+            }
             Button("Dismiss", systemImage: "xmark", action: dismiss).labelStyle(.iconOnly).buttonStyle(.borderless).hover(Circle(), outset: 4).tip("Dismiss")
         }
     }

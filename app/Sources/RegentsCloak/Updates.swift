@@ -47,6 +47,15 @@ final class Updates: NSObject {
         else { updater.automaticallyChecksForUpdates = false }
     }
 
+    var updatesAvailabilityReason: String? {
+        if !updatesEnabled { return "Disabled in Cloak Dev — release Cloak.app updates independently." }
+        if !profileAllowsClearnetUpdates {
+            let profile = AppSettings.securityProfile(in: .standard)
+            return "Paused under \(profile.title) (updates use direct HTTPS). Switch Connections to All modes to enable."
+        }
+        return nil
+    }
+
     var checksAutomatically: Bool {
         get { (updatesEnabled && profileAllowsClearnetUpdates) ? updater.automaticallyChecksForUpdates : false }
         set {

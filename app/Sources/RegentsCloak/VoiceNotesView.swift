@@ -16,6 +16,7 @@ struct VoiceNotesView: View {
     @State private var summarizingNoteID: UUID?; @State private var expandedTranscriptIDs: Set<UUID> = []
     @State private var statusMessage: String?; @State private var errorMessage: String?
     @State private var transcriptSource: VoiceTranscriptSource?
+    @State private var deletingNote: VoiceNote?
 
     private var filteredNotes: [VoiceNote] {
         let terms = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
@@ -41,6 +42,10 @@ struct VoiceNotesView: View {
         .onAppear { notes = VoiceNotesStore.shared.loadAll() }
         .onDisappear { if voice.isListening { stopAndSaveRecording() } }
         .sheet(item: $transcriptSource) { VoiceTranscriptView(source: $0) }
+        .confirmationDialog("Delete “\(deletingNote?.title ?? "voice note")”?", isPresented: Binding(get: { deletingNote != nil }, set: { if !$0 { deletingNote = nil } }), presenting: deletingNote) { note in
+            Button("Delete Permanently", role: .destructive) { deleteNote(note.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in Text("This removes the transcript and summary from this Mac and can't be undone.") }
     }
 
     @ViewBuilder
@@ -71,7 +76,9 @@ struct VoiceNotesView: View {
                             Text(timerInterval: started...Date.distantFuture, countsDown: false).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                         }
                     } else {
-                        Button(action: startLiveRecording) { Label("Record", systemImage: "mic.fill") }.buttonStyle(.borderedProminent).disabled(isImportingAudio)
+                        Button(action: startLiveRecording) { Label("Record", systemImage: "mic.fill") }
+                            .buttonStyle(.borderedProminent).disabled(isImportingAudio)
+                            .arrivalPulse(.voiceNoteRecord, cornerRadius: 8)
                         Button(action: importAudioFile) { Label(isImportingAudio ? "Transcribing…" : "Import Recording…", systemImage: "waveform.badge.plus") }.disabled(isImportingAudio)
                     }
                     Spacer()
@@ -166,8 +173,8 @@ struct VoiceNotesView: View {
                     .controlSize(.small).disabled(isSummarizing || readyLocalModel == nil)
                     .tip(readyLocalModel == nil ? "Download a model for Local in Settings to summarize." : "Writes a summary and action items on this Mac.")
                 Button("Open in Chat") { openInChat("Here is my offline voice note transcript (\"\(note.title)\"):\n\n\(note.transcript)\n\n") }.controlSize(.small)
-                Button { copyNote(note) } label: { Label("Copy", systemImage: "doc.on.doc").labelStyle(.iconOnly) }.buttonStyle(.borderless).tip("Copy summary and transcript")
-                Button(role: .destructive) { deleteNote(note.id) } label: { Label("Delete", systemImage: "trash").labelStyle(.iconOnly) }.buttonStyle(.borderless).tip("Delete voice note permanently")
+                CopyButton("Copy summary and transcript", side: 22, text: formattedNoteText(note))
+                Button(role: .destructive) { deletingNote = note } label: { Label("Delete", systemImage: "trash").labelStyle(.iconOnly) }.buttonStyle(.borderless).tip("Delete voice note permanently")
             }
             if isSummarizing {
                 HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Summarizing on this Mac…").font(.caption).foregroundStyle(.secondary) }
@@ -248,14 +255,14 @@ struct VoiceNotesView: View {
         }
     }
 
-    private func copyNote(_ note: VoiceNote) {
+    private func formattedNoteText(_ note: VoiceNote) -> String {
         var sections = ["# \(note.title)"]
         if let s = note.summary, !s.isEmpty { sections.append("## Summary\n\(s)") }
         let saved = note.suggestions.filter { $0.state == .saved }, pending = note.suggestions.filter { $0.state == .pending }
         if !saved.isEmpty { sections.append("## Saved tasks\n" + saved.map { "- \($0.text)" }.joined(separator: "\n")) }
         if !pending.isEmpty { sections.append("## Suggestions to review\n" + pending.map { "- \($0.text)" }.joined(separator: "\n")) }
         sections.append("## Transcript\n\(note.transcript)")
-        Clipboard.copy(sections.joined(separator: "\n\n")); statusMessage = "Copied \"\(note.title)\" to clipboard."
+        return sections.joined(separator: "\n\n")
     }
 
     private func deleteNote(_ id: UUID) {

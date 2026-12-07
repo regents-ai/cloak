@@ -5,7 +5,7 @@ import SwiftUI
 /// Personal Permission Center & Local Context API management view inside Library.
 struct PermissionsView: View {
     let door: Door; @Bindable var settings: AppSettings; let openConnectedApps: @MainActor () -> Void
-    @State private var showingGrantSheet = false; @State private var copiedMCPConfig = false
+    @State private var showingGrantSheet = false; @State private var copiedMCPConfig = false; @State private var confirmingRevokeAll = false
 
     private var permissions: PermissionCenter { door.permissionCenter }
     private var activeGrants: [PermissionGrant] { permissions.activeGrants }
@@ -22,6 +22,10 @@ struct PermissionsView: View {
         }
         .task { await door.load() }
         .sheet(isPresented: $showingGrantSheet) { GrantPermissionSheet(door: door, approvedFolders: settings.localContextOptions.approvedFolders) }
+        .confirmationDialog("Revoke all \(activeGrants.count) active grants?", isPresented: $confirmingRevokeAll) {
+            Button("Revoke All", role: .destructive) { permissions.revokeAll() }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Connected agents will immediately lose Context API access until you approve a new prompt or grant.") }
     }
 
     private var headerRow: some View {
@@ -36,7 +40,8 @@ struct PermissionsView: View {
             }
             Spacer()
             Button("Grant Access…") { showingGrantSheet = true }.disabled(door.apps.isEmpty)
-            if !activeGrants.isEmpty { Button("Revoke All", role: .destructive) { permissions.revokeAll() } }
+                .tip(door.apps.isEmpty ? "Connect an app in Connected Apps first." : "Create a scoped permission grant for a connected agent.")
+            if !activeGrants.isEmpty { Button("Revoke All", role: .destructive) { confirmingRevokeAll = true } }
         }
     }
 
@@ -209,6 +214,7 @@ private struct GrantPermissionSheet: View {
         } footer: {
             Spacer()
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            let grantDisabledReason: String? = selectedApp == nil ? "Connect an app first." : (selectedScopes.isEmpty ? "Select at least one permission above." : ((selectedScopes.contains(.readAIProfile) && selectedCategories.isEmpty) ? "Select at least one AI Profile category to share." : nil))
             Button("Grant Access") {
                 guard let app = selectedApp else { return }
                 door.permissionCenter.grant(
@@ -216,7 +222,7 @@ private struct GrantPermissionSheet: View {
                     allowedOutputFolder: selectedOutputFolder.isEmpty ? nil : selectedOutputFolder,
                     inferenceBudgetMicroUSD: selectedInferenceBudgetMicroUSD, purpose: purpose, duration: duration)
                 dismiss()
-            }.buttonStyle(.borderedProminent).disabled(selectedApp == nil || selectedScopes.isEmpty || (selectedScopes.contains(.readAIProfile) && selectedCategories.isEmpty))
+            }.buttonStyle(.borderedProminent).disabled(grantDisabledReason != nil).tip(grantDisabledReason ?? "Grant these scoped permissions.")
         }
         .onAppear { selectedAppID = door.apps.first?.id }
     }

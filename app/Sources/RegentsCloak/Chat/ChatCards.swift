@@ -137,6 +137,7 @@ private struct SentAttachmentChip: View {
             }.padding(.horizontal, 9).padding(.vertical, 4).background(.quaternary.opacity(0.65), in: Capsule())
         }
         .buttonStyle(.plain)
+        .disabled(loaded == nil)
         .popover(isPresented: $inspecting, arrowEdge: .bottom) { if let loaded { LocalAttachmentPreviewPopover(attachment: loaded, modelSupportsImages: modelSupportsImages) } }
         .help(loaded != nil ? "Click to inspect extracted text, tables, transcript, or photo for \(file.name)." : "Extracted file text is cleared when Cloak quits for privacy. Reattach this file if you want follow-up turns to reference it.")
     }
@@ -156,7 +157,10 @@ struct LocalAttachmentPreviewPopover: View {
                 }
                 Spacer(minLength: 8)
                 if attachment.hasExtractedText {
-                    Button { Clipboard.copy(attachment.text); copied = true } label: { Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc").font(.caption) }.controlSize(.small)
+                    Button {
+                        Clipboard.copy(attachment.text); copied = true
+                        Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
+                    } label: { Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc").font(.caption) }.controlSize(.small)
                 }
             }
             if let data = attachment.imageData, let nsImage = NSImage(data: data) {

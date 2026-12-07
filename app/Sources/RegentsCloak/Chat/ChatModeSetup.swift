@@ -46,6 +46,20 @@ struct ModeSetupRequirement: Equatable {
                     }
                 }
             }
+            if !agent && chat.usesSurplus(for: conversation) {
+                switch chat.settings.surplusPays {
+                case .wallet:
+                    if chat.surplusMode.presence == .absent { return funds("Surplus wallet", "Create a Base USDC wallet on this Mac to pay per prompt via gasless x402, or add a Surplus API key in Funds.", button: "Set Up Surplus…") }
+                    if let f = chat.surplusMode.funds, f.units == 0 { return funds("Surplus balance", "Add Base USDC to your Surplus wallet in Funds, or switch to a Surplus API key.") }
+                    return nil
+                case .key:
+                    if chat.surplusMode.hasKey == false { return key("Surplus API key", "Save a Surplus buyer API key (`inf_…`) in Funds, or switch to a Base USDC wallet.", .funds) }
+                    if let stop = chat.surplusMode.keyAccountStop, stop.kind == .badKey {
+                        return Self(badge: "Invalid key", tone: .blocked, headline: "Surplus rejected your key", detail: "Update your Surplus API key in Funds, or switch to a Base USDC wallet.", buttonTitle: "Manage Funds…", destination: .funds)
+                    }
+                    return nil
+                }
+            }
             if chat.wallet.presence == .absent { return funds("Tempo wallet", "Create a Tempo wallet on this Mac and add USDC.e to pay each message through Boundless.", button: "Set Up Wallet…") }
             if chat.wallet.lacksFunds { return funds("Tempo balance", "Send USDC.e on Tempo to your Boundless wallet address in Funds to start chatting.") }
             return nil

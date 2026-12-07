@@ -184,6 +184,7 @@ struct Compose: View {
             }
         }
         .contentShape(RoundedRectangle(cornerRadius: 14)).onTapGesture { chat.composerFocus += 1 }
+        .arrivalPulse(llama ? .localChatComposer : .cloudChatComposer, cornerRadius: 14)
         .onDrop(of: [.fileURL], isTargeted: $isDroppingLocalFiles) { providers in
             if llama { return handleLocalFileDrop(providers) }
             chat.cloudComposerNotice = Self.attachmentsStayHere; return false

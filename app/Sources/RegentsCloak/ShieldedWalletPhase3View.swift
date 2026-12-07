@@ -61,7 +61,7 @@ struct ShieldedPrivateSwapView: View {
     @State private var maxSlippageBps = 50; @State private var preferredRail: ShieldedBridgeRail = .across
     @State private var activeRequest: PrivateSwapQuoteRequest?; @State private var activeQuote: PrivateSwapQuote?
     @State private var consumedHashesSnapshot: Set<String> = []
-    @State private var isLoadingQuote = false; @State private var isSubmitting = false
+    @State private var isLoadingQuote = false; @State private var isSubmitting = false; @State private var isAuthenticating = false
     @State private var errorMessage: String?; @State private var submittedResponse: PrivateSwapExecuteResponse?
 
     private static let slippagePresets: [(label: String, bps: Int)] = [("0.3%", 30), ("0.5%", 50), ("1.0%", 100)]
@@ -160,7 +160,7 @@ struct ShieldedPrivateSwapView: View {
             }
             if !verification.isApproved { VStack(alignment: .leading, spacing: 6) { ForEach(verification.reasons) { ShieldedWalletProblemText(message: $0.message) } }.padding(.vertical, 4) }
             HStack {
-                if isSubmitting { ProgressView().controlSize(.small); Text("Submitting verified swap…").font(.callout).foregroundStyle(.secondary) }
+                if isSubmitting { ProgressView().controlSize(.small); Text(isAuthenticating ? "Waiting for Touch ID…" : "Submitting verified swap…").font(.callout).foregroundStyle(.secondary) }
                 Spacer()
                 Button("Confirm with Touch ID") { confirmSwap(quote: quote, request: currentRequest) }.buttonStyle(.borderedProminent).disabled(!verification.isApproved || isSubmitting)
             }
@@ -183,10 +183,12 @@ struct ShieldedPrivateSwapView: View {
 
     private func confirmSwap(quote: PrivateSwapQuote, request: PrivateSwapQuoteRequest) {
         guard !isSubmitting else { return }
-        errorMessage = nil; isSubmitting = true
+        errorMessage = nil; isSubmitting = true; isAuthenticating = true
         Task {
-            defer { isSubmitting = false }
-            guard await onAuthenticateOwner("confirm private swap of \(ShieldedDecimalParser.formattedDisplay(quote.sellAmountDecimal)) \(quote.sellTokenSymbol) to \(quote.buyTokenSymbol)") else { return }
+            defer { isSubmitting = false; isAuthenticating = false }
+            let authed = await onAuthenticateOwner("confirm private swap of \(ShieldedDecimalParser.formattedDisplay(quote.sellAmountDecimal)) \(quote.sellTokenSymbol) to \(quote.buyTokenSymbol)")
+            isAuthenticating = false
+            guard authed else { return }
             let preCheck = PrivateSwapQuoteVerifier.verify(quote: quote, against: request, securityProfile: securityProfile, consumedQuoteHashes: await ledger.snapshotConsumedHashes(), nowUnix: Int64(Date().timeIntervalSince1970))
             guard preCheck.isApproved, let sha = preCheck.verifiedQuoteSha256 else { errorMessage = preCheck.reasons.first?.message ?? "Quote failed fail-closed verification."; return }
             do {
@@ -209,7 +211,7 @@ struct ShieldedFundPrivateAIView: View {
     @State private var selectedTarget: PrivateAIFundingTarget = .zkapiEth; @State private var amountText = "0.025"; @State private var destinationDepositAddress = ""
     @State private var activeRequest: PrivateAIFundingQuoteRequest?; @State private var activeQuote: PrivateAIFundingQuote?
     @State private var consumedHashesSnapshot: Set<String> = []; @State private var usedEphemeralsSnapshot: Set<String> = []
-    @State private var isLoadingQuote = false; @State private var isSubmitting = false
+    @State private var isLoadingQuote = false; @State private var isSubmitting = false; @State private var isAuthenticating = false
     @State private var errorMessage: String?; @State private var fundedResponse: PrivateAIFundingExecuteResponse?
 
     init(
@@ -331,7 +333,7 @@ struct ShieldedFundPrivateAIView: View {
             if !quote.residualRisks.isEmpty { bulletBlock("Residual risks", items: quote.residualRisks, icon: "exclamationmark.triangle", tint: .orange, secondaryText: true) }
             if !verification.isApproved { VStack(alignment: .leading, spacing: 6) { ForEach(verification.reasons) { ShieldedWalletProblemText(message: $0.message) } }.padding(.vertical, 4) }
             HStack {
-                if isSubmitting { ProgressView().controlSize(.small); Text("Funding \(quote.target.shortTitle)…").font(.callout).foregroundStyle(.secondary) }
+                if isSubmitting { ProgressView().controlSize(.small); Text(isAuthenticating ? "Waiting for Touch ID…" : "Funding \(quote.target.shortTitle)…").font(.callout).foregroundStyle(.secondary) }
                 Spacer()
                 Button("Fund \(quote.target.shortTitle) with Touch ID") { confirmFunding(quote: quote, request: currentRequest) }.buttonStyle(.borderedProminent).disabled(!verification.isApproved || isSubmitting)
             }
@@ -367,10 +369,12 @@ struct ShieldedFundPrivateAIView: View {
 
     private func confirmFunding(quote: PrivateAIFundingQuote, request: PrivateAIFundingQuoteRequest) {
         guard !isSubmitting else { return }
-        errorMessage = nil; isSubmitting = true
+        errorMessage = nil; isSubmitting = true; isAuthenticating = true
         Task {
-            defer { isSubmitting = false }
-            guard await onAuthenticateOwner("fund \(quote.target.title) with \(ShieldedDecimalParser.formattedDisplay(quote.sourceAmountDecimal)) \(quote.sourceTokenSymbol) from shielded pool") else { return }
+            defer { isSubmitting = false; isAuthenticating = false }
+            let authed = await onAuthenticateOwner("fund \(quote.target.title) with \(ShieldedDecimalParser.formattedDisplay(quote.sourceAmountDecimal)) \(quote.sourceTokenSymbol) from shielded pool")
+            isAuthenticating = false
+            guard authed else { return }
             let preCheck = PrivateAIFundingVerifier.verify(quote: quote, against: request, securityProfile: securityProfile,
                 previouslyUsedEphemeralAddresses: await ledger.snapshotUsedEphemeralAddresses(), knownPublicEOAs: knownPublicEOAs,
                 consumedQuoteHashes: await ledger.snapshotConsumedHashes(), nowUnix: Int64(Date().timeIntervalSince1970))

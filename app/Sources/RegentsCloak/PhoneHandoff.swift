@@ -366,13 +366,15 @@ struct PhoneHandoffView: View {
     @State private var confirmDisconnect = false
     @State private var showingGuardianBackup = false
     @State private var note: String?
+    @State private var copiedPairingLink = false
 
     private var phone: PhoneHandoff { chat.phone }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
+            HStack(spacing: 8) {
                 Text("iPhone companion").font(.title2.bold())
+                if phone.working { ProgressView().controlSize(.small) }
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
@@ -449,16 +451,19 @@ struct PhoneHandoffView: View {
                                 Image(nsImage: image).interpolation(.none).resizable().scaledToFit()
                                     .frame(width: 208, height: 208).accessibilityLabel("Scan this pairing code with Regents Mobile")
                             }
-                            Button("Copy pairing link") {
-                                NSPasteboard.general.clearContents(); NSPasteboard.general.setString(url.absoluteString, forType: .string)
-                                note = "Paste the pairing link in Regents Mobile."
-                            }
+                            Button {
+                                Clipboard.copy(url.absoluteString)
+                                copiedPairingLink = true
+                                note = "Copied pairing link — paste in Regents Mobile."
+                                Task { try? await Task.sleep(for: .seconds(1.5)); copiedPairingLink = false }
+                            } label: { Label(copiedPairingLink ? "Copied Link" : "Copy pairing link", systemImage: copiedPairingLink ? "checkmark" : "doc.on.doc") }
                         }
                     }
                     if let problem = phone.problem { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
                     if let note { Text(note).font(.callout) }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
+            .disabled(phone.working)
         }
         .padding(20).frame(minWidth: 480, idealWidth: 540, minHeight: 380, idealHeight: 500)
         .confirmationDialog("Disconnect this iPhone and remove waiting transfers?", isPresented: $confirmDisconnect) {
@@ -478,7 +483,6 @@ struct PhoneHandoffView: View {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
             }
         }
-        .disabled(phone.working)
     }
 
     @ViewBuilder private var companionSecuritySection: some View {

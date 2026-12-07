@@ -9,6 +9,7 @@ struct FeedbackPane: View {
     @State private var showingFeedbackSheet = false
     @State private var capturedScreen: (image: NSImage, pngData: Data)?
     @State private var recentCrash: DiagnosticReport.CrashInfo?
+    @State private var copiedAgentPrompt = false
 
     private static let release = FeedbackBugReportSheet.release
     private static let email = FeedbackBugReportSheet.email
@@ -37,7 +38,11 @@ struct FeedbackPane: View {
             Section("Contact") {
                 ActionRow(title: "Post on regents.sh/patchbay board", subtitle: "regents.sh/patchbay/cloak") {
                     CopyButton("Copy Board URL", side: 26, text: FeedbackBugReportSheet.patchbayURLString)
-                    Button { Clipboard.copy(Self.agentPrompt) } label: { Label("Agent copy", systemImage: "doc.on.doc") }.controlSize(.small)
+                    Button {
+                        Clipboard.copy(Self.agentPrompt); copiedAgentPrompt = true
+                        Task { try? await Task.sleep(for: .seconds(1.5)); copiedAgentPrompt = false }
+                    } label: { Label(copiedAgentPrompt ? "Copied" : "Agent copy", systemImage: copiedAgentPrompt ? "checkmark" : "doc.on.doc") }
+                        .controlSize(.small).tip("Copy a ready-to-paste prompt for your AI agent to post feedback on Patchbay.")
                     Button("Open Patchbay…") { NSWorkspace.shared.open(Self.patchbayURL) }.buttonStyle(.borderedProminent)
                 }
                 ActionRow(title: "Email", subtitle: Self.email) {

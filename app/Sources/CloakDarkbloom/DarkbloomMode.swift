@@ -84,6 +84,7 @@ public final class DarkbloomMode {
     public private(set) var snapshot: DarkbloomSnapshot?; public private(set) var pricing: DarkbloomPricing?
     public private(set) var refreshingModels = false; public private(set) var modelRefreshError: String?
     public private(set) var cloudEarnings: DarkbloomCloudEarnings?; public private(set) var cloudEarningsError: String?
+    public private(set) var refreshingEarnings = false; public private(set) var earningsUpdatedAt: Date?
     public private(set) var requiredCapabilities: [String: [String]] = [:]; public private(set) var rejectedModelIDs: Set<String> = []
     public private(set) var needsModelNotice = false; public private(set) var chosenModelID: String?; public private(set) var setup = DarkbloomSetup()
     public private(set) var alsoServe = false; public private(set) var installingUpdate = false; public private(set) var lastChangeFromCLI = false
@@ -251,16 +252,21 @@ public final class DarkbloomMode {
 
     public func refreshEarnings(force: Bool = false) {
         guard let control = found?.control, snapshot?.linked == true else {
-            cloudEarnings = nil; cloudEarningsError = nil; lastEarningsKey = nil; lastEarningsAt = nil; return
+            cloudEarnings = nil; cloudEarningsError = nil; refreshingEarnings = false; lastEarningsKey = nil; lastEarningsAt = nil; return
         }
         let revKey = "\(snapshot?.accountRevision ?? "")|\(snapshot?.resourceRevision ?? "")"
         if !force, lastEarningsKey == revKey, let at = lastEarningsAt, Date.now.timeIntervalSince(at) < 30 { return }
-        lastEarningsKey = revKey; lastEarningsAt = .now; earningsTask?.cancel()
+        lastEarningsKey = revKey; lastEarningsAt = .now; earningsTask?.cancel(); refreshingEarnings = true
         earningsTask = Task {
+            defer { refreshingEarnings = false }
             do throws(DarkbloomError) {
                 let fetched = try await control.cloud(); guard !Task.isCancelled else { return }
-                cloudEarnings = fetched; cloudEarningsError = fetched.error
-            } catch { guard !Task.isCancelled else { return }; if case .refused(let reason) = error { cloudEarningsError = reason } }
+                cloudEarnings = fetched; cloudEarningsError = fetched.error; earningsUpdatedAt = .now
+            } catch {
+                guard !Task.isCancelled else { return }
+                if case .refused(let reason) = error { cloudEarningsError = reason }
+                else { cloudEarningsError = "Couldn't refresh earnings right now." }
+            }
         }
     }
 

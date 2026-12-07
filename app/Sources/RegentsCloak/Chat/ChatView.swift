@@ -63,6 +63,7 @@ private struct Detail: View {
     let showDetails, showAgents, showNearSettings, showLlamaSettings, showLocalAccessSettings: () -> Void
     @State private var showingPhone = false; @State private var showingCodingAgentQuickstart = false
     @State private var deletingUnreadable: UUID?; @State private var nearTab: NearGatewayTab = .chat
+    @State private var retryingKeychain = false
 
     private var kind: Chat.Kind { chat.selected.map(chat.kind(of:)) ?? .llama }
     private var modeSettingsPane: SettingsView.Pane { kind == .llama ? .llama : .privateCloud }
@@ -71,7 +72,10 @@ private struct Detail: View {
         switch kind {
         case .llama: AppDelegate.current.showSettings(on: .llama)
         case .near: AppDelegate.current.showPrivateCloudSettings(.near)
-        case .token: AppDelegate.current.showPrivateCloudSettings(chat.usesVenice(for: chat.selected) ? .venice : .boundless)
+        case .token:
+            if chat.usesVenice(for: chat.selected) { AppDelegate.current.showPrivateCloudSettings(.venice) }
+            else if chat.usesSurplus(for: chat.selected) { AppDelegate.current.showPrivateCloudSettings(.surplus) }
+            else { AppDelegate.current.showPrivateCloudSettings(.boundless) }
         case .v: AppDelegate.current.showPrivateCloudSettings(.zkapi)
         }
     }
@@ -177,7 +181,11 @@ private struct Detail: View {
                             Text("Keychain unavailable — chatting in memory only. Existing saved chats remain untouched.")
                                 .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                             Spacer(minLength: 6)
-                            Button("Retry Keychain") { Task { await chat.open() } }.controlSize(.mini)
+                            if retryingKeychain { ProgressView().controlSize(.mini) }
+                            Button(retryingKeychain ? "Checking…" : "Retry Keychain") {
+                                retryingKeychain = true
+                                Task { await chat.open(); retryingKeychain = false }
+                            }.controlSize(.mini).disabled(retryingKeychain).tip("Re-check macOS Keychain access to unlock saved chat history.")
                         }
                         .padding(.horizontal, 14).padding(.vertical, 6)
                         .background(Color.orange.opacity(0.08))

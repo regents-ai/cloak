@@ -45,6 +45,9 @@ enum UnifiedBalanceBuilder {
 struct UnifiedBalanceCard: View {
     let summary: UnifiedBalanceSummary
     var primaryActionTitle: String? = nil
+    var primaryActionBusy: Bool = false
+    var lastRefreshedAt: Date? = nil
+    var arrivalTarget: ArrivalTarget? = nil
     var primaryAction: (() -> Void)? = nil
     @ScaledMetric(relativeTo: .title) private var totalSize: CGFloat = 24
 
@@ -61,8 +64,18 @@ struct UnifiedBalanceCard: View {
                     Text("+ \(ethText)").font(.callout.weight(.medium).monospacedDigit()).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
+                if let lastRefreshedAt, !primaryActionBusy {
+                    Text("Updated \(lastRefreshedAt.formatted(date: .omitted, time: .standard))")
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                }
                 if let primaryActionTitle, let primaryAction {
-                    Button(primaryActionTitle, action: primaryAction).buttonStyle(.borderedProminent).controlSize(.small)
+                    let btn = Button(action: primaryAction) {
+                        HStack(spacing: 5) {
+                            if primaryActionBusy { ProgressView().controlSize(.mini) }
+                            Text(primaryActionBusy ? "Refreshing…" : primaryActionTitle)
+                        }
+                    }.buttonStyle(.borderedProminent).controlSize(.small).disabled(primaryActionBusy)
+                    if let arrivalTarget { btn.arrivalPulse(arrivalTarget, cornerRadius: 7) } else { btn }
                 }
             }
             .padding(.vertical, 4)

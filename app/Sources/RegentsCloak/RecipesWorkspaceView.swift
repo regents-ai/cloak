@@ -134,6 +134,7 @@ struct RecipesWorkspaceView: View {
                 if let sources, !sources.isEmpty {
                     Button("Save Report…") { saveReport(sources) }.disabled(working)
                     Button("Compare with Local Model") { compare(sources: sources) }.disabled(working || !isLocalModelReady)
+                        .tip(!isLocalModelReady ? "Download a Cloak local model or enable Apple Intelligence first." : "Compare matching clauses across documents locally.")
                 }
             }
             if !comparisonPartial.isEmpty && working {
@@ -198,6 +199,7 @@ struct RecipesWorkspaceView: View {
             HStack(spacing: 8) {
                 Button("Review Request to NEAR…", action: reviewDraft).buttonStyle(.borderedProminent).disabled(working || blankBrief || chat.recipeCloudRefusal != nil)
                 Button("Draft Locally", action: draftLocally).disabled(working || blankBrief || !isLocalModelReady)
+                    .tip(blankBrief ? "Enter a brief above first." : (!isLocalModelReady ? "Download a Cloak local model or enable Apple Intelligence first." : "Draft search phrases locally on this Mac."))
                 Button(showingDraftEditor ? "Hide Editor" : "Write Manually") {
                     if !showingDraftEditor { editingRecipeID = nil }
                     showingDraftEditor.toggle()
@@ -263,8 +265,13 @@ struct RecipesWorkspaceView: View {
                     let input = english
                     begin { let text = try await WorkspaceOfflineTasks.translate(input); try Task.checkCancellation(); french = text }
                 }.buttonStyle(.borderedProminent).disabled(working || english.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button("Prepare Languages…") {
+                Button {
                     installing = TranslationSession.Configuration(source: WorkspaceOfflineTasks.english, target: WorkspaceOfflineTasks.french)
+                } label: {
+                    HStack(spacing: 5) {
+                        if installing != nil { ProgressView().controlSize(.mini) }
+                        Text(installing != nil ? "Preparing…" : "Prepare Languages…")
+                    }
                 }.disabled(working || installing != nil)
             }
             if !french.isEmpty {
@@ -344,11 +351,14 @@ struct RecipesWorkspaceView: View {
     }
 
     private func saveReport(_ entries: [RenewalRecipe.Source]) {
-        guard let approved = try? selectedFolder() else { return }
+        guard let approved = try? selectedFolder() else { status = "Choose a currently approved folder first."; statusTone = .attention; return }
         let scopedRecipe = recipe, panel = NSSavePanel()
         panel.allowedContentTypes = [.plainText]
         panel.nameFieldStringValue = "\(scopedRecipe.title.replacingOccurrences(of: "/", with: "-")).txt"
-        guard panel.runModal() == .OK, let url = panel.url, (try? selectedFolder()) == approved, recipe == scopedRecipe, sources != nil else { return }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard (try? selectedFolder()) == approved, recipe == scopedRecipe, sources != nil else {
+            status = "Folder or recipe changed before saving — run again to export."; statusTone = .attention; return
+        }
         do { try RenewalRecipe.reportText(entries, title: recipe.title).write(to: url, atomically: true, encoding: .utf8); status = "Saved \(url.lastPathComponent)."; statusTone = .ready }
         catch { status = error.localizedDescription; statusTone = .blocked }
     }

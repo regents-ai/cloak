@@ -172,7 +172,8 @@ struct PrivateCloudBrandHeader: View {
     private var pillBar: some View {
         HStack(spacing: 6) {
             ForEach(spec.pills) { pill in ExternalPillLink(title: pill.title, url: pill.url, tip: "Open \(pill.url.host() ?? pill.title)") { EmptyView() } }
-            Button("Funds…", action: showFunds).controlSize(.small).fixedSize()
+            Button("Overview…", action: showFunds).controlSize(.small).fixedSize()
+                .tip("Open Cloud & Funds Overview to inspect balances and providers.")
         }
     }
     var body: some View {

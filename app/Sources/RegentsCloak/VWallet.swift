@@ -188,9 +188,12 @@ private struct Held: View {
                     HStack(spacing: 8) {
                         notifPermission.pill
                         if notifPermission == .notDetermined {
-                            Button("Enable Alerts") { Task { notifPermission = await ExpiryNotificationPermission.requestAndSchedule(for: expiry) } }.controlSize(.small)
+                            Button("Enable Alerts") { Task { notifPermission = await ExpiryNotificationPermission.requestAndSchedule(for: expiry) } }
+                                .controlSize(.small).tip("Request macOS notification permission for 10, 5, 2-day and 24-hour expiry reminders.")
                         } else if notifPermission == .denied {
                             Button("System Settings…") { ExpiryNotificationPermission.openSystemNotificationSettings() }.controlSize(.small)
+                        } else if notifPermission == .unavailable {
+                            Text(ExpiryNotificationPermission.lastError ?? "Unavailable on this build").font(.caption2).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -368,7 +371,13 @@ private struct ReviewRows: View {
 
 private struct Failed: View {
     let payer: Payer; let fault: String
-    var body: some View { HStack(spacing: 8) { StatusPill("Stopped", .blocked).tip(fault).accessibilityValue(fault); Spacer(); Button("Try Again") { Task { await payer.retry() } } } }
+    var body: some View {
+        HStack(spacing: 8) {
+            StatusPill("Stopped", .blocked).tip(fault).accessibilityValue(fault); Spacer()
+            if payer.activity != nil { ProgressView().controlSize(.mini) }
+            Button(payer.activity != nil ? "Retrying…" : "Try Again") { Task { await payer.retry() } }.disabled(payer.activity != nil)
+        }
+    }
 }
 
 private struct ModelSection: View {

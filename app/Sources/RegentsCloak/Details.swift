@@ -165,8 +165,10 @@ struct DetailsView: View {
         switch state {
         case .bundled: EmptyView()
         case .installed:
+            let vmRunning = pack.id == .linuxVM && supervisor.phase != .paused && supervisor.phase != .ready
             Button("Remove") { supervisor.runtimePacks.remove(pack.id) }.controlSize(.small)
-                .disabled(pack.id == .linuxVM && supervisor.phase != .paused && supervisor.phase != .ready)
+                .disabled(vmRunning)
+                .tip(vmRunning ? "Stop Cloak before removing the Linux sandbox runtime." : "Remove downloaded runtime pack from disk.")
         case .notInstalled, .failed:
             Button("Download \(ByteCountFormatter.string(fromByteCount: Int64(pack.archiveSize), countStyle: .file))") { supervisor.runtimePacks.startDownload(pack.id) }.controlSize(.small)
         case .downloading, .extracting:

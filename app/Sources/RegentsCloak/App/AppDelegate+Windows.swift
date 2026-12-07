@@ -47,8 +47,11 @@ extension AppDelegate {
 
     func showFunds() { showCloudAndFunds() }
     func showAgents() { showSettings(on: .connectedApps) }
+    func showFirewallRules() { ArrivalCueStore.shared.pulse(.firewallRules); showSettings(on: .connectedApps) }
+    func showAdvancedPortSettings() { ArrivalCueStore.shared.pulse(.advancedPort); showGeneralSettings(.advanced) }
     func showDetails() { showGeneralSettings(.status) }
     func showLocalWorkspace() { localWorkspace.show() }
+    func showLocalWorkspace(page: LocalWorkspaceView.Page) { localWorkspaceSelection.page = page; localWorkspace.show() }
     func showPermissions() { localWorkspaceSelection.page = .permissions; localWorkspace.show() }
     func showActivityDashboard() { localWorkspaceSelection.page = .activity; localWorkspace.show() }
     func showSettings() { settings.show() }

@@ -14,8 +14,10 @@ struct TrustProofsSheet: View {
     @State private var verification: ReleaseVerification?
     @State private var bundledFindings: [Finding] = []
     @State private var checkingIntegrity = false
+    @State private var lastVerifiedAt: Date?
     @State private var notifPermission: ExpiryNotificationPermission = .notDetermined
     @State private var pendingExpiryAlerts = 0
+    @State private var alertBusy = false
     @State private var inspectedReceipt: SentCloudReceipt?
     @State private var exportNotice: String?; @State private var exportError: String?
     @State private var verifyFileNotice: String?; @State private var verifyFilePassed: Bool?
@@ -74,6 +76,7 @@ struct TrustProofsSheet: View {
         async let bundleCheck = ReleaseVerification.inspectCurrentBundle()
         async let doctorResponse = supervisor.handle(Request(.doctor))
         verification = await bundleCheck; bundledFindings = (await doctorResponse).findings ?? []
+        lastVerifiedAt = .now
         reloadRegentsAccountStatus(); await refreshNotifications()
     }
 
@@ -100,9 +103,10 @@ struct TrustProofsSheet: View {
                         }
                     } else if near.checking != nil { StatusPill("Checking", .working) }
                     else if near.route == nil {
+                        let starting = supervisor.phase.state == .preparing
                         VStack(alignment: .leading, spacing: 3) {
-                            StatusPill("Tor Stopped", .off)
-                            Text("Start Tor to run hardware checks through Tor, or turn off Tor for NEAR AI.").font(.caption).foregroundStyle(.secondary)
+                            StatusPill(starting ? "Starting Tor" : "Tor Stopped", starting ? .working : .off)
+                            Text(starting ? "Bootstrapping isolated Tor circuits before hardware checks run…" : "Start Tor to run hardware checks through Tor, or turn off Tor for NEAR AI.").font(.caption).foregroundStyle(.secondary)
                         }
                     } else {
                         VStack(alignment: .leading, spacing: 3) {
@@ -113,9 +117,15 @@ struct TrustProofsSheet: View {
                     Spacer(minLength: 8)
                     InfoButton("Secure Hardware", note: "NEAR AI runs each model inside Intel TDX and NVIDIA GPU enclaves (TEEs). Cloak checks their signed quotes, then encrypts each request end to end (\(Near.encryptionLabel)).")
                     if near.route == nil {
-                        Button("Start Tor") { _ = supervisor.send(.start) }.controlSize(.small)
+                        if supervisor.phase.state == .preparing {
+                            HStack(spacing: 5) { ProgressView().controlSize(.mini); Text("Starting…").font(.caption).foregroundStyle(.secondary) }
+                        } else {
+                            Button("Start Tor") { _ = supervisor.send(.start) }.controlSize(.small)
+                        }
                     } else {
-                        Button(near.checking != nil ? "Checking…" : "Check Now") { Task { await near.check(fresh: true) } }.controlSize(.small).disabled(near.checking != nil)
+                        Button(near.checking != nil ? "Checking…" : "Check Now") { Task { await near.check(fresh: true) } }
+                            .controlSize(.small).disabled(near.checking != nil)
+                            .tip("Runs a fresh Intel TDX + NVIDIA GPU hardware attestation check now.")
                     }
                 }
                 if let stop = near.checkStop { Text(stop.text).font(.caption).foregroundStyle(.orange) }
@@ -149,8 +159,19 @@ struct TrustProofsSheet: View {
             LabeledContent("Version") {
                 HStack(spacing: 8) {
                     Text(verification.map { "\($0.releaseVersion) (\($0.buildNumber))" } ?? supervisor.status.release).font(.caption)
+                    if let lastVerifiedAt, !checkingIntegrity {
+                        Text("· verified \(lastVerifiedAt.formatted(date: .omitted, time: .standard))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    }
                     InfoButton("Release", note: "Fingerprint is the SHA-256 of the app executable on disk. Apple Signature checks static code validity, CDHash, and Team ID. Bundled Files hashes each embedded binary against manifest.json. Release Key pins Cloak's ML-DSA-65 post-quantum signing key.")
-                    Button(checkingIntegrity ? "Checking…" : "Verify Now") { Task { await refreshVerificationAndAlerts() } }.controlSize(.small).disabled(checkingIntegrity)
+                    Button { Task { await refreshVerificationAndAlerts() } } label: {
+                        HStack(spacing: 4) {
+                            if checkingIntegrity { ProgressView().controlSize(.mini) }
+                            Text(checkingIntegrity ? "Checking…" : "Verify Now")
+                        }
+                    }
+                    .controlSize(.small).disabled(checkingIntegrity)
+                    .arrivalPulse(.trustProofsVerify, cornerRadius: 7)
+                    .tip("Re-hashes this app binary, Apple signature, and bundled runtime manifests on disk.")
                 }
             }
             if let v = verification {
@@ -261,21 +282,32 @@ struct TrustProofsSheet: View {
                 switch notifPermission {
                 case .authorized:
                     if let expiry, !reminders.isEmpty, pendingExpiryAlerts < reminders.count {
-                        Button("Schedule Now") { Task { pendingExpiryAlerts = await ExpiryNotificationPermission.schedule(for: expiry) } }.controlSize(.small)
+                        Button(alertBusy ? "Scheduling…" : "Schedule Now") {
+                            alertBusy = true
+                            Task {
+                                pendingExpiryAlerts = await ExpiryNotificationPermission.schedule(for: expiry)
+                                testAlertPassed = true
+                                testAlertNotice = "Scheduled \(pendingExpiryAlerts) expiry reminder\(pendingExpiryAlerts == 1 ? "" : "s") (\(Date.now.formatted(date: .omitted, time: .standard)))."
+                                alertBusy = false
+                            }
+                        }.controlSize(.small).disabled(alertBusy)
                     }
-                    Button("Test Alert") {
+                    Button(alertBusy ? "Sending…" : "Test Alert") {
+                        alertBusy = true
                         Task {
                             let res = await ExpiryNotificationPermission.sendTestAlert()
                             await refreshNotifications(); testAlertPassed = res.ok
-                            testAlertNotice = res.ok ? "Test alert sent to macOS Notification Center." : (res.error ?? "Couldn't send a test alert.")
+                            let ts = Date.now.formatted(date: .omitted, time: .standard)
+                            testAlertNotice = res.ok ? "Test alert sent at \(ts) (if macOS Focus / Do Not Disturb is active, check Notification Center)." : (res.error ?? "Couldn't send a test alert.")
+                            alertBusy = false
                         }
-                    }.controlSize(.small)
+                    }.controlSize(.small).disabled(alertBusy).tip("Sends a local macOS Notification Center test alert.")
                 case .notDetermined:
-                    Button("Enable Alerts") { Task { await requestAlerts(expiry: expiry) } }.buttonStyle(.borderedProminent).controlSize(.small)
+                    Button(alertBusy ? "Requesting…" : "Enable Alerts") { Task { await requestAlerts(expiry: expiry) } }.buttonStyle(.borderedProminent).controlSize(.small).disabled(alertBusy)
                 case .denied:
                     Button("System Settings…") { ExpiryNotificationPermission.openSystemNotificationSettings() }.controlSize(.small)
                 case .unavailable:
-                    Button("Retry") { Task { await requestAlerts(expiry: expiry) } }.controlSize(.small)
+                    Button(alertBusy ? "Checking…" : "Retry") { Task { await requestAlerts(expiry: expiry) } }.controlSize(.small).disabled(alertBusy)
                 }
             }
             if let notice = testAlertNotice ?? (notifPermission == .unavailable ? ExpiryNotificationPermission.lastError : nil) {
@@ -286,10 +318,12 @@ struct TrustProofsSheet: View {
     }
 
     private func requestAlerts(expiry: Date?) async {
+        alertBusy = true; defer { alertBusy = false }
         notifPermission = await ExpiryNotificationPermission.requestAndSchedule(for: expiry)
         await refreshNotifications()
-        if notifPermission == .authorized { testAlertPassed = true; testAlertNotice = "Expiry alerts enabled." }
-        else { testAlertPassed = false; testAlertNotice = ExpiryNotificationPermission.lastError ?? "Notifications aren't available for this app build." }
+        let ts = Date.now.formatted(date: .omitted, time: .standard)
+        if notifPermission == .authorized { testAlertPassed = true; testAlertNotice = "Expiry alerts enabled (\(ts))." }
+        else { testAlertPassed = false; testAlertNotice = "\(ExpiryNotificationPermission.lastError ?? "Notifications aren't available for this app build.") (\(ts))" }
     }
 
     private func expirySummary(expiry: Date?, reminders: [ExpiryReminder]) -> String {

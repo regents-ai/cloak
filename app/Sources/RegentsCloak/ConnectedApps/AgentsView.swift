@@ -27,7 +27,8 @@ struct AgentsView: View {
     @State var showMoreSpendLimits = false
     @State var showCustomFirewallRules = false
     @State var showNeuralPIIFailurePolicy = false
-    @State var firewallDemoReport: SecretFirewallDemoReport?
+    @State var showingFirewallTest = false
+    @State private var reloadingDoor = false
     @State private var detectedTools: [DetectedCodingTool] = []
     private struct WiredTool: Sendable { let registeredID: UUID? }
     @State private var wiredTools: [String: WiredTool] = [:]
@@ -62,11 +63,15 @@ struct AgentsView: View {
             ? (ArcUSDC.parseUSD(settings.spendDailyLimitUSD)?.microUnits ?? SpendPolicy.defaultDailyLimitMicroUSD) : nil
         let snapshot = door.spendSnapshot
 
-        Form {
-            appsSection(line: line, snapshot: snapshot, dailyLimit: dailyLimit)
-            firewallSection(snapshot: snapshot)
-            activitySection
-            advancedConnectionSection(line: line)
+        ScrollViewReader { proxy in
+            Form {
+                appsSection(line: line, snapshot: snapshot, dailyLimit: dailyLimit)
+                firewallSection(snapshot: snapshot)
+                activitySection
+                advancedConnectionSection(line: line)
+            }
+            .onAppear { handleFirewallArrival(proxy: proxy) }
+            .onChange(of: ArrivalCueStore.shared.activeToken) { _, _ in handleFirewallArrival(proxy: proxy) }
         }
         .task {
             await door.load(); await door.refreshSpendSnapshot(); await refreshDetectedTools()
@@ -76,6 +81,17 @@ struct AgentsView: View {
         .onChange(of: pendingInspectRequestID) { openPendingRequestIfNeeded() }
         .textSelection(.enabled)
         .sheet(isPresented: $showingAddApp) { AddApp(door: door) }
+        .sheet(isPresented: $showingFirewallTest) {
+            FirewallTestSheet(
+                settings: settings,
+                onOpenFirewallSettings: {
+                    showingFirewallTest = false
+                    showCustomFirewallRules = true
+                    ArrivalCueStore.shared.pulse(.firewallRules)
+                },
+                onClose: { showingFirewallTest = false }
+            )
+        }
         .sheet(item: Binding(get: { configuringAppID.flatMap { id in door.apps.first { $0.id == id } } }, set: { configuringAppID = $0?.id })) { app in
             AppPolicySheet(app: app, door: door, settings: settings, spendSummary: door.spendSnapshot.spendSummary(for: app.id), onClose: { configuringAppID = nil })
         }
@@ -111,7 +127,11 @@ struct AgentsView: View {
                 HStack(spacing: 8) {
                     Label(problem, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
                     Spacer()
-                    Button("Try Again") { Task { await door.load() } }
+                    if reloadingDoor { ProgressView().controlSize(.small) }
+                    Button(reloadingDoor ? "Retrying…" : "Try Again") {
+                        reloadingDoor = true
+                        Task { await door.load(); reloadingDoor = false }
+                    }.disabled(reloadingDoor)
                 }
             }
             switch line {
@@ -137,7 +157,10 @@ struct AgentsView: View {
                 Button("Permissions…") { AppDelegate.current?.showPermissions() }.controlSize(.small)
                 Button(settings.doorPaused ? "Resume" : "Pause") { settings.doorPaused.toggle() }.controlSize(.small)
                     .tip(settings.doorPaused ? "Lets apps send through Cloak again." : "Stops new requests through Cloak and cancels queued ones. Local chat stays ready.")
-                Button { showingAddApp = true } label: { Label("Connect App…", systemImage: "plus").font(.caption.weight(.medium)) }.buttonStyle(.borderless)
+                Button { showingAddApp = true } label: { Label("Connect App…", systemImage: "plus").font(.caption.weight(.medium)) }
+                    .buttonStyle(.borderless)
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .arrivalPulse(.connectedAppsPrimary, cornerRadius: 6)
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
@@ -216,7 +239,7 @@ struct AgentsView: View {
                     InfoButton("Changes", note: [outcome.summary, outcome.launchHint].compactMap { $0 }.joined(separator: "\n\n"))
                 }
                 Spacer(minLength: 4)
-                if let hint = outcome.launchHint { Button("Copy Command") { Clipboard.copy(hint) }.controlSize(.mini) }
+                if let hint = outcome.launchHint { CopyButton("Copy Command", side: 22, text: hint) }
             }.padding(.vertical, 2)
         }
         if let mcpOutcome = lastMCPOutcome {
@@ -308,6 +331,14 @@ struct AgentsView: View {
         if check.modelCount > 0 { parts.append("\(check.modelCount) \(check.modelCount == 1 ? "model" : "models")") }
         parts.append(settings.doorMaskEntities || settings.doorBlockSecrets ? "Firewall on" : "Firewall off")
         return parts.joined(separator: " · ")
+    }
+
+    private func handleFirewallArrival(proxy: ScrollViewProxy) {
+        guard ArrivalCueStore.shared.isFresh(.firewallRules) else { return }
+        showCustomFirewallRules = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            withAnimation(Motion.settle) { proxy.scrollTo("firewall-rules", anchor: .center) }
+        }
     }
 
     private func openPendingRequestIfNeeded() {

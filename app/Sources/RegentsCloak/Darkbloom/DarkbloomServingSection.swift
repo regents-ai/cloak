@@ -108,7 +108,12 @@ struct DarkbloomServingSection: View {
                         VStack(alignment: .trailing, spacing: 2) {
                             HStack(spacing: 8) {
                                 Text(DarkbloomCloudEarnings.formatMicroUSD(balance)).font(.callout.weight(.semibold)).foregroundStyle(.green).monospacedDigit()
-                                SymbolButton("Refresh Earnings", symbol: "arrow.clockwise") { mode.refreshEarnings(force: true) }.overhanging()
+                                if mode.refreshingEarnings { ProgressView().controlSize(.mini) }
+                                else {
+                                    SymbolButton("Refresh Earnings", symbol: "arrow.clockwise") { mode.refreshEarnings(force: true) }
+                                        .overhanging()
+                                        .tip(mode.earningsUpdatedAt.map { "Updated \($0.formatted(date: .omitted, time: .standard)). Click to refresh." } ?? "Refresh live payout balance.")
+                                }
                             }
                             if let caption = ServingQoS.earnToSpendCaption(microUSD: balance) { Text(caption).font(.caption2).foregroundStyle(.secondary) }
                         }

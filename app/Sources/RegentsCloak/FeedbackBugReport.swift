@@ -115,6 +115,7 @@ struct FeedbackBugReportSheet: View {
     @State private var copiedURL = false
     @State private var copiedAgentPrompt = false
     @State private var copiedScreenImage = false
+    @State private var copiedText = false
     @State private var showingDiagnostics = false
 
     private var totalAttachmentBytes: Int { attachments.reduce(0) { $0 + $1.data.count } }
@@ -187,10 +188,12 @@ struct FeedbackBugReportSheet: View {
                 Text("\(formatBytes(totalAttachmentBytes)) / 25 MB")
                     .font(.caption.monospacedDigit()).foregroundStyle(totalAttachmentBytes > Self.maxAttachmentBytes ? .red : .secondary)
                 Spacer(minLength: 4)
-                Button("Copy Text") {
+                Button {
                     Clipboard.copy(feedbackText.trimmingCharacters(in: .whitespacesAndNewlines))
-                    statusMessage = "Copied feedback text"
-                }.controlSize(.small).disabled(feedbackText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    copiedText = true; statusMessage = "Copied feedback text"
+                    Task { try? await Task.sleep(for: .seconds(1.5)); copiedText = false }
+                } label: { Label(copiedText ? "Copied" : "Copy Text", systemImage: copiedText ? "checkmark" : "doc.on.doc") }
+                    .controlSize(.small).disabled(feedbackText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button("Save Package…") { saveFeedbackPackage() }.controlSize(.small)
                     .disabled(feedbackText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty)
                 Button("Email…") { openFeedbackEmail() }.controlSize(.small)
@@ -251,7 +254,10 @@ struct FeedbackBugReportSheet: View {
                         }.controlSize(.small)
                         Button("Save PNG…") { savePNG(shot.pngData) }.controlSize(.small)
                     } else {
-                        Button("Capture Screen") { screenCapture = CloakWindowSnapshot.captureActiveWindow() }.controlSize(.small)
+                        Button("Capture Screen") {
+                            if let shot = CloakWindowSnapshot.captureActiveWindow() { screenCapture = shot; attachmentError = nil; statusMessage = "Captured current Cloak screen" }
+                            else { attachmentError = "No visible Cloak window to capture — open Chat, Settings, or Library behind this sheet and try again." }
+                        }.controlSize(.small)
                     }
                     Spacer(minLength: 4)
                     if AppDelegate.current != nil {
@@ -380,7 +386,11 @@ struct FeedbackBugReportSheet: View {
         var comps = URLComponents()
         comps.scheme = "mailto"; comps.path = Self.email
         comps.queryItems = [URLQueryItem(name: "subject", value: subject)] + (body.isEmpty ? [] : [URLQueryItem(name: "body", value: body)])
-        if let url = comps.url { NSWorkspace.shared.open(url) }
+        if let url = comps.url, NSWorkspace.shared.open(url) {
+            statusMessage = "Opened Mail composer"
+        } else {
+            attachmentError = "Couldn't open a Mail app — use Copy Text or Save Package and email \(Self.email)."
+        }
     }
 
     private func formatBytes(_ bytes: Int) -> String {

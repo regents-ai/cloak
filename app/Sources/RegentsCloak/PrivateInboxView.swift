@@ -28,7 +28,10 @@ struct PrivateInboxView: View {
     @State private var stagingItem: PrivateInboxItem?
     @State private var memoryItem: PrivateInboxItem?
     @State private var statusBanner: String?
+    @State private var statusOffersProfileLink = false
     @State private var errorBanner: String?
+    @State private var errorOffersModelsLink = false
+    @State private var deletingItem: PrivateInboxItem?
 
     private var approvedFolders: [String] { chat.settings.localContextOptions.approvedFolders }
     private var inboxPendingCount: Int { items.count { $0.status == .inbox } }
@@ -67,6 +70,10 @@ struct PrivateInboxView: View {
         .sheet(item: $memoryItem) { item in
             AppendInboxToMemorySheet(item: item) { appendToMemory(item: item, line: $0) }
         }
+        .confirmationDialog("Delete “\(deletingItem?.title ?? "item")”?", isPresented: Binding(get: { deletingItem != nil }, set: { if !$0 { deletingItem = nil } }), presenting: deletingItem) { item in
+            Button("Delete", role: .destructive) { deleteItem(item) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in Text("Permanently removes this item from Private Inbox.") }
     }
 
     private var headerBar: some View {
@@ -90,11 +97,15 @@ struct PrivateInboxView: View {
             VStack(alignment: .leading, spacing: 16) {
                 quickCaptureCard
                 if let statusBanner {
-                    InlineNoticeBanner(text: statusBanner, tone: .ready, onDismiss: { self.statusBanner = nil }) {
-                        Button("Open AI Profile", action: openAIProfile).controlSize(.small)
+                    InlineNoticeBanner(text: statusBanner, tone: .ready, onDismiss: { self.statusBanner = nil; self.statusOffersProfileLink = false }) {
+                        if statusOffersProfileLink { Button("Open AI Profile", action: openAIProfile).controlSize(.small) }
                     }
                 }
-                if let errorBanner { InlineNoticeBanner(errorBanner, tone: .attention, onDismiss: { self.errorBanner = nil }) }
+                if let errorBanner {
+                    InlineNoticeBanner(text: errorBanner, tone: .attention, onDismiss: { self.errorBanner = nil; self.errorOffersModelsLink = false }) {
+                        if errorOffersModelsLink { Button("Open Models…", action: openModels).controlSize(.small) }
+                    }
+                }
                 HStack(spacing: 10) {
                     Picker("Filter", selection: $filter) { ForEach(Filter.allCases) { Text($0.rawValue).tag($0) } }
                         .pickerStyle(.segmented).labelsHidden().frame(width: 280)
@@ -192,7 +203,7 @@ struct PrivateInboxView: View {
                 Button { toggleArchive(item) } label: {
                     Label(item.status == .archived ? "Restore to Inbox" : "Archive item", systemImage: item.status == .archived ? "tray.and.arrow.up" : "archivebox").labelStyle(.iconOnly)
                 }.buttonStyle(.borderless).help(item.status == .archived ? "Restore to Inbox" : "Archive")
-                Button(role: .destructive) { deleteItem(item) } label: { Label("Delete item", systemImage: "trash").labelStyle(.iconOnly) }
+                Button(role: .destructive) { deletingItem = item } label: { Label("Delete item", systemImage: "trash").labelStyle(.iconOnly) }
                     .buttonStyle(.borderless).help("Delete")
             }
         }.padding(12).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
@@ -255,64 +266,69 @@ struct PrivateInboxView: View {
     }
 
     private func extractProfileCandidates(for item: PrivateInboxItem) {
-        errorBanner = nil; statusBanner = nil
+        errorBanner = nil; errorOffersModelsLink = false; statusBanner = nil; statusOffersProfileLink = false
         guard WorkspaceAnswer.isReady(chat: chat) else {
             errorBanner = "Download a Cloak local model or enable Apple Intelligence first, or use Stage in Profile… directly."
-            openModels(); return
+            errorOffersModelsLink = true
+            return
         }
         extractingItemID = item.id
         Task {
             defer { extractingItemID = nil }
             do {
                 let candidates = try await WorkspaceAnswer.extractProfileCandidates(from: item.asImportedConversation(), chat: chat)
-                guard !candidates.isEmpty else { statusBanner = "No durable personal profile facts found in \"\(item.title)\"."; return }
+                guard !candidates.isEmpty else { statusOffersProfileLink = false; statusBanner = "No durable personal profile facts found in \"\(item.title)\"."; return }
                 KnowledgeSnapshotCoordinator.capture(reason: "Before Private Inbox profile extraction", settings: chat.settings)
                 let added = try PortableAIProfileStore.shared.stageCandidates(candidates).addedCount
                 try PrivateInboxStore.shared.recordPromotion(id: item.id, destination: "AI Profile (Review Queue)")
                 notifyChange()
+                statusOffersProfileLink = true
                 statusBanner = "Staged \(added) candidate \(added == 1 ? "item" : "items") in your AI Profile Review Queue."
             } catch { errorBanner = error.localizedDescription }
         }
     }
 
     private func stageManualProfile(item: PrivateInboxItem, category: AIProfileCategory, text: String) {
-        errorBanner = nil
+        errorBanner = nil; errorOffersModelsLink = false
         do {
             KnowledgeSnapshotCoordinator.capture(reason: "Before Private Inbox profile staging", settings: chat.settings)
             _ = try PrivateInboxStore.shared.stageInProfileReviewQueue(item: item, category: category, text: text)
             notifyChange()
+            statusOffersProfileLink = true
             statusBanner = "Staged in AI Profile Review Queue under \(category.title)."
         } catch { errorBanner = error.localizedDescription }
     }
 
     private func appendToMemory(item: PrivateInboxItem, line: String) {
-        errorBanner = nil
+        errorBanner = nil; errorOffersModelsLink = false
         do {
             KnowledgeSnapshotCoordinator.capture(reason: "Before adding Private Inbox note to Memory", settings: chat.settings)
             try PrivateInboxStore.shared.appendToMemory(item: item, noteLine: line, syncHermes: chat.settings.localSyncHermesMemory)
             notifyChange()
+            statusOffersProfileLink = false
             statusBanner = "Added to MEMORY.md with a Time Machine snapshot saved."
         } catch { errorBanner = error.localizedDescription }
     }
 
     private func saveToLibrary(item: PrivateInboxItem, folderPath: String) {
-        errorBanner = nil
+        errorBanner = nil; errorOffersModelsLink = false
         do {
             let savedURL = try PrivateInboxStore.shared.saveToApprovedLibraryFolder(item: item, folderPath: folderPath, approvedFolders: approvedFolders)
             Task.detached(priority: .utility) { _ = LocalFolderRAGIndex.shared.indexReport(folders: [folderPath]) }
             notifyChange()
+            statusOffersProfileLink = false
             statusBanner = "Saved \(savedURL.lastPathComponent) to Library folder \(URL(filePath: folderPath).lastPathComponent)."
         } catch { errorBanner = error.localizedDescription }
     }
 
     private func toggleArchive(_ item: PrivateInboxItem) {
-        try? PrivateInboxStore.shared.setStatus(id: item.id, status: item.status == .archived ? .inbox : .archived)
-        notifyChange()
+        do { try PrivateInboxStore.shared.setStatus(id: item.id, status: item.status == .archived ? .inbox : .archived); notifyChange() }
+        catch { errorBanner = "Couldn't update item: \(error.localizedDescription)" }
     }
 
     private func deleteItem(_ item: PrivateInboxItem) {
-        try? PrivateInboxStore.shared.delete(id: item.id)
-        notifyChange()
+        do { try PrivateInboxStore.shared.delete(id: item.id); notifyChange() }
+        catch { errorBanner = "Couldn't delete item: \(error.localizedDescription)" }
     }
 }
 

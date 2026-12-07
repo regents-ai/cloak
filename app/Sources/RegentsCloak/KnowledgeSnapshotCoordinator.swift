@@ -147,6 +147,8 @@ struct KnowledgeHistorySheet: View {
     private func saveCheckpoint() {
         if let saved = KnowledgeSnapshotCoordinator.capture(reason: "Manual checkpoint", settings: settings, force: true) {
             reload(); selectedID = saved.id; statusText = "Checkpoint saved on this Mac."; statusTone = .ready
+        } else {
+            statusText = "Couldn't save checkpoint to disk."; statusTone = .blocked
         }
     }
 

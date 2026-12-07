@@ -34,7 +34,7 @@ struct ProjectsPane: View {
             } header: {
                 HStack {
                     Text("Profiles"); Spacer()
-                    Button("Open in Library") { AppDelegate.current?.showLocalWorkspace() }.controlSize(.small)
+                    Button("Open in Library") { AppDelegate.current?.showLocalWorkspace(page: .memoryProjects) }.controlSize(.small)
                     SymbolButton("New Project", symbol: "plus") { creatingNew = true }
                 }
             } footer: {

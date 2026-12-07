@@ -218,9 +218,18 @@ struct NearGatewayInsightsView: View {
 
     private var statusSection: some View {
         let mode = chat.nearMode
+        let checking = mode.checking != nil
+        let checkDisabledReason: String? = checking ? "Hardware attestation check is already running." : (mode.route == nil ? "Start Cloak to run checks over Tor, or switch NEAR to Direct in Settings." : nil)
         return SectionGroup("Status") {
             HStack(spacing: 8) {
-                Button("Check Now") { Task { await mode.check() } }.controlSize(.small).disabled(mode.route == nil || mode.checking != nil)
+                Button { Task { await mode.check(fresh: true) } } label: {
+                    HStack(spacing: 4) {
+                        if checking { ProgressView().controlSize(.mini) }
+                        Text(checking ? "Checking…" : "Check Now")
+                    }
+                }
+                .controlSize(.small).disabled(mode.route == nil || checking)
+                .tip(checkDisabledReason ?? "Runs a fresh Intel TDX + NVIDIA GPU hardware attestation check now.")
                 Button("Settings…", action: showNearSettings).controlSize(.small)
             }
         } content: {
@@ -230,16 +239,29 @@ struct NearGatewayInsightsView: View {
                     Text("\(Text("Model ").foregroundStyle(.secondary))\(Text(mode.selectedModel.name).fontWeight(.semibold))")
                     Text("\(Text("Route ").foregroundStyle(.secondary))\(Text(chat.settings.nearTor ? "Tor" : "Direct").fontWeight(.semibold))")
                 }.font(.callout).monospacedDigit()
-                if let p = mode.proof {
+                if checking {
+                    HStack(spacing: 6) {
+                        StatusPill("Checking", .working)
+                        if let p = mode.proof {
+                            Text("Last verified \(p.passedAt.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                } else if let p = mode.proof {
                     let conn = p.tlsSummary.map { " Connection: \($0) (\(p.isHybridPostQuantumTLS ? "hybrid post-quantum" : "classical ECC"))\(p.tlsCipherSuite.map { " · \($0)" } ?? "")." } ?? ""
                     HStack(spacing: 6) {
                         StatusPill("Verified", .ready)
-                        Text("\(p.modelServers == 1 ? "1 server" : "\(p.modelServers) servers"), \(p.gpus == 1 ? "1 GPU" : "\(p.gpus) GPUs")\(p.isHybridPostQuantumTLS ? " · post-quantum encryption" : "")").font(.caption).foregroundStyle(.secondary)
+                        Text("\(p.modelServers == 1 ? "1 server" : "\(p.modelServers) servers"), \(p.gpus == 1 ? "1 GPU" : "\(p.gpus) GPUs") · checked \(p.passedAt.formatted(.relative(presentation: .named)))\(p.isHybridPostQuantumTLS ? " · post-quantum" : "")").font(.caption).foregroundStyle(.secondary)
                         InfoButton("Hardware", note: "Intel TDX and NVIDIA GPU enclaves (TEEs) verified.\(conn)")
                     }
-                } else if mode.checking != nil { StatusPill("Checking", .working) }
-                else if let stop = mode.checkStop { HStack(spacing: 6) { StatusPill("Stopped", .attention); Text(stop.title).font(.caption).foregroundStyle(.secondary) } }
-                else { HStack(spacing: 6) { StatusPill("Not checked", .off); Text(mode.route == nil ? "Start Cloak to check over Tor." : "Checked before every message.").font(.caption).foregroundStyle(.secondary) } }
+                } else if let stop = mode.checkStop { HStack(spacing: 6) { StatusPill("Stopped", .attention); Text(stop.title).font(.caption).foregroundStyle(.secondary) } }
+                else {
+                    let freshness = switch chat.settings.proofFreshness {
+                    case .everyMessage: "Checked before every message."
+                    case .tenMinutes: "Checks hardware unless verified within 10 minutes."
+                    case .oneHour: "Checks hardware unless verified within 1 hour."
+                    }
+                    HStack(spacing: 6) { StatusPill("Not checked", .off); Text(mode.route == nil ? "Start Cloak to check over Tor, or turn off Tor for NEAR in Settings." : freshness).font(.caption).foregroundStyle(.secondary) }
+                }
             }
         }
     }

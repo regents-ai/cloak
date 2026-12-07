@@ -12,6 +12,7 @@ struct MemoryProjectsView: View {
     @State private var recentSnapshots: [LocalKnowledgeSnapshot] = []
     @State private var editingProfile: ProjectProfile?; @State private var creatingProject = false
     @State private var deletingProfile: ProjectProfile?; @State private var showingHistory = false
+    @State private var checkpointNotice: String?; @State private var restoringSnapshot: LocalKnowledgeSnapshot?
 
     var body: some View {
         ScrollView {
@@ -52,6 +53,10 @@ struct MemoryProjectsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { _ in Text("Removes this project profile from Cloak. None of your files or chats are deleted.") }
+        .confirmationDialog("Restore “\(restoringSnapshot?.reason ?? "snapshot")”?", isPresented: Binding(get: { restoringSnapshot != nil }, set: { if !$0 { restoringSnapshot = nil } }), presenting: restoringSnapshot) { snap in
+            Button("Restore Snapshot") { restoreSnapshot(snap) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in Text("Restores your AI Profile, Memory, and Projects to this point. Cloak saves a backup checkpoint of your current state first.") }
     }
 
     private var headerRow: some View {
@@ -64,9 +69,15 @@ struct MemoryProjectsView: View {
                 Text("Keep per-project folders, Firewall words, and Hermes-compatible Memory in one place with version rollback.").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            if let checkpointNotice { StatusPill(checkpointNotice, .ready) }
             Button("Save Checkpoint") {
-                KnowledgeSnapshotCoordinator.capture(reason: "Manual checkpoint", settings: settings, force: true)
-                reloadSnapshots(); memoryStatus = ("Checkpoint saved", .ready)
+                if KnowledgeSnapshotCoordinator.capture(reason: "Manual checkpoint", settings: settings, force: true) != nil {
+                    reloadSnapshots()
+                    checkpointNotice = "Saved · \(Date.now.formatted(date: .omitted, time: .standard))"
+                    memoryStatus = ("Checkpoint saved", .ready)
+                } else {
+                    memoryStatus = ("Checkpoint failed", .attention)
+                }
             }
             Button("History…") { showingHistory = true }.buttonStyle(.borderedProminent)
         }
@@ -160,7 +171,7 @@ struct MemoryProjectsView: View {
                                 Text("\(snap.createdAt.formatted(date: .abbreviated, time: .shortened)) · \(snap.summary)").font(.caption2).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("Restore") { restoreSnapshot(snap) }.controlSize(.small)
+                            Button("Restore") { restoringSnapshot = snap }.controlSize(.small)
                         }.padding(8).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
                     }
                 }

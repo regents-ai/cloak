@@ -17,6 +17,7 @@ struct GeneralPane: View {
                     Picker("Connections", selection: $settings.securityProfile) {
                         ForEach(SecurityProfile.allCases) { Text($0.title).tag($0) }
                     }.pickerStyle(.segmented).labelsHidden()
+                        .arrivalPulse(.settingsConnections, cornerRadius: 7)
                     HStack(alignment: .firstTextBaseline, spacing: 2) {
                         Text(profile.summary).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         InfoButton("About \(profile.title)") {
@@ -139,7 +140,7 @@ struct GeneralPane: View {
                     }.controlSize(.small)
                 }
             }
-            UpdatesSection(updates: updates)
+            UpdatesSection(updates: updates, profile: settings.securityProfile)
         }
         .task { login = await LoginItem.fresh() }
         .onReturn { Task { login = await LoginItem.fresh() } }
@@ -147,13 +148,25 @@ struct GeneralPane: View {
 }
 
 private struct UpdatesSection: View {
-    let updates: Updates; @State private var checks: Bool
-    init(updates: Updates) { self.updates = updates; _checks = State(initialValue: updates.checksAutomatically) }
+    let updates: Updates; let profile: SecurityProfile
+    @State private var checks: Bool
+    init(updates: Updates, profile: SecurityProfile) {
+        self.updates = updates; self.profile = profile
+        _checks = State(initialValue: updates.checksAutomatically)
+    }
     var body: some View {
+        let disabledReason = updates.updatesAvailabilityReason
         Section("Updates") {
-            Row("Check automatically", note: "Checks the update server directly from this Mac — never shares chat data.") {
-                Switch("Check automatically", isOn: Binding(get: { checks }, set: { updates.checksAutomatically = $0; checks = $0 }))
+            Row("Check automatically", note: disabledReason ?? "Checks the update server directly from this Mac — never shares chat data.") {
+                Switch("Check automatically", isOn: Binding(get: { checks }, set: {
+                    updates.checksAutomatically = $0
+                    checks = updates.checksAutomatically
+                }))
+                .disabled(disabledReason != nil)
+                .tip(disabledReason ?? "Automatically check for signed Cloak updates.")
             }
-        }.onReturn { checks = updates.checksAutomatically }
+        }
+        .onChange(of: profile) { _, _ in checks = updates.checksAutomatically }
+        .onReturn { checks = updates.checksAutomatically }
     }
 }

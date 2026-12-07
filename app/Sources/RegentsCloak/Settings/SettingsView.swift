@@ -217,7 +217,7 @@ struct SettingsView: View {
             case .connectedApps:
                 AgentsView(
                     door: door, supervisor: supervisor, settings: settings, download: download, openDoor: openDoor,
-                    showDetails: { openGeneral(.status) }, showDoorSettings: { openGeneral(.advanced) }, showFunds: showFunds,
+                    showDetails: { openGeneral(.status) }, showDoorSettings: { ArrivalCueStore.shared.pulse(.advancedPort); openGeneral(.advanced) }, showFunds: showFunds,
                     pendingInspectRequestID: $selection.pendingInspectRequestID)
             }
         }
@@ -228,7 +228,7 @@ struct SettingsView: View {
     private func generalTabContent(_ tab: GeneralSubTab) -> some View {
         Group {
             switch tab {
-            case .preferences: GeneralPane(settings: settings, prompt: prompt, updates: updates, openFirewall: { selection.pane = .connectedApps })
+            case .preferences: GeneralPane(settings: settings, prompt: prompt, updates: updates, openFirewall: { ArrivalCueStore.shared.pulse(.firewallRules); selection.pane = .connectedApps })
             case .status: DetailsView(supervisor: supervisor, download: download, near: near, door: door, payer: payer, settings: settings, showTour: showTour)
             case .advanced: AdvancedPane(settings: settings, prompt: prompt, supervisor: supervisor, door: door, updates: updates)
             #if DARKBLOOM

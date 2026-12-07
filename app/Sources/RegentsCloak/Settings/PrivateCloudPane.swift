@@ -38,6 +38,7 @@ struct PrivateCloudPane: View {
     let showStatus: () -> Void
     @State private var confirmingDisableTraces = false
     @State private var showProviderAdvanced = false
+    @State private var copiedTracesPath = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var allowedProviders: [SettingsView.CloudProviderTab] {
@@ -136,7 +137,10 @@ struct PrivateCloudPane: View {
                 LabeledContent("Traces folder") {
                     HStack(spacing: 4) {
                         Text(traces.exportedCount == 0 ? "Empty" : "\(traces.exportedCount) exported").foregroundStyle(.secondary)
-                        SymbolButton("Copy Path", symbol: "doc.on.doc") { traces.copyFolderPath() }.overhanging()
+                        SymbolButton(copiedTracesPath ? "Copied Path" : "Copy Path", symbol: copiedTracesPath ? "checkmark" : "doc.on.doc") {
+                            traces.copyFolderPath(); copiedTracesPath = true
+                            Task { try? await Task.sleep(for: .seconds(1.5)); copiedTracesPath = false }
+                        }.overhanging()
                         SymbolButton("Show in Finder", symbol: "folder") { traces.revealInFinder() }.overhanging()
                     }
                 }
@@ -158,6 +162,7 @@ struct PrivateCloudPane: View {
                 else {
                     Button { Task { await nearMode.refreshModels(force: true) } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                         .buttonStyle(.borderless).controlSize(.small).accessibilityLabel("Refresh NEAR models").disabled(nearMode.route == nil)
+                        .tip(nearMode.route == nil ? "Start Cloak to refresh models over Tor, or turn off Tor for NEAR below." : "Fetch the latest NEAR AI model catalog.")
                 }
             }
             if !nearMode.selectedModel.compactSummary.isEmpty {
@@ -170,7 +175,9 @@ struct PrivateCloudPane: View {
                 HStack(spacing: 8) {
                     Text(err).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
-                    Button("Try Again") { Task { await nearMode.refreshModels() } }.controlSize(.small).fixedSize()
+                    Button(nearMode.loadingModels ? "Retrying…" : "Try Again") { Task { await nearMode.refreshModels(force: true) } }
+                        .controlSize(.small).fixedSize().disabled(nearMode.loadingModels || nearMode.route == nil)
+                        .tip(nearMode.route == nil ? "Start Cloak to connect over Tor, or turn off Tor for NEAR below." : "Retry fetching the live NEAR AI model catalog.")
                 }
             }
             SettingsDisclosureButton(title: "Connection · \(settings.nearTor ? "Tor" : "Direct")", isExpanded: $showProviderAdvanced)

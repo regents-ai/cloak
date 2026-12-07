@@ -11,6 +11,7 @@ struct LocalAccessPane: View {
     @State private var userMemory = ""; @State private var notesMemory = ""
     @State private var memoryDirty = false; @State private var memoryStatus: (text: String, tone: Tone)?
     @State private var ragStats = LocalFolderRAGStats.empty; @State private var isReindexingRAG = false
+    @State private var confirmingClearIndex = false
     @State private var hasHermesMemories = false
     @State private var calendarStatus: PersonalDataConnectors.AccessStatus = .notDetermined
     @State private var remindersStatus: PersonalDataConnectors.AccessStatus = .notDetermined
@@ -23,7 +24,7 @@ struct LocalAccessPane: View {
                     Label("Only Local chats use what you turn on here. NEAR AI, Private Cloud and Anon Inference never read it.", systemImage: "checkmark.shield.fill")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    Button("Open Library…") { AppDelegate.current?.showLocalWorkspace() }.controlSize(.small)
+                    Button("Open Library…") { AppDelegate.current?.showLocalWorkspace(page: .localAccess) }.controlSize(.small)
                 }
             }
 
@@ -89,7 +90,7 @@ struct LocalAccessPane: View {
                         }
                         Spacer()
                         Button("Re-index", action: reindexApprovedFolders).controlSize(.small).disabled(isReindexingRAG || settings.localApprovedFolders.isEmpty)
-                        if ragStats.chunkCount > 0 { Button("Clear Index", action: clearRAGIndex).controlSize(.small).disabled(isReindexingRAG) }
+                        if ragStats.chunkCount > 0 { Button("Clear Index") { confirmingClearIndex = true }.controlSize(.small).disabled(isReindexingRAG) }
                     }
                 }
             } header: { Text("Folders") } footer: {
@@ -110,6 +111,10 @@ struct LocalAccessPane: View {
         .onAppear { loadMemory(); refreshStatuses(); refreshRAGStats() }
         .onReturn { refreshStatuses(); refreshRAGStats() }
         .onChange(of: settings.localApprovedFolders) { reindexApprovedFolders() }
+        .confirmationDialog("Clear Local Search Index?", isPresented: $confirmingClearIndex) {
+            Button("Clear Index", role: .destructive, action: clearRAGIndex)
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Removes cached search passages from Cloak's local database. Your files stay untouched and can be re-indexed anytime.") }
     }
 
     private func memoryEditor(title: String, text: Binding<String>, limit: Int, minH: CGFloat, maxH: CGFloat) -> some View {

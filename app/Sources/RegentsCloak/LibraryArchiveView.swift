@@ -30,9 +30,10 @@ struct LibraryArchiveView: View {
                     Toggle("Also include an approved Library folder", isOn: $includeDocuments)
                     if includeDocuments { folderPicker }
                 }
+                let exportTip: String = pass.count < 12 ? "Enter a passphrase of at least 12 characters." : (pass != confirmation ? "Passphrase confirmation doesn't match." : "Export an AES-GCM encrypted .cloaklibrary archive.")
                 HStack(spacing: 10) {
-                    Button("Export intelligence backup…", action: exportIntelligence).buttonStyle(.borderedProminent).disabled(pass.count < 12 || pass != confirmation)
-                    Button("Restore archive…", action: restoreArchive).disabled(pass.isEmpty)
+                    Button("Export intelligence backup…", action: exportIntelligence).buttonStyle(.borderedProminent).disabled(pass.count < 12 || pass != confirmation).tip(exportTip)
+                    Button("Restore archive…", action: restoreArchive).disabled(pass.isEmpty).tip(pass.isEmpty ? "Enter your archive passphrase above first." : "Decrypt and restore a .cloaklibrary archive.")
                 }
             }.disabled(working)
 
@@ -42,6 +43,7 @@ struct LibraryArchiveView: View {
                 } else {
                     folderPicker
                     Button("Export collection…", action: exportCollection).disabled(selectedFolder.isEmpty || pass.count < 12 || pass != confirmation)
+                        .tip(selectedFolder.isEmpty ? "Choose an approved folder first." : (pass.count < 12 ? "Enter a passphrase of at least 12 characters above." : (pass != confirmation ? "Passphrase confirmation doesn't match." : "Export this folder as an encrypted archive.")))
                 }
             }.disabled(working)
 

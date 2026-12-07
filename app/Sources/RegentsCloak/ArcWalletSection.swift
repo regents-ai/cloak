@@ -8,6 +8,7 @@ struct ArcFundsSections: View {
     @State private var gatewayDepositText = "5"; @State private var sendRecipient = ""; @State private var sendAmountText = "1"
     @State private var recoveryBurnTxHash = ""; @State private var showRecoveryInput = false
     @State private var confirmingAction: PendingAction?; @State private var mintGasWallet: ArcMode.MintGasWallet = .veniceBase
+    @State private var clearingBurnTxHash: String?; @State private var refreshedAt: Date?
 
     private enum BridgeRail: String, CaseIterable, Identifiable {
         case gateway, cctpV2
@@ -84,6 +85,12 @@ struct ArcFundsSections: View {
                     Button("Cancel", role: .cancel) {}
                 } message: { Text($0.message) }
                 .onAppear { if bridgeRecipient.isEmpty, let veniceAddress { bridgeRecipient = veniceAddress } }
+                .confirmationDialog("Clear pending CCTP V2 burn from list?", isPresented: Binding(get: { clearingBurnTxHash != nil }, set: { if !$0 { clearingBurnTxHash = nil } }), presenting: clearingBurnTxHash) { txHash in
+                    Button("Clear Entry", role: .destructive) { arc.dismissCCTPBurn(txHash: txHash) }
+                    Button("Cancel", role: .cancel) {}
+                } message: { txHash in
+                    Text("This removes \(txHash) from Cloak's local tracker only. Copy the tx hash first if you have not yet completed the Base mint via Resume Burn.")
+                }
         }
     }
 
@@ -122,7 +129,12 @@ struct ArcFundsSections: View {
                 HStack(spacing: 8) {
                     ExportPrivateKeyButton(title: "Arc Wallet", address: address, loadKey: { try ArcWalletKeychain.key() })
                     Spacer()
-                    Button { Task { await arc.refresh() } } label: { Label("Refresh Arc", systemImage: "arrow.clockwise") }.controlSize(.small).disabled(arc.working)
+                    if let refreshedAt, !arc.reading {
+                        Text("Updated \(refreshedAt.formatted(date: .omitted, time: .standard))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    if arc.reading { ProgressView().controlSize(.mini) }
+                    Button { Task { await arc.refresh(); refreshedAt = .now } } label: { Label(arc.reading ? "Refreshing…" : "Refresh Arc", systemImage: "arrow.clockwise") }
+                        .controlSize(.small).disabled(arc.working || arc.reading)
                 }
             } header: {
                 HStack(spacing: 2) { Text("Arc Wallet"); InfoButton("Arc Wallet", note: "Arc's native USDC uses 18 decimals. The ERC-20 USDC at 0x3600…0000 uses 6.") }
@@ -155,6 +167,7 @@ struct ArcFundsSections: View {
                 Text("Bridge Arc → Base"); Spacer(); Text("$").foregroundStyle(.secondary)
                 TextField("Amount", text: $bridgeAmountText).labelsHidden().textFieldStyle(.roundedBorder).font(.callout.monospaced()).frame(width: 80)
                 let label = arc.activeAction == .estimatingGateway ? "Quoting Fee…" : ((arc.activeAction == .bridgingGateway || arc.activeAction == .bridgingCCTP) ? "Signing…" : (bridgeProtocol == .gateway ? "Bridge (Gateway)" : "Burn (CCTP V2)"))
+                let bridgeDisabledTip: String? = arc.working ? "Another Arc operation is already running." : (!ArcClient.isValidEVMAddress(bridgeRecipient) ? "Enter a valid 0x Base recipient address." : ((ArcUSDC.parseUSD(bridgeAmountText)?.microUnits ?? 0) == 0 ? "Enter a USDC amount greater than 0." : nil))
                 Button(label) {
                     guard let p = ArcUSDC.parseUSD(bridgeAmountText), p.microUnits > 0 else { return }
                     let dest = bridgeRecipient.trimmingCharacters(in: .whitespacesAndNewlines); guard ArcClient.isValidEVMAddress(dest) else { return }
@@ -162,6 +175,7 @@ struct ArcFundsSections: View {
                         Task { let q = await arc.estimateGatewayBridge(recipient: dest, amount: p); if arc.stop == nil { confirmingAction = .bridgeGateway(recipient: dest, amount: p, estimate: q) } }
                     } else { confirmingAction = .bridgeCCTP(recipient: dest, amount: p) }
                 }.buttonStyle(.borderedProminent).controlSize(.small).disabled(arc.working || !ArcClient.isValidEVMAddress(bridgeRecipient) || (ArcUSDC.parseUSD(bridgeAmountText)?.microUnits ?? 0) == 0)
+                    .tip(bridgeDisabledTip ?? "Bridge USDC from Arc Mainnet to Base.")
             }
             if let c = arc.journalCorruption {
                 VStack(alignment: .leading, spacing: 8) {
@@ -185,7 +199,7 @@ struct ArcFundsSections: View {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 Text("Burn: \(rec.amount.microUnits > 0 ? "\(rec.amount.formattedUSD) " : "")USDC → Base").font(.caption.weight(.medium)); Spacer()
-                                Button("Clear") { arc.dismissCCTPBurn(txHash: rec.burnTxHash) }.buttonStyle(.borderless).font(.caption2).foregroundStyle(.secondary)
+                                Button("Clear") { clearingBurnTxHash = rec.burnTxHash }.buttonStyle(.borderless).font(.caption2).foregroundStyle(.secondary)
                             }
                             Text(rec.burnTxHash).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                             HStack(spacing: 8) {
@@ -213,7 +227,9 @@ struct ArcFundsSections: View {
                 DisclosureGroup("Resume Burn", isExpanded: $showRecoveryInput) {
                     HStack(spacing: 6) {
                         TextField("0x… 66-char Arc burn txHash", text: $recoveryBurnTxHash).labelsHidden().textFieldStyle(.roundedBorder).font(.caption.monospaced())
-                        Button("Check IRIS") { Task { await arc.recoverCCTPBurn(txHash: recoveryBurnTxHash) } }.controlSize(.small).disabled(arc.working || !ArcClient.isValidTxHash(recoveryBurnTxHash))
+                        Button("Check IRIS") { Task { await arc.recoverCCTPBurn(txHash: recoveryBurnTxHash) } }.controlSize(.small)
+                            .disabled(arc.working || !ArcClient.isValidTxHash(recoveryBurnTxHash))
+                            .tip(!ArcClient.isValidTxHash(recoveryBurnTxHash) ? "Paste a valid 66-character 0x Arc burn transaction hash." : "Query Circle IRIS v2 attestation for this burn.")
                     }.padding(.top, 4)
                 }.font(.caption).foregroundStyle(.secondary)
             }
@@ -229,11 +245,13 @@ struct ArcFundsSections: View {
             HStack(spacing: 8) {
                 Text("Send Arc USDC"); Spacer(); Text("$").foregroundStyle(.secondary)
                 TextField("Amount", text: $sendAmountText).labelsHidden().textFieldStyle(.roundedBorder).font(.callout.monospaced()).frame(width: 80)
+                let sendDisabledTip: String? = arc.working ? "Another Arc operation is already running." : (!ArcClient.isValidEVMAddress(sendRecipient) ? "Enter a valid 0x Arc recipient address." : ((ArcUSDC.parseUSD(sendAmountText)?.microUnits ?? 0) == 0 ? "Enter an amount greater than 0." : nil))
                 Button(arc.activeAction == .transferring ? "Sending…" : "Send") {
                     guard let p = ArcUSDC.parseUSD(sendAmountText), p.microUnits > 0 else { return }
                     let dest = sendRecipient.trimmingCharacters(in: .whitespacesAndNewlines); guard ArcClient.isValidEVMAddress(dest) else { return }
                     confirmingAction = .sendArc(recipient: dest, amount: p)
                 }.controlSize(.small).disabled(arc.working || !ArcClient.isValidEVMAddress(sendRecipient) || (ArcUSDC.parseUSD(sendAmountText)?.microUnits ?? 0) == 0)
+                    .tip(sendDisabledTip ?? "Send ERC-20 USDC on Arc Mainnet.")
             }
         }
     }

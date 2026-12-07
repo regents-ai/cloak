@@ -201,16 +201,25 @@ struct ShieldedPrivacyPoolsTabView: View {
                 let canAct = wallet.online && pp.workerAvailable && pp.artifactsReady && pp.verifierCodehashVerified && !pp.lastVerifiedAspRoot.isEmpty
                 let hasSpendable = pp.notes.contains { $0.spendable }
                 let hasRagequit = pp.notes.contains { $0.ragequitEligible }
+                let prereqReason: String? = !wallet.online ? "Connect to the network (or Tor) first."
+                    : (!pp.workerAvailable ? pp.workerHint
+                        : (!pp.artifactsReady ? "Click Pre-warm above to download SHA-256 verified ZK circuits first."
+                            : (!pp.verifierCodehashVerified ? "Verifier contract codehash check failed — operations blocked fail-closed."
+                                : (pp.lastVerifiedAspRoot.isEmpty ? "Click Sync ASP above to load the latest association set first." : nil))))
                 HStack(spacing: 8) {
                     Button { opSheet = OpLaunch(kind: .deposit, note: nil) } label: { Label("Deposit", systemImage: "arrow.down.circle.fill") }
                         .buttonStyle(.borderedProminent).disabled(!canAct)
+                        .tip(prereqReason ?? "Shield ETH or USDC into Privacy Pools v2 over a fresh Tor circuit.")
                     Button { opSheet = OpLaunch(kind: .relayedWithdraw, note: nil) } label: { Label("Withdraw", systemImage: "arrow.up.circle") }
                         .buttonStyle(.bordered).disabled(!canAct || !hasSpendable)
+                        .tip(prereqReason ?? (!hasSpendable ? "Requires at least one ASP-approved spendable note." : "Privately withdraw via a relayer over a fresh Tor circuit."))
                     Button { opSheet = OpLaunch(kind: .privateTransfer, note: nil) } label: { Label("Transfer", systemImage: "paperplane") }
                         .buttonStyle(.bordered).disabled(!canAct || !hasSpendable)
+                        .tip(prereqReason ?? (!hasSpendable ? "Requires at least one ASP-approved spendable note." : "Privately transfer a shielded note over Tor."))
                     Spacer()
                     Button("Ragequit", role: .destructive) { opSheet = OpLaunch(kind: .ragequitPublicExit, note: nil) }
                         .buttonStyle(.bordered).disabled(!canAct || !hasRagequit)
+                        .tip(prereqReason ?? (!hasRagequit ? "No eligible note available for public Ragequit exit." : "Emergency public exit back to your original deposit address."))
                 }.padding(.top, 4)
             } else {
                 Text("View-only wallet cannot derive Privacy Pools keys or sign operations.").font(.caption).foregroundStyle(.secondary)
@@ -365,9 +374,13 @@ private struct PrivacyPoolsOperationSheet: View {
                 .tint(kind == .ragequitPublicExit ? .red : .accentColor)
                 .disabled(executing || (plan.requiresRagequitAck && !ragequitAck))
             } else {
+                if preparing {
+                    ProgressView().controlSize(.small)
+                    Text("Fetching quote over isolated Tor circuit…").font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Review quote") { Task { await runPrepare() } }
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(preparing)
+                Button(preparing ? "Quoting…" : "Review quote") { Task { await runPrepare() } }
                     .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                     .disabled(preparing || (kind != .ragequitPublicExit && amountText.trimmingCharacters(in: .whitespaces).isEmpty))
             }

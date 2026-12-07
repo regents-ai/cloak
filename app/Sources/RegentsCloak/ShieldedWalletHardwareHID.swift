@@ -70,6 +70,7 @@ struct ShieldedWalletHardwareSheet: View {
     @State private var signatureHex = ""
     @State private var disclosureAcknowledged = false
     @State private var isScanning = false
+    @State private var lastScannedAt: Date?
     @State private var isDeriving = false
     @State private var errorMessage: String?
 
@@ -91,7 +92,9 @@ struct ShieldedWalletHardwareSheet: View {
                 ShieldedWalletPill(words: "USB Only", color: .green)
                 ShieldedWalletPill(words: "Bluetooth Blocked", color: .red)
                 ShieldedWalletPill(words: ShieldedSecureEnclaveWrapper.isHardwareSecureEnclaveAvailable ? "Secure Enclave Wrap" : "Touch ID Keychain", color: .blue)
-                Button("Rescan USB") { Task { await refreshDevices() } }.controlSize(.small).disabled(isScanning)
+                if isScanning { ProgressView().controlSize(.mini) }
+                Button(isScanning ? "Scanning…" : "Rescan USB") { Task { await refreshDevices() } }.controlSize(.small).disabled(isScanning)
+                    .tip(lastScannedAt.map { "Last scanned \($0.formatted(date: .omitted, time: .standard)). Click to rescan USB HID." } ?? "Scan directly connected USB Ledger or Trezor hardware wallets.")
             }
         } content: {
             Form {
@@ -155,17 +158,29 @@ struct ShieldedWalletHardwareSheet: View {
             }
             Spacer()
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            let missingAddr = deviceAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let missingSig = signatureHex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let deriveDisabledReason: String? = isDeriving ? "Deriving wallet…"
+                : (!disclosureAcknowledged ? "Check the custody disclosure box above first."
+                    : (!policyDecision.isAllowed ? (policyDecision.blockReason ?? "Hardware firmware/app version below minimum safe version.")
+                        : (missingAddr ? "Enter your USB device's 0x Ethereum address."
+                            : (missingSig ? "Paste the 65-byte USB personal_sign signature." : nil))))
             Button("Verify & Derive 0zk Wallet", action: deriveAndSave).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                .disabled(isDeriving || !disclosureAcknowledged || !policyDecision.isAllowed || deviceAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || signatureHex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(deriveDisabledReason != nil)
+                .tip(deriveDisabledReason ?? "Verify the USB hardware signature and derive your local 0zk wallet.")
         }.task { await refreshDevices() }
     }
 
     private func refreshDevices() async {
-        isScanning = true; defer { isScanning = false }
+        isScanning = true; defer { isScanning = false; lastScannedAt = .now }
         let hostDevices = ShieldedMacUSBHardwareScanner.scanUSBDevices()
-        if let engineResp = try? await wallet.queryHardwareDevices(accountIndex: accountIndex) {
+        do {
+            let engineResp = try await wallet.queryHardwareDevices(accountIndex: accountIndex)
             policyResponse = engineResp; usbDevices = engineResp.devices + hostDevices
-        } else { usbDevices = hostDevices }
+        } catch {
+            usbDevices = hostDevices
+            errorMessage = "Engine device query failed: \(ShieldedWallet.message(for: error) ?? error.localizedDescription)"
+        }
     }
 
     private func deriveAndSave() {

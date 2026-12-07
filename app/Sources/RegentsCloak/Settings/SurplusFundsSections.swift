@@ -8,6 +8,7 @@ struct SurplusFundsSections: View {
     @State private var keyInput = ""; @State private var editingKey = false; @State private var savingKey = false
     @State private var keyError: String?; @State private var copiedAddress = false; @State private var copiedMismatch = false
     @State private var permit2CapMicroUSD: UInt64 = 25_000_000
+    @State private var confirmingRemoveKey = false; @State private var balanceUpdatedAt: Date?
 
     private static let turnCapPresets: [(label: String, microUSD: UInt64)] = [("$0.05 / turn", 50_000), ("$0.25 / turn", 250_000), ("$1.00 / turn", 1_000_000), ("$5.00 / turn", 5_000_000)]
     private static let permit2CapPresets: [(label: String, microUSD: UInt64)] = [("$10 allowance", 10_000_000), ("$25 allowance", 25_000_000), ("$100 allowance", 100_000_000)]
@@ -29,8 +30,9 @@ struct SurplusFundsSections: View {
                 LabeledContent("Model") { Text(surplus.effectiveChoice?.name ?? Surplus.defaultModelID).foregroundStyle(.secondary) }
                 if let count = surplus.models?.count, count > 0 { StatusPill("\(count) live", .ready) }
                 if running {
+                    if surplus.reading > 0 { ProgressView().controlSize(.mini) }
                     Button { Task { await surplus.refreshModels(force: true) } } label: { Label("Refresh", systemImage: "arrow.clockwise").labelStyle(.iconOnly) }
-                        .controlSize(.small).disabled(surplus.reading > 0)
+                        .controlSize(.small).disabled(surplus.reading > 0).tip("Refresh live Surplus model catalog and ZDR availability.")
                 }
             }
             Picker("Routing goal", selection: $settings.surplusRouteObjective) { ForEach(SurplusRouteObjective.allCases) { Text($0.name).tag($0) } }
@@ -112,7 +114,14 @@ struct SurplusFundsSections: View {
                     if let f = surplus.funds { Text(f.text).monospacedDigit() }
                     else if surplus.fundsFailed { StatusPill("Read failed", .attention) }
                     else { Text("—").foregroundStyle(.secondary) }
-                    if running { Button("Refresh") { Task { await surplus.refreshBalances() } }.controlSize(.small).disabled(surplus.reading > 0) }
+                    if running {
+                        if let balanceUpdatedAt, surplus.reading == 0 {
+                            Text(balanceUpdatedAt.formatted(date: .omitted, time: .standard)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                        if surplus.reading > 0 { ProgressView().controlSize(.mini) }
+                        Button("Refresh") { Task { await surplus.refreshBalances(); balanceUpdatedAt = .now } }
+                            .controlSize(.small).disabled(surplus.reading > 0).tip("Refresh Base USDC balance and Permit2 allowance.")
+                    }
                 }
             }
             Picker("Max spend per turn", selection: $settings.surplusMaxTurnMicroUSD) { ForEach(Self.turnCapPresets, id: \.microUSD) { Text($0.label).tag($0.microUSD) } }
@@ -135,11 +144,14 @@ struct SurplusFundsSections: View {
             else { Text("Optional one-time bounded Base USDC approval to Permit2 (`0x0000…8BA3`) so turns settle actual token cost instead of the quoted max. Requires ~$0.01 Base ETH for approval gas.").font(.caption).foregroundStyle(.secondary) }
             HStack(spacing: 8) {
                 Picker("Permit2 cap", selection: $permit2CapMicroUSD) { ForEach(Self.permit2CapPresets, id: \.microUSD) { Text($0.label).tag($0.microUSD) } }.labelsHidden().controlSize(.small)
+                let permit2DisabledTip: String? = !running ? "Start Cloak (or turn off Tor) first." : (surplus.paymentUncertain ? "Waiting for an earlier signed payment to settle." : (!surplus.hasPermit2Gas ? "Add ~$0.01 of ETH on Base to this address for one-time Permit2 approval gas." : nil))
                 Button(surplus.approvingPermit2 ? "Approving…" : (hasAllowance ? "Update Cap" : "Enable Exact-Usage")) { Task { await surplus.approvePermit2(capMicroUSD: permit2CapMicroUSD) } }
                     .controlSize(.small).disabled(!running || surplus.approvingPermit2 || surplus.paymentUncertain || !surplus.hasPermit2Gas)
+                    .tip(permit2DisabledTip ?? "Approve a bounded Base USDC allowance to Permit2 for exact-usage billing.")
                 if hasAllowance {
                     Button("Revoke", role: .destructive) { Task { await surplus.approvePermit2(capMicroUSD: 0) } }
                         .controlSize(.small).disabled(!running || surplus.approvingPermit2 || surplus.paymentUncertain || !surplus.hasPermit2Gas)
+                        .tip(permit2DisabledTip ?? "Set Permit2 allowance back to $0.")
                 }
             }
             if !surplus.hasPermit2Gas, surplus.baseEthBalanceWei != nil { Label("Add ~$0.01 of ETH on Base to this address to pay one-time Permit2 approval gas (gasless `exact` works now without ETH).", systemImage: "fuelpump").font(.caption2).foregroundStyle(.secondary) }
@@ -154,9 +166,13 @@ struct SurplusFundsSections: View {
                 HStack(spacing: 8) {
                     if let usd = surplus.keyAccount?.usd { Text(usd.formatted(.currency(code: "USD"))).monospacedDigit() } else { StatusPill("Saved", .ready) }
                     Button("Replace") { keyInput = ""; keyError = nil; editingKey = true }.controlSize(.small)
-                    Button("Remove", role: .destructive) { Task { await surplus.removeKey() } }.controlSize(.small)
+                    Button("Remove", role: .destructive) { confirmingRemoveKey = true }.controlSize(.small)
                 }
             }
+            .confirmationDialog("Remove Surplus API Key?", isPresented: $confirmingRemoveKey) {
+                Button("Remove", role: .destructive) { Task { await surplus.removeKey() } }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text("Surplus API key billing stops until you save a key again or switch to Base USDC wallet.") }
         } else {
             HStack(spacing: 8) {
                 SecureField("inf_…", text: $keyInput).textFieldStyle(.roundedBorder)

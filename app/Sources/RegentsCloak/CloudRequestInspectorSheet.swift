@@ -13,6 +13,7 @@ struct CloudRequestReviewSheet: View {
 
     @State private var showAliasMap = false
     @State private var showIncludedMessages = false
+    @State private var refreshedAt: Date?
 
     var body: some View {
         ActionSheetChrome(title: "Review request", subtitle: "Exact request Cloak will send to \(prepared.destination)", symbol: "eye.circle.fill", width: 560, height: 580) {
@@ -76,7 +77,11 @@ struct CloudRequestReviewSheet: View {
             }
         } footer: {
             Button("Cancel", role: .cancel, action: onCancel).keyboardShortcut(.cancelAction)
-            Button("Refresh", action: onRefresh)
+            Button("Refresh") { onRefresh(); refreshedAt = .now }
+                .tip("Re-run secret check, PII masking, and cost estimate against your current draft.")
+            if let refreshedAt {
+                Text("Checked \(refreshedAt.formatted(date: .omitted, time: .standard))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            }
             Spacer(minLength: 0)
             Button("Send to \(prepared.providerName)", action: onSend).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
         }.textSelection(.enabled)
@@ -90,6 +95,7 @@ struct SentCloudReceiptSheet: View {
 
     @State private var showAliasMap = false
     @State private var showIncludedMessages = false
+    @State private var refreshedAt: Date?
     @State private var exportedStatus: String?
     @State private var copiedMismatchReport = false
 
@@ -127,9 +133,9 @@ struct SentCloudReceiptSheet: View {
                                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             HStack(spacing: 8) {
                                 Button(copiedMismatchReport ? "Copied mismatch report" : "Copy mismatch report") {
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(sr.mismatchReportText(), forType: .string)
+                                    Clipboard.copy(sr.mismatchReportText())
                                     copiedMismatchReport = true
+                                    Task { try? await Task.sleep(for: .seconds(1.5)); copiedMismatchReport = false }
                                 }.controlSize(.small)
                                 Text("Omits prompt text, API keys, and wallet secrets.").font(.caption2).foregroundStyle(.secondary)
                             }.padding(.top, 2)
@@ -192,7 +198,7 @@ struct SentCloudReceiptSheet: View {
             do {
                 try CloudReceiptBundleExporter.saveOwnerOnly(bundle, to: url)
                 exportedStatus = "Saved. Fingerprint \(bundle.bundleSHA256.prefix(10))…"
-            } catch { exportedStatus = "Export failed" }
+            } catch { exportedStatus = "Export failed: \(error.localizedDescription)" }
         }
     }
 }

@@ -36,6 +36,8 @@ struct CodingAgentQuickstartSheet: View {
     @State private var wiredToolIDs: Set<String> = []
     @State private var scanningTools = true
     @State private var demoReport: SecretFirewallDemoReport?
+    @State private var demoRunCount = 0
+    @State private var runningDemo = false
 
     private var doorPort: UInt16 { settings.doorPort }
     private var doorBaseURL: String { "http://127.0.0.1:\(doorPort)" }
@@ -90,7 +92,7 @@ struct CodingAgentQuickstartSheet: View {
         .task { await scanInstalledCLIs() }
         .onChange(of: step) { _, newStep in
             if (newStep == .verifySecret || newStep == .inspectOutbound), demoReport == nil {
-                demoReport = SecretFirewallDemo.run()
+                runDemoCheck()
             }
         }
     }
@@ -159,15 +161,32 @@ struct CodingAgentQuickstartSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             stepHeading(2, "Verify Secret Interception", "Run Cloak's in-memory Firewall check with test Stripe and AWS keys, then optionally test your live localhost gateway.")
             SectionGroup(title: "In-App Firewall Check", symbol: "shield.lefthalf.filled") {
-                Button(demoReport == nil ? "Run Check" : "Run Again") { demoReport = SecretFirewallDemo.run() }.controlSize(.small)
+                HStack(spacing: 8) {
+                    if let report = demoReport, demoRunCount > 0 {
+                        Text("Run #\(demoRunCount) · \(report.ranAt.formatted(date: .omitted, time: .standard))")
+                            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    Button { runDemoCheck() } label: {
+                        HStack(spacing: 4) {
+                            if runningDemo { ProgressView().controlSize(.mini) }
+                            Text(runningDemo ? "Testing…" : (demoReport == nil ? "Run Check" : "Run Again"))
+                        }
+                    }
+                    .controlSize(.small).disabled(runningDemo)
+                    .tip("Tests your live Firewall Rules locally with synthetic Stripe & AWS keys (0 bytes sent).")
+                }
             } content: {
                 if let report = demoReport {
                     HStack(spacing: 8) {
-                        StatusPill(report.secretBlocked && report.bytesSentOnSecretAttempt == 0 ? "Blocked · 0 bytes sent" : "Check failed", report.secretBlocked && report.bytesSentOnSecretAttempt == 0 ? .ready : .blocked)
+                        StatusPill(report.secretBlocked && report.bytesSentOnSecretAttempt == 0 ? "Blocked · 0 bytes sent" : "Not blocked", report.secretBlocked && report.bytesSentOnSecretAttempt == 0 ? .ready : .blocked)
                         if let code = report.secretErrorCode { Text(code).font(.caption.monospaced()).foregroundStyle(.secondary) }
+                        if !report.policyBlockSecrets {
+                            Spacer()
+                            Button("Enable in Firewall Rules…") { dismiss(); AppDelegate.current?.showFirewallRules() }.controlSize(.mini)
+                        }
                     }
                     KeyValueRow("Detected", value: report.detectedSecretKinds.joined(separator: ", "))
-                    Text(report.secretBlockMessage).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(report.secretBlockMessage).font(.caption).foregroundStyle(report.secretBlocked ? Color.secondary : .orange).fixedSize(horizontal: false, vertical: true)
                 }
             }
             Divider()
@@ -217,6 +236,18 @@ struct CodingAgentQuickstartSheet: View {
             Text("STEP \(number)").font(.caption2.weight(.semibold)).foregroundStyle(Color.accentColor)
             Text(title).font(.title3.weight(.semibold))
             Text(subtitle).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func runDemoCheck() {
+        guard !runningDemo else { return }
+        runningDemo = true
+        let policy = settings.doorPrivacyPolicy
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(140))
+            demoReport = SecretFirewallDemo.run(input: nil, policy: policy)
+            demoRunCount += 1
+            runningDemo = false
         }
     }
 

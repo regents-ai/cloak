@@ -165,6 +165,25 @@ extension Chat {
                     wireMessages: wireMessages, inputPerMillionUSD: model?.input, outputPerMillionUSD: model?.output,
                     fundingKind: pays == .key ? .accountCredit : .walletPayment,
                     availableCapacityNote: capacity.0, isCapacityWarning: capacity.1)
+            } else if usesSurplus(for: conversation) {
+                let pays = settings.surplusPays
+                let modelID = surplusMode.effectiveChoice?.id
+                let model = modelID.flatMap { id in surplusMode.models?.first { $0.id == id } }
+                let capacity: (String?, Bool) = switch pays {
+                case .key:
+                    if let usd = surplusMode.keyAccount?.usd { ("\(usd.formatted(.currency(code: "USD"))) Surplus account balance", usd <= 0) }
+                    else if surplusMode.hasKey == false { ("No Surplus API key saved", true) }
+                    else { (nil, false) }
+                case .wallet:
+                    if let f = surplusMode.funds { ("\(f.text) Base USDC (cap \(Money.dollars(microUSD: surplusMode.effectiveTurnCapMicroUSD()))/turn)", f.units == 0) }
+                    else if surplusMode.presence == .absent { ("No Surplus Base USDC wallet created", true) }
+                    else { (nil, false) }
+                }
+                return CloudCostEstimate.estimate(
+                    wireMessages: wireMessages,
+                    inputPerMillionUSD: model?.inputPerMillion, outputPerMillionUSD: model?.outputPerMillion,
+                    fundingKind: pays == .key ? .accountCredit : .walletPayment,
+                    availableCapacityNote: capacity.0, isCapacityWarning: capacity.1)
             } else {
                 let model = wallet.look?.models.first { $0.id == wallet.model }
                 let capacity: (String?, Bool) = if let deposit = wallet.look?.deposit, deposit.gone != true {

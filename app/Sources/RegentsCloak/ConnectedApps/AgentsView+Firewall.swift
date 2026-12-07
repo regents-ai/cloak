@@ -46,10 +46,9 @@ extension AgentsView {
                 }
                 Text(firewall.summary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
-                    Button { firewallDemoReport = SecretFirewallDemo.run() } label: { Label("Test Firewall", systemImage: "shield.lefthalf.filled") }.controlSize(.small)
-                    if let report = firewallDemoReport {
-                        StatusPill(report.passed ? "Blocked \(report.detectedSecretKinds.joined(separator: " + ")) · 0 bytes sent" : "Firewall check failed", report.passed ? .ready : .blocked)
-                    }
+                    Button { showingFirewallTest = true } label: { Label("Test Firewall…", systemImage: "shield.lefthalf.filled") }
+                        .controlSize(.small)
+                        .tip("Open the interactive local Firewall tester using your active rules (0 bytes leave this Mac).")
                 }
                 if !customNotes.isEmpty {
                     Label(customNotes.joined(separator: " · "), systemImage: "slider.horizontal.3").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -162,6 +161,8 @@ extension AgentsView {
             }
 
             DisclosureGroup("Firewall Rules", isExpanded: $showCustomFirewallRules) { firewallRulesRows }
+                .id("firewall-rules")
+                .arrivalPulse(.firewallRules, cornerRadius: 8)
         } header: { Text("Firewall") } footer: {
             Text("The Firewall blocks secrets and masks private details before anything leaves this Mac. Your files and notes stay here.")
         }

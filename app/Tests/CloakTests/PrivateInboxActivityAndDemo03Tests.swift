@@ -233,6 +233,25 @@ struct PrivateInboxActivityAndDemo03Tests {
         #expect(report.restoredLocalReply.contains("/Users/alex/northstar-contracts/lease.md"))
         #expect(report.restoredLocalReply.contains("Northstar Holdings"))
         #expect(report.restoredPlaceholderCount >= 3)
+        #expect(report.durationMs >= 1)
+
+        // Live policy with blockSecrets=false must honestly report not-blocked instead of faking a pass.
+        let disabledPolicy = PrivacyShieldPolicy(blockSecrets: false, maskEntities: true, neuralPII: false, privateTerms: ["Acme Corp"])
+        let unblocked = SecretFirewallDemo.run(input: SecretFirewallDemo.SamplePreset.stripeAndAWS.text, policy: disabledPolicy)
+        #expect(unblocked.usedActivePolicy)
+        #expect(!unblocked.policyBlockSecrets)
+        #expect(!unblocked.secretBlocked)
+        #expect(!unblocked.detectedSecretKinds.isEmpty)
+        #expect(unblocked.secretBlockMessage.contains("OFF"))
+
+        // Custom PII-only payload without secrets is not falsely blocked, and masks custom private words.
+        let piiReport = SecretFirewallDemo.run(input: "Send report to bob@acme.example for Acme Corp.", policy: disabledPolicy)
+        #expect(!piiReport.secretBlocked)
+        #expect(piiReport.detectedSecretKinds.isEmpty)
+        #expect(piiReport.maskedEntityCount >= 2)
+        #expect(!piiReport.maskedOutboundPrompt.contains("bob@acme.example"))
+        #expect(!piiReport.maskedOutboundPrompt.contains("Acme Corp"))
+        #expect(piiReport.restoredLocalReply.contains("bob@acme.example"))
     }
 
     @Test("ActivityDashboardSummary aggregates Context API audits, active grants, and SpendSnapshot per-app rollups")

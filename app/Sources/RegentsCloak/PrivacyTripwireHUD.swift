@@ -81,12 +81,14 @@ final class PrivacyTripwireHUDController {
     @Observable
     final class State {
         var prompt: Door.TripwirePrompt?
+        var isPreview = false
         var remainingSeconds: Double = 8
         var totalSeconds: Double = 8
     }
 
     private struct PendingRequest {
         let prompt: Door.TripwirePrompt
+        let isPreview: Bool
         let continuation: CheckedContinuation<Door.TripwireDecision, Never>
     }
 
@@ -103,33 +105,34 @@ final class PrivacyTripwireHUDController {
         panel.installGlassContent(hosting) { [weak self] in self?.resolveActive(with: .block) }
     }
 
-    func decide(for prompt: Door.TripwirePrompt) async -> Door.TripwireDecision {
+    func decide(for prompt: Door.TripwirePrompt, isPreview: Bool = false) async -> Door.TripwireDecision {
         await withCheckedContinuation { continuation in
-            queue.append(PendingRequest(prompt: prompt, continuation: continuation))
+            queue.append(PendingRequest(prompt: prompt, isPreview: isPreview, continuation: continuation))
             if active == nil { presentNext() }
         }
     }
 
     func preview() {
+        guard active?.isPreview != true, !queue.contains(where: \.isPreview) else { return }
         Task { @MainActor in
             let sample = Door.TripwirePrompt(
                 appName: "Claude Code", destination: "Venice",
                 secretKinds: ["OpenAI API Key", "Env Secret"], canRerouteLocal: true, timeoutSeconds: 8)
-            _ = await decide(for: sample)
+            _ = await decide(for: sample, isPreview: true)
         }
     }
 
     private func presentNext() {
         countdownTask?.cancel(); countdownTask = nil
         guard !queue.isEmpty else {
-            active = nil; state.prompt = nil
+            active = nil; state.prompt = nil; state.isPreview = false
             panel.fadeOutIfVisible { [weak self] in self?.active == nil }
             return
         }
         let next = queue.removeFirst()
         active = next
         let total = max(next.prompt.timeoutSeconds, 2)
-        state.prompt = next.prompt; state.totalSeconds = total; state.remainingSeconds = total
+        state.prompt = next.prompt; state.isPreview = next.isPreview; state.totalSeconds = total; state.remainingSeconds = total
         panel.presentTopRight(hosting: hosting, width: 376, minHeight: 148, maxHeight: 300, fitHeight: 320)
 
         let promptID = next.prompt.id
@@ -168,7 +171,10 @@ private struct TripwireHUDView: View {
                     Image(systemName: "shield.lefthalf.filled.badge.checkmark")
                         .font(.system(size: shieldSize, weight: .semibold)).foregroundStyle(.orange).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Secret Detected — \(prompt.appName)").font(.callout.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                        HStack(spacing: 6) {
+                            Text("Secret Detected — \(prompt.appName)").font(.callout.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                            if state.isPreview { StatusPill("PREVIEW", .attention) }
+                        }
                         Text("Outbound to \(prompt.destination) paused by the Firewall").font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
                     }
                     Spacer(minLength: 6)
@@ -223,5 +229,74 @@ private struct HUDActionPill: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain).onHover { hovering = $0 }
+    }
+}
+
+/// Compact transient Liquid Glass confirmation pill for in-place Command Wheel
+/// actions (posture switches, pause apps, clipboard scrub, blocked cloud notice).
+@MainActor
+final class CommandActionHUD {
+    static let shared = CommandActionHUD()
+
+    @MainActor @Observable
+    final class State {
+        var symbol = "checkmark.circle.fill"
+        var tint: Color = .green
+        var title = ""
+        var detail = ""
+        var visible = false
+    }
+
+    private let state = State()
+    private let panel = FloatingGlassHUDPanel(width: 344, height: 64)
+    private let hosting: NSHostingController<CommandActionHUDView>
+    private var dismissTask: Task<Void, Never>?
+
+    private init() {
+        hosting = NSHostingController(rootView: CommandActionHUDView(state: state, dismiss: {}))
+        hosting.rootView = CommandActionHUDView(state: state) { [weak self] in self?.hide() }
+        panel.installGlassContent(hosting, cornerRadius: 14) { [weak self] in self?.hide() }
+    }
+
+    func show(symbol: String, tint: Color, title: String, detail: String, duration: Duration = .seconds(2.1)) {
+        dismissTask?.cancel()
+        state.symbol = symbol; state.tint = tint; state.title = title; state.detail = detail; state.visible = true
+        panel.presentTopRight(hosting: hosting, width: 344, minHeight: 54, maxHeight: 92, fitHeight: 96, fadeIn: 0.14)
+        AccessibilityNotification.Announcement("\(title). \(detail)").post()
+        dismissTask = Task { [weak self] in
+            try? await Task.sleep(for: duration)
+            guard !Task.isCancelled else { return }
+            self?.hide()
+        }
+    }
+
+    func hide() {
+        dismissTask?.cancel(); dismissTask = nil
+        state.visible = false
+        panel.fadeOutIfVisible { [weak self] in self?.state.visible == false }
+    }
+}
+
+private struct CommandActionHUDView: View {
+    let state: CommandActionHUD.State
+    let dismiss: () -> Void
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: state.symbol)
+                .font(.system(size: 16, weight: .semibold)).foregroundStyle(state.tint).frame(width: 22).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(state.title).font(.callout.weight(.semibold)).lineLimit(1)
+                if !state.detail.isEmpty {
+                    Text(state.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10).frame(width: 344, alignment: .leading)
+        .background(reduceTransparency ? Color(nsColor: .windowBackgroundColor) : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .contentShape(Rectangle()).onTapGesture(perform: dismiss)
     }
 }

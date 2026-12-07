@@ -10,6 +10,7 @@ struct WalletsPane: View {
     let openCloudProvider: (SettingsView.CloudProviderTab) -> Void
     @State private var showingTerms = false; @State private var showingRecovery = false; @State private var showingCrossRailBridge = false
     @State private var showInspectBridgeAndBackup = false
+    @State private var refreshingAll = false; @State private var lastRefreshedAt: Date?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var providerSymbolWidth: CGFloat = 18
 
@@ -86,6 +87,7 @@ struct WalletsPane: View {
                                 HStack(spacing: 8) { Text("Wallets").font(.headline); StatusPill("Off", .off) }
                                 Text("\(settings.securityProfile.title) turns off wallets and cloud keys. Choose \(SecurityProfile.anonCloud.title) or \(SecurityProfile.privateCloud.title) to use them.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                                 Button("Open Connections…", action: showGeneral).buttonStyle(.borderedProminent).controlSize(.small)
+                                    .arrivalPulse(.cloudAndFundsOverview, cornerRadius: 7)
                             }
                         }.padding(.vertical, 4)
                     }
@@ -98,7 +100,10 @@ struct WalletsPane: View {
                     UnifiedBalanceCard(
                         summary: unified,
                         primaryActionTitle: (running || tokenReady) ? "Refresh All" : nil,
-                        primaryAction: (running || tokenReady) ? { refreshAll() } : nil)
+                        primaryActionBusy: refreshingAll,
+                        lastRefreshedAt: lastRefreshedAt,
+                        arrivalTarget: .cloudAndFundsOverview,
+                        primaryAction: (running || tokenReady) ? { Task { await refreshAll() } } : nil)
                     if settings.securityProfile.allowsTokenInference && settings.venicePays == .key && veniceMode.hasKey == true {
                         VeniceAccountCreditSection(venice: veniceMode, running: tokenReady, compact: true) { openCloudProvider(.venice) }
                     }
@@ -168,7 +173,7 @@ struct WalletsPane: View {
         .sheet(isPresented: $showingRecovery) { WalletRecoverySheet(wallet: wallet, veniceMode: veniceMode, surplusMode: surplusMode, arcMode: arcMode) }
         .sheet(isPresented: $showingCrossRailBridge) {
             CrossRailBridgeSheet(supervisor: supervisor, settings: settings, wallet: wallet, veniceMode: veniceMode, arcMode: arcMode, payer: payer,
-                openZkAPITab: { showingCrossRailBridge = false; showFunds() }, onClose: { showingCrossRailBridge = false })
+                openZkAPITab: { showingCrossRailBridge = false; openCloudProvider(.zkapi) }, onClose: { showingCrossRailBridge = false })
         }
         .task(id: "\(settings.walletTermsAccepted)-\(settings.securityProfile.rawValue)-\(running)-\(tokenReady)") { await refreshOnActive(running: running, tokenReady: tokenReady) }
         .onReturn { Task { await refreshOnActive(running: running, tokenReady: tokenReady) } }
@@ -177,7 +182,7 @@ struct WalletsPane: View {
     private func refreshOnActive(running: Bool, tokenReady: Bool) async {
         guard settings.securityProfile.allowsAnyCloud, settings.walletTermsAccepted else { return }
         if settings.securityProfile.allowsTokenInference { await wallet.ensureLoaded() }
-        if running || tokenReady { refreshAll() }
+        if running || tokenReady { await refreshAll() }
     }
 
     private func walletOverviewRow(provider: SettingsView.CloudProviderTab, rail: String, status: OverviewStatus) -> some View {
@@ -197,12 +202,20 @@ struct WalletsPane: View {
         }
     }
 
-    private func refreshAll() {
-        guard settings.securityProfile.allowsAnyCloud, settings.walletTermsAccepted else { return }
+    private func refreshAll() async {
+        guard settings.securityProfile.allowsAnyCloud, settings.walletTermsAccepted, !refreshingAll else { return }
+        refreshingAll = true; defer { refreshingAll = false }
         if supervisor.phase == .running && settings.securityProfile.allowsZkAPI { payer.follow() }
         if settings.securityProfile.allowsTokenInference, !settings.tokenTor || supervisor.phase == .running {
-            Task { await veniceMode.refresh() }; Task { await surplusMode.refresh() }; Task { await wallet.refresh() }
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { await veniceMode.refresh() }
+                group.addTask { await surplusMode.refresh() }
+                group.addTask { await wallet.refresh() }
+                if settings.securityProfile == .privateCloud { group.addTask { await arcMode.refresh() } }
+            }
+        } else if settings.securityProfile == .privateCloud {
+            await arcMode.refresh()
         }
-        if settings.securityProfile == .privateCloud { Task { await arcMode.refresh() } }
+        lastRefreshedAt = .now
     }
 }

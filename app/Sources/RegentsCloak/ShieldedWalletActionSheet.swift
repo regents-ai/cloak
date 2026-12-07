@@ -56,6 +56,8 @@ struct ShieldedWalletActionSheet: View {
                     HStack {
                         TextField("Amount", text: $amount, prompt: Text("0"))
                         Button("Max") { if let s = selected { amount = ShieldedAmount(units: s.balance, decimals: s.decimals, symbol: s.symbol).entry } }
+                            .disabled(selected == nil)
+                            .tip(selected == nil ? "Sync wallet first to load token balance." : "Fill your full available balance.")
                     }
                     problemText(.amount)
                     if kind != .deposit {

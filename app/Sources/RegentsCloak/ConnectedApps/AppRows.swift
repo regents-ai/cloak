@@ -234,6 +234,7 @@ struct AppPolicySheet: View {
                     onClose()
                 }
                 .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(!limitsValid)
+                .tip(!limitsValid ? "Enter valid USD dollar amounts (e.g. 5.00) or leave blank for global limits." : "Save per-app route and spending policy.")
             }
             .padding(.horizontal, 18).padding(.vertical, 12)
         }

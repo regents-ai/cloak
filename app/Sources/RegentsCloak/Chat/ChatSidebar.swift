@@ -4,7 +4,7 @@ import SwiftUI
 
 struct Sidebar: View {
     @Bindable var chat: Chat
-    @State private var deleting: Conversation?; @State private var hoveringNewChat = false
+    @State private var deleting: Conversation?; @State private var deletingUnreadable: UUID?; @State private var hoveringNewChat = false
     @State private var query = ""; @FocusState private var searching: Bool
 
     var body: some View {
@@ -35,16 +35,16 @@ struct Sidebar: View {
             ProjectSwitcherRow(chat: chat).padding(.horizontal, 10).padding(.bottom, 6)
 
             List(selection: $chat.selection) {
-                if !pinned.isEmpty { Section("Pinned") { ForEach(pinned) { SidebarConversationRow(chat: chat, conversation: $0, pinned: true) } } }
+                if !pinned.isEmpty { Section("Pinned") { ForEach(pinned) { SidebarConversationRow(chat: chat, conversation: $0, pinned: true, requestDelete: { deleting = $0 }) } } }
                 Section {
-                    ForEach(rest) { SidebarConversationRow(chat: chat, conversation: $0, pinned: false) }
+                    ForEach(rest) { SidebarConversationRow(chat: chat, conversation: $0, pinned: false, requestDelete: { deleting = $0 }) }
                     if words.isEmpty {
                         ForEach(chat.unreadable, id: \.self) { id in
                             HStack {
                                 Image(systemName: "lock").imageScale(.small).foregroundStyle(.secondary).accessibilityHidden(true)
                                 StatusPill("Can't open", .blocked); Spacer(minLength: 0)
                             }.sidebarHover(selected: chat.selection == id).tag(id).contextMenu {
-                                Button("Delete", role: .destructive) { chat.deleteUnreadable(id) }.keyboardShortcut(.delete, modifiers: [.command, .shift])
+                                Button("Delete…", role: .destructive) { deletingUnreadable = id }.keyboardShortcut(.delete, modifiers: [.command, .shift])
                             }
                         }
                     }
@@ -60,6 +60,9 @@ struct Sidebar: View {
         .confirmationDialog("Delete chat", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { conv in
             Button("Delete", role: .destructive) { chat.delete(conv.id) }
         } message: { _ in Text("It's removed from this Mac and can't be brought back.") }
+        .confirmationDialog("Delete unreadable chat?", isPresented: Binding(get: { deletingUnreadable != nil }, set: { if !$0 { deletingUnreadable = nil } }), presenting: deletingUnreadable) { id in
+            Button("Delete", role: .destructive) { chat.deleteUnreadable(id) }
+        } message: { _ in Text("The unreadable file is removed from this Mac and can't be brought back.") }
     }
 
     private static func holds(_ c: Conversation, _ words: String) -> Bool {
@@ -70,7 +73,7 @@ struct Sidebar: View {
 }
 
 private struct SidebarConversationRow: View {
-    let chat: Chat; let conversation: Conversation; let pinned: Bool
+    let chat: Chat; let conversation: Conversation; let pinned: Bool; let requestDelete: (Conversation) -> Void
     @State private var hovering = false
 
     var body: some View {
@@ -110,7 +113,7 @@ private struct SidebarConversationRow: View {
                 else { Button("Export Trace") { chat.nearMode.traces.export(conversation) } }
                 Divider()
             }
-            Button("Delete", role: .destructive) { chat.delete(conversation.id) }.keyboardShortcut(.delete, modifiers: [.command, .shift]).disabled(isEmpty)
+            Button("Delete…", role: .destructive) { requestDelete(conversation) }.keyboardShortcut(.delete, modifiers: [.command, .shift]).disabled(isEmpty)
         }
     }
 }

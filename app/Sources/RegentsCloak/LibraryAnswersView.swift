@@ -79,6 +79,7 @@ struct LibraryAnswersView: View {
             Text("Drop a folder of contracts, notes, or PDFs here, or choose Add Folder. Documents stay on this Mac and hidden files such as .env are never indexed.")
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 440)
             Button("Add Folder…") { pickingFolder = true }.buttonStyle(.borderedProminent)
+                .arrivalPulse(.libraryAddOrSearch, cornerRadius: 8)
         }
         .padding(28).frame(maxWidth: .infinity, minHeight: 240)
         .background(dropTargeted ? Color.accentColor.opacity(0.08) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
@@ -162,8 +163,11 @@ struct LibraryAnswersView: View {
             .padding(.horizontal, 8).padding(.vertical, 6)
             .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
+            .arrivalPulse(.libraryAddOrSearch, cornerRadius: 8)
             Button("Find Passages", action: search).disabled(!canSearch)
+                .tip(trimmedQuery.isEmpty ? "Enter a search phrase first." : "Search indexed passages in approved folders.")
             Button("Ask Local Model", action: ask).buttonStyle(.borderedProminent).disabled(!canAsk)
+                .tip(trimmedQuery.isEmpty ? "Enter a question first." : (!canAsk ? "Download or enable a built-in Local model (or Apple Intelligence) to answer with citations." : "Answer using citations from your approved folders on this Mac."))
             if searching || asking { Button("Stop", action: cancelWork).keyboardShortcut(.cancelAction) }
         }
     }

@@ -232,7 +232,9 @@ final class QuickPrompt {
 
     private func applyQuickAction(_ prefix: String) {
         if state.attachedClipboard == nil && state.clipboardAvailable { toggleClipboardAttachment() }
-        state.draft = prefix; submit(openInChat: false)
+        let existing = state.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        state.draft = existing.isEmpty ? prefix : "\(prefix)\n\n\(existing)"
+        submit(openInChat: false)
     }
 
     private func composedPrompt() -> String {
@@ -323,6 +325,7 @@ final class QuickPrompt {
     private func copyAnswerAndDismiss() {
         let text = state.answerText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }; Clipboard.copy(text); dismiss()
+        CommandActionHUD.shared.show(symbol: "checkmark.circle.fill", tint: .green, title: "Copied Answer", detail: "Answer placed on your clipboard.", duration: .seconds(1.5))
     }
     private func measuredSize() -> NSSize {
         let fitting = hosting.sizeThatFits(in: CGSize(width: 640, height: 480))
@@ -434,6 +437,7 @@ private struct QuickBarView: View {
                         .buttonStyle(.plain).disabled(!hasInput).tip("Answer inline (Return) · Open in Chat (⇧Return)")
                 }
             }.padding(.horizontal, 16).padding(.top, 14)
+                .arrivalPulse(.quickBarInput, cornerRadius: 12)
 
             HStack(spacing: 6) {
                 QuickBarChip(title: state.attachedClipboard.map { "\(state.attachedLabel) (\($0.count) chars)" } ?? "Attach Clipboard", symbol: state.attachedClipboard != nil ? "doc.on.clipboard.fill" : "doc.on.clipboard", tint: state.attachedClipboard != nil ? (state.clipboardSecretKinds.isEmpty ? .accentColor : .orange) : .secondary, active: state.attachedClipboard != nil, action: onToggleClipboard)
@@ -453,7 +457,9 @@ private struct QuickBarView: View {
                     }.padding(2).background(Color.primary.opacity(0.06), in: Capsule()).overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 1))
                         .tip("Switch between Local and Private Cloud.")
                 }
-                Button("Open in Chat", action: onSubmitChat).buttonStyle(.plain).font(.caption.weight(.medium)).foregroundStyle(.secondary).tip("Open in Chat (⇧Return)")
+                Button("Open in Chat", action: onSubmitChat).buttonStyle(.plain).font(.caption.weight(.medium))
+                    .foregroundStyle(hasInput ? .secondary : .tertiary).disabled(!hasInput)
+                    .tip(hasInput ? "Open this prompt in full Chat (⇧Return)" : "Type a prompt or attach clipboard first (⇧Return)")
             }.padding(.horizontal, 16)
 
             if state.route == .local && !state.capabilities.hasLocalModel {
@@ -493,7 +499,8 @@ private struct QuickBarView: View {
                             Text(state.answerFooter ?? "On this Mac").font(.caption2).foregroundStyle(.secondary)
                             Spacer()
                             Button(action: onSaveAnswerToInbox) { Label("Save to Inbox", systemImage: "tray.and.arrow.down").font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.horizontal, 9).padding(.vertical, 4).background(Color.primary.opacity(0.07), in: Capsule()) }.buttonStyle(.plain)
-                            Button(action: onCopyAnswer) { Label("Copy Answer", systemImage: "doc.on.doc").font(.caption.weight(.semibold)).foregroundStyle(.white).padding(.horizontal, 10).padding(.vertical, 4).background(Color.accentColor, in: Capsule()) }.buttonStyle(.plain)
+                            Button(action: onCopyAnswer) { Label("Copy & Close", systemImage: "doc.on.doc").font(.caption.weight(.semibold)).foregroundStyle(.white).padding(.horizontal, 10).padding(.vertical, 4).background(Color.accentColor, in: Capsule()) }
+                                .buttonStyle(.plain).tip("Copies this answer to your clipboard and closes Quick Bar.")
                         }
                     }
                 }.padding(.horizontal, 16)

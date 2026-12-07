@@ -99,7 +99,11 @@ private struct WalletScreens: View {
                 NetworkSection(wallet: wallet)
                 Section {
                     ShieldedWalletProblemText(message: message)
-                    HStack { Button("Try again") { wallet.reopen() }; Spacer(); ForgetButton(wallet: wallet) }
+                    HStack {
+                        Button("Try again") { wallet.reopen() }
+                            .tip("Re-attempt opening your local encrypted vault and Tor circuit.")
+                        Spacer(); ForgetButton(wallet: wallet)
+                    }
                     ProblemText(wallet: wallet, place: .forget)
                 }
             }.formStyle(.grouped)
@@ -147,7 +151,7 @@ private struct WalletForm: View {
     @Bindable var wallet: ShieldedWallet; let opened: ShieldedWalletOpened; var termsAcceptedAt: Date? = nil
     @State private var selectedTab: WalletTab = .overview; @State private var sheetLaunch: SheetLaunch?; @State private var phrase: String?
     @State private var showingNodes = false; @State private var showingAudit = false; @State private var showingEphemeralVaults = false; @State private var showingTerms = false
-    @State private var advisoryExpanded = false
+    @State private var advisoryExpanded = false; @State private var loadingPhrase = false; @State private var ephemeralVaultsError: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -190,10 +194,17 @@ private struct WalletForm: View {
                         Divider()
                         HStack(spacing: 10) {
                             let n = wallet.ephemeralVaults.count
-                            Text(n == 0 ? "Ephemeral vaults" : "\(n) ephemeral \(n == 1 ? "vault" : "vaults")").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                            if let err = ephemeralVaultsError {
+                                Label(err, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).lineLimit(1)
+                            } else {
+                                Text(n == 0 ? "Ephemeral vaults" : "\(n) ephemeral \(n == 1 ? "vault" : "vaults")").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                            }
                             Spacer(); Button("Manage…") { showingEphemeralVaults = true }.controlSize(.small)
                         }.padding(.horizontal, 20).padding(.vertical, 10).background(.bar)
-                    }.task { _ = try? await wallet.loadEphemeralVaults() }
+                    }.task {
+                        do { _ = try await wallet.loadEphemeralVaults(); ephemeralVaultsError = nil }
+                        catch { ephemeralVaultsError = "Couldn't read ephemeral vaults: \(error.localizedDescription)" }
+                    }
                 } else { viewOnlyUnavailableForm(feature: "Private AI funding") }
             }
         }
@@ -258,7 +269,16 @@ private struct WalletForm: View {
             }
             Section {
                 if termsAcceptedAt != nil { Button("Anon Funds Beta Terms…") { showingTerms = true } }
-                if opened.canSend { Button("Recovery phrase") { Task { phrase = await wallet.recoveryPhrase() } }; ProblemText(wallet: wallet, place: .recoveryPhrase) }
+                if opened.canSend {
+                    HStack(spacing: 8) {
+                        Button(loadingPhrase ? "Waiting for Touch ID…" : "Recovery phrase") {
+                            loadingPhrase = true
+                            Task { phrase = await wallet.recoveryPhrase(); loadingPhrase = false }
+                        }.disabled(loadingPhrase)
+                        if loadingPhrase { ProgressView().controlSize(.small) }
+                    }
+                    ProblemText(wallet: wallet, place: .recoveryPhrase)
+                }
                 ForgetButton(wallet: wallet); ProblemText(wallet: wallet, place: .forget)
             }
         }.formStyle(.grouped)

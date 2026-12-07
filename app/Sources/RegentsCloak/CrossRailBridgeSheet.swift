@@ -63,6 +63,7 @@ struct CrossRailBridgeSheet: View {
                                     Button("Reset Journal & Resume") {
                                         _ = journal.acknowledgeAndResetCorruptJournal()
                                         let loaded = journal.loadChecked(); records = loaded.records; journalCorruption = loaded.corruption
+                                        if loaded.corruption != nil { errorMessage = "Couldn't reset the corrupt bridge journal on disk." }
                                     }.controlSize(.small).buttonStyle(.borderedProminent)
                                 }
                             }
@@ -129,10 +130,19 @@ struct CrossRailBridgeSheet: View {
             } else if needsTorRunning {
                 Label("Start Cloak (Tor) from the menu bar to quote or bridge over Tor.", systemImage: "network.badge.shield.half.filled").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
+            let quoteDisabledTip: String? = quoting ? "Fetching quote…"
+                : (executing ? "Bridge transfer in progress."
+                    : (journalCorruption != nil ? "Reset the quarantined bridge journal above first."
+                        : (zkAPIClearnetBlocked ? "Enable Tor to bridge with Anon Inference."
+                            : (needsTorRunning ? "Start Cloak (Tor) first."
+                                : (originAddress == nil ? "Create your \(origin.shortLabel) wallet first."
+                                    : (!ArcClient.isValidEVMAddress(effectiveRecipient) ? "Enter a valid 0x destination address or create the destination wallet."
+                                        : (origin.parseAtomicAmount(amountText) == nil ? "Enter a valid amount greater than 0." : nil)))))))
             HStack {
                 if quoting { ProgressView().controlSize(.small); Text("Fetching live Relay.link quote…").font(.callout).foregroundStyle(.secondary) }
                 Spacer()
                 Button(quoting ? "Quoting…" : "Get Live Quote") { Task { await fetchQuote() } }.buttonStyle(.borderedProminent).disabled(!canQuote)
+                    .tip(quoteDisabledTip ?? "Fetch a live Relay.link bridge quote.")
             }
         }
     }

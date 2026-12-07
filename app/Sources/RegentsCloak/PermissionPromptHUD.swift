@@ -14,6 +14,7 @@ final class PermissionPromptHUDController {
     @Observable
     final class State {
         var prompt: PermissionRequestPrompt?
+        var isPreview = false
         var selectedCategories: Set<AIProfileCategory> = Set(AIProfileCategory.allCases)
         var selectedInferenceBudgetMicroUSD: UInt64? = nil
         var remainingSeconds: Double = 25
@@ -22,6 +23,7 @@ final class PermissionPromptHUDController {
 
     private struct PendingRequest {
         let prompt: PermissionRequestPrompt
+        let isPreview: Bool
         let continuation: CheckedContinuation<PermissionDecision, Never>
     }
 
@@ -38,14 +40,15 @@ final class PermissionPromptHUDController {
         panel.installGlassContent(hosting) { [weak self] in self?.resolveActive(with: .deny) }
     }
 
-    func decide(for prompt: PermissionRequestPrompt) async -> PermissionDecision {
+    func decide(for prompt: PermissionRequestPrompt, isPreview: Bool = false) async -> PermissionDecision {
         await withCheckedContinuation { continuation in
-            queue.append(PendingRequest(prompt: prompt, continuation: continuation))
+            queue.append(PendingRequest(prompt: prompt, isPreview: isPreview, continuation: continuation))
             if active == nil { presentNext() }
         }
     }
 
     func preview() {
+        guard active?.isPreview != true, !queue.contains(where: \.isPreview) else { return }
         Task { @MainActor in
             let sample = PermissionRequestPrompt(
                 appID: UUID(), appName: "Claude Code", purpose: "Prepare a weekly project report.",
@@ -54,21 +57,21 @@ final class PermissionPromptHUDController {
                 requestedCategories: [.howIWork, .myProjects, .myInstructions],
                 folderNames: ["Regents Docs"], outputDestinationLabel: "Reports",
                 requestedInferenceBudgetMicroUSD: 500_000, timeoutSeconds: 20)
-            _ = await decide(for: sample)
+            _ = await decide(for: sample, isPreview: true)
         }
     }
 
     private func presentNext() {
         countdownTask?.cancel(); countdownTask = nil
         guard !queue.isEmpty else {
-            active = nil; state.prompt = nil
+            active = nil; state.prompt = nil; state.isPreview = false
             panel.fadeOutIfVisible { [weak self] in self?.active == nil }
             return
         }
         let next = queue.removeFirst()
         active = next
         let total = max(next.prompt.timeoutSeconds, 5)
-        state.prompt = next.prompt
+        state.prompt = next.prompt; state.isPreview = next.isPreview
         state.selectedCategories = next.prompt.requestedCategories.isEmpty ? Set(AIProfileCategory.allCases) : next.prompt.requestedCategories
         state.selectedInferenceBudgetMicroUSD = next.prompt.requestedInferenceBudgetMicroUSD
         state.totalSeconds = total; state.remainingSeconds = total
@@ -108,7 +111,10 @@ private struct PermissionPromptHUDView: View {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "hand.raised.app.fill").font(.title3).foregroundStyle(.tint).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("\(prompt.appName) is requesting access").font(.callout.weight(.semibold)).lineLimit(2)
+                        HStack(spacing: 6) {
+                            Text("\(prompt.appName) is requesting access").font(.callout.weight(.semibold)).lineLimit(2)
+                            if state.isPreview { StatusPill("PREVIEW", .attention) }
+                        }
                         Text("Purpose: \(prompt.purpose)").font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
                     Spacer(minLength: 6)
