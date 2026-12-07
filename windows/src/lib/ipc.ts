@@ -63,6 +63,9 @@ import type {
   OfflineDatasetDto,
   OfflineProgressDto,
   OfflineVoiceStatusDto,
+  PendingDeviceLinkDto,
+  RegentsAccountPollResultDto,
+  RegentsAccountStatusDto,
   Phase3RuntimeStatusDto,
   PinnedAppCloud,
   CloudSpendExportResultDto,
@@ -746,6 +749,11 @@ class BrowserMockBackend {
   // Saved chats live in this page's memory only.
   private chatSaving = false;
   private savedChats = new Map<string, SavedChat>();
+  private regentsConnected: RegentsAccountStatusDto["account"] = null;
+  private regentsDeviceId: string | null = null;
+  private regentsSessionExpiresAt: number | null = null;
+  private regentsPending: PendingDeviceLinkDto | null = null;
+  private regentsPollCount = 0;
   private voiceNotes: VoiceNoteDto[] = [
     {
       id: "5b0f3c1e-6a3d-4c52-9a51-1f7d0c2e8a41",
@@ -4104,6 +4112,118 @@ class BrowserMockBackend {
   deleteVoiceNote(id: string): void {
     this.voiceNotes = this.voiceNotes.filter((n) => n.id !== id);
   }
+
+  getRegentsAccountState(): RegentsAccountStatusDto {
+    const allowed = this.state.securityProfile === "privateCloud";
+    if (!allowed) {
+      this.regentsPending = null;
+    }
+    const notice = allowed
+      ? null
+      : this.regentsConnected
+        ? "Regents Account paused under this Security Profile (zero background requests)."
+        : this.state.securityProfile === "localOnly"
+          ? "Local PC only blocks Regents Account (Privy). Switch Allowed connections to Cloud allowed to link your account."
+          : "zkAPI only blocks Regents Account (Privy). Switch Allowed connections to Cloud allowed to link your account.";
+    return {
+      connected: this.regentsConnected !== null,
+      suspendedByProfile: this.regentsConnected !== null && !allowed,
+      allowedInCurrentProfile: allowed,
+      profileNotice: notice,
+      deviceId: this.regentsDeviceId,
+      account: this.regentsConnected ? structuredClone(this.regentsConnected) : null,
+      sessionExpiresAtUnix: this.regentsSessionExpiresAt,
+    };
+  }
+
+  startRegentsDeviceLink(): PendingDeviceLinkDto {
+    if (this.state.securityProfile !== "privateCloud") {
+      throw new Error("Switch Allowed connections to Cloud allowed to connect a Regents Account.");
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    const shortCode = `RGT-${String(Math.floor(1000 + Math.random() * 9000))}`;
+    const linkId = `lnk_demo_${Date.now().toString(36)}`;
+    this.regentsPollCount = 0;
+    this.regentsPending = {
+      linkId,
+      shortCode,
+      qrUrl: `https://regents.sh/link?id=${linkId}&c=${shortCode}`,
+      pollIntervalSeconds: 2,
+      expiresAtUnix: nowSec + 300,
+      requestedScopes: ["identity:read", "devices:pair", "wallets:read"],
+    };
+    return structuredClone(this.regentsPending);
+  }
+
+  pollRegentsDeviceLink(): RegentsAccountPollResultDto {
+    if (this.state.securityProfile !== "privateCloud") {
+      this.regentsPending = null;
+      throw new Error("Switch Allowed connections to Cloud allowed to connect a Regents Account.");
+    }
+    if (!this.regentsPending) {
+      throw new Error("No active Regents device link challenge. Start a new QR code.");
+    }
+    this.regentsPollCount += 1;
+    if (this.regentsPollCount < 2) {
+      return {
+        poll: { state: "pending", expiresAtUnix: this.regentsPending.expiresAtUnix },
+        status: this.getRegentsAccountState(),
+      };
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    this.regentsDeviceId = "dev_desktop_preview_01";
+    this.regentsSessionExpiresAt = nowSec + 30 * 86_400;
+    this.regentsConnected = {
+      privyUserId: "did:privy:preview001",
+      handle: "builder.regents",
+      displayName: "Regents Builder",
+      linkedWallets: [
+        {
+          chainType: "ethereum",
+          address: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F",
+          walletClientType: "privy",
+          readOnly: true,
+        },
+      ],
+      linkedDevices: [
+        {
+          deviceId: "dev_ios_preview_01",
+          platform: "ios",
+          label: "Regents iOS",
+          boxPubKeyB64Url: "preview_x25519_key",
+          lastSeenAtUnix: nowSec - 90,
+        },
+      ],
+    };
+    this.regentsPending = null;
+    return {
+      poll: {
+        state: "approved",
+        deviceId: this.regentsDeviceId,
+        account: structuredClone(this.regentsConnected),
+      },
+      status: this.getRegentsAccountState(),
+    };
+  }
+
+  cancelRegentsDeviceLink(): void {
+    this.regentsPending = null;
+  }
+
+  refreshRegentsAccount(): RegentsAccountStatusDto {
+    if (this.state.securityProfile !== "privateCloud") {
+      throw new Error("Regents Account is paused under this Security Profile.");
+    }
+    return this.getRegentsAccountState();
+  }
+
+  disconnectRegentsAccount(): RegentsAccountStatusDto {
+    this.regentsPending = null;
+    this.regentsConnected = null;
+    this.regentsDeviceId = null;
+    this.regentsSessionExpiresAt = null;
+    return this.getRegentsAccountState();
+  }
 }
 
 const mock = new BrowserMockBackend();
@@ -5357,4 +5477,40 @@ export const cloakIpc = {
 
   clearCctpBurn: (burnTxHash: string): Promise<void> =>
     isTauriRuntime() ? invoke("clear_cctp_burn", { burnTxHash }) : Promise.resolve(mock.clearCctpBurn(burnTxHash)),
+
+  // Optional Regents Account (Privy QR / Browser PKCE Device Link — shared Windows + Linux)
+  getRegentsAccountState: (): Promise<RegentsAccountStatusDto> =>
+    isTauriRuntime()
+      ? invoke("get_regents_account_state")
+      : Promise.resolve(mock.getRegentsAccountState()),
+
+  startRegentsDeviceLink: (): Promise<PendingDeviceLinkDto> =>
+    isTauriRuntime()
+      ? invoke("start_regents_device_link")
+      : Promise.resolve().then(() => mock.startRegentsDeviceLink()),
+
+  pollRegentsDeviceLink: (): Promise<RegentsAccountPollResultDto> =>
+    isTauriRuntime()
+      ? invoke("poll_regents_device_link")
+      : Promise.resolve().then(() => mock.pollRegentsDeviceLink()),
+
+  cancelRegentsDeviceLink: (): Promise<void> =>
+    isTauriRuntime()
+      ? invoke("cancel_regents_device_link")
+      : Promise.resolve(mock.cancelRegentsDeviceLink()),
+
+  openRegentsDeviceLinkBrowser: (): Promise<void> =>
+    isTauriRuntime()
+      ? invoke("open_regents_device_link_browser")
+      : Promise.resolve(),
+
+  refreshRegentsAccount: (): Promise<RegentsAccountStatusDto> =>
+    isTauriRuntime()
+      ? invoke("refresh_regents_account")
+      : Promise.resolve().then(() => mock.refreshRegentsAccount()),
+
+  disconnectRegentsAccount: (): Promise<RegentsAccountStatusDto> =>
+    isTauriRuntime()
+      ? invoke("disconnect_regents_account")
+      : Promise.resolve(mock.disconnectRegentsAccount()),
 };

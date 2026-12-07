@@ -16,6 +16,7 @@ mod offline_data;
 mod parity_070;
 mod pins;
 mod recipes;
+mod regents_account;
 mod rewording;
 mod session_log;
 mod library_agent;
@@ -364,6 +365,8 @@ pub struct CloakRuntime {
     pub(crate) supertonic_voice: Arc<supertonic::SupertonicVoiceManager>,
     /// Tracks the last verified Windows scheduled expiry-reminder sync for Trust & Proofs.
     expiry_schedule: expiry_care::ExpiryScheduleTracker,
+    /// Optional Privy QR / PKCE Regents Account connection (All modes only, OS-sealed token).
+    pub(crate) regents_account: regents_account::RegentsAccountRuntime,
 }
 
 /// How a model download under way is ended before it finishes.
@@ -518,6 +521,7 @@ impl CloakRuntime {
         let supertonic_voice = Arc::new(supertonic::SupertonicVoiceManager::new(
             data_dir.join("models").join("supertonic-3"),
         ));
+        let regents_account = regents_account::RegentsAccountRuntime::open(&data_dir);
         door_state.set_neural_pii(Arc::clone(&neural_pii) as Arc<dyn cloak_core::NeuralSpanDetector>);
         if door_state.config().neural_pii && neural_pii.is_installed_on_disk() {
             let loader = Arc::clone(&neural_pii);
@@ -576,6 +580,7 @@ impl CloakRuntime {
             neural_pii,
             supertonic_voice,
             expiry_schedule: expiry_care::ExpiryScheduleTracker::default(),
+            regents_account,
         }
     }
 
@@ -7996,6 +8001,13 @@ pub fn run() {
             parity_070::preview_permission_hud,
             parity_070::export_intelligence_backup_v2,
             parity_070::restore_intelligence_backup_v2,
+            regents_account::get_regents_account_state,
+            regents_account::start_regents_device_link,
+            regents_account::poll_regents_device_link,
+            regents_account::cancel_regents_device_link,
+            regents_account::open_regents_device_link_browser,
+            regents_account::refresh_regents_account,
+            regents_account::disconnect_regents_account,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Regents Cloak")
