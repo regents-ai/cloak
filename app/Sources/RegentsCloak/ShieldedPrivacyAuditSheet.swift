@@ -10,6 +10,10 @@ struct ShieldedPrivacyAuditSheet: View {
     @State private var report: PrivacyAuditReport?
     @State private var isRunning = false
     @State private var errorMessage: String?
+    @State private var whirNumVariables: UInt8 = 15
+    @State private var whirResult: LeanPcsWhirResponse?
+    @State private var whirRunning = false
+    @State private var whirError: String?
 
     private var torStatusLabel: String {
         switch wallet.torPosture {
@@ -110,6 +114,73 @@ struct ShieldedPrivacyAuditSheet: View {
                             passed: report.ephemeralReuseCount == 0 && report.mainEoaCollisionCount == 0
                         )
                     }
+
+                    if let posture = report.cryptoPosture {
+                        Section("Cryptographic Posture (5-Layer · 4 Unified Rails)") {
+                            AuditCheckRow(
+                                title: "Account Authorization & Proof System",
+                                detail: "Auth: \(posture.accountAuthorization) · Proof: \(posture.applicationProofAndWrapper)",
+                                passed: true
+                            )
+                            AuditCheckRow(
+                                title: "Privacy Rail & Recovery Authority",
+                                detail: "Spend: \(posture.privacyRailSpendAuth) · Notes: \(posture.noteEncryption) · Recovery: \(posture.recoveryAndUpgradeAuthority)",
+                                passed: true
+                            )
+                            AuditCheckRow(
+                                title: "Registered Wallet Rails (Honest Boundaries)",
+                                detail: "1) RAILGUN v2 Kohaku (Groth16 BN254 classical ZK) · 2) Privacy Pools v2 @0xbow/sdk@1.1.0 (Groth16 BN254 + bulk ASP + Seatbelt) · 3) LeanSPHINCS + EIP-8141/8250 Frames (Daisugi devnet-0 software PQ auth only; no PQ pool claim) · 4) leanPCS WHIR PR #15 (synthetic non-ZK lab only)",
+                                passed: true
+                            )
+                        }
+                    }
+
+                    if let inv = report.networkPrivacyInventory {
+                        Section("Complete Network-Privacy Request Inventory") {
+                            AuditCheckRow(
+                                title: "Isolated Tor Request Classes (\(inv.isolatedTorRequestClasses.count))",
+                                detail: "\(inv.isolatedTorRequestClasses.joined(separator: ", ")) · Zero witness egress guard \(inv.zeroWitnessEgressGuard ? "ON" : "OFF")",
+                                passed: inv.tlsResumptionDisabled && inv.zeroWitnessEgressGuard && inv.isolatedTorRequestClasses.count >= 11
+                            )
+                        }
+                    }
+
+                    Section("Experimental leanPCS WHIR Lab (Non-ZK Synthetic Only)") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                ShieldedWalletPill(words: "Non-ZK Prototype GF(2^192)", color: .orange)
+                                ShieldedWalletPill(words: "Synthetic Data Only", color: .secondary)
+                                Spacer()
+                                Picker("Variables (n)", selection: $whirNumVariables) {
+                                    ForEach([UInt8(15), 16, 17, 18], id: \.self) { n in
+                                        Text("n=\(n) (2^\(n))").tag(n)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(width: 118)
+                                Button(whirRunning ? "Proving…" : "Run WHIR Proof") {
+                                    Task { await runWhir() }
+                                }
+                                .controlSize(.small)
+                                .buttonStyle(.borderedProminent)
+                                .disabled(whirRunning)
+                            }
+                            Text("Executes real upstream leanEthereum/leanPCS WHIR commit/open/verify inside the sandbox. Real wallet notes are hard-blocked until ZK-WHIR v1.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            if let whirError {
+                                ShieldedWalletProblemText(message: whirError)
+                            }
+                            if let w = whirResult {
+                                AuditCheckRow(
+                                    title: "Upstream WHIR pcs_claim (n=\(w.numVariables), \(w.committedWords) words)",
+                                    detail: "commit \(String(format: "%.2f", Double(w.commitTimeUs) / 1000.0))ms · open \(String(format: "%.2f", Double(w.openTimeUs) / 1000.0))ms · verify \(String(format: "%.2f", Double(w.verifyTimeUs) / 1000.0))ms · wire \(w.claimWireBytes) B · RSS \(String(format: "%.1f", Double(w.peakRssBytes) / 1_048_576.0)) MB",
+                                    passed: w.verifiedByUpstreamWhir && !w.isZeroKnowledge
+                                )
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
                 } else if isRunning {
                     Section {
                         HStack(spacing: 10) {
@@ -170,6 +241,17 @@ struct ShieldedPrivacyAuditSheet: View {
             report = try await wallet.runPrivacyAudit()
         } catch {
             errorMessage = ShieldedWallet.message(for: error) ?? error.localizedDescription
+        }
+    }
+
+    private func runWhir() async {
+        whirRunning = true
+        whirError = nil
+        defer { whirRunning = false }
+        do {
+            whirResult = try await wallet.runLeanPcsWhirClaim(numVariables: whirNumVariables)
+        } catch {
+            whirError = ShieldedWallet.message(for: error) ?? error.localizedDescription
         }
     }
 }

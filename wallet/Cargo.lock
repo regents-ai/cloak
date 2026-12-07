@@ -1783,6 +1783,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "cloak-lean-interop"
+version = "0.1.0"
+dependencies = [
+ "alloy",
+ "hex",
+ "hmac",
+ "lean_sphincs",
+ "pcs_claim",
+ "primitives",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sha3 0.10.9",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "cloak-wallet"
 version = "0.1.0"
 dependencies = [
@@ -1791,6 +1810,7 @@ dependencies = [
  "ark-bn254",
  "ark-ff 0.6.0",
  "async-trait",
+ "cloak-lean-interop",
  "hex",
  "hmac",
  "kohaku-railgun",
@@ -1812,6 +1832,7 @@ name = "cloak-wallet-testchain"
 version = "0.1.0"
 dependencies = [
  "alloy",
+ "cloak-lean-interop",
  "cloak-wallet",
  "kohaku-fork-kit",
  "rand 0.10.2",
@@ -2752,6 +2773,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "evm_link"
+version = "0.1.0"
+source = "git+https://github.com/leanEthereum/leanPCS?rev=db77697f4c3308ff182c6b7ee11f7b525db2f937#db77697f4c3308ff182c6b7ee11f7b525db2f937"
+
+[[package]]
 name = "eyre"
 version = "0.6.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2811,6 +2837,16 @@ name = "fiat-crypto"
 version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
+
+[[package]]
+name = "fiat_shamir"
+version = "0.1.0"
+source = "git+https://github.com/leanEthereum/leanPCS?rev=db77697f4c3308ff182c6b7ee11f7b525db2f937#db77697f4c3308ff182c6b7ee11f7b525db2f937"
+dependencies = [
+ "parallel",
+ "primitives",
+ "serde",
+]
 
 [[package]]
 name = "filetime"
@@ -3746,6 +3782,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "keccak256"
+version = "0.1.0"
+source = "git+https://github.com/leanEthereum/leanVM?rev=5e77be1c5fc2d4dbade2092993260b10bae593ae#5e77be1c5fc2d4dbade2092993260b10bae593ae"
+
+[[package]]
 name = "kohaku-crypto"
 version = "0.1.0"
 source = "git+https://github.com/ethereum/kohaku-rs?rev=a1936eb6dfe7ec505f9c939a2a789da79883ac12#a1936eb6dfe7ec505f9c939a2a789da79883ac12"
@@ -3898,6 +3939,14 @@ name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
+
+[[package]]
+name = "lean_sphincs"
+version = "0.1.0"
+source = "git+https://github.com/leanEthereum/leanVM?rev=5e77be1c5fc2d4dbade2092993260b10bae593ae#5e77be1c5fc2d4dbade2092993260b10bae593ae"
+dependencies = [
+ "keccak256",
+]
 
 [[package]]
 name = "leb128"
@@ -4344,6 +4393,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c6901729fa79e91a0913333229e9ca5dc725089d1c363b2f4b4760709dc4a52"
 
 [[package]]
+name = "parallel"
+version = "0.1.0"
+source = "git+https://github.com/leanEthereum/leanPCS?rev=db77697f4c3308ff182c6b7ee11f7b525db2f937#db77697f4c3308ff182c6b7ee11f7b525db2f937"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "parity-scale-codec"
 version = "3.7.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4408,6 +4465,30 @@ checksum = "f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2"
 dependencies = [
  "digest 0.10.7",
  "hmac",
+]
+
+[[package]]
+name = "pcs"
+version = "0.1.0"
+source = "git+https://github.com/leanEthereum/leanPCS?rev=db77697f4c3308ff182c6b7ee11f7b525db2f937#db77697f4c3308ff182c6b7ee11f7b525db2f937"
+dependencies = [
+ "fiat_shamir",
+ "parallel",
+ "primitives",
+ "tracing",
+]
+
+[[package]]
+name = "pcs_claim"
+version = "0.1.0"
+source = "git+https://github.com/leanEthereum/leanPCS?rev=db77697f4c3308ff182c6b7ee11f7b525db2f937#db77697f4c3308ff182c6b7ee11f7b525db2f937"
+dependencies = [
+ "evm_link",
+ "fiat_shamir",
+ "parallel",
+ "pcs",
+ "primitives",
+ "verifier",
 ]
 
 [[package]]
@@ -4580,6 +4661,15 @@ dependencies = [
  "impl-serde",
  "scale-info",
  "uint",
+]
+
+[[package]]
+name = "primitives"
+version = "0.1.0"
+source = "git+https://github.com/leanEthereum/leanPCS?rev=db77697f4c3308ff182c6b7ee11f7b525db2f937#db77697f4c3308ff182c6b7ee11f7b525db2f937"
+dependencies = [
+ "parallel",
+ "serde",
 ]
 
 [[package]]
@@ -6415,6 +6505,11 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
+
+[[package]]
+name = "verifier"
+version = "0.1.0"
+source = "git+https://github.com/leanEthereum/leanPCS?rev=db77697f4c3308ff182c6b7ee11f7b525db2f937#db77697f4c3308ff182c6b7ee11f7b525db2f937"
 
 [[package]]
 name = "version_check"

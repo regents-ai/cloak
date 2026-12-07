@@ -14,6 +14,7 @@ import { StatusPill } from "./Controls";
 import type {
   EphemeralVaultStatusDto,
   EphemeralVaultsResponseDto,
+  LeanPcsWhirResponseDto,
   PrivacyAuditResponseDto,
   SweepEphemeralResponseDto,
 } from "../types/shieldedWallet";
@@ -46,6 +47,9 @@ export function ShieldedVaultAuditPanel({
   const [sweepingIndex, setSweepingIndex] = useState<number | null>(null);
   const [lastSweep, setLastSweep] = useState<SweepEphemeralResponseDto | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [whirVars, setWhirVars] = useState<number>(15);
+  const [whirRunning, setWhirRunning] = useState(false);
+  const [whirResp, setWhirResp] = useState<LeanPcsWhirResponseDto | null>(null);
 
   const idPrefix = useId();
 
@@ -407,6 +411,121 @@ export function ShieldedVaultAuditPanel({
             ))}
           </ul>
         )}
+
+        {auditReport?.cryptoPosture && (
+          <div
+            className="rounded-[8px] p-3.5 space-y-1.5 text-[11.5px]"
+            style={{
+              background: "var(--bg-card-subtle)",
+              border: "1px solid var(--border-hairline)",
+              color: "var(--text-secondary)",
+            }}
+          >
+            <div className="text-[12.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+              Cryptographic Posture (5-Layer Boundary · 4 Unified Rails)
+            </div>
+            <div>Account Auth: {auditReport.cryptoPosture.accountAuthorization}</div>
+            <div>Proof / Wrapper: {auditReport.cryptoPosture.applicationProofAndWrapper}</div>
+            <div>Privacy Rail Spend: {auditReport.cryptoPosture.privacyRailSpendAuth}</div>
+            <div>Note Encryption: {auditReport.cryptoPosture.noteEncryption}</div>
+            <div>Recovery Authority: {auditReport.cryptoPosture.recoveryAndUpgradeAuthority}</div>
+            <div className="pt-1">
+              Unified Rails: (1) RAILGUN v2 Kohaku (Groth16 BN254 classical ZK) · (2) Privacy Pools v2
+              @0xbow/sdk@1.1.0 (Groth16 BN254 + bulk ASP) · (3) LeanSPHINCS + EIP-8141/8250 Frames
+              (Daisugi devnet-0 software PQ auth only) · (4) leanPCS WHIR PR #15 (synthetic non-ZK only)
+            </div>
+            {auditReport.networkPrivacyInventory && (
+              <div className="pt-1">
+                Tor Request Inventory ({auditReport.networkPrivacyInventory.isolatedTorRequestClasses.length} classes):{" "}
+                {auditReport.networkPrivacyInventory.isolatedTorRequestClasses.join(", ")}
+              </div>
+            )}
+          </div>
+        )}
+
+        <div
+          className="rounded-[8px] p-3.5 space-y-2.5 text-[11.5px]"
+          style={{
+            background: "var(--bg-card-subtle)",
+            border: "1px solid var(--border-hairline)",
+            color: "var(--text-secondary)",
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[12.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                Experimental leanPCS WHIR Lab
+              </span>
+              <StatusPill tone="amber">Non-ZK Prototype GF(2^192) · Synthetic Only</StatusPill>
+            </div>
+            <div className="flex items-center gap-2">
+              <select
+                aria-label="WHIR variables"
+                value={whirVars}
+                onChange={(e) => setWhirVars(Number(e.target.value))}
+                className="rounded-[6px] px-2 py-1 text-[11.5px]"
+                style={{
+                  background: "var(--bg-canvas)",
+                  border: "1px solid var(--border-hairline)",
+                  color: "var(--text-primary)",
+                }}
+              >
+                {[15, 16, 17, 18].map((n) => (
+                  <option key={n} value={n}>
+                    n={n} (2^{n})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={whirRunning}
+                onClick={async () => {
+                  setWhirRunning(true);
+                  try {
+                    const r = await shieldedWalletIpc.leanPcsProveWhir({
+                      numVariables: whirVars,
+                      syntheticSeedTag: 42,
+                      witnessClassification: "synthetic_test_fixture",
+                    });
+                    setWhirResp(r);
+                  } finally {
+                    setWhirRunning(false);
+                  }
+                }}
+                className="rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium"
+                style={{
+                  background: "var(--accent)",
+                  color: "var(--accent-fg, #fff)",
+                }}
+              >
+                {whirRunning ? "Proving…" : "Run WHIR Proof"}
+              </button>
+            </div>
+          </div>
+          <p>
+            Runs real upstream leanEthereum/leanPCS WHIR commit/open/verify inside the native Rust
+            engine. Real wallet notes are hard-blocked until ZK-WHIR v1.
+          </p>
+          {whirResp?.result && (
+            <div className="tabular-nums space-y-0.5" style={{ color: "var(--text-primary)" }}>
+              <div>
+                Verified={String(whirResp.result.verifiedByUpstreamWhir)} · ZK=
+                {String(whirResp.result.isZeroKnowledge)} · n={whirResp.result.numVariables} (
+                {whirResp.result.committedWords.toLocaleString()} words) · wire=
+                {whirResp.result.claimWireBytes} B
+              </div>
+              <div>
+                commit {(whirResp.result.commitTimeUs / 1000).toFixed(2)} ms · open{" "}
+                {(whirResp.result.openTimeUs / 1000).toFixed(2)} ms · verify{" "}
+                {(whirResp.result.verifyTimeUs / 1000).toFixed(2)} ms · RSS{" "}
+                {(whirResp.result.peakRssBytes / 1_048_576).toFixed(1)} MB
+              </div>
+            </div>
+          )}
+          {whirResp?.status === "unavailable" && whirResp.reason && (
+            <div>{whirResp.reason}</div>
+          )}
+        </div>
       </section>
     </div>
   );

@@ -49,7 +49,7 @@ use crate::{
         SweepEphemeralRequest, SweepEphemeralResponse,
     },
     real_rails,
-    state::{EphemeralVaultRecord, RecoveryRow, Saved, StateFile, Token},
+    state::{EphemeralVaultRecord, LeanPcsSubmissionRecord, RecoveryRow, Saved, StateFile, Token},
 };
 
 /// How often long work repeats its last progress line so the app knows the engine is alive.
@@ -190,6 +190,59 @@ impl Session {
                 crate::frames_account::build_dev_plan_preview(&request)
                     .map(|plan| Reply::PqFramesPlanPreview(Box::new(plan)))
             }
+            Op::LeanPcsStatus => {
+                let request: crate::lean_pcs::LeanPcsStatusRequest = parse(line)?;
+                let wallet = self.wallet()?;
+                crate::lean_pcs::handle_status(&wallet.keys, wallet.network.chain_id(), &request)
+                    .map(Reply::LeanPcsStatus)
+            }
+            Op::LeanPcsProvePrototypeMembership => {
+                let request: crate::lean_pcs::LeanPcsProveRequest = parse(line)?;
+                let wallet = self.wallet()?;
+                crate::lean_pcs::handle_prove_prototype(
+                    wallet.network.chain_id(),
+                    wallet.recovery_complete,
+                    &request,
+                )
+                .map(Reply::LeanPcsProvePrototypeMembership)
+            }
+            Op::LeanPcsProveWhirClaim => {
+                let request: crate::lean_pcs::LeanPcsWhirRequest = parse(line)?;
+                let wallet = self.wallet()?;
+                crate::lean_pcs::handle_prove_whir(
+                    wallet.network.chain_id(),
+                    wallet.recovery_complete,
+                    &request,
+                )
+                .map(Reply::LeanPcsProveWhirClaim)
+            }
+            Op::LeanPcsBuildEnvelope => {
+                let request: crate::lean_pcs::LeanPcsBuildEnvelopeRequest = parse(line)?;
+                let wallet = self.wallet()?;
+                let resp = crate::lean_pcs::handle_build_envelope(
+                    &wallet.keys,
+                    wallet.network.chain_id(),
+                    wallet.recovery_complete,
+                    &request,
+                )
+                .await?;
+                wallet.lean_pcs_submissions.push(LeanPcsSubmissionRecord {
+                    profile_id: resp.profile_id.clone(),
+                    spec_digest_hex: resp.spec_digest_hex.clone(),
+                    deps_hash_hex: resp.deps_hash_hex.clone(),
+                    canonical_signing_hash_hex: resp.canonical_signing_hash_hex.clone(),
+                    lifecycle_stage: resp.lifecycle_stage.clone(),
+                    receipt_id: resp.receipt_id.clone(),
+                    created_at_unix: unix_now() as i64,
+                });
+                let _ = wallet.persist_metadata_if_saved();
+                Ok(Reply::LeanPcsBuildEnvelope(resp))
+            }
+            Op::LeanPcsBenchmark => {
+                let wallet = self.wallet()?;
+                crate::lean_pcs::handle_benchmark(&wallet.keys, wallet.network.chain_id())
+                    .map(Reply::LeanPcsBenchmark)
+            }
         }
     }
 
@@ -229,6 +282,9 @@ struct Wallet {
     consumed_quote_hashes: Vec<String>,
     ephemeral_vaults: Vec<EphemeralVaultRecord>,
     cached_pool_stats: Option<crate::protocol::PoolStatsSnapshot>,
+    lean_pcs_submissions: Vec<LeanPcsSubmissionRecord>,
+    pq_key_reservations: BTreeMap<String, u64>,
+    recovery_complete: bool,
     /// The single unconsumed quote issued by `quote()`. Enforces exact binding
     /// and single-use consumption so replaying or tampering a quote cannot
     /// double-send or redirect funds.
@@ -307,6 +363,9 @@ impl Wallet {
             consumed_quote_hashes,
             ephemeral_vaults,
             cached_pool_stats,
+            lean_pcs_submissions,
+            pq_key_reservations,
+            recovery_complete,
         ) = match state.load()? {
             Some(Saved {
                 checkpoint,
@@ -319,6 +378,9 @@ impl Wallet {
                 consumed_quote_hashes,
                 ephemeral_vaults,
                 cached_pool_stats,
+                lean_pcs_submissions,
+                pq_key_reservations,
+                recovery_complete,
             }) => (
                 Some(checkpoint),
                 Some(snapshot),
@@ -330,6 +392,9 @@ impl Wallet {
                 consumed_quote_hashes,
                 ephemeral_vaults,
                 cached_pool_stats,
+                lean_pcs_submissions,
+                pq_key_reservations,
+                recovery_complete,
             ),
             None => (
                 None,
@@ -342,6 +407,9 @@ impl Wallet {
                 Vec::new(),
                 Vec::new(),
                 None,
+                Vec::new(),
+                BTreeMap::new(),
+                true,
             ),
         };
 
@@ -388,6 +456,9 @@ impl Wallet {
             consumed_quote_hashes,
             ephemeral_vaults,
             cached_pool_stats,
+            lean_pcs_submissions,
+            pq_key_reservations,
+            recovery_complete,
             pending_quote: None,
             pending_swap_quotes: BTreeMap::new(),
             pending_ai_fund_quotes: BTreeMap::new(),
@@ -510,6 +581,12 @@ impl Wallet {
                 }
                 None
             }
+            BroadcastMode::LeanPcsBuilder | BroadcastMode::DaisugiProofWrapper => {
+                return Err(Failure::invalid_request(
+                    "Use lean_pcs_build_envelope for experimental EIP-8141/8288 frame transactions.",
+                    "lean_pcs mode",
+                ));
+            }
         };
 
         let protocol_fee = self.protocol_fee(&chosen).await?;
@@ -606,6 +683,12 @@ impl Wallet {
                 .await?;
             }
             BroadcastMode::RelayAdapt7702 => {}
+            BroadcastMode::LeanPcsBuilder | BroadcastMode::DaisugiProofWrapper => {
+                return Err(Failure::invalid_request(
+                    "Use lean_pcs_build_envelope for experimental EIP-8141/8288 frame transactions.",
+                    "lean_pcs mode",
+                ));
+            }
         }
 
         if self.pending_quote.as_ref() != Some(quote) {
@@ -1040,6 +1123,12 @@ impl Wallet {
                     broadcaster_failover_attempts: 0,
                 })
             }
+            BroadcastMode::LeanPcsBuilder | BroadcastMode::DaisugiProofWrapper => {
+                Err(Failure::invalid_request(
+                    "Use lean_pcs_build_envelope for experimental EIP-8141/8288 frame transactions.",
+                    "lean_pcs mode",
+                ))
+            }
         }
     }
 
@@ -1176,6 +1265,12 @@ impl Wallet {
                 }
                 Ok((None, None, Some(spec)))
             }
+            BroadcastMode::LeanPcsBuilder | BroadcastMode::DaisugiProofWrapper => {
+                Err(Failure::invalid_request(
+                    "Use lean_pcs_build_envelope for experimental EIP-8141/8288 frame transactions.",
+                    "lean_pcs mode",
+                ))
+            }
         }
     }
 
@@ -1242,6 +1337,9 @@ impl Wallet {
             consumed_quote_hashes: self.consumed_quote_hashes.clone(),
             ephemeral_vaults: self.ephemeral_vaults.clone(),
             cached_pool_stats: self.cached_pool_stats.clone(),
+            lean_pcs_submissions: self.lean_pcs_submissions.clone(),
+            pq_key_reservations: self.pq_key_reservations.clone(),
+            recovery_complete: self.recovery_complete,
         })
     }
 
@@ -1256,6 +1354,9 @@ impl Wallet {
             saved.consumed_quote_hashes = self.consumed_quote_hashes.clone();
             saved.ephemeral_vaults = self.ephemeral_vaults.clone();
             saved.cached_pool_stats = self.cached_pool_stats.clone();
+            saved.lean_pcs_submissions = self.lean_pcs_submissions.clone();
+            saved.pq_key_reservations = self.pq_key_reservations.clone();
+            saved.recovery_complete = self.recovery_complete;
             self.state.save(&saved)?;
         }
         Ok(())
@@ -2379,6 +2480,10 @@ impl Wallet {
             ephemeral_reuse_count: reuse_count,
             main_eoa_collision_count: eoa_collision_count,
             consumed_quote_count: self.consumed_quote_hashes.len(),
+            crypto_posture: Some(crate::lean_pcs::CryptoPostureDto::railgun_classical_baseline()),
+            network_privacy_inventory: Some(
+                crate::lean_pcs::NetworkPrivacyInventoryDto::default_cloak_inventory(),
+            ),
         })
     }
 

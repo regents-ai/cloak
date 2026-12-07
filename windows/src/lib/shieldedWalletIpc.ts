@@ -18,6 +18,8 @@ import type {
   NotesAndUtxosResponseDto,
   PoolStatsResponseDto,
   PrivacyAuditResponseDto,
+  LeanPcsWhirRequestDto,
+  LeanPcsWhirResponseDto,
   PrivateAiFundExecuteRequestDto,
   PrivateAiFundExecuteResponseDto,
   PrivateAiFundQuoteRequestDto,
@@ -1185,6 +1187,17 @@ export const shieldedWalletIpc = {
   async privacyAudit(): Promise<PrivacyAuditResponseDto> {
     if (!isTauriRuntime()) return mock.privacyAudit();
     return invoke<PrivacyAuditResponseDto>("shielded_wallet_privacy_audit");
+  },
+
+  async leanPcsProveWhir(request: LeanPcsWhirRequestDto): Promise<LeanPcsWhirResponseDto> {
+    if (!isTauriRuntime()) {
+      return {
+        status: "unavailable",
+        reason: "Upstream leanPCS WHIR proving requires the native cloak-wallet desktop binary.",
+        result: null,
+      };
+    }
+    return invoke<LeanPcsWhirResponseDto>("shielded_wallet_lean_pcs_prove_whir", { request });
   },
 
   async copySecret(text: string, sensitive = true): Promise<number> {

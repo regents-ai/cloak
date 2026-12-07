@@ -38,6 +38,9 @@ pub struct Keys {
     /// Dedicated domain-separated 32-byte root for monotonic single-use ephemeral
     /// Private AI funding HD addresses (`m/44'/60'/1984'/1'/<index>`), zeroized on drop.
     pub ephemeral_root: Option<Zeroizing<[u8; 32]>>,
+    /// Raw 64-byte BIP-39 PBKDF2-HMAC-SHA512 seed for hash-only ERC-8499 post-quantum key
+    /// derivation (never passes through BIP-32 or elliptic-curve arithmetic), zeroized on drop.
+    pub erc8499_bip39_seed: Option<Zeroizing<[u8; 64]>>,
     pub viewing: ViewingKey,
     pub wallet_id: String,
 }
@@ -82,11 +85,16 @@ pub fn from_phrase(phrase: &str) -> Result<Keys, InvalidSecret> {
     eph_hash.update(viewing.as_bytes());
     let mut eph_root = Zeroizing::new([0u8; 32]);
     eph_root.copy_from_slice(&eph_hash.finalize());
+    let mnemonic = Mnemonic::<English>::new_from_phrase(&phrase).map_err(|_| InvalidSecret)?;
+    let bip39_seed = Zeroizing::new(mnemonic.to_seed(None).map_err(|_| InvalidSecret)?);
+    let mut erc8499_seed = Zeroizing::new([0u8; 64]);
+    erc8499_seed.copy_from_slice(&bip39_seed[..64]);
     Ok(Keys {
         wallet_id: wallet_id(&viewing, &spending.public_key()),
         railgun: signer::PrivateKeySigner::new(spending, viewing, ChainId::All),
         public: Some(public),
         ephemeral_root: Some(eph_root),
+        erc8499_bip39_seed: Some(erc8499_seed),
         viewing,
     })
 }
@@ -133,6 +141,7 @@ pub fn from_viewing_key(encoded: &str) -> Result<Keys, InvalidSecret> {
         }),
         public: None,
         ephemeral_root: None,
+        erc8499_bip39_seed: None,
         viewing,
     })
 }

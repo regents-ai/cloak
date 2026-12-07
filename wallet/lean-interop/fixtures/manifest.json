@@ -1,0 +1,58 @@
+{
+  "schema": "cloak-lean-interop/conformance-manifest/v1",
+  "checkedDateUtc": "2026-12-06",
+  "license": "MIT OR Apache-2.0",
+  "profiles": [
+    {
+      "profileId": "daisugi-devnet-0-abc42c65",
+      "dialect": "daisugi_devnet0",
+      "chainId": 701563864,
+      "elGenesisBlockHash": "0x3c3a46744395b7beae03e0f994ec80c46d1b8d7646aced7e7b0501dcded7765d",
+      "upstreamRef": "ethpandaops/daisugi-devnets@abc42c6527e77abca7b601b770322fea0e7f16cb",
+      "interoperatingExecutionClients": 1,
+      "executionClientNote": "Nethermind feature/eip8288-lean @ af50ed19 only (single execution client)",
+      "hidingMode": "signature_aggregation_only"
+    },
+    {
+      "profileId": "leanpcs-draft-20261206-pr15-db77697f",
+      "dialect": "lean_pcs_draft_pr15",
+      "chainId": 31337,
+      "upstreamRef": "leanEthereum/leanPCS@db77697f4c3308ff182c6b7ee11f7b525db2f937",
+      "leanVmRef": "leanEthereum/leanVM@5e77be1c5fc2d4dbade2092993260b10bae593ae",
+      "eelsRef": "ethereum/execution-specs@95094cfed21c2397c2da6b5f51f64cfaf19e7d37",
+      "hidingMode": "non_zk_prototype_gf192",
+      "privacyWarning": "GF(2^192) prototype is NOT zero-knowledge; synthetic test data only"
+    },
+    {
+      "profileId": "ethrex-eip8288-candidate-efe722b2",
+      "dialect": "ethrex_eip8288_candidate",
+      "chainId": 31337,
+      "upstreamRef": "lambdaclass/ethrex@efe722b2ee37951106fdbaf63c712e84a9510eba",
+      "eelsRef": "ethereum/execution-specs@95094cfed21c2397c2da6b5f51f64cfaf19e7d37",
+      "hidingMode": "non_zk_prototype_gf192"
+    }
+  ],
+  "attackFixturesCovered": [
+    "mutated_chain_id",
+    "mutated_nonce_seq",
+    "mutated_eip8250_nonce_key",
+    "mutated_recipient",
+    "mutated_value_wei",
+    "mutated_calldata",
+    "mutated_max_fee_per_gas",
+    "reordered_eip8141_frames",
+    "mutated_verifier_id_spec_drift",
+    "truncated_pcs_commitment_malleability",
+    "perturbed_pcs_eval_point",
+    "perturbed_pcs_claimed_value",
+    "mismatched_vk_hash",
+    "duplicate_dependency_triple",
+    "statement_limit_overflow_gt_4",
+    "unsalted_witness_hash_wire_egress",
+    "post_review_clear_signing_mutation",
+    "daisugi_unknown_scheme_0x12",
+    "corrupt_aggregator_proof",
+    "stateful_stale_backup_rollback",
+    "non_zk_prototype_real_wallet_note"
+  ]
+}

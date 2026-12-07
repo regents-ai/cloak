@@ -41,6 +41,7 @@ use crate::shielded_hw::{
     HW_CUSTODY_MODEL, HW_DISCLOSURE_SUMMARY, HardwareCustodyError, HardwareCustodyMetadataDto,
     HardwareDeriveRequestDto, HardwareDeriveResultDto, HardwareDeviceDto,
     HardwareDevicesResponseDto, HardwareMinimumVersionsDto, HardwareTransport, HardwareVendor,
+    LeanPcsWhirRequestDto, LeanPcsWhirResponseDto, LeanPcsWhirTelemetryDto,
     PrivacyAuditReportDto, PrivacyAuditResponseDto, SweepEphemeralRequestDto,
     SweepEphemeralResponseDto, WindowsUsbHidEnumerator, clear_custody_metadata,
     evaluate_hardware_policy, hardware_challenge_message, hardware_derivation_path,
@@ -2263,6 +2264,48 @@ impl ShieldedEngineClient {
             }
         }
     }
+
+    /// Phase 5 Dev-only RPC: `leanPcsProveWhirClaim` / `lean_pcs_prove_whir_claim`.
+    pub fn lean_pcs_prove_whir(
+        &mut self,
+        request: &LeanPcsWhirRequestDto,
+    ) -> Result<LeanPcsWhirResponseDto, AppError> {
+        let params = json!({
+            "numVariables": request.num_variables,
+            "syntheticSeedTag": request.synthetic_seed_tag.unwrap_or(42),
+            "witnessClassification": request
+                .witness_classification
+                .as_deref()
+                .unwrap_or("synthetic_test_fixture"),
+        });
+        match self.request_phase3_payload_op(
+            &["leanPcsProveWhirClaim", "lean_pcs_prove_whir_claim"],
+            &params,
+        )? {
+            None => Ok(LeanPcsWhirResponseDto {
+                status: "unavailable".to_string(),
+                reason: Some(
+                    "This cloak-wallet build was compiled without --features lean-pcs-experimental."
+                        .to_string(),
+                ),
+                result: None,
+            }),
+            Some(val) => {
+                let telemetry: LeanPcsWhirTelemetryDto =
+                    serde_json::from_value(val).map_err(|_| {
+                        AppError::Runtime(
+                            "The wallet returned an unreadable leanPcsProveWhirClaim payload."
+                                .into(),
+                        )
+                    })?;
+                Ok(LeanPcsWhirResponseDto {
+                    status: "available".to_string(),
+                    reason: None,
+                    result: Some(telemetry),
+                })
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3979,6 +4022,38 @@ pub async fn shielded_wallet_privacy_audit(
     })
     .await
     .map_err(|e| AppError::Runtime(format!("Privacy audit worker failed: {e}")))?;
+
+    if live.client.is_alive() {
+        *guard = Some(live);
+    }
+    res
+}
+
+#[tauri::command]
+pub async fn shielded_wallet_lean_pcs_prove_whir(
+    runtime: State<'_, Arc<CloakRuntime>>,
+    wallet: State<'_, Arc<ShieldedWalletManager>>,
+    request: LeanPcsWhirRequestDto,
+) -> Result<LeanPcsWhirResponseDto, AppError> {
+    wallet.ensure_dev_enabled()?;
+    if let Err(err) = wallet.ensure_open_session(&runtime, false).await {
+        return Ok(LeanPcsWhirResponseDto {
+            status: "unavailable".to_string(),
+            reason: Some(err.to_string()),
+            result: None,
+        });
+    }
+
+    let mut guard = wallet.session.lock().await;
+    let Some(mut live) = guard.take() else {
+        return Err(AppError::Runtime("Wallet session is not open.".to_string()));
+    };
+    let (mut live, res) = tokio::task::spawn_blocking(move || {
+        let r = live.client.lean_pcs_prove_whir(&request);
+        (live, r)
+    })
+    .await
+    .map_err(|e| AppError::Runtime(format!("leanPCS WHIR worker failed: {e}")))?;
 
     if live.client.is_alive() {
         *guard = Some(live);

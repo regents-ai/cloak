@@ -143,3 +143,18 @@ Before switching Cloak's `LeanSphincs` signer from Stage B interface/keystore ve
 
 - **Formal TLA+ Model (`formal/models/PqFramesAccountLifecycle.tla`):** Registered as state machine #18 in `formal/check.py` (83 configs across 18 state machines + 6 OpenShell Z3 policies), proving `NoSigningWithMismatchedProfileOrVersion`, `FullIntentApprovalCoversAllFrames`, `NoFalseSuccessOnPartialFrameRevert`, `NoDoubleSubmitOrSilentIntentMutation`, `NoClearnetBrokerBypass`, and liveness `PendingFramesOpEventuallyReconciles`.
 - **Dev-Only IPC & Swift Surface:** `pqFramesCapabilities` & `pqFramesPlanPreview` in `wallet/engine/src/{protocol,session}.rs` and `#if CLOAK_SHIELDED_WALLET_DEV || DEBUG` complete-intent review & policy surface in `app/Sources/CloakChat/ShieldedWalletPqFrames.swift` (`0` Production `Cloak.app` symbols verified by `scripts/verify_prod_exclusion.py`).
+
+### 5.4 Live Daisugi `devnet-0` (`701563864`) On-Chain Interop & Cross-Crate Unification
+
+Directly verified live over `PrivacyPoolsBroker` (`HTTPS_PROXY`) against `https://rpc.daisugi-devnet-0.ethpandaops.io` (`Nethermind/v2.3.0-preview+af50ed19-f`, genesis `0x3c3a46744395b7beae03e0f994ec80c46d1b8d7646aced7e7b0501dcded7765d`):
+- **Distinct Contract Roles:**
+  - `EIP8141_EXPIRY_VERIFIER` (`0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf`): EIP-8141 expiry predeploy (`24` bytes).
+  - `EIP8250_NONCE_MANAGER` (`0x8250968C12e01A19d6F667b9B2F3b3A4d0e51cB7`): EIP-8250 keyed-nonce predeploy.
+  - `DAISUGI_NATIVE_VERIFIER` (`0x6965C62Ad830067492f1b5528AAeF376a4AC4f76`, `14,000` bytes): EVM `LeanSPHINCS` verifier (`0xde12c640(bytes32 pubkey, bytes32 sigHash, bytes signature) -> bool`).
+  - `DAISUGI_NATIVE_FACTORY` (`0x605C0B9e96313679805deF28e5CBDf11Bc6d7579`, `964` bytes): `predict` (`0xd3a39686`), `deploy` (`0x183815c8`), `runtimeCode` (`0x829133ee`) deploying 77-byte EIP-1167 clone + appended 32-byte PQ pubkey (`0x3d604d80600a3d3981f3 || 0x363d3d373d3d3d363d73 || nativeImplementation || 0x5af43d82803e903d91602b57fd5bf3 || pubkey`).
+- **Proven Live EVM Verification (`wallet/engine/tests/pq_daisugi_live_interop.rs`):**
+  - Local `compute_daisugi_create2_address` and `daisugi_clone_runtime_code` match live `nativeFactory` byte-for-byte.
+  - Real `7,740`-byte signature produced by Cloak's Rust `lean_sphincs::sign` returns **`true` (`0x...01`)** from live Daisugi `nativeVerifier.0xde12c640`, while 1-bit signature tamper and 1-bit message tamper both return **`false` (`0x...00`)**.
+- **Cross-Crate & Wire Unification (`wallet/engine/tests/pq_lean_unification.rs`):**
+  - `cloak_wallet::lean_sphincs` (`leanVM @ 56f4864c`) and upstream `cloak_lean_interop::auth_pq::LeanSphincsProvider` (`leanVM @ 5e77be1c`, zero diff in `crates/lean_sphincs`) produce bit-for-bit identical 32-byte public keys and 7,740-byte signatures.
+  - `FramesAccountAdapter::submit_daisugi_proof_wrapper` delegates Daisugi EIP-8141/8250/8288 `MempoolWrapper` encoding to `cloak_lean_interop::daisugi_rlp` while routing 100% of RPC traffic through Tor `PrivacyPoolsBroker`.

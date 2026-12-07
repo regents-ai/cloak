@@ -61,10 +61,24 @@ pub const EIP8141_PROOF_COMMIT_FLAG: u8 = 0x08;
 pub const EIP8141_RESERVED_FLAG_MASK: u8 = 0xF0;
 
 pub const DAISUGI_DEVNET_CHAIN_ID: u64 = 701_563_864;
+pub const DAISUGI_RPC_URL: &str = "https://rpc.daisugi-devnet-0.ethpandaops.io";
+pub const DAISUGI_GENESIS_HASH: &str =
+    "0x3c3a46744395b7beae03e0f994ec80c46d1b8d7646aced7e7b0501dcded7765d";
 pub const DAISUGI_ENTRY_POINT: &str = "0x00000000000000000000000000000000000e4337";
+/// EIP-8141 Expiry Predeploy on Daisugi devnet-0 (distinct from `DAISUGI_NATIVE_VERIFIER`).
+pub const EIP8141_EXPIRY_VERIFIER: &str = "0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf";
+/// EIP-8250 Keyed Nonce Manager predeploy on Daisugi devnet-0.
+pub const EIP8250_NONCE_MANAGER: &str = "0x8250968C12e01A19d6F667b9B2F3b3A4d0e51cB7";
+/// Daisugi native EVM `LeanSPHINCS` verifier contract (`0xde12c640(bytes32,bytes32,bytes)`).
 pub const DAISUGI_NATIVE_VERIFIER: &str = "0x6965C62Ad830067492f1b5528AAeF376a4AC4f76";
 pub const DAISUGI_NATIVE_FACTORY: &str = "0x605C0B9e96313679805deF28e5CBDf11Bc6d7579";
 pub const DAISUGI_NATIVE_IMPLEMENTATION: &str = "0x80983a0815Bd01709E14515bD02C58DB48Af184D";
+
+/// Verified selectors from live Daisugi `nativeFactory` (`0x605C0B9e...`) & `nativeVerifier` (`0x6965C62A...`).
+pub const DAISUGI_FACTORY_PREDICT_SELECTOR: [u8; 4] = [0xd3, 0xa3, 0x96, 0x86];
+pub const DAISUGI_FACTORY_DEPLOY_SELECTOR: [u8; 4] = [0x18, 0x38, 0x15, 0xc8];
+pub const DAISUGI_FACTORY_RUNTIME_CODE_SELECTOR: [u8; 4] = [0x82, 0x91, 0x33, 0xee];
+pub const DAISUGI_VERIFIER_VERIFY_SELECTOR: [u8; 4] = [0xde, 0x12, 0xc6, 0x40];
 
 pub const PQ_HONEST_SECURITY_LABEL: &str =
     "Experimental post-quantum account signing (disposable software-held devnet keys)";
@@ -238,6 +252,97 @@ pub fn compute_pq_create2_address(
     Address::from_slice(&hash.as_slice()[12..32])
 }
 
+/// Exact 77-byte (`0x4d`) EIP-1167 runtime clone bytecode deployed by live Daisugi
+/// `nativeFactory` (`0x605C0B9e...`): 45-byte EIP-1167 proxy delegating to
+/// `nativeImplementation` (`0x80983a08...`) + 32-byte `LeanSPHINCS` public key appended at `0x2d`.
+pub fn daisugi_clone_runtime_code(
+    implementation: Address,
+    authorized_pq_pubkey: PqPublicKey32,
+) -> [u8; 77] {
+    const PREFIX: [u8; 10] = [0x36, 0x3d, 0x3d, 0x37, 0x3d, 0x3d, 0x3d, 0x36, 0x3d, 0x73];
+    const SUFFIX: [u8; 15] = [
+        0x5a, 0xf4, 0x3d, 0x82, 0x80, 0x3e, 0x90, 0x3d, 0x91, 0x60, 0x2b, 0x57, 0xfd, 0x5b, 0xf3,
+    ];
+    let mut out = [0u8; 77];
+    out[0..10].copy_from_slice(&PREFIX);
+    out[10..30].copy_from_slice(implementation.as_slice());
+    out[30..45].copy_from_slice(&SUFFIX);
+    out[45..77].copy_from_slice(&authorized_pq_pubkey.0);
+    out
+}
+
+/// Exact 87-byte (`0x57`) `CREATE2` creation bytecode used by live Daisugi `nativeFactory`:
+/// `0x3d604d80600a3d3981f3 || daisugi_clone_runtime_code(implementation, pubkey)`.
+pub fn daisugi_clone_init_code(
+    implementation: Address,
+    authorized_pq_pubkey: PqPublicKey32,
+) -> [u8; 87] {
+    const DEPLOY_PREFIX: [u8; 10] = [0x3d, 0x60, 0x4d, 0x80, 0x60, 0x0a, 0x3d, 0x39, 0x81, 0xf3];
+    let runtime = daisugi_clone_runtime_code(implementation, authorized_pq_pubkey);
+    let mut out = [0u8; 87];
+    out[0..10].copy_from_slice(&DEPLOY_PREFIX);
+    out[10..87].copy_from_slice(&runtime);
+    out
+}
+
+/// Computes the exact live Daisugi devnet `CREATE2` smart-account address matching
+/// `nativeFactory.0xd3a39686(bytes32 pubkey, bytes32 salt)` byte-for-byte.
+pub fn compute_daisugi_create2_address(
+    factory: Address,
+    implementation: Address,
+    authorized_pq_pubkey: PqPublicKey32,
+    salt: B256,
+) -> Address {
+    let init_code = daisugi_clone_init_code(implementation, authorized_pq_pubkey);
+    let init_code_hash = keccak256(init_code);
+    let mut preimage = [0u8; 1 + 20 + 32 + 32];
+    preimage[0] = 0xff;
+    preimage[1..21].copy_from_slice(factory.as_slice());
+    preimage[21..53].copy_from_slice(salt.as_slice());
+    preimage[53..85].copy_from_slice(init_code_hash.as_slice());
+    let hash = keccak256(preimage);
+    Address::from_slice(&hash.as_slice()[12..32])
+}
+
+/// Encodes `nativeFactory.0xd3a39686(bytes32 pubkey, bytes32 salt)` (`68` bytes).
+pub fn encode_daisugi_predict_calldata(pubkey: PqPublicKey32, salt: B256) -> [u8; 68] {
+    let mut out = [0u8; 68];
+    out[0..4].copy_from_slice(&DAISUGI_FACTORY_PREDICT_SELECTOR);
+    out[4..36].copy_from_slice(&pubkey.0);
+    out[36..68].copy_from_slice(salt.as_slice());
+    out
+}
+
+/// Encodes `nativeFactory.0x183815c8(bytes32 pubkey, bytes32 salt)` (`68` bytes).
+pub fn encode_daisugi_deploy_calldata(pubkey: PqPublicKey32, salt: B256) -> [u8; 68] {
+    let mut out = [0u8; 68];
+    out[0..4].copy_from_slice(&DAISUGI_FACTORY_DEPLOY_SELECTOR);
+    out[4..36].copy_from_slice(&pubkey.0);
+    out[36..68].copy_from_slice(salt.as_slice());
+    out
+}
+
+/// Encodes `nativeVerifier.0xde12c640(bytes32 pubkey, bytes32 sigHash, bytes signature)`
+/// matching live Daisugi `nativeImplementation` (`0x80983a08...`) staticcall layout byte-for-byte.
+pub fn encode_daisugi_verify_calldata(
+    pubkey: PqPublicKey32,
+    sig_hash: &[u8; 32],
+    signature: &[u8; LEAN_SPHINCS_SIGNATURE_LEN],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + 32 + 32 + 32 + 32 + LEAN_SPHINCS_SIGNATURE_LEN);
+    out.extend_from_slice(&DAISUGI_VERIFIER_VERIFY_SELECTOR);
+    out.extend_from_slice(&pubkey.0);
+    out.extend_from_slice(sig_hash);
+    let mut offset = [0u8; 32];
+    offset[31] = 0x60;
+    out.extend_from_slice(&offset);
+    let mut len_word = [0u8; 32];
+    len_word[24..32].copy_from_slice(&(LEAN_SPHINCS_SIGNATURE_LEN as u64).to_be_bytes());
+    out.extend_from_slice(&len_word);
+    out.extend_from_slice(signature);
+    out
+}
+
 /// Standalone verifier for an algorithm-tagged `LeanSPHINCS` signature (`PROTOCOL_VERSION = 5`,
 /// `SIG_SIZE = 7740`), rejecting mismatched versions, parameter profiles, or byte lengths fail-closed.
 pub fn verify_lean_sphincs_tagged(
@@ -294,6 +399,25 @@ impl LeanSphincsAccountSigner {
         let pk = lean_sphincs::key_gen(&sk_seed);
         let public_key = PqPublicKey32(pk.to_bytes());
         let routing_address = compute_pq_create2_address(factory, public_key, init_code_hash);
+        Self {
+            sk_seed: Zeroizing::new(sk_seed),
+            public_key,
+            routing_address,
+            scheme: SignatureScheme::pinned_lean_sphincs(),
+        }
+    }
+
+    /// Derives a `LeanSphincsAccountSigner` whose routing address matches live Daisugi
+    /// `nativeFactory.0xd3a39686(pubkey, salt)` byte-for-byte.
+    pub fn from_seed_daisugi(sk_seed: [u8; LEAN_SPHINCS_SECRET_KEY_LEN], salt: B256) -> Self {
+        let factory: Address = DAISUGI_NATIVE_FACTORY.parse().expect("daisugi factory");
+        let implementation: Address = DAISUGI_NATIVE_IMPLEMENTATION
+            .parse()
+            .expect("daisugi implementation");
+        let pk = lean_sphincs::key_gen(&sk_seed);
+        let public_key = PqPublicKey32(pk.to_bytes());
+        let routing_address =
+            compute_daisugi_create2_address(factory, implementation, public_key, salt);
         Self {
             sk_seed: Zeroizing::new(sk_seed),
             public_key,
@@ -507,6 +631,8 @@ pub struct DaisugiProfileManifest {
     pub native_account_scheme: &'static str,
     pub eip8288_format: &'static str,
     pub entry_point: &'static str,
+    pub eip8141_expiry_verifier: &'static str,
+    pub eip8250_nonce_manager: &'static str,
     pub native_verifier: &'static str,
     pub native_factory: &'static str,
     pub native_implementation: &'static str,
@@ -521,6 +647,8 @@ pub fn daisugi_demo_manifest() -> DaisugiProfileManifest {
         native_account_scheme: "lean-sphincs",
         eip8288_format: "eip8288-lean",
         entry_point: DAISUGI_ENTRY_POINT,
+        eip8141_expiry_verifier: EIP8141_EXPIRY_VERIFIER,
+        eip8250_nonce_manager: EIP8250_NONCE_MANAGER,
         native_verifier: DAISUGI_NATIVE_VERIFIER,
         native_factory: DAISUGI_NATIVE_FACTORY,
         native_implementation: DAISUGI_NATIVE_IMPLEMENTATION,

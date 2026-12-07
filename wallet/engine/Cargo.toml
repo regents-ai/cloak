@@ -9,8 +9,13 @@ publish.workspace = true
 name = "cloak-wallet"
 path = "src/main.rs"
 
+[features]
+default = []
+lean-pcs-experimental = ["dep:cloak-lean-interop"]
+
 [dependencies]
 aes-gcm = "0.10.3"
+cloak-lean-interop = { path = "../lean-interop", optional = true, features = ["daisugi-profile", "leanpcs-proto", "leanvm-native", "leanpcs-whir"] }
 alloy = { workspace = true, features = [
     "std",
     "consensus",

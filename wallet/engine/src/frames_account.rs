@@ -21,13 +21,14 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     pq_frames::{
-        AccountCapabilityRegistry, AccountSigner, DAISUGI_DEVNET_CHAIN_ID, DAISUGI_NATIVE_FACTORY,
-        DAISUGI_NATIVE_IMPLEMENTATION, DAISUGI_NATIVE_VERIFIER, EIP8141_ATOMIC_BATCH_FLAG,
-        Eip8141Frame, Eip8141FrameTx, FrameGasLimits, FrameMode, FrameReceiptStatus,
-        FramesExecutionOutcome, FramesProfile, LEAN_SPHINCS_SIGNATURE_LEN,
-        LeanSphincsAccountSigner, PINNED_LEAN_VM_PROTOCOL_VERSION, PQ_HONEST_SECURITY_LABEL,
-        PqJournalEntryStatus, PqPublicKey32, PqTxJournal, SignatureScheme,
-        compute_pq_create2_address, daisugi_demo_manifest, interpret_frame_receipts,
+        AccountCapabilityRegistry, AccountSigner, DAISUGI_DEVNET_CHAIN_ID,
+        DAISUGI_FACTORY_DEPLOY_SELECTOR, DAISUGI_NATIVE_FACTORY, DAISUGI_NATIVE_IMPLEMENTATION,
+        DAISUGI_NATIVE_VERIFIER, EIP8141_ATOMIC_BATCH_FLAG, Eip8141Frame, Eip8141FrameTx,
+        FrameGasLimits, FrameMode, FrameReceiptStatus, FramesExecutionOutcome, FramesProfile,
+        LEAN_SPHINCS_SIGNATURE_LEN, LeanSphincsAccountSigner, PINNED_LEAN_VM_PROTOCOL_VERSION,
+        PQ_HONEST_SECURITY_LABEL, PqJournalEntryStatus, PqPublicKey32, PqTxJournal,
+        SignatureScheme, compute_daisugi_create2_address, daisugi_demo_manifest,
+        interpret_frame_receipts,
     },
     privacy_pools::{BrokerHttpRequest, BrokerRole, PrivacyPoolsBroker},
     protocol::{Code, Failure},
@@ -50,7 +51,7 @@ const VERIFY_FRAME_EXEC_GAS: u64 = 250_000;
 const SENDER_FRAME_EXEC_GAS: u64 = 150_000;
 const SENDER_FRAME_STATE_GAS: u64 = 50_000;
 const VERIFY_APPROVAL_SCOPE_ALL: u8 = 0x03;
-const FACTORY_DEPLOY_SELECTOR: [u8; 4] = [0x8c, 0x27, 0x92, 0x99];
+const FACTORY_DEPLOY_SELECTOR: [u8; 4] = DAISUGI_FACTORY_DEPLOY_SELECTOR;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -443,6 +444,169 @@ impl FramesAccountAdapter {
         })
     }
 
+    /// Unified Daisugi `devnet-0` (`Nethermind af50ed19`) EIP-8141 + EIP-8250 `nonce_keys` +
+    /// EIP-8288 `MempoolWrapper` builder & brokered submitter (`eth_sendProofWrapper`).
+    ///
+    /// Uses `cloak_lean_interop::daisugi_rlp` as the single source of truth for Daisugi
+    /// wire encoding while keeping `FramesProfile::Eip8141ProofFrame` (`EIPs#12714`) cleanly
+    /// separate and routing 100% of RPC traffic strictly through Cloak's Tor `PrivacyPoolsBroker`.
+    #[cfg(feature = "lean-pcs-experimental")]
+    pub async fn submit_daisugi_proof_wrapper(
+        &mut self,
+        plan: &PreparedFramesPlan,
+        auth: &OwnerFramesAuthorization,
+        nonce_keys: Vec<[u8; 32]>,
+    ) -> Result<SubmittedFramesTx, Failure> {
+        use cloak_lean_interop::{
+            daisugi_rlp::{
+                DaisugiFrame, DaisugiFrameTx, DaisugiMempoolWrapper, DaisugiWrapperContent,
+                FRAME_MODE_DEFAULT, FRAME_MODE_SENDER, FRAME_MODE_VERIFY,
+            },
+            envelope::DependencyTriple,
+        };
+
+        if self.frames_profile != FramesProfile::DaisugiDemo
+            || plan.frames_profile != FramesProfile::DaisugiDemo
+        {
+            return Err(Failure::new(
+                Code::Rejected,
+                "EIP-8250/8288 Daisugi proof wrapper is only valid under FramesProfile::DaisugiDemo.",
+                "frames profile_chain_mismatch",
+            ));
+        }
+        if !auth.owner_authenticated {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Owner authentication (Touch ID / device unlock) is required before PQ Frames signing.",
+                "frames owner_auth_required",
+            ));
+        }
+        AccountCapabilityRegistry::validate_frames_activation(
+            plan.chain_id,
+            plan.frames_profile,
+            self.signer.scheme(),
+        )?;
+        let recomputed_intent = compute_plan_intent_sha256(plan)?;
+        if recomputed_intent != plan.approved_intent_sha256
+            || auth.reviewed_intent_sha256 != plan.approved_intent_sha256
+        {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Prepared PQ Frames intent differs from owner-reviewed intent SHA-256; renewed review required.",
+                "pq journal intent_changed_review_required",
+            ));
+        }
+
+        // Reserve (routing_address, nonce) in CSW2 journal BEFORE signing/submission.
+        self.journal.reserve_nonce(
+            &plan.op_id,
+            plan.chain_id,
+            plan.frames_profile,
+            plan.protocol_version,
+            &plan.routing_address,
+            plan.nonce,
+            &plan.approved_intent_sha256,
+            auth.now_unix,
+        )?;
+
+        let sender_arr: [u8; 20] = *self.signer.routing_address().as_ref();
+        let pk_bytes = self.signer.public_key().0;
+        let vk_hash = keccak256(pk_bytes).0;
+
+        // Build non-PROOF execution frames matching Nethermind af50ed19 tuple layout.
+        let mut exec_frames: Vec<DaisugiFrame> = Vec::new();
+        for f in &plan.unsigned_tx.frames {
+            let mode = match f.mode {
+                FrameMode::Proof => continue,
+                FrameMode::Default => FRAME_MODE_DEFAULT,
+                FrameMode::Verify => FRAME_MODE_VERIFY,
+                FrameMode::Sender => FRAME_MODE_SENDER,
+            };
+            let target_arr: [u8; 20] = *f.target.as_ref();
+            exec_frames.push(DaisugiFrame {
+                mode,
+                flags: f.flags,
+                target: (target_arr != sender_arr).then_some(target_arr),
+                execution_gas_limit: f.limits.execution,
+                state_gas_limit: f.limits.state,
+                value_wei: f.value.try_into().unwrap_or(u128::MAX),
+                data: f.data.clone(),
+            });
+        }
+
+        // Build provisional EIP-8288 DepVerifyFrameMode = 4 frame for scheme 0x10 (leanSPHINCS).
+        let base_sig_hash = plan.unsigned_tx.compute_sig_hash()?.0;
+        let expected_scheme = SignatureScheme::pinned_lean_sphincs();
+        let tagged = self.signer.sign_digest(&base_sig_hash, &expected_scheme)?;
+        if tagged.signature_bytes.len() != LEAN_SPHINCS_SIGNATURE_LEN
+            || !self.signer.verify_digest(&base_sig_hash, &tagged)?
+        {
+            return Err(Failure::internal("lean_sphincs pre_broadcast_verify"));
+        }
+
+        let dep_triple = DependencyTriple {
+            scheme: 0x10,
+            data_hash: base_sig_hash,
+            verification_key_hash: vk_hash,
+        };
+        let mut all_frames = Vec::with_capacity(exec_frames.len() + 1);
+        all_frames.push(DaisugiFrame::dep_verify(std::slice::from_ref(&dep_triple)));
+        all_frames.extend(exec_frames);
+
+        let daisugi_tx = DaisugiFrameTx {
+            chain_id: plan.chain_id,
+            nonce_keys: Some(nonce_keys),
+            nonce: plan.nonce,
+            sender: sender_arr,
+            frames: all_frames,
+            signatures: Vec::new(),
+            max_fee_per_gas: plan.max_fee_per_gas_wei,
+            max_priority_fee_per_gas: plan.max_priority_fee_per_gas_wei,
+            blob_versioned_hashes: Vec::new(),
+        };
+        let wrapper = DaisugiMempoolWrapper {
+            transactions: vec![daisugi_tx],
+            deps: vec![dep_triple],
+            content: DaisugiWrapperContent::DirectWitnesses(vec![tagged.signature_bytes.clone()]),
+        };
+        let wrapper_rlp = wrapper
+            .encode_rlp()
+            .map_err(|_| Failure::internal("daisugi mempool wrapper encode"))?;
+        let raw_tx_hex = format!("0x{}", hex::encode(&wrapper_rlp));
+        let canonical_tx_hash = format!("{:#x}", keccak256(&wrapper_rlp));
+
+        self.journal
+            .record_attempt(&plan.op_id, &recomputed_intent, &canonical_tx_hash)?;
+
+        let rpc_res = self
+            .rpc_call_string(
+                &format!("{}_wrap", plan.op_id),
+                "eth_sendProofWrapper",
+                json!([raw_tx_hex]),
+            )
+            .await?;
+
+        let final_tx_hash = if rpc_res.starts_with("0x") && rpc_res.len() == 66 {
+            if !rpc_res.eq_ignore_ascii_case(&canonical_tx_hash) {
+                self.journal
+                    .record_attempt(&plan.op_id, &recomputed_intent, &rpc_res)?;
+            }
+            rpc_res
+        } else {
+            canonical_tx_hash
+        };
+
+        Ok(SubmittedFramesTx {
+            op_id: plan.op_id.clone(),
+            tx_hash: final_tx_hash,
+            sig_hash: format!("0x{}", hex::encode(base_sig_hash)),
+            raw_tx_hex,
+            signature_len: tagged.signature_bytes.len(),
+            nonce: plan.nonce,
+            includes_first_use_deployment: plan.includes_first_use_deployment,
+        })
+    }
+
     async fn rpc_call_value(
         &mut self,
         op_id: &str,
@@ -589,7 +753,10 @@ pub fn build_dev_plan_preview(
     let factory: Address = DAISUGI_NATIVE_FACTORY
         .parse()
         .expect("pinned factory address");
-    let routing_address = compute_pq_create2_address(factory, pk, daisugi_account_init_code_hash());
+    let implementation: Address = DAISUGI_NATIVE_IMPLEMENTATION
+        .parse()
+        .expect("pinned implementation address");
+    let routing_address = compute_daisugi_create2_address(factory, implementation, pk, B256::ZERO);
     build_frames_plan(
         &req.op_id,
         req.chain_id,

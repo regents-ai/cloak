@@ -1,0 +1,4 @@
+{"state":{"specMatches":true,"hidingMode":"nonZkProto","witnessKind":"synthetic","reviewMutated":false,"torRequired":true,"torUp":true,"recoveryComplete":true,"statefulScheme":false,"reservationPersisted":false,"returnedAggValid":false,"stage":"idle","unboundReviewSigned":false,"ackTrustedAsFinal":false,"nonZkRealWitnessUsed":false,"witnessOrClearnetLeak":false,"unsafeRecoveryOrReuse":false}}
+{"action":"LocalProveAndVerify","state":{"stage":"localVerified"}}
+{"action":"SubmitAckOnly","state":{"stage":"submittedAck"}}
+{"action":"BuggyFinalizeFromAck","state":{"stage":"finalized","ackTrustedAsFinal":true}}

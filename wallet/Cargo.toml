@@ -1,5 +1,5 @@
 [workspace]
-members = ["engine", "testchain"]
+members = ["engine", "testchain", "lean-interop"]
 resolver = "3"
 
 [workspace.package]

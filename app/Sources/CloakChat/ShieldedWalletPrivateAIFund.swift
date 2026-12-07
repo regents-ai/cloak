@@ -1117,6 +1117,84 @@ public struct SweepEphemeralResponse: Codable, Hashable, Sendable {
     }
 }
 
+/// Five-layer cryptographic posture decomposition (Phase 5 honest security boundary).
+public struct ShieldedCryptoPosture: Codable, Hashable, Sendable {
+    public let accountAuthorization: String
+    public let applicationProofAndWrapper: String
+    public let privacyRailSpendAuth: String
+    public let noteEncryption: String
+    public let recoveryAndUpgradeAuthority: String
+}
+
+/// Complete 11-class Tor network-privacy request inventory reported by `privacy_audit`.
+public struct NetworkPrivacyInventory: Codable, Hashable, Sendable {
+    public let tlsResumptionDisabled: Bool
+    public let zeroWitnessEgressGuard: Bool
+    public let isolatedTorRequestClasses: [String]
+}
+
+/// Phase 5 experimental `leanPCS` / Daisugi status DTO (`leanPcsStatus`).
+public struct LeanPcsStatusResponse: Codable, Hashable, Sendable {
+    public let experimentalEnabled: Bool
+    public let profileId: String
+    public let dialect: String
+    public let hidingMode: String
+    public let isZeroKnowledge: Bool
+    public let interoperatingExecutionClients: UInt8
+    public let derivationProfileId: String
+    public let derivationKeyType: String
+    public let pqPublicKeyHex: String?
+    public let cryptoPosture: ShieldedCryptoPosture
+    public let unsatisfiedProductionGates: [String]
+
+    public static func decodeRPC(_ data: Data) throws -> LeanPcsStatusResponse {
+        try ShieldedWalletPhase2Codec.decoder().decode(LeanPcsStatusResponse.self, from: data)
+    }
+}
+
+/// Phase 5 Milestone A synthetic non-ZK membership proof telemetry (`leanPcsProvePrototypeMembership`).
+public struct LeanPcsProveResponse: Codable, Hashable, Sendable {
+    public let profileId: String
+    public let hidingMode: String
+    public let isZeroKnowledge: Bool
+    public let statementHex: String
+    public let verifierKeyHex: String
+    public let calldataBytes: Int
+    public let proveTimeUs: UInt64
+    public let verifyTimeUs: UInt64
+    public let peakRssBytes: UInt64
+    public let verifiedLocally: Bool
+    public let warning: String
+
+    public static func decodeRPC(_ data: Data) throws -> LeanPcsProveResponse {
+        try ShieldedWalletPhase2Codec.decoder().decode(LeanPcsProveResponse.self, from: data)
+    }
+}
+
+/// Phase 5 real upstream `leanEthereum/leanPCS` WHIR `pcs_claim` (`n = 15..28`) telemetry
+/// (`leanPcsProveWhirClaim`). Explicitly non-ZK (`NonZkPrototypeGf192`, synthetic data only).
+public struct LeanPcsWhirResponse: Codable, Hashable, Sendable {
+    public let profileId: String
+    public let hidingMode: String
+    public let isZeroKnowledge: Bool
+    public let numVariables: UInt8
+    public let committedWords: Int
+    public let claimWireBytes: Int
+    public let claimHashHex: String
+    public let commitTimeUs: UInt64
+    public let openTimeUs: UInt64
+    public let verifyTimeUs: UInt64
+    public let streamElements: Int
+    public let merkleBatchCount: Int
+    public let verifiedByUpstreamWhir: Bool
+    public let peakRssBytes: UInt64
+    public let warning: String
+
+    public static func decodeRPC(_ data: Data) throws -> LeanPcsWhirResponse {
+        try ShieldedWalletPhase2Codec.decoder().decode(LeanPcsWhirResponse.self, from: data)
+    }
+}
+
 /// Real live cryptographic, storage, artifact, oracle, and ephemeral-hygiene self-audit
 /// returned by `cloak-wallet` JSON-RPC `privacy_audit`.
 public struct PrivacyAuditReport: Codable, Hashable, Sendable {
@@ -1140,6 +1218,56 @@ public struct PrivacyAuditReport: Codable, Hashable, Sendable {
     public let ephemeralReuseCount: Int
     public let mainEoaCollisionCount: Int
     public let consumedQuoteCount: Int
+    public let cryptoPosture: ShieldedCryptoPosture?
+    public let networkPrivacyInventory: NetworkPrivacyInventory?
+
+    public init(
+        chainId: UInt64,
+        auditedAtUnix: Int64,
+        stateFileEncryptedV2: Bool,
+        statePermissionsOctal: String,
+        opaqueStateFilename: Bool,
+        artifactsVerifiedCount: Int,
+        artifactsTotalPinned: Int,
+        tamperedArtifactPaths: [String],
+        rpcQuorumCount: Int,
+        rpcQuorumAgreed: Bool,
+        chainlinkLive: Bool,
+        ethUsdPrice: String?,
+        usdcUsdPrice: String?,
+        oracleAgeSeconds: Int64?,
+        poiPosture: String,
+        tlsResumptionDisabled: Bool,
+        ephemeralVaultCount: Int,
+        ephemeralReuseCount: Int,
+        mainEoaCollisionCount: Int,
+        consumedQuoteCount: Int,
+        cryptoPosture: ShieldedCryptoPosture? = nil,
+        networkPrivacyInventory: NetworkPrivacyInventory? = nil
+    ) {
+        self.chainId = chainId
+        self.auditedAtUnix = auditedAtUnix
+        self.stateFileEncryptedV2 = stateFileEncryptedV2
+        self.statePermissionsOctal = statePermissionsOctal
+        self.opaqueStateFilename = opaqueStateFilename
+        self.artifactsVerifiedCount = artifactsVerifiedCount
+        self.artifactsTotalPinned = artifactsTotalPinned
+        self.tamperedArtifactPaths = tamperedArtifactPaths
+        self.rpcQuorumCount = rpcQuorumCount
+        self.rpcQuorumAgreed = rpcQuorumAgreed
+        self.chainlinkLive = chainlinkLive
+        self.ethUsdPrice = ethUsdPrice
+        self.usdcUsdPrice = usdcUsdPrice
+        self.oracleAgeSeconds = oracleAgeSeconds
+        self.poiPosture = poiPosture
+        self.tlsResumptionDisabled = tlsResumptionDisabled
+        self.ephemeralVaultCount = ephemeralVaultCount
+        self.ephemeralReuseCount = ephemeralReuseCount
+        self.mainEoaCollisionCount = mainEoaCollisionCount
+        self.consumedQuoteCount = consumedQuoteCount
+        self.cryptoPosture = cryptoPosture
+        self.networkPrivacyInventory = networkPrivacyInventory
+    }
 
     public var allCriticalChecksPassing: Bool {
         stateFileEncryptedV2

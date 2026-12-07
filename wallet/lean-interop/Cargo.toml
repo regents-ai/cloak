@@ -1,0 +1,41 @@
+[package]
+name = "cloak-lean-interop"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Standalone experimental Ethereum EIP-8141/EIP-8288, Daisugi devnet-0, ERC-8499, and leanPCS wallet interoperability library and benchmark harness."
+repository = "https://github.com/regents-ai/cloak-lean-interop"
+publish = false
+
+[features]
+default = ["spec-profiles", "local-verifier", "leanvm-native"]
+spec-profiles = []
+local-verifier = []
+daisugi-profile = ["spec-profiles"]
+leanpcs-proto = ["spec-profiles", "local-verifier"]
+leanvm-native = ["dep:lean_sphincs"]
+leanpcs-whir = ["leanpcs-proto", "dep:pcs_claim", "dep:primitives"]
+bench-harness = ["daisugi-profile", "leanpcs-proto", "leanvm-native", "leanpcs-whir"]
+
+[[bin]]
+name = "cloak-lean-bench"
+path = "src/bin/cloak_lean_bench.rs"
+required-features = ["bench-harness"]
+
+[dependencies]
+alloy = { workspace = true, features = ["std", "eips", "signer-mnemonic"] }
+hex = "0.4.3"
+hmac = "0.12.1"
+lean_sphincs = { git = "https://github.com/leanEthereum/leanVM", rev = "5e77be1c5fc2d4dbade2092993260b10bae593ae", optional = true }
+pcs_claim = { git = "https://github.com/leanEthereum/leanPCS", rev = "db77697f4c3308ff182c6b7ee11f7b525db2f937", optional = true }
+primitives = { git = "https://github.com/leanEthereum/leanPCS", rev = "db77697f4c3308ff182c6b7ee11f7b525db2f937", optional = true }
+reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = "0.10.9"
+sha3 = "0.10.9"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+zeroize = "1.9.0"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
