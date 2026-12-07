@@ -444,12 +444,185 @@ impl FramesAccountAdapter {
         })
     }
 
+    /// Live-verified Daisugi `devnet-0` (`Nethermind af50ed19`) native EVM-verified
+    /// EIP-8141/8250 Type `0x06` `LeanSPHINCS` (`7,740`-byte Keccak-256) submitter.
+    ///
+    /// Matches live `DAISUGI_NATIVE_FACTORY` 77-byte clone + `DAISUGI_NATIVE_VERIFIER`
+    /// (`0x6965C62Ad830067492f1b5528AAeF376a4AC4f76`, selector `0xde12c640`):
+    /// - EIP-8250 `nonce_keys: Some(nonce_keys)` (`vec![]` for account-nonce domain)
+    /// - `VERIFY` frame (`mode = 1, flags = 0x03`, `execution_gas_limit <= 450_000` node budget)
+    /// - `fees = [total_max_fee_wei, max_priority_fee_per_gas]`
+    /// - `signatures = [DaisugiFrameSignature { scheme: 0, signer: None, msg: vec![], signature: sig_7740 }]`
+    /// - Submits strictly via `PrivacyPoolsBroker` (`eth_sendRawTransaction`) and records
+    ///   in the encrypted `CSW2` `PqTxJournal` for per-frame `reconcile(...)`.
+    #[cfg(feature = "lean-pcs-experimental")]
+    pub async fn submit_daisugi_native_frame_tx(
+        &mut self,
+        plan: &PreparedFramesPlan,
+        auth: &OwnerFramesAuthorization,
+        nonce_keys: Vec<[u8; 32]>,
+    ) -> Result<SubmittedFramesTx, Failure> {
+        use cloak_lean_interop::daisugi_rlp::{
+            DaisugiFrame, DaisugiFrameSignature, DaisugiFrameTx, FRAME_MODE_DEFAULT,
+            FRAME_MODE_SENDER, FRAME_MODE_VERIFY,
+        };
+
+        if self.frames_profile != FramesProfile::DaisugiDemo
+            || plan.frames_profile != FramesProfile::DaisugiDemo
+        {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Daisugi native Type 0x06 submission is only valid under FramesProfile::DaisugiDemo.",
+                "frames profile_chain_mismatch",
+            ));
+        }
+        if !auth.owner_authenticated {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Owner authentication (Touch ID / device unlock) is required before PQ Frames signing.",
+                "frames owner_auth_required",
+            ));
+        }
+        AccountCapabilityRegistry::validate_frames_activation(
+            plan.chain_id,
+            plan.frames_profile,
+            self.signer.scheme(),
+        )?;
+        let recomputed_intent = compute_plan_intent_sha256(plan)?;
+        if recomputed_intent != plan.approved_intent_sha256
+            || auth.reviewed_intent_sha256 != plan.approved_intent_sha256
+        {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Prepared PQ Frames intent differs from owner-reviewed intent SHA-256; renewed review required.",
+                "pq journal intent_changed_review_required",
+            ));
+        }
+
+        // Reserve (routing_address, nonce) in CSW2 journal BEFORE signing/submission.
+        self.journal.reserve_nonce(
+            &plan.op_id,
+            plan.chain_id,
+            plan.frames_profile,
+            plan.protocol_version,
+            &plan.routing_address,
+            plan.nonce,
+            &plan.approved_intent_sha256,
+            auth.now_unix,
+        )?;
+
+        let sender_arr: [u8; 20] = *self.signer.routing_address().as_ref();
+        let mut daisugi_frames: Vec<DaisugiFrame> = Vec::new();
+        let mut total_exec_gas: u64 = 0;
+        for f in &plan.unsigned_tx.frames {
+            let (mode, exec_gas, data) = match f.mode {
+                FrameMode::Proof => continue,
+                FrameMode::Default => (FRAME_MODE_DEFAULT, f.limits.execution, f.data.clone()),
+                // Live Daisugi nativeImplementation requires empty VERIFY calldata (`CALLDATASIZE == 0`)
+                // and execution gas <= 450,000 (node verification budget).
+                FrameMode::Verify => (
+                    FRAME_MODE_VERIFY,
+                    f.limits.execution.clamp(250_000, 450_000),
+                    Vec::new(),
+                ),
+                FrameMode::Sender => (FRAME_MODE_SENDER, f.limits.execution, f.data.clone()),
+            };
+            total_exec_gas = total_exec_gas.saturating_add(exec_gas);
+            let target_arr: [u8; 20] = *f.target.as_ref();
+            daisugi_frames.push(DaisugiFrame {
+                mode,
+                flags: f.flags,
+                target: (target_arr != sender_arr).then_some(target_arr),
+                execution_gas_limit: exec_gas,
+                state_gas_limit: 0,
+                value_wei: f.value.try_into().unwrap_or(u128::MAX),
+                data,
+            });
+        }
+
+        // Nethermind Type 0x06 fees tuple is `[total_max_fee_wei, max_priority_fee_per_gas]`.
+        let prio_fee = plan.max_priority_fee_per_gas_wei.max(1_000_000_000);
+        let effective_per_gas = plan.max_fee_per_gas_wei.max(prio_fee.saturating_mul(2));
+        let total_max_fee_wei = u128::from(total_exec_gas.saturating_add(100_000))
+            .saturating_mul(effective_per_gas)
+            .max(50_000_000_000_000_000);
+
+        let mut daisugi_tx = DaisugiFrameTx {
+            chain_id: plan.chain_id,
+            nonce_keys: Some(nonce_keys),
+            nonce: plan.nonce,
+            sender: sender_arr,
+            frames: daisugi_frames,
+            signatures: vec![DaisugiFrameSignature {
+                scheme: 0, // EIP-8141 ARBITRARY scheme for on-chain nativeVerifier
+                signer: None,
+                msg: Vec::new(),
+                signature: vec![0u8; LEAN_SPHINCS_SIGNATURE_LEN],
+            }],
+            max_fee_per_gas: total_max_fee_wei,
+            max_priority_fee_per_gas: prio_fee,
+            blob_versioned_hashes: Vec::new(),
+        };
+
+        let sig_hash = daisugi_tx.compute_sig_hash();
+        let expected_scheme = SignatureScheme::pinned_lean_sphincs();
+        let tagged = self.signer.sign_digest(&sig_hash, &expected_scheme)?;
+        if tagged.signature_bytes.len() != LEAN_SPHINCS_SIGNATURE_LEN
+            || !self.signer.verify_digest(&sig_hash, &tagged)?
+        {
+            return Err(Failure::internal("lean_sphincs pre_broadcast_verify"));
+        }
+        daisugi_tx.signatures[0].signature = tagged.signature_bytes.clone();
+        if daisugi_tx.compute_sig_hash() != sig_hash {
+            return Err(Failure::internal("frames sig_hash_invariant"));
+        }
+
+        let raw_bytes = daisugi_tx.encode_eip2718(false);
+        let raw_tx_hex = format!("0x{}", hex::encode(&raw_bytes));
+        let canonical_tx_hash = format!("0x{}", hex::encode(daisugi_tx.tx_hash()));
+
+        self.journal
+            .record_attempt(&plan.op_id, &recomputed_intent, &canonical_tx_hash)?;
+
+        let rpc_res = self
+            .rpc_call_string(
+                &format!("{}_submit", plan.op_id),
+                "eth_sendRawTransaction",
+                json!([raw_tx_hex]),
+            )
+            .await?;
+
+        let final_tx_hash = if rpc_res.starts_with("0x") && rpc_res.len() == 66 {
+            if !rpc_res.eq_ignore_ascii_case(&canonical_tx_hash) {
+                self.journal
+                    .record_attempt(&plan.op_id, &recomputed_intent, &rpc_res)?;
+            }
+            rpc_res
+        } else {
+            canonical_tx_hash
+        };
+
+        Ok(SubmittedFramesTx {
+            op_id: plan.op_id.clone(),
+            tx_hash: final_tx_hash,
+            sig_hash: format!("0x{}", hex::encode(sig_hash)),
+            raw_tx_hex,
+            signature_len: tagged.signature_bytes.len(),
+            nonce: plan.nonce,
+            includes_first_use_deployment: plan.includes_first_use_deployment,
+        })
+    }
+
     /// Unified Daisugi `devnet-0` (`Nethermind af50ed19`) EIP-8141 + EIP-8250 `nonce_keys` +
     /// EIP-8288 `MempoolWrapper` builder & brokered submitter (`eth_sendProofWrapper`).
     ///
-    /// Uses `cloak_lean_interop::daisugi_rlp` as the single source of truth for Daisugi
-    /// wire encoding while keeping `FramesProfile::Eip8141ProofFrame` (`EIPs#12714`) cleanly
-    /// separate and routing 100% of RPC traffic strictly through Cloak's Tor `PrivacyPoolsBroker`.
+    /// Matches live `Nethermind af50ed19` (`Eip8288Constants.cs` & `MempoolWrapperValidator.cs`):
+    /// - `DEP_VERIFY` (`mode = 4`) carries raw 32-byte `PK.seed || PK.root` (NOT `keccak256(pk)`)
+    ///   and `data_hash = [0u8; 32]` (canonical `tx.compute_sig_hash()`).
+    /// - Wrapper `deps[0]` carries `data_hash = daisugi_tx.compute_sig_hash()` and raw `pk`.
+    /// - Note: live `Nethermind` `eth_sendProofWrapper` (`scheme = 0x10`) validates `32 + 6,176`-byte
+    ///   Poseidon2 `leanSPHINCS` direct witnesses (`PK || sig_6176`), whereas live Keccak-256
+    ///   `7,740`-byte `LeanSPHINCS` runs via [`Self::submit_daisugi_native_frame_tx`].
     #[cfg(feature = "lean-pcs-experimental")]
     pub async fn submit_daisugi_proof_wrapper(
         &mut self,
@@ -511,16 +684,15 @@ impl FramesAccountAdapter {
 
         let sender_arr: [u8; 20] = *self.signer.routing_address().as_ref();
         let pk_bytes = self.signer.public_key().0;
-        let vk_hash = keccak256(pk_bytes).0;
 
         // Build non-PROOF execution frames matching Nethermind af50ed19 tuple layout.
         let mut exec_frames: Vec<DaisugiFrame> = Vec::new();
         for f in &plan.unsigned_tx.frames {
-            let mode = match f.mode {
+            let (mode, data) = match f.mode {
                 FrameMode::Proof => continue,
-                FrameMode::Default => FRAME_MODE_DEFAULT,
-                FrameMode::Verify => FRAME_MODE_VERIFY,
-                FrameMode::Sender => FRAME_MODE_SENDER,
+                FrameMode::Default => (FRAME_MODE_DEFAULT, f.data.clone()),
+                FrameMode::Verify => (FRAME_MODE_VERIFY, Vec::new()),
+                FrameMode::Sender => (FRAME_MODE_SENDER, f.data.clone()),
             };
             let target_arr: [u8; 20] = *f.target.as_ref();
             exec_frames.push(DaisugiFrame {
@@ -528,29 +700,22 @@ impl FramesAccountAdapter {
                 flags: f.flags,
                 target: (target_arr != sender_arr).then_some(target_arr),
                 execution_gas_limit: f.limits.execution,
-                state_gas_limit: f.limits.state,
+                state_gas_limit: 0,
                 value_wei: f.value.try_into().unwrap_or(u128::MAX),
-                data: f.data.clone(),
+                data,
             });
         }
 
-        // Build provisional EIP-8288 DepVerifyFrameMode = 4 frame for scheme 0x10 (leanSPHINCS).
-        let base_sig_hash = plan.unsigned_tx.compute_sig_hash()?.0;
-        let expected_scheme = SignatureScheme::pinned_lean_sphincs();
-        let tagged = self.signer.sign_digest(&base_sig_hash, &expected_scheme)?;
-        if tagged.signature_bytes.len() != LEAN_SPHINCS_SIGNATURE_LEN
-            || !self.signer.verify_digest(&base_sig_hash, &tagged)?
-        {
-            return Err(Failure::internal("lean_sphincs pre_broadcast_verify"));
-        }
-
-        let dep_triple = DependencyTriple {
+        // EIP-8288 DEP_VERIFY (`mode = 4`): data_hash = [0; 32] (canonical sig_hash), vk = raw 32B pubkey.
+        let frame_dep_triple = DependencyTriple {
             scheme: 0x10,
-            data_hash: base_sig_hash,
-            verification_key_hash: vk_hash,
+            data_hash: [0u8; 32],
+            verification_key_hash: pk_bytes,
         };
         let mut all_frames = Vec::with_capacity(exec_frames.len() + 1);
-        all_frames.push(DaisugiFrame::dep_verify(std::slice::from_ref(&dep_triple)));
+        all_frames.push(DaisugiFrame::dep_verify(std::slice::from_ref(
+            &frame_dep_triple,
+        )));
         all_frames.extend(exec_frames);
 
         let daisugi_tx = DaisugiFrameTx {
@@ -564,10 +729,29 @@ impl FramesAccountAdapter {
             max_priority_fee_per_gas: plan.max_priority_fee_per_gas_wei,
             blob_versioned_hashes: Vec::new(),
         };
+        let daisugi_sig_hash = daisugi_tx.compute_sig_hash();
+        let expected_scheme = SignatureScheme::pinned_lean_sphincs();
+        let tagged = self
+            .signer
+            .sign_digest(&daisugi_sig_hash, &expected_scheme)?;
+        if tagged.signature_bytes.len() != LEAN_SPHINCS_SIGNATURE_LEN
+            || !self.signer.verify_digest(&daisugi_sig_hash, &tagged)?
+        {
+            return Err(Failure::internal("lean_sphincs pre_broadcast_verify"));
+        }
+
+        let wrapper_dep_triple = DependencyTriple {
+            scheme: 0x10,
+            data_hash: daisugi_sig_hash,
+            verification_key_hash: pk_bytes,
+        };
+        let mut direct_witness = Vec::with_capacity(32 + tagged.signature_bytes.len());
+        direct_witness.extend_from_slice(&pk_bytes);
+        direct_witness.extend_from_slice(&tagged.signature_bytes);
         let wrapper = DaisugiMempoolWrapper {
             transactions: vec![daisugi_tx],
-            deps: vec![dep_triple],
-            content: DaisugiWrapperContent::DirectWitnesses(vec![tagged.signature_bytes.clone()]),
+            deps: vec![wrapper_dep_triple],
+            content: DaisugiWrapperContent::DirectWitnesses(vec![direct_witness]),
         };
         let wrapper_rlp = wrapper
             .encode_rlp()
@@ -599,7 +783,7 @@ impl FramesAccountAdapter {
         Ok(SubmittedFramesTx {
             op_id: plan.op_id.clone(),
             tx_hash: final_tx_hash,
-            sig_hash: format!("0x{}", hex::encode(base_sig_hash)),
+            sig_hash: format!("0x{}", hex::encode(daisugi_sig_hash)),
             raw_tx_hex,
             signature_len: tagged.signature_bytes.len(),
             nonce: plan.nonce,
