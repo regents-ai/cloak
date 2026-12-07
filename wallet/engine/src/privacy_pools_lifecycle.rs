@@ -87,6 +87,10 @@ pub struct PrivacyPoolsVaultState {
     pub notes: Vec<PrivacyPoolsNoteRecord>,
     pub recovery_rows: BTreeMap<String, PrivacyPoolsRecoveryRow>,
     pub consumed_plan_hashes: BTreeSet<String>,
+    #[serde(default)]
+    pub note_secrets: BTreeMap<String, String>,
+    #[serde(default)]
+    pub note_created_blocks: BTreeMap<String, u64>,
 }
 
 /// Owner-only (`0o700` dir, `0o600` file) encrypted `CSW2` AEAD+AAD vault store.

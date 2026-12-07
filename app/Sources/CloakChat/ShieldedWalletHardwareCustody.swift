@@ -1,4 +1,3 @@
-#if CLOAK_SHIELDED_WALLET_DEV || DEBUG
 import CryptoKit
 import Foundation
 import Security
@@ -244,4 +243,3 @@ public enum ShieldedSecureEnclaveWrapper {
         return key
     }
 }
-#endif

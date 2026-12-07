@@ -313,6 +313,18 @@ const POOL_VAULT_TRANSACT_ABI = fnAbi(
   [],
   "nonpayable",
 );
+const PP_ROUTER_DEPOSIT_ABI = fnAbi(
+  "depositExactShares",
+  [proofTuple("proof", "uint256[4]"), { name: "noteData", type: "tuple", components: [{ name: "hint", type: "bytes32" }, { name: "data", type: "bytes" }] }, { name: "aspCiphertext", type: "bytes" }, { name: "maxUnderlyingIn", type: "uint256" }],
+  [],
+  "nonpayable",
+);
+const PP_ROUTER_DEPOSIT_NATIVE_ABI = fnAbi(
+  "depositExactSharesNative",
+  [proofTuple("proof", "uint256[4]"), { name: "noteData", type: "tuple", components: [{ name: "hint", type: "bytes32" }, { name: "data", type: "bytes" }] }, { name: "aspCiphertext", type: "bytes" }],
+  [],
+  "payable",
+);
 const PP_ROUTER_WITHDRAW_ABI = fnAbi(
   "withdrawToUnderlying",
   [
@@ -461,6 +473,7 @@ export async function syncBulkAspAndVerifyOnChain({
   entrypoint,
   aspRegistry,
   trackedLabels = [],
+  includeLeaves = false,
   opId,
   brokerHttp,
 }) {
@@ -477,7 +490,8 @@ export async function syncBulkAspAndVerifyOnChain({
     await rpc.readContract({ address: aspRegistry, abi: ASP_REGISTRY_ABI, functionName: "latestASPRoot" }),
   );
   const merkle = new MerkleService({ hashService: await getPoseidonService() });
-  const computedRootBigInt = BigInt(merkle.generateTree(leavesRaw.map((l) => bigintToHex(BigInt(l)))).root);
+  const leavesHex = leavesRaw.map((l) => bigintToHex(BigInt(l)));
+  const computedRootBigInt = BigInt(merkle.generateTree(leavesHex).root);
   const leafSet = new Set(leavesRaw.map((l) => BigInt(l).toString()));
   const approvedLabels = trackedLabels.map(String).filter((l) => {
     try { return leafSet.has(BigInt(l).toString()); } catch { return false; }
@@ -488,6 +502,7 @@ export async function syncBulkAspAndVerifyOnChain({
     leafCount: leavesRaw.length,
     rootMatchesOnChain: computedRootBigInt === onChainRootBigInt,
     approvedLabels,
+    ...(includeLeaves ? { leavesHex } : {}),
   };
 }
 
@@ -570,15 +585,64 @@ export async function computeNoteCommitmentAndNullifier({
 export async function proveAndEncodeDeposit({
   circuitFiles,
   witness,
+  volatileKeys = null,
+  ownerAddress = null,
+  noteSecretHex = null,
+  depositSecretHex = null,
+  aspPublicKey = null,
   noteData = { hint: ZERO_BYTES32, data: "0x" },
   aspCiphertext = "0x",
+  routerMode = null,
+  maxUnderlyingIn = null,
   verifyOnChain = null,
   brokerHttp = null,
 }) {
-  const resolvedWitness =
-    witness.context === "auto" || !witness.context
-      ? { ...witness, context: new EvmContextHashService().computeDepositContext(noteData) }
-      : witness;
+  let resolvedWitness = witness;
+  let resolvedNoteData = noteData;
+  let resolvedAspCiphertext = aspCiphertext;
+  let derivedMeta = null;
+
+  if (ownerAddress && noteSecretHex && depositSecretHex) {
+    const hashService = await getPoseidonService();
+    const cryptoService = new CryptoService();
+    const ncs = new NoteComputationService({ hashService, cryptoService });
+    const noteAddressHash = ncs.computeNoteAddressHash(ownerAddress, noteSecretHex);
+    const tokenId = witness.tokenId;
+    const value = witness.value;
+    const precommitment = ncs.computePrecommitment(noteAddressHash, tokenId, value);
+    const label = ncs.computeLabel(precommitment, depositSecretHex);
+    const commitment = ncs.computeFullCommitment({ noteAddressHash, tokenId, value, label });
+    const nullifier = volatileKeys?.privateNullifyingKey
+      ? ncs.computeNullifier(volatileKeys.privateNullifyingKey, commitment)
+      : null;
+    if (volatileKeys?.viewingPublicKey) {
+      resolvedNoteData = ncs.generateNoteData(
+        { noteSecret: noteSecretHex, value, tokenId, label },
+        volatileKeys.viewingPublicKey,
+      );
+    }
+    const context = new EvmContextHashService().computeDepositContext(resolvedNoteData);
+    resolvedWitness = { noteAddressHash, tokenId, value, context, depositSecret: depositSecretHex };
+    if (aspPublicKey) {
+      const eph = cryptoService.generateEphemeralKeyPair();
+      const shared = cryptoService.ecdh(eph.privateKey, aspPublicKey);
+      const enc = cryptoService.encrypt(
+        new TextEncoder().encode(
+          JSON.stringify({ noteAddressHash, tokenId, value, depositSecret: depositSecretHex, metadata: "0x0" }),
+        ),
+        shared,
+      );
+      resolvedAspCiphertext = `0x${eph.publicKey.slice(2)}${enc.slice(2)}`;
+    }
+    derivedMeta = {
+      noteAddressHash,
+      label: BigInt(label).toString(),
+      commitment: BigInt(commitment).toString(),
+      nullifier: nullifier ? BigInt(nullifier).toString() : null,
+    };
+  } else if (witness.context === "auto" || !witness.context) {
+    resolvedWitness = { ...witness, context: new EvmContextHashService().computeDepositContext(resolvedNoteData) };
+  }
   const { formatted, localVerified, onChainVerified, proveMs } = await proveAndVerify({
     circuitName: "deposit",
     circuitFiles,
@@ -589,20 +653,39 @@ export async function proveAndEncodeDeposit({
     verifierAbi: DEPOSIT_VERIFIER_ABI,
     brokerHttp,
   });
-  const calldata = encodeFunctionData({
-    abi: ENTRYPOINT_DEPOSIT_ABI,
-    functionName: "deposit",
-    args: [formatted, noteData, aspCiphertext],
-  });
-  const decoded = decodeFunctionData({ abi: ENTRYPOINT_DEPOSIT_ABI, data: calldata });
+  let calldata;
+  let functionName;
+  if (routerMode === "erc20") {
+    calldata = encodeFunctionData({
+      abi: PP_ROUTER_DEPOSIT_ABI,
+      functionName: "depositExactShares",
+      args: [formatted, resolvedNoteData, resolvedAspCiphertext, BigInt(maxUnderlyingIn)],
+    });
+    functionName = "depositExactShares";
+  } else if (routerMode === "native") {
+    calldata = encodeFunctionData({
+      abi: PP_ROUTER_DEPOSIT_NATIVE_ABI,
+      functionName: "depositExactSharesNative",
+      args: [formatted, resolvedNoteData, resolvedAspCiphertext],
+    });
+    functionName = "depositExactSharesNative";
+  } else {
+    calldata = encodeFunctionData({
+      abi: ENTRYPOINT_DEPOSIT_ABI,
+      functionName: "deposit",
+      args: [formatted, resolvedNoteData, resolvedAspCiphertext],
+    });
+    functionName = decodeFunctionData({ abi: ENTRYPOINT_DEPOSIT_ABI, data: calldata }).functionName;
+  }
   return {
     localVerified,
     onChainVerified,
     proveMs,
     selector: calldata.slice(0, 10),
-    functionName: decoded.functionName,
+    functionName,
     calldata,
     pubSignals: formatted.pubSignals.map(String),
+    ...(derivedMeta ?? {}),
   };
 }
 
@@ -679,6 +762,8 @@ export async function proveAndEncodeTransact1x1({
   transactParamsDataHex = "0x",
   signedFeeCommitment = null,
   minUnderlyingOut = null,
+  aspLeavesHex = null,
+  stateLeavesHex = null,
   createdAtBlockHex = "0xa7d000",
   txHashHex = `0x${"11".repeat(32)}`,
 }) {
@@ -717,9 +802,9 @@ export async function proveAndEncodeTransact1x1({
     amountOut: amountOutHex,
     tokenIdOut: tokenId,
     context: contextHex,
-    stateLeaves: [stateLeaf],
+    stateLeaves: Array.isArray(stateLeavesHex) && stateLeavesHex.length > 0 ? stateLeavesHex : [stateLeaf],
     keystoreLeaves: [keystoreLeaf],
-    aspLeaves: [aspLeaf],
+    aspLeaves: Array.isArray(aspLeavesHex) && aspLeavesHex.length > 0 ? aspLeavesHex : [aspLeaf],
   });
   const { proofResult: txProof, formatted, localVerified, proveMs } = await proveAndVerify({
     circuitName: "transact_1x1",

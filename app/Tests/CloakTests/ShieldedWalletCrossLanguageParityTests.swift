@@ -246,7 +246,16 @@ struct ShieldedWalletCrossLanguageParityTests {
             ]),
             as: UTF8.self
         )
-        for line in [openLine, atomicIntentLine, rawTailBlockedLine] {
+        let openBaseLine = String(
+            decoding: try JSONSerialization.data(withJSONObject: [
+                "op": "open",
+                "secret": ["phrase": phraseReply.phrase],
+                "network": ["chainID": 8453, "rpc": "https://base-rpc.publicnode.com"],
+                "stateDirectory": tempDir.path,
+            ]),
+            as: UTF8.self
+        )
+        for line in [openLine, atomicIntentLine, rawTailBlockedLine, openBaseLine, #"{"op":"privacyPoolsState"}"#, #"{"op":"stealthAddress"}"#] {
             try in3.fileHandleForWriting.write(contentsOf: Data((line + "\n").utf8))
         }
         try in3.fileHandleForWriting.close()
@@ -256,7 +265,7 @@ struct ShieldedWalletCrossLanguageParityTests {
         let out3Lines = String(decoding: out3.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             .split(separator: "\n")
             .map(String.init)
-        #expect(out3Lines.count == 3)
+        #expect(out3Lines.count == 6)
 
         let dryRun = try ShieldedTypedIntentDryRun.decodeRPC(extractOkPayload(from: out3Lines[1]))
         #expect(dryRun.schemaVersion == "cloak-wallet/v1")
@@ -272,6 +281,14 @@ struct ShieldedWalletCrossLanguageParityTests {
         )
         let blockedErr = try #require(blockedObj["error"] as? [String: Any])
         #expect((blockedErr["code"] as? String) == "rejected")
+
+        let basePP = try PrivacyPoolsLiveState.decodeRPC(extractOkPayload(from: out3Lines[4]))
+        #expect(basePP.supportedOnChain == true)
+        #expect(basePP.chainId == 8_453)
+        #expect(basePP.chainName == "base")
+        #expect(basePP.routes.count == 3)
+        let baseStealth = try ShieldedStealthAddressInfo.decodeRPC(extractOkPayload(from: out3Lines[5]))
+        #expect(baseStealth.stealthMetaAddressUri.hasPrefix("st:base:0x"))
 
         let summary = audit.redactedProofSummary(torStatus: "Tor Isolated", securityProfileTitle: "Anon only")
         #expect(summary.contains("CSW2 AEAD"))

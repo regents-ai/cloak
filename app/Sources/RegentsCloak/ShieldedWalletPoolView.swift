@@ -1,4 +1,3 @@
-#if CLOAK_SHIELDED_WALLET_DEV
 import AppKit
 import CloakChat
 import CloakControl
@@ -465,4 +464,3 @@ struct ShieldedWalletPhase2Panel: View {
         } catch { errorByTab[tab] = ShieldedWallet.message(for: error) ?? error.localizedDescription }
     }
 }
-#endif

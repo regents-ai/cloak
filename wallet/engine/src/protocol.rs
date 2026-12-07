@@ -67,13 +67,25 @@ pub enum Op {
         alias = "hardware_derive_seed"
     )]
     HardwareDeriveWallet,
-    // Privacy Pools v2 Phase 1B & Phase 2 dev-only IPC surface (camelCase + snake_case).
+    // Privacy Pools v2 live IPC surface (camelCase + snake_case).
     #[serde(alias = "privacy_pools_manifests")]
     PrivacyPoolsManifests,
     #[serde(alias = "privacy_pools_routes")]
     PrivacyPoolsRoutes,
     #[serde(alias = "privacy_pools_phase2_plan")]
     PrivacyPoolsPhase2Plan,
+    #[serde(alias = "privacy_pools_state")]
+    PrivacyPoolsState,
+    #[serde(alias = "privacy_pools_prewarm")]
+    PrivacyPoolsPrewarm,
+    #[serde(alias = "privacy_pools_sync")]
+    PrivacyPoolsSync,
+    #[serde(alias = "privacy_pools_prepare")]
+    PrivacyPoolsPrepare,
+    #[serde(alias = "privacy_pools_execute")]
+    PrivacyPoolsExecute,
+    #[serde(alias = "privacy_pools_reconcile")]
+    PrivacyPoolsReconcile,
     // Experimental PQ LeanSPHINCS + EIP-8141 Frames dev-only IPC surface (Stage C/D).
     #[serde(alias = "pq_frames_capabilities")]
     PqFramesCapabilities,
@@ -757,6 +769,9 @@ pub enum Reply {
     PrivacyPoolsManifests(crate::privacy_pools_tx::PrivacyPoolsManifestsReply),
     PrivacyPoolsRoutes(crate::privacy_pools_tx::PrivacyPoolsRoutesReply),
     PrivacyPoolsPhase2Plan(Box<crate::privacy_pools_phase2::Phase2HandoffPlan>),
+    PrivacyPoolsLiveState(Box<crate::privacy_pools_live::PrivacyPoolsLiveState>),
+    PrivacyPoolsPreparedPlan(Box<crate::privacy_pools_live::PrivacyPoolsPreparedPlan>),
+    PrivacyPoolsExecuted(Box<crate::privacy_pools_live::PrivacyPoolsExecutedReply>),
     PqFramesCapabilities(crate::frames_account::PqFramesCapabilitiesReply),
     PqFramesPlanPreview(Box<crate::frames_account::PreparedFramesPlan>),
     LeanPcsStatus(crate::lean_pcs::LeanPcsStatusResponse),

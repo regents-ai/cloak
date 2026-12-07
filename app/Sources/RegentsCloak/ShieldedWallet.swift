@@ -1,4 +1,3 @@
-#if CLOAK_SHIELDED_WALLET_DEV
 import CloakChat
 import CloakControl
 import Darwin
@@ -6,13 +5,23 @@ import Foundation
 import LocalAuthentication
 
 enum ShieldedWalletNetwork: String, CaseIterable, Identifiable {
-    case ethereum, arbitrum, polygon, sepolia, testChain
+    case base, ethereum, arbitrum, polygon, sepolia, testChain
     var id: Self { self }
-    var title: String { switch self { case .ethereum: "Ethereum"; case .arbitrum: "Arbitrum"; case .polygon: "Polygon"; case .sepolia: "Sepolia"; case .testChain: "Test chain" } }
-    var chainId: UInt64 { switch self { case .ethereum: 1; case .arbitrum: 42_161; case .polygon: 137; case .sepolia: 11_155_111; case .testChain: 31_337 } }
-    var shieldedChainId: ShieldedChainId { switch self { case .ethereum: .ethereum; case .arbitrum: .arbitrum; case .polygon: .polygon; case .sepolia: .sepolia; case .testChain: .localTestchain } }
+    static var userVisibleCases: [Self] {
+        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+        [.base, .ethereum, .arbitrum, .polygon, .sepolia, .testChain]
+        #else
+        [.base, .ethereum, .arbitrum, .polygon, .sepolia]
+        #endif
+    }
+    var title: String { switch self { case .base: "Base"; case .ethereum: "Ethereum"; case .arbitrum: "Arbitrum"; case .polygon: "Polygon"; case .sepolia: "Sepolia"; case .testChain: "Test chain" } }
+    var chainId: UInt64 { switch self { case .base: 8_453; case .ethereum: 1; case .arbitrum: 42_161; case .polygon: 137; case .sepolia: 11_155_111; case .testChain: 31_337 } }
+    var shieldedChainId: ShieldedChainId { switch self { case .base: .base; case .ethereum: .ethereum; case .arbitrum: .arbitrum; case .polygon: .polygon; case .sepolia: .sepolia; case .testChain: .localTestchain } }
+    var hasRailgunPool: Bool { self != .base }
+    var hasPrivacyPoolsV2: Bool { self == .base || self == .ethereum || self == .sepolia }
     var defaultRPCURL: String {
         switch self {
+        case .base: "https://base-rpc.publicnode.com"
         case .ethereum: "https://ethereum-rpc.publicnode.com"
         case .arbitrum: "https://arbitrum-one-rpc.publicnode.com"
         case .polygon: "https://polygon-bor-rpc.publicnode.com"
@@ -21,7 +30,12 @@ enum ShieldedWalletNetwork: String, CaseIterable, Identifiable {
         }
     }
     func config(testChain file: URL, customRPCs: [String] = [], extraAllowedHosts: Set<String> = []) throws -> ShieldedWalletNetworkConfig {
-        let services: Set = ["rail-squid.squids.live", "ppoi.fdi.network", "raw.githubusercontent.com", "api.cow.fi", "app.across.to"]
+        let services: Set = [
+            "rail-squid.squids.live", "ppoi.fdi.network", "raw.githubusercontent.com", "api.cow.fi", "app.across.to",
+            "api-v2.0xbow.io", "api-dev.0xbow.io",
+            "relayer-v2-prod-149184580131.us-east1.run.app", "relayer-v2-staging-149184580131.us-east1.run.app",
+            "gateway.pinata.cloud",
+        ]
         return self == .testChain
             ? try .init(testChain: file, extraAllowedHosts: extraAllowedHosts)
             : try .init(chainID: chainId, defaultRPC: defaultRPCURL, customRPCs: customRPCs, services: services.union(extraAllowedHosts))
@@ -86,7 +100,7 @@ final class ShieldedWallet {
     static let shared = ShieldedWallet()
     enum Phase { case closed, noWallet, needsTestChain, opening, ready(ShieldedWalletOpened), failed(String) }
     enum TorPosture: Equatable { case offline, bootstrapping, connected, directClearnet, failed(String) }
-    enum Place { case sync, testFunds, testChain, recoveryPhrase, forget, artifacts }
+    enum Place { case sync, testFunds, testChain, recoveryPhrase, forget, artifacts, privacyPools }
     struct Problem { let place: Place; let message: String }
 
     private(set) var phase = Phase.closed
@@ -99,6 +113,9 @@ final class ShieldedWallet {
     private(set) var stealthAddressInfo: ShieldedStealthAddressInfo?
     private(set) var syncCacheStatus: ShieldedSyncCacheStatus?
     private(set) var bn254Advisory: ShieldedBn254Advisory = .standard
+    private(set) var privacyPoolsState: PrivacyPoolsLiveState?
+    private(set) var ppBusy = false
+    private(set) var ppProgress: ShieldedArtifactProgress?
     private(set) var custodyMetadata: HardwareCustodyMetadata?
     @ObservationIgnored let phase3Ledger = ConsumedSwapQuoteLedger()
     private(set) var savedAt: Date?
@@ -218,7 +235,7 @@ final class ShieldedWallet {
     }
     private func resetSnapshots() {
         snapshot = nil; poolSnapshot = nil; notesSnapshot = nil; activitySnapshot = nil; ephemeralVaults = []; latestAudit = nil
-        stealthAddressInfo = nil; syncCacheStatus = nil
+        stealthAddressInfo = nil; syncCacheStatus = nil; privacyPoolsState = nil; ppProgress = nil
         custodyMetadata = ShieldedWalletVault.custodyMetadata(); savedAt = nil; artifactStatus = nil; problem = nil
     }
 
@@ -341,7 +358,47 @@ final class ShieldedWallet {
         guard case .ready(let opened) = phase else { return }
         if let adv = try? await engine().bn254Advisory() { bn254Advisory = adv }
         if let sc = try? await engine().syncCacheStatus() { syncCacheStatus = sc }
+        if let pp = try? await engine().privacyPoolsState() { privacyPoolsState = pp }
         if opened.canSend, let st = try? await engine().stealthAddress() { stealthAddressInfo = st }
+    }
+    func refreshPrivacyPoolsState() async {
+        if let pp = try? await engine().privacyPoolsState() { privacyPoolsState = pp }
+    }
+    func prewarmPrivacyPools() async {
+        guard online else { show(ShieldedWalletProblem.offline, at: .privacyPools); return }
+        guard !ppBusy else { return }
+        ppBusy = true; ppProgress = nil; problem = nil
+        defer { ppBusy = false; ppProgress = nil }
+        do { privacyPoolsState = try await engine().privacyPoolsPrewarm { self.ppProgress = $0 } }
+        catch { show(error, at: .privacyPools) }
+    }
+    func syncPrivacyPools() async {
+        guard online else { show(ShieldedWalletProblem.offline, at: .privacyPools); return }
+        guard !ppBusy else { return }
+        ppBusy = true; problem = nil
+        defer { ppBusy = false }
+        do { privacyPoolsState = try await engine().privacyPoolsSync() }
+        catch { show(error, at: .privacyPools) }
+    }
+    func preparePrivacyPools(_ req: PrivacyPoolsPrepareRequest) async throws -> PrivacyPoolsPreparedPlan {
+        guard online else { throw ShieldedWalletProblem.offline }
+        return try await engine().privacyPoolsPrepare(req)
+    }
+    func executePrivacyPools(_ plan: PrivacyPoolsPreparedPlan, explicitRagequitAck: Bool = false, progress: @escaping (ShieldedWalletSendStep) -> Void = { _ in }) async throws -> PrivacyPoolsExecutedReply {
+        guard online else { throw ShieldedWalletProblem.offline }
+        try await authenticateOwner(reason: "authorize Privacy Pools v2 \(plan.kind.title.lowercased()) of \(plan.amountDecimal) \(plan.assetSymbol)")
+        let req = PrivacyPoolsExecuteRequest(opId: plan.opId, planSha256: plan.planSha256, ownerAuthenticated: true, explicitRagequitAck: explicitRagequitAck)
+        let reply = try await engine().privacyPoolsExecute(req, progress: progress)
+        privacyPoolsState = reply.state
+        return reply
+    }
+    func reconcilePrivacyPools(opId: String? = nil) async {
+        guard online else { show(ShieldedWalletProblem.offline, at: .privacyPools); return }
+        guard !ppBusy else { return }
+        ppBusy = true; problem = nil
+        defer { ppBusy = false }
+        do { privacyPoolsState = try await engine().privacyPoolsReconcile(opId: opId) }
+        catch { show(error, at: .privacyPools) }
     }
     func resolveEnsOverTor(name: String) async throws -> ShieldedResolvedEnsRecord {
         guard online else { throw ShieldedWalletProblem.offline }
@@ -541,4 +598,3 @@ struct ShieldedWalletLiveDataSource: ShieldedWalletPhase2DataSource, ShieldedWal
     func requestPrivateAIFundingQuote(_ r: PrivateAIFundingQuoteRequest) async throws -> PrivateAIFundingQuote { try await wallet.requestPrivateAIFundingQuote(r) }
     func executePrivateAIFunding(_ r: PrivateAIFundingExecuteRequest) async throws -> PrivateAIFundingExecuteResponse { try await wallet.executePrivateAIFunding(r) }
 }
-#endif

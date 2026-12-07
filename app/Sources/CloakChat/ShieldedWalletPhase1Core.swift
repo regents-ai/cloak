@@ -1,4 +1,3 @@
-#if CLOAK_SHIELDED_WALLET_DEV || DEBUG
 import AppKit
 import Darwin
 import Foundation
@@ -303,4 +302,3 @@ public final class ShieldedWalletTunnel: Sendable {
         trackedChangeCount = nil; if backing.changeCount == expected { backing.clear() }
     }
 }
-#endif

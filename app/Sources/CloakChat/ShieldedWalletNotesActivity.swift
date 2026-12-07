@@ -1,4 +1,3 @@
-#if CLOAK_SHIELDED_WALLET_DEV || DEBUG
 import Foundation
 
 public enum NoteLockReason: Hashable, Sendable {
@@ -276,4 +275,3 @@ public struct ShieldedWalletPhase2PreviewSource: ShieldedWalletPhase2DataSource 
         ])
     }
 }
-#endif

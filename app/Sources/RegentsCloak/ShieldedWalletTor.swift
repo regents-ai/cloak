@@ -1,4 +1,3 @@
-#if CLOAK_SHIELDED_WALLET_DEV
 import CloakChat
 import Darwin
 import Foundation
@@ -96,4 +95,3 @@ final class ShieldedWalletTor: Sendable {
         return URL(filePath: created, directoryHint: .isDirectory)
     }
 }
-#endif

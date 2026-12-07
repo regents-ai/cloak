@@ -1,4 +1,3 @@
-#if CLOAK_SHIELDED_WALLET_DEV
 import CloakChat
 import Foundation
 import IOKit.hid
@@ -187,4 +186,3 @@ struct ShieldedWalletHardwareSheet: View {
         }
     }
 }
-#endif
