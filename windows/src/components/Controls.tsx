@@ -48,7 +48,7 @@ export function SegmentedControl<T extends string>({
     <div
       role="radiogroup"
       aria-label={ariaLabel}
-      className="inline-flex w-full items-center gap-1 rounded-[7px] p-1"
+      className="flex max-w-full overflow-x-auto items-center gap-1 rounded-[7px] p-1"
       style={{
         background: "var(--bg-card-subtle)",
         border: "1px solid var(--border-hairline)",
@@ -71,7 +71,7 @@ export function SegmentedControl<T extends string>({
             tabIndex={tabIndex}
             onKeyDown={(e) => handleKeyDown(idx, e)}
             onClick={() => !opt.disabled && onChange(opt.value)}
-            className="flex-1 rounded-[5px] px-3 py-1.5 text-[12.5px] font-medium transition-[background-color,color,box-shadow] duration-150 ease-out cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            className="flex-1 shrink-0 whitespace-nowrap rounded-[5px] px-3 py-1.5 text-[12.5px] font-medium transition-[background-color,color,box-shadow] duration-150 ease-out cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             style={
               selected
                 ? {
@@ -320,7 +320,7 @@ export function StatusPill({
 
   return (
     <span
-      className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11.5px] font-semibold leading-tight"
+      className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-full border px-2 py-0.5 text-[11.5px] font-semibold leading-tight"
       style={styles}
     >
       {icon}
@@ -402,7 +402,7 @@ export function Modal({
           type="button"
           onClick={onClose}
           aria-label="Close dialog"
-          className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] cursor-pointer"
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] cursor-pointer"
           style={{ color: "var(--text-secondary)", background: "var(--bg-hover)" }}
         >
           <X aria-hidden="true" className="h-4 w-4" />

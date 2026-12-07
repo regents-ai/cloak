@@ -24,12 +24,15 @@ import type {
   TransportMode,
 } from "../types/shieldedWallet";
 import {
+  chainDisplayName,
   evaluatePrivacyHints,
   formatShieldedCeiling,
   formatShieldedEntry,
   formatShieldedUnits,
+  networkKeyToChainId,
   parseShieldedAmount,
   shortShieldedAddress,
+  summarizeTechnicalError,
 } from "../lib/shieldedWallet";
 import { shieldedWalletIpc } from "../lib/shieldedWalletIpc";
 
@@ -137,9 +140,17 @@ export function ShieldedWalletActionModal({
   const [sending, setSending] = useState(false);
   const [sendStep, setSendStep] = useState<string | null>(null);
   const [confirmedHashes, setConfirmedHashes] = useState<string[]>([]);
+  const prevOpenRef = useRef(false);
+  const prevKindRef = useRef<ShieldedActionKind>(kind);
 
+  // Reset modal session ONLY when opening (false -> true) or switching action kind,
+  // never when `snapshot`/`tokens` updates after a confirmed send (preserves tx receipt).
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !prevOpenRef.current;
+    const kindChanged = open && prevKindRef.current !== kind;
+    prevOpenRef.current = open;
+    prevKindRef.current = kind;
+    if (!justOpened && !kindChanged) return;
     setTokenId(tokens[0]?.id ?? "");
     setAmount(initialAmount ?? "");
     setRecipient("");
@@ -148,7 +159,13 @@ export function ShieldedWalletActionModal({
     setSending(false);
     setSendStep(null);
     setConfirmedHashes([]);
-  }, [open, kind, initialAmount, tokens]);
+  }, [open, kind, initialAmount]);
+
+  useEffect(() => {
+    if (open && !tokenId && tokens[0]) {
+      setTokenId(tokens[0].id);
+    }
+  }, [open, tokenId, tokens]);
 
   useEffect(() => {
     if (!open) return;
@@ -316,7 +333,7 @@ export function ShieldedWalletActionModal({
           ? "Test chain · Test funds only"
           : network === "sepolia"
             ? "Sepolia testnet"
-            : "Ethereum mainnet"
+            : `${chainDisplayName(networkKeyToChainId(network))} mainnet`
       }
       maxWidth="max-w-lg"
     >
@@ -364,7 +381,7 @@ export function ShieldedWalletActionModal({
                   type="button"
                   className="cloak-btn-secondary"
                   onClick={async () => {
-                    await shieldedWalletIpc.copySecret(hash, false);
+                    await shieldedWalletIpc.copySecret(hash, true);
                     onAnnounce("Transaction hash copied (auto-clears in 30s)");
                   }}
                 >
@@ -399,16 +416,33 @@ export function ShieldedWalletActionModal({
                 )}
               </dd>
             </div>
-            <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-              <dt style={{ color: "var(--text-secondary)" }}>Destination</dt>
-              <dd className="font-mono-cloak text-[12px]">
-                {shortShieldedAddress(
-                  kind === "deposit"
-                    ? opened.privateAddress
-                    : "to" in review.handle.quote.action
-                      ? review.handle.quote.action.to
-                      : ""
-                )}
+            <div className="space-y-1.5 px-3.5 py-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <dt style={{ color: "var(--text-secondary)" }}>Destination</dt>
+                <button
+                  type="button"
+                  className="cloak-btn-secondary py-0.5 px-2 text-[11px]"
+                  onClick={async () => {
+                    const destAddr =
+                      kind === "deposit"
+                        ? opened.privateAddress
+                        : "to" in review.handle.quote.action
+                          ? review.handle.quote.action.to
+                          : "";
+                    if (!destAddr) return;
+                    await shieldedWalletIpc.copySecret(destAddr, false);
+                    onAnnounce("Destination address copied (auto-clears in 30s)");
+                  }}
+                >
+                  Copy
+                </button>
+              </div>
+              <dd className="font-mono-cloak text-[11.5px] leading-relaxed [overflow-wrap:anywhere] select-all">
+                {kind === "deposit"
+                  ? opened.privateAddress
+                  : "to" in review.handle.quote.action
+                    ? review.handle.quote.action.to
+                    : ""}
               </dd>
             </div>
             {review.handle.quote.protocolFee !== "0" && (
@@ -448,20 +482,36 @@ export function ShieldedWalletActionModal({
 
           {hints.length > 0 && <PrivacyHintsList hints={hints} />}
 
-          {fieldError && (
-            <div
-              role="alert"
-              className="flex items-start gap-2 rounded-[8px] p-3 text-[12.5px]"
-              style={{
-                background: "var(--status-red-bg)",
-                border: "1px solid var(--status-red-border)",
-                color: "var(--status-red)",
-              }}
-            >
-              <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{fieldError.message}</span>
-            </div>
-          )}
+          {fieldError && (() => {
+            const formatted = summarizeTechnicalError(fieldError.message);
+            return (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-[8px] p-3 text-[12.5px]"
+                style={{
+                  background: "var(--status-red-bg)",
+                  border: "1px solid var(--status-red-border)",
+                  color: "var(--status-red)",
+                }}
+              >
+                <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+                <div className="min-w-0 flex-1 space-y-1.5 [overflow-wrap:anywhere]">
+                  <p>{formatted.summary}</p>
+                  {formatted.detail && (
+                    <details className="text-[11.5px]">
+                      <summary className="cursor-pointer underline">Technical details</summary>
+                      <pre
+                        className="mt-1.5 max-h-28 overflow-auto rounded p-2 font-mono-cloak text-[11px] whitespace-pre-wrap [overflow-wrap:anywhere]"
+                        style={{ background: "var(--bg-card)", color: "var(--text-secondary)" }}
+                      >
+                        {formatted.detail}
+                      </pre>
+                    </details>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           <div
             className="sticky bottom-0 -mx-5 -mb-5 flex items-center justify-between gap-3 px-5 py-3"

@@ -42,6 +42,8 @@ export function ShieldedHardwareCustodyCard({
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>("");
   const [deviceAddress, setDeviceAddress] = useState("");
   const [signatureHex, setSignatureHex] = useState("");
+  const [manualFirmwareVersion, setManualFirmwareVersion] = useState("");
+  const [manualAppVersion, setManualAppVersion] = useState("");
   const [disclosureAck, setDisclosureAck] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -75,6 +77,10 @@ export function ShieldedHardwareCustodyCard({
 
   const selectedDevice: HardwareDeviceDto | null =
     data?.devices.find((d) => d.deviceId === selectedDeviceId && d.versionAllowed) ?? null;
+  const needsFirmwareConfirmation = Boolean(selectedDevice && !selectedDevice.firmwareVersion);
+  const needsLedgerAppConfirmation = Boolean(
+    selectedDevice && selectedDevice.vendor === "ledger" && !selectedDevice.appVersion
+  );
 
   const handleDerive = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -84,6 +90,25 @@ export function ShieldedHardwareCustodyCard({
     if (!disclosureAck) {
       setErrorMsg(
         "Acknowledge the hardware-derived software custody disclosure before deriving keys."
+      );
+      return;
+    }
+    const resolvedFirmware = (
+      selectedDevice.firmwareVersion ?? manualFirmwareVersion
+    ).trim();
+    if (!resolvedFirmware) {
+      setErrorMsg(
+        "Enter the firmware version shown on your USB hardware wallet screen (e.g. 2.2.4)."
+      );
+      return;
+    }
+    const resolvedAppVersion =
+      selectedDevice.vendor === "ledger"
+        ? (selectedDevice.appVersion ?? manualAppVersion).trim()
+        : null;
+    if (selectedDevice.vendor === "ledger" && !resolvedAppVersion) {
+      setErrorMsg(
+        "Enter the Ledger Ethereum app version shown on your device screen (minimum 1.11.0)."
       );
       return;
     }
@@ -102,8 +127,8 @@ export function ShieldedHardwareCustodyCard({
         vendor: selectedDevice.vendor,
         model: selectedDevice.model,
         transport: selectedDevice.transport,
-        firmwareVersion: selectedDevice.firmwareVersion ?? "",
-        appVersion: selectedDevice.appVersion,
+        firmwareVersion: resolvedFirmware,
+        appVersion: resolvedAppVersion,
         accountIndex,
         deviceAddress: deviceAddress.trim(),
         signatureHex: signatureHex.trim(),
@@ -412,7 +437,7 @@ export function ShieldedHardwareCustodyCard({
                       <StatusPill tone={dev.transport === "usb_hid" ? "neutral" : "red"}>
                         {formatHardwareTransport(dev.transport)}
                       </StatusPill>
-                      {dev.firmwareVersion && (
+                      {dev.firmwareVersion ? (
                         <span
                           className="text-[11.5px] font-mono-cloak"
                           style={{ color: "var(--text-secondary)" }}
@@ -420,6 +445,15 @@ export function ShieldedHardwareCustodyCard({
                           FW v{dev.firmwareVersion}
                           {dev.appVersion ? ` · ETH v${dev.appVersion}` : ""}
                         </span>
+                      ) : (
+                        dev.versionAllowed && (
+                          <span
+                            className="text-[11.5px]"
+                            style={{ color: "var(--text-secondary)" }}
+                          >
+                            Confirm firmware version on device screen below
+                          </span>
+                        )
                       )}
                     </div>
 
@@ -524,6 +558,55 @@ export function ShieldedHardwareCustodyCard({
               {data.challengeMessage}
             </pre>
           </div>
+
+          {(needsFirmwareConfirmation || needsLedgerAppConfirmation) && selectedDevice && (
+            <div
+              className="grid gap-3 sm:grid-cols-2 rounded-[8px] p-3"
+              style={{
+                background: "var(--bg-card-subtle)",
+                border: "1px solid var(--border-hairline)",
+              }}
+            >
+              {needsFirmwareConfirmation && (
+                <div className="space-y-1">
+                  <label
+                    htmlFor={`${idPrefix}-fw-ver`}
+                    className="block text-[12px] font-medium"
+                  >
+                    Firmware version (shown on {formatHardwareModelName(selectedDevice.model)})
+                  </label>
+                  <input
+                    id={`${idPrefix}-fw-ver`}
+                    type="text"
+                    autoComplete="off"
+                    placeholder="e.g. 2.2.4"
+                    value={manualFirmwareVersion}
+                    onChange={(e) => setManualFirmwareVersion(e.target.value)}
+                    className="cloak-input font-mono-cloak w-full"
+                  />
+                </div>
+              )}
+              {needsLedgerAppConfirmation && (
+                <div className="space-y-1">
+                  <label
+                    htmlFor={`${idPrefix}-app-ver`}
+                    className="block text-[12px] font-medium"
+                  >
+                    Ledger Ethereum app version (≥ {data.minimumVersions.ledgerEthereumApp})
+                  </label>
+                  <input
+                    id={`${idPrefix}-app-ver`}
+                    type="text"
+                    autoComplete="off"
+                    placeholder="e.g. 1.12.0"
+                    value={manualAppVersion}
+                    onChange={(e) => setManualAppVersion(e.target.value)}
+                    className="cloak-input font-mono-cloak w-full"
+                  />
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1">

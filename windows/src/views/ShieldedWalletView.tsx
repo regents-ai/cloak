@@ -43,12 +43,14 @@ import type {
   SupportedChainsResponseDto,
 } from "../types/shieldedWallet";
 import {
+  FALLBACK_SHIELDED_CHAINS,
   chainIdToNetworkKey,
   formatShieldedEntry,
   formatShieldedUnits,
   networkKeyToChainId,
   railBadgeLabel,
   shortShieldedAddress,
+  summarizeTechnicalError,
 } from "../lib/shieldedWallet";
 import { shieldedWalletIpc } from "../lib/shieldedWalletIpc";
 
@@ -148,7 +150,11 @@ export function ShieldedWalletView({
       setErrorMsg(null);
       let next = await shieldedWalletIpc.status();
       if (next.hasWallet && !next.isOpen && next.sidecarVerified) {
-        next = await shieldedWalletIpc.open().catch(() => next);
+        try {
+          next = await shieldedWalletIpc.open();
+        } catch (openErr) {
+          setErrorMsg(String(openErr));
+        }
       }
       setStatus(next);
       if (next.hasWallet && next.isOpen) {
@@ -189,7 +195,12 @@ export function ShieldedWalletView({
       const next = await shieldedWalletIpc.setNetwork(network);
       setStatus(next);
       if (next.hasWallet && next.sidecarVerified) {
-        const opened = await shieldedWalletIpc.open().catch(() => next);
+        let opened = next;
+        try {
+          opened = await shieldedWalletIpc.open();
+        } catch (openErr) {
+          setErrorMsg(String(openErr));
+        }
         setStatus(opened);
         if (opened.isOpen) void refreshPhase2();
       }
@@ -604,20 +615,36 @@ export function ShieldedWalletView({
         </div>
       )}
 
-      {errorMsg && (
-        <div
-          role="alert"
-          className="flex items-start gap-2.5 rounded-[9px] px-4 py-3 text-[12.5px]"
-          style={{
-            background: "var(--status-red-bg)",
-            border: "1px solid var(--status-red-border)",
-            color: "var(--status-red)",
-          }}
-        >
-          <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{errorMsg}</span>
-        </div>
-      )}
+      {errorMsg && (() => {
+        const formatted = summarizeTechnicalError(errorMsg);
+        return (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-[9px] px-4 py-3 text-[12.5px]"
+            style={{
+              background: "var(--status-red-bg)",
+              border: "1px solid var(--status-red-border)",
+              color: "var(--status-red)",
+            }}
+          >
+            <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+            <div className="min-w-0 flex-1 space-y-1.5 [overflow-wrap:anywhere]">
+              <p>{formatted.summary}</p>
+              {formatted.detail && (
+                <details className="text-[11.5px]">
+                  <summary className="cursor-pointer underline">Technical details</summary>
+                  <pre
+                    className="mt-1.5 max-h-28 overflow-auto rounded p-2 font-mono-cloak text-[11px] whitespace-pre-wrap [overflow-wrap:anywhere]"
+                    style={{ background: "var(--bg-card)", color: "var(--text-secondary)" }}
+                  >
+                    {formatted.detail}
+                  </pre>
+                </details>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Multi-Chain Switcher Card */}
       <section className="cloak-card p-4 space-y-3" aria-label="Multi-chain network switcher">
@@ -648,96 +675,30 @@ export function ShieldedWalletView({
           aria-label="Shielded Wallet chain"
           className="flex flex-wrap items-center gap-1.5"
         >
-          {(
-            chainsData?.chains ?? [
-              {
-                chainId: 1 as const,
-                name: "Ethereum",
-                nativeSymbol: "ETH",
-                isTestnet: false,
-                hasNativeRailgunPool: true,
-                availableRails: ["direct" as const, "cow" as const, "across" as const, "cctp" as const],
-                supportedTokens: ["ETH", "USDC"],
-                enabled: true,
-              },
-              {
-                chainId: 42161 as const,
-                name: "Arbitrum",
-                nativeSymbol: "ETH",
-                isTestnet: false,
-                hasNativeRailgunPool: true,
-                availableRails: ["direct" as const, "cow" as const, "across" as const],
-                supportedTokens: ["ETH", "USDC"],
-                enabled: true,
-              },
-              {
-                chainId: 137 as const,
-                name: "Polygon",
-                nativeSymbol: "POL",
-                isTestnet: false,
-                hasNativeRailgunPool: true,
-                availableRails: ["direct" as const, "across" as const],
-                supportedTokens: ["POL", "USDC"],
-                enabled: true,
-              },
-              {
-                chainId: 8453 as const,
-                name: "Base",
-                nativeSymbol: "ETH",
-                isTestnet: false,
-                hasNativeRailgunPool: false,
-                availableRails: ["cow" as const, "across" as const, "cctp" as const],
-                supportedTokens: ["ETH", "USDC"],
-                enabled: true,
-              },
-              {
-                chainId: 5042 as const,
-                name: "Arc",
-                nativeSymbol: "USDC",
-                isTestnet: false,
-                hasNativeRailgunPool: false,
-                availableRails: ["cctp" as const, "across" as const],
-                supportedTokens: ["USDC"],
-                enabled: true,
-              },
-              {
-                chainId: 11155111 as const,
-                name: "Sepolia",
-                nativeSymbol: "ETH",
-                isTestnet: true,
-                hasNativeRailgunPool: true,
-                availableRails: ["direct" as const, "cow" as const],
-                supportedTokens: ["ETH", "USDC"],
-                enabled: true,
-              },
-            ]
-          ).map((chain) => {
-            const netKey = chainIdToNetworkKey(chain.chainId);
-            const selected = status.network === netKey;
-            const railTags = chain.availableRails
-              .filter((r) => r !== "direct")
-              .slice(0, 2)
-              .map(railBadgeLabel);
-            return (
-              <button
-                key={chain.chainId}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                onClick={() => void handleSelectNetwork(netKey)}
-                className="inline-flex items-center gap-1.5 rounded-[7px] px-2.5 py-1.5 text-[12px] font-medium cursor-pointer transition-colors duration-150"
-                style={
-                  selected
-                    ? { background: "var(--cta-bg)", color: "var(--cta-text)" }
-                    : {
-                        background: "var(--bg-card-subtle)",
-                        border: "1px solid var(--border-hairline)",
-                        color: "var(--text-primary)",
-                      }
-                }
-              >
-                <span>{chain.name}</span>
-                {chain.hasNativeRailgunPool ? (
+          {(chainsData?.chains ?? FALLBACK_SHIELDED_CHAINS)
+            .filter((chain) => chain.hasNativeRailgunPool)
+            .map((chain) => {
+              const netKey = chainIdToNetworkKey(chain.chainId);
+              const selected = status.network === netKey;
+              return (
+                <button
+                  key={chain.chainId}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => void handleSelectNetwork(netKey)}
+                  className="inline-flex items-center gap-1.5 rounded-[7px] px-2.5 py-1.5 text-[12px] font-medium cursor-pointer transition-colors duration-150"
+                  style={
+                    selected
+                      ? { background: "var(--cta-bg)", color: "var(--cta-text)" }
+                      : {
+                          background: "var(--bg-card-subtle)",
+                          border: "1px solid var(--border-hairline)",
+                          color: "var(--text-primary)",
+                        }
+                  }
+                >
+                  <span>{chain.name}</span>
                   <span
                     className="rounded px-1 py-0.5 text-[10px] font-semibold"
                     style={
@@ -748,23 +709,9 @@ export function ShieldedWalletView({
                   >
                     RAILGUN
                   </span>
-                ) : (
-                  railTags.length > 0 && (
-                    <span
-                      className="rounded px-1 py-0.5 text-[10px] font-medium"
-                      style={
-                        selected
-                          ? { background: "rgba(255,255,255,0.18)", color: "var(--cta-text)" }
-                          : { background: "var(--bg-hover)", color: "var(--text-secondary)" }
-                      }
-                    >
-                      {railTags.join(" · ")}
-                    </span>
-                  )
-                )}
-              </button>
-            );
-          })}
+                </button>
+              );
+            })}
           <button
             type="button"
             role="radio"
@@ -784,6 +731,35 @@ export function ShieldedWalletView({
             <span>Test chain</span>
           </button>
         </div>
+
+        {(chainsData?.chains ?? FALLBACK_SHIELDED_CHAINS).some(
+          (c) => !c.hasNativeRailgunPool
+        ) && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+            <span>Bridge &amp; Private AI destinations:</span>
+            {(chainsData?.chains ?? FALLBACK_SHIELDED_CHAINS)
+              .filter((c) => !c.hasNativeRailgunPool)
+              .map((chain) => {
+                const railTags = chain.availableRails
+                  .filter((r) => r !== "direct")
+                  .slice(0, 2)
+                  .map(railBadgeLabel);
+                return (
+                  <span
+                    key={chain.chainId}
+                    className="inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-[11px]"
+                    style={{
+                      background: "var(--bg-card-subtle)",
+                      border: "1px solid var(--border-hairline)",
+                    }}
+                  >
+                    <strong style={{ color: "var(--text-primary)" }}>{chain.name}</strong>
+                    {railTags.length > 0 && <span>({railTags.join(" · ")})</span>}
+                  </span>
+                );
+              })}
+          </div>
+        )}
       </section>
 
       {/* No Wallet -> Create or Import */}
@@ -1054,7 +1030,7 @@ export function ShieldedWalletView({
           <div
             role="tablist"
             aria-label="Shielded Wallet sections"
-            className="inline-flex items-center gap-1 rounded-[8px] p-1"
+            className="flex max-w-full overflow-x-auto items-center gap-1 rounded-[8px] p-1"
             style={{
               background: "var(--bg-card-subtle)",
               border: "1px solid var(--border-hairline)",
@@ -1077,7 +1053,7 @@ export function ShieldedWalletView({
                   tabIndex={active ? 0 : -1}
                   onKeyDown={(e) => handleTabKeyDown(idx, e)}
                   onClick={() => setSubTab(tab.id)}
-                  className="inline-flex items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer transition-colors duration-150"
+                  className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer transition-colors duration-150"
                   style={
                     active
                       ? { background: "var(--cta-bg)", color: "var(--cta-text)" }
@@ -1597,12 +1573,13 @@ export function ShieldedWalletView({
               aria-labelledby="shielded-tab-swaps"
             >
               <ShieldedPrivateSwapPanel
-                chains={chainsData?.chains ?? []}
+                chains={chainsData?.chains ?? FALLBACK_SHIELDED_CHAINS}
                 activeChainId={networkKeyToChainId(status.network)}
                 transportMode={status.transportMode}
                 onlineAllowed={onlineAllowed}
                 sidecarVerified={status.sidecarVerified}
                 canSend={Boolean(status.opened?.canSend)}
+                onCompleted={() => void refreshStatus()}
                 onAnnounce={onAnnounce}
               />
             </div>
@@ -1616,7 +1593,7 @@ export function ShieldedWalletView({
               aria-labelledby="shielded-tab-fundAi"
             >
               <ShieldedFundAiPanel
-                chains={chainsData?.chains ?? []}
+                chains={chainsData?.chains ?? FALLBACK_SHIELDED_CHAINS}
                 activeChainId={networkKeyToChainId(status.network)}
                 transportMode={status.transportMode}
                 onlineAllowed={onlineAllowed}
@@ -1625,6 +1602,7 @@ export function ShieldedWalletView({
                 onCopyAddress={(addr, label) =>
                   void handleCopyWithAutoClear(addr, label, false)
                 }
+                onCompleted={() => void refreshStatus()}
                 onAnnounce={onAnnounce}
               />
             </div>
@@ -1644,6 +1622,7 @@ export function ShieldedWalletView({
                 onCopyAddress={(addr, label) =>
                   void handleCopyWithAutoClear(addr, label, false)
                 }
+                onCompleted={() => void refreshStatus()}
                 onAnnounce={onAnnounce}
               />
             </div>

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  FALLBACK_SHIELDED_CHAINS,
   buildActivityCsv,
   buildActivityReceiptJson,
   chainDisplayName,
@@ -22,7 +23,15 @@ import {
   parseShieldedAmount,
   railBadgeLabel,
   shortShieldedAddress,
+  summarizeTechnicalError,
 } from "../src/lib/shieldedWallet.ts";
+import {
+  dollarsToCents,
+  ethText,
+  exactUsd,
+  formatMicroUsd,
+  formatRelativeTime,
+} from "../src/types/cloak.ts";
 import type {
   PoolBucketDto,
   ShieldedActivityEntryDto,
@@ -338,4 +347,38 @@ test("Phase 4C hardware formatting, 0zk-only sweep guard, and privacy audit chec
   });
   assert.equal(degraded.find((c) => c.id === "pinned-artifacts")?.passed, false);
   assert.equal(degraded.find((c) => c.id === "ephemeral-isolation")?.passed, false);
+});
+
+test("Audit hardening & break-ui formatters handle positive sub-micro dust, NaN, invalid dates, and verbose RPC errors", () => {
+  // Positive sub-micro dust never displays as deceptive "0 ETH" or "$0.00"
+  assert.equal(formatShieldedUnits("1", 18, "ETH"), "<0.000001 ETH");
+  assert.equal(formatShieldedUnits("0", 18, "ETH"), "0 ETH");
+  assert.equal(formatShieldedEntry("1", 18), "0.000000000000000001");
+  assert.equal(ethText("1"), "<0.000001 ETH");
+  assert.equal(ethText("0"), "0 ETH");
+  assert.equal(dollarsToCents(0.004), "<$0.01");
+  assert.equal(dollarsToCents(Number.NaN), "$0.00");
+  assert.equal(formatMicroUsd(50), "<$0.0001");
+  assert.equal(formatMicroUsd(Number.POSITIVE_INFINITY), "$0.00");
+  assert.equal(exactUsd(Number.NaN), "$0.00");
+  assert.equal(exactUsd(-500), "$0.00");
+
+  // Date resilience
+  assert.equal(formatRelativeTime("not-a-date"), "Unknown");
+  assert.equal(formatRelativeTime(new Date(Date.now() + 120_000).toISOString()), "just now");
+
+  // Canonical fallback chain catalog always has native RAILGUN pools + bridged rails
+  assert.ok(FALLBACK_SHIELDED_CHAINS.some((c) => c.chainId === 1 && c.hasNativeRailgunPool));
+  assert.ok(FALLBACK_SHIELDED_CHAINS.some((c) => c.chainId === 8453 && !c.hasNativeRailgunPool));
+
+  // Verbose RPC errors collapse cleanly into summary + technical details
+  const shortErr = summarizeTechnicalError("Error: Insufficient USDC balance.");
+  assert.equal(shortErr.summary, "Insufficient USDC balance.");
+  assert.equal(shortErr.detail, null);
+
+  const verboseErr = summarizeTechnicalError(
+    `Error: execution reverted: custom error 0x${"ab".repeat(48)}\n{"code":-32000,"data":"0x123456"}`
+  );
+  assert.ok(verboseErr.summary.length <= 151);
+  assert.ok(verboseErr.detail && verboseErr.detail.includes("-32000"));
 });

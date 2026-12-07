@@ -33,12 +33,14 @@ export function ShieldedVaultAuditPanel({
   onlineAllowed,
   canSend,
   onCopyAddress,
+  onCompleted,
   onAnnounce,
 }: {
   ownPrivateAddress: string | null;
   onlineAllowed: boolean;
   canSend: boolean;
   onCopyAddress: (address: string, label: string) => void;
+  onCompleted?: () => void;
   onAnnounce: (msg: string) => void;
 }) {
   const [vaultsData, setVaultsData] = useState<EphemeralVaultsResponseDto | null>(null);
@@ -93,6 +95,7 @@ export function ShieldedVaultAuditPanel({
       onAnnounce(
         `Swept ${receipt.sweptAmountDecimal} ${receipt.sweptTokenSymbol} from ephemeral vault #${receipt.addressIndex} back into your 0zk pool`
       );
+      onCompleted?.();
       await refreshAll();
     } catch (err) {
       setErrorMsg(String(err));

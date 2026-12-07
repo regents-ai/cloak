@@ -112,9 +112,11 @@ pub enum SurplusError {
 #[serde(rename_all = "snake_case")]
 pub enum SurplusPrivacyLevel {
     #[default]
-    #[serde(rename = "none")]
+    #[serde(rename = "none", alias = "default")]
     Default,
+    #[serde(alias = "standard", alias = "protected")]
     SellerPrivate,
+    #[serde(alias = "private", alias = "zdr")]
     ZeroRetention,
     Confidential,
 }
@@ -154,7 +156,9 @@ impl SurplusPrivacyLevel {
 #[serde(rename_all = "snake_case")]
 pub enum SurplusRouteObjective {
     #[default]
+    #[serde(alias = "cheapest", alias = "balanced")]
     Price,
+    #[serde(alias = "fastest")]
     Latency,
     Reliability,
     Cache,

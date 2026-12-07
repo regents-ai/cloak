@@ -370,6 +370,13 @@ pub struct CloakRuntime {
     pub(crate) regents_account: regents_account::RegentsAccountRuntime,
     /// Regents iOS 3.0 Companion (`cloak-handoff` v2) supervisor for Windows & Linux.
     pub(crate) phone_companion: Arc<phone_companion::PhoneCompanionRuntime>,
+    /// Serializes all Tempo channel/voucher/bridge/withdraw operations across Chat, Connected Apps,
+    /// Funds, and Bridges so `tempo-deposit.json` and nonces never collide (`C3-Win`).
+    pub(crate) tempo_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes wallet-backed Surplus x402 turns, probes, and Permit2 approvals (`C6-Win`).
+    pub(crate) surplus_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Prevents concurrent / double-click Venice x402 credit top-ups (`C7-Win`).
+    pub(crate) venice_top_up_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// How a model download under way is ended before it finishes.
@@ -439,6 +446,9 @@ impl CloakRuntime {
         let credentials = Arc::new(Mutex::new(credentials_store));
 
         let tempo_deposit_path = data_dir.join("wallet").join("tempo-deposit.json");
+        let tempo_gate = Arc::new(tokio::sync::Mutex::new(()));
+        let surplus_gate = Arc::new(tokio::sync::Mutex::new(()));
+        let venice_top_up_gate = Arc::new(tokio::sync::Mutex::new(()));
         let cloud_settings = Arc::new(Mutex::new(CloudRouteSettings::from_config(&config)));
         let helper = Helper::default();
         let (door_helper, helper_dir) = (Arc::clone(&helper), data_dir.clone());
@@ -460,11 +470,29 @@ impl CloakRuntime {
             .with_helper_sender(Arc::new(move || {
                 Box::pin(start_helper(Arc::clone(&door_helper), helper_dir.clone()))
             }))
-            .with_tempo_deposit_path(Some(tempo_deposit_path)),
+            .with_tempo_deposit_path(Some(tempo_deposit_path))
+            .with_tempo_gate(Arc::clone(&tempo_gate))
+            .with_surplus_gate(Arc::clone(&surplus_gate)),
         );
 
         let spend_ledger = SpendLedger::open(Some(ledger_path), 200);
         let door_state = DoorState::new(config, spend_ledger, composite_upstream.clone());
+        {
+            let reader_door = door_state.clone();
+            let writer_door = door_state.clone();
+            let writer_config_path = config_path.clone();
+            composite_upstream.set_surplus_guard_hooks(
+                Arc::new(move || reader_door.config().surplus_uncertain_payment),
+                Arc::new(move |next_guard| {
+                    let updated = writer_door.update_config(|c| {
+                        c.surplus_uncertain_payment = next_guard;
+                    });
+                    updated
+                        .save(&writer_config_path)
+                        .map_err(|e| e.to_string())
+                }),
+            );
+        }
 
         let loaded_apps: Vec<ConnectedAppRecord> = fs::read(&apps_path)
             .ok()
@@ -591,6 +619,9 @@ impl CloakRuntime {
             expiry_schedule: expiry_care::ExpiryScheduleTracker::default(),
             regents_account,
             phone_companion,
+            tempo_gate,
+            surplus_gate,
+            venice_top_up_gate,
         }
     }
 
@@ -683,10 +714,15 @@ impl CloakRuntime {
         self.helper_sender().await
     }
 
-    /// The helper on this PC, started on first use, which goes direct. Arc and
-    /// bridges between chains always use it, whatever "Route through Tor" says,
-    /// as on the Mac (`ArcMode.directExchange`, `CrossRailBridgeSheet.exchange`).
+    /// The helper on this PC, started on first use, which goes direct. Only permitted
+    /// under `SecurityProfile::PrivateCloud` (fail-closed under `LocalOnly` and `AnonCloud`).
     async fn helper_sender(&self) -> Result<Arc<SenderSidecarClient>, AppError> {
+        let profile = self.door_state.config().security_profile();
+        if profile != cloak_core::SecurityProfile::PrivateCloud {
+            return Err(AppError::SecurityProfileBlocked(
+                "Set Allowed connections to Cloud allowed to use this wallet.".to_string(),
+            ));
+        }
         start_helper(Arc::clone(&self.helper), self.data_dir.clone())
             .await
             .map_err(|stop| AppError::Runtime(stop.message))
@@ -910,6 +946,7 @@ impl CloakRuntime {
             surplus_max_turn_micro_usd: cfg.surplus_max_turn_micro_usd,
             surplus_prefer_permit2_upto: cfg.surplus_prefer_permit2_upto,
             surplus_uncertain_payment: cfg.surplus_uncertain_payment.clone(),
+            venice_uncertain_top_up: cfg.venice_uncertain_top_up.clone(),
             local_use_ai_profile: cfg.local_use_ai_profile,
             tray_credit_glance: self.parity.compute_tray_glance(cfg.deposit_expires),
         }
@@ -1184,6 +1221,7 @@ impl CloakRuntime {
                 deposit_expires: cfg.deposit_expires,
                 venice_pays: cfg.venice_pays,
                 surplus_uncertain_payment: cfg.surplus_uncertain_payment.take(),
+                venice_uncertain_top_up: cfg.venice_uncertain_top_up.take(),
                 ..CloakConfig::default()
             };
             restored.firewall_snapshot.spend_guard_enabled = restored.spend_policy.enabled;
@@ -1582,8 +1620,8 @@ impl CloakRuntime {
         }
         if profile.allows_token_inference()
             && let Some(ref arc_addr) = addresses.arc
-            && let Ok(helper) = self.helper_sender().await
-            && let Ok(arc_snap) = helper.read_arc_balance(arc_addr).await
+            && let Ok(sender) = self.ensure_sender_client().await
+            && let Ok(arc_snap) = sender.read_arc_balance(arc_addr).await
         {
             inputs.arc_bridge_micro_usd = arc_snap.erc20_micro_usd;
         }
@@ -1686,16 +1724,11 @@ impl CloakRuntime {
         {
             if let Some(zkapi) = self.current_zkapi_client() {
                 zkapi
-                    .view_deposit(false)
+                    .read_wallet()
                     .await
                     .ok()
-                    .and_then(|v| {
-                        v.get("address")
-                            .or_else(|| v.get("fundingAddress"))
-                            .and_then(Value::as_str)
-                            .filter(|a| is_valid_evm_address(a))
-                            .map(str::to_string)
-                    })
+                    .map(|w| w.funding.address)
+                    .filter(|a| is_valid_evm_address(a))
             } else {
                 None
             }
@@ -1731,7 +1764,7 @@ impl CloakRuntime {
             })?
         };
 
-        let sender = self.helper_sender().await?;
+        let sender = self.ensure_sender_client().await?;
         let quote = sender
             .relay_quote(
                 request.origin,
@@ -1844,6 +1877,19 @@ impl CloakRuntime {
                 AppError::InvalidInput("Bridge amount must be a positive stablecoin value.".to_string())
             })?;
 
+        {
+            let journal = self.bridge_journal.lock().map_err(|_| AppError::StateLock)?;
+            if let Some(err) = journal.corruption_error() {
+                return Err(AppError::Storage(err.to_string()));
+            }
+        }
+
+        let _tempo_lock = if cached.origin == BridgeAsset::TempoUsdce {
+            Some(self.tempo_gate.lock().await)
+        } else {
+            None
+        };
+
         let mut private_key_hex = {
             let guard = self.credentials.lock().map_err(|_| AppError::StateLock)?;
             guard
@@ -1852,7 +1898,7 @@ impl CloakRuntime {
                 .ok_or_else(|| missing_bridge_wallet(cached.origin))?
         };
 
-        let sender = match self.helper_sender().await {
+        let sender = match self.ensure_sender_client().await {
             Ok(s) => s,
             Err(err) => {
                 wipe_secret_string(&mut private_key_hex);
@@ -1973,18 +2019,23 @@ impl CloakRuntime {
         request_id: &str,
     ) -> Result<BridgeTransferRecordDto, AppError> {
         const MISSING: &str = "Couldn't find this bridge transfer.";
+        let cfg = self.door_state.config();
+        funds::ensure_token_wallet(&cfg, self.vm_sender().is_some())?;
         let trimmed = request_id.trim();
         if !is_valid_relay_request_id(trimmed) {
             return Err(AppError::InvalidInput(MISSING.to_string()));
         }
         {
             let journal = self.bridge_journal.lock().map_err(|_| AppError::StateLock)?;
+            if let Some(err) = journal.corruption_error() {
+                return Err(AppError::Storage(err.to_string()));
+            }
             if journal.get(trimmed).is_none() {
                 return Err(AppError::NotFound(MISSING.to_string()));
             }
         }
 
-        let sender = self.helper_sender().await?;
+        let sender = self.ensure_sender_client().await?;
         let status = sender.relay_status(trimmed).await.map_err(|e| {
             note_failure("bridge", &e);
             AppError::Bridge(e.message)
@@ -2398,18 +2449,32 @@ async fn apply_firewall_preset(
     preset: FirewallPreset,
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
+    shielded_wallet: State<'_, Arc<shielded_wallet::ShieldedWalletManager>>,
 ) -> Result<AppStateSnapshot, AppError> {
-    let prev_token_tor = runtime.door_state.config().firewall_snapshot.token_tor;
+    let prev_cfg = runtime.door_state.config();
+    let prev_profile = prev_cfg.security_profile();
+    let prev_token_tor = prev_cfg.firewall_snapshot.token_tor;
     let updated_cfg = runtime.door_state.update_config(|cfg| {
         cfg.apply_firewall_preset(preset.into());
         enforce_core_profile_invariants(cfg);
     });
     runtime.save_config_and_sync(&updated_cfg)?;
-    if updated_cfg.firewall_snapshot.token_tor != prev_token_tor {
+    let tor_changed = updated_cfg.firewall_snapshot.token_tor != prev_token_tor;
+    if tor_changed {
         runtime.invalidate_sender_client().await;
+    }
+    if updated_cfg.security_profile() != prev_profile
+        || tor_changed
+        || matches!(preset, FirewallPreset::Strict | FirewallPreset::Paranoid)
+    {
+        shielded_wallet.stop_session().await;
+        runtime.trust_state.clear_checks();
     }
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
+    if tor_changed {
+        let _ = app.emit(EVENT_TOR_CHANGED, ());
+    }
     Ok(snapshot)
 }
 
@@ -4543,6 +4608,7 @@ async fn answer_chat_turn(
                 ),
                 Some(key) => match runtime.ensure_sender_client().await {
                     Ok(sender) => {
+                        let _tempo_lock = runtime.tempo_gate.lock().await;
                         let deposit = runtime.load_tempo_deposit();
                         let deposit_path = runtime.tempo_deposit_path();
                         let attribute = fw.boundless_attribution
@@ -4682,97 +4748,112 @@ async fn answer_chat_turn(
                 } else {
                     match runtime.ensure_sender_client().await {
                         Ok(sender) => {
-                            let identity =
-                                runtime.chat_identity(&request.chat_id, DoorRoute::Surplus)?;
-                            let client =
-                                cloak_door::SurplusClient::new(sender, identity, fw.token_tor);
-                            let wallet_ref =
-                                signing_wallet.as_ref().map(|(a, k)| (a.as_str(), k));
-                            let asked = unless_stopped(&stopped, async {
-                                announce_sending();
-                                client
-                                    .chat_completions(
-                                        &body,
-                                        Some(&requested_model),
-                                        cfg.surplus_require_zdr,
-                                        cfg.surplus_privacy_level,
-                                        cfg.surplus_route_objective,
-                                        cfg.surplus_min_discount_pct,
-                                        cfg.surplus_provider_pin.as_deref(),
-                                        api_key.as_deref(),
-                                        wallet_ref,
-                                        cfg.surplus_max_turn_micro_usd,
-                                        cfg.surplus_prefer_permit2_upto,
-                                    )
-                                    .await
-                            });
-                            match asked.await {
-                                None => stopped_reply("Surplus", g),
-                                Some(Ok(res)) => {
-                                    let tokens = completion_tokens(&res.body);
-                                    let (restored_bytes, restored_count) = if restores {
-                                        PrivacyShield::restore_completion_json(
-                                            &res.body,
-                                            &redaction_map,
+                            let _surplus_lock = runtime.surplus_gate.lock().await;
+                            let live_cfg = runtime.door_state.config();
+                            if live_cfg.surplus_uncertain_payment.is_some() {
+                                CloudReply::failed(
+                                    ChatTurnFailure::NotSent,
+                                    "An earlier Surplus x402 payment has an uncertain status. Check your Surplus Base USDC balance in Private Cloud and clear the alert before sending again."
+                                        .to_string(),
+                                    g,
+                                    "Surplus uncertain payment guard active".to_string(),
+                                )
+                            } else {
+                                let identity =
+                                    runtime.chat_identity(&request.chat_id, DoorRoute::Surplus)?;
+                                let client =
+                                    cloak_door::SurplusClient::new(sender, identity, fw.token_tor);
+                                let wallet_ref =
+                                    signing_wallet.as_ref().map(|(a, k)| (a.as_str(), k));
+                                let signed_guard = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                                let signed_guard_cb = Arc::clone(&signed_guard);
+                                let asked = unless_stopped(&stopped, async {
+                                    announce_sending();
+                                    client
+                                        .chat_completions(
+                                            &body,
+                                            Some(&requested_model),
+                                            live_cfg.surplus_require_zdr,
+                                            live_cfg.surplus_privacy_level,
+                                            live_cfg.surplus_route_objective,
+                                            live_cfg.surplus_min_discount_pct,
+                                            live_cfg.surplus_provider_pin.as_deref(),
+                                            api_key.as_deref(),
+                                            wallet_ref,
+                                            live_cfg.surplus_max_turn_micro_usd,
+                                            live_cfg.surplus_prefer_permit2_upto,
+                                            Some(&live_cfg.spend_policy),
+                                            |guard_entry| {
+                                                signed_guard_cb.store(true, std::sync::atomic::Ordering::SeqCst);
+                                                let updated = runtime.door_state.update_config(|c| {
+                                                    c.surplus_uncertain_payment = Some(guard_entry);
+                                                });
+                                                runtime
+                                                    .save_config_and_sync(&updated)
+                                                    .map_err(|e| e.to_string())
+                                            },
                                         )
-                                    } else {
-                                        (res.body, 0)
-                                    };
-                                    let answer = extract_assistant_text(&restored_bytes);
-                                    if let Some(ref provider) = res.receipt.provider {
-                                        g.push(format!("Served by {provider}"));
-                                    }
-                                    if let Some(ref cost) = res.receipt.cost_usd {
-                                        g.push(format!("Paid {cost}"));
-                                    }
-                                    CloudReply {
-                                        tokens,
-                                        restored_count: restored_count as u32,
-                                        cost_micro_usd: res.receipt.buyer_cost_micro_usd.unwrap_or(0),
-                                        surplus_receipt: Some(res.receipt),
-                                        ..CloudReply::completed(
-                                            "Surplus",
-                                            &requested_model,
-                                            answer,
-                                            None,
-                                            None,
-                                            g,
-                                        )
-                                    }
-                                }
-                                Some(Err(err)) => {
-                                    note_failure("surplus", &err);
-                                    if has_wallet
-                                        && matches!(
-                                            err.code,
-                                            "surplus_failed" | "surplus_payment_rejected"
-                                        )
-                                    {
-                                        let guard_entry = cloak_core::SurplusPaymentGuard {
-                                            address: wallet_addr_for_guard.clone(),
-                                            before_usdc_micro_usd: None,
-                                            amount_micro_usd: cfg.surplus_max_turn_micro_usd,
-                                            expires_at_unix: Utc::now().timestamp().max(0) as u64
-                                                + 300,
-                                            checked_unchanged: false,
-                                        };
-                                        let updated = runtime.door_state.update_config(|c| {
-                                            c.surplus_uncertain_payment = Some(guard_entry);
-                                        });
-                                        let _ = runtime.save_config_and_sync(&updated);
-                                    }
-                                    CloudReply::failed(
-                                        if err.code == "surplus_unreachable"
-                                            || err.code == "surplus_cap_exceeded"
-                                        {
-                                            ChatTurnFailure::NotSent
+                                        .await
+                                });
+                                match asked.await {
+                                    None => stopped_reply("Surplus", g),
+                                    Some(Ok(res)) => {
+                                        if signed_guard.load(std::sync::atomic::Ordering::SeqCst) {
+                                            let cleared = runtime.door_state.update_config(|c| {
+                                                c.surplus_uncertain_payment = None;
+                                            });
+                                            let _ = runtime.save_config_and_sync(&cleared);
+                                        }
+                                        let tokens = completion_tokens(&res.body);
+                                        let (restored_bytes, restored_count) = if restores {
+                                            PrivacyShield::restore_completion_json(
+                                                &res.body,
+                                                &redaction_map,
+                                            )
                                         } else {
-                                            ChatTurnFailure::MayHaveSent
-                                        },
-                                        format!("Surplus stopped before it answered. {}", err.message),
-                                        g,
-                                        "Surplus didn't answer".to_string(),
-                                    )
+                                            (res.body, 0)
+                                        };
+                                        let answer = extract_assistant_text(&restored_bytes);
+                                        if let Some(ref provider) = res.receipt.provider {
+                                            g.push(format!("Served by {provider}"));
+                                        }
+                                        if let Some(ref cost) = res.receipt.cost_usd {
+                                            g.push(format!("Paid {cost}"));
+                                        }
+                                        CloudReply {
+                                            tokens,
+                                            restored_count: restored_count as u32,
+                                            cost_micro_usd: res.receipt.buyer_cost_micro_usd.unwrap_or(0),
+                                            surplus_receipt: Some(res.receipt),
+                                            ..CloudReply::completed(
+                                                "Surplus",
+                                                &requested_model,
+                                                answer,
+                                                None,
+                                                None,
+                                                g,
+                                            )
+                                        }
+                                    }
+                                    Some(Err(err)) => {
+                                        note_failure("surplus", &err);
+                                        // Guard was already persisted pre-transmit if a payment
+                                        // header was signed; do not overwrite or clear it on error.
+                                        let _ = &wallet_addr_for_guard;
+                                        CloudReply::failed(
+                                            if err.code == "surplus_unreachable"
+                                                || err.code == "surplus_cap_exceeded"
+                                                || err.code == "surplus_guard_persist_failed"
+                                            {
+                                                ChatTurnFailure::NotSent
+                                            } else {
+                                                ChatTurnFailure::MayHaveSent
+                                            },
+                                            format!("Surplus stopped before it answered. {}", err.message),
+                                            g,
+                                            "Surplus didn't answer".to_string(),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -7899,6 +7980,7 @@ pub fn run() {
             funds::get_venice_credit_balance,
             funds::get_venice_onchain_holdings,
             funds::top_up_venice_credit,
+            funds::clear_venice_uncertain_top_up,
             funds::close_boundless_channel,
             funds::withdraw_boundless_channel,
             funds::send_arc_usdc,
@@ -9092,10 +9174,25 @@ mod tests {
         sender.list_boundless_models().await.expect("listed");
         assert_eq!(opened.load(Ordering::SeqCst), 1);
 
-        // Arc and bridges between chains: the helper, with Tor on too, as on the Mac.
-        rt.door_state.update_config(|cfg| cfg.firewall_snapshot.token_tor = true);
-        let arc = rt.helper_sender().await.expect("the helper");
-        assert!(Arc::ptr_eq(&arc, &helper));
+        // `helper_sender()` stays fail-closed under LocalOnly and AnonCloud, and only runs
+        // under PrivateCloud (while Arc and chain bridges use `ensure_sender_client()` to
+        // respect the Tor switch too).
+        rt.door_state.update_config(|cfg| {
+            cfg.set_security_profile(cloak_core::SecurityProfile::LocalOnly);
+        });
+        assert!(rt.helper_sender().await.is_err());
+
+        rt.door_state.update_config(|cfg| {
+            cfg.set_security_profile(cloak_core::SecurityProfile::AnonCloud);
+        });
+        assert!(rt.helper_sender().await.is_err());
+
+        rt.door_state.update_config(|cfg| {
+            cfg.set_security_profile(cloak_core::SecurityProfile::PrivateCloud);
+            cfg.firewall_snapshot.token_tor = true;
+        });
+        let direct = rt.helper_sender().await.expect("the helper under PrivateCloud");
+        assert!(Arc::ptr_eq(&direct, &helper));
     }
 
     #[test]

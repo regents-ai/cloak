@@ -182,7 +182,7 @@ export function VeniceAccountCreditSection({
           Save a Venice API key above to use recurring daily DIEM credits ($1/day of API credit per staked DIEM) or USD account credits. Separate from the Base USDC x402 wallet below.
         </p>
       ) : credit?.apiKeyStop ? (
-        <p role="alert" className="text-[12px]" style={{ color: "var(--status-amber)" }}>
+        <p role="alert" className="text-[12px] min-w-0 [overflow-wrap:anywhere]" style={{ color: "var(--status-amber)" }}>
           Couldn&apos;t read Venice API key credits: {credit.apiKeyStop}
         </p>
       ) : (
@@ -240,7 +240,7 @@ export function VeniceAccountCreditSection({
               {credit?.viaTor ? "Over Tor" : "Direct HTTPS"}
             </p>
             <p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>
-              {credit?.apiKeyCheckedAt
+              {credit?.apiKeyCheckedAt && Number.isFinite(Date.parse(credit.apiKeyCheckedAt))
                 ? `Checked ${new Date(credit.apiKeyCheckedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`
                 : "Press Refresh credits to check"}
             </p>
@@ -254,7 +254,7 @@ export function VeniceAccountCreditSection({
           open={showLimits}
           onToggle={() => setShowLimits((v) => !v)}
         >
-          <div className="max-h-44 overflow-y-auto">
+          <div className="max-h-44 overflow-auto">
             <table className="w-full text-left text-[11.5px] tabular-nums">
               <thead>
                 <tr style={{ color: "var(--text-muted)" }}>
@@ -357,13 +357,13 @@ export function VeniceAccountCreditSection({
           </div>
 
           {holdingsError && (
-            <p role="alert" className="text-[12px]" style={{ color: "var(--status-red)" }}>
+            <p role="alert" className="text-[12px] min-w-0 [overflow-wrap:anywhere]" style={{ color: "var(--status-red)" }}>
               {holdingsError}
             </p>
           )}
 
           {holdings && (
-            <div className="grid grid-cols-3 gap-2 tabular-nums">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 tabular-nums">
               {[
                 { label: "VVV (unstaked)", value: holdings.vvvFormatted },
                 { label: "sVVV (staked)", value: holdings.svvvFormatted },

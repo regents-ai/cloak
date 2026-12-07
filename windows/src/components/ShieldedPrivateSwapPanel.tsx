@@ -45,6 +45,7 @@ export function ShieldedPrivateSwapPanel({
   onlineAllowed,
   sidecarVerified,
   canSend,
+  onCompleted,
   onAnnounce,
 }: {
   chains: SupportedChainInfoDto[];
@@ -53,6 +54,7 @@ export function ShieldedPrivateSwapPanel({
   onlineAllowed: boolean;
   sidecarVerified: boolean;
   canSend: boolean;
+  onCompleted?: () => void;
   onAnnounce: (msg: string) => void;
 }) {
   const sourceChains = useMemo(
@@ -162,6 +164,7 @@ export function ShieldedPrivateSwapPanel({
       });
       setReceipt(res);
       setConfirmedTerms(false);
+      onCompleted?.();
       onAnnounce(`Private swap submitted (${res.status})`);
     } catch (err) {
       setErrorMsg(String(err));
@@ -670,7 +673,7 @@ function QuoteMetric({
         {label}
       </dt>
       <dd
-        className={`text-[12.5px] font-medium tabular-nums break-all ${
+        className={`text-[12.5px] font-medium tabular-nums [overflow-wrap:anywhere] ${
           mono ? "font-mono-cloak" : ""
         }`}
       >

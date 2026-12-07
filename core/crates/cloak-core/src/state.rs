@@ -308,6 +308,17 @@ pub struct SpendPolicyPatch {
     pub allowed_recipients: Option<Vec<String>>,
 }
 
+/// Persisted anti-double-charge guard for an ambiguously submitted Venice x402 credit top-up.
+/// Kept across Restore Defaults (never cleared while uncertain).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VeniceTopUpGuard {
+    pub address: String,
+    pub amount_micro_usd: u64,
+    pub started_at_unix: u64,
+    pub expires_at_unix: u64,
+}
+
 /// Persisted core Cloak configuration stored in an owner-only JSON file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -440,6 +451,10 @@ pub struct CloakConfig {
     /// Kept across Restore Defaults (never cleared while uncertain).
     #[serde(default)]
     pub surplus_uncertain_payment: Option<SurplusPaymentGuard>,
+    /// Persisted anti-double-charge guard for an ambiguous Venice x402 credit top-up.
+    /// Kept across Restore Defaults (never cleared while uncertain).
+    #[serde(default)]
+    pub venice_uncertain_top_up: Option<VeniceTopUpGuard>,
     /// Inject approved Portable AI Profile categories into Local AI chats only (never cloud).
     #[serde(default)]
     pub local_use_ai_profile: bool,
@@ -587,6 +602,7 @@ impl Default for CloakConfig {
             surplus_max_turn_micro_usd: SURPLUS_DEFAULT_MAX_TURN_MICRO_USD,
             surplus_prefer_permit2_upto: false,
             surplus_uncertain_payment: None,
+            venice_uncertain_top_up: None,
             local_use_ai_profile: false,
         }
     }

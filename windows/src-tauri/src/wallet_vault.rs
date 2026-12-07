@@ -318,7 +318,7 @@ impl ShieldedWalletVault {
         Ok(())
     }
 
-    /// Deletes all saved `*.state` files first, then removes `wallet.cloakvault`.
+    /// Deletes all saved `*.state` and `*.state2` files first, then removes `wallet.cloakvault`.
     /// Mirrors `ShieldedWallet.swift:312-333`: saved chain state is rebuildable by
     /// sync, so state goes first and a cleanup failure aborts before touching the secret.
     pub fn forget_all(&self) -> Result<(), WalletVaultError> {
@@ -330,7 +330,9 @@ impl ShieldedWalletVault {
             if entry_path
                 .extension()
                 .and_then(|e| e.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("state"))
+                .is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("state") || ext.eq_ignore_ascii_case("state2")
+                })
             {
                 fs::remove_file(&entry_path).map_err(|_| WalletVaultError::CleanupFailed)?;
             }
@@ -458,14 +460,17 @@ mod tests {
 
         let state_a = vault.folder().join("wallet1-1.state");
         let state_b = vault.folder().join("wallet1-11155111.state");
+        let state_v2 = vault.folder().join("wallet1-1.state2");
         let keep_note = vault.folder().join("notes.txt");
         fs::write(&state_a, b"state-a").unwrap();
         fs::write(&state_b, b"state-b").unwrap();
+        fs::write(&state_v2, b"state-v2").unwrap();
         fs::write(&keep_note, b"keep").unwrap();
 
         vault.forget_all().unwrap();
         assert!(!state_a.exists());
         assert!(!state_b.exists());
+        assert!(!state_v2.exists());
         assert!(!vault.exists().unwrap());
         assert!(keep_note.exists());
     }

@@ -269,6 +269,7 @@ export interface AppStateSnapshot {
   surplusMaxTurnMicroUSD?: number;
   surplusPreferPermit2Upto?: boolean;
   surplusUncertainPayment?: SurplusPaymentGuard | null;
+  veniceUncertainTopUp?: VeniceTopUpGuard | null;
   /** Inject approved Portable AI Profile categories into Local AI chats only (never cloud). */
   localUseAiProfile?: boolean;
   /** Highest-priority credit glance for the tray header. */
@@ -1534,10 +1535,14 @@ export function enforcesPromptRewriting(profile: SecurityProfile): boolean {
 }
 
 export function formatMicroUsd(microUsd: number): string {
-  const dollars = microUsd / 1_000_000;
+  if (!Number.isFinite(microUsd)) return "$0.00";
+  const sign = microUsd < 0 ? "-" : "";
+  const abs = Math.abs(microUsd);
+  const dollars = abs / 1_000_000;
   if (dollars === 0) return "$0.00";
-  if (dollars < 0.01) return `$${dollars.toFixed(4)}`;
-  return `$${dollars.toFixed(2)}`;
+  if (dollars < 0.0001) return `${sign}<$0.0001`;
+  if (dollars < 0.01) return `${sign}$${dollars.toFixed(4)}`;
+  return `${sign}$${dollars.toFixed(2)}`;
 }
 
 /** Whole dollars and up to six decimals as USDC millionths, in whole-number math. */
@@ -1574,12 +1579,17 @@ export function parseTopUpUsd(raw: string): number | null {
 
 /** USDC millionths as the Mac writes Arc amounts (`ArcUSDC.formattedUSD`): every digit, at least two decimals. */
 export function exactUsd(micros: number): string {
-  const fraction = String(micros % 1_000_000).padStart(6, "0").replace(/0{1,4}$/, "");
-  return `$${Math.floor(micros / 1_000_000)}.${fraction}`;
+  if (!Number.isFinite(micros)) return "$0.00";
+  const safe = Math.max(0, Math.trunc(micros));
+  const fraction = String(safe % 1_000_000).padStart(6, "0").replace(/0{1,4}$/, "");
+  return `$${Math.floor(safe / 1_000_000)}.${fraction}`;
 }
 
 /** Dollars to the cent, as the Mac writes Venice amounts (`.currency(code: "USD")`). */
 export function dollarsToCents(dollars: number): string {
+  if (!Number.isFinite(dollars)) return "$0.00";
+  if (dollars > 0 && dollars < 0.01) return "<$0.01";
+  if (dollars < 0 && dollars > -0.01) return "-<$0.01";
   return dollars.toLocaleString("en-US", { style: "currency", currency: "USD" });
 }
 
@@ -1593,13 +1603,15 @@ export function ethText(wei: string, up = false): string | null {
   let micro = value / unit;
   const rest = value % unit;
   if (up ? rest > 0n : rest * 2n > unit || (rest * 2n === unit && micro % 2n === 1n)) micro += 1n;
+  if (value > 0n && micro === 0n) return "<0.000001 ETH";
   const whole = (micro / 1_000_000n).toLocaleString("en-US");
   const fraction = (micro % 1_000_000n).toString().padStart(6, "0").replace(/0+$/, "");
   return `${whole}${fraction ? `.${fraction}` : ""} ETH`;
 }
 
 export function ethTextGwei(gwei: number): string {
-  return ethText((BigInt(gwei) * 1_000_000_000n).toString()) as string;
+  if (!Number.isFinite(gwei) || gwei < 0) return "0 ETH";
+  return ethText((BigInt(Math.trunc(gwei)) * 1_000_000_000n).toString()) as string;
 }
 
 /** Wei in full as ETH, as an amount box takes it (`Ether.exact`). */
@@ -1664,7 +1676,9 @@ export function formatMicroUsdInput(microUsd: number): string {
 }
 
 export function formatRelativeTime(iso: string): string {
-  const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return "Unknown";
+  const diffSec = Math.floor((Date.now() - parsed) / 1000);
   if (diffSec < 60) return "just now";
   if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
   if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
@@ -1843,9 +1857,16 @@ export interface ExpiryTestAlertResultDto {
 // Unified Activity, Personal Permission Center & Floating Permission HUD)
 // ---------------------------------------------------------------------------
 
-export type SurplusPrivacyLevel = "default" | "standard" | "private" | "confidential";
-export type SurplusRouteObjective = "balanced" | "cheapest" | "fastest";
+export type SurplusPrivacyLevel = "none" | "seller_private" | "zero_retention" | "confidential";
+export type SurplusRouteObjective = "price" | "latency" | "reliability" | "cache";
 export type SurplusPaymentScheme = "exact" | "upto";
+
+export interface VeniceTopUpGuard {
+  amountMicroUsd: number;
+  beforeUsdcMicroUsd: number | null;
+  beforeCreditMicroUsd: number | null;
+  startedAtUnix: number;
+}
 
 export interface SurplusPaymentGuard {
   address: string | null;

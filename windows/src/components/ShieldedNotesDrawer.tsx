@@ -62,6 +62,12 @@ export function ShieldedNotesDrawer({
   const titleId = useId();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const [filter, setFilter] = useState<"all" | "spendable" | "locked">("all");
+  const NOTES_PAGE_SIZE = 50;
+  const [visibleLimit, setVisibleLimit] = useState(NOTES_PAGE_SIZE);
+
+  useEffect(() => {
+    setVisibleLimit(NOTES_PAGE_SIZE);
+  }, [filter, open]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -232,11 +238,24 @@ export function ShieldedNotesDrawer({
                 : "No notes match this filter."}
             </div>
           ) : (
-            <ul className="space-y-2.5">
-              {visibleNotes.map((note) => (
-                <NoteCard key={note.id} note={note} />
-              ))}
-            </ul>
+            <div className="space-y-2.5">
+              <ul className="space-y-2.5">
+                {visibleNotes.slice(0, visibleLimit).map((note) => (
+                  <NoteCard key={note.id} note={note} />
+                ))}
+              </ul>
+              {visibleNotes.length > visibleLimit && (
+                <div className="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    className="cloak-btn-secondary"
+                    onClick={() => setVisibleLimit((prev) => prev + NOTES_PAGE_SIZE)}
+                  >
+                    Load 50 more ({visibleNotes.length - visibleLimit} remaining)
+                  </button>
+                </div>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -280,7 +299,7 @@ function NoteCard({ note }: { note: ShieldedNoteDto }) {
         {note.blockNumber !== null && (
           <span>Block {note.blockNumber.toLocaleString()}</span>
         )}
-        {note.unlocksAt && (
+        {note.unlocksAt && Number.isFinite(Date.parse(note.unlocksAt)) && (
           <span>Unlocks {new Date(note.unlocksAt).toLocaleTimeString()}</span>
         )}
         {note.txHash && <span>Tx {shortShieldedAddress(note.txHash)}</span>}

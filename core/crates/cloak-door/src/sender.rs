@@ -2164,33 +2164,7 @@ impl SenderSidecarClient {
                 |_| Ok(()),
             )
             .await?;
-        let parse_u64 = |field: &str| -> u64 {
-            match ok.get(field) {
-                Some(Value::String(s)) => s.trim().parse::<u64>().unwrap_or(0),
-                Some(Value::Number(n)) => n.as_u64().unwrap_or(0),
-                _ => 0,
-            }
-        };
-        let usdc = parse_u64("usdcBalance").max(parse_u64("usdc_balance"));
-        let allowance = parse_u64("allowance").max(parse_u64("permit2Allowance"));
-        let eth_wei = ok
-            .get("ethBalance")
-            .or_else(|| ok.get("eth_balance"))
-            .and_then(|v| match v {
-                Value::String(s) => Some(s.clone()),
-                Value::Number(n) => Some(n.to_string()),
-                _ => None,
-            })
-            .unwrap_or_else(|| "0".to_string());
-        let has_gas = eth_wei.parse::<u128>().unwrap_or(0) >= 20_000_000_000_000; // >= 0.00002 ETH
-        Ok(cloak_core::SurplusPermit2Status {
-            address: address.to_string(),
-            usdc_balance_micro_usd: usdc,
-            eth_balance_wei: eth_wei,
-            allowance_micro_usd: allowance,
-            has_gas_for_approval: has_gas,
-            upto_ready: allowance > 0,
-        })
+        Ok(parse_surplus_permit2_status_json(address, &ok))
     }
 
     /// Submits a bounded Base USDC Permit2 `approve` transaction via `cloak-sender`
@@ -2460,6 +2434,75 @@ pub fn fresh_64_hex_identity() -> String {
     let mut bytes = [0u8; 32];
     OsRng.fill_bytes(&mut bytes);
     hex::encode(bytes)
+}
+
+/// Parses a nonnegative decimal (or `0x`-prefixed hex) integer JSON value into a `u64`,
+/// saturating arbitrarily large `uint128`/`uint256` values (such as external `uint256::MAX`
+/// infinite Permit2 approvals) to `u64::MAX` rather than silently collapsing to `0`.
+fn parse_saturated_u64(val: Option<&Value>) -> u64 {
+    match val {
+        Some(Value::Number(n)) => n.as_u64().unwrap_or(0),
+        Some(Value::String(raw)) => {
+            let s = raw.trim();
+            if s.is_empty() {
+                return 0;
+            }
+            if let Some(hex_body) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+                if hex_body.is_empty() || !hex_body.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return 0;
+                }
+                let trimmed = hex_body.trim_start_matches('0');
+                if trimmed.is_empty() {
+                    return 0;
+                }
+                if trimmed.len() > 16 {
+                    return u64::MAX;
+                }
+                return u64::from_str_radix(trimmed, 16).unwrap_or(u64::MAX);
+            }
+            if !s.bytes().all(|b| b.is_ascii_digit()) {
+                return 0;
+            }
+            let trimmed = s.trim_start_matches('0');
+            if trimmed.is_empty() {
+                return 0;
+            }
+            trimmed.parse::<u64>().unwrap_or(u64::MAX)
+        }
+        _ => 0,
+    }
+}
+
+fn parse_surplus_permit2_status_json(address: &str, ok: &Value) -> cloak_core::SurplusPermit2Status {
+    let usdc = parse_saturated_u64(ok.get("usdcBalance"))
+        .max(parse_saturated_u64(ok.get("usdc_balance")));
+    let allowance = parse_saturated_u64(ok.get("permit2Allowance"))
+        .max(parse_saturated_u64(ok.get("allowance")));
+    let eth_wei = ok
+        .get("ethBalanceWei")
+        .or_else(|| ok.get("eth_balance_wei"))
+        .or_else(|| ok.get("ethBalance"))
+        .or_else(|| ok.get("eth_balance"))
+        .and_then(|v| match v {
+            Value::String(s) => Some(s.trim().to_string()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "0".to_string());
+    let has_gas = ok
+        .get("hasMinimumGas")
+        .or_else(|| ok.get("has_minimum_gas"))
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| eth_wei.parse::<u128>().unwrap_or(0) >= 20_000_000_000_000);
+    cloak_core::SurplusPermit2Status {
+        address: address.to_string(),
+        usdc_balance_micro_usd: usdc,
+        eth_balance_wei: eth_wei,
+        allowance_micro_usd: allowance,
+        has_gas_for_approval: has_gas,
+        upto_ready: allowance > 0,
+    }
 }
 
 #[cfg(test)]
@@ -3318,5 +3361,39 @@ mod tests {
         let refused = client.add_venice_credit(key, wallet, 5_000_000, &identity).await.unwrap_err();
         assert_eq!((refused.kind, refused.sent), (VeniceStopKind::Failed, false));
         assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn surplus_permit2_status_reads_eth_balance_wei_and_saturates_infinite_allowance() {
+        let addr = "0x1111111111111111111111111111111111111111";
+        // u128::MAX from cloak-sender plus canonical ethBalanceWei field
+        let status = parse_surplus_permit2_status_json(
+            addr,
+            &json!({
+                "usdcBalance": "12500000",
+                "ethBalanceWei": "50000000000000",
+                "permit2Allowance": u128::MAX.to_string(),
+                "hasMinimumGas": true
+            }),
+        );
+        assert_eq!(status.usdc_balance_micro_usd, 12_500_000);
+        assert_eq!(status.eth_balance_wei, "50000000000000");
+        assert_eq!(status.allowance_micro_usd, u64::MAX);
+        assert!(status.has_gas_for_approval);
+        assert!(status.upto_ready);
+
+        // Full EVM uint256::MAX string must also saturate to u64::MAX instead of zeroing!
+        let uint256_max = "115792089237316195423570985008687907853269984665640564039457584007913129639935";
+        let infinite = parse_surplus_permit2_status_json(
+            addr,
+            &json!({
+                "usdcBalance": "0",
+                "ethBalanceWei": "0",
+                "permit2Allowance": uint256_max
+            }),
+        );
+        assert_eq!(infinite.allowance_micro_usd, u64::MAX);
+        assert!(infinite.upto_ready);
+        assert!(!infinite.has_gas_for_approval);
     }
 }

@@ -7,13 +7,13 @@ use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use cloak_core::{
-    CloakConfig, DoorRoute, EncryptedCredentialStore, SURPLUS_API_ORIGIN,
-    SURPLUS_BASE_USDC, SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, SURPLUS_ROUTE_PROBE_MAX_MICRO_USD,
-    SURPLUS_ROUTE_PROBE_MAX_TOKENS, SURPLUS_UPTO_PERMIT2_PROXY, SurplusCatalogModel,
-    SurplusEip3009Transfer, SurplusPaymentScheme, SurplusPermit2Transfer, SurplusPrivacyLevel,
-    SurplusProviderCatalog, SurplusRouteObjective, SurplusRouteProbeResult, SurplusTurnReceipt,
-    SurplusUpstreamProvider, SurplusX402Terms, VeniceAccountStatus, VenicePays, WalletKind,
-    WalletSigningKey, build_surplus_chat_headers, decimal_uint256_from_bytes,
+    CloakConfig, DoorRoute, EncryptedCredentialStore, SURPLUS_API_ORIGIN, SURPLUS_BASE_USDC,
+    SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, SURPLUS_ROUTE_PROBE_MAX_MICRO_USD,
+    SURPLUS_ROUTE_PROBE_MAX_TOKENS, SURPLUS_UPTO_PERMIT2_PROXY, SpendPolicy, SurplusCatalogModel,
+    SurplusEip3009Transfer, SurplusPaymentGuard, SurplusPaymentScheme, SurplusPermit2Transfer,
+    SurplusPrivacyLevel, SurplusProviderCatalog, SurplusRouteObjective, SurplusRouteProbeResult,
+    SurplusTurnReceipt, SurplusUpstreamProvider, SurplusX402Terms, VeniceAccountStatus, VenicePays,
+    WalletKind, WalletSigningKey, build_surplus_chat_headers, decimal_uint256_from_bytes,
     encode_exact_payment_signature_header, encode_permit2_payment_signature_header,
     is_allowed_surplus_url, sign_eip3009_exact, sign_permit2_upto, surplus_chat_completions_path,
     write_owner_only_atomically,
@@ -1312,10 +1312,11 @@ impl SurplusClient {
     }
 
     /// Sends one chat completion to Surplus Intelligence, automatically completing one x402 v2
-    /// Base USDC challenge (`exact` EIP-3009 or `upto` Permit2) when a Surplus wallet is present
-    /// and within `max_turn_micro_usd`.
+    /// Base USDC challenge (`exact` EIP-3009 or `upto` Permit2) when a Surplus wallet is present,
+    /// within `max_turn_micro_usd` and `spend_policy`, persisting a `SurplusPaymentGuard` via
+    /// `on_signing` **before** transmitting any signed payment authorization.
     #[allow(clippy::too_many_arguments)]
-    pub async fn chat_completions(
+    pub async fn chat_completions<F>(
         &self,
         openai_body: &[u8],
         requested_model: Option<&str>,
@@ -1328,7 +1329,12 @@ impl SurplusClient {
         wallet: Option<(&str, &WalletSigningKey)>,
         max_turn_micro_usd: u64,
         prefer_permit2_upto: bool,
-    ) -> Result<SurplusCompletionResult, DoorFailure> {
+        spend_policy: Option<&SpendPolicy>,
+        mut on_signing: F,
+    ) -> Result<SurplusCompletionResult, DoorFailure>
+    where
+        F: FnMut(SurplusPaymentGuard) -> Result<(), String>,
+    {
         let path = surplus_chat_completions_path(require_zdr, min_discount_pct)
             .map_err(|e| DoorFailure::new(StatusCode::BAD_REQUEST, "surplus_invalid_route", e.to_string()))?;
         let url = format!("{SURPLUS_API_ORIGIN}{path}");
@@ -1386,21 +1392,44 @@ impl SurplusClient {
             ));
         };
 
-        let terms = SurplusX402Terms::parse_challenge(&resp_headers, &body, prefer_permit2_upto)
+        // Read pre-sign Base USDC balance + Permit2 allowance when paying with a wallet so:
+        // 1. Permit2 `upto` is only selected when live on-chain allowance covers the challenge.
+        // 2. `SurplusPaymentGuard` records `before_usdc_micro_usd` for post-ambiguity evaluation.
+        let permit2_snapshot = self.sender.surplus_permit2_status(wallet_address).await.ok();
+        let before_usdc = permit2_snapshot.as_ref().map(|s| s.usdc_balance_micro_usd);
+        let effective_prefer_upto = prefer_permit2_upto
+            && permit2_snapshot
+                .as_ref()
+                .is_some_and(|s| s.upto_ready && s.allowance_micro_usd > 0);
+
+        let mut terms =
+            SurplusX402Terms::parse_challenge(&resp_headers, &body, effective_prefer_upto)
+                .map_err(|e| {
+                    DoorFailure::new(
+                        StatusCode::BAD_GATEWAY,
+                        "surplus_invalid_402",
+                        e.to_string(),
+                    )
+                })?;
+        // If `upto` was selected but live allowance is below the quoted max amount, fall back
+        // cleanly to gasless EIP-3009 `exact` rather than signing an un-approved Permit2 transfer.
+        if terms.scheme == SurplusPaymentScheme::Upto
+            && permit2_snapshot
+                .as_ref()
+                .is_none_or(|s| s.allowance_micro_usd < terms.amount_micro_usd)
+            && let Ok(exact_terms) = SurplusX402Terms::parse_challenge(&resp_headers, &body, false)
+        {
+            terms = exact_terms;
+        }
+        terms
+            .enforce_budget(max_turn_micro_usd, spend_policy)
             .map_err(|e| {
                 DoorFailure::new(
-                    StatusCode::BAD_GATEWAY,
-                    "surplus_invalid_402",
+                    StatusCode::PAYMENT_REQUIRED,
+                    "surplus_cap_exceeded",
                     e.to_string(),
                 )
             })?;
-        terms.enforce_budget(max_turn_micro_usd, None).map_err(|e| {
-            DoorFailure::new(
-                StatusCode::PAYMENT_REQUIRED,
-                "surplus_cap_exceeded",
-                e.to_string(),
-            )
-        })?;
 
         let now_unix = chrono::Utc::now().timestamp().max(0) as u64;
         let payment_header = match terms.scheme {
@@ -1451,6 +1480,23 @@ impl SurplusClient {
             }
         };
 
+        // Persist the anti-double-spend guard BEFORE transmitting the signed authorization header.
+        // If persistence fails, fail closed without sending the payment.
+        let guard_entry = SurplusPaymentGuard::new(
+            Some(wallet_address.to_string()),
+            terms.amount_micro_usd,
+            before_usdc,
+            now_unix,
+            Some(terms.max_timeout_seconds),
+        );
+        on_signing(guard_entry).map_err(|reason| {
+            DoorFailure::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "surplus_guard_persist_failed",
+                format!("Refused to transmit x402 payment before saving payment guard: {reason}"),
+            )
+        })?;
+
         let paid_headers = build_surplus_chat_headers(
             require_zdr,
             route_objective,
@@ -1497,7 +1543,7 @@ impl SurplusClient {
 
     /// Runs a strictly capped ($0.05 max, 24 max_tokens) live Surplus route verification probe.
     #[allow(clippy::too_many_arguments)]
-    pub async fn probe_route(
+    pub async fn probe_route<F>(
         &self,
         model: &str,
         require_zdr: bool,
@@ -1508,7 +1554,12 @@ impl SurplusClient {
         api_key: Option<&str>,
         wallet: Option<(&str, &WalletSigningKey)>,
         prefer_permit2_upto: bool,
-    ) -> Result<SurplusRouteProbeResult, DoorFailure> {
+        spend_policy: Option<&SpendPolicy>,
+        on_signing: F,
+    ) -> Result<SurplusRouteProbeResult, DoorFailure>
+    where
+        F: FnMut(SurplusPaymentGuard) -> Result<(), String>,
+    {
         let started = Instant::now();
         let probe_body = serde_json::to_vec(&json!({
             "model": model,
@@ -1531,6 +1582,8 @@ impl SurplusClient {
                 wallet,
                 SURPLUS_ROUTE_PROBE_MAX_MICRO_USD,
                 prefer_permit2_upto,
+                spend_policy,
+                on_signing,
             )
             .await?;
         let latency_ms = started.elapsed().as_millis().max(1) as u64;
@@ -1950,6 +2003,7 @@ pub struct CloudRouteSettings {
     pub surplus_provider_pin: Option<String>,
     pub surplus_max_turn_micro_usd: u64,
     pub surplus_prefer_permit2_upto: bool,
+    pub spend_policy: SpendPolicy,
 }
 
 impl Default for CloudRouteSettings {
@@ -1969,6 +2023,7 @@ impl Default for CloudRouteSettings {
             surplus_provider_pin: None,
             surplus_max_turn_micro_usd: SURPLUS_DEFAULT_MAX_TURN_MICRO_USD,
             surplus_prefer_permit2_upto: false,
+            spend_policy: SpendPolicy::enabled_defaults(),
         }
     }
 }
@@ -1990,6 +2045,7 @@ impl CloudRouteSettings {
             surplus_provider_pin: cfg.surplus_provider_pin.clone(),
             surplus_max_turn_micro_usd: cfg.surplus_max_turn_micro_usd,
             surplus_prefer_permit2_upto: cfg.surplus_prefer_permit2_upto,
+            spend_policy: cfg.spend_policy.clone(),
         }
     }
 }
@@ -2019,6 +2075,13 @@ pub type SenderClientSource =
 /// starts no Tor and has none.
 pub type CloakTorSource = Arc<dyn Fn() -> Option<SocketAddr> + Send + Sync>;
 
+/// Reads the currently persisted `SurplusPaymentGuard` (if any) before Connected Apps sign.
+pub type SurplusGuardReader = Arc<dyn Fn() -> Option<SurplusPaymentGuard> + Send + Sync>;
+
+/// Persists or clears `SurplusPaymentGuard` atomically on disk before/after Connected Apps sign.
+pub type SurplusGuardWriter =
+    Arc<dyn Fn(Option<SurplusPaymentGuard>) -> Result<(), String> + Send + Sync>;
+
 /// Live composite `UpstreamAdapter` routing every `DoorRoute` to its real local or cloud
 /// transport while honoring live firewall toggles (`near_tor`, `near_require_signature`, `token_tor`)
 /// and reading keys strictly from `EncryptedCredentialStore`.
@@ -2031,6 +2094,10 @@ pub struct CompositeUpstreamAdapter {
     helper_sender: Option<SenderClientSource>,
     vm_sender_client: Mutex<Option<Arc<SenderSidecarClient>>>,
     tempo_deposit_path: Option<PathBuf>,
+    tempo_gate: Arc<tokio::sync::Mutex<()>>,
+    surplus_gate: Arc<tokio::sync::Mutex<()>>,
+    surplus_guard_reader: Mutex<Option<SurplusGuardReader>>,
+    surplus_guard_writer: Mutex<Option<SurplusGuardWriter>>,
     zkapi_client: Mutex<Option<Arc<ZkApiClient>>>,
 }
 
@@ -2049,6 +2116,10 @@ impl CompositeUpstreamAdapter {
             helper_sender: None,
             vm_sender_client: Mutex::new(None),
             tempo_deposit_path: None,
+            tempo_gate: Arc::new(tokio::sync::Mutex::new(())),
+            surplus_gate: Arc::new(tokio::sync::Mutex::new(())),
+            surplus_guard_reader: Mutex::new(None),
+            surplus_guard_writer: Mutex::new(None),
             zkapi_client: Mutex::new(None),
         }
     }
@@ -2073,6 +2144,33 @@ impl CompositeUpstreamAdapter {
     pub fn with_tempo_deposit_path(mut self, path: Option<PathBuf>) -> Self {
         self.tempo_deposit_path = path;
         self
+    }
+
+    /// Shares the Tempo concurrency gate with the desktop shell so Chat, Connected Apps,
+    /// Funds withdraws, and Tempo bridges never race on `tempo-deposit.json` or nonces.
+    pub fn with_tempo_gate(mut self, gate: Arc<tokio::sync::Mutex<()>>) -> Self {
+        self.tempo_gate = gate;
+        self
+    }
+
+    /// Shares the Surplus x402 concurrency gate with the desktop shell (`NoDoubleSignWhileUncertain`).
+    pub fn with_surplus_gate(mut self, gate: Arc<tokio::sync::Mutex<()>>) -> Self {
+        self.surplus_gate = gate;
+        self
+    }
+
+    /// Attaches persisted `SurplusPaymentGuard` read/write hooks after `DoorState` is created.
+    pub fn set_surplus_guard_hooks(
+        &self,
+        reader: SurplusGuardReader,
+        writer: SurplusGuardWriter,
+    ) {
+        if let Ok(mut g) = self.surplus_guard_reader.lock() {
+            *g = Some(reader);
+        }
+        if let Ok(mut g) = self.surplus_guard_writer.lock() {
+            *g = Some(writer);
+        }
     }
 
     pub fn with_zkapi_client(self, client: Option<Arc<ZkApiClient>>) -> Self {
@@ -2361,6 +2459,9 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                             "Boundless needs a Tempo wallet with USDC.e. Set one up in Private Cloud, then try again.",
                         ));
                     };
+                    // Serialize all Tempo channel/voucher operations across Chat, Connected Apps,
+                    // Funds, and Bridges to prevent nonce collisions or channel orphaning.
+                    let _tempo_lock = self.tempo_gate.lock().await;
                     // Through the Sealed VM's sender, whatever the switch says.
                     let sender = self.vm_sender_client().ok_or_else(cloak_stopped)?;
                     let deposit = self.load_tempo_deposit();
@@ -2392,12 +2493,34 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                             SURPLUS_WALLET_WORDS,
                         ));
                     }
+                    let _surplus_lock = self.surplus_gate.lock().await;
+                    let reader = self
+                        .surplus_guard_reader
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.clone());
+                    if let Some(r) = &reader
+                        && r().is_some()
+                    {
+                        return Err(DoorFailure::new(
+                            StatusCode::CONFLICT,
+                            "surplus_payment_uncertain",
+                            "An earlier Surplus x402 payment has an uncertain status. Check your Surplus Base USDC balance in Private Cloud and clear the alert before sending again.",
+                        ));
+                    }
                     let model = serde_json::from_slice::<Value>(&openai_body)
                         .ok()
                         .and_then(|v| v.get("model")?.as_str().map(str::to_string));
                     let sender = self.venice_sender(s.token_tor).await?;
                     let client = SurplusClient::new(sender, identity, s.token_tor);
                     let wallet_ref = wallet.as_ref().map(|(a, k)| (a.as_str(), k));
+                    let writer = self
+                        .surplus_guard_writer
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.clone());
+                    let writer_for_cb = writer.clone();
+                    let mut signed_guard = false;
                     let res = client
                         .chat_completions(
                             &openai_body,
@@ -2411,8 +2534,19 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                             wallet_ref,
                             s.surplus_max_turn_micro_usd,
                             s.surplus_prefer_permit2_upto,
+                            Some(&s.spend_policy),
+                            |guard| {
+                                signed_guard = true;
+                                if let Some(w) = &writer_for_cb {
+                                    w(Some(guard))?;
+                                }
+                                Ok(())
+                            },
                         )
                         .await?;
+                    if signed_guard && let Some(w) = &writer {
+                        let _ = w(None);
+                    }
                     Ok(res.body)
                 }
                 DoorRoute::Zkapi => {

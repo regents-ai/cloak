@@ -313,14 +313,25 @@ pub fn spawn_expiry_guard(runtime: Arc<CloakRuntime>) {
 struct Guard {
     /// The expiry whose reminders are on Windows' schedule.
     scheduled: Option<u64>,
-    /// The expiry an automatic withdrawal was tried for, so one deposit is never tried
-    /// twice (`attemptedExpiry`).
+    /// The expiry an automatic withdrawal approval was actually started for, so one deposit
+    /// is never approved twice (`attemptedExpiry`), while transient fee/quote errors retry.
     attempted: Option<u64>,
+    /// Deduplicates repeated non-terminal attention notices until the expiry, reason, or
+    /// funding balance changes.
+    last_notice_key: Option<(u64, u8, String)>,
     /// The paused notice was shown while the operator's pause lasts.
     told_paused: bool,
 }
 
 impl Guard {
+    async fn notify_once(&mut self, expiry: u64, kind: u8, eth_balance: &str, notice: &Notice) {
+        let key = (expiry, kind, eth_balance.to_string());
+        if self.last_notice_key.as_ref() != Some(&key) {
+            self.last_notice_key = Some(key);
+            show_attention(notice).await;
+        }
+    }
+
     async fn look(&mut self, runtime: &CloakRuntime) {
         let cfg = runtime.door_state.config();
         let retry = runtime.expiry_schedule.take_retry_requested();
@@ -355,23 +366,31 @@ impl Guard {
         if !opted_in(&runtime.door_state.config(), expiry) || chat_busy(runtime) {
             return;
         }
-        self.attempted = Some(expiry);
         if let Some(notice) = fee_stop(estimate.as_ref()) {
-            show_attention(&notice).await;
+            let kind = match notice {
+                Notice::NeedsFee => 1,
+                Notice::NotPrepared => 2,
+                _ => 3,
+            };
+            self.notify_once(expiry, kind, &wallet.funding.eth_balance, &notice)
+                .await;
             return;
         }
         let Ok(quote) = client.quote_withdrawal(&wallet).await else {
-            show_attention(&Notice::NotPrepared).await;
+            self.notify_once(expiry, 4, &wallet.funding.eth_balance, &Notice::NotPrepared)
+                .await;
             return;
         };
         if short_of_fee(&wallet, &quote) {
-            show_attention(&Notice::NeedsFee).await;
+            self.notify_once(expiry, 5, &wallet.funding.eth_balance, &Notice::NeedsFee)
+                .await;
             return;
         }
         // The key on this PC signs only while the person's switch is still on.
         if !opted_in(&runtime.door_state.config(), expiry) {
             return;
         }
+        self.attempted = Some(expiry);
         match client.approve_withdrawal(&quote.id).await {
             Ok(status) if status.phase != "waiting_funds" => {}
             _ => show_attention(&Notice::Attention).await,
@@ -1098,5 +1117,41 @@ mod tests {
         assert_eq!(parse_iso_expiry_secs(Some("")), None);
         assert_eq!(parse_iso_expiry_secs(Some("not-a-date")), None);
         assert_eq!(parse_iso_expiry_secs(None), None);
+    }
+
+    #[tokio::test]
+    async fn transient_fee_or_quote_failure_does_not_burn_attempt_and_deduplicates_notices() {
+        let mut guard = Guard::default();
+        let cfg = opted_in_cfg();
+        let at = EXPIRY - 3 * DAY;
+
+        // First transient failure notifies once and leaves `attempted == None` so retries happen.
+        guard
+            .notify_once(EXPIRY, 1, "0.0001", &Notice::NeedsFee)
+            .await;
+        assert_eq!(guard.attempted, None);
+        assert_eq!(
+            guard.last_notice_key,
+            Some((EXPIRY, 1, "0.0001".to_string()))
+        );
+        assert_eq!(withdrawal_due(&cfg, at, guard.attempted), Some(EXPIRY));
+
+        // Same balance/reason stays deduplicated; topping up balance updates the notice key.
+        guard
+            .notify_once(EXPIRY, 1, "0.0001", &Notice::NeedsFee)
+            .await;
+        assert_eq!(
+            guard.last_notice_key,
+            Some((EXPIRY, 1, "0.0001".to_string()))
+        );
+        guard
+            .notify_once(EXPIRY, 4, "0.005", &Notice::NotPrepared)
+            .await;
+        assert_eq!(
+            guard.last_notice_key,
+            Some((EXPIRY, 4, "0.005".to_string()))
+        );
+        assert_eq!(guard.attempted, None);
+        assert_eq!(withdrawal_due(&cfg, at, guard.attempted), Some(EXPIRY));
     }
 }
