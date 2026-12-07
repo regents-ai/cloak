@@ -1,0 +1,2 @@
+{"state":{"profileActivated":true,"protocolVersionMatches":true,"torTunnelUp":false,"ownerAuthenticated":true,"intentMatchesAllFrames":true,"receiptHasRevert":false,"stage":"idle","csw2Reserved":false,"submissionsForNonce":0,"mismatchedSignHappened":false,"unapprovedOrPartialIntentSigned":false,"falseSuccessOnRevertHappened":false,"silentIntentMutationHappened":false,"clearnetBypassHappened":false}}
+{"action":"PrepareIntent","state":{"stage":"prepared","clearnetBypassHappened":true}}

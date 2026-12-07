@@ -1,0 +1,4 @@
+{"state":{"profileActivated":true,"protocolVersionMatches":true,"torTunnelUp":true,"ownerAuthenticated":true,"intentMatchesAllFrames":true,"receiptHasRevert":true,"stage":"idle","csw2Reserved":false,"submissionsForNonce":0,"mismatchedSignHappened":false,"unapprovedOrPartialIntentSigned":false,"falseSuccessOnRevertHappened":false,"silentIntentMutationHappened":false,"clearnetBypassHappened":false}}
+{"action":"PrepareIntent","state":{"stage":"prepared"}}
+{"action":"AuthorizeAndSubmit","state":{"stage":"submitted","csw2Reserved":true,"submissionsForNonce":1}}
+{"action":"ReconcileReceipt","state":{"stage":"allSucceeded","falseSuccessOnRevertHappened":true}}

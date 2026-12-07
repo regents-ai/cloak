@@ -113,6 +113,12 @@ MODEL_CHECKS = [
     ("RegentsAccountLink", "RegentsAccountUnsafeReplay", 12, "invariant", "NoReplayOrExpiredApproval"),
     ("RegentsAccountLink", "RegentsAccountUnsafeDisconnect", 12, "invariant", "DisconnectClearsLocalToken"),
     ("RegentsAccountLink", "RegentsAccountUnsafeCustodyLeak", 12, "invariant", "StrictCustodyIsolation"),
+    ("PqFramesAccountLifecycle", "PqFramesAccountLifecycle", 0, "ok", None),
+    ("PqFramesAccountLifecycle", "PqFramesUnsafeProfileVersion", 12, "invariant", "NoSigningWithMismatchedProfileOrVersion"),
+    ("PqFramesAccountLifecycle", "PqFramesUnsafeIntentApproval", 12, "invariant", "FullIntentApprovalCoversAllFrames"),
+    ("PqFramesAccountLifecycle", "PqFramesUnsafePartialRevert", 12, "invariant", "NoFalseSuccessOnPartialFrameRevert"),
+    ("PqFramesAccountLifecycle", "PqFramesUnsafeDoubleSubmit", 12, "invariant", "NoDoubleSubmitOrSilentIntentMutation"),
+    ("PqFramesAccountLifecycle", "PqFramesUnsafeClearnetBypass", 12, "invariant", "NoClearnetBrokerBypass"),
 ]
 
 CONFORM_CHECKS = [
@@ -318,6 +324,23 @@ CONFORM_CHECKS = [
         "regents-account-replay-bug.jsonl",
         12,
         "NoReplayOrExpiredApproval",
+    ),
+    ("PqFramesAccountLifecycle", "PqFramesAccountLifecycle", "pq-frames-valid.jsonl", 0, None),
+    ("PqFramesAccountLifecycle", "PqFramesAccountLifecycle", "pq-frames-partial-revert-bug.jsonl", 20, None),
+    (
+        "PqFramesAccountLifecycle",
+        "PqFramesUnsafePartialRevert",
+        "pq-frames-partial-revert-bug.jsonl",
+        12,
+        "NoFalseSuccessOnPartialFrameRevert",
+    ),
+    ("PqFramesAccountLifecycle", "PqFramesAccountLifecycle", "pq-frames-clearnet-bypass-bug.jsonl", 20, None),
+    (
+        "PqFramesAccountLifecycle",
+        "PqFramesUnsafeClearnetBypass",
+        "pq-frames-clearnet-bypass-bug.jsonl",
+        12,
+        "NoClearnetBrokerBypass",
     ),
 ]
 
