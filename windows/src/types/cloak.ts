@@ -605,7 +605,7 @@ export const RESPONSE_EFFORT_META: Record<ResponseEffort, { title: string; detai
 };
 
 /** The Mac's Free memory choices. */
-export type FreeMemory = "fiveMinutes" | "fifteenMinutes" | "oneHour" | "never";
+export type FreeMemory = "twoMinutes" | "fiveMinutes" | "fifteenMinutes" | "oneHour" | "never";
 
 export interface RagFolderDto {
   id: string;

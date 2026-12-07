@@ -1,15 +1,28 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Disclosure, Modal, StatusPill } from "./Controls";
 import { OutsideLink } from "./Feedback";
-import { MODELS, NPM, PROGRAMS, RUST, SEALED_VM, type CreditEntry } from "../lib/credits";
 import { cloakIpc } from "../lib/ipc";
 
-const GROUPS: Array<{ title: string; unit: string; entries: CreditEntry[] }> = [
-  { title: "Programs", unit: "programs", entries: PROGRAMS },
-  { title: "Sealed VM", unit: "parts", entries: SEALED_VM },
-  { title: "Models", unit: "models", entries: MODELS },
-  { title: "Interface", unit: "packages", entries: NPM },
-  { title: "Engine", unit: "crates", entries: RUST },
+interface CreditEntry {
+  name: string;
+  version: string;
+  licence: string | null;
+}
+
+interface CreditsPayload {
+  programs: CreditEntry[];
+  sealed_vm: CreditEntry[];
+  models: CreditEntry[];
+  npm: CreditEntry[];
+  rust: CreditEntry[];
+}
+
+const GROUP_META: Array<{ key: keyof CreditsPayload; title: string; unit: string }> = [
+  { key: "programs", title: "Programs", unit: "programs" },
+  { key: "sealed_vm", title: "Sealed VM", unit: "parts" },
+  { key: "models", title: "Models", unit: "models" },
+  { key: "npm", title: "Interface", unit: "packages" },
+  { key: "rust", title: "Engine", unit: "crates" },
 ];
 
 /** The open-source parts the Windows app ships, each with its license (`CreditsView.swift:231`). */
@@ -17,6 +30,26 @@ export default function CreditsDialog({ onClose }: { onClose: () => void }) {
   const [open, setOpen] = useState<string | null>(null);
   const [notices, setNotices] = useState<string | null>(null);
   const [loadingNotices, setLoadingNotices] = useState(false);
+  const [credits, setCredits] = useState<CreditsPayload | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/credits.json")
+      .then((res) => (res.ok ? (res.json() as Promise<CreditsPayload>) : null))
+      .then((payload) => {
+        if (active && payload) setCredits(payload);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const groups = GROUP_META.map((meta) => ({
+    title: meta.title,
+    unit: meta.unit,
+    entries: credits ? credits[meta.key] : [],
+  }));
 
   const openNotices = async () => {
     setLoadingNotices(true);
@@ -51,7 +84,7 @@ export default function CreditsDialog({ onClose }: { onClose: () => void }) {
       ) : (
         <>
           <div className="space-y-2">
-            {GROUPS.map((group) => (
+            {groups.map((group) => (
               <Disclosure
                 key={group.title}
                 title={group.title}

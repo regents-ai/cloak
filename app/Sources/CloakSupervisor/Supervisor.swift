@@ -274,7 +274,7 @@ public final class Supervisor {
                 guard let self else { return }
                 guard let loaded = self.loadedLocalModel else { return }
                 let isCritical = flags.contains(.critical)
-                let isHeavyWarning = flags.contains(.warning) && loaded.estimatedMemoryBytes >= (12 << 30)
+                let isHeavyWarning = flags.contains(.warning) && loaded.estimatedMemoryBytes >= (4 << 30)
                 if isCritical || isHeavyWarning {
                     self.logger.notice(
                         "macOS memory pressure (\(isCritical ? "critical" : "warning", privacy: .public)): unloading \(loaded.label, privacy: .public)"
@@ -571,7 +571,10 @@ public final class Supervisor {
         }
         let ending = Ending()
         let (changes, change) = AsyncStream.makeStream(of: LocalChange.self)
-        let rewriterRelay = manifest.canRunConcurrently(model, hardware: hardware) ? nil : stack.relay
+        // Strict single-active-model mutual exclusion across all RAM tiers: always rest the
+        // rewriter worker before waking a separate Local answer worker so two heavy models
+        // never hold unified RAM simultaneously.
+        let rewriterRelay = stack.relay
         let start: @Sendable () async throws -> WorkerChannel = {
             [before = localEnding, manifest, layout, runtimePacks, hardware, logger, rewriterRelay] in
             change.yield(.loading)
@@ -750,6 +753,7 @@ public final class Supervisor {
     /// never what it carried.
     public func run(_ request: Runner.Request) -> AsyncThrowingStream<Runner.Event, any Error> {
         guard case .running = phase, let guest = stack.guest else { return AgentTasks.refused(.notRunning) }
+        guest.restoreFullMemory()
         return stack.tasks.run(request) { try await guest.connect(to: Runner.port) }
     }
 
@@ -1032,10 +1036,12 @@ public final class Supervisor {
             logger.info("the worker rested; the model is out of memory until the next request")
             stack.worker = nil
             resting = true
+            stack.guest?.reclaimIdleMemory()
         case .woke(let worker):
             logger.info("a new worker is ready")
             stack.worker = worker
             resting = false
+            stack.guest?.restoreFullMemory()
         case .cannotWake(let error):
             fail(Self.cannotStart(error))
         case .exited(let end):

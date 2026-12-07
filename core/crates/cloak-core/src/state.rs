@@ -525,8 +525,9 @@ fn default_surplus_max_turn_micro_usd() -> u64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FreeMemory {
-    FiveMinutes,
     #[default]
+    TwoMinutes,
+    FiveMinutes,
     FifteenMinutes,
     OneHour,
     Never,
@@ -536,6 +537,7 @@ impl FreeMemory {
     /// `None`: the model stays in memory while it runs.
     pub fn after(self) -> Option<std::time::Duration> {
         match self {
+            Self::TwoMinutes => Some(std::time::Duration::from_secs(2 * 60)),
             Self::FiveMinutes => Some(std::time::Duration::from_secs(5 * 60)),
             Self::FifteenMinutes => Some(std::time::Duration::from_secs(15 * 60)),
             Self::OneHour => Some(std::time::Duration::from_secs(60 * 60)),
@@ -578,7 +580,7 @@ impl Default for CloakConfig {
             venice_all_tiers: false,
             venice_pays: VenicePays::Wallet,
             proof_freshness: ProofFreshness::TenMinutes,
-            free_memory: FreeMemory::FifteenMinutes,
+            free_memory: FreeMemory::TwoMinutes,
             quick_bar_shortcut: default_quick_bar_shortcut(),
             check_updates_automatically: false,
             unfiltered_local: false,

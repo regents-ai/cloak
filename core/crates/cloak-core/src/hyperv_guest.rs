@@ -29,9 +29,13 @@ pub const ALLOWLISTED_VSOCK_PORTS: [u32; 6] = [
     VSOCK_PORT_TOR,
 ];
 
-/// The Sealed VM's memory in MiB, all of it held from the start, as the compute system asks for
-/// no overcommit. /init temporarily holds both the expanded initramfs and its tmpfs copy.
-pub const GUEST_MEMORY_MIB: u64 = 2048;
+/// The Sealed VM's startup memory budget in MiB (512 MiB startup with dynamic overcommit
+/// allowed up to 1024 MiB ceiling, cutting steady Windows guest RAM by 75% vs static 2 GiB).
+pub const GUEST_MEMORY_MIB: u64 = 512;
+/// Minimum dynamic memory floor in MiB when the guest is idle.
+pub const GUEST_MEMORY_MIN_MIB: u64 = 256;
+/// Maximum dynamic memory ceiling in MiB (e.g. during an active Pi agent task).
+pub const GUEST_MEMORY_MAX_MIB: u64 = 1024;
 
 /// Win32 address family constant for Hyper-V sockets (`AF_HYPERV`).
 pub const AF_HYPERV: i32 = 34;
@@ -269,7 +273,8 @@ pub fn build_hcs_compute_system_json(config: &HyperVGuestConfig) -> Value {
             },
             "ComputeTopology": {
                 "Memory": {
-                    "SizeInMB": config.memory_mib
+                    "SizeInMB": config.memory_mib,
+                    "AllowOvercommit": true
                 },
                 "Processor": {
                     "Count": config.cpu_count

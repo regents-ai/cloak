@@ -131,6 +131,7 @@ final class LocalVoice: NSObject, AVSpeechSynthesizerDelegate {
         ModelDownload(model: $0, manifest: Launch.manifest, layout: Launch.layout)
     }
     @ObservationIgnored private var supertonic: (model: Supertonic3Manager, style: Supertonic3VoiceStyle)?
+    @ObservationIgnored private var supertonicIdleTask: Task<Void, Never>?
 
     @ObservationIgnored private var phase: Phase = .idle
     /// Observable projection updated strictly by `transition(to:)`.
@@ -220,6 +221,7 @@ final class LocalVoice: NSObject, AVSpeechSynthesizerDelegate {
         case .idle:
             level = 0
             state = .idle
+            scheduleSupertonicIdleUnload()
         case .starting:
             level = 0
             state = .starting
@@ -229,11 +231,27 @@ final class LocalVoice: NSObject, AVSpeechSynthesizerDelegate {
         case .listening:
             state = .listening
         case .speaking(let turnID, _), .speakingWithModel(let turnID, _):
+            supertonicIdleTask?.cancel()
+            supertonicIdleTask = nil
             level = 0
             state = .speaking(turnID)
         case .error(let message, let pane):
             level = 0
             state = .error(message, settingsPane: pane)
+            scheduleSupertonicIdleUnload()
+        }
+    }
+
+    /// Releases Supertonic 3 CoreML/Neural Engine buffers (~180–350 MB) after 60s of idle playback.
+    private func scheduleSupertonicIdleUnload() {
+        guard supertonic != nil else { return }
+        supertonicIdleTask?.cancel()
+        supertonicIdleTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(60))
+            guard let self, !Task.isCancelled else { return }
+            if case .speakingWithModel = self.phase { return }
+            self.supertonic = nil
+            self.supertonicIdleTask = nil
         }
     }
 

@@ -102,13 +102,14 @@ public final class NeuralPIIManager {
     private struct BoxState: @unchecked Sendable {
         var redactor: PIIRedactor?
         var statusSummary: String
+        var lastUsed: Date?
     }
 
     private final class RedactorBox: Sendable {
         let storage: Mutex<BoxState>
 
         init(statusSummary: String) {
-            self.storage = Mutex(BoxState(redactor: nil, statusSummary: statusSummary))
+            self.storage = Mutex(BoxState(redactor: nil, statusSummary: statusSummary, lastUsed: nil))
         }
     }
 
@@ -209,8 +210,25 @@ public final class NeuralPIIManager {
         guard status != .downloading else { return }
         activeTask?.cancel()
         activeTask = nil
-        redactorBox.storage.withLock { $0.redactor = nil }
+        redactorBox.storage.withLock {
+            $0.redactor = nil
+            $0.lastUsed = nil
+        }
         status = Self.filesPresentOnDisk(store: store, size: size, variant: variant) ? .installed : .notDownloaded
+    }
+
+    /// Unloads the in-memory `NewmeanPII` model if it has been unused for at least `maxIdle` seconds.
+    @discardableResult
+    public func unloadIfIdle(maxIdle: TimeInterval = 60) -> Bool {
+        guard status == .ready else { return false }
+        let shouldUnload = redactorBox.storage.withLock { state -> Bool in
+            guard state.redactor != nil else { return false }
+            guard let last = state.lastUsed else { return true }
+            return Date().timeIntervalSince(last) >= maxIdle
+        }
+        guard shouldUnload else { return false }
+        unloadModel()
+        return true
     }
 
     /// Explicitly downloads the pinned tokenizer + quantized weights (~12.1 MB) from
@@ -267,7 +285,10 @@ public final class NeuralPIIManager {
     }
 
     private nonisolated static func detectSpans(in text: String, box: RedactorBox) throws(NeuralDetectionError) -> [NeuralSpan] {
-        let snapshot = box.storage.withLock { ($0.redactor, $0.statusSummary) }
+        let snapshot = box.storage.withLock { state -> (PIIRedactor?, String) in
+            if state.redactor != nil { state.lastUsed = Date() }
+            return (state.redactor, state.statusSummary)
+        }
         guard let redactor = snapshot.0 else {
             throw .modelNotLoaded(status: snapshot.1)
         }

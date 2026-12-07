@@ -845,7 +845,7 @@ class BrowserMockBackend {
       veniceAllTiers: false,
       venicePays: "wallet",
       proofFreshness: "tenMinutes",
-      freeMemory: "fifteenMinutes",
+      freeMemory: "twoMinutes",
       quickBarShortcut: "Alt+Space",
       quickBarRefusal: null,
       checkUpdatesAutomatically: false,

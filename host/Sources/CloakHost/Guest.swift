@@ -59,7 +59,15 @@ public final class Guest: NSObject {
     /// guest makes reaches the Mac's storage before the guest goes on
     /// (`.full`: an F_FULLFSYNC of the image), so a guest killed at any
     /// moment leaves every write it flushed in the image.
-    public init(kernel: URL, console: FileHandle, bootFolder: URL, disk: PaymentDisk? = nil) throws {
+    /// Default sealed Linux guest memory ceiling (`512 MiB`, ballooned down to `256 MiB` while idle).
+    public static let defaultMemorySize: UInt64 = 512 << 20
+    /// Target guest memory size when idle (`256 MiB` via virtio-balloon).
+    public static let idleBalloonTargetBytes: UInt64 = 256 << 20
+
+    public init(
+        kernel: URL, console: FileHandle, bootFolder: URL, disk: PaymentDisk? = nil,
+        memorySize: UInt64 = Guest.defaultMemorySize
+    ) throws {
         bootDirectory = bootFolder.appending(path: Self.bootPrefix + UUID().uuidString)
         let boot = VZLinuxBootLoader(kernelURL: kernel)
         boot.initialRamdiskURL = bootDirectory.appending(path: "initrd")
@@ -68,11 +76,12 @@ public final class Guest: NSObject {
         serial.attachment = VZFileHandleSerialPortAttachment(fileHandleForReading: nil, fileHandleForWriting: console)
         configuration = VZVirtualMachineConfiguration()
         configuration.cpuCount = 2
-        configuration.memorySize = 1 << 30
+        configuration.memorySize = memorySize
         configuration.bootLoader = boot
         configuration.serialPorts = [serial]
         configuration.socketDevices = [VZVirtioSocketDeviceConfiguration()]
         configuration.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
+        configuration.memoryBalloonDevices = [VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]
         if let disk {
             let image = try VZDiskImageStorageDeviceAttachment(
                 url: disk.image, readOnly: false, cachingMode: .automatic, synchronizationMode: .full)
@@ -82,6 +91,19 @@ public final class Guest: NSObject {
         self.disk = disk
         super.init()
         listener.delegate = self
+    }
+
+    /// Inflates the virtio memory balloon so idle guest pages return to macOS (down to ~256 MiB).
+    public func reclaimIdleMemory(targetBytes: UInt64 = Guest.idleBalloonTargetBytes) {
+        guard let balloon = machine?.memoryBalloonDevices.first as? VZVirtioTraditionalMemoryBalloonDevice else { return }
+        let clamped = min(max(targetBytes, 192 << 20), configuration.memorySize)
+        balloon.targetVirtualMachineMemorySize = clamped
+    }
+
+    /// Deflates the virtio memory balloon back to the full ceiling before heavy guest tasks (e.g. Pi agent).
+    public func restoreFullMemory() {
+        guard let balloon = machine?.memoryBalloonDevices.first as? VZVirtioTraditionalMemoryBalloonDevice else { return }
+        balloon.targetVirtualMachineMemorySize = configuration.memorySize
     }
 
     /// Writes the guest's boot files: its base root `base`, then the relay's

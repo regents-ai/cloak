@@ -214,6 +214,7 @@ struct ManagerInner {
     status: NeuralPiiStatus,
     redactor: Option<Arc<Redactor>>,
     build_info: Option<String>,
+    last_used: Option<std::time::Instant>,
 }
 
 /// Manages the optional on-device `NewmeanPII` model weights and in-memory `Redactor`.
@@ -263,6 +264,7 @@ impl NeuralPiiManager {
                 status: initial,
                 redactor: None,
                 build_info: None,
+                last_used: None,
             }),
         }
     }
@@ -369,12 +371,45 @@ impl NeuralPiiManager {
         }
         guard.redactor = None;
         guard.build_info = None;
+        guard.last_used = None;
         guard.status = if Self::files_present_on_disk_at(&self.directory, self.size, self.variant) {
             NeuralPiiStatus::Installed
         } else {
             NeuralPiiStatus::NotDownloaded
         };
         guard.status.clone()
+    }
+
+    /// Evicts the loaded ONNX neural PII model if it has been unused for at least `max_idle`.
+    /// Returns `true` if weights were released from RAM.
+    pub fn unload_if_idle(&self, max_idle: std::time::Duration) -> bool {
+        let mut guard = self.inner.lock().unwrap();
+        if guard.redactor.is_none() || guard.status == NeuralPiiStatus::Downloading {
+            return false;
+        }
+        let idle_elapsed = guard
+            .last_used
+            .map(|t| t.elapsed() >= max_idle)
+            .unwrap_or(true);
+        if !idle_elapsed {
+            return false;
+        }
+        guard.redactor = None;
+        guard.build_info = None;
+        guard.last_used = None;
+        guard.status = if Self::files_present_on_disk_at(&self.directory, self.size, self.variant) {
+            NeuralPiiStatus::Installed
+        } else {
+            NeuralPiiStatus::NotDownloaded
+        };
+        true
+    }
+
+    /// Stamps `last_used` when a neural scan runs so idle eviction counts from the latest call.
+    pub fn touch_used(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.last_used = Some(std::time::Instant::now());
+        }
     }
 
     /// Unloads the model from RAM and deletes its local weight directory from disk.

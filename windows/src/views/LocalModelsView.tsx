@@ -1130,6 +1130,7 @@ export function LocalModelsView({
               value={state.freeMemory}
               onChange={(next) => void handleFreeMemory(next)}
               options={[
+                { value: "twoMinutes", label: "2 min" },
                 { value: "fiveMinutes", label: "5 min" },
                 { value: "fifteenMinutes", label: "15 min" },
                 { value: "oneHour", label: "1 hour" },

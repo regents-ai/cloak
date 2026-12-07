@@ -14,6 +14,9 @@ import SwiftUI
 final class AppWindow: NSObject, NSWindowDelegate {
     private let make: () -> NSWindow
     private var window: NSWindow?
+    private var releaseTask: Task<Void, Never>?
+    /// Releases closed SwiftUI hosting view trees after 30s in the menu bar to free backing stores.
+    private let releaseAfter: Duration = .seconds(30)
     var onBecomeKey: (() -> Void)?
     var onWillClose: (() -> Void)?
 
@@ -27,6 +30,8 @@ final class AppWindow: NSObject, NSWindowDelegate {
     }
 
     func show() {
+        releaseTask?.cancel()
+        releaseTask = nil
         let isFirst = self.window == nil
         let window = self.window ?? make()
         Speed.untilDrawn("\(isFirst ? "first open" : "reopen") of \(window.title)")
@@ -62,6 +67,15 @@ final class AppWindow: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         onWillClose?()
         Self.leaveDock(closing: notification.object as? NSWindow)
+        releaseTask?.cancel()
+        releaseTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            try? await Task.sleep(for: self.releaseAfter)
+            guard !Task.isCancelled, self.window?.isVisible != true, self.window?.isMiniaturized != true else { return }
+            self.window?.delegate = nil
+            self.window?.contentViewController = nil
+            self.window = nil
+        }
     }
 
     /// Makes the app a menu-bar app again, unless one of its windows other

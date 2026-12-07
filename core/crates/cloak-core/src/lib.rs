@@ -39,6 +39,7 @@ mod hyperv_boot_files;
 pub mod knowledge_history;
 pub mod linux_sandbox;
 pub mod mcp_firewall;
+pub mod memory_governor;
 pub mod models;
 pub mod neural_pii;
 pub mod permissions;
@@ -103,6 +104,12 @@ pub use linux_sandbox::{
 };
 pub use mcp_firewall::{
     MCPAuditEntry, MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy,
+};
+pub use memory_governor::{
+    AcquireHeavyPlan, AuxiliaryRuntimeKind, DEFAULT_AUXILIARY_IDLE_TIMEOUT,
+    DEFAULT_HEAVY_IDLE_TIMEOUT, DEFAULT_PRIVACY_POOLS_IDLE_TIMEOUT,
+    DEFAULT_WEBVIEW_HIBERNATE_DELAY, HeavyModelKind, MemoryGovernor, MemoryGovernorSnapshot,
+    MemoryPressureLevel,
 };
 pub use models::{
     AdapterSpec, AdapterStatus, CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL, GpuBackend,

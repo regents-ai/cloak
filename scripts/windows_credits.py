@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.12"
 # ///
-"""Write windows/src/lib/credits.ts: the open-source parts the Windows app ships, each with its licence.
+"""Write windows/public/credits.json: the open-source parts the Windows app ships, each with its licence.
 
 Reads only this checkout and this machine, and downloads nothing:
 
@@ -33,7 +33,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WINDOWS = ROOT / "windows"
-OUT = WINDOWS / "src/lib/credits.ts"
+OUT = WINDOWS / "public/credits.json"
 REGISTRY = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "registry/src"
 
 WINDOWS_TRIPLE = "x86_64-pc-windows-msvc"
@@ -224,21 +224,8 @@ def main() -> None:
         "npm": rows(npm),
         "rust": rows(crates),
     }
-    body = "\n".join(
-        f"export const {key.upper()}: CreditEntry[] = {json.dumps(value, indent=2, ensure_ascii=False)};\n"
-        for key, value in data.items()
-    )
-    OUT.write_text(
-        "// Written by scripts/windows_credits.py from the lock files, Cargo's registry,\n"
-        "// windows/node_modules, the model catalog and the pinned sources. Run it again instead of editing.\n\n"
-        "export interface CreditEntry {\n"
-        "  name: string;\n"
-        "  /** A version, a pinned commit, or a model's Hugging Face repository. */\n"
-        "  version: string;\n"
-        "  /** `null` when the part's own Cargo.toml or package.json states no licence. */\n"
-        "  licence: string | null;\n"
-        "}\n\n" + body
-    )
+    OUT.parent.mkdir(parents=True, exist_ok=True)
+    OUT.write_text(json.dumps(data, separators=(",", ":"), ensure_ascii=False) + "\n")
     print(f"{OUT.relative_to(ROOT)}: {len(data['programs'])} programs, {len(data['sealed_vm'])} sealed VM parts, "
           f"{len(data['models'])} models, {len(data['npm'])} npm packages, {len(data['rust'])} Rust crates")
 

@@ -48,21 +48,42 @@ import { cloakIpc, isTauriRuntime } from "./lib/ipc";
 import { parityIpc } from "./lib/parityIpc";
 import { platformLabel } from "./lib/platform";
 import { CloakTileLogo } from "./components/BrandMark";
-import { GeneralView } from "./views/GeneralView";
-import { AppsFirewallView, type AppsViewTab } from "./views/AppsFirewallView";
-import { ChatView, type ChatOpenRequest } from "./views/ChatView";
+import type { AppsViewTab } from "./views/AppsFirewallView";
+import type { ChatOpenRequest } from "./views/ChatView";
 import { useChatHistory } from "./lib/chatHistory";
-import { LocalModelsView } from "./views/LocalModelsView";
-import { PrivateCloudView } from "./views/PrivateCloudView";
-import { QuickBarWindow } from "./windows/QuickBarWindow";
-import { TrayPanelWindow } from "./windows/TrayPanelWindow";
-import { TripwireHudWindow } from "./windows/TripwireHudWindow";
-import { PermissionPromptHudWindow } from "./windows/PermissionPromptHudWindow";
-import { WelcomeTour } from "./components/WelcomeTour";
 import { ClipboardGuardToast } from "./components/ClipboardGuardToast";
 import { chatBlockedReason, shortcutFor, type ShortcutRoute } from "./lib/shortcuts";
 import { shieldedWalletIpc } from "./lib/shieldedWalletIpc";
 import type { ShieldedWalletDevStatusDto } from "./types/shieldedWallet";
+
+const GeneralView = lazy(() => import("./views/GeneralView").then((m) => ({ default: m.GeneralView })));
+const AppsFirewallView = lazy(() =>
+  import("./views/AppsFirewallView").then((m) => ({ default: m.AppsFirewallView }))
+);
+const ChatView = lazy(() => import("./views/ChatView").then((m) => ({ default: m.ChatView })));
+const LocalModelsView = lazy(() =>
+  import("./views/LocalModelsView").then((m) => ({ default: m.LocalModelsView }))
+);
+const PrivateCloudView = lazy(() =>
+  import("./views/PrivateCloudView").then((m) => ({ default: m.PrivateCloudView }))
+);
+const QuickBarWindow = lazy(() =>
+  import("./windows/QuickBarWindow").then((m) => ({ default: m.QuickBarWindow }))
+);
+const TrayPanelWindow = lazy(() =>
+  import("./windows/TrayPanelWindow").then((m) => ({ default: m.TrayPanelWindow }))
+);
+const TripwireHudWindow = lazy(() =>
+  import("./windows/TripwireHudWindow").then((m) => ({ default: m.TripwireHudWindow }))
+);
+const PermissionPromptHudWindow = lazy(() =>
+  import("./windows/PermissionPromptHudWindow").then((m) => ({
+    default: m.PermissionPromptHudWindow,
+  }))
+);
+const WelcomeTour = lazy(() =>
+  import("./components/WelcomeTour").then((m) => ({ default: m.WelcomeTour }))
+);
 
 type NavSection =
   | "chat"
@@ -148,24 +169,34 @@ export function App() {
   if (windowKind === "quickbar") {
     return (
       <AppErrorBoundary>
-        <QuickBarWindow />
+        <Suspense fallback={null}>
+          <QuickBarWindow />
+        </Suspense>
       </AppErrorBoundary>
     );
   }
   if (windowKind === "traypanel") {
-    return <TrayPanelWindow />;
+    return (
+      <Suspense fallback={null}>
+        <TrayPanelWindow />
+      </Suspense>
+    );
   }
   if (windowKind === "tripwire") {
     return (
       <AppErrorBoundary>
-        <TripwireHudWindow />
+        <Suspense fallback={null}>
+          <TripwireHudWindow />
+        </Suspense>
       </AppErrorBoundary>
     );
   }
   if (windowKind === "permission") {
     return (
       <AppErrorBoundary>
-        <PermissionPromptHudWindow />
+        <Suspense fallback={null}>
+          <PermissionPromptHudWindow />
+        </Suspense>
       </AppErrorBoundary>
     );
   }
@@ -851,6 +882,7 @@ function MainShell() {
         {(section === "general" || section === "chat") && history.error && (
           <p role="alert" className="mb-3 text-sm">{history.error}</p>
         )}
+        <Suspense fallback={<p role="status">Loading…</p>}>
         {section === "general" && (
           <GeneralView
             state={state}
@@ -996,6 +1028,7 @@ function MainShell() {
             onAnnounce={announce}
           />
         )}
+        </Suspense>
       </main>
 
       <ClipboardGuardToast onAnnounce={announce} />
@@ -1017,26 +1050,28 @@ function MainShell() {
       </div>
 
       {tourOpen && (
-        <WelcomeTour
-          state={state}
-          tools={tools}
-          localServers={localServers}
-          boundless={Boolean(credentialsStatus?.senderSidecarAvailable)}
-          onSelectProfile={handleSelectProfile}
-          onOpenLocalChat={() => {
-            setTourOpen(false);
-            openChat("local");
-          }}
-          onOpen={(destination) => {
-            setTourOpen(false);
-            setSection(destination);
-          }}
-          onOpenQuickBar={() => {
-            setTourOpen(false);
-            void handleOpenQuickBar();
-          }}
-          onClose={() => setTourOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <WelcomeTour
+            state={state}
+            tools={tools}
+            localServers={localServers}
+            boundless={Boolean(credentialsStatus?.senderSidecarAvailable)}
+            onSelectProfile={handleSelectProfile}
+            onOpenLocalChat={() => {
+              setTourOpen(false);
+              openChat("local");
+            }}
+            onOpen={(destination) => {
+              setTourOpen(false);
+              setSection(destination);
+            }}
+            onOpenQuickBar={() => {
+              setTourOpen(false);
+              void handleOpenQuickBar();
+            }}
+            onClose={() => setTourOpen(false)}
+          />
+        </Suspense>
       )}
 
       {/* Browser-Only Floating Previews for Quick Bar & Tripwire HUD */}
@@ -1049,36 +1084,42 @@ function MainShell() {
           }}
         >
           <div className="h-[420px] w-[640px] max-w-full">
-            <QuickBarWindow
-              onCloseBrowserPreview={() => setBrowserQuickBarOpen(false)}
-            />
+            <Suspense fallback={null}>
+              <QuickBarWindow
+                onCloseBrowserPreview={() => setBrowserQuickBarOpen(false)}
+              />
+            </Suspense>
           </div>
         </div>
       )}
 
       {browserTripwireOpen && (
         <div className="fixed right-4 bottom-4 z-50 h-[170px] w-[440px] max-w-[calc(100vw-2rem)]">
-          <TripwireHudWindow
-            onResolvedBrowserPreview={(decision: TripwireDecision) => {
-              setBrowserTripwireOpen(false);
-              announce(`Tripwire decision: ${decision}`);
-            }}
-          />
+          <Suspense fallback={null}>
+            <TripwireHudWindow
+              onResolvedBrowserPreview={(decision: TripwireDecision) => {
+                setBrowserTripwireOpen(false);
+                announce(`Tripwire decision: ${decision}`);
+              }}
+            />
+          </Suspense>
         </div>
       )}
 
       {browserPermissionOpen && (
         <div className="fixed right-4 bottom-4 z-50 w-[440px] max-w-[calc(100vw-2rem)]">
-          <PermissionPromptHudWindow
-            onResolvedBrowserPreview={(decision: ContextPermissionDecision) => {
-              setBrowserPermissionOpen(false);
-              announce(
-                decision.allowed
-                  ? `Permission allowed (${decision.duration ?? "once"})`
-                  : "Permission denied"
-              );
-            }}
-          />
+          <Suspense fallback={null}>
+            <PermissionPromptHudWindow
+              onResolvedBrowserPreview={(decision: ContextPermissionDecision) => {
+                setBrowserPermissionOpen(false);
+                announce(
+                  decision.allowed
+                    ? `Permission allowed (${decision.duration ?? "once"})`
+                    : "Permission denied"
+                );
+              }}
+            />
+          </Suspense>
         </div>
       )}
     </div>

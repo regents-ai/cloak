@@ -128,7 +128,7 @@ final class AppSettings {
     /// The Quick Bar's shortcut has none; Never reword is off; Cover,
     /// Review and Saved chats are on; Tor for NEAR is off; Local
     /// answers with the model that rewords.
-    nonisolated static let defaultFreeMemory = FreeMemory.fifteenMinutes
+    nonisolated static let defaultFreeMemory = FreeMemory.twoMinutes
     nonisolated static let defaultProofFreshness = ProofFreshness.tenMinutes
     nonisolated static let defaultTokenTor = true
     nonisolated static let defaultDoorPort: UInt16 = Places.isDev ? 8743 : 8742
@@ -2129,12 +2129,13 @@ enum PromptRewriting: String, CaseIterable, Identifiable {
 
 /// How long the model may go with nothing to reword before it leaves memory.
 enum FreeMemory: String, CaseIterable, Identifiable {
-    case fiveMinutes, fifteenMinutes, oneHour, never
+    case twoMinutes, fiveMinutes, fifteenMinutes, oneHour, never
 
     var id: Self { self }
 
     var title: String {
         switch self {
+        case .twoMinutes: "After 2 minutes"
         case .fiveMinutes: "After 5 minutes"
         case .fifteenMinutes: "After 15 minutes"
         case .oneHour: "After 1 hour"
@@ -2145,6 +2146,7 @@ enum FreeMemory: String, CaseIterable, Identifiable {
     /// Nil: the model stays in memory while Cloak runs.
     var after: Duration? {
         switch self {
+        case .twoMinutes: .seconds(2 * 60)
         case .fiveMinutes: .seconds(5 * 60)
         case .fifteenMinutes: .seconds(15 * 60)
         case .oneHour: .seconds(60 * 60)

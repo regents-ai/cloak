@@ -75,7 +75,8 @@ use cloak_door::{
 };
 use serde_json::{Value, json};
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent,
+    AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
     ipc::Channel,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -6686,9 +6687,18 @@ async fn start_managed_llama(
     cfg.binary_override = Some(worker);
     cfg.mmproj_path = inspected.mmproj_path;
     cfg.lora_path = lora_path;
-    cfg.ctx_size = spec.context_tokens.clamp(4_096, 32_768);
+    let max_ctx_for_ram = detect_system_memory_gib().map_or(8_192, |gb| {
+        if gb <= 16 {
+            8_192
+        } else {
+            16_384
+        }
+    });
+    cfg.ctx_size = spec.context_tokens.clamp(4_096, max_ctx_for_ram);
     cfg.sleep_idle = runtime.door_state.config().free_memory.after();
 
+    // Single-active-model mutual exclusion: release the prompt rewriter before loading Local Chat.
+    runtime.rewording.stop();
     let status = runtime.managed_llama.start(cfg).await.map_err(|e| {
         session_log::note("model", format!("could not start {}: {e:?}", spec.display_name));
         AppError::Model(e.to_string())
@@ -6828,15 +6838,21 @@ fn present_tripwire_hud(
         *guard = Some(prompt.clone());
     }
 
-    let window = app
-        .get_webview_window("tripwire")
-        .ok_or(AppError::Window)?;
+    let (window, created) = ensure_tripwire_window(app).ok_or(AppError::Window)?;
 
     position_tripwire_window(&window);
     configure_tripwire_non_activating(&window);
 
     let _ = app.emit_to("tripwire", EVENT_TRIPWIRE_PROMPT, &prompt);
     window.show()?;
+    if created {
+        let app_clone = app.clone();
+        let prompt_clone = prompt.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let _ = app_clone.emit_to("tripwire", EVENT_TRIPWIRE_PROMPT, &prompt_clone);
+        });
+    }
     #[cfg(target_os = "linux")]
     if is_wayland_session() {
         notify_linux_tripwire(&prompt);
@@ -6853,8 +6869,16 @@ async fn toggle_quick_bar(app: AppHandle) -> Result<(), AppError> {
 /// message box in the main window (`QuickPrompt.swift:776`).
 #[tauri::command]
 async fn open_chat_with_draft(app: AppHandle, text: String) -> Result<(), AppError> {
-    show_main_window(&app);
-    Ok(app.emit_to("main", EVENT_CHAT_COMPOSE, text)?)
+    let created = show_main_window(&app);
+    let _ = app.emit_to("main", EVENT_CHAT_COMPOSE, text.clone());
+    if created {
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            let _ = app_clone.emit_to("main", EVENT_CHAT_COMPOSE, text);
+        });
+    }
+    Ok(())
 }
 
 /// The tray panel's ways into the main window, each on one of the tray's screens (the Mac
@@ -6972,6 +6996,7 @@ async fn resolve_tripwire_decision(
         && let Some(win) = app.get_webview_window("tripwire")
     {
         let _ = win.hide();
+        schedule_window_hibernation(&app, "tripwire");
     }
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
@@ -7186,33 +7211,207 @@ fn spawn_quickbar_unix_listener(app: AppHandle) {
 }
 
 // ---------------------------------------------------------------------------
-// Window, Tray & Platform Helpers (Windows 11 Mica + non-activating Tripwire)
+// Window, Tray & Platform Helpers (Lazy WebView Creation + 30s Hibernation)
 // ---------------------------------------------------------------------------
 
-fn show_main_window(app: &AppHandle) {
+/// Tracks generation tokens per WebView label so hidden windows stay warm for 30s
+/// (~20 ms instant reopen) and then destroy cleanly to reclaim ~400–550 MB of tray RAM.
+#[derive(Default)]
+struct WindowHibernator(Mutex<HashMap<String, u64>>);
+
+impl WindowHibernator {
+    fn bump(&self, label: &str) -> u64 {
+        if let Ok(mut map) = self.0.lock() {
+            let entry = map.entry(label.to_string()).or_insert(0);
+            *entry = entry.wrapping_add(1);
+            *entry
+        } else {
+            0
+        }
+    }
+
+    fn matches(&self, label: &str, token: u64) -> bool {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|m| m.get(label).copied())
+            .is_some_and(|current| current == token)
+    }
+}
+
+fn cancel_window_hibernation(app: &AppHandle, label: &str) {
+    if let Some(hib) = app.try_state::<WindowHibernator>() {
+        hib.bump(label);
+    }
+}
+
+pub(crate) fn schedule_window_hibernation(app: &AppHandle, label: &'static str) {
+    let Some(hib) = app.try_state::<WindowHibernator>() else {
+        return;
+    };
+    let token = hib.bump(label);
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(cloak_core::DEFAULT_WEBVIEW_HIBERNATE_DELAY).await;
+        let still_idle = app_handle
+            .try_state::<WindowHibernator>()
+            .is_some_and(|h| h.matches(label, token));
+        if !still_idle {
+            return;
+        }
+        if let Some(win) = app_handle.get_webview_window(label)
+            && !win.is_visible().unwrap_or(false)
+        {
+            let _ = win.destroy();
+        }
+    });
+}
+
+fn ensure_main_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> {
+    cancel_window_hibernation(app, "main");
     if let Some(win) = app.get_webview_window("main") {
+        return Some((win, false));
+    }
+    let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .title("Regents Cloak")
+        .inner_size(1280.0, 720.0)
+        .min_inner_size(860.0, 580.0)
+        .resizable(true)
+        .center()
+        .decorations(true)
+        .visible(false)
+        .build()
+        .ok()?;
+    apply_windows_mica(&win);
+    Some((win, true))
+}
+
+fn ensure_quickbar_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> {
+    cancel_window_hibernation(app, "quickbar");
+    if let Some(win) = app.get_webview_window("quickbar") {
+        return Some((win, false));
+    }
+    let win = WebviewWindowBuilder::new(
+        app,
+        "quickbar",
+        WebviewUrl::App("index.html?window=quickbar".into()),
+    )
+    .title("Cloak Quick Bar")
+    .inner_size(640.0, 420.0)
+    .resizable(false)
+    .center()
+    .decorations(false)
+    .always_on_top(true)
+    .visible(false)
+    .skip_taskbar(true)
+    .build()
+    .ok()?;
+    Some((win, true))
+}
+
+fn ensure_traypanel_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> {
+    cancel_window_hibernation(app, "traypanel");
+    if let Some(win) = app.get_webview_window("traypanel") {
+        return Some((win, false));
+    }
+    let win = WebviewWindowBuilder::new(
+        app,
+        "traypanel",
+        WebviewUrl::App("index.html?window=traypanel".into()),
+    )
+    .title("Cloak")
+    .inner_size(360.0, 560.0)
+    .resizable(false)
+    .decorations(false)
+    .always_on_top(true)
+    .visible(false)
+    .skip_taskbar(true)
+    .build()
+    .ok()?;
+    Some((win, true))
+}
+
+fn ensure_tripwire_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> {
+    cancel_window_hibernation(app, "tripwire");
+    if let Some(win) = app.get_webview_window("tripwire") {
+        return Some((win, false));
+    }
+    let win = WebviewWindowBuilder::new(
+        app,
+        "tripwire",
+        WebviewUrl::App("index.html?window=tripwire".into()),
+    )
+    .title("Cloak Secret Tripwire")
+    .inner_size(440.0, 170.0)
+    .resizable(false)
+    .decorations(false)
+    .always_on_top(true)
+    .focused(false)
+    .visible(false)
+    .skip_taskbar(true)
+    .build()
+    .ok()?;
+    configure_tripwire_non_activating(&win);
+    Some((win, true))
+}
+
+pub(crate) fn ensure_permission_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> {
+    cancel_window_hibernation(app, "permission");
+    if let Some(win) = app.get_webview_window("permission") {
+        return Some((win, false));
+    }
+    let win = WebviewWindowBuilder::new(
+        app,
+        "permission",
+        WebviewUrl::App("index.html?window=permission".into()),
+    )
+    .title("Cloak Permission Request")
+    .inner_size(440.0, 290.0)
+    .resizable(false)
+    .decorations(false)
+    .always_on_top(true)
+    .focused(false)
+    .visible(false)
+    .skip_taskbar(true)
+    .build()
+    .ok()?;
+    configure_tripwire_non_activating(&win);
+    Some((win, true))
+}
+
+fn show_main_window(app: &AppHandle) -> bool {
+    if let Some((win, created)) = ensure_main_window(app) {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
+        return created;
     }
+    false
 }
 
 /// Shows the main window on one of its screens for a tray item: "chat", "apps", "cloud",
 /// "general", "tour" or "updates".
 fn open_screen(app: &AppHandle, screen: &str) {
-    show_main_window(app);
+    let created = show_main_window(app);
     let _ = app.emit_to("main", EVENT_OPEN_SCREEN, screen);
+    if created {
+        let app_clone = app.clone();
+        let screen_owned = screen.to_string();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            let _ = app_clone.emit_to("main", EVENT_OPEN_SCREEN, screen_owned);
+        });
+    }
 }
 
 fn toggle_quickbar_window(app: &AppHandle) -> Result<(), AppError> {
-    let win = app
-        .get_webview_window("quickbar")
-        .ok_or(AppError::Window)?;
+    let (win, _created) = ensure_quickbar_window(app).ok_or(AppError::Window)?;
 
     if win.is_visible().unwrap_or(false) {
         // Hiding stops and clears the Quick Bar, as the Mac's `dismiss` does (`QuickPrompt.swift:219`).
         win.hide()?;
         app.emit_to("quickbar", EVENT_QUICKBAR_HIDDEN, ())?;
+        schedule_window_hibernation(app, "quickbar");
     } else {
         let _ = win.center();
         win.show()?;
@@ -7228,14 +7427,22 @@ struct TrayPanelHidden(Mutex<Option<Instant>>);
 /// A left click on the tray icon: opens the tray panel beside the pointer, inside the free
 /// part of the screen the pointer is on, or closes it (the Mac's `MenuPanelController`).
 fn toggle_tray_panel(app: &AppHandle, pointer: PhysicalPosition<f64>) {
-    let Some(panel) = app.get_webview_window("traypanel") else {
-        return;
-    };
     let just_hid = app.state::<TrayPanelHidden>().0.lock().is_ok_and(
         |hid| matches!(*hid, Some(at) if at.elapsed() < TRAY_PANEL_REOPEN_DELAY),
     );
-    if just_hid || panel.is_visible().unwrap_or(false) {
+    if just_hid {
+        if let Some(panel) = app.get_webview_window("traypanel") {
+            let _ = panel.hide();
+            schedule_window_hibernation(app, "traypanel");
+        }
+        return;
+    }
+    let Some((panel, _created)) = ensure_traypanel_window(app) else {
+        return;
+    };
+    if panel.is_visible().unwrap_or(false) {
         let _ = panel.hide();
+        schedule_window_hibernation(app, "traypanel");
         return;
     }
     if let (Ok(Some(monitor)), Ok(size), Ok(scale)) = (
@@ -7263,11 +7470,12 @@ fn toggle_tray_panel(app: &AppHandle, pointer: PhysicalPosition<f64>) {
 /// StatusNotifierItem / AppIndicator opens its menu on left click without pointer coordinates).
 #[cfg(target_os = "linux")]
 fn toggle_tray_panel_centered(app: &AppHandle) {
-    let Some(panel) = app.get_webview_window("traypanel") else {
+    let Some((panel, _created)) = ensure_traypanel_window(app) else {
         return;
     };
     if panel.is_visible().unwrap_or(false) {
         let _ = panel.hide();
+        schedule_window_hibernation(app, "traypanel");
         return;
     }
     let _ = panel.center();
@@ -7756,6 +7964,7 @@ pub fn run() {
         .manage(websites::ActiveImport::default())
         .manage(offline_data::OfflineData::default())
         .manage(TrayPanelHidden::default())
+        .manage(WindowHibernator::default())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -7789,9 +7998,17 @@ pub fn run() {
                 }
                 api.prevent_close();
                 let _ = window.hide();
-                if window.label() == "quickbar" {
+                let label: &'static str = match window.label() {
+                    "main" => "main",
+                    "quickbar" => "quickbar",
+                    "tripwire" => "tripwire",
+                    "traypanel" => "traypanel",
+                    _ => "permission",
+                };
+                if label == "quickbar" {
                     let _ = window.app_handle().emit_to("quickbar", EVENT_QUICKBAR_HIDDEN, ());
                 }
+                schedule_window_hibernation(window.app_handle(), label);
             }
             // The tray panel hides once another window takes the keyboard, as the Mac's does.
             WindowEvent::Focused(false) if window.label() == "traypanel" => {
@@ -7799,25 +8016,33 @@ pub fn run() {
                 if let Ok(mut hid) = window.state::<TrayPanelHidden>().0.lock() {
                     *hid = Some(Instant::now());
                 }
+                schedule_window_hibernation(window.app_handle(), "traypanel");
             }
             _ => {}
         })
         .setup(move |app| {
             shielded_wallet.attach_clipboard(app.handle().clone());
-            if let Some(main_window) = app.get_webview_window("main") {
-                apply_windows_mica(&main_window);
-                // Started by Windows at sign-in, Cloak stays hidden in the tray without flashing (plan row 125).
-                if !std::env::args().any(|arg| arg == login_item::BACKGROUND_FLAG) {
-                    let _ = main_window.show();
-                    let _ = main_window.set_focus();
+            // Started by Windows at sign-in with `--background`, Cloak stays in the tray with
+            // ZERO WebView processes allocated until the user opens a window (~35–55 MB RAM).
+            if !std::env::args().any(|arg| arg == login_item::BACKGROUND_FLAG) {
+                let _ = show_main_window(app.handle());
+            }
+            // Background auxiliary memory reaper: unloads idle Supertonic TTS (~240 MB) and
+            // NewmeanPII (~60 MB) after 60s without blocking any active inference call.
+            let mem_runtime = Arc::clone(&runtime);
+            tauri::async_runtime::spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_secs(30));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    tick.tick().await;
+                    let _ = mem_runtime
+                        .supertonic_voice
+                        .unload_if_idle(cloak_core::DEFAULT_AUXILIARY_IDLE_TIMEOUT);
+                    let _ = mem_runtime
+                        .neural_pii
+                        .unload_if_idle(cloak_core::DEFAULT_AUXILIARY_IDLE_TIMEOUT);
                 }
-            }
-            if let Some(tripwire_window) = app.get_webview_window("tripwire") {
-                configure_tripwire_non_activating(&tripwire_window);
-            }
-            if let Some(permission_window) = app.get_webview_window("permission") {
-                configure_tripwire_non_activating(&permission_window);
-            }
+            });
             runtime.parity.attach_app_handle(app.handle().clone());
             runtime.phone_companion.attach_app_handle(app.handle().clone());
             if runtime.phone_companion.has_persisted_pairing() {

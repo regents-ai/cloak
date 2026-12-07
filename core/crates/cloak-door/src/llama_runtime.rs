@@ -135,6 +135,13 @@ pub struct ManagedLlamaConfig {
     pub lora_path: Option<PathBuf>,
     /// A pinned chat template in place of the one in the model's file.
     pub chat_template: Option<ChatTemplate>,
+    /// Optional KV-cache quantization format (`q8_0` default, halving KV VRAM/RAM with
+    /// negligible perplexity loss when FlashAttention is enabled).
+    pub kv_cache_type: Option<String>,
+    /// Enable FlashAttention (`--flash-attn on`) so quantized KV cache stays fast and compact.
+    pub flash_attn: bool,
+    /// Single concurrent decode slot (`--parallel 1`) prevents llama-server from multiplying KV memory.
+    pub parallel_slots: u32,
 }
 
 /// A model's pinned chat template file and its frozen settings, as the Mac's worker loads them
@@ -157,13 +164,16 @@ impl ManagedLlamaConfig {
             model_name: model_name.into(),
             weights_path: weights_path.into(),
             mmproj_path: None,
-            ctx_size: 19_456,
+            ctx_size: 4_096,
             n_gpu_layers: None,
             startup_timeout: DEFAULT_LLAMA_STARTUP_TIMEOUT,
             binary_override: None,
-            sleep_idle: None,
+            sleep_idle: Some(Duration::from_secs(120)),
             lora_path: None,
             chat_template: None,
+            kv_cache_type: Some("q8_0".to_string()),
+            flash_attn: true,
+            parallel_slots: 1,
         }
     }
 }
@@ -204,6 +214,18 @@ pub fn build_llama_server_args(
     if ngl > 0 {
         args.push("--n-gpu-layers".to_string());
         args.push(ngl.to_string());
+    }
+    args.push("--parallel".to_string());
+    args.push(cfg.parallel_slots.max(1).to_string());
+    if cfg.flash_attn {
+        args.push("--flash-attn".to_string());
+        args.push("on".to_string());
+    }
+    if let Some(kv) = &cfg.kv_cache_type {
+        args.push("--cache-type-k".to_string());
+        args.push(kv.clone());
+        args.push("--cache-type-v".to_string());
+        args.push(kv.clone());
     }
     if let Some(idle) = cfg.sleep_idle {
         args.push("--sleep-idle-seconds".to_string());
@@ -715,6 +737,11 @@ mod tests {
         assert!(args.contains(&"--mmproj".to_string()));
         assert!(args.contains(&"--n-gpu-layers".to_string()));
         assert!(args.contains(&"99".to_string()));
+        assert!(args.contains(&"--parallel".to_string()));
+        assert!(args.contains(&"--flash-attn".to_string()));
+        assert!(args.contains(&"--cache-type-k".to_string()));
+        assert!(args.contains(&"q8_0".to_string()));
+        assert!(args.contains(&"--sleep-idle-seconds".to_string()));
 
         let cpu_args = build_llama_server_args(&cfg, 18081, GpuBackend::CpuAvx2);
         assert!(!cpu_args.contains(&"--n-gpu-layers".to_string()));

@@ -1,6 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MODELS, RUST } from "../src/lib/credits.ts";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+interface CreditEntry {
+  name: string;
+  version: string;
+  licence: string | null;
+}
+
+const creditsPath = fileURLToPath(new URL("../public/credits.json", import.meta.url));
+const credits = JSON.parse(readFileSync(creditsPath, "utf8")) as {
+  models: CreditEntry[];
+  rust: CreditEntry[];
+};
+const MODELS = credits.models;
+const RUST = credits.rust;
 
 test("Windows Credits dialog lists NewmeanPII, Supertonic 3 ONNX, and ONNX Runtime crates", () => {
   const newmeanModel = MODELS.find((entry) => entry.name.includes("Newmean PII"));

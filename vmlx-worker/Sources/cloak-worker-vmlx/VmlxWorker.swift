@@ -119,6 +119,8 @@ final class VmlxWorker: @unchecked Sendable {
             (status, reply) = (400, Reply.error("invalid request"))
         }
         state.withLock { $0 = .idle }
+        // Reclaim temporary Metal/MLX activation buffers immediately after every turn.
+        Memory.clearCache()
         if !Frames.answer(status: status, body: reply) {
             log.info("supervisor channel closed while writing answer")
         }

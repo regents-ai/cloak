@@ -49,15 +49,15 @@ struct CloakVmlxWorkerMain {
             stop("cannot load \(name): \(error)", status: 3)
         }
 
-        // Scale MLX buffer cache and RAM-only paged KV block pool conservatively to this Mac's RAM
-        // so 8 GB and 16 GB Macs stay well below macOS memory pressure limits.
+        // Keep MLX buffer cache and RAM-only paged KV pool tight across all RAM tiers
+        // so active Local Chat stays lean and never crowds out macOS memory headroom.
         let physRAM = ProcessInfo.processInfo.physicalMemory
         if physRAM < (12 << 30) {
-            Memory.cacheLimit = 256 * 1024 * 1024
+            Memory.cacheLimit = 64 * 1024 * 1024
         } else if physRAM < (24 << 30) {
-            Memory.cacheLimit = 384 * 1024 * 1024
+            Memory.cacheLimit = 96 * 1024 * 1024
         } else {
-            Memory.cacheLimit = 512 * 1024 * 1024
+            Memory.cacheLimit = 128 * 1024 * 1024
         }
 
         let (isVisionBundle, requiresVLMFactory, hasVisionProcessor): (Bool, Bool, Bool) = {
@@ -109,11 +109,11 @@ struct CloakVmlxWorkerMain {
         // without ever persisting prompts or KV tensors to disk.
         let maxCacheBlocks: Int
         if physRAM < (12 << 30) {
-            maxCacheBlocks = 128
+            maxCacheBlocks = 64
         } else if physRAM < (24 << 30) {
-            maxCacheBlocks = 256
+            maxCacheBlocks = 96
         } else {
-            maxCacheBlocks = 512
+            maxCacheBlocks = 128
         }
         let cacheConfig = CacheCoordinatorConfig(
             usePagedCache: true,

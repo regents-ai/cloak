@@ -46,7 +46,9 @@ using mtmd_input_chunks_ptr = std::unique_ptr<mtmd_input_chunks, mtmd_input_chun
 
 struct cloak_engine {
     llama_model_ptr           model;
-    mtmd_context_ptr          mtmd; // destroyed before model so Metal buffers release cleanly
+    mtmd_context_ptr          mtmd; // lazily loaded only during multimodal prefill and freed immediately after
+    std::string               mmproj_path;
+    ggml_backend_dev_t        metal_dev = nullptr;
     std::string               media_marker;
     llama_adapter_lora *      lora  = nullptr;
     const llama_vocab *       vocab = nullptr;
@@ -116,8 +118,8 @@ llama_model_params model_params(ggml_backend_dev_t * devices) {
     params.split_mode            = LLAMA_SPLIT_MODE_NONE;  // one GPU
     params.main_gpu              = 0;
     params.tensor_split          = nullptr;
-    params.load_mode             = LLAMA_LOAD_MODE_NONE;   // weights read into memory, not mapped from the file
-    params.lazy_mode             = LLAMA_LAZY_MODE_OFF;    // every tensor read at load
+    params.load_mode             = LLAMA_LOAD_MODE_MMAP;   // clean file-backed mmap pages (verified read-only pin)
+    params.lazy_mode             = LLAMA_LAZY_MODE_ON;     // fault tensors on demand to cut dirty physical footprint
     params.progress_callback     = nullptr;
     params.kv_overrides          = nullptr;
     params.vocab_only            = false;
@@ -154,8 +156,8 @@ llama_context_params context_params(uint32_t n_ctx, cloak_engine * engine, uint3
     params.yarn_ext_factor       = -1.0f;                      // the model's own
     params.cb_eval               = nullptr;
     params.cb_eval_user_data     = nullptr;
-    params.type_k                = GGML_TYPE_F16;
-    params.type_v                = GGML_TYPE_F16;
+    params.type_k                = GGML_TYPE_Q8_0;         // quantized KV cache halves attention RAM with FlashAttention
+    params.type_v                = GGML_TYPE_Q8_0;
     params.moe_cache_size        = 0;
     params.abort_callback        = engine ? abort_requested : nullptr;
     params.abort_callback_data   = engine ? &engine->cancelled : nullptr;
@@ -384,6 +386,7 @@ extern "C" cloak_engine * cloak_engine_load(const char * model_path, const char 
         return nullptr;
     }
     auto engine = std::make_unique<cloak_engine>();
+    engine->metal_dev = devices[0];
     engine->model.reset(llama_model_load_from_file(model_path, model_params(devices)));
     if (!engine->model) {
         loading = false;
@@ -399,27 +402,17 @@ extern "C" cloak_engine * cloak_engine_load(const char * model_path, const char 
         }
     }
     if (mmproj_path && mmproj_path[0] != '\0') {
-        engine->media_marker        = make_media_marker();
-        mtmd_context_params mparams = mtmd_context_params_default();
-        mparams.use_gpu             = true;
-        mparams.device              = devices[0]; // Metal, and nothing else
-        mparams.print_timings       = false;
-        mparams.n_threads           = 4;
-        mparams.image_marker        = nullptr;
-        mparams.media_marker        = engine->media_marker.c_str();
-        mparams.flash_attn_type     = LLAMA_FLASH_ATTN_TYPE_ENABLED;
-        mparams.warmup              = false;
-        engine->mtmd.reset(mtmd_init_from_file(mmproj_path, engine->model.get(), mparams));
-        if (!engine->mtmd) {
+        // Defer loading the 0.8–1.5 GB vision projector until a turn actually carries images,
+        // freeing text-only local turns from paying vision Metal memory overhead.
+        FILE * probe = std::fopen(mmproj_path, "rb");
+        if (!probe) {
             loading = false;
-            copy_error(error, error_size, "llama.cpp could not load the vision projector (mmproj)");
+            copy_error(error, error_size, "llama.cpp could not open the vision projector (mmproj)");
             return nullptr;
         }
-        if (!mtmd_support_vision(engine->mtmd.get())) {
-            loading = false;
-            copy_error(error, error_size, "the vision projector (mmproj) does not support vision input");
-            return nullptr;
-        }
+        std::fclose(probe);
+        engine->mmproj_path  = mmproj_path;
+        engine->media_marker = make_media_marker();
     }
     engine->vocab = llama_model_get_vocab(engine->model.get());
     // The pinned settings go in as llama-server takes chat_template_kwargs,
@@ -451,7 +444,7 @@ extern "C" cloak_engine * cloak_engine_load(const char * model_path, const char 
 }
 
 extern "C" bool cloak_engine_has_vision(const cloak_engine * engine) {
-    return engine && engine->mtmd && mtmd_support_vision(engine->mtmd.get());
+    return engine && (!engine->mmproj_path.empty() || (engine->mtmd && mtmd_support_vision(engine->mtmd.get())));
 }
 
 extern "C" void cloak_engine_free(cloak_engine * engine) {
@@ -538,7 +531,7 @@ extern "C" cloak_result cloak_engine_rewrite(cloak_engine * engine, const char *
             return result;
         }
         const size_t state_size = llama_state_seq_get_size(context.get(), 0);
-        constexpr size_t max_snapshot_bytes = 128ULL * 1024ULL * 1024ULL;
+        constexpr size_t max_snapshot_bytes = 64ULL * 1024ULL * 1024ULL;
         if (state_size > 0 && state_size <= max_snapshot_bytes) {
             std::vector<uint8_t> snapshot(state_size);
             if (llama_state_seq_get_data(context.get(), snapshot.data(), snapshot.size(), 0) > 0) {
@@ -612,8 +605,36 @@ extern "C" cloak_result cloak_engine_answer(cloak_engine * engine, const char * 
     if (declared_images != total_images) {
         return failed(result, "vision", 1);
     }
-    if (total_images > 0 && (!engine->mtmd || !mtmd_support_vision(engine->mtmd.get()))) {
-        return failed(result, "vision", 2);
+    // Lazily load `mmproj` ONLY when this turn actually carries images, and always free it
+    // on scope exit (or right after chunk prefill) so vision weights never linger in Metal RAM.
+    struct mtmd_scope_guard {
+        cloak_engine * eng;
+        ~mtmd_scope_guard() {
+            if (eng) {
+                eng->mtmd.reset();
+            }
+        }
+    } vision_guard{total_images > 0 ? engine : nullptr};
+
+    if (total_images > 0) {
+        if (engine->mmproj_path.empty()) {
+            return failed(result, "vision", 2);
+        }
+        if (!engine->mtmd) {
+            mtmd_context_params mparams = mtmd_context_params_default();
+            mparams.use_gpu             = true;
+            mparams.device              = engine->metal_dev;
+            mparams.print_timings       = false;
+            mparams.n_threads           = 4;
+            mparams.image_marker        = nullptr;
+            mparams.media_marker        = engine->media_marker.c_str();
+            mparams.flash_attn_type     = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+            mparams.warmup              = false;
+            engine->mtmd.reset(mtmd_init_from_file(engine->mmproj_path.c_str(), engine->model.get(), mparams));
+        }
+        if (!engine->mtmd || !mtmd_support_vision(engine->mtmd.get())) {
+            return failed(result, "vision", 2);
+        }
     }
 
     std::vector<mtmd_bitmap_ptr> bitmaps;
@@ -792,6 +813,8 @@ extern "C" cloak_result cloak_engine_answer(cloak_engine * engine, const char * 
         }
         chunks.reset();
         bitmaps.clear();
+        // Vision projector is no longer needed once image embeddings are in the KV cache.
+        engine->mtmd.reset();
     } else {
         reader prefill(context.get());
         if (!read_prompt(*engine, prefill, prompt, result)) {

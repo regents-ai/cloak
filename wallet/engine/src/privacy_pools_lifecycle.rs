@@ -386,6 +386,8 @@ pub struct SandboxedPrivacyPoolsBackend {
     config: SandboxedBackendConfig,
     manifest: PrivacyPoolsChainManifest,
     worker: Option<SandboxedPrivacyPoolsWorker>,
+    worker_idled: bool,
+    last_worker_activity: Option<std::time::Instant>,
     broker: PrivacyPoolsBroker,
     artifact_cache: VerifiedArtifactCache,
     vault_store: PrivacyPoolsVaultStore,
@@ -424,6 +426,8 @@ impl SandboxedPrivacyPoolsBackend {
             config,
             manifest,
             worker: Some(worker),
+            worker_idled: false,
+            last_worker_activity: Some(std::time::Instant::now()),
             broker,
             artifact_cache,
             vault_store,
@@ -489,6 +493,37 @@ impl SandboxedPrivacyPoolsBackend {
     /// to test `CSW2` recovery & respawn invariants.
     pub fn simulate_worker_crash(&mut self) {
         self.worker = None;
+        self.worker_idled = false;
+    }
+
+    /// Reaps the sandboxed Node.js worker intentionally to reclaim V8 + snarkjs RAM (~200–350 MB)
+    /// while preserving `CSW2` vault state; the next proof operation lazily respawns it.
+    pub fn evict_worker_for_idle(&mut self) -> bool {
+        if self.worker.is_none() {
+            return false;
+        }
+        self.worker = None;
+        self.worker_idled = true;
+        true
+    }
+
+    /// Reaps the sandboxed Node.js worker if no operation has used it for at least `max_idle`.
+    pub fn evict_worker_if_idle(&mut self, max_idle: std::time::Duration) -> bool {
+        if self.worker.is_none() {
+            return false;
+        }
+        if self
+            .last_worker_activity
+            .map(|t| t.elapsed() >= max_idle)
+            .unwrap_or(true)
+        {
+            return self.evict_worker_for_idle();
+        }
+        false
+    }
+
+    pub fn is_worker_running(&self) -> bool {
+        self.worker.is_some()
     }
 
     pub fn respawn_worker(&mut self) -> Result<(), Failure> {
@@ -498,6 +533,8 @@ impl SandboxedPrivacyPoolsBackend {
             self.config.stderr_log.clone(),
         )?;
         self.worker = Some(worker);
+        self.worker_idled = false;
+        self.last_worker_activity = Some(std::time::Instant::now());
         Ok(())
     }
 
@@ -510,6 +547,9 @@ impl SandboxedPrivacyPoolsBackend {
     }
 
     async fn call_worker(&mut self, op: &str, params: Value) -> Result<Value, Failure> {
+        if self.worker.is_none() && self.worker_idled {
+            self.respawn_worker()?;
+        }
         let worker = self.worker.as_mut().ok_or_else(|| {
             Failure::new(
                 Code::Internal,
@@ -517,7 +557,9 @@ impl SandboxedPrivacyPoolsBackend {
                 "pp worker crashed",
             )
         })?;
-        worker.call(op, params, &mut self.broker).await
+        let res = worker.call(op, params, &mut self.broker).await;
+        self.last_worker_activity = Some(std::time::Instant::now());
+        res
     }
 
     /// Unlocks volatile keys inside the sandboxed worker using a host-signed EIP-712

@@ -135,13 +135,22 @@ impl Parity070State {
         let cb: PermissionHudCallback =
             Arc::new(move |prompt: Option<&ContextPermissionPrompt>| {
                 if let Some(prompt) = prompt {
-                    let _ = handle.emit(EVENT_PERMISSION_PROMPT, prompt);
-                    if let Some(win) = handle.get_webview_window("permission") {
+                    if let Some((win, created)) = crate::ensure_permission_window(&handle) {
                         position_permission_window(&win);
                         let _ = win.show();
+                        let _ = handle.emit(EVENT_PERMISSION_PROMPT, prompt);
+                        if created {
+                            let h = handle.clone();
+                            let p = prompt.clone();
+                            tauri::async_runtime::spawn(async move {
+                                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                                let _ = h.emit(EVENT_PERMISSION_PROMPT, &p);
+                            });
+                        }
                     }
                 } else if let Some(win) = handle.get_webview_window("permission") {
                     let _ = win.hide();
+                    crate::schedule_window_hibernation(&handle, "permission");
                 }
             });
         if let Ok(mut guard) = self.hud_callback.lock() {

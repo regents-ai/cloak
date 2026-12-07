@@ -143,6 +143,7 @@ pub struct SupertonicVoiceManager {
     root_dir: PathBuf,
     progress: Mutex<DownloadProgressState>,
     engine: Mutex<Option<LoadedSupertonicEngine>>,
+    last_used: Mutex<Option<std::time::Instant>>,
 }
 
 impl SupertonicVoiceManager {
@@ -161,7 +162,31 @@ impl SupertonicVoiceManager {
                 stop_tx: None,
             }),
             engine: Mutex::new(None),
+            last_used: Mutex::new(None),
         }
+    }
+
+    /// Releases loaded Supertonic 3 ONNX sessions (~180–350 MB) if unused for at least `max_idle`.
+    pub fn unload_if_idle(&self, max_idle: std::time::Duration) -> bool {
+        let should_unload = self
+            .last_used
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .is_some_and(|t| t.elapsed() >= max_idle);
+        if !should_unload {
+            return false;
+        }
+        if let Ok(mut eng) = self.engine.lock()
+            && eng.is_some()
+        {
+            *eng = None;
+            if let Ok(mut used) = self.last_used.lock() {
+                *used = None;
+            }
+            return true;
+        }
+        false
     }
 
     pub fn status(&self) -> OfflineVoiceStatusDto {
@@ -511,6 +536,9 @@ impl SupertonicVoiceManager {
             speed,
             SUPERTONIC_SILENCE_SECONDS,
         )?;
+        if let Ok(mut used) = self.last_used.lock() {
+            *used = Some(std::time::Instant::now());
+        }
         Ok(encode_pcm16_wav(&samples, sample_rate))
     }
 

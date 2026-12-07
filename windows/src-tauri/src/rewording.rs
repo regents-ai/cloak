@@ -189,6 +189,9 @@ impl CloakRuntime {
             file: pin.dir(&models_dir).join("chat_template.jinja"),
             kwargs: pin.chat_template_kwargs,
         });
+        // Single-active-model mutual exclusion: stop any resident Local Chat llama-server
+        // before spawning the rewriter worker so two multi-GB GGUFs never overlap in VRAM/RAM.
+        let _ = self.managed_llama.stop();
         let status = self
             .rewording
             .worker
