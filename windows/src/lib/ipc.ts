@@ -15,13 +15,22 @@ const firstPicked = (v: string | string[] | null) => (typeof v === "string" ? v 
 export async function pickFolderDialog(): Promise<string | null> {
   return isTauriRuntime() ? firstPicked(await open({ directory: true, multiple: false, title: "Select local folder or Obsidian vault" })) : null;
 }
+export async function pickLocalFile(title: string, extensions?: string[]): Promise<string | null> {
+  return isTauriRuntime() ? firstPicked(await open({ title, multiple: false, directory: false, filters: extensions ? [{ name: title, extensions }] : undefined })) : null;
+}
 export async function saveVaultDialog(): Promise<string | null> {
   if (!isTauriRuntime()) return null;
   const s = await save({ title: "Export Backup", defaultPath: "regents-cloak-backup.cloakvault", filters: [{ name: "Cloak Backup", extensions: ["cloakvault"] }] });
   return typeof s === "string" && s.length > 0 ? s : null;
 }
 export async function openVaultDialog(): Promise<string | null> {
-  return isTauriRuntime() ? firstPicked(await open({ directory: false, multiple: false, title: "Import Backup", filters: [{ name: "Cloak Backup", extensions: ["cloakvault"] }] })) : null;
+  return pickLocalFile("Import Backup", ["cloakvault"]);
+}
+export function triggerTextDownload(exportDto: T.CloudActivityExportDto): void {
+  const url = URL.createObjectURL(new Blob([exportDto.content], { type: exportDto.mimeType }));
+  const a = Object.assign(document.createElement("a"), { href: url, download: exportDto.filename });
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
 
 export const RECORDING_EXTENSIONS = ["m4a", "mp3", "wav", "flac", "aac", "ogg", "opus", "mp4", "mov", "m4v"];
@@ -41,6 +50,7 @@ export async function pickAttachmentFiles(): Promise<string[]> {
 
 export const cloakIpc = {
   getAppState: (): Promise<T.AppStateSnapshot> => rpc("get_app_state"),
+  updateSettings: (patch: T.AppSettingsPatch): Promise<T.AppStateSnapshot> => rpc("update_settings", { patch }),
   setSecurityProfile: (profile: T.SecurityProfile): Promise<T.AppStateSnapshot> => rpc("set_security_profile", { profile }),
   applyFirewallPreset: (preset: T.FirewallPreset): Promise<T.AppStateSnapshot> => rpc("apply_firewall_preset", { preset }),
   updateFirewallRule: (patch: T.FirewallRulePatch): Promise<T.AppStateSnapshot> => rpc("update_firewall_rule", { patch }),
@@ -48,37 +58,22 @@ export const cloakIpc = {
   downloadNeuralPiiModel: (): Promise<T.NeuralPiiStatusSnapshot> => rpc("download_neural_pii_model"),
   removeNeuralPiiModel: (): Promise<T.NeuralPiiStatusSnapshot> => rpc("remove_neural_pii_model"),
   updateSpendPolicy: (patch: T.SpendPolicyPatch): Promise<T.AppStateSnapshot> => rpc("update_spend_policy", { patch }),
-  setDoorPaused: (paused: boolean): Promise<T.AppStateSnapshot> => rpc("set_door_paused", { paused }),
-  setLocalVoiceAutoSpeak: (enabled: boolean): Promise<T.AppStateSnapshot> => rpc("set_local_voice_auto_speak", { enabled }),
-  setLocalUseDownloadedVoice: (enabled: boolean): Promise<T.AppStateSnapshot> => rpc("set_local_use_downloaded_voice", { enabled }),
   getOfflineVoiceStatus: (): Promise<T.OfflineVoiceStatusDto> => rpc("get_offline_voice_status"),
   downloadOfflineVoice: (): Promise<T.OfflineVoiceStatusDto> => rpc("download_offline_voice"),
   pauseOfflineVoiceDownload: (): Promise<T.OfflineVoiceStatusDto> => rpc("pause_offline_voice_download"),
   cancelOfflineVoiceDownload: (): Promise<T.OfflineVoiceStatusDto> => rpc("cancel_offline_voice_download"),
   removeOfflineVoice: (): Promise<T.OfflineVoiceStatusDto> => rpc("remove_offline_voice"),
   onVoiceDownloadProgress: (cb: (s: T.OfflineVoiceStatusDto) => void): Promise<UnlistenFn> => onEvent("cloak://voice-download-progress", cb),
-  setResponseEffort: (effort: T.ResponseEffort): Promise<T.AppStateSnapshot> => rpc("set_response_effort", { effort }),
-  setQuickBarShortcut: (shortcut: string | null): Promise<T.AppStateSnapshot> => rpc("set_quick_bar_shortcut", { shortcut }),
-  setCheckUpdatesAutomatically: (on: boolean): Promise<T.AppStateSnapshot> => rpc("set_check_updates_automatically", { on }),
-  setUnfilteredLocal: (on: boolean): Promise<T.AppStateSnapshot> => rpc("set_unfiltered_local", { on }),
-  setFreeMemory: (freeMemory: T.FreeMemory): Promise<T.AppStateSnapshot> => rpc("set_free_memory", { freeMemory }),
   setDoorPort: (port: number): Promise<T.AppStateSnapshot> => rpc("set_door_port", { port }),
   openDoorAgain: (): Promise<void> => rpc("open_door_again"),
   clearSpendReceipts: (): Promise<T.AppStateSnapshot> => rpc("clear_spend_receipts"),
   revealLedgerBackup: (): Promise<void> => rpc("reveal_ledger_backup"),
   resetSpendLedger: (): Promise<T.AppStateSnapshot> => rpc("reset_spend_ledger"),
-  setDoorModel: (model: string): Promise<T.AppStateSnapshot> => rpc("set_door_model", { model }),
-  setVeniceAllTiers: (on: boolean): Promise<T.AppStateSnapshot> => rpc("set_venice_all_tiers", { on }),
-  setVenicePays: (pays: T.VenicePays): Promise<T.AppStateSnapshot> => rpc("set_venice_pays", { pays }),
-  setProofFreshness: (freshness: T.ProofFreshness): Promise<T.AppStateSnapshot> => rpc("set_proof_freshness", { freshness }),
   restoreDefaults: (): Promise<T.AppStateSnapshot> => rpc("restore_defaults"),
-  markWelcomed: (): Promise<T.AppStateSnapshot> => rpc("mark_welcomed"),
-  markCodingAgentQuickstartCompleted: (): Promise<T.AppStateSnapshot> => rpc("mark_coding_agent_quickstart_completed"),
   synthesizeSpeech: (text: string): Promise<ArrayBuffer> => rpc("synthesize_speech", { text }),
   setDefaultRoute: (route: T.DoorRoute, smartAutoFailover?: boolean): Promise<T.AppStateSnapshot> => rpc("set_default_route", { route, smartAutoFailover }),
   setChatModel: (route: CloudRoute, model: string): Promise<T.AppStateSnapshot> => rpc("set_chat_model", { route, model }),
   smartPrivateSuggestions: (): Promise<T.SmartPrivateSuggestionDto[]> => rpc("smart_private_suggestions"),
-  setSmartPrivatePreset: (preset: T.SmartPrivatePreset): Promise<void> => rpc("set_smart_private_preset", { preset }),
   detectCodingTools: (): Promise<T.DetectedCodingTool[]> => rpc("detect_coding_tools"),
   wireCodingTool: (toolId: string): Promise<T.WireOutcome> => rpc("wire_coding_tool", { toolId }),
   unwireCodingTool: (toolId: string): Promise<boolean> => rpc("unwire_coding_tool", { toolId }),
@@ -200,7 +195,7 @@ export const cloakIpc = {
   verifyTrustReceiptFile: (): Promise<T.VerifyReceiptBundleResultDto | null> => rpc("verify_trust_receipt_file"),
   sendExpiryTestAlert: (): Promise<T.ExpiryTestAlertResultDto> => rpc("send_expiry_test_alert"),
   onTripwirePrompt: (h: (p: T.TripwirePromptEvent) => void): Promise<UnlistenFn> => onEvent("cloak://tripwire-prompt", h),
-  transcribeVoiceWav: (wavBytes: Uint8Array): Promise<string> => isTauriRuntime() ? invoke("transcribe_voice_wav", wavBytes) : rpc("transcribe_voice_wav"),
+  transcribeVoiceWav: (wavBytes: Uint8Array): Promise<string> => (isTauriRuntime() ? invoke("transcribe_voice_wav", wavBytes) : rpc("transcribe_voice_wav")),
   listVoiceNotes: (): Promise<T.VoiceNoteDto[]> => rpc("list_voice_notes"),
   saveVoiceTranscript: (input: T.VoiceNoteInputDto): Promise<T.VoiceNoteDto> => rpc("save_voice_transcript", { ...input }),
   summarizeVoiceNote: (id: string): Promise<T.VoiceNoteDto> => rpc("summarize_voice_note", { id }),
@@ -217,18 +212,15 @@ export const cloakIpc = {
   scrubClipboardSecrets: (): Promise<T.ClipboardScrubResultDto> => rpc("scrub_clipboard_secrets"),
   clearClipboard: (): Promise<void> => rpc("clear_clipboard"),
   copyPrivateKey: (privateKeyHex: string): Promise<void> =>
-    isTauriRuntime() ? invoke("copy_private_key", { privateKeyHex }) : navigator.clipboard.writeText(privateKeyHex),
+    (isTauriRuntime() ? invoke("copy_private_key", { privateKeyHex }) : navigator.clipboard.writeText(privateKeyHex)),
   onClipboardSecretDetected: (h: (a: T.ClipboardSecretAlertDto) => void): Promise<UnlistenFn> => onEvent("cloak://clipboard-secret-detected", h),
   readLocalMemory: (): Promise<T.LocalMemorySnapshotDto> => rpc("read_local_memory"),
   saveLocalMemory: (userMd: string, memoryMd: string): Promise<T.LocalMemorySnapshotDto> => rpc("save_local_memory", { userMd, memoryMd }),
   importHermesMemory: (): Promise<T.LocalMemorySnapshotDto> => rpc("import_hermes_memory"),
   openLocalMemoryFolder: (): Promise<void> => rpc("open_local_memory_folder"),
-  setLocalContextSettings: (opts: { useMemory?: boolean; useAiProfile?: boolean; syncHermes?: boolean; shareMachineInfo?: boolean }): Promise<T.AppStateSnapshot> =>
-    rpc("set_local_context_settings", opts),
   checkLatestCrash: (): Promise<T.CrashNoticeDto | null> => rpc("check_latest_crash"),
   generateDiagnosticReport: (): Promise<T.DiagnosticReportDto> => rpc("generate_diagnostic_report"),
   readLicenseNotices: (): Promise<string> => rpc("read_license_notices"),
-  acceptWalletTerms: (): Promise<T.AppStateSnapshot> => rpc("accept_wallet_terms"),
   revealWalletPrivateKey: (walletId: string): Promise<T.RevealedPrivateKeyDto | null> => rpc("reveal_wallet_private_key", { walletId }),
   getZkapiWalletStatus: (retry = false): Promise<T.ZkApiWalletStatusDto> => rpc("get_zkapi_wallet_status", { retry }),
   quoteZkapiDeposit: (microUsd: number): Promise<T.ZkApiQuote> => rpc("quote_zkapi_deposit", { microUsd }),
@@ -236,14 +228,12 @@ export const cloakIpc = {
   quoteZkapiWithdrawal: (): Promise<T.ZkApiQuote> => rpc("quote_zkapi_withdrawal"),
   quoteZkapiSendEth: (destination: string, amountWei: string): Promise<T.ZkApiQuote> => rpc("quote_zkapi_send_eth", { destination, amountWei }),
   approveZkapiQuote: (route: T.ZkApiRoute, quoteId: string): Promise<T.ZkApiApproveOutcome> => rpc("approve_zkapi_quote", { route, quoteId }),
-  setAutoWithdrawBeforeExpiry: (on: boolean): Promise<T.AppStateSnapshot> => rpc("set_auto_withdraw_before_expiry", { on }),
   getVeniceCreditBalance: (): Promise<T.VeniceCreditBalanceDto> => rpc("get_venice_credit_balance"),
   getVeniceOnchainHoldings: (address: string): Promise<T.VeniceOnChainHoldingsDto> => rpc("get_venice_onchain_holdings", { address }),
   getCloudSpendSummary: (timeframe: string, provider: string): Promise<T.CloudSpendSummaryDto> => rpc("get_cloud_spend_summary", { timeframe, provider }),
   exportCloudSpendReport: (format: "csv" | "json", timeframe: string, provider: string): Promise<T.CloudSpendExportResultDto | null> =>
     rpc("export_cloud_spend_report", { format, timeframe, provider }),
   topUpVeniceCredit: (amountMicroUsd: number): Promise<T.VeniceTopUpOutcome> => rpc("top_up_venice_credit", { amountMicroUsd }),
-  clearVeniceUncertainTopUp: (): Promise<T.AppStateSnapshot> => rpc("clear_venice_uncertain_top_up"),
   closeBoundlessChannel: (model: string): Promise<void> => rpc("close_boundless_channel", { model }),
   withdrawBoundlessChannel: (): Promise<T.BoundlessWithdrawReceipt> => rpc("withdraw_boundless_channel"),
   sendArcUsdc: (to: string, amountMicroUsd: number): Promise<T.ArcTransferReceipt> => rpc("send_arc_usdc", { to, amountMicroUsd }),
@@ -275,4 +265,41 @@ export const cloakIpc = {
   cancelPhoneApproval: (approvalId: string): Promise<T.PhoneCompanionStatusDto> => rpc("cancel_phone_approval", { approvalId }),
   ackPhoneTransfer: (transferId: string): Promise<T.PhoneCompanionStatusDto> => rpc("ack_phone_transfer", { transferId }),
   onPhoneCompanionUpdated: (h: () => void): Promise<UnlistenFn> => onSignal("cloak://phone-companion-updated", h),
+  setSurplusApiKey: (apiKey: string | null): Promise<T.ProviderCredentialsStatusDto> => rpc("set_surplus_api_key", { apiKey }),
+  listSurplusProviders: (): Promise<T.SurplusProviderCatalog> => rpc("list_surplus_providers"),
+  surplusPermit2Status: (): Promise<T.SurplusPermit2Status> => rpc("surplus_permit2_status"),
+  surplusPermit2Approve: (amountMicroUsd: number): Promise<string> => rpc("surplus_permit2_approve", { amountMicroUsd }),
+  probeSurplusRoute: (model?: string | null): Promise<T.SurplusRouteProbeResult> => rpc("probe_surplus_route", { model: model ?? null }),
+  listPrivateInbox: (): Promise<T.PrivateInboxItem[]> => rpc("list_private_inbox"),
+  addPrivateInboxItem: (title: string | null, content: string, source: T.PrivateInboxSource, sourceLabel: string | null = null): Promise<T.PrivateInboxItem> =>
+    rpc("add_private_inbox_item", { title, content, source, sourceLabel }),
+  addPrivateInboxFile: (path: string): Promise<T.PrivateInboxItem> => rpc("add_private_inbox_file", { path }),
+  setPrivateInboxStatus: (id: string, status: T.PrivateInboxStatus): Promise<T.PrivateInboxItem> => rpc("set_private_inbox_status", { id, status }),
+  promoteInboxItem: (id: string, target: "ai_profile" | "memory" | "library", category?: T.AiProfileCategory, folderId?: string | null): Promise<T.PrivateInboxItem> =>
+    rpc("promote_inbox_item", { id, target, category: category ?? null, folderId: folderId ?? null }),
+  deletePrivateInboxItem: (id: string): Promise<void> => rpc("delete_private_inbox_item", { id }),
+  getAiProfile: (): Promise<T.AiProfileData> => rpc("get_ai_profile"),
+  addAiProfileEntry: (category: T.AiProfileCategory, text: string): Promise<T.AiProfileEntry> => rpc("add_ai_profile_entry", { category, text }),
+  approveAiProfileEntry: (id: string): Promise<T.AiProfileEntry> => rpc("approve_ai_profile_entry", { id }),
+  deleteAiProfileEntry: (id: string): Promise<void> => rpc("delete_ai_profile_entry", { id }),
+  toggleAiProfileCategory: (category: T.AiProfileCategory, enabled: boolean): Promise<T.AiProfileData> => rpc("toggle_ai_profile_category", { category, enabled }),
+  importAiProfileFile: (path: string): Promise<T.AiProfileEntry[]> => rpc("import_ai_profile_file", { path }),
+  exportAiProfile: (format: "markdown" | "json"): Promise<T.CloudActivityExportDto> => rpc("export_ai_profile", { format }),
+  listKnowledgeSnapshots: (): Promise<T.KnowledgeSnapshotMeta[]> => rpc("list_knowledge_snapshots"),
+  captureKnowledgeSnapshot: (kind: T.KnowledgeSnapshotKind, label?: string | null): Promise<T.KnowledgeSnapshotMeta> => rpc("capture_knowledge_snapshot", { kind, label: label ?? null }),
+  rollbackKnowledgeSnapshot: (snapshotId: string): Promise<T.KnowledgeSnapshotMeta> => rpc("rollback_knowledge_snapshot", { snapshotId }),
+  runSecretFirewallDemo: (): Promise<T.SecretFirewallDemoResult> => rpc("run_secret_firewall_demo"),
+  listUnifiedActivity: (sourceFilter?: string | null): Promise<T.UnifiedActivityEntryDto[]> => rpc("list_unified_activity", { sourceFilter: sourceFilter ?? null }),
+  listPermissionGrants: (): Promise<T.PermissionGrant[]> => rpc("list_permission_grants"),
+  listPermissionAudit: (): Promise<T.PermissionAuditEntry[]> => rpc("list_permission_audit"),
+  grantContextPermission: (
+    appId: string, scope: T.ContextPermissionScope, duration: T.PermissionDuration,
+    allowedProfileCategories: T.AiProfileCategory[] = [], _appName = "Connected App",
+    allowedOutputFolder: string | null = null, inferenceBudgetMicroUsd: number | null = null,
+  ): Promise<T.PermissionGrant> => rpc("grant_context_permission", { appId, scope, duration, allowedProfileCategories, allowedOutputFolder, inferenceBudgetMicroUsd }),
+  revokeContextPermission: (grantId: string): Promise<boolean> => rpc("revoke_context_permission", { grantId }),
+  getActivePermissionPrompt: (): Promise<T.ContextPermissionPrompt | null> => rpc("get_active_permission_prompt"),
+  respondPermissionPrompt: (promptId: string, decision: T.ContextPermissionDecision): Promise<void> => rpc("respond_permission_prompt", { promptId, decision }),
+  previewPermissionHud: (): Promise<T.ContextPermissionPrompt> => rpc("preview_permission_hud"),
+  onPermissionPrompt: (handler: (p: T.ContextPermissionPrompt) => void): Promise<UnlistenFn> => onEvent("cloak://permission-prompt", handler),
 };

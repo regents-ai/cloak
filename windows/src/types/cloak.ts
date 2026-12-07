@@ -699,9 +699,18 @@ export interface SurplusUpstreamProvider { id: string; name: string; trusted: bo
 export interface SurplusProviderCatalog { zdrRoutingAvailable: boolean; minPrivacyAvailable: boolean; providers: SurplusUpstreamProvider[]; }
 export interface SurplusPermit2Status { address: string; usdcBalanceMicroUsd: number; ethBalanceWei: string; allowanceMicroUsd: number; approved: boolean; }
 export interface SurplusRouteProbeResult { ok: boolean; model: string; latencyMs: number; receipt: SurplusTurnReceipt | null; summary: string; }
-export interface SurplusSettingsPatchDto {
-  privacyLevel?: SurplusPrivacyLevel; requireZdr?: boolean; trustedOnly?: boolean; routeObjective?: SurplusRouteObjective;
-  minDiscountPct?: number | null; providerPin?: string | null; maxTurnMicroUSD?: number; preferPermit2Upto?: boolean;
+export interface AppSettingsPatch {
+  doorPaused?: boolean; localVoiceAutoSpeak?: boolean; localUseDownloadedVoice?: boolean;
+  responseEffort?: ResponseEffort; freeMemory?: FreeMemory; unfilteredLocal?: boolean;
+  doorModel?: string; veniceAllTiers?: boolean; venicePays?: VenicePays; proofFreshness?: ProofFreshness;
+  welcomed?: boolean; completedCodingAgentQuickstart?: boolean; quickBarShortcut?: string | null;
+  checkUpdatesAutomatically?: boolean; smartPrivatePreset?: SmartPrivatePreset;
+  autoWithdrawBeforeExpiry?: boolean; localUseMemory?: boolean; localSyncHermesMemory?: boolean;
+  localShareMachineInfo?: boolean; localUseAiProfile?: boolean; acceptWalletTerms?: boolean;
+  clearVeniceUncertainTopUp?: boolean; clearSurplusUncertainPayment?: boolean;
+  surplusPrivacyLevel?: SurplusPrivacyLevel; surplusRequireZdr?: boolean; surplusTrustedOnly?: boolean;
+  surplusRouteObjective?: SurplusRouteObjective; surplusMinDiscountPct?: number | null;
+  surplusProviderPin?: string | null; surplusMaxTurnMicroUSD?: number; surplusPreferPermit2Upto?: boolean;
 }
 export interface CloudCostEstimate {
   route: DoorRoute; model: string; approxInputTokens: number; typicalReplyMinTokens: number; typicalReplyMaxTokens: number;

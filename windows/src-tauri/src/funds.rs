@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use chrono::{SecondsFormat, Utc};
 use cloak_core::{
-    CURRENT_WALLET_TERMS_VERSION, CloakConfig, DoorRoute, GatewayTransferRecord, PaymentNetworkId,
+    CloakConfig, DoorRoute, GatewayTransferRecord, PaymentNetworkId,
     PendingCctpBurn, SecurityProfile, WalletKind,
 };
 use cloak_door::{
@@ -23,7 +23,6 @@ use tauri::{AppHandle, State};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::contract::AppStateSnapshot;
 use crate::{AppError, CloakRuntime, lock_state, note_failure, storage, sync_tray_and_emit};
 
 camel_struct!(pub struct RevealedPrivateKeyDto { pub wallet_id: Uuid, pub address: String, pub private_key_hex: String });
@@ -125,19 +124,6 @@ fn ensure_spend_networks(cfg: &CloakConfig, required: &[PaymentNetworkId]) -> Re
         ))),
         None => Ok(()),
     }
-}
-
-#[tauri::command]
-pub async fn accept_wallet_terms(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
-    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    let updated = runtime.door_state.update_config(|cfg| {
-        cfg.wallet_terms_version = CURRENT_WALLET_TERMS_VERSION;
-        cfg.wallet_terms_accepted_at = Some(now.clone());
-    });
-    runtime.save_config_and_sync(&updated)?;
-    let snapshot = runtime.snapshot();
-    sync_tray_and_emit(&app, &snapshot);
-    Ok(snapshot)
 }
 
 #[cfg(any(windows, test))]
@@ -398,15 +384,6 @@ pub async fn top_up_venice_credit(
     Ok(outcome)
 }
 
-#[tauri::command]
-pub async fn clear_venice_uncertain_top_up(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
-    let updated = runtime.door_state.update_config(|cfg| cfg.venice_uncertain_top_up = None);
-    runtime.save_config_and_sync(&updated)?;
-    let snapshot = runtime.snapshot();
-    sync_tray_and_emit(&app, &snapshot);
-    Ok(snapshot)
-}
-
 fn wallet_key(runtime: &CloakRuntime, kind: WalletKind, missing: &str) -> Result<Zeroizing<String>, AppError> {
     lock_state(&runtime.credentials)?.wallet_private_key_for_kind(kind)
         .map(|k| Zeroizing::new(k.to_string())).ok_or_else(|| AppError::NotFound(missing.to_string()))
@@ -643,7 +620,7 @@ mod tests {
     fn signed_cloud() -> CloakConfig {
         let mut cfg = CloakConfig::default();
         cfg.set_security_profile(SecurityProfile::PrivateCloud);
-        cfg.wallet_terms_version = CURRENT_WALLET_TERMS_VERSION;
+        cfg.wallet_terms_version = cloak_core::CURRENT_WALLET_TERMS_VERSION;
         cfg
     }
 

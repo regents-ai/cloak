@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { CheckCircle2, FlaskConical } from "lucide-react";
 import type { SecretFirewallDemoResult } from "../types/cloak";
-import { parityIpc } from "../lib/parityIpc";
+import { cloakIpc } from "../lib/ipc";
 import { StatusPill } from "./Controls";
 
 export function SecretFirewallDemoCard({
@@ -17,7 +17,7 @@ export function SecretFirewallDemoCard({
     setRunning(true);
     setError(null);
     try {
-      const res = await parityIpc.runSecretFirewallDemo();
+      const res = await cloakIpc.runSecretFirewallDemo();
       setResult(res);
       onAnnounce(res.summary);
     } catch (err) {

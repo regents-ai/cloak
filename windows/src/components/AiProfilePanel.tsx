@@ -14,8 +14,7 @@ import {
   type AiProfileCategory,
   type AiProfileData,
 } from "../types/cloak";
-import { parityIpc, pickLocalFile, triggerTextDownload } from "../lib/parityIpc";
-import { isTauriRuntime } from "../lib/ipc";
+import { cloakIpc, isTauriRuntime, pickLocalFile, triggerTextDownload } from "../lib/ipc";
 import { StatusPill, Switch } from "./Controls";
 import { KnowledgeHistoryModal } from "./KnowledgeHistoryModal";
 
@@ -38,7 +37,7 @@ export function AiProfilePanel({
 
   const load = useCallback(async () => {
     try {
-      setProfile(await parityIpc.getAiProfile());
+      setProfile(await cloakIpc.getAiProfile());
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -54,7 +53,7 @@ export function AiProfilePanel({
     setError(null);
     setNotice(null);
     try {
-      await parityIpc.addAiProfileEntry(category, textDraft);
+      await cloakIpc.addAiProfileEntry(category, textDraft);
       setTextDraft("");
       await load();
       setNotice("Added approved entry to your Portable AI Profile.");
@@ -75,7 +74,7 @@ export function AiProfilePanel({
     if (!chosen) return;
     setBusy(true);
     try {
-      const staged = await parityIpc.importAiProfileFile(chosen);
+      const staged = await cloakIpc.importAiProfileFile(chosen);
       await load();
       const msg = `Staged ${staged.length} secret-scrubbed candidate(s) in the Pending Review Queue.`;
       setNotice(msg);
@@ -90,7 +89,7 @@ export function AiProfilePanel({
   const handleExport = async (format: "markdown" | "json") => {
     setError(null);
     try {
-      const exported = await parityIpc.exportAiProfile(format);
+      const exported = await cloakIpc.exportAiProfile(format);
       triggerTextDownload(exported);
       const msg = `Exported Portable AI Profile to ${exported.filename}.`;
       setNotice(msg);
@@ -242,7 +241,7 @@ export function AiProfilePanel({
                     type="button"
                     className="cloak-btn-primary inline-flex items-center gap-1 text-[11.5px]"
                     onClick={() => {
-                      void parityIpc.approveAiProfileEntry(entry.id).then(async () => {
+                      void cloakIpc.approveAiProfileEntry(entry.id).then(async () => {
                         await load();
                         onAnnounce("Approved profile item.");
                       });
@@ -256,7 +255,7 @@ export function AiProfilePanel({
                     className="cloak-btn-secondary inline-flex items-center gap-1 text-[11.5px]"
                     aria-label="Reject pending profile candidate"
                     onClick={() => {
-                      void parityIpc.deleteAiProfileEntry(entry.id).then(load);
+                      void cloakIpc.deleteAiProfileEntry(entry.id).then(load);
                     }}
                   >
                     <X aria-hidden="true" className="h-3 w-3" />
@@ -327,7 +326,7 @@ export function AiProfilePanel({
                   label={`Enable ${cat.title}`}
                   checked={enabled}
                   onChange={(next) => {
-                    void parityIpc.toggleAiProfileCategory(cat.id, next).then(setProfile);
+                    void cloakIpc.toggleAiProfileCategory(cat.id, next).then(setProfile);
                   }}
                 />
               </div>
@@ -353,7 +352,7 @@ export function AiProfilePanel({
                         className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1 text-[11.5px]"
                         aria-label={`Remove profile item ${entry.text.slice(0, 24)}`}
                         onClick={() => {
-                          void parityIpc.deleteAiProfileEntry(entry.id).then(load);
+                          void cloakIpc.deleteAiProfileEntry(entry.id).then(load);
                         }}
                       >
                         <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />

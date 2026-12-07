@@ -68,22 +68,6 @@ macro_rules! camel_enum {
 }
 
 #[allow(unused_macros)]
-macro_rules! config_setter_cmd {
-    ($fn_name:ident, $arg:ident : $ty:ty, |$cfg:ident| $body:expr) => {
-        #[tauri::command]
-        async fn $fn_name($arg: $ty, app: tauri::AppHandle, runtime: tauri::State<'_, std::sync::Arc<crate::CloakRuntime>>) -> Result<crate::contract::AppStateSnapshot, crate::AppError> {
-            crate::update_cfg_and_emit(&app, &runtime, |$cfg| $body)
-        }
-    };
-    ($fn_name:ident, |$cfg:ident| $body:expr) => {
-        #[tauri::command]
-        async fn $fn_name(app: tauri::AppHandle, runtime: tauri::State<'_, std::sync::Arc<crate::CloakRuntime>>) -> Result<crate::contract::AppStateSnapshot, crate::AppError> {
-            crate::update_cfg_and_emit(&app, &runtime, |$cfg| $body)
-        }
-    };
-}
-
-#[allow(unused_macros)]
 macro_rules! blocking_rt_cmd {
     ($v:vis $fn_name:ident ($($arg:ident : $ty:ty),* $(,)?) -> $ret:ty, |$rt:ident| $body:expr) => {
         #[tauri::command]
@@ -214,10 +198,10 @@ use crate::contract::{
     ChatTurnRequest, ChatTurnResponse, ChatTurnReviewDto, CloudSpendExportResultDto,
     ConnectedAppDto, CreatedAppResponse, DetectedCodingTool, DiscoveredLocalServerDto,
     DoorConnectionCheck, DoorRefusalDto, DoorRoute, DoorStateDto, FirewallLevel, FirewallPreset,
-    FirewallRewriteMode, FirewallRulePatch, FreeMemory, GgufCatalogSnapshotDto, GgufModelStatusDto,
+    FirewallRewriteMode, FirewallRulePatch, GgufCatalogSnapshotDto, GgufModelStatusDto,
     ManagedLlamaStatusDto, ModelDownloadProgressEvent, ModelStopDto, NearAttestationResultDto,
     NearSignatureDto, NeuralPiiStatusSnapshot, Phase3RuntimeStatusDto, ProjectProfileDto,
-    ProjectProfileInputDto, ProofFreshness, ProviderCredentialsStatusDto, RagCitationDto,
+    ProjectProfileInputDto, ProviderCredentialsStatusDto, RagCitationDto,
     RagFolderDto, RagHitDto, RagIndexSize, ResponseEffort, ReviewMessageDto, ScrubPreviewResult,
     SecurityProfile, SentRequestDto, SmartPrivatePreset, SmartPrivateSuggestionDto, SpendPolicyDto,
     SpendPolicyPatch, SpendSnapshot, TripwireDecision, TripwirePromptEvent, TurnWording,
@@ -1504,18 +1488,41 @@ fn update_cfg_and_emit(app: &AppHandle, runtime: &CloakRuntime, mutate: impl FnO
     Ok(emit_snapshot(app, runtime))
 }
 
-config_setter_cmd!(set_door_paused, paused: bool, |cfg| cfg.door_paused = paused);
-config_setter_cmd!(set_local_voice_auto_speak, enabled: bool, |cfg| cfg.local_voice_auto_speak = enabled);
-config_setter_cmd!(set_local_use_downloaded_voice, enabled: bool, |cfg| cfg.local_use_downloaded_voice = enabled);
-config_setter_cmd!(set_response_effort, effort: ResponseEffort, |cfg| cfg.response_effort = effort);
-config_setter_cmd!(set_free_memory, free_memory: FreeMemory, |cfg| cfg.free_memory = free_memory);
-config_setter_cmd!(set_unfiltered_local, on: bool, |cfg| cfg.unfiltered_local = on);
-config_setter_cmd!(set_door_model, model: String, |cfg| cfg.door_model = model.trim().to_string());
-config_setter_cmd!(set_venice_all_tiers, on: bool, |cfg| cfg.venice_all_tiers = on);
-config_setter_cmd!(set_venice_pays, pays: VenicePays, |cfg| cfg.venice_pays = pays);
-config_setter_cmd!(set_proof_freshness, freshness: ProofFreshness, |cfg| cfg.proof_freshness = freshness);
-config_setter_cmd!(mark_welcomed, |cfg| cfg.welcomed = true);
-config_setter_cmd!(mark_coding_agent_quickstart_completed, |cfg| cfg.completed_coding_agent_quickstart = true);
+#[tauri::command]
+async fn update_settings(patch: contract::AppSettingsPatch, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
+    if let Some(Some(pct)) = patch.surplus_min_discount_pct && !(1..=99).contains(&pct) {
+        return Err(AppError::InvalidInput("Minimum discount must be between 1% and 99%.".to_string()));
+    }
+    if patch.surplus_max_turn_micro_usd == Some(0) {
+        return Err(AppError::InvalidInput("Per-turn cap must be greater than $0.00.".to_string()));
+    }
+    if let Some(shortcut) = patch.quick_bar_shortcut {
+        choose_quick_bar_shortcut(&app, &runtime, shortcut)?;
+    }
+    let notify_expiry = patch.auto_withdraw_before_expiry.is_some();
+    let check_updates = patch.check_updates_automatically == Some(true);
+    let now_terms = (patch.accept_wallet_terms == Some(true)).then(|| Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+    let snap = update_cfg_and_emit(&app, &runtime, |cfg| {
+        macro_rules! set_opt { ($field:ident) => { if let Some(v) = patch.$field { cfg.$field = v; } }; }
+        set_opt!(door_paused); set_opt!(local_voice_auto_speak); set_opt!(local_use_downloaded_voice);
+        set_opt!(response_effort); set_opt!(free_memory); set_opt!(unfiltered_local);
+        if let Some(m) = patch.door_model { cfg.door_model = m.trim().to_string(); }
+        set_opt!(venice_all_tiers); set_opt!(venice_pays); set_opt!(proof_freshness);
+        set_opt!(welcomed); set_opt!(completed_coding_agent_quickstart);
+        set_opt!(check_updates_automatically); set_opt!(smart_private_preset); set_opt!(auto_withdraw_before_expiry);
+        set_opt!(local_use_memory); set_opt!(local_sync_hermes_memory); set_opt!(local_share_machine_info); set_opt!(local_use_ai_profile);
+        if let Some(at) = now_terms { cfg.wallet_terms_version = cloak_core::CURRENT_WALLET_TERMS_VERSION; cfg.wallet_terms_accepted_at = Some(at); }
+        if patch.clear_venice_uncertain_top_up == Some(true) { cfg.venice_uncertain_top_up = None; }
+        if patch.clear_surplus_uncertain_payment == Some(true) { cfg.surplus_uncertain_payment = None; }
+        set_opt!(surplus_privacy_level); set_opt!(surplus_require_zdr); set_opt!(surplus_trusted_only);
+        set_opt!(surplus_route_objective); set_opt!(surplus_min_discount_pct);
+        if let Some(p) = patch.surplus_provider_pin { cfg.surplus_provider_pin = p.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()); }
+        set_opt!(surplus_max_turn_micro_usd); set_opt!(surplus_prefer_permit2_upto);
+    })?;
+    if notify_expiry { runtime.expiry_nudge.notify_one(); }
+    if check_updates { tauri::async_runtime::spawn(look_for_update(app.clone())); }
+    Ok(snap)
+}
 
 fn choose_quick_bar_shortcut(app: &AppHandle, runtime: &CloakRuntime, shortcut: Option<String>) -> Result<(), AppError> {
     let keys = app.global_shortcut();
@@ -1537,19 +1544,6 @@ fn choose_quick_bar_shortcut(app: &AppHandle, runtime: &CloakRuntime, shortcut: 
     }
     *lock_state(&runtime.quick_bar_refusal)? = refusal;
     Ok(())
-}
-
-#[tauri::command]
-async fn set_quick_bar_shortcut(shortcut: Option<String>, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
-    choose_quick_bar_shortcut(&app, &runtime, shortcut)?;
-    Ok(emit_snapshot(&app, &runtime))
-}
-
-#[tauri::command]
-async fn set_check_updates_automatically(on: bool, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
-    let snapshot = update_cfg_and_emit(&app, &runtime, |cfg| cfg.check_updates_automatically = on)?;
-    if on { tauri::async_runtime::spawn(look_for_update(app.clone())); }
-    Ok(snapshot)
 }
 
 async fn look_for_update(app: AppHandle) {
@@ -1689,10 +1683,6 @@ async fn restore_defaults(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>)
 }
 
 tauri_rt_cmd!(smart_private_suggestions() -> Vec<SmartPrivateSuggestionDto>, |rt| rt.smart_private_suggestions().await);
-tauri_emit_cmd!(set_smart_private_preset(preset: SmartPrivatePreset) -> (), |_app, rt| {
-    let updated = rt.door_state.update_config(|cfg| cfg.smart_private_preset = preset);
-    rt.save_config_and_sync(&updated)
-});
 
 #[tauri::command]
 async fn set_chat_model(route: DoorRoute, model: String, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
@@ -3753,11 +3743,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             chat_history::read_chats, chat_history::create_chat, chat_history::delete_chat, chat_history::set_chat_saving, chat_history::save_chat_message,
             websites::start_website_import, websites::control_website_import, websites::list_websites, websites::save_website, websites::read_website, websites::remove_website,
-            get_app_state, set_security_profile, apply_firewall_preset, update_firewall_rule, update_spend_policy,
-            set_door_paused, set_local_voice_auto_speak, set_response_effort, set_door_port, open_door_again,
+            get_app_state, update_settings, set_security_profile, apply_firewall_preset, update_firewall_rule, update_spend_policy,
+            set_door_port, open_door_again,
             clear_spend_receipts, reveal_ledger_backup, reset_spend_ledger, get_cloud_spend_summary, export_cloud_spend_report,
-            set_door_model, set_venice_all_tiers, set_venice_pays, set_proof_freshness, restore_defaults,
-            mark_welcomed, mark_coding_agent_quickstart_completed, set_chat_model, set_default_route,
+            restore_defaults, set_chat_model, set_default_route,
             detect_coding_tools, wire_coding_tool, unwire_coding_tool, test_door_connection,
             list_connected_apps, create_connected_app, remove_connected_app, set_app_pinned, set_app_paused, set_app_rules,
             list_recent_activity, scrub_preview, send_chat_turn, review_chat_turn, stop_chat_turn,
@@ -3770,12 +3759,11 @@ pub fn run() {
             cover_traffic::get_cover_log, cover_traffic::clear_cover_log, session_log::read_session_log,
             login_item::get_launch_at_login, login_item::set_launch_at_login,
             offline_data::get_offline_data, offline_data::set_offline_data_level, offline_data::download_offline_data, offline_data::cancel_offline_data, offline_data::remove_offline_data, offline_data::open_offline_data_folder,
-            local_memory::read_local_memory, local_memory::save_local_memory, local_memory::import_hermes_memory, local_memory::open_local_memory_folder, local_memory::set_local_context_settings,
+            local_memory::read_local_memory, local_memory::save_local_memory, local_memory::import_hermes_memory, local_memory::open_local_memory_folder,
             diagnostics::check_latest_crash, diagnostics::generate_diagnostic_report, diagnostics::read_license_notices,
-            funds::accept_wallet_terms, funds::reveal_wallet_private_key, funds::get_zkapi_wallet_status,
+            funds::reveal_wallet_private_key, funds::get_zkapi_wallet_status,
             funds::quote_zkapi_deposit, funds::estimate_zkapi_withdrawal_fee, funds::quote_zkapi_withdrawal, funds::quote_zkapi_send_eth, funds::approve_zkapi_quote,
-            expiry_care::set_auto_withdraw_before_expiry,
-            funds::get_venice_credit_balance, funds::get_venice_onchain_holdings, funds::top_up_venice_credit, funds::clear_venice_uncertain_top_up,
+            funds::get_venice_credit_balance, funds::get_venice_onchain_holdings, funds::top_up_venice_credit,
             funds::close_boundless_channel, funds::withdraw_boundless_channel, funds::send_arc_usdc,
             funds::circle_gateway_deposit, funds::circle_gateway_estimate, funds::circle_gateway_transfer, funds::circle_gateway_status,
             funds::list_arc_bridges, funds::circle_cctp_burn, funds::check_cctp_burn, funds::circle_cctp_mint, funds::clear_cctp_burn,
@@ -3795,7 +3783,7 @@ pub fn run() {
             workspace_media::choose_windows_media_pack, workspace_media::search_windows_media, workspace_media::open_windows_media,
             read_aloud::synthesize_speech, read_aloud::get_offline_voice_status, read_aloud::download_offline_voice,
             read_aloud::pause_offline_voice_download, read_aloud::cancel_offline_voice_download, read_aloud::remove_offline_voice,
-            set_local_use_downloaded_voice, attachments::read_chat_attachment,
+            attachments::read_chat_attachment,
             recipes::recipe_list, recipes::recipe_save, recipes::recipe_review, recipes::recipe_send,
             agent_tasks::start_agent_task, agent_tasks::stop_agent_task, agent_tasks::ran_agent_chats,
             library_agent::library_ask_local,
@@ -3805,17 +3793,17 @@ pub fn run() {
             list_vault_wallets, create_local_wallet, export_cloakvault, inspect_cloakvault, import_cloakvault,
             get_wallet_balances, quote_chain_bridge, execute_chain_bridge, list_bridge_transfers, refresh_bridge_transfer_status,
             list_gguf_catalog, download_gguf_model, pause_gguf_download, cancel_gguf_download,
-            set_free_memory, set_quick_bar_shortcut, set_check_updates_automatically, set_unfiltered_local, download_unfiltered_adapter,
+            download_unfiltered_adapter,
             get_rag_index_size, clear_rag_index, delete_gguf_model, started_commands,
             get_managed_llama_status, start_managed_llama, stop_managed_llama,
             get_phase3_runtime_status, start_tor_daemon, stop_tor_daemon, start_zkapi_vm, stop_zkapi_vm,
             toggle_quick_bar, toggle_command_wheel, open_chat_with_draft, get_pinned_apps, set_pinned_app_cloud, open_main_window, open_new_chat,
             preview_tripwire_hud, resolve_tripwire_decision, prepare_for_update,
             trust_proofs::get_trust_proofs_snapshot, trust_proofs::export_trust_receipt_bundle, trust_proofs::verify_trust_receipt_file, trust_proofs::send_expiry_test_alert,
-            smart_private_suggestions, set_smart_private_preset, memory::read_memory, show_gguf_model,
+            smart_private_suggestions, memory::read_memory, show_gguf_model,
             rewording::get_rewording_model, rewording::download_rewording_model, rewording::reword_texts, rewording::cancel_reword,
-            parity_070::set_surplus_api_key, parity_070::update_surplus_settings, parity_070::list_surplus_providers,
-            parity_070::surplus_permit2_status, parity_070::surplus_permit2_approve, parity_070::probe_surplus_route, parity_070::clear_surplus_uncertain_payment,
+            parity_070::set_surplus_api_key, parity_070::list_surplus_providers,
+            parity_070::surplus_permit2_status, parity_070::surplus_permit2_approve, parity_070::probe_surplus_route,
             parity_070::list_private_inbox, parity_070::add_private_inbox_item, parity_070::add_private_inbox_file, parity_070::set_private_inbox_status, parity_070::promote_inbox_item, parity_070::delete_private_inbox_item,
             parity_070::get_ai_profile, parity_070::add_ai_profile_entry, parity_070::approve_ai_profile_entry, parity_070::delete_ai_profile_entry,
             parity_070::toggle_ai_profile_category, parity_070::import_ai_profile_file, parity_070::export_ai_profile,

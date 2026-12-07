@@ -10,11 +10,9 @@ use cloak_core::CloakConfig;
 use cloak_door::{PayQuote, WithdrawalFeeEstimate, ZkApiState, ZkApiWallet};
 use serde::Serialize;
 use serde_json::json;
-use tauri::{AppHandle, State};
 use tokio::time::MissedTickBehavior;
 
-use crate::contract::AppStateSnapshot;
-use crate::{AppError, CloakRuntime, funds, session_log, sync_tray_and_emit};
+use crate::{CloakRuntime, funds, session_log};
 
 const DAY: u64 = 24 * 60 * 60;
 const AUTO_WITHDRAW_LEAD: u64 = 3 * DAY;
@@ -127,18 +125,6 @@ pub(crate) fn care_snapshot(runtime: &CloakRuntime, observed_expiry: Option<u64>
         status, scheduled_count, expected_count, detail,
         auto_withdraw_before_expiry: cfg.auto_withdraw_before_expiry, reminders: reminder_dtos, venice_key_expiry,
     }
-}
-
-#[tauri::command]
-pub async fn set_auto_withdraw_before_expiry(
-    on: bool, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>,
-) -> Result<AppStateSnapshot, AppError> {
-    let updated = runtime.door_state.update_config(|cfg| cfg.auto_withdraw_before_expiry = on);
-    runtime.save_config_and_sync(&updated)?;
-    runtime.expiry_nudge.notify_one();
-    let snapshot = runtime.snapshot();
-    sync_tray_and_emit(&app, &snapshot);
-    Ok(snapshot)
 }
 
 pub fn spawn_expiry_guard(runtime: Arc<CloakRuntime>) {

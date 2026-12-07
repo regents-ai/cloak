@@ -436,7 +436,7 @@ export function PrivateCloudView({
           <div className="w-[320px] max-w-full">
             <SegmentedControl<VenicePays>
               ariaLabel="Pay with" value={state.venicePays}
-              onChange={(pays) => void cloakIpc.setVenicePays(pays).then((n) => { onStateUpdated(n); onAnnounce(pays === "wallet" ? "New Venice chats pay from the wallet" : "New Venice chats use your key"); }, (e) => onAnnounce(String(e)))}
+              onChange={(pays) => void cloakIpc.updateSettings({ venicePays: pays }).then((n) => { onStateUpdated(n); onAnnounce(pays === "wallet" ? "New Venice chats pay from the wallet" : "New Venice chats use your key"); }, (e) => onAnnounce(String(e)))}
               options={[{ value: "wallet", label: "Base USDC (x402)" }, { value: "key", label: "Venice Account (DIEM)" }]}
             />
           </div>

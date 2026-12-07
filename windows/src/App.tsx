@@ -11,7 +11,6 @@ import {
   type SpendPolicyPatch, type StopPart, type TripwireDecision,
 } from "./types/cloak";
 import { cloakIpc, isTauriRuntime } from "./lib/ipc";
-import { parityIpc } from "./lib/parityIpc";
 import { platformLabel } from "./lib/platform";
 import { CloakTileLogo } from "./components/BrandMark";
 import type { AppsViewTab } from "./views/AppsFirewallView";
@@ -169,7 +168,7 @@ function MainShell() {
     setTourOpen(true);
   }
   useEffect(() => {
-    if (tourOffered) cloakIpc.markWelcomed().then(setState, (err) => announce(String(err)));
+    if (tourOffered) cloakIpc.updateSettings({ welcomed: true }).then(setState, (err) => announce(String(err)));
   }, [tourOffered, announce]);
 
   useEffect(() => {
@@ -261,7 +260,7 @@ function MainShell() {
 
   const handleOpenQuickBar = () => runOrPreview(() => cloakIpc.toggleQuickBar(), () => setBrowserQuickBarOpen((v) => !v));
   const handlePreviewTripwire = () => runOrPreview(() => cloakIpc.previewTripwireHud(), () => setBrowserTripwireOpen(true));
-  const handlePreviewPermissionHud = () => runOrPreview(() => parityIpc.previewPermissionHud(), () => setBrowserPermissionOpen(true));
+  const handlePreviewPermissionHud = () => runOrPreview(() => cloakIpc.previewPermissionHud(), () => setBrowserPermissionOpen(true));
 
   const openChat = (route: ShortcutRoute | null) => {
     setChatRequest({ kind: "new", route });
@@ -327,7 +326,7 @@ function MainShell() {
       case "profileLocalOnly": await handleSelectProfile("localOnly"); break;
       case "profileAnonOnly": await handleSelectProfile("anonCloud"); break;
       case "profileAllModes": await handleSelectProfile("privateCloud"); break;
-      case "togglePauseApps": await runState(() => cloakIpc.setDoorPaused(!paused), !paused ? "Connected apps paused" : "Connected apps resumed"); break;
+      case "togglePauseApps": await runState(() => cloakIpc.updateSettings({ doorPaused: !paused }), !paused ? "Connected apps paused" : "Connected apps resumed"); break;
       case "scrubClipboard":
         try {
           const r = await cloakIpc.scrubClipboardSecrets();
@@ -336,7 +335,7 @@ function MainShell() {
         break;
       case "testSecretBlock":
         try {
-          await parityIpc.runSecretFirewallDemo();
+          await cloakIpc.runSecretFirewallDemo();
           setSection("apps"); setAppsTabRequest((p) => ({ tab: "activity", seq: (p?.seq ?? 0) + 1 }));
           announce("Test secret blocked locally.");
         } catch (err) { announce(String(err)); }
@@ -463,7 +462,7 @@ function MainShell() {
               state={state} ragFolders={ragFolders} saveChatHistory={history.saving} historyBusy={history.busy}
               onStateUpdated={setState}
               onChangeSaveChatHistory={async (v) => { if (await history.change(v)) announce(v ? "New chat messages will be saved" : "Saved chat history deleted"); }}
-              onChangeLocalVoiceAutoSpeak={(enabled) => void runState(() => cloakIpc.setLocalVoiceAutoSpeak(enabled), enabled ? "New replies will be read aloud" : "New replies won’t be read aloud")}
+              onChangeLocalVoiceAutoSpeak={(enabled) => void runState(() => cloakIpc.updateSettings({ localVoiceAutoSpeak: enabled }), enabled ? "New replies will be read aloud" : "New replies won’t be read aloud")}
               onSelectProfile={handleSelectProfile}
               onSelectPreset={(preset: FirewallPreset) => runState(() => cloakIpc.applyFirewallPreset(preset), `Cloak Firewall set to ${preset}`)}
               onOpenAppsFirewall={() => setSection("apps")}
@@ -486,7 +485,7 @@ function MainShell() {
               onApplyPreset={(preset) => runState(() => cloakIpc.applyFirewallPreset(preset), `Cloak Firewall set to ${preset}`)}
               onUpdateRule={handleUpdateRule}
               onUpdateSpend={(patch: SpendPolicyPatch) => runState(() => cloakIpc.updateSpendPolicy(patch))}
-              onSetPaused={(paused) => runState(() => cloakIpc.setDoorPaused(paused), paused ? "Connected apps paused" : "Connected apps resumed")}
+              onSetPaused={(paused) => runState(() => cloakIpc.updateSettings({ doorPaused: paused }), paused ? "Connected apps paused" : "Connected apps resumed")}
               onSetDefaultRoute={(route: DoorRoute, smartAutoFailover?: boolean) => runState(() => cloakIpc.setDefaultRoute(route, smartAutoFailover))}
               onPreviewTripwire={handlePreviewTripwire}
               onPreviewPermissionHud={handlePreviewPermissionHud}
@@ -512,7 +511,7 @@ function MainShell() {
               credentialsStatus={credentialsStatus} phase3Status={phase3Status}
               onRefreshState={refreshAll} onStateUpdated={setState} onRefreshLocalServers={refreshLocalServers}
               onUpdateRule={handleUpdateRule}
-              onSetResponseEffort={(effort: ResponseEffort) => runState(() => cloakIpc.setResponseEffort(effort))}
+              onSetResponseEffort={(effort: ResponseEffort) => runState(() => cloakIpc.updateSettings({ responseEffort: effort }))}
               onOpenGeneral={() => setSection("general")}
               onOpenConnectedApps={() => { setAppsTabRequest((prev) => ({ tab: "apps", seq: (prev?.seq ?? 0) + 1 })); setSection("apps"); }}
               onOpenLiveTraffic={() => { setAppsTabRequest((prev) => ({ tab: "activity", seq: (prev?.seq ?? 0) + 1 })); setSection("apps"); }}
@@ -540,8 +539,8 @@ function MainShell() {
               state={state} chats={history.chats} phase3Status={phase3Status}
               onStateUpdated={setState} onPhase3StatusUpdated={setPhase3Status} onCredentialsUpdated={setCredentialsStatus}
               onUpdateRule={handleUpdateRule}
-              onSetVeniceAllTiers={(on) => runState(() => cloakIpc.setVeniceAllTiers(on), on ? "Venice Anonymous models shown" : "Venice Anonymous models hidden")}
-              onSetProofFreshness={(freshness: ProofFreshness) => runState(() => cloakIpc.setProofFreshness(freshness), "NEAR hardware check saved")}
+              onSetVeniceAllTiers={(on) => runState(() => cloakIpc.updateSettings({ veniceAllTiers: on }), on ? "Venice Anonymous models shown" : "Venice Anonymous models hidden")}
+              onSetProofFreshness={(freshness: ProofFreshness) => runState(() => cloakIpc.updateSettings({ proofFreshness: freshness }), "NEAR hardware check saved")}
               onOpenGeneral={() => setSection("general")}
               onOpenChat={(chatId) => { history.select(chatId); setSection("chat"); }}
               onAnnounce={announce}

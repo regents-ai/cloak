@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Clock, ShieldBan, ShieldCheck } from "lucide-react";
 import { AI_PROFILE_CATEGORIES, type AiProfileCategory, type ContextPermissionDecision, type ContextPermissionPrompt } from "../types/cloak";
-import { parityIpc } from "../lib/parityIpc";
-import { isTauriRuntime } from "../lib/ipc";
+import { cloakIpc, isTauriRuntime } from "../lib/ipc";
 import { useTauriEvent } from "../lib/hooks";
 import { FailClosedHudShell } from "./FailClosedHudShell";
 
@@ -24,7 +23,7 @@ export function PermissionPromptHudWindow({
     if (!prompt || resolvedRef.current) return;
     resolvedRef.current = true;
     try {
-      await parityIpc.respondPermissionPrompt(prompt.promptId, decision);
+      await cloakIpc.respondPermissionPrompt(prompt.promptId, decision);
       if (isTauriRuntime()) setPrompt(null);
       onResolvedBrowserPreview?.(decision);
     } catch { resolvedRef.current = false; }
@@ -33,14 +32,14 @@ export function PermissionPromptHudWindow({
   useEffect(() => {
     let active = true;
     if (isTauriRuntime()) {
-      void parityIpc.getActivePermissionPrompt().then((cur) => {
+      void cloakIpc.getActivePermissionPrompt().then((cur) => {
         if (active && cur) { resolvedRef.current = false; setPrompt(cur); }
       });
     }
     return () => { active = false; };
   }, []);
 
-  useTauriEvent(parityIpc.onPermissionPrompt, (incoming) => {
+  useTauriEvent(cloakIpc.onPermissionPrompt, (incoming) => {
     resolvedRef.current = false; setPrompt(incoming); setSelectedCategories(ALL_CATEGORIES);
   });
   const failClosed = useCallback(() => { void decide(DENY_DECISION); }, [decide]);

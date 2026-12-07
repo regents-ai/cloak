@@ -5,7 +5,7 @@ import {
   type KnowledgeSnapshotKind,
   type KnowledgeSnapshotMeta,
 } from "../types/cloak";
-import { parityIpc } from "../lib/parityIpc";
+import { cloakIpc } from "../lib/ipc";
 import { Modal, StatusPill } from "./Controls";
 
 export function KnowledgeHistoryModal({
@@ -26,7 +26,7 @@ export function KnowledgeHistoryModal({
 
   const load = useCallback(async () => {
     try {
-      setSnapshots(await parityIpc.listKnowledgeSnapshots());
+      setSnapshots(await cloakIpc.listKnowledgeSnapshots());
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -45,7 +45,7 @@ export function KnowledgeHistoryModal({
     setError(null);
     setMessage(null);
     try {
-      const created = await parityIpc.captureKnowledgeSnapshot(kind, label.trim() || null);
+      const created = await cloakIpc.captureKnowledgeSnapshot(kind, label.trim() || null);
       setLabel("");
       await load();
       setMessage(`Captured snapshot "${created.label}" (${created.sha256.slice(0, 10)}…).`);
@@ -61,7 +61,7 @@ export function KnowledgeHistoryModal({
     setError(null);
     setMessage(null);
     try {
-      await parityIpc.rollbackKnowledgeSnapshot(snap.id);
+      await cloakIpc.rollbackKnowledgeSnapshot(snap.id);
       await load();
       setMessage(`Rolled back "${snap.label}". A pre-rollback backup was saved automatically.`);
       onRestored?.();

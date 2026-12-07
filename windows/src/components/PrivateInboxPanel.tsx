@@ -16,8 +16,7 @@ import {
   type PrivateInboxStatus,
   type RagFolderDto,
 } from "../types/cloak";
-import { parityIpc, pickLocalFile } from "../lib/parityIpc";
-import { isTauriRuntime } from "../lib/ipc";
+import { cloakIpc, isTauriRuntime, pickLocalFile } from "../lib/ipc";
 import { SegmentedControl, StatusPill } from "./Controls";
 
 type FilterValue = "all" | PrivateInboxStatus;
@@ -41,7 +40,7 @@ export function PrivateInboxPanel({
 
   const load = useCallback(async () => {
     try {
-      setItems(await parityIpc.listPrivateInbox());
+      setItems(await cloakIpc.listPrivateInbox());
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -57,7 +56,7 @@ export function PrivateInboxPanel({
     setError(null);
     setNotice(null);
     try {
-      await parityIpc.addPrivateInboxItem(titleDraft.trim() || null, contentDraft, "note", null);
+      await cloakIpc.addPrivateInboxItem(titleDraft.trim() || null, contentDraft, "note", null);
       setTitleDraft("");
       setContentDraft("");
       await load();
@@ -80,7 +79,7 @@ export function PrivateInboxPanel({
         setError("Clipboard has no text to capture.");
         return;
       }
-      await parityIpc.addPrivateInboxItem(null, text, "clipboard", "Clipboard");
+      await cloakIpc.addPrivateInboxItem(null, text, "clipboard", "Clipboard");
       await load();
       setNotice("Captured clipboard snippet into Private Inbox.");
       onAnnounce("Captured clipboard snippet.");
@@ -100,7 +99,7 @@ export function PrivateInboxPanel({
     if (!chosen) return;
     setBusy(true);
     try {
-      await parityIpc.addPrivateInboxFile(chosen);
+      await cloakIpc.addPrivateInboxFile(chosen);
       await load();
       setNotice(`Captured ${chosen.split(/[\\/]/).pop()} locally.`);
       onAnnounce("Captured file into Private Inbox.");
@@ -116,7 +115,7 @@ export function PrivateInboxPanel({
     setError(null);
     setNotice(null);
     try {
-      await parityIpc.promoteInboxItem(id, target, undefined, folders[0]?.id ?? null);
+      await cloakIpc.promoteInboxItem(id, target, undefined, folders[0]?.id ?? null);
       await load();
       onPromoted?.();
       const label =
@@ -307,7 +306,7 @@ export function PrivateInboxPanel({
                       className="cloak-btn-secondary inline-flex items-center gap-1 text-[11.5px] ml-auto"
                       disabled={busy}
                       onClick={() => {
-                        void parityIpc.setPrivateInboxStatus(item.id, "archived").then(load);
+                        void cloakIpc.setPrivateInboxStatus(item.id, "archived").then(load);
                       }}
                     >
                       <Archive aria-hidden="true" className="h-3 w-3" />
@@ -320,7 +319,7 @@ export function PrivateInboxPanel({
                     aria-label={`Delete ${item.title}`}
                     disabled={busy}
                     onClick={() => {
-                      void parityIpc.deletePrivateInboxItem(item.id).then(load);
+                      void cloakIpc.deletePrivateInboxItem(item.id).then(load);
                     }}
                   >
                     <Trash2 aria-hidden="true" className="h-3 w-3" />

@@ -13,7 +13,6 @@ import {
   type CommandWheelQuadrant, type CommandWheelSnapshot,
 } from "../lib/commandWheel";
 import { cloakIpc, isTauriRuntime } from "../lib/ipc";
-import { parityIpc } from "../lib/parityIpc";
 import type { AppStateSnapshot } from "../types/cloak";
 
 const QUADRANT_ICONS: Record<CommandWheelQuadrant, LucideIcon> = {
@@ -99,9 +98,9 @@ export function CommandWheelWindow({
         case "profileLocalOnly": await cloakIpc.setSecurityProfile("localOnly"); break;
         case "profileAnonOnly": await cloakIpc.setSecurityProfile("anonCloud"); break;
         case "profileAllModes": await cloakIpc.setSecurityProfile("privateCloud"); break;
-        case "togglePauseApps": await cloakIpc.setDoorPaused(!paused); break;
+        case "togglePauseApps": await cloakIpc.updateSettings({ doorPaused: !paused }); break;
         case "scrubClipboard": await cloakIpc.scrubClipboardSecrets(); break;
-        case "testSecretBlock": await parityIpc.runSecretFirewallDemo(); await cloakIpc.openMainWindow("activity"); break;
+        case "testSecretBlock": await cloakIpc.runSecretFirewallDemo(); await cloakIpc.openMainWindow("activity"); break;
         case "liveActivity": await cloakIpc.openMainWindow("activity"); break;
         case "trustProofs": await cloakIpc.openMainWindow("trust-proofs"); break;
         case "connectedApps": await cloakIpc.openMainWindow("apps"); break;

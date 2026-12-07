@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { rpc } from "../lib/rpc";
 
 export type Recipe = {title: string; phrases: string[]};
 type Preview = {id: string; message: string; model: string; tor: boolean; requireSignature: boolean};
@@ -24,14 +24,14 @@ export function RecipeDraftView({onSaved}: {onSaved: (recipe: Recipe) => Promise
     </label>
     <button className="cloak-btn-secondary" disabled={busy || !brief.trim()} onClick={() => run(async () => {
       setDraft(null); setPreview(null);
-      setPreview(await invoke<Preview>("recipe_review", {brief}));
+      setPreview(await rpc<Preview>("recipe_review", { brief }));
     })}>Review outgoing message</button>
     {preview && <section aria-label="Outgoing recipe request" className="space-y-2">
       <p>NEAR · {preview.model} · {preview.tor ? "Through Tor" : "Direct connection"}{preview.requireSignature ? " · Signature required" : ""}</p>
       <pre className="whitespace-pre-wrap break-words text-sm">{preview.message}</pre>
       <button className="cloak-btn-primary" disabled={busy} onClick={() => run(async () => {
         setPreview(null);
-        setDraft(await invoke<Recipe>("recipe_send", {id:preview.id, brief}));
+        setDraft(await rpc<Recipe>("recipe_send", { id: preview.id, brief }));
       })}>Send reviewed message</button>
     </section>}
     {draft && <section aria-label="Review recipe" className="space-y-2">
@@ -40,7 +40,7 @@ export function RecipeDraftView({onSaved}: {onSaved: (recipe: Recipe) => Promise
       <label className="block"><span>Search phrases, one per line</span><textarea className="cloak-input"
         value={draft.phrases.join("\n")} onChange={e=>setDraft({...draft,phrases:e.target.value.split("\n")})}/></label>
       <button className="cloak-btn-primary" disabled={busy} onClick={()=>run(async()=>{
-        await invoke("recipe_save",{recipe:draft});
+        await rpc("recipe_save", { recipe: draft });
         await onSaved(draft); setDraft(null); setMessage("Recipe saved on this PC.");
       })}>Save recipe</button>
     </section>}

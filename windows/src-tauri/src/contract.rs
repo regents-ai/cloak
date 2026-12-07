@@ -568,12 +568,26 @@ impl From<cloak_core::VaultImportSummary> for VaultImportResultDto {
     }
 }
 
-camel_struct!(@plain #[derive(Default)] pub struct SurplusSettingsPatchDto {
-    pub privacy_level: Option<SurplusPrivacyLevel>, pub require_zdr: Option<bool>,
-    pub trusted_only: Option<bool>, pub route_objective: Option<SurplusRouteObjective>,
-    pub min_discount_pct: Option<Option<u8>>, pub provider_pin: Option<Option<String>>,
-    #[serde(rename = "maxTurnMicroUSD", alias = "maxTurnMicroUsd")] pub max_turn_micro_usd: Option<u64>,
-    pub prefer_permit2_upto: Option<bool>,
+fn deserialize_some<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+camel_struct!(@plain #[derive(Default)] pub struct AppSettingsPatch {
+    pub door_paused: Option<bool>, pub local_voice_auto_speak: Option<bool>, pub local_use_downloaded_voice: Option<bool>,
+    pub response_effort: Option<ResponseEffort>, pub free_memory: Option<FreeMemory>, pub unfiltered_local: Option<bool>,
+    pub door_model: Option<String>, pub venice_all_tiers: Option<bool>, pub venice_pays: Option<VenicePays>,
+    pub proof_freshness: Option<ProofFreshness>, pub welcomed: Option<bool>, pub completed_coding_agent_quickstart: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_some")] pub quick_bar_shortcut: Option<Option<String>>,
+    pub check_updates_automatically: Option<bool>, pub smart_private_preset: Option<SmartPrivatePreset>,
+    pub auto_withdraw_before_expiry: Option<bool>, pub local_use_memory: Option<bool>,
+    pub local_sync_hermes_memory: Option<bool>, pub local_share_machine_info: Option<bool>, pub local_use_ai_profile: Option<bool>,
+    pub accept_wallet_terms: Option<bool>, pub clear_venice_uncertain_top_up: Option<bool>, pub clear_surplus_uncertain_payment: Option<bool>,
+    pub surplus_privacy_level: Option<SurplusPrivacyLevel>, pub surplus_require_zdr: Option<bool>,
+    pub surplus_trusted_only: Option<bool>, pub surplus_route_objective: Option<SurplusRouteObjective>,
+    #[serde(default, deserialize_with = "deserialize_some")] pub surplus_min_discount_pct: Option<Option<u8>>,
+    #[serde(default, deserialize_with = "deserialize_some")] pub surplus_provider_pin: Option<Option<String>>,
+    #[serde(rename = "surplusMaxTurnMicroUSD", alias = "surplusMaxTurnMicroUsd")] pub surplus_max_turn_micro_usd: Option<u64>,
+    pub surplus_prefer_permit2_upto: Option<bool>,
 });
 
 camel_struct!(pub struct UnifiedActivityEntryDto {

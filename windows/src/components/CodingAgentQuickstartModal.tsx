@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, Check, CheckCircle2, Copy, FlaskConical, List, LoaderCircle, Shield, ShieldCheck, Terminal } from "lucide-react";
 import type { AppStateSnapshot, DetectedCodingTool, SecretFirewallDemoResult } from "../types/cloak";
 import { cloakIpc } from "../lib/ipc";
-import { parityIpc } from "../lib/parityIpc";
 import { deviceNoun } from "../lib/platform";
 import {
   QUICKSTART_STEPS, claudeCodeEnvSnippet, defaultQuickstartShell, getQuickstartBadgeState,
@@ -59,7 +58,7 @@ export function CodingAgentQuickstartModal({
 
   const runDemo = useCallback(async () => {
     setRunningDemo(true); setDemoError(null);
-    try { setDemoReport(await parityIpc.runSecretFirewallDemo()); }
+    try { setDemoReport(await cloakIpc.runSecretFirewallDemo()); }
     catch (err) { setDemoError(err instanceof Error ? err.message : String(err)); }
     finally { setRunningDemo(false); }
   }, []);
@@ -93,7 +92,7 @@ export function CodingAgentQuickstartModal({
     if (state.completedCodingAgentQuickstart) return onClose();
     setCompleting(true);
     try {
-      onStateUpdated(await cloakIpc.markCodingAgentQuickstartCompleted());
+      onStateUpdated(await cloakIpc.updateSettings({ completedCodingAgentQuickstart: true }));
       onAnnounce("Coding-Agent Protection Quickstart completed");
       onClose();
     } catch (err) { onAnnounce(err instanceof Error ? err.message : String(err)); }

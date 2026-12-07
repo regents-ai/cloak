@@ -2,7 +2,7 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { isTauriRuntime, onEvent, rpc } from "./rpc";
 import type * as SW from "../types/shieldedWallet";
 import { buildActivityCsv, buildActivityReceiptJson } from "./shieldedWallet";
-import { triggerTextDownload } from "./parityIpc";
+import { triggerTextDownload } from "./ipc";
 
 export const shieldedWalletIpc = {
   devStatus: (): Promise<SW.ShieldedWalletDevStatusDto> => rpc("shielded_wallet_dev_status"),

@@ -6,7 +6,6 @@ import {
   type PermissionGrant, type RagFolderDto,
 } from "../types/cloak";
 import { cloakIpc } from "../lib/ipc";
-import { parityIpc } from "../lib/parityIpc";
 import { CopySnippet, StatusPill } from "./Controls";
 import { SectionCard, SubtlePanel } from "./primitives";
 
@@ -44,7 +43,7 @@ export function PermissionsCenterPanel({
 
   const load = useCallback(async () => {
     try {
-      const [nextGrants, nextAudit] = await Promise.all([parityIpc.listPermissionGrants(), parityIpc.listPermissionAudit()]);
+      const [nextGrants, nextAudit] = await Promise.all([cloakIpc.listPermissionGrants(), cloakIpc.listPermissionAudit()]);
       setGrants(nextGrants); setAudit(nextAudit);
     } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
   }, []);
@@ -61,7 +60,7 @@ export function PermissionsCenterPanel({
         budgetMicroUsd = parsed;
       }
       const appName = apps.find((a) => a.id === selectedAppId)?.name ?? "Connected App";
-      await parityIpc.grantContextPermission(
+      await cloakIpc.grantContextPermission(
         selectedAppId, selectedScope, selectedDuration, [], appName,
         selectedScope === "write_drafts" && outputFolder ? outputFolder : null, budgetMicroUsd,
       );
@@ -181,7 +180,7 @@ export function PermissionsCenterPanel({
                   </p>
                 </div>
                 <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1 text-[11.5px]"
-                  onClick={() => void parityIpc.revokeContextPermission(g.id).then(async () => { await load(); onAnnounce(`Revoked ${g.scope.replaceAll("_", " ")} for ${g.appName}.`); })}>
+                  onClick={() => void cloakIpc.revokeContextPermission(g.id).then(async () => { await load(); onAnnounce(`Revoked ${g.scope.replaceAll("_", " ")} for ${g.appName}.`); })}>
                   <Trash2 aria-hidden="true" className="h-3 w-3" />Revoke
                 </button>
               </li>

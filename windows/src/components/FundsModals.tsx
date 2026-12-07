@@ -366,7 +366,7 @@ export function ZkApiFundsSection({
         {expiryTs !== null && (
           <div className="flex items-center justify-between gap-3">
             <div><p className="text-[12.5px] font-medium">Auto-withdraw</p><p className="text-[11.5px] leading-4 text-sec">Automatically withdraws unspent ETH back to your wallet 3 days before expiry while Cloak is open and running.</p></div>
-            <Switch label="Auto-withdraw" checked={autoWithdraw} onChange={(on) => { setDepositNote(null); void cloakIpc.setAutoWithdrawBeforeExpiry(on).then(onStateUpdated).catch((e) => setDepositNote({ tone: "error", text: errText(e) })); }} />
+            <Switch label="Auto-withdraw" checked={autoWithdraw} onChange={(on) => { setDepositNote(null); void cloakIpc.updateSettings({ autoWithdrawBeforeExpiry: on }).then(onStateUpdated).catch((e) => setDepositNote({ tone: "error", text: errText(e) })); }} />
           </div>
         )}
         <p className={`min-h-4 text-[12px] leading-4 ${band === "due" ? "text-err" : "text-warn"}`}>
@@ -540,13 +540,13 @@ export function VeniceTopUpModal({
                   const next = await onRefresh();
                   if (!activeUncertain || next?.walletBaseUsdcMicro == null || next.walletCreditUsd === null) return;
                   if (topUpSettled(activeUncertain, next.walletBaseUsdcMicro, next.walletCreditUsd)) {
-                    const cleared = await cloakIpc.clearVeniceUncertainTopUp().catch(() => null);
+                    const cleared = await cloakIpc.updateSettings({ clearVeniceUncertainTopUp: true }).catch(() => null);
                     if (cleared) onStateUpdated?.(cleared);
                     setSent(null); setNote({ tone: "ok", text: `Earlier ${dollarsToCents(activeUncertain.amountMicroUsd / 1_000_000)} top-up settled. Balances updated.` });
                   } else setNote({ tone: "warn", text: "Balances haven't changed yet. Your signed transfer may still settle on Base. Check again before clearing the alert." });
                 })}>Verify Balances</button>
                 <button type="button" disabled={busy} className="cloak-btn-secondary" onClick={() => void withBusy(async () => {
-                  onStateUpdated?.(await cloakIpc.clearVeniceUncertainTopUp());
+                  onStateUpdated?.(await cloakIpc.updateSettings({ clearVeniceUncertainTopUp: true }));
                   setSent(null); setNote({ tone: "ok", text: "Cleared uncertain top-up alert. You can try again if balances stayed unchanged." });
                   onAnnounce("Cleared Venice uncertain top-up alert");
                 })}>Clear Alert</button>

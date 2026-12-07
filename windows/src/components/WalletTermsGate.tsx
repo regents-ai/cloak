@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import type { AppStateSnapshot } from "../types/cloak";
+import { errText } from "../lib/format";
 import { cloakIpc } from "../lib/ipc";
 import { Modal } from "./Controls";
-import { fundsErrorText } from "./FundsModals";
 
 /** The Mac's `WalletTermsGateView` terms, with this PC in place of this Mac. */
 const TERMS: [string, string][] = [
@@ -182,11 +182,11 @@ export function WalletTermsGateCard({
     setBusy(true);
     setError(null);
     try {
-      const next = await cloakIpc.acceptWalletTerms();
+      const next = await cloakIpc.updateSettings({ acceptWalletTerms: true });
       onAccepted(next);
       onAnnounce("Wallet terms saved locally");
     } catch (err) {
-      setError(fundsErrorText(err));
+      setError(errText(err));
     } finally {
       setBusy(false);
     }

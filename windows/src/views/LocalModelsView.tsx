@@ -215,7 +215,7 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
   };
 
   const handleUnfiltered = async (on: boolean, model: GgufModelStatusDto, adapter: UnfilteredAdapterDto) => {
-    try { onStateUpdated(await cloakIpc.setUnfilteredLocal(on)); } catch (err) { setCatalogError(String(err)); return; }
+    try { onStateUpdated(await cloakIpc.updateSettings({ unfilteredLocal: on })); } catch (err) { setCatalogError(String(err)); return; }
     if (on && !adapter.installed && !adapterDownloading) await handleDownloadAdapter(model);
   };
 
@@ -509,7 +509,7 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
           <div className="w-[300px] max-w-full">
             <SegmentedControl<ResponseEffort>
               ariaLabel="Thinking depth" value={state.responseEffort}
-              onChange={(next) => void cloakIpc.setResponseEffort(next).then(onStateUpdated, (e) => setCatalogError(String(e)))}
+              onChange={(next) => void cloakIpc.updateSettings({ responseEffort: next }).then(onStateUpdated, (e) => setCatalogError(String(e)))}
               options={(Object.keys(RESPONSE_EFFORT_META) as ResponseEffort[]).map((value) => ({ value, label: RESPONSE_EFFORT_META[value].title }))}
             />
           </div>
@@ -523,7 +523,7 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
           <div className="w-[300px] max-w-full">
             <SegmentedControl<FreeMemory>
               ariaLabel="Free memory" value={state.freeMemory}
-              onChange={(next) => void cloakIpc.setFreeMemory(next).then(onStateUpdated, (e) => setCatalogError(String(e)))}
+              onChange={(next) => void cloakIpc.updateSettings({ freeMemory: next }).then(onStateUpdated, (e) => setCatalogError(String(e)))}
               options={FREE_MEMORY_OPTIONS}
             />
           </div>

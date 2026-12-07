@@ -88,7 +88,7 @@ export default function WindowsUpdates({
 
   async function changeChecksAutomatically(on: boolean) {
     try {
-      await cloakIpc.setCheckUpdatesAutomatically(on);
+      await cloakIpc.updateSettings({ checkUpdatesAutomatically: on });
     } catch (err) {
       setStatus(String(err));
     }

@@ -180,7 +180,7 @@ export function AppsFirewallView({
 
   const commitDoorModel = async () => {
     const model = doorModelDraft.trim();
-    if (model !== state.doorModel) await runAppOp(() => cloakIpc.setDoorModel(model), `Default model: ${model || "Auto"}`);
+    if (model !== state.doorModel) await runAppOp(() => cloakIpc.updateSettings({ doorModel: model }), `Default model: ${model || "Auto"}`);
   };
 
   const commitSpendCap = async (kind: "daily" | "monthly" | "perCall", raw: string) => {

@@ -4,7 +4,7 @@ import {
   formatRelativeTime,
   type UnifiedActivityEntryDto,
 } from "../types/cloak";
-import { parityIpc } from "../lib/parityIpc";
+import { cloakIpc } from "../lib/ipc";
 import { SegmentedControl, StatusPill } from "./Controls";
 
 type SourceFilter = "all" | "door" | "permission" | "spend";
@@ -24,7 +24,7 @@ export function UnifiedActivityPanel() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      setEntries(await parityIpc.listUnifiedActivity(filter));
+      setEntries(await cloakIpc.listUnifiedActivity(filter));
     } finally {
       setLoading(false);
     }

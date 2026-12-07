@@ -35,8 +35,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::contract::{
-    AppStateSnapshot, CloudActivityExportDto, DoorRoute, ProviderCredentialsStatusDto,
-    SurplusSettingsPatchDto, UnifiedActivityEntryDto,
+    CloudActivityExportDto, DoorRoute, ProviderCredentialsStatusDto, UnifiedActivityEntryDto,
 };
 use crate::{AppError, CloakRuntime, local_memory, lock_state, note_failure, sync_tray_and_emit};
 
@@ -384,32 +383,6 @@ blocking_rt_cmd!(pub set_surplus_api_key(api_key: Option<String>) -> ProviderCre
     rt.provider_credentials_status()
 });
 
-#[tauri::command]
-pub async fn update_surplus_settings(
-    patch: SurplusSettingsPatchDto, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>,
-) -> Result<AppStateSnapshot, AppError> {
-    if let Some(Some(pct)) = patch.min_discount_pct && !(1..=99).contains(&pct) {
-        return Err(AppError::InvalidInput("Minimum discount must be between 1% and 99%.".to_string()));
-    }
-    if patch.max_turn_micro_usd == Some(0) {
-        return Err(AppError::InvalidInput("Per-turn cap must be greater than $0.00.".to_string()));
-    }
-    let updated = runtime.door_state.update_config(|cfg| {
-        if let Some(v) = patch.privacy_level { cfg.surplus_privacy_level = v; }
-        if let Some(v) = patch.require_zdr { cfg.surplus_require_zdr = v; }
-        if let Some(v) = patch.trusted_only { cfg.surplus_trusted_only = v; }
-        if let Some(v) = patch.route_objective { cfg.surplus_route_objective = v; }
-        if let Some(v) = patch.min_discount_pct { cfg.surplus_min_discount_pct = v; }
-        if let Some(v) = patch.provider_pin { cfg.surplus_provider_pin = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()); }
-        if let Some(v) = patch.max_turn_micro_usd { cfg.surplus_max_turn_micro_usd = v; }
-        if let Some(v) = patch.prefer_permit2_upto { cfg.surplus_prefer_permit2_upto = v; }
-    });
-    runtime.save_config_and_sync(&updated)?;
-    let snap = runtime.snapshot();
-    sync_tray_and_emit(&app, &snap);
-    Ok(snap)
-}
-
 async fn make_surplus_client(runtime: &CloakRuntime, tor_required_msg: &str) -> Result<(cloak_core::CloakConfig, SurplusClient), AppError> {
     let cfg = runtime.door_state.config();
     if let Some(refusal) = cfg.security_profile().route_refusal(cloak_core::DoorRoute::Surplus) {
@@ -508,15 +481,6 @@ tauri_rt_cmd!(pub probe_surplus_route(model: Option<String>) -> SurplusRouteProb
         Err(err) => Err(map_surplus_err(err)),
     }
 });
-
-#[tauri::command]
-pub async fn clear_surplus_uncertain_payment(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
-    let updated = runtime.door_state.update_config(|cfg| cfg.surplus_uncertain_payment = None);
-    runtime.save_config_and_sync(&updated)?;
-    let snap = runtime.snapshot();
-    sync_tray_and_emit(&app, &snap);
-    Ok(snap)
-}
 
 fn merged_cloud_activity_events(runtime: &CloakRuntime) -> Vec<CloudActivityEvent> {
     let mut events = runtime.parity.cloud_activity.lock().map(|s| s.list()).unwrap_or_default();

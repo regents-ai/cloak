@@ -49,13 +49,8 @@ const NULL_CMDS = new Set([
   "verify_trust_receipt_file", "export_cloud_spend_report", "get_active_permission_prompt",
 ]);
 const STATE_MUTATION_CMDS = new Set([
-  "get_app_state", "mark_welcomed", "mark_coding_agent_quickstart_completed", "set_response_effort",
-  "set_quick_bar_shortcut", "set_check_updates_automatically", "set_unfiltered_local", "set_door_port",
-  "clear_spend_receipts", "reset_spend_ledger", "set_door_model", "set_venice_all_tiers", "set_venice_pays",
-  "set_proof_freshness", "set_local_voice_auto_speak", "set_local_use_downloaded_voice", "set_chat_model",
-  "set_local_server", "set_local_context_settings", "set_auto_withdraw_before_expiry",
-  "clear_venice_uncertain_top_up", "clear_surplus_uncertain_payment", "update_surplus_settings",
-  "upsert_project_profile", "delete_project_profile", "set_active_project_profile", "accept_wallet_terms",
+  "get_app_state", "set_door_port", "clear_spend_receipts", "reset_spend_ledger", "set_chat_model",
+  "set_local_server", "upsert_project_profile", "delete_project_profile", "set_active_project_profile",
 ]);
 
 const PHASE3_STOPPED: T.Phase3RuntimeStatusDto = {
@@ -136,18 +131,45 @@ export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): T
     state = { ...state, spendPolicy: { ...state.spendPolicy, ...(args.patch as Partial<T.SpendPolicyDto>) } };
     return structuredClone(state) as TRes;
   }
-  if (cmd === "set_free_memory" && args?.freeMemory) { state = { ...state, freeMemory: args.freeMemory as T.FreeMemory }; return structuredClone(state) as TRes; }
-  if (cmd === "set_door_paused" && typeof args?.paused === "boolean") { state = { ...state, doorPaused: args.paused }; return structuredClone(state) as TRes; }
-  if (cmd === "set_default_route") {
-    state = { ...state, defaultRoute: (args?.route as T.DoorRoute) ?? state.defaultRoute, smartAutoFailover: typeof args?.smartAutoFailover === "boolean" ? args.smartAutoFailover : state.smartAutoFailover };
+  if (cmd === "update_settings" && args?.patch) {
+    const p = args.patch as T.AppSettingsPatch;
+    state = {
+      ...state,
+      ...(p.doorPaused !== undefined && { doorPaused: p.doorPaused }),
+      ...(p.localVoiceAutoSpeak !== undefined && { localVoiceAutoSpeak: p.localVoiceAutoSpeak }),
+      ...(p.localUseDownloadedVoice !== undefined && { localUseDownloadedVoice: p.localUseDownloadedVoice }),
+      ...(p.responseEffort !== undefined && { responseEffort: p.responseEffort }),
+      ...(p.freeMemory !== undefined && { freeMemory: p.freeMemory }),
+      ...(p.unfilteredLocal !== undefined && { unfilteredLocal: p.unfilteredLocal }),
+      ...(p.doorModel !== undefined && { doorModel: p.doorModel }),
+      ...(p.veniceAllTiers !== undefined && { veniceAllTiers: p.veniceAllTiers }),
+      ...(p.venicePays !== undefined && { venicePays: p.venicePays }),
+      ...(p.proofFreshness !== undefined && { proofFreshness: p.proofFreshness }),
+      ...(p.welcomed !== undefined && { welcomed: p.welcomed }),
+      ...(p.completedCodingAgentQuickstart !== undefined && { completedCodingAgentQuickstart: p.completedCodingAgentQuickstart }),
+      ...(p.quickBarShortcut !== undefined && { quickBarShortcut: p.quickBarShortcut }),
+      ...(p.checkUpdatesAutomatically !== undefined && { checkUpdatesAutomatically: p.checkUpdatesAutomatically }),
+      ...(p.autoWithdrawBeforeExpiry !== undefined && { autoWithdrawBeforeExpiry: p.autoWithdrawBeforeExpiry }),
+      ...(p.localUseMemory !== undefined && { localUseMemory: p.localUseMemory }),
+      ...(p.localSyncHermesMemory !== undefined && { localSyncHermesMemory: p.localSyncHermesMemory }),
+      ...(p.localShareMachineInfo !== undefined && { localShareMachineInfo: p.localShareMachineInfo }),
+      ...(p.localUseAiProfile !== undefined && { localUseAiProfile: p.localUseAiProfile }),
+      ...(p.acceptWalletTerms && { walletTermsAccepted: true, walletTermsAcceptedAt: new Date().toISOString() }),
+      ...(p.clearVeniceUncertainTopUp && { veniceUncertainTopUp: null }),
+      ...(p.clearSurplusUncertainPayment && { surplusUncertainPayment: null }),
+      ...(p.surplusPrivacyLevel !== undefined && { surplusPrivacyLevel: p.surplusPrivacyLevel }),
+      ...(p.surplusRequireZdr !== undefined && { surplusRequireZdr: p.surplusRequireZdr }),
+      ...(p.surplusTrustedOnly !== undefined && { surplusTrustedOnly: p.surplusTrustedOnly }),
+      ...(p.surplusRouteObjective !== undefined && { surplusRouteObjective: p.surplusRouteObjective }),
+      ...(p.surplusMinDiscountPct !== undefined && { surplusMinDiscountPct: p.surplusMinDiscountPct }),
+      ...(p.surplusProviderPin !== undefined && { surplusProviderPin: p.surplusProviderPin }),
+      ...(p.surplusMaxTurnMicroUSD !== undefined && { surplusMaxTurnMicroUSD: p.surplusMaxTurnMicroUSD }),
+      ...(p.surplusPreferPermit2Upto !== undefined && { surplusPreferPermit2Upto: p.surplusPreferPermit2Upto }),
+    };
     return structuredClone(state) as TRes;
   }
-  if (cmd === "set_response_effort" && args?.effort) { state = { ...state, responseEffort: args.effort as T.ResponseEffort }; return structuredClone(state) as TRes; }
-  if (cmd === "set_quick_bar_shortcut") { state = { ...state, quickBarShortcut: (args?.shortcut as string | null) ?? null }; return structuredClone(state) as TRes; }
-  if (cmd === "accept_wallet_terms") { state = { ...state, walletTermsAccepted: true, walletTermsAcceptedAt: new Date().toISOString() }; return structuredClone(state) as TRes; }
-  if (cmd === "update_surplus_settings" && args?.patch) {
-    const p = args.patch as T.SurplusSettingsPatchDto;
-    state = { ...state, surplusPrivacyLevel: p.privacyLevel ?? state.surplusPrivacyLevel, surplusRequireZdr: p.requireZdr ?? state.surplusRequireZdr, surplusTrustedOnly: p.trustedOnly ?? state.surplusTrustedOnly, surplusRouteObjective: p.routeObjective ?? state.surplusRouteObjective, surplusMinDiscountPct: p.minDiscountPct !== undefined ? p.minDiscountPct : state.surplusMinDiscountPct, surplusProviderPin: p.providerPin !== undefined ? p.providerPin : state.surplusProviderPin, surplusMaxTurnMicroUSD: p.maxTurnMicroUSD ?? state.surplusMaxTurnMicroUSD, surplusPreferPermit2Upto: p.preferPermit2Upto ?? state.surplusPreferPermit2Upto };
+  if (cmd === "set_default_route") {
+    state = { ...state, defaultRoute: (args?.route as T.DoorRoute) ?? state.defaultRoute, smartAutoFailover: typeof args?.smartAutoFailover === "boolean" ? args.smartAutoFailover : state.smartAutoFailover };
     return structuredClone(state) as TRes;
   }
   if (STATE_MUTATION_CMDS.has(cmd)) return structuredClone(state) as TRes;
