@@ -73,7 +73,7 @@ FORBIDDEN_EXTENSIONS = {
 }
 
 FORBIDDEN_DYLIB_RE = re.compile(
-    r"(libnode|libbun|cloak-wallet|privacy-pools|railgun|rapidsnark|lean_vm|leansphincs|lean-interop|lean_pcs|pcs_claim)",
+    r"(libnode|libbun|cloak-wallet|privacy-pools|railgun|rapidsnark|lean_vm|leansphincs|lean[-_]interop|lean[-_]pcs|pcs_claim)",
     re.IGNORECASE,
 )
 
