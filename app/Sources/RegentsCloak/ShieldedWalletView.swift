@@ -444,16 +444,25 @@ private struct ShieldedVaultHeroCard: View {
 
 private struct SyncRow: View {
     let wallet: ShieldedWallet
+    private var hasPausedCheckpoint: Bool {
+        guard wallet.syncedCheckpointBlock > 0 else { return false }
+        guard let snap = wallet.snapshot, !snap.privateTokens.isEmpty else { return true }
+        return wallet.syncedCheckpointBlock > snap.block
+    }
     var body: some View {
         HStack(spacing: 8) {
             TimelineView(.everyMinute) { _ in Text(status).monospacedDigit().foregroundStyle(.secondary) }
             Spacer()
             if wallet.syncs > 0 { ProgressView().controlSize(.small); Button("Cancel") { wallet.endSession() } }
-            Button("Sync") { wallet.sync() }.disabled(!wallet.online || wallet.syncs > 0)
+            Button(hasPausedCheckpoint ? "Resume" : "Sync") { wallet.sync() }.disabled(!wallet.online || wallet.syncs > 0)
         }
     }
     private var status: String {
         if wallet.syncs > 0 { return wallet.syncProgress.map { "Block \($0.block.formatted()) of \($0.target.formatted())" } ?? "Syncing…" }
+        if hasPausedCheckpoint {
+            let block = "Paused at block \(wallet.syncedCheckpointBlock.formatted())"
+            return wallet.savedAt.map { "\(block) · \($0.formatted(.relative(presentation: .named)))" } ?? block
+        }
         guard let snap = wallet.snapshot else { return "Not synced yet" }
         let block = "Block \(snap.block.formatted())"
         return wallet.savedAt.map { "\(block) · \($0.formatted(.relative(presentation: .named)))" } ?? block
