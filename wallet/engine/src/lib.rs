@@ -17,6 +17,7 @@ pub mod phase3_swap_ai;
 pub mod pq_frames;
 pub mod privacy_pools;
 pub mod privacy_pools_lifecycle;
+pub mod privacy_pools_live;
 pub mod privacy_pools_phase2;
 pub mod privacy_pools_tx;
 pub mod privacy_rail;

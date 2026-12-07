@@ -1,4 +1,3 @@
-#if CLOAK_SHIELDED_WALLET_DEV || DEBUG
 import CloakChat
 import Foundation
 import Testing
@@ -179,4 +178,3 @@ struct ShieldedWalletPrivacyPoolsTests {
         #expect(doubleSign.blockCode == "pp_p2_double_sign_blocked")
     }
 }
-#endif

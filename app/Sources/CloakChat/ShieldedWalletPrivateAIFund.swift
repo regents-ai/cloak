@@ -1,4 +1,3 @@
-#if CLOAK_SHIELDED_WALLET_DEV || DEBUG
 import CryptoKit
 import Foundation
 
@@ -504,4 +503,3 @@ public struct PrivacyAuditReport: ShieldedRPCModel, Hashable, Sendable {
         ].joined(separator: "\n")
     }
 }
-#endif

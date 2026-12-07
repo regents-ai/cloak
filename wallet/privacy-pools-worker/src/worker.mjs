@@ -72,7 +72,12 @@ const OPS = {
   prove_deposit_local_cache: (p) =>
     adapter.proveDepositFromLocalCache({ ...p, verifyOnChain: p.verifyOnChain ?? null, brokerHttp }),
   prove_and_encode_deposit: (p) =>
-    adapter.proveAndEncodeDeposit({ ...p, verifyOnChain: p.verifyOnChain ?? null, brokerHttp }),
+    adapter.proveAndEncodeDeposit({
+      ...p,
+      volatileKeys: volatileSessionKeys,
+      verifyOnChain: p.verifyOnChain ?? null,
+      brokerHttp,
+    }),
   prove_and_encode_ragequit: (p) =>
     adapter.proveAndEncodeRagequit({
       ...p,

@@ -1,4 +1,3 @@
-#if CLOAK_SHIELDED_WALLET_DEV || DEBUG
 import CryptoKit
 import Foundation
 
@@ -258,4 +257,3 @@ public enum ShieldedWalletPhase2Codec {
     public static func decoder() -> JSONDecoder { let d = JSONDecoder(); d.keyDecodingStrategy = .convertFromSnakeCase; return d }
     public static func encoder() -> JSONEncoder { let e = JSONEncoder(); e.outputFormatting = [.sortedKeys]; return e }
 }
-#endif

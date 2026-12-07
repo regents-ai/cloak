@@ -1,4 +1,3 @@
-#if CLOAK_SHIELDED_WALLET_DEV
 import CloakChat
 import SwiftUI
 
@@ -200,4 +199,3 @@ private struct EphemeralVaultRow: View {
         }.padding(.vertical, 10)
     }
 }
-#endif

@@ -79,6 +79,7 @@ pub enum Network {
     Ethereum,
     Arbitrum,
     Polygon,
+    Base,
     Sepolia,
     Test(TestChain),
 }
@@ -89,6 +90,7 @@ impl Network {
             (1, None) => Network::Ethereum,
             (42_161, None) => Network::Arbitrum,
             (137, None) => Network::Polygon,
+            (8_453, None) => Network::Base,
             (11_155_111, None) => Network::Sepolia,
             (31_337, Some(t))
                 if t.chain_id == 31_337
@@ -115,9 +117,14 @@ impl Network {
             Network::Ethereum => 1,
             Network::Arbitrum => 42_161,
             Network::Polygon => 137,
+            Network::Base => 8_453,
             Network::Sepolia => 11_155_111,
             Network::Test(_) => 31_337,
         }
+    }
+
+    pub fn has_railgun_pool(&self) -> bool {
+        !matches!(self, Network::Base)
     }
 
     pub fn is_test(&self) -> bool {
@@ -136,7 +143,11 @@ impl Network {
     }
 
     pub fn poi_posture(&self) -> &'static str {
-        if self.is_test() { "disabled-testchain" } else { "local-merkle-poi" }
+        match self {
+            Network::Test(_) => "disabled-testchain",
+            Network::Base => "privacy-pools-asp-only",
+            _ => "local-merkle-poi",
+        }
     }
 
     pub fn oracle_feeds(&self) -> OracleFeeds {
@@ -151,6 +162,20 @@ impl Network {
             Network::Ethereum => ChainConfig::mainnet(),
             Network::Arbitrum => chains::arbitrum_railgun_config(),
             Network::Polygon => chains::polygon_railgun_config(),
+            Network::Base => ChainConfig::new(
+                8_453,
+                Address::ZERO,
+                0,
+                Address::ZERO,
+                chains::BASE_WETH,
+                0,
+                0,
+                "",
+                "",
+                std::iter::empty::<&str>(),
+                None,
+                None,
+            ),
             Network::Sepolia => ChainConfig::sepolia(),
             Network::Test(t) => ChainConfig::new(
                 31_337,
@@ -174,6 +199,7 @@ impl Network {
             Network::Ethereum => chains::ETHEREUM_USDC,
             Network::Arbitrum => chains::ARBITRUM_USDC,
             Network::Polygon => chains::POLYGON_USDC,
+            Network::Base => chains::BASE_USDC,
             Network::Sepolia => chains::SEPOLIA_USDC,
             Network::Test(t) => t.usdc,
         }
@@ -218,21 +244,21 @@ pub struct FeeOutput {
 pub enum Checkpoint {
     Poi(PoiWalletCheckpoint),
     Core(RailgunCheckpoint),
+    NoRailgun { block: u64 },
 }
 
 #[expect(clippy::large_enum_variant, reason = "one per process, never in a collection")]
 pub enum Railgun {
     Poi(PoiWallet),
     Core(RailgunWallet),
+    None { synced_block: u64 },
 }
 
-macro_rules! both_wallets {
-    ($self:expr, |$w:ident| $body:expr) => {
-        match $self {
-            Railgun::Poi($w) => $body,
-            Railgun::Core($w) => $body,
-        }
-    };
+fn no_railgun_pool() -> Failure {
+    Failure::rejected(
+        "RAILGUN does not have a native pool on Base. Use the Privacy Pools tab on Base.",
+        "railgun no_base_pool",
+    )
 }
 
 macro_rules! tx_op {
@@ -240,6 +266,7 @@ macro_rules! tx_op {
         match $self {
             Railgun::Poi(w) => { let mut $tx = w.transactions(); $call.await.map_err(poi_failure) }
             Railgun::Core(w) => { let mut $tx = w.transactions(); $call.await.map_err(railgun_failure) }
+            Railgun::None { .. } => Err(no_railgun_pool()),
         }
     };
 }
@@ -258,11 +285,19 @@ impl Railgun {
         let unreadable = |_| Failure::state_unreadable("wallet state");
         let wrong_kind = || Failure::state_unreadable("checkpoint kind");
         match network {
+            Network::Base => {
+                let synced_block = match checkpoint {
+                    None => 0,
+                    Some(Checkpoint::NoRailgun { block }) => block,
+                    Some(_) => return Err(wrong_kind()),
+                };
+                Ok(Railgun::None { synced_block })
+            }
             Network::Test(_) => {
                 let state = match checkpoint {
                     None => RailgunCheckpoint::default(),
                     Some(Checkpoint::Core(s)) => s,
-                    Some(Checkpoint::Poi(_)) => return Err(wrong_kind()),
+                    Some(_) => return Err(wrong_kind()),
                 };
                 let syncer = RpcSyncer::new(config.clone(), provider.clone())
                     .with_batch_size(1_000)
@@ -281,7 +316,7 @@ impl Railgun {
                 let state = match checkpoint {
                     None => PoiWalletCheckpoint::default(),
                     Some(Checkpoint::Poi(s)) => s,
-                    Some(Checkpoint::Core(_)) => return Err(wrong_kind()),
+                    Some(_) => return Err(wrong_kind()),
                 };
                 let subsquid_url = subsquid_relay_url.map_or_else(|| config.subsquid_endpoint.clone(), str::to_owned);
                 let poi_url = poi_relay_url.map_or_else(|| config.poi_endpoint.clone(), str::to_owned);
@@ -310,17 +345,26 @@ impl Railgun {
         match self {
             Railgun::Poi(w) => Checkpoint::Poi(w.state()),
             Railgun::Core(w) => Checkpoint::Core(w.state()),
+            Railgun::None { synced_block } => Checkpoint::NoRailgun { block: *synced_block },
         }
     }
 
     pub fn synced_block(&self) -> u64 {
-        both_wallets!(self, |w| w.synced_block())
+        match self {
+            Railgun::Poi(w) => w.synced_block(),
+            Railgun::Core(w) => w.synced_block(),
+            Railgun::None { synced_block } => *synced_block,
+        }
     }
 
     pub async fn sync_history_to(&mut self, block: u64) -> Result<(), Failure> {
         match self {
             Railgun::Poi(w) => w.sync_history_to(block).await.map_err(poi_failure),
             Railgun::Core(w) => w.sync_to(block).await.map_err(railgun_failure),
+            Railgun::None { synced_block } => {
+                *synced_block = (*synced_block).max(block);
+                Ok(())
+            }
         }
     }
 
@@ -330,24 +374,40 @@ impl Railgun {
                 w.refresh_poi().await.map_err(poi_failure)?;
                 w.process_pending_poi().await.map_err(poi_failure)
             }
-            Railgun::Core(_) => Ok(()),
+            Railgun::Core(_) | Railgun::None { .. } => Ok(()),
         }
     }
 
     pub async fn balances(&mut self, address: RailgunAddress) -> Vec<BalanceEntry> {
-        both_wallets!(self, |w| w.balance(address).await)
+        match self {
+            Railgun::Poi(w) => w.balance(address).await,
+            Railgun::Core(w) => w.balance(address).await,
+            Railgun::None { .. } => Vec::new(),
+        }
     }
 
     pub async fn notes(&mut self, address: RailgunAddress) -> Vec<NoteEntry> {
-        both_wallets!(self, |w| w.notes(address).await)
+        match self {
+            Railgun::Poi(w) => w.notes(address).await,
+            Railgun::Core(w) => w.notes(address).await,
+            Railgun::None { .. } => Vec::new(),
+        }
     }
 
     pub fn spent_notes(&self, address: RailgunAddress) -> Vec<UtxoNote> {
-        both_wallets!(self, |w| w.account_state(address)).map(|s| s.spent).unwrap_or_default()
+        match self {
+            Railgun::Poi(w) => w.account_state(address).map(|s| s.spent).unwrap_or_default(),
+            Railgun::Core(w) => w.account_state(address).map(|s| s.spent).unwrap_or_default(),
+            Railgun::None { .. } => Vec::new(),
+        }
     }
 
-    pub fn shield(&self) -> ShieldBuilder {
-        both_wallets!(self, |w| w.shield())
+    pub fn shield(&self) -> Result<ShieldBuilder, Failure> {
+        match self {
+            Railgun::Poi(w) => Ok(w.shield()),
+            Railgun::Core(w) => Ok(w.shield()),
+            Railgun::None { .. } => Err(no_railgun_pool()),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

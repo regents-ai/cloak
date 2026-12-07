@@ -1,4 +1,3 @@
-#if CLOAK_SHIELDED_WALLET_DEV || DEBUG
 import CloakChat
 import Foundation
 import Testing
@@ -223,4 +222,3 @@ struct ShieldedWalletPqFramesTests {
         #expect(decoded.honestLabel == PqFramesDisclosure.honestSecurityLabel)
     }
 }
-#endif

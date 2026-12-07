@@ -1,4 +1,3 @@
-#if CLOAK_SHIELDED_WALLET_DEV
 import CloakChat
 import CloakControl
 import Darwin
@@ -25,7 +24,13 @@ final class ShieldedWalletEngine {
 
     private init(tunnel: ShieldedWalletTunnel?, loopbackPorts: [UInt16], artifactPort: UInt16?) throws {
         var policy = "(version 1)(allow default)(deny network*)(allow network-bind (local unix-socket))(allow network-inbound (local unix-socket))"
-        var env: [String: String] = [:]
+        var env: [String: String] = [
+            "HOME": FileManager.default.homeDirectoryForCurrentUser.path,
+            "CLOAK_APP_SUPPORT_DIR": Places.support.path,
+        ]
+        for key in ["CLOAK_NODE_BIN", "CLOAK_PRIVACY_POOLS_WORKER_DIR"] {
+            if let v = ProcessInfo.processInfo.environment[key], !v.isEmpty { env[key] = v }
+        }
         if let tunnel { policy += "(allow network-outbound (remote tcp \"localhost:\(tunnel.port)\"))"; env["HTTPS_PROXY"] = "http://127.0.0.1:\(tunnel.port)" }
         for port in loopbackPorts { policy += "(allow network-outbound (remote tcp \"localhost:\(port)\"))" }
         var bypass = loopbackPorts
@@ -121,6 +126,26 @@ final class ShieldedWalletEngine {
     func prepareTypedIntent(payload: Data) async throws -> ShieldedTypedIntentDryRun {
         try decodeRPC(await request("prepareTypedIntent", merging: payload), ShieldedTypedIntentDryRun.decodeRPC)
     }
+    func privacyPoolsState() async throws -> PrivacyPoolsLiveState {
+        try decodeRPC(await request("privacyPoolsState"), PrivacyPoolsLiveState.decodeRPC)
+    }
+    func privacyPoolsPrewarm(circuits: [String]? = nil, progress: @escaping (ShieldedArtifactProgress) -> Void) async throws -> PrivacyPoolsLiveState {
+        let f: [(key: String, value: Data)] = try circuits.map { [("circuits", try ShieldedWalletJSON.value($0))] } ?? []
+        return try decodeRPC(await request("privacyPoolsPrewarm", f, progress: Self.updates(progress)), PrivacyPoolsLiveState.decodeRPC)
+    }
+    func privacyPoolsSync() async throws -> PrivacyPoolsLiveState {
+        try decodeRPC(await request("privacyPoolsSync"), PrivacyPoolsLiveState.decodeRPC)
+    }
+    func privacyPoolsPrepare(_ req: PrivacyPoolsPrepareRequest) async throws -> PrivacyPoolsPreparedPlan {
+        try decodeRPC(await request("privacyPoolsPrepare", merging: try req.encodeRPC()), PrivacyPoolsPreparedPlan.decodeRPC)
+    }
+    func privacyPoolsExecute(_ req: PrivacyPoolsExecuteRequest, progress: @escaping (ShieldedWalletSendStep) -> Void = { _ in }) async throws -> PrivacyPoolsExecutedReply {
+        try decodeRPC(await request("privacyPoolsExecute", merging: try req.encodeRPC(), progress: Self.stepUpdates(progress)), PrivacyPoolsExecutedReply.decodeRPC)
+    }
+    func privacyPoolsReconcile(opId: String? = nil) async throws -> PrivacyPoolsLiveState {
+        let f: [(key: String, value: Data)] = try opId.map { [("opId", try ShieldedWalletJSON.value($0))] } ?? []
+        return try decodeRPC(await request("privacyPoolsReconcile", f), PrivacyPoolsLiveState.decodeRPC)
+    }
 
     private func request(_ op: String, _ fields: [(key: String, value: Data)] = [], progress: @escaping (Data) throws -> Void = { _ in }) async throws -> Data {
         guard isRunning else { throw stoppedWith }
@@ -186,4 +211,3 @@ final class ShieldedWalletEngine {
         return nameRes == 0 ? UInt16(bigEndian: bound.sin_port) : nil
     }
 }
-#endif

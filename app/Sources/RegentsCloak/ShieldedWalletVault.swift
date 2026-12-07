@@ -1,4 +1,3 @@
-#if CLOAK_SHIELDED_WALLET_DEV
 import CloakChat
 import CloakControl
 import CryptoKit
@@ -134,4 +133,3 @@ enum ShieldedWalletVault {
         try? FileManager.default.removeItem(at: custodyMetadataURL)
     }
 }
-#endif

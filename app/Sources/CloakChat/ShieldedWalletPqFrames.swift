@@ -1,4 +1,3 @@
-#if CLOAK_SHIELDED_WALLET_DEV || DEBUG
 import Foundation
 
 public enum PqFramesProfile: String, Codable, Equatable, Sendable {
@@ -138,4 +137,3 @@ public enum PqFramesClientPolicy {
         return ok.isEmpty ? .allFailed(revertedIndices: rev, skippedIndices: skip) : .partialRevert(succeededIndices: ok, revertedIndices: rev, skippedIndices: skip)
     }
 }
-#endif

@@ -1,4 +1,3 @@
-#if CLOAK_SHIELDED_WALLET_DEV || DEBUG
 import Foundation
 
 public enum PrivacyPoolsChainID: UInt64, Codable, CaseIterable, Sendable {
@@ -14,11 +13,30 @@ public enum PrivacyPoolsCeremonyTier: String, Codable, Equatable, Sendable {
 public enum PrivacyPoolsNoteStatus: String, Codable, Equatable, Sendable {
     case aspScreeningPending = "asp_screening_pending", aspApprovedSpendable = "asp_approved_spendable"
     case inFlight = "in_flight", spent = "spent", ragequitExited = "ragequit_exited"
+
+    public var label: String {
+        switch self {
+        case .aspScreeningPending: "ASP Pending"
+        case .aspApprovedSpendable: "Spendable"
+        case .inFlight: "In flight"
+        case .spent: "Spent"
+        case .ragequitExited: "Ragequit"
+        }
+    }
 }
 
 public enum PrivacyPoolsOperationKind: String, Codable, Equatable, Sendable {
     case deposit = "deposit", privateTransfer = "private_transfer"
     case relayedWithdraw = "relayed_withdraw", ragequitPublicExit = "ragequit_public_exit"
+
+    public var title: String {
+        switch self {
+        case .deposit: "Deposit"
+        case .privateTransfer: "Private transfer"
+        case .relayedWithdraw: "Relayed withdraw"
+        case .ragequitPublicExit: "Ragequit (public exit)"
+        }
+    }
 }
 
 public enum PrivacyPoolsDisclosure {
@@ -30,6 +48,153 @@ public enum PrivacyPoolsDisclosure {
     public static let basePpUsdcDepositSelector = "0xc63148e8"
     public static let basePpUsdcRouterAddress = "0xaaE55aFcF94c1604C5713CD19510c5140e8Afa0e"
     public static let basePpUsdcShareAddress = "0x4a5B11c3898367664D94B43bE1DcEA163BB1D094"
+}
+
+public enum PrivacyPoolsAssetRoute: Codable, Equatable, Sendable, Identifiable {
+    case directPoolAsset(symbol: String, poolAssetAddress: String, decimals: UInt8, vettingFeeBps: UInt32, minAmountRaw: String)
+    case yieldShareWrapped(externalSymbol: String, externalTokenAddress: String, externalDecimals: UInt8, shareSymbol: String, shareTokenAddress: String, shareDecimals: UInt8, ppRouterAddress: String, zapAddress: String, nativeMode: Bool, minShareAmountRaw: String)
+
+    public var id: String {
+        switch self {
+        case .directPoolAsset(let s, let a, _, _, _): "direct:\(s):\(a)"
+        case .yieldShareWrapped(let e, _, _, let sh, let a, _, _, _, _, _): "yield:\(e):\(sh):\(a)"
+        }
+    }
+    public var displaySymbol: String {
+        switch self {
+        case .directPoolAsset(let s, _, _, _, _): s
+        case .yieldShareWrapped(let e, _, _, _, _, _, _, _, _, _): e
+        }
+    }
+    public var routeTitle: String {
+        switch self {
+        case .directPoolAsset(let s, _, _, _, _): "\(s) (Direct)"
+        case .yieldShareWrapped(let e, _, _, let sh, _, _, _, _, _, _): "\(e) → \(sh)"
+        }
+    }
+    public var isYieldWrapped: Bool {
+        if case .yieldShareWrapped = self { return true }; return false
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, symbol, poolAssetAddress, decimals, vettingFeeBps, minAmountRaw
+        case externalSymbol, externalTokenAddress, externalDecimals, shareSymbol, shareTokenAddress, shareDecimals, ppRouterAddress, zapAddress, nativeMode, minShareAmountRaw
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        switch try c.decode(String.self, forKey: .kind) {
+        case "directPoolAsset":
+            self = .directPoolAsset(
+                symbol: try c.decode(String.self, forKey: .symbol),
+                poolAssetAddress: try c.decode(String.self, forKey: .poolAssetAddress),
+                decimals: try c.decode(UInt8.self, forKey: .decimals),
+                vettingFeeBps: try c.decode(UInt32.self, forKey: .vettingFeeBps),
+                minAmountRaw: try c.decode(String.self, forKey: .minAmountRaw))
+        case "yieldShareWrapped":
+            self = .yieldShareWrapped(
+                externalSymbol: try c.decode(String.self, forKey: .externalSymbol),
+                externalTokenAddress: try c.decode(String.self, forKey: .externalTokenAddress),
+                externalDecimals: try c.decode(UInt8.self, forKey: .externalDecimals),
+                shareSymbol: try c.decode(String.self, forKey: .shareSymbol),
+                shareTokenAddress: try c.decode(String.self, forKey: .shareTokenAddress),
+                shareDecimals: try c.decode(UInt8.self, forKey: .shareDecimals),
+                ppRouterAddress: try c.decode(String.self, forKey: .ppRouterAddress),
+                zapAddress: try c.decode(String.self, forKey: .zapAddress),
+                nativeMode: try c.decode(Bool.self, forKey: .nativeMode),
+                minShareAmountRaw: try c.decode(String.self, forKey: .minShareAmountRaw))
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Unknown route kind \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .directPoolAsset(let s, let a, let d, let f, let m):
+            try c.encode("directPoolAsset", forKey: .kind); try c.encode(s, forKey: .symbol); try c.encode(a, forKey: .poolAssetAddress)
+            try c.encode(d, forKey: .decimals); try c.encode(f, forKey: .vettingFeeBps); try c.encode(m, forKey: .minAmountRaw)
+        case .yieldShareWrapped(let e, let ea, let ed, let sh, let sa, let sd, let r, let z, let nm, let m):
+            try c.encode("yieldShareWrapped", forKey: .kind); try c.encode(e, forKey: .externalSymbol); try c.encode(ea, forKey: .externalTokenAddress)
+            try c.encode(ed, forKey: .externalDecimals); try c.encode(sh, forKey: .shareSymbol); try c.encode(sa, forKey: .shareTokenAddress)
+            try c.encode(sd, forKey: .shareDecimals); try c.encode(r, forKey: .ppRouterAddress); try c.encode(z, forKey: .zapAddress)
+            try c.encode(nm, forKey: .nativeMode); try c.encode(m, forKey: .minShareAmountRaw)
+        }
+    }
+}
+
+public struct PrivacyPoolsNoteView: Codable, Equatable, Sendable, Identifiable {
+    public let commitmentPrefix, commitment, label, assetSymbol, amountDecimal: String
+    public let status: PrivacyPoolsNoteStatus
+    public let spendable, ragequitEligible: Bool
+    public let depositTxHash: String?
+    public let createdAtUnix: Int64
+    public var id: String { commitment }
+}
+
+public struct PrivacyPoolsRecoveryRowView: Codable, Equatable, Sendable, Identifiable {
+    public let opId: String
+    public let kind: PrivacyPoolsOperationKind
+    public let status: String
+    public let txHash: String?
+    public let createdAtUnix: Int64
+    public var id: String { opId }
+}
+
+public struct PrivacyPoolsLiveState: ShieldedRPCModel, Equatable, Sendable {
+    public let supportedOnChain: Bool
+    public let chainId: UInt64
+    public let chainName: String
+    public let workerAvailable: Bool
+    public let workerHint: String
+    public let artifactsReady: Bool
+    public let cachedCircuits, missingCircuits: [String]
+    public let syncedBlock: UInt64
+    public let lastVerifiedAspRoot: String
+    public let verifierCodehashVerified, relayerProcessorVerified, perTxTorIsolated: Bool
+    public let routes: [PrivacyPoolsAssetRoute]
+    public let notes: [PrivacyPoolsNoteView]
+    public let inFlightOps: [PrivacyPoolsRecoveryRowView]
+    public let spendableByAsset, pendingByAsset: [String: String]
+}
+
+public struct PrivacyPoolsPrepareRequest: ShieldedRPCModel, Equatable, Sendable {
+    public let kind: PrivacyPoolsOperationKind
+    public let assetSymbol, amountDecimal: String
+    public let recipient, noteCommitment: String?
+    public let preferYieldRoute: Bool
+
+    public init(kind: PrivacyPoolsOperationKind, assetSymbol: String, amountDecimal: String, recipient: String? = nil, noteCommitment: String? = nil, preferYieldRoute: Bool = false) {
+        self.kind = kind; self.assetSymbol = assetSymbol; self.amountDecimal = amountDecimal
+        self.recipient = recipient; self.noteCommitment = noteCommitment; self.preferYieldRoute = preferYieldRoute
+    }
+}
+
+public struct PrivacyPoolsPreparedPlan: ShieldedRPCModel, Equatable, Sendable {
+    public let opId: String
+    public let chainId: UInt64
+    public let kind: PrivacyPoolsOperationKind
+    public let assetSymbol, routeLabel, amountDecimal: String
+    public let recipient: String?
+    public let processorAddress, feeDecimal, feeSymbol: String
+    public let expiresAtUnix: Int64
+    public let planSha256, privacyImpactSummary, torCircuitScope: String
+    public let requiresRagequitAck: Bool
+}
+
+public struct PrivacyPoolsExecuteRequest: ShieldedRPCModel, Equatable, Sendable {
+    public let opId, planSha256: String
+    public let ownerAuthenticated, explicitRagequitAck: Bool
+
+    public init(opId: String, planSha256: String, ownerAuthenticated: Bool, explicitRagequitAck: Bool = false) {
+        self.opId = opId; self.planSha256 = planSha256
+        self.ownerAuthenticated = ownerAuthenticated; self.explicitRagequitAck = explicitRagequitAck
+    }
+}
+
+public struct PrivacyPoolsExecutedReply: ShieldedRPCModel, Equatable, Sendable {
+    public let opId, txHash, status, torCircuitScope: String
+    public let state: PrivacyPoolsLiveState
 }
 
 public struct PrivacyPoolsRoutesReply: Codable, Equatable, Sendable {
@@ -109,4 +274,3 @@ public enum PrivacyPoolsPhase2Policy {
         return .init(isAllowed: true, blockCode: nil, requiredDisclosure: plan.honestScopeNote)
     }
 }
-#endif

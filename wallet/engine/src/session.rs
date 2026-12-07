@@ -16,6 +16,7 @@ use alloy::{
 };
 use kohaku_railgun::{
     caip::AssetId,
+    crypto::keys::ByteKey,
     poi::types::PoiStatus,
     transact::{Spend, proved_transaction::ProvedOperation},
 };
@@ -87,6 +88,11 @@ pub struct Session {
 impl Session {
     /// Parses one JSON request line and runs it.
     pub async fn handle(&mut self, line: &str, report: &Report) -> Result<Reply, Failure> {
+        if let Some(w) = self.wallet.as_mut()
+            && let Some(pp) = w.pp_live.as_mut()
+        {
+            pp.evict_worker_if_idle();
+        }
         let Header { op } = parse(line)?;
         match op {
             Op::Phrase => phrase(),
@@ -158,6 +164,42 @@ impl Session {
                 let req: crate::privacy_pools_phase2::Phase2HandoffPlanRequest = parse(line)?;
                 crate::privacy_pools_phase2::build_phase2_handoff_plan(&req)
                     .map(|p| Reply::PrivacyPoolsPhase2Plan(Box::new(p)))
+            }
+            Op::PrivacyPoolsState => Ok(Reply::PrivacyPoolsLiveState(Box::new(
+                self.wallet()?.privacy_pools_state(),
+            ))),
+            Op::PrivacyPoolsPrewarm => {
+                let req: crate::privacy_pools_live::PrivacyPoolsPrewarmRequest = parse(line)?;
+                self.wallet()?
+                    .privacy_pools_prewarm(req.circuits.as_deref(), report)
+                    .await
+                    .map(|s| Reply::PrivacyPoolsLiveState(Box::new(s)))
+            }
+            Op::PrivacyPoolsSync => self
+                .wallet()?
+                .privacy_pools_sync()
+                .await
+                .map(|s| Reply::PrivacyPoolsLiveState(Box::new(s))),
+            Op::PrivacyPoolsPrepare => {
+                let req: crate::privacy_pools_live::PrivacyPoolsPrepareRequest = parse(line)?;
+                self.wallet()?
+                    .privacy_pools_prepare(&req)
+                    .await
+                    .map(|p| Reply::PrivacyPoolsPreparedPlan(Box::new(p)))
+            }
+            Op::PrivacyPoolsExecute => {
+                let req: crate::privacy_pools_live::PrivacyPoolsExecuteRequest = parse(line)?;
+                self.wallet()?
+                    .privacy_pools_execute(&req, report)
+                    .await
+                    .map(|r| Reply::PrivacyPoolsExecuted(Box::new(r)))
+            }
+            Op::PrivacyPoolsReconcile => {
+                let req: crate::privacy_pools_live::PrivacyPoolsReconcileRequest = parse(line)?;
+                self.wallet()?
+                    .privacy_pools_reconcile(req.op_id.as_deref())
+                    .await
+                    .map(|s| Reply::PrivacyPoolsLiveState(Box::new(s)))
             }
             Op::PqFramesCapabilities => {
                 let req: crate::frames_account::PqFramesCapabilitiesRequest = parse(line)?;
@@ -364,6 +406,7 @@ struct Wallet {
     pending_swap_quotes: BTreeMap<String, PrivateSwapQuote>,
     pending_across_quotes: BTreeMap<String, AcrossQuoteMeta>,
     pending_ai_fund_quotes: BTreeMap<String, PrivateAIFundingQuote>,
+    pp_live: Option<crate::privacy_pools_live::PrivacyPoolsLiveSession>,
 }
 
 /// Across v3 quote parameters captured at quote time for exact `SpokePool.depositV3` encoding.
@@ -427,7 +470,7 @@ impl Wallet {
         let artifacts = ArtifactStore::new(&state_directory, require_prewarmed_artifacts)?;
         let sync_cache = crate::sync_cache::SyncCacheV2Store::new(&state_directory)?;
         let artifact_status = artifacts.status();
-        let (subsquid_ep, poi_ep) = if network.is_test() {
+        let (subsquid_ep, poi_ep) = if network.is_test() || !network.has_railgun_pool() {
             (None, None)
         } else {
             let cfg = network.config();
@@ -462,6 +505,14 @@ impl Wallet {
             rpc_quorum_count: rpc.endpoint_count(),
             pending_recovery_keys: meta.recovery_rows.keys().cloned().collect(),
         };
+        let mut pp_secret = [0u8; 32];
+        pp_secret.copy_from_slice(&keys.viewing.as_bytes()[..32]);
+        let pp_live = crate::privacy_pools_live::PrivacyPoolsLiveSession::open_if_supported(
+            network.chain_id(),
+            rpc_urls[0].to_string(),
+            &state_directory,
+            &pp_secret,
+        )?;
         let wallet = Self {
             network,
             rpc,
@@ -477,6 +528,7 @@ impl Wallet {
             pending_swap_quotes: BTreeMap::new(),
             pending_across_quotes: BTreeMap::new(),
             pending_ai_fund_quotes: BTreeMap::new(),
+            pp_live,
         };
         Ok((wallet, opened))
     }
@@ -495,6 +547,12 @@ impl Wallet {
     }
 
     async fn quote(&mut self, action: &Action, options: &BroadcastOptions) -> Result<Quote, Failure> {
+        if !self.network.has_railgun_pool() {
+            return Err(Failure::rejected(
+                "RAILGUN does not have a native pool on Base. Use the Privacy Pools tab on Base.",
+                "railgun no_base_pool",
+            ));
+        }
         let owner = self.sender()?.address();
         let chosen = Move::parse(action, self.network.chain_id())?;
         self.rpc.check_chain(self.network.chain_id()).await?;
@@ -590,6 +648,12 @@ impl Wallet {
     /// binding, live pool fee re-check, Chainlink oracle sanity (for broadcasters), and
     /// shared-nullifier mutual exclusion on alternate-broadcaster retries.
     async fn send(&mut self, quote: &Quote, report: &Report) -> Result<Sent, Failure> {
+        if !self.network.has_railgun_pool() {
+            return Err(Failure::rejected(
+                "RAILGUN does not have a native pool on Base. Use the Privacy Pools tab on Base.",
+                "railgun no_base_pool",
+            ));
+        }
         let signer = self.sender()?;
         let owner = signer.address();
         let chosen = Move::parse(&quote.action, self.network.chain_id())?;
@@ -1339,6 +1403,9 @@ impl Wallet {
 
     async fn pool_stats(&mut self) -> Result<PoolStatsSnapshot, Failure> {
         let now = unix_now() as i64;
+        if !self.network.has_railgun_pool() {
+            return Ok(phase2_views::build_pool_stats(self.network.chain_id(), now, &self.meta.activity_history));
+        }
         if let Ok(head_block) = self.rpc.block_number().await {
             let cfg = self.network.config();
             let scanned = phase2_views::scan_onchain_pool_stats(
@@ -2881,7 +2948,7 @@ impl Wallet {
     ) -> Result<Vec<TransactionRequest>, Failure> {
         let recipient = self.keys.railgun.address();
         let (mut txs, shield) = match token {
-            None => (Vec::new(), self.railgun.shield().shield_native(recipient, amount)),
+            None => (Vec::new(), self.railgun.shield()?.shield_native(recipient, amount)),
             Some(token) => {
                 let pool = self.network.config().railgun_smart_wallet;
                 let allowance = chain::read_required(
@@ -2892,7 +2959,7 @@ impl Wallet {
                 )
                 .await?;
                 let approval = (allowance < U256::from(amount)).then(|| chain::approve(token, pool, amount));
-                let shield = self.railgun.shield().shield(recipient, AssetId::Erc20(token), amount);
+                let shield = self.railgun.shield()?.shield(recipient, AssetId::Erc20(token), amount);
                 (approval.into_iter().collect(), shield)
             }
         };
@@ -2924,6 +2991,76 @@ impl Wallet {
         let pending = chain::broadcast(self.rpc.primary(), signer, self.network.chain_id(), transactions).await?;
         report(Progress::Step { step: Step::Confirming });
         chain::confirm(pending).await
+    }
+
+    fn privacy_pools_state(&self) -> crate::privacy_pools_live::PrivacyPoolsLiveState {
+        match &self.pp_live {
+            Some(pp) => pp.live_state(),
+            None => crate::privacy_pools_live::unsupported_chain_state(
+                self.network.chain_id(),
+                match self.network.chain_id() {
+                    42_161 => "arbitrum",
+                    137 => "polygon",
+                    31_337 => "testchain",
+                    _ => "unsupported",
+                },
+            ),
+        }
+    }
+
+    async fn privacy_pools_prewarm(
+        &mut self,
+        circuits: Option<&[String]>,
+        report: &Report,
+    ) -> Result<crate::privacy_pools_live::PrivacyPoolsLiveState, Failure> {
+        let pp = self.pp_live.as_mut().ok_or_else(|| {
+            Failure::rejected("Switch to Base, Ethereum, or Sepolia for Privacy Pools v2.", "pp unsupported_chain")
+        })?;
+        pp.prewarm(circuits, report).await
+    }
+
+    async fn privacy_pools_sync(&mut self) -> Result<crate::privacy_pools_live::PrivacyPoolsLiveState, Failure> {
+        let signer = self.sender()?;
+        let pp = self.pp_live.as_mut().ok_or_else(|| {
+            Failure::rejected("Switch to Base, Ethereum, or Sepolia for Privacy Pools v2.", "pp unsupported_chain")
+        })?;
+        pp.sync(&signer).await
+    }
+
+    async fn privacy_pools_prepare(
+        &mut self,
+        req: &crate::privacy_pools_live::PrivacyPoolsPrepareRequest,
+    ) -> Result<crate::privacy_pools_live::PrivacyPoolsPreparedPlan, Failure> {
+        let signer = self.sender()?;
+        let rpc = self.rpc.clone();
+        let pp = self.pp_live.as_mut().ok_or_else(|| {
+            Failure::rejected("Switch to Base, Ethereum, or Sepolia for Privacy Pools v2.", "pp unsupported_chain")
+        })?;
+        pp.prepare(req, &signer, &rpc).await
+    }
+
+    async fn privacy_pools_execute(
+        &mut self,
+        req: &crate::privacy_pools_live::PrivacyPoolsExecuteRequest,
+        report: &Report,
+    ) -> Result<crate::privacy_pools_live::PrivacyPoolsExecutedReply, Failure> {
+        let signer = self.sender()?;
+        let rpc = self.rpc.clone();
+        let pp = self.pp_live.as_mut().ok_or_else(|| {
+            Failure::rejected("Switch to Base, Ethereum, or Sepolia for Privacy Pools v2.", "pp unsupported_chain")
+        })?;
+        pp.execute(req, &signer, &rpc, report).await
+    }
+
+    async fn privacy_pools_reconcile(
+        &mut self,
+        op_id: Option<&str>,
+    ) -> Result<crate::privacy_pools_live::PrivacyPoolsLiveState, Failure> {
+        let signer = self.sender()?;
+        let pp = self.pp_live.as_mut().ok_or_else(|| {
+            Failure::rejected("Switch to Base, Ethereum, or Sepolia for Privacy Pools v2.", "pp unsupported_chain")
+        })?;
+        pp.reconcile(op_id, &signer).await
     }
 }
 

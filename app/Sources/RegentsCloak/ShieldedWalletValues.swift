@@ -1,4 +1,3 @@
-#if CLOAK_SHIELDED_WALLET_DEV
 import CloakChat
 import Foundation
 
@@ -154,4 +153,3 @@ enum ShieldedWalletJSON {
         return (key, Data(bytes[(i + 1)..<close]))
     }
 }
-#endif

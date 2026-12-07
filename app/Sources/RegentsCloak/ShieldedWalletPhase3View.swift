@@ -1,4 +1,3 @@
-#if CLOAK_SHIELDED_WALLET_DEV
 import CloakChat
 import LocalAuthentication
 import OSLog
@@ -418,4 +417,3 @@ struct ShieldedIsolatedTorBadge: View {
             .tip("Dedicated Tor circuit: \(circuitId)").accessibilityElement(children: .ignore).accessibilityLabel("Isolated Tor circuit \(shortCircuit)")
     }
 }
-#endif

@@ -1,4 +1,3 @@
-#if CLOAK_SHIELDED_WALLET_DEV
 import CloakChat
 import SwiftUI
 
@@ -282,4 +281,3 @@ private extension ShieldedWalletAction.Kind {
 private extension ShieldedWalletSendStep {
     var words: String { switch self { case .proving: "Proving…"; case .sending: "Sending…"; case .confirming: "Confirming…" } }
 }
-#endif
