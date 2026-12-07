@@ -1,27 +1,24 @@
 import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from "react";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import {
-  AudioWaveform, BookOpen, Brain, CheckCircle2, ChevronDown, CircleStop, Cloud, CodeXml, Cpu,
-  Download, Eraser, Eye, Gauge, GitBranch, Hammer, Hash, Info, LoaderCircle, Lock, Mic,
-  Paperclip, PencilLine, Play, Send, ShieldAlert, ShieldCheck, Sparkles, Square, Trash2,
-  TriangleAlert, Undo2, Volume2, Waypoints, X, Zap,
+  AudioWaveform, BookOpen, Brain, CheckCircle2, ChevronDown, CircleStop, Cloud, CodeXml, Cpu, Download,
+  Eraser, Eye, Gauge, GitBranch, Hammer, Hash, Info, LoaderCircle, Lock, Mic, Paperclip, PencilLine, Play,
+  Send, ShieldAlert, ShieldCheck, Sparkles, Square, Trash2, TriangleAlert, Undo2, Volume2, Waypoints, X, Zap,
 } from "lucide-react";
 import {
-  DOOR_ROUTE_META, RESPONSE_EFFORT_META, SECURITY_PROFILE_META, enforcesPromptRewriting,
-  firstStop, formatMicroUsd, modelFixTitle, routeAllowedInProfile, routeRewords,
-  type AgentStep, type AppStateSnapshot, type ChatAttachment, type ChatHistoryMessage,
-  type ChatTurnFailure, type ChatTurnRequest, type ChatTurnResponse, type ChatTurnReview,
-  type DiscoveredLocalServerDto, type DoorRoute, type FirewallRulePatch, type GgufModelStatusDto,
-  type ManagedLlamaStatusDto, type ModelStop, type Phase3RuntimeStatusDto,
+  DOOR_ROUTE_META, RESPONSE_EFFORT_META, SECURITY_PROFILE_META, enforcesPromptRewriting, firstStop, formatMicroUsd,
+  modelFixTitle, routeAllowedInProfile, routeRewords, type AgentStep, type AppSettingsPatch, type AppStateSnapshot,
+  type ChatAttachment, type ChatHistoryMessage, type ChatTurnFailure, type ChatTurnRequest, type ChatTurnResponse,
+  type ChatTurnReview, type DiscoveredLocalServerDto, type DoorRoute, type FirewallRulePatch, type GgufModelStatusDto,
+  type ManagedLlamaStatusDto, type ModelStop, type NearTracesSnapshotDto, type Phase3RuntimeStatusDto,
   type ProviderCredentialsStatusDto, type RagFolderDto, type ResponseEffort, type RewordOutcomeDto,
-  type RewordingModelDto, type ScrubPreviewResult, type SmartPrivatePreset,
-  type SmartPrivateSuggestionDto, type Stop, type StopPart, type TokenCounts, type TurnWording, type VenicePays,
+  type RewordingModelDto, type ScrubPreviewResult, type SmartPrivatePreset, type SmartPrivateSuggestionDto,
+  type Stop, type StopPart, type TokenCounts, type TurnWording, type VenicePays,
 } from "../types/cloak";
 import { cloakIpc, isRecording, isTauriRuntime, pickAttachmentFiles, plural } from "../lib/ipc";
-import {
-  deviceNoun, sampleLocalPath, sealedVmIsolationDetail, sealedVmName,
-  sealedVmPaymentDiskLabel, secretBackingName, type CloakPlatform,
-} from "../lib/platform";
+import { errText } from "../lib/format";
+import { useTauriEvent } from "../lib/hooks";
+import { deviceNoun, sampleLocalPath, sealedVmIsolationDetail, sealedVmName, sealedVmPaymentDiskLabel, secretBackingName, type CloakPlatform } from "../lib/platform";
 import { readAloud, stopReading, toggleReading, useReading } from "../lib/readAloud";
 import { useDictation } from "../lib/voiceCapture";
 import { extractNearTraceTurns } from "../components/NearTracesModal";
@@ -33,10 +30,7 @@ import {
   parseVeniceModels, parseZkapiModels, surplusRows, veniceDefault, veniceRows, zkapiDefault, zkapiRows,
   type BoundlessModel, type CloudRoute, type ModelRow, type NearModel, type SurplusModel, type VeniceModel, type ZkapiModel,
 } from "../lib/models";
-import {
-  chatTitle, heldAttachment, holdAttachment, isEmptyChat,
-  type ChatFailure, type ChatHistory, type ChatLink, type ChatMessage, type ChatResend, type RewordStop, type UnsentTurn,
-} from "../lib/chatHistory";
+import { chatTitle, heldAttachment, holdAttachment, isEmptyChat, type ChatFailure, type ChatHistory, type ChatMessage, type ChatResend, type RewordStop, type UnsentTurn } from "../lib/chatHistory";
 import { AttachmentChip, photoForLocalModel } from "../components/ChatAttachments";
 import { AnswerText } from "../components/AnswerText";
 import { CloakTileLogo } from "../components/BrandMark";
@@ -45,8 +39,8 @@ import {
   ContinueDialog, Elapsed, PendingTurnRow, ReviewDialog, SentButton, SentDialog,
   SignatureLine, SurplusReceiptLine, signatureBorder, type ContinueOption, type ContinueSource,
 } from "../components/ChatTurnDetails";
-import { Modal, StatusPill } from "../components/Controls";
-import { AlertBanner, ConfirmActionBar, SubtlePanel } from "../components/primitives";
+import { ConfirmModal, Modal, StatusPill } from "../components/Controls";
+import { AlertBanner, SubtlePanel } from "../components/primitives";
 import { TaskCard, taskEndTitle } from "../components/TaskCard";
 import { MessageText, Pane, WordingPanes } from "../components/WordingPanes";
 
@@ -57,53 +51,20 @@ interface ChatViewProps {
   onRefreshState: () => Promise<void>; onStateUpdated: (next: AppStateSnapshot) => void;
   onRefreshLocalServers: () => Promise<DiscoveredLocalServerDto[]>;
   onUpdateRule: (patch: FirewallRulePatch) => Promise<void>;
-  onSetResponseEffort: (effort: ResponseEffort) => Promise<void>;
+  onUpdateSettings: (patch: AppSettingsPatch, msg?: string) => Promise<void>;
   onOpenGeneral: () => void; onOpenConnectedApps: () => void; onOpenLiveTraffic: () => void;
   onOpenLocalModels: () => void; onOpenPrivateCloud: () => void;
   onStartAgain: (part: StopPart) => Promise<void>; onStartCloak: (stop: AbortSignal) => Promise<void>;
   onAnnounce: (msg: string) => void; openRequest: ChatOpenRequest | null; onOpenRequestHandled: () => void;
 }
-
 export type ChatOpenRequest = { kind: "new"; route: DoorRoute | null } | { kind: "compose"; text: string };
 
 const WINDOW_STEP = 40;
 const CLOUD_DROP_NOTICE = "Attachments stay on this PC. Drop files in a Local AI chat, or paste a reviewed text excerpt here.";
 const ROUTE_OFF = "Off under Allowed connections in General.";
-const ATTACHMENTS_ONLY_PROMPT = "Summarize the attached local files.";
-const IMAGES_ONLY_PROMPT = "Describe what you see in the attached image.";
-const RECORDINGS_ONLY_PROMPT = "Summarize the attached transcript and list key takeaways.";
 const STARTS_FRESH = "The agent won't remember the earlier tasks here.";
 const EFFORT_ICONS: Record<ResponseEffort, typeof Zap> = { low: Zap, medium: Gauge, high: Brain };
 const VISION_NAME_HINTS = ["vision", "-vl", "vl:", "llava", "gemma-3", "gemma3", "qwen3.5", "qwen3.8", "inkling"];
-
-const waitingWords = (part: StopPart, { title, remedy, startAgain }: Stop) =>
-  startAgain && part === "vm" ? `${title} Start Cloak again to send.` : `${title} ${remedy}`;
-const modelStopWords = ({ title, fix }: ModelStop) =>
-  fix === "repair" ? `${title} Repair it to ask.` : `${title} Download it to ask.`;
-
-function localModelSupportsVision(modelName: string, builtIns: GgufModelStatusDto[], managed: ManagedLlamaStatusDto | null): boolean {
-  const builtIn = builtIns.find((m) => m.name === modelName || m.id === modelName);
-  if (builtIn) return builtIn.hasVisionMmproj;
-  if (managed?.running && managed.modelName === modelName) return managed.hasVisionMmproj;
-  const lower = modelName.toLowerCase();
-  return VISION_NAME_HINTS.some((h) => lower.includes(h));
-}
-
-interface ModelLists { near: NearModel[] | null; venice: VeniceModel[] | null; surplus: SurplusModel[] | null; tempo: BoundlessModel[] | null; zkapi: ZkapiModel[] | null; }
-const MODEL_PARSERS: { [R in CloudRoute]: (raw: unknown) => NonNullable<ModelLists[R]> } = {
-  near: parseNearModels, venice: parseVeniceModels, surplus: parseSurplusModels, tempo: parseBoundlessModels, zkapi: parseZkapiModels,
-};
-
-const starterPromptsFor = (platform: CloakPlatform) => [
-  { label: "Ask local notes", prompt: `Summarize how ${secretBackingName(platform)} and .cloakvault backups protect keys in my local notes.` },
-  { label: "Test Privacy Shield secret block", prompt: "Check why this deploy failed with key sk-proj-test99887766554433221100 and email dev@acme-labs.example" },
-  { label: "Test path & wallet masking", prompt: `Review ${sampleLocalPath(platform)} for 0x71C7656EC7ab88b098defB751B7401B5f6d8976F before shipping.` },
-];
-
-const isTokenRoute = (r: DoorRoute) => r === "venice" || r === "surplus" || r === "tempo";
-const switchesInPlace = (from: DoorRoute, to: DoorRoute) => from !== to && isTokenRoute(from) && isTokenRoute(to);
-const hasAgent = (r: DoorRoute): r is "zkapi" | "tempo" | "venice" => r === "zkapi" || r === "tempo" || r === "venice";
-
 const PRESETS: ReadonlyArray<{ preset: SmartPrivatePreset; label: string; Icon: typeof Zap }> = [
   { preset: "coding", label: "Coding", Icon: CodeXml },
   { preset: "reasoning", label: "Reasoning", Icon: Brain },
@@ -120,6 +81,11 @@ const SUGGESTED_VENICE: Record<VenicePays, string> = {
   key: "Venice · Zero-retention · Venice API key",
 };
 
+interface ModelLists { near: NearModel[] | null; venice: VeniceModel[] | null; surplus: SurplusModel[] | null; tempo: BoundlessModel[] | null; zkapi: ZkapiModel[] | null; }
+const MODEL_PARSERS: { [R in CloudRoute]: (raw: unknown) => NonNullable<ModelLists[R]> } = {
+  near: parseNearModels, venice: parseVeniceModels, surplus: parseSurplusModels, tempo: parseBoundlessModels, zkapi: parseZkapiModels,
+};
+
 interface DraftTurn { question: ChatMessage; resend: ChatResend; }
 type BoxBack = NonNullable<RewordStop["back"]>;
 interface BoxDraft { prompt: string; text: string; files: ChatAttachment[]; allowScrubAndSend: boolean; back: BoxBack; }
@@ -129,15 +95,18 @@ type ReviewOf = "box" | "unsent";
 interface ModelChoice { key: string; label: string; detail: string; model: string; serverBaseUrl?: string; builtInId?: string; effort?: boolean; }
 interface ModelPicker { rows: ModelChoice[]; red: ModelChoice[]; status: string | null; note: string | null; }
 
+const waitingWords = (part: StopPart, { title, remedy, startAgain }: Stop) =>
+  startAgain && part === "vm" ? `${title} Start Cloak again to send.` : `${title} ${remedy}`;
+const modelStopWords = ({ title, fix }: ModelStop) => `${title} ${fix === "repair" ? "Repair" : "Download"} it to ask.`;
+const isTokenRoute = (r: DoorRoute) => r === "venice" || r === "surplus" || r === "tempo";
+const switchesInPlace = (from: DoorRoute, to: DoorRoute) => from !== to && isTokenRoute(from) && isTokenRoute(to);
+const hasAgent = (r: DoorRoute): r is "zkapi" | "tempo" | "venice" => r === "zkapi" || r === "tempo" || r === "venice";
 const cloudChoices = (route: CloudRoute, rows: ModelRow[]): ModelChoice[] =>
   rows.map((r) => ({ key: `${route}::${r.id}`, label: r.name, detail: r.detail, model: r.id }));
-
 const filesForModel = (files: ChatAttachment[], withImages: boolean): ChatAttachment[] =>
   files.flatMap((f) => (withImages || f.kind !== "image" ? [f] : f.text ? [{ ...f, imageDataBase64: null, imageMimeType: null }] : []));
-
 const heldFiles = (msg: ChatMessage, withImages: boolean): ChatAttachment[] =>
   filesForModel((msg.attachments ?? []).flatMap((f) => { const k = heldAttachment(f.id); return k ? [k] : []; }), withImages);
-
 const earlierMessages = (messages: ChatMessage[], withImages: boolean): ChatHistoryMessage[] =>
   messages.flatMap((msg, i): ChatHistoryMessage[] => {
     const reply = messages[i + 1];
@@ -145,40 +114,54 @@ const earlierMessages = (messages: ChatMessage[], withImages: boolean): ChatHist
       ? [{ role: "user", content: msg.text, reworded: msg.reworded ?? null, attachments: heldFiles(msg, withImages) }, { role: "assistant", content: reply.text, reworded: null, attachments: [] }]
       : [];
   });
-
 const stopDetail = (back: string, detail: string) => (detail === "" ? back : `${back} ${detail}`);
 const retryLabel = (route: DoorRoute, f: ChatTurnFailure) => (route === "local" ? "Ask Again" : f === "mayHaveSent" ? "Send Again" : "Retry");
 const sentLine = (route: DoorRoute, f: ChatTurnFailure) =>
   route === "local" ? "Nothing left this PC." : f === "notSent" ? "Nothing was sent." : `Your message may have reached ${DOOR_ROUTE_META[route].label}. Sending again may be charged twice.`;
+const starterPromptsFor = (platform: CloakPlatform) => [
+  { label: "Ask local notes", prompt: `Summarize how ${secretBackingName(platform)} and .cloakvault backups protect keys in my local notes.` },
+  { label: "Test Privacy Shield secret block", prompt: "Check why this deploy failed with key sk-proj-test99887766554433221100 and email dev@acme-labs.example" },
+  { label: "Test path & wallet masking", prompt: `Review ${sampleLocalPath(platform)} for 0x71C7656EC7ab88b098defB751B7401B5f6d8976F before shipping.` },
+];
+function localModelSupportsVision(modelName: string, builtIns: GgufModelStatusDto[], managed: ManagedLlamaStatusDto | null): boolean {
+  const builtIn = builtIns.find((m) => m.name === modelName || m.id === modelName);
+  if (builtIn) return builtIn.hasVisionMmproj;
+  if (managed?.running && managed.modelName === modelName) return managed.hasVisionMmproj;
+  const lower = modelName.toLowerCase();
+  return VISION_NAME_HINTS.some((h) => lower.includes(h));
+}
 
 function TokenMark({ tokens }: { tokens: TokenCounts }) {
   const words = `${tokens.input.toLocaleString()} ${tokens.input === 1 ? "token" : "tokens"} in, ${tokens.output.toLocaleString()} out`;
-  return (
-    <span role="img" aria-label={`Tokens: ${words}`} title={words} className="inline-flex h-6 w-6 shrink-0 items-center justify-center text-muted">
-      <Hash aria-hidden="true" className="h-3.5 w-3.5" />
-    </span>
-  );
+  return <span role="img" aria-label={`Tokens: ${words}`} title={words} className="inline-flex h-6 w-6 shrink-0 items-center justify-center text-muted"><Hash aria-hidden="true" className="h-3.5 w-3.5" /></span>;
 }
-
 function ReadAloudButton({ reading, onClick }: { reading: boolean; onClick: () => void }) {
-  const label = reading ? "Stop reading" : "Read aloud";
-  const Icon = reading ? CircleStop : Volume2;
+  const label = reading ? "Stop reading" : "Read aloud", Icon = reading ? CircleStop : Volume2;
+  return <button type="button" aria-label={label} title={label} onClick={onClick} className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] cursor-pointer transition-colors hover:bg-active ${reading ? "text-info" : "text-muted"}`}><Icon aria-hidden="true" className="h-3.5 w-3.5" /></button>;
+}
+function AttachmentChips({ files, resolveHeld, onRemove }: {
+  files: Array<{ id?: string; name: string; truncated: boolean; kind?: ChatAttachment["kind"]; detail?: string | null; file?: ChatAttachment }>;
+  resolveHeld?: boolean; onRemove?: (name: string) => void;
+}) {
+  if (!files.length) return null;
   return (
-    <button type="button" aria-label={label} title={label} onClick={onClick} className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] cursor-pointer transition-colors hover:bg-active ${reading ? "text-info" : "text-muted"}`}>
-      <Icon aria-hidden="true" className="h-3.5 w-3.5" />
-    </button>
+    <div className="flex flex-wrap gap-1.5">
+      {files.map((f) => (
+        <AttachmentChip key={f.id ?? f.name} name={f.name} truncated={f.truncated} kind={f.kind} detail={f.detail ?? undefined}
+          file={resolveHeld && f.id ? heldAttachment(f.id) : f.file} onRemove={onRemove ? () => onRemove(f.name) : undefined} />
+      ))}
+    </div>
   );
 }
 
-const FailedReply = memo(function FailedReply({
-  msg, failure, newest, busy, onRetry, onDismiss, onShowSent,
-}: {
+const FailedReply = memo(function FailedReply({ msg, failure, newest, busy, onRetry, onDismiss, onShowSent }: {
   msg: ChatMessage; failure: ChatFailure; newest: boolean; busy: boolean;
   onRetry: (f: ChatFailure) => void; onDismiss: () => void; onShowSent: () => void;
 }) {
   const charged = msg.route !== "local" && failure.kind === "mayHaveSent";
   return (
-    <article aria-label={failure.stopped ? "Stopped request" : "Failed request"} className="mr-6 rounded-[9px] bg-warn-bg p-3.5 space-y-2" style={{ border: msg.nearSignature ? signatureBorder(msg.nearSignature) : "1px solid var(--status-amber-border)" }}>
+    <article aria-label={failure.stopped ? "Stopped request" : "Failed request"} className="mr-6 rounded-[9px] bg-warn-bg p-3.5 space-y-2"
+      style={{ border: msg.nearSignature ? signatureBorder(msg.nearSignature) : "1px solid var(--status-amber-border)" }}>
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
         <span className="font-semibold">{DOOR_ROUTE_META[msg.route].label} · {msg.model}</span>
         <div className="flex items-center gap-1.5">
@@ -193,14 +176,13 @@ const FailedReply = memo(function FailedReply({
       <p className="text-[12px] text-sec">{sentLine(msg.route, failure.kind)}</p>
       <div className="flex flex-wrap gap-2">
         {newest && msg.neuralPiiBlocked && (
-          <button type="button" className="cloak-btn-primary" disabled={busy} title="Send this single turn with regex and Private words masking only." onClick={() => onRetry({ ...failure, resend: { ...failure.resend, allowDegradedNeural: true } })}>
-            Send Regex-Only
-          </button>
+          <button type="button" className="cloak-btn-primary" disabled={busy} title="Send this single turn with regex and Private words masking only."
+            onClick={() => onRetry({ ...failure, resend: { ...failure.resend, allowDegradedNeural: true } })}>Send Regex-Only</button>
         )}
         {newest && (
-          <button type="button" className={msg.neuralPiiBlocked ? "cloak-btn-secondary" : "cloak-btn-primary"} disabled={busy} title={charged ? "The last request may already have reached the provider. Sending again can incur another charge." : undefined} onClick={() => onRetry(failure)}>
-            {retryLabel(msg.route, failure.kind)}
-          </button>
+          <button type="button" className={msg.neuralPiiBlocked ? "cloak-btn-secondary" : "cloak-btn-primary"} disabled={busy}
+            title={charged ? "The last request may already have reached the provider. Sending again can incur another charge." : undefined}
+            onClick={() => onRetry(failure)}>{retryLabel(msg.route, failure.kind)}</button>
         )}
         <button type="button" className="cloak-btn-secondary" onClick={onDismiss}>Dismiss</button>
       </div>
@@ -209,28 +191,23 @@ const FailedReply = memo(function FailedReply({
 });
 
 /** Memoized message card with `content-visibility: auto` so composer typing never re-renders history and long chats stay light. */
-const ChatMessageCard = memo(function ChatMessageCard({
-  msg, index, canContinueCloud, reading, onTryCloud, onShowSent, onToggleRead, onAnnounce,
-}: {
+const ChatMessageCard = memo(function ChatMessageCard({ msg, index, canContinueCloud, reading, onTryCloud, onShowSent, onToggleRead, onAnnounce }: {
   msg: ChatMessage; index: number; canContinueCloud: boolean; reading: boolean;
   onTryCloud: (i: number) => void; onShowSent: (turnId: string | null) => void;
   onToggleRead: (id: string, text: string) => void; onAnnounce: (m: string) => void;
 }) {
   const [openCits, setOpenCits] = useState<Record<number, boolean>>({});
   return (
-    <article
-      aria-label={msg.role === "user" ? "Your message" : "Assistant reply"}
-      className={`rounded-[9px] p-3.5 space-y-2 border [content-visibility:auto] [contain-intrinsic-size:auto_120px] ${
-        msg.role === "user" ? "ml-10" : "mr-6"
-      } ${msg.blocked ? "bg-err-bg border-err-border" : msg.role === "user" ? "bg-subtle border-strong" : "bg-card border-hairline"}`}
-      style={!msg.blocked && msg.role === "assistant" && msg.nearSignature ? { border: signatureBorder(msg.nearSignature) } : undefined}
-    >
+    <article aria-label={msg.role === "user" ? "Your message" : "Assistant reply"}
+      className={`rounded-[9px] p-3.5 space-y-2 border [content-visibility:auto] [contain-intrinsic-size:auto_120px] ${msg.role === "user" ? "ml-10" : "mr-6"} ${msg.blocked ? "bg-err-bg border-err-border" : msg.role === "user" ? "bg-subtle border-strong" : "bg-card border-hairline"}`}
+      style={!msg.blocked && msg.role === "assistant" && msg.nearSignature ? { border: signatureBorder(msg.nearSignature) } : undefined}>
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
         <span className="font-semibold">{msg.role === "user" ? "You" : `${DOOR_ROUTE_META[msg.route].label} · ${msg.model}`}</span>
         {msg.role === "assistant" && (
           <div className="flex flex-wrap items-center gap-1.5">
             {msg.route === "local" && !msg.blocked && canContinueCloud && (
-              <button type="button" title="Open a linked cloud chat and review the exact outgoing request before sending. Local files and notes stay on this PC." onClick={() => onTryCloud(index)} className="inline-flex items-center gap-1 rounded-full bg-hover px-2 py-0.5 text-[11px] font-medium text-sec cursor-pointer transition-colors hover:bg-active">
+              <button type="button" title="Open a linked cloud chat and review the exact outgoing request before sending. Local files and notes stay on this PC." onClick={() => onTryCloud(index)}
+                className="inline-flex items-center gap-1 rounded-full bg-hover px-2 py-0.5 text-[11px] font-medium text-sec cursor-pointer transition-colors hover:bg-active">
                 <Cloud aria-hidden="true" className="h-3 w-3" />Try a cloud model…
               </button>
             )}
@@ -249,27 +226,17 @@ const ChatMessageCard = memo(function ChatMessageCard({
           </div>
         )}
       </div>
-
       {msg.role === "assistant" ? <AnswerText text={msg.text} />
         : msg.reworded !== undefined ? <WordingPanes original={msg.text} rewritten={<MessageText text={msg.reworded} />} />
         : <MessageText text={msg.text} />}
-
-      {msg.attachments && msg.attachments.length > 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          {msg.attachments.map((f) => <AttachmentChip key={f.id} name={f.name} truncated={f.truncated} kind={f.kind} detail={f.detail} file={heldAttachment(f.id)} />)}
-        </div>
-      )}
-
+      {msg.attachments && <AttachmentChips files={msg.attachments} resolveHeld />}
       {msg.nearSignature && <SignatureLine signature={msg.nearSignature} answer={msg.text} />}
       {msg.surplusReceipt && <SurplusReceiptLine receipt={msg.surplusReceipt} onAnnounce={onAnnounce} />}
-
       {msg.attestationSummary && (
         <div className="cloak-tone-ok flex items-center gap-1.5 rounded-[6px] px-2.5 py-1.5 text-[11.5px] text-ok">
-          <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-          <span className="font-medium">{msg.attestationSummary}</span>
+          <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /><span className="font-medium">{msg.attestationSummary}</span>
         </div>
       )}
-
       {msg.citations && msg.citations.length > 0 && (
         <div className="space-y-1.5 pt-1">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -277,7 +244,8 @@ const ChatMessageCard = memo(function ChatMessageCard({
             {msg.citations.map((cit, ci) => {
               const open = Boolean(openCits[ci]);
               return (
-                <button key={ci} type="button" aria-expanded={open} onClick={() => setOpenCits((p) => ({ ...p, [ci]: !p[ci] }))} className={`font-mono-cloak inline-flex items-center gap-1 rounded-full border border-strong px-2.5 py-0.5 text-[11px] font-medium text-ink cursor-pointer transition-colors ${open ? "bg-active" : "bg-subtle"}`}>
+                <button key={ci} type="button" aria-expanded={open} onClick={() => setOpenCits((p) => ({ ...p, [ci]: !p[ci] }))}
+                  className={`font-mono-cloak inline-flex items-center gap-1 rounded-full border border-strong px-2.5 py-0.5 text-[11px] font-medium text-ink cursor-pointer transition-colors ${open ? "bg-active" : "bg-subtle"}`}>
                   <span>{cit.relativePath}#{cit.citation}</span>
                   <ChevronDown aria-hidden="true" className={`h-3 w-3 transition-transform duration-150 ease-[var(--ease-out)] cloak-reduce-no-transform ${open ? "rotate-180" : ""}`} />
                 </button>
@@ -292,11 +260,8 @@ const ChatMessageCard = memo(function ChatMessageCard({
           ) : null)}
         </div>
       )}
-
       {msg.guarantees && msg.guarantees.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 pt-1">
-          {msg.guarantees.map((g) => <span key={g} className="rounded-full bg-hover px-2 py-0.5 text-[11px] text-sec">{g}</span>)}
-        </div>
+        <div className="flex flex-wrap gap-1.5 pt-1">{msg.guarantees.map((g) => <span key={g} className="rounded-full bg-hover px-2 py-0.5 text-[11px] text-sec">{g}</span>)}</div>
       )}
     </article>
   );
@@ -306,63 +271,34 @@ function PrivacyToggle({ label, on, busy = false, tip, icon, onToggle }: {
   label: string; on: boolean; busy?: boolean; tip: string; icon: ReactNode; onToggle?: () => void;
 }) {
   return (
-    <button
-      type="button" aria-label={`${label}: ${on ? "on" : "off"}`} aria-disabled={onToggle ? undefined : true} title={tip} onClick={onToggle}
-      className={`inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full border transition-colors ${onToggle ? "cursor-pointer" : "cursor-default"} ${on ? "bg-ok-bg border-ok-border text-ok" : "bg-subtle border-hairline text-sec"}`}
-    >
+    <button type="button" aria-label={`${label}: ${on ? "on" : "off"}`} aria-disabled={onToggle ? undefined : true} title={tip} onClick={onToggle}
+      className={`inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full border transition-colors ${onToggle ? "cursor-pointer" : "cursor-default"} ${on ? "bg-ok-bg border-ok-border text-ok" : "bg-subtle border-hairline text-sec"}`}>
       {busy ? <LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 animate-spin" /> : icon}
     </button>
   );
 }
-
-function AgentSwitch({ on, onToggle }: { on: boolean; onToggle: () => void }) {
-  return (
-    <button type="button" role="switch" aria-checked={on} title="Runs multi-step tasks inside the Sealed VM on this PC, paid the same way as this chat." onClick={onToggle} className={`inline-flex items-center gap-1.5 rounded-full border bg-subtle px-2.5 py-1 text-[11.5px] font-medium text-ink cursor-pointer transition-colors hover:bg-hover ${on ? "border-ok-border" : "border-hairline"}`}>
-      <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${on ? "bg-ok" : "border border-muted"}`} />
-      <Hammer aria-hidden="true" className="h-3.5 w-3.5" />Agent
-    </button>
-  );
-}
-
 function EffortMenu({ effort, onChange }: { effort: ResponseEffort; onChange: (e: ResponseEffort) => void }) {
   const Icon = EFFORT_ICONS[effort];
   return (
     <span className="relative inline-flex items-center">
       <Icon aria-hidden="true" className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-sec" />
-      <select aria-label="Response effort" title={`Response effort: ${RESPONSE_EFFORT_META[effort].detail}`} value={effort} onChange={(e) => onChange(e.target.value as ResponseEffort)} className="appearance-none rounded-full border border-hairline bg-subtle py-1 pl-7 pr-2.5 text-[11.5px] font-medium text-sec cursor-pointer transition-colors hover:bg-hover">
+      <select aria-label="Response effort" title={`Response effort: ${RESPONSE_EFFORT_META[effort].detail}`} value={effort}
+        onChange={(e) => onChange(e.target.value as ResponseEffort)}
+        className="appearance-none rounded-full border border-hairline bg-subtle py-1 pl-7 pr-2.5 text-[11.5px] font-medium text-sec cursor-pointer transition-colors hover:bg-hover">
         {(Object.keys(RESPONSE_EFFORT_META) as ResponseEffort[]).map((v) => <option key={v} value={v}>{RESPONSE_EFFORT_META[v].title}</option>)}
       </select>
     </span>
   );
 }
-
-function LinkedNote({ link, onOpen }: { link: ChatLink; onOpen: (() => void) | null }) {
-  return (
-    <AlertBanner tone="info" icon={<GitBranch aria-hidden="true" className="h-3.5 w-3.5" />} title={`Continued from local chat “${link.title}”`} actions={onOpen ? <button type="button" className="cloak-btn-secondary shrink-0 text-[11.5px]" onClick={onOpen}>Open Local Chat</button> : undefined}>
-      <p className="text-sec">Local files, local notes and earlier local turns were not copied.</p>
-    </AlertBanner>
-  );
-}
-
-function RewordNotice({ stop, onDismiss }: { stop: RewordStop; onDismiss: () => void }) {
-  return (
-    <AlertBanner tone="warn" role="status" title={stop.title} actions={<button type="button" aria-label="Dismiss" title="Dismiss" onClick={onDismiss} className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] text-muted cursor-pointer hover:bg-active"><X aria-hidden="true" className="h-3.5 w-3.5" /></button>}>
-      <p className="text-sec">{stop.detail}</p>
-    </AlertBanner>
-  );
-}
-
 function RewritingRow({ started, onCancel }: { started: number; onCancel: () => void }) {
   return (
     <div className="flex h-8 items-center gap-2 text-[12.5px] text-sec">
       <LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin" />
-      <span role="status">Rewriting</span>
-      <Elapsed since={started} />
+      <span role="status">Rewriting</span><Elapsed since={started} />
       <button type="button" onClick={onCancel} className="cloak-btn-secondary ml-auto">Cancel</button>
     </div>
   );
 }
-
 function SendOptions({ blocked, neverReword, onSendOriginal, onNeverReword }: {
   blocked: boolean; neverReword: boolean; onSendOriginal: () => void; onNeverReword: (on: boolean) => void;
 }) {
@@ -378,7 +314,8 @@ function SendOptions({ blocked, neverReword, onSendOriginal, onNeverReword }: {
   const item = "flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[12.5px] cursor-pointer transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-45";
   return (
     <div ref={menu} className="relative">
-      <button type="button" aria-label="Send Options" title="Send Options" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((s) => !s)} className="cloak-btn-primary inline-flex h-full items-center !rounded-l-none !px-1.5" style={{ borderLeft: "1px solid color-mix(in srgb, var(--cta-text) 25%, transparent)" }}>
+      <button type="button" aria-label="Send Options" title="Send Options" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((s) => !s)}
+        className="cloak-btn-primary inline-flex h-full items-center !rounded-l-none !px-1.5" style={{ borderLeft: "1px solid color-mix(in srgb, var(--cta-text) 25%, transparent)" }}>
         <ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />
       </button>
       {open && (
@@ -392,25 +329,31 @@ function SendOptions({ blocked, neverReword, onSendOriginal, onNeverReword }: {
     </div>
   );
 }
+function RewordNotice({ stop, onDismiss }: { stop: RewordStop; onDismiss: () => void }) {
+  return (
+    <AlertBanner tone="warn" role="status" title={stop.title}
+      actions={<button type="button" aria-label="Dismiss" title="Dismiss" onClick={onDismiss} className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] text-muted cursor-pointer hover:bg-active"><X aria-hidden="true" className="h-3.5 w-3.5" /></button>}>
+      <p className="text-sec">{stop.detail}</p>
+    </AlertBanner>
+  );
+}
 
 export function ChatView({
   history, state, localServers, ragFolders, credentialsStatus, phase3Status,
-  onRefreshState, onStateUpdated, onRefreshLocalServers, onUpdateRule, onSetResponseEffort,
+  onRefreshState, onStateUpdated, onRefreshLocalServers, onUpdateRule, onUpdateSettings,
   onOpenGeneral, onOpenConnectedApps, onOpenLiveTraffic, onOpenLocalModels, onOpenPrivateCloud,
   onStartAgain, onStartCloak, onAnnounce, openRequest, onOpenRequestHandled,
 }: ChatViewProps) {
   const zkapiReady = Boolean(phase3Status?.zkapiReady);
   const cloakRunning = phase3Status?.torState === "running" && phase3Status?.vmState === "running";
   const cloudStop = phase3Status ? firstStop(phase3Status) : null;
-  const [startingAgain, setStartingAgain] = useState(false);
   const tempoAvailable = Boolean(credentialsStatus?.senderSidecarAvailable);
-
+  const [startingAgain, setStartingAgain] = useState(false);
   const [pickedRoute, setPickedRoute] = useState<DoorRoute>(() => {
     const def = state.defaultRoute;
     return !routeAllowedInProfile(def, state.securityProfile) || (def === "tempo" && !tempoAvailable) ? "local" : def;
   });
-  const chat = history.openChat;
-  const { messages } = chat;
+  const chat = history.openChat, { messages } = chat;
   const [visibleLimit, setVisibleLimit] = useState(WINDOW_STEP);
   useEffect(() => { setVisibleLimit(WINDOW_STEP); }, [chat.id]);
 
@@ -455,13 +398,6 @@ export function ChatView({
   const [managed, setManaged] = useState<ManagedLlamaStatusDto | null>(null);
   const [builtIns, setBuiltIns] = useState<GgufModelStatusDto[]>([]);
   const [downloading, setDownloading] = useState<ReadonlySet<string>>(() => new Set());
-
-  const rewordNeed = !rewordsHere || !rewordingModel || canReword ? null
-    : !rewordingModel.fits ? `${rewordingModel.blocked ?? "This PC can't run the model."} Rewording is on, so nothing goes as written. ${rewordLocked ? "Use Local AI to chat." : "Turn Rewrite wording off in Apps & Firewall, or use Local AI or NEAR."}`
-    : rewordingModel.state === "downloading" || downloading.has(rewordingModel.id) ? "Downloading the Prompt Rewriter. You can send once it is on this PC."
-    : rewordingModel.blocked !== null ? `${rewordingModel.blocked} Free up space to download the Prompt Rewriter.`
-    : "Download the Prompt Rewriter to send. Rewording is on, so nothing goes as written.";
-
   const [looking, setLooking] = useState(false);
   const lookGen = useRef(0);
   const [useRag, setUseRag] = useState(true);
@@ -492,23 +428,29 @@ export function ChatView({
   const [attaching, setAttaching] = useState(0);
   const [attachingRecordings, setAttachingRecordings] = useState(0);
   const [dropping, setDropping] = useState(false);
-  const [projectsOpen, setProjectsOpen] = useState(false);
-  const [quickstartOpen, setQuickstartOpen] = useState(false);
+  const [modal, setModal] = useState<null | "projects" | "quickstart">(null);
   const [exportedTraceIds, setExportedTraceIds] = useState<Set<string>>(() => new Set());
   const [traceBusy, setTraceBusy] = useState(false);
 
+  const fail = (err: unknown, id = chat.id) => setError({ chat: id, text: errText(err) });
+  const syncTraces = (s: NearTracesSnapshotDto) => setExportedTraceIds(new Set(s.exported.map((f) => f.chatId.toLowerCase())));
+
+  const rewordNeed = !rewordsHere || !rewordingModel || canReword ? null
+    : !rewordingModel.fits ? `${rewordingModel.blocked ?? "This PC can't run the model."} Rewording is on, so nothing goes as written. ${rewordLocked ? "Use Local AI to chat." : "Turn Rewrite wording off in Apps & Firewall, or use Local AI or NEAR."}`
+    : rewordingModel.state === "downloading" || downloading.has(rewordingModel.id) ? "Downloading the Prompt Rewriter. You can send once it is on this PC."
+    : rewordingModel.blocked !== null ? `${rewordingModel.blocked} Free up space to download the Prompt Rewriter.`
+    : "Download the Prompt Rewriter to send. Rewording is on, so nothing goes as written.";
+
   const { dictating, transcribing, toggle: toggleDictation, cancel: cancelDictation } = useDictation({
-    onStart: () => setError(null),
-    draft: () => prompt,
+    onStart: () => setError(null), draft: () => prompt,
     onDraft: (text, done) => { setPrompt(text); if (done) composerRef.current?.focus(); },
-    onNoSpeech: () => onAnnounce("No speech heard. Try again."),
-    onError: (text) => setError({ chat: chat.id, text }),
+    onNoSpeech: () => onAnnounce("No speech heard. Try again."), onError: (text) => setError({ chat: chat.id, text }),
   });
 
   useEffect(() => { stopReading(); cancelDictation(); }, [chat.id, route, cancelDictation]);
   useEffect(() => {
     let active = true;
-    void cloakIpc.listNearTraces().then((s) => { if (active) setExportedTraceIds(new Set(s.exported.map((f) => f.chatId.toLowerCase()))); }).catch(() => {});
+    void cloakIpc.listNearTraces().then((s) => { if (active) syncTraces(s); }).catch(() => {});
     return () => { active = false; };
   }, [state.nearShareTraces]);
   useEffect(() => {
@@ -519,10 +461,10 @@ export function ChatView({
   }, []);
 
   const onReplyArrived = useEffectEvent((chatId: string, reply: ChatMessage) => {
-    if (!onScreen.current || chatId !== chat.id || !state.localVoiceAutoSpeak || !reply.text.trim()) return;
-    readAloud(reply.id, reply.text).catch((err) => setError({ chat: chatId, text: String(err) }));
+    if (onScreen.current && chatId === chat.id && state.localVoiceAutoSpeak && reply.text.trim()) {
+      readAloud(reply.id, reply.text).catch((e) => fail(e, chatId));
+    }
   });
-
   useEffect(() => { if (!routeAllowedInProfile(pickedRoute, state.securityProfile)) setPickedRoute("local"); }, [pickedRoute, state.securityProfile]);
 
   const chatModes = useMemo(() => {
@@ -551,41 +493,33 @@ export function ChatView({
     loads.current.set(listRoute, load);
     return load;
   };
-
   const lookForLocalModels = async () => {
     const gen = ++lookGen.current; setLooking(true);
     try {
       const [, status, catalog] = await Promise.all([onRefreshLocalServers(), cloakIpc.getManagedLlamaStatus(), cloakIpc.listGgufCatalog()]);
       if (gen === lookGen.current) { setManaged(status); setBuiltIns(catalog.models); }
-    } catch (err) { setError({ chat: chat.id, text: String(err) }); }
+    } catch (err) { fail(err); }
     finally { if (gen === lookGen.current) setLooking(false); }
   };
-
   const readRewordingModel = useEffectEvent(() => {
     const id = chat.id;
-    cloakIpc.getRewordingModel().then(setRewordingModel, (err: unknown) => setError({ chat: id, text: String(err) }));
+    cloakIpc.getRewordingModel().then(setRewordingModel, (e: unknown) => fail(e, id));
   });
   useEffect(() => { readRewordingModel(); }, []);
-
-  useEffect(() => {
-    let unlisten: (() => void) | undefined, gone = false;
-    void cloakIpc.onModelDownloadProgress((ev) => {
-      const underWay = ev.phase === "downloading" || ev.phase === "verifying";
-      setDownloading((prev) => {
-        if (prev.has(ev.modelId) === underWay) return prev;
-        const next = new Set(prev);
-        if (underWay) next.add(ev.modelId); else next.delete(ev.modelId);
-        return next;
-      });
-      if (!underWay) readRewordingModel();
-      if (ev.phase === "complete") {
-        cloakIpc.listGgufCatalog().then((c) => setBuiltIns(c.models)).catch(() => undefined);
-        cloakIpc.getManagedLlamaStatus().then(setManaged).catch(() => undefined);
-      }
-    }).then((fn) => { if (gone) fn(); else unlisten = fn; });
-    return () => { gone = true; unlisten?.(); };
-  }, []);
-
+  useTauriEvent(cloakIpc.onModelDownloadProgress, (ev) => {
+    const underWay = ev.phase === "downloading" || ev.phase === "verifying";
+    setDownloading((prev) => {
+      if (prev.has(ev.modelId) === underWay) return prev;
+      const next = new Set(prev);
+      if (underWay) next.add(ev.modelId); else next.delete(ev.modelId);
+      return next;
+    });
+    if (!underWay) readRewordingModel();
+    if (ev.phase === "complete") {
+      cloakIpc.listGgufCatalog().then((c) => setBuiltIns(c.models)).catch(() => undefined);
+      cloakIpc.getManagedLlamaStatus().then(setManaged).catch(() => undefined);
+    }
+  });
   const onModelsShown = useEffectEvent(() => {
     if (route === "local") { void lookForLocalModels(); return; }
     if (!routeAllowedInProfile(route, state.securityProfile) || (route === "zkapi" && !zkapiReady)) return;
@@ -594,7 +528,7 @@ export function ChatView({
   useEffect(() => { onModelsShown(); }, [route]);
 
   const saveChatModel = async (r: CloudRoute, model: string) => {
-    try { await cloakIpc.setChatModel(r, model); } catch (err) { setError({ chat: chat.id, text: String(err) }); }
+    try { await cloakIpc.setChatModel(r, model); } catch (err) { fail(err); }
   };
   const onVeniceListed = useEffectEvent((list: VeniceModel[]) => {
     const pick = veniceDefault(list, state.chatModels.venice, state.veniceAllTiers);
@@ -609,8 +543,7 @@ export function ChatView({
       const kept = offered.filter((m) => m.recommended || m.installed || downloading.has(m.id) || (managed?.running && managed.modelId === m.id));
       const rows: ModelChoice[] = [
         ...(kept.length ? kept : offered).map((m) => {
-          const tags = [m.installed ? "Ready" : downloading.has(m.id) ? "Downloading…" : "Download needed", ...(m.hasVisionMmproj ? ["Vision"] : []), ...(m.capabilities.includes("Coding tools") ? ["Tools"] : [])];
-          const detail = tags.join(" · ");
+          const detail = [m.installed ? "Ready" : downloading.has(m.id) ? "Downloading…" : "Download needed", ...(m.hasVisionMmproj ? ["Vision"] : []), ...(m.capabilities.includes("Coding tools") ? ["Tools"] : [])].join(" · ");
           return { key: `builtin::${m.id}`, label: `${m.name} · ${detail}`, detail, model: m.name, builtInId: m.id, effort: m.capabilities.includes("Thinking depth") };
         }),
         ...localServers.flatMap((srv) => srv.models.map((m) => ({ key: `local::${srv.baseUrl}::${m}`, label: localModelName(m), detail: srv.baseUrl, model: m, serverBaseUrl: srv.baseUrl, effort: srv.effortModels.includes(m) }))),
@@ -664,11 +597,11 @@ export function ChatView({
   };
   const openSuggestions = () => {
     setSuggesting(true); setSuggestions(null);
-    cloakIpc.smartPrivateSuggestions().then(setSuggestions, (err: unknown) => { setSuggesting(false); setError({ chat: chat.id, text: String(err) }); });
+    cloakIpc.smartPrivateSuggestions().then(setSuggestions, (e: unknown) => { setSuggesting(false); fail(e); });
   };
   const applySuggestion = (s: SmartPrivateSuggestionDto) => {
     setSuggesting(false); history.setAgentOn(false); chooseRoute(s.route);
-    cloakIpc.updateSettings({ smartPrivatePreset: s.preset }).catch((err: unknown) => setError({ chat: chat.id, text: String(err) }));
+    cloakIpc.updateSettings({ smartPrivatePreset: s.preset }).catch((e: unknown) => fail(e));
   };
   const startNewChat = () => { if (!history.busy) { history.newChat(); setModelFocus((n) => n + 1); } };
 
@@ -683,27 +616,23 @@ export function ChatView({
   const stopTurn = () => {
     if (!chat.pending || !stoppable) return;
     const id = chat.id;
-    (chat.pending.steps ? cloakIpc.stopAgentTask(id) : cloakIpc.stopChatTurn(chat.pending.turnId)).catch((err) => setError({ chat: id, text: String(err) }));
+    (chat.pending.steps ? cloakIpc.stopAgentTask(id) : cloakIpc.stopChatTurn(chat.pending.turnId)).catch((e) => fail(e, id));
   };
-
   const onRanChanged = useEffectEvent(() => {
     const id = chat.id;
-    cloakIpc.ranAgentChats().then((ids) => setRanChats(new Set(ids)), (err: unknown) => setError({ chat: id, text: String(err) }));
+    cloakIpc.ranAgentChats().then((ids) => setRanChats(new Set(ids)), (e: unknown) => fail(e, id));
   });
   useEffect(() => { onRanChanged(); }, [chat.id, answering, vmRunning]);
-
-  const composeNewChat = (text: string) => {
-    history.setAgentOn(false); history.newChat();
-    setPrompt((d) => (d.trim() === "" ? text : `${d}\n\n${text}`));
-    requestAnimationFrame(() => composerRef.current?.focus());
-  };
 
   const openedRequest = useRef<ChatOpenRequest | null>(null);
   const onOpenRequest = useEffectEvent((req: ChatOpenRequest) => {
     if (openedRequest.current === req) return;
     openedRequest.current = req;
-    if (req.kind === "compose") composeNewChat(req.text);
-    else if (req.route === null) startNewChat();
+    if (req.kind === "compose") {
+      history.setAgentOn(false); history.newChat();
+      setPrompt((d) => (d.trim() === "" ? req.text : `${d}\n\n${req.text}`));
+      requestAnimationFrame(() => composerRef.current?.focus());
+    } else if (req.route === null) startNewChat();
     else openNewChat(req.route);
     onOpenRequestHandled();
   });
@@ -713,14 +642,13 @@ export function ChatView({
     if (key !== draftKey) return;
     setDrafts((d) => ({ key, files: [...d.files.filter((f) => !files.some((nf) => nf.name === f.name)), ...files], notice: errors.length ? errors.join(" ") : null }));
   });
-
   const attachFiles = async (paths: string[]) => {
     if (!paths.length) return;
     const key = draftKey, recs = paths.filter(isRecording).length;
     setAttaching((n) => n + 1); setAttachingRecordings((n) => n + recs);
     const read = await Promise.allSettled(paths.map(async (p) => photoForLocalModel(await cloakIpc.readChatAttachment(p))));
     setAttaching((n) => n - 1); setAttachingRecordings((n) => n - recs);
-    onAttached(key, read.flatMap((r) => (r.status === "fulfilled" ? [r.value] : [])), read.flatMap((r) => (r.status === "rejected" ? [r.reason instanceof Error ? r.reason.message : String(r.reason)] : [])));
+    onAttached(key, read.flatMap((r) => (r.status === "fulfilled" ? [r.value] : [])), read.flatMap((r) => (r.status === "rejected" ? [errText(r.reason)] : [])));
   };
 
   const onDragDrop = useEffectEvent((ev: DragDropEvent) => {
@@ -734,7 +662,6 @@ export function ChatView({
     if (route === "local") void attachFiles(ev.paths);
     else setDrafts((d) => ({ ...d, notice: CLOUD_DROP_NOTICE }));
   });
-
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let live = true, stop = () => {};
@@ -759,7 +686,7 @@ export function ChatView({
       if (builtIn && !builtIn.installed) { onOpenLocalModels(); return; }
       const baseUrl = builtIn ? null : choice.serverBaseUrl;
       if (baseUrl === undefined) return;
-      try { await cloakIpc.setLocalServer(baseUrl, choice.model); await onRefreshState(); } catch (err) { setError({ chat: chat.id, text: String(err) }); }
+      try { await cloakIpc.setLocalServer(baseUrl, choice.model); await onRefreshState(); } catch (err) { fail(err); }
       return;
     }
     if (chatModel !== undefined) {
@@ -776,10 +703,7 @@ export function ChatView({
   const sentReply = sentFor === null ? undefined : messages.find((m) => m.sentRequest?.turnId === sentFor);
   const sentShown = sentReply?.sentRequest ?? (chat.pending?.turnId === sentFor ? chat.pending.sentRequest : undefined);
   const listedChats = history.chats.filter((c) => !isEmptyChat(c));
-
-  const cancelRewrite = (id: string | undefined) => {
-    if (id) cloakIpc.cancelReword(id).catch((err) => setError({ chat: chat.id, text: String(err) }));
-  };
+  const cancelRewrite = (id: string | undefined) => { if (id) cloakIpc.cancelReword(id).catch((e) => fail(e)); };
 
   const deleteChat = async () => {
     if (deleting === null) return;
@@ -787,14 +711,11 @@ export function ChatView({
     setFocusAfterDelete({ chat: listedChats[at + 1]?.id ?? listedChats[at - 1]?.id ?? null });
     setDeleting(null);
     const near = listedChats[at]?.messages[0]?.route === "near";
-    if (listedChats[at]?.pending?.steps) cloakIpc.stopAgentTask(id).catch((err) => setError({ chat: chat.id, text: String(err) }));
+    if (listedChats[at]?.pending?.steps) cloakIpc.stopAgentTask(id).catch((e) => fail(e));
     cancelRewrite(listedChats[at]?.rewording?.id);
     if (cloakStart?.chat === id) cloakStart.stop.abort();
     if (await history.remove(id)) {
-      if (near) {
-        try { const s = await cloakIpc.removeNearTrace(id); setExportedTraceIds(new Set(s.exported.map((f) => f.chatId.toLowerCase()))); }
-        catch (err) { setError({ chat: chat.id, text: String(err) }); }
-      }
+      if (near) { try { syncTraces(await cloakIpc.removeNearTrace(id)); } catch (e) { fail(e); } }
       onAnnounce("Chat deleted");
     }
   };
@@ -802,14 +723,13 @@ export function ChatView({
   const activeProject = state.projectProfiles.find((p) => p.id === state.activeProjectId) ?? null;
   const nearTraceTurns = useMemo(() => (route === "near" ? extractNearTraceTurns(chat) : []), [route, chat]);
   const chatTraceExported = exportedTraceIds.has(chat.id.toLowerCase());
-
   const handleToggleChatTrace = async () => {
     setTraceBusy(true);
     try {
       const snap = chatTraceExported ? await cloakIpc.removeNearTrace(chat.id) : await cloakIpc.exportNearTrace(chat.id, chat.messages[0]?.model ?? "", chat.created, nearTraceTurns);
-      setExportedTraceIds(new Set(snap.exported.map((f) => f.chatId.toLowerCase())));
+      syncTraces(snap);
       onAnnounce(chatTraceExported ? "Removed exported NEAR trace" : "Exported NEAR trace to this PC");
-    } catch (err) { setError({ chat: chat.id, text: String(err) }); }
+    } catch (err) { fail(err); }
     finally { setTraceBusy(false); }
   };
 
@@ -830,18 +750,15 @@ export function ChatView({
     ? (builtIns.find((m) => m.id === activeChoice.builtInId && m.installed && !(managed?.running && managed.modelId === m.id)) ?? null) : null;
 
   useEffect(() => { setError((p) => (p && p.chat === chat.id ? null : p)); }, [route, chat.id]);
-
   useEffect(() => {
     const trimmed = prompt.trim();
     if (!trimmed) { setPreview(null); return; }
     let active = true;
     const t = window.setTimeout(() => {
-      void cloakIpc.scrubPreview(trimmed, state.firewallSnapshot.maskEntities)
-        .then((r) => { if (active) setPreview(r); }).catch(() => { if (active) setPreview(null); });
+      void cloakIpc.scrubPreview(trimmed, state.firewallSnapshot.maskEntities).then((r) => { if (active) setPreview(r); }).catch(() => { if (active) setPreview(null); });
     }, 120);
     return () => { active = false; window.clearTimeout(t); };
   }, [prompt, state.firewallSnapshot.maskEntities, state.privateWords]);
-
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [chat.id, messages.length, sending, chat.pending?.text, chat.pending?.steps?.length, chat.rewording !== null, chat.unsent !== null]);
@@ -868,7 +785,6 @@ export function ChatView({
     ...resend, attachments: resend.route === "local" ? filesForModel(resend.attachments, activeSupportsVision) : resend.attachments,
     turnId, chatId, history: earlierMessages(before, activeSupportsVision), useRag: ragFolders.length > 0 ? useRag : false, continued, reviewed,
   });
-
   const startChosenModel = async (model: string): Promise<ModelStop | null> => {
     const [status, catalog] = await Promise.all([cloakIpc.getManagedLlamaStatus(), cloakIpc.listGgufCatalog()]);
     const builtIn = catalog.models.find((m) => m.name === model) ?? catalog.models.find((m) => m.recommended);
@@ -883,7 +799,6 @@ export function ChatView({
       return stopped.stop;
     } finally { setStarting(null); }
   };
-
   const cloakNeed = useEffectEvent((sendRoute: DoorRoute, task: boolean): "start" | CloakStop | null => {
     const fw = state.firewallSnapshot;
     const needs = routeAllowedInProfile(sendRoute, state.securityProfile) && (
@@ -891,10 +806,8 @@ export function ChatView({
       : isTokenRoute(sendRoute) ? fw.tokenTor && !cloakRunning
       : sendRoute === "near" && fw.nearTor && Boolean(credentialsStatus?.hasNearKey) && phase3Status?.torState !== "running"
     );
-    if (!needs) return null;
-    return cloudStop ? { stop: waitingWords(cloudStop.part, cloudStop.stop) } : "start";
+    return !needs ? null : cloudStop ? { stop: waitingWords(cloudStop.part, cloudStop.stop) } : "start";
   });
-
   const cloakFirst = async (chatId: string, sendRoute: DoorRoute, task = false): Promise<CloakStop | null> => {
     const need = cloakNeed(sendRoute, task);
     if (need !== "start") return need;
@@ -902,7 +815,7 @@ export function ChatView({
     const stopped = new Promise<CloakStop>((res) => stop.signal.addEventListener("abort", () => res({ stop: null })));
     setCloakStart({ chat: chatId, started: Date.now(), stop });
     try { return await Promise.race([onStartCloak(stop.signal).then(() => null), stopped]); }
-    catch (err) { return { stop: String(err) }; }
+    catch (err) { return { stop: errText(err) }; }
     finally { setCloakStart(null); }
   };
   useEffect(() => { if (state.securityProfile === "localOnly") cloakStart?.stop.abort(); }, [state.securityProfile, cloakStart]);
@@ -934,7 +847,7 @@ export function ChatView({
       else if (resp.blocked) onAnnounce("Secret blocked before it was sent");
       else if (resp.stopped) onAnnounce("Stopped");
       else if (resp.failure) onAnnounce("Request failed");
-    } catch (err) { setError({ chat: chatId, text: String(err) }); }
+    } catch (err) { fail(err, chatId); }
     finally { turn.end(); }
   };
 
@@ -942,9 +855,8 @@ export function ChatView({
     try {
       if (listRoute === "venice") return veniceDefault(await loadModels("venice"), state.chatModels.venice, state.veniceAllTiers) ?? { stop: "Venice lists no private models right now." };
       return zkapiDefault(await loadModels("zkapi"), state.chatModels.zkapi) ?? { stop: "The service lists no model now. Try again later." };
-    } catch (err) { return { stop: listRoute === "zkapi" ? "Cloak couldn't read zkAPI's models. Try again." : String(err) }; }
+    } catch (err) { return { stop: listRoute === "zkapi" ? "Cloak couldn't read zkAPI's models. Try again." : errText(err) }; }
   };
-
   const runTask = async (chatId: string, taskRoute: "zkapi" | "tempo" | "venice", model: string, text: string) => {
     const turn = history.beginTurn(chatId, crypto.randomUUID(), taskRoute, model, true);
     setError(null);
@@ -963,7 +875,7 @@ export function ChatView({
       else { turn.answer({ ...reply, end }); onAnnounce(taskEndTitle(end)); }
       await turn.save(reply);
       await onRefreshState();
-    } catch (err) { setError({ chat: chatId, text: String(err) }); }
+    } catch (err) { fail(err, chatId); }
     finally { turn.end(); }
   };
 
@@ -971,14 +883,13 @@ export function ChatView({
     if (route === "local" && stoppedBuiltIn && starting === null) {
       setStarting(stoppedBuiltIn.name);
       try { const st = await cloakIpc.startManagedLlama(stoppedBuiltIn.id); setManaged(st); await onRefreshState(); return st.modelName ?? (activeModel || stoppedBuiltIn.name); }
-      catch (err) { return { stop: String(err) }; }
+      catch (err) { return { stop: errText(err) }; }
       finally { setStarting(null); }
     }
     if (activeModel !== "" || (route !== "venice" && route !== "zkapi")) return activeModel;
     setReadingModels(true);
     try { return await modelForSend(route); } finally { setReadingModels(false); }
   };
-
   const emptyComposer = () => { setPrompt(""); setPreview(null); setSentCount((n) => n + 1); };
   const startFromBox = async (chatId: string, task: boolean, back: BoxBack): Promise<string | null> => {
     const model = (await cloakFirst(chatId, route, task)) ?? (await boxModel());
@@ -987,7 +898,6 @@ export function ChatView({
     if (model.stop !== null) setError({ chat: chatId, text: model.stop });
     return null;
   };
-
   const submitTask = async () => {
     cancelDictation();
     const text = prompt.trim();
@@ -997,24 +907,21 @@ export function ChatView({
     const model = await startFromBox(chatId, true, back);
     if (model !== null) await runTask(chatId, route, model, text);
   };
-
   const runAgain = async (taskRoute: "zkapi" | "tempo" | "venice", model: string, text: string) => {
     const chatId = chat.id, cloakStopped = await cloakFirst(chatId, taskRoute, true);
     if (cloakStopped === null) await runTask(chatId, taskRoute, model, text);
     else if (cloakStopped.stop !== null) setError({ chat: chatId, text: cloakStopped.stop });
   };
-
   const boxDraft = (allowScrubAndSend: boolean): BoxDraft | null => {
     cancelDictation();
     const files = draftFiles;
     if (visionBlocked) return null;
-    const defPrompt = files.every((f) => f.kind === "audio" || f.kind === "video") ? RECORDINGS_ONLY_PROMPT
-      : files.every((f) => f.kind === "image" && !f.text) ? IMAGES_ONLY_PROMPT : ATTACHMENTS_ONLY_PROMPT;
+    const defPrompt = files.every((f) => f.kind === "audio" || f.kind === "video") ? "Summarize the attached transcript and list key takeaways."
+      : files.every((f) => f.kind === "image" && !f.text) ? "Describe what you see in the attached image." : "Summarize the attached local files.";
     const trimmed = prompt.trim() || (files.length ? defPrompt : "");
     if (!trimmed || busy || attaching > 0) return null;
     return { prompt: trimmed, text: allowScrubAndSend && preview ? preview.scrubbed : trimmed, files, allowScrubAndSend, back: { text: prompt.trim(), files } };
   };
-
   const draftTurn = (box: BoxDraft, model: string): DraftTurn => {
     const pays = route === "venice" ? venicePays : undefined;
     return {
@@ -1022,29 +929,24 @@ export function ChatView({
       resend: { route, model, prompt: box.prompt, wording: { kind: "asWritten" }, allowScrubAndSend: box.allowScrubAndSend, attachments: box.files, pays },
     };
   };
-
   const asNewChat = <T extends DraftTurn>(t: T): T => {
     const pays = t.resend.route === "venice" ? state.venicePays : undefined;
     return { ...t, question: { ...t.question, pays }, resend: { ...t.resend, pays } };
   };
-
   const askDraft = (chatId: string, fresh: boolean, draft: DraftTurn, reviewed?: string) => {
     const turn = fresh ? asNewChat(draft) : draft, now = history.current(chatId);
     if (now) void ask(chatId, turn.resend, turn.question, now.messages, true, now.continuedFrom !== null, fresh ? undefined : reviewed);
   };
-
   const send = (to: DoorRoute, go: (chatId: string, fresh: boolean) => void) => {
     const from = messages.at(-1)?.route, turns = earlierMessages(messages, false).length / 2;
     if (from !== undefined && from !== to && turns > 0) setSwitching({ to, from, turns, go });
     else go(chat.id, false);
   };
-
   const startThread = () => {
     const held = switching; setSwitching(null);
     if (!held) return;
     const opened = history.newChat();
-    if (opened === null) return;
-    history.setAgentOn(false); setPickedRoute(held.to); held.go(opened, true);
+    if (opened !== null) { history.setAgentOn(false); setPickedRoute(held.to); held.go(opened, true); }
   };
   const shareThread = () => { const held = switching; setSwitching(null); held?.go(chat.id, false); };
   const closeSwitch = useCallback(() => setSwitching(null), []);
@@ -1055,10 +957,9 @@ export function ChatView({
     const id = crypto.randomUUID();
     history.reword(chatId, { rewording: { id, route: to, original, started: Date.now(), again }, stop: null });
     try { return await cloakIpc.rewordTexts(id, [original]); }
-    catch (err) { return { outcome: "stopped", reason: "refused", title: "Couldn't rewrite this prompt.", detail: String(err) }; }
+    catch (err) { return { outcome: "stopped", reason: "refused", title: "Couldn't rewrite this prompt.", detail: errText(err) }; }
     finally { history.reword(chatId, { rewording: null }); }
   };
-
   const sendWaiting = (chatId: string, unsent: UnsentTurn, wording: TurnWording, reviewed?: string) => {
     history.reword(chatId, { unsent: null, stop: null });
     const now = history.current(chatId);
@@ -1066,7 +967,6 @@ export function ChatView({
     const question = wording.kind === "reworded" ? { ...unsent.question, reworded: wording.text.trim() } : unsent.question;
     void ask(chatId, { ...unsent.resend, wording }, question, now.messages, true, now.continuedFrom !== null, reviewed);
   };
-
   const rewordNew = async (chatId: string, draft: DraftTurn, back: BoxBack, sends: boolean) => {
     const outcome = await rewordIn(chatId, draft.resend.route, draft.resend.prompt, false);
     if (!history.current(chatId)) return;
@@ -1075,7 +975,6 @@ export function ChatView({
     if (sends) sendWaiting(chatId, unsent, { kind: "reworded", text: unsent.reworded });
     else history.reword(chatId, { unsent });
   };
-
   const rewordAgain = async (chatId: string, unsent: UnsentTurn) => {
     const outcome = await rewordIn(chatId, unsent.resend.route, unsent.resend.prompt, true);
     const now = history.current(chatId)?.unsent;
@@ -1083,7 +982,6 @@ export function ChatView({
     if (outcome.outcome === "stopped") history.reword(chatId, { stop: { title: outcome.title, detail: stopDetail("The message is as it was.", outcome.detail), back: null, again: true } });
     else history.reword(chatId, { unsent: { ...now, reworded: outcome.texts[0] } });
   };
-
   const sendUnsent = (wording: TurnWording, reviewed?: string) => {
     const unsent = chat.unsent;
     if (!unsent) return;
@@ -1093,7 +991,6 @@ export function ChatView({
       history.reword(left, { unsent: null, stop: null }); sendWaiting(chatId, asNewChat(unsent), wording);
     });
   };
-
   const sendTurn = (allowScrubAndSend: boolean) => {
     if (boxHeld) return;
     const box = boxDraft(allowScrubAndSend);
@@ -1115,7 +1012,6 @@ export function ChatView({
     if (res.state === "ready") return res;
     setError({ chat: chat.id, text: res.reason }); return null;
   };
-
   const toReview = async (of: ReviewOf): Promise<{ resend: ChatResend; send: (fp: string) => void } | null> => {
     if (of === "unsent") {
       const unsent = chat.unsent;
@@ -1131,14 +1027,12 @@ export function ChatView({
     const draft = draftTurn(box, model);
     return { resend: draft.resend, send: (fp) => send(route, (chatId, fresh) => { emptyComposer(); askDraft(chatId, fresh, draft, fp); }) };
   };
-
   const openReview = async (of: ReviewOf) => {
     setReviewBusy(true);
     try { const turn = await toReview(of), ready = turn && (await reviewOf(turn.resend)); setReview(ready ? { of, ready, stale: false } : null); }
-    catch (err) { setReview(null); setError({ chat: chat.id, text: String(err) }); }
+    catch (err) { setReview(null); fail(err); }
     finally { setReviewBusy(false); }
   };
-
   const sendReviewed = async () => {
     if (!review) return;
     setReviewBusy(true);
@@ -1147,7 +1041,7 @@ export function ChatView({
       if (!turn || !fresh) setReview(null);
       else if (fresh.fingerprint !== review.ready.fingerprint) setReview({ of: review.of, ready: fresh, stale: true });
       else { setReview(null); turn.send(fresh.fingerprint); }
-    } catch (err) { setReview(null); setError({ chat: chat.id, text: String(err) }); }
+    } catch (err) { setReview(null); fail(err); }
     finally { setReviewBusy(false); }
   };
 
@@ -1156,15 +1050,12 @@ export function ChatView({
     if (!q) return;
     setContinuing({ chatId: chat.id, title: chatTitle(chat), question: q.text, answer: messages[at].text, earlierTurns: messages.filter((m) => m.role === "user").length > 1, attachments: (q.attachments?.length ?? 0) > 0 });
   }, [chat, messages]);
-
   const continueInCloud = (option: ContinueOption, text: string) => {
     const from = continuing; setContinuing(null);
     if (!from) return;
     const opened = history.continueChat({ id: from.chatId, title: from.title });
-    if (opened === null) return;
-    history.setAgentOn(false); reviewChat.current = opened; setPickedRoute(option.route); setPrompt(text);
+    if (opened !== null) { history.setAgentOn(false); reviewChat.current = opened; setPickedRoute(option.route); setPrompt(text); }
   };
-
   const onChatOpened = useEffectEvent(() => {
     if (reviewChat.current !== chat.id) return;
     reviewChat.current = null;
@@ -1178,8 +1069,7 @@ export function ChatView({
   };
   const giveBack = useEffectEvent(() => {
     const stop = history.current(chat.id)?.stop, back = stop?.back;
-    if (!stop || !back) return;
-    history.reword(chat.id, { stop: { ...stop, back: null } }); putInBox(back);
+    if (stop && back) { history.reword(chat.id, { stop: { ...stop, back: null } }); putInBox(back); }
   });
   useEffect(() => { giveBack(); }, [chat.id, chat.stop]);
   const restoreDraft = useEffectEvent(() => {
@@ -1193,9 +1083,8 @@ export function ChatView({
     history.dismiss(chat.id, failedId);
     await ask(chat.id, failure.resend, failure.question, messages.filter((m) => m.id !== failedId), false, chat.continuedFrom !== null);
   };
-
   const handleToggleRead = useCallback((id: string, text: string) => {
-    toggleReading(id, text).catch((err) => setError({ chat: chat.id, text: String(err) }));
+    toggleReading(id, text).catch((err) => setError({ chat: chat.id, text: errText(err) }));
   }, [chat.id]);
 
   const hasCloudSecrets = route !== "local" && state.firewallSnapshot.blockSecrets && (preview?.secretCount ?? 0) > 0;
@@ -1205,15 +1094,13 @@ export function ChatView({
     ? (torOn ? (phase3Status?.torState === "running" ? "Tor is on for NEAR, so NEAR sees a Tor address, not yours. It's slower. Click to turn it off." : "Tor is on for NEAR. Cloak starts when you send and connects through Tor. Click to go direct.") : "Tor is off for NEAR, so NEAR sees this PC's address. Click to send over Tor.")
     : (torOn ? (cloakRunning ? `Tor is on, so ${route === "venice" ? "Venice" : route === "surplus" ? "Surplus" : "Boundless"} sees a Tor address, not yours. It's slower. Click to go direct.` : "Tor is on. Cloak starts when you send and connects through Tor. Click to go direct.") : "Tor is off, so it's faster, and the provider sees this PC's address. Click to send over Tor.");
 
-  const threadUsage = useMemo(() => {
-    let totalTokens = 0, costMicroUsd = 0;
-    for (const m of messages) {
-      if (m.role !== "assistant" || m.blocked) continue;
-      if (m.tokens) totalTokens += m.tokens.input + m.tokens.output;
-      if (m.costMicroUsd && m.costMicroUsd > 0) costMicroUsd += m.costMicroUsd;
+  const threadUsage = useMemo(() => messages.reduce((acc, m) => {
+    if (m.role === "assistant" && !m.blocked) {
+      if (m.tokens) acc.totalTokens += m.tokens.input + m.tokens.output;
+      if (m.costMicroUsd && m.costMicroUsd > 0) acc.costMicroUsd += m.costMicroUsd;
     }
-    return { totalTokens, costMicroUsd };
-  }, [messages]);
+    return acc;
+  }, { totalTokens: 0, costMicroUsd: 0 }), [messages]);
 
   const hiddenCount = Math.max(0, messages.length - visibleLimit);
   const windowedMessages = hiddenCount > 0 ? messages.slice(hiddenCount) : messages;
@@ -1223,10 +1110,9 @@ export function ChatView({
       <ChatList
         chats={listedChats} openId={chat.id} newChatOpen={isEmptyChat(chat)} busy={history.busy}
         projects={state.projectProfiles} activeProjectId={state.activeProjectId} exportedTraceIds={exportedTraceIds}
-        onSelectProject={async (id) => { try { const n = await cloakIpc.setActiveProjectProfile(id); onStateUpdated(n); onAnnounce(`Active project: ${id ? n.projectProfiles.find((p) => p.id === id)?.name ?? "Project" : "All folders"}`); } catch (e) { setError({ chat: chat.id, text: String(e) }); } }}
-        onManageProjects={() => setProjectsOpen(true)} onNewChat={startNewChat} onSelect={history.select} onDelete={setDeleting}
+        onSelectProject={async (id) => { try { const n = await cloakIpc.setActiveProjectProfile(id); onStateUpdated(n); onAnnounce(`Active project: ${id ? n.projectProfiles.find((p) => p.id === id)?.name ?? "Project" : "All folders"}`); } catch (e) { fail(e); } }}
+        onManageProjects={() => setModal("projects")} onNewChat={startNewChat} onSelect={history.select} onDelete={setDeleting}
       />
-
       <div className="@container flex min-w-0 flex-1 flex-col gap-4">
         <header className="pb-1.5 border-b border-hairline">
           <div className="flex items-start gap-3">
@@ -1234,7 +1120,8 @@ export function ChatView({
               {chatModes.map((m) => {
                 const selected = route === m.route, opensChat = chatStarted && !selected && !switchesHere(m.route);
                 return (
-                  <button key={m.route} type="button" disabled={!m.enabled} aria-pressed={selected} title={m.enabled && opensChat ? "Opens a new chat" : m.tooltip} onClick={() => chooseRoute(m.route)} className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${selected ? "bg-cta text-cta-text" : "bg-card border border-hairline text-ink"}`}>
+                  <button key={m.route} type="button" disabled={!m.enabled} aria-pressed={selected} title={m.enabled && opensChat ? "Opens a new chat" : m.tooltip} onClick={() => chooseRoute(m.route)}
+                    className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${selected ? "bg-cta text-cta-text" : "bg-card border border-hairline text-ink"}`}>
                     <span>{m.label}</span>
                     {m.badge && <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${m.badge === "Live" ? "bg-ok-bg text-ok" : "bg-hover text-muted"}`}>{m.badge}</span>}
                   </button>
@@ -1243,28 +1130,32 @@ export function ChatView({
             </div>
             <div className="flex shrink-0 items-center gap-2">
               {(threadUsage.totalTokens > 0 || threadUsage.costMicroUsd > 0) && (
-                <button type="button" onClick={onOpenPrivateCloud} title="Thread usage summary · Open Private Cloud & Cloud Spend Activity" className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-subtle px-2.5 py-1 text-[11px] font-medium tabular-nums text-sec cursor-pointer hover:bg-hover">
+                <button type="button" onClick={onOpenPrivateCloud} title="Thread usage summary · Open Private Cloud & Cloud Spend Activity"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-subtle px-2.5 py-1 text-[11px] font-medium tabular-nums text-sec cursor-pointer hover:bg-hover">
                   {threadUsage.totalTokens > 0 && <span>{threadUsage.totalTokens.toLocaleString()} tok</span>}
                   {threadUsage.costMicroUsd > 0 && <span className="text-ink">{formatMicroUsd(threadUsage.costMicroUsd)}</span>}
                 </button>
               )}
               {route === "near" && nearTraceTurns.length > 0 && (
-                <button type="button" disabled={traceBusy} onClick={() => void handleToggleChatTrace()} title={chatTraceExported ? "Remove this chat's exported trace from the Traces folder" : "Export this NEAR chat as a local trace file"} className="cloak-btn-secondary inline-flex items-center gap-1.5">
+                <button type="button" disabled={traceBusy} onClick={() => void handleToggleChatTrace()}
+                  title={chatTraceExported ? "Remove this chat's exported trace from the Traces folder" : "Export this NEAR chat as a local trace file"}
+                  className="cloak-btn-secondary inline-flex items-center gap-1.5">
                   <Download aria-hidden="true" className="h-3.5 w-3.5" />{chatTraceExported ? "Remove Trace" : "Export Trace"}
                 </button>
               )}
-              <CodingAgentQuickstartButton completed={state.completedCodingAgentQuickstart} onClick={() => setQuickstartOpen(true)} />
+              <CodingAgentQuickstartButton completed={state.completedCodingAgentQuickstart} onClick={() => setModal("quickstart")} />
               <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={!chatStarted || history.busy} title="Delete this chat" onClick={() => setDeleting(chat.id)}>
                 <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />Delete
               </button>
             </div>
           </div>
-
           <div className="flex items-center gap-3">
             <div className="flex min-w-0 items-center gap-2">
               <Cpu aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted" />
               <label htmlFor="chat-model-select" className="sr-only">Active model</label>
-              <select ref={modelSelectRef} id="chat-model-select" value={activeChoice?.key ?? ""} aria-describedby="chat-model-hint" title={activeChoice?.label} disabled={starting !== null || cloakStart !== null} onFocus={() => onModelsShown()} onChange={(e) => void handleModelChange(e.target.value)} className="cloak-input w-[260px] min-w-0 truncate py-1 text-[12px]">
+              <select ref={modelSelectRef} id="chat-model-select" value={activeChoice?.key ?? ""} aria-describedby="chat-model-hint" title={activeChoice?.label}
+                disabled={starting !== null || cloakStart !== null} onFocus={() => onModelsShown()} onChange={(e) => void handleModelChange(e.target.value)}
+                className="cloak-input w-[260px] min-w-0 truncate py-1 text-[12px]">
                 {picker.status !== null && <option value="" disabled>{picker.status}</option>}
                 {unlistedChoice && <option value={unlistedChoice.key}>{unlistedChoice.label}</option>}
                 {picker.rows.map((c) => <option key={c.key} value={c.key} title={c.detail}>{c.label}</option>)}
@@ -1287,7 +1178,12 @@ export function ChatView({
         <div className="grid min-h-0 flex-1 grid-rows-[100%_auto] gap-4 overflow-y-auto overscroll-contain @3xl:grid-cols-[1fr_256px] @3xl:grid-rows-1">
           <div className="flex min-h-0 flex-col gap-3">
             <div className="cloak-card flex-1 overflow-y-auto overscroll-contain p-4 space-y-3" aria-label="Conversation transcript">
-              {chat.continuedFrom && <LinkedNote link={chat.continuedFrom} onOpen={history.chats.some((c) => c.id === chat.continuedFrom?.id) ? () => chat.continuedFrom && history.select(chat.continuedFrom.id) : null} />}
+              {chat.continuedFrom && (
+                <AlertBanner tone="info" icon={<GitBranch aria-hidden="true" className="h-3.5 w-3.5" />} title={`Continued from local chat “${chat.continuedFrom.title}”`}
+                  actions={history.chats.some((c) => c.id === chat.continuedFrom?.id) ? <button type="button" className="cloak-btn-secondary shrink-0 text-[11.5px]" onClick={() => chat.continuedFrom && history.select(chat.continuedFrom.id)}>Open Local Chat</button> : undefined}>
+                  <p className="text-sec">Local files, local notes and earlier local turns were not copied.</p>
+                </AlertBanner>
+              )}
               {!chatStarted ? (
                 <div className={`flex flex-col items-center justify-center py-8 text-center space-y-4 ${chat.continuedFrom ? "" : "h-full"}`}>
                   <CloakTileLogo size={40} />
@@ -1303,9 +1199,7 @@ export function ChatView({
                 <>
                   {hiddenCount > 0 && (
                     <div className="flex justify-center">
-                      <button type="button" onClick={() => setVisibleLimit((n) => n + WINDOW_STEP)} className="cloak-btn-secondary text-[11.5px]">
-                        Show earlier messages ({hiddenCount} hidden)
-                      </button>
+                      <button type="button" onClick={() => setVisibleLimit((n) => n + WINDOW_STEP)} className="cloak-btn-secondary text-[11.5px]">Show earlier messages ({hiddenCount} hidden)</button>
                     </div>
                   )}
                   {agentChat ? windowedMessages.map((msg, idx) => {
@@ -1313,22 +1207,21 @@ export function ChatView({
                     if (msg.role !== "user") return null;
                     const next = messages[i + 1], reply = next?.role === "assistant" ? next : null, newest = i === lastTask;
                     return (
-                      <TaskCard
-                        key={msg.id} task={msg} reply={reply} running={newest && reply === null && chat.pending?.steps ? chat.pending : null}
+                      <TaskCard key={msg.id} task={msg} reply={reply} running={newest && reply === null && chat.pending?.steps ? chat.pending : null}
                         newest={newest} block={runBlock} busy={busy} onStop={stopTurn}
                         answerTools={reply && <ReadAloudButton reading={readingId === reply.id} onClick={() => handleToggleRead(reply.id, reply.text)} />}
-                        onRunAgain={() => { if (hasAgent(msg.route)) void runAgain(msg.route, msg.model, msg.text); }}
-                      />
+                        onRunAgain={() => { if (hasAgent(msg.route)) void runAgain(msg.route, msg.model, msg.text); }} />
                     );
                   }) : windowedMessages.map((msg, idx) => {
                     const i = hiddenCount + idx;
                     return msg.failure ? (
-                      <FailedReply key={msg.id} msg={msg} failure={msg.failure} newest={i === messages.length - 1} busy={busy} onRetry={(f) => void retry(msg.id, f)} onDismiss={() => history.dismiss(chat.id, msg.id)} onShowSent={() => setSentFor(msg.sentRequest?.turnId ?? null)} />
+                      <FailedReply key={msg.id} msg={msg} failure={msg.failure} newest={i === messages.length - 1} busy={busy}
+                        onRetry={(f) => void retry(msg.id, f)} onDismiss={() => history.dismiss(chat.id, msg.id)} onShowSent={() => setSentFor(msg.sentRequest?.turnId ?? null)} />
                     ) : (
-                      <ChatMessageCard key={msg.id} msg={msg} index={i} canContinueCloud={continueOptions.length > 0} reading={readingId === msg.id} onTryCloud={tryCloud} onShowSent={setSentFor} onToggleRead={handleToggleRead} onAnnounce={onAnnounce} />
+                      <ChatMessageCard key={msg.id} msg={msg} index={i} canContinueCloud={continueOptions.length > 0} reading={readingId === msg.id}
+                        onTryCloud={tryCloud} onShowSent={setSentFor} onToggleRead={handleToggleRead} onAnnounce={onAnnounce} />
                     );
                   })}
-
                   {chat.pending && !chat.pending.steps && chat.pending.text !== "" && (
                     <article aria-label="Assistant reply" aria-busy="true" className="mr-6 rounded-[9px] border border-hairline bg-card p-3.5 space-y-2">
                       <div className="text-[11.5px] font-semibold">{DOOR_ROUTE_META[chat.pending.route].label} · {chat.pending.model}</div>
@@ -1336,7 +1229,6 @@ export function ChatView({
                     </article>
                   )}
                   {chat.pending && !chat.pending.steps && <PendingTurnRow key={chat.pending.turnId} pending={chat.pending} cloakStarted={cloakStart?.chat === chat.id ? cloakStart.started : null} onShowSent={() => setSentFor(chat.pending?.turnId ?? null)} />}
-
                   {chat.rewording && !chat.rewording.again && (
                     <article aria-label="Your message" aria-busy="true" className="ml-10 rounded-[9px] border border-strong bg-subtle p-3.5 space-y-2">
                       <div className="text-[11.5px] font-semibold">You</div>
@@ -1344,20 +1236,22 @@ export function ChatView({
                       <RewritingRow started={chat.rewording.started} onCancel={() => cancelRewrite(chat.rewording?.id)} />
                     </article>
                   )}
-
                   {chat.unsent && (
                     <article aria-label="Your message, not sent" className="ml-10 rounded-[9px] border border-strong bg-subtle p-3.5 space-y-3">
                       <div className="flex items-center justify-between gap-2 text-[11.5px]">
                         <span className="font-semibold">You</span>
                         <div className="flex items-center gap-1.5">
                           <StatusPill tone="amber" icon={<PencilLine aria-hidden="true" className="h-3 w-3" />}>Not sent</StatusPill>
-                          <button type="button" aria-label="Discard" title="Discard" disabled={chat.rewording !== null} onClick={() => history.reword(chat.id, { unsent: null, stop: null })} className="inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-muted cursor-pointer hover:bg-active disabled:cursor-not-allowed disabled:opacity-45"><X aria-hidden="true" className="h-3.5 w-3.5" /></button>
+                          <button type="button" aria-label="Discard" title="Discard" disabled={chat.rewording !== null} onClick={() => history.reword(chat.id, { unsent: null, stop: null })}
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-muted cursor-pointer hover:bg-active disabled:cursor-not-allowed disabled:opacity-45"><X aria-hidden="true" className="h-3.5 w-3.5" /></button>
                         </div>
                       </div>
-                      <WordingPanes original={chat.unsent.question.text} rewritten={<textarea aria-label="Rewritten" rows={4} value={chat.unsent.reworded} readOnly={chat.rewording !== null || sending} onChange={(e) => { if (chat.unsent) history.reword(chat.id, { unsent: { ...chat.unsent, reworded: e.target.value } }); }} className="cloak-input w-full resize-y text-[13px] leading-relaxed" />} />
-                      {chat.unsent.question.attachments && chat.unsent.question.attachments.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5">{chat.unsent.question.attachments.map((f) => <AttachmentChip key={f.id} name={f.name} truncated={f.truncated} kind={f.kind} detail={f.detail} file={heldAttachment(f.id)} />)}</div>
-                      )}
+                      <WordingPanes original={chat.unsent.question.text} rewritten={
+                        <textarea aria-label="Rewritten" rows={4} value={chat.unsent.reworded} readOnly={chat.rewording !== null || sending}
+                          onChange={(e) => { if (chat.unsent) history.reword(chat.id, { unsent: { ...chat.unsent, reworded: e.target.value } }); }}
+                          className="cloak-input w-full resize-y text-[13px] leading-relaxed" />
+                      } />
+                      {chat.unsent.question.attachments && <AttachmentChips files={chat.unsent.question.attachments} resolveHeld />}
                       {chat.stop?.again && <RewordNotice stop={chat.stop} onDismiss={() => history.reword(chat.id, { stop: null })} />}
                       {chat.rewording?.again ? <RewritingRow started={chat.rewording.started} onCancel={() => cancelRewrite(chat.rewording?.id)} /> : (
                         <div className="flex flex-wrap items-center gap-2">
@@ -1365,7 +1259,8 @@ export function ChatView({
                           <button type="button" aria-label="Review cloud request" title="Review cloud request" disabled={busy || reviewBusy} onClick={() => void openReview("unsent")} className="cloak-btn-secondary inline-flex items-center justify-center px-2"><Eye aria-hidden="true" className="h-3.5 w-3.5" /></button>
                           {(rewordLocked || !chat.unsent.reworded.trim()) && <span className="ml-auto text-[12px] text-sec">{rewordLocked ? lockWords : "Reword it to send."}</span>}
                           <div className={`flex items-stretch ${rewordLocked || !chat.unsent.reworded.trim() ? "" : "ml-auto"}`}>
-                            <button type="button" disabled={!chat.unsent.reworded.trim() || busy} onClick={() => { if (chat.unsent) sendUnsent({ kind: "reworded", text: chat.unsent.reworded }); }} className={`cloak-btn-primary inline-flex items-center gap-1.5 ${rewordLocked ? "" : "!rounded-r-none"}`}><Send aria-hidden="true" className="h-3.5 w-3.5" />Send</button>
+                            <button type="button" disabled={!chat.unsent.reworded.trim() || busy} onClick={() => { if (chat.unsent) sendUnsent({ kind: "reworded", text: chat.unsent.reworded }); }}
+                              className={`cloak-btn-primary inline-flex items-center gap-1.5 ${rewordLocked ? "" : "!rounded-r-none"}`}><Send aria-hidden="true" className="h-3.5 w-3.5" />Send</button>
                             {!rewordLocked && <SendOptions blocked={busy} neverReword={neverReword} onSendOriginal={() => sendUnsent({ kind: "original" })} onNeverReword={(on) => void onUpdateRule({ rewriteMode: on ? "off" : "automatic" })} />}
                           </div>
                         </div>
@@ -1378,37 +1273,30 @@ export function ChatView({
             </div>
 
             {preview && (preview.secretCount > 0 || preview.entityCount > 0) && (
-              <AlertBanner
-                tone={preview.secretCount > 0 ? "err" : "warn"} role="status"
+              <AlertBanner tone={preview.secretCount > 0 ? "err" : "warn"} role="status"
                 icon={preview.secretCount > 0 ? <ShieldAlert aria-hidden="true" className="h-4 w-4" /> : <Sparkles aria-hidden="true" className="h-4 w-4" />}
                 title={preview.secretCount > 0 ? `Live Privacy Shield: ${plural(preview.secretCount, "secret", "secrets")} detected (${preview.secretKinds.join(", ")})` : `Live Privacy Shield: ${plural(preview.entityCount, "personal detail", "personal details")} will be masked`}
-                actions={<button type="button" onClick={() => { setPrompt(preview.scrubbed); onAnnounce("Scrubbed prompt in place"); }} className="cloak-btn-secondary inline-flex items-center gap-1 text-[11.5px]"><Eraser aria-hidden="true" className="h-3 w-3" />Apply scrub</button>}
-              >
+                actions={<button type="button" onClick={() => { setPrompt(preview.scrubbed); onAnnounce("Scrubbed prompt in place"); }} className="cloak-btn-secondary inline-flex items-center gap-1 text-[11.5px]"><Eraser aria-hidden="true" className="h-3 w-3" />Apply scrub</button>}>
                 <p className="font-mono-cloak rounded-[6px] border border-hairline bg-card px-2.5 py-1.5 text-[11.5px] break-words">{preview.scrubbed}</p>
               </AlertBanner>
             )}
-
             {modelStop && (
               <SubtlePanel className="flex items-center gap-2 py-2 text-[12.5px]">
                 <TriangleAlert aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-warn" />
                 <p className="min-w-0 flex-1 truncate" title={modelStopWords(modelStop)}>{modelStopWords(modelStop)}</p>
-                <button type="button" onClick={() => { if (modelStop.fix === "download" || downloading.has(modelStop.modelId)) { onOpenLocalModels(); return; } void cloakIpc.downloadGgufModel(modelStop.modelId).catch((e) => setError({ chat: chat.id, text: String(e) })); }} className="cloak-btn-primary shrink-0">
+                <button type="button" onClick={() => { if (modelStop.fix === "download" || downloading.has(modelStop.modelId)) onOpenLocalModels(); else void cloakIpc.downloadGgufModel(modelStop.modelId).catch((e) => fail(e)); }} className="cloak-btn-primary shrink-0">
                   {modelFixTitle(modelStop.fix, downloading.has(modelStop.modelId))}
                 </button>
               </SubtlePanel>
             )}
-
             {chat.stop && !chat.stop.again && <RewordNotice stop={chat.stop} onDismiss={() => history.reword(chat.id, { stop: null })} />}
-
             {cloakStart && (
               <SubtlePanel className="flex items-center gap-2 py-2 text-[12.5px]">
                 <LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin text-sec" />
-                <span role="status" className="font-medium">Starting Cloak…</span>
-                <Elapsed since={cloakStart.started} />
+                <span role="status" className="font-medium">Starting Cloak…</span><Elapsed since={cloakStart.started} />
                 <button type="button" onClick={() => cloakStart.stop.abort()} className="cloak-btn-secondary ml-auto shrink-0">Stop</button>
               </SubtlePanel>
             )}
-
             {rewordsElsewhere && (
               <SubtlePanel className="flex items-center gap-2 py-2 text-[12.5px]">
                 <PencilLine aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-sec" />
@@ -1416,26 +1304,17 @@ export function ChatView({
                 <button type="button" title="Cancel the other chat's prompt rewrite" onClick={() => cancelRewrite(rewordingChat?.rewording?.id)} className="cloak-btn-secondary shrink-0">Cancel</button>
               </SubtlePanel>
             )}
-
-            {rewordNeed !== null && (
-              <AlertBanner tone="warn" role="status" actions={<button type="button" onClick={onOpenLocalModels} className="cloak-btn-primary shrink-0">Local Models…</button>}>
-                <p>{rewordNeed}</p>
-              </AlertBanner>
-            )}
-
+            {rewordNeed !== null && <AlertBanner tone="warn" role="status" actions={<button type="button" onClick={onOpenLocalModels} className="cloak-btn-primary shrink-0">Local Models…</button>}><p>{rewordNeed}</p></AlertBanner>}
             {error?.chat === chat.id && <p role="alert" className="text-[12.5px] text-err">{error.text}</p>}
 
-            <form ref={composerFormRef} onSubmit={(e) => { e.preventDefault(); void (agentChat ? submitTask() : sendTurn(false)); }} className={`cloak-card relative p-3 space-y-2.5 ${dropping ? "!border-info shadow-[0_0_0_1px_var(--status-blue)]" : ""}`}>
+            <form ref={composerFormRef} onSubmit={(e) => { e.preventDefault(); void (agentChat ? submitTask() : sendTurn(false)); }}
+              className={`cloak-card relative p-3 space-y-2.5 ${dropping ? "!border-info shadow-[0_0_0_1px_var(--status-blue)]" : ""}`}>
               {dropping && (
                 <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[10px]" style={{ background: "color-mix(in srgb, var(--bg-card) 85%, transparent)" }}>
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-strong bg-card px-3 py-1 text-[12px] font-medium"><Paperclip aria-hidden="true" className="h-3.5 w-3.5" />Drop files to attach</span>
                 </div>
               )}
-              {draftFiles.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {draftFiles.map((f) => <AttachmentChip key={f.name} name={f.name} truncated={f.truncated} kind={f.kind} detail={f.detail} file={f} onRemove={() => setDrafts((d) => ({ ...d, files: d.files.filter((x) => x.name !== f.name) }))} />)}
-                </div>
-              )}
+              <AttachmentChips files={draftFiles.map((f) => ({ ...f, file: f }))} onRemove={(name) => setDrafts((d) => ({ ...d, files: d.files.filter((x) => x.name !== name) }))} />
               {stoppedBuiltIn && starting === null && (
                 <SubtlePanel className="flex flex-wrap items-center justify-between gap-2 py-2 text-[12px] text-sec">
                   <span><strong>{stoppedBuiltIn.name}</strong> is installed on this PC and stopped. Cloak starts it automatically when you send, or start it now.</span>
@@ -1443,12 +1322,10 @@ export function ChatView({
                 </SubtlePanel>
               )}
               {visionBlocked && (
-                <AlertBanner tone="warn" role="status" actions={(
-                  <>
-                    {installedVisionBuiltIn && <button type="button" onClick={() => void handleModelChange(`builtin::${installedVisionBuiltIn.id}`)} className="cloak-btn-primary text-[11.5px]">Switch to {installedVisionBuiltIn.name.split(" (")[0]}</button>}
-                    <button type="button" onClick={onOpenLocalModels} className="cloak-btn-secondary text-[11.5px]">Models…</button>
-                  </>
-                )}>
+                <AlertBanner tone="warn" role="status" actions={<>
+                  {installedVisionBuiltIn && <button type="button" onClick={() => void handleModelChange(`builtin::${installedVisionBuiltIn.id}`)} className="cloak-btn-primary text-[11.5px]">Switch to {installedVisionBuiltIn.name.split(" (")[0]}</button>}
+                  <button type="button" onClick={onOpenLocalModels} className="cloak-btn-secondary text-[11.5px]">Models…</button>
+                </>}>
                   <span><strong>{localModelName(activeModel)}</strong> can’t see photos, and Cloak found no text in one you attached. Switch to a Vision model to send it.</span>
                 </AlertBanner>
               )}
@@ -1471,32 +1348,40 @@ export function ChatView({
                   <span>{draftNotice}</span>
                 </AlertBanner>
               )}
-
               <label htmlFor="chat-composer" className="sr-only">{agentChat ? "Task" : "Message prompt"}</label>
-              <textarea
-                id="chat-composer" ref={composerRef} rows={3} value={prompt} onChange={(e) => setPrompt(e.target.value)}
+              <textarea id="chat-composer" ref={composerRef} rows={3} value={prompt} onChange={(e) => setPrompt(e.target.value)}
                 onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); void (agentChat ? submitTask() : sendTurn(false)); } }}
                 placeholder={agentChat ? "Give the agent a task… (Ctrl+Enter to run)" : route === "local" ? "Ask anything locally on this PC… (Ctrl+Enter to send)" : `Message ${DOOR_ROUTE_META[route].label} behind Cloak Privacy Shield… (Ctrl+Enter to send)`}
-                className="cloak-input w-full resize-none"
-              />
+                className="cloak-input w-full resize-none" />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  {!chatStarted && hasAgent(route) && <AgentSwitch on={history.agentOn} onToggle={() => history.setAgentOn(!history.agentOn)} />}
+                  {!chatStarted && hasAgent(route) && (
+                    <button type="button" role="switch" aria-checked={history.agentOn} title="Runs multi-step tasks inside the Sealed VM on this PC, paid the same way as this chat."
+                      onClick={() => history.setAgentOn(!history.agentOn)}
+                      className={`inline-flex items-center gap-1.5 rounded-full border bg-subtle px-2.5 py-1 text-[11.5px] font-medium text-ink cursor-pointer transition-colors hover:bg-hover ${history.agentOn ? "border-ok-border" : "border-hairline"}`}>
+                      <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${history.agentOn ? "bg-ok" : "border border-muted"}`} />
+                      <Hammer aria-hidden="true" className="h-3.5 w-3.5" />Agent
+                    </button>
+                  )}
                   {agentChat && chatStarted && vmRunning && chat.pending === null && !ranChats.has(chat.id) && (
                     <span title={STARTS_FRESH} className="inline-flex items-center gap-1 text-[11.5px] text-muted"><Info aria-hidden="true" className="h-3.5 w-3.5" />Starts fresh<span className="sr-only">. {STARTS_FRESH}</span></span>
                   )}
-                  {route === "local" && activeChoice?.effort && <EffortMenu effort={state.responseEffort} onChange={(e) => void onSetResponseEffort(e)} />}
+                  {route === "local" && activeChoice?.effort && <EffortMenu effort={state.responseEffort} onChange={(e) => void onUpdateSettings({ responseEffort: e })} />}
                   {route === "local" && (
-                    <button type="button" onClick={async () => { try { await attachFiles(await pickAttachmentFiles()); } catch (e) { setError({ chat: chat.id, text: String(e) }); } }} title="Attach text, PDF, DOCX, ODT, RTF, photo, audio or video files (or drop them here)." className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-subtle px-2.5 py-1 text-[11.5px] font-medium text-sec cursor-pointer hover:bg-hover">
+                    <button type="button" onClick={async () => { try { await attachFiles(await pickAttachmentFiles()); } catch (e) { fail(e); } }}
+                      title="Attach text, PDF, DOCX, ODT, RTF, photo, audio or video files (or drop them here)."
+                      className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-subtle px-2.5 py-1 text-[11.5px] font-medium text-sec cursor-pointer hover:bg-hover">
                       <Paperclip aria-hidden="true" className="h-3.5 w-3.5" />{attachingRecordings > 0 ? "Transcribing…" : attaching > 0 ? "Reading…" : "Attach"}
                     </button>
                   )}
-                  <button type="button" disabled={sending || transcribing} aria-pressed={dictating} aria-label={dictating ? "Stop dictating" : "Dictate offline"} title="Dictate offline on this PC (Ctrl+Shift+D)" onClick={() => void toggleDictation()} className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] font-medium cursor-pointer transition-colors hover:bg-hover disabled:opacity-45 ${dictating ? "bg-err-bg border-err-border text-err" : "bg-subtle border-hairline text-sec"}`}>
+                  <button type="button" disabled={sending || transcribing} aria-pressed={dictating} aria-label={dictating ? "Stop dictating" : "Dictate offline"} title="Dictate offline on this PC (Ctrl+Shift+D)"
+                    onClick={() => void toggleDictation()} className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] font-medium cursor-pointer transition-colors hover:bg-hover disabled:opacity-45 ${dictating ? "bg-err-bg border-err-border text-err" : "bg-subtle border-hairline text-sec"}`}>
                     {dictating ? <Square aria-hidden="true" className="h-3.5 w-3.5" /> : <Mic aria-hidden="true" className="h-3.5 w-3.5" />}
                     {dictating ? "Stop" : transcribing ? "…" : "Dictate"}
                   </button>
                   {!agentChat && ragFolders.length > 0 && chat.continuedFrom === null && (
-                    <button type="button" aria-pressed={useRag} onClick={() => setUseRag((v) => !v)} title="Add matching passages from your Library folders. They stay on this PC." className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] font-medium cursor-pointer transition-colors ${useRag ? "bg-ok-bg border-ok-border text-ok" : "bg-subtle border-hairline text-sec"}`}>
+                    <button type="button" aria-pressed={useRag} onClick={() => setUseRag((v) => !v)} title="Add matching passages from your Library folders. They stay on this PC."
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] font-medium cursor-pointer transition-colors ${useRag ? "bg-ok-bg border-ok-border text-ok" : "bg-subtle border-hairline text-sec"}`}>
                       <BookOpen aria-hidden="true" className="h-3.5 w-3.5" /><span>Local notes ({ragFolders.length})</span>
                     </button>
                   )}
@@ -1553,7 +1438,8 @@ export function ChatView({
               <SubtlePanel className="p-2.5 space-y-2 text-[11.5px]">
                 <p className="h-16 leading-4 line-clamp-4 text-sec">{cloudStop ? waitingWords(cloudStop.part, cloudStop.stop) : "Cloak isn't running. It starts when you send over Tor."}</p>
                 {cloudStop?.stop.startAgain ? (
-                  <button type="button" disabled={startingAgain} onClick={() => { setStartingAgain(true); void onStartAgain(cloudStop.part).finally(() => setStartingAgain(false)); }} className="cloak-btn-secondary inline-flex w-full items-center justify-center gap-1.5">
+                  <button type="button" disabled={startingAgain} onClick={() => { setStartingAgain(true); void onStartAgain(cloudStop.part).finally(() => setStartingAgain(false)); }}
+                    className="cloak-btn-secondary inline-flex w-full items-center justify-center gap-1.5">
                     <Play aria-hidden="true" className="h-3 w-3" />{startingAgain ? "Starting…" : "Start Again"}
                   </button>
                 ) : <button type="button" onClick={onOpenPrivateCloud} className="cloak-btn-secondary w-full">Open Private Cloud</button>}
@@ -1563,11 +1449,7 @@ export function ChatView({
         </div>
       </div>
 
-      <Modal open={deleting !== null} title="Delete chat?" onClose={closeDelete} maxWidth="max-w-sm">
-        <p className="text-[13px] text-sec">It's removed from this PC and can't be brought back.</p>
-        <ConfirmActionBar confirmLabel="Delete" danger onCancel={closeDelete} onConfirm={() => void deleteChat()} />
-      </Modal>
-
+      <ConfirmModal open={deleting !== null} title="Delete chat?" body="It's removed from this PC and can't be brought back." confirmLabel="Delete" danger onClose={closeDelete} onConfirm={() => void deleteChat()} />
       <Modal open={switching !== null} title={`Switch provider to ${switchTo}?`} onClose={closeSwitch}>
         <p className="text-[13px] text-sec">
           This thread has {switching?.turns === 1 ? "1 earlier message" : `${switching?.turns} earlier messages`} from {switchFrom}. Sending here shares the full conversation context with {switchTo}, or you can start a new thread on {switchTo} with only this message.
@@ -1578,14 +1460,14 @@ export function ChatView({
           <button type="button" data-autofocus className="cloak-btn-primary" onClick={startThread}>Start New Thread</button>
         </div>
       </Modal>
-
       <Modal open={suggesting && state.securityProfile === "privateCloud"} title="Suggestions" onClose={() => setSuggesting(false)} maxWidth="max-w-xl">
         <div className="space-y-1.5">
           {PRESETS.map(({ preset, label, Icon }) => {
             const s = suggestions?.find((x) => x.preset === preset);
             const line = !s ? "Checking…" : s.ready ? (s.route === "venice" ? SUGGESTED_VENICE[state.venicePays] : SUGGESTED_PROVIDER[s.route]) : `Add funds or a NEAR API key to use ${label.toLowerCase()} cloud routing.`;
             return (
-              <button key={preset} type="button" disabled={!s} onClick={() => s && applySuggestion(s)} className="flex w-full items-center gap-3 rounded-[10px] border border-hairline bg-card px-3 py-2.5 text-left cursor-pointer transition-colors hover:bg-hover disabled:cursor-default disabled:hover:bg-card">
+              <button key={preset} type="button" disabled={!s} onClick={() => s && applySuggestion(s)}
+                className="flex w-full items-center gap-3 rounded-[10px] border border-hairline bg-card px-3 py-2.5 text-left cursor-pointer transition-colors hover:bg-hover disabled:cursor-default disabled:hover:bg-card">
                 <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-hover text-sec"><Icon aria-hidden="true" className="h-4 w-4" /></span>
                 <span className="min-w-0 flex-1">
                   <span className="block text-[13px] font-medium">{label}</span>
@@ -1596,12 +1478,11 @@ export function ChatView({
           })}
         </div>
       </Modal>
-
       <ReviewDialog review={review?.ready ?? null} stale={review?.stale ?? false} busy={reviewBusy} onRefresh={() => void openReview(review?.of ?? "box")} onSend={() => void sendReviewed()} onClose={closeReview} />
       <ContinueDialog source={continuing} options={continueOptions} nearKey={Boolean(credentialsStatus?.hasNearKey)} onAddNearKey={() => { setContinuing(null); onOpenPrivateCloud(); }} onContinue={continueInCloud} onClose={closeContinue} />
       <SentDialog key={sentFor} request={sentShown} signature={sentReply?.nearSignature} surplusReceipt={sentReply?.surplusReceipt} restoredCount={sentReply?.restoredCount} waiting={sentReply === undefined} onClose={closeSent} />
-      <ProjectsModal open={projectsOpen} state={state} ragFolders={ragFolders} onStateUpdated={onStateUpdated} onAnnounce={onAnnounce} onClose={() => setProjectsOpen(false)} />
-      <CodingAgentQuickstartModal open={quickstartOpen} state={state} onStateUpdated={onStateUpdated} onOpenConnectedApps={onOpenConnectedApps} onOpenLiveTraffic={onOpenLiveTraffic} onAnnounce={onAnnounce} onClose={() => setQuickstartOpen(false)} />
+      <ProjectsModal open={modal === "projects"} state={state} ragFolders={ragFolders} onStateUpdated={onStateUpdated} onAnnounce={onAnnounce} onClose={() => setModal(null)} />
+      <CodingAgentQuickstartModal open={modal === "quickstart"} state={state} onStateUpdated={onStateUpdated} onOpenConnectedApps={onOpenConnectedApps} onOpenLiveTraffic={onOpenLiveTraffic} onAnnounce={onAnnounce} onClose={() => setModal(null)} />
     </div>
   );
 }

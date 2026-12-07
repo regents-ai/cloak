@@ -9,20 +9,11 @@ import {
   type ModelDownloadProgressEvent, type RagFolderDto, type RagHitDto, type RagIndexSize,
   type ResponseEffort, type RewordingModelDto, type UnfilteredAdapterDto,
 } from "../types/cloak";
+import { useTauriEvent } from "../lib/hooks";
 import { cloakIpc, isTauriRuntime, pickFolderDialog, plural } from "../lib/ipc";
 import { MODEL_CANDIDATES, candidateResources } from "../lib/modelCandidates";
-import { Disclosure, Modal, SegmentedControl, StatusPill, Switch } from "../components/Controls";
-import { ConfirmActionBar, FormRow, SectionCard, SubtlePanel } from "../components/primitives";
-
-interface LocalModelsViewProps {
-  state: AppStateSnapshot;
-  localServers: DiscoveredLocalServerDto[];
-  ragFolders: RagFolderDto[];
-  onRefreshServers: () => Promise<DiscoveredLocalServerDto[]>;
-  onRefreshRag: () => Promise<RagFolderDto[]>;
-  onStateUpdated: (next: AppStateSnapshot) => void;
-  onAnnounce: (msg: string) => void;
-}
+import { ConfirmModal, Disclosure, Modal, SegmentedControl, StatusPill, Switch } from "../components/Controls";
+import { ConfirmActionBar, FormRow, ProgressBar, SectionCard, SubtlePanel } from "../components/primitives";
 
 const STANDARD_LOCAL_SERVERS = ["Ollama", "LM Studio", "llama-server", "Splash", "Jan"];
 const ROLE_LABELS: Record<string, string> = { everyday: "Everyday", fastSmall: "Fast & small", codingTools: "Coding & tools", specialist: "Specialist" };
@@ -31,42 +22,38 @@ const FREE_MEMORY_OPTIONS: Array<{ value: FreeMemory; label: string }> = [
   { value: "fifteenMinutes", label: "15 min" }, { value: "oneHour", label: "1 hour" }, { value: "never", label: "Never" },
 ];
 
-const extractHostPort = (baseUrl: string) => { try { return new URL(baseUrl).host; } catch { return baseUrl; } };
+const extractHostPort = (u: string) => { try { return new URL(u).host; } catch { return u; } };
 const formatFileSize = (b: number) => b < 1e6 ? `${Math.round(b / 1e3)} KB` : b < 1e9 ? `${(b / 1e6).toFixed(1)} MB` : `${(b / 1e9).toFixed(1)} GB`;
-
-export const formatBytesProgress = (downloaded: number, total: number) =>
-  `${(downloaded / 1024 ** 3).toFixed(1)} of ${(total / 1024 ** 3).toFixed(1)} GB`;
-
-export const downloadWord = (phase: string | undefined) =>
-  phase === "verifying" ? "Checking" : phase === "paused" ? "Paused" : "Downloading";
+export const formatBytesProgress = (d: number, t: number) => `${(d / 1024 ** 3).toFixed(1)} of ${(t / 1024 ** 3).toFixed(1)} GB`;
+export const downloadWord = (phase: string | undefined) => phase === "verifying" ? "Checking" : phase === "paused" ? "Paused" : "Downloading";
 
 function ProgressBarRow({ label, word, bytes, total, paused }: { label: string; word: string; bytes: number; total: number; paused: boolean }) {
-  const pct = Math.min(100, (bytes / Math.max(total, 1)) * 100);
   return (
     <div className="flex min-w-[240px] flex-1 items-center gap-3 text-[11.5px] tabular-nums text-sec">
-      <div className="h-[5px] flex-1 overflow-hidden rounded-full bg-hover" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct)}>
-        <div className={`h-full w-full origin-left rounded-full transition-transform duration-150 ease-[var(--ease-out)] ${paused ? "bg-muted" : "bg-ok"}`} style={{ transform: `scaleX(${Math.max(0, Math.min(1, pct / 100))})` }} />
-      </div>
+      <ProgressBar percent={(bytes / Math.max(total, 1)) * 100} label={label} tone={paused ? "warn" : "ok"} className="flex-1" />
       <span className="shrink-0">{word} · {formatBytesProgress(bytes, total)}</span>
     </div>
   );
 }
 
-function HfLink({ repo, label, className = "" }: { repo: string; label: string; className?: string }) {
-  return (
-    <a href={`https://huggingface.co/${repo}`} target="_blank" rel="noreferrer" aria-label={label} className={`inline-flex items-center gap-0.5 text-sec underline-offset-2 hover:underline ${className}`}>
-      Hugging Face<ArrowUpRight aria-hidden="true" className="h-3 w-3" />
-    </a>
-  );
-}
+const HfLink = ({ repo, label, className = "" }: { repo: string; label: string; className?: string }) => (
+  <a href={`https://huggingface.co/${repo}`} target="_blank" rel="noreferrer" aria-label={label} className={`inline-flex items-center gap-0.5 text-sec underline-offset-2 hover:underline ${className}`}>
+    Hugging Face<ArrowUpRight aria-hidden="true" className="h-3 w-3" />
+  </a>
+);
 
-export function LocalModelsView({ state, localServers, ragFolders, onRefreshServers, onRefreshRag, onStateUpdated, onAnnounce }: LocalModelsViewProps) {
+export function LocalModelsView({
+  state, localServers, ragFolders, onRefreshServers, onRefreshRag, onStateUpdated, onAnnounce,
+}: {
+  state: AppStateSnapshot; localServers: DiscoveredLocalServerDto[]; ragFolders: RagFolderDto[];
+  onRefreshServers: () => Promise<DiscoveredLocalServerDto[]>; onRefreshRag: () => Promise<RagFolderDto[]>;
+  onStateUpdated: (next: AppStateSnapshot) => void; onAnnounce: (msg: string) => void;
+}) {
   const [scanning, setScanning] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
   const [selectingKey, setSelectingKey] = useState<string | null>(null);
   const [lastScannedAt, setLastScannedAt] = useState<string | null>(null);
-  const [showMoreModels, setShowMoreModels] = useState(false);
-  const [showCandidates, setShowCandidates] = useState(false);
+  const [disc, setDisc] = useState({ more: false, candidates: false });
 
   const [catalog, setCatalog] = useState<GgufCatalogSnapshotDto | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(true);
@@ -106,21 +93,18 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
   }, []);
 
   useEffect(() => {
-    let active = true, unlisten: (() => void) | undefined;
+    let active = true;
     void Promise.all([onRefreshServers(), onRefreshRag(), refreshCatalogAndRuntime(), refreshRewording()])
       .then(() => { if (active) setLastScannedAt(new Date().toLocaleTimeString()); })
       .catch((err) => { if (active) setServerError(String(err)); });
-    void cloakIpc.onModelDownloadProgress((ev) => {
-      if (!active) return;
-      setDownloadProgress((p) => ({ ...p, [ev.modelId]: ev }));
-      if (ev.phase !== "downloading" && ev.phase !== "verifying") { void refreshRewording(); void refreshCatalogAndRuntime(); }
-    }).then((fn) => { if (active) unlisten = fn; else fn(); });
-    return () => { active = false; unlisten?.(); };
+    return () => { active = false; };
   }, [onRefreshServers, onRefreshRag, refreshCatalogAndRuntime, refreshRewording]);
 
-  useEffect(() => {
-    void cloakIpc.getRagIndexSize().then(setRagSize, (err) => setRagError(String(err)));
-  }, [ragFolders]);
+  useTauriEvent(cloakIpc.onModelDownloadProgress, (ev) => {
+    setDownloadProgress((p) => ({ ...p, [ev.modelId]: ev }));
+    if (ev.phase !== "downloading" && ev.phase !== "verifying") { void refreshRewording(); void refreshCatalogAndRuntime(); }
+  });
+  useEffect(() => { void cloakIpc.getRagIndexSize().then(setRagSize, (err) => setRagError(String(err))); }, [ragFolders]);
 
   const allModels = (catalog?.models ?? []).filter((m) => m.installed || m.filename.toLowerCase().endsWith(".gguf"));
   const primaryModels = allModels.filter((m) => m.role !== "specialist");
@@ -136,46 +120,10 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
   const builtInToStart = allModels.find((m) => m.recommended && m.installed) ?? allModels.find((m) => m.installed) ?? null;
   const canUseBuiltIn = Boolean(managedLlama?.running) || builtInToStart !== null;
   const llamaStop = managedLlama?.stop ?? null;
-  const repairModel = llamaStop?.fix === "repair" && downloadingId !== llamaStop.modelId
-    ? (allModels.find((m) => m.id === llamaStop.modelId) ?? null) : null;
+  const repairModel = llamaStop?.fix === "repair" && downloadingId !== llamaStop.modelId ? (allModels.find((m) => m.id === llamaStop.modelId) ?? null) : null;
 
-  const handleRescan = async () => {
-    setScanning(true); setServerError(null);
-    try {
-      const found = await onRefreshServers();
-      setLastScannedAt(new Date().toLocaleTimeString());
-      onAnnounce(found.length ? `Found ${plural(found.length, "local AI server", "local AI servers")}` : "No local AI servers found");
-    } catch (err) { setServerError(String(err)); }
-    finally { setScanning(false); }
-  };
-
-  const handleSelectServerModel = async (baseUrl: string, model: string) => {
-    setSelectingKey(`${baseUrl}::${model}`); setServerError(null);
-    try {
-      onStateUpdated(await cloakIpc.setLocalServer(baseUrl, model));
-      await onRefreshServers();
-      onAnnounce(`Switched Local AI to ${model} on ${extractHostPort(baseUrl)}`);
-    } catch (err) { setServerError(String(err)); }
-    finally { setSelectingKey(null); }
-  };
-
-  const handleUseBuiltIn = async () => {
-    setSelectingKey("builtin"); setServerError(null);
-    try {
-      if (managedLlama?.running && managedLlama.modelName) {
-        onStateUpdated(await cloakIpc.setLocalServer(null, managedLlama.modelName));
-        onAnnounce(`Using built-in model ${managedLlama.modelName}`);
-      } else if (builtInToStart) {
-        setManagedLlama(await cloakIpc.startManagedLlama(builtInToStart.id));
-        onStateUpdated(await cloakIpc.getAppState());
-        onAnnounce(`Using built-in model ${builtInToStart.name}`);
-      }
-      await onRefreshServers();
-    } catch (err) {
-      const status = await cloakIpc.getManagedLlamaStatus();
-      setManagedLlama(status);
-      if (!status.stop) setServerError(String(err));
-    } finally { setSelectingKey(null); }
+  const handlePauseById = async (id: string, label: string, onErr: (e: string) => void) => {
+    try { if (await cloakIpc.pauseGgufDownload(id)) onAnnounce(`Paused ${label}`); } catch (err) { onErr(String(err)); }
   };
 
   const handleDownloadModel = async (model: GgufModelStatusDto) => {
@@ -185,28 +133,6 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
     finally { setDownloadingId(null); await refreshCatalogAndRuntime(); }
   };
 
-  const handlePauseById = async (id: string, label: string, onErr: (e: string) => void) => {
-    try { if (await cloakIpc.pauseGgufDownload(id)) onAnnounce(`Paused ${label}`); }
-    catch (err) { onErr(String(err)); }
-  };
-
-  const handleCancelDownload = async () => {
-    const model = cancelling; setCancelling(null);
-    if (!model) return;
-    try { if (await cloakIpc.cancelGgufDownload(model.id)) onAnnounce(`Cancelled ${model.name}`); }
-    catch (err) { setCatalogError(String(err)); }
-  };
-
-  const handleDownloadRewording = async (model: RewordingModelDto) => {
-    setRewordingBusy(true); setRewordingError(null);
-    try {
-      const res = await cloakIpc.downloadRewordingModel();
-      setRewording(res);
-      if (res.state === "installed") onAnnounce(`Downloaded and checked ${model.name}`);
-    } catch (err) { setRewordingError(String(err)); await refreshRewording(); }
-    finally { setRewordingBusy(false); }
-  };
-
   const handleDownloadAdapter = async (model: GgufModelStatusDto) => {
     setAdapterDownloading(true); setCatalogError(null);
     try { if ((await cloakIpc.downloadUnfilteredAdapter(model.id)).installed) onAnnounce("Downloaded and checked the Unfiltered adapter"); }
@@ -214,33 +140,13 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
     finally { setAdapterDownloading(false); await refreshCatalogAndRuntime(); }
   };
 
-  const handleUnfiltered = async (on: boolean, model: GgufModelStatusDto, adapter: UnfilteredAdapterDto) => {
-    try { onStateUpdated(await cloakIpc.updateSettings({ unfilteredLocal: on })); } catch (err) { setCatalogError(String(err)); return; }
-    if (on && !adapter.installed && !adapterDownloading) await handleDownloadAdapter(model);
-  };
-
-  const handleDeleteModel = async (model: GgufModelStatusDto) => {
-    setDeletingId(model.id); setCatalogError(null);
-    try {
-      await cloakIpc.deleteGgufModel(model.id);
-      setDownloadProgress((p) => { const n = { ...p }; delete n[model.id]; return n; });
-      await refreshCatalogAndRuntime();
-      onAnnounce(`Deleted ${model.name} from this PC`);
-    } catch (err) { setCatalogError(String(err)); }
-    finally { setDeletingId(null); }
-  };
-
   const handleStartLlama = async (model: GgufModelStatusDto) => {
     setLlamaBusy(true); setCatalogError(null);
     try {
       const status = await cloakIpc.startManagedLlama(model.id);
-      setManagedLlama(status);
-      onStateUpdated(await cloakIpc.getAppState());
-      await onRefreshServers();
-      onAnnounce(status.summary);
+      setManagedLlama(status); onStateUpdated(await cloakIpc.getAppState()); await onRefreshServers(); onAnnounce(status.summary);
     } catch (err) {
-      const status = await cloakIpc.getManagedLlamaStatus();
-      setManagedLlama(status);
+      const status = await cloakIpc.getManagedLlamaStatus(); setManagedLlama(status);
       if (!status.stop) setCatalogError(String(err));
     } finally { setLlamaBusy(false); }
   };
@@ -254,7 +160,7 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
 
   const addFolderByPath = async (folderPath: string) => {
     const trimmed = folderPath.trim();
-    if (!trimmed) { setRagError("Enter a valid folder path on this PC."); return; }
+    if (!trimmed) return setRagError("Enter a valid folder path on this PC.");
     setAddingFolder(true); setRagError(null);
     try {
       const added = await cloakIpc.addRagFolder(trimmed);
@@ -262,43 +168,6 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
       onAnnounce(`Indexed ${added.name} (${added.fileCount} files, ${added.chunkCount} passages)`);
     } catch (err) { setRagError(String(err)); }
     finally { setAddingFolder(false); }
-  };
-
-  const handleAddFolderClick = async () => {
-    setRagError(null);
-    if (!isTauriRuntime()) { setShowManualFolderModal(true); return; }
-    try { const picked = await pickFolderDialog(); if (picked) await addFolderByPath(picked); }
-    catch (err) { setRagError(String(err)); }
-  };
-
-  const handleReindexFolder = async (folder: RagFolderDto) => {
-    setReindexingId(folder.id); setRagError(null);
-    try { const u = await cloakIpc.reindexRagFolder(folder.id); await onRefreshRag(); onAnnounce(`Reindexed ${u.name} (${u.chunkCount} passages)`); }
-    catch (err) { setRagError(String(err)); }
-    finally { setReindexingId(null); }
-  };
-
-  const handleRemoveFolder = async (folder: RagFolderDto) => {
-    setRagError(null);
-    try { await cloakIpc.removeRagFolder(folder.id); await onRefreshRag(); setSearchHits(null); onAnnounce(`Removed ${folder.name} from local index`); }
-    catch (err) { setRagError(String(err)); }
-  };
-
-  const handleClearIndex = async () => {
-    setClearingIndex(true); setRagError(null);
-    try { setRagSize(await cloakIpc.clearRagIndex()); await onRefreshRag(); setSearchHits(null); onAnnounce("Cleared the folder index"); }
-    catch (err) { setRagError(String(err)); }
-    finally { setClearingIndex(false); }
-  };
-
-  const handleSearchRag = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = searchQuery.trim();
-    if (!q) { setSearchHits(null); return; }
-    setSearching(true); setRagError(null);
-    try { setSearchHits(await cloakIpc.searchRag(q, 6)); }
-    catch (err) { setRagError(String(err)); }
-    finally { setSearching(false); }
   };
 
   const renderUnfiltered = (model: GgufModelStatusDto, adapter: UnfilteredAdapterDto) => {
@@ -314,21 +183,18 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
         <div className="min-w-0 flex-1">
           <p className="text-[13px] font-medium">Unfiltered</p>
           <p className="mt-0.5 truncate text-[12px] text-sec">Removes refusals, about 1.5% less accurate. Applies from its next start.</p>
-          <p className="mt-0.5 truncate text-[12px] tabular-nums text-sec">
-            {status} · <HfLink repo={adapter.repo} label="View the Unfiltered adapter on Hugging Face" />
-          </p>
+          <p className="mt-0.5 truncate text-[12px] tabular-nums text-sec">{status} · <HfLink repo={adapter.repo} label="View the Unfiltered adapter on Hugging Face" /></p>
         </div>
         <div className="flex w-[300px] max-w-full items-center justify-end gap-2">
           {active ? (
-            <button type="button" aria-label="Pause the Unfiltered adapter" onClick={() => void handlePauseById(adapter.id, "the Unfiltered adapter", setCatalogError)} className="cloak-btn-secondary inline-flex items-center gap-1">
-              <Pause aria-hidden="true" className="h-3 w-3" />Pause
-            </button>
+            <button type="button" aria-label="Pause the Unfiltered adapter" onClick={() => void handlePauseById(adapter.id, "the Unfiltered adapter", setCatalogError)} className="cloak-btn-secondary inline-flex items-center gap-1"><Pause aria-hidden="true" className="h-3 w-3" />Pause</button>
           ) : state.unfilteredLocal && !adapter.installed && (
-            <button type="button" aria-label={`${adapter.downloadedBytes > 0 ? "Continue" : "Download"} the Unfiltered adapter`} onClick={() => void handleDownloadAdapter(model)} className="cloak-btn-secondary inline-flex items-center gap-1.5">
-              <Download aria-hidden="true" className="h-3.5 w-3.5" />{adapter.downloadedBytes > 0 ? "Continue" : "Download"}
-            </button>
+            <button type="button" aria-label={`${adapter.downloadedBytes > 0 ? "Continue" : "Download"} the Unfiltered adapter`} onClick={() => void handleDownloadAdapter(model)} className="cloak-btn-secondary inline-flex items-center gap-1.5"><Download aria-hidden="true" className="h-3.5 w-3.5" />{adapter.downloadedBytes > 0 ? "Continue" : "Download"}</button>
           )}
-          <Switch label="Unfiltered" checked={state.unfilteredLocal} onChange={(on) => void handleUnfiltered(on, model, adapter)} />
+          <Switch label="Unfiltered" checked={state.unfilteredLocal} onChange={async (on) => {
+            try { onStateUpdated(await cloakIpc.updateSettings({ unfilteredLocal: on })); } catch (err) { setCatalogError(String(err)); return; }
+            if (on && !adapter.installed && !adapterDownloading) await handleDownloadAdapter(model);
+          }} />
         </div>
       </div>
     );
@@ -337,12 +203,18 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
   const renderModelCard = (model: GgufModelStatusDto) => {
     const running = managedLlama?.running && managedLlama.modelId === model.id;
     const selected = state.localServerUrl === null && state.defaultModel === model.name;
-    const downloading = activeDownloadSet.has(model.id);
-    const deleting = deletingId === model.id;
+    const downloading = activeDownloadSet.has(model.id), deleting = deletingId === model.id;
     const prog = downloading ? downloadProgress[model.id] : undefined;
     const paused = !model.installed && !downloading && model.downloadedBytes > 0;
-    const bytes = prog?.downloadedBytes ?? model.downloadedBytes;
-    const word = downloadWord(paused ? "paused" : prog?.phase);
+    const bytes = prog?.downloadedBytes ?? model.downloadedBytes, word = downloadWord(paused ? "paused" : prog?.phase);
+    const deleteModel = async () => {
+      setDeletingId(model.id); setCatalogError(null);
+      try {
+        await cloakIpc.deleteGgufModel(model.id);
+        setDownloadProgress((p) => { const n = { ...p }; delete n[model.id]; return n; });
+        await refreshCatalogAndRuntime(); onAnnounce(`Deleted ${model.name} from this PC`);
+      } catch (err) { setCatalogError(String(err)); } finally { setDeletingId(null); }
+    };
 
     return (
       <div key={model.id} className={`rounded-[8px] p-3.5 space-y-2.5 border ${running || selected ? "bg-subtle border-strong" : "bg-card border-hairline"}`}>
@@ -352,59 +224,37 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
               <span className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted">{ROLE_LABELS[model.role] ?? model.role}</span>
               <span className="text-[13.5px] font-semibold">{model.name}</span>
               {model.recommended && <StatusPill tone="green">Recommended</StatusPill>}
-              {catalog?.memoryGb != null && catalog.memoryGb < model.needsMemoryGb && (
-                <span className="inline-flex" title="Needs more memory than this PC has"><StatusPill tone="amber">Needs {model.needsMemoryGb} GB RAM</StatusPill></span>
-              )}
+              {catalog?.memoryGb != null && catalog.memoryGb < model.needsMemoryGb && <span className="inline-flex" title="Needs more memory than this PC has"><StatusPill tone="amber">Needs {model.needsMemoryGb} GB RAM</StatusPill></span>}
               {running && <StatusPill tone="green" icon={<CheckCircle2 aria-hidden="true" className="h-3 w-3" />}>Serving</StatusPill>}
               {!running && model.installed && <StatusPill tone="neutral">Installed</StatusPill>}
             </div>
-            <p className="text-[12px] text-sec">
-              {model.quant}{model.sha256Prefix ? ` · sha256:${model.sha256Prefix}` : ""} · <HfLink repo={model.repo} label={`View ${model.name} on Hugging Face`} />
-            </p>
+            <p className="text-[12px] text-sec">{model.quant}{model.sha256Prefix ? ` · sha256:${model.sha256Prefix}` : ""} · <HfLink repo={model.repo} label={`View ${model.name} on Hugging Face`} /></p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
             {model.installed ? (
               <>
                 {running ? (
-                  <button type="button" disabled={llamaBusy} onClick={() => void handleStopLlama()} className="cloak-btn-secondary inline-flex items-center gap-1">
-                    <Square aria-hidden="true" className="h-3 w-3" />Stop
-                  </button>
+                  <button type="button" disabled={llamaBusy} onClick={() => void handleStopLlama()} className="cloak-btn-secondary inline-flex items-center gap-1"><Square aria-hidden="true" className="h-3 w-3" />Stop</button>
                 ) : (
-                  <button type="button" aria-label={`Start ${model.name}`} disabled={llamaBusy || !catalog?.llamaServerAvailable || !model.filename.toLowerCase().endsWith(".gguf")} title={catalog?.llamaServerAvailable ? "Run this model on this PC" : "Engine unavailable"} onClick={() => void handleStartLlama(model)} className="cloak-btn-primary inline-flex items-center gap-1">
-                    <Play aria-hidden="true" className="h-3 w-3" />Start model
-                  </button>
+                  <button type="button" aria-label={`Start ${model.name}`} disabled={llamaBusy || !catalog?.llamaServerAvailable || !model.filename.toLowerCase().endsWith(".gguf")} title={catalog?.llamaServerAvailable ? "Run this model on this PC" : "Engine unavailable"} onClick={() => void handleStartLlama(model)} className="cloak-btn-primary inline-flex items-center gap-1"><Play aria-hidden="true" className="h-3 w-3" />Start model</button>
                 )}
-                <button type="button" disabled={deleting || running} aria-label={`Delete ${model.name}`} title={running ? "Stop the model before deleting it" : "Delete from this PC"} onClick={() => void handleDeleteModel(model)} className="cloak-btn-secondary inline-flex items-center gap-1">
-                  <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />{deleting ? "Deleting…" : "Delete"}
-                </button>
+                <button type="button" disabled={deleting || running} aria-label={`Delete ${model.name}`} title={running ? "Stop the model before deleting it" : "Delete from this PC"} onClick={() => void deleteModel()} className="cloak-btn-secondary inline-flex items-center gap-1"><Trash2 aria-hidden="true" className="h-3.5 w-3.5" />{deleting ? "Deleting…" : "Delete"}</button>
               </>
             ) : downloading ? (
               <>
-                <button type="button" aria-label={`Pause ${model.name}`} onClick={() => void handlePauseById(model.id, model.name, setCatalogError)} className="cloak-btn-secondary inline-flex items-center gap-1">
-                  <Pause aria-hidden="true" className="h-3 w-3" />Pause
-                </button>
-                <button type="button" aria-label={`Cancel ${model.name}`} onClick={() => setCancelling(model)} className="cloak-btn-secondary inline-flex items-center gap-1">
-                  <X aria-hidden="true" className="h-3.5 w-3.5" />Cancel
-                </button>
+                <button type="button" aria-label={`Pause ${model.name}`} onClick={() => void handlePauseById(model.id, model.name, setCatalogError)} className="cloak-btn-secondary inline-flex items-center gap-1"><Pause aria-hidden="true" className="h-3 w-3" />Pause</button>
+                <button type="button" aria-label={`Cancel ${model.name}`} onClick={() => setCancelling(model)} className="cloak-btn-secondary inline-flex items-center gap-1"><X aria-hidden="true" className="h-3.5 w-3.5" />Cancel</button>
               </>
             ) : (
               <>
-                <button type="button" aria-label={`${paused ? "Continue" : "Download"} ${model.name}`} disabled={anyModelDownloading} onClick={() => void handleDownloadModel(model)} className="cloak-btn-primary inline-flex items-center gap-1.5">
-                  <Download aria-hidden="true" className="h-3.5 w-3.5" />{paused ? "Continue" : "Download"}
-                </button>
-                {paused && (
-                  <button type="button" disabled={deleting} aria-label={`Delete ${model.name}`} onClick={() => void handleDeleteModel(model)} className="cloak-btn-secondary inline-flex items-center gap-1">
-                    <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />{deleting ? "Deleting…" : "Delete"}
-                  </button>
-                )}
+                <button type="button" aria-label={`${paused ? "Continue" : "Download"} ${model.name}`} disabled={anyModelDownloading} onClick={() => void handleDownloadModel(model)} className="cloak-btn-primary inline-flex items-center gap-1.5"><Download aria-hidden="true" className="h-3.5 w-3.5" />{paused ? "Continue" : "Download"}</button>
+                {paused && <button type="button" disabled={deleting} aria-label={`Delete ${model.name}`} onClick={() => void deleteModel()} className="cloak-btn-secondary inline-flex items-center gap-1"><Trash2 aria-hidden="true" className="h-3.5 w-3.5" />{deleting ? "Deleting…" : "Delete"}</button>}
               </>
             )}
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11.5px]">
-          {downloading || paused ? (
-            <ProgressBarRow label={`${word} ${model.name}`} word={word} bytes={bytes} total={model.totalBytes} paused={paused} />
-          ) : (
+          {downloading || paused ? <ProgressBarRow label={`${word} ${model.name}`} word={word} bytes={bytes} total={model.totalBytes} paused={paused} /> : (
             <div className="flex flex-wrap items-center gap-4 tabular-nums text-sec">
               <span className="inline-flex items-center gap-1"><HardDrive aria-hidden="true" className="h-3.5 w-3.5" />Download: <strong>{model.downloadGb.toFixed(1)} GB</strong></span>
               <span>Memory: <strong>{model.workingMemoryGb.toFixed(1)} GB</strong></span>
@@ -420,70 +270,22 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
     );
   };
 
-  const renderRewording = (model: RewordingModelDto) => {
-    const underWay = rewordingBusy || model.state === "downloading";
-    const prog = underWay ? downloadProgress[model.id] : undefined;
-    const paused = model.state === "notInstalled" && !underWay && model.downloadedBytes > 0;
-    const bytes = prog?.downloadedBytes ?? model.downloadedBytes;
-    const word = downloadWord(paused ? "paused" : prog?.phase);
-    return (
-      <div className="rounded-[8px] border border-hairline bg-card p-3.5 space-y-2.5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 flex-1 space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[13.5px] font-semibold">{model.name}</span>
-              {model.state === "installed" && <StatusPill tone="neutral">Installed</StatusPill>}
-            </div>
-            {model.blocked && <p className="text-[12px] text-sec">{model.blocked}</p>}
-          </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-            {underWay ? (
-              <>
-                <button type="button" aria-label={`Pause ${model.name}`} onClick={() => void handlePauseById(model.id, model.name, setRewordingError)} className="cloak-btn-secondary inline-flex items-center gap-1"><Pause aria-hidden="true" className="h-3 w-3" />Pause</button>
-                <button type="button" aria-label={`Cancel ${model.name}`} onClick={() => setCancelling(model)} className="cloak-btn-secondary inline-flex items-center gap-1"><X aria-hidden="true" className="h-3.5 w-3.5" />Cancel</button>
-              </>
-            ) : model.state === "notInstalled" && (
-              <button type="button" aria-label={`${paused ? "Continue" : "Download"} ${model.name}`} disabled={model.blocked !== null} onClick={() => void handleDownloadRewording(model)} className="cloak-btn-primary inline-flex items-center gap-1.5">
-                <Download aria-hidden="true" className="h-3.5 w-3.5" />{paused ? "Continue" : "Download"}
-              </button>
-            )}
-          </div>
-        </div>
-        {underWay || paused ? (
-          <ProgressBarRow label={`${word} ${model.name}`} word={word} bytes={bytes} total={model.totalBytes} paused={paused} />
-        ) : (
-          <div className="flex flex-wrap items-center gap-4 pt-0.5 text-[11.5px] tabular-nums text-sec">
-            <span className="inline-flex items-center gap-1"><HardDrive aria-hidden="true" className="h-3.5 w-3.5" />Download: <strong>{formatFileSize(model.totalBytes)}</strong></span>
-            <span>Memory: <strong>{model.needsMemoryGb} GB</strong></span>
-          </div>
-        )}
-      </div>
-    );
-  };
-
   return (
     <div className="mx-auto max-w-[860px] space-y-5 pb-8">
       <header className="space-y-1"><h1 className="text-[22px] font-semibold tracking-tight">Local Models</h1></header>
 
-      <SectionCard
-        headingId="gguf-catalog-heading" title="Built-in Models" className="p-5 space-y-4"
-        actions={(
-          <>
-            <StatusPill tone="green" icon={<Cpu aria-hidden="true" className="h-3 w-3" />}>{catalog?.gpuBackend ?? "Detecting GPU…"}</StatusPill>
-            {catalog?.memoryGb != null && <StatusPill tone="neutral" icon={<MemoryStick aria-hidden="true" className="h-3 w-3" />}>{catalog.memoryGb} GB RAM</StatusPill>}
-            <StatusPill tone={catalog?.llamaServerAvailable ? "green" : "amber"}>{catalog?.llamaServerAvailable ? "Engine ready" : "Engine unavailable"}</StatusPill>
-          </>
-        )}
-      >
+      <SectionCard headingId="gguf-catalog-heading" title="Built-in Models" className="p-5 space-y-4" actions={
+        <>
+          <StatusPill tone="green" icon={<Cpu aria-hidden="true" className="h-3 w-3" />}>{catalog?.gpuBackend ?? "Detecting GPU…"}</StatusPill>
+          {catalog?.memoryGb != null && <StatusPill tone="neutral" icon={<MemoryStick aria-hidden="true" className="h-3 w-3" />}>{catalog.memoryGb} GB RAM</StatusPill>}
+          <StatusPill tone={catalog?.llamaServerAvailable ? "green" : "amber"}>{catalog?.llamaServerAvailable ? "Engine ready" : "Engine unavailable"}</StatusPill>
+        </>
+      }>
         {managedLlama && (
           <div className="cloak-subtle flex min-h-[54px] items-center justify-between gap-3 px-3.5 py-2.5 text-[12.5px]">
             <div className="flex items-center gap-2 min-w-0">
               <span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${llamaStop ? "bg-warn" : managedLlama.running ? "bg-ok" : "bg-muted"}`} />
-              {llamaStop ? (
-                <p className="min-w-0 leading-4 line-clamp-2" title={`${llamaStop.title} ${llamaStop.remedy}`}>
-                  <span className="font-medium">{llamaStop.title}</span> <span className="text-sec">{llamaStop.remedy}</span>
-                </p>
-              ) : <span className="truncate">{managedLlama.summary}</span>}
+              {llamaStop ? <p className="min-w-0 leading-4 line-clamp-2" title={`${llamaStop.title} ${llamaStop.remedy}`}><span className="font-medium">{llamaStop.title}</span> <span className="text-sec">{llamaStop.remedy}</span></p> : <span className="truncate">{managedLlama.summary}</span>}
             </div>
             <div className="flex shrink-0 items-center gap-2">
               {repairModel && (
@@ -492,11 +294,7 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
                   <button type="button" disabled={downloadingId !== null} onClick={() => void handleDownloadModel(repairModel)} className="cloak-btn-primary shrink-0">Repair Model</button>
                 </>
               )}
-              {managedLlama.running && (
-                <button type="button" disabled={llamaBusy} onClick={() => void handleStopLlama()} className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1">
-                  <Square aria-hidden="true" className="h-3 w-3" />Stop Model
-                </button>
-              )}
+              {managedLlama.running && <button type="button" disabled={llamaBusy} onClick={() => void handleStopLlama()} className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1"><Square aria-hidden="true" className="h-3 w-3" />Stop Model</button>}
             </div>
           </div>
         )}
@@ -507,11 +305,9 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
             <p className="mt-0.5 truncate text-[12px] text-sec">{RESPONSE_EFFORT_META[state.responseEffort].detail}</p>
           </div>
           <div className="w-[300px] max-w-full">
-            <SegmentedControl<ResponseEffort>
-              ariaLabel="Thinking depth" value={state.responseEffort}
+            <SegmentedControl<ResponseEffort> ariaLabel="Thinking depth" value={state.responseEffort}
               onChange={(next) => void cloakIpc.updateSettings({ responseEffort: next }).then(onStateUpdated, (e) => setCatalogError(String(e)))}
-              options={(Object.keys(RESPONSE_EFFORT_META) as ResponseEffort[]).map((value) => ({ value, label: RESPONSE_EFFORT_META[value].title }))}
-            />
+              options={(Object.keys(RESPONSE_EFFORT_META) as ResponseEffort[]).map((value) => ({ value, label: RESPONSE_EFFORT_META[value].title }))} />
           </div>
         </div>
 
@@ -521,11 +317,9 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
             <p className="mt-0.5 text-[12px] text-sec">Unloads the model after idle time. Applies from its next start.</p>
           </div>
           <div className="w-[300px] max-w-full">
-            <SegmentedControl<FreeMemory>
-              ariaLabel="Free memory" value={state.freeMemory}
+            <SegmentedControl<FreeMemory> ariaLabel="Free memory" value={state.freeMemory}
               onChange={(next) => void cloakIpc.updateSettings({ freeMemory: next }).then(onStateUpdated, (e) => setCatalogError(String(e)))}
-              options={FREE_MEMORY_OPTIONS}
-            />
+              options={FREE_MEMORY_OPTIONS} />
           </div>
         </div>
 
@@ -533,18 +327,16 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
         {catalogError && <p role="alert" className="text-[12.5px] text-err">{catalogError}</p>}
 
         {catalogLoading ? (
-          <div className="space-y-2.5" aria-busy="true">
-            {[1, 2, 3].map((k) => <div key={k} className="cloak-subtle h-[88px]" />)}
-          </div>
+          <div className="space-y-2.5" aria-busy="true">{[1, 2, 3].map((k) => <div key={k} className="cloak-subtle h-[88px]" />)}</div>
         ) : (
           <>
             <div className="space-y-2.5">{primaryModels.map(renderModelCard)}</div>
             {specialistModels.length > 0 && (
-              <Disclosure title="More models" subtitle={`${specialistModels.length} models`} open={showMoreModels} onToggle={() => setShowMoreModels((v) => !v)}>
+              <Disclosure title="More models" subtitle={`${specialistModels.length} models`} open={disc.more} onToggle={() => setDisc((p) => ({ ...p, more: !p.more }))}>
                 <div className="space-y-2.5">{specialistModels.map(renderModelCard)}</div>
               </Disclosure>
             )}
-            <Disclosure title="Candidates" subtitle={`${MODEL_CANDIDATES.length} models`} open={showCandidates} onToggle={() => setShowCandidates((v) => !v)}>
+            <Disclosure title="Candidates" subtitle={`${MODEL_CANDIDATES.length} models`} open={disc.candidates} onToggle={() => setDisc((p) => ({ ...p, candidates: !p.candidates }))}>
               <ul className="space-y-3">
                 {MODEL_CANDIDATES.map((m) => {
                   const fits = catalog?.memoryGb == null || catalog.memoryGb >= m.needsMemoryGb;
@@ -570,36 +362,79 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
       </SectionCard>
 
       <SectionCard headingId="rewriter-heading" title="Prompt Rewriter" className="p-5 space-y-4">
-        {rewording && renderRewording(rewording)}
+        {rewording && (() => {
+          const underWay = rewordingBusy || rewording.state === "downloading";
+          const prog = underWay ? downloadProgress[rewording.id] : undefined;
+          const paused = rewording.state === "notInstalled" && !underWay && rewording.downloadedBytes > 0;
+          const bytes = prog?.downloadedBytes ?? rewording.downloadedBytes, word = downloadWord(paused ? "paused" : prog?.phase);
+          return (
+            <div className="rounded-[8px] border border-hairline bg-card p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2"><span className="text-[13.5px] font-semibold">{rewording.name}</span>{rewording.state === "installed" && <StatusPill tone="neutral">Installed</StatusPill>}</div>
+                  {rewording.blocked && <p className="text-[12px] text-sec">{rewording.blocked}</p>}
+                </div>
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                  {underWay ? (
+                    <>
+                      <button type="button" aria-label={`Pause ${rewording.name}`} onClick={() => void handlePauseById(rewording.id, rewording.name, setRewordingError)} className="cloak-btn-secondary inline-flex items-center gap-1"><Pause aria-hidden="true" className="h-3 w-3" />Pause</button>
+                      <button type="button" aria-label={`Cancel ${rewording.name}`} onClick={() => setCancelling(rewording)} className="cloak-btn-secondary inline-flex items-center gap-1"><X aria-hidden="true" className="h-3.5 w-3.5" />Cancel</button>
+                    </>
+                  ) : rewording.state === "notInstalled" && (
+                    <button type="button" aria-label={`${paused ? "Continue" : "Download"} ${rewording.name}`} disabled={rewording.blocked !== null} className="cloak-btn-primary inline-flex items-center gap-1.5"
+                      onClick={async () => {
+                        setRewordingBusy(true); setRewordingError(null);
+                        try { const res = await cloakIpc.downloadRewordingModel(); setRewording(res); if (res.state === "installed") onAnnounce(`Downloaded and checked ${rewording.name}`); }
+                        catch (err) { setRewordingError(String(err)); await refreshRewording(); } finally { setRewordingBusy(false); }
+                      }}><Download aria-hidden="true" className="h-3.5 w-3.5" />{paused ? "Continue" : "Download"}</button>
+                  )}
+                </div>
+              </div>
+              {underWay || paused ? <ProgressBarRow label={`${word} ${rewording.name}`} word={word} bytes={bytes} total={rewording.totalBytes} paused={paused} /> : (
+                <div className="flex flex-wrap items-center gap-4 pt-0.5 text-[11.5px] tabular-nums text-sec">
+                  <span className="inline-flex items-center gap-1"><HardDrive aria-hidden="true" className="h-3.5 w-3.5" />Download: <strong>{formatFileSize(rewording.totalBytes)}</strong></span>
+                  <span>Memory: <strong>{rewording.needsMemoryGb} GB</strong></span>
+                </div>
+              )}
+            </div>
+          );
+        })()}
         {rewordingError && <p role="alert" className="text-[12.5px] text-err">{rewordingError}</p>}
         <p className="text-[12px] text-sec">Rewords your messages on this PC before they go to zkAPI, Boundless or Venice. Not used for Local AI chats.</p>
       </SectionCard>
 
-      <SectionCard
-        headingId="loopback-heading" title="Local Servers" className="p-5 space-y-4"
-        actions={(
-          <>
-            {state.localServerUrl !== null && (
-              <>
-                {!canUseBuiltIn && <span className="text-[12px] text-muted">Download a model first</span>}
-                <button type="button" disabled={!canUseBuiltIn || selectingKey === "builtin" || llamaBusy} onClick={() => void handleUseBuiltIn()} className="cloak-btn-secondary">Use Built-in</button>
-              </>
-            )}
-            <button type="button" disabled={scanning} onClick={() => void handleRescan()} className="cloak-btn-secondary inline-flex items-center gap-1.5">
-              <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />{scanning ? "Scanning…" : "Rescan"}
-            </button>
-          </>
-        )}
-      >
+      <SectionCard headingId="loopback-heading" title="Local Servers" className="p-5 space-y-4" actions={
+        <>
+          {state.localServerUrl !== null && (
+            <>
+              {!canUseBuiltIn && <span className="text-[12px] text-muted">Download a model first</span>}
+              <button type="button" disabled={!canUseBuiltIn || selectingKey === "builtin" || llamaBusy} className="cloak-btn-secondary"
+                onClick={async () => {
+                  setSelectingKey("builtin"); setServerError(null);
+                  try {
+                    if (managedLlama?.running && managedLlama.modelName) { onStateUpdated(await cloakIpc.setLocalServer(null, managedLlama.modelName)); onAnnounce(`Using built-in model ${managedLlama.modelName}`); }
+                    else if (builtInToStart) { setManagedLlama(await cloakIpc.startManagedLlama(builtInToStart.id)); onStateUpdated(await cloakIpc.getAppState()); onAnnounce(`Using built-in model ${builtInToStart.name}`); }
+                    await onRefreshServers();
+                  } catch (err) { const st = await cloakIpc.getManagedLlamaStatus(); setManagedLlama(st); if (!st.stop) setServerError(String(err)); }
+                  finally { setSelectingKey(null); }
+                }}>Use Built-in</button>
+            </>
+          )}
+          <button type="button" disabled={scanning} className="cloak-btn-secondary inline-flex items-center gap-1.5"
+            onClick={async () => {
+              setScanning(true); setServerError(null);
+              try { const found = await onRefreshServers(); setLastScannedAt(new Date().toLocaleTimeString()); onAnnounce(found.length ? `Found ${plural(found.length, "local AI server", "local AI servers")}` : "No local AI servers found"); }
+              catch (err) { setServerError(String(err)); } finally { setScanning(false); }
+            }}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />{scanning ? "Scanning…" : "Rescan"}</button>
+        </>
+      }>
         <p className="text-[12px] text-sec">Looks only on this PC, never your network or the internet. {lastScannedAt ? `Last scanned at ${lastScannedAt}.` : ""}</p>
         {serverError && <p role="alert" className="text-[12.5px] text-err">{serverError}</p>}
         {localServers.length === 0 ? (
           <SubtlePanel className="p-4 space-y-2.5">
             <p className="text-[13px] font-medium">No local AI server found yet.</p>
             <p className="text-[12px] text-sec">Start one of these apps, then click <strong>Rescan</strong> to use its models in Chat and Connected Apps for $0:</p>
-            <div className="flex flex-wrap gap-2 pt-0.5">
-              {STANDARD_LOCAL_SERVERS.map((name) => <span key={name} className="inline-flex items-center rounded-[6px] border border-hairline bg-card px-2.5 py-1 text-[11.5px] font-medium">{name}</span>)}
-            </div>
+            <div className="flex flex-wrap gap-2 pt-0.5">{STANDARD_LOCAL_SERVERS.map((n) => <span key={n} className="inline-flex items-center rounded-[6px] border border-hairline bg-card px-2.5 py-1 text-[11.5px] font-medium">{n}</span>)}</div>
           </SubtlePanel>
         ) : (
           <div className="space-y-2.5">
@@ -614,19 +449,19 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
                   </div>
                   <span className="tabular-nums text-[11.5px] text-muted">{plural(srv.models.length, "model", "models")}</span>
                 </div>
-                {srv.models.length === 0 ? (
-                  <p className="text-[12px] text-muted">This server has no models loaded yet.</p>
-                ) : (
+                {srv.models.length === 0 ? <p className="text-[12px] text-muted">This server has no models loaded yet.</p> : (
                   <div className="flex flex-wrap gap-2">
                     {srv.models.map((model) => {
-                      const active = srv.active && state.defaultModel === model;
-                      const busy = selectingKey === `${srv.baseUrl}::${model}`;
+                      const active = srv.active && state.defaultModel === model, busy = selectingKey === `${srv.baseUrl}::${model}`;
                       return (
                         <div key={model} className={`inline-flex items-center gap-2 rounded-[7px] border bg-card pl-2.5 pr-1.5 py-1 text-[12px] ${active ? "border-ok-border" : "border-hairline"}`}>
                           <code className="font-mono-cloak">{model}</code>
-                          <button type="button" disabled={active || busy} onClick={() => void handleSelectServerModel(srv.baseUrl, model)} className={`${active ? "cloak-btn-secondary" : "cloak-btn-primary"} py-0.5 px-2 text-[11px]`}>
-                            {active ? "In use" : busy ? "Switching…" : "Use model"}
-                          </button>
+                          <button type="button" disabled={active || busy} className={`${active ? "cloak-btn-secondary" : "cloak-btn-primary"} py-0.5 px-2 text-[11px]`}
+                            onClick={async () => {
+                              setSelectingKey(`${srv.baseUrl}::${model}`); setServerError(null);
+                              try { onStateUpdated(await cloakIpc.setLocalServer(srv.baseUrl, model)); await onRefreshServers(); onAnnounce(`Switched Local AI to ${model} on ${extractHostPort(srv.baseUrl)}`); }
+                              catch (err) { setServerError(String(err)); } finally { setSelectingKey(null); }
+                            }}>{active ? "In use" : busy ? "Switching…" : "Use model"}</button>
                         </div>
                       );
                     })}
@@ -638,23 +473,20 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
         )}
       </SectionCard>
 
-      <SectionCard
-        headingId="rag-heading" title="Local Folders" className="p-5 space-y-4"
-        actions={(
-          <>
-            <button type="button" onClick={() => { setRagError(null); setShowManualFolderModal(true); }} className="cloak-btn-secondary">Enter path…</button>
-            <button type="button" disabled={addingFolder} onClick={() => void handleAddFolderClick()} className="cloak-btn-primary inline-flex items-center gap-1.5">
-              <FolderPlus aria-hidden="true" className="h-3.5 w-3.5" />{addingFolder ? "Indexing…" : "Add folder…"}
-            </button>
-          </>
-        )}
-      >
+      <SectionCard headingId="rag-heading" title="Local Folders" className="p-5 space-y-4" actions={
+        <>
+          <button type="button" onClick={() => { setRagError(null); setShowManualFolderModal(true); }} className="cloak-btn-secondary">Enter path…</button>
+          <button type="button" disabled={addingFolder} className="cloak-btn-primary inline-flex items-center gap-1.5"
+            onClick={async () => {
+              setRagError(null);
+              if (!isTauriRuntime()) return setShowManualFolderModal(true);
+              try { const picked = await pickFolderDialog(); if (picked) await addFolderByPath(picked); } catch (err) { setRagError(String(err)); }
+            }}><FolderPlus aria-hidden="true" className="h-3.5 w-3.5" />{addingFolder ? "Indexing…" : "Add folder…"}</button>
+        </>
+      }>
         <p className="text-[12.5px] text-sec">Indexes Markdown and plain-text notes, with their tags and links. Skips <code className="font-mono-cloak">.env</code> files, keys, <code className="font-mono-cloak">.git</code> and <code className="font-mono-cloak">.obsidian</code>. Your files never leave this PC.</p>
         {ragError && <p role="alert" className="text-[12.5px] text-err">{ragError}</p>}
-
-        {ragFolders.length === 0 ? (
-          <SubtlePanel className="p-4 text-[12.5px] text-sec">No folders yet. Click <strong>Add folder…</strong> so Local Chat can answer from your notes and cite the exact lines.</SubtlePanel>
-        ) : (
+        {ragFolders.length === 0 ? <SubtlePanel className="p-4 text-[12.5px] text-sec">No folders yet. Click <strong>Add folder…</strong> so Local Chat can answer from your notes and cite the exact lines.</SubtlePanel> : (
           <div className="cloak-subtle divide-y divide-hairline">
             {ragFolders.map((f) => {
               const busy = reindexingId === f.id;
@@ -670,12 +502,18 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
                       <p className="font-mono-cloak truncate text-[11.5px] text-muted" title={f.path}>{f.path}</p>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
-                      <button type="button" disabled={busy} onClick={() => void handleReindexFolder(f)} className="cloak-btn-secondary inline-flex items-center gap-1">
-                        <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />{busy ? "Reindexing…" : "Reindex"}
-                      </button>
-                      <button type="button" aria-label={`Remove ${f.name}`} onClick={() => void handleRemoveFolder(f)} className="cloak-btn-secondary inline-flex items-center gap-1">
-                        <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />Remove
-                      </button>
+                      <button type="button" disabled={busy} className="cloak-btn-secondary inline-flex items-center gap-1"
+                        onClick={async () => {
+                          setReindexingId(f.id); setRagError(null);
+                          try { const u = await cloakIpc.reindexRagFolder(f.id); await onRefreshRag(); onAnnounce(`Reindexed ${u.name} (${u.chunkCount} passages)`); }
+                          catch (err) { setRagError(String(err)); } finally { setReindexingId(null); }
+                        }}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />{busy ? "Reindexing…" : "Reindex"}</button>
+                      <button type="button" aria-label={`Remove ${f.name}`} className="cloak-btn-secondary inline-flex items-center gap-1"
+                        onClick={async () => {
+                          setRagError(null);
+                          try { await cloakIpc.removeRagFolder(f.id); await onRefreshRag(); setSearchHits(null); onAnnounce(`Removed ${f.name} from local index`); }
+                          catch (err) { setRagError(String(err)); }
+                        }}><Trash2 aria-hidden="true" className="h-3.5 w-3.5" />Remove</button>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-3.5 text-[11.5px] tabular-nums text-sec">
@@ -693,30 +531,33 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
 
         {(ragFolders.length > 0 || (ragSize?.chunkCount ?? 0) > 0) && (
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-[12px] tabular-nums text-sec">
-              Index: {ragSize ? <><strong>{ragSize.fileCount}</strong> files · <strong>{ragSize.chunkCount}</strong> passages · <strong>{formatFileSize(ragSize.bytes)}</strong></> : "…"}
-            </p>
-            <button type="button" disabled={clearingIndex || !ragSize || ragSize.chunkCount === 0} onClick={() => void handleClearIndex()} className="cloak-btn-secondary inline-flex items-center gap-1">
-              <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />{clearingIndex ? "Clearing…" : "Clear Index"}
-            </button>
+            <p className="text-[12px] tabular-nums text-sec">Index: {ragSize ? <><strong>{ragSize.fileCount}</strong> files · <strong>{ragSize.chunkCount}</strong> passages · <strong>{formatFileSize(ragSize.bytes)}</strong></> : "…"}</p>
+            <button type="button" disabled={clearingIndex || !ragSize || ragSize.chunkCount === 0} className="cloak-btn-secondary inline-flex items-center gap-1"
+              onClick={async () => {
+                setClearingIndex(true); setRagError(null);
+                try { setRagSize(await cloakIpc.clearRagIndex()); await onRefreshRag(); setSearchHits(null); onAnnounce("Cleared the folder index"); }
+                catch (err) { setRagError(String(err)); } finally { setClearingIndex(false); }
+              }}><Trash2 aria-hidden="true" className="h-3.5 w-3.5" />{clearingIndex ? "Clearing…" : "Clear Index"}</button>
           </div>
         )}
 
         <div className="space-y-3 border-t border-hairline pt-3">
-          <form onSubmit={(e) => void handleSearchRag(e)} className="space-y-1.5">
+          <form className="space-y-1.5" onSubmit={async (e) => {
+            e.preventDefault();
+            const q = searchQuery.trim();
+            if (!q) return setSearchHits(null);
+            setSearching(true); setRagError(null);
+            try { setSearchHits(await cloakIpc.searchRag(q, 6)); } catch (err) { setRagError(String(err)); } finally { setSearching(false); }
+          }}>
             <label htmlFor="rag-search-input" className="text-[12.5px] font-semibold block">Search notes</label>
             <div className="flex gap-2">
               <input id="rag-search-input" type="search" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} disabled={!ragFolders.length} placeholder={ragFolders.length ? "Search words, #tags or [[links]]…" : "Add a folder to search it…"} className="cloak-input flex-1" />
-              <button type="submit" disabled={searching || !ragFolders.length || !searchQuery.trim()} className="cloak-btn-secondary inline-flex items-center gap-1.5">
-                <Search aria-hidden="true" className="h-3.5 w-3.5" />{searching ? "Searching…" : "Search"}
-              </button>
+              <button type="submit" disabled={searching || !ragFolders.length || !searchQuery.trim()} className="cloak-btn-secondary inline-flex items-center gap-1.5"><Search aria-hidden="true" className="h-3.5 w-3.5" />{searching ? "Searching…" : "Search"}</button>
             </div>
           </form>
           {searchHits !== null && (
             <div className="space-y-2">
-              {searchHits.length === 0 ? (
-                <p className="text-[12px] text-muted">No matches for &ldquo;{searchQuery}&rdquo;.</p>
-              ) : searchHits.map((hit, idx) => (
+              {searchHits.length === 0 ? <p className="text-[12px] text-muted">No matches for &ldquo;{searchQuery}&rdquo;.</p> : searchHits.map((hit, idx) => (
                 <article key={`${hit.folderId}-${hit.relativePath}-${hit.citation}-${idx}`} className="cloak-subtle p-3 space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -748,10 +589,13 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
         </form>
       </Modal>
 
-      <Modal open={cancelling !== null} title="Cancel download?" onClose={() => setCancelling(null)} maxWidth="max-w-sm">
-        <p className="text-[13px] text-sec">What has downloaded so far is deleted from this PC.</p>
-        <ConfirmActionBar cancelLabel="Keep Downloading" confirmLabel="Cancel Download" danger onCancel={() => setCancelling(null)} onConfirm={() => void handleCancelDownload()} />
-      </Modal>
+      <ConfirmModal open={cancelling !== null} title="Cancel download?" confirmLabel="Cancel Download" cancelLabel="Keep Downloading" danger
+        body="What has downloaded so far is deleted from this PC." onClose={() => setCancelling(null)}
+        onConfirm={async () => {
+          const m = cancelling; setCancelling(null);
+          if (!m) return;
+          try { if (await cloakIpc.cancelGgufDownload(m.id)) onAnnounce(`Cancelled ${m.name}`); } catch (err) { setCatalogError(String(err)); }
+        }} />
     </div>
   );
 }

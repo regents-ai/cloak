@@ -5,57 +5,40 @@ import {
 } from "lucide-react";
 import {
   VAULT_WALLET_KIND_META, dollarsToCents, firstStop, formatMicroUsd, formatRelativeTime,
-  type AppStateSnapshot, type ChainBalanceSummaryDto, type FirewallRulePatch, type MemoryDto,
-  type NearAttestationResultDto, type Phase3RuntimeStatusDto, type ProofFreshness,
+  type AppSettingsPatch, type AppStateSnapshot, type ChainBalanceSummaryDto, type FirewallRulePatch,
+  type MemoryDto, type NearAttestationResultDto, type Phase3RuntimeStatusDto, type ProofFreshness,
   type ProviderCredentialsStatusDto, type StartupCheck, type VaultExportResultDto,
   type VaultImportResultDto, type VaultInspectResultDto, type VaultWalletDto,
   type VaultWalletKind, type VeniceConnectionCheckDto, type VeniceCreditBalanceDto, type VenicePays,
 } from "../types/cloak";
 import type { Chat } from "../lib/chatHistory";
+import { errText } from "../lib/format";
 import { cloakIpc, openVaultDialog, plural, saveVaultDialog } from "../lib/ipc";
 import { deviceNoun, secretAccountLabel } from "../lib/platform";
 import { BOUNDLESS_DEFAULT_MODEL, NEAR_CATALOG, NEAR_DEFAULT_MODEL } from "../lib/models";
 import { CopySnippet, Disclosure, Modal, SegmentedControl, StatusPill } from "../components/Controls";
-import { AlertBanner, ConfirmActionBar, CopyButton, FormRow, MetricStrip, SectionCard, SubtlePanel, ToggleRow } from "../components/primitives";
+import { AlertBanner, ConfirmActionBar, CopyButton, FormRow, MetricStrip, ProgressBar, SectionCard, SubtlePanel, ToggleRow } from "../components/primitives";
 import { BridgeModal } from "../components/BridgeModal";
 import { CloudSpendActivitySection } from "../components/CloudSpendActivitySection";
 import { NearTracesModal } from "../components/NearTracesModal";
 import { SurplusProviderSection } from "../components/SurplusProviderSection";
 import { VeniceAccountCreditSection } from "../components/VeniceAccountCreditSection";
 import { WalletTermsGateCard, WalletTermsModal } from "../components/WalletTermsGate";
-import { ArcTransfersModal, PrivateKeyRevealModal, fundsErrorText, VeniceTopUpModal, WalletQrModal, ZkApiFundsSection } from "../components/FundsModals";
+import { ArcTransfersModal, PrivateKeyRevealModal, VeniceTopUpModal, WalletQrModal, ZkApiFundsSection } from "../components/FundsModals";
 
 const PROOF_FRESHNESS: Array<{ value: ProofFreshness; label: string }> = [
-  { value: "everyMessage", label: "Every message" },
-  { value: "tenMinutes", label: "10 minutes" },
-  { value: "oneHour", label: "1 hour" },
+  { value: "everyMessage", label: "Every message" }, { value: "tenMinutes", label: "10 minutes" }, { value: "oneHour", label: "1 hour" },
 ];
-
-const lastCheckText = (check: StartupCheck | null) =>
-  !check ? "Not yet" : `${check.passed ? "Passed" : "Failed"} at ${new Date(check.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
-
+const lastCheckText = (c: StartupCheck | null) =>
+  !c ? "Not yet" : `${c.passed ? "Passed" : "Failed"} at ${new Date(c.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
 const memoryText = (bytes: number) => {
   const unit = bytes < 1024 ** 2 ? 0 : bytes < 1024 ** 3 ? 1 : 2;
   return `${(bytes / 1024 ** (unit + 1)).toLocaleString(undefined, { maximumFractionDigits: unit })} ${["KB", "MB", "GB"][unit]}`;
 };
-
 const memoryDetail = (m: MemoryDto) =>
   `${m.parts.map((p) => `${p.name} ${p.bytes === null ? "cannot be read" : memoryText(p.bytes)}`).join(", ")}; ${m.total === null ? "no total, as a part cannot be read" : `${memoryText(m.total)} in all`}`;
 
-interface PrivateCloudViewProps {
-  state: AppStateSnapshot; chats: Chat[]; phase3Status: Phase3RuntimeStatusDto | null;
-  onStateUpdated: (next: AppStateSnapshot) => void;
-  onPhase3StatusUpdated: (next: Phase3RuntimeStatusDto) => void;
-  onCredentialsUpdated: (next: ProviderCredentialsStatusDto) => void;
-  onUpdateRule: (patch: FirewallRulePatch) => Promise<void>;
-  onSetVeniceAllTiers: (on: boolean) => Promise<void>;
-  onSetProofFreshness: (freshness: ProofFreshness) => Promise<void>;
-  onOpenGeneral: () => void; onOpenChat: (chatId: string) => void; onAnnounce: (msg: string) => void;
-}
-
-function ApiKeyForm({
-  id, label, hasKey, draft, busy, onChange, onSave, onClear, extra,
-}: {
+function ApiKeyForm({ id, label, hasKey, draft, busy, onChange, onSave, onClear, extra }: {
   id: string; label: string; hasKey: boolean; draft: string; busy: boolean;
   onChange: (v: string) => void; onSave: () => Promise<void>; onClear: () => Promise<void>; extra?: ReactNode;
 }) {
@@ -63,7 +46,8 @@ function ApiKeyForm({
     <form onSubmit={(e) => { e.preventDefault(); if (draft.trim()) void onSave(); }} className="space-y-2">
       <label htmlFor={id} className="text-[12.5px] font-medium block">{label}</label>
       <div className="flex flex-wrap gap-2">
-        <input id={id} type="password" autoComplete="off" value={draft} onChange={(e) => onChange(e.target.value)} placeholder={hasKey ? "Saved encrypted. Paste a new key to replace it" : "Paste key. Saved encrypted and never shown again"} className="cloak-input flex-1 min-w-[220px]" />
+        <input id={id} type="password" autoComplete="off" value={draft} onChange={(e) => onChange(e.target.value)}
+          placeholder={hasKey ? "Saved encrypted. Paste a new key to replace it" : "Paste key. Saved encrypted and never shown again"} className="cloak-input flex-1 min-w-[220px]" />
         <button type="submit" disabled={busy || !draft.trim()} className="cloak-btn-primary">{busy ? "Saving…" : "Save key"}</button>
         {hasKey && <button type="button" disabled={busy} onClick={() => void onClear()} className="cloak-btn-secondary">Clear key</button>}
         {extra}
@@ -79,10 +63,7 @@ function ProviderCard({ title, rail, summary, status, advancedOpen, onToggleAdva
   return (
     <section className="cloak-card p-5 space-y-3.5">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <h2 className="text-[15px] font-semibold tracking-tight">{title}</h2>
-          <p className="text-[12px] text-muted">{rail}</p>
-        </div>
+        <div><h2 className="text-[15px] font-semibold tracking-tight">{title}</h2><p className="text-[12px] text-muted">{rail}</p></div>
         {status}
       </div>
       <p className="text-[12.5px] leading-relaxed text-sec">{summary}</p>
@@ -94,62 +75,43 @@ function ProviderCard({ title, rail, summary, status, advancedOpen, onToggleAdva
 
 export function PrivateCloudView({
   state, chats, phase3Status, onStateUpdated, onPhase3StatusUpdated, onCredentialsUpdated,
-  onUpdateRule, onSetVeniceAllTiers, onSetProofFreshness, onOpenGeneral, onOpenChat, onAnnounce,
-}: PrivateCloudViewProps) {
+  onUpdateRule, onUpdateSettings, onOpenGeneral, onOpenChat, onAnnounce,
+}: {
+  state: AppStateSnapshot; chats: Chat[]; phase3Status: Phase3RuntimeStatusDto | null;
+  onStateUpdated: (next: AppStateSnapshot) => void; onPhase3StatusUpdated: (next: Phase3RuntimeStatusDto) => void;
+  onCredentialsUpdated: (next: ProviderCredentialsStatusDto) => void; onUpdateRule: (patch: FirewallRulePatch) => Promise<void>;
+  onUpdateSettings: (patch: AppSettingsPatch, msg?: string) => Promise<void>;
+  onOpenGeneral: () => void; onOpenChat: (chatId: string) => void; onAnnounce: (msg: string) => void;
+}) {
   const [openAdvanced, setOpenAdvanced] = useState<Record<string, boolean>>({});
   const [creds, setCreds] = useState<ProviderCredentialsStatusDto | null>(null);
   const [wallets, setWallets] = useState<VaultWalletDto[]>([]);
   const [balances, setBalances] = useState<ChainBalanceSummaryDto | null>(null);
   const [refreshingBalances, setRefreshingBalances] = useState(false);
-  const [showBridgeModal, setShowBridgeModal] = useState(false);
-  const [showArcModal, setShowArcModal] = useState(false);
-  const [showTracesModal, setShowTracesModal] = useState(false);
-  const [showTermsModal, setShowTermsModal] = useState(false);
+  const [modal, setModal] = useState<null | "bridge" | "arc" | "traces" | "terms" | "veniceTopUp" | "createWallet" | "exportVault" | "importVault">(null);
   const [qrTarget, setQrTarget] = useState<{ title: string; address: string; assetHint: string } | null>(null);
   const [revealKeyWallet, setRevealKeyWallet] = useState<VaultWalletDto | null>(null);
   const [veniceCredit, setVeniceCredit] = useState<VeniceCreditBalanceDto | null>(null);
-  const [showVeniceTopUp, setShowVeniceTopUp] = useState(false);
   const [boundlessNote, setBoundlessNote] = useState<{ text: string; error: boolean } | null>(null);
 
-  const [torBusy, setTorBusy] = useState(false);
-  const [vmBusy, setVmBusy] = useState(false);
+  const [daemonBusy, setDaemonBusy] = useState<{ tor?: boolean; vm?: boolean }>({});
   const [phase3Error, setPhase3Error] = useState<string | null>(null);
   const [memory, setMemory] = useState<MemoryDto | null>(null);
 
   const [nearKeyDraft, setNearKeyDraft] = useState("");
-  const [savingNearKey, setSavingNearKey] = useState(false);
   const [nearModel, setNearModel] = useState(NEAR_DEFAULT_MODEL);
-  const [verifyingNear, setVerifyingNear] = useState(false);
+  const [nearBusy, setNearBusy] = useState<"key" | "verify" | null>(null);
   const [nearProof, setNearProof] = useState<NearAttestationResultDto | null>(null);
   const [nearError, setNearError] = useState<string | null>(null);
 
   const [veniceKeyDraft, setVeniceKeyDraft] = useState("");
-  const [savingVeniceKey, setSavingVeniceKey] = useState(false);
-  const [testingVenice, setTestingVenice] = useState(false);
+  const [veniceBusy, setVeniceBusy] = useState<"key" | "test" | null>(null);
   const [veniceCheck, setVeniceCheck] = useState<VeniceConnectionCheckDto | null>(null);
   const [veniceError, setVeniceError] = useState<string | null>(null);
 
-  const [showCreateWallet, setShowCreateWallet] = useState(false);
-  const [newWalletKind, setNewWalletKind] = useState<VaultWalletKind>("venice");
-  const [newWalletLabel, setNewWalletLabel] = useState("");
-  const [walletBusy, setWalletBusy] = useState(false);
-  const [walletError, setWalletError] = useState<string | null>(null);
-
-  const [showExportModal, setShowExportModal] = useState(false);
-  const [exportPath, setExportPath] = useState("regents-cloak-backup.cloakvault");
-  const [exportPass, setExportPass] = useState("");
-  const [exportPassConfirm, setExportPassConfirm] = useState("");
-  const [exportBusy, setExportBusy] = useState(false);
-  const [exportError, setExportError] = useState<string | null>(null);
-  const [exportResult, setExportResult] = useState<VaultExportResultDto | null>(null);
-
-  const [showImportModal, setShowImportModal] = useState(false);
-  const [importPath, setImportPath] = useState("");
-  const [importPass, setImportPass] = useState("");
-  const [importBusy, setImportBusy] = useState(false);
-  const [importError, setImportError] = useState<string | null>(null);
-  const [inspectResult, setInspectResult] = useState<VaultInspectResultDto | null>(null);
-  const [importResult, setImportResult] = useState<VaultImportResultDto | null>(null);
+  const [newWallet, setNewWallet] = useState<{ kind: VaultWalletKind; label: string; busy: boolean; error: string | null }>({ kind: "venice", label: "", busy: false, error: null });
+  const [exp, setExp] = useState<{ path: string; pass: string; confirm: string; busy: boolean; error: string | null; res: VaultExportResultDto | null }>({ path: "regents-cloak-backup.cloakvault", pass: "", confirm: "", busy: false, error: null, res: null });
+  const [imp, setImp] = useState<{ path: string; pass: string; busy: boolean; error: string | null; inspect: VaultInspectResultDto | null; res: VaultImportResultDto | null }>({ path: "", pass: "", busy: false, error: null, inspect: null, res: null });
 
   const fw = state.firewallSnapshot, profile = state.securityProfile, termsAccepted = state.walletTermsAccepted;
 
@@ -171,13 +133,11 @@ export function PrivateCloudView({
 
   const refreshCloudState = useCallback(async () => {
     const [status, list, bal, p3] = await Promise.all([
-      cloakIpc.getProviderCredentialsStatus(),
-      cloakIpc.listVaultWallets(),
+      cloakIpc.getProviderCredentialsStatus(), cloakIpc.listVaultWallets(),
       termsAccepted ? cloakIpc.getWalletBalances().catch(() => null) : Promise.resolve(null),
       cloakIpc.getPhase3RuntimeStatus().catch(() => null),
     ]);
-    const vCredit = profile === "privateCloud" && (termsAccepted || status.hasVeniceKey)
-      ? await cloakIpc.getVeniceCreditBalance().catch(() => null) : null;
+    const vCredit = profile === "privateCloud" && (termsAccepted || status.hasVeniceKey) ? await cloakIpc.getVeniceCreditBalance().catch(() => null) : null;
     setCreds(status); onCredentialsUpdated(status); setWallets(list);
     if (bal) setBalances(bal);
     if (vCredit) setVeniceCredit(vCredit);
@@ -185,12 +145,10 @@ export function PrivateCloudView({
   }, [onCredentialsUpdated, onPhase3StatusUpdated, termsAccepted, profile]);
 
   useEffect(() => { void refreshCloudState(); }, [refreshCloudState, profile, termsAccepted]);
-
   useEffect(() => {
     let live = true, timer: number | undefined;
     const read = () => {
-      cloakIpc.readMemory()
-        .then((n) => { if (live) setMemory(n); }, (err) => { if (live) setPhase3Error(String(err)); })
+      cloakIpc.readMemory().then((n) => { if (live) setMemory(n); }, (err) => { if (live) setPhase3Error(String(err)); })
         .finally(() => { if (live) timer = window.setTimeout(read, 3000); });
     };
     read();
@@ -200,24 +158,20 @@ export function PrivateCloudView({
   const toggleAdv = (id: string) => setOpenAdvanced((p) => ({ ...p, [id]: !p[id] }));
 
   const handleToggleDaemon = async (kind: "tor" | "vm") => {
-    const setBusy = kind === "tor" ? setTorBusy : setVmBusy;
     const running = kind === "tor" ? phase3Status?.torState === "running" : phase3Status?.vmState === "running";
-    setBusy(true); setPhase3Error(null);
+    setDaemonBusy((p) => ({ ...p, [kind]: true })); setPhase3Error(null);
     try {
-      const next = kind === "tor"
-        ? (running ? await cloakIpc.stopTorDaemon() : await cloakIpc.startTorDaemon())
-        : (running ? await cloakIpc.stopZkapiVm() : await cloakIpc.startZkapiVm());
+      const next = kind === "tor" ? (running ? await cloakIpc.stopTorDaemon() : await cloakIpc.startTorDaemon()) : (running ? await cloakIpc.stopZkapiVm() : await cloakIpc.startZkapiVm());
       onPhase3StatusUpdated(next);
       onAnnounce(running ? (kind === "tor" ? "Tor stopped" : "Sealed VM stopped") : (kind === "tor" ? next.torSummary : next.vmSummary));
     } catch (err) {
-      const refreshed = await cloakIpc.getPhase3RuntimeStatus();
-      onPhase3StatusUpdated(refreshed);
+      const refreshed = await cloakIpc.getPhase3RuntimeStatus(); onPhase3StatusUpdated(refreshed);
       if (!(kind === "tor" ? refreshed.torStop : refreshed.vmStop)) setPhase3Error(String(err));
-    } finally { setBusy(false); }
+    } finally { setDaemonBusy((p) => ({ ...p, [kind]: false })); }
   };
 
   const handleSaveKey = async (kind: "near" | "venice", value: string | null) => {
-    const setBusy = kind === "near" ? setSavingNearKey : setSavingVeniceKey;
+    const setBusy = kind === "near" ? (b: boolean) => setNearBusy(b ? "key" : null) : (b: boolean) => setVeniceBusy(b ? "key" : null);
     const setErr = kind === "near" ? setNearError : setVeniceError;
     setBusy(true); setErr(null);
     try {
@@ -226,54 +180,7 @@ export function PrivateCloudView({
       if (kind === "near") { setNearKeyDraft(""); if (value === null) setNearProof(null); }
       else { setVeniceKeyDraft(""); if (value === null) setVeniceCheck(null); }
       onAnnounce(`${value ? "Saved" : "Cleared"} ${kind === "near" ? "NEAR AI" : "Venice API"} key`);
-    } catch (err) { setErr(String(err)); }
-    finally { setBusy(false); }
-  };
-
-  const handleCreateWallet = async (e: React.FormEvent) => {
-    e.preventDefault(); setWalletError(null);
-    const trimmed = newWalletLabel.trim();
-    if (!trimmed) { setWalletError("Enter a label for this wallet."); return; }
-    setWalletBusy(true);
-    try {
-      const created = await cloakIpc.createLocalWallet(newWalletKind, trimmed);
-      await refreshCloudState(); setNewWalletLabel(""); setShowCreateWallet(false);
-      onAnnounce(`Created ${created.label} (${VAULT_WALLET_KIND_META[created.kind].label})`);
-    } catch (err) { setWalletError(String(err)); }
-    finally { setWalletBusy(false); }
-  };
-
-  const handleExportVault = async (e: React.FormEvent) => {
-    e.preventDefault(); setExportError(null);
-    if (exportPass.length < 12) { setExportError("Passphrase must be at least 12 characters."); return; }
-    if (exportPass !== exportPassConfirm) { setExportError("Passphrases do not match."); return; }
-    if (!exportPath.trim()) { setExportError("Choose where to save the backup."); return; }
-    setExportBusy(true);
-    try {
-      const res = await cloakIpc.exportCloakvault(exportPass, exportPath.trim());
-      setExportResult(res); setExportPass(""); setExportPassConfirm(""); onAnnounce(res.summary);
-    } catch (err) { setExportError(String(err)); }
-    finally { setExportBusy(false); }
-  };
-
-  const handleInspectVault = async (e: React.FormEvent) => {
-    e.preventDefault(); setImportError(null); setImportResult(null);
-    if (!importPath.trim()) { setImportError("Choose a backup file."); return; }
-    if (!importPass) { setImportError("Enter the backup passphrase."); return; }
-    setImportBusy(true);
-    try { setInspectResult(await cloakIpc.inspectCloakvault(importPath.trim(), importPass)); }
-    catch (err) { setInspectResult(null); setImportError(String(err)); }
-    finally { setImportBusy(false); }
-  };
-
-  const handleConfirmImport = async () => {
-    setImportBusy(true); setImportError(null);
-    try {
-      const res = await cloakIpc.importCloakvault(importPath.trim(), importPass);
-      setImportResult(res); setWallets(res.wallets); setImportPass(""); await refreshBalances();
-      onAnnounce(`Imported ${plural(res.importedCount, "wallet", "wallets")} (${plural(res.skippedDuplicates, "duplicate", "duplicates")} skipped)`);
-    } catch (err) { setImportError(String(err)); }
-    finally { setImportBusy(false); }
+    } catch (err) { setErr(String(err)); } finally { setBusy(false); }
   };
 
   const totalHeadline = balances ? (balances.isEthOnly ? `Total: ${balances.totalEthText ?? "0.0000 ETH"}` : `Total: ${balances.totalFormattedUsd}`) : "Total: $0.00";
@@ -283,25 +190,20 @@ export function PrivateCloudView({
   const torWords = torStop ? `${torStop.title} ${torStop.remedy}` : (phase3Status?.torSummary ?? "Checking Tor status…");
   const vmWords = vmStop ? `${vmStop.title} ${vmStop.remedy}` : (phase3Status?.vmSummary ?? "Checking this PC…");
   const preflight = phase3Status?.hypervPreflight ?? null;
-  const preflightChecklist = preflight?.checks ?? [];
 
   return (
     <div className="mx-auto max-w-[860px] space-y-5 pb-8">
       <header className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-[22px] font-semibold tracking-tight">Cloud &amp; Funds</h1>
-        {termsAccepted && <button type="button" onClick={() => setShowTermsModal(true)} className="cloak-btn-secondary text-[12px]">Terms &amp; Privacy</button>}
+        {termsAccepted && <button type="button" onClick={() => setModal("terms")} className="cloak-btn-secondary text-[12px]">Terms &amp; Privacy</button>}
       </header>
 
       {profile === "localOnly" && (
-        <AlertBanner
-          tone="warn" role="status" icon={<Slash aria-hidden="true" className="h-4 w-4" />}
-          title="Private Cloud is disabled with the ‘Local PC only’ security profile"
-          actions={<button type="button" onClick={onOpenGeneral} className="cloak-btn-primary shrink-0">Open General…</button>}
-        >
+        <AlertBanner tone="warn" role="status" icon={<Slash aria-hidden="true" className="h-4 w-4" />} title="Private Cloud is disabled with the ‘Local PC only’ security profile"
+          actions={<button type="button" onClick={onOpenGeneral} className="cloak-btn-primary shrink-0">Open General…</button>}>
           <p className="text-sec">All cloud inference providers (Boundless, NEAR AI, Venice, and zkAPI) and cloud wallets are disabled.</p>
         </AlertBanner>
       )}
-
       {profile !== "localOnly" && !termsAccepted && <WalletTermsGateCard onAccepted={onStateUpdated} onAnnounce={onAnnounce} />}
 
       {profile !== "localOnly" && termsAccepted && (
@@ -314,8 +216,8 @@ export function PrivateCloudView({
             <div className="flex flex-wrap items-center gap-2">
               {profile === "privateCloud" && (
                 <>
-                  <button type="button" onClick={() => setShowBridgeModal(true)} className="cloak-btn-primary inline-flex items-center gap-1.5"><ArrowLeftRight aria-hidden="true" className="h-3.5 w-3.5" />Bridge…</button>
-                  <button type="button" onClick={() => setShowArcModal(true)} className="cloak-btn-secondary">Arc &amp; Gateway…</button>
+                  <button type="button" onClick={() => setModal("bridge")} className="cloak-btn-primary inline-flex items-center gap-1.5"><ArrowLeftRight aria-hidden="true" className="h-3.5 w-3.5" />Bridge…</button>
+                  <button type="button" onClick={() => setModal("arc")} className="cloak-btn-secondary">Arc &amp; Gateway…</button>
                 </>
               )}
               <button type="button" disabled={refreshingBalances} onClick={() => void refreshBalances()} aria-label="Refresh wallet balances" title="Refresh balances" className="cloak-btn-secondary inline-flex h-[31px] w-[31px] items-center justify-center p-0">
@@ -323,16 +225,12 @@ export function PrivateCloudView({
               </button>
             </div>
           </div>
-
           {balances && balances.chains.length > 0 && (
             <div className="divide-y divide-hairline border-t border-hairline">
               {balances.chains.map((chain) => (
                 <div key={chain.id} className="flex items-center justify-between gap-3 py-2.5">
                   <div className="min-w-0">
-                    <div className="flex flex-wrap items-baseline gap-2">
-                      <span className="text-[13.5px] font-medium">{chain.name}</span>
-                      <span className="text-[12px] text-muted">{chain.assetLabel}</span>
-                    </div>
+                    <div className="flex flex-wrap items-baseline gap-2"><span className="text-[13.5px] font-medium">{chain.name}</span><span className="text-[12px] text-muted">{chain.assetLabel}</span></div>
                     {chain.detailText && <p className="mt-0.5 text-[11.5px] tabular-nums text-sec">{chain.detailText}</p>}
                   </div>
                   <span className={`shrink-0 text-[13.5px] tabular-nums ${chain.hasBalance ? "font-semibold text-ink" : "font-normal text-muted"}`}>{chain.amountText}</span>
@@ -340,7 +238,6 @@ export function PrivateCloudView({
               ))}
             </div>
           )}
-
           <p className="flex min-h-[18px] items-center gap-1.5 text-[12px] text-warn">
             {balances?.isLowBalance ? <><AlertCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /><span>Running low. Add $5 to $20 to the wallet your chats use.</span></>
               : balances?.exceedsBetaGuidance ? <><ShieldCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /><span>Beta: keep wallet balances small ($5 to $20) and keep an encrypted wallet backup.</span></> : null}
@@ -348,36 +245,26 @@ export function PrivateCloudView({
         </section>
       )}
 
-      {/* 1. NEAR AI */}
-      <ProviderCard
-        title="NEAR AI" rail="NEAR AI Cloud API key · hardware TEE"
-        summary="Cloak verifies the model key before encrypting the complete request. It accepts only an authenticated reply."
-        status={(
-          <div className="flex flex-wrap items-center gap-1.5">
-            {creds?.hasNearKey ? <StatusPill tone="green" icon={<KeyRound aria-hidden="true" className="h-3 w-3" />}>Key saved</StatusPill> : <StatusPill tone="neutral">No key saved</StatusPill>}
-            <StatusPill tone={creds?.nearSidecarAvailable ? "green" : "amber"} icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>{creds?.nearSidecarAvailable ? "Helper ready" : "Helper missing"}</StatusPill>
-          </div>
-        )}
+      <ProviderCard title="NEAR AI" rail="NEAR AI Cloud API key · hardware TEE" summary="Cloak verifies the model key before encrypting the complete request. It accepts only an authenticated reply."
+        status={<div className="flex flex-wrap items-center gap-1.5">
+          {creds?.hasNearKey ? <StatusPill tone="green" icon={<KeyRound aria-hidden="true" className="h-3 w-3" />}>Key saved</StatusPill> : <StatusPill tone="neutral">No key saved</StatusPill>}
+          <StatusPill tone={creds?.nearSidecarAvailable ? "green" : "amber"} icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>{creds?.nearSidecarAvailable ? "Helper ready" : "Helper missing"}</StatusPill>
+        </div>}
         advancedOpen={Boolean(openAdvanced.near)} onToggleAdvanced={() => toggleAdv("near")}
-        advancedContent={(
+        advancedContent={
           <div className="space-y-3">
             {creds?.nearSidecarPath && <p className="font-mono-cloak text-[11.5px] truncate text-muted">Helper: {creds.nearSidecarPath}</p>}
             <ToggleRow title="Tor for NEAR AI" description={`Hides your IP from NEAR and Intel attestation servers (${creds?.torSocksAvailable ? "Tor ready" : "needs Tor"}).`} disabled={profile !== "privateCloud"} checked={fw.nearTor} onChange={(nearTor) => void onUpdateRule({ nearTor })} />
             <ToggleRow title="Require NEAR response signature" description="Blocks NEAR replies that arrive unsigned. Replies with a bad signature are always blocked." disabled={profile !== "privateCloud"} checked={fw.nearRequireSignature} onChange={(nearRequireSignature) => void onUpdateRule({ nearRequireSignature })} />
             <div className="flex items-center justify-between gap-3">
-              <div>
-                <label htmlFor="near-proof-freshness" className="text-[12.5px] font-medium block">Hardware check</label>
-                <p className="text-[11.5px] text-sec">How long a passed check counts before NEAR is checked again.</p>
-              </div>
-              <select id="near-proof-freshness" value={state.proofFreshness} disabled={profile !== "privateCloud"} onChange={(e) => void onSetProofFreshness(e.target.value as ProofFreshness)} className="cloak-input min-w-[150px]">
+              <div><label htmlFor="near-proof-freshness" className="text-[12.5px] font-medium block">Hardware check</label><p className="text-[11.5px] text-sec">How long a passed check counts before NEAR is checked again.</p></div>
+              <select id="near-proof-freshness" value={state.proofFreshness} disabled={profile !== "privateCloud"} onChange={(e) => void onUpdateSettings({ proofFreshness: e.target.value as ProofFreshness }, "NEAR hardware check saved")} className="cloak-input min-w-[150px]">
                 {PROOF_FRESHNESS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
               </select>
             </div>
           </div>
-        )}
-      >
-        <ApiKeyForm id="near-api-key-input" label="NEAR AI API key" hasKey={Boolean(creds?.hasNearKey)} draft={nearKeyDraft} busy={savingNearKey} onChange={setNearKeyDraft} onSave={() => handleSaveKey("near", nearKeyDraft.trim())} onClear={() => handleSaveKey("near", null)} />
-
+        }>
+        <ApiKeyForm id="near-api-key-input" label="NEAR AI API key" hasKey={Boolean(creds?.hasNearKey)} draft={nearKeyDraft} busy={nearBusy === "key"} onChange={setNearKeyDraft} onSave={() => handleSaveKey("near", nearKeyDraft.trim())} onClear={() => handleSaveKey("near", null)} />
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-2">
           <div className="flex flex-wrap items-center gap-2">
             <label htmlFor="near-attest-model" className="text-[12px] text-sec">Model</label>
@@ -386,13 +273,13 @@ export function PrivateCloudView({
             </select>
           </div>
           <div className="flex items-center gap-2">
-            <button type="button" onClick={() => setShowTracesModal(true)} className="cloak-btn-secondary">Traces &amp; Usage…</button>
-            <button type="button" disabled={verifyingNear || profile !== "privateCloud"} onClick={async () => { setVerifyingNear(true); setNearError(null); try { const p = await cloakIpc.verifyNearTee(nearModel); setNearProof(p); onAnnounce(p.summary); } catch (e) { setNearError(String(e)); } finally { setVerifyingNear(false); } }} className="cloak-btn-secondary inline-flex items-center gap-1.5">
-              <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${verifyingNear ? "animate-spin" : ""}`} />{verifyingNear ? "Verifying…" : "Verify Now"}
+            <button type="button" onClick={() => setModal("traces")} className="cloak-btn-secondary">Traces &amp; Usage…</button>
+            <button type="button" disabled={nearBusy === "verify" || profile !== "privateCloud"} className="cloak-btn-secondary inline-flex items-center gap-1.5"
+              onClick={async () => { setNearBusy("verify"); setNearError(null); try { const p = await cloakIpc.verifyNearTee(nearModel); setNearProof(p); onAnnounce(p.summary); } catch (e) { setNearError(String(e)); } finally { setNearBusy(null); } }}>
+              <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${nearBusy === "verify" ? "animate-spin" : ""}`} />{nearBusy === "verify" ? "Verifying…" : "Verify Now"}
             </button>
           </div>
         </div>
-
         {nearError && <p role="alert" className="text-[12px] text-err">{nearError}</p>}
         {nearProof && (
           <div className={`rounded-[8px] p-3.5 space-y-2.5 text-[12px] ${nearProof.ok ? "cloak-tone-ok" : "cloak-tone-warn"}`}>
@@ -410,50 +297,34 @@ export function PrivateCloudView({
         )}
       </ProviderCard>
 
-      {/* 2. Venice */}
-      <ProviderCard
-        title="Venice"
-        rail={state.venicePays === "key" ? "Venice account (DIEM / USD credits) · zero-retention" : "Base USDC (x402 prepaid) · zero-retention"}
-        summary="Venice says it does not keep your prompts."
-        status={(
-          <div className="flex flex-wrap items-center gap-1.5">
-            {creds?.hasVeniceKey ? <StatusPill tone="green" icon={<KeyRound aria-hidden="true" className="h-3 w-3" />}>Key saved</StatusPill> : <StatusPill tone="neutral">No key saved</StatusPill>}
-            {profile === "privateCloud"
-              ? <StatusPill tone="green" icon={<Cloud aria-hidden="true" className="h-3 w-3" />}>{fw.tokenTor ? "Tor on" : "Tor off"}</StatusPill>
-              : <StatusPill tone="neutral" icon={<Slash aria-hidden="true" className="h-3 w-3" />}>Not allowed</StatusPill>}
-          </div>
-        )}
+      <ProviderCard title="Venice" rail={state.venicePays === "key" ? "Venice account (DIEM / USD credits) · zero-retention" : "Base USDC (x402 prepaid) · zero-retention"} summary="Venice says it does not keep your prompts."
+        status={<div className="flex flex-wrap items-center gap-1.5">
+          {creds?.hasVeniceKey ? <StatusPill tone="green" icon={<KeyRound aria-hidden="true" className="h-3 w-3" />}>Key saved</StatusPill> : <StatusPill tone="neutral">No key saved</StatusPill>}
+          {profile === "privateCloud" ? <StatusPill tone="green" icon={<Cloud aria-hidden="true" className="h-3 w-3" />}>{fw.tokenTor ? "Tor on" : "Tor off"}</StatusPill> : <StatusPill tone="neutral" icon={<Slash aria-hidden="true" className="h-3 w-3" />}>Not allowed</StatusPill>}
+        </div>}
         advancedOpen={Boolean(openAdvanced.venice)} onToggleAdvanced={() => toggleAdv("venice")}
-        advancedContent={(
+        advancedContent={
           <div className="space-y-3">
             <ToggleRow title="Tor for Boundless & Venice" description="Hides your IP from Boundless and Venice (off uses faster direct HTTPS)." disabled={profile !== "privateCloud"} checked={fw.tokenTor} onChange={(tokenTor) => void onUpdateRule({ tokenTor })} />
-            <ToggleRow title="All tiers" description="Adds Anonymous models. The company that runs each one can read your messages and may keep them." disabled={profile !== "privateCloud"} checked={state.veniceAllTiers} onChange={(on) => void onSetVeniceAllTiers(on)} />
+            <ToggleRow title="All tiers" description="Adds Anonymous models. The company that runs each one can read your messages and may keep them." disabled={profile !== "privateCloud"} checked={state.veniceAllTiers}
+              onChange={(on) => void onUpdateSettings({ veniceAllTiers: on }, on ? "Venice Anonymous models shown" : "Venice Anonymous models hidden")} />
           </div>
-        )}
-      >
+        }>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-[12.5px] font-medium">Pay with</p>
           <div className="w-[320px] max-w-full">
-            <SegmentedControl<VenicePays>
-              ariaLabel="Pay with" value={state.venicePays}
-              onChange={(pays) => void cloakIpc.updateSettings({ venicePays: pays }).then((n) => { onStateUpdated(n); onAnnounce(pays === "wallet" ? "New Venice chats pay from the wallet" : "New Venice chats use your key"); }, (e) => onAnnounce(String(e)))}
-              options={[{ value: "wallet", label: "Base USDC (x402)" }, { value: "key", label: "Venice Account (DIEM)" }]}
-            />
+            <SegmentedControl<VenicePays> ariaLabel="Pay with" value={state.venicePays}
+              onChange={(pays) => void onUpdateSettings({ venicePays: pays }, pays === "wallet" ? "New Venice chats pay from the wallet" : "New Venice chats use your key")}
+              options={[{ value: "wallet", label: "Base USDC (x402)" }, { value: "key", label: "Venice Account (DIEM)" }]} />
           </div>
         </div>
-
-        <ApiKeyForm
-          id="venice-api-key-input" label="Venice API key" hasKey={Boolean(creds?.hasVeniceKey)} draft={veniceKeyDraft} busy={savingVeniceKey}
-          onChange={setVeniceKeyDraft} onSave={() => handleSaveKey("venice", veniceKeyDraft.trim())} onClear={() => handleSaveKey("venice", null)}
-          extra={(
-            <button type="button" disabled={testingVenice || profile !== "privateCloud"} onClick={async () => { setTestingVenice(true); setVeniceError(null); try { const r = await cloakIpc.testVeniceConnection(); setVeniceCheck(r); onAnnounce(r.summary); } catch (e) { setVeniceError(String(e)); } finally { setTestingVenice(false); } }} className="cloak-btn-secondary inline-flex items-center gap-1.5">
-              <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${testingVenice ? "animate-spin" : ""}`} />{testingVenice ? "Testing…" : "Test Key"}
-            </button>
-          )}
-        />
-
+        <ApiKeyForm id="venice-api-key-input" label="Venice API key" hasKey={Boolean(creds?.hasVeniceKey)} draft={veniceKeyDraft} busy={veniceBusy === "key"} onChange={setVeniceKeyDraft}
+          onSave={() => handleSaveKey("venice", veniceKeyDraft.trim())} onClear={() => handleSaveKey("venice", null)}
+          extra={<button type="button" disabled={veniceBusy === "test" || profile !== "privateCloud"} className="cloak-btn-secondary inline-flex items-center gap-1.5"
+            onClick={async () => { setVeniceBusy("test"); setVeniceError(null); try { const r = await cloakIpc.testVeniceConnection(); setVeniceCheck(r); onAnnounce(r.summary); } catch (e) { setVeniceError(String(e)); } finally { setVeniceBusy(null); } }}>
+            <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${veniceBusy === "test" ? "animate-spin" : ""}`} />{veniceBusy === "test" ? "Testing…" : "Test Key"}
+          </button>} />
         <VeniceAccountCreditSection hasVeniceKey={Boolean(creds?.hasVeniceKey)} canReachCloud={profile === "privateCloud"} credit={veniceCredit} refreshing={refreshingBalances} onRefresh={() => void refreshBalances()} />
-
         {termsAccepted && profile === "privateCloud" && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-2 text-[12px]">
             <div className="flex flex-wrap items-center gap-2 tabular-nums">
@@ -461,10 +332,9 @@ export function PrivateCloudView({
               <span className="font-semibold">{veniceCredit?.walletCreditUsd != null ? dollarsToCents(veniceCredit.walletCreditUsd) : (veniceCredit?.walletCreditStop ?? "Not read")}</span>
               {veniceCredit?.walletBaseUsdcMicro != null && <span className="text-muted">· Base USDC: {formatMicroUsd(veniceCredit.walletBaseUsdcMicro)}</span>}
             </div>
-            <button type="button" onClick={() => setShowVeniceTopUp(true)} className="cloak-btn-secondary">Top Up…</button>
+            <button type="button" onClick={() => setModal("veniceTopUp")} className="cloak-btn-secondary">Top Up…</button>
           </div>
         )}
-
         {veniceError && <p role="alert" className="text-[12px] text-err">{veniceError}</p>}
         {veniceCheck && (
           <div className={`rounded-[8px] p-3 space-y-2 text-[12px] ${veniceCheck.ok ? "cloak-tone-ok" : "cloak-tone-warn"}`}>
@@ -475,33 +345,21 @@ export function PrivateCloudView({
                 {veniceCheck.ok && <span className="text-sec">{veniceCheck.modelCount} models · {veniceCheck.latencyMs}ms</span>}
               </div>
             </div>
-            {veniceCheck.sampleModels.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {veniceCheck.sampleModels.map((m) => <code key={m} className="font-mono-cloak rounded border border-hairline bg-card px-2 py-0.5 text-[11px]">{m}</code>)}
-              </div>
-            )}
+            {veniceCheck.sampleModels.length > 0 && <div className="flex flex-wrap gap-1.5">{veniceCheck.sampleModels.map((m) => <code key={m} className="font-mono-cloak rounded border border-hairline bg-card px-2 py-0.5 text-[11px]">{m}</code>)}</div>}
           </div>
         )}
       </ProviderCard>
 
-      {/* 2b. Surplus Intelligence */}
-      <SurplusProviderSection
-        state={state} creds={creds} surplusWallet={wallets.find((w) => w.kind === "surplus") ?? null} canReachCloud={profile === "privateCloud"}
+      <SurplusProviderSection state={state} creds={creds} surplusWallet={wallets.find((w) => w.kind === "surplus") ?? null} canReachCloud={profile === "privateCloud"}
         onStateUpdated={onStateUpdated} onCredentialsUpdated={(u) => { setCreds(u); onCredentialsUpdated(u); }}
-        onCreateSurplusWallet={() => { setWalletError(null); setNewWalletKind("surplus"); setNewWalletLabel("Surplus Base Wallet"); setShowCreateWallet(true); }}
+        onCreateSurplusWallet={() => { setNewWallet({ kind: "surplus", label: "Surplus Base Wallet", busy: false, error: null }); setModal("createWallet"); }}
         onShowWalletQr={(w) => setQrTarget({ title: w.label, address: w.address, assetHint: VAULT_WALLET_KIND_META[w.kind].asset })}
-        onRevealWalletKey={setRevealKeyWallet} onAnnounce={onAnnounce}
-      />
+        onRevealWalletKey={setRevealKeyWallet} onAnnounce={onAnnounce} />
 
-      {/* 3. zkAPI */}
-      <ProviderCard
-        title="zkAPI" rail="Ethereum Mainnet ETH · unlinkable ZK proofs"
-        summary="Runs in a sealed virtual machine on this PC with no network card of its own. All its traffic goes over Tor, and its payment disk is encrypted."
-        status={phase3Status?.zkapiReady
-          ? <StatusPill tone="green" icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>zkAPI Ready</StatusPill>
-          : <StatusPill tone="amber" icon={<Lock aria-hidden="true" className="h-3 w-3" />}>{phase3Status?.vmState === "running" ? "VM running · zkAPI unavailable" : "VM stopped"}</StatusPill>}
+      <ProviderCard title="zkAPI" rail="Ethereum Mainnet ETH · unlinkable ZK proofs" summary="Runs in a sealed virtual machine on this PC with no network card of its own. All its traffic goes over Tor, and its payment disk is encrypted."
+        status={phase3Status?.zkapiReady ? <StatusPill tone="green" icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>zkAPI Ready</StatusPill> : <StatusPill tone="amber" icon={<Lock aria-hidden="true" className="h-3 w-3" />}>{phase3Status?.vmState === "running" ? "VM running · zkAPI unavailable" : "VM stopped"}</StatusPill>}
         advancedOpen={Boolean(openAdvanced.zkapi)} onToggleAdvanced={() => toggleAdv("zkapi")}
-        advancedContent={(
+        advancedContent={
           <div className="space-y-3">
             {phase3Status?.torBinaryPath && <p className="font-mono-cloak text-[11.5px] truncate text-muted">Tor: {phase3Status.torBinaryPath}</p>}
             <ToggleRow title="Cover traffic" description={`Fetches random public pages over Tor to blur prompt timing. Always on for zkAPI (${phase3Status?.coverTargetCount ?? 0} pages loaded).`} disabled={profile !== "privateCloud"} checked={fw.cover} onChange={(cover) => void onUpdateRule({ cover })} />
@@ -514,8 +372,7 @@ export function PrivateCloudView({
               </div>
             )}
           </div>
-        )}
-      >
+        }>
         <SubtlePanel className="p-3.5 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -524,18 +381,15 @@ export function PrivateCloudView({
                 {phase3Status?.torState === "running" ? "Connected" : phase3Status?.torState === "bootstrapping" ? `Connecting ${phase3Status.torBootstrapPercent}%` : "Stopped"}
               </StatusPill>
             </div>
-            <button type="button" disabled={torBusy || profile === "localOnly" || (torStop !== null && !torStop.startAgain)} onClick={() => void handleToggleDaemon("tor")} className={`${phase3Status?.torState === "running" ? "cloak-btn-secondary" : "cloak-btn-primary"} inline-flex items-center gap-1.5`}>
-              {phase3Status?.torState === "running" ? <><Square aria-hidden="true" className="h-3 w-3" />{torBusy ? "Stopping…" : "Stop Tor"}</> : <><Play aria-hidden="true" className="h-3 w-3" />{torBusy ? "Starting…" : torStop?.startAgain ? "Start Again" : "Start Tor"}</>}
+            <button type="button" disabled={Boolean(daemonBusy.tor) || profile === "localOnly" || (torStop !== null && !torStop.startAgain)} onClick={() => void handleToggleDaemon("tor")}
+              className={`${phase3Status?.torState === "running" ? "cloak-btn-secondary" : "cloak-btn-primary"} inline-flex items-center gap-1.5`}>
+              {phase3Status?.torState === "running" ? <><Square aria-hidden="true" className="h-3 w-3" />{daemonBusy.tor ? "Stopping…" : "Stop Tor"}</> : <><Play aria-hidden="true" className="h-3 w-3" />{daemonBusy.tor ? "Starting…" : torStop?.startAgain ? "Start Again" : "Start Tor"}</>}
             </button>
           </div>
           <div className="space-y-1">
-            <div className="h-[5px] w-full overflow-hidden rounded-full bg-hover" role="progressbar" aria-label="Tor connection progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={phase3Status?.torBootstrapPercent ?? 0}>
-              <div className="h-full w-full origin-left rounded-full bg-ok transition-transform duration-200 ease-[var(--ease-out)]" style={{ transform: `scaleX(${Math.min(1, Math.max(0, (phase3Status?.torBootstrapPercent ?? 0) / 100))})` }} />
-            </div>
+            <ProgressBar percent={phase3Status?.torBootstrapPercent ?? 0} label="Tor connection progress" />
             <div className="flex items-start justify-between gap-3 text-[11.5px]">
-              <p className="h-12 min-w-0 leading-4 line-clamp-3 text-sec" title={torWords}>
-                {torStop ? <><span className="font-medium text-ink">{torStop.title}</span> {torStop.remedy}</> : torWords}
-              </p>
+              <p className="h-12 min-w-0 leading-4 line-clamp-3 text-sec" title={torWords}>{torStop ? <><span className="font-medium text-ink">{torStop.title}</span> {torStop.remedy}</> : torWords}</p>
               <span className="inline-flex shrink-0 items-center gap-1 leading-4 font-medium text-ok"><Lock aria-hidden="true" className="h-3 w-3" />Cover traffic always on ({phase3Status?.coverTargetCount ?? 0} pages)</span>
             </div>
           </div>
@@ -545,19 +399,18 @@ export function PrivateCloudView({
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 flex-1 space-y-1">
               <p className="text-[13px] font-semibold">Sealed VM</p>
-              <p className="h-12 text-[11.5px] leading-4 line-clamp-3 text-sec" title={vmWords}>
-                {vmStop ? <><span className="font-medium text-ink">{vmStop.title}</span> {vmStop.remedy}</> : vmWords}
-              </p>
+              <p className="h-12 text-[11.5px] leading-4 line-clamp-3 text-sec" title={vmWords}>{vmStop ? <><span className="font-medium text-ink">{vmStop.title}</span> {vmStop.remedy}</> : vmWords}</p>
               <p className="flex items-center gap-2 text-[11.5px] leading-4"><span className="text-sec">Memory</span><span className="font-medium">{memory ? (memory.total === null ? "Can't be measured" : memoryText(memory.total)) : "Measuring…"}</span></p>
               <p className="flex items-center gap-2 text-[11.5px] leading-4"><span className="text-sec">Last check</span><span className="font-medium">{lastCheckText(phase3Status?.vmLastCheck ?? null)}</span></p>
             </div>
-            <button type="button" disabled={vmBusy || profile === "localOnly" || (phase3Status?.vmState !== "running" && !preflight?.ready)} onClick={() => void handleToggleDaemon("vm")} className={`${phase3Status?.vmState === "running" ? "cloak-btn-secondary" : "cloak-btn-primary"} inline-flex shrink-0 items-center gap-1.5`}>
-              {phase3Status?.vmState === "running" ? <><Square aria-hidden="true" className="h-3 w-3" />{vmBusy ? "Stopping…" : "Stop VM"}</> : <><Play aria-hidden="true" className="h-3 w-3" />{vmBusy ? "Starting…" : vmStop?.startAgain ? "Start Again" : "Start Sealed VM"}</>}
+            <button type="button" disabled={Boolean(daemonBusy.vm) || profile === "localOnly" || (phase3Status?.vmState !== "running" && !preflight?.ready)} onClick={() => void handleToggleDaemon("vm")}
+              className={`${phase3Status?.vmState === "running" ? "cloak-btn-secondary" : "cloak-btn-primary"} inline-flex shrink-0 items-center gap-1.5`}>
+              {phase3Status?.vmState === "running" ? <><Square aria-hidden="true" className="h-3 w-3" />{daemonBusy.vm ? "Stopping…" : "Stop VM"}</> : <><Play aria-hidden="true" className="h-3 w-3" />{daemonBusy.vm ? "Starting…" : vmStop?.startAgain ? "Start Again" : "Start Sealed VM"}</>}
             </button>
           </div>
-          {preflightChecklist.length > 0 && (
+          {(preflight?.checks.length ?? 0) > 0 && (
             <ul className="grid gap-1.5 sm:grid-cols-2">
-              {preflightChecklist.map((item) => (
+              {preflight!.checks.map((item) => (
                 <li key={item.id} className="flex items-start gap-2 rounded-[6px] border border-hairline bg-card px-2.5 py-2 text-[11.5px]">
                   {item.ok ? <CheckCircle2 aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ok" /> : <XCircle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warn" />}
                   <div className="min-w-0"><p className="font-medium leading-tight">{item.label}</p><p className="truncate text-[11px] text-muted">{item.detail}</p></div>
@@ -580,31 +433,32 @@ export function PrivateCloudView({
         </SubtlePanel>
 
         {termsAccepted && profile !== "localOnly" && (
-          <ZkApiFundsSection
-            vmRunning={phase3Status?.vmState === "running"} stop={cloudStop?.stop ?? null}
-            starting={cloudStop?.part === "tor" ? torBusy : vmBusy}
+          <ZkApiFundsSection vmRunning={phase3Status?.vmState === "running"} stop={cloudStop?.stop ?? null} starting={Boolean(cloudStop?.part === "tor" ? daemonBusy.tor : daemonBusy.vm)}
             onStartAgain={() => void handleToggleDaemon(cloudStop?.part === "tor" ? "tor" : "vm")}
-            autoWithdraw={state.autoWithdrawBeforeExpiry} onStateUpdated={onStateUpdated}
-            onBalancesChanged={refreshBalances} onShowQr={(title, address, assetHint) => setQrTarget({ title, address, assetHint })} onAnnounce={onAnnounce}
-          />
+            autoWithdraw={state.autoWithdrawBeforeExpiry} onStateUpdated={onStateUpdated} onBalancesChanged={refreshBalances}
+            onShowQr={(title, address, assetHint) => setQrTarget({ title, address, assetHint })} onAnnounce={onAnnounce} />
         )}
       </ProviderCard>
 
-      {/* 4. Boundless */}
-      <ProviderCard
-        title="Boundless" rail="Tempo USDC.e · pay per prompt"
-        summary="Pays per prompt in USDC.e on Tempo, with gas paid in USDC.e too. Cloak builds each payment on this PC and signs only those payments."
+      <ProviderCard title="Boundless" rail="Tempo USDC.e · pay per prompt" summary="Pays per prompt in USDC.e on Tempo, with gas paid in USDC.e too. Cloak builds each payment on this PC and signs only those payments."
         status={creds?.senderSidecarAvailable ? <StatusPill tone="green" icon={<CheckCircle2 aria-hidden="true" className="h-3 w-3" />}>Ready</StatusPill> : <StatusPill tone="neutral">Unavailable</StatusPill>}
         advancedOpen={Boolean(openAdvanced.boundless)} onToggleAdvanced={() => toggleAdv("boundless")}
-        advancedContent={<ToggleRow title="Boundless attribution" description="Off by default. Tells Boundless your requests come from Cloak. Never sent to other providers, and always off under Local PC only and zkAPI only." disabled={profile !== "privateCloud"} checked={fw.boundlessAttribution} onChange={(boundlessAttribution) => void onUpdateRule({ boundlessAttribution })} />}
-      >
+        advancedContent={<ToggleRow title="Boundless attribution" description="Off by default. Tells Boundless your requests come from Cloak. Never sent to other providers, and always off under Local PC only and zkAPI only." disabled={profile !== "privateCloud"} checked={fw.boundlessAttribution} onChange={(boundlessAttribution) => void onUpdateRule({ boundlessAttribution })} />}>
         {termsAccepted && profile === "privateCloud" && (
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-[12px] text-sec">Close refunds what is unspent. Withdraw works without Boundless: it asks the network to close the deposit, then returns it 15 minutes later.</p>
               <div className="flex items-center gap-1.5">
-                <button type="button" title="Refunds what's unspent." onClick={async () => { setBoundlessNote({ text: "Closing…", error: false }); try { await cloakIpc.closeBoundlessChannel(state.chatModels.tempo ?? BOUNDLESS_DEFAULT_MODEL); const t = "Deposit closed. What was unspent went back to the wallet."; setBoundlessNote({ text: t, error: false }); onAnnounce(t); await refreshBalances(); } catch (e) { setBoundlessNote({ text: fundsErrorText(e), error: true }); } }} className="cloak-btn-secondary">Close Deposit</button>
-                <button type="button" title="Asks the network to close the deposit, then returns it 15 minutes later." onClick={async () => { setBoundlessNote({ text: "Submitting…", error: false }); try { const r = await cloakIpc.withdrawBoundlessChannel(); const t = r.step === "requested" ? "Close requested. Press Withdraw again in 15 minutes to take the deposit back." : "Deposit returned to the wallet."; setBoundlessNote({ text: t, error: false }); onAnnounce(t); await refreshBalances(); } catch (e) { setBoundlessNote({ text: fundsErrorText(e), error: true }); } }} className="cloak-btn-secondary">Withdraw</button>
+                <button type="button" title="Refunds what's unspent." className="cloak-btn-secondary" onClick={async () => {
+                  setBoundlessNote({ text: "Closing…", error: false });
+                  try { await cloakIpc.closeBoundlessChannel(state.chatModels.tempo ?? BOUNDLESS_DEFAULT_MODEL); const t = "Deposit closed. What was unspent went back to the wallet."; setBoundlessNote({ text: t, error: false }); onAnnounce(t); await refreshBalances(); }
+                  catch (e) { setBoundlessNote({ text: errText(e), error: true }); }
+                }}>Close Deposit</button>
+                <button type="button" title="Asks the network to close the deposit, then returns it 15 minutes later." className="cloak-btn-secondary" onClick={async () => {
+                  setBoundlessNote({ text: "Submitting…", error: false });
+                  try { const r = await cloakIpc.withdrawBoundlessChannel(); const t = r.step === "requested" ? "Close requested. Press Withdraw again in 15 minutes to take the deposit back." : "Deposit returned to the wallet."; setBoundlessNote({ text: t, error: false }); onAnnounce(t); await refreshBalances(); }
+                  catch (e) { setBoundlessNote({ text: errText(e), error: true }); }
+                }}>Withdraw</button>
               </div>
             </div>
             <p role="status" aria-live="polite" className={`min-h-8 text-[12px] leading-4 ${boundlessNote?.error ? "text-err" : "text-sec"}`}>{boundlessNote?.text}</p>
@@ -612,24 +466,17 @@ export function PrivateCloudView({
         )}
       </ProviderCard>
 
-      {/* 5. Cloud Spend & Activity */}
       <CloudSpendActivitySection recentReceipts={state.spendSnapshot.recentReceipts} onAnnounce={onAnnounce} />
 
-      {/* 6. Wallets and backup */}
-      <SectionCard
-        headingId="vault-heading" title="Wallets" className="p-5 space-y-4"
-        actions={(
-          <>
-            <button type="button" onClick={() => { setWalletError(null); setShowCreateWallet(true); }} className="cloak-btn-primary inline-flex items-center gap-1.5"><Plus aria-hidden="true" className="h-3.5 w-3.5" />Create Wallet…</button>
-            <button type="button" disabled={wallets.length === 0} onClick={() => { setExportError(null); setExportResult(null); setShowExportModal(true); }} className="cloak-btn-secondary inline-flex items-center gap-1.5"><Download aria-hidden="true" className="h-3.5 w-3.5" />Export Backup…</button>
-            <button type="button" onClick={() => { setImportError(null); setInspectResult(null); setImportResult(null); setShowImportModal(true); }} className="cloak-btn-secondary inline-flex items-center gap-1.5"><Upload aria-hidden="true" className="h-3.5 w-3.5" />Import Backup…</button>
-          </>
-        )}
-      >
+      <SectionCard headingId="vault-heading" title="Wallets" className="p-5 space-y-4" actions={
+        <>
+          <button type="button" onClick={() => { setNewWallet({ kind: "venice", label: "", busy: false, error: null }); setModal("createWallet"); }} className="cloak-btn-primary inline-flex items-center gap-1.5"><Plus aria-hidden="true" className="h-3.5 w-3.5" />Create Wallet…</button>
+          <button type="button" disabled={wallets.length === 0} onClick={() => { setExp((e) => ({ ...e, error: null, res: null })); setModal("exportVault"); }} className="cloak-btn-secondary inline-flex items-center gap-1.5"><Download aria-hidden="true" className="h-3.5 w-3.5" />Export Backup…</button>
+          <button type="button" onClick={() => { setImp((i) => ({ ...i, error: null, inspect: null, res: null })); setModal("importVault"); }} className="cloak-btn-secondary inline-flex items-center gap-1.5"><Upload aria-hidden="true" className="h-3.5 w-3.5" />Import Backup…</button>
+        </>
+      }>
         <p className="text-[12.5px] text-sec">Your wallets stay on this {deviceNoun(state.platform)}, encrypted to {secretAccountLabel(state.platform)}. Private keys never appear in logs, settings files or on screen.</p>
-        {wallets.length === 0 ? (
-          <SubtlePanel className="p-4 text-[12.5px] text-sec">No wallets yet. Create one, or import a backup from Regents Cloak on Mac, Windows, or Linux.</SubtlePanel>
-        ) : (
+        {wallets.length === 0 ? <SubtlePanel className="p-4 text-[12.5px] text-sec">No wallets yet. Create one, or import a backup from Regents Cloak on Mac, Windows, or Linux.</SubtlePanel> : (
           <div className="cloak-subtle divide-y divide-hairline">
             {wallets.map((w) => {
               const meta = VAULT_WALLET_KIND_META[w.kind];
@@ -657,93 +504,123 @@ export function PrivateCloudView({
         )}
       </SectionCard>
 
-      <BridgeModal open={showBridgeModal} securityProfile={profile} balances={balances} onClose={() => setShowBridgeModal(false)} onBalancesChanged={async () => { await refreshBalances(); }} onAnnounce={onAnnounce} />
-      <ArcTransfersModal open={showArcModal} veniceAddress={wallets.find((w) => w.kind === "venice")?.address ?? null} onBalancesChanged={refreshBalances} onAnnounce={onAnnounce} onClose={() => setShowArcModal(false)} />
-      <VeniceTopUpModal open={showVeniceTopUp} credit={veniceCredit} uncertainTopUp={state.veniceUncertainTopUp ?? null} onStateUpdated={onStateUpdated} onRefresh={refreshBalances} onAnnounce={onAnnounce} onClose={() => setShowVeniceTopUp(false)} />
-      <NearTracesModal open={showTracesModal} chats={chats} onOpenChat={onOpenChat} onAnnounce={onAnnounce} onClose={() => setShowTracesModal(false)} />
-      <WalletTermsModal open={showTermsModal} acceptedAt={state.walletTermsAcceptedAt} onClose={() => setShowTermsModal(false)} />
+      <BridgeModal open={modal === "bridge"} securityProfile={profile} balances={balances} onClose={() => setModal(null)} onBalancesChanged={async () => { await refreshBalances(); }} onAnnounce={onAnnounce} />
+      <ArcTransfersModal open={modal === "arc"} veniceAddress={wallets.find((w) => w.kind === "venice")?.address ?? null} onBalancesChanged={refreshBalances} onAnnounce={onAnnounce} onClose={() => setModal(null)} />
+      <VeniceTopUpModal open={modal === "veniceTopUp"} credit={veniceCredit} uncertainTopUp={state.veniceUncertainTopUp ?? null} onStateUpdated={onStateUpdated} onRefresh={refreshBalances} onAnnounce={onAnnounce} onClose={() => setModal(null)} />
+      <NearTracesModal open={modal === "traces"} chats={chats} onOpenChat={onOpenChat} onAnnounce={onAnnounce} onClose={() => setModal(null)} />
+      <WalletTermsModal open={modal === "terms"} acceptedAt={state.walletTermsAcceptedAt} onClose={() => setModal(null)} />
       <WalletQrModal open={qrTarget !== null} title={qrTarget?.title ?? ""} address={qrTarget?.address ?? ""} assetHint={qrTarget?.assetHint ?? ""} onAnnounce={onAnnounce} onClose={() => setQrTarget(null)} />
       <PrivateKeyRevealModal wallet={revealKeyWallet} onAnnounce={onAnnounce} onClose={() => setRevealKeyWallet(null)} />
 
-      <Modal open={showCreateWallet} title="New Wallet" subtitle={`Creates a new wallet, encrypted to ${secretAccountLabel(state.platform)} right away.`} onClose={() => setShowCreateWallet(false)}>
-        <form onSubmit={(e) => void handleCreateWallet(e)} className="space-y-4">
+      <Modal open={modal === "createWallet"} title="New Wallet" subtitle={`Creates a new wallet, encrypted to ${secretAccountLabel(state.platform)} right away.`} onClose={() => setModal(null)}>
+        <form className="space-y-4" onSubmit={async (e) => {
+          e.preventDefault();
+          if (!newWallet.label.trim()) return setNewWallet((w) => ({ ...w, error: "Enter a label for this wallet." }));
+          setNewWallet((w) => ({ ...w, busy: true, error: null }));
+          try {
+            const created = await cloakIpc.createLocalWallet(newWallet.kind, newWallet.label.trim());
+            await refreshCloudState(); setModal(null); onAnnounce(`Created ${created.label} (${VAULT_WALLET_KIND_META[created.kind].label})`);
+          } catch (err) { setNewWallet((w) => ({ ...w, busy: false, error: String(err) })); }
+        }}>
           <FormRow label="Network" htmlFor="wallet-kind-select">
-            <select id="wallet-kind-select" value={newWalletKind} onChange={(e) => setNewWalletKind(e.target.value as VaultWalletKind)} className="cloak-input w-full">
+            <select id="wallet-kind-select" value={newWallet.kind} onChange={(e) => setNewWallet((w) => ({ ...w, kind: e.target.value as VaultWalletKind }))} className="cloak-input w-full">
               {(["venice", "surplus", "tempo", "arc", "zkapi"] as VaultWalletKind[]).map((k) => <option key={k} value={k}>{VAULT_WALLET_KIND_META[k].label} · {VAULT_WALLET_KIND_META[k].asset}</option>)}
             </select>
           </FormRow>
-          <FormRow label="Wallet label" htmlFor="wallet-label-input" error={walletError}>
-            <input id="wallet-label-input" type="text" data-autofocus value={newWalletLabel} onChange={(e) => setNewWalletLabel(e.target.value)} placeholder="e.g. Workstation Base Wallet" className="cloak-input w-full" />
+          <FormRow label="Wallet label" htmlFor="wallet-label-input" error={newWallet.error}>
+            <input id="wallet-label-input" type="text" data-autofocus value={newWallet.label} onChange={(e) => setNewWallet((w) => ({ ...w, label: e.target.value }))} placeholder="e.g. Workstation Base Wallet" className="cloak-input w-full" />
           </FormRow>
-          <ConfirmActionBar confirmLabel="Create Wallet" busyLabel="Creating…" busy={walletBusy} submitType="submit" onCancel={() => setShowCreateWallet(false)} />
+          <ConfirmActionBar confirmLabel="Create Wallet" busyLabel="Creating…" busy={newWallet.busy} submitType="submit" onCancel={() => setModal(null)} />
         </form>
       </Modal>
 
-      <Modal open={showExportModal} title="Export Backup" subtitle="Opens in Regents Cloak on Mac, Windows, or Linux. Cloak cannot recover a forgotten passphrase." onClose={() => setShowExportModal(false)}>
-        {exportResult ? (
+      <Modal open={modal === "exportVault"} title="Export Backup" subtitle="Opens in Regents Cloak on Mac, Windows, or Linux. Cloak cannot recover a forgotten passphrase." onClose={() => setModal(null)}>
+        {exp.res ? (
           <div className="space-y-4">
-            <AlertBanner tone="ok" title={exportResult.summary}>
-              <p className="font-mono-cloak text-[11.5px] break-all">Path: {exportResult.path}</p>
-              <p className="font-mono-cloak text-[11.5px] text-sec">Fingerprint: {exportResult.sha256Prefix} · {plural(exportResult.entryCount, "wallet", "wallets")}</p>
+            <AlertBanner tone="ok" title={exp.res.summary}>
+              <p className="font-mono-cloak text-[11.5px] break-all">Path: {exp.res.path}</p>
+              <p className="font-mono-cloak text-[11.5px] text-sec">Fingerprint: {exp.res.sha256Prefix} · {plural(exp.res.entryCount, "wallet", "wallets")}</p>
             </AlertBanner>
-            <div className="flex justify-end"><button type="button" onClick={() => setShowExportModal(false)} className="cloak-btn-primary">Done</button></div>
+            <div className="flex justify-end"><button type="button" onClick={() => setModal(null)} className="cloak-btn-primary">Done</button></div>
           </div>
         ) : (
-          <form onSubmit={(e) => void handleExportVault(e)} className="space-y-4">
+          <form className="space-y-4" onSubmit={async (e) => {
+            e.preventDefault();
+            if (exp.pass.length < 12) return setExp((x) => ({ ...x, error: "Passphrase must be at least 12 characters." }));
+            if (exp.pass !== exp.confirm) return setExp((x) => ({ ...x, error: "Passphrases do not match." }));
+            if (!exp.path.trim()) return setExp((x) => ({ ...x, error: "Choose where to save the backup." }));
+            setExp((x) => ({ ...x, busy: true, error: null }));
+            try { const res = await cloakIpc.exportCloakvault(exp.pass, exp.path.trim()); setExp((x) => ({ ...x, busy: false, pass: "", confirm: "", res })); onAnnounce(res.summary); }
+            catch (err) { setExp((x) => ({ ...x, busy: false, error: String(err) })); }
+          }}>
             <FormRow label="Destination file" htmlFor="export-vault-path">
               <div className="flex gap-2">
-                <input id="export-vault-path" type="text" value={exportPath} onChange={(e) => setExportPath(e.target.value)} className="cloak-input font-mono-cloak flex-1" />
-                <button type="button" onClick={async () => { const c = await saveVaultDialog(); if (c) setExportPath(c); }} className="cloak-btn-secondary inline-flex items-center gap-1"><FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />Browse…</button>
+                <input id="export-vault-path" type="text" value={exp.path} onChange={(e) => setExp((x) => ({ ...x, path: e.target.value }))} className="cloak-input font-mono-cloak flex-1" />
+                <button type="button" onClick={async () => { const c = await saveVaultDialog(); if (c) setExp((x) => ({ ...x, path: c })); }} className="cloak-btn-secondary inline-flex items-center gap-1"><FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />Browse…</button>
               </div>
             </FormRow>
             <FormRow label="Backup passphrase (minimum 12 characters)" htmlFor="export-vault-pass">
-              <input id="export-vault-pass" type="password" autoComplete="new-password" value={exportPass} onChange={(e) => setExportPass(e.target.value)} className="cloak-input w-full" />
+              <input id="export-vault-pass" type="password" autoComplete="new-password" value={exp.pass} onChange={(e) => setExp((x) => ({ ...x, pass: e.target.value }))} className="cloak-input w-full" />
             </FormRow>
-            <FormRow label="Confirm passphrase" htmlFor="export-vault-pass-confirm" error={exportError}>
-              <input id="export-vault-pass-confirm" type="password" autoComplete="new-password" value={exportPassConfirm} onChange={(e) => setExportPassConfirm(e.target.value)} className="cloak-input w-full" />
+            <FormRow label="Confirm passphrase" htmlFor="export-vault-pass-confirm" error={exp.error}>
+              <input id="export-vault-pass-confirm" type="password" autoComplete="new-password" value={exp.confirm} onChange={(e) => setExp((x) => ({ ...x, confirm: e.target.value }))} className="cloak-input w-full" />
             </FormRow>
-            <ConfirmActionBar confirmLabel="Export Backup" busyLabel="Encrypting…" busy={exportBusy} submitType="submit" onCancel={() => setShowExportModal(false)} />
+            <ConfirmActionBar confirmLabel="Export Backup" busyLabel="Encrypting…" busy={exp.busy} submitType="submit" onCancel={() => setModal(null)} />
           </form>
         )}
       </Modal>
 
-      <Modal open={showImportModal} title="Import Backup" subtitle="Checked on this PC before any wallet is added." onClose={() => setShowImportModal(false)}>
-        {importResult ? (
+      <Modal open={modal === "importVault"} title="Import Backup" subtitle="Checked on this PC before any wallet is added." onClose={() => setModal(null)}>
+        {imp.res ? (
           <div className="space-y-4">
-            <AlertBanner tone="ok" title={`Imported ${plural(importResult.importedCount, "wallet", "wallets")} into Cloak.`}>
-              {importResult.skippedDuplicates > 0 && <p className="text-sec">Skipped {plural(importResult.skippedDuplicates, "duplicate wallet", "duplicate wallets")} already present on this PC.</p>}
+            <AlertBanner tone="ok" title={`Imported ${plural(imp.res.importedCount, "wallet", "wallets")} into Cloak.`}>
+              {imp.res.skippedDuplicates > 0 && <p className="text-sec">Skipped {plural(imp.res.skippedDuplicates, "duplicate wallet", "duplicate wallets")} already present on this PC.</p>}
             </AlertBanner>
-            <div className="flex justify-end"><button type="button" onClick={() => setShowImportModal(false)} className="cloak-btn-primary">Done</button></div>
+            <div className="flex justify-end"><button type="button" onClick={() => setModal(null)} className="cloak-btn-primary">Done</button></div>
           </div>
         ) : (
           <div className="space-y-4">
-            <form onSubmit={(e) => void handleInspectVault(e)} className="space-y-3.5">
+            <form className="space-y-3.5" onSubmit={async (e) => {
+              e.preventDefault();
+              if (!imp.path.trim()) return setImp((x) => ({ ...x, error: "Choose a backup file." }));
+              if (!imp.pass) return setImp((x) => ({ ...x, error: "Enter the backup passphrase." }));
+              setImp((x) => ({ ...x, busy: true, error: null, res: null }));
+              try { const inspect = await cloakIpc.inspectCloakvault(imp.path.trim(), imp.pass); setImp((x) => ({ ...x, busy: false, inspect })); }
+              catch (err) { setImp((x) => ({ ...x, busy: false, inspect: null, error: String(err) })); }
+            }}>
               <FormRow label="Backup file" htmlFor="import-vault-path">
                 <div className="flex gap-2">
-                  <input id="import-vault-path" type="text" value={importPath} onChange={(e) => { setImportPath(e.target.value); setInspectResult(null); }} placeholder="C:\Users\you\Downloads\regents-cloak-backup.cloakvault" className="cloak-input font-mono-cloak flex-1" />
-                  <button type="button" onClick={async () => { const c = await openVaultDialog(); if (c) { setImportPath(c); setInspectResult(null); setImportResult(null); } }} className="cloak-btn-secondary inline-flex items-center gap-1"><FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />Browse…</button>
+                  <input id="import-vault-path" type="text" value={imp.path} onChange={(e) => setImp((x) => ({ ...x, path: e.target.value, inspect: null }))} placeholder="C:\Users\you\Downloads\regents-cloak-backup.cloakvault" className="cloak-input font-mono-cloak flex-1" />
+                  <button type="button" onClick={async () => { const c = await openVaultDialog(); if (c) setImp((x) => ({ ...x, path: c, inspect: null, res: null })); }} className="cloak-btn-secondary inline-flex items-center gap-1"><FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />Browse…</button>
                 </div>
               </FormRow>
-              <FormRow label="Backup passphrase" htmlFor="import-vault-pass" error={importError}>
-                <input id="import-vault-pass" type="password" autoComplete="current-password" value={importPass} onChange={(e) => { setImportPass(e.target.value); setInspectResult(null); }} className="cloak-input w-full" />
+              <FormRow label="Backup passphrase" htmlFor="import-vault-pass" error={imp.error}>
+                <input id="import-vault-pass" type="password" autoComplete="current-password" value={imp.pass} onChange={(e) => setImp((x) => ({ ...x, pass: e.target.value, inspect: null }))} className="cloak-input w-full" />
               </FormRow>
-              {!inspectResult && <ConfirmActionBar confirmLabel="Inspect Backup" busyLabel="Decrypting…" busy={importBusy} submitType="submit" onCancel={() => setShowImportModal(false)} />}
+              {!imp.inspect && <ConfirmActionBar confirmLabel="Inspect Backup" busyLabel="Decrypting…" busy={imp.busy} submitType="submit" onCancel={() => setModal(null)} />}
             </form>
-            {inspectResult && (
+            {imp.inspect && (
               <div className="rounded-[8px] border border-strong bg-subtle p-3.5 space-y-3">
                 <div className="flex items-center justify-between text-[12px]">
-                  <span className="font-semibold">Backup checked · {plural(inspectResult.entries.length, "wallet", "wallets")}</span>
-                  <span className="text-muted">Exported {formatRelativeTime(inspectResult.exportedAt)}</span>
+                  <span className="font-semibold">Backup checked · {plural(imp.inspect.entries.length, "wallet", "wallets")}</span>
+                  <span className="text-muted">Exported {formatRelativeTime(imp.inspect.exportedAt)}</span>
                 </div>
                 <ul className="space-y-1.5">
-                  {inspectResult.entries.map((e) => (
+                  {imp.inspect.entries.map((e) => (
                     <li key={`${e.kind}-${e.address}`} className="rounded-[6px] border border-hairline bg-card px-2.5 py-2 text-[12px]">
                       <div className="flex items-center justify-between gap-2"><span className="font-semibold">{e.label}</span><StatusPill tone="neutral">{VAULT_WALLET_KIND_META[e.kind].label}</StatusPill></div>
                       <p className="font-mono-cloak text-[11px] truncate text-sec">{e.address}</p>
                     </li>
                   ))}
                 </ul>
-                <ConfirmActionBar confirmLabel="Import into Cloak" busyLabel="Importing…" busy={importBusy} onCancel={() => setShowImportModal(false)} onConfirm={() => void handleConfirmImport()} />
+                <ConfirmActionBar confirmLabel="Import into Cloak" busyLabel="Importing…" busy={imp.busy} onCancel={() => setModal(null)} onConfirm={async () => {
+                  setImp((x) => ({ ...x, busy: true, error: null }));
+                  try {
+                    const res = await cloakIpc.importCloakvault(imp.path.trim(), imp.pass);
+                    setImp((x) => ({ ...x, busy: false, pass: "", res })); setWallets(res.wallets); await refreshBalances();
+                    onAnnounce(`Imported ${plural(res.importedCount, "wallet", "wallets")} (${plural(res.skippedDuplicates, "duplicate", "duplicates")} skipped)`);
+                  } catch (err) { setImp((x) => ({ ...x, busy: false, error: String(err) })); }
+                }} />
               </div>
             )}
           </div>

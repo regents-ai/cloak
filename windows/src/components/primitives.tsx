@@ -369,4 +369,17 @@ export function ShieldedQuoteReviewCard({
   );
 }
 
+export function ProgressBar({
+  percent, label, tone = "ok", height = "h-[5px]", className = "",
+}: { percent: number; label?: string; tone?: "ok" | "cta" | "warn" | "info"; height?: string; className?: string }) {
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  const fill = tone === "cta" ? "bg-cta" : tone === "warn" ? "bg-warn" : tone === "info" ? "bg-info" : "bg-ok";
+  return (
+    <div role={label ? "progressbar" : undefined} aria-label={label} aria-valuemin={label ? 0 : undefined} aria-valuemax={label ? 100 : undefined} aria-valuenow={label ? clamped : undefined}
+      className={`${height} w-full overflow-hidden rounded-full bg-hover ${className}`}>
+      <div className={`h-full w-full origin-left rounded-full transition-transform duration-150 ease-[var(--ease-out)] ${fill}`} style={{ transform: `scaleX(${clamped / 100})` }} />
+    </div>
+  );
+}
+
 export { StatusPill, useCopyText as useCopyFeedback, useQuoteCountdown };

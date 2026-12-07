@@ -52,7 +52,6 @@ const STATE_MUTATION_CMDS = new Set([
   "get_app_state", "set_door_port", "clear_spend_receipts", "reset_spend_ledger", "set_chat_model",
   "set_local_server", "upsert_project_profile", "delete_project_profile", "set_active_project_profile",
 ]);
-
 const PHASE3_STOPPED: T.Phase3RuntimeStatusDto = {
   torState: "stopped", torBootstrapPercent: 0, torSummary: "Tor stopped (preview)", torSocksAddr: null,
   torBinaryPath: null, coverTrafficLockedOn: true, coverTargetCount: 12,
@@ -63,10 +62,8 @@ const REWORDING_MODEL: T.RewordingModelDto = {
   id: "small-lead-gguf-grammar", name: "Rewriter", state: "notInstalled", totalBytes: 1_500_000_000,
   downloadedBytes: 0, needsMemoryGb: 2, fits: true, blocked: null, canReword: false,
 };
-
 const STATIC_RESPONSES: Record<string, unknown> = {
-  read_chats: { saving: true, chats: [] },
-  get_launch_at_login: false, set_launch_at_login: false,
+  read_chats: { saving: true, chats: [] }, get_launch_at_login: false, set_launch_at_login: false,
   shielded_wallet_dev_status: { available: false, enabled: false, reason: "Desktop app required" },
   get_phase3_runtime_status: PHASE3_STOPPED, start_tor_daemon: PHASE3_STOPPED, stop_tor_daemon: PHASE3_STOPPED,
   start_zkapi_vm: PHASE3_STOPPED, stop_zkapi_vm: PHASE3_STOPPED,
@@ -101,13 +98,7 @@ const STATIC_RESPONSES: Record<string, unknown> = {
   verify_near_tee: { ok: false, model: "deepseek-ai/DeepSeek-V3.1", modelServers: 0, gpus: 0, modelKeyFingerprint: null, gatewayTlsSha256: null, tlsProtocol: null, tlsKeyExchange: null, hybridPqc: false, summary: "Desktop runtime required to run NEAR TEE attestation." } satisfies T.NearAttestationResultDto,
   test_venice_connection: { ok: false, modelCount: 0, sampleModels: [], viaTor: true, latencyMs: 0, summary: "Desktop runtime required to test Venice API key." } satisfies T.VeniceConnectionCheckDto,
   probe_surplus_route: { ok: false, model: "openai/gpt-4o-mini", latencyMs: 0, receipt: null, summary: "Desktop runtime required to probe Surplus route." } satisfies T.SurplusRouteProbeResult,
-  run_secret_firewall_demo: {
-    secretBlocked: true, bytesSent: 0, detectedSecretKinds: ["Stripe API Key"],
-    samplePiiInput: "Email alice@example.com about ProjectOrion",
-    maskedPiiOutput: "Email [EMAIL_1] about [TERM_1]",
-    restoredPiiOutput: "Email alice@example.com about ProjectOrion",
-    piiRoundtripExact: true, shieldedEntityCount: 2, summary: "Secret blocked (0 bytes sent) and 2 entities round-tripped.",
-  } satisfies T.SecretFirewallDemoResult,
+  run_secret_firewall_demo: { secretBlocked: true, bytesSent: 0, detectedSecretKinds: ["Stripe API Key"], samplePiiInput: "Email alice@example.com about ProjectOrion", maskedPiiOutput: "Email [EMAIL_1] about [TERM_1]", restoredPiiOutput: "Email alice@example.com about ProjectOrion", piiRoundtripExact: true, shieldedEntityCount: 2, summary: "Secret blocked (0 bytes sent) and 2 entities round-tripped." } satisfies T.SecretFirewallDemoResult,
   generate_diagnostic_report: { generatedAt: new Date().toISOString(), hasCrash: false, text: "Regents Cloak v0.8.0 preview diagnostic report (0 secrets)." } satisfies T.DiagnosticReportDto,
   read_license_notices: "See Credits dialog in the desktop app.",
   scrub_clipboard_secrets: { scrubbedCount: 1 },
@@ -119,52 +110,17 @@ export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): T
     state = { ...state, securityProfile: profile, firewallSnapshot: { ...state.firewallSnapshot, securityProfile: profile } };
     return structuredClone(state) as TRes;
   }
-  if (cmd === "apply_firewall_preset" && args?.preset) {
-    state = { ...state, firewallLevel: args.preset as T.FirewallPreset };
-    return structuredClone(state) as TRes;
-  }
-  if (cmd === "update_firewall_rule" && args?.patch) {
-    state = { ...state, firewallSnapshot: { ...state.firewallSnapshot, ...(args.patch as Partial<T.FirewallSettingsSnapshot>) } };
-    return structuredClone(state) as TRes;
-  }
-  if (cmd === "update_spend_policy" && args?.patch) {
-    state = { ...state, spendPolicy: { ...state.spendPolicy, ...(args.patch as Partial<T.SpendPolicyDto>) } };
-    return structuredClone(state) as TRes;
-  }
+  if (cmd === "apply_firewall_preset" && args?.preset) { state = { ...state, firewallLevel: args.preset as T.FirewallPreset }; return structuredClone(state) as TRes; }
+  if (cmd === "update_firewall_rule" && args?.patch) { state = { ...state, firewallSnapshot: { ...state.firewallSnapshot, ...(args.patch as Partial<T.FirewallSettingsSnapshot>) } }; return structuredClone(state) as TRes; }
+  if (cmd === "update_spend_policy" && args?.patch) { state = { ...state, spendPolicy: { ...state.spendPolicy, ...(args.patch as Partial<T.SpendPolicyDto>) } }; return structuredClone(state) as TRes; }
   if (cmd === "update_settings" && args?.patch) {
-    const p = args.patch as T.AppSettingsPatch;
+    const { acceptWalletTerms, clearVeniceUncertainTopUp, clearSurplusUncertainPayment, smartPrivatePreset: _, ...rest } = args.patch as T.AppSettingsPatch;
     state = {
       ...state,
-      ...(p.doorPaused !== undefined && { doorPaused: p.doorPaused }),
-      ...(p.localVoiceAutoSpeak !== undefined && { localVoiceAutoSpeak: p.localVoiceAutoSpeak }),
-      ...(p.localUseDownloadedVoice !== undefined && { localUseDownloadedVoice: p.localUseDownloadedVoice }),
-      ...(p.responseEffort !== undefined && { responseEffort: p.responseEffort }),
-      ...(p.freeMemory !== undefined && { freeMemory: p.freeMemory }),
-      ...(p.unfilteredLocal !== undefined && { unfilteredLocal: p.unfilteredLocal }),
-      ...(p.doorModel !== undefined && { doorModel: p.doorModel }),
-      ...(p.veniceAllTiers !== undefined && { veniceAllTiers: p.veniceAllTiers }),
-      ...(p.venicePays !== undefined && { venicePays: p.venicePays }),
-      ...(p.proofFreshness !== undefined && { proofFreshness: p.proofFreshness }),
-      ...(p.welcomed !== undefined && { welcomed: p.welcomed }),
-      ...(p.completedCodingAgentQuickstart !== undefined && { completedCodingAgentQuickstart: p.completedCodingAgentQuickstart }),
-      ...(p.quickBarShortcut !== undefined && { quickBarShortcut: p.quickBarShortcut }),
-      ...(p.checkUpdatesAutomatically !== undefined && { checkUpdatesAutomatically: p.checkUpdatesAutomatically }),
-      ...(p.autoWithdrawBeforeExpiry !== undefined && { autoWithdrawBeforeExpiry: p.autoWithdrawBeforeExpiry }),
-      ...(p.localUseMemory !== undefined && { localUseMemory: p.localUseMemory }),
-      ...(p.localSyncHermesMemory !== undefined && { localSyncHermesMemory: p.localSyncHermesMemory }),
-      ...(p.localShareMachineInfo !== undefined && { localShareMachineInfo: p.localShareMachineInfo }),
-      ...(p.localUseAiProfile !== undefined && { localUseAiProfile: p.localUseAiProfile }),
-      ...(p.acceptWalletTerms && { walletTermsAccepted: true, walletTermsAcceptedAt: new Date().toISOString() }),
-      ...(p.clearVeniceUncertainTopUp && { veniceUncertainTopUp: null }),
-      ...(p.clearSurplusUncertainPayment && { surplusUncertainPayment: null }),
-      ...(p.surplusPrivacyLevel !== undefined && { surplusPrivacyLevel: p.surplusPrivacyLevel }),
-      ...(p.surplusRequireZdr !== undefined && { surplusRequireZdr: p.surplusRequireZdr }),
-      ...(p.surplusTrustedOnly !== undefined && { surplusTrustedOnly: p.surplusTrustedOnly }),
-      ...(p.surplusRouteObjective !== undefined && { surplusRouteObjective: p.surplusRouteObjective }),
-      ...(p.surplusMinDiscountPct !== undefined && { surplusMinDiscountPct: p.surplusMinDiscountPct }),
-      ...(p.surplusProviderPin !== undefined && { surplusProviderPin: p.surplusProviderPin }),
-      ...(p.surplusMaxTurnMicroUSD !== undefined && { surplusMaxTurnMicroUSD: p.surplusMaxTurnMicroUSD }),
-      ...(p.surplusPreferPermit2Upto !== undefined && { surplusPreferPermit2Upto: p.surplusPreferPermit2Upto }),
+      ...(Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined)) as Partial<T.AppStateSnapshot>),
+      ...(acceptWalletTerms && { walletTermsAccepted: true, walletTermsAcceptedAt: new Date().toISOString() }),
+      ...(clearVeniceUncertainTopUp && { veniceUncertainTopUp: null }),
+      ...(clearSurplusUncertainPayment && { surplusUncertainPayment: null }),
     };
     return structuredClone(state) as TRes;
   }
@@ -176,8 +132,7 @@ export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): T
   if (cmd === "restore_defaults") { state = structuredClone(BASE_STATE); return structuredClone(state) as TRes; }
   if (cmd === "get_ai_profile") return structuredClone(aiProfile) as TRes;
   if (cmd === "toggle_ai_profile_category" && args?.category) {
-    const cat = args.category as T.AiProfileCategory;
-    const on = Boolean(args.enabled);
+    const cat = args.category as T.AiProfileCategory, on = Boolean(args.enabled);
     aiProfile = { ...aiProfile, enabledCategories: on ? Array.from(new Set([...aiProfile.enabledCategories, cat])) : aiProfile.enabledCategories.filter((c) => c !== cat) };
     return structuredClone(aiProfile) as TRes;
   }
@@ -188,10 +143,8 @@ export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): T
     return structuredClone(entry) as TRes;
   }
   if (cmd === "scrub_preview") {
-    const raw = String(args?.text ?? "");
-    const hasSecret = /sk-[A-Za-z0-9_-]{8,}/.test(raw);
-    const scrubbed = raw.replace(/sk-[A-Za-z0-9_-]{8,}/g, "[REDACTED_SECRET]");
-    return { scrubbed, secretCount: hasSecret ? 1 : 0, secretKinds: hasSecret ? ["OpenAI API Key"] : [], entityCount: 0 } satisfies T.ScrubPreviewResult as TRes;
+    const raw = String(args?.text ?? ""), hasSecret = /sk-[A-Za-z0-9_-]{8,}/.test(raw);
+    return { scrubbed: raw.replace(/sk-[A-Za-z0-9_-]{8,}/g, "[REDACTED_SECRET]"), secretCount: hasSecret ? 1 : 0, secretKinds: hasSecret ? ["OpenAI API Key"] : [], entityCount: 0 } satisfies T.ScrubPreviewResult as TRes;
   }
   if (cmd === "send_chat_turn") {
     const req = args?.request as T.ChatTurnRequest | undefined;

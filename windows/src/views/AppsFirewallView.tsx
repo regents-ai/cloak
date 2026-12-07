@@ -5,15 +5,16 @@ import {
 } from "lucide-react";
 import {
   DOOR_ROUTE_META, FIREWALL_PRESET_META, firstStop, formatMicroUsd, formatMicroUsdInput,
-  formatRelativeTime, parseUsdToMicro, routeAllowedInProfile, type ActivityEntryDto,
-  type AppRulesDto, type AppStateSnapshot, type ConnectedAppDto, type CreatedAppResponse,
-  type DetectedCodingTool, type DoorConnectionCheck, type DoorRefusal, type DoorRoute,
-  type DoorState, type FirewallPreset, type FirewallRewriteMode, type FirewallRulePatch,
-  type NeuralPiiStatusSnapshot, type Phase3RuntimeStatusDto, type SpendPolicyPatch, type WireOutcome,
+  formatRelativeTime, parseUsdToMicro, routeAllowedInProfile, type ActivityEntryDto, type AppRulesDto,
+  type AppSettingsPatch, type AppStateSnapshot, type ConnectedAppDto, type CreatedAppResponse,
+  type DetectedCodingTool, type DoorConnectionCheck, type DoorRefusal, type DoorRoute, type DoorState,
+  type FirewallPreset, type FirewallRewriteMode, type FirewallRulePatch, type NeuralPiiStatusSnapshot,
+  type Phase3RuntimeStatusDto, type SpendPolicyPatch, type WireOutcome,
 } from "../types/cloak";
+import { errText } from "../lib/format";
 import { cloakIpc } from "../lib/ipc";
 import { deviceNoun, supportsWsl2 } from "../lib/platform";
-import { CopySnippet, Disclosure, Modal, SegmentedControl, StatusPill, Switch, type SegmentedOption } from "../components/Controls";
+import { ConfirmModal, CopySnippet, Disclosure, Modal, SegmentedControl, StatusPill, Switch, type SegmentedOption } from "../components/Controls";
 import { AlertBanner, ConfirmActionBar, MetricStrip, SectionCard, SubtlePanel, ToggleRow } from "../components/primitives";
 import { PermissionsCenterPanel } from "../components/PermissionsCenterPanel";
 import { SecretFirewallDemoCard } from "../components/SecretFirewallDemoCard";
@@ -21,18 +22,6 @@ import { UnifiedActivityPanel } from "../components/UnifiedActivityPanel";
 
 export type AppsViewTab = "apps" | "activity" | "permissions";
 
-interface AppsFirewallViewProps {
-  state: AppStateSnapshot; tools: DetectedCodingTool[]; apps: ConnectedAppDto[]; activity: ActivityEntryDto[];
-  requestedTab?: { tab: AppsViewTab; seq: number } | null;
-  onRefreshAll: () => Promise<void>; onApplyPreset: (p: FirewallPreset) => Promise<void>;
-  onUpdateRule: (p: FirewallRulePatch) => Promise<void>; onUpdateSpend: (p: SpendPolicyPatch) => Promise<void>;
-  onSetPaused: (p: boolean) => Promise<void>; onSetDefaultRoute: (r: DoorRoute, failover?: boolean) => Promise<void>;
-  onPreviewTripwire: () => Promise<void>; onPreviewPermissionHud?: () => Promise<void>;
-  onOpenFunds: () => void; phase3Status: Phase3RuntimeStatusDto | null; onStartCloak: () => Promise<void>;
-  onAnnounce: (msg: string) => void;
-}
-
-const refusalText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const doorTitle = (d: DoorState) => (d.state === "open" ? "Connected apps ready" : d.state === "closed" ? "Needs Cloak" : "Can't open");
 const doorRefusalWords = (r: DoorRefusal) =>
   r.kind === "portTaken" ? `Another app is using port ${r.port}. Choose another, or quit that app.` : "The address couldn't be opened.";
@@ -56,8 +45,16 @@ const ALL_ROUTES: DoorRoute[] = ["local", "near", "venice", "surplus", "tempo", 
 
 export function AppsFirewallView({
   state, tools, apps, activity, requestedTab, onRefreshAll, onApplyPreset, onUpdateRule, onUpdateSpend,
-  onSetPaused, onSetDefaultRoute, onPreviewTripwire, onPreviewPermissionHud, onOpenFunds, phase3Status, onStartCloak, onAnnounce,
-}: AppsFirewallViewProps) {
+  onUpdateSettings, onSetDefaultRoute, onPreviewTripwire, onPreviewPermissionHud, onOpenFunds, phase3Status, onStartCloak, onAnnounce,
+}: {
+  state: AppStateSnapshot; tools: DetectedCodingTool[]; apps: ConnectedAppDto[]; activity: ActivityEntryDto[];
+  requestedTab?: { tab: AppsViewTab; seq: number } | null;
+  onRefreshAll: () => Promise<void>; onApplyPreset: (p: FirewallPreset) => Promise<void>;
+  onUpdateRule: (p: FirewallRulePatch) => Promise<void>; onUpdateSpend: (p: SpendPolicyPatch) => Promise<void>;
+  onUpdateSettings: (p: AppSettingsPatch, msg?: string) => Promise<void>; onSetDefaultRoute: (r: DoorRoute, failover?: boolean) => Promise<void>;
+  onPreviewTripwire: () => Promise<void>; onPreviewPermissionHud?: () => Promise<void>;
+  onOpenFunds: () => void; phase3Status: Phase3RuntimeStatusDto | null; onStartCloak: () => Promise<void>; onAnnounce: (msg: string) => void;
+}) {
   const [activeTab, setActiveTab] = useState<AppsViewTab>(requestedTab?.tab ?? "apps");
   useEffect(() => { if (requestedTab) setActiveTab(requestedTab.tab); }, [requestedTab]);
   const [toolFilter, setToolFilter] = useState<"all" | "wired" | "wsl">("all");
@@ -69,13 +66,7 @@ export function AppsFirewallView({
   const [connecting, setConnecting] = useState(false);
   const [inspectingEntry, setInspectingEntry] = useState<ActivityEntryDto | null>(null);
   const [rulesAppId, setRulesAppId] = useState<string | null>(null);
-  const closeRules = useCallback(() => setRulesAppId(null), []);
-  const rulesApp = apps.find((a) => a.id === rulesAppId) ?? null;
-
-  const [showRouteOptions, setShowRouteOptions] = useState(false);
-  const [showMoreSpend, setShowMoreSpend] = useState(false);
-  const [showCustomizeRules, setShowCustomizeRules] = useState(false);
-  const [showAdvanced, setShowAdvanced] = useState(state.door.state === "refused");
+  const [disc, setDisc] = useState({ route: false, spend: false, rules: false, advanced: state.door.state === "refused" });
   const [startingCloak, setStartingCloak] = useState(false);
 
   const [privateWordsDraft, setPrivateWordsDraft] = useState(state.privateWords);
@@ -89,16 +80,12 @@ export function AppsFirewallView({
   const [portProblem, setPortProblem] = useState<string | null>(null);
   const [doorModelDraft, setDoorModelDraft] = useState(state.doorModel);
   const [confirmingLedgerReset, setConfirmingLedgerReset] = useState(false);
-  const closeLedgerReset = useCallback(() => setConfirmingLedgerReset(false), []);
   const [neuralStatus, setNeuralStatus] = useState<NeuralPiiStatusSnapshot | null>(null);
   const [neuralBusy, setNeuralBusy] = useState(false);
   const [neuralError, setNeuralError] = useState<string | null>(null);
 
-  const refreshNeuralStatus = useCallback(async () => {
-    try { setNeuralStatus(await cloakIpc.getNeuralPiiStatus()); } catch { /* keep last known */ }
-  }, []);
-
-  useEffect(() => { void refreshNeuralStatus(); }, [refreshNeuralStatus, state.neuralPii]);
+  const refreshNeural = useCallback(async () => { try { setNeuralStatus(await cloakIpc.getNeuralPiiStatus()); } catch { /* keep last */ } }, []);
+  useEffect(() => { void refreshNeural(); }, [refreshNeural, state.neuralPii]);
   useEffect(() => { setPrivateWordsDraft(state.privateWords); }, [state.privateWords]);
   useEffect(() => { setPortDraft(String(state.doorPort)); setPortProblem(null); }, [state.doorPort]);
   useEffect(() => { setDoorModelDraft(state.doorModel); }, [state.doorModel]);
@@ -108,37 +95,34 @@ export function AppsFirewallView({
     setPerCallDraft(formatMicroUsdInput(state.spendPolicy.perCallLimitMicroUsd));
   }, [state.spendPolicy.dailyLimitMicroUsd, state.spendPolicy.monthlyLimitMicroUsd, state.spendPolicy.perCallLimitMicroUsd]);
 
+  const toggleDisc = (k: keyof typeof disc) => setDisc((p) => ({ ...p, [k]: !p[k] }));
+  const rulesApp = apps.find((a) => a.id === rulesAppId) ?? null;
+
   const handleNeuralModelOp = async (op: () => Promise<NeuralPiiStatusSnapshot>, msg: string) => {
     setNeuralBusy(true); setNeuralError(null);
     try { setNeuralStatus(await op()); await onRefreshAll(); onAnnounce(msg); }
-    catch (err) { setNeuralError(refusalText(err)); await refreshNeuralStatus(); }
+    catch (err) { setNeuralError(errText(err)); await refreshNeural(); }
     finally { setNeuralBusy(false); }
   };
 
   const handleToggleNeuralPii = async (enabled: boolean) => {
     setNeuralError(null);
-    if (enabled && neuralStatus && !neuralStatus.isInstalledOnDisk) {
-      await handleNeuralModelOp(cloakIpc.downloadNeuralPiiModel, "Smart masking model downloaded and loaded");
-      return;
-    }
-    try { await onUpdateRule({ neuralPii: enabled }); await refreshNeuralStatus(); onAnnounce(enabled ? "Smart masking enabled" : "Smart masking turned off"); }
-    catch (err) { setNeuralError(refusalText(err)); }
+    if (enabled && neuralStatus && !neuralStatus.isInstalledOnDisk) return handleNeuralModelOp(cloakIpc.downloadNeuralPiiModel, "Smart masking model downloaded and loaded");
+    try { await onUpdateRule({ neuralPii: enabled }); await refreshNeural(); onAnnounce(enabled ? "Smart masking enabled" : "Smart masking turned off"); }
+    catch (err) { setNeuralError(errText(err)); }
   };
 
   const filteredTools = useMemo(() => (toolFilter === "wired" ? tools.filter((t) => t.wired) : toolFilter === "wsl" ? tools.filter((t) => t.wsl) : tools), [tools, toolFilter]);
   const wiredCount = useMemo(() => tools.filter((t) => t.wired).length, [tools]);
   const wslCount = useMemo(() => tools.filter((t) => t.wsl).length, [tools]);
   const activityStats = useMemo(() => ({
-    count: activity.length,
-    blocked: activity.reduce((a, e) => a + e.secretsBlocked, 0),
-    masked: activity.reduce((a, e) => a + e.entitiesMasked, 0),
-    spend: activity.reduce((a, e) => a + e.costMicroUsd, 0),
+    count: activity.length, blocked: activity.reduce((a, e) => a + e.secretsBlocked, 0),
+    masked: activity.reduce((a, e) => a + e.entitiesMasked, 0), spend: activity.reduce((a, e) => a + e.costMicroUsd, 0),
   }), [activity]);
 
   const fw = state.firewallSnapshot;
   const cloudStop = phase3Status ? (firstStop(phase3Status)?.stop ?? null) : null;
   const activePreset: FirewallPreset | null = state.firewallLevel === "custom" ? null : state.firewallLevel;
-  const mcpSnippet = state.firewallLevel === "paranoid" ? "cloak mcp-proxy --read-only -- <mcp-server-command>" : "cloak mcp-proxy -- <mcp-server-command>";
   const activeProject = state.projectProfiles.find((p) => p.id === state.activeProjectId);
 
   const runToolAction = async (tool: DetectedCodingTool, wire: boolean) => {
@@ -150,61 +134,33 @@ export function AppsFirewallView({
     finally { setBusyToolId(null); }
   };
 
-  const handleTestTool = async (tool: DetectedCodingTool) => {
-    setTestingToolId(tool.id);
-    try { const res = await cloakIpc.testDoorConnection(); setToolTestMap((p) => ({ ...p, [tool.id]: res })); onAnnounce(`${tool.name} test: ${res.summary}`); }
-    catch (err) { onAnnounce(refusalText(err)); }
-    finally { setTestingToolId(null); }
-  };
-
   const runAppOp = async (fn: () => Promise<unknown>, msg: string) => {
-    try { await fn(); await onRefreshAll(); onAnnounce(msg); } catch (err) { onAnnounce(refusalText(err)); }
+    try { await fn(); await onRefreshAll(); onAnnounce(msg); } catch (err) { onAnnounce(errText(err)); }
   };
-
-  const startCloak = async () => {
-    setStartingCloak(true);
-    try { await onStartCloak(); } catch (err) { onAnnounce(refusalText(err)); }
-    finally { setStartingCloak(false); }
-  };
-
-  const changePort = () => { setShowAdvanced(true); requestAnimationFrame(() => document.getElementById("door-port-input")?.focus()); };
 
   const savePort = async () => {
     const text = portDraft.trim();
     if (text === String(state.doorPort)) return;
     const port = /^\d+$/.test(text) ? Number(text) : NaN;
-    if (!(port >= 1024 && port <= 65535)) { setPortProblem("Use a number from 1024 to 65535."); return; }
+    if (!(port >= 1024 && port <= 65535)) return setPortProblem("Use a number from 1024 to 65535.");
     try { await cloakIpc.setDoorPort(port); await onRefreshAll(); onAnnounce(`Port ${port} saved. Connect your apps again.`); }
-    catch (err) { setPortProblem(refusalText(err)); }
-  };
-
-  const commitDoorModel = async () => {
-    const model = doorModelDraft.trim();
-    if (model !== state.doorModel) await runAppOp(() => cloakIpc.updateSettings({ doorModel: model }), `Default model: ${model || "Auto"}`);
+    catch (err) { setPortProblem(errText(err)); }
   };
 
   const commitSpendCap = async (kind: "daily" | "monthly" | "perCall", raw: string) => {
     const trimmed = raw.trim();
+    setSpendInputError(null);
     if (kind === "monthly" && !trimmed) {
-      setSpendInputError(null);
-      try { await onUpdateSpend({ clearMonthlyLimit: true }); onAnnounce("Cleared monthly spend cap"); } catch (e) { setSpendInputError(refusalText(e)); }
+      try { await onUpdateSpend({ clearMonthlyLimit: true }); onAnnounce("Cleared monthly spend cap"); } catch (e) { setSpendInputError(errText(e)); }
       return;
     }
     const parsed = parseUsdToMicro(trimmed);
     if (parsed === null) {
-      setSpendInputError(kind === "daily" ? "Enter a valid USD amount such as 5.00" : kind === "monthly" ? "Enter a valid monthly USD cap such as 50.00, or leave blank" : "Enter a valid per-request USD cap such as 0.50");
-      return;
+      return setSpendInputError(kind === "daily" ? "Enter a valid USD amount such as 5.00" : kind === "monthly" ? "Enter a valid monthly USD cap such as 50.00, or leave blank" : "Enter a valid per-request USD cap such as 0.50");
     }
-    setSpendInputError(null);
     const patch: SpendPolicyPatch = kind === "daily" ? { dailyLimitMicroUsd: parsed } : kind === "monthly" ? { monthlyLimitMicroUsd: parsed } : { perCallLimitMicroUsd: parsed };
     const msg = kind === "daily" ? `Daily spend cap set to ${formatMicroUsd(parsed)} / day` : kind === "monthly" ? `Monthly spend cap set to ${formatMicroUsd(parsed)}` : `Per-request cap set to ${formatMicroUsd(parsed)}`;
-    try { await onUpdateSpend(patch); onAnnounce(msg); } catch (e) { setSpendInputError(refusalText(e)); }
-  };
-
-  const toggleNetwork = async (netId: string) => {
-    const cur = new Set(state.spendPolicy.allowedNetworks);
-    if (cur.has(netId)) cur.delete(netId); else cur.add(netId);
-    try { await onUpdateSpend({ allowedNetworks: [...cur] }); } catch (err) { setSpendInputError(refusalText(err)); }
+    try { await onUpdateSpend(patch); onAnnounce(msg); } catch (e) { setSpendInputError(errText(e)); }
   };
 
   const appSpendLine = (app: ConnectedAppDto) => {
@@ -223,10 +179,8 @@ export function AppsFirewallView({
       <header className="space-y-3">
         <h1 className="text-[22px] font-semibold tracking-tight">Apps &amp; Firewall</h1>
         <div className="max-w-[440px]">
-          <SegmentedControl<AppsViewTab>
-            ariaLabel="Apps and Firewall section" value={activeTab} onChange={setActiveTab}
-            options={[{ value: "apps", label: "Apps & Firewall" }, { value: "activity", label: "Activity" }, { value: "permissions", label: "Permissions" }]}
-          />
+          <SegmentedControl<AppsViewTab> ariaLabel="Apps and Firewall section" value={activeTab} onChange={setActiveTab}
+            options={[{ value: "apps", label: "Apps & Firewall" }, { value: "activity", label: "Activity" }, { value: "permissions", label: "Permissions" }]} />
         </div>
       </header>
 
@@ -235,10 +189,8 @@ export function AppsFirewallView({
 
       {activeTab === "apps" && (
         <>
-          <SectionCard
-            headingId="card-apps-heading" title="Connected Apps" className="p-5 space-y-4"
-            actions={<button type="button" onClick={() => setConnecting(true)} className="cloak-btn-secondary inline-flex items-center gap-1.5"><Plus aria-hidden="true" className="h-3.5 w-3.5" />Connect app…</button>}
-          >
+          <SectionCard headingId="card-apps-heading" title="Connected Apps" className="p-5 space-y-4"
+            actions={<button type="button" onClick={() => setConnecting(true)} className="cloak-btn-secondary inline-flex items-center gap-1.5"><Plus aria-hidden="true" className="h-3.5 w-3.5" />Connect app…</button>}>
             <SubtlePanel className="flex flex-wrap items-center justify-between gap-3 p-3.5">
               <div className="flex items-start gap-2.5 min-w-0">
                 {state.doorPaused ? <PauseCircle aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-warn" />
@@ -247,27 +199,22 @@ export function AppsFirewallView({
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[13.5px] font-semibold">{state.doorPaused ? "Connected apps paused" : doorTitle(state.door)}</span>
-                    <span className="tabular-nums text-[12px] text-sec">
-                      Today: {formatMicroUsd(state.spendSnapshot.spentTodayMicroUsd)}{state.spendPolicy.enabled ? ` / ${formatMicroUsd(state.spendPolicy.dailyLimitMicroUsd)}` : " (no daily cap)"}
-                    </span>
+                    <span className="tabular-nums text-[12px] text-sec">Today: {formatMicroUsd(state.spendSnapshot.spentTodayMicroUsd)}{state.spendPolicy.enabled ? ` / ${formatMicroUsd(state.spendPolicy.dailyLimitMicroUsd)}` : " (no daily cap)"}</span>
                   </div>
-                  <p className="mt-0.5 text-[12px] text-sec">
-                    {state.doorPaused ? "New and queued Connected App requests are blocked. Local Chat stays ready." : "Only apps on this PC can connect, and every request passes Privacy Shield first."}
-                  </p>
+                  <p className="mt-0.5 text-[12px] text-sec">{state.doorPaused ? "New and queued Connected App requests are blocked. Local Chat stays ready." : "Only apps on this PC can connect, and every request passes Privacy Shield first."}</p>
                 </div>
               </div>
-              <button type="button" onClick={() => void onSetPaused(!state.doorPaused)} className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1.5">
+              <button type="button" onClick={() => void onUpdateSettings({ doorPaused: !state.doorPaused }, !state.doorPaused ? "Connected apps paused" : "Connected apps resumed")} className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1.5">
                 {state.doorPaused ? <><PlayCircle aria-hidden="true" className="h-3.5 w-3.5" />Resume</> : <><PauseCircle aria-hidden="true" className="h-3.5 w-3.5" />Pause apps</>}
               </button>
             </SubtlePanel>
 
             {state.door.state === "closed" && !state.doorPaused && (
               <div className="flex items-center justify-between gap-3">
-                <p className="min-w-0 text-[12px] text-sec">
-                  {cloudStop ? (cloudStop.startAgain ? cloudStop.title : `${cloudStop.title} ${cloudStop.remedy}`) : "Cloak isn't running."}
-                </p>
+                <p className="min-w-0 text-[12px] text-sec">{cloudStop ? (cloudStop.startAgain ? cloudStop.title : `${cloudStop.title} ${cloudStop.remedy}`) : "Cloak isn't running."}</p>
                 {(!cloudStop || cloudStop.startAgain) && (
-                  <button type="button" disabled={startingCloak} onClick={() => void startCloak()} className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1.5">
+                  <button type="button" disabled={startingCloak} className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1.5"
+                    onClick={async () => { setStartingCloak(true); try { await onStartCloak(); } catch (e) { onAnnounce(errText(e)); } finally { setStartingCloak(false); } }}>
                     <PlayCircle aria-hidden="true" className="h-3.5 w-3.5" />{startingCloak ? "Starting…" : cloudStop ? "Start Again" : "Start"}
                   </button>
                 )}
@@ -278,7 +225,9 @@ export function AppsFirewallView({
               <div className="flex items-center justify-between gap-3">
                 <p className="min-w-0 text-[12px] text-sec">{doorRefusalWords(state.door.refusal)}</p>
                 <div className="flex shrink-0 items-center gap-1.5">
-                  {state.door.refusal.kind === "portTaken" && <button type="button" onClick={changePort} className="cloak-btn-secondary">Change Port…</button>}
+                  {state.door.refusal.kind === "portTaken" && (
+                    <button type="button" className="cloak-btn-secondary" onClick={() => { setDisc((p) => ({ ...p, advanced: true })); requestAnimationFrame(() => document.getElementById("door-port-input")?.focus()); }}>Change Port…</button>
+                  )}
                   <button type="button" onClick={() => void cloakIpc.openDoorAgain()} className="cloak-btn-secondary">Try Again</button>
                 </div>
               </div>
@@ -289,9 +238,7 @@ export function AppsFirewallView({
                 <h3 className="text-[13px] font-semibold">Coding agents ({tools.length})</h3>
                 <div className="inline-flex items-center gap-1" role="group" aria-label="Filter coding agents">
                   {filterChips.map(([id, label]) => (
-                    <button key={id} type="button" onClick={() => setToolFilter(id)} className={`rounded-[5px] px-2.5 py-1 text-[11.5px] font-medium cursor-pointer transition-colors ${toolFilter === id ? "bg-cta text-cta-text" : "bg-hover text-sec"}`}>
-                      {label}
-                    </button>
+                    <button key={id} type="button" onClick={() => setToolFilter(id)} className={`rounded-[5px] px-2.5 py-1 text-[11.5px] font-medium cursor-pointer transition-colors ${toolFilter === id ? "bg-cta text-cta-text" : "bg-hover text-sec"}`}>{label}</button>
                   ))}
                 </div>
               </div>
@@ -320,12 +267,14 @@ export function AppsFirewallView({
                         <div className="flex shrink-0 items-center gap-1.5">
                           {tool.wired ? (
                             <>
-                              <button type="button" disabled={busy || testing} onClick={() => void handleTestTool(tool)} className="cloak-btn-secondary">{testing ? "Testing…" : "Test"}</button>
+                              <button type="button" disabled={busy || testing} className="cloak-btn-secondary" onClick={async () => {
+                                setTestingToolId(tool.id);
+                                try { const res = await cloakIpc.testDoorConnection(); setToolTestMap((p) => ({ ...p, [tool.id]: res })); onAnnounce(`${tool.name} test: ${res.summary}`); }
+                                catch (e) { onAnnounce(errText(e)); } finally { setTestingToolId(null); }
+                              }}>{testing ? "Testing…" : "Test"}</button>
                               <button type="button" disabled={busy || testing} onClick={() => void runToolAction(tool, false)} className="cloak-btn-secondary">Disconnect</button>
                             </>
-                          ) : (
-                            <button type="button" disabled={busy} onClick={() => void runToolAction(tool, true)} className="cloak-btn-primary">{busy ? "Connecting…" : "Connect 1-Click"}</button>
-                          )}
+                          ) : <button type="button" disabled={busy} onClick={() => void runToolAction(tool, true)} className="cloak-btn-primary">{busy ? "Connecting…" : "Connect 1-Click"}</button>}
                         </div>
                       </div>
                       {testRes && (
@@ -350,9 +299,7 @@ export function AppsFirewallView({
 
             <div className="space-y-2">
               <h3 className="text-[13px] font-semibold">App keys ({apps.length})</h3>
-              {apps.length === 0 ? (
-                <p className="text-[12.5px] text-sec">No custom apps connected yet. Use Connect 1-Click above, or add a key for any OpenAI or Anthropic script.</p>
-              ) : (
+              {apps.length === 0 ? <p className="text-[12.5px] text-sec">No custom apps connected yet. Use Connect 1-Click above, or add a key for any OpenAI or Anthropic script.</p> : (
                 <div className="cloak-subtle divide-y divide-hairline">
                   {apps.map((app) => (
                     <div key={app.id} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
@@ -368,18 +315,16 @@ export function AppsFirewallView({
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <button type="button" aria-label={app.pinned ? `Unpin ${app.name} from the Cloak menu` : `Pin ${app.name} to the Cloak menu`} title={app.pinned ? "Remove this shortcut from the Cloak menu." : "Pin to the Cloak menu to switch private cloud on or off."} onClick={() => void runAppOp(() => cloakIpc.setAppPinned(app.id, !app.pinned), app.pinned ? `Unpinned ${app.name}` : `Pinned ${app.name}`)} className="cloak-btn-secondary inline-flex items-center gap-1">
+                        <button type="button" aria-label={app.pinned ? `Unpin ${app.name} from the Cloak menu` : `Pin ${app.name} to the Cloak menu`} title={app.pinned ? "Remove this shortcut from the Cloak menu." : "Pin to the Cloak menu to switch private cloud on or off."}
+                          onClick={() => void runAppOp(() => cloakIpc.setAppPinned(app.id, !app.pinned), app.pinned ? `Unpinned ${app.name}` : `Pinned ${app.name}`)} className="cloak-btn-secondary inline-flex items-center gap-1">
                           <Pin aria-hidden="true" className="h-3.5 w-3.5" fill={app.pinned ? "currentColor" : "none"} />{app.pinned ? "Pinned" : "Pin"}
                         </button>
-                        <button type="button" aria-label={app.paused ? `Resume ${app.name}` : `Pause ${app.name}`} onClick={() => void runAppOp(() => cloakIpc.setAppPaused(app.id, !app.paused), app.paused ? `Resumed ${app.name}` : `Paused ${app.name}`)} className="cloak-btn-secondary inline-flex items-center gap-1">
+                        <button type="button" aria-label={app.paused ? `Resume ${app.name}` : `Pause ${app.name}`}
+                          onClick={() => void runAppOp(() => cloakIpc.setAppPaused(app.id, !app.paused), app.paused ? `Resumed ${app.name}` : `Paused ${app.name}`)} className="cloak-btn-secondary inline-flex items-center gap-1">
                           {app.paused ? <PlayCircle aria-hidden="true" className="h-3.5 w-3.5" /> : <PauseCircle aria-hidden="true" className="h-3.5 w-3.5" />}{app.paused ? "Resume" : "Pause"}
                         </button>
-                        <button type="button" aria-label={`Rules for ${app.name}`} onClick={() => setRulesAppId(app.id)} className="cloak-btn-secondary inline-flex items-center gap-1">
-                          <SlidersHorizontal aria-hidden="true" className="h-3.5 w-3.5" />Rules…
-                        </button>
-                        <button type="button" aria-label={`Revoke key for ${app.name}`} onClick={() => void runAppOp(() => cloakIpc.removeConnectedApp(app.id), `Revoked key for ${app.name}`)} className="cloak-btn-secondary inline-flex items-center gap-1">
-                          <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />Revoke
-                        </button>
+                        <button type="button" aria-label={`Rules for ${app.name}`} onClick={() => setRulesAppId(app.id)} className="cloak-btn-secondary inline-flex items-center gap-1"><SlidersHorizontal aria-hidden="true" className="h-3.5 w-3.5" />Rules…</button>
+                        <button type="button" aria-label={`Revoke key for ${app.name}`} onClick={() => void runAppOp(() => cloakIpc.removeConnectedApp(app.id), `Revoked key for ${app.name}`)} className="cloak-btn-secondary inline-flex items-center gap-1"><Trash2 aria-hidden="true" className="h-3.5 w-3.5" />Revoke</button>
                       </div>
                     </div>
                   ))}
@@ -394,40 +339,33 @@ export function AppsFirewallView({
                   <p className="text-[12px] text-sec">Limited by Allowed connections ({state.securityProfile === "localOnly" ? "Local PC only" : state.securityProfile === "anonCloud" ? "zkAPI only" : "Cloud allowed"}).</p>
                 </div>
                 <select id="default-route-select" value={state.defaultRoute} onChange={(e) => void onSetDefaultRoute(e.target.value as DoorRoute)} className="cloak-input min-w-[190px]">
-                  {ALL_ROUTES.map((r) => {
-                    const ok = routeAllowedInProfile(r, state.securityProfile);
-                    return <option key={r} value={r} disabled={!ok}>{DOOR_ROUTE_META[r].label}{!ok ? " (not allowed)" : ""}</option>;
-                  })}
+                  {ALL_ROUTES.map((r) => { const ok = routeAllowedInProfile(r, state.securityProfile); return <option key={r} value={r} disabled={!ok}>{DOOR_ROUTE_META[r].label}{!ok ? " (not allowed)" : ""}</option>; })}
                 </select>
               </div>
-              <Disclosure title="Model & failover" subtitle={`${state.doorModel || "Auto"} · Failover ${state.smartAutoFailover ? "on" : "off"}`} open={showRouteOptions} onToggle={() => setShowRouteOptions((v) => !v)}>
+              <Disclosure title="Model & failover" subtitle={`${state.doorModel || "Auto"} · Failover ${state.smartAutoFailover ? "on" : "off"}`} open={disc.route} onToggle={() => toggleDisc("route")}>
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <label htmlFor="door-model-input" className="text-[12.5px] font-medium block">Default model</label>
                     <p className="text-[11.5px] text-sec">For every app whose rules name no model.</p>
                   </div>
-                  <input id="door-model-input" type="text" value={doorModelDraft} onChange={(e) => setDoorModelDraft(e.target.value)} onBlur={() => void commitDoorModel()} onKeyDown={(e) => { if (e.key === "Enter") void commitDoorModel(); }} placeholder="Auto" spellCheck={false} autoComplete="off" className="cloak-input font-mono-cloak w-full sm:w-[220px]" />
+                  <input id="door-model-input" type="text" value={doorModelDraft} onChange={(e) => setDoorModelDraft(e.target.value)}
+                    onBlur={() => { const m = doorModelDraft.trim(); if (m !== state.doorModel) void onUpdateSettings({ doorModel: m }, `Default model: ${m || "Auto"}`); }}
+                    onKeyDown={(e) => { if (e.key === "Enter") { const m = doorModelDraft.trim(); if (m !== state.doorModel) void onUpdateSettings({ doorModel: m }, `Default model: ${m || "Auto"}`); } }}
+                    placeholder="Auto" spellCheck={false} autoComplete="off" className="cloak-input font-mono-cloak w-full sm:w-[220px]" />
                 </div>
-                <ToggleRow title="Smart Private Cloud failover" description="If a cloud provider is busy or down, Cloak tries the next one your Allowed connections permit. Never goes beyond Local PC only or zkAPI only." checked={state.smartAutoFailover} disabled={state.securityProfile !== "privateCloud"} onChange={(next) => void onSetDefaultRoute(state.defaultRoute, next)} />
+                <ToggleRow title="Smart Private Cloud failover" description="If a cloud provider is busy or down, Cloak tries the next one your Allowed connections permit. Never goes beyond Local PC only or zkAPI only."
+                  checked={state.smartAutoFailover} disabled={state.securityProfile !== "privateCloud"} onChange={(next) => void onSetDefaultRoute(state.defaultRoute, next)} />
               </Disclosure>
             </div>
           </SectionCard>
 
-          <SectionCard
-            headingId="card-firewall-heading" title="Cloak Firewall" className="p-5 space-y-4"
+          <SectionCard headingId="card-firewall-heading" title="Cloak Firewall" className="p-5 space-y-4"
             actions={state.firewallLevel === "custom" ? (
-              <>
-                <StatusPill tone="amber" icon={<SlidersHorizontal aria-hidden="true" className="h-3 w-3" />}>Custom</StatusPill>
-                <button type="button" onClick={() => void onApplyPreset("standard")} className="cloak-btn-secondary">Reset</button>
-              </>
-            ) : <StatusPill tone="green" icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>{FIREWALL_PRESET_META[state.firewallLevel].title}</StatusPill>}
-          >
+              <><StatusPill tone="amber" icon={<SlidersHorizontal aria-hidden="true" className="h-3 w-3" />}>Custom</StatusPill><button type="button" onClick={() => void onApplyPreset("standard")} className="cloak-btn-secondary">Reset</button></>
+            ) : <StatusPill tone="green" icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>{FIREWALL_PRESET_META[state.firewallLevel].title}</StatusPill>}>
             {state.spendSnapshot.corruptLedgerReason && (
               <AlertBanner tone="warn" role="alert" title="Spending blocked">
-                <p className="text-sec">
-                  Cloak could not verify your spending history ({state.spendSnapshot.corruptLedgerReason}).
-                  {state.spendSnapshot.quarantinedFile && ` The unreadable file was kept as ${state.spendSnapshot.quarantinedFile}.`} Paid cloud requests stay blocked until you reset the ledger.
-                </p>
+                <p className="text-sec">Cloak could not verify your spending history ({state.spendSnapshot.corruptLedgerReason}).{state.spendSnapshot.quarantinedFile && ` The unreadable file was kept as ${state.spendSnapshot.quarantinedFile}.`} Paid cloud requests stay blocked until you reset the ledger.</p>
                 <div className="flex flex-wrap gap-2 pt-1.5">
                   {state.spendSnapshot.quarantinedFile && <button type="button" onClick={() => void cloakIpc.revealLedgerBackup().catch((e) => onAnnounce(String(e)))} className="cloak-btn-secondary">Reveal Backup</button>}
                   <button type="button" onClick={() => setConfirmingLedgerReset(true)} className="cloak-btn-primary">Reset Ledger</button>
@@ -435,10 +373,8 @@ export function AppsFirewallView({
               </AlertBanner>
             )}
 
-            <SegmentedControl<FirewallPreset>
-              ariaLabel="Cloak Firewall level" value={activePreset} onChange={(next) => void onApplyPreset(next)}
-              options={[{ value: "standard", label: "Standard" }, { value: "strict", label: "Strict" }, { value: "paranoid", label: "Paranoid" }]}
-            />
+            <SegmentedControl<FirewallPreset> ariaLabel="Cloak Firewall level" value={activePreset} onChange={(next) => void onApplyPreset(next)}
+              options={[{ value: "standard", label: "Standard" }, { value: "strict", label: "Strict" }, { value: "paranoid", label: "Paranoid" }]} />
             <p className="text-[12.5px] text-sec">{activePreset ? FIREWALL_PRESET_META[activePreset].summary : "Your own mix of rules. Pick a preset above, or change single rules below."}</p>
             {state.firewallCustomHighlights.length > 0 && <p className="text-[12px] font-medium text-warn">Customizations: {state.firewallCustomHighlights.join(" · ")}</p>}
 
@@ -448,7 +384,10 @@ export function AppsFirewallView({
                 <p className="text-[12px] text-sec">Names, companies or project names, separated by commas. Cloak replaces them with placeholders before anything leaves this PC.</p>
                 {activeProject?.privateTerms.trim() && <p className="mt-1 text-[11.5px] text-ok">Active project “{activeProject.name}” adds extra private words automatically.</p>}
               </div>
-              <input id="private-words-input" type="text" value={privateWordsDraft} onChange={(e) => setPrivateWordsDraft(e.target.value)} onBlur={() => { if (privateWordsDraft !== state.privateWords) { void onUpdateRule({ privateWords: privateWordsDraft }); onAnnounce("Updated Private words"); } }} onKeyDown={(e) => { if (e.key === "Enter" && privateWordsDraft !== state.privateWords) { void onUpdateRule({ privateWords: privateWordsDraft }); onAnnounce("Updated Private words"); } }} placeholder="e.g. Acme Labs, cedar-relay, alice.eth" className="cloak-input w-full sm:w-[290px]" />
+              <input id="private-words-input" type="text" value={privateWordsDraft} onChange={(e) => setPrivateWordsDraft(e.target.value)}
+                onBlur={() => { if (privateWordsDraft !== state.privateWords) { void onUpdateRule({ privateWords: privateWordsDraft }); onAnnounce("Updated Private words"); } }}
+                onKeyDown={(e) => { if (e.key === "Enter" && privateWordsDraft !== state.privateWords) { void onUpdateRule({ privateWords: privateWordsDraft }); onAnnounce("Updated Private words"); } }}
+                placeholder="e.g. Acme Labs, cedar-relay, alice.eth" className="cloak-input w-full sm:w-[290px]" />
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-hairline pt-3">
@@ -460,49 +399,44 @@ export function AppsFirewallView({
                 {state.spendPolicy.enabled && (
                   <div className="flex items-center gap-1.5">
                     <span className="text-[13px] text-sec">$</span>
-                    <input id="daily-cap-input" type="text" inputMode="decimal" value={dailyDraft} onChange={(e) => setDailyDraft(e.target.value)} onBlur={() => void commitSpendCap("daily", dailyDraft)} onKeyDown={(e) => { if (e.key === "Enter") void commitSpendCap("daily", dailyDraft); }} aria-label="Daily spend cap in USD" className="cloak-input font-mono-cloak tabular-nums w-[82px]" />
+                    <input id="daily-cap-input" type="text" inputMode="decimal" value={dailyDraft} onChange={(e) => setDailyDraft(e.target.value)}
+                      onBlur={() => void commitSpendCap("daily", dailyDraft)} onKeyDown={(e) => { if (e.key === "Enter") void commitSpendCap("daily", dailyDraft); }}
+                      aria-label="Daily spend cap in USD" className="cloak-input font-mono-cloak tabular-nums w-[82px]" />
                     <span className="text-[12px] text-sec">/ day</span>
                   </div>
                 )}
                 <Switch label="Enable daily spend cap" checked={state.spendPolicy.enabled} onChange={(enabled) => void onUpdateSpend({ enabled })} />
               </div>
             </div>
-
             {spendInputError && <p role="alert" className="text-[12px] text-warn">{spendInputError}</p>}
 
-            <Disclosure title="More limits & receipts" subtitle={`This month: ${formatMicroUsd(state.spendSnapshot.spentThisMonthMicroUsd)}`} open={showMoreSpend} onToggle={() => setShowMoreSpend((v) => !v)}>
+            <Disclosure title="More limits & receipts" subtitle={`This month: ${formatMicroUsd(state.spendSnapshot.spentThisMonthMicroUsd)}`} open={disc.spend} onToggle={() => toggleDisc("spend")}>
               <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <label htmlFor="monthly-cap-input" className="text-[12px] font-medium block">Monthly cap (USD)</label>
-                  <div className="flex items-center gap-1.5"><span className="text-sec">$</span><input id="monthly-cap-input" type="text" inputMode="decimal" value={monthlyDraft} onChange={(e) => setMonthlyDraft(e.target.value)} onBlur={() => void commitSpendCap("monthly", monthlyDraft)} placeholder="50.00" className="cloak-input font-mono-cloak tabular-nums w-[110px]" /></div>
-                </div>
-                <div className="space-y-1">
-                  <label htmlFor="per-call-cap-input" className="text-[12px] font-medium block">Max per request (USD)</label>
-                  <div className="flex items-center gap-1.5"><span className="text-sec">$</span><input id="per-call-cap-input" type="text" inputMode="decimal" value={perCallDraft} onChange={(e) => setPerCallDraft(e.target.value)} onBlur={() => void commitSpendCap("perCall", perCallDraft)} placeholder="0.50" className="cloak-input font-mono-cloak tabular-nums w-[110px]" /></div>
-                </div>
+                {([["monthly-cap-input", "Monthly cap (USD)", monthlyDraft, setMonthlyDraft, "monthly", "50.00"], ["per-call-cap-input", "Max per request (USD)", perCallDraft, setPerCallDraft, "perCall", "0.50"]] as const).map(([id, label, val, setter, kind, ph]) => (
+                  <div key={id} className="space-y-1">
+                    <label htmlFor={id} className="text-[12px] font-medium block">{label}</label>
+                    <div className="flex items-center gap-1.5"><span className="text-sec">$</span><input id={id} type="text" inputMode="decimal" value={val} onChange={(e) => setter(e.target.value)} onBlur={() => void commitSpendCap(kind, val)} placeholder={ph} className="cloak-input font-mono-cloak tabular-nums w-[110px]" /></div>
+                  </div>
+                ))}
               </div>
-
               <div className="space-y-1.5">
                 <span className="text-[12px] font-medium block">Allowed networks</span>
                 <div className="flex flex-wrap gap-1.5">
                   {ALL_PAYMENT_NETWORKS.map((net) => {
                     const active = state.spendPolicy.allowedNetworks.includes(net.id);
                     return (
-                      <button key={net.id} type="button" aria-pressed={active} title={net.chain} onClick={() => void toggleNetwork(net.id)} className={`rounded-full px-3 py-1 text-[12px] font-medium cursor-pointer transition-colors ${active ? "bg-cta text-cta-text" : "bg-card border border-strong text-sec"}`}>
+                      <button key={net.id} type="button" aria-pressed={active} title={net.chain}
+                        onClick={() => { const s = new Set(state.spendPolicy.allowedNetworks); if (s.has(net.id)) s.delete(net.id); else s.add(net.id); void onUpdateSpend({ allowedNetworks: [...s] }).catch((e) => setSpendInputError(errText(e))); }}
+                        className={`rounded-full px-3 py-1 text-[12px] font-medium cursor-pointer transition-colors ${active ? "bg-cta text-cta-text" : "bg-card border border-strong text-sec"}`}>
                         {net.label}
                       </button>
                     );
                   })}
                 </div>
               </div>
-
               {state.securityProfile !== "localOnly" && (
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-[12px] font-medium">Funds</span>
-                  <button type="button" onClick={onOpenFunds} className="cloak-btn-secondary">Private Cloud &amp; Wallets</button>
-                </div>
+                <div className="flex items-center justify-between gap-3"><span className="text-[12px] font-medium">Funds</span><button type="button" onClick={onOpenFunds} className="cloak-btn-secondary">Private Cloud &amp; Wallets</button></div>
               )}
-
               {state.spendSnapshot.recentReceipts.length > 0 && (
                 <div className="space-y-1.5 pt-1">
                   <div className="flex items-center justify-between gap-3">
@@ -518,9 +452,7 @@ export function AppsFirewallView({
                         </div>
                         <div className="text-right shrink-0 tabular-nums">
                           <p className="font-semibold">{r.usageDetailSummary ?? formatMicroUsd(r.actualChargeMicroUsd ?? r.authorizedMaxMicroUsd)}</p>
-                          <p className={`text-[11px] ${r.status === "ambiguous" ? "text-warn" : r.status === "failed" ? "text-err" : "text-ok"}`}>
-                            {r.status}{r.costSource ? ` · ${r.costSource}` : ""}
-                          </p>
+                          <p className={`text-[11px] ${r.status === "ambiguous" ? "text-warn" : r.status === "failed" ? "text-err" : "text-ok"}`}>{r.status}{r.costSource ? ` · ${r.costSource}` : ""}</p>
                         </div>
                       </div>
                     ))}
@@ -529,7 +461,7 @@ export function AppsFirewallView({
               )}
             </Disclosure>
 
-            <Disclosure title="Customize firewall rules" open={showCustomizeRules} onToggle={() => setShowCustomizeRules((v) => !v)}>
+            <Disclosure title="Customize firewall rules" open={disc.rules} onToggle={() => toggleDisc("rules")}>
               <div className="space-y-3">
                 <ToggleRow title="Block secrets" description="Stops a request when Cloak detects a credential or recovery phrase. Secrets are never logged or restored." checked={fw.blockSecrets} onChange={(v) => void onUpdateRule({ blockSecrets: v })} />
                 {fw.blockSecrets && (
@@ -560,31 +492,25 @@ export function AppsFirewallView({
                         {neuralStatus?.buildInfo && <span className="text-[11px] text-muted">NewmeanPII v{neuralStatus.modelVersion} · {neuralStatus.buildInfo}</span>}
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        {(!neuralStatus || neuralStatus.status.state === "notDownloaded") && (
-                          <button type="button" disabled={neuralBusy} onClick={() => void handleNeuralModelOp(cloakIpc.downloadNeuralPiiModel, "Smart masking model downloaded and loaded")} className="cloak-btn-secondary">Download {neuralStatus?.formattedSize ?? "12.1 MB"}</button>
-                        )}
-                        {neuralStatus?.status.state === "failed" && (
-                          <button type="button" disabled={neuralBusy} onClick={() => void handleNeuralModelOp(cloakIpc.downloadNeuralPiiModel, "Smart masking model downloaded and loaded")} className="cloak-btn-secondary">Try Again</button>
+                        {(!neuralStatus || neuralStatus.status.state === "notDownloaded" || neuralStatus.status.state === "failed") && (
+                          <button type="button" disabled={neuralBusy} onClick={() => void handleNeuralModelOp(cloakIpc.downloadNeuralPiiModel, "Smart masking model downloaded and loaded")} className="cloak-btn-secondary">
+                            {neuralStatus?.status.state === "failed" ? "Try Again" : `Download ${neuralStatus?.formattedSize ?? "12.1 MB"}`}
+                          </button>
                         )}
                         {neuralStatus?.isInstalledOnDisk && (
                           <button type="button" disabled={neuralBusy} onClick={() => void handleNeuralModelOp(cloakIpc.removeNeuralPiiModel, "Removed Smart masking model")} className="cloak-btn-secondary">Remove</button>
                         )}
                       </div>
                     </div>
-                    {(neuralError || neuralStatus?.status.state === "failed") && (
-                      <p role="alert" className="text-[12px] text-err">{neuralError ?? (neuralStatus?.status.state === "failed" ? neuralStatus.status.message : "")}</p>
-                    )}
+                    {(neuralError || neuralStatus?.status.state === "failed") && <p role="alert" className="text-[12px] text-err">{neuralError ?? (neuralStatus?.status.state === "failed" ? neuralStatus.status.message : "")}</p>}
                     {state.neuralPii && (
                       <SubtlePanel className="flex flex-wrap items-center justify-between gap-3 py-2.5">
                         <div className="min-w-0 flex-1">
                           <label htmlFor="neural-pii-failure-policy" className="text-[12.5px] font-medium block">When Smart masking is unavailable</label>
-                          <p className="text-[11.5px] text-sec">
-                            {fw.neuralPiiFailurePolicyIsBlock ? "Block cloud requests until the model is ready (fail-closed default)." : "Use basic regex checks and tag Connected Apps responses with X-Cloak-Privacy-Mode: degraded-regex-only."}
-                          </p>
+                          <p className="text-[11.5px] text-sec">{fw.neuralPiiFailurePolicyIsBlock ? "Block cloud requests until the model is ready (fail-closed default)." : "Use basic regex checks and tag Connected Apps responses with X-Cloak-Privacy-Mode: degraded-regex-only."}</p>
                         </div>
                         <select id="neural-pii-failure-policy" value={fw.neuralPiiFailurePolicyIsBlock ? "block" : "degrade"} onChange={(e) => void onUpdateRule({ neuralPiiFailurePolicyIsBlock: e.target.value === "block" })} className="cloak-input">
-                          <option value="block">Block cloud requests</option>
-                          <option value="degrade">Use basic checks</option>
+                          <option value="block">Block cloud requests</option><option value="degrade">Use basic checks</option>
                         </select>
                       </SubtlePanel>
                     )}
@@ -597,9 +523,7 @@ export function AppsFirewallView({
                     <p className="text-[12px] text-sec">{state.securityProfile === "anonCloud" ? "Locked ON under zkAPI only. Rephrases prompts locally to reduce stylometric fingerprints." : "Rephrases prompts locally while preserving code, paths, URLs, and meaning."}</p>
                   </div>
                   <select id="rewrite-mode-select" value={fw.rewriteMode} onChange={(e) => void onUpdateRule({ rewriteMode: e.target.value as FirewallRewriteMode })} className="cloak-input">
-                    <option value="review">Review before sending</option>
-                    <option value="automatic">Automatic</option>
-                    <option value="off" disabled={state.securityProfile === "anonCloud"}>Off</option>
+                    <option value="review">Review before sending</option><option value="automatic">Automatic</option><option value="off" disabled={state.securityProfile === "anonCloud"}>Off</option>
                   </select>
                 </div>
 
@@ -625,13 +549,9 @@ export function AppsFirewallView({
             <SecretFirewallDemoCard onAnnounce={onAnnounce} />
           </SectionCard>
 
-          <SectionCard
-            headingId="card-activity-heading" title="Activity" className="p-5 space-y-3.5"
-            actions={<p className="tabular-nums text-[12px] text-sec">24h: {activityStats.count} requests · {activityStats.blocked} blocked · {activityStats.masked} masked · {formatMicroUsd(activityStats.spend)}</p>}
-          >
-            {activity.length === 0 ? (
-              <p className="text-[13px] text-sec">Nothing sent yet. Requests from apps and Chat show here, kept in memory only.</p>
-            ) : (
+          <SectionCard headingId="card-activity-heading" title="Activity" className="p-5 space-y-3.5"
+            actions={<p className="tabular-nums text-[12px] text-sec">24h: {activityStats.count} requests · {activityStats.blocked} blocked · {activityStats.masked} masked · {formatMicroUsd(activityStats.spend)}</p>}>
+            {activity.length === 0 ? <p className="text-[13px] text-sec">Nothing sent yet. Requests from apps and Chat show here, kept in memory only.</p> : (
               <div className="cloak-subtle divide-y divide-hairline">
                 {activity.map((e) => (
                   <button key={e.id} type="button" onClick={() => setInspectingEntry(e)} className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left cursor-pointer transition-colors hover:bg-hover">
@@ -655,7 +575,7 @@ export function AppsFirewallView({
             )}
           </SectionCard>
 
-          <Disclosure title="Advanced" open={showAdvanced} onToggle={() => setShowAdvanced((v) => !v)}>
+          <Disclosure title="Advanced" open={disc.advanced} onToggle={() => toggleDisc("advanced")}>
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0">
@@ -673,30 +593,27 @@ export function AppsFirewallView({
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <div className="flex items-center gap-2 text-[12.5px]">
-                  {state.door.state === "open" ? <StatusPill tone="green">Open on 127.0.0.1:{state.door.port}</StatusPill> : state.door.state === "closed" ? <StatusPill tone="neutral">Closed</StatusPill> : <StatusPill tone="red" icon={<AlertTriangle aria-hidden="true" className="h-3 w-3" />}>Can't open</StatusPill>}
+                  {state.door.state === "open" ? <StatusPill tone="green">Open on 127.0.0.1:{state.door.port}</StatusPill> : state.door.state === "closed" ? <StatusPill tone="neutral">Closed</StatusPill> : <StatusPill tone="red" icon={<AlertTriangle aria-hidden="true" className="h-3 w-3" />}>Can&apos;t open</StatusPill>}
                   {doorCheck && <span className="tabular-nums text-[12px] text-sec">{doorCheck.summary}</span>}
                 </div>
-                <button type="button" disabled={checkingDoor} onClick={async () => { setCheckingDoor(true); try { const c = await cloakIpc.testDoorConnection(); setDoorCheck(c); onAnnounce(c.summary); } catch (e) { onAnnounce(refusalText(e)); } finally { setCheckingDoor(false); } }} className="cloak-btn-secondary inline-flex items-center gap-1.5">
+                <button type="button" disabled={checkingDoor} className="cloak-btn-secondary inline-flex items-center gap-1.5"
+                  onClick={async () => { setCheckingDoor(true); try { const c = await cloakIpc.testDoorConnection(); setDoorCheck(c); onAnnounce(c.summary); } catch (e) { onAnnounce(errText(e)); } finally { setCheckingDoor(false); } }}>
                   <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${checkingDoor ? "animate-spin" : ""}`} />{checkingDoor ? "Testing…" : "Test Connection"}
                 </button>
               </div>
-              <div className="space-y-1"><span className="text-[12px] font-medium block">MCP Privacy Firewall</span><CopySnippet value={mcpSnippet} label="MCP Privacy Firewall command" onCopied={onAnnounce} /></div>
+              <div className="space-y-1"><span className="text-[12px] font-medium block">MCP Privacy Firewall</span><CopySnippet value={state.firewallLevel === "paranoid" ? "cloak mcp-proxy --read-only -- <mcp-server-command>" : "cloak mcp-proxy -- <mcp-server-command>"} label="MCP Privacy Firewall command" onCopied={onAnnounce} /></div>
               <div className="space-y-1"><span className="text-[12px] font-medium block">Git Pre-Commit Check</span><CopySnippet value="cloak scrub --install-hook" label="Git Pre-Commit Check command" onCopied={onAnnounce} /></div>
             </div>
           </Disclosure>
         </>
       )}
 
-      <Modal open={confirmingLedgerReset} title="Reset Ledger" onClose={closeLedgerReset} maxWidth="max-w-sm">
-        <p className="text-[13px] text-sec">
-          Receipts and spending totals start again from $0.00, and paid cloud requests resume.
-          {state.spendSnapshot.quarantinedFile && ` The unreadable file stays on this PC as ${state.spendSnapshot.quarantinedFile}.`}
-        </p>
-        <ConfirmActionBar confirmLabel="Reset & Resume" onCancel={closeLedgerReset} onConfirm={() => { setConfirmingLedgerReset(false); void runAppOp(cloakIpc.resetSpendLedger, "Spending ledger reset"); }} />
-      </Modal>
+      <ConfirmModal open={confirmingLedgerReset} title="Reset Ledger" confirmLabel="Reset & Resume" onClose={() => setConfirmingLedgerReset(false)}
+        body={`Receipts and spending totals start again from $0.00, and paid cloud requests resume.${state.spendSnapshot.quarantinedFile ? ` The unreadable file stays on this PC as ${state.spendSnapshot.quarantinedFile}.` : ""}`}
+        onConfirm={() => { setConfirmingLedgerReset(false); void runAppOp(cloakIpc.resetSpendLedger, "Spending ledger reset"); }} />
 
       {connecting && <ConnectAppDialog port={state.doorPort} onCreated={async (n) => { await onRefreshAll(); onAnnounce(`Created a key for ${n}`); }} onAnnounce={onAnnounce} onClose={() => setConnecting(false)} />}
-      {rulesApp && <AppRulesDialog key={rulesApp.id} app={rulesApp} state={state} onClose={closeRules} onSaved={async () => { await onRefreshAll(); onAnnounce(`Saved rules for ${rulesApp.name}`); }} />}
+      {rulesApp && <AppRulesDialog key={rulesApp.id} app={rulesApp} state={state} onClose={() => setRulesAppId(null)} onSaved={async () => { await onRefreshAll(); onAnnounce(`Saved rules for ${rulesApp.name}`); }} />}
 
       <Modal open={Boolean(inspectingEntry)} title="What Cloak sent" subtitle="Kept in memory only. Secrets are never included." onClose={() => setInspectingEntry(null)}>
         {inspectingEntry && (
@@ -710,15 +627,9 @@ export function AppsFirewallView({
               { label: "Signature", value: inspectingEntry.signatureStatus ?? "Not applicable" },
             ]} />
             {inspectingEntry.secretKinds.length > 0 && (
-              <div className="space-y-1">
-                <span className="text-[12px] font-semibold">Secrets found</span>
-                <div className="flex flex-wrap gap-1.5">{inspectingEntry.secretKinds.map((k) => <StatusPill key={k} tone="red">{k}</StatusPill>)}</div>
-              </div>
+              <div className="space-y-1"><span className="text-[12px] font-semibold">Secrets found</span><div className="flex flex-wrap gap-1.5">{inspectingEntry.secretKinds.map((k) => <StatusPill key={k} tone="red">{k}</StatusPill>)}</div></div>
             )}
-            <div className="space-y-1">
-              <span className="text-[12px] font-semibold">Redacted preview</span>
-              <pre className="font-mono-cloak whitespace-pre-wrap rounded-[8px] border border-hairline bg-input p-3 text-[12px]">{inspectingEntry.redactedWirePreview}</pre>
-            </div>
+            <div className="space-y-1"><span className="text-[12px] font-semibold">Redacted preview</span><pre className="font-mono-cloak whitespace-pre-wrap rounded-[8px] border border-hairline bg-input p-3 text-[12px]">{inspectingEntry.redactedWirePreview}</pre></div>
             <div className="flex justify-end"><button type="button" onClick={() => setInspectingEntry(null)} className="cloak-btn-primary">Close</button></div>
           </div>
         )}
@@ -733,11 +644,6 @@ const SETUPS: Array<SegmentedOption<Setup>> = [
   { value: "goose", label: "Goose" }, { value: "openAI", label: "OpenAI / Other" },
 ];
 const QUICK_NAMES = ["Claude Code", "Antigravity", "ChatGPT", "Pi", "OpenCode", "Goose"];
-
-function setupFor(name: string): Setup {
-  const l = name.toLowerCase();
-  return l.includes("opencode") || l.includes("open code") ? "openCode" : l.includes("goose") ? "goose" : l.includes("claude") ? "claudeCode" : "openAI";
-}
 
 function setupGuide(setup: Setup, baseUrl: string, key: string): { title: string; text: string; note: string } {
   if (setup === "claudeCode") return { title: "PowerShell", text: `$env:ANTHROPIC_BASE_URL = "${baseUrl}"\n$env:ANTHROPIC_API_KEY = "${key}"\n$env:CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"\nclaude`, note: "Starts Claude Code through Cloak, with its usage reports turned off." };
@@ -756,7 +662,10 @@ function ConnectAppDialog({ port, onCreated, onAnnounce, onClose }: { port: numb
   const baseUrl = `http://127.0.0.1:${port}`, trimmed = name.trim();
 
   const create = async (e: React.FormEvent) => {
-    e.preventDefault(); setSetup(setupFor(trimmed)); setProblem(null); setCreating(true);
+    e.preventDefault();
+    const l = trimmed.toLowerCase();
+    setSetup(l.includes("opencode") || l.includes("open code") ? "openCode" : l.includes("goose") ? "goose" : l.includes("claude") ? "claudeCode" : "openAI");
+    setProblem(null); setCreating(true);
     try { const res = await cloakIpc.createConnectedApp(trimmed); setCreated(res); await onCreated(res.app.name); }
     catch (err) { setProblem(String(err)); nameRef.current?.focus(); }
     finally { setCreating(false); }
@@ -884,7 +793,9 @@ function AppRulesDialog({ app, state, onClose, onSaved }: { app: ConnectedAppDto
                 {candidateAlternatives.map((alt) => {
                   const on = alternatives.has(alt);
                   return (
-                    <button key={alt} type="button" aria-pressed={on} onClick={() => setAlternatives((p) => { const n = new Set(p); if (n.has(alt)) n.delete(alt); else n.add(alt); return n; })} className={`rounded-full px-3 py-1 text-[12px] font-medium cursor-pointer transition-colors ${on ? "bg-cta text-cta-text" : "bg-card border border-strong text-sec"}`}>
+                    <button key={alt} type="button" aria-pressed={on}
+                      onClick={() => setAlternatives((p) => { const n = new Set(p); if (n.has(alt)) n.delete(alt); else n.add(alt); return n; })}
+                      className={`rounded-full px-3 py-1 text-[12px] font-medium cursor-pointer transition-colors ${on ? "bg-cta text-cta-text" : "bg-card border border-strong text-sec"}`}>
                       {DOOR_ROUTE_META[alt].shortLabel}
                     </button>
                   );
@@ -893,7 +804,6 @@ function AppRulesDialog({ app, state, onClose, onSaved }: { app: ConnectedAppDto
             </div>
           )}
         </section>
-
         <section aria-labelledby={`${ids}-limits`} className="space-y-3 border-t border-hairline pt-4">
           <h3 id={`${ids}-limits`} className="text-[13px] font-semibold">Spending Limits</h3>
           <div className="space-y-0.5 tabular-nums text-[12.5px] text-sec">
@@ -905,12 +815,10 @@ function AppRulesDialog({ app, state, onClose, onSaved }: { app: ConnectedAppDto
           <LimitField label="Per-request limit (USD)" value={perRequest} onChange={setPerRequest} />
           <p className="text-[11.5px] text-sec">Applies to Venice, Boundless and zkAPI, which bill your wallet. Local runs are free; NEAR bills your NEAR API key.</p>
         </section>
-
         <section aria-labelledby={`${ids}-pause`} className="space-y-3 border-t border-hairline pt-4">
           <h3 id={`${ids}-pause`} className="text-[13px] font-semibold">Pause</h3>
           <ToggleRow title="Pause this app" description={`Blocks new and queued requests from ${app.name} without pausing other apps or Local Chat.`} checked={paused} onChange={setPaused} />
         </section>
-
         {error && <p role="alert" className="text-[12px] text-err">{error}</p>}
         <div className="border-t border-hairline pt-2"><ConfirmActionBar confirmLabel="Save Rules" disabled={!limitsOk} submitType="submit" onCancel={onClose} /></div>
       </form>

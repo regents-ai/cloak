@@ -4,37 +4,24 @@ import { Modal, StatusPill } from "./Controls";
 import { AlertBanner, FormRow, PrivacyHintsList, SubtlePanel, TechnicalErrorBanner } from "./primitives";
 import type {
   PoolBucketDto, ShieldedAction, ShieldedActionKind, ShieldedActivityEntryDto, ShieldedNoteDto,
-  ShieldedOpenedDto, ShieldedProgressEventDto, ShieldedQuoteHandleDto, ShieldedSnapshotDto,
-  ShieldedWalletNetwork, TransportMode,
+  ShieldedOpenedDto, ShieldedQuoteHandleDto, ShieldedSnapshotDto, ShieldedWalletNetwork, TransportMode,
 } from "../types/shieldedWallet";
 import {
   chainDisplayName, evaluatePrivacyHints, formatShieldedCeiling, formatShieldedEntry,
   formatShieldedUnits, networkKeyToChainId, parseShieldedAmount, shortShieldedAddress,
 } from "../lib/shieldedWallet";
 import { shieldedWalletIpc } from "../lib/shieldedWalletIpc";
+import { errText } from "../lib/format";
+import { useTauriEvent } from "../lib/hooks";
 
 interface TokenChoice { id: string; address: string | null; symbol: string; decimals: number; balanceUnits: string }
 
 const ACTION_COPY: Record<ShieldedActionKind, { title: string; verb: string; visibility: string }> = {
-  deposit: {
-    title: "Shield funds", verb: "Shield",
-    visibility: "Visible on Ethereum: your public address, the token, and the amount entering the pool.",
-  },
-  send: {
-    title: "Private send", verb: "Send privately",
-    visibility: "Visible on Ethereum: your public address paid gas. The amount, token, and 0zk recipient stay private.",
-  },
-  withdraw: {
-    title: "Unshield funds", verb: "Unshield",
-    visibility: "Visible on Ethereum: the destination 0x address, the token, and the withdrawn amount.",
-  },
+  deposit: { title: "Shield funds", verb: "Shield", visibility: "Visible on Ethereum: your public address, the token, and the amount entering the pool." },
+  send: { title: "Private send", verb: "Send privately", visibility: "Visible on Ethereum: your public address paid gas. The amount, token, and 0zk recipient stay private." },
+  withdraw: { title: "Unshield funds", verb: "Unshield", visibility: "Visible on Ethereum: the destination 0x address, the token, and the withdrawn amount." },
 };
-
-const STEP_LABELS: Record<string, string> = {
-  proving: "Generating zero-knowledge proof…",
-  sending: "Broadcasting transaction…",
-  confirming: "Waiting for confirmation…",
-};
+const STEP_LABELS: Record<string, string> = { proving: "Generating zero-knowledge proof…", sending: "Broadcasting transaction…", confirming: "Waiting for confirmation…" };
 
 export function ShieldedWalletActionModal({
   open, kind, network, transportMode, opened, snapshot, buckets, recentActivity, notes,
@@ -45,20 +32,14 @@ export function ShieldedWalletActionModal({
   recentActivity: ShieldedActivityEntryDto[]; notes: ShieldedNoteDto[]; initialAmount?: string;
   onClose: () => void; onCompleted: (nextSnapshot: ShieldedSnapshotDto) => void; onAnnounce: (msg: string) => void;
 }) {
-  const tokenFieldId = useId();
-  const amountFieldId = useId();
-  const amountErrorId = useId();
-  const recipientFieldId = useId();
-  const recipientErrorId = useId();
+  const tokenFieldId = useId(), amountFieldId = useId(), amountErrorId = useId(), recipientFieldId = useId(), recipientErrorId = useId();
   const amountInputRef = useRef<HTMLInputElement | null>(null);
   const recipientInputRef = useRef<HTMLInputElement | null>(null);
 
-  const tokens = useMemo<TokenChoice[]>(() => {
-    if (!snapshot) return [];
-    return kind === "deposit"
-      ? snapshot.public.map((t) => ({ id: t.token ?? "ETH", address: t.token, symbol: t.symbol, decimals: t.decimals, balanceUnits: t.amount }))
-      : snapshot.private.map((t) => ({ id: t.token, address: t.token, symbol: t.symbol, decimals: t.decimals, balanceUnits: t.available }));
-  }, [kind, snapshot]);
+  const tokens = useMemo<TokenChoice[]>(() => !snapshot ? [] : kind === "deposit"
+    ? snapshot.public.map((t) => ({ id: t.token ?? "ETH", address: t.token, symbol: t.symbol, decimals: t.decimals, balanceUnits: t.amount }))
+    : snapshot.private.map((t) => ({ id: t.token, address: t.token, symbol: t.symbol, decimals: t.decimals, balanceUnits: t.available })),
+  [kind, snapshot]);
 
   const [tokenId, setTokenId] = useState("");
   const [amount, setAmount] = useState(initialAmount ?? "");
@@ -69,50 +50,25 @@ export function ShieldedWalletActionModal({
   const [sending, setSending] = useState(false);
   const [sendStep, setSendStep] = useState<string | null>(null);
   const [confirmedHashes, setConfirmedHashes] = useState<string[]>([]);
-  const prevOpenRef = useRef(false);
-  const prevKindRef = useRef<ShieldedActionKind>(kind);
+  const prevOpenRef = useRef(false), prevKindRef = useRef<ShieldedActionKind>(kind);
 
   useEffect(() => {
-    const justOpened = open && !prevOpenRef.current;
-    const kindChanged = open && prevKindRef.current !== kind;
-    prevOpenRef.current = open;
-    prevKindRef.current = kind;
-    if (!justOpened && !kindChanged) return;
-    setTokenId(tokens[0]?.id ?? "");
-    setAmount(initialAmount ?? "");
-    setRecipient("");
-    setFieldError(null);
-    setReview(null);
-    setSending(false);
-    setSendStep(null);
-    setConfirmedHashes([]);
+    const reset = (open && !prevOpenRef.current) || (open && prevKindRef.current !== kind);
+    prevOpenRef.current = open; prevKindRef.current = kind;
+    if (!reset) return;
+    setTokenId(tokens[0]?.id ?? ""); setAmount(initialAmount ?? ""); setRecipient(""); setFieldError(null);
+    setReview(null); setSending(false); setSendStep(null); setConfirmedHashes([]);
   }, [open, kind, initialAmount]);
-
-  useEffect(() => {
-    if (open && !tokenId && tokens[0]) setTokenId(tokens[0].id);
-  }, [open, tokenId, tokens]);
-
-  useEffect(() => {
-    if (!open) return;
-    let active = true;
-    let unlisten = () => {};
-    void shieldedWalletIpc.onProgress((evt: ShieldedProgressEventDto) => {
-      if (active && evt.kind === "step") setSendStep(evt.step);
-    }).then((fn) => { if (active) unlisten = fn; else fn(); });
-    return () => { active = false; unlisten(); };
-  }, [open]);
+  useEffect(() => { if (open && !tokenId && tokens[0]) setTokenId(tokens[0].id); }, [open, tokenId, tokens]);
+  useTauriEvent(shieldedWalletIpc.onProgress, (evt) => { if (open && evt.kind === "step") setSendStep(evt.step); });
 
   const selectedToken = tokens.find((t) => t.id === tokenId) ?? tokens[0] ?? null;
   const parsedAmount = selectedToken ? parseShieldedAmount(amount, selectedToken.decimals) : null;
-
-  const hints = useMemo(() => {
-    if (!selectedToken) return [];
-    return evaluatePrivacyHints({
-      kind, symbol: selectedToken.symbol, decimals: selectedToken.decimals,
-      amountUnits: parsedAmount?.ok ? parsedAmount.units ?? null : null,
-      transportMode, buckets, recentActivity, notes,
-    });
-  }, [selectedToken, kind, parsedAmount, transportMode, buckets, recentActivity, notes]);
+  const hints = useMemo(() => !selectedToken ? [] : evaluatePrivacyHints({
+    kind, symbol: selectedToken.symbol, decimals: selectedToken.decimals,
+    amountUnits: parsedAmount?.ok ? parsedAmount.units ?? null : null,
+    transportMode, buckets, recentActivity, notes,
+  }), [selectedToken, kind, parsedAmount, transportMode, buckets, recentActivity, notes]);
 
   const onlineAllowed = transportMode === "tor" || transportMode === "directDegraded";
   const copy = ACTION_COPY[kind];
@@ -124,13 +80,11 @@ export function ShieldedWalletActionModal({
     if (!onlineAllowed) {
       return setFieldError({
         field: "general",
-        message: transportMode === "torRequiredUnavailable"
-          ? "Start Tor in Private Cloud before quoting or broadcasting."
+        message: transportMode === "torRequiredUnavailable" ? "Start Tor in Private Cloud before quoting or broadcasting."
           : "Allowed connections is set to Local PC only. Switch to zkAPI only (with Tor) or Cloud allowed to continue.",
       });
     }
     if (!selectedToken) return setFieldError({ field: "general", message: "Sync the wallet first to load available token balances." });
-
     const parsed = parseShieldedAmount(amount, selectedToken.decimals);
     if (!parsed.ok || !parsed.units) {
       setFieldError({
@@ -138,32 +92,20 @@ export function ShieldedWalletActionModal({
         message: parsed.reason === "tooPrecise" ? `Use at most ${selectedToken.decimals} decimal places for ${selectedToken.symbol}.`
           : parsed.reason === "zero" ? "Enter an amount greater than zero." : "Enter a valid numeric amount.",
       });
-      amountInputRef.current?.focus();
-      return;
+      amountInputRef.current?.focus(); return;
     }
-
     const trimmedTo = recipient.trim();
     if (kind !== "deposit" && !trimmedTo) {
-      setFieldError({
-        field: "to",
-        message: kind === "send" ? "Enter the recipient’s private 0zk address." : "Enter the destination public 0x address.",
-      });
-      recipientInputRef.current?.focus();
-      return;
+      setFieldError({ field: "to", message: kind === "send" ? "Enter the recipient’s private 0zk address." : "Enter the destination public 0x address." });
+      recipientInputRef.current?.focus(); return;
     }
-
     const action: ShieldedAction = kind === "deposit"
       ? { kind: "deposit", token: selectedToken.address, amount: parsed.units }
       : { kind, token: selectedToken.address, amount: parsed.units, to: trimmedTo };
-
     setQuoting(true);
-    try {
-      setReview({ handle: await shieldedWalletIpc.quote(action), token: selectedToken });
-    } catch (err) {
-      setFieldError({ field: "general", message: String(err) });
-    } finally {
-      setQuoting(false);
-    }
+    try { setReview({ handle: await shieldedWalletIpc.quote(action), token: selectedToken }); }
+    catch (err) { setFieldError({ field: "general", message: errText(err) }); }
+    finally { setQuoting(false); }
   };
 
   const handleConfirmSend = async () => {
@@ -171,20 +113,13 @@ export function ShieldedWalletActionModal({
     setFieldError(null); setSending(true); setSendStep("proving");
     try {
       const sent = await shieldedWalletIpc.send(review.handle.quoteId);
-      setConfirmedHashes(sent.transactions);
-      onCompleted(sent.snapshot);
-      onAnnounce(`${copy.title} confirmed on-chain`);
-    } catch (err) {
-      setFieldError({ field: "general", message: String(err) });
-    } finally {
-      setSending(false); setSendStep(null);
-    }
+      setConfirmedHashes(sent.transactions); onCompleted(sent.snapshot); onAnnounce(`${copy.title} confirmed on-chain`);
+    } catch (err) { setFieldError({ field: "general", message: errText(err) }); }
+    finally { setSending(false); setSendStep(null); }
   };
 
   const ActionIcon = kind === "deposit" ? ArrowDownLeft : kind === "send" ? Send : ArrowUpRight;
-  const destAddr = review
-    ? (kind === "deposit" ? opened.privateAddress : "to" in review.handle.quote.action ? review.handle.quote.action.to : "")
-    : "";
+  const destAddr = review ? (kind === "deposit" ? opened.privateAddress : "to" in review.handle.quote.action ? review.handle.quote.action.to : "") : "";
 
   return (
     <Modal open={open} onClose={() => { if (!sending) onClose(); }} title={copy.title}
@@ -192,24 +127,17 @@ export function ShieldedWalletActionModal({
       maxWidth="max-w-lg">
       {confirmedHashes.length > 0 ? (
         <div className="space-y-4">
-          <AlertBanner tone="ok" title="Confirmed">
-            <p className="text-sec">Your shielded wallet snapshot has been updated.</p>
-          </AlertBanner>
+          <AlertBanner tone="ok" title="Confirmed"><p className="text-sec">Your shielded wallet snapshot has been updated.</p></AlertBanner>
           <div className="space-y-2">
             <p className="text-[12px] font-medium text-sec">Transaction hash</p>
             {confirmedHashes.map((hash) => (
               <SubtlePanel key={hash} className="flex items-center justify-between gap-2 rounded-[6px] px-3 py-2">
                 <code className="font-mono-cloak text-[12px] truncate" title={hash}>{shortShieldedAddress(hash)}</code>
-                <button type="button" className="cloak-btn-secondary" onClick={async () => {
-                  await shieldedWalletIpc.copySecret(hash, true);
-                  onAnnounce("Transaction hash copied (auto-clears in 30s)");
-                }}>Copy</button>
+                <button type="button" className="cloak-btn-secondary" onClick={async () => { await shieldedWalletIpc.copySecret(hash, true); onAnnounce("Transaction hash copied (auto-clears in 30s)"); }}>Copy</button>
               </SubtlePanel>
             ))}
           </div>
-          <div className="flex justify-end pt-1">
-            <button type="button" className="cloak-btn-primary" onClick={onClose}>Done</button>
-          </div>
+          <div className="flex justify-end pt-1"><button type="button" className="cloak-btn-primary" onClick={onClose}>Done</button></div>
         </div>
       ) : review ? (
         <div className="space-y-4">
@@ -221,11 +149,7 @@ export function ShieldedWalletActionModal({
             <div className="space-y-1.5 px-3.5 py-2.5">
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-sec">Destination</dt>
-                <button type="button" className="cloak-btn-secondary py-0.5 px-2 text-[11px]" onClick={async () => {
-                  if (!destAddr) return;
-                  await shieldedWalletIpc.copySecret(destAddr, false);
-                  onAnnounce("Destination address copied (auto-clears in 30s)");
-                }}>Copy</button>
+                <button type="button" className="cloak-btn-secondary py-0.5 px-2 text-[11px]" onClick={async () => { if (destAddr) { await shieldedWalletIpc.copySecret(destAddr, false); onAnnounce("Destination address copied (auto-clears in 30s)"); } }}>Copy</button>
               </div>
               <dd className="font-mono-cloak text-[11.5px] leading-relaxed [overflow-wrap:anywhere] select-all">{destAddr}</dd>
             </div>
@@ -244,25 +168,17 @@ export function ShieldedWalletActionModal({
               <dd className="font-semibold tabular-nums">{formatShieldedUnits(review.handle.quote.arrives, review.token.decimals, review.token.symbol)}</dd>
             </div>
           </dl>
-
           <p className="text-[12px] leading-relaxed text-sec">{copy.visibility}</p>
           <PrivacyHintsList hints={hints} title="Privacy hints (non-blocking)" />
           <TechnicalErrorBanner error={fieldError?.message ?? null} />
-
           <div className="sticky bottom-0 -mx-5 -mb-5 flex items-center justify-between gap-3 bg-card border-t border-hairline px-5 py-3">
             <div role="status" aria-live="polite" className="text-[12px] flex items-center gap-2">
-              {sending && (
-                <>
-                  <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />
-                  <span className="text-sec">{(sendStep && STEP_LABELS[sendStep]) || "Working…"}</span>
-                </>
-              )}
+              {sending && <><Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" /><span className="text-sec">{(sendStep && STEP_LABELS[sendStep]) || "Working…"}</span></>}
             </div>
             <div className="flex items-center gap-2">
               <button type="button" className="cloak-btn-secondary" disabled={sending} onClick={() => { setReview(null); setFieldError(null); }}>Back</button>
               <button type="button" className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={sending || !onlineAllowed} onClick={() => void handleConfirmSend()}>
-                <ActionIcon aria-hidden="true" className="h-3.5 w-3.5" />
-                <span>{sending ? "Sending…" : copy.verb}</span>
+                <ActionIcon aria-hidden="true" className="h-3.5 w-3.5" /><span>{sending ? "Sending…" : copy.verb}</span>
               </button>
             </div>
           </div>
@@ -270,58 +186,37 @@ export function ShieldedWalletActionModal({
       ) : (
         <form onSubmit={(e) => void handleRequestQuote(e)} className="space-y-4" noValidate>
           <FormRow label="Token" htmlFor={tokenFieldId}>
-            {tokens.length === 0 ? (
-              <p className="text-[12.5px] text-sec">Sync the wallet first to load available balances.</p>
-            ) : (
+            {tokens.length === 0 ? <p className="text-[12.5px] text-sec">Sync the wallet first to load available balances.</p> : (
               <select id={tokenFieldId} value={selectedToken?.id ?? ""} onChange={(e) => setTokenId(e.target.value)} className="cloak-input w-full">
-                {tokens.map((t) => (
-                  <option key={t.id} value={t.id}>{t.symbol} — Available {formatShieldedUnits(t.balanceUnits, t.decimals, t.symbol)}</option>
-                ))}
+                {tokens.map((t) => <option key={t.id} value={t.id}>{t.symbol} — Available {formatShieldedUnits(t.balanceUnits, t.decimals, t.symbol)}</option>)}
               </select>
             )}
           </FormRow>
-
-          <FormRow
-            label="Amount"
-            htmlFor={amountFieldId}
-            actions={selectedToken && (
-              <button type="button" className="text-[12px] font-medium underline underline-offset-2 cursor-pointer text-sec"
-                onClick={() => setAmount(formatShieldedEntry(selectedToken.balanceUnits, selectedToken.decimals))}>
-                Max ({formatShieldedUnits(selectedToken.balanceUnits, selectedToken.decimals, selectedToken.symbol)})
-              </button>
-            )}
-          >
+          <FormRow label="Amount" htmlFor={amountFieldId} actions={selectedToken && (
+            <button type="button" className="text-[12px] font-medium underline underline-offset-2 cursor-pointer text-sec"
+              onClick={() => setAmount(formatShieldedEntry(selectedToken.balanceUnits, selectedToken.decimals))}>
+              Max ({formatShieldedUnits(selectedToken.balanceUnits, selectedToken.decimals, selectedToken.symbol)})
+            </button>
+          )}>
             <input ref={amountInputRef} id={amountFieldId} name="amount" type="text" inputMode="decimal" autoComplete="off" data-autofocus="true"
               value={amount} onChange={(e) => { setAmount(e.target.value); if (fieldError?.field === "amount") setFieldError(null); }}
-              aria-invalid={fieldError?.field === "amount" ? "true" : undefined}
-              aria-describedby={fieldError?.field === "amount" ? amountErrorId : undefined}
+              aria-invalid={fieldError?.field === "amount" ? "true" : undefined} aria-describedby={fieldError?.field === "amount" ? amountErrorId : undefined}
               placeholder="0.00" className="cloak-input w-full tabular-nums" />
             {fieldError?.field === "amount" && <p id={amountErrorId} className="text-[12px] text-err">{fieldError.message}</p>}
           </FormRow>
-
           {kind !== "deposit" && (
-            <FormRow
-              label="Recipient"
-              htmlFor={recipientFieldId}
-              actions={kind === "withdraw" && opened.publicAddress && (
-                <button type="button" className="text-[12px] font-medium underline underline-offset-2 cursor-pointer text-sec"
-                  onClick={() => setRecipient(opened.publicAddress ?? "")}>
-                  Use my public address
-                </button>
-              )}
-            >
+            <FormRow label="Recipient" htmlFor={recipientFieldId} actions={kind === "withdraw" && opened.publicAddress && (
+              <button type="button" className="text-[12px] font-medium underline underline-offset-2 cursor-pointer text-sec" onClick={() => setRecipient(opened.publicAddress ?? "")}>Use my public address</button>
+            )}>
               <input ref={recipientInputRef} id={recipientFieldId} name="recipient" type="text" autoComplete="off" value={recipient}
                 onChange={(e) => { setRecipient(e.target.value); if (fieldError?.field === "to") setFieldError(null); }}
-                aria-invalid={fieldError?.field === "to" ? "true" : undefined}
-                aria-describedby={fieldError?.field === "to" ? recipientErrorId : undefined}
+                aria-invalid={fieldError?.field === "to" ? "true" : undefined} aria-describedby={fieldError?.field === "to" ? recipientErrorId : undefined}
                 placeholder={kind === "send" ? "0zk…" : "0x…"} className="cloak-input font-mono-cloak w-full text-[12.5px]" />
               {fieldError?.field === "to" && <p id={recipientErrorId} className="text-[12px] text-err">{fieldError.message}</p>}
             </FormRow>
           )}
-
           <PrivacyHintsList hints={hints} title="Privacy hints (non-blocking)" />
           {fieldError?.field === "general" && <AlertBanner tone="err" role="alert"><span>{fieldError.message}</span></AlertBanner>}
-
           <div className="flex items-center justify-between gap-3 pt-1">
             <StatusPill tone={transportMode === "tor" ? "green" : transportMode === "directDegraded" ? "amber" : "neutral"}>
               {transportMode === "tor" ? "Tor SOCKS5" : transportMode === "directDegraded" ? "Direct · Degraded" : "Offline"}

@@ -1,21 +1,21 @@
 import { useCallback, useEffect, useState } from "react";
 import { KeyRound, QrCode, RefreshCw, ShieldCheck, Smartphone, Trash2, Unlink, Wifi } from "lucide-react";
 import { Modal, StatusPill } from "./Controls";
-import { AlertBanner, CopyButton, FormRow, QrCodeSvg, SubtlePanel } from "./primitives";
+import { AlertBanner, ConfirmActionBar, CopyButton, FormRow, QrCodeSvg, SectionCard, SubtlePanel } from "./primitives";
+import { errText } from "../lib/format";
+import { useTauriEvent } from "../lib/hooks";
 import { cloakIpc } from "../lib/ipc";
 import type { PhoneCompanionStatusDto, PhonePairingInviteDto } from "../types/cloak";
 import { type CloakPlatform, deviceNoun } from "../lib/platform";
 
-interface PhoneCompanionCardProps { platform: CloakPlatform; onAnnounce: (msg: string) => void }
-
-function formatCountdown(expiresAtIso: string, nowMs: number): { text: string; expired: boolean } {
-  const target = Date.parse(expiresAtIso);
+function formatExpiry(iso: string, nowMs: number) {
+  const target = Date.parse(iso);
   if (Number.isNaN(target)) return { text: "5:00", expired: false };
-  const diffSec = Math.max(0, Math.floor((target - nowMs) / 1000));
-  return { text: `${Math.floor(diffSec / 60)}:${String(diffSec % 60).padStart(2, "0")}`, expired: diffSec === 0 };
+  const s = Math.max(0, Math.floor((target - nowMs) / 1000));
+  return { text: `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`, expired: s === 0 };
 }
 
-export function PhoneCompanionCard({ platform, onAnnounce }: PhoneCompanionCardProps) {
+export function PhoneCompanionCard({ platform, onAnnounce }: { platform: CloakPlatform; onAnnounce: (msg: string) => void }) {
   const [status, setStatus] = useState<PhoneCompanionStatusDto | null>(null);
   const [pairModalOpen, setPairModalOpen] = useState(false);
   const [tailscaleInput, setTailscaleInput] = useState("");
@@ -24,28 +24,22 @@ export function PhoneCompanionCard({ platform, onAnnounce }: PhoneCompanionCardP
   const [error, setError] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
-  const [guardianModalOpen, setGuardianModalOpen] = useState(false);
-  const [guardianPassphrase, setGuardianPassphrase] = useState("");
-  const [guardianConfirm, setGuardianConfirm] = useState("");
-  const [guardianError, setGuardianError] = useState<string | null>(null);
-  const [guardianBusy, setGuardianBusy] = useState(false);
+  const [guardian, setGuardian] = useState<{ open: boolean; pass: string; confirm: string; busy: boolean; error: string | null }>({
+    open: false, pass: "", confirm: "", busy: false, error: null,
+  });
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const loadStatus = useCallback(async () => {
     try {
       const next = await cloakIpc.getPhoneCompanionStatus();
       setStatus(next);
-      setTailscaleInput((prev) => (prev ? prev : (next.savedTailscaleOrigin ?? "")));
+      setTailscaleInput((prev) => prev || (next.savedTailscaleOrigin ?? ""));
       if (!next.inviting && !next.pendingDeviceName) setInvite(null);
     } catch { /* keep last known local status */ }
   }, []);
 
-  useEffect(() => {
-    void loadStatus();
-    let unlisten: (() => void) | undefined;
-    void cloakIpc.onPhoneCompanionUpdated(() => void loadStatus()).then((fn) => { unlisten = fn; });
-    return () => { unlisten?.(); };
-  }, [loadStatus]);
+  useEffect(() => { void loadStatus(); }, [loadStatus]);
+  useTauriEvent(cloakIpc.onPhoneCompanionUpdated, () => void loadStatus());
 
   useEffect(() => {
     if (!pairModalOpen && !status?.pendingDeviceName && !status?.inviting) return;
@@ -55,90 +49,64 @@ export function PhoneCompanionCard({ platform, onAnnounce }: PhoneCompanionCardP
 
   const runAction = async (fn: () => Promise<PhoneCompanionStatusDto>, msg: string, after?: (next: PhoneCompanionStatusDto) => void) => {
     setBusy(true); setError(null); setModalError(null);
-    try {
-      const next = await fn();
-      setStatus(next);
-      after?.(next);
-      onAnnounce(msg);
-    } catch (err) {
-      const m = err instanceof Error ? err.message : String(err);
-      setError(m); setModalError(m);
-    } finally { setBusy(false); }
+    try { const next = await fn(); setStatus(next); after?.(next); onAnnounce(msg); }
+    catch (err) { const m = errText(err); setError(m); setModalError(m); }
+    finally { setBusy(false); }
   };
 
   const handleCreateInvite = async () => {
     setBusy(true); setModalError(null); setError(null);
-    try {
-      setInvite(await cloakIpc.createPhonePairingInvite(tailscaleInput.trim() || null));
-      setNowMs(Date.now());
-      await loadStatus();
-    } catch (err) { setModalError(err instanceof Error ? err.message : String(err)); }
+    try { setInvite(await cloakIpc.createPhonePairingInvite(tailscaleInput.trim() || null)); setNowMs(Date.now()); await loadStatus(); }
+    catch (err) { setModalError(errText(err)); }
     finally { setBusy(false); }
   };
 
+  const closeGuardian = () => setGuardian({ open: false, pass: "", confirm: "", busy: false, error: null });
   const handleStageGuardian = async () => {
-    setGuardianError(null);
-    if (guardianPassphrase.trim().length < 12) return setGuardianError("Use a recovery passphrase of at least 12 characters.");
-    if (guardianPassphrase !== guardianConfirm) return setGuardianError("Passphrases do not match.");
-    setGuardianBusy(true);
+    if (guardian.pass.trim().length < 12) return setGuardian((g) => ({ ...g, error: "Use a recovery passphrase of at least 12 characters." }));
+    if (guardian.pass !== guardian.confirm) return setGuardian((g) => ({ ...g, error: "Passphrases do not match." }));
+    setGuardian((g) => ({ ...g, busy: true, error: null }));
     try {
-      setStatus(await cloakIpc.stagePhoneGuardianVault(guardianPassphrase));
-      setGuardianPassphrase(""); setGuardianConfirm(""); setGuardianModalOpen(false);
+      setStatus(await cloakIpc.stagePhoneGuardianVault(guardian.pass));
+      closeGuardian();
       onAnnounce("Encrypted .cloakvault recovery envelope staged for iPhone Guardian.");
-    } catch (err) { setGuardianError(err instanceof Error ? err.message : String(err)); }
-    finally { setGuardianBusy(false); }
+    } catch (err) { setGuardian((g) => ({ ...g, busy: false, error: errText(err) })); }
   };
 
   const noun = deviceNoun(platform);
-  const available = status?.available ?? true;
   const pairedName = status?.pairedDeviceName ?? null;
   const pendingName = status?.pendingDeviceName ?? null;
   const pendingApprovals = (status?.approvals ?? []).filter((a) => a.status === "pending");
-  const countdown = invite ? formatCountdown(invite.expiresAt, nowMs) : null;
+  const countdown = invite ? formatExpiry(invite.expiresAt, nowMs) : null;
+  const revoke = () => void runAction(() => cloakIpc.revokePhonePairing(), "Disconnected iPhone companion.", () => { setInvite(null); setConfirmDisconnect(false); });
+  const approve = () => status?.requestId && void runAction(() => cloakIpc.approvePhonePairing(status.requestId!), `Paired ${pendingName} as Cloak Companion.`, () => { setInvite(null); setPairModalOpen(false); });
 
   return (
     <>
-      <section aria-labelledby="phone-companion-heading" className="cloak-card p-5 space-y-3.5">
-        <div className="flex items-start justify-between gap-3">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <h2 id="phone-companion-heading" className="text-[15px] font-semibold tracking-tight">iPhone Companion</h2>
-              <span className="rounded-full bg-subtle border border-hairline px-2 py-0.5 text-[11px] font-medium text-sec">Regents iOS 3.0</span>
-            </div>
-            <p className="text-[12.5px] leading-relaxed text-sec">
-              Pair Regents Mobile on iPhone over local Wi-Fi or Tailscale for read-only local wallet visibility, local-model Chat Continuity on this {noun}, Face ID co-sign approvals, and encrypted <code className="font-mono-cloak">.cloakvault</code> Guardian backup.
-            </p>
-          </div>
-          <div className="shrink-0 whitespace-nowrap">
-            {pairedName ? <StatusPill tone="green" icon={<Smartphone aria-hidden="true" className="h-3 w-3" />}>Paired</StatusPill>
-              : pendingName ? <StatusPill tone="amber" icon={<Smartphone aria-hidden="true" className="h-3 w-3" />}>Awaiting approval</StatusPill>
-              : <StatusPill tone="neutral">Not paired</StatusPill>}
-          </div>
-        </div>
-
+      <SectionCard
+        headingId="phone-companion-heading"
+        title="iPhone Companion"
+        badge={<span className="rounded-full bg-subtle border border-hairline px-2 py-0.5 text-[11px] font-medium text-sec">Regents iOS 3.0</span>}
+        subtitle={<>Pair Regents Mobile on iPhone over local Wi-Fi or Tailscale for read-only local wallet visibility, local-model Chat Continuity on this {noun}, Face ID co-sign approvals, and encrypted <code className="font-mono-cloak">.cloakvault</code> Guardian backup.</>}
+        className="p-5 space-y-3.5"
+        actions={
+          pairedName ? <StatusPill tone="green" icon={<Smartphone aria-hidden="true" className="h-3 w-3" />}>Paired</StatusPill>
+            : pendingName ? <StatusPill tone="amber" icon={<Smartphone aria-hidden="true" className="h-3 w-3" />}>Awaiting approval</StatusPill>
+            : <StatusPill tone="neutral">Not paired</StatusPill>
+        }
+      >
         {status?.detectedLanOrigin && (
           <SubtlePanel className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[12px] text-sec">
-            <span className="inline-flex items-center gap-1.5">
-              <Wifi aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-              <span>LAN ready · <code className="font-mono-cloak">{status.detectedLanOrigin}</code></span>
-            </span>
+            <span className="inline-flex items-center gap-1.5"><Wifi aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />LAN ready · <code className="font-mono-cloak">{status.detectedLanOrigin}</code></span>
             {status.savedTailscaleOrigin && <span className="font-mono-cloak text-[11.5px] text-muted">Failover: {status.savedTailscaleOrigin}</span>}
           </SubtlePanel>
         )}
 
         {pendingName && status?.requestId && (
-          <AlertBanner tone="warn" actions={
-            <>
-              <button type="button" className="cloak-btn-secondary" disabled={busy}
-                onClick={() => void runAction(() => cloakIpc.revokePhonePairing(), "Disconnected iPhone companion.", () => { setInvite(null); setConfirmDisconnect(false); })}>
-                Decline
-              </button>
-              <button type="button" className="cloak-btn-primary" disabled={busy}
-                onClick={() => void runAction(() => cloakIpc.approvePhonePairing(status.requestId!), `Paired ${pendingName} as Cloak Companion.`, () => { setInvite(null); setPairModalOpen(false); })}>
-                Allow iPhone
-              </button>
-            </>
-          }>
+          <AlertBanner tone="warn" actions={<>
+            <button type="button" className="cloak-btn-secondary" disabled={busy} onClick={revoke}>Decline</button>
+            <button type="button" className="cloak-btn-primary" disabled={busy} onClick={approve}>Allow iPhone</button>
+          </>}>
             <p className="text-[12.5px] font-medium">Allow <strong>{pendingName}</strong> to connect as your Cloak companion?</p>
           </AlertBanner>
         )}
@@ -157,10 +125,7 @@ export function PhoneCompanionCard({ platform, onAnnounce }: PhoneCompanionCardP
                 {confirmDisconnect ? (
                   <>
                     <button type="button" className="cloak-btn-secondary" disabled={busy} onClick={() => setConfirmDisconnect(false)}>Cancel</button>
-                    <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5 text-err" disabled={busy}
-                      onClick={() => void runAction(() => cloakIpc.revokePhonePairing(), "Disconnected iPhone companion.", () => { setInvite(null); setConfirmDisconnect(false); })}>
-                      Confirm Disconnect
-                    </button>
+                    <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5 text-err" disabled={busy} onClick={revoke}>Confirm Disconnect</button>
                   </>
                 ) : (
                   <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={busy} onClick={() => setConfirmDisconnect(true)}>
@@ -183,7 +148,7 @@ export function PhoneCompanionCard({ platform, onAnnounce }: PhoneCompanionCardP
                   </button>
                 )}
                 <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={busy}
-                  onClick={() => { setGuardianError(null); setGuardianModalOpen(true); }}>
+                  onClick={() => setGuardian({ open: true, pass: "", confirm: "", busy: false, error: null })}>
                   <KeyRound aria-hidden="true" className="h-3.5 w-3.5" />
                   {status?.hasGuardianBundle ? "Update Guardian…" : "Sync .cloakvault…"}
                 </button>
@@ -229,7 +194,7 @@ export function PhoneCompanionCard({ platform, onAnnounce }: PhoneCompanionCardP
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <span className="text-[12px] text-muted">Scan once with Regents Mobile on the same Wi-Fi. No account required.</span>
-            <button type="button" className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1.5" disabled={!available || busy}
+            <button type="button" className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1.5" disabled={!(status?.available ?? true) || busy}
               onClick={() => { setModalError(null); setPairModalOpen(true); }}>
               <QrCode aria-hidden="true" className="h-3.5 w-3.5" />Pair iPhone…
             </button>
@@ -237,7 +202,7 @@ export function PhoneCompanionCard({ platform, onAnnounce }: PhoneCompanionCardP
         )}
 
         {(error || status?.problem) && <p role="alert" className="text-[12px] text-err">{error ?? status?.problem}</p>}
-      </section>
+      </SectionCard>
 
       <Modal open={pairModalOpen} title="Pair Regents Mobile (iPhone)" onClose={() => setPairModalOpen(false)} maxWidth="max-w-md">
         <div className="space-y-4">
@@ -265,12 +230,7 @@ export function PhoneCompanionCard({ platform, onAnnounce }: PhoneCompanionCardP
             </div>
           )}
           {pendingName && status?.requestId && (
-            <AlertBanner tone="warn" actions={
-              <button type="button" className="cloak-btn-primary" disabled={busy}
-                onClick={() => void runAction(() => cloakIpc.approvePhonePairing(status.requestId!), `Paired ${pendingName} as Cloak Companion.`, () => { setInvite(null); setPairModalOpen(false); })}>
-                Allow iPhone
-              </button>
-            }>
+            <AlertBanner tone="warn" actions={<button type="button" className="cloak-btn-primary" disabled={busy} onClick={approve}>Allow iPhone</button>}>
               <span className="text-[12.5px] font-medium">Approve {pendingName}?</span>
             </AlertBanner>
           )}
@@ -282,28 +242,22 @@ export function PhoneCompanionCard({ platform, onAnnounce }: PhoneCompanionCardP
         </div>
       </Modal>
 
-      <Modal open={guardianModalOpen} title="Sync .cloakvault to iPhone Guardian"
-        onClose={() => { setGuardianModalOpen(false); setGuardianPassphrase(""); setGuardianConfirm(""); setGuardianError(null); }} maxWidth="max-w-md">
+      <Modal open={guardian.open} title="Sync .cloakvault to iPhone Guardian" onClose={closeGuardian} maxWidth="max-w-md">
         <div className="space-y-3.5">
           <p className="text-[12.5px] leading-relaxed text-sec">
             Encrypts your local wallets with PBKDF2-HMAC-SHA512 (600,000 rounds) and ChaCha20-Poly1305 before staging the ciphertext for your paired iPhone&apos;s Face ID Keychain. Plaintext private keys never leave this {noun}.
           </p>
           <FormRow label="Recovery passphrase (12+ characters)" htmlFor="guardian-passphrase">
-            <input id="guardian-passphrase" type="password" value={guardianPassphrase} onChange={(e) => setGuardianPassphrase(e.target.value)}
+            <input id="guardian-passphrase" type="password" value={guardian.pass} onChange={(e) => setGuardian((g) => ({ ...g, pass: e.target.value }))}
               placeholder="At least 12 characters" className="w-full rounded-[7px] bg-subtle border border-strong px-3 py-1.5 text-[12.5px]" data-autofocus />
           </FormRow>
           <FormRow label="Confirm passphrase" htmlFor="guardian-passphrase-confirm">
-            <input id="guardian-passphrase-confirm" type="password" value={guardianConfirm} onChange={(e) => setGuardianConfirm(e.target.value)}
+            <input id="guardian-passphrase-confirm" type="password" value={guardian.confirm} onChange={(e) => setGuardian((g) => ({ ...g, confirm: e.target.value }))}
               placeholder="Re-enter passphrase" className="w-full rounded-[7px] bg-subtle border border-strong px-3 py-1.5 text-[12.5px]" />
           </FormRow>
-          {guardianError && <p role="alert" className="text-[12px] text-err">{guardianError}</p>}
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button type="button" className="cloak-btn-secondary" disabled={guardianBusy}
-              onClick={() => { setGuardianModalOpen(false); setGuardianPassphrase(""); setGuardianConfirm(""); }}>Cancel</button>
-            <button type="button" className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={guardianBusy} onClick={() => void handleStageGuardian()}>
-              <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5" />{guardianBusy ? "Encrypting…" : "Stage Guardian Backup"}
-            </button>
-          </div>
+          {guardian.error && <p role="alert" className="text-[12px] text-err">{guardian.error}</p>}
+          <ConfirmActionBar confirmLabel="Stage Guardian Backup" busyLabel="Encrypting…" busy={guardian.busy}
+            onCancel={closeGuardian} onConfirm={() => void handleStageGuardian()} />
         </div>
       </Modal>
     </>
