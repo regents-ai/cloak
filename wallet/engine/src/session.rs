@@ -179,6 +179,11 @@ impl Session {
                 crate::privacy_pools_tx::routes_reply(request.chain_id)
                     .map(Reply::PrivacyPoolsRoutes)
             }
+            Op::PrivacyPoolsPhase2Plan => {
+                let request: crate::privacy_pools_phase2::Phase2HandoffPlanRequest = parse(line)?;
+                crate::privacy_pools_phase2::build_phase2_handoff_plan(&request)
+                    .map(|plan| Reply::PrivacyPoolsPhase2Plan(Box::new(plan)))
+            }
             Op::PqFramesCapabilities => {
                 let request: crate::frames_account::PqFramesCapabilitiesRequest = parse(line)?;
                 Ok(Reply::PqFramesCapabilities(

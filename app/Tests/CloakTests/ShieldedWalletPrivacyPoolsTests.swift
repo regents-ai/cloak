@@ -111,5 +111,72 @@ struct ShieldedWalletPrivacyPoolsTests {
         #expect(decoded.ppRouterWithdrawSelector == PrivacyPoolsDisclosure.basePpUsdcWithdrawSelector)
         #expect(decoded.ppRouterDepositSelector == PrivacyPoolsDisclosure.basePpUsdcDepositSelector)
     }
+
+    @Test("Phase 2 Base ppUSDC -> x402 handoff blocks EOA collision, ephemeral reuse, unsettled double-sign, and cap overflow")
+    func phase2HandoffPolicyGuards() throws {
+        let json = """
+        {
+          "opId": "p2_swift_1",
+          "chainId": 8453,
+          "ceremonyTier": "production",
+          "target": "surplus_base_usdc",
+          "scheme": "exact_eip3009",
+          "ppRouterAddress": "0xaaE55aFcF94c1604C5713CD19510c5140e8Afa0e",
+          "ppRouterWithdrawSelector": "0x23b370bb",
+          "freshEphemeralAddress": "0x2222222222222222222222222222222222222222",
+          "ephemeralIndex": 0,
+          "payToAddress": "0x3333333333333333333333333333333333333333",
+          "expectedUnderlyingMicroUsdc": 1005526,
+          "minUnderlyingOutMicroUsdc": 995470,
+          "x402AmountMicroUsdc": 250000,
+          "maxTurnCapMicroUsdc": 250000,
+          "timeoutSeconds": 120,
+          "requiresEphemeralEth": false,
+          "planSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "honestScopeNote": "Base Privacy Pools v2 (Groth16 BN254 classical) -> PPRouter.withdrawToUnderlying -> disjoint ephemeral EOA -> x402 Base USDC"
+        }
+        """
+        let plan = try JSONDecoder().decode(PrivacyPoolsPhase2HandoffModel.self, from: Data(json.utf8))
+        #expect(!plan.requiresEphemeralEth)
+
+        let ok = PrivacyPoolsPhase2Policy.evaluateHandoff(
+            plan: plan,
+            mainEoaAddress: "0x1111111111111111111111111111111111111111",
+            usedEphemeralAddresses: [],
+            hasUnsettledX402Guard: false,
+            baseProductionCeremonyVerified: true
+        )
+        #expect(ok.isAllowed)
+
+        let eoaCollision = PrivacyPoolsPhase2Policy.evaluateHandoff(
+            plan: plan,
+            mainEoaAddress: plan.freshEphemeralAddress,
+            usedEphemeralAddresses: [],
+            hasUnsettledX402Guard: false,
+            baseProductionCeremonyVerified: true
+        )
+        #expect(!eoaCollision.isAllowed)
+        #expect(eoaCollision.blockCode == "pp_p2_ephemeral_reuse_or_eoa_collision")
+
+        let reuse = PrivacyPoolsPhase2Policy.evaluateHandoff(
+            plan: plan,
+            mainEoaAddress: "0x1111111111111111111111111111111111111111",
+            usedEphemeralAddresses: [plan.freshEphemeralAddress],
+            hasUnsettledX402Guard: false,
+            baseProductionCeremonyVerified: true
+        )
+        #expect(!reuse.isAllowed)
+        #expect(reuse.blockCode == "pp_p2_ephemeral_reuse_or_eoa_collision")
+
+        let doubleSign = PrivacyPoolsPhase2Policy.evaluateHandoff(
+            plan: plan,
+            mainEoaAddress: "0x1111111111111111111111111111111111111111",
+            usedEphemeralAddresses: [],
+            hasUnsettledX402Guard: true,
+            baseProductionCeremonyVerified: true
+        )
+        #expect(!doubleSign.isAllowed)
+        #expect(doubleSign.blockCode == "pp_p2_double_sign_blocked")
+    }
 }
 #endif

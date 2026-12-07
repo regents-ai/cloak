@@ -148,4 +148,87 @@ public enum PrivacyPoolsClientPolicy {
         }
     }
 }
+
+// MARK: - Phase 2: Base ppUSDC -> Disjoint Zero-ETH Ephemeral EOA -> Venice/Surplus x402 Handoff
+
+public enum PrivacyPoolsX402Scheme: String, Codable, Equatable, Sendable {
+    case exactEip3009 = "exact_eip3009"
+    case uptoPermit2 = "upto_permit2"
+}
+
+public enum PrivacyPoolsPhase2Target: String, Codable, Equatable, Sendable {
+    case veniceBaseUsdc = "venice_base_usdc"
+    case surplusBaseUsdc = "surplus_base_usdc"
+}
+
+public struct PrivacyPoolsPhase2HandoffModel: Codable, Equatable, Sendable {
+    public let opId: String
+    public let chainId: UInt64
+    public let ceremonyTier: PrivacyPoolsCeremonyTier
+    public let target: PrivacyPoolsPhase2Target
+    public let scheme: PrivacyPoolsX402Scheme
+    public let ppRouterAddress: String
+    public let ppRouterWithdrawSelector: String
+    public let freshEphemeralAddress: String
+    public let ephemeralIndex: UInt32
+    public let payToAddress: String
+    public let expectedUnderlyingMicroUsdc: UInt64
+    public let minUnderlyingOutMicroUsdc: UInt64
+    public let x402AmountMicroUsdc: UInt64
+    public let maxTurnCapMicroUsdc: UInt64
+    public let timeoutSeconds: UInt64
+    public let requiresEphemeralEth: Bool
+    public let planSha256: String
+    public let honestScopeNote: String
+}
+
+public enum PrivacyPoolsPhase2Policy {
+    public static func evaluateHandoff(
+        plan: PrivacyPoolsPhase2HandoffModel,
+        mainEoaAddress: String,
+        usedEphemeralAddresses: Set<String>,
+        hasUnsettledX402Guard: Bool,
+        baseProductionCeremonyVerified: Bool
+    ) -> PrivacyPoolsPreflightDecision {
+        guard baseProductionCeremonyVerified, plan.chainId == 8_453, plan.ceremonyTier == .production else {
+            return PrivacyPoolsPreflightDecision(
+                isAllowed: false,
+                blockCode: "pp_p2_ceremony_unverified",
+                requiredDisclosure: nil
+            )
+        }
+        guard !hasUnsettledX402Guard else {
+            return PrivacyPoolsPreflightDecision(
+                isAllowed: false,
+                blockCode: "pp_p2_double_sign_blocked",
+                requiredDisclosure: nil
+            )
+        }
+        let ephLower = plan.freshEphemeralAddress.lowercased()
+        let usedLower = Set(usedEphemeralAddresses.map { $0.lowercased() })
+        guard ephLower != mainEoaAddress.lowercased(), !usedLower.contains(ephLower) else {
+            return PrivacyPoolsPreflightDecision(
+                isAllowed: false,
+                blockCode: "pp_p2_ephemeral_reuse_or_eoa_collision",
+                requiredDisclosure: nil
+            )
+        }
+        guard plan.x402AmountMicroUsdc > 0,
+              plan.x402AmountMicroUsdc <= plan.maxTurnCapMicroUsdc,
+              plan.minUnderlyingOutMicroUsdc >= plan.x402AmountMicroUsdc,
+              (30...600).contains(plan.timeoutSeconds)
+        else {
+            return PrivacyPoolsPreflightDecision(
+                isAllowed: false,
+                blockCode: "pp_p2_terms_out_of_bounds",
+                requiredDisclosure: nil
+            )
+        }
+        return PrivacyPoolsPreflightDecision(
+            isAllowed: true,
+            blockCode: nil,
+            requiredDisclosure: plan.honestScopeNote
+        )
+    }
+}
 #endif

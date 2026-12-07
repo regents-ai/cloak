@@ -26,6 +26,7 @@ import {
   DEFAULT_CIRCUIT_MANIFEST,
   DEPLOYMENTS,
   ENTRYPOINT_DEPOSIT_ABI,
+  EvmContextHashService,
   Groth16Prover,
   KeystoreManager,
   METADATA_STANDARD,
@@ -820,13 +821,20 @@ export async function proveAndEncodeDeposit({
   verifyOnChain = null,
   brokerHttp = null,
 }) {
+  const resolvedWitness =
+    witness.context === "auto" || !witness.context
+      ? {
+          ...witness,
+          context: new EvmContextHashService().computeDepositContext(noteData),
+        }
+      : witness;
   const artifacts = new VerifiedLocalPathArtifacts({ deposit: circuitFiles });
   const proofService = new ProofService({
     circuitArtifacts: artifacts,
     groth16Prover: new Groth16Prover(),
   });
   const t0 = Date.now();
-  const proofResult = await proofService.proveDeposit(witness);
+  const proofResult = await proofService.proveDeposit(resolvedWitness);
   const proveMs = Date.now() - t0;
   const localVerified = await proofService.verifyDeposit(proofResult);
   if (!localVerified) {
