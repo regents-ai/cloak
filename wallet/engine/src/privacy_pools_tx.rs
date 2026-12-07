@@ -29,11 +29,12 @@ use crate::{
     protocol::{Code, Failure},
 };
 
-/// Verified 4-byte Solidity selectors for Privacy Pools v2 contract calls.
-pub const SELECTOR_ENTRYPOINT_DEPOSIT: &str = "0x36c78516";
-pub const SELECTOR_POOL_VAULT_RAGEQUIT: &str = "0xd624417a";
-pub const SELECTOR_POOL_VAULT_TRANSACT: &str = "0x59c24276";
+/// Verified 4-byte Solidity selectors computed from `@0xbow/privacy-pools-v2-sdk@1.1.0` ABIs.
+pub const SELECTOR_ENTRYPOINT_DEPOSIT: &str = "0x5dc67ea4";
+pub const SELECTOR_POOL_VAULT_RAGEQUIT: &str = "0x769284c2";
+pub const SELECTOR_POOL_VAULT_TRANSACT: &str = "0x85afaff4";
 pub const SELECTOR_PP_ROUTER_DEPOSIT_EXACT_SHARES: &str = "0xc63148e8";
+pub const SELECTOR_PP_ROUTER_DEPOSIT_EXACT_SHARES_NATIVE: &str = "0x31c09bb4";
 pub const SELECTOR_PP_ROUTER_WITHDRAW_TO_UNDERLYING: &str = "0x23b370bb";
 
 #[derive(Clone, Debug, Serialize)]
@@ -190,29 +191,32 @@ pub fn build_and_sign_eip1559_tx(
     })?;
     let to_lower = format!("{to_addr:#x}").to_ascii_lowercase();
 
-    let mut allowed_targets = vec![
-        manifest.entrypoint.to_ascii_lowercase(),
-        manifest.pool_vault.to_ascii_lowercase(),
-        manifest.keystore.to_ascii_lowercase(),
-    ];
-    for route in &manifest.asset_routes {
-        if let AssetRoute::YieldShareWrapped {
-            pp_router_address,
-            zap_address,
-            ..
-        } = route
-        {
-            allowed_targets.push(pp_router_address.to_ascii_lowercase());
-            allowed_targets.push(zap_address.to_ascii_lowercase());
-        }
-    }
-    if !allowed_targets.contains(&to_lower) {
-        return Err(Failure::new(
-            Code::Rejected,
-            "Target contract is not in the frozen Privacy Pools manifest allowlist.",
-            "pp tx target_not_allowlisted",
-        ));
-    }
+    let allowed_selectors: &'static [&'static str] =
+        if to_lower == manifest.entrypoint.to_ascii_lowercase() {
+            &[SELECTOR_ENTRYPOINT_DEPOSIT]
+        } else if to_lower == manifest.pool_vault.to_ascii_lowercase() {
+            &[SELECTOR_POOL_VAULT_RAGEQUIT, SELECTOR_POOL_VAULT_TRANSACT]
+        } else if manifest.asset_routes.iter().any(|route| {
+            matches!(
+                route,
+                AssetRoute::YieldShareWrapped {
+                    pp_router_address,
+                    ..
+                } if pp_router_address.eq_ignore_ascii_case(&to_lower)
+            )
+        }) {
+            &[
+                SELECTOR_PP_ROUTER_DEPOSIT_EXACT_SHARES,
+                SELECTOR_PP_ROUTER_DEPOSIT_EXACT_SHARES_NATIVE,
+                SELECTOR_PP_ROUTER_WITHDRAW_TO_UNDERLYING,
+            ]
+        } else {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Target contract is not in the frozen Privacy Pools manifest allowlist.",
+                "pp tx target_not_allowlisted",
+            ));
+        };
 
     let calldata_trimmed = req.calldata_hex.trim();
     if !calldata_trimmed.starts_with("0x") || calldata_trimmed.len() < 10 {
@@ -224,6 +228,16 @@ pub fn build_and_sign_eip1559_tx(
     let calldata_bytes = hex::decode(calldata_trimmed.trim_start_matches("0x"))
         .map_err(|_| Failure::invalid_request("Invalid hex calldata.", "pp tx calldata_hex"))?;
     let selector = format!("0x{}", hex::encode(&calldata_bytes[..4]));
+    if !allowed_selectors
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(&selector))
+    {
+        return Err(Failure::new(
+            Code::Rejected,
+            "Calldata 4-byte function selector is not allowlisted for this target contract.",
+            "pp tx selector_not_allowlisted",
+        ));
+    }
 
     // Require valid non-zero gas and valid EIP-1559 fee ordering (`max_fee >= max_priority`).
     if req.gas_limit == 0
@@ -311,15 +325,27 @@ mod tests {
         assert_eq!(ok_tx.from, signer.address().to_checksum(None));
         assert_eq!(ok_tx.tx_hash.len(), 66);
 
-        // Mainnet Base (8453) MUST fail closed by default!
+        // Mainnet Base (8453) targeting ppUSDC PPRouter MUST fail closed by default!
         let base = frozen_chain_manifests()
             .into_iter()
             .find(|m| m.chain_id == 8_453)
             .unwrap();
+        let base_pp_usdc_router = base
+            .asset_routes
+            .iter()
+            .find_map(|r| match r {
+                AssetRoute::YieldShareWrapped {
+                    share_symbol,
+                    pp_router_address,
+                    ..
+                } if share_symbol == "ppUSDC" => Some(pp_router_address.clone()),
+                _ => None,
+            })
+            .unwrap();
         let mainnet_err = build_and_sign_eip1559_tx(
             &BuildSignedTxRequest {
                 chain_id: 8_453,
-                to: base.entrypoint.to_owned(),
+                to: base_pp_usdc_router,
                 calldata_hex: format!("{SELECTOR_PP_ROUTER_WITHDRAW_TO_UNDERLYING}0000"),
                 value_wei: "0".to_owned(),
                 nonce: 0,
@@ -332,6 +358,42 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(mainnet_err.place, "pp tx mainnet_locked");
+
+        // Arbitrary selector targeting Entrypoint MUST fail closed!
+        let bad_sel_err = build_and_sign_eip1559_tx(
+            &BuildSignedTxRequest {
+                chain_id: 11_155_111,
+                to: sepolia.entrypoint.to_owned(),
+                calldata_hex: "0xdeadbeef0000".to_owned(),
+                value_wei: "0".to_owned(),
+                nonce: 0,
+                gas_limit: 300_000,
+                max_fee_per_gas_wei: 1_000_000_000,
+                max_priority_fee_per_gas_wei: 100_000_000,
+                allow_mainnet_signing: false,
+            },
+            &signer,
+        )
+        .unwrap_err();
+        assert_eq!(bad_sel_err.place, "pp tx selector_not_allowlisted");
+
+        // Valid PPRouter selector mismatched against Entrypoint MUST fail closed!
+        let mismatch_sel_err = build_and_sign_eip1559_tx(
+            &BuildSignedTxRequest {
+                chain_id: 11_155_111,
+                to: sepolia.entrypoint.to_owned(),
+                calldata_hex: format!("{SELECTOR_PP_ROUTER_WITHDRAW_TO_UNDERLYING}0000"),
+                value_wei: "0".to_owned(),
+                nonce: 0,
+                gas_limit: 300_000,
+                max_fee_per_gas_wei: 1_000_000_000,
+                max_priority_fee_per_gas_wei: 100_000_000,
+                allow_mainnet_signing: false,
+            },
+            &signer,
+        )
+        .unwrap_err();
+        assert_eq!(mismatch_sel_err.place, "pp tx selector_not_allowlisted");
 
         // Unallowlisted target contract MUST fail closed!
         let target_err = build_and_sign_eip1559_tx(
