@@ -129,6 +129,16 @@ const EVENT_OPEN_SCREEN: &str = "cloak://open-screen";
 const EVENT_TOR_CHANGED: &str = "cloak://tor-changed";
 /// Event emitted to the Quick Bar after Alt+Space or the tray hides it; it stops and clears.
 const EVENT_QUICKBAR_HIDDEN: &str = "cloak://quickbar-hidden";
+/// Event emitted to the 2-ring Radial Command Wheel when opened (`{ holdMode }`).
+const EVENT_COMMAND_WHEEL_OPENED: &str = "cloak://commandwheel-opened";
+/// Event emitted to the 2-ring Radial Command Wheel when its hold shortcut is released.
+const EVENT_COMMAND_WHEEL_RELEASED: &str = "cloak://commandwheel-released";
+/// Event emitted to the 2-ring Radial Command Wheel when hidden so selection resets.
+const EVENT_COMMAND_WHEEL_HIDDEN: &str = "cloak://commandwheel-hidden";
+/// Global shortcut for Cloak's 2-ring Radial Command Wheel (distinct from Quick Bar's Alt+Space).
+const COMMAND_WHEEL_SHORTCUT: &str = "Alt+Shift+Space";
+/// Brief focus-loss debounce so opening the Command Wheel doesn't race and immediately blur-hide.
+const COMMAND_WHEEL_FOCUS_GUARD: Duration = Duration::from_millis(220);
 /// Cap on in-app Chat / Tripwire activity entries merged with `DoorState` receipts.
 const MAX_UI_ACTIVITY_ENTRIES: usize = 100;
 /// Maximum RAG context characters injected into a Chat turn.
@@ -6849,6 +6859,11 @@ async fn toggle_quick_bar(app: AppHandle) -> Result<(), AppError> {
     toggle_quickbar_window(&app)
 }
 
+#[tauri::command]
+async fn toggle_command_wheel(app: AppHandle) -> Result<(), AppError> {
+    toggle_command_wheel_window(&app, false)
+}
+
 /// The Quick Bar's Open in Chat: opens `text` in a new Chat conversation's
 /// message box in the main window (`QuickPrompt.swift:776`).
 #[tauri::command]
@@ -6857,12 +6872,21 @@ async fn open_chat_with_draft(app: AppHandle, text: String) -> Result<(), AppErr
     Ok(app.emit_to("main", EVENT_CHAT_COMPOSE, text)?)
 }
 
-/// The tray panel's ways into the main window, each on one of the tray's screens (the Mac
-/// panel's tiles, Inspect and footer links, `MenuPanel.swift:685`, `:883`, `:978`).
+/// The tray panel's and Command Wheel's ways into the main window (`MenuPanel.swift:685`,
+/// `AppDelegate+CommandWheel.swift`).
 #[tauri::command]
 async fn open_main_window(app: AppHandle, screen: String) -> Result<(), AppError> {
     match screen.as_str() {
-        "chat" | "apps" | "cloud" | "general" | "tour" | "updates" => {
+        "chat"
+        | "apps"
+        | "activity"
+        | "library"
+        | "voice"
+        | "cloud"
+        | "general"
+        | "trust-proofs"
+        | "tour"
+        | "updates" => {
             open_screen(&app, &screen);
             Ok(())
         }
@@ -7174,7 +7198,9 @@ fn spawn_quickbar_unix_listener(app: AppHandle) {
             let mut line = String::new();
             if reader.read_line(&mut line).is_ok() {
                 let cmd = line.trim();
-                if cmd == "toggle-quickbar" || cmd.is_empty() {
+                if cmd == "toggle-wheel" {
+                    let _ = toggle_command_wheel_window(&app, false);
+                } else if cmd == "toggle-quickbar" || cmd.is_empty() {
                     let _ = toggle_quickbar_window(&app);
                 }
                 let mut stream = reader.into_inner();
@@ -7224,6 +7250,97 @@ fn toggle_quickbar_window(app: &AppHandle) -> Result<(), AppError> {
 /// When the tray panel last hid on losing focus.
 #[derive(Default)]
 struct TrayPanelHidden(Mutex<Option<Instant>>);
+
+/// When the 2-ring Radial Command Wheel was last opened (prevents immediate blur-hide race).
+#[derive(Default)]
+struct CommandWheelOpenedAt(Mutex<Option<Instant>>);
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CommandWheelOpenedPayload {
+    hold_mode: bool,
+}
+
+fn command_wheel_shortcut() -> Option<Shortcut> {
+    COMMAND_WHEEL_SHORTCUT.parse::<Shortcut>().ok()
+}
+
+/// Centers a wheel panel of `(width, height)` on `(cursor_x, cursor_y)` and clamps it inside
+/// the active display's work area with `margin` padding so it never clips off-screen.
+#[allow(clippy::too_many_arguments)]
+fn clamped_wheel_origin(
+    cursor_x: f64,
+    cursor_y: f64,
+    width: i32,
+    height: i32,
+    work_x: i32,
+    work_y: i32,
+    work_w: i32,
+    work_h: i32,
+    margin: i32,
+) -> (i32, i32) {
+    let left = work_x + margin;
+    let top = work_y + margin;
+    let right = (work_x + work_w - width - margin).max(left);
+    let bottom = (work_y + work_h - height - margin).max(top);
+    let x = (cursor_x.round() as i32 - width / 2).clamp(left, right);
+    let y = (cursor_y.round() as i32 - height / 2).clamp(top, bottom);
+    (x, y)
+}
+
+fn toggle_command_wheel_window(app: &AppHandle, hold_mode: bool) -> Result<(), AppError> {
+    let win = app
+        .get_webview_window("commandwheel")
+        .ok_or(AppError::Window)?;
+
+    if win.is_visible().unwrap_or(false) {
+        win.hide()?;
+        let _ = app.emit_to("commandwheel", EVENT_COMMAND_WHEEL_HIDDEN, ());
+        return Ok(());
+    }
+
+    let positioned = if let (Ok(cursor), Ok(size), Ok(scale)) = (
+        app.cursor_position(),
+        win.outer_size(),
+        win.scale_factor(),
+    ) && let Ok(Some(monitor)) = win.monitor_from_point(cursor.x, cursor.y)
+    {
+        let phys_size = size
+            .to_logical::<f64>(scale)
+            .to_physical::<i32>(monitor.scale_factor());
+        let work = monitor.work_area();
+        let margin = (12.0 * monitor.scale_factor()).round() as i32;
+        let (x, y) = clamped_wheel_origin(
+            cursor.x,
+            cursor.y,
+            phys_size.width,
+            phys_size.height,
+            work.position.x,
+            work.position.y,
+            work.size.width as i32,
+            work.size.height as i32,
+            margin,
+        );
+        win.set_position(PhysicalPosition::new(x, y)).is_ok()
+    } else {
+        false
+    };
+    if !positioned {
+        let _ = win.center();
+    }
+
+    if let Ok(mut opened) = app.state::<CommandWheelOpenedAt>().0.lock() {
+        *opened = Some(Instant::now());
+    }
+    win.show()?;
+    let _ = win.set_focus();
+    let _ = app.emit_to(
+        "commandwheel",
+        EVENT_COMMAND_WHEEL_OPENED,
+        CommandWheelOpenedPayload { hold_mode },
+    );
+    Ok(())
+}
 
 /// A left click on the tray icon: opens the tray panel beside the pointer, inside the free
 /// part of the screen the pointer is on, or closes it (the Mac's `MenuPanelController`).
@@ -7539,13 +7656,18 @@ fn tray_menu<M: Manager<tauri::Wry>>(
     #[cfg(target_os = "linux")]
     menu.append(&item("panel", "Show Cloak Panel")?)?;
     menu.append_items(&[
+        &item(
+            "commandwheel",
+            &format!("Command Wheel ({COMMAND_WHEEL_SHORTCUT})"),
+        )?,
         &item("chat", "Open Chat")?,
         &item("quickbar", &quick_bar)?,
+        &item("library", "Library")?,
         &item("apps", "Connected Apps")?,
         &item("toggle_pause", pause)?,
     ])?;
     if contents.allows_cloud {
-        menu.append(&item("funds", "Funds")?)?;
+        menu.append(&item("funds", "Cloud & Funds")?)?;
     }
     menu.append(&item("settings", "Models & Settings…")?)?;
     if contents.allows_cloud {
@@ -7659,7 +7781,11 @@ fn setup_tray(
         .on_menu_event(|app, event| match event.id.as_ref() {
             #[cfg(target_os = "linux")]
             "panel" => toggle_tray_panel_centered(app),
+            "commandwheel" => {
+                let _ = toggle_command_wheel_window(app, false);
+            }
             "chat" => open_screen(app, "chat"),
+            "library" => open_screen(app, "library"),
             "apps" => open_screen(app, "apps"),
             "funds" => open_screen(app, "cloud"),
             "settings" => open_screen(app, "general"),
@@ -7742,9 +7868,11 @@ pub fn run() {
     ));
 
     tauri::Builder::default()
-        // A second launch brings this copy forward (or toggles Quick Bar when passed `--quickbar`).
+        // A second launch brings this copy forward (or toggles Quick Bar / Command Wheel).
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            if args.iter().any(|arg| arg == "--quickbar") {
+            if args.iter().any(|arg| arg == "--wheel") {
+                let _ = toggle_command_wheel_window(app, false);
+            } else if args.iter().any(|arg| arg == "--quickbar") {
                 let _ = toggle_quickbar_window(app);
             } else {
                 show_main_window(app);
@@ -7756,28 +7884,46 @@ pub fn run() {
         .manage(websites::ActiveImport::default())
         .manage(offline_data::OfflineData::default())
         .manage(TrayPanelHidden::default())
+        .manage(CommandWheelOpenedAt::default())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                // The Quick Bar's shortcut is the only one Cloak registers.
-                .with_handler(|app, _shortcut, event| {
-                    if event.state() == ShortcutState::Pressed {
+                .with_handler(|app, shortcut, event| {
+                    if command_wheel_shortcut().is_some_and(|wheel| wheel == *shortcut) {
+                        match event.state() {
+                            ShortcutState::Pressed => {
+                                let _ = toggle_command_wheel_window(app, true);
+                            }
+                            ShortcutState::Released => {
+                                if app
+                                    .get_webview_window("commandwheel")
+                                    .is_some_and(|w| w.is_visible().unwrap_or(false))
+                                {
+                                    let _ = app.emit_to(
+                                        "commandwheel",
+                                        EVENT_COMMAND_WHEEL_RELEASED,
+                                        (),
+                                    );
+                                }
+                            }
+                        }
+                    } else if event.state() == ShortcutState::Pressed {
                         let _ = toggle_quickbar_window(app);
                     }
                 })
                 .build(),
         )
         // Closing any Cloak window hides it instead of destroying the webview; Cloak keeps
-        // running in the tray until Quit, so Quick Bar / Tripwire / Tray Panel keep working.
+        // running in the tray until Quit, so Quick Bar / Command Wheel / Tripwire / Tray Panel keep working.
         // Closing main also tears down any live Shielded Wallet engine and clears owned clipboard secrets.
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. }
                 if matches!(
                     window.label(),
-                    "main" | "quickbar" | "tripwire" | "traypanel" | "permission"
+                    "main" | "quickbar" | "tripwire" | "traypanel" | "permission" | "commandwheel"
                 ) =>
             {
                 if window.label() == "main"
@@ -7791,6 +7937,10 @@ pub fn run() {
                 let _ = window.hide();
                 if window.label() == "quickbar" {
                     let _ = window.app_handle().emit_to("quickbar", EVENT_QUICKBAR_HIDDEN, ());
+                } else if window.label() == "commandwheel" {
+                    let _ = window
+                        .app_handle()
+                        .emit_to("commandwheel", EVENT_COMMAND_WHEEL_HIDDEN, ());
                 }
             }
             // The tray panel hides once another window takes the keyboard, as the Mac's does.
@@ -7798,6 +7948,19 @@ pub fn run() {
                 let _ = window.hide();
                 if let Ok(mut hid) = window.state::<TrayPanelHidden>().0.lock() {
                     *hid = Some(Instant::now());
+                }
+            }
+            WindowEvent::Focused(false) if window.label() == "commandwheel" => {
+                let just_opened = window
+                    .state::<CommandWheelOpenedAt>()
+                    .0
+                    .lock()
+                    .is_ok_and(|at| matches!(*at, Some(t) if t.elapsed() < COMMAND_WHEEL_FOCUS_GUARD));
+                if !just_opened {
+                    let _ = window.hide();
+                    let _ = window
+                        .app_handle()
+                        .emit_to("commandwheel", EVENT_COMMAND_WHEEL_HIDDEN, ());
                 }
             }
             _ => {}
@@ -7842,6 +8005,12 @@ pub fn run() {
                 if !taken && let Ok(mut refusal) = runtime.quick_bar_refusal.lock() {
                     *refusal = Some(shortcut_refusal_message(&text, None, false));
                 }
+            }
+            // Register Command Wheel global shortcut best-effort (Wayland users can bind `cloak wheel`).
+            if let Some(wheel_keys) = command_wheel_shortcut()
+                && !app.global_shortcut().is_registered(wheel_keys)
+            {
+                let _ = app.global_shortcut().register(wheel_keys);
             }
 
             #[cfg(unix)]
@@ -8094,6 +8263,7 @@ pub fn run() {
             start_zkapi_vm,
             stop_zkapi_vm,
             toggle_quick_bar,
+            toggle_command_wheel,
             open_chat_with_draft,
             get_pinned_apps,
             set_pinned_app_cloud,
@@ -9601,5 +9771,16 @@ mod tests {
         // Fallback to `$HOME/.config/autostart` when XDG_CONFIG_HOME is None.
         let fallback = linux_autostart_desktop_path(None, &home);
         assert_eq!(fallback, home.join(".config/autostart/sh.regents.cloak.desktop"));
+    }
+
+    #[test]
+    fn command_wheel_shortcut_parses_and_clamps_inside_monitor_work_area() {
+        assert!(command_wheel_shortcut().is_some());
+        let (x, y) = clamped_wheel_origin(1735.0, 1410.0, 464, 464, 1728, 0, 2560, 1415, 12);
+        assert!(x >= 1728 + 12);
+        assert!(y + 464 <= 1415 - 12);
+
+        let (cx, cy) = clamped_wheel_origin(1000.0, 600.0, 464, 464, 0, 0, 1920, 1080, 12);
+        assert_eq!((cx, cy), (1000 - 232, 600 - 232));
     }
 }

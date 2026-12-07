@@ -549,3 +549,111 @@ summary:focus-visible {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
+
+/* Transparent canvas for borderless 2-ring Radial Command Wheel window */
+html[data-window="commandwheel"],
+html[data-window="commandwheel"] body,
+html[data-window="commandwheel"] #root {
+  background: transparent !important;
+  overflow: hidden;
+}
+
+.cloak-wheel-root {
+  --wheel-surface: rgba(255, 255, 255, 0.94);
+  --wheel-surface-active: rgba(240, 240, 236, 0.98);
+  --wheel-stroke: rgba(10, 10, 10, 0.12);
+  --wheel-shadow: drop-shadow(0 8px 20px rgba(10, 10, 10, 0.14));
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .cloak-wheel-root {
+    --wheel-surface: rgba(30, 30, 28, 0.92);
+    --wheel-surface-active: rgba(44, 44, 41, 0.97);
+    --wheel-stroke: rgba(245, 245, 242, 0.14);
+    --wheel-shadow: drop-shadow(0 10px 24px rgba(0, 0, 0, 0.42));
+  }
+}
+
+:root[data-theme="dark"] .cloak-wheel-root {
+  --wheel-surface: rgba(30, 30, 28, 0.92);
+  --wheel-surface-active: rgba(44, 44, 41, 0.97);
+  --wheel-stroke: rgba(245, 245, 242, 0.14);
+  --wheel-shadow: drop-shadow(0 10px 24px rgba(0, 0, 0, 0.42));
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .cloak-wheel-root {
+    --wheel-surface: var(--bg-card);
+    --wheel-surface-active: var(--bg-card-subtle);
+  }
+}
+
+.cloak-wheel-ring1,
+.cloak-wheel-ring2 {
+  filter: var(--wheel-shadow);
+}
+
+.cloak-wheel-ring2 {
+  transform-origin: center;
+  animation: cloak-wheel-fan-in 120ms var(--ease-out) both;
+}
+
+@keyframes cloak-wheel-fan-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cloak-wheel-ring2 {
+    animation: none;
+  }
+}
+
+.cloak-wheel-path,
+.cloak-wheel-path-ring1-active,
+.cloak-wheel-path-selected,
+.cloak-wheel-hub {
+  stroke: var(--wheel-stroke);
+  stroke-width: 1;
+}
+
+.cloak-wheel-path,
+.cloak-wheel-hub {
+  fill: var(--wheel-surface);
+}
+
+.cloak-wheel-path-ring1-active {
+  fill: var(--wheel-surface-active);
+  stroke: var(--border-strong);
+}
+
+.cloak-wheel-path-selected {
+  fill: var(--cta-bg);
+  stroke: var(--cta-bg);
+}
+
+.cloak-wheel-fg {
+  color: var(--text-primary);
+  opacity: 0.88;
+}
+
+.cloak-wheel-fg-strong {
+  color: var(--text-primary);
+  opacity: 1;
+}
+
+.cloak-wheel-fg-selected {
+  color: var(--cta-text);
+  opacity: 1;
+}
+
+.cloak-wheel-fg-disabled {
+  color: var(--text-muted);
+  opacity: 0.48;
+}

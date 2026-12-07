@@ -142,9 +142,22 @@ export const EVENT_COVER_LOG_CHANGED = "cloak://cover-log-changed";
 export const EVENT_CLIPBOARD_SECRET = "cloak://clipboard-secret-detected";
 export const EVENT_OFFLINE_DATA_CHANGED = "cloak://offline-data-changed";
 export const EVENT_VOICE_DOWNLOAD_PROGRESS = "cloak://voice-download-progress";
+export const EVENT_COMMAND_WHEEL_OPENED = "cloak://commandwheel-opened";
+export const EVENT_COMMAND_WHEEL_RELEASED = "cloak://commandwheel-released";
+export const EVENT_COMMAND_WHEEL_HIDDEN = "cloak://commandwheel-hidden";
 
-/** Where a tray item takes the main window. */
-export type TrayScreen = "chat" | "apps" | "cloud" | "general" | "tour" | "updates";
+/** Where a tray item or Command Wheel action takes the main window. */
+export type TrayScreen =
+  | "chat"
+  | "apps"
+  | "activity"
+  | "library"
+  | "voice"
+  | "cloud"
+  | "general"
+  | "trust-proofs"
+  | "tour"
+  | "updates";
 
 declare global {
   interface Window {
@@ -4873,6 +4886,9 @@ export const cloakIpc = {
   toggleQuickBar: (): Promise<void> =>
     isTauriRuntime() ? invoke("toggle_quick_bar") : Promise.resolve(),
 
+  toggleCommandWheel: (): Promise<void> =>
+    isTauriRuntime() ? invoke("toggle_command_wheel") : Promise.resolve(),
+
   /** Opens `text` in a new Chat conversation's message box in the main window. */
   openChatWithDraft: (text: string): Promise<void> =>
     isTauriRuntime()
@@ -5215,6 +5231,24 @@ export const cloakIpc = {
   /** Tor started or stopped, from Private Cloud or the tray. */
   onTorChanged: async (handler: () => void): Promise<UnlistenFn> =>
     isTauriRuntime() ? listen(EVENT_TOR_CHANGED, handler) : () => {},
+
+  /** Command Wheel opened via global shortcut, tray, or CLI (`{ holdMode }`). */
+  onCommandWheelOpened: async (
+    handler: (payload: { holdMode: boolean }) => void,
+  ): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? listen<{ holdMode: boolean }>(EVENT_COMMAND_WHEEL_OPENED, (event) =>
+          handler(event.payload),
+        )
+      : () => {},
+
+  /** Command Wheel global hold shortcut released (commits hovered Ring 2 action or dismisses). */
+  onCommandWheelReleased: async (handler: () => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? listen(EVENT_COMMAND_WHEEL_RELEASED, handler) : () => {},
+
+  /** Command Wheel hidden by backend (focus loss, toggle, or close). */
+  onCommandWheelHidden: async (handler: () => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? listen(EVENT_COMMAND_WHEEL_HIDDEN, handler) : () => {},
 
   /** The cover fetches kept on this PC, oldest first. */
   getCoverLog: (): Promise<CoverEntry[]> =>

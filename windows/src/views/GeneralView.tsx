@@ -253,6 +253,8 @@ interface GeneralViewProps {
   /** The tray's Check for Updates… asked for a check. */
   checkUpdates: boolean;
   onUpdatesChecked: () => void;
+  /** Non-zero incrementing token when Command Wheel asks to open Trust & Proofs directly. */
+  trustProofsRequestSeq?: number;
   shieldedDev?: ShieldedWalletDevStatusDto | null;
   onToggleShieldedDev?: (enabled: boolean) => Promise<void>;
 }
@@ -275,6 +277,7 @@ export function GeneralView({
   onAnnounce,
   checkUpdates,
   onUpdatesChecked,
+  trustProofsRequestSeq = 0,
   shieldedDev,
   onToggleShieldedDev,
 }: GeneralViewProps) {
@@ -308,6 +311,11 @@ export function GeneralView({
   };
   const [trustProofsOpen, setTrustProofsOpen] = useState(false);
   const closeTrustProofs = useCallback(() => setTrustProofsOpen(false), []);
+  useEffect(() => {
+    if (trustProofsRequestSeq > 0) {
+      setTrustProofsOpen(true);
+    }
+  }, [trustProofsRequestSeq]);
   const profileMeta = SECURITY_PROFILE_META[state.securityProfile];
   const activePreset: FirewallPreset | null =
     state.firewallLevel === "custom" ? null : state.firewallLevel;

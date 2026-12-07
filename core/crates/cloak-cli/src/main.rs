@@ -86,6 +86,8 @@ enum Commands {
     Service(ServiceArgs),
     /// Toggle the Regents Cloak Quick Bar in a running desktop session (ideal for Wayland WM shortcuts).
     Quickbar(QuickbarArgs),
+    /// Toggle the Regents Cloak 2-ring Radial Command Wheel in a running desktop session (ideal for Wayland WM shortcuts).
+    Wheel(QuickbarArgs),
     /// Manage your local Portable AI Profile (5 categories, Review Queue, JSON/Markdown import & export).
     Profile(ProfileArgs),
     /// Capture, list, and triage owner-only Private Inbox notes and files.
@@ -659,7 +661,8 @@ fn main() -> ExitCode {
         Commands::Posture(args) => run_trust_status(args.config, args.json),
         Commands::VerifyRelease(args) => run_verify_release(args),
         Commands::Service(args) => run_service(args),
-        Commands::Quickbar(args) => run_quickbar(args),
+        Commands::Quickbar(args) => run_desktop_overlay(args, "toggle-quickbar", "--quickbar", "Quick Bar", "cloak quickbar"),
+        Commands::Wheel(args) => run_desktop_overlay(args, "toggle-wheel", "--wheel", "Command Wheel", "cloak wheel"),
         Commands::Profile(args) => run_profile(args),
         Commands::Inbox(args) => run_inbox(args),
         Commands::Permissions(args) => run_permissions(args),
@@ -2635,7 +2638,13 @@ fn locate_desktop_binary(explicit: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
-fn run_quickbar(args: QuickbarArgs) -> ExitCode {
+fn run_desktop_overlay(
+    args: QuickbarArgs,
+    socket_cmd: &str,
+    cli_flag: &str,
+    label: &str,
+    cli_hint: &str,
+) -> ExitCode {
     #[cfg(unix)]
     {
         use std::os::unix::net::UnixStream;
@@ -2645,7 +2654,8 @@ fn run_quickbar(args: QuickbarArgs) -> ExitCode {
         {
             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
             let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-            if stream.write_all(b"toggle-quickbar\n").is_ok() {
+            let payload = format!("{socket_cmd}\n");
+            if stream.write_all(payload.as_bytes()).is_ok() {
                 let _ = stream.flush();
                 let mut reply = [0u8; 32];
                 let _ = stream.read(&mut reply);
@@ -2653,8 +2663,9 @@ fn run_quickbar(args: QuickbarArgs) -> ExitCode {
                     triggered: true,
                     method: "unixSocket",
                     endpoint: Some(sock_path.to_string_lossy().into_owned()),
-                    summary: "Signaled running Regents Cloak desktop instance to toggle Quick Bar."
-                        .to_string(),
+                    summary: format!(
+                        "Signaled running Regents Cloak desktop instance to toggle {label}."
+                    ),
                 };
                 if args.json {
                     if let Ok(s) = serde_json::to_string_pretty(&doc) {
@@ -2670,7 +2681,7 @@ fn run_quickbar(args: QuickbarArgs) -> ExitCode {
 
     if let Some(app_bin) = locate_desktop_binary(args.app_bin.as_deref()) {
         match Command::new(&app_bin)
-            .arg("--quickbar")
+            .arg(cli_flag)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -2682,7 +2693,7 @@ fn run_quickbar(args: QuickbarArgs) -> ExitCode {
                     method: "singleInstanceArg",
                     endpoint: Some(app_bin.to_string_lossy().into_owned()),
                     summary: format!(
-                        "Invoked {} --quickbar via single-instance IPC.",
+                        "Invoked {} {cli_flag} via single-instance IPC.",
                         app_bin.display()
                     ),
                 };
@@ -2697,7 +2708,7 @@ fn run_quickbar(args: QuickbarArgs) -> ExitCode {
             }
             Err(err) => {
                 eprintln!(
-                    "cloak quickbar: failed invoking {}: {err}",
+                    "{cli_hint}: failed invoking {}: {err}",
                     app_bin.display()
                 );
                 return ExitCode::FAILURE;
@@ -2709,8 +2720,9 @@ fn run_quickbar(args: QuickbarArgs) -> ExitCode {
         triggered: false,
         method: "none",
         endpoint: None,
-        summary: "No running Regents Cloak desktop instance or regents-cloak binary found. Start Regents Cloak and bind `cloak quickbar` to a compositor shortcut."
-            .to_string(),
+        summary: format!(
+            "No running Regents Cloak desktop instance or regents-cloak binary found. Start Regents Cloak and bind `{cli_hint}` to a compositor shortcut."
+        ),
     };
     if args.json {
         if let Ok(s) = serde_json::to_string_pretty(&doc) {
@@ -3350,6 +3362,7 @@ mod tests {
         ])
         .unwrap();
         let _ = Cli::try_parse_from(["cloak", "quickbar", "--json"]).unwrap();
+        let _ = Cli::try_parse_from(["cloak", "wheel", "--json"]).unwrap();
         let _ = Cli::try_parse_from(["cloak", "profile", "list", "--json"]).unwrap();
         let _ = Cli::try_parse_from([
             "cloak",

@@ -12,7 +12,7 @@ import { RecipeDraftView, type Recipe } from "./RecipeDraftView";
 const WebsitesView = lazy(() => import("./WebsitesView"));
 const WindowsWorkspaceTools = lazy(() => import("./WindowsWorkspaceTools"));
 
-type LibraryTab = "library" | "websites" | "voice" | "inbox" | "profile" | "offline";
+export type LibraryTab = "library" | "websites" | "voice" | "inbox" | "profile" | "offline";
 
 type Passage = {citation: string; text: string};
 type Source = {relativePath: string; passages: Passage[]};
@@ -23,16 +23,21 @@ export default function LibraryView({
   folders,
   refresh,
   localModel = "",
+  requestedTab,
   onOpenInChat,
   onAnnounce,
 }: {
   folders: RagFolderDto[];
   refresh: () => Promise<RagFolderDto[]>;
   localModel?: string;
+  requestedTab?: { tab: LibraryTab; seq: number } | null;
   onOpenInChat?: (text: string) => void;
   onAnnounce?: (msg: string) => void;
 }) {
-  const [tab, setTab] = useState<LibraryTab>("library");
+  const [tab, setTab] = useState<LibraryTab>(requestedTab?.tab ?? "library");
+  useEffect(() => {
+    if (requestedTab) setTab(requestedTab.tab);
+  }, [requestedTab]);
   const [showBackupsAndReadiness, setShowBackupsAndReadiness] = useState(false);
   const [selected, select] = useState("");
   const [question, setQuestion] = useState("");
