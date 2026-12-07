@@ -754,3 +754,46 @@ func TestWalletsSummaryLiveBrokerFallbackAndChatPathLeakRejection(t *testing.T) 
 	}
 	_ = storePath
 }
+
+func TestCompanionRejectsWindowsAndLinuxPathLeaks(t *testing.T) {
+	leaks := []string{
+		`C:\Users\alice\AppData\Local\RegentsCloak\wallet.json`,
+		`{"deviceName":"C:\\Users\\alice\\Desktop"}`,
+		`{"deviceName":"C:/ProgramData/RegentsCloak"}`,
+		`{"deviceName":"/home/alice/.config/regents-cloak"}`,
+		`{"deviceName":"/root/.local/share/regents-cloak"}`,
+	}
+	for _, sample := range leaks {
+		if !containsForbiddenLeak(sample) {
+			t.Fatalf("expected leak guard to reject %q", sample)
+		}
+	}
+
+	// Wallet summary redaction rejects Windows & Linux home paths in deviceName.
+	for _, badName := range []string{`C:\Users\alice\PC`, `/home/alice/workstation`} {
+		s := sampleWalletSummary("privateCloud")
+		s.DeviceName = badName
+		if _, err := validateWalletSummary(s); err == nil {
+			t.Fatalf("expected validateWalletSummary to reject deviceName %q", badName)
+		}
+	}
+
+	// Chat turn response validation rejects Windows & Linux local paths in model name.
+	turnID := "77777777-7777-7777-7777-777777777777"
+	for _, badModel := range []string{`C:\Users\alice\models\qwen.gguf`, `/home/alice/models/qwen.gguf`} {
+		body, _ := json.Marshal(chatTurnResponse{
+			TurnID:              turnID,
+			ThreadID:            turnID,
+			Answer:              "Answer",
+			Model:               badModel,
+			Route:               "cloak_mac_local",
+			SecurityProfile:     "localOnly",
+			GroundedFolderNames: []string{},
+			LatencyMs:           42,
+			CompletedAt:         "2026-12-06T23:45:00Z",
+		})
+		if _, err := validateChatTurnResponse(body, turnID); err == nil {
+			t.Fatalf("expected validateChatTurnResponse to reject model %q", badModel)
+		}
+	}
+}

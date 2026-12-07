@@ -68,6 +68,14 @@ pub const SENDER: Part = Part {
     #[cfg(not(windows))]
     program: "cloak-sender",
 };
+pub const HANDOFF: Part = Part {
+    name: "handoff",
+    folder: "binaries",
+    #[cfg(windows)]
+    program: "cloak-handoff.exe",
+    #[cfg(not(windows))]
+    program: "cloak-handoff",
+};
 pub const WORKER: Part = Part {
     name: "worker",
     folder: "llama-runtime",
@@ -136,6 +144,12 @@ pub fn finding(pins: &[Pin], part: Part, program: Option<&Path>) -> (Finding, Op
 /// Checks `part` at `program`, the file Cloak would run, before it starts.
 pub fn check(pins: &[Pin], part: Part, program: Option<&Path>) -> Result<(), Failure> {
     finding(pins, part, program).1.map_or(Ok(()), Err)
+}
+
+/// Whether `part`'s executable has a SHA-256 pin baked into `pins`.
+pub fn is_pinned(pins: &[Pin], part: Part) -> bool {
+    pins.iter()
+        .any(|pin| pin.folder == part.folder && pin.file == part.program)
 }
 
 /// Checks `part` at `program` against this build's pins on a thread of its own, away from

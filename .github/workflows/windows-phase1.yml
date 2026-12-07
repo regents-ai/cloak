@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - "core/**"
+      - "handoff/**"
       - "windows/**"
       - "guest/near/**"
       - "guest/sender/**"
@@ -77,3 +78,20 @@ jobs:
         run: |
           cargo clippy --manifest-path windows/src-tauri/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path windows/src-tauri/Cargo.toml
+
+  handoff-go-tests:
+    name: Windows cloak-handoff Companion Tests
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go toolchain for cloak-handoff tests
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: handoff/go.mod
+          cache: false
+
+      - name: Test cloak-handoff companion server on Windows
+        working-directory: handoff
+        run: go test -v ./...

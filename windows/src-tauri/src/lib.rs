@@ -14,6 +14,7 @@ mod memory;
 mod near_traces;
 mod offline_data;
 mod parity_070;
+mod phone_companion;
 mod pins;
 mod recipes;
 mod regents_account;
@@ -367,6 +368,8 @@ pub struct CloakRuntime {
     expiry_schedule: expiry_care::ExpiryScheduleTracker,
     /// Optional Privy QR / PKCE Regents Account connection (All modes only, OS-sealed token).
     pub(crate) regents_account: regents_account::RegentsAccountRuntime,
+    /// Regents iOS 3.0 Companion (`cloak-handoff` v2) supervisor for Windows & Linux.
+    pub(crate) phone_companion: Arc<phone_companion::PhoneCompanionRuntime>,
 }
 
 /// How a model download under way is ended before it finishes.
@@ -527,6 +530,7 @@ impl CloakRuntime {
             data_dir.join("models").join("supertonic-3"),
         ));
         let regents_account = regents_account::RegentsAccountRuntime::open(&data_dir);
+        let phone_companion = Arc::new(phone_companion::PhoneCompanionRuntime::open(&data_dir));
         door_state.set_neural_pii(Arc::clone(&neural_pii) as Arc<dyn cloak_core::NeuralSpanDetector>);
         if door_state.config().neural_pii && neural_pii.is_installed_on_disk() {
             let loader = Arc::clone(&neural_pii);
@@ -586,6 +590,7 @@ impl CloakRuntime {
             supertonic_voice,
             expiry_schedule: expiry_care::ExpiryScheduleTracker::default(),
             regents_account,
+            phone_companion,
         }
     }
 
@@ -696,6 +701,7 @@ impl CloakRuntime {
         self.guest_tor.vm_stopped();
         let _ = self.hyperv_supervisor.stop();
         let _ = self.tor_manager.stop();
+        self.phone_companion.shutdown();
         if let Ok(mut guard) = self.helper.try_lock() {
             *guard = None;
         }
@@ -7732,6 +7738,13 @@ pub fn run() {
                 configure_tripwire_non_activating(&permission_window);
             }
             runtime.parity.attach_app_handle(app.handle().clone());
+            runtime.phone_companion.attach_app_handle(app.handle().clone());
+            if runtime.phone_companion.has_persisted_pairing() {
+                let resume_rt = Arc::clone(&runtime);
+                tauri::async_runtime::spawn(async move {
+                    let _ = resume_rt.phone_companion.status(&resume_rt, true).await;
+                });
+            }
 
             let initial_snapshot = runtime.snapshot();
             if let Err(err) = setup_tray(app, &runtime, &initial_snapshot) {
@@ -8067,6 +8080,14 @@ pub fn run() {
             regents_account::open_regents_device_link_browser,
             regents_account::refresh_regents_account,
             regents_account::disconnect_regents_account,
+            phone_companion::get_phone_companion_status,
+            phone_companion::create_phone_pairing_invite,
+            phone_companion::approve_phone_pairing,
+            phone_companion::revoke_phone_pairing,
+            phone_companion::stage_phone_guardian_vault,
+            phone_companion::clear_phone_guardian_vault,
+            phone_companion::cancel_phone_approval,
+            phone_companion::ack_phone_transfer,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Regents Cloak")

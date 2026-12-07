@@ -115,6 +115,11 @@ var forbiddenLeakFragments = []string{
 	"/library/",
 	"/volumes/",
 	"/private/var/",
+	"c:/users/",
+	"/appdata/",
+	"c:/programdata/",
+	"/home/",
+	"/root/",
 	"file://",
 	"privatekeyhex",
 	"private_key",
@@ -133,6 +138,8 @@ var forbiddenTokenPrefixes = []string{
 
 func containsForbiddenLeak(raw string) bool {
 	lower := strings.ReplaceAll(strings.ToLower(raw), `\/`, "/")
+	lower = strings.ReplaceAll(lower, `\\`, "/")
+	lower = strings.ReplaceAll(lower, `\`, "/")
 	for _, frag := range forbiddenLeakFragments {
 		if strings.Contains(lower, frag) {
 			return true
@@ -966,7 +973,7 @@ func validateChatTurnResponse(body []byte, expectedTurnID string) ([]byte, error
 			return nil, errors.New("grounded folder name must not contain path separators")
 		}
 	}
-	if strings.Contains(resp.Model, "/Users/") || strings.Contains(resp.Model, "/Library/") {
+	if containsForbiddenLeak(resp.Model) {
 		return nil, errors.New("model name must not contain local paths")
 	}
 	return json.Marshal(resp)

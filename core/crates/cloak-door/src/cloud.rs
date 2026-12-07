@@ -165,6 +165,26 @@ pub fn locate_sender_sidecar() -> Option<PathBuf> {
     locate_sidecar("CLOAK_SENDER_BIN", "cloak-sender", "sender")
 }
 
+/// Locates the `cloak-handoff` (`cloak-handoff.exe` on Windows) iOS Companion sidecar binary.
+pub fn locate_handoff_sidecar() -> Option<PathBuf> {
+    if let Some(found) = locate_sidecar("CLOAK_HANDOFF_BIN", "cloak-handoff", "handoff") {
+        return Some(found);
+    }
+    let bin_name = format!("cloak-handoff{}", std::env::consts::EXE_SUFFIX);
+    if let Ok(mut dir) = std::env::current_dir() {
+        for _ in 0..6 {
+            let candidate = dir.join("handoff").join(&bin_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            if !dir.pop() {
+                break;
+            }
+        }
+    }
+    None
+}
+
 /// The way a NEAR request goes, as the Mac's `NearRoute` (`Near.swift:14`): straight from
 /// this device, or through the SOCKS port of the Tor Cloak started, never another Tor found
 /// on this device.

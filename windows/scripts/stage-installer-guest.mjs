@@ -47,6 +47,23 @@ execFileSync("uv", ["run", "--python", "3.13",
   fileURLToPath(binaries),
 ], { stdio: "inherit" });
 
+// The iOS Companion handoff server (`cloak-handoff.exe`), pinned alongside Tor/NEAR/Sender.
+const handoffArch = { x64: "amd64", x86_64: "amd64", arm64: "arm64", aarch64: "arm64" }[
+  process.env.TAURI_ENV_ARCH || process.arch
+];
+if (!handoffArch) {
+  throw new Error(`Unsupported Windows architecture for cloak-handoff: ${process.env.TAURI_ENV_ARCH || process.arch}`);
+}
+execFileSync(
+  "go",
+  ["build", "-trimpath", "-o", fileURLToPath(new URL("cloak-handoff.exe", binaries)), "."],
+  {
+    cwd: fileURLToPath(new URL("../../handoff/", import.meta.url)),
+    env: { ...process.env, CGO_ENABLED: "0", GOOS: "windows", GOARCH: handoffArch },
+    stdio: "inherit",
+  },
+);
+
 // The `cloak` command, which reaches the running app over its control channel. It gets a
 // folder of its own, the one the installers put on PATH, so no helper is on PATH with it.
 const core = new URL("../../core/", import.meta.url);
