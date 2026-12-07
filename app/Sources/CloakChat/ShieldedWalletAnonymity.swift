@@ -29,35 +29,134 @@ public struct PoolBucketStat: Codable, Hashable, Sendable, Identifiable {
     static func canonicalDecimalKey(_ raw: String) -> String { ShieldedDecimalParser.parsePOSIX(raw).map { NSDecimalNumber(decimal: $0).stringValue } ?? raw.trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
+public struct PoolTreeStat: Codable, Hashable, Sendable, Identifiable {
+    public let treeNumber: UInt32; public let depositCount, fillPercent: Int; public let isCurrent: Bool
+    public init(treeNumber: UInt32, depositCount: Int, fillPercent: Int, isCurrent: Bool) {
+        self.treeNumber = treeNumber; self.depositCount = depositCount; self.fillPercent = fillPercent; self.isCurrent = isCurrent
+    }
+    public var id: UInt32 { treeNumber }
+}
+
+public struct PoolSizeRangeBucket: Codable, Hashable, Sendable, Identifiable {
+    public let minDecimal, maxDecimal: String; public let depositCount, exitCount: Int; public let byTree: [String: Int]
+    enum CodingKeys: String, CodingKey { case minDecimal, maxDecimal, depositCount, exitCount, byTree }
+    public init(minDecimal: String, maxDecimal: String, depositCount: Int, exitCount: Int, byTree: [String: Int] = [:]) {
+        self.minDecimal = minDecimal; self.maxDecimal = maxDecimal; self.depositCount = depositCount; self.exitCount = exitCount; self.byTree = byTree
+    }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        minDecimal = try c.decode(String.self, forKey: .minDecimal); maxDecimal = try c.decode(String.self, forKey: .maxDecimal)
+        depositCount = try c.decode(Int.self, forKey: .depositCount); exitCount = try c.decode(Int.self, forKey: .exitCount)
+        byTree = try c.decodeIfPresent([String: Int].self, forKey: .byTree) ?? [:]
+    }
+    public var id: String { "\(minDecimal)-\(maxDecimal)" }
+    public var minValue: Double { ShieldedDecimalParser.parsePOSIX(minDecimal).map { NSDecimalNumber(decimal: $0).doubleValue } ?? 0 }
+    public var maxValue: Double { ShieldedDecimalParser.parsePOSIX(maxDecimal).map { NSDecimalNumber(decimal: $0).doubleValue } ?? 0 }
+    public func count(isExit: Bool, tree: UInt32?) -> Int {
+        if isExit { return exitCount }
+        return tree.map { byTree[String($0)] ?? 0 } ?? depositCount
+    }
+}
+
+public struct PoolExactAmountStat: Codable, Hashable, Sendable, Identifiable {
+    public let amountDecimal: String; public let depositCount, depositCount30d, exitCount, exitCount30d: Int
+    public let depositsByTree: [String: Int]
+    enum CodingKeys: String, CodingKey { case amountDecimal, depositCount, depositCount30d, exitCount, exitCount30d, depositsByTree }
+    public init(amountDecimal: String, depositCount: Int, depositCount30d: Int, exitCount: Int, exitCount30d: Int, depositsByTree: [String: Int] = [:]) {
+        self.amountDecimal = amountDecimal; self.depositCount = depositCount; self.depositCount30d = depositCount30d
+        self.exitCount = exitCount; self.exitCount30d = exitCount30d; self.depositsByTree = depositsByTree
+    }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        amountDecimal = try c.decode(String.self, forKey: .amountDecimal)
+        depositCount = try c.decode(Int.self, forKey: .depositCount); depositCount30d = try c.decodeIfPresent(Int.self, forKey: .depositCount30d) ?? depositCount
+        exitCount = try c.decode(Int.self, forKey: .exitCount); exitCount30d = try c.decodeIfPresent(Int.self, forKey: .exitCount30d) ?? exitCount
+        depositsByTree = try c.decodeIfPresent([String: Int].self, forKey: .depositsByTree) ?? [:]
+    }
+    public var id: String { PoolBucketStat.canonicalDecimalKey(amountDecimal) }
+    public var parsedAmount: Decimal? { ShieldedDecimalParser.parsePOSIX(amountDecimal) }
+    public var doubleValue: Double { parsedAmount.map { NSDecimalNumber(decimal: $0).doubleValue } ?? 0 }
+    public func count(isExit: Bool, tree: UInt32?) -> Int {
+        if isExit { return exitCount }
+        return tree.map { depositsByTree[String($0)] ?? 0 } ?? depositCount
+    }
+}
+
+public struct PoolTokenStats: Codable, Hashable, Sendable, Identifiable {
+    public let tokenSymbol, poolBalanceDecimal: String
+    public let deposits24h, deposits30d, exits24h, exits30d, totalDeposits, totalExits: Int
+    public let trees: [PoolTreeStat]; public let sizeRanges: [PoolSizeRangeBucket]; public let exactAmounts: [PoolExactAmountStat]
+    enum CodingKeys: String, CodingKey { case tokenSymbol, poolBalanceDecimal, deposits24h, deposits30d, exits24h, exits30d, totalDeposits, totalExits, trees, sizeRanges, exactAmounts }
+    public init(tokenSymbol: String, poolBalanceDecimal: String, deposits24h: Int, deposits30d: Int, exits24h: Int, exits30d: Int, totalDeposits: Int = 0, totalExits: Int = 0, trees: [PoolTreeStat] = [], sizeRanges: [PoolSizeRangeBucket] = [], exactAmounts: [PoolExactAmountStat] = []) {
+        self.tokenSymbol = tokenSymbol; self.poolBalanceDecimal = poolBalanceDecimal
+        self.deposits24h = deposits24h; self.deposits30d = deposits30d; self.exits24h = exits24h; self.exits30d = exits30d
+        self.totalDeposits = totalDeposits; self.totalExits = totalExits; self.trees = trees; self.sizeRanges = sizeRanges; self.exactAmounts = exactAmounts
+    }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        tokenSymbol = try c.decode(String.self, forKey: .tokenSymbol); poolBalanceDecimal = try c.decodeIfPresent(String.self, forKey: .poolBalanceDecimal) ?? "0"
+        deposits24h = try c.decodeIfPresent(Int.self, forKey: .deposits24h) ?? 0; deposits30d = try c.decodeIfPresent(Int.self, forKey: .deposits30d) ?? 0
+        exits24h = try c.decodeIfPresent(Int.self, forKey: .exits24h) ?? 0; exits30d = try c.decodeIfPresent(Int.self, forKey: .exits30d) ?? 0
+        totalDeposits = try c.decodeIfPresent(Int.self, forKey: .totalDeposits) ?? deposits30d; totalExits = try c.decodeIfPresent(Int.self, forKey: .totalExits) ?? exits30d
+        trees = try c.decodeIfPresent([PoolTreeStat].self, forKey: .trees) ?? []
+        sizeRanges = try c.decodeIfPresent([PoolSizeRangeBucket].self, forKey: .sizeRanges) ?? []
+        exactAmounts = try c.decodeIfPresent([PoolExactAmountStat].self, forKey: .exactAmounts) ?? []
+    }
+    public var id: String { tokenSymbol.uppercased() }
+    public var currentTree: PoolTreeStat? { trees.first(where: \.isCurrent) ?? trees.max(by: { $0.treeNumber < $1.treeNumber }) }
+    public var poolBalance: Decimal { ShieldedDecimalParser.parsePOSIX(poolBalanceDecimal) ?? 0 }
+}
+
 public struct PoolAnonymitySnapshot: ShieldedRPCModel, Hashable, Sendable {
     public static let defaultHonestDisclaimer = "Event counts measure deposits and withdrawals in the window—not distinct depositors. One participant can create multiple events, and real privacy also depends on timing, gas funding, and surrounding traffic."
     public static let maxFutureClockSkewSeconds: Int64 = 300
+    public static let maxSafeUnixTimestamp: Int64 = 253_402_300_799
     public let chainId: UInt64; public let asOfUnix: Int64; public let staleAfterSeconds: Int
     public let buckets: [PoolBucketStat]; public let isDistinctDepositorEstimate: Bool; public let disclaimer: String
-    enum CodingKeys: String, CodingKey { case chainId, asOfUnix, staleAfterSeconds, buckets, isDistinctDepositorEstimate, disclaimer }
+    public let protocolName: String; public let asOfBlock: UInt64; public let aspApprovedLeafCount: UInt64?; public let tokens: [PoolTokenStats]
+    enum CodingKeys: String, CodingKey { case chainId, asOfUnix, staleAfterSeconds, buckets, isDistinctDepositorEstimate, disclaimer, protocolName = "protocol", asOfBlock, aspApprovedLeafCount, tokens }
 
-    public init(chainId: UInt64, asOfUnix: Int64, staleAfterSeconds: Int, buckets: [PoolBucketStat], isDistinctDepositorEstimate: Bool = false, disclaimer: String = PoolAnonymitySnapshot.defaultHonestDisclaimer) {
-        self.chainId = chainId; self.asOfUnix = asOfUnix; self.staleAfterSeconds = staleAfterSeconds; self.buckets = buckets; self.isDistinctDepositorEstimate = isDistinctDepositorEstimate
+    public init(chainId: UInt64, asOfUnix: Int64, staleAfterSeconds: Int, buckets: [PoolBucketStat], isDistinctDepositorEstimate: Bool = false, disclaimer: String = PoolAnonymitySnapshot.defaultHonestDisclaimer, protocolName: String = "", asOfBlock: UInt64 = 0, aspApprovedLeafCount: UInt64? = nil, tokens: [PoolTokenStats] = []) {
+        self.chainId = chainId; self.asOfUnix = max(0, min(asOfUnix, Self.maxSafeUnixTimestamp)); self.staleAfterSeconds = staleAfterSeconds
+        self.buckets = buckets; self.isDistinctDepositorEstimate = isDistinctDepositorEstimate
         self.disclaimer = disclaimer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Self.defaultHonestDisclaimer : disclaimer
+        self.protocolName = protocolName; self.asOfBlock = asOfBlock; self.aspApprovedLeafCount = aspApprovedLeafCount; self.tokens = tokens
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        chainId = try c.decode(UInt64.self, forKey: .chainId); asOfUnix = try c.decode(Int64.self, forKey: .asOfUnix)
+        chainId = try c.decode(UInt64.self, forKey: .chainId)
+        asOfUnix = max(0, min(try c.decode(Int64.self, forKey: .asOfUnix), Self.maxSafeUnixTimestamp))
         staleAfterSeconds = try c.decode(Int.self, forKey: .staleAfterSeconds); buckets = try c.decode([PoolBucketStat].self, forKey: .buckets)
         isDistinctDepositorEstimate = try c.decodeIfPresent(Bool.self, forKey: .isDistinctDepositorEstimate) ?? false
         let raw = try c.decodeIfPresent(String.self, forKey: .disclaimer) ?? ""
         disclaimer = raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Self.defaultHonestDisclaimer : raw
+        protocolName = try c.decodeIfPresent(String.self, forKey: .protocolName) ?? ""
+        asOfBlock = try c.decodeIfPresent(UInt64.self, forKey: .asOfBlock) ?? 0
+        aspApprovedLeafCount = try c.decodeIfPresent(UInt64.self, forKey: .aspApprovedLeafCount)
+        tokens = try c.decodeIfPresent([PoolTokenStats].self, forKey: .tokens) ?? []
     }
 
+    public var isPrivacyPoolsV2: Bool { protocolName.lowercased() == "privacy_pools_v2" }
     public func ageSeconds(nowUnix: Int64) -> Int64 { max(0, nowUnix - asOfUnix) }
     public func isAheadOfClock(nowUnix: Int64) -> Bool { asOfUnix > 0 && (asOfUnix - nowUnix) > Self.maxFutureClockSkewSeconds }
     public func isStale(nowUnix: Int64) -> Bool { asOfUnix <= 0 || staleAfterSeconds <= 0 || isAheadOfClock(nowUnix: nowUnix) || (nowUnix - asOfUnix) > Int64(staleAfterSeconds) }
 
     public var availableTokenSymbols: [String] {
         var totals: [String: (display: String, count: Int)] = [:]
+        for t in tokens { let k = t.tokenSymbol.uppercased(); totals[k] = (t.tokenSymbol, max(1, t.totalDeposits + t.totalExits)) }
         for b in buckets { let k = b.tokenSymbol.uppercased(), e = totals[k]; totals[k] = (e?.display ?? b.tokenSymbol, (e?.count ?? 0) + b.totalEventCount) }
         return totals.values.sorted { $0.count != $1.count ? $0.count > $1.count : $0.display.localizedStandardCompare($1.display) == .orderedAscending }.map(\.display)
+    }
+
+    public func tokenStats(forSymbol symbol: String) -> PoolTokenStats? {
+        let t = Self.normalizeSymbol(symbol)
+        return tokens.first { Self.normalizeSymbol($0.tokenSymbol) == t }
+    }
+
+    static func normalizeSymbol(_ s: String) -> String {
+        let u = s.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return u == "WETH" || u == "PPETH" ? "ETH" : (u == "PPUSDC" ? "USDC" : (u == "PPUSDT" ? "USDT" : u))
     }
 
     public func buckets(forTokenSymbol symbol: String) -> [PoolBucketStat] {
@@ -212,6 +311,179 @@ public enum ShieldedPrivacyHintEngine {
         if s < 60 { return "less than a minute" }; let m = s / 60; if m < 60 { return "\(m)m" }
         let h = m / 60, r = m % 60; return r == 0 ? "\(h)h" : "\(h)h \(r)m"
     }
+}
+
+// MARK: - Live Per-Factor Pool Privacy Advisor (RAILGUN + Privacy Pools v2)
+
+public enum PrivacyFactorLevel: String, Hashable, Sendable { case good, caution, bad }
+public enum PrivacyFactorDetailKind: String, Hashable, Sendable { case none, commonAmounts, railgunTrees, privacyPoolsAsp }
+
+public struct PrivacyFactorRow: Identifiable, Hashable, Sendable {
+    public let id: String; public let level: PrivacyFactorLevel; public let text: String; public let detailKind: PrivacyFactorDetailKind
+    public init(id: String, level: PrivacyFactorLevel, text: String, detailKind: PrivacyFactorDetailKind = .none) {
+        self.id = id; self.level = level; self.text = text; self.detailKind = detailKind
+    }
+}
+
+public struct CommonAmountOption: Identifiable, Hashable, Sendable {
+    public let id, amountDecimal: String; public let count: Int; public let isEntered, withinBalance: Bool
+    public init(amountDecimal: String, count: Int, isEntered: Bool, withinBalance: Bool) {
+        self.id = "\(isEntered ? "yours:" : "")\(PoolBucketStat.canonicalDecimalKey(amountDecimal))"; self.amountDecimal = amountDecimal
+        self.count = count; self.isEntered = isEntered; self.withinBalance = withinBalance
+    }
+}
+
+public struct PoolAdviceReport: Hashable, Sendable {
+    public let factors: [PrivacyFactorRow]; public let commonAmounts: [CommonAmountOption]
+    public let isExitMode: Bool; public let tokenSymbol: String; public let activeTreeNumber: UInt32?; public let aspLeafCount: UInt64?
+}
+
+public enum ShieldedPoolAdvisor {
+    public static func evaluate(
+        isPrivacyPoolsV2: Bool, isDeposit: Bool, isPrivateTransfer: Bool = false, usesRelayerOrBroadcaster: Bool, isRagequit: Bool = false,
+        tokenSymbol: String, amountDecimal: String, availableBalanceDecimal: String? = nil, poolSnapshot: PoolAnonymitySnapshot?,
+        ownDepositAmounts: [Decimal] = [], viaTor: Bool, aspLeafCount: UInt64? = nil, nowUnix: Int64 = Int64(Date().timeIntervalSince1970)
+    ) -> PoolAdviceReport {
+        let entered = ShieldedDecimalParser.parsePositiveAmount(amountDecimal)
+        let balance = availableBalanceDecimal.flatMap { ShieldedDecimalParser.parsePOSIX($0) }
+        let fresh = poolSnapshot.map { !$0.isStale(nowUnix: nowUnix) } ?? false
+        let tokenStats = poolSnapshot?.tokenStats(forSymbol: tokenSymbol)
+        let effectiveAspLeaves = aspLeafCount ?? poolSnapshot?.aspApprovedLeafCount
+        let isExit = !isDeposit && !isPrivateTransfer
+        let common = buildCommonAmounts(tokenSymbol: tokenSymbol, isExit: isExit, entered: entered, enteredRaw: amountDecimal.trimmingCharacters(in: .whitespacesAndNewlines), balance: balance, tokenStats: tokenStats, snapshot: poolSnapshot)
+        var rows: [PrivacyFactorRow] = []
+
+        if isDeposit {
+            if fresh, let amt = entered {
+                let c = exactMatchCount(amount: amt, isExit: false, use30d: false, tokenStats: tokenStats, snapshot: poolSnapshot, tokenSymbol: tokenSymbol)
+                let (lvl, msg): (PrivacyFactorLevel, String) = c <= 1
+                    ? (.bad, "At most one other deposit has used this amount.")
+                    : (c < 30 ? (.caution, "\(c.formatted()) deposits have used this exact amount.") : (.good, "\(c.formatted()) deposits have used this exact amount."))
+                rows.append(.init(id: "amount-crowd", level: lvl, text: msg, detailKind: .commonAmounts))
+            } else if !common.isEmpty {
+                rows.append(.init(id: "amount-crowd", level: .good, text: "Choose a common \(tokenSymbol) amount to blend into pool deposits.", detailKind: .commonAmounts))
+            }
+            rows.append(torRow(viaTor: viaTor))
+            if isPrivacyPoolsV2 {
+                if let leaves = effectiveAspLeaves, leaves > 0 {
+                    rows.append(.init(id: "asp-set", level: leaves >= 50 ? .good : .caution, text: "Your deposit joins the verified ASP association set (\(leaves.formatted()) approved deposits).", detailKind: .privacyPoolsAsp))
+                } else {
+                    rows.append(.init(id: "asp-set", level: .caution, text: "Sync the ASP association set to verify approved pool crowd size.", detailKind: .privacyPoolsAsp))
+                }
+            } else if let tree = tokenStats?.currentTree {
+                rows.append(.init(id: "railgun-tree", level: tree.depositCount >= 100 ? .good : .caution, text: "Your deposit joins tree #\(tree.treeNumber), which holds \(tree.depositCount.formatted()) deposits of this token.", detailKind: .railgunTrees))
+            }
+            if let amt = entered, let ts = tokenStats, ts.poolBalance > 0 {
+                let pct = NSDecimalNumber(decimal: amt / ts.poolBalance * 100).doubleValue
+                let pctText = pct < 0.01 ? "less than 0.01%" : String(format: "%.2f%%", pct)
+                rows.append(.init(id: "tvl-share", level: pct >= 10 ? .caution : .good, text: "The pool holds \(ShieldedDecimalParser.formattedDisplay(ts.poolBalanceDecimal, maxFractionDigits: 2)) \(ts.tokenSymbol). This deposit is \(pctText) of it."))
+            }
+        } else {
+            if isRagequit {
+                rows.append(.init(id: "sender", level: .bad, text: "Ragequit publicly links this exit directly to your original deposit address on-chain."))
+            } else if usesRelayerOrBroadcaster {
+                rows.append(.init(id: "sender", level: .good, text: "A \(isPrivacyPoolsV2 ? "relayer" : "broadcaster") submits this transaction, so none of your public accounts appear as sender."))
+            } else {
+                rows.append(.init(id: "sender", level: .caution, text: "Self-broadcast pays gas from your public wallet and links it to this transaction on-chain."))
+            }
+            rows.append(torRow(viaTor: viaTor))
+            if isExit, fresh, let amt = entered {
+                let fundCount = fundingDepositsAtLeast(amount: amt, tokenStats: tokenStats, snapshot: poolSnapshot, tokenSymbol: tokenSymbol)
+                if fundCount > 0 || tokenStats != nil {
+                    let lvl: PrivacyFactorLevel = fundCount >= 50 ? .good : (fundCount >= 10 ? .caution : .bad)
+                    let scope = isPrivacyPoolsV2 ? "observed pool deposits" : (tokenStats?.currentTree.map { "deposits in tree #\($0.treeNumber)" } ?? "pool deposits")
+                    rows.append(.init(id: "funding-crowd", level: lvl, text: "At least \(fundCount.formatted()) \(scope) are large enough to have funded this exit.", detailKind: isPrivacyPoolsV2 ? .privacyPoolsAsp : .railgunTrees))
+                }
+                let exits30 = exactMatchCount(amount: amt, isExit: true, use30d: true, tokenStats: tokenStats, snapshot: poolSnapshot, tokenSymbol: tokenSymbol)
+                let exitLvl: PrivacyFactorLevel = exits30 >= 10 ? .good : (exits30 >= 2 ? .caution : .bad)
+                let exitMsg = exits30 == 0 ? "No exits in the last 30 days used this exact amount." : "\(exits30.formatted()) \(exits30 == 1 ? "exit" : "exits") in the last 30 days used this amount."
+                rows.append(.init(id: "recent-exits", level: exitLvl, text: exitMsg, detailKind: .commonAmounts))
+                if let matchOwn = ownDepositAmounts.first(where: { $0 > 0 && absDec(amt - $0) * 20 <= $0 }) {
+                    let others = max(0, depositsWithin5Percent(of: matchOwn, tokenStats: tokenStats, snapshot: poolSnapshot, tokenSymbol: tokenSymbol) - 1)
+                    let corrLvl: PrivacyFactorLevel = others >= 30 ? .good : (others >= 5 ? .caution : .bad)
+                    let ownStr = ShieldedDecimalParser.formattedDisplay(NSDecimalNumber(decimal: matchOwn).stringValue)
+                    let conj = others >= 30 ? "but" : "with only"
+                    rows.append(.init(id: "own-deposit-5pct", level: corrLvl, text: "This exit is within 5% of your \(ownStr) \(tokenSymbol) deposit, \(conj) at least \(others.formatted()) deposits by others in that range."))
+                }
+            }
+        }
+        return PoolAdviceReport(factors: rows, commonAmounts: common, isExitMode: isExit, tokenSymbol: tokenSymbol, activeTreeNumber: tokenStats?.currentTree?.treeNumber, aspLeafCount: effectiveAspLeaves)
+    }
+
+    private static func torRow(viaTor: Bool) -> PrivacyFactorRow {
+        viaTor ? .init(id: "transport", level: .good, text: "RPC traffic routes through an isolated Tor circuit per operation.")
+            : .init(id: "transport", level: .caution, text: "Direct HTTPS mode is on — the RPC node can observe your IP address.")
+    }
+
+    private static func exactMatchCount(amount: Decimal, isExit: Bool, use30d: Bool, tokenStats: PoolTokenStats?, snapshot: PoolAnonymitySnapshot?, tokenSymbol: String) -> Int {
+        let tol = amount * Decimal(string: "0.005")!
+        if let exact = tokenStats?.exactAmounts, !exact.isEmpty {
+            return exact.filter { $0.parsedAmount.map { absDec($0 - amount) <= tol } == true }
+                .reduce(0) { $0 + (isExit ? (use30d ? $1.exitCount30d : $1.exitCount) : (use30d ? $1.depositCount30d : $1.depositCount)) }
+        }
+        guard let snapshot else { return 0 }
+        return snapshot.buckets(forTokenSymbol: PoolAnonymitySnapshot.normalizeSymbol(tokenSymbol))
+            .filter { $0.parsedAmount.map { absDec($0 - amount) <= tol } == true }
+            .reduce(0) { $0 + (isExit ? $1.exitCount : $1.depositCount) }
+    }
+
+    private static func fundingDepositsAtLeast(amount: Decimal, tokenStats: PoolTokenStats?, snapshot: PoolAnonymitySnapshot?, tokenSymbol: String) -> Int {
+        let amtD = NSDecimalNumber(decimal: amount).doubleValue
+        if let ts = tokenStats {
+            let tree = ts.currentTree?.treeNumber
+            if !ts.sizeRanges.isEmpty {
+                return ts.sizeRanges.filter { $0.minValue >= amtD }.reduce(0) { $0 + $1.count(isExit: false, tree: tree) }
+                    + ts.exactAmounts.filter { e in e.doubleValue >= amtD && !ts.sizeRanges.contains(where: { r in e.doubleValue >= r.minValue && e.doubleValue < r.maxValue && r.minValue >= amtD }) }
+                        .reduce(0) { $0 + $1.count(isExit: false, tree: tree) }
+            }
+            return ts.exactAmounts.filter { ($0.parsedAmount ?? 0) >= amount }.reduce(0) { $0 + $1.count(isExit: false, tree: tree) }
+        }
+        return snapshot?.buckets(forTokenSymbol: PoolAnonymitySnapshot.normalizeSymbol(tokenSymbol)).filter { ($0.parsedAmount ?? 0) >= amount }.reduce(0) { $0 + $1.depositCount } ?? 0
+    }
+
+    private static func depositsWithin5Percent(of target: Decimal, tokenStats: PoolTokenStats?, snapshot: PoolAnonymitySnapshot?, tokenSymbol: String) -> Int {
+        let lo = target * Decimal(string: "0.95")!, hi = target * Decimal(string: "1.05")!
+        if let ts = tokenStats, !ts.exactAmounts.isEmpty {
+            let exactSum = ts.exactAmounts.filter { ($0.parsedAmount ?? 0) >= lo && ($0.parsedAmount ?? 0) <= hi }.reduce(0) { $0 + $1.depositCount }
+            if exactSum > 0 { return exactSum }
+            let loD = NSDecimalNumber(decimal: lo).doubleValue, hiD = NSDecimalNumber(decimal: hi).doubleValue
+            return ts.sizeRanges.filter { $0.maxValue >= loD && $0.minValue <= hiD }.reduce(0) { $0 + $1.depositCount }
+        }
+        return snapshot?.buckets(forTokenSymbol: PoolAnonymitySnapshot.normalizeSymbol(tokenSymbol)).filter { ($0.parsedAmount ?? 0) >= lo && ($0.parsedAmount ?? 0) <= hi }.reduce(0) { $0 + $1.depositCount } ?? 0
+    }
+
+    private static func buildCommonAmounts(tokenSymbol: String, isExit: Bool, entered: Decimal?, enteredRaw: String, balance: Decimal?, tokenStats: PoolTokenStats?, snapshot: PoolAnonymitySnapshot?) -> [CommonAmountOption] {
+        var pairs: [(amount: Decimal, raw: String, count: Int)] = []
+        if let exact = tokenStats?.exactAmounts, !exact.isEmpty {
+            pairs = exact.compactMap { e in
+                guard let d = e.parsedAmount, d > 0 else { return nil }
+                let c = isExit ? (e.exitCount > 0 ? e.exitCount : e.depositCount) : e.depositCount
+                return c >= 2 ? (d, e.amountDecimal, c) : nil
+            }
+        }
+        if pairs.isEmpty, let snapshot {
+            pairs = snapshot.buckets(forTokenSymbol: PoolAnonymitySnapshot.normalizeSymbol(tokenSymbol)).compactMap { b in
+                guard let d = b.parsedAmount, d > 0 else { return nil }
+                let c = isExit ? max(b.exitCount, b.depositCount) : b.depositCount
+                return c > 0 ? (d, b.bucketAmountDecimal, c) : nil
+            }
+        }
+        pairs.sort { $0.amount < $1.amount }
+        guard let entered else {
+            return Array(pairs.prefix(10)).map { CommonAmountOption(amountDecimal: $0.raw, count: $0.count, isEntered: false, withinBalance: balance == nil || $0.amount <= balance!) }
+        }
+        let tol = entered * Decimal(string: "0.005")!
+        let exactIdx = pairs.firstIndex { absDec($0.amount - entered) <= tol }
+        let below = pairs.filter { $0.amount < entered && absDec($0.amount - entered) > tol }.suffix(5)
+        let above = pairs.filter { $0.amount > entered && absDec($0.amount - entered) > tol }.prefix(5)
+        var out: [CommonAmountOption] = below.map { .init(amountDecimal: $0.raw, count: $0.count, isEntered: false, withinBalance: balance == nil || $0.amount <= balance!) }
+        let matched = exactIdx.map { pairs[$0] }
+        out.append(.init(amountDecimal: matched?.raw ?? enteredRaw, count: matched?.count ?? 0, isEntered: true, withinBalance: balance == nil || entered <= balance!))
+        out.append(contentsOf: above.map { .init(amountDecimal: $0.raw, count: $0.count, isEntered: false, withinBalance: balance == nil || $0.amount <= balance!) })
+        return out
+    }
+
+    private static func absDec(_ v: Decimal) -> Decimal { v < 0 ? -v : v }
 }
 
 public enum ShieldedDecimalParser {

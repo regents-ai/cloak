@@ -156,6 +156,26 @@ public struct PrivacyPoolsLiveState: ShieldedRPCModel, Equatable, Sendable {
     public let notes: [PrivacyPoolsNoteView]
     public let inFlightOps: [PrivacyPoolsRecoveryRowView]
     public let spendableByAsset, pendingByAsset: [String: String]
+    public let aspLeafCount: UInt64?
+    public let poolStats: PoolAnonymitySnapshot?
+
+    public init(
+        supportedOnChain: Bool, chainId: UInt64, chainName: String, workerAvailable: Bool, workerHint: String,
+        artifactsReady: Bool, cachedCircuits: [String], missingCircuits: [String], syncedBlock: UInt64,
+        lastVerifiedAspRoot: String, verifierCodehashVerified: Bool, relayerProcessorVerified: Bool, perTxTorIsolated: Bool,
+        routes: [PrivacyPoolsAssetRoute], notes: [PrivacyPoolsNoteView], inFlightOps: [PrivacyPoolsRecoveryRowView],
+        spendableByAsset: [String: String], pendingByAsset: [String: String],
+        aspLeafCount: UInt64? = nil, poolStats: PoolAnonymitySnapshot? = nil
+    ) {
+        self.supportedOnChain = supportedOnChain; self.chainId = chainId; self.chainName = chainName
+        self.workerAvailable = workerAvailable; self.workerHint = workerHint; self.artifactsReady = artifactsReady
+        self.cachedCircuits = cachedCircuits; self.missingCircuits = missingCircuits; self.syncedBlock = syncedBlock
+        self.lastVerifiedAspRoot = lastVerifiedAspRoot; self.verifierCodehashVerified = verifierCodehashVerified
+        self.relayerProcessorVerified = relayerProcessorVerified; self.perTxTorIsolated = perTxTorIsolated
+        self.routes = routes; self.notes = notes; self.inFlightOps = inFlightOps
+        self.spendableByAsset = spendableByAsset; self.pendingByAsset = pendingByAsset
+        self.aspLeafCount = aspLeafCount; self.poolStats = poolStats
+    }
 }
 
 public struct PrivacyPoolsPrepareRequest: ShieldedRPCModel, Equatable, Sendable {

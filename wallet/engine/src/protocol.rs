@@ -356,7 +356,14 @@ pub struct Sent {
 
 // MARK: - Phase 2 Read Models (`pool_stats`, `notes_and_utxos`, `activity_history`)
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolStatsRequest {
+    #[serde(default)]
+    pub protocol: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PoolBucketStat {
     pub token_symbol: String,
@@ -366,7 +373,60 @@ pub struct PoolBucketStat {
     pub window_days: i32,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolTreeStat {
+    pub tree_number: u32,
+    pub deposit_count: i64,
+    pub fill_percent: u8,
+    pub is_current: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolSizeRangeBucket {
+    pub min_decimal: String,
+    pub max_decimal: String,
+    pub deposit_count: i64,
+    pub exit_count: i64,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub by_tree: std::collections::BTreeMap<u32, i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolExactAmountStat {
+    pub amount_decimal: String,
+    pub deposit_count: i64,
+    pub deposit_count_30d: i64,
+    pub exit_count: i64,
+    pub exit_count_30d: i64,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub deposits_by_tree: std::collections::BTreeMap<u32, i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolTokenStats {
+    pub token_symbol: String,
+    pub pool_balance_decimal: String,
+    pub deposits_24h: i64,
+    pub deposits_30d: i64,
+    pub exits_24h: i64,
+    pub exits_30d: i64,
+    #[serde(default)]
+    pub total_deposits: i64,
+    #[serde(default)]
+    pub total_exits: i64,
+    #[serde(default)]
+    pub trees: Vec<PoolTreeStat>,
+    #[serde(default)]
+    pub size_ranges: Vec<PoolSizeRangeBucket>,
+    #[serde(default)]
+    pub exact_amounts: Vec<PoolExactAmountStat>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PoolStatsSnapshot {
     pub chain_id: u64,
@@ -375,6 +435,14 @@ pub struct PoolStatsSnapshot {
     pub buckets: Vec<PoolBucketStat>,
     pub is_distinct_depositor_estimate: bool,
     pub disclaimer: String,
+    #[serde(default)]
+    pub protocol: String,
+    #[serde(default)]
+    pub as_of_block: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asp_approved_leaf_count: Option<u64>,
+    #[serde(default)]
+    pub tokens: Vec<PoolTokenStats>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

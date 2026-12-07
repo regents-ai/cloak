@@ -501,4 +501,49 @@ struct ShieldedWalletPhase2Tests {
         #expect(NoteLockReason.formatCountdown(90_000) == "1d 1h")
         #expect(NoteLockReason.formatCountdown(172_800) == "2d")
     }
+
+    @Test("Pool advisor covers deposit crowds, TVL share, tree/ASP context, exit funding crowd, ±5% own-deposit correlation, and timestamp clamp")
+    func poolAdvisorDepositWithdrawAndPrivacyPoolsChecks() throws {
+        let ts = PoolTokenStats(
+            tokenSymbol: "ETH", poolBalanceDecimal: "22678", deposits24h: 88, deposits30d: 2397, exits24h: 238, exits30d: 5223, totalDeposits: 49895, totalExits: 5223,
+            trees: [.init(treeNumber: 3, depositCount: 8310, fillPercent: 100, isCurrent: false), .init(treeNumber: 4, depositCount: 6952, fillPercent: 96, isCurrent: true)],
+            sizeRanges: [
+                .init(minDecimal: "0.007812", maxDecimal: "0.015625", depositCount: 2800, exitCount: 900, byTree: ["4": 900]),
+                .init(minDecimal: "0.5", maxDecimal: "1", depositCount: 4576, exitCount: 1200, byTree: ["4": 4852]),
+            ],
+            exactAmounts: [
+                .init(amountDecimal: "0.009", depositCount: 52, depositCount30d: 12, exitCount: 15, exitCount30d: 8, depositsByTree: ["4": 20]),
+                .init(amountDecimal: "0.01", depositCount: 444, depositCount30d: 80, exitCount: 110, exitCount30d: 44, depositsByTree: ["4": 150]),
+                .init(amountDecimal: "0.015", depositCount: 65, depositCount30d: 14, exitCount: 20, exitCount30d: 6, depositsByTree: ["4": 25]),
+                .init(amountDecimal: "0.02", depositCount: 185, depositCount30d: 40, exitCount: 50, exitCount30d: 18, depositsByTree: ["4": 60]),
+            ]
+        )
+        let rgSnap = PoolAnonymitySnapshot(chainId: 1, asOfUnix: Self.nowUnix - 60, staleAfterSeconds: 1800, buckets: [], protocolName: "railgun", asOfBlock: 26_577_635, tokens: [ts])
+        let dep = ShieldedPoolAdvisor.evaluate(isPrivacyPoolsV2: false, isDeposit: true, usesRelayerOrBroadcaster: false, tokenSymbol: "ETH", amountDecimal: "0.012312", availableBalanceDecimal: "0.018", poolSnapshot: rgSnap, viaTor: true, nowUnix: Self.nowUnix)
+        #expect(dep.factors.first(where: { $0.id == "amount-crowd" })?.level == .bad)
+        #expect(dep.factors.first(where: { $0.id == "railgun-tree" })?.text.contains("tree #4") == true)
+        #expect(dep.factors.first(where: { $0.id == "tvl-share" })?.text.contains("less than 0.01%") == true)
+        let enteredIdx = try #require(dep.commonAmounts.indices.first { dep.commonAmounts[$0].isEntered })
+        #expect(dep.commonAmounts[enteredIdx].count == 0)
+        #expect(dep.commonAmounts[enteredIdx - 1].amountDecimal == "0.01")
+        #expect(dep.commonAmounts[enteredIdx + 1].amountDecimal == "0.015")
+        #expect(dep.commonAmounts.first(where: { $0.amountDecimal == "0.02" })?.withinBalance == false)
+
+        let bigDep = ShieldedPoolAdvisor.evaluate(isPrivacyPoolsV2: false, isDeposit: true, usesRelayerOrBroadcaster: false, tokenSymbol: "ETH", amountDecimal: "3000", poolSnapshot: rgSnap, viaTor: false, nowUnix: Self.nowUnix)
+        #expect(bigDep.factors.first(where: { $0.id == "tvl-share" })?.level == .caution)
+        #expect(bigDep.factors.first(where: { $0.id == "transport" })?.level == .caution)
+
+        let exit = ShieldedPoolAdvisor.evaluate(isPrivacyPoolsV2: false, isDeposit: false, usesRelayerOrBroadcaster: true, tokenSymbol: "ETH", amountDecimal: "0.01", poolSnapshot: rgSnap, ownDepositAmounts: [Decimal(string: "0.009651")!], viaTor: true, nowUnix: Self.nowUnix)
+        #expect(exit.factors.first(where: { $0.id == "sender" })?.level == .good)
+        #expect(exit.factors.first(where: { $0.id == "funding-crowd" })?.text.contains("5,087") == true)
+        #expect(exit.factors.first(where: { $0.id == "recent-exits" })?.text.contains("44 exits") == true)
+        #expect(exit.factors.first(where: { $0.id == "own-deposit-5pct" })?.text.contains("within 5%") == true)
+
+        let ppSnap = PoolAnonymitySnapshot(chainId: 8453, asOfUnix: Int64.max, staleAfterSeconds: 1800, buckets: [], protocolName: "privacy_pools_v2", aspApprovedLeafCount: 420, tokens: [ts])
+        #expect(ppSnap.asOfUnix == PoolAnonymitySnapshot.maxSafeUnixTimestamp)
+        let ppDep = ShieldedPoolAdvisor.evaluate(isPrivacyPoolsV2: true, isDeposit: true, usesRelayerOrBroadcaster: false, tokenSymbol: "ETH", amountDecimal: "0.01", poolSnapshot: ppSnap, viaTor: true, aspLeafCount: 420, nowUnix: Self.nowUnix)
+        #expect(ppDep.factors.first(where: { $0.id == "asp-set" })?.text.contains("420 approved deposits") == true)
+        let ppRq = ShieldedPoolAdvisor.evaluate(isPrivacyPoolsV2: true, isDeposit: false, usesRelayerOrBroadcaster: false, isRagequit: true, tokenSymbol: "ETH", amountDecimal: "0.01", poolSnapshot: ppSnap, viaTor: true, aspLeafCount: 420, nowUnix: Self.nowUnix)
+        #expect(ppRq.factors.first(where: { $0.id == "sender" })?.level == .bad)
+    }
 }

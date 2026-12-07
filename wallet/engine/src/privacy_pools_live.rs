@@ -36,7 +36,7 @@ use crate::{
         PrivacyPoolsVaultState, PrivacyPoolsVaultStore,
     },
     privacy_pools_tx::{BuildSignedTxRequest, build_and_sign_eip1559_tx},
-    protocol::{Code, Failure, Progress, Step},
+    protocol::{Code, Failure, PoolStatsSnapshot, Progress, Step},
     session::Report,
 };
 
@@ -94,6 +94,10 @@ pub struct PrivacyPoolsLiveState {
     pub in_flight_ops: Vec<PrivacyPoolsRecoveryRowView>,
     pub spendable_by_asset: BTreeMap<String, String>,
     pub pending_by_asset: BTreeMap<String, String>,
+    #[serde(default)]
+    pub asp_leaf_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_stats: Option<PoolStatsSnapshot>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -196,6 +200,7 @@ pub struct PrivacyPoolsLiveSession {
     last_activity: Option<Instant>,
     prepared: BTreeMap<String, PreparedLiveOp>,
     cached_asp_leaves: Vec<String>,
+    cached_pool_stats: Option<PoolStatsSnapshot>,
 }
 
 /// Discovers `(node_bin, worker_script)` in strict priority order:
@@ -280,6 +285,8 @@ pub fn unsupported_chain_state(chain_id: u64, chain_name: &str) -> PrivacyPoolsL
         in_flight_ops: Vec::new(),
         spendable_by_asset: BTreeMap::new(),
         pending_by_asset: BTreeMap::new(),
+        asp_leaf_count: 0,
+        pool_stats: None,
     }
 }
 
@@ -318,7 +325,24 @@ impl PrivacyPoolsLiveSession {
             last_activity: None,
             prepared: BTreeMap::new(),
             cached_asp_leaves: Vec::new(),
+            cached_pool_stats: None,
         }))
+    }
+
+    pub fn manifest(&self) -> &PrivacyPoolsChainManifest {
+        &self.manifest
+    }
+
+    pub fn asp_leaf_count(&self) -> u64 {
+        self.state.last_asp_leaf_count
+    }
+
+    pub fn notes_records(&self) -> &[PrivacyPoolsNoteRecord] {
+        &self.state.notes
+    }
+
+    pub fn set_cached_pool_stats(&mut self, stats: PoolStatsSnapshot) {
+        self.cached_pool_stats = Some(stats);
     }
 
     pub fn evict_worker(&mut self) {
@@ -373,14 +397,14 @@ impl PrivacyPoolsLiveSession {
                 ragequit_eligible: matches!(n.status, PrivacyPoolsNoteStatus::AspScreeningPending | PrivacyPoolsNoteStatus::AspApprovedSpendable)
                     && self.state.note_secrets.contains_key(&n.commitment),
                 deposit_tx_hash: n.deposit_tx_hash.clone(),
-                created_at_unix: n.created_at_unix,
+                created_at_unix: crate::phase2_views::clamp_unix_timestamp(n.created_at_unix),
             });
         }
         let in_flight_ops = self.state.recovery_rows.values()
             .filter(|r| r.status == "in_flight" || r.status == "deposit_asp_screening_pending")
             .map(|r| PrivacyPoolsRecoveryRowView {
                 op_id: r.op_id.clone(), kind: r.kind.clone(), status: r.status.clone(),
-                tx_hash: r.tx_hash.clone(), created_at_unix: r.created_at_unix,
+                tx_hash: r.tx_hash.clone(), created_at_unix: crate::phase2_views::clamp_unix_timestamp(r.created_at_unix),
             })
             .collect();
         PrivacyPoolsLiveState {
@@ -402,6 +426,8 @@ impl PrivacyPoolsLiveSession {
             in_flight_ops,
             spendable_by_asset: spendable_raw.into_iter().map(|(k, (v, d))| (k, format_units_decimal(v, d))).collect(),
             pending_by_asset: pending_raw.into_iter().map(|(k, (v, d))| (k, format_units_decimal(v, d))).collect(),
+            asp_leaf_count: self.state.last_asp_leaf_count,
+            pool_stats: self.cached_pool_stats.clone(),
         }
     }
 
@@ -472,6 +498,12 @@ impl PrivacyPoolsLiveSession {
         self.cached_asp_leaves = asp["leavesHex"].as_array()
             .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
             .unwrap_or_default();
+        let leaf_count = asp["leafCount"]
+            .as_u64()
+            .unwrap_or(self.cached_asp_leaves.len() as u64);
+        if leaf_count > 0 {
+            self.state.last_asp_leaf_count = leaf_count;
+        }
         let approved: BTreeSet<String> = asp["approvedLabels"].as_array()
             .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
             .unwrap_or_default();

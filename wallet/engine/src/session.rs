@@ -42,7 +42,8 @@ use crate::{
     protocol::{
         Action, ActivityEntry, BroadcastMode, BroadcastOptions, BroadcasterSpec,
         ChainlinkOracleReference, Code, EphemeralVaultStatus, EphemeralVaultsResponse, Failure,
-        Gas, Header, NewPhrase, Op, OpenRequest, Opened, OracleSanity, PoolStatsSnapshot, PrewarmRequest, PrivacyAuditReport, PrivateAIFundingExecuteRequest,
+        Gas, Header, NewPhrase, Op, OpenRequest, Opened, OracleSanity, PoolStatsRequest,
+        PoolStatsSnapshot, PrewarmRequest, PrivacyAuditReport, PrivateAIFundingExecuteRequest,
         PrivateAIFundingExecuteResponse, PrivateAIFundingQuote, PrivateAIFundingQuoteRequest,
         PrivateBalance, PrivateSwapExecuteRequest, PrivateSwapExecuteResponse, PrivateSwapQuote,
         PrivateSwapQuoteRequest, Progress, PublicBalance, Quote, QuoteRequest, Reply, SendRequest,
@@ -115,7 +116,10 @@ impl Session {
                 self.wallet()?.send(&req.quote, report).await.map(Reply::Sent)
             }
             Op::Faucet => self.wallet()?.faucet().await.map(Reply::Snapshot),
-            Op::PoolStats => self.wallet()?.pool_stats().await.map(Reply::PoolStats),
+            Op::PoolStats => {
+                let req: PoolStatsRequest = parse(line).unwrap_or_default();
+                self.wallet()?.pool_stats(req.protocol.as_deref()).await.map(Reply::PoolStats)
+            }
             Op::NotesAndUtxos => Ok(Reply::Notes(self.wallet()?.notes_and_utxos().await)),
             Op::ActivityHistory => Ok(Reply::Activity(self.wallet()?.activity_history())),
             Op::SupportedChains => Ok(Reply::SupportedChains(chains::supported_chains_response())),
@@ -1401,9 +1405,35 @@ impl Wallet {
 
     // MARK: - Phase 2 Read Models
 
-    async fn pool_stats(&mut self) -> Result<PoolStatsSnapshot, Failure> {
+    async fn pool_stats(&mut self, protocol: Option<&str>) -> Result<PoolStatsSnapshot, Failure> {
         let now = unix_now() as i64;
-        if !self.network.has_railgun_pool() {
+        let want_ppv2 = protocol.is_some_and(|p| p.eq_ignore_ascii_case("privacy_pools_v2"))
+            || !self.network.has_railgun_pool();
+        if want_ppv2 {
+            if let Some(pp) = self.pp_live.as_mut() {
+                let asp_leaves = (pp.asp_leaf_count() > 0).then(|| pp.asp_leaf_count());
+                let stats = if let Ok(head_block) = self.rpc.block_number().await {
+                    phase2_views::scan_privacy_pools_v2_stats(
+                        self.rpc.primary(),
+                        pp.manifest(),
+                        head_block,
+                        now,
+                        asp_leaves,
+                        pp.notes_records(),
+                    )
+                    .await
+                } else {
+                    phase2_views::build_ppv2_fallback_stats(
+                        self.network.chain_id(),
+                        0,
+                        now,
+                        asp_leaves,
+                        pp.notes_records(),
+                    )
+                };
+                pp.set_cached_pool_stats(stats.clone());
+                return Ok(stats);
+            }
             return Ok(phase2_views::build_pool_stats(self.network.chain_id(), now, &self.meta.activity_history));
         }
         if let Ok(head_block) = self.rpc.block_number().await {
@@ -3021,10 +3051,26 @@ impl Wallet {
 
     async fn privacy_pools_sync(&mut self) -> Result<crate::privacy_pools_live::PrivacyPoolsLiveState, Failure> {
         let signer = self.sender()?;
+        let rpc_primary = self.rpc.primary().clone();
         let pp = self.pp_live.as_mut().ok_or_else(|| {
             Failure::rejected("Switch to Base, Ethereum, or Sepolia for Privacy Pools v2.", "pp unsupported_chain")
         })?;
-        pp.sync(&signer).await
+        let mut live = pp.sync(&signer).await?;
+        if live.synced_block > 0 {
+            let asp_leaves = (pp.asp_leaf_count() > 0).then(|| pp.asp_leaf_count());
+            let stats = phase2_views::scan_privacy_pools_v2_stats(
+                &rpc_primary,
+                pp.manifest(),
+                live.synced_block,
+                unix_now() as i64,
+                asp_leaves,
+                pp.notes_records(),
+            )
+            .await;
+            pp.set_cached_pool_stats(stats.clone());
+            live.pool_stats = Some(stats);
+        }
+        Ok(live)
     }
 
     async fn privacy_pools_prepare(

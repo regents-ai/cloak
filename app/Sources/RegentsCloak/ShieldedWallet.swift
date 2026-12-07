@@ -114,6 +114,7 @@ final class ShieldedWallet {
     private(set) var syncCacheStatus: ShieldedSyncCacheStatus?
     private(set) var bn254Advisory: ShieldedBn254Advisory = .standard
     private(set) var privacyPoolsState: PrivacyPoolsLiveState?
+    private(set) var privacyPoolsPoolSnapshot: PoolAnonymitySnapshot?
     private(set) var ppBusy = false
     private(set) var ppProgress: ShieldedArtifactProgress?
     private(set) var custodyMetadata: HardwareCustodyMetadata?
@@ -235,7 +236,7 @@ final class ShieldedWallet {
     }
     private func resetSnapshots() {
         snapshot = nil; poolSnapshot = nil; notesSnapshot = nil; activitySnapshot = nil; ephemeralVaults = []; latestAudit = nil
-        stealthAddressInfo = nil; syncCacheStatus = nil; privacyPoolsState = nil; ppProgress = nil
+        stealthAddressInfo = nil; syncCacheStatus = nil; privacyPoolsState = nil; privacyPoolsPoolSnapshot = nil; ppProgress = nil
         custodyMetadata = ShieldedWalletVault.custodyMetadata(); savedAt = nil; artifactStatus = nil; problem = nil
     }
 
@@ -362,7 +363,16 @@ final class ShieldedWallet {
         if opened.canSend, let st = try? await engine().stealthAddress() { stealthAddressInfo = st }
     }
     func refreshPrivacyPoolsState() async {
-        if let pp = try? await engine().privacyPoolsState() { privacyPoolsState = pp }
+        if let pp = try? await engine().privacyPoolsState() {
+            privacyPoolsState = pp
+            if let stats = pp.poolStats { privacyPoolsPoolSnapshot = stats }
+        }
+    }
+    func loadPrivacyPoolsStats() async {
+        guard online else { return }
+        if let stats = try? await engine().poolStats(protocol: "privacy_pools_v2") {
+            privacyPoolsPoolSnapshot = stats
+        }
     }
     func prewarmPrivacyPools() async {
         guard online else { show(ShieldedWalletProblem.offline, at: .privacyPools); return }
@@ -377,8 +387,11 @@ final class ShieldedWallet {
         guard !ppBusy else { return }
         ppBusy = true; problem = nil
         defer { ppBusy = false }
-        do { privacyPoolsState = try await engine().privacyPoolsSync() }
-        catch { show(error, at: .privacyPools) }
+        do {
+            let pp = try await engine().privacyPoolsSync()
+            privacyPoolsState = pp
+            if let stats = pp.poolStats { privacyPoolsPoolSnapshot = stats }
+        } catch { show(error, at: .privacyPools) }
     }
     func preparePrivacyPools(_ req: PrivacyPoolsPrepareRequest) async throws -> PrivacyPoolsPreparedPlan {
         guard online else { throw ShieldedWalletProblem.offline }
