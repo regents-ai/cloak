@@ -156,6 +156,7 @@ interface GeneralViewProps {
   onAnnounce: (msg: string) => void;
   checkUpdates: boolean;
   onUpdatesChecked: () => void;
+  trustProofsRequestSeq?: number;
   shieldedDev?: ShieldedWalletDevStatusDto | null;
   onToggleShieldedDev?: (enabled: boolean) => Promise<void>;
 }
@@ -164,7 +165,7 @@ export function GeneralView({
   state, ragFolders, saveChatHistory, historyBusy, onStateUpdated, onChangeSaveChatHistory,
   onChangeLocalVoiceAutoSpeak, onSelectProfile, onSelectPreset, onOpenAppsFirewall, onOpenQuickBar,
   onPreviewTripwire, onOpenTour, onRestoreDefaults, onAnnounce, checkUpdates, onUpdatesChecked,
-  shieldedDev, onToggleShieldedDev,
+  trustProofsRequestSeq = 0, shieldedDev, onToggleShieldedDev,
 }: GeneralViewProps) {
   const [creditsOpen, setCreditsOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
@@ -172,6 +173,7 @@ export function GeneralView({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [trustProofsOpen, setTrustProofsOpen] = useState(false);
+  useEffect(() => { if (trustProofsRequestSeq > 0) setTrustProofsOpen(true); }, [trustProofsRequestSeq]);
   const [inspectAdvancedOpen, setInspectAdvancedOpen] = useState(false);
   const closeCredits = useCallback(() => setCreditsOpen(false), []);
   const closeRestore = useCallback(() => setRestoring(false), []);

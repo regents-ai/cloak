@@ -82,6 +82,8 @@ enum Commands {
     Service { #[command(subcommand)] action: ServiceAction },
     /// Toggle the Regents Cloak Quick Bar in a running desktop session (ideal for Wayland WM shortcuts).
     Quickbar { #[arg(long)] app_bin: Option<PathBuf>, #[arg(long)] json: bool },
+    /// Toggle the Regents Cloak 2-ring Radial Command Wheel in a running desktop session (ideal for Wayland WM shortcuts).
+    Wheel { #[arg(long)] app_bin: Option<PathBuf>, #[arg(long)] json: bool },
     /// Manage your local Portable AI Profile (5 categories, Review Queue, JSON/Markdown import & export).
     Profile { #[arg(long)] data_dir: Option<PathBuf>, #[command(subcommand)] action: ProfileAction },
     /// Capture, list, and triage owner-only Private Inbox notes and files.
@@ -311,7 +313,8 @@ fn main() -> ExitCode {
         Commands::Posture { config, json } => run_trust_status(config, json),
         Commands::VerifyRelease(a) => run_verify_release(a),
         Commands::Service { action } => run_cli(|| run_service(action)),
-        Commands::Quickbar { app_bin, json } => run_cli(|| run_quickbar(app_bin, json)),
+        Commands::Quickbar { app_bin, json } => run_cli(|| run_desktop_overlay(app_bin, json, "toggle-quickbar", "--quickbar", "Quick Bar", "cloak quickbar")),
+        Commands::Wheel { app_bin, json } => run_cli(|| run_desktop_overlay(app_bin, json, "toggle-wheel", "--wheel", "Command Wheel", "cloak wheel")),
         Commands::Profile { data_dir: d, action } => run_cli(|| run_profile(d, action)),
         Commands::Inbox { data_dir: d, action } => run_cli(|| run_inbox(d, action)),
         Commands::Permissions { data_dir: d, action } => run_cli(|| run_permissions(d, action)),
@@ -517,7 +520,7 @@ fn run_mcp_proxy(args: McpProxyArgs) -> CliRes {
         let mut flags: Vec<String> = [
             (args.read_only, "--read-only"), (args.no_block_secrets, "--no-block-secrets"),
             (args.no_scrub_responses, "--no-scrub-responses"), (args.mask_entities, "--mask-entities"),
-        ].into_iter().filter_map(|(on, f)| on.then(|| f.to_string())).collect();
+        ].into_iter().filter(|&(on, _)| on).map(|(_, f)| f.to_string()).collect();
         for (flag, list) in [("--allow-tools", parse_csv_list(&args.allow_tools)), ("--deny-tools", parse_csv_list(&args.deny_tools)), ("--private-term", args.private_terms.clone())] {
             for val in list { flags.extend([flag.to_string(), val]); }
         }
@@ -1046,7 +1049,16 @@ fn locate_desktop_binary(explicit: Option<&Path>) -> Option<PathBuf> {
     cands.into_iter().find(|p| p.is_file())
 }
 
-fn run_quickbar(app_bin: Option<PathBuf>, json_mode: bool) -> CliRes {
+fn run_desktop_overlay(
+    app_bin: Option<PathBuf>,
+    json_mode: bool,
+    socket_cmd: &str,
+    cli_flag: &str,
+    label: &str,
+    cli_hint: &str,
+) -> CliRes {
+    #[cfg(not(unix))]
+    let _ = (socket_cmd, label);
     let emit = |ok: bool, method: &str, endpoint: Option<String>, summary: String| {
         emit_json_or(json_mode, &json!({ "triggered": ok, "method": method, "endpoint": endpoint, "summary": summary }), |_| if ok { println!("{summary}"); } else { eprintln!("{summary}"); });
         if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
@@ -1057,18 +1069,18 @@ fn run_quickbar(app_bin: Option<PathBuf>, json_mode: bool) -> CliRes {
         let sock = storage::default_runtime_dir().join("quickbar.sock");
         if sock.exists() && let Ok(mut s) = UnixStream::connect(&sock) {
             let _ = (s.set_read_timeout(Some(Duration::from_secs(2))), s.set_write_timeout(Some(Duration::from_secs(2))));
-            if s.write_all(b"toggle-quickbar\n").is_ok() {
+            if s.write_all(format!("{socket_cmd}\n").as_bytes()).is_ok() {
                 let _ = (s.flush(), s.read(&mut [0u8; 32]));
-                return Ok(emit(true, "unixSocket", Some(sock.to_string_lossy().into_owned()), "Signaled running Regents Cloak desktop instance to toggle Quick Bar.".into()));
+                return Ok(emit(true, "unixSocket", Some(sock.to_string_lossy().into_owned()), format!("Signaled running Regents Cloak desktop instance to toggle {label}.")));
             }
         }
     }
     if let Some(bin) = locate_desktop_binary(app_bin.as_deref()) {
-        Command::new(&bin).arg("--quickbar").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
-            .map_err(|e| CliErr::fail(format!("cloak quickbar: failed invoking {}: {e}", bin.display())))?;
-        return Ok(emit(true, "singleInstanceArg", Some(bin.to_string_lossy().into_owned()), format!("Invoked {} --quickbar via single-instance IPC.", bin.display())));
+        Command::new(&bin).arg(cli_flag).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+            .map_err(|e| CliErr::fail(format!("{cli_hint}: failed invoking {}: {e}", bin.display())))?;
+        return Ok(emit(true, "singleInstanceArg", Some(bin.to_string_lossy().into_owned()), format!("Invoked {} {cli_flag} via single-instance IPC.", bin.display())));
     }
-    Ok(emit(false, "none", None, "No running Regents Cloak desktop instance or regents-cloak binary found. Start Regents Cloak and bind `cloak quickbar` to a compositor shortcut.".into()))
+    Ok(emit(false, "none", None, format!("No running Regents Cloak desktop instance or regents-cloak binary found. Start Regents Cloak and bind `{cli_hint}` to a compositor shortcut.")))
 }
 
 fn read_bounded_line<R: BufRead>(reader: &mut R, out: &mut Vec<u8>, max_bytes: usize) -> bool {
@@ -1258,7 +1270,7 @@ mod tests {
             &["cloak", "trust", "status", "--json"], &["cloak", "trust", "verify", "bundle.json", "--json"],
             &["cloak", "service", "install", "--port", "8742", "--no-enable", "--json"],
             &["cloak", "service", "status", "--json"], &["cloak", "service", "uninstall", "--no-disable", "--json"],
-            &["cloak", "quickbar", "--json"], &["cloak", "profile", "list", "--json"],
+            &["cloak", "quickbar", "--json"], &["cloak", "wheel", "--json"], &["cloak", "profile", "list", "--json"],
             &["cloak", "profile", "add", "--category", "how_i_work", "Prefer concise Rust", "--json"],
             &["cloak", "inbox", "list", "--json"],
             &["cloak", "inbox", "capture", "--title", "Lease", "60-day notice window", "--json"],

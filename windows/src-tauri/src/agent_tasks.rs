@@ -252,7 +252,7 @@ fn follow(
     let tasks = &runtime.agent_tasks;
     let pass = lock(&tasks.door)
         .as_ref()
-        .map(|open| open.door.pass(request.chat_id, request.route.into()));
+        .map(|open| open.door.pass(request.chat_id, request.route));
     let Some(pass) = pass else {
         return TaskEnd::Unreachable;
     };

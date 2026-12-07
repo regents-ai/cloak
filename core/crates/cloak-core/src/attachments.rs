@@ -223,7 +223,7 @@ pub fn inspect_image_attachment(ext: &str, bytes: &[u8]) -> Result<InspectedImag
     } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         ("image/webp", parse_webp_dimensions(bytes))
     } else if bytes.len() >= 26 && &bytes[0..2] == b"BM" {
-        ("image/bmp", Some((le32(bytes, 18).cast_signed().unsigned_abs(), le32(bytes, 22).cast_signed().unsigned_abs())))
+        ("image/bmp", Some(((le32(bytes, 18) as i32).unsigned_abs(), (le32(bytes, 22) as i32).unsigned_abs())))
     } else {
         ("", None)
     };

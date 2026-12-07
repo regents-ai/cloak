@@ -199,7 +199,7 @@ impl Parity070State {
             }
             DoorRoute::Zkapi => ("zkAPI one-time key deposit".to_string(), Some("Anonymous single-use key".to_string()), false),
         };
-        estimate_cloud_cost(route.into(), model, messages, in_p, out_p, funding_source, capacity_note, is_warning)
+        estimate_cloud_cost(route, model, messages, in_p, out_p, funding_source, capacity_note, is_warning)
     }
 
     fn lock_inbox(&self) -> Result<MutexGuard<'_, PrivateInboxStore>, AppError> { lock_state(&self.private_inbox) }

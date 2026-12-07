@@ -485,7 +485,7 @@ fn exchange_venice<S: Read + Write>(
                 return Err(VeniceStop::new(VeniceStopKind::Unreachable, !tor_down, "the request ended before Venice answered"));
             }
             (SENDER_FRAME_ANSWER, true) => {
-                if !serde_json::from_slice::<Value>(&payload).ok().is_some_and(|v| v.get("ok").is_some()) {
+                if serde_json::from_slice::<Value>(&payload).ok().is_none_or(|v| v.get("ok").is_none()) {
                     return Err(lost("the answer broke off"));
                 }
                 hand_on(VeniceArrival::End);
@@ -1044,6 +1044,7 @@ impl SenderSidecarClient {
         })).await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn stream_proxy_op(
         &self, op: &'static str, label: &'static str, identity: &str,
         method: &'static str, url: &str, headers: Value, body: Option<&[u8]>,
@@ -1552,8 +1553,8 @@ mod tests {
         };
         let turn = (SENDER_FRAME_TURN, Vec::new());
         let tor_stop = (SENDER_FRAME_ANSWER, br#"{"stop":{"code":"tor_down","detail":"d"}}"#.to_vec());
-        assert_eq!(carry(vec![turn.clone(), tor_stop]).await.unwrap_err().sent, false);
-        assert_eq!(carry(vec![turn]).await.unwrap_err().sent, true);
+        assert!(!carry(vec![turn.clone(), tor_stop]).await.unwrap_err().sent);
+        assert!(carry(vec![turn]).await.unwrap_err().sent);
     }
 
     #[test]

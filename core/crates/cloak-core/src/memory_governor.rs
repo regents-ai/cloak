@@ -360,6 +360,112 @@ impl MemoryGovernor {
     }
 }
 
+fn pressure_rank(level: MemoryPressureLevel) -> u8 {
+    match level {
+        MemoryPressureLevel::Normal => 0,
+        MemoryPressureLevel::Warning => 1,
+        MemoryPressureLevel::Critical => 2,
+    }
+}
+
+pub fn max_memory_pressure(a: MemoryPressureLevel, b: MemoryPressureLevel) -> MemoryPressureLevel {
+    if pressure_rank(a) >= pressure_rank(b) { a } else { b }
+}
+
+/// Classifies Linux `/proc/pressure/memory` (PSI) lines (`some avg10=...`, `full avg10=...`).
+pub fn classify_linux_psi(contents: &str) -> MemoryPressureLevel {
+    let parse_avg10 = |prefix: &str| -> f64 {
+        contents
+            .lines()
+            .find(|l| l.starts_with(prefix))
+            .and_then(|l| l.split_whitespace().find_map(|tok| tok.strip_prefix("avg10=")))
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(0.0)
+    };
+    let some = parse_avg10("some ");
+    let full = parse_avg10("full ");
+    if full >= 5.0 || some >= 30.0 {
+        MemoryPressureLevel::Critical
+    } else if some >= 10.0 {
+        MemoryPressureLevel::Warning
+    } else {
+        MemoryPressureLevel::Normal
+    }
+}
+
+/// Classifies cgroup v2 `memory.events` counter deltas (`oom`/`oom_kill` -> Critical, `high`/`low` -> Warning).
+pub fn classify_linux_cgroup_events(prev: &str, curr: &str) -> MemoryPressureLevel {
+    fn parse(raw: &str) -> BTreeMap<&str, u64> {
+        raw.lines()
+            .filter_map(|l| {
+                let mut it = l.split_whitespace();
+                Some((it.next()?, it.next()?.parse::<u64>().ok()?))
+            })
+            .collect()
+    }
+    let (a, b) = (parse(prev), parse(curr));
+    let delta = |k: &str| b.get(k).copied().unwrap_or(0).saturating_sub(a.get(k).copied().unwrap_or(0));
+    if delta("oom") > 0 || delta("oom_kill") > 0 {
+        MemoryPressureLevel::Critical
+    } else if delta("high") > 0 || delta("low") > 0 {
+        MemoryPressureLevel::Warning
+    } else {
+        MemoryPressureLevel::Normal
+    }
+}
+
+/// Classifies Linux `/proc/meminfo` free-headroom ratio (`MemAvailable / MemTotal`).
+pub fn classify_linux_meminfo(contents: &str) -> MemoryPressureLevel {
+    let kb = |key: &str| -> Option<u64> {
+        contents
+            .lines()
+            .find(|l| l.starts_with(key))
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|v| v.parse::<u64>().ok())
+    };
+    let (Some(total), Some(avail)) = (kb("MemTotal:"), kb("MemAvailable:")) else {
+        return MemoryPressureLevel::Normal;
+    };
+    if total == 0 {
+        return MemoryPressureLevel::Normal;
+    }
+    let pct = (avail as f64 / total as f64) * 100.0;
+    if pct < 6.0 {
+        MemoryPressureLevel::Critical
+    } else if pct < 12.0 {
+        MemoryPressureLevel::Warning
+    } else {
+        MemoryPressureLevel::Normal
+    }
+}
+
+/// Samples live Linux OS memory pressure from PSI (`/proc/pressure/memory`),
+/// cgroup v2 (`memory.events`), and `/proc/meminfo`. Returns `Normal` on non-Linux hosts.
+pub fn probe_linux_memory_pressure(prev_cgroup_events: &mut Option<String>) -> MemoryPressureLevel {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = prev_cgroup_events;
+        MemoryPressureLevel::Normal
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut level = MemoryPressureLevel::Normal;
+        if let Ok(psi) = std::fs::read_to_string("/proc/pressure/memory") {
+            level = max_memory_pressure(level, classify_linux_psi(&psi));
+        }
+        if let Ok(cg) = std::fs::read_to_string("/sys/fs/cgroup/memory.events") {
+            if let Some(prev) = prev_cgroup_events.as_deref() {
+                level = max_memory_pressure(level, classify_linux_cgroup_events(prev, &cg));
+            }
+            *prev_cgroup_events = Some(cg);
+        }
+        if let Ok(mi) = std::fs::read_to_string("/proc/meminfo") {
+            level = max_memory_pressure(level, classify_linux_meminfo(&mi));
+        }
+        level
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,5 +530,41 @@ mod tests {
         let (h_warn, _) = gov.handle_memory_pressure(MemoryPressureLevel::Warning);
         assert_eq!(h_warn, Some(HeavyModelKind::LocalChat));
         assert_eq!(gov.snapshot().pressure_evictions, 1);
+    }
+
+    #[test]
+    fn classifies_linux_psi_cgroup_events_and_meminfo_pressure() {
+        assert_eq!(
+            classify_linux_psi("some avg10=2.50 avg60=1.00 avg300=0.00 total=10\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"),
+            MemoryPressureLevel::Normal
+        );
+        assert_eq!(
+            classify_linux_psi("some avg10=14.20 avg60=3.00 avg300=0.00 total=100\nfull avg10=1.00 avg60=0.00 avg300=0.00 total=5\n"),
+            MemoryPressureLevel::Warning
+        );
+        assert_eq!(
+            classify_linux_psi("some avg10=18.00 avg60=5.00 avg300=0.00 total=100\nfull avg10=6.10 avg60=2.00 avg300=0.00 total=20\n"),
+            MemoryPressureLevel::Critical
+        );
+
+        let cg_base = "low 0\nhigh 1\nmax 0\noom 0\noom_kill 0\n";
+        let cg_high = "low 0\nhigh 3\nmax 0\noom 0\noom_kill 0\n";
+        let cg_oom = "low 0\nhigh 3\nmax 0\noom 1\noom_kill 1\n";
+        assert_eq!(classify_linux_cgroup_events(cg_base, cg_base), MemoryPressureLevel::Normal);
+        assert_eq!(classify_linux_cgroup_events(cg_base, cg_high), MemoryPressureLevel::Warning);
+        assert_eq!(classify_linux_cgroup_events(cg_high, cg_oom), MemoryPressureLevel::Critical);
+
+        assert_eq!(
+            classify_linux_meminfo("MemTotal:       16000000 kB\nMemAvailable:    4000000 kB\n"),
+            MemoryPressureLevel::Normal
+        );
+        assert_eq!(
+            classify_linux_meminfo("MemTotal:       16000000 kB\nMemAvailable:    1600000 kB\n"),
+            MemoryPressureLevel::Warning
+        );
+        assert_eq!(
+            classify_linux_meminfo("MemTotal:       16000000 kB\nMemAvailable:     800000 kB\n"),
+            MemoryPressureLevel::Critical
+        );
     }
 }

@@ -81,7 +81,7 @@ impl SupertonicVoiceManager {
     }
 
     pub fn unload_if_idle(&self, max_idle: Duration) -> bool {
-        if !self.last_used.lock().ok().and_then(|g| *g).is_some_and(|t| t.elapsed() >= max_idle) { return false; }
+        if self.last_used.lock().ok().and_then(|g| *g).is_none_or(|t| t.elapsed() < max_idle) { return false; }
         if let Ok(mut eng) = self.engine.lock() && eng.is_some() {
             *eng = None;
             if let Ok(mut used) = self.last_used.lock() { *used = None; }

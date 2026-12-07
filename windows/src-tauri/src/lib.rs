@@ -236,6 +236,11 @@ const EVENT_CHAT_NEW: &str = "cloak://chat-new";
 const EVENT_OPEN_SCREEN: &str = "cloak://open-screen";
 const EVENT_TOR_CHANGED: &str = "cloak://tor-changed";
 const EVENT_QUICKBAR_HIDDEN: &str = "cloak://quickbar-hidden";
+const EVENT_COMMAND_WHEEL_OPENED: &str = "cloak://commandwheel-opened";
+const EVENT_COMMAND_WHEEL_RELEASED: &str = "cloak://commandwheel-released";
+const EVENT_COMMAND_WHEEL_HIDDEN: &str = "cloak://commandwheel-hidden";
+const COMMAND_WHEEL_SHORTCUT: &str = "Alt+Shift+Space";
+const COMMAND_WHEEL_FOCUS_GUARD: Duration = Duration::from_millis(220);
 const MAX_UI_ACTIVITY_ENTRIES: usize = 100;
 const MAX_RAG_CONTEXT_CHARS: usize = 4_000;
 const MAX_CHAT_HISTORY_CHARS: usize = 24_000;
@@ -359,6 +364,7 @@ pub struct CloakRuntime {
     expiry_nudge: tokio::sync::Notify, parity: Arc<parity_070::Parity070State>,
     pub(crate) neural_pii: Arc<cloak_core::NeuralPiiManager>,
     pub(crate) supertonic_voice: Arc<supertonic::SupertonicVoiceManager>,
+    pub(crate) memory_governor: Arc<cloak_core::MemoryGovernor>,
     expiry_schedule: expiry_care::ExpiryScheduleTracker,
     pub(crate) regents_account: regents_account::RegentsAccountRuntime,
     pub(crate) phone_companion: Arc<phone_companion::PhoneCompanionRuntime>,
@@ -490,6 +496,7 @@ impl CloakRuntime {
             model_stop: Mutex::new(None), quick_bar_refusal: Mutex::new(None),
             update_found: Mutex::new(None), trust_state: trust_proofs::TrustState::default(),
             expiry_nudge: tokio::sync::Notify::new(), parity, neural_pii, supertonic_voice,
+            memory_governor: Arc::new(cloak_core::MemoryGovernor::default()),
             expiry_schedule: expiry_care::ExpiryScheduleTracker::default(), regents_account,
             phone_companion, tempo_gate, surplus_gate, venice_top_up_gate,
         }
@@ -2797,7 +2804,7 @@ async fn download_unfiltered_adapter(model_id: String, app: AppHandle, runtime: 
     let adapter = spec.unfiltered_lora.ok_or_else(|| AppError::InvalidInput(format!("{} has no Unfiltered adapter.", spec.display_name)))?;
     let models_dir = default_models_dir(&runtime.data_dir);
     let on_disk = || inspect_adapter_on_disk(&models_dir, adapter.clone()).downloaded_bytes;
-    run_download(&app, &runtime, &adapter.id, "Unfiltered adapter", &[adapter.file.clone()], on_disk).await?;
+    run_download(&app, &runtime, &adapter.id, "Unfiltered adapter", std::slice::from_ref(&adapter.file), on_disk).await?;
     Ok(UnfilteredAdapterDto::from(&inspect_adapter_on_disk(&models_dir, adapter)))
 }
 
@@ -2930,10 +2937,14 @@ async fn start_managed_llama(model_id: String, app: AppHandle, runtime: State<'_
     cfg.ctx_size = spec.context_tokens.clamp(4_096, max_ctx);
     cfg.sleep_idle = runtime.door_state.config().free_memory.after();
     runtime.rewording.stop();
+    let est_bytes = (spec.memory_gib.max(1.0) * 1_073_741_824.0) as u64;
+    runtime.memory_governor.acquire_heavy(cloak_core::HeavyModelKind::LocalChat, &spec.id, est_bytes, Instant::now());
     let status = runtime.managed_llama.start(cfg).await.map_err(|e| {
+        runtime.memory_governor.clear_heavy(Some(cloak_core::HeavyModelKind::LocalChat));
         session_log::note("model", format!("could not start {}: {e:?}", spec.display_name));
         AppError::Model(e.to_string())
     })?;
+    runtime.memory_governor.release_heavy(cloak_core::HeavyModelKind::LocalChat, Instant::now());
     session_log::note("model", format!("started {}", spec.display_name));
     let snap = runtime.set_local_server_internal(None, Some(spec.display_name.clone()))?;
     sync_tray_and_emit(&app, &snap);
@@ -2945,6 +2956,7 @@ async fn stop_managed_llama(runtime: State<'_, Arc<CloakRuntime>>) -> Result<Man
     runtime.workspace_runs.invalidate();
     let rt = Arc::clone(&runtime);
     let status = tokio::task::spawn_blocking(move || rt.managed_llama.stop()).await?;
+    runtime.memory_governor.clear_heavy(Some(cloak_core::HeavyModelKind::LocalChat));
     session_log::note("model", "stopped");
     runtime.point_local_upstream()?;
     Ok(runtime.managed_llama_status_dto(status))
@@ -3006,6 +3018,8 @@ fn present_tripwire_hud(app: &AppHandle, runtime: &CloakRuntime, prompt: Tripwir
 }
 
 tauri_async_cmd!(toggle_quick_bar(app: AppHandle) -> Result<(), AppError> => toggle_quickbar_window(&app));
+tauri_async_cmd!(toggle_command_wheel(app: AppHandle) -> Result<(), AppError> => toggle_command_wheel_window(&app, false));
+tauri_rt_cmd!(get_memory_governor_snapshot() -> cloak_core::MemoryGovernorSnapshot, |rt| Ok(rt.memory_governor.snapshot()));
 
 tauri_async_cmd!(open_chat_with_draft(app: AppHandle, text: String) -> Result<(), AppError> => {
     let created = show_main_window(&app);
@@ -3021,7 +3035,7 @@ tauri_async_cmd!(open_chat_with_draft(app: AppHandle, text: String) -> Result<()
 });
 
 tauri_async_cmd!(open_main_window(app: AppHandle, screen: String) -> Result<(), AppError> => match screen.as_str() {
-    "chat" | "apps" | "cloud" | "general" | "tour" | "updates" => { open_screen(&app, &screen); Ok(()) }
+    "chat" | "apps" | "activity" | "library" | "voice" | "cloud" | "general" | "trust-proofs" | "tour" | "updates" => { open_screen(&app, &screen); Ok(()) }
     other => Err(AppError::InvalidInput(format!("No screen named {other}."))),
 });
 
@@ -3160,7 +3174,11 @@ fn spawn_quickbar_unix_listener(app: AppHandle) {
             let mut reader = BufReader::new(stream);
             let mut line = String::new();
             if reader.read_line(&mut line).is_ok() {
-                if matches!(line.trim(), "toggle-quickbar" | "") { let _ = toggle_quickbar_window(&app); }
+                match line.trim() {
+                    "toggle-wheel" => { let _ = toggle_command_wheel_window(&app, false); }
+                    "toggle-quickbar" | "" => { let _ = toggle_quickbar_window(&app); }
+                    _ => {}
+                }
                 let mut stream = reader.into_inner();
                 let _ = stream.write_all(b"ok\n");
                 let _ = stream.flush();
@@ -3217,6 +3235,146 @@ fn ensure_quickbar_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> { en
 fn ensure_traypanel_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> { ensure_utility_window(app, "traypanel", "Cloak", 360.0, 560.0, false, false) }
 fn ensure_tripwire_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> { ensure_utility_window(app, "tripwire", "Cloak Secret Tripwire", 440.0, 170.0, false, true) }
 pub(crate) fn ensure_permission_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> { ensure_utility_window(app, "permission", "Cloak Permission Request", 440.0, 290.0, false, true) }
+
+fn ensure_commandwheel_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> {
+    cancel_window_hibernation(app, "commandwheel");
+    if let Some(win) = app.get_webview_window("commandwheel") { return Some((win, false)); }
+    #[allow(unused_mut)]
+    let mut b = WebviewWindowBuilder::new(app, "commandwheel", WebviewUrl::App("index.html?window=commandwheel".into()))
+        .title("Cloak Command Wheel").inner_size(464.0, 464.0).resizable(false).decorations(false)
+        .shadow(false).always_on_top(true).visible(false).skip_taskbar(true).center();
+    #[cfg(not(target_os = "macos"))]
+    { b = b.transparent(true); }
+    Some((b.build().ok()?, true))
+}
+
+#[derive(Default)]
+struct CommandWheelOpenedAt(Mutex<Option<Instant>>);
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CommandWheelOpenedPayload { hold_mode: bool }
+
+fn command_wheel_shortcut() -> Option<Shortcut> { COMMAND_WHEEL_SHORTCUT.parse::<Shortcut>().ok() }
+
+#[allow(clippy::too_many_arguments)]
+fn clamped_wheel_origin(cursor_x: f64, cursor_y: f64, width: i32, height: i32, work_x: i32, work_y: i32, work_w: i32, work_h: i32, margin: i32) -> (i32, i32) {
+    let (left, top) = (work_x + margin, work_y + margin);
+    let (right, bottom) = ((work_x + work_w - width - margin).max(left), (work_y + work_h - height - margin).max(top));
+    ((cursor_x.round() as i32 - width / 2).clamp(left, right), (cursor_y.round() as i32 - height / 2).clamp(top, bottom))
+}
+
+fn toggle_command_wheel_window(app: &AppHandle, hold_mode: bool) -> Result<(), AppError> {
+    if let Some(win) = app.get_webview_window("commandwheel") && win.is_visible().unwrap_or(false) {
+        win.hide()?;
+        let _ = app.emit_to("commandwheel", EVENT_COMMAND_WHEEL_HIDDEN, ());
+        schedule_window_hibernation(app, "commandwheel");
+        return Ok(());
+    }
+    let (win, created) = ensure_commandwheel_window(app).ok_or(AppError::Window)?;
+    let positioned = if let (Ok(cursor), Ok(size), Ok(scale)) = (app.cursor_position(), win.outer_size(), win.scale_factor())
+        && let Ok(Some(monitor)) = win.monitor_from_point(cursor.x, cursor.y)
+    {
+        let phys = size.to_logical::<f64>(scale).to_physical::<i32>(monitor.scale_factor());
+        let (work, margin) = (monitor.work_area(), (12.0 * monitor.scale_factor()).round() as i32);
+        let (x, y) = clamped_wheel_origin(cursor.x, cursor.y, phys.width, phys.height, work.position.x, work.position.y, work.size.width as i32, work.size.height as i32, margin);
+        win.set_position(PhysicalPosition::new(x, y)).is_ok()
+    } else { false };
+    if !positioned { let _ = win.center(); }
+    if let Ok(mut opened) = app.state::<CommandWheelOpenedAt>().0.lock() { *opened = Some(Instant::now()); }
+    win.show()?;
+    let _ = win.set_focus();
+    let payload = CommandWheelOpenedPayload { hold_mode };
+    let _ = app.emit_to("commandwheel", EVENT_COMMAND_WHEEL_OPENED, payload.clone());
+    if created {
+        let a = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let _ = a.emit_to("commandwheel", EVENT_COMMAND_WHEEL_OPENED, payload);
+        });
+    }
+    Ok(())
+}
+
+/// Applies an OS memory-pressure signal to the local runtime: evicts idle auxiliary/heavy
+/// models via `MemoryGovernor`, reclaims idle Sealed VM RAM, and destroys hidden WebViews.
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
+fn apply_memory_pressure(app: Option<&AppHandle>, rt: &CloakRuntime, level: cloak_core::MemoryPressureLevel) {
+    if level == cloak_core::MemoryPressureLevel::Normal { return; }
+    let (evicted_heavy, _evicted_aux) = rt.memory_governor.handle_memory_pressure(level);
+    rt.rewording.stop();
+    let _ = rt.supertonic_voice.unload_if_idle(Duration::ZERO);
+    let _ = rt.neural_pii.unload_if_idle(Duration::ZERO);
+    if level == cloak_core::MemoryPressureLevel::Critical || evicted_heavy == Some(cloak_core::HeavyModelKind::LocalChat) {
+        let _ = rt.managed_llama.stop();
+    }
+    let _ = rt.hyperv_supervisor.reclaim_idle_memory();
+    #[cfg(target_os = "linux")]
+    {
+        let fc_sock = storage::default_runtime_dir().join("firecracker.sock");
+        if fc_sock.exists() {
+            let _ = cloak_core::send_firecracker_balloon_patch(&fc_sock, cloak_core::FIRECRACKER_IDLE_RECLAIM_MIB);
+        }
+    }
+    if let Some(app) = app {
+        for label in ["quickbar", "traypanel", "commandwheel", "tripwire", "permission"] {
+            if let Some(win) = app.get_webview_window(label) && !win.is_visible().unwrap_or(false) {
+                let _ = win.destroy();
+            }
+        }
+    }
+    session_log::note("memory", format!("reclaimed idle runtimes on {level:?} OS memory pressure"));
+}
+
+fn spawn_os_memory_pressure_monitor(app: AppHandle, rt: Arc<CloakRuntime>) {
+    #[cfg(target_os = "windows")]
+    {
+        std::thread::Builder::new().name("cloak-win-mem-pressure".into()).spawn(move || {
+            use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+            use windows_sys::Win32::System::Memory::{CreateMemoryResourceNotification, LowMemoryResourceNotification, QueryMemoryResourceNotification};
+            use windows_sys::Win32::System::Threading::WaitForSingleObject;
+            // SAFETY: Standard Win32 low-memory kernel notification object closed before exit.
+            let handle = unsafe { CreateMemoryResourceNotification(LowMemoryResourceNotification) };
+            if handle.is_null() { return; }
+            let mut last_reclaim: Option<Instant> = None;
+            loop {
+                let signaled = unsafe { WaitForSingleObject(handle, 5_000) == WAIT_OBJECT_0 };
+                let mut low: i32 = 0;
+                let still_low = signaled || unsafe { QueryMemoryResourceNotification(handle, &mut low) != 0 && low != 0 };
+                if still_low && last_reclaim.is_none_or(|t| t.elapsed() >= Duration::from_secs(15)) {
+                    apply_memory_pressure(Some(&app), &rt, cloak_core::MemoryPressureLevel::Critical);
+                    last_reclaim = Some(Instant::now());
+                }
+                if signaled { std::thread::sleep(Duration::from_secs(5)); }
+            }
+            #[allow(unreachable_code)]
+            unsafe { CloseHandle(handle); }
+        }).ok();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        tauri::async_runtime::spawn(async move {
+            let mut prev_cgroup: Option<String> = None;
+            let mut last_reclaim: Option<Instant> = None;
+            let mut tick = tokio::time::interval(Duration::from_secs(5));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                let level = cloak_core::probe_linux_memory_pressure(&mut prev_cgroup);
+                if level != cloak_core::MemoryPressureLevel::Normal
+                    && last_reclaim.is_none_or(|t| t.elapsed() >= Duration::from_secs(15))
+                {
+                    apply_memory_pressure(Some(&app), &rt, level);
+                    last_reclaim = Some(Instant::now());
+                }
+            }
+        });
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        let _ = (app, rt);
+    }
+}
 
 fn show_main_window(app: &AppHandle) -> bool {
     if let Some((win, created)) = ensure_main_window(app) {
@@ -3394,8 +3552,12 @@ fn tray_menu<M: Manager<tauri::Wry>>(manager: &M, c: &TrayContents) -> tauri::Re
     let qb = match &c.quick_bar_shortcut { Some(k) => format!("Quick Bar ({k})"), None => "Quick Bar".to_string() };
     #[cfg(target_os = "linux")]
     menu.append(&item("panel", "Show Cloak Panel")?)?;
-    menu.append_items(&[&item("chat", "Open Chat")?, &item("quickbar", &qb)?, &item("apps", "Connected Apps")?, &item("toggle_pause", pause)?])?;
-    if c.allows_cloud { menu.append(&item("funds", "Funds")?)?; }
+    menu.append_items(&[
+        &item("commandwheel", &format!("Command Wheel ({COMMAND_WHEEL_SHORTCUT})"))?,
+        &item("chat", "Open Chat")?, &item("quickbar", &qb)?, &item("library", "Library")?,
+        &item("apps", "Connected Apps")?, &item("toggle_pause", pause)?,
+    ])?;
+    if c.allows_cloud { menu.append(&item("funds", "Cloud & Funds")?)?; }
     menu.append(&item("settings", "Models & Settings…")?)?;
     if c.allows_cloud {
         let tor = if c.tor_on { item("stop_tor", "Stop Tor")? } else { item("start_tor", "Start Tor")? };
@@ -3438,7 +3600,8 @@ fn setup_tray(app: &tauri::App, runtime: &CloakRuntime, initial: &AppStateSnapsh
         .on_menu_event(|app, event| match event.id.as_ref() {
             #[cfg(target_os = "linux")]
             "panel" => toggle_tray_panel_centered(app),
-            "chat" => open_screen(app, "chat"), "apps" => open_screen(app, "apps"),
+            "commandwheel" => { let _ = toggle_command_wheel_window(app, false); }
+            "chat" => open_screen(app, "chat"), "library" => open_screen(app, "library"), "apps" => open_screen(app, "apps"),
             "funds" => open_screen(app, "cloud"), "settings" => open_screen(app, "general"),
             "tour" => open_screen(app, "tour"), "updates" => open_screen(app, "updates"),
             id @ ("start_tor" | "stop_tor") => {
@@ -3487,31 +3650,53 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
-            if args.iter().any(|a| a == "--quickbar") { let _ = toggle_quickbar_window(app); } else { show_main_window(app); }
+            if args.iter().any(|a| a == "--wheel") { let _ = toggle_command_wheel_window(app, false); }
+            else if args.iter().any(|a| a == "--quickbar") { let _ = toggle_quickbar_window(app); }
+            else { show_main_window(app); }
         }))
         .manage(runtime.clone()).manage(clipboard_guard.clone()).manage(shielded_wallet.clone())
         .manage(websites::ActiveImport::default()).manage(offline_data::OfflineData::default())
-        .manage(TrayPanelHidden::default()).manage(WindowHibernator::default())
+        .manage(TrayPanelHidden::default()).manage(WindowHibernator::default()).manage(CommandWheelOpenedAt::default())
         .plugin(tauri_plugin_clipboard_manager::init()).plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(|app, _, event| {
-            if event.state() == ShortcutState::Pressed { let _ = toggle_quickbar_window(app); }
+        .plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(|app, shortcut, event| {
+            if command_wheel_shortcut().is_some_and(|w| w == *shortcut) {
+                match event.state() {
+                    ShortcutState::Pressed => { let _ = toggle_command_wheel_window(app, true); }
+                    ShortcutState::Released => {
+                        if app.get_webview_window("commandwheel").is_some_and(|w| w.is_visible().unwrap_or(false)) {
+                            let _ = app.emit_to("commandwheel", EVENT_COMMAND_WHEEL_RELEASED, ());
+                        }
+                    }
+                }
+            } else if event.state() == ShortcutState::Pressed {
+                let _ = toggle_quickbar_window(app);
+            }
         }).build())
         .on_window_event(|window, event| match event {
-            WindowEvent::CloseRequested { api, .. } if matches!(window.label(), "main" | "quickbar" | "tripwire" | "traypanel" | "permission") => {
+            WindowEvent::CloseRequested { api, .. } if matches!(window.label(), "main" | "quickbar" | "tripwire" | "traypanel" | "permission" | "commandwheel") => {
                 if window.label() == "main" && let Some(w) = window.app_handle().try_state::<Arc<shielded_wallet::ShieldedWalletManager>>() {
                     w.stop_session_blocking();
                 }
                 api.prevent_close();
                 let _ = window.hide();
-                let label: &'static str = match window.label() { "main" => "main", "quickbar" => "quickbar", "tripwire" => "tripwire", "traypanel" => "traypanel", _ => "permission" };
+                let label: &'static str = match window.label() { "main" => "main", "quickbar" => "quickbar", "tripwire" => "tripwire", "traypanel" => "traypanel", "commandwheel" => "commandwheel", _ => "permission" };
                 if label == "quickbar" { let _ = window.app_handle().emit_to("quickbar", EVENT_QUICKBAR_HIDDEN, ()); }
+                else if label == "commandwheel" { let _ = window.app_handle().emit_to("commandwheel", EVENT_COMMAND_WHEEL_HIDDEN, ()); }
                 schedule_window_hibernation(window.app_handle(), label);
             }
             WindowEvent::Focused(false) if window.label() == "traypanel" => {
                 let _ = window.hide();
                 if let Ok(mut hid) = window.state::<TrayPanelHidden>().0.lock() { *hid = Some(Instant::now()); }
                 schedule_window_hibernation(window.app_handle(), "traypanel");
+            }
+            WindowEvent::Focused(false) if window.label() == "commandwheel" => {
+                let just_opened = window.state::<CommandWheelOpenedAt>().0.lock().is_ok_and(|at| matches!(*at, Some(t) if t.elapsed() < COMMAND_WHEEL_FOCUS_GUARD));
+                if !just_opened {
+                    let _ = window.hide();
+                    let _ = window.app_handle().emit_to("commandwheel", EVENT_COMMAND_WHEEL_HIDDEN, ());
+                    schedule_window_hibernation(window.app_handle(), "commandwheel");
+                }
             }
             _ => {}
         })
@@ -3545,6 +3730,10 @@ pub fn run() {
                 let taken = text.parse::<Shortcut>().is_ok_and(|k| app.global_shortcut().register(k).is_ok());
                 if !taken && let Ok(mut r) = runtime.quick_bar_refusal.lock() { *r = Some(shortcut_refusal_message(&text, None, false)); }
             }
+            if let Some(wheel_keys) = command_wheel_shortcut() && !app.global_shortcut().is_registered(wheel_keys) {
+                let _ = app.global_shortcut().register(wheel_keys);
+            }
+            spawn_os_memory_pressure_monitor(app.handle().clone(), Arc::clone(&runtime));
             #[cfg(unix)]
             spawn_quickbar_unix_listener(app.handle().clone());
             let (daily_rt, daily_app) = (Arc::clone(&runtime), app.handle().clone());
@@ -3621,7 +3810,7 @@ pub fn run() {
             get_rag_index_size, clear_rag_index, delete_gguf_model, started_commands,
             get_managed_llama_status, start_managed_llama, stop_managed_llama,
             get_phase3_runtime_status, start_tor_daemon, stop_tor_daemon, start_zkapi_vm, stop_zkapi_vm,
-            toggle_quick_bar, open_chat_with_draft, get_pinned_apps, set_pinned_app_cloud, open_main_window, open_new_chat,
+            toggle_quick_bar, toggle_command_wheel, get_memory_governor_snapshot, open_chat_with_draft, get_pinned_apps, set_pinned_app_cloud, open_main_window, open_new_chat,
             preview_tripwire_hud, resolve_tripwire_decision, prepare_for_update,
             trust_proofs::get_trust_proofs_snapshot, trust_proofs::export_trust_receipt_bundle, trust_proofs::verify_trust_receipt_file, trust_proofs::send_expiry_test_alert,
             smart_private_suggestions, set_smart_private_preset, memory::read_memory, show_gguf_model,
@@ -4316,5 +4505,22 @@ mod tests {
         for needle in ["[Desktop Entry]", "Exec=\"/usr/bin/regents-cloak\" --background", "X-GNOME-Autostart-enabled=true"] { assert!(content.contains(needle)); }
         assert!(!set_linux_autostart_in(Some(&xdg), &home, exe, false).unwrap() && !path.exists());
         assert_eq!(linux_autostart_desktop_path(None, &home), home.join(".config/autostart/sh.regents.cloak.desktop"));
+    }
+
+    #[test]
+    fn command_wheel_and_os_memory_pressure_evict_idle_leases() {
+        assert!(command_wheel_shortcut().is_some());
+        let (x, y) = clamped_wheel_origin(1735.0, 1410.0, 464, 464, 1728, 0, 2560, 1415, 12);
+        assert!(x >= 1728 + 12 && y + 464 <= 1415 - 12);
+        assert_eq!(clamped_wheel_origin(1000.0, 600.0, 464, 464, 0, 0, 1920, 1080, 12), (768, 368));
+
+        let (_tmp, rt) = test_rt("mem-pressure");
+        let now = Instant::now();
+        rt.memory_governor.acquire_heavy(cloak_core::HeavyModelKind::LocalChat, "qwen3-4b", 5_000_000_000, now);
+        rt.memory_governor.release_heavy(cloak_core::HeavyModelKind::LocalChat, now);
+        apply_memory_pressure(None, &rt, cloak_core::MemoryPressureLevel::Warning);
+        let snap = rt.memory_governor.snapshot();
+        assert_eq!(snap.active_heavy, None);
+        assert_eq!(snap.pressure_evictions, 1);
     }
 }

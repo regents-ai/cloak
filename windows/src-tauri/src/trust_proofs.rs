@@ -598,7 +598,7 @@ pub async fn get_trust_proofs_snapshot(app: AppHandle, runtime: State<'_, Arc<Cl
         _ => None,
     };
     let expiry_care = crate::expiry_care::care_snapshot(&runtime, observed_expiry);
-    Ok(TrustProofsSnapshotDto { profile: profile.into(), hardware, release, expiry, expiry_care, receipts })
+    Ok(TrustProofsSnapshotDto { profile, hardware, release, expiry, expiry_care, receipts })
 }
 
 #[tauri::command]
