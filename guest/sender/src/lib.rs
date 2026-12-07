@@ -32,7 +32,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use alloy::network::EthereumWallet;
+use alloy::network::{EthereumWallet, ReceiptResponse};
 use alloy::primitives::{address, Address, Bytes, TxKind, B256, U256};
 use alloy::providers::{Provider, ProviderBuilder, RootProvider};
 use alloy::rpc::client::ClientBuilder;
@@ -361,6 +361,13 @@ pub enum Request {
     SurplusPermit2Status {
         address: Address,
     },
+    /// Checks on-chain whether a signed Surplus x402 authorization nonce (`exact` EIP-3009
+    /// or `upto` Permit2) has already been consumed on Base Mainnet (8453).
+    SurplusPaymentNonceStatus {
+        address: Address,
+        scheme: String,
+        nonce: String,
+    },
     /// Broadcasts an explicit bounded `BASE_USDC.approve(PERMIT2_ADDRESS, amount)`
     /// on Base Mainnet (chain 8453) to enable (or revoke when `amount == 0`)
     /// Surplus x402 `upto` exact-usage billing.
@@ -519,6 +526,7 @@ impl Request {
             Self::VeniceTokens { .. } => "venice_tokens",
             Self::Surplus(_) => "surplus",
             Self::SurplusPermit2Status { .. } => "surplus_permit2_status",
+            Self::SurplusPaymentNonceStatus { .. } => "surplus_payment_nonce_status",
             Self::SurplusPermit2Approve { .. } => "surplus_permit2_approve",
             Self::SurplusPermit2Typed { .. } => "surplus_permit2_typed",
             Self::ArcStatus { .. } => "arc_status",
@@ -617,6 +625,12 @@ alloy::sol! {
         function balanceOf(address owner) external view returns (uint256);
         function allowance(address owner, address spender) external view returns (uint256);
         function approve(address spender, uint256 value) external returns (bool);
+        function authorizationState(address authorizer, bytes32 nonce) external view returns (bool);
+    }
+
+    #[sol(rpc)]
+    interface IPermit2 {
+        function nonceBitmap(address owner, uint256 wordPos) external view returns (uint256);
     }
 }
 
@@ -1022,6 +1036,11 @@ async fn run<S: Read + Write + std::marker::Send + 'static>(
         Request::Venice(venice) => venice.run(network, frames).await,
         Request::Surplus(surplus) => surplus.run(network, frames).await,
         Request::SurplusPermit2Status { address } => surplus_permit2_status(network, address).await,
+        Request::SurplusPaymentNonceStatus {
+            address,
+            scheme,
+            nonce,
+        } => surplus_payment_nonce_status(network, address, &scheme, &nonce).await,
         Request::SurplusPermit2Approve { key, amount } => {
             surplus_permit2_approve(network, key, amount).await
         }
@@ -1295,6 +1314,27 @@ impl Permit2Typed {
     }
 }
 
+/// Clamps an arbitrary ERC-20 `uint256` allowance (including `uint256::MAX` infinite
+/// third-party approvals) to `u64::MAX` so Swift (`UInt64`) and Windows (`u64`)
+/// micro-USDC decoders never overflow or fail with `DecodingError.dataCorrupted`.
+pub(crate) fn clamp_allowance_u64(allowance: U256) -> u128 {
+    u128::from(u64::try_from(allowance).unwrap_or(u64::MAX))
+}
+
+/// Computes the Uniswap Permit2 unordered nonce bitmap `(wordPos, bitPos)` for `nonce`.
+pub fn permit2_nonce_word_and_bit(nonce: U256) -> (U256, u8) {
+    let word_pos = nonce >> 8;
+    let bit_pos = (nonce & U256::from(0xffu8)).to::<u8>();
+    (word_pos, bit_pos)
+}
+
+/// Adds 25% fee headroom above spot `eth_gasPrice` so Tempo transactions do not
+/// stall or drop when the base fee rises between estimate and inclusion.
+pub(crate) fn tempo_fee_with_headroom(price: u128) -> u128 {
+    let bumped = price.saturating_mul(125) / 100;
+    bumped.max(price)
+}
+
 /// Reads Base USDC balance, Base USDC Permit2 allowance, and Base native ETH gas balance
 /// over Tor (with fallback Base RPCs).
 async fn surplus_permit2_status(network: &Network, address: Address) -> Result<Value, Stop> {
@@ -1319,8 +1359,8 @@ async fn surplus_permit2_status(network: &Network, address: Address) -> Result<V
             (Ok(balance), Ok(allowance), Ok(eth_wei)) => {
                 let usdc_units = u128::try_from(balance)
                     .map_err(|_| Stop::failed("Base USDC balance exceeds u128"))?;
-                // Clamp huge (e.g. uint256::MAX) third-party allowances safely to u128::MAX.
-                let allowance_units = u128::try_from(allowance).unwrap_or(u128::MAX);
+                // Clamp huge (e.g. uint256::MAX) third-party allowances safely to u64::MAX.
+                let allowance_units = clamp_allowance_u64(allowance);
                 let has_min_gas = eth_wei >= U256::from(BASE_PERMIT2_MIN_GAS_WEI);
                 return Ok(json!({
                     "usdcBalance": Amount(usdc_units),
@@ -1331,6 +1371,75 @@ async fn surplus_permit2_status(network: &Network, address: Address) -> Result<V
             }
             (Err(e), _, _) | (_, Err(e), _) => last_err = Some(Stop::from(e)),
             (_, _, Err(e)) => last_err = Some(Stop::failed(format!("Base ETH balance read: {e}"))),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| Stop::failed("Base RPC unavailable")))
+}
+
+/// Checks on-chain whether an x402 authorization nonce has been consumed on Base:
+/// - `"exact"`: `BASE_USDC.authorizationState(address, bytes32_nonce)`
+/// - `"upto"`: `PERMIT2.nonceBitmap(address, nonce >> 8)` bit `(nonce & 0xff)`
+async fn surplus_payment_nonce_status(
+    network: &Network,
+    address: Address,
+    scheme: &str,
+    nonce: &str,
+) -> Result<Value, Stop> {
+    let trimmed = nonce.trim();
+    let urls: Vec<&str> = if network.base == BASE_RPC_URL {
+        BASE_RPC_FALLBACKS.to_vec()
+    } else {
+        vec![network.base.as_str()]
+    };
+    let mut last_err = None;
+    match scheme {
+        "exact" => {
+            let parsed_nonce: B256 = trimmed
+                .parse()
+                .map_err(|e| Stop::failed(format!("invalid EIP-3009 nonce: {e}")))?;
+            for raw_url in urls {
+                let url = raw_url
+                    .parse()
+                    .map_err(|e| Stop::failed(format!("Base RPC address: {e}")))?;
+                let base: RootProvider = ProviderBuilder::default().connect_client(
+                    ClientBuilder::default().http_with_client(network.rpc_client(&fresh())?, url),
+                );
+                match IERC20::new(BASE_USDC, &base)
+                    .authorizationState(address, parsed_nonce)
+                    .call()
+                    .await
+                {
+                    Ok(used) => return Ok(json!({ "settled": used, "scheme": "exact" })),
+                    Err(e) => last_err = Some(Stop::from(e)),
+                }
+            }
+        }
+        "upto" => {
+            let parsed_nonce = U256::from_str_radix(trimmed, 10)
+                .map_err(|e| Stop::failed(format!("invalid Permit2 uint256 nonce: {e}")))?;
+            let (word_pos, bit_pos) = permit2_nonce_word_and_bit(parsed_nonce);
+            for raw_url in urls {
+                let url = raw_url
+                    .parse()
+                    .map_err(|e| Stop::failed(format!("Base RPC address: {e}")))?;
+                let base: RootProvider = ProviderBuilder::default().connect_client(
+                    ClientBuilder::default().http_with_client(network.rpc_client(&fresh())?, url),
+                );
+                match IPermit2::new(PERMIT2_ADDRESS, &base)
+                    .nonceBitmap(address, word_pos)
+                    .call()
+                    .await
+                {
+                    Ok(bitmap) => {
+                        let used = ((bitmap >> bit_pos) & U256::from(1u8)) != U256::ZERO;
+                        return Ok(json!({ "settled": used, "scheme": "upto" }));
+                    }
+                    Err(e) => last_err = Some(Stop::from(e)),
+                }
+            }
+        }
+        other => {
+            return Err(Stop::failed(format!("unsupported Surplus nonce scheme '{other}'")));
         }
     }
     Err(last_err.unwrap_or_else(|| Stop::failed("Base RPC unavailable")))
@@ -2069,6 +2178,7 @@ async fn submit(
     }];
     let nonce = rpc.get_transaction_count(from).pending().await?;
     let price = rpc.get_gas_price().await?;
+    let max_fee = tempo_fee_with_headroom(price);
     let mut options = TempoTxOptions {
         calls,
         chain_id: CHAIN_ID,
@@ -2076,7 +2186,7 @@ async fn submit(
         nonce,
         nonce_key: U256::ZERO,
         gas_limit: 0,
-        max_fee_per_gas: price,
+        max_fee_per_gas: max_fee,
         max_priority_fee_per_gas: price,
         fee_payer: false,
         valid_before: None,
@@ -2090,11 +2200,23 @@ async fn submit(
     estimate.inner.from = Some(from);
     estimate.inner.chain_id = Some(CHAIN_ID);
     estimate.inner.nonce = Some(nonce);
-    estimate.inner.max_fee_per_gas = Some(price);
+    estimate.inner.max_fee_per_gas = Some(max_fee);
     estimate.inner.max_priority_fee_per_gas = Some(price);
     options.gas_limit = estimate_gas(rpc, estimate).await?;
     let signed = sign_and_encode(build_tempo_tx(options), signer, &TempoSigningMode::Direct)?;
-    Ok(*rpc.send_raw_transaction(&signed).await?.tx_hash())
+    let pending = rpc.send_raw_transaction(&signed).await?;
+    let tx_hash = *pending.tx_hash();
+    let receipt = pending.get_receipt().await.map_err(|e| {
+        Stop::failed(format!(
+            "Tempo channel transaction broadcast (tx {tx_hash:#x}) but receipt confirmation failed: {e}"
+        ))
+    })?;
+    if !receipt.status() {
+        return Err(Stop::failed(format!(
+            "Tempo channel transaction reverted on-chain (tx {tx_hash:#x})"
+        )));
+    }
+    Ok(tx_hash)
 }
 
 /// The toolkit's channel store for one request: the one deposit, seeded
@@ -2466,5 +2588,32 @@ mod tests {
         bad_deadline["message"]["deadline"] = json!("100");
         bad_deadline["message"]["witness"]["validAfter"] = json!("100");
         assert!(!serde_json::from_value::<Permit2Typed>(bad_deadline).unwrap().is_surplus_permit2_upto_on_base());
+    }
+
+    #[test]
+    fn allowance_clamp_handles_uint256_max_without_u64_overflow() {
+        assert_eq!(clamp_allowance_u64(U256::ZERO), 0);
+        assert_eq!(clamp_allowance_u64(U256::from(25_000_000u64)), 25_000_000);
+        assert_eq!(clamp_allowance_u64(U256::from(u64::MAX)), u128::from(u64::MAX));
+        assert_eq!(clamp_allowance_u64(U256::from(u128::MAX)), u128::from(u64::MAX));
+        assert_eq!(clamp_allowance_u64(U256::MAX), u128::from(u64::MAX));
+    }
+
+    #[test]
+    fn tempo_fee_headroom_adds_25_percent_and_saturates_cleanly() {
+        assert_eq!(tempo_fee_with_headroom(0), 0);
+        assert_eq!(tempo_fee_with_headroom(100), 125);
+        assert_eq!(tempo_fee_with_headroom(1_000_000_000), 1_250_000_000);
+        assert_eq!(tempo_fee_with_headroom(u128::MAX), u128::MAX);
+    }
+
+    #[test]
+    fn permit2_nonce_bitmap_splits_word_and_bit() {
+        assert_eq!(permit2_nonce_word_and_bit(U256::ZERO), (U256::ZERO, 0));
+        assert_eq!(permit2_nonce_word_and_bit(U256::from(255u64)), (U256::ZERO, 255));
+        assert_eq!(permit2_nonce_word_and_bit(U256::from(256u64)), (U256::from(1u64), 0));
+        let large = U256::from_str_radix("123456789012345678901234567890", 10).unwrap();
+        let (word, bit) = permit2_nonce_word_and_bit(large);
+        assert_eq!((word << 8) | U256::from(bit), large);
     }
 }

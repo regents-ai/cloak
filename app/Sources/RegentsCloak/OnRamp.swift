@@ -118,14 +118,32 @@ enum CardOnRamp {
         return id
     }
 
+    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+
     /// Requests a checkout URL for `target`, `amountUSD`, and preferred payment method
     /// (`Stripe Link`, `Apple Pay`, or `Debit Card`). Sends ONLY the destination address,
     /// network, asset, and dollar amount — never chat data, prompts, or private keys.
+    /// Hard-gated to `.privateCloud` so `.localOnly` and `.anonCloud` never transmit a
+    /// wallet address over clearnet or open an external KYC checkout.
     static func checkoutURL(
         for target: Target,
         amountUSD: Int,
         preferredMethod: PaymentMethod = .stripeLink
     ) async throws(Failure) -> URL {
+        let profile = AppSettings.securityProfile(in: .standard)
+        guard profile == .privateCloud else {
+            throw .unavailable("Card checkout is disabled in \(profile.title) mode because it connects directly to an external KYC provider.")
+        }
         guard (5...500).contains(amountUSD) else { throw .invalidAmount }
 
         // Direct Coinbase Onramp URL if a public App ID is configured in Info.plist (Base/Ethereum).
@@ -162,7 +180,16 @@ enum CardOnRamp {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
+            let config = URLSessionConfiguration.ephemeral
+            config.httpCookieStorage = nil
+            config.httpShouldSetCookies = false
+            config.urlCache = nil
+            config.timeoutIntervalForRequest = 15
+            config.timeoutIntervalForResource = 20
+            let delegate = NoRedirectDelegate()
+            let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+            defer { session.finishTasksAndInvalidate() }
+            (data, response) = try await session.data(for: request)
         } catch {
             throw .unavailable("Couldn't reach the card checkout service. Check your connection or send \(target.asset) directly to the wallet address.")
         }
@@ -263,13 +290,17 @@ struct CardOnRampSheet: View {
             }
 
             Label {
-                Text("Stripe Link & Apple Pay checkout connects directly to the on-ramp (not through Tor) to deliver \(target.asset) straight to this Mac's self-custodial wallet. Regents never custodies your keys, and your AI prompts stay completely separate.")
+                Text(
+                    target.network == "ethereum"
+                        ? "Warning: Card checkout connects directly in your default browser (not over Tor) and requires external KYC, which links your identity to this Ethereum funding address. For maximum anonymity, fund this wallet directly from a separate source instead."
+                        : "Stripe Link & Apple Pay checkout connects directly in your default browser (not through Tor) and requires external KYC to deliver \(target.asset) straight to this Mac's self-custodial wallet. Regents never custodies your keys, and your AI prompts stay separate."
+                )
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(target.network == "ethereum" ? .orange : .secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } icon: {
-                Image(systemName: "lock.shield")
-                    .foregroundStyle(.secondary)
+                Image(systemName: target.network == "ethereum" ? "exclamationmark.triangle.fill" : "lock.shield")
+                    .foregroundStyle(target.network == "ethereum" ? .orange : .secondary)
             }
 
             if let errorMessage {

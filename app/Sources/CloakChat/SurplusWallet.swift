@@ -19,6 +19,9 @@ public struct SurplusX402Terms: Sendable, Equatable {
     let acceptedJSON: Data
     /// Canonical JSON bytes of `resource` from the 402 challenge, when present.
     let resourceJSON: Data?
+    /// Exact EIP-3009 (`0x...`) or Permit2 (decimal uint256) nonce signed for this
+    /// challenge, populated right before `onSigning` fires.
+    public var signedNonce: String?
 
     public init(
         scheme: String,
@@ -31,7 +34,8 @@ public struct SurplusX402Terms: Sendable, Equatable {
         tokenVersion: String = "2",
         facilitatorAddress: String? = nil,
         acceptedJSON: Data = Data(),
-        resourceJSON: Data? = nil
+        resourceJSON: Data? = nil,
+        signedNonce: String? = nil
     ) {
         self.scheme = scheme
         self.network = network
@@ -44,6 +48,7 @@ public struct SurplusX402Terms: Sendable, Equatable {
         self.facilitatorAddress = facilitatorAddress
         self.acceptedJSON = acceptedJSON
         self.resourceJSON = resourceJSON
+        self.signedNonce = signedNonce
     }
 }
 
@@ -88,6 +93,30 @@ public struct SurplusPermit2Status: Codable, Sendable, Equatable {
         self.permit2Allowance = permit2Allowance
         self.ethBalanceWei = ethBalanceWei
         self.hasMinimumGas = hasMinimumGas
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case usdcBalance
+        case permit2Allowance
+        case ethBalanceWei
+        case hasMinimumGas
+    }
+
+    /// Decodes `permit2Allowance` with unsigned-decimal saturation to `UInt64.max` so an
+    /// external infinite ERC-20 approval (`uint256::MAX` / `u128::MAX`) never fails decoding.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.usdcBalance = try c.decode(Amount.self, forKey: .usdcBalance)
+        let rawAllowance = try c.decode(String.self, forKey: .permit2Allowance)
+        guard let saturated = Amount.parseSaturatedDecimal(rawAllowance) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .permit2Allowance,
+                in: c,
+                debugDescription: "permit2Allowance is not a valid unsigned decimal integer")
+        }
+        self.permit2Allowance = saturated
+        self.ethBalanceWei = try c.decode(String.self, forKey: .ethBalanceWei)
+        self.hasMinimumGas = try c.decode(Bool.self, forKey: .hasMinimumGas)
     }
 
     public func isApproved(for required: Amount) -> Bool {
@@ -152,6 +181,10 @@ public struct SurplusPaymentGuard: Codable, Equatable, Sendable {
     public let beforeUsdc: Amount?
     public let expiresAt: Date
     public var checkedUnchanged: Bool
+    /// x402 settlement scheme (`"exact"` or `"upto"`), when recorded at signing time.
+    public let scheme: String?
+    /// Signed authorization nonce (`0x...` bytes32 for EIP-3009 `exact`, or base-10 uint256 for Permit2 `upto`).
+    public let nonce: String?
 
     /// Extra margin beyond EIP-3009 `validBefore` to account for Base block time
     /// and local clock skew before declaring an authorization expired.
@@ -164,7 +197,9 @@ public struct SurplusPaymentGuard: Codable, Equatable, Sendable {
         amount: Amount,
         beforeUsdc: Amount?,
         submittedAt: Date,
-        timeoutSeconds: Int?
+        timeoutSeconds: Int?,
+        scheme: String? = nil,
+        nonce: String? = nil
     ) {
         self.address = address
         self.amount = amount
@@ -172,25 +207,43 @@ public struct SurplusPaymentGuard: Codable, Equatable, Sendable {
         let window = TimeInterval(max(timeoutSeconds ?? Self.defaultTimeoutSeconds, 60)) + Self.expiryMargin
         self.expiresAt = submittedAt.addingTimeInterval(window)
         self.checkedUnchanged = false
+        self.scheme = scheme
+        self.nonce = nonce
     }
 
     public enum Resolution: Equatable, Sendable {
-        /// Base USDC balance dropped by at least `amount` — earlier transfer settled.
+        /// On-chain nonce consumption or balance drop proved the earlier authorization settled.
         case settled
-        /// Signed EIP-3009 authorization expired without settling — safe to retry.
+        /// Signed authorization expired without settling — safe to retry.
         case expiredUnchanged
         /// Earlier authorization has not been proven settled and can still land.
         case stillPending
     }
 
-    public func evaluate(usdc: Amount, now: Date) -> Resolution {
-        if let before = beforeUsdc, before.units >= usdc.units, (before.units - usdc.units) >= amount.units {
+    /// Evaluates settlement using authoritative on-chain nonce status when available
+    /// (`PERMIT2.nonceBitmap` for `upto`, `BASE_USDC.authorizationState` for `exact`),
+    /// avoiding false deadlocks on partial `upto` settlements or concurrent USDC deposits.
+    public func evaluate(usdc: Amount, nonceSettled: Bool?, now: Date) -> Resolution {
+        if nonceSettled == true {
+            return .settled
+        }
+        if scheme == "upto" {
+            // For `upto` partial settlement without an on-chain nonce check (e.g. older
+            // guest sender), any non-zero USDC deduction indicates settlement occurred.
+            if nonceSettled == nil, let before = beforeUsdc, before.units > usdc.units {
+                return .settled
+            }
+        } else if let before = beforeUsdc, before.units >= usdc.units, (before.units - usdc.units) >= amount.units {
             return .settled
         }
         if now >= expiresAt {
             return .expiredUnchanged
         }
         return .stillPending
+    }
+
+    public func evaluate(usdc: Amount, now: Date) -> Resolution {
+        evaluate(usdc: usdc, nonceSettled: nil, now: now)
     }
 }
 

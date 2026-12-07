@@ -149,13 +149,36 @@ struct ExpiryGuardTests {
         guardObj.handle(harness.snapshot)
         await guardObj.waitForAutoWithdraw()
 
-        // CRITICAL: quoteWithdrawal() MUST NOT be called when gas is short (would lock deposit)!
+        // CRITICAL: quoteWithdrawal() MUST NOT be called when gas is short (would lock deposit),
+        // AND attemptedExpiry must NOT be permanently burned so auto-withdraw recovers once ETH arrives!
         #expect(harness.estimateCount == 1)
         #expect(harness.quoteCount == 0)
         #expect(harness.confirmCount == 0)
-        #expect(guardObj.attemptedExpiry == expiry)
+        #expect(guardObj.attemptedExpiry == nil)
         #expect(harness.attentionMessages.count == 1)
         #expect(harness.attentionMessages[0].contains("ETH for Ethereum gas"))
+
+        // External ETH arrives -> fundingBalanceWei changes -> ExpiryGuard retries immediately and succeeds!
+        harness.estimateResult = WithdrawalFeeEstimate(
+            balanceWei: "5000000000000000",
+            gasLimit: 250_000,
+            expectedFeeWei: "1000000000000000",
+            requiredFeeWei: "1500000000000000",
+            feeReserveWei: "2000000000000000",
+            shortfallWei: "0")
+        let fundedSnapshot = ExpiryGuard.Snapshot(
+            expiry: expiry,
+            autoWithdraw: true,
+            state: .ready,
+            paused: false,
+            fundingBalanceWei: "5000000000000000")
+        guardObj.handle(fundedSnapshot)
+        await guardObj.waitForAutoWithdraw()
+
+        #expect(harness.estimateCount == 2)
+        #expect(harness.quoteCount == 1)
+        #expect(harness.confirmCount == 1)
+        #expect(guardObj.attemptedExpiry == expiry)
     }
 
     @Test func vaultPauseDefersWithoutBurningAttemptedExpiryThenSucceedsWhenUnpaused() async {

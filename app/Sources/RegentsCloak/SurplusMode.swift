@@ -73,6 +73,10 @@ final class SurplusMode {
     @ObservationIgnored private var modelsGeneration: UInt64 = 0
     @ObservationIgnored private var balancesGeneration: UInt64 = 0
     @ObservationIgnored private var keyGeneration: UInt64 = 0
+    /// Serializes wallet-backed x402 chat turns, route probes, and Connected Apps
+    /// completions so two concurrent calls can never both pass `uncertainPayment == nil`
+    /// and sign two Base USDC authorizations simultaneously.
+    @ObservationIgnored private var walletSendInFlight = false
     /// Live streaming partial answers, by turn.
     private(set) var partial: [UUID: Partial] = [:]
     /// Last send stop per turn (in memory only).
@@ -408,7 +412,7 @@ final class SurplusMode {
                 baseEthBalanceWei = status.ethBalanceWei
                 hasPermit2Gas = status.hasMinimumGas
                 fundsFailed = false
-                resolveUncertainPaymentIfNeeded(currentUsdc: status.usdcBalance)
+                await resolveUncertainPaymentIfNeeded(currentUsdc: status.usdcBalance)
             } catch {
                 // Backward-compatible fallback if an older bundled cloak-sender binary does not
                 // yet support `surplus_permit2_status`: read Base USDC via `venice_funds`.
@@ -417,7 +421,7 @@ final class SurplusMode {
                     guard gen == balancesGeneration else { return }
                     funds = balance
                     fundsFailed = false
-                    resolveUncertainPaymentIfNeeded(currentUsdc: balance)
+                    await resolveUncertainPaymentIfNeeded(currentUsdc: balance)
                 } catch {
                     guard gen == balancesGeneration else { return }
                     fundsFailed = true
@@ -449,9 +453,22 @@ final class SurplusMode {
         }
     }
 
-    private func resolveUncertainPaymentIfNeeded(currentUsdc: Amount) {
+    private func resolveUncertainPaymentIfNeeded(currentUsdc: Amount) async {
         guard let guardState = uncertainPayment else { return }
-        switch guardState.evaluate(usdc: currentUsdc, now: .now) {
+        var nonceSettled: Bool?
+        if let address = guardState.address ?? presence.address,
+           let scheme = guardState.scheme,
+           let nonce = guardState.nonce,
+           !nonce.isEmpty
+        {
+            nonceSettled = try? await Remote.surplusPaymentNonceSettled(
+                address: address,
+                scheme: scheme,
+                nonce: nonce,
+                exchange: exchange)
+        }
+        guard let latest = uncertainPayment, latest == guardState else { return }
+        switch latest.evaluate(usdc: currentUsdc, nonceSettled: nonceSettled, now: .now) {
         case .settled:
             setUncertainPayment(nil)
             paymentSettledNotice = "Previous Base USDC payment confirmed on-chain."
@@ -460,6 +477,15 @@ final class SurplusMode {
             paymentSettledNotice = nil
         case .stillPending:
             break
+        }
+    }
+
+    private static func isDefinitivePreSettlementRejection(_ kind: SurplusStop.Kind) -> Bool {
+        switch kind {
+        case .badKey, .noFunds, .zdrUnavailable, .privacyLevelUnavailable, .modelGone, .notUSDC, .exceedsTurnSpendCap, .permit2AllowanceRequired:
+            return true
+        default:
+            return false
         }
     }
 
@@ -476,6 +502,7 @@ final class SurplusMode {
             throw SurplusStop(.failed, sent: false, settings.securityProfile.refusalMessage(for: "Surplus"))
         }
         let auth: SurplusAuth
+        var acquiredWalletLock = false
         switch config.pays {
         case .key:
             guard let key = try? ProviderKeychain.surplus.key(), !key.isEmpty else {
@@ -483,6 +510,9 @@ final class SurplusMode {
             }
             auth = .key(key)
         case .wallet:
+            guard !walletSendInFlight else {
+                throw SurplusStop(.uncertainPaymentPending, sent: false, "another Surplus wallet payment is already in progress")
+            }
             if let existing = uncertainPayment {
                 if existing.expiresAt > .now {
                     throw SurplusStop(.uncertainPaymentPending, sent: false, "earlier signed x402 authorization still pending")
@@ -492,7 +522,14 @@ final class SurplusMode {
             guard let address = presence.address else {
                 throw SurplusStop(.noFunds, sent: false, "Surplus Base USDC wallet not created")
             }
+            walletSendInFlight = true
+            acquiredWalletLock = true
             auth = walletAuth(address)
+        }
+        defer {
+            if acquiredWalletLock {
+                walletSendInFlight = false
+            }
         }
 
         presses += 1
@@ -526,7 +563,9 @@ final class SurplusMode {
                             amount: terms.amount,
                             beforeUsdc: beforeFunds,
                             submittedAt: .now,
-                            timeoutSeconds: terms.maxTimeoutSeconds
+                            timeoutSeconds: terms.maxTimeoutSeconds,
+                            scheme: terms.scheme,
+                            nonce: terms.signedNonce
                         ))
                     }
                 },
@@ -550,15 +589,10 @@ final class SurplusMode {
             if partial[turn]?.press == press { partial[turn] = nil }
             // Keep uncertainPayment lock if we signed a Base USDC x402 transfer and the outcome
             // is ambiguous (transport dropped / timeout / 5xx). Clear on definitive client rejections (400/401/402).
-            if signedTerms != nil {
-                switch error.kind {
-                case .badKey, .noFunds, .zdrUnavailable, .privacyLevelUnavailable, .modelGone, .notUSDC, .exceedsTurnSpendCap, .permit2AllowanceRequired:
-                    setUncertainPayment(nil)
-                    if error.kind == .permit2AllowanceRequired {
-                        Task { await refreshBalances() }
-                    }
-                default:
-                    break
+            if signedTerms != nil, Self.isDefinitivePreSettlementRejection(error.kind) {
+                setUncertainPayment(nil)
+                if error.kind == .permit2AllowanceRequired {
+                    Task { await refreshBalances() }
                 }
             }
             if let failureKind = SmartRouterFailureKind.classify(errorCode: error.kind.rawValue) {
@@ -578,6 +612,7 @@ final class SurplusMode {
 
         let config = newChat
         let auth: SurplusAuth
+        var acquiredWalletLock = false
         switch config.pays {
         case .key:
             guard let key = try? ProviderKeychain.surplus.key(), !key.isEmpty else {
@@ -586,15 +621,29 @@ final class SurplusMode {
             }
             auth = .key(key)
         case .wallet:
-            guard !paymentUncertain else {
-                probeStop = SurplusStop(.uncertainPaymentPending, sent: false, "previous payment still settling")
+            guard !walletSendInFlight else {
+                probeStop = SurplusStop(.uncertainPaymentPending, sent: false, "another Surplus wallet payment is already in progress")
                 return
+            }
+            if let existing = uncertainPayment {
+                if existing.expiresAt > .now {
+                    probeStop = SurplusStop(.uncertainPaymentPending, sent: false, "previous payment still settling")
+                    return
+                }
+                setUncertainPayment(nil)
             }
             guard let address = presence.address else {
                 probeStop = SurplusStop(.noFunds, sent: false, "create and fund your Surplus Base USDC wallet first")
                 return
             }
+            walletSendInFlight = true
+            acquiredWalletLock = true
             auth = walletAuth(address)
+        }
+        defer {
+            if acquiredWalletLock {
+                walletSendInFlight = false
+            }
         }
 
         let beforeFunds = funds
@@ -602,6 +651,7 @@ final class SurplusMode {
         let preferUpto = exactUsageActive
         let allowanceMicro = permit2Allowance?.units ?? 0
         let client = Surplus(auth: auth, transport: transport(probeIdentity))
+        var signedTerms: SurplusX402Terms?
         do throws(SurplusStop) {
             let result = try await client.probeRoute(
                 chat: config,
@@ -611,25 +661,146 @@ final class SurplusMode {
                 permit2AllowanceMicroUSD: allowanceMicro,
                 onSigning: { [weak self] terms in
                     await MainActor.run {
+                        signedTerms = terms
                         self?.setUncertainPayment(SurplusPaymentGuard(
                             address: walletAddr,
                             amount: terms.amount,
                             beforeUsdc: beforeFunds,
                             submittedAt: .now,
-                            timeoutSeconds: terms.maxTimeoutSeconds
+                            timeoutSeconds: terms.maxTimeoutSeconds,
+                            scheme: terms.scheme,
+                            nonce: terms.signedNonce
                         ))
                     }
                 }
             )
-            setUncertainPayment(nil)
+            if signedTerms != nil {
+                setUncertainPayment(nil)
+            }
             probeResult = result
             probeStop = nil
             Task { await refreshBalances() }
         } catch {
+            if signedTerms != nil, Self.isDefinitivePreSettlementRejection(error.kind) {
+                setUncertainPayment(nil)
+                if error.kind == .permit2AllowanceRequired {
+                    Task { await refreshBalances() }
+                }
+            }
             if error.kind == .torExitBlocked || error.kind == .unreachable {
                 probeIdentity = Chat.newIdentity()
             }
             probeStop = error
+        }
+    }
+
+    /// Executes a Connected Apps (`CloakDoor`) Surplus completion through the exact same
+    /// `SurplusPaymentGuard`, in-flight wallet mutex, and `effectiveTurnCapMicroUSD()` ceiling
+    /// used by Chat.
+    func completeForDoor(body: Data, identity: String) async throws(SurplusStop) -> Data {
+        guard settings.securityProfile.allowsTokenInference else {
+            throw SurplusStop(.failed, sent: false, settings.securityProfile.refusalMessage(for: "Surplus"))
+        }
+        let pays = settings.surplusPays
+        let auth: SurplusAuth
+        var acquiredWalletLock = false
+        var allowanceMicro = permit2Allowance?.units ?? 0
+        let walletAddr = presence.address
+        switch pays {
+        case .key:
+            guard let key = try? ProviderKeychain.surplus.key(), !key.isEmpty else {
+                throw SurplusStop(.badKey, sent: false, "Surplus API key not saved in Keychain")
+            }
+            auth = .key(key)
+        case .wallet:
+            guard !walletSendInFlight else {
+                throw SurplusStop(.uncertainPaymentPending, sent: false, "another Surplus wallet payment is already in progress")
+            }
+            if let existing = uncertainPayment {
+                if existing.expiresAt > .now {
+                    throw SurplusStop(.uncertainPaymentPending, sent: false, "earlier signed x402 authorization still pending")
+                }
+                setUncertainPayment(nil)
+            }
+            let resolvedAddress: String?
+            if let walletAddr {
+                resolvedAddress = walletAddr
+            } else {
+                resolvedAddress = try? await SurplusWalletKeychain.address()
+            }
+            guard let address = resolvedAddress else {
+                throw SurplusStop(.noFunds, sent: false, "Create and fund your Surplus Base USDC wallet in Settings → Cloud → Surplus first.")
+            }
+            if settings.surplusPreferExactUsage, allowanceMicro == 0,
+               let status = try? await Remote.surplusPermit2Status(address: address, exchange: exchange) {
+                allowanceMicro = status.permit2Allowance.units
+                permit2Allowance = status.permit2Allowance
+                funds = status.usdcBalance
+                baseEthBalanceWei = status.ethBalanceWei
+                hasPermit2Gas = status.hasMinimumGas
+            }
+            walletSendInFlight = true
+            acquiredWalletLock = true
+            auth = walletAuth(address)
+        }
+        defer {
+            if acquiredWalletLock {
+                walletSendInFlight = false
+            }
+        }
+
+        let beforeFunds = funds
+        let capMicro = effectiveTurnCapMicroUSD()
+        let preferUpto = settings.surplusPreferExactUsage && allowanceMicro > 0
+        let clientTransport = transport(identity)
+        let catalog: SurplusProviderCatalog?
+        if let existingCatalog = providerCatalog {
+            catalog = existingCatalog
+        } else {
+            catalog = try? await Surplus.providers(transport: clientTransport)
+        }
+        let chatConfig = SurplusChat(
+            model: Surplus.defaultModelID,
+            pays: pays,
+            privacyLevel: settings.surplusPrivacyLevel,
+            requireZDR: settings.surplusRequireZDR,
+            trustedOnly: settings.surplusTrustedOnly,
+            routeObjective: settings.surplusRouteObjective
+        )
+        var signedTerms: SurplusX402Terms?
+        do throws(SurplusStop) {
+            let result = try await Surplus(auth: auth, transport: clientTransport).complete(
+                body: body,
+                chat: chatConfig,
+                providers: catalog,
+                maxTurnCapMicroUSD: capMicro,
+                preferPermit2Upto: preferUpto,
+                permit2AllowanceMicroUSD: allowanceMicro,
+                onSigning: { [weak self] terms in
+                    await MainActor.run {
+                        signedTerms = terms
+                        self?.setUncertainPayment(SurplusPaymentGuard(
+                            address: walletAddr,
+                            amount: terms.amount,
+                            beforeUsdc: beforeFunds,
+                            submittedAt: .now,
+                            timeoutSeconds: terms.maxTimeoutSeconds,
+                            scheme: terms.scheme,
+                            nonce: terms.signedNonce
+                        ))
+                    }
+                }
+            )
+            if signedTerms != nil {
+                setUncertainPayment(nil)
+                Task { await refreshBalances() }
+            }
+            return result.data
+        } catch {
+            if signedTerms != nil, Self.isDefinitivePreSettlementRejection(error.kind) {
+                setUncertainPayment(nil)
+            }
+            throw error
         }
     }
 

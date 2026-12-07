@@ -229,16 +229,16 @@ struct InvariantAndBenchmarkTests {
     @Test func propertyWalletRecoveryVaultTamperAndValidationInvariants() throws {
         var rng = SeededRNG(seed: 0xBA11_7000_2026_0003)
 
-        // 1. Duplicate WalletKind, zero key, zero address, whitespace passphrase, mismatched chainID all rejected.
+        // 1. Duplicate WalletKind, zero key, zero address, whitespace passphrase, mismatched key/address all rejected.
         let validKey = "0x" + String(repeating: "ab", count: 32)
-        let validAddr = "0x1111111111111111111111111111111111111111"
+        let validAddr = try #require(WalletRecoveryVault.deriveEVMAddress(privateKey: Data(repeating: 0xab, count: 32)))
         let pass = "strong-recovery-passphrase-2026"
 
         #expect(throws: WalletRecoveryVault.VaultError.self) {
             _ = try WalletRecoveryVault.seal(
                 entries: [
                     WalletRecoveryVault.Entry(kind: .arc, address: validAddr, privateKeyHex: validKey),
-                    WalletRecoveryVault.Entry(kind: .arc, address: "0x2222222222222222222222222222222222222222", privateKeyHex: validKey),
+                    WalletRecoveryVault.Entry(kind: .arc, address: validAddr, privateKeyHex: validKey),
                 ],
                 passphrase: pass,
                 rounds: 100_000)
@@ -265,8 +265,9 @@ struct InvariantAndBenchmarkTests {
         // 2. Randomized valid vaults + single-bit ciphertext/salt tamper detection across 20 trials.
         for _ in 0..<20 {
             let keyHex = "0x" + rng.randomHex(bytes: 31) + "01"
-            let addr = "0x" + rng.randomHex(bytes: 19) + "01"
-            let entry = WalletRecoveryVault.Entry(kind: .venice, address: addr, privateKeyHex: keyHex)
+            let rawEntry = WalletRecoveryVault.Entry(kind: .venice, address: validAddr, privateKeyHex: keyHex)
+            let derivedAddr = try #require(rawEntry.keyData.flatMap { WalletRecoveryVault.deriveEVMAddress(privateKey: $0) })
+            let entry = WalletRecoveryVault.Entry(kind: .venice, address: derivedAddr, privateKeyHex: keyHex)
             let sealed = try WalletRecoveryVault.seal(entries: [entry], passphrase: pass, rounds: 100_000)
             let opened = try WalletRecoveryVault.open(data: sealed, passphrase: pass)
             #expect(opened.entries == [entry])

@@ -252,12 +252,13 @@ struct CloakCompanionBridgeTests {
     @Test("Guardian bundle wraps encrypted .cloakvault envelope without exposing plaintext keys")
     func guardianBundleIntegrity() throws {
         let secretKeyHex = "0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
-        let veniceAddr = "0x3333333333333333333333333333333333333333"
-        let tempoAddr = "0x1111111111111111111111111111111111111111"
+        let tempoKeyHex = "0xfedcba0987654321fedcba0987654321fedcba0987654321fedcba0987654321"
+        let veniceAddr = try #require(WalletRecoveryVault.Entry(kind: .venice, address: "0x0", privateKeyHex: secretKeyHex).keyData.flatMap { WalletRecoveryVault.deriveEVMAddress(privateKey: $0) })
+        let tempoAddr = try #require(WalletRecoveryVault.Entry(kind: .tempo, address: "0x0", privateKeyHex: tempoKeyHex).keyData.flatMap { WalletRecoveryVault.deriveEVMAddress(privateKey: $0) })
         let vaultData = try WalletRecoveryVault.seal(
             entries: [
                 .init(kind: .venice, address: veniceAddr, privateKeyHex: secretKeyHex),
-                .init(kind: .tempo, address: tempoAddr, privateKeyHex: "0xfedcba0987654321fedcba0987654321fedcba0987654321fedcba0987654321"),
+                .init(kind: .tempo, address: tempoAddr, privateKeyHex: tempoKeyHex),
             ],
             passphrase: "correct-horse-battery-staple",
             rounds: 100_000

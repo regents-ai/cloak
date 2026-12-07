@@ -497,6 +497,10 @@ final class VeniceMode {
             holdingsError = "Cloud wallet reads are disabled in the '\(settings.securityProfile.title)' security profile."
             return
         }
+        guard settings.walletTermsAccepted else {
+            holdingsError = "Accept Wallet Terms & Privacy before reading on-chain balances."
+            return
+        }
         holdingsGeneration &+= 1
         let gen = holdingsGeneration
         checkingHoldings = true
@@ -538,6 +542,28 @@ final class VeniceMode {
             guard balancesGeneration == gen, !Task.isCancelled else { return }
             funds = nextFunds
             fundsFailed = false
+            // Evaluate `uncertainTopUp` immediately on Base USDC settlement/expiry even if
+            // Venice `/x402/balance` subsequently fails over Tor, so a settled or expired
+            // top-up never stays trapped behind a transient Venice API/Tor hiccup.
+            if var pending = uncertainTopUp {
+                if let savedAddr = pending.address, savedAddr.lowercased() != address.lowercased() {
+                    setUncertainTopUp(nil)
+                } else {
+                    switch pending.evaluate(usdc: nextFunds, credit: credit?.usd, now: .now) {
+                    case .settled:
+                        setUncertainTopUp(nil)
+                        topUpStop = nil
+                        topUpSettledNotice = "Earlier \(pending.amount.dollars.formatted(.currency(code: "USD"))) top-up settled — balances updated."
+                    case .expiredUnchanged:
+                        setUncertainTopUp(nil)
+                        topUpStop = nil
+                        topUpSettledNotice = nil
+                    case .stillPending:
+                        pending.checkedUnchanged = true
+                        setUncertainTopUp(pending)
+                    }
+                }
+            }
         } catch {
             guard balancesGeneration == gen, !Task.isCancelled, running else { return }
             logger.error("Venice Base USDC balance read failed: \(error.code.rawValue, privacy: .public) \(error.detail, privacy: .public)")
@@ -610,8 +636,23 @@ final class VeniceMode {
             return
         }
         let submittedAt = Date.now
+        var signed = false
         do throws(VeniceStop) {
-            let result = try await venice.topUp(amount, on: liveTerms, by: walletSigner)
+            // Persist `VeniceTopUpGuard` right after EIP-3009 signing and BEFORE wire
+            // transmission so a crash or force-quit mid-POST can never unlock a duplicate nonce.
+            let result = try await venice.topUp(amount, on: liveTerms, by: walletSigner) { [weak self] in
+                await MainActor.run {
+                    signed = true
+                    self?.setUncertainTopUp(
+                        VeniceTopUpGuard(
+                            address: address,
+                            amount: amount,
+                            beforeUsdc: beforeUsdc,
+                            beforeCredit: beforeCredit,
+                            submittedAt: submittedAt,
+                            timeoutSeconds: liveTerms.timeout))
+                }
+            }
             added = result
             setUncertainTopUp(nil)
             // Immediately reflect the server-confirmed post-top-up balance even
@@ -624,7 +665,12 @@ final class VeniceMode {
                 walletIdentity = Chat.newIdentity()
             }
             topUpStop = error
-            if error.sent && error.kind != .paymentRefused {
+            if !error.sent || error.kind == .paymentRefused {
+                // Definitely never reached Venice or explicitly rejected with 400/401/402.
+                if signed {
+                    setUncertainTopUp(nil)
+                }
+            } else if !signed {
                 setUncertainTopUp(
                     VeniceTopUpGuard(
                         address: address,

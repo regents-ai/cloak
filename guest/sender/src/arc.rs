@@ -112,6 +112,7 @@ alloy::sol! {
 
     #[sol(rpc)]
     interface IMessageTransmitterV2 {
+        function usedNonces(bytes32 nonce) external view returns (uint256);
         function receiveMessage(bytes calldata message, bytes calldata attestation) external returns (bool);
     }
 
@@ -391,7 +392,6 @@ async fn fetch_gateway_balances(network: &Network, address: Address) -> Result<G
     });
     let resp = client
         .post(format!("{CIRCLE_GATEWAY_API}/v1/balances"))
-        .header(reqwest::header::USER_AGENT, "RegentsCloak/0.4")
         .json(&body)
         .send()
         .await?
@@ -425,7 +425,6 @@ async fn fetch_iris_fast_fee_bps(network: &Network, source_domain: u32, dest_dom
     let client = network.rpc_client(&fresh())?;
     let resp = client
         .get(format!("{CIRCLE_IRIS_API}/v2/burn/USDC/fees/{source_domain}/{dest_domain}"))
-        .header(reqwest::header::USER_AGENT, "RegentsCloak/0.4")
         .send()
         .await?
         .error_for_status()?;
@@ -560,21 +559,56 @@ pub async fn circle_cctp_burn(
         )
         .send()
         .await?;
-    let receipt = require_success_receipt(
-        pending
-            .get_receipt()
-            .await
-            .map_err(|e| Stop::failed(format!("CCTP depositForBurn receipt: {e}")))?,
-        "CCTP V2 depositForBurn",
-    )?;
+    let burn_tx_hash = *pending.tx_hash();
+    let confirmed = match pending.get_receipt().await {
+        Ok(receipt) => {
+            require_success_receipt(receipt, "CCTP V2 depositForBurn")?;
+            true
+        }
+        Err(_) => {
+            // Preserve the broadcast burn tx hash on receipt timeout/RPC drop so
+            // callers immediately journal it and resume via IRIS v2 attestation.
+            false
+        }
+    };
 
     Ok(json!({
-        "burnTxHash": format!("{:#x}", receipt.transaction_hash),
+        "burnTxHash": format!("{burn_tx_hash:#x}"),
         "sourceDomain": source_domain,
         "destinationDomain": destination_domain,
         "recipient": format!("{recipient:#x}"),
         "amount": amount,
+        "confirmed": confirmed,
     }))
+}
+
+/// Extracts `(destination_domain, nonce)` from a raw CCTP V2 `MessageV2` payload
+/// (`version[0..4] == 1`, `destinationDomain[8..12]`, `nonce[12..44]`).
+pub fn cctp_v2_message_nonce(message: &[u8]) -> Option<(u32, B256)> {
+    if message.len() < 44 {
+        return None;
+    }
+    let version = u32::from_be_bytes([message[0], message[1], message[2], message[3]]);
+    if version != 1 {
+        return None;
+    }
+    let dest_domain = u32::from_be_bytes([message[8], message[9], message[10], message[11]]);
+    let nonce = B256::from_slice(&message[12..44]);
+    Some((dest_domain, nonce))
+}
+
+async fn check_cctp_v2_nonce_used(network: &Network, dest_domain: u32, nonce: B256) -> Option<bool> {
+    let (chain_id, _, urls) = domain_config(network, dest_domain).ok()?;
+    let url = select_verified_rpc_url(network, chain_id, &urls).await.ok()?;
+    let provider: RootProvider = ProviderBuilder::default().connect_client(
+        ClientBuilder::default().http_with_client(network.rpc_client(&fresh()).ok()?, url),
+    );
+    let used = IMessageTransmitterV2::new(MESSAGE_TRANSMITTER_V2, &provider)
+        .usedNonces(nonce)
+        .call()
+        .await
+        .ok()?;
+    Some(!used.is_zero())
 }
 
 #[derive(Deserialize)]
@@ -600,7 +634,6 @@ pub async fn circle_cctp_attestation(
         .get(format!(
             "{CIRCLE_IRIS_API}/v2/messages/{source_domain}?transactionHash={tx_hash:#x}"
         ))
-        .header(reqwest::header::USER_AGENT, "RegentsCloak/0.4")
         .send()
         .await?;
     if resp.status().as_u16() == 404 {
@@ -608,6 +641,7 @@ pub async fn circle_cctp_attestation(
             "status": "pending",
             "message": Value::Null,
             "attestation": Value::Null,
+            "alreadyMinted": false,
         }));
     }
     let resp = resp.error_for_status()?;
@@ -616,16 +650,30 @@ pub async fn circle_cctp_attestation(
         .await
         .map_err(|e| Stop::failed(format!("Circle IRIS attestation JSON: {e}")))?;
     if let Some(first) = parsed.messages.into_iter().next() {
+        let mut already_minted = false;
+        if first.status == "complete" {
+            if let Some(msg_hex) = first.message.as_deref() {
+                if let Ok(msg_bytes) = msg_hex.parse::<Bytes>() {
+                    if let Some((dest_domain, nonce)) = cctp_v2_message_nonce(&msg_bytes) {
+                        if let Some(true) = check_cctp_v2_nonce_used(network, dest_domain, nonce).await {
+                            already_minted = true;
+                        }
+                    }
+                }
+            }
+        }
         Ok(json!({
             "status": first.status,
             "message": first.message,
             "attestation": first.attestation,
+            "alreadyMinted": already_minted,
         }))
     } else {
         Ok(json!({
             "status": "pending",
             "message": Value::Null,
             "attestation": Value::Null,
+            "alreadyMinted": false,
         }))
     }
 }
@@ -644,6 +692,7 @@ pub async fn circle_cctp_mint(
     let (chain_id, _, urls) = domain_config(network, destination_domain)?;
     let url = select_verified_rpc_url(network, chain_id, &urls).await?;
     let pk_signer = signer(key)?.with_chain_id(Some(chain_id));
+    let from = pk_signer.address();
     let wallet = EthereumWallet::from(pk_signer);
     let provider = ProviderBuilder::new()
         .wallet(wallet)
@@ -651,6 +700,30 @@ pub async fn circle_cctp_mint(
     verify_chain(&provider, chain_id).await?;
 
     let transmitter = IMessageTransmitterV2::new(MESSAGE_TRANSMITTER_V2, &provider);
+    if let Some((msg_dest, nonce)) = cctp_v2_message_nonce(&message) {
+        if msg_dest == destination_domain {
+            if let Ok(used) = transmitter.usedNonces(nonce).call().await {
+                if !used.is_zero() {
+                    return Ok(json!({
+                        "mintTxHash": "",
+                        "alreadyMinted": true,
+                        "destinationDomain": destination_domain,
+                    }));
+                }
+            }
+        }
+    }
+    if destination_domain != ARC_DOMAIN {
+        let native_balance = provider.get_balance(from).await?;
+        if native_balance.is_zero() {
+            return Err(Stop::new(
+                Code::NoFunds,
+                format!(
+                    "Signer {from:#x} has 0 native ETH on chain {chain_id} for CCTP mint gas. Fund Base ETH or choose a funded Base wallet."
+                ),
+            ));
+        }
+    }
     let pending = transmitter.receiveMessage(message, attestation).send().await?;
     let receipt = require_success_receipt(
         pending
@@ -661,6 +734,7 @@ pub async fn circle_cctp_mint(
     )?;
     Ok(json!({
         "mintTxHash": format!("{:#x}", receipt.transaction_hash),
+        "alreadyMinted": false,
         "destinationDomain": destination_domain,
     }))
 }
@@ -776,7 +850,6 @@ struct GatewayTransferAPIResponse {
 async fn fetch_gateway_max_block_height(client: &reqwest::Client, source_domain: u32) -> Result<U256, Stop> {
     let info: GatewayInfoResponse = client
         .get(format!("{CIRCLE_GATEWAY_API}/v1/info"))
-        .header(reqwest::header::USER_AGENT, "RegentsCloak/0.4")
         .send()
         .await?
         .error_for_status()?
@@ -885,7 +958,6 @@ pub async fn circle_gateway_transfer(
     };
     let resp = client
         .post(endpoint)
-        .header(reqwest::header::USER_AGENT, "RegentsCloak/0.4")
         .json(&payload)
         .send()
         .await?;
@@ -1084,7 +1156,6 @@ pub async fn circle_gateway_estimate(
     };
     let resp = client
         .post(endpoint)
-        .header(reqwest::header::USER_AGENT, "RegentsCloak/0.4")
         .json(&payload)
         .send()
         .await?;
@@ -1109,7 +1180,6 @@ pub async fn circle_gateway_status(network: &Network, transfer_id: &str) -> Resu
     let client = network.rpc_client(&fresh())?;
     let resp = client
         .get(format!("{CIRCLE_GATEWAY_API}/v1/transfer/{trimmed}"))
-        .header(reqwest::header::USER_AGENT, "RegentsCloak/0.4")
         .send()
         .await?;
     if !resp.status().is_success() {
@@ -1370,5 +1440,23 @@ mod tests {
                 .unwrap();
             assert_eq!(recovered, pk.address());
         }
+    }
+
+    #[test]
+    fn cctp_v2_message_nonce_extracts_destination_domain_and_nonce() {
+        let mut msg = vec![0u8; 64];
+        msg[0..4].copy_from_slice(&1u32.to_be_bytes()); // V2 version
+        msg[4..8].copy_from_slice(&ARC_DOMAIN.to_be_bytes());
+        msg[8..12].copy_from_slice(&BASE_DOMAIN.to_be_bytes());
+        let expected_nonce = B256::repeat_byte(0xab);
+        msg[12..44].copy_from_slice(expected_nonce.as_slice());
+
+        assert_eq!(cctp_v2_message_nonce(&msg), Some((BASE_DOMAIN, expected_nonce)));
+
+        // Wrong version (V1 = 0) and truncated messages return None.
+        let mut v1 = msg.clone();
+        v1[0..4].copy_from_slice(&0u32.to_be_bytes());
+        assert_eq!(cctp_v2_message_nonce(&v1), None);
+        assert_eq!(cctp_v2_message_nonce(&msg[..43]), None);
     }
 }

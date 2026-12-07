@@ -204,39 +204,42 @@ struct WalletsPane: View {
 
                     Section {
                         BetaWalletNotice(includeZkAPILimit: true)
-                        HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 8) {
                             Text("All Cloak wallets stay on this Mac only (never synced to iCloud).")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
-                            Spacer()
-                            if settings.securityProfile == .privateCloud {
-                                Button {
-                                    showingCrossRailBridge = true
-                                } label: {
-                                    Label("Bridge…", systemImage: "arrow.left.arrow.right")
+                                .fixedSize(horizontal: false, vertical: true)
+                            HStack(spacing: 8) {
+                                if settings.securityProfile == .privateCloud {
+                                    Button {
+                                        showingCrossRailBridge = true
+                                    } label: {
+                                        Label("Bridge…", systemImage: "arrow.left.arrow.right")
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    .tip("Move funds between Arc USDC, Venice Base USDC (gasless), Boundless Tempo USDC.e and Anon Inference ETH in 1–5 seconds through Relay.link.")
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                                .tip("Move funds between Arc USDC, Venice Base USDC (gasless), Boundless Tempo USDC.e and Anon Inference ETH in 1–5 seconds through Relay.link.")
-                            }
-                            Button {
-                                showingRecovery = true
-                            } label: {
-                                Label("Encrypted Backup…", systemImage: "lock.shield")
-                            }
-                            .controlSize(.small)
-                            .tip("Export or restore a password-encrypted .cloakvault backup of your self-custodial EVM wallets.")
-                            Button("Terms & Privacy") {
-                                showingTerms = true
-                            }
-                            .controlSize(.small)
-                            if running || tokenReady {
                                 Button {
-                                    refreshAll()
+                                    showingRecovery = true
                                 } label: {
-                                    Label("Refresh All", systemImage: "arrow.clockwise")
+                                    Label("Encrypted Backup…", systemImage: "lock.shield")
                                 }
                                 .controlSize(.small)
+                                .tip("Export or restore a password-encrypted .cloakvault backup of your self-custodial EVM wallets.")
+                                Button("Terms & Privacy") {
+                                    showingTerms = true
+                                }
+                                .controlSize(.small)
+                                if running || tokenReady {
+                                    Button {
+                                        refreshAll()
+                                    } label: {
+                                        Label("Refresh All", systemImage: "arrow.clockwise")
+                                    }
+                                    .controlSize(.small)
+                                }
+                                Spacer(minLength: 0)
                             }
                         }
                     } header: {

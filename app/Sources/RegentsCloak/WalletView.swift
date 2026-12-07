@@ -570,22 +570,24 @@ private struct FundsTabBar: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        HStack(spacing: 4) {
-            ForEach(tabs) { item in
-                FundsTabPill(
-                    title: item.title,
-                    selected: selection == item,
-                    badgeCount: item == .activity ? activityUnresolvedCount : 0,
-                    highContrast: contrast == .increased
-                ) {
-                    withAnimation(reduceMotion ? nil : Motion.quick) {
-                        selection = item
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(tabs) { item in
+                    FundsTabPill(
+                        title: item.title,
+                        selected: selection == item,
+                        badgeCount: item == .activity ? activityUnresolvedCount : 0,
+                        highContrast: contrast == .increased
+                    ) {
+                        withAnimation(reduceMotion ? nil : Motion.quick) {
+                            selection = item
+                        }
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                 }
             }
-            Spacer(minLength: 0)
+            .padding(3)
         }
-        .padding(3)
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 }
@@ -1064,8 +1066,9 @@ struct VeniceFundsSections: View {
                             Text("$").foregroundStyle(.secondary)
                             TextField("Amount", text: $topUpText, prompt: Text("5"))
                                 .labelsHidden()
+                                .font(.body.monospacedDigit())
                                 .accessibilityLabel("Top-up amount in US dollars")
-                                .frame(width: 52)
+                                .frame(minWidth: 78, maxWidth: 110)
                                 .onChange(of: topUpText) { topUpError = nil }
                             Button(venice.adding ? "Topping Up…" : "Top Up") { prepareTopUp() }
                                 .disabled(venice.adding || venice.topUpUncertain)
@@ -1803,14 +1806,16 @@ struct CodeButton: View {
                         .resizable()
                         .frame(width: side, height: side)
                         .clipShape(.rect(cornerRadius: 6))
-                    // On one line, so it is never broken with a hyphen.
                     Text(address)
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                         .textSelection(.enabled)
-                        .fixedSize()
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: max(side, 260))
                     Only(words: only)
                         .font(.caption)
+                        .frame(maxWidth: max(side, 260))
                 }
                 .padding(16)
             }

@@ -66,12 +66,20 @@ struct VWallet: View {
             // The ETH on the address can still be seen and sent out.
             if let funding = payer.funding {
                 AddressSection(
-                    payer: payer, funding: funding, destination: $transferDestination, amount: $transferAmount)
+                    payer: payer,
+                    funding: funding,
+                    securityProfile: settings.securityProfile,
+                    destination: $transferDestination,
+                    amount: $transferAmount)
             }
         default:
             if let funding = payer.funding {
                 AddressSection(
-                    payer: payer, funding: funding, destination: $transferDestination, amount: $transferAmount)
+                    payer: payer,
+                    funding: funding,
+                    securityProfile: settings.securityProfile,
+                    destination: $transferDestination,
+                    amount: $transferAmount)
             }
             DepositSection(payer: payer, settings: settings, depositText: $depositText)
             ModelSection(payer: payer, settings: settings)
@@ -86,6 +94,7 @@ struct VWallet: View {
 private struct AddressSection: View {
     let payer: Payer
     let funding: FundingStatus
+    let securityProfile: SecurityProfile
     @Binding var destination: String
     @Binding var amount: String
     @State private var onRampTarget: CardOnRamp.Target?
@@ -137,7 +146,7 @@ private struct AddressSection: View {
                 ReviewRows(payer: payer, review: review)
             } else {
                 HStack(spacing: 8) {
-                    if CardOnRamp.isConfigured {
+                    if CardOnRamp.isConfigured && securityProfile == .privateCloud {
                         Button {
                             onRampTarget = .ethereumETH(address: funding.address)
                         } label: {
@@ -302,7 +311,21 @@ private struct DepositSection: View {
                 .fixedSize(horizontal: false, vertical: true)
                 amount
             case .depositing(let stage):
-                Moving(symbol: "arrow.down.circle", title: "Depositing", help: Self.stage(stage), hash: payer.funding?.transactionHash)
+                Moving(symbol: "arrow.down.circle", title: stage == "reverted" ? "Deposit Reverted" : "Depositing", help: Self.stage(stage), hash: payer.funding?.transactionHash)
+                if stage == "reverted" {
+                    HStack {
+                        Text("The last deposit reverted on-chain. Reset and request a new quote to try again.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("Try Again") {
+                            Task { await payer.retry() }
+                        }
+                        .controlSize(.small)
+                        .disabled(payer.activity != nil)
+                    }
+                }
             case .ready, .settling:
                 Held(payer: payer, settings: settings)
             case .withdrawing(let phase):
@@ -346,6 +369,7 @@ private struct DepositSection: View {
         case "finalizing": "Waiting for final confirmation."
         case "activating": "Activating the deposit."
         case "failed_finalizing": "Deposit reverted on-chain — waiting for finality."
+        case "reverted": "Deposit reverted on-chain. Press Try Again to reset and quote again."
         default: "Submitted. Waiting for confirmation."
         }
     }

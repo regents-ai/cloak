@@ -12,8 +12,12 @@ enum Money {
         dollars.formatted(.currency(code: "USD").precision(.fractionLength(2...4)))
     }
 
-    /// Millionths of a dollar, to the cent: "$2.00", "$4.50".
+    /// Millionths of a dollar, to the cent: "$2.00", "$4.50", or "<$0.01" for
+    /// non-zero positive dust below one cent so real charges never render as "$0.00".
     static func dollars(microUSD: UInt64) -> String {
-        (Decimal(microUSD) / 1_000_000).formatted(.currency(code: "USD").precision(.fractionLength(2)))
+        if microUSD > 0 && microUSD < 10_000 {
+            return "<$0.01"
+        }
+        return (Decimal(microUSD) / 1_000_000).formatted(.currency(code: "USD").precision(.fractionLength(2)))
     }
 }

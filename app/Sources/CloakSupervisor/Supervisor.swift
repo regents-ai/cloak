@@ -724,7 +724,10 @@ public final class Supervisor {
     /// One Surplus Intelligence request through the pinned host `cloak-sender` helper
     /// over direct HTTPS (no Tor, no Linux VM) when Private Cloud's Tor toggle is off.
     public func surplusDirect(_ request: Data) async throws -> AsyncThrowingStream<Sender.Piece, any Error> {
-        Sender.stream(try await directSender.connect(), request: request)
+        guard allowStart(), allowDirectCloud() else {
+            throw Sender.Failure(description: "Direct cloud traffic is blocked by the current security profile")
+        }
+        return Sender.stream(try await directSender.connect(), request: request)
     }
 
     /// One exchange with the guest's payer while Running (`Pay.exchange`):

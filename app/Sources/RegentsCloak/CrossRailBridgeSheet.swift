@@ -31,7 +31,8 @@ struct CrossRailBridgeSheet: View {
     @State private var liveQuote: RelayBridgeQuote?
     @State private var quoting = false
     @State private var executing = false
-    @State private var checkingID: String?
+    @State private var checkingIDs: Set<String> = []
+    @State private var pollTasks: [String: Task<Void, Never>] = [:]
     @State private var errorMessage: String?
     @State private var successNotice: String?
     @State private var records: [CrossRailBridgeJournal.Record] = []
@@ -42,9 +43,40 @@ struct CrossRailBridgeSheet: View {
             file: Places.support.appending(path: "wallet/cross-rail-bridge-journal.json"))
     }
 
+    /// True whenever either side touches the Tor-isolated `zkAPI` Ethereum address;
+    /// such routes MUST travel over Tor so the zkAPI address is never exposed over clearnet.
+    private var involvesZkAPIAddress: Bool {
+        origin == .ethereumETH || destination == .ethereumETH
+    }
+
+    private var needsTorRunning: Bool {
+        (settings.tokenTor || involvesZkAPIAddress) && supervisor.phase != .running
+    }
+
+    private var zkAPIClearnetBlocked: Bool {
+        involvesZkAPIAddress && !settings.tokenTor
+    }
+
     private var exchange: Exchange {
-        { [supervisor] request, keep in
-            try await supervisor.exchangeDirect(request: request, keep: keep)
+        let useTor = settings.tokenTor || involvesZkAPIAddress
+        return { [supervisor] request, keep in
+            if useTor {
+                try await supervisor.exchange(request: request, keep: keep)
+            } else {
+                try await supervisor.exchangeDirect(request: request, keep: keep)
+            }
+        }
+    }
+
+    private func exchangeForRecord(_ record: CrossRailBridgeJournal.Record?) -> Exchange {
+        let recordInvolvesEth = record.map { $0.origin == .ethereumETH || $0.destination == .ethereumETH } ?? false
+        let useTor = settings.tokenTor || recordInvolvesEth
+        return { [supervisor] request, keep in
+            if useTor {
+                try await supervisor.exchange(request: request, keep: keep)
+            } else {
+                try await supervisor.exchangeDirect(request: request, keep: keep)
+            }
         }
     }
 
@@ -88,6 +120,9 @@ struct CrossRailBridgeSheet: View {
     private var canQuote: Bool {
         settings.securityProfile == .privateCloud
             && settings.walletTermsAccepted
+            && journalCorruption == nil
+            && !needsTorRunning
+            && !zkAPIClearnetBlocked
             && origin != destination
             && originAddress != nil
             && ArcClient.isValidEVMAddress(effectiveRecipient)
@@ -213,6 +248,12 @@ struct CrossRailBridgeSheet: View {
             records = loaded.records
             journalCorruption = loaded.corruption
             pickBestInitialOrigin()
+        }
+        .onDisappear {
+            for task in pollTasks.values {
+                task.cancel()
+            }
+            pollTasks.removeAll()
         }
         .onChange(of: origin) {
             if origin == destination {
@@ -349,6 +390,24 @@ struct CrossRailBridgeSheet: View {
                     .foregroundStyle(.secondary)
             }
 
+            if zkAPIClearnetBlocked {
+                Label(
+                    "Bridging to or from Anon Inference (zkAPI ETH) requires Tor to be enabled so your zkAPI address is never exposed over clearnet.",
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+            } else if needsTorRunning {
+                Label(
+                    "Start Cloak (Tor) from the menu bar to quote or bridge over Tor.",
+                    systemImage: "network.badge.shield.half.filled"
+                )
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+
             HStack {
                 if quoting {
                     ProgressView().controlSize(.small)
@@ -456,14 +515,14 @@ struct CrossRailBridgeSheet: View {
                     Button {
                         Task { await refreshStatus(for: record.requestId) }
                     } label: {
-                        if checkingID == record.requestId {
+                        if checkingIDs.contains(record.requestId) {
                             ProgressView().controlSize(.mini)
                         } else {
                             Text("Check")
                         }
                     }
                     .controlSize(.small)
-                    .disabled(checkingID != nil)
+                    .disabled(checkingIDs.contains(record.requestId))
                 }
             }
         }
@@ -535,6 +594,18 @@ struct CrossRailBridgeSheet: View {
     }
 
     private func execute(_ quote: RelayBridgeQuote) async {
+        guard journalCorruption == nil else {
+            errorMessage = "Bridge history is quarantined. Reset the corrupt journal before starting a new bridge."
+            return
+        }
+        guard !zkAPIClearnetBlocked else {
+            errorMessage = "Bridging to or from Anon Inference (zkAPI ETH) requires Tor to stay enabled."
+            return
+        }
+        guard !needsTorRunning else {
+            errorMessage = "Start Cloak (Tor) before submitting this bridge."
+            return
+        }
         // Re-validate deterministically before touching any private key.
         if case .failure(let violation) = CrossRailBridgePolicy.validate(
             quote: quote,
@@ -553,6 +624,7 @@ struct CrossRailBridgeSheet: View {
         executing = true
         defer { executing = false }
 
+        var journaledPreBroadcast = false
         do throws(RemoteStop) {
             var originTxHash: String?
             var initialStatus = "pending"
@@ -565,6 +637,9 @@ struct CrossRailBridgeSheet: View {
                     errorMessage = "Missing Arc deposit target or invalid USDC amount."
                     return
                 }
+                // Journal requestId BEFORE broadcast so a mid-flight crash/timeout never strands tracking.
+                saveRecord(quote: quote, recipient: recipient, status: "submitting", originTxHash: nil)
+                journaledPreBroadcast = true
                 let receipt = try await CrossRailBridgeClient.executeArcDeposit(
                     to: depAddr,
                     amountMicros: micros,
@@ -581,6 +656,8 @@ struct CrossRailBridgeSheet: View {
                     errorMessage = "Missing Tempo deposit target or invalid USDC.e amount."
                     return
                 }
+                saveRecord(quote: quote, recipient: recipient, status: "submitting", originTxHash: nil)
+                journaledPreBroadcast = true
                 let receipt = try await CrossRailBridgeClient.executeTempoDeposit(
                     to: depAddr,
                     amountMicros: micros,
@@ -597,6 +674,8 @@ struct CrossRailBridgeSheet: View {
                     errorMessage = "Missing Base EIP-3009 permit payload or invalid USDC amount."
                     return
                 }
+                saveRecord(quote: quote, recipient: recipient, status: "submitting", originTxHash: nil)
+                journaledPreBroadcast = true
                 let receipt = try await CrossRailBridgeClient.executeBasePermit(
                     requestId: quote.requestId,
                     permit: permit,
@@ -611,8 +690,23 @@ struct CrossRailBridgeSheet: View {
                     errorMessage = "Missing Relay Ethereum deposit address."
                     return
                 }
-                saveRecord(quote: quote, recipient: recipient, status: "awaiting_eth_confirm", originTxHash: nil)
                 await payer.quoteTransfer(to: depAddr, wei: quote.amountInAtomic)
+                guard payer.transferBlock == nil,
+                    payer.stop == nil,
+                    let review = payer.review,
+                    case .transfer = review
+                else {
+                    let stopMessage: String? = switch payer.stop {
+                    case .quote(let payStop), .approve(let payStop): payStop.detail
+                    case .unread: "Anon Inference wallet hasn't finished loading yet."
+                    case nil: nil
+                    }
+                    errorMessage = stopMessage
+                        ?? payer.transferBlock?.words
+                        ?? "Could not prepare an Anon Inference ETH transfer quote over Tor."
+                    return
+                }
+                saveRecord(quote: quote, recipient: recipient, status: "awaiting_eth_confirm", originTxHash: nil)
                 successNotice = "Prepared an Anon Inference ETH transfer over Tor to Relay deposit \(depAddr.prefix(10))…. Confirm the quote in Funds → Anon Inference to complete."
                 liveQuote = nil
                 openZkAPITab?()
@@ -623,18 +717,36 @@ struct CrossRailBridgeSheet: View {
             liveQuote = nil
             successNotice = "Bridge submitted (\(quote.amountInFormatted) \(quote.amountInSymbol) → ~\(quote.amountOutFormatted) \(quote.amountOutSymbol), \(quote.formattedETA)). Check status below or refresh balances shortly."
 
-            // Poll once after a short delay to catch 1-second Relay completions immediately.
-            let reqID = quote.requestId
-            Task {
-                try? await Task.sleep(for: .seconds(3))
-                await refreshStatus(for: reqID)
-            }
+            // Bounded stepped polling to catch fast 1-5s settlements as well as slower L1/L2 fills.
+            scheduleBoundedStatusPolling(for: quote.requestId)
         } catch {
+            if journaledPreBroadcast {
+                let definitePreBroadcast = error.code == .noFunds || error.code == .walletRefused
+                saveRecord(
+                    quote: quote,
+                    recipient: recipient,
+                    status: definitePreBroadcast ? "failed" : "submitted_unconfirmed",
+                    originTxHash: nil)
+            }
             errorMessage = error.detail
         }
     }
 
+    private func scheduleBoundedStatusPolling(for requestId: String) {
+        pollTasks[requestId]?.cancel()
+        pollTasks[requestId] = Task {
+            defer { pollTasks.removeValue(forKey: requestId) }
+            for delaySeconds in [3, 6, 12, 20, 30] {
+                try? await Task.sleep(for: .seconds(delaySeconds))
+                guard !Task.isCancelled else { return }
+                let terminal = await refreshStatus(for: requestId)
+                if terminal { return }
+            }
+        }
+    }
+
     private func saveRecord(quote: RelayBridgeQuote, recipient: String, status: String, originTxHash: String?) {
+        guard journalCorruption == nil else { return }
         let record = CrossRailBridgeJournal.Record(
             requestId: quote.requestId,
             origin: origin,
@@ -650,16 +762,25 @@ struct CrossRailBridgeSheet: View {
         journal.save(records)
     }
 
-    private func refreshStatus(for requestId: String) async {
-        checkingID = requestId
-        defer { checkingID = nil }
+    @discardableResult
+    private func refreshStatus(for requestId: String) async -> Bool {
+        guard !checkingIDs.contains(requestId) else { return false }
+        let existing = records.first { $0.requestId == requestId }
+        if let existing, (existing.origin == .ethereumETH || existing.destination == .ethereumETH) && (!settings.tokenTor || supervisor.phase != .running) {
+            errorMessage = "Start Cloak with Tor enabled to check status for an Anon Inference ETH bridge."
+            return false
+        }
+        checkingIDs.insert(requestId)
+        defer { checkingIDs.remove(requestId) }
         do throws(RemoteStop) {
-            let live = try await CrossRailBridgeClient.status(requestId: requestId, exchange: exchange)
+            let live = try await CrossRailBridgeClient.status(requestId: requestId, exchange: exchangeForRecord(existing))
             if let idx = records.firstIndex(where: { $0.requestId == requestId }) {
                 records[idx].status = live.status
                 if let inTx = live.inTxHashes.first { records[idx].originTxHash = inTx }
                 if let outTx = live.txHashes.first { records[idx].destinationTxHash = outTx }
-                journal.save(records)
+                if journalCorruption == nil {
+                    journal.save(records)
+                }
             }
             if live.isTerminalSuccess {
                 await arcMode.refresh()
@@ -667,8 +788,11 @@ struct CrossRailBridgeSheet: View {
                 await wallet.refresh()
                 payer.follow()
             }
+            let normalized = live.status.lowercased()
+            return live.isTerminalSuccess || ["failure", "failed", "refund", "refunded"].contains(normalized)
         } catch {
             errorMessage = error.detail
+            return false
         }
     }
 }

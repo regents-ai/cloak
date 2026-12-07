@@ -333,6 +333,8 @@ public final class Payer {
             let stage = funding.depositStage ?? "pending"
             guard ["pending", "fee_wait", "finalizing", "activating", "failed_finalizing"].contains(stage) else { return .failed(stage) }
             return .depositing(stage)
+        case "reverted":
+            return .depositing("reverted")
         default:
             return .failed(funding.phase)
         }
@@ -364,14 +366,15 @@ public final class Payer {
         var transitioned = false
         do throws(PayStop) {
             if let funding,
-                (["deposit_pending", "confirming"].contains(funding.phase) || (allowRevertReset && funding.phase == "reverted")),
+                (["approval_pending", "deposit_pending", "confirming"].contains(funding.phase)
+                    || (allowRevertReset && funding.phase == "reverted")),
                 let amount = funding.amount
             {
                 let answer: FundingStatus = try decode(await queue.call("POST", "/admin/funding/deposit", body: json(["amount": amount])))
                 guard self.approved == approved else { return false }
                 let oldPhase = funding.phase
                 self.funding = answer
-                if answer.phase != oldPhase && !["deposit_pending", "confirming"].contains(answer.phase) {
+                if answer.phase != oldPhase && !["approval_pending", "deposit_pending", "confirming"].contains(answer.phase) {
                     transitioned = true
                 }
             }
@@ -451,13 +454,22 @@ public final class Payer {
         if case .reading = reads { true } else { false }
     }
 
-    /// Money is on its way: a deposit, a withdrawal, a send settling, or the
-    /// funding address's ETH being sent out.
+    /// Money is on its way: an active deposit, an in-flight withdrawal, a send
+    /// settling, or the funding address's ETH being sent out. Excludes user-blocked
+    /// phases (`quoted`, `reverted`) so Cloak does not busy-poll Ethereum RPC over
+    /// Tor every 10 seconds while waiting on user action.
     public var moving: Bool {
         switch state {
-        case .depositing, .withdrawing, .settling: true
-        case .failed: false
-        default: returning?.phase == "return_pending"
+        case .depositing(let stage):
+            stage != "reverted"
+        case .withdrawing(let phase):
+            phase != "quoted" && phase != "reverted"
+        case .settling:
+            true
+        case .failed:
+            false
+        default:
+            returning?.phase == "return_pending"
         }
     }
 
