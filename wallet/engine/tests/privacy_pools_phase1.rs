@@ -1437,9 +1437,28 @@ async fn phase1_mandatory_failure_modes_quote_expiry_asp_drift_timeout_crash_out
         "spent nullifier MUST forbid retry (zero double-spend)"
     );
     assert_eq!(rec_spent.status, "confirmed_on_chain");
+    // C10 regression: pre-computed shielded change note (50_000_000 - 49_900_000 - 21_000 = 79_000)
+    // MUST survive abrupt worker crash & relayer timeout!
+    let (spendable_after_crash, _) = backend.balances_for_asset("USDC");
+    assert_eq!(
+        spendable_after_crash, 50_079_000,
+        "confirmed spend after worker crash must recover exact pre-computed change note (79_000) into spendable balance"
+    );
+
+    // Host re-unlocks volatile keys in the respawned worker before initiating new spends.
+    backend
+        .unlock_account(
+            &format!("0x{}", hex::encode(sig.as_bytes())),
+            &signer_addr,
+            &format!("0x{}", hex::encode(address_hash.as_slice())),
+            "0x0",
+        )
+        .await
+        .unwrap();
 
     // Failure Mode I: Relayer times out BEFORE nullifier landed on-chain -> `reconcile()`
-    // reports `on_chain_nullifier_spent == false, safe_to_retry == true`!
+    // reports `on_chain_nullifier_spent == false, safe_to_retry == true`, AND unlocks the
+    // `InFlight` input note back to `AspApprovedSpendable` so a retry actually succeeds!
     emu_state.lock().unwrap().relayer_timeout_mode = Some(false);
     let timeout_unspent_plan = backend
         .prepare(&PrepareOperationRequest {
@@ -1476,6 +1495,26 @@ async fn phase1_mandatory_failure_modes_quote_expiry_asp_drift_timeout_crash_out
     assert!(!rec_unspent.on_chain_nullifier_spent);
     assert!(rec_unspent.safe_to_retry);
     assert_eq!(rec_unspent.status, "not_spent_on_chain");
+    let (unlocked_balance, _) = backend.balances_for_asset("USDC");
+    assert_eq!(
+        unlocked_balance, spendable_after_crash,
+        "reconcile(not_spent_on_chain) must restore InFlight notes to AspApprovedSpendable"
+    );
+    // Retrying prepare() after safe_to_retry == true MUST succeed instead of failing with insufficient_balance!
+    let retry_plan = backend
+        .prepare(&PrepareOperationRequest {
+            op_id: "wd-timeout-unspent-retry".to_owned(),
+            chain_id: 11_155_111,
+            kind: PrivacyPoolsOpKind::RelayedWithdraw,
+            asset_symbol: "USDC".to_owned(),
+            amount_decimal: "49.9".to_owned(),
+            recipient: Some("0x000000000000000000000000000000000000cafe".to_owned()),
+            artifacts_prewarmed: true,
+            state_synced: true,
+        })
+        .await
+        .expect("retry prepare after not_spent_on_chain reconciliation must succeed");
+    assert_eq!(retry_plan.op_id, "wd-timeout-unspent-retry");
 
     let _ = std::fs::remove_dir_all(work_dir);
 }

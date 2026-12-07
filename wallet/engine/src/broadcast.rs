@@ -452,10 +452,12 @@ pub fn build_signed_eip7702_tx(
     max_priority_fee_per_gas: u128,
     ephemeral: &PrivateKeySigner,
 ) -> Result<(B256, Bytes), Failure> {
+    // EIP-7702 increments `tx.sender`'s nonce (0 -> 1) BEFORE validating authorization_list
+    // entries, so self-delegation from a fresh nonce-0 ephemeral EOA MUST sign nonce = 1.
     let auth = Authorization {
         chain_id: U256::from(chain_id),
         address: relay_adapt_7702,
-        nonce: 0,
+        nonce: 1,
     };
     let auth_sig = ephemeral
         .sign_hash_sync(&auth.signature_hash())
@@ -469,12 +471,21 @@ pub fn build_signed_eip7702_tx(
     }
     .abi_encode();
 
+    // When gas is paid inside `executeSponsored` via coinbase tip (`max_coinbase_tip > 0`),
+    // a zero-ETH ephemeral EOA must set outer gas fees to 0 so EVM upfront balance checks pass
+    // (the block builder collects its fee from the coinbase tip).
+    let (outer_max_fee, outer_priority_fee) = if max_coinbase_tip > 0 {
+        (0, 0)
+    } else {
+        (max_fee_per_gas, max_priority_fee_per_gas)
+    };
+
     let tx = TxEip7702 {
         chain_id,
         nonce: 0,
         gas_limit,
-        max_fee_per_gas,
-        max_priority_fee_per_gas,
+        max_fee_per_gas: outer_max_fee,
+        max_priority_fee_per_gas: outer_priority_fee,
         // Type-4 self-call to the delegated ephemeral EOA executing RelayAdapt7702 code.
         to: ephemeral.address(),
         value: U256::ZERO,
@@ -602,6 +613,9 @@ mod tests {
 
     #[test]
     fn builds_and_signs_eip7702_type4_tx_from_zero_eth_ephemeral_eoa() {
+        use alloy::consensus::{Transaction, TxEnvelope};
+        use alloy::eips::eip2718::Decodable2718;
+
         let ephemeral = PrivateKeySigner::random();
         let adapt_contract = address!("0xAc9f360Ae85469B27aEDdEaFC579Ef2d052aD405");
         let params =
@@ -623,5 +637,27 @@ mod tests {
             "EIP-7702 typed transaction envelope must start with 0x04"
         );
         assert_ne!(tx_hash, B256::ZERO);
+
+        let mut slice = raw.as_ref();
+        let decoded = TxEnvelope::decode_2718(&mut slice).expect("valid EIP-2718 Type-4 tx");
+        assert_eq!(decoded.nonce(), 0);
+        assert_eq!(
+            decoded.max_fee_per_gas(),
+            0,
+            "sponsored zero-ETH Type-4 tx must set outer max_fee_per_gas = 0"
+        );
+        assert_eq!(
+            decoded.max_priority_fee_per_gas(),
+            Some(0),
+            "sponsored zero-ETH Type-4 tx must set outer max_priority_fee_per_gas = 0"
+        );
+        let auths = decoded
+            .authorization_list()
+            .expect("Type-4 tx must carry authorization_list");
+        assert_eq!(auths.len(), 1);
+        assert_eq!(
+            auths[0].nonce, 1,
+            "self-delegating EIP-7702 authorization from nonce-0 EOA must sign nonce = 1"
+        );
     }
 }

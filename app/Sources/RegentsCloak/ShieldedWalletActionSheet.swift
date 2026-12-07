@@ -20,6 +20,7 @@ struct ShieldedWalletActionSheet: View {
     @State private var broadcasterFee = "0.20"
     @State private var broadcasterMaxCap = "0.25"
     @State private var tipCapEth = "0.005"
+    @State private var selectedRetryRecoveryKey: String = ""
     @State private var problem: Problem?
     @State private var quotes = 0
     @State private var review: Review?
@@ -45,8 +46,12 @@ struct ShieldedWalletActionSheet: View {
         let decimals: Int
         let balance: ShieldedUnits
 
+        func shieldedAmount(_ units: ShieldedUnits) -> ShieldedAmount {
+            ShieldedAmount(units: units, decimals: decimals, symbol: symbol)
+        }
+
         func amount(_ units: ShieldedUnits) -> String {
-            ShieldedAmount(units: units, decimals: decimals, symbol: symbol).formatted
+            shieldedAmount(units).formatted
         }
     }
 
@@ -71,7 +76,12 @@ struct ShieldedWalletActionSheet: View {
                 form
             }
         }
-        .frame(width: 520, height: kind == .deposit ? 480 : 600)
+        .frame(
+            minWidth: 520,
+            idealWidth: 560,
+            minHeight: 480,
+            idealHeight: kind == .deposit ? 520 : 640
+        )
         .interactiveDismissDisabled(sends > 0)
         .onAppear {
             if let initialTokenSymbol,
@@ -197,6 +207,15 @@ struct ShieldedWalletActionSheet: View {
                                 "Max fee cap (\(selected?.symbol ?? "token"))",
                                 text: $broadcasterMaxCap,
                                 prompt: Text("1"))
+                            let pendingKeys = opened.pendingRecoveryKeys ?? []
+                            if !pendingKeys.isEmpty {
+                                Picker("Retry pending broadcast", selection: $selectedRetryRecoveryKey) {
+                                    Text("None (new broadcast)").tag("")
+                                    ForEach(pendingKeys, id: \.self) { key in
+                                        Text(ShieldedWalletAddress.short(key)).tag(key)
+                                    }
+                                }
+                            }
                         case .relayAdapt7702:
                             LabeledContent("7702 contract") {
                                 if wallet.configured7702Contract.isEmpty {
@@ -226,10 +245,14 @@ struct ShieldedWalletActionSheet: View {
                         }
                     }
                 }
+                if let problem, problem.field == .action {
+                    Section {
+                        ShieldedWalletProblemText(message: problem.message)
+                    }
+                }
             }
             .formStyle(.grouped)
             VStack(alignment: .leading, spacing: 10) {
-                problemText(.action)
                 ShieldedWalletOfflineNote(wallet: wallet)
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -254,15 +277,29 @@ struct ShieldedWalletActionSheet: View {
         let terms = review.quote.terms
         let mode = terms.broadcastMode ?? .selfEoa
         let destination = kind == .deposit ? opened.privateAddress : terms.action.to
+        let amountValue = review.token.shieldedAmount(terms.action.amount)
+        let protocolFeeValue = review.token.shieldedAmount(terms.protocolFee)
+        let networkFeeValue = ShieldedAmount(units: terms.networkFee, decimals: 18, symbol: "ETH")
+        let arrivesValue = review.token.shieldedAmount(terms.arrives)
         return VStack(spacing: 0) {
             Form {
                 Section {
-                    LabeledContent("Amount", value: review.token.amount(terms.action.amount))
+                    LabeledContent("Amount") {
+                        Text(amountValue.formatted)
+                            .monospacedDigit()
+                            .tip(amountValue.isSubMicroDust ? "\(amountValue.entry) \(amountValue.symbol)" : "")
+                    }
                     if let destination {
-                        LabeledContent("To") { ShieldedWalletAddress(address: destination) }
+                        LabeledContent("To") {
+                            ShieldedWalletAddress(address: destination, sensitive: true, wrappedFull: true)
+                        }
                     }
                     if !terms.protocolFee.isZero {
-                        LabeledContent("Protocol fee", value: review.token.amount(terms.protocolFee))
+                        LabeledContent("Protocol fee") {
+                            Text(protocolFeeValue.formatted)
+                                .monospacedDigit()
+                                .tip(protocolFeeValue.isSubMicroDust ? "\(protocolFeeValue.entry) \(protocolFeeValue.symbol)" : "")
+                        }
                     }
                     LabeledContent("Broadcast") {
                         HStack(spacing: 6) {
@@ -276,7 +313,7 @@ struct ShieldedWalletActionSheet: View {
                     }
                     if let broadcaster = terms.broadcaster {
                         LabeledContent("Pinned broadcaster") {
-                            ShieldedWalletAddress(address: broadcaster.railgunAddress)
+                            ShieldedWalletAddress(address: broadcaster.railgunAddress, sensitive: true, wrappedFull: true)
                         }
                         if let feeVal = UInt128(broadcaster.feeAmount),
                            let capVal = UInt128(broadcaster.maxFeeCap)
@@ -302,22 +339,31 @@ struct ShieldedWalletActionSheet: View {
                     }
                     if let spec7702 = terms.relayAdapt7702 {
                         LabeledContent("7702 contract") {
-                            ShieldedWalletAddress(address: spec7702.contract)
+                            ShieldedWalletAddress(address: spec7702.contract, sensitive: false, wrappedFull: true)
                         }
                     }
                     if mode == .selfEoa {
                         LabeledContent("Network fee") {
-                            Text("Up to \(ShieldedAmount(units: terms.networkFee, decimals: 18, symbol: "ETH").formattedCeiling)")
+                            Text("Up to \(networkFeeValue.formattedCeiling)")
+                                .monospacedDigit()
                         }
                     }
-                    LabeledContent("Arrives", value: review.token.amount(terms.arrives))
+                    LabeledContent("Arrives") {
+                        Text(arrivesValue.formatted)
+                            .monospacedDigit()
+                            .tip(arrivesValue.isSubMicroDust ? "\(arrivesValue.entry) \(arrivesValue.symbol)" : "")
+                    }
                 } footer: {
                     Text(kind.visibility(for: mode))
+                }
+                if let problem {
+                    Section {
+                        ShieldedWalletProblemText(message: problem.message)
+                    }
                 }
             }
             .formStyle(.grouped)
             VStack(alignment: .leading, spacing: 10) {
-                if let problem { ShieldedWalletProblemText(message: problem.message) }
                 ShieldedWalletOfflineNote(wallet: wallet)
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -398,6 +444,10 @@ struct ShieldedWalletActionSheet: View {
         let units: ShieldedUnits
         switch ShieldedAmount.parse(amount, decimals: token.decimals) {
         case .amount(let value):
+            guard !value.isZero else {
+                problem = Problem(field: .amount, message: "Enter an amount greater than zero.")
+                return
+            }
             units = value
         case .invalid:
             problem = Problem(field: .amount, message: "Enter an amount.")
@@ -465,7 +515,7 @@ struct ShieldedWalletActionSheet: View {
                     maxFeeCap: String(capUnits.value),
                     fallbackBroadcasters: fallbacks.isEmpty ? nil : fallbacks),
                 relayAdapt7702: nil,
-                retryRecoveryKey: nil)
+                retryRecoveryKey: selectedRetryRecoveryKey.isEmpty ? nil : selectedRetryRecoveryKey)
         } else {
             let contract = wallet.configured7702Contract.trimmingCharacters(in: .whitespacesAndNewlines)
             let builder = wallet.configured7702BuilderRPC.trimmingCharacters(in: .whitespacesAndNewlines)

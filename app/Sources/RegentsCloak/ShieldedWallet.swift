@@ -454,6 +454,42 @@ final class ShieldedWallet {
         }
     }
 
+    /// Atomically updates all Privacy & Nodes settings and restarts the engine at most ONCE
+    /// (preventing concurrent subprocess races when saving multiple fields together).
+    func updatePrivacyNodes(
+        customRPCs: String,
+        broadcasterURL: String?,
+        broadcasterAddress: String?,
+        fallbackBroadcasters: String,
+        contract7702: String,
+        builderRPC: String
+    ) {
+        withMutation(keyPath: \.customRPCsText) {
+            UserDefaults.standard.set(customRPCs, forKey: Self.customRPCsPrefix + network.rawValue)
+        }
+        if let broadcasterURL {
+            withMutation(keyPath: \.configuredBroadcasterURL) {
+                UserDefaults.standard.set(broadcasterURL, forKey: Self.broadcasterURLKey)
+            }
+        }
+        if let broadcasterAddress {
+            withMutation(keyPath: \.configuredBroadcasterAddress) {
+                UserDefaults.standard.set(broadcasterAddress, forKey: Self.broadcasterAddressKey)
+            }
+        }
+        withMutation(keyPath: \.configuredFallbackBroadcastersText) {
+            UserDefaults.standard.set(fallbackBroadcasters, forKey: Self.fallbackBroadcastersKey)
+        }
+        withMutation(keyPath: \.configured7702Contract) {
+            UserDefaults.standard.set(contract7702, forKey: Self.relayAdapt7702ContractKey)
+        }
+        withMutation(keyPath: \.configured7702BuilderRPC) {
+            UserDefaults.standard.set(builderRPC, forKey: Self.relayAdapt7702BuilderKey)
+        }
+        endSession()
+        reopen()
+    }
+
     var securityProfile: SecurityProfile {
         AppSettings.standard.securityProfile
     }
@@ -710,9 +746,13 @@ final class ShieldedWallet {
 
     func executePrivateSwap(_ request: PrivateSwapExecuteRequest) async throws -> PrivateSwapExecuteResponse {
         guard online else { throw ShieldedWalletProblem.offline }
+        try await authenticateOwner(reason: "confirm this private swap from your Shielded Wallet")
         let response = try await engine().privateSwapExecute(request)
-        if let fresh = try? await engine().sync(progress: { _ in }) {
+        do {
+            let fresh = try await engine().sync(progress: { _ in })
             apply(fresh, justSaved: true)
+        } catch {
+            show(error, at: .sync)
         }
         await refreshPhase2ReadModelsQuietly()
         return response
@@ -725,9 +765,13 @@ final class ShieldedWallet {
 
     func executePrivateAIFunding(_ request: PrivateAIFundingExecuteRequest) async throws -> PrivateAIFundingExecuteResponse {
         guard online else { throw ShieldedWalletProblem.offline }
+        try await authenticateOwner(reason: "confirm 1-click Private AI funding from your Shielded Wallet")
         let response = try await engine().privateAIFundExecute(request)
-        if let fresh = try? await engine().sync(progress: { _ in }) {
+        do {
+            let fresh = try await engine().sync(progress: { _ in })
             apply(fresh, justSaved: true)
+        } catch {
+            show(error, at: .sync)
         }
         await refreshPhase2ReadModelsQuietly()
         _ = try? await loadEphemeralVaults()
@@ -746,8 +790,11 @@ final class ShieldedWallet {
             reason: "sweep leftover funds from one-time ephemeral vault #\(addressIndex) back into your shielded pool"
         )
         let response = try await engine().sweepEphemeral(addressIndex: addressIndex)
-        if let fresh = try? await engine().sync(progress: { _ in }) {
+        do {
+            let fresh = try await engine().sync(progress: { _ in })
             apply(fresh, justSaved: true)
+        } catch {
+            show(error, at: .sync)
         }
         await refreshPhase2ReadModelsQuietly()
         _ = try? await loadEphemeralVaults()
@@ -1074,6 +1121,9 @@ final class ShieldedWallet {
             engineNetwork = config
             engineTransport = .tor(socketPath: runningTor.socketPath)
         }
+
+        // Bail before spawning a subprocess if a newer reopen/close cancelled this task while Tor started.
+        try Task.checkCancellation()
 
         let engine = try await ShieldedWalletEngine.start(
             network: engineNetwork,

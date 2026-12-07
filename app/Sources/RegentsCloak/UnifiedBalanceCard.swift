@@ -44,7 +44,7 @@ enum UnifiedBalanceBuilder {
         }()
 
         let zkPrivateGwei = payer.withdrawal?.privateBalance ?? 0
-        let zkFundingWei = payer.funding.flatMap { UInt64($0.ethBalance) } ?? 0
+        let zkFundingGwei = UnifiedBalanceSummary.gwei(fromWeiString: payer.funding?.ethBalance)
 
         return UnifiedBalanceSummary(inputs: .init(
             profile: settings.securityProfile,
@@ -69,7 +69,7 @@ enum UnifiedBalanceBuilder {
             nearKeySaved: nearMode.hasKey == true,
             nearKeyRejected: nearMode.keyVerification == .rejected,
             zkAPIPrivateGwei: zkPrivateGwei,
-            zkAPIFundingWei: zkFundingWei,
+            zkAPIFundingGwei: zkFundingGwei,
             zkAPIDepositExpired: payer.band(at: .now) == .due,
             zkAPIDepositClosed: payer.state == .taken,
             zkAPIReadFailed: payer.state == .unread && payer.readStop != nil

@@ -1273,6 +1273,35 @@ impl PqTxJournal {
         self.flush()
     }
 
+    /// Marks an unconfirmed (`Reserved` or `Submitted`) journal entry as `Aborted`
+    /// and flushes `CSW2` after a definite pre-broadcast error or RPC rejection,
+    /// releasing `(routing_address, nonce)` so the account is never deadlocked.
+    /// Refuses to abort an already confirmed entry.
+    pub fn abort_rejected(&mut self, op_id: &str) -> Result<(), Failure> {
+        let key = self.entry_key(op_id);
+        let entry = self.state.entries.get_mut(&key).ok_or_else(|| {
+            Failure::new(
+                Code::Rejected,
+                "No PQ journal entry found to abort.",
+                "pq journal missing_entry",
+            )
+        })?;
+        match entry.status {
+            PqJournalEntryStatus::Reserved | PqJournalEntryStatus::Submitted => {
+                entry.status = PqJournalEntryStatus::Aborted;
+                self.flush()
+            }
+            PqJournalEntryStatus::Aborted => Ok(()),
+            PqJournalEntryStatus::ConfirmedAllSucceeded
+            | PqJournalEntryStatus::ConfirmedPartialRevert
+            | PqJournalEntryStatus::ConfirmedAllFailed => Err(Failure::new(
+                Code::Rejected,
+                "Cannot abort a PQ journal entry that already confirmed on-chain.",
+                "pq journal already_confirmed",
+            )),
+        }
+    }
+
     /// Reconciles a submitted entry using the parsed per-frame receipt outcome.
     pub fn reconcile_outcome(
         &mut self,
@@ -1770,5 +1799,56 @@ mod tests {
             .sign_digest(&digest, &SignatureScheme::pinned_lean_sphincs())
             .unwrap_err();
         assert_eq!(mismatch.place, "pq signer protocol_mismatch");
+    }
+
+    #[test]
+    fn csw2_pq_journal_abort_rejected_releases_reserved_nonce_and_survives_restart() {
+        let dir = temp_test_dir("csw2-abort");
+        let secret_key = [0x99u8; 32];
+        let routing = "0x3333333333333333333333333333333333333333";
+
+        let mut journal = PqTxJournal::open(&dir, DAISUGI_DEVNET_CHAIN_ID, &secret_key).unwrap();
+        journal
+            .reserve_nonce(
+                "pq-abort-1",
+                DAISUGI_DEVNET_CHAIN_ID,
+                FramesProfile::DaisugiDemo,
+                PINNED_LEAN_VM_PROTOCOL_VERSION,
+                routing,
+                7,
+                "intent-sha-1",
+                1_765_000_100,
+            )
+            .unwrap();
+        journal.abort_rejected("pq-abort-1").unwrap();
+        assert_eq!(
+            journal.get("pq-abort-1").unwrap().status,
+            PqJournalEntryStatus::Aborted
+        );
+        drop(journal);
+
+        let mut reopened = PqTxJournal::open(&dir, DAISUGI_DEVNET_CHAIN_ID, &secret_key).unwrap();
+        assert_eq!(
+            reopened.get("pq-abort-1").unwrap().status,
+            PqJournalEntryStatus::Aborted
+        );
+        // Nonce 7 must now be reservable again after definite rejection abort.
+        reopened
+            .reserve_nonce(
+                "pq-abort-2",
+                DAISUGI_DEVNET_CHAIN_ID,
+                FramesProfile::DaisugiDemo,
+                PINNED_LEAN_VM_PROTOCOL_VERSION,
+                routing,
+                7,
+                "intent-sha-2",
+                1_765_000_101,
+            )
+            .unwrap();
+        assert_eq!(
+            reopened.get("pq-abort-2").unwrap().status,
+            PqJournalEntryStatus::Reserved
+        );
+        let _ = fs::remove_dir_all(dir);
     }
 }

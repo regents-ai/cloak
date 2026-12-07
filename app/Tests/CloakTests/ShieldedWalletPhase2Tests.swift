@@ -470,4 +470,35 @@ struct ShieldedWalletPhase2Tests {
         #expect(activity.isEncryptedAtRest)
         #expect(activity.entries.count == 4)
     }
+
+    @Test("Break-UI hardening: positive amount parsing, dust floor, no negative zero, clock skew, plurals, and countdown roll-up")
+    func breakUIDecimalDustClockSkewAndPlurals() {
+        // Positive amount parser rejects <= 0 and accepts grouped positive decimals.
+        #expect(ShieldedDecimalParser.parsePositiveAmount("-100") == nil)
+        #expect(ShieldedDecimalParser.parsePositiveAmount("0") == nil)
+        #expect(ShieldedDecimalParser.parsePositiveAmount("0.0000") == nil)
+        #expect(ShieldedDecimalParser.parsePositiveAmount("1,250.50") == Decimal(string: "1250.50"))
+
+        // Sub-micro positive dust renders "<0.000001" instead of "0", and tiny negative never renders "−0".
+        #expect(ShieldedDecimalParser.formattedDisplay("0.000000000000000001") == "<0.000001")
+        #expect(ShieldedDecimalParser.formattedDisplay("0.0001", maxFractionDigits: 2) == "<0.01")
+        #expect(ShieldedDecimalParser.formattedDisplay("-0.0000001") == "0")
+        #expect(ShieldedDecimalParser.formattedDisplay("0") == "0")
+
+        // Future clock skew is explicitly distinguished from stale past snapshots.
+        let futureSnapshot = PoolAnonymitySnapshot(
+            chainId: 1,
+            asOfUnix: Self.nowUnix + 900,
+            staleAfterSeconds: 1800,
+            buckets: []
+        )
+        #expect(futureSnapshot.isStale(nowUnix: Self.nowUnix))
+        #expect(futureSnapshot.isAheadOfClock(nowUnix: Self.nowUnix))
+
+        // Singular confirmation wording and multi-day countdown roll-up.
+        #expect(NoteLockReason.unconfirmedBlock(confirmations: 1, required: 1).liveDetail(nowUnix: Self.nowUnix) == "1 of 1 block confirmation.")
+        #expect(NoteLockReason.unconfirmedBlock(confirmations: 1, required: 12).liveDetail(nowUnix: Self.nowUnix) == "1 of 12 block confirmations.")
+        #expect(NoteLockReason.formatCountdown(90_000) == "1d 1h")
+        #expect(NoteLockReason.formatCountdown(172_800) == "2d")
+    }
 }

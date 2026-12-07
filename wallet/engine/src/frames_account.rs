@@ -105,6 +105,8 @@ pub struct PreparedFramesPlan {
     pub max_fee_per_gas_wei: u128,
     pub max_priority_fee_per_gas_wei: u128,
     pub estimated_fee_ceiling_wei: u128,
+    #[serde(default)]
+    pub max_fee_ceiling_wei: u128,
     pub frame_summaries: Vec<PreparedFrameSummary>,
     pub unsigned_tx: Eip8141FrameTx,
     pub sig_hash_hex: String,
@@ -331,44 +333,90 @@ impl FramesAccountAdapter {
         )?;
 
         let expected_scheme = SignatureScheme::pinned_lean_sphincs();
-        let tagged = self.signer.sign_digest(&sig_hash.0, &expected_scheme)?;
+        let tagged = match self.signer.sign_digest(&sig_hash.0, &expected_scheme) {
+            Ok(t) => t,
+            Err(err) => {
+                let _ = self.journal.abort_rejected(&plan.op_id);
+                return Err(err);
+            }
+        };
         if tagged.signature_bytes.len() != LEAN_SPHINCS_SIGNATURE_LEN {
+            let _ = self.journal.abort_rejected(&plan.op_id);
             return Err(Failure::internal("lean_sphincs sig_len"));
         }
-        if !self.signer.verify_digest(&sig_hash.0, &tagged)? {
-            return Err(Failure::internal("lean_sphincs pre_broadcast_verify"));
+        match self.signer.verify_digest(&sig_hash.0, &tagged) {
+            Ok(true) => {}
+            Ok(false) => {
+                let _ = self.journal.abort_rejected(&plan.op_id);
+                return Err(Failure::internal("lean_sphincs pre_broadcast_verify"));
+            }
+            Err(err) => {
+                let _ = self.journal.abort_rejected(&plan.op_id);
+                return Err(err);
+            }
         }
 
         let mut signed_tx = plan.unsigned_tx.clone();
         if signed_tx.frames.first().is_none_or(|f| {
             f.mode != FrameMode::Proof || f.data.len() != 64 + LEAN_SPHINCS_SIGNATURE_LEN
         }) {
+            let _ = self.journal.abort_rejected(&plan.op_id);
             return Err(Failure::internal("frames missing_proof_frame"));
         }
         signed_tx.frames[0].data[64..].copy_from_slice(&tagged.signature_bytes);
 
         // EIP-8141 proof-elision invariant: embedding signature bytes MUST NOT alter sig_hash!
-        let post_embed_sig_hash = signed_tx.compute_sig_hash()?;
+        let post_embed_sig_hash = match signed_tx.compute_sig_hash() {
+            Ok(h) => h,
+            Err(err) => {
+                let _ = self.journal.abort_rejected(&plan.op_id);
+                return Err(err);
+            }
+        };
         if post_embed_sig_hash != sig_hash {
+            let _ = self.journal.abort_rejected(&plan.op_id);
             return Err(Failure::internal("frames sig_hash_invariant"));
         }
 
-        let raw_bytes = signed_tx.encode_eip2718()?;
+        let raw_bytes = match signed_tx.encode_eip2718() {
+            Ok(b) => b,
+            Err(err) => {
+                let _ = self.journal.abort_rejected(&plan.op_id);
+                return Err(err);
+            }
+        };
         let raw_tx_hex = format!("0x{}", hex::encode(&raw_bytes));
-        let canonical_tx_hash = format!("{:#x}", signed_tx.compute_tx_hash()?);
+        let canonical_tx_hash = match signed_tx.compute_tx_hash() {
+            Ok(h) => format!("{h:#x}"),
+            Err(err) => {
+                let _ = self.journal.abort_rejected(&plan.op_id);
+                return Err(err);
+            }
+        };
 
         // Persist submitted intent + canonical tx_hash before wire submission so a worker/RPC
         // drop can still reconcile cleanly after cold restart.
         self.journal
             .record_attempt(&plan.op_id, &recomputed_intent, &canonical_tx_hash)?;
 
-        let rpc_tx_hash = self
+        let rpc_tx_hash = match self
             .rpc_call_string(
                 &format!("{}_submit", plan.op_id),
                 "eth_sendRawTransaction",
                 json!([raw_tx_hex]),
             )
-            .await?;
+            .await
+        {
+            Ok(hash) => hash,
+            Err(err) => {
+                // Only release the reserved nonce on definite RPC rejection; keep `Submitted`
+                // on network/ambiguous timeouts so cold-restart `reconcile()` prevents nonce replay.
+                if matches!(err.code, Code::Rejected) {
+                    let _ = self.journal.abort_rejected(&plan.op_id);
+                }
+                return Err(err);
+            }
+        };
 
         // If the devnet node returned an explicit tx hash different from our local canonical
         // hash (e.g., draft Daisugi txhash derivation), record the node's lookup hash too.
@@ -488,6 +536,20 @@ impl FramesAccountAdapter {
             plan.frames_profile,
             self.signer.scheme(),
         )?;
+        if plan.chain_id != self.chain_id {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Prepared plan chain_id does not match adapter configuration.",
+                "frames profile_chain_mismatch",
+            ));
+        }
+        if plan.protocol_version != PINNED_LEAN_VM_PROTOCOL_VERSION {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Prepared plan PROTOCOL_VERSION does not match pinned leanVM build.",
+                "pq signer protocol_mismatch",
+            ));
+        }
         let recomputed_intent = compute_plan_intent_sha256(plan)?;
         if recomputed_intent != plan.approved_intent_sha256
             || auth.reviewed_intent_sha256 != plan.approved_intent_sha256
@@ -498,18 +560,6 @@ impl FramesAccountAdapter {
                 "pq journal intent_changed_review_required",
             ));
         }
-
-        // Reserve (routing_address, nonce) in CSW2 journal BEFORE signing/submission.
-        self.journal.reserve_nonce(
-            &plan.op_id,
-            plan.chain_id,
-            plan.frames_profile,
-            plan.protocol_version,
-            &plan.routing_address,
-            plan.nonce,
-            &plan.approved_intent_sha256,
-            auth.now_unix,
-        )?;
 
         let sender_arr: [u8; 20] = *self.signer.routing_address().as_ref();
         let mut daisugi_frames: Vec<DaisugiFrame> = Vec::new();
@@ -541,11 +591,38 @@ impl FramesAccountAdapter {
         }
 
         // Nethermind Type 0x06 fees tuple is `[total_max_fee_wei, max_priority_fee_per_gas]`.
+        // Never silently clamp above the owner-approved fee ceiling!
+        let approved_ceiling = if plan.max_fee_ceiling_wei > 0 {
+            plan.max_fee_ceiling_wei
+        } else {
+            plan.estimated_fee_ceiling_wei
+        };
         let prio_fee = plan.max_priority_fee_per_gas_wei.max(1_000_000_000);
         let effective_per_gas = plan.max_fee_per_gas_wei.max(prio_fee.saturating_mul(2));
-        let total_max_fee_wei = u128::from(total_exec_gas.saturating_add(100_000))
-            .saturating_mul(effective_per_gas)
-            .max(50_000_000_000_000_000);
+        let computed_total_fee =
+            u128::from(total_exec_gas.saturating_add(100_000)).saturating_mul(effective_per_gas);
+        if computed_total_fee > approved_ceiling {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Computed Daisugi native frame total fee exceeds owner-approved maximum fee ceiling.",
+                "frames fee_exceeds_ceiling",
+            ));
+        }
+        let total_max_fee_wei = computed_total_fee
+            .max(50_000_000_000_000_000u128.min(approved_ceiling))
+            .min(approved_ceiling);
+
+        // Reserve (routing_address, nonce) in CSW2 journal BEFORE signing/submission.
+        self.journal.reserve_nonce(
+            &plan.op_id,
+            plan.chain_id,
+            plan.frames_profile,
+            plan.protocol_version,
+            &plan.routing_address,
+            plan.nonce,
+            &plan.approved_intent_sha256,
+            auth.now_unix,
+        )?;
 
         let mut daisugi_tx = DaisugiFrameTx {
             chain_id: plan.chain_id,
@@ -566,14 +643,27 @@ impl FramesAccountAdapter {
 
         let sig_hash = daisugi_tx.compute_sig_hash();
         let expected_scheme = SignatureScheme::pinned_lean_sphincs();
-        let tagged = self.signer.sign_digest(&sig_hash, &expected_scheme)?;
-        if tagged.signature_bytes.len() != LEAN_SPHINCS_SIGNATURE_LEN
-            || !self.signer.verify_digest(&sig_hash, &tagged)?
-        {
-            return Err(Failure::internal("lean_sphincs pre_broadcast_verify"));
+        let tagged = match self.signer.sign_digest(&sig_hash, &expected_scheme) {
+            Ok(t) => t,
+            Err(err) => {
+                let _ = self.journal.abort_rejected(&plan.op_id);
+                return Err(err);
+            }
+        };
+        match self.signer.verify_digest(&sig_hash, &tagged) {
+            Ok(true) if tagged.signature_bytes.len() == LEAN_SPHINCS_SIGNATURE_LEN => {}
+            Ok(_) => {
+                let _ = self.journal.abort_rejected(&plan.op_id);
+                return Err(Failure::internal("lean_sphincs pre_broadcast_verify"));
+            }
+            Err(err) => {
+                let _ = self.journal.abort_rejected(&plan.op_id);
+                return Err(err);
+            }
         }
         daisugi_tx.signatures[0].signature = tagged.signature_bytes.clone();
         if daisugi_tx.compute_sig_hash() != sig_hash {
+            let _ = self.journal.abort_rejected(&plan.op_id);
             return Err(Failure::internal("frames sig_hash_invariant"));
         }
 
@@ -584,13 +674,22 @@ impl FramesAccountAdapter {
         self.journal
             .record_attempt(&plan.op_id, &recomputed_intent, &canonical_tx_hash)?;
 
-        let rpc_res = self
+        let rpc_res = match self
             .rpc_call_string(
                 &format!("{}_submit", plan.op_id),
                 "eth_sendRawTransaction",
                 json!([raw_tx_hex]),
             )
-            .await?;
+            .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                if matches!(err.code, Code::Rejected) {
+                    let _ = self.journal.abort_rejected(&plan.op_id);
+                }
+                return Err(err);
+            }
+        };
 
         let final_tx_hash = if rpc_res.starts_with("0x") && rpc_res.len() == 66 {
             if !rpc_res.eq_ignore_ascii_case(&canonical_tx_hash) {
@@ -659,6 +758,20 @@ impl FramesAccountAdapter {
             plan.frames_profile,
             self.signer.scheme(),
         )?;
+        if plan.chain_id != self.chain_id {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Prepared plan chain_id does not match adapter configuration.",
+                "frames profile_chain_mismatch",
+            ));
+        }
+        if plan.protocol_version != PINNED_LEAN_VM_PROTOCOL_VERSION {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Prepared plan PROTOCOL_VERSION does not match pinned leanVM build.",
+                "pq signer protocol_mismatch",
+            ));
+        }
         let recomputed_intent = compute_plan_intent_sha256(plan)?;
         if recomputed_intent != plan.approved_intent_sha256
             || auth.reviewed_intent_sha256 != plan.approved_intent_sha256
@@ -731,13 +844,23 @@ impl FramesAccountAdapter {
         };
         let daisugi_sig_hash = daisugi_tx.compute_sig_hash();
         let expected_scheme = SignatureScheme::pinned_lean_sphincs();
-        let tagged = self
-            .signer
-            .sign_digest(&daisugi_sig_hash, &expected_scheme)?;
-        if tagged.signature_bytes.len() != LEAN_SPHINCS_SIGNATURE_LEN
-            || !self.signer.verify_digest(&daisugi_sig_hash, &tagged)?
-        {
-            return Err(Failure::internal("lean_sphincs pre_broadcast_verify"));
+        let tagged = match self.signer.sign_digest(&daisugi_sig_hash, &expected_scheme) {
+            Ok(t) => t,
+            Err(err) => {
+                let _ = self.journal.abort_rejected(&plan.op_id);
+                return Err(err);
+            }
+        };
+        match self.signer.verify_digest(&daisugi_sig_hash, &tagged) {
+            Ok(true) if tagged.signature_bytes.len() == LEAN_SPHINCS_SIGNATURE_LEN => {}
+            Ok(_) => {
+                let _ = self.journal.abort_rejected(&plan.op_id);
+                return Err(Failure::internal("lean_sphincs pre_broadcast_verify"));
+            }
+            Err(err) => {
+                let _ = self.journal.abort_rejected(&plan.op_id);
+                return Err(err);
+            }
         }
 
         let wrapper_dep_triple = DependencyTriple {
@@ -753,22 +876,35 @@ impl FramesAccountAdapter {
             deps: vec![wrapper_dep_triple],
             content: DaisugiWrapperContent::DirectWitnesses(vec![direct_witness]),
         };
-        let wrapper_rlp = wrapper
-            .encode_rlp()
-            .map_err(|_| Failure::internal("daisugi mempool wrapper encode"))?;
+        let wrapper_rlp = match wrapper.encode_rlp() {
+            Ok(rlp) => rlp,
+            Err(_) => {
+                let _ = self.journal.abort_rejected(&plan.op_id);
+                return Err(Failure::internal("daisugi mempool wrapper encode"));
+            }
+        };
         let raw_tx_hex = format!("0x{}", hex::encode(&wrapper_rlp));
         let canonical_tx_hash = format!("{:#x}", keccak256(&wrapper_rlp));
 
         self.journal
             .record_attempt(&plan.op_id, &recomputed_intent, &canonical_tx_hash)?;
 
-        let rpc_res = self
+        let rpc_res = match self
             .rpc_call_string(
                 &format!("{}_wrap", plan.op_id),
                 "eth_sendProofWrapper",
                 json!([raw_tx_hex]),
             )
-            .await?;
+            .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                if matches!(err.code, Code::Rejected) {
+                    let _ = self.journal.abort_rejected(&plan.op_id);
+                }
+                return Err(err);
+            }
+        };
 
         let final_tx_hash = if rpc_res.starts_with("0x") && rpc_res.len() == 66 {
             if !rpc_res.eq_ignore_ascii_case(&canonical_tx_hash) {
@@ -1007,9 +1143,15 @@ fn build_frames_plan(
     });
 
     // 2. Optional automatic first-use factory deployment DEFAULT frame.
+    // On DaisugiDemo, live `nativeFactory` deploys at `salt = B256::ZERO` matching
+    // `LeanSphincsAccountSigner::from_seed_daisugi(_, B256::ZERO)` and `build_dev_plan_preview`.
     let includes_first_use_deployment = !account_deployed;
     if includes_first_use_deployment {
-        let salt = keccak256(pubkey.0);
+        let salt = if frames_profile == FramesProfile::DaisugiDemo {
+            B256::ZERO
+        } else {
+            keccak256(pubkey.0)
+        };
         let mut deploy_calldata = Vec::with_capacity(4 + 32 + 32);
         deploy_calldata.extend_from_slice(&FACTORY_DEPLOY_SELECTOR);
         deploy_calldata.extend_from_slice(&pubkey.0);
@@ -1138,6 +1280,7 @@ fn build_frames_plan(
         max_fee_per_gas_wei: max_fee_per_gas,
         max_priority_fee_per_gas_wei: max_priority_fee_per_gas,
         estimated_fee_ceiling_wei,
+        max_fee_ceiling_wei,
         frame_summaries: summaries,
         unsigned_tx,
         sig_hash_hex,

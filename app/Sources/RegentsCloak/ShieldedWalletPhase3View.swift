@@ -291,7 +291,7 @@ struct ShieldedPrivateSwapView: View {
                     Button(activeQuote == nil ? "Get Verified Quote" : "Refresh Quote") {
                         fetchQuote()
                     }
-                    .disabled(!securityProfile.allowsAnyCloud || isLoadingQuote || isSubmitting || ShieldedDecimalParser.parsePOSIX(sellAmount) == nil)
+                    .disabled(!securityProfile.allowsAnyCloud || isLoadingQuote || isSubmitting || ShieldedDecimalParser.parsePositiveAmount(sellAmount) == nil)
                 }
             } header: {
                 Text("Private swap")
@@ -395,10 +395,11 @@ struct ShieldedPrivateSwapView: View {
             }
 
             LabeledContent("Chainlink reference") {
+                let age = quote.chainlinkOracle.ageSeconds(nowUnix: nowUnix)
                 VStack(alignment: .trailing, spacing: 2) {
                     Text("\(ShieldedDecimalParser.formattedDisplay(quote.chainlinkOracle.referenceRateDecimal)) (\(quote.chainlinkOracle.pairLabel))")
                         .monospacedDigit()
-                    Text("Oracle updated \(quote.chainlinkOracle.ageSeconds(nowUnix: nowUnix))s ago")
+                    Text("Oracle updated \(NoteLockReason.formatCountdown(age)) ago")
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
@@ -423,13 +424,16 @@ struct ShieldedPrivateSwapView: View {
             }
 
             LabeledContent("Quote SHA-256") {
+                let sha = quote.exactQuoteSha256
+                let shortSha = sha.count > 16 ? "\(sha.prefix(8))…\(sha.suffix(6))" : sha
                 HStack(spacing: 4) {
-                    Text("\(quote.exactQuoteSha256.prefix(12))…")
+                    Text(shortSha)
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
-                        .tip(quote.exactQuoteSha256)
-                    CopyButton("Copy quote SHA-256", text: quote.exactQuoteSha256)
-                        .overhanging()
+                        .tip(sha)
+                    ShieldedCopyButton(text: sha, sensitive: true)
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Copy quote SHA-256")
                 }
             }
 
@@ -492,7 +496,7 @@ struct ShieldedPrivateSwapView: View {
                 activeRequest = request
                 activeQuote = quote
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = ShieldedWallet.message(for: error) ?? error.localizedDescription
             }
         }
     }
@@ -509,15 +513,16 @@ struct ShieldedPrivateSwapView: View {
             guard authenticated else { return }
 
             let nowUnix = Int64(Date().timeIntervalSince1970)
-            let consumedResult = await ledger.verifyAndConsumeSwap(
+            let snapshotConsumed = await ledger.snapshotConsumedHashes()
+            let preCheck = PrivateSwapQuoteVerifier.verify(
                 quote: quote,
                 against: request,
                 securityProfile: securityProfile,
+                consumedQuoteHashes: snapshotConsumed,
                 nowUnix: nowUnix
             )
-            consumedHashesSnapshot = await ledger.snapshotConsumedHashes()
-            guard consumedResult.isApproved, let verifiedSha = consumedResult.verifiedQuoteSha256 else {
-                errorMessage = consumedResult.reasons.first?.message ?? "Quote failed fail-closed verification."
+            guard preCheck.isApproved, let verifiedSha = preCheck.verifiedQuoteSha256 else {
+                errorMessage = preCheck.reasons.first?.message ?? "Quote failed fail-closed verification."
                 return
             }
 
@@ -529,10 +534,18 @@ struct ShieldedPrivateSwapView: View {
                         isolatedTorCircuitId: quote.isolatedTorCircuitId
                     )
                 )
+                // Only record consumption in the UI ledger after the engine accepts/broadcasts,
+                // so a cancelled Touch ID prompt or pre-broadcast rejection does not lock the UI.
+                _ = await ledger.consumeQuoteHash(verifiedSha)
+                consumedHashesSnapshot = await ledger.snapshotConsumedHashes()
                 submittedResponse = response
                 onSubmitted?(response)
+            } catch let problem as ShieldedWalletProblem
+                where problem.message == ShieldedWalletProblem.authenticationCancelled.message
+            {
+                return
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = ShieldedWallet.message(for: error) ?? error.localizedDescription
             }
         }
     }
@@ -694,7 +707,7 @@ struct ShieldedFundPrivateAIView: View {
                         !selectedTarget.isAllowed(under: securityProfile)
                             || isLoadingQuote
                             || isSubmitting
-                            || ShieldedDecimalParser.parsePOSIX(amountText) == nil
+                            || ShieldedDecimalParser.parsePositiveAmount(amountText) == nil
                     )
                 }
             } header: {
@@ -777,20 +790,22 @@ struct ShieldedFundPrivateAIView: View {
             }
 
             LabeledContent("Fresh one-time address") {
-                HStack(spacing: 6) {
-                    ShieldedWalletAddress(address: quote.freshEphemeralAddress)
-                    ShieldedWalletPill(words: "Index #\(quote.addressIndex) · One-time", color: .green)
-                    InfoButton(
-                        "One-time ephemeral funding address",
-                        note: "Derived exclusively for this funding event. Cloak hard-blocks address reuse and refuses any address matching your public EOA."
-                    )
+                VStack(alignment: .trailing, spacing: 4) {
+                    ShieldedWalletAddress(address: quote.freshEphemeralAddress, sensitive: true, wrappedFull: true)
+                    HStack(spacing: 6) {
+                        ShieldedWalletPill(words: "Index #\(quote.addressIndex) · One-time", color: .green)
+                        InfoButton(
+                            "One-time ephemeral funding address",
+                            note: "Derived exclusively for this funding event. Cloak hard-blocks address reuse and refuses any address matching your public EOA."
+                        )
+                    }
                 }
             }
 
             if let dest = quote.destinationDepositAddress, !dest.isEmpty {
                 LabeledContent("Hop 2 provider deposit") {
-                    HStack(spacing: 6) {
-                        ShieldedWalletAddress(address: dest)
+                    VStack(alignment: .trailing, spacing: 4) {
+                        ShieldedWalletAddress(address: dest, sensitive: true, wrappedFull: true)
                         ShieldedWalletPill(words: "Auto-activate", color: .blue)
                     }
                 }
@@ -819,7 +834,8 @@ struct ShieldedFundPrivateAIView: View {
             }
 
             LabeledContent("Chainlink reference") {
-                Text("\(ShieldedDecimalParser.formattedDisplay(quote.chainlinkReferenceRateDecimal)) (\(quote.chainlinkOracle.pairLabel)) · \(quote.chainlinkOracle.ageSeconds(nowUnix: nowUnix))s ago")
+                let age = quote.chainlinkOracle.ageSeconds(nowUnix: nowUnix)
+                Text("\(ShieldedDecimalParser.formattedDisplay(quote.chainlinkReferenceRateDecimal)) (\(quote.chainlinkOracle.pairLabel)) · \(NoteLockReason.formatCountdown(age)) ago")
                     .font(.caption)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -929,7 +945,7 @@ struct ShieldedFundPrivateAIView: View {
                 activeRequest = request
                 activeQuote = quote
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = ShieldedWallet.message(for: error) ?? error.localizedDescription
             }
         }
     }
@@ -946,18 +962,19 @@ struct ShieldedFundPrivateAIView: View {
             guard authenticated else { return }
 
             let nowUnix = Int64(Date().timeIntervalSince1970)
-            let result = await ledger.verifyAndConsumePrivateAIFunding(
+            let snapshotConsumed = await ledger.snapshotConsumedHashes()
+            let snapshotUsedEphemerals = await ledger.snapshotUsedEphemeralAddresses()
+            let preCheck = PrivateAIFundingVerifier.verify(
                 quote: quote,
                 against: request,
                 securityProfile: securityProfile,
+                previouslyUsedEphemeralAddresses: snapshotUsedEphemerals,
                 knownPublicEOAs: knownPublicEOAs,
+                consumedQuoteHashes: snapshotConsumed,
                 nowUnix: nowUnix
             )
-            consumedHashesSnapshot = await ledger.snapshotConsumedHashes()
-            usedEphemeralsSnapshot = await ledger.snapshotUsedEphemeralAddresses()
-
-            guard result.isApproved, let verifiedSha = result.verifiedQuoteSha256 else {
-                errorMessage = result.reasons.first?.message ?? "Private AI funding quote failed verification."
+            guard preCheck.isApproved, let verifiedSha = preCheck.verifiedQuoteSha256 else {
+                errorMessage = preCheck.reasons.first?.message ?? "Private AI funding quote failed verification."
                 return
             }
 
@@ -970,10 +987,20 @@ struct ShieldedFundPrivateAIView: View {
                         isolatedTorCircuitId: quote.isolatedTorCircuitId
                     )
                 )
+                _ = await ledger.consumeQuoteHash(verifiedSha)
+                if let normalizedEph = preCheck.normalizedEphemeralAddress {
+                    _ = await ledger.recordUsedEphemeralAddress(normalizedEph)
+                }
+                consumedHashesSnapshot = await ledger.snapshotConsumedHashes()
+                usedEphemeralsSnapshot = await ledger.snapshotUsedEphemeralAddresses()
                 fundedResponse = response
                 onFunded?(response)
+            } catch let problem as ShieldedWalletProblem
+                where problem.message == ShieldedWalletProblem.authenticationCancelled.message
+            {
+                return
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = ShieldedWallet.message(for: error) ?? error.localizedDescription
             }
         }
     }
@@ -1043,6 +1070,7 @@ private struct PrivateAITargetCard: View {
 /// Compact badge showing the dedicated isolated Tor circuit bound to a quote.
 struct ShieldedIsolatedTorBadge: View {
     let circuitId: String
+    @Environment(\.colorScheme) private var scheme
 
     private var shortCircuit: String {
         let trimmed = circuitId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1057,11 +1085,13 @@ struct ShieldedIsolatedTorBadge: View {
                 .accessibilityHidden(true)
             Text("Isolated Tor · \(shortCircuit)")
                 .font(.caption2.weight(.semibold).monospaced())
+                .lineLimit(1)
         }
-        .foregroundStyle(.green)
+        .foregroundStyle(scheme == .dark ? Color.green.mix(with: .white, by: 0.25) : Color.green.mix(with: .black, by: 0.38))
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
-        .background(Color.green.opacity(0.12), in: Capsule())
+        .background(Color.green.opacity(scheme == .dark ? 0.22 : 0.14), in: Capsule())
+        .fixedSize()
         .tip("Dedicated Tor circuit: \(circuitId)")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Isolated Tor circuit \(shortCircuit)")

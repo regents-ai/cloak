@@ -524,6 +524,9 @@ pub struct BrokerPolicy {
 const MAX_STANDARD_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ARTIFACT_RESPONSE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_IPC_LINE_BYTES: usize = 32 * 1024 * 1024;
+/// Upper bound for waiting on a single IPC line from the sandboxed Node worker
+/// (accommodates Groth16 proving while preventing permanent Tokio hangs on worker deadlock).
+const WORKER_IPC_READ_TIMEOUT: Duration = Duration::from_secs(120);
 const MACOS_WORKER_SEATBELT_PROFILE: &str = "(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (literal \"/dev/null\"))";
 
 impl BrokerPolicy {
@@ -774,6 +777,10 @@ impl PrivacyPoolsBroker {
 
     pub fn trace(&self) -> &[BrokerTraceEntry] {
         &self.trace
+    }
+
+    pub fn policy(&self) -> &BrokerPolicy {
+        &self.policy
     }
 
     pub fn policy_mut(&mut self) -> &mut BrokerPolicy {
@@ -1413,7 +1420,7 @@ impl VerifiedArtifactCache {
 pub struct SandboxedPrivacyPoolsWorker {
     child: Child,
     stdin: Option<ChildStdin>,
-    stdout: BufReader<ChildStdout>,
+    stdout: Option<BufReader<ChildStdout>>,
     next_cmd_id: u64,
     stderr_log: PathBuf,
 }
@@ -1464,7 +1471,7 @@ impl SandboxedPrivacyPoolsWorker {
         Ok(Self {
             child,
             stdin,
-            stdout,
+            stdout: Some(stdout),
             next_cmd_id: 1,
             stderr_log,
         })
@@ -1501,13 +1508,39 @@ impl SandboxedPrivacyPoolsWorker {
             .map_err(|_| Failure::internal("pp worker flush"))?;
 
         loop {
-            let mut raw = Vec::new();
-            let n = self
+            let mut stdout = self
                 .stdout
-                .by_ref()
-                .take((MAX_IPC_LINE_BYTES as u64) + 1)
-                .read_until(b'\n', &mut raw)
-                .map_err(|_| Failure::internal("pp worker read"))?;
+                .take()
+                .ok_or_else(|| Failure::internal("pp worker stdout closed"))?;
+            let read_future = tokio::task::spawn_blocking(move || {
+                let mut raw = Vec::new();
+                let res = stdout
+                    .by_ref()
+                    .take((MAX_IPC_LINE_BYTES as u64) + 1)
+                    .read_until(b'\n', &mut raw);
+                (stdout, raw, res)
+            });
+            let (stdout, raw, read_res) =
+                match tokio::time::timeout(WORKER_IPC_READ_TIMEOUT, read_future).await {
+                    Ok(Ok(tuple)) => tuple,
+                    Ok(Err(_)) => {
+                        let _ = self.child.kill();
+                        let _ = self.child.wait();
+                        return Err(Failure::internal("pp worker read join"));
+                    }
+                    Err(_) => {
+                        drop(self.stdin.take());
+                        let _ = self.child.kill();
+                        let _ = self.child.wait();
+                        return Err(Failure::new(
+                            Code::Network,
+                            "Privacy Pools worker timed out while waiting for an IPC response.",
+                            "pp worker timeout",
+                        ));
+                    }
+                };
+            self.stdout = Some(stdout);
+            let n = read_res.map_err(|_| Failure::internal("pp worker read"))?;
             if n == 0 {
                 return Err(Failure::internal("pp worker exited unexpectedly"));
             }

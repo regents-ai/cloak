@@ -77,4 +77,26 @@ struct UnifiedBalanceTests {
         #expect(!high.isLowBalance)
         #expect(high.exceedsBetaGuidance)
     }
+
+    @Test("C13: Parses >= 18.45 ETH wei strings via UInt128 without silently zeroing and formats positive dust honestly")
+    func parsesLargeEthWeiWithoutOverflowAndFormatsDust() {
+        // 25 ETH = 25_000_000_000_000_000_000 wei (> UInt64.max ≈ 18.4467 ETH).
+        let gwei = UnifiedBalanceSummary.gwei(fromWeiString: "25000000000000000000")
+        #expect(gwei == 25_000_000_000)
+
+        let whale = UnifiedBalanceSummary(inputs: .init(
+            profile: .anonCloud,
+            zkAPIPrivateGwei: 1_500_000_000, // 1.5 ETH
+            zkAPIFundingGwei: gwei           // 25.0 ETH
+        ))
+        #expect(whale.totalZkAPIGwei == 26_500_000_000)
+        #expect(whale.zkAPIETHText == "26.500 ETH")
+
+        // Positive sub-cent USD and sub-0.0001 ETH dust never silently display $0.00 or 0.0000 ETH.
+        #expect(UnifiedBalanceSummary.formatUSD(1) == "<$0.01")
+        #expect(UnifiedBalanceSummary.formatUSD(4_999) == "<$0.01")
+        #expect(UnifiedBalanceSummary.formatUSD(0) == "$0.00")
+        #expect(UnifiedBalanceSummary.formatETH(gwei: 1) == "<0.0001 ETH")
+        #expect(UnifiedBalanceSummary.formatETH(gwei: 0) == "0.0000 ETH")
+    }
 }

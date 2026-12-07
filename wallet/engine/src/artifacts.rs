@@ -19,6 +19,7 @@ use std::{
     time::Duration,
 };
 
+use rand::RngExt;
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -465,15 +466,45 @@ impl ArtifactStore {
     }
 }
 
-/// In-process loopback HTTP/1.1 server passed to `RailgunBuilder::with_artifact_base_url`.
-/// Serves SHA-256-verified cached artifacts with zero outbound network calls.
+/// Maximum request body accepted by the authenticated Kohaku loopback relay (4 MiB).
+const MAX_RELAY_REQUEST_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum response body forwarded back by the authenticated Kohaku loopback relay (32 MiB).
+const MAX_RELAY_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum HTTP header block read on a loopback connection (16 KiB).
+const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
+
+#[derive(Clone, Default)]
+struct RelayConfig {
+    token: String,
+    subsquid_endpoint: Option<String>,
+    poi_endpoint: Option<String>,
+}
+
+/// In-process loopback HTTP/1.1 server passed to `RailgunBuilder::with_artifact_base_url`
+/// and (on live POI networks) to `SubsquidSyncer` / `PoiProvider`.
+/// - `GET /<pinned-artifact>` serves SHA-256-verified cached artifacts with zero outbound calls.
+/// - `POST /_cloak_relay/<128-bit-token>/{subsquid,poi}` forwards Kohaku GraphQL / JSON-RPC
+///   traffic strictly to pinned upstream endpoints via a fresh `crate::http::build_client(...)`
+///   (`Resumption::disabled()`, `pool_max_idle_per_host(0)`, `redirect::Policy::none()`,
+///   `referer(false)`, and per-request `IsolateSOCKSAuth` scope tagging), all inside the single
+///   macOS Seatbelt-allowed `CLOAK_WALLET_ARTIFACT_PORT` loopback port.
 pub struct ArtifactServer {
     base_url: String,
+    subsquid_relay_url: Option<String>,
+    poi_relay_url: Option<String>,
     task: JoinHandle<()>,
 }
 
 impl ArtifactServer {
     pub async fn start(store: ArtifactStore) -> Result<Self, Failure> {
+        Self::start_with_relay(store, None, None).await
+    }
+
+    pub async fn start_with_relay(
+        store: ArtifactStore,
+        subsquid_endpoint: Option<String>,
+        poi_endpoint: Option<String>,
+    ) -> Result<Self, Failure> {
         let port_hint = std::env::var("CLOAK_WALLET_ARTIFACT_PORT")
             .ok()
             .and_then(|v| v.parse::<u16>().ok())
@@ -496,6 +527,27 @@ impl ArtifactServer {
             .local_addr()
             .map_err(|_| Failure::internal("artifact server addr"))?
             .port();
+        let base_url = format!("http://127.0.0.1:{port}");
+        let token_bytes: [u8; 16] = rand::rng().random();
+        let token = hex::encode(token_bytes);
+        let subsquid_endpoint = subsquid_endpoint
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let poi_endpoint = poi_endpoint
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let subsquid_relay_url = subsquid_endpoint
+            .as_ref()
+            .map(|_| format!("{base_url}/_cloak_relay/{token}/subsquid"));
+        let poi_relay_url = poi_endpoint
+            .as_ref()
+            .map(|_| format!("{base_url}/_cloak_relay/{token}/poi"));
+
+        let relay = Arc::new(RelayConfig {
+            token,
+            subsquid_endpoint,
+            poi_endpoint,
+        });
         let store = Arc::new(store);
         let task = tokio::spawn(async move {
             loop {
@@ -503,19 +555,30 @@ impl ArtifactServer {
                     break;
                 };
                 let store = Arc::clone(&store);
+                let relay = Arc::clone(&relay);
                 tokio::spawn(async move {
-                    let _ = handle_connection(stream, store).await;
+                    let _ = handle_connection(stream, store, relay).await;
                 });
             }
         });
         Ok(Self {
-            base_url: format!("http://127.0.0.1:{port}"),
+            base_url,
+            subsquid_relay_url,
+            poi_relay_url,
             task,
         })
     }
 
     pub fn base_url(&self) -> &str {
         &self.base_url
+    }
+
+    pub fn subsquid_relay_url(&self) -> Option<&str> {
+        self.subsquid_relay_url.as_deref()
+    }
+
+    pub fn poi_relay_url(&self) -> Option<&str> {
+        self.poi_relay_url.as_deref()
     }
 }
 
@@ -525,43 +588,260 @@ impl Drop for ArtifactServer {
     }
 }
 
-async fn handle_connection(
-    mut stream: TcpStream,
-    store: Arc<ArtifactStore>,
-) -> std::io::Result<()> {
-    let mut buf = [0u8; 2048];
-    let n = stream.read(&mut buf).await?;
-    if n == 0 {
-        return Ok(());
-    }
-    let head = String::from_utf8_lossy(&buf[..n]);
-    let Some(first_line) = head.lines().next() else {
-        return write_response(&mut stream, "400 Bad Request", b"").await;
-    };
-    let mut parts = first_line.split_whitespace();
-    let (Some("GET"), Some(raw_path)) = (parts.next(), parts.next()) else {
-        return write_response(&mut stream, "405 Method Not Allowed", b"").await;
-    };
-    let rel_path = raw_path.trim_start_matches('/');
-    if find_pin(rel_path).is_none() {
-        // Strictly reject any unpinned or traversal path.
-        return write_response(&mut stream, "404 Not Found", b"").await;
-    }
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
 
-    match store.read_verified(rel_path) {
-        Ok(Some(bytes)) => write_response(&mut stream, "200 OK", &bytes).await,
-        Ok(None) if !store.require_prewarmed => match store.fetch_and_pin(rel_path).await {
-            Ok(bytes) => write_response(&mut stream, "200 OK", &bytes).await,
-            Err(_) => write_response(&mut stream, "502 Bad Gateway", b"").await,
-        },
-        Ok(None) => write_response(&mut stream, "404 Not Found", b"").await,
-        Err(_) => write_response(&mut stream, "500 Internal Server Error", b"").await,
+fn classify_poi_scope(body: &[u8]) -> &'static str {
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return "poi-sync";
+    };
+    let is_submit = |obj: &serde_json::Value| {
+        obj.get("method")
+            .and_then(|m| m.as_str())
+            .is_some_and(|m| m.to_ascii_lowercase().contains("submit"))
+    };
+    if is_submit(&val) {
+        return "poi-submit";
+    }
+    if let Some(arr) = val.as_array()
+        && arr.iter().any(is_submit)
+    {
+        return "poi-submit";
+    }
+    "poi-sync"
+}
+
+async fn read_chunked_body(
+    stream: &mut TcpStream,
+    initial: &[u8],
+    max_bytes: usize,
+) -> std::io::Result<Option<Vec<u8>>> {
+    let mut raw = initial.to_vec();
+    let mut decoded = Vec::new();
+    let mut cursor = 0usize;
+    loop {
+        while find_subslice_crlf(&raw[cursor..]).is_none() {
+            let mut chunk = [0u8; 4096];
+            let n = stream.read(&mut chunk).await?;
+            if n == 0 {
+                return Ok(None);
+            }
+            raw.extend_from_slice(&chunk[..n]);
+            if raw.len() > max_bytes.saturating_add(64 * 1024) {
+                return Ok(None);
+            }
+        }
+        let rel_crlf = find_subslice_crlf(&raw[cursor..]).expect("crlf checked");
+        let size_line = String::from_utf8_lossy(&raw[cursor..cursor + rel_crlf]);
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let Ok(chunk_len) = usize::from_str_radix(size_hex, 16) else {
+            return Ok(None);
+        };
+        cursor += rel_crlf + 2;
+        if chunk_len == 0 {
+            return Ok(Some(decoded));
+        }
+        if decoded.len().saturating_add(chunk_len) > max_bytes {
+            return Ok(None);
+        }
+        while raw.len() < cursor + chunk_len + 2 {
+            let mut chunk = [0u8; 4096];
+            let n = stream.read(&mut chunk).await?;
+            if n == 0 {
+                return Ok(None);
+            }
+            raw.extend_from_slice(&chunk[..n]);
+            if raw.len() > max_bytes.saturating_add(64 * 1024) {
+                return Ok(None);
+            }
+        }
+        decoded.extend_from_slice(&raw[cursor..cursor + chunk_len]);
+        cursor += chunk_len + 2;
     }
 }
 
-async fn write_response(stream: &mut TcpStream, status: &str, body: &[u8]) -> std::io::Result<()> {
+fn find_subslice_crlf(buf: &[u8]) -> Option<usize> {
+    buf.windows(2).position(|w| w == b"\r\n")
+}
+
+async fn handle_connection(
+    mut stream: TcpStream,
+    store: Arc<ArtifactStore>,
+    relay: Arc<RelayConfig>,
+) -> std::io::Result<()> {
+    let mut raw = Vec::with_capacity(2048);
+    let header_end = loop {
+        let mut tmp = [0u8; 2048];
+        let n = stream.read(&mut tmp).await?;
+        if n == 0 {
+            return Ok(());
+        }
+        raw.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = find_header_end(&raw) {
+            break pos;
+        }
+        if raw.len() > MAX_HTTP_HEADER_BYTES {
+            return write_response(
+                &mut stream,
+                "431 Request Header Fields Too Large",
+                None,
+                b"",
+            )
+            .await;
+        }
+    };
+
+    let head = String::from_utf8_lossy(&raw[..header_end]);
+    let mut lines = head.lines();
+    let Some(first_line) = lines.next() else {
+        return write_response(&mut stream, "400 Bad Request", None, b"").await;
+    };
+    let mut parts = first_line.split_whitespace();
+    let (Some(method), Some(raw_path)) = (parts.next(), parts.next()) else {
+        return write_response(&mut stream, "400 Bad Request", None, b"").await;
+    };
+
+    if method == "GET" {
+        let rel_path = raw_path.trim_start_matches('/');
+        if find_pin(rel_path).is_none() {
+            // Strictly reject any unpinned or traversal path.
+            return write_response(&mut stream, "404 Not Found", None, b"").await;
+        }
+
+        return match store.read_verified(rel_path) {
+            Ok(Some(bytes)) => write_response(&mut stream, "200 OK", None, &bytes).await,
+            Ok(None) if !store.require_prewarmed => match store.fetch_and_pin(rel_path).await {
+                Ok(bytes) => write_response(&mut stream, "200 OK", None, &bytes).await,
+                Err(_) => write_response(&mut stream, "502 Bad Gateway", None, b"").await,
+            },
+            Ok(None) => write_response(&mut stream, "404 Not Found", None, b"").await,
+            Err(_) => write_response(&mut stream, "500 Internal Server Error", None, b"").await,
+        };
+    }
+
+    if method != "POST" {
+        return write_response(&mut stream, "405 Method Not Allowed", None, b"").await;
+    }
+
+    // Authenticated Kohaku loopback relay: POST /_cloak_relay/<token>/{subsquid,poi}
+    let path_only = raw_path.split('?').next().unwrap_or(raw_path);
+    let subsquid_path = format!("/_cloak_relay/{}/subsquid", relay.token);
+    let poi_path = format!("/_cloak_relay/{}/poi", relay.token);
+    let (is_poi, upstream_url) = if path_only == subsquid_path {
+        let Some(ref url) = relay.subsquid_endpoint else {
+            return write_response(&mut stream, "404 Not Found", None, b"").await;
+        };
+        (false, url.clone())
+    } else if path_only == poi_path {
+        let Some(ref url) = relay.poi_endpoint else {
+            return write_response(&mut stream, "404 Not Found", None, b"").await;
+        };
+        (true, url.clone())
+    } else {
+        return write_response(&mut stream, "404 Not Found", None, b"").await;
+    };
+
+    let mut content_length: Option<usize> = None;
+    let mut is_chunked = false;
+    let mut content_type = "application/json".to_owned();
+    for line in lines {
+        let Some((name, val)) = line.split_once(':') else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("content-length") {
+            content_length = val.trim().parse::<usize>().ok();
+        } else if name.eq_ignore_ascii_case("transfer-encoding")
+            && val.to_ascii_lowercase().contains("chunked")
+        {
+            is_chunked = true;
+        } else if name.eq_ignore_ascii_case("content-type") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() && trimmed.len() <= 128 && !trimmed.contains(['\r', '\n']) {
+                content_type = trimmed.to_owned();
+            }
+        }
+    }
+
+    let body_start = header_end + 4;
+    let body = if is_chunked {
+        let Some(decoded) =
+            read_chunked_body(&mut stream, &raw[body_start..], MAX_RELAY_REQUEST_BYTES).await?
+        else {
+            return write_response(&mut stream, "400 Bad Request", None, b"").await;
+        };
+        decoded
+    } else {
+        let len = content_length.unwrap_or(0);
+        if len > MAX_RELAY_REQUEST_BYTES {
+            return write_response(&mut stream, "413 Payload Too Large", None, b"").await;
+        }
+        let mut body = raw[body_start..].to_vec();
+        while body.len() < len {
+            let mut chunk = vec![0u8; (len - body.len()).min(16_384)];
+            let n = stream.read(&mut chunk).await?;
+            if n == 0 {
+                return write_response(&mut stream, "400 Bad Request", None, b"").await;
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+        body.truncate(len);
+        body
+    };
+
+    let scope = if is_poi {
+        classify_poi_scope(&body)
+    } else {
+        "subsquid-sync"
+    };
+    let Ok(client) = http::build_client(scope, Duration::from_secs(30)) else {
+        return write_response(&mut stream, "502 Bad Gateway", None, b"").await;
+    };
+    let Ok(mut resp) = client
+        .post(&upstream_url)
+        .header("content-type", content_type)
+        .body(body)
+        .send()
+        .await
+    else {
+        return write_response(&mut stream, "502 Bad Gateway", None, b"").await;
+    };
+
+    let status_code = resp.status();
+    let status_line = format!(
+        "{} {}",
+        status_code.as_u16(),
+        status_code.canonical_reason().unwrap_or("OK")
+    );
+    let resp_ct = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| !s.contains(['\r', '\n']))
+        .map(str::to_owned);
+
+    let mut resp_body = Vec::new();
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        if resp_body.len().saturating_add(chunk.len()) > MAX_RELAY_RESPONSE_BYTES {
+            return write_response(&mut stream, "502 Bad Gateway", None, b"").await;
+        }
+        resp_body.extend_from_slice(&chunk);
+    }
+
+    write_response(&mut stream, &status_line, resp_ct.as_deref(), &resp_body).await
+}
+
+async fn write_response(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: Option<&str>,
+    body: &[u8],
+) -> std::io::Result<()> {
+    let ct_header = content_type
+        .map(|ct| format!("Content-Type: {ct}\r\n"))
+        .unwrap_or_default();
     let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\n{ct_header}Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(header.as_bytes()).await?;
@@ -597,5 +877,90 @@ mod tests {
         assert!(find_pin("railgun/01x01/../../secret").is_none());
         assert!(find_pin("railgun/01x01/wasm.br").is_some());
         assert!(find_pin("railgun/poi/03x03/wasm.br").is_some());
+    }
+
+    #[test]
+    fn poi_relay_scope_separates_submit_from_sync() {
+        assert_eq!(
+            classify_poi_scope(
+                br#"{"jsonrpc":"2.0","method":"ppoi_poi_merkletree_leaves","id":1}"#
+            ),
+            "poi-sync"
+        );
+        assert_eq!(
+            classify_poi_scope(
+                br#"{"jsonrpc":"2.0","method":"ppoi_submit_transact_proof","id":2}"#
+            ),
+            "poi-submit"
+        );
+        assert_eq!(
+            classify_poi_scope(
+                br#"[{"jsonrpc":"2.0","method":"ppoi_validated_txid"},{"jsonrpc":"2.0","method":"ppoi_submit_legacy_transact_proof"}]"#
+            ),
+            "poi-submit"
+        );
+    }
+
+    #[tokio::test]
+    async fn authenticated_loopback_relay_enforces_token_and_forwards_post() {
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_port = upstream.local_addr().unwrap().port();
+        let up_task = tokio::spawn(async move {
+            let (mut sock, _) = upstream.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let body = br#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+            sock.write_all(body).await.unwrap();
+        });
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "cloak-artifact-relay-test-{}-{nanos}",
+            std::process::id()
+        ));
+        let store = ArtifactStore::new(&dir, true).unwrap();
+        let server = ArtifactServer::start_with_relay(
+            store,
+            None,
+            Some(format!("http://127.0.0.1:{up_port}")),
+        )
+        .await
+        .unwrap();
+
+        let client = alloy::transports::http::reqwest::Client::new();
+        // Wrong token must be rejected with 404.
+        let wrong = client
+            .post(format!(
+                "{}/_cloak_relay/00000000000000000000000000000000/poi",
+                server.base_url()
+            ))
+            .body(r#"{"jsonrpc":"2.0","method":"ppoi_poi_merkletree_leaves","id":1}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong.status().as_u16(), 404);
+
+        // Valid authenticated relay URL forwards cleanly through http::build_client.
+        let poi_url = server.poi_relay_url().unwrap();
+        let ok = client
+            .post(poi_url)
+            .header("content-type", "application/json")
+            .body(r#"{"jsonrpc":"2.0","method":"ppoi_poi_merkletree_leaves","id":1}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status().as_u16(), 200);
+        let text = ok.text().await.unwrap();
+        assert!(text.contains("\"ok\":true"));
+
+        up_task.await.unwrap();
+        let _ = fs::remove_dir_all(dir);
     }
 }

@@ -41,7 +41,30 @@ pub const COW_GP_V2_SETTLEMENT: Address = address!("0x9008D19f58AAbD9eD0D6097156
 pub const COW_VAULT_RELAYER: Address = chains::COW_VAULT_RELAYER;
 
 /// Canonical Cloak CoW Protocol `appData` JSON payload (hashed into `Order.appData`).
-pub const CLOAK_COW_APP_DATA_JSON: &str = r#"{"appCode":"Cloak","metadata":{},"version":"1.3.0"}"#;
+/// Deliberately omits wallet-identifying `appCode` to avoid fingerprinting Cloak orders on-chain.
+pub const CLOAK_COW_APP_DATA_JSON: &str = r#"{"metadata":{},"version":"1.3.0"}"#;
+
+/// Canonical Polygon PoS WETH address (bridged WETH used by Across v3).
+pub const POLYGON_WETH: Address = address!("0x7ceB23fD6bC0adD59E62ac25578270cFf1b9f619");
+
+/// Resolves the canonical ERC-20 address and decimal precision for `symbol` on `chain_id`.
+/// Used for cross-chain bridge destination token resolution (e.g., Across v3 `outputToken`).
+pub fn canonical_token_address(chain_id: u64, symbol: &str) -> Option<(Address, u8)> {
+    match (chain_id, symbol.trim().to_ascii_uppercase().as_str()) {
+        (1, "USDC" | "USDC.E") => Some((chains::ETHEREUM_USDC, 6)),
+        (1, "ETH" | "WETH") => Some((chains::ETHEREUM_WETH, 18)),
+        (42_161, "USDC" | "USDC.E") => Some((chains::ARBITRUM_USDC, 6)),
+        (42_161, "ETH" | "WETH") => Some((chains::ARBITRUM_WETH, 18)),
+        (137, "USDC" | "USDC.E") => Some((chains::POLYGON_USDC, 6)),
+        (137, "ETH" | "WETH") => Some((POLYGON_WETH, 18)),
+        (137, "POL" | "WPOL" | "MATIC") => Some((chains::POLYGON_WPOL, 18)),
+        (8_453, "USDC" | "USDC.E") => Some((chains::BASE_USDC, 6)),
+        (8_453, "ETH" | "WETH") => Some((chains::BASE_WETH, 18)),
+        (11_155_111, "USDC" | "USDC.E") => Some((chains::SEPOLIA_USDC, 6)),
+        (11_155_111, "ETH" | "WETH") => Some((chains::SEPOLIA_WETH, 18)),
+        _ => None,
+    }
+}
 
 /// Official Ethereum Mainnet CoW Protocol GPv2 EIP-712 domain separator.
 pub const OFFICIAL_MAINNET_COW_DOMAIN_SEPARATOR: &str =
@@ -599,5 +622,27 @@ mod tests {
             assert!(!execution_allowed_on_chain(42_161));
             assert!(!execution_allowed_on_chain(137));
         }
+    }
+
+    #[test]
+    fn cow_app_data_omits_wallet_fingerprint_and_canonical_tokens_resolve_per_chain() {
+        assert!(
+            !CLOAK_COW_APP_DATA_JSON.contains("appCode")
+                && !CLOAK_COW_APP_DATA_JSON.contains("Cloak"),
+            "CoW appData must not fingerprint Cloak on-chain"
+        );
+        assert_eq!(
+            canonical_token_address(8_453, "USDC"),
+            Some((chains::BASE_USDC, 6))
+        );
+        assert_eq!(
+            canonical_token_address(42_161, "ETH"),
+            Some((chains::ARBITRUM_WETH, 18))
+        );
+        assert_eq!(
+            canonical_token_address(137, "WETH"),
+            Some((POLYGON_WETH, 18))
+        );
+        assert_eq!(canonical_token_address(999_999, "USDC"), None);
     }
 }

@@ -108,9 +108,12 @@ struct ShieldedPrivacyAuditSheet: View {
                     }
 
                     Section("Private Swaps & Ephemeral AI Vaults") {
+                        let vaultWord = report.ephemeralVaultCount == 1 ? "vault" : "vaults"
+                        let collisionWord = report.mainEoaCollisionCount == 1 ? "main-EOA collision" : "main-EOA collisions"
+                        let quoteWord = report.consumedQuoteCount == 1 ? "burned quote" : "burned quotes"
                         AuditCheckRow(
                             title: "Ephemeral Address Uniqueness & EOA Disjointness",
-                            detail: "\(report.ephemeralVaultCount) vault(s) derived · \(report.ephemeralReuseCount) reuse · \(report.mainEoaCollisionCount) main-EOA collisions · \(report.consumedQuoteCount) burned quote(s)",
+                            detail: "\(report.ephemeralVaultCount) \(vaultWord) derived · \(report.ephemeralReuseCount) reuse · \(report.mainEoaCollisionCount) \(collisionWord) · \(report.consumedQuoteCount) \(quoteWord)",
                             passed: report.ephemeralReuseCount == 0 && report.mainEoaCollisionCount == 0
                         )
                     }
@@ -147,17 +150,20 @@ struct ShieldedPrivacyAuditSheet: View {
 
                     Section("Experimental leanPCS WHIR Lab (Non-ZK Synthetic Only)") {
                         VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 8) {
+                            HStack(spacing: 6) {
                                 ShieldedWalletPill(words: "Non-ZK Prototype GF(2^192)", color: .orange)
                                 ShieldedWalletPill(words: "Synthetic Data Only", color: .secondary)
                                 Spacer()
+                            }
+                            HStack(spacing: 8) {
                                 Picker("Variables (n)", selection: $whirNumVariables) {
                                     ForEach([UInt8(15), 16, 17, 18], id: \.self) { n in
                                         Text("n=\(n) (2^\(n))").tag(n)
                                     }
                                 }
                                 .labelsHidden()
-                                .frame(width: 118)
+                                .frame(width: 124)
+                                Spacer()
                                 Button(whirRunning ? "Proving…" : "Run WHIR Proof") {
                                     Task { await runWhir() }
                                 }
@@ -214,7 +220,7 @@ struct ShieldedPrivacyAuditSheet: View {
             }
             .padding(20)
         }
-        .frame(width: 560, height: 560)
+        .frame(minWidth: 540, idealWidth: 600, minHeight: 520, idealHeight: 620)
         .task {
             await runAudit()
         }
@@ -229,8 +235,8 @@ struct ShieldedPrivacyAuditSheet: View {
         guard report.chainlinkLive, let eth = report.ethUsdPrice, let usdc = report.usdcUsdPrice else {
             return "Live Chainlink feed check unavailable (offline or unsupported chain)"
         }
-        let age = report.oracleAgeSeconds ?? 0
-        return "ETH/USD $\(ShieldedDecimalParser.formattedDisplay(eth, maxFractionDigits: 2)) · USDC/USD $\(ShieldedDecimalParser.formattedDisplay(usdc, maxFractionDigits: 4)) · age \(age)s"
+        let age = NoteLockReason.formatCountdown(Int64(max(0, report.oracleAgeSeconds ?? 0)))
+        return "ETH/USD $\(ShieldedDecimalParser.formattedDisplay(eth, maxFractionDigits: 2)) · USDC/USD $\(ShieldedDecimalParser.formattedDisplay(usdc, maxFractionDigits: 4)) · age \(age)"
     }
 
     private func runAudit() async {
@@ -293,6 +299,9 @@ struct ShieldedEphemeralVaultsRecoveryView: View {
     @State private var sweepingIndex: UInt32?
     @State private var errorMessage: String?
     @State private var sweptNotice: String?
+    @State private var visibleVaultCount = 50
+
+    private static let pageSize = 50
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -326,8 +335,8 @@ struct ShieldedEphemeralVaultsRecoveryView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                VStack(spacing: 8) {
-                    ForEach(wallet.ephemeralVaults) { vault in
+                LazyVStack(spacing: 8) {
+                    ForEach(wallet.ephemeralVaults.prefix(visibleVaultCount)) { vault in
                         EphemeralVaultRow(
                             vault: vault,
                             isSweeping: sweepingIndex == vault.addressIndex,
@@ -335,6 +344,14 @@ struct ShieldedEphemeralVaultsRecoveryView: View {
                         ) {
                             sweep(vault.addressIndex)
                         }
+                    }
+                    if wallet.ephemeralVaults.count > visibleVaultCount {
+                        let remaining = wallet.ephemeralVaults.count - visibleVaultCount
+                        Button("Load \(min(Self.pageSize, remaining)) more (\(remaining) remaining)") {
+                            visibleVaultCount += Self.pageSize
+                        }
+                        .controlSize(.small)
+                        .padding(.top, 4)
                     }
                 }
             }
@@ -383,16 +400,36 @@ private struct EphemeralVaultRow: View {
     let canSweep: Bool
     let onSweep: () -> Void
 
+    private var targetDisplayTitle: String {
+        if let target = PrivateAIFundingTarget(rawValue: vault.target) {
+            return target.title
+        }
+        switch vault.target.lowercased() {
+        case "swap:cow": return "CoW Swap"
+        case "swap:across": return "Across Bridge"
+        case "swap:cctp": return "CCTP Bridge"
+        default: return vault.target
+        }
+    }
+
+    private var statusBadge: (words: String, color: Color) {
+        if vault.isSwept { return ("Swept to 0zk", .secondary) }
+        if vault.status == "order_submitted" || vault.activationStatus == "order_submitted" {
+            return ("Order submitted", .orange)
+        }
+        if vault.isActivated { return ("Activated (2-hop)", .blue) }
+        return ("Funded", .green)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 ShieldedWalletPill(words: "#\(vault.addressIndex)", color: .secondary)
-                Text(vault.target)
+                Text(targetDisplayTitle)
                     .font(.callout.weight(.medium))
-                ShieldedWalletPill(
-                    words: vault.isSwept ? "Swept to 0zk" : (vault.isActivated ? "Activated (2-hop)" : "Funded"),
-                    color: vault.isSwept ? .secondary : (vault.isActivated ? .blue : .green)
-                )
+                    .lineLimit(1)
+                let badge = statusBadge
+                ShieldedWalletPill(words: badge.words, color: badge.color)
                 Spacer()
                 ShieldedWalletAddress(address: vault.ephemeralAddress)
             }

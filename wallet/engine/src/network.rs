@@ -18,8 +18,11 @@ use kohaku_railgun::{
     },
     wallet::{BalanceEntry, NoteEntry, RailgunError, RailgunWallet, UtxoNote},
 };
-use kohaku_railgun_poi::wallet::{PoiWallet, PoiWalletCheckpoint, PoiWalletError};
-use kohaku_railgun_sync::{RpcSyncer, SubsquidSyncer, default_utxo_syncer};
+use kohaku_railgun_poi::{
+    PoiProvider,
+    wallet::{PoiWallet, PoiWalletCheckpoint, PoiWalletError},
+};
+use kohaku_railgun_sync::{ChainedSyncer, RpcSyncer, SubsquidSyncer};
 use rand::CryptoRng;
 use serde::{Deserialize, Serialize};
 
@@ -265,7 +268,11 @@ pub enum Railgun {
 
 impl Railgun {
     /// Builds the wallet from saved state and registers its keys, pointing Kohaku's
-    /// prover strictly at our local SHA-256-verified loopback `artifact_base_url`.
+    /// prover strictly at our local SHA-256-verified loopback `artifact_base_url`,
+    /// and routing Subsquid + POI traffic through the authenticated loopback relay
+    /// (`subsquid_relay_url` / `poi_relay_url`) when supplied so every outbound
+    /// Kohaku HTTPS request inherits `http::build_client` (zero TLS resumption,
+    /// zero idle pooling, zero redirects, fresh per-request `IsolateSOCKSAuth`).
     /// Uses no network.
     pub async fn open(
         network: &Network,
@@ -273,6 +280,8 @@ impl Railgun {
         checkpoint: Option<Checkpoint>,
         signer: Arc<dyn RailgunSigner>,
         artifact_base_url: &str,
+        subsquid_relay_url: Option<&str>,
+        poi_relay_url: Option<&str>,
     ) -> Result<Self, Failure> {
         let config = network.config();
         let unreadable = |_| Failure::state_unreadable("wallet state");
@@ -306,8 +315,18 @@ impl Railgun {
                     Some(Checkpoint::Poi(state)) => state,
                     Some(Checkpoint::Core(_)) => return Err(wrong_kind()),
                 };
-                let txids = SubsquidSyncer::new(&config.subsquid_endpoint);
-                let syncer = default_utxo_syncer(&config, provider.clone());
+                let subsquid_url = subsquid_relay_url
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| config.subsquid_endpoint.clone());
+                let poi_url = poi_relay_url
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| config.poi_endpoint.clone());
+                let txids = SubsquidSyncer::new(subsquid_url.clone());
+                let syncer = ChainedSyncer::new()
+                    .then(SubsquidSyncer::new(subsquid_url))
+                    .then(RpcSyncer::new(config.clone(), provider.clone()));
+                let chain_id = config.id;
+                let list_keys = config.list_keys.clone();
                 let core = RailgunBuilder::new(config, provider)
                     .with_state(state.railgun)
                     .with_utxo_syncer(Arc::new(syncer))
@@ -315,8 +334,10 @@ impl Railgun {
                     .build()
                     .await
                     .map_err(unreadable)?;
-                let mut wallet = PoiWallet::new(core, state.poi, Arc::new(txids))
-                    .map_err(|_| Failure::state_unreadable("proof state"))?;
+                let poi =
+                    PoiProvider::new(chain_id, state.poi, Arc::new(txids), poi_url, list_keys)
+                        .map_err(|_| Failure::state_unreadable("proof state"))?;
+                let mut wallet = PoiWallet::from_provider(core, poi);
                 wallet
                     .register(signer)
                     .await

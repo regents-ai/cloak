@@ -42,8 +42,20 @@ struct ShieldedAmount {
     }
 
     /// At most six decimal places, cut rather than rounded so an amount never
-    /// shows more than there is, with this Mac's separators.
-    var formatted: String { "\(number(places: 6, grouped: true)) \(symbol)" }
+    /// shows more than there is, with this Mac's separators. Positive dust below
+    /// one millionth renders `"<0.000001 <SYMBOL>"` instead of `"0 <SYMBOL>"`.
+    var formatted: String {
+        let shown = number(places: 6, grouped: true)
+        if !units.isZero && shown == "0" {
+            return "<0\(Self.decimalSeparator)000001 \(symbol)"
+        }
+        return "\(shown) \(symbol)"
+    }
+
+    /// True when the amount is strictly positive but below the 6-decimal inline display floor.
+    var isSubMicroDust: Bool {
+        !units.isZero && number(places: 6, grouped: false) == "0"
+    }
 
     /// A ceiling in at most six decimal places, rounded up rather than cut so
     /// it never shows less than the amount it bounds.
@@ -61,9 +73,16 @@ struct ShieldedAmount {
     var entry: String { number(places: decimals, grouped: false) }
 
     /// A typed amount, read exactly into base units: digits with at most one
-    /// decimal separator, and no more decimal places than the token has.
+    /// decimal separator, benign grouping separators stripped, and no more
+    /// decimal places than the token has.
     static func parse(_ text: String, decimals: Int) -> Entry {
-        let parts = text.trimmingCharacters(in: .whitespaces).components(separatedBy: decimalSeparator)
+        let grouping = Locale.current.groupingSeparator ?? ","
+        var cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if grouping != decimalSeparator {
+            cleaned = cleaned.replacingOccurrences(of: grouping, with: "")
+        }
+        guard !cleaned.isEmpty, cleaned.count <= 78 else { return .invalid }
+        let parts = cleaned.components(separatedBy: decimalSeparator)
         guard parts.count <= 2, let whole = parts.first else { return .invalid }
         let fraction = parts.count == 2 ? parts[1] : ""
         guard !(whole.isEmpty && fraction.isEmpty), (whole + fraction).utf8.allSatisfy({ (48...57).contains($0) }) else {

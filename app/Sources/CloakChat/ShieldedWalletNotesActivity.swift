@@ -71,22 +71,27 @@ public enum NoteLockReason: Hashable, Sendable {
         case let .unconfirmedBlock(confirmations, required):
             let clamped = max(0, confirmations)
             let needed = max(1, required)
-            return "\(clamped) of \(needed) block confirmations."
+            let word = needed == 1 ? "block confirmation" : "block confirmations"
+            return "\(clamped) of \(needed) \(word)."
         case .spent:
             return "Nullifier spent in a prior transaction."
         }
     }
 
-    /// Formats a countdown in compact human-readable form (`45s`, `14m`, `1h 12m`).
+    /// Formats a countdown in compact human-readable form (`45s`, `14m`, `1h 12m`, `2d 3h`).
     public static func formatCountdown(_ seconds: Int64) -> String {
         let clamped = max(0, seconds)
         if clamped < 60 { return "\(clamped)s" }
         let minutes = clamped / 60
         if minutes < 60 { return "\(minutes)m" }
         let hours = minutes / 60
-        let remMinutes = minutes % 60
-        if remMinutes == 0 { return "\(hours)h" }
-        return "\(hours)h \(remMinutes)m"
+        if hours < 24 {
+            let remMinutes = minutes % 60
+            return remMinutes == 0 ? "\(hours)h" : "\(hours)h \(remMinutes)m"
+        }
+        let days = hours / 24
+        let remHours = hours % 24
+        return remHours == 0 ? "\(days)d" : "\(days)d \(remHours)h"
     }
 }
 

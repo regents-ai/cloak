@@ -142,6 +142,8 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
         public var boundlessReadFailed: Bool
         public var zkAPIPrivateGwei: UInt64
         public var zkAPIFundingWei: UInt64
+        /// Optional pre-converted gwei funding balance (supports >= 18.45 ETH without `UInt64` wei overflow).
+        public var zkAPIFundingGwei: UInt64?
         /// True when the active zkAPI ETH deposit has passed its 30-day protocol expiry.
         public var zkAPIDepositExpired: Bool
         /// True when the zkAPI ETH deposit is closed on-chain (`state == .taken`).
@@ -173,6 +175,7 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
             nearKeyRejected: Bool = false,
             zkAPIPrivateGwei: UInt64 = 0,
             zkAPIFundingWei: UInt64 = 0,
+            zkAPIFundingGwei: UInt64? = nil,
             zkAPIDepositExpired: Bool = false,
             zkAPIDepositClosed: Bool = false,
             zkAPIReadFailed: Bool = false
@@ -200,6 +203,7 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
             self.nearKeyRejected = nearKeyRejected
             self.zkAPIPrivateGwei = zkAPIPrivateGwei
             self.zkAPIFundingWei = zkAPIFundingWei
+            self.zkAPIFundingGwei = zkAPIFundingGwei
             self.zkAPIDepositExpired = zkAPIDepositExpired
             self.zkAPIDepositClosed = zkAPIDepositClosed
             self.zkAPIReadFailed = zkAPIReadFailed
@@ -240,7 +244,7 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
         let arcTotal = (inputs.profile == .privateCloud) ? inputs.arcBridgeMicroUSD : 0
 
         let combinedUSD = boundlessTotal &+ baseTotal &+ arcTotal
-        let fundingGwei = inputs.zkAPIFundingWei / 1_000_000_000
+        let fundingGwei = inputs.zkAPIFundingGwei ?? (inputs.zkAPIFundingWei / 1_000_000_000)
         let combinedZkGwei = allowZk ? (inputs.zkAPIPrivateGwei &+ fundingGwei) : 0
         let isNearReady = allowNear && inputs.nearKeySaved && !inputs.nearKeyRejected
 
@@ -487,7 +491,11 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
     }
 
     /// Exact integer micro-USD formatter (`1_500_000` -> `"$1.50"`).
+    /// Positive sub-cent dust (`1...4_999` micro-USD) renders `"<$0.01"` rather than `"$0.00"`.
     public static func formatUSD(_ microUSD: UInt64) -> String {
+        if microUSD > 0 && microUSD < 5_000 {
+            return "<$0.01"
+        }
         let cents = (microUSD + 5_000) / 10_000
         let dollars = cents / 100
         let rem = cents % 100
@@ -495,12 +503,30 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
     }
 
     /// Formats gwei cleanly as ETH (`1_000_000_000` gwei = `1 ETH`).
+    /// Positive sub-0.0001 ETH dust renders `"<0.0001 ETH"` rather than `"0.0000 ETH"`.
     public static func formatETH(gwei: UInt64) -> String {
+        if gwei > 0 && gwei < 50_000 {
+            return "<0.0001 ETH"
+        }
         let eth = Double(gwei) / 1_000_000_000.0
         if eth >= 0.1 {
             return String(format: "%.3f ETH", eth)
         }
         return String(format: "%.4f ETH", eth)
+    }
+
+    /// Safely converts an arbitrary-precision decimal wei string into gwei using `UInt128`
+    /// so balances >= 18.45 ETH (`UInt64.max` wei) never silently overflow to zero.
+    public static func gwei(fromWeiString weiString: String?) -> UInt64 {
+        guard let raw = weiString?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              raw.utf8.allSatisfy({ (48...57).contains($0) }),
+              let wei = UInt128(raw)
+        else { return 0 }
+        let gweiVal = wei / 1_000_000_000
+        // Preserve visibility of positive sub-1-gwei wei dust as 1 gwei? No: keep exact integer gwei,
+        // clamping only at UInt64.max (~18.4 billion ETH).
+        return gweiVal > UInt128(UInt64.max) ? UInt64.max : UInt64(gweiVal)
     }
 
     /// Converts a floating USD amount into integer micro-USD safely.

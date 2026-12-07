@@ -1,6 +1,7 @@
 #if CLOAK_SHIELDED_WALLET_DEV
 import AppKit
 import CloakChat
+import CloakControl
 import OSLog
 import SwiftUI
 import UniformTypeIdentifiers
@@ -61,14 +62,24 @@ struct ShieldedWalletPoolView: View {
                 let stale = snapshot.isStale(nowUnix: nowUnix)
 
                 if symbols.count > 1 {
-                    Picker("Token", selection: tokenSelectionBinding(symbols: symbols)) {
-                        ForEach(symbols, id: \.self) { symbol in
-                            Text(symbol).tag(symbol)
+                    if symbols.count <= 4 {
+                        Picker("Token", selection: tokenSelectionBinding(symbols: symbols)) {
+                            ForEach(symbols, id: \.self) { symbol in
+                                Text(symbol).tag(symbol)
+                            }
                         }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .accessibilityLabel("Pool token")
+                    } else {
+                        Picker("Pool token", selection: tokenSelectionBinding(symbols: symbols)) {
+                            ForEach(symbols, id: \.self) { symbol in
+                                Text(symbol).tag(symbol)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .accessibilityLabel("Pool token")
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .accessibilityLabel("Pool token")
                 }
 
                 if stale {
@@ -158,8 +169,12 @@ struct ShieldedWalletPoolView: View {
                 .foregroundStyle(.orange)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Pool data is out of date (\(formatRelativeAge(snapshot.ageSeconds(nowUnix: nowUnix))))")
-                    .font(.callout.weight(.medium))
+                Text(
+                    snapshot.isAheadOfClock(nowUnix: nowUnix)
+                        ? "Pool timestamp is ahead of this Mac’s clock"
+                        : "Pool data is out of date (\(formatRelativeAge(snapshot.ageSeconds(nowUnix: nowUnix))))"
+                )
+                .font(.callout.weight(.medium))
                 Text("Bucket prefills and unique-amount guidance are paused until fresh pool stats are loaded.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -252,8 +267,15 @@ private struct PoolBucketRow: View {
     let onSelect: () -> Void
 
     private var ratio: Double {
-        guard maxEventCount > 0 else { return 0 }
+        guard maxEventCount > 0, bucket.totalEventCount > 0 else { return 0 }
         return min(1.0, max(0.04, Double(bucket.totalEventCount) / Double(maxEventCount)))
+    }
+
+    private var accessibilitySummary: String {
+        let depWord = bucket.depositCount == 1 ? "deposit" : "deposits"
+        let exitWord = bucket.exitCount == 1 ? "withdrawal" : "withdrawals"
+        let dayWord = bucket.windowDays == 1 ? "day" : "days"
+        return "\(bucket.depositCount) \(depWord), \(bucket.exitCount) \(exitWord) in \(bucket.windowDays) \(dayWord)"
     }
 
     var body: some View {
@@ -289,7 +311,7 @@ private struct PoolBucketRow: View {
                         .fill(Color.primary.opacity(0.07))
                     Capsule()
                         .fill(isStale ? Color.secondary.opacity(0.35) : Color.accentColor.opacity(0.75))
-                        .frame(width: max(6, proxy.size.width * ratio))
+                        .frame(width: ratio > 0 ? max(6, proxy.size.width * ratio) : 0)
                 }
             }
             .frame(height: 5)
@@ -307,14 +329,14 @@ private struct PoolBucketRow: View {
             .hover(RoundedRectangle(cornerRadius: 7, style: .continuous))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(bucket.formattedAmountLabel) bucket")
-            .accessibilityValue("\(bucket.depositCount) deposits, \(bucket.exitCount) withdrawals in \(bucket.windowDays) days")
+            .accessibilityValue(accessibilitySummary)
             .accessibilityHint("Prefills \(bucket.formattedAmountLabel)")
         } else {
             rowBody
                 .opacity(isStale ? 0.65 : 1)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("\(bucket.formattedAmountLabel) bucket")
-                .accessibilityValue("\(bucket.depositCount) deposits, \(bucket.exitCount) withdrawals in \(bucket.windowDays) days\(isStale ? ", stale" : "")")
+                .accessibilityValue("\(accessibilitySummary)\(isStale ? ", stale" : "")")
         }
     }
 }
@@ -437,6 +459,11 @@ struct ShieldedWalletNotesView: View {
     let onRefresh: (() -> Void)?
 
     @State private var showSpentNotes = false
+    @State private var visibleSpendableCount = 50
+    @State private var visibleLockedCount = 50
+    @State private var visibleSpentCount = 50
+
+    private static let pageSize = 50
 
     init(
         snapshot: ShieldedNotesSnapshot?,
@@ -506,6 +533,7 @@ struct ShieldedWalletNotesView: View {
                         count: spendable.count,
                         emptyText: "No spendable notes right now.",
                         notes: spendable,
+                        visibleCount: $visibleSpendableCount,
                         nowUnix: nowUnix
                     )
 
@@ -514,14 +542,23 @@ struct ShieldedWalletNotesView: View {
                         count: locked.count,
                         emptyText: "No locked or pending notes.",
                         notes: locked,
+                        visibleCount: $visibleLockedCount,
                         nowUnix: nowUnix
                     )
 
                     if !spent.isEmpty {
                         DisclosureGroup(isExpanded: $showSpentNotes) {
-                            VStack(spacing: 6) {
-                                ForEach(spent) { note in
+                            LazyVStack(spacing: 6) {
+                                ForEach(spent.prefix(visibleSpentCount)) { note in
                                     ShieldedNoteRow(note: note, nowUnix: nowUnix)
+                                }
+                                if spent.count > visibleSpentCount {
+                                    let remaining = spent.count - visibleSpentCount
+                                    Button("Load \(min(Self.pageSize, remaining)) more (\(remaining) remaining)") {
+                                        visibleSpentCount += Self.pageSize
+                                    }
+                                    .controlSize(.small)
+                                    .padding(.top, 4)
                                 }
                             }
                             .padding(.top, 6)
@@ -561,6 +598,7 @@ struct ShieldedWalletNotesView: View {
         count: Int,
         emptyText: String,
         notes: [ShieldedNoteRecord],
+        visibleCount: Binding<Int>,
         nowUnix: Int64
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -579,9 +617,17 @@ struct ShieldedWalletNotesView: View {
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 2)
             } else {
-                VStack(spacing: 6) {
-                    ForEach(notes) { note in
+                LazyVStack(spacing: 6) {
+                    ForEach(notes.prefix(visibleCount.wrappedValue)) { note in
                         ShieldedNoteRow(note: note, nowUnix: nowUnix)
+                    }
+                    if notes.count > visibleCount.wrappedValue {
+                        let remaining = notes.count - visibleCount.wrappedValue
+                        Button("Load \(min(Self.pageSize, remaining)) more (\(remaining) remaining)") {
+                            visibleCount.wrappedValue += Self.pageSize
+                        }
+                        .controlSize(.small)
+                        .padding(.top, 4)
                     }
                 }
             }
@@ -625,8 +671,9 @@ private struct ShieldedNoteRow: View {
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                         .tip("Note commitment prefix: \(note.commitmentPrefix)")
-                    CopyButton("Copy commitment prefix", text: note.commitmentPrefix)
-                        .overhanging()
+                    ShieldedCopyButton(text: note.commitmentPrefix, sensitive: true)
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Copy commitment prefix")
                 }
             }
 
@@ -637,10 +684,16 @@ private struct ShieldedNoteRow: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                Text(Date(timeIntervalSince1970: TimeInterval(note.receivedAtUnix)), format: .relative(presentation: .named))
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(.tertiary)
+                if note.receivedAtUnix > 0 {
+                    Text(Date(timeIntervalSince1970: TimeInterval(note.receivedAtUnix)), format: .relative(presentation: .named))
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.tertiary)
+                } else {
+                    Text("Unknown time")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
             }
             .padding(.leading, 22)
         }
@@ -667,6 +720,9 @@ struct ShieldedWalletActivityView: View {
 
     @State private var selectedFilter: ShieldedActionKind? = nil
     @State private var showingExportSheet = false
+    @State private var visibleEntryCount = 50
+
+    private static let pageSize = 50
 
     init(
         snapshot: ShieldedActivitySnapshot?,
@@ -710,9 +766,17 @@ struct ShieldedWalletActivityView: View {
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 8)
                 } else {
-                    VStack(spacing: 6) {
-                        ForEach(entries) { entry in
+                    LazyVStack(spacing: 6) {
+                        ForEach(entries.prefix(visibleEntryCount)) { entry in
                             ShieldedActivityRow(entry: entry)
+                        }
+                        if entries.count > visibleEntryCount {
+                            let remaining = entries.count - visibleEntryCount
+                            Button("Load \(min(Self.pageSize, remaining)) more (\(remaining) remaining)") {
+                                visibleEntryCount += Self.pageSize
+                            }
+                            .controlSize(.small)
+                            .padding(.top, 4)
                         }
                     }
                 }
@@ -730,6 +794,9 @@ struct ShieldedWalletActivityView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
+        }
+        .onChange(of: selectedFilter) {
+            visibleEntryCount = Self.pageSize
         }
         .sheet(isPresented: $showingExportSheet) {
             if let snapshot {
@@ -836,7 +903,7 @@ private struct ActivityFilterChip: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-        .accessibilityLabel("\(title), \(count) entries")
+        .accessibilityLabel("\(title), \(count) \(count == 1 ? "entry" : "entries")")
     }
 }
 
@@ -878,15 +945,17 @@ private struct ShieldedActivityRow: View {
                     .foregroundStyle(.secondary)
 
                 if !entry.counterpartyLabel.isEmpty {
+                    let redactedCounterparty = ShieldedActivityRedactor.redactFreeText(entry.counterpartyLabel)
                     Text("·")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                         .accessibilityHidden(true)
-                    Text(ShieldedActivityRedactor.redactFreeText(entry.counterpartyLabel))
+                    Text(redactedCounterparty)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .tip(redactedCounterparty)
                         .privacySensitive()
                 }
 
@@ -898,8 +967,9 @@ private struct ShieldedActivityRow: View {
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
                             .tip(entry.txHash)
-                        CopyButton("Copy transaction hash", text: entry.txHash)
-                            .overhanging()
+                        ShieldedCopyButton(text: entry.txHash, sensitive: true)
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Copy transaction hash")
                     }
                 }
             }
@@ -911,11 +981,17 @@ private struct ShieldedActivityRow: View {
                     .monospacedDigit()
                     .foregroundStyle(.tertiary)
                 Spacer()
-                Text(Date(timeIntervalSince1970: TimeInterval(entry.timestampUnix)), format: .relative(presentation: .named))
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(.tertiary)
-                    .tip(Date(timeIntervalSince1970: TimeInterval(entry.timestampUnix)).formatted(date: .abbreviated, time: .shortened))
+                if entry.timestampUnix > 0 {
+                    Text(Date(timeIntervalSince1970: TimeInterval(entry.timestampUnix)), format: .relative(presentation: .named))
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.tertiary)
+                        .tip(Date(timeIntervalSince1970: TimeInterval(entry.timestampUnix)).formatted(date: .abbreviated, time: .shortened))
+                } else {
+                    Text("Unknown time")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
             }
             .padding(.leading, 22)
         }
@@ -942,13 +1018,13 @@ struct ShieldedActivityExportSheet: View {
     @State private var savedNotice: String?
     @State private var isWriting = false
 
-    private var renderedPayload: String {
+    private func renderPayload(for slice: [ShieldedActivityEntry]) -> String {
         switch format {
         case .csv:
-            ShieldedActivityExporter.exportCSV(entries, mode: redactionMode)
+            ShieldedActivityExporter.exportCSV(slice, mode: redactionMode)
         case .plainText:
             ShieldedActivityExporter.exportPlainText(
-                entries,
+                slice,
                 mode: redactionMode,
                 chainId: chainId,
                 exportedAtUnix: Int64(Date().timeIntervalSince1970)
@@ -957,9 +1033,12 @@ struct ShieldedActivityExportSheet: View {
     }
 
     private var previewText: String {
-        let lines = renderedPayload.split(separator: "\n", omittingEmptySubsequences: false)
+        // Render only the top 6 entries for instant O(1) preview even on 10,000+ row histories;
+        // full export is serialized lazily on Copy or Save.
+        let sample = Array(entries.prefix(6))
+        let lines = renderPayload(for: sample).split(separator: "\n", omittingEmptySubsequences: false)
         let head = lines.prefix(6).joined(separator: "\n")
-        return lines.count > 6 ? "\(head)\n…" : head
+        return (entries.count > 6 || lines.count > 6) ? "\(head)\n…" : head
     }
 
     var body: some View {
@@ -1021,10 +1100,11 @@ struct ShieldedActivityExportSheet: View {
             }
 
             HStack {
-                CopyButton("Copy export", text: renderedPayload)
-                Text("Copy")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                ShieldedCopyButton(
+                    text: renderPayload(for: entries),
+                    sensitive: redactionMode == .full,
+                    label: "Copy"
+                )
 
                 Spacer()
 
@@ -1039,7 +1119,7 @@ struct ShieldedActivityExportSheet: View {
             }
         }
         .padding(24)
-        .frame(width: 500, height: 500)
+        .frame(minWidth: 500, idealWidth: 540, minHeight: 460, idealHeight: 540)
     }
 
     private func presentSavePanel() {
@@ -1052,7 +1132,7 @@ struct ShieldedActivityExportSheet: View {
         let modeSuffix = redactionMode == .redacted ? "redacted" : "full"
         panel.nameFieldStringValue = "cloak-shielded-activity-\(modeSuffix).\(format.fileExtension)"
 
-        let payloadData = Data(renderedPayload.utf8)
+        let payloadData = Data(renderPayload(for: entries).utf8)
         panel.begin { response in
             guard response == .OK, let destination = panel.url else { return }
             isWriting = true
@@ -1073,8 +1153,8 @@ struct ShieldedActivityExportSheet: View {
         try await Task.detached(priority: .userInitiated) {
             let state = ShieldedPhase2Telemetry.signposter.beginInterval("ExportActivityWrite")
             defer { ShieldedPhase2Telemetry.signposter.endInterval("ExportActivityWrite", state) }
-            try data.write(to: url, options: [.atomic])
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            // Atomic 0o600 creation (O_CREAT|O_EXCL + fsync + rename) — zero TOCTOU chmod window.
+            try Places.writeOwnerOnlyAtomically(data, to: url)
         }.value
     }
 }
@@ -1194,7 +1274,7 @@ struct ShieldedWalletPhase2Panel: View {
                 activitySnapshot = try await dataSource.loadActivityHistory(chainId: chainId)
             }
         } catch {
-            errorByTab[tab] = error.localizedDescription
+            errorByTab[tab] = ShieldedWallet.message(for: error) ?? error.localizedDescription
         }
     }
 }

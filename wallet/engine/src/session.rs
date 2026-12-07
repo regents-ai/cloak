@@ -295,7 +295,20 @@ struct Wallet {
     /// double-send or redirect funds.
     pending_quote: Option<Quote>,
     pending_swap_quotes: BTreeMap<String, PrivateSwapQuote>,
+    pending_across_quotes: BTreeMap<String, AcrossQuoteMeta>,
     pending_ai_fund_quotes: BTreeMap<String, PrivateAIFundingQuote>,
+}
+
+/// Across v3 quote parameters captured at quote time and consumed during execution so
+/// `SpokePool.depositV3` uses exact destination token & relayer exclusivity terms.
+#[derive(Clone, Debug)]
+struct AcrossQuoteMeta {
+    output_token: Address,
+    output_decimals: u8,
+    quote_timestamp: u32,
+    fill_deadline: u32,
+    exclusive_relayer: Address,
+    exclusivity_deadline: u32,
 }
 
 /// Gas figures of one transaction, read from a quote.
@@ -420,7 +433,14 @@ impl Wallet {
 
         let artifacts = ArtifactStore::new(&state_directory, require_prewarmed_artifacts)?;
         let artifact_status = artifacts.status();
-        let artifact_server = ArtifactServer::start(artifacts.clone()).await?;
+        let (subsquid_ep, poi_ep) = if network.is_test() {
+            (None, None)
+        } else {
+            let cfg = network.config();
+            (Some(cfg.subsquid_endpoint), Some(cfg.poi_endpoint))
+        };
+        let artifact_server =
+            ArtifactServer::start_with_relay(artifacts.clone(), subsquid_ep, poi_ep).await?;
         let rpc = QuorumRpc::new(&rpc_urls)?;
         let railgun = Railgun::open(
             &network,
@@ -428,6 +448,8 @@ impl Wallet {
             checkpoint,
             keys.railgun.clone(),
             artifact_server.base_url(),
+            artifact_server.subsquid_relay_url(),
+            artifact_server.poi_relay_url(),
         )
         .await?;
         let opened = Opened {
@@ -466,6 +488,7 @@ impl Wallet {
             recovery_complete,
             pending_quote: None,
             pending_swap_quotes: BTreeMap::new(),
+            pending_across_quotes: BTreeMap::new(),
             pending_ai_fund_quotes: BTreeMap::new(),
         };
         Ok((wallet, opened))
@@ -745,7 +768,9 @@ impl Wallet {
                     })
                     .collect();
                 let outcome = self.submit(&signer, transactions, report).await;
-                if outcome.is_err() {
+                if let Err(ref err) = outcome
+                    && matches!(err.code, Code::Rejected | Code::Reverted)
+                {
                     self.railgun.discard(&operations).await;
                 }
                 let hashes = outcome?;
@@ -884,6 +909,8 @@ impl Wallet {
                         )
                         .await?
                         {
+                            self.recovery_rows.remove(&recovery_key);
+                            let _ = self.persist_metadata_if_saved();
                             self.railgun.discard(&proved.proved_operations).await;
                             return Err(Failure::new(
                                 Code::Rejected,
@@ -1013,6 +1040,7 @@ impl Wallet {
                     Err(err) => {
                         if matches!(err.code, Code::Reverted) {
                             self.recovery_rows.remove(&recovery_key);
+                            let _ = self.persist_metadata_if_saved();
                             self.railgun.discard(&proved.proved_operations).await;
                         }
                         return Err(err);
@@ -1029,6 +1057,7 @@ impl Wallet {
                     &confirmed.to_string(),
                     BroadcastMode::PublicBroadcaster,
                 );
+                let _ = self.persist_metadata_if_saved();
                 let snapshot = self.refresh(&quiet()).await.map_err(|failure| {
                     Failure::new(
                         failure.code,
@@ -1073,6 +1102,7 @@ impl Wallet {
                     .spends(*token, *amount, to, None, Some((contract, adapt_params)))
                     .await?;
                 let proved = self.railgun.prove(&spends, &mut rand::rng()).await?;
+                let (tree, primary_nullifiers) = extract_nullifiers(&proved.proved_operations);
                 let calldata = proved
                     .tx_data
                     .input
@@ -1089,13 +1119,37 @@ impl Wallet {
                     gas[0].priority_fee,
                     &ephemeral,
                 )?;
+
+                // Persist encrypted RecoveryRow BEFORE builder submission so a timeout or
+                // crash never loses track of committed nullifiers.
+                let recovery_key = self.state.recovery_row_key(tree, &primary_nullifiers);
+                let row = RecoveryRow {
+                    action: quote.action.clone(),
+                    mode: BroadcastMode::RelayAdapt7702,
+                    tree,
+                    nullifiers: primary_nullifiers,
+                    broadcaster_url: Some(spec.builder_rpc.clone()),
+                    fee_cap: Some(spec.max_coinbase_tip.clone()),
+                    created_at_unix: unix_now(),
+                };
+                self.recovery_rows.insert(recovery_key.clone(), row);
+                if let Err(err) = self.persist_metadata_if_saved() {
+                    self.recovery_rows.remove(&recovery_key);
+                    self.railgun.discard(&proved.proved_operations).await;
+                    return Err(err);
+                }
+
                 report(Progress::Step {
                     step: Step::Sending,
                 });
                 let submitted = match broadcast::submit_eip7702_to_builder(spec, &raw_tx).await {
                     Ok(hash) => hash,
                     Err(err) => {
-                        self.railgun.discard(&proved.proved_operations).await;
+                        if matches!(err.code, Code::Rejected) {
+                            self.recovery_rows.remove(&recovery_key);
+                            let _ = self.persist_metadata_if_saved();
+                            self.railgun.discard(&proved.proved_operations).await;
+                        }
                         return Err(err);
                     }
                 };
@@ -1107,11 +1161,24 @@ impl Wallet {
                         Ok(hash) => hash,
                         Err(err) => {
                             if matches!(err.code, Code::Reverted) {
+                                self.recovery_rows.remove(&recovery_key);
+                                let _ = self.persist_metadata_if_saved();
                                 self.railgun.discard(&proved.proved_operations).await;
                             }
                             return Err(err);
                         }
                     };
+                self.recovery_rows.remove(&recovery_key);
+                if let Some(ref prev_key) = quote.retry_recovery_key {
+                    self.recovery_rows.remove(prev_key);
+                }
+                self.record_action_activity(
+                    &quote.action,
+                    &spec.max_coinbase_tip,
+                    &confirmed.to_string(),
+                    BroadcastMode::RelayAdapt7702,
+                );
+                let _ = self.persist_metadata_if_saved();
                 let snapshot = self.refresh(&quiet()).await.map_err(|failure| {
                     Failure::new(
                         failure.code,
@@ -1123,7 +1190,7 @@ impl Wallet {
                     transactions: vec![confirmed.to_string()],
                     snapshot,
                     broadcast_mode: BroadcastMode::RelayAdapt7702,
-                    recovery_key: None,
+                    recovery_key: Some(recovery_key),
                     broadcaster_used_url: Some(spec.builder_rpc.clone()),
                     broadcaster_failover_attempts: 0,
                 })
@@ -1319,15 +1386,50 @@ impl Wallet {
         })
     }
 
-    /// Syncs the private history, reads every balance at the synced block, and saves the state.
+    /// Syncs the private history, prunes any recovery rows whose nullifiers already
+    /// confirmed on-chain, reads every balance at the synced block, and saves the state.
     async fn refresh(&mut self, report: &Report) -> Result<Snapshot, Failure> {
         let target = self.rpc.block_number().await?;
         self.sync_to(target, report).await?;
+        self.prune_confirmed_recovery_rows().await;
         let block = self.railgun.synced_block();
         let snapshot = self.snapshot(block).await?;
         self.last_snapshot = Some(snapshot.clone());
         self.save_state(&snapshot)?;
         Ok(snapshot)
+    }
+
+    async fn prune_confirmed_recovery_rows(&mut self) {
+        if self.recovery_rows.is_empty() {
+            return;
+        }
+        let pool = self.network.config().railgun_smart_wallet;
+        let mut confirmed_keys = Vec::new();
+        for (key, row) in &self.recovery_rows {
+            let parsed_nfs: Vec<B256> = row
+                .nullifiers
+                .iter()
+                .filter_map(|hex_nf| hex_nf.parse::<B256>().ok())
+                .collect();
+            if parsed_nfs.is_empty() {
+                continue;
+            }
+            if matches!(
+                broadcast::any_nullifier_spent_on_chain(
+                    self.rpc.primary(),
+                    pool,
+                    row.tree,
+                    &parsed_nfs,
+                )
+                .await,
+                Ok(true)
+            ) {
+                confirmed_keys.push(key.clone());
+            }
+        }
+        for key in confirmed_keys {
+            self.recovery_rows.remove(&key);
+        }
     }
 
     fn save_state(&self, snapshot: &Snapshot) -> Result<(), Failure> {
@@ -1526,6 +1628,13 @@ impl Wallet {
         req: &PrivateSwapQuoteRequest,
     ) -> Result<PrivateSwapQuote, Failure> {
         self.sender()?;
+        if !self.network.is_test() && req.source_chain_id != self.network.chain_id() {
+            return Err(Failure::new(
+                Code::Rejected,
+                "The requested swap source chain does not match the active wallet network.",
+                "swap source chain",
+            ));
+        }
         if req.max_slippage_bps == 0 || req.max_slippage_bps > HARD_MAX_SLIPPAGE_BPS {
             return Err(Failure::new(
                 Code::Rejected,
@@ -1575,120 +1684,158 @@ impl Wallet {
         let circuit_id = random_id("cloak-swap")?;
         let quote_id = random_id("swap-q")?;
 
-        let (expected_buy_dec, fee_dec, price_impact_bps, router_addr) = if let Some(swap_url) =
-            self.network
-                .test_chain()
-                .and_then(|t| t.swap_url.as_deref())
-        {
-            let ext = phase3_swap_ai::fetch_external_swap_quote(
-                swap_url,
-                &circuit_id,
-                &ExternalSwapQuoteRequest {
-                    rail: &rail,
-                    source_chain_id: req.source_chain_id,
-                    destination_chain_id: req.destination_chain_id,
-                    sell_token: &req.sell_token_symbol,
-                    buy_token: &req.buy_token_symbol,
-                    sell_amount_decimal: &req.sell_amount_decimal,
-                    max_slippage_bps: req.max_slippage_bps,
-                },
-            )
-            .await?;
-            (
-                ext.expected_buy_amount_decimal,
-                ext.fee_decimal,
-                ext.price_impact_bps,
-                ext.router_address,
-            )
-        } else if rail == "cow" && real_rails::cow_api_base(req.source_chain_id).is_some() {
-            let (sell_addr, sell_dec) = self.resolve_token_by_symbol_or_addr(
-                &req.sell_token_symbol,
-                req.sell_token_address.as_deref(),
-            )?;
-            let (buy_addr, buy_dec) = self.resolve_token_by_symbol_or_addr(
-                &req.buy_token_symbol,
-                req.buy_token_address.as_deref(),
-            )?;
-            let sell_units = parse_decimal_to_units(&req.sell_amount_decimal, sell_dec)?;
-            let preview_signer = self
-                .keys
-                .derive_ephemeral_signer(self.next_ephemeral_index)
-                .ok_or_else(|| Failure::internal("cow ephemeral preview"))?;
-            let receiver = req
-                .recipient_address
-                .as_deref()
-                .and_then(hex_address)
-                .unwrap_or_else(|| preview_signer.address());
-            let cow = real_rails::fetch_cow_quote(
-                req.source_chain_id,
-                &circuit_id,
-                preview_signer.address(),
-                receiver,
-                sell_addr,
-                buy_addr,
-                sell_units,
-            )
-            .await?;
-            let buy_units = cow.quote.buy_amount.parse::<u128>().unwrap_or(0);
-            let fee_units = cow.quote.fee_amount.parse::<u128>().unwrap_or(0);
-            (
-                format_units_decimal(buy_units, buy_dec),
-                format_units_decimal(fee_units, sell_dec),
-                10,
-                real_rails::COW_VAULT_RELAYER.to_checksum(None),
-            )
-        } else if rail == "across"
-            && let Some(spoke_pool) = real_rails::across_spoke_pool(req.source_chain_id)
-        {
-            let (sell_addr, sell_dec) = self.resolve_token_by_symbol_or_addr(
-                &req.sell_token_symbol,
-                req.sell_token_address.as_deref(),
-            )?;
-            let (buy_addr, buy_dec) = self.resolve_token_by_symbol_or_addr(
-                &req.buy_token_symbol,
-                req.buy_token_address.as_deref(),
-            )?;
-            let sell_units = parse_decimal_to_units(&req.sell_amount_decimal, sell_dec)?;
-            let across = real_rails::fetch_across_suggested_fees(
-                &circuit_id,
-                req.source_chain_id,
-                req.destination_chain_id,
-                sell_addr,
-                buy_addr,
-                sell_units,
-            )
-            .await?;
-            let relay_fee = across.total_relay_fee.total.parse::<u128>().unwrap_or(0);
-            let output_units = sell_units.saturating_sub(relay_fee);
-            (
-                format_units_decimal(output_units, buy_dec),
-                format_units_decimal(relay_fee, sell_dec),
-                10,
-                spoke_pool.to_checksum(None),
-            )
-        } else {
-            // Compute conservative quote anchored directly to the live Chainlink rate (0.30% fee).
-            let fee_e8 = sell_e8.saturating_mul(30).div_ceil(10_000);
-            let net_sell_e8 = sell_e8.saturating_sub(fee_e8);
-            let expected_e8 = net_sell_e8.saturating_mul(rate_e8) / 100_000_000;
-            let router = self
+        let mut across_meta: Option<AcrossQuoteMeta> = None;
+        let (expected_buy_dec, fee_dec, price_impact_bps, router_addr, buy_precision_dec) =
+            if let Some(swap_url) = self
                 .network
                 .test_chain()
-                .and_then(|t| t.swap_router)
-                .or_else(|| real_rails::across_spoke_pool(req.source_chain_id))
-                .unwrap_or(chains::COW_VAULT_RELAYER)
-                .to_checksum(None);
-            (
-                format_units_decimal(expected_e8, 8),
-                format_units_decimal(fee_e8, 8),
-                10,
-                router,
-            )
-        };
+                .and_then(|t| t.swap_url.as_deref())
+            {
+                let ext = phase3_swap_ai::fetch_external_swap_quote(
+                    swap_url,
+                    &circuit_id,
+                    &ExternalSwapQuoteRequest {
+                        rail: &rail,
+                        source_chain_id: req.source_chain_id,
+                        destination_chain_id: req.destination_chain_id,
+                        sell_token: &req.sell_token_symbol,
+                        buy_token: &req.buy_token_symbol,
+                        sell_amount_decimal: &req.sell_amount_decimal,
+                        max_slippage_bps: req.max_slippage_bps,
+                    },
+                )
+                .await?;
+                (
+                    ext.expected_buy_amount_decimal,
+                    ext.fee_decimal,
+                    ext.price_impact_bps,
+                    ext.router_address,
+                    8u8,
+                )
+            } else if rail == "cow" && real_rails::cow_api_base(req.source_chain_id).is_some() {
+                let (sell_addr, sell_dec) = self.resolve_token_by_symbol_or_addr(
+                    &req.sell_token_symbol,
+                    req.sell_token_address.as_deref(),
+                )?;
+                let (buy_addr, buy_dec) = self.resolve_token_by_symbol_or_addr(
+                    &req.buy_token_symbol,
+                    req.buy_token_address.as_deref(),
+                )?;
+                let sell_units = parse_decimal_to_units(&req.sell_amount_decimal, sell_dec)?;
+                // Quote using post-RAILGUN-unshield net amount (0.25% pool unshield fee) so the
+                // resulting `min_buy_amount` remains fillable when the ephemeral signer executes.
+                let net_sell_units =
+                    sell_units.saturating_sub(sell_units.saturating_mul(25) / 10_000);
+                // Use a throwaway random preview address so quoting never reveals the wallet's
+                // deterministic HD ephemeral address to the CoW orderbook API.
+                let preview_addr = PrivateKeySigner::random().address();
+                let receiver = req
+                    .recipient_address
+                    .as_deref()
+                    .and_then(hex_address)
+                    .unwrap_or(preview_addr);
+                let cow = real_rails::fetch_cow_quote(
+                    req.source_chain_id,
+                    &circuit_id,
+                    preview_addr,
+                    receiver,
+                    sell_addr,
+                    buy_addr,
+                    net_sell_units,
+                )
+                .await?;
+                let buy_units = cow.quote.buy_amount.parse::<u128>().unwrap_or(0);
+                let fee_units = cow.quote.fee_amount.parse::<u128>().unwrap_or(0);
+                (
+                    format_units_decimal(buy_units, buy_dec),
+                    format_units_decimal(fee_units, sell_dec),
+                    10,
+                    real_rails::COW_VAULT_RELAYER.to_checksum(None),
+                    buy_dec,
+                )
+            } else if rail == "across"
+                && let Some(spoke_pool) = real_rails::across_spoke_pool(req.source_chain_id)
+            {
+                if !same_bridge_asset(&req.sell_token_symbol, &req.buy_token_symbol) {
+                    return Err(Failure::invalid_request(
+                        "Across v3 bridges like-for-like assets (e.g. USDC -> USDC or ETH -> ETH). Swap on the source chain first.",
+                        "across cross-asset",
+                    ));
+                }
+                let (sell_addr, sell_dec) = self.resolve_token_by_symbol_or_addr(
+                    &req.sell_token_symbol,
+                    req.sell_token_address.as_deref(),
+                )?;
+                let (buy_addr, buy_dec) = resolve_destination_chain_token(
+                    req.destination_chain_id,
+                    &req.buy_token_symbol,
+                    req.buy_token_address.as_deref(),
+                )?;
+                let sell_units = parse_decimal_to_units(&req.sell_amount_decimal, sell_dec)?;
+                let net_sell_units =
+                    sell_units.saturating_sub(sell_units.saturating_mul(25) / 10_000);
+                let across = real_rails::fetch_across_suggested_fees(
+                    &circuit_id,
+                    req.source_chain_id,
+                    req.destination_chain_id,
+                    sell_addr,
+                    buy_addr,
+                    net_sell_units,
+                )
+                .await?;
+                let relay_fee = across.total_relay_fee.total.parse::<u128>().unwrap_or(0);
+                let output_units = net_sell_units.saturating_sub(relay_fee);
+                let quote_timestamp = across
+                    .timestamp
+                    .parse::<u32>()
+                    .unwrap_or_else(|_| u32::try_from(now_unix).unwrap_or(0));
+                let fill_deadline = across.fill_deadline.parse::<u32>().unwrap_or_else(|_| {
+                    u32::try_from(now_unix.saturating_add(21_600)).unwrap_or(u32::MAX)
+                });
+                let exclusive_relayer = across
+                    .exclusive_relayer
+                    .as_deref()
+                    .and_then(hex_address)
+                    .unwrap_or(Address::ZERO);
+                across_meta = Some(AcrossQuoteMeta {
+                    output_token: buy_addr,
+                    output_decimals: buy_dec,
+                    quote_timestamp,
+                    fill_deadline,
+                    exclusive_relayer,
+                    exclusivity_deadline: across.exclusivity_deadline.unwrap_or(0),
+                });
+                (
+                    format_units_decimal(output_units, buy_dec),
+                    format_units_decimal(relay_fee, sell_dec),
+                    10,
+                    spoke_pool.to_checksum(None),
+                    buy_dec,
+                )
+            } else {
+                // Compute conservative quote anchored directly to the live Chainlink rate (0.30% fee).
+                let fee_e8 = sell_e8.saturating_mul(30).div_ceil(10_000);
+                let net_sell_e8 = sell_e8.saturating_sub(fee_e8);
+                let expected_e8 = net_sell_e8.saturating_mul(rate_e8) / 100_000_000;
+                let router = self
+                    .network
+                    .test_chain()
+                    .and_then(|t| t.swap_router)
+                    .or_else(|| real_rails::across_spoke_pool(req.source_chain_id))
+                    .unwrap_or(chains::COW_VAULT_RELAYER)
+                    .to_checksum(None);
+                (
+                    format_units_decimal(expected_e8, 8),
+                    format_units_decimal(fee_e8, 8),
+                    10,
+                    router,
+                    8u8,
+                )
+            };
 
-        let expected_e8 = parse_decimal_to_units(&expected_buy_dec, 8)?;
-        let min_buy_e8 =
-            expected_e8.saturating_mul(10_000 - u128::from(req.max_slippage_bps)) / 10_000;
+        let expected_units = parse_decimal_to_units(&expected_buy_dec, buy_precision_dec)?;
+        let min_buy_units =
+            expected_units.saturating_mul(10_000 - u128::from(req.max_slippage_bps)) / 10_000;
         let oracle_reading = if feed_addr == usdc_reading.feed {
             &usdc_reading
         } else {
@@ -1711,10 +1858,13 @@ impl Wallet {
             sell_token_symbol: req.sell_token_symbol.to_uppercase(),
             sell_token_address: req.sell_token_address.clone(),
             buy_token_symbol: req.buy_token_symbol.to_uppercase(),
-            buy_token_address: req.buy_token_address.clone(),
+            buy_token_address: across_meta
+                .as_ref()
+                .map(|m| m.output_token.to_checksum(None))
+                .or_else(|| req.buy_token_address.clone()),
             sell_amount_decimal: req.sell_amount_decimal.trim().to_owned(),
             expected_buy_amount_decimal: expected_buy_dec,
-            min_buy_amount_decimal: format_units_decimal(min_buy_e8, 8),
+            min_buy_amount_decimal: format_units_decimal(min_buy_units, buy_precision_dec),
             fee_decimal: fee_dec,
             slippage_bps: req.max_slippage_bps,
             price_impact_bps,
@@ -1727,6 +1877,9 @@ impl Wallet {
         };
         quote.exact_quote_sha256 = compute_swap_quote_sha256(&quote);
         verify_swap_quote(req, &quote, now_unix, &self.consumed_quote_hashes)?;
+        if let Some(meta) = across_meta {
+            self.pending_across_quotes.insert(quote_id.clone(), meta);
+        }
         self.pending_swap_quotes.insert(quote_id, quote.clone());
         Ok(quote)
     }
@@ -1753,12 +1906,8 @@ impl Wallet {
         let now_unix = self.rpc.block_timestamp(block).await? as i64;
         verify_swap_execute(req, &quote, now_unix, &self.consumed_quote_hashes)?;
 
-        // Single-use consumption persisted BEFORE broadcast so replay is impossible even after crash.
-        self.pending_swap_quotes.remove(&req.quote_id);
-        self.consumed_quote_hashes
-            .push(quote.exact_quote_sha256.clone());
-        self.persist_metadata_if_saved()?;
-
+        // Validate all execution preconditions BEFORE consuming the single-use quote
+        // so static validation or mainnet-gate errors never burn the quote prematurely.
         let router_str = quote.router_address.as_deref().ok_or_else(|| {
             Failure::new(
                 Code::Rejected,
@@ -1775,6 +1924,38 @@ impl Wallet {
         })?;
         let (sell_token_addr, sell_decimals) = self.resolve_swap_sell_token(&quote)?;
         let sell_units = parse_decimal_to_units(&quote.sell_amount_decimal, sell_decimals)?;
+        if !self.network.is_test() {
+            if !real_rails::execution_allowed_on_chain(self.network.chain_id()) {
+                return Err(Failure::new(
+                    Code::Rejected,
+                    "Live mainnet private swap execution fails closed unless CLOAK_SHIELDED_MAINNET_EXECUTE=1 is set.",
+                    "swap mainnet gate",
+                ));
+            }
+            if quote.source_chain_id != self.network.chain_id() {
+                return Err(Failure::new(
+                    Code::Rejected,
+                    "Swap quote source chain does not match the active wallet network.",
+                    "swap source chain",
+                ));
+            }
+            // Fail closed BEFORE consuming quote or unshielding: live non-testchain swaps must
+            // NEVER fall back to broadcasting from the user's main public EOA or strand an
+            // unfunded zero-ETH ephemeral EOA that cannot submit ERC-20 approve/depositV3.
+            return Err(Failure::new(
+                Code::Rejected,
+                "Live-chain private swaps require an atomic RelayAdapt / gasless broadcaster rail; refusing to leak your main public EOA or strand an unfunded ephemeral signer.",
+                "swap gasless rail required",
+            ));
+        }
+
+        // Single-use consumption persisted BEFORE broadcast so replay is impossible even after crash.
+        self.pending_swap_quotes.remove(&req.quote_id);
+        let across_meta = self.pending_across_quotes.remove(&req.quote_id);
+        self.consumed_quote_hashes
+            .push(quote.exact_quote_sha256.clone());
+        self.persist_metadata_if_saved()?;
+
         let circuit_id = quote
             .isolated_tor_circuit_id
             .clone()
@@ -1809,9 +1990,10 @@ impl Wallet {
                 .await?;
             }
             (hash, mode)
-        } else if real_rails::execution_allowed_on_chain(self.network.chain_id()) {
+        } else {
             self.execute_live_protocol_swap(
                 &quote,
+                across_meta.as_ref(),
                 sell_token_addr,
                 sell_units,
                 &circuit_id,
@@ -1819,12 +2001,6 @@ impl Wallet {
                 report,
             )
             .await?
-        } else {
-            return Err(Failure::new(
-                Code::Rejected,
-                "Live mainnet private swap execution fails closed unless CLOAK_SHIELDED_MAINNET_EXECUTE=1 is set.",
-                "swap mainnet gate",
-            ));
         };
 
         self.activity_history.push(ActivityEntry {
@@ -1859,6 +2035,13 @@ impl Wallet {
     ) -> Result<PrivateAIFundingQuote, Failure> {
         let signer = self.sender()?;
         let main_eoa = signer.address();
+        if !self.network.is_test() && req.source_chain_id != self.network.chain_id() {
+            return Err(Failure::new(
+                Code::Rejected,
+                "The requested funding source chain does not match the active wallet network.",
+                "ai source chain",
+            ));
+        }
         if !req.require_isolated_tor_circuit {
             return Err(Failure::new(
                 Code::Rejected,
@@ -2065,6 +2248,35 @@ impl Wallet {
             now_unix,
         )?;
 
+        // Validate ALL execution preconditions BEFORE consuming the quote or burning
+        // the monotonic ephemeral index so rejected requests never waste quotes/indices.
+        let (src_token_addr, src_decimals) = self.resolve_token_by_symbol_or_addr(
+            &quote.source_token_symbol,
+            quote.source_token_address.as_deref(),
+        )?;
+        let src_units = parse_decimal_to_units(&quote.source_amount_decimal, src_decimals)?;
+        if !self.network.is_test() {
+            if !real_rails::execution_allowed_on_chain(self.network.chain_id()) {
+                return Err(Failure::new(
+                    Code::Rejected,
+                    "Live mainnet Private AI funding execution fails closed unless CLOAK_SHIELDED_MAINNET_EXECUTE=1 is set.",
+                    "ai mainnet gate",
+                ));
+            }
+            if quote.destination_chain_id != self.network.chain_id() {
+                return Err(Failure::new(
+                    Code::Rejected,
+                    "Cross-chain live Private AI funding requires an atomic bridge rail; refusing to unshield on the wrong chain.",
+                    "ai cross-chain bridge required",
+                ));
+            }
+            return Err(Failure::new(
+                Code::Rejected,
+                "Live-chain Private AI funding requires a gasless broadcaster/relayer rail; refusing to broadcast from your main public EOA.",
+                "ai gasless rail required",
+            ));
+        }
+
         // Permanently consume quote & burn ephemeral index BEFORE broadcasting so neither
         // can ever be replayed or reused across crashes or restarts!
         self.pending_ai_fund_quotes.remove(&req.quote_id);
@@ -2077,13 +2289,7 @@ impl Wallet {
             .push(quote.exact_quote_sha256.clone());
         self.persist_metadata_if_saved()?;
 
-        let (src_token_addr, src_decimals) = self.resolve_token_by_symbol_or_addr(
-            &quote.source_token_symbol,
-            quote.source_token_address.as_deref(),
-        )?;
-        let src_units = parse_decimal_to_units(&quote.source_amount_decimal, src_decimals)?;
-
-        let (tx_hash, mode, credit_url_opt) = if self.network.is_test() {
+        let (tx_hash, mode, credit_url_opt) = {
             let (hash, mode) = self
                 .execute_testchain_unshield(src_token_addr, src_units, ephemeral, report)
                 .await?;
@@ -2093,17 +2299,6 @@ impl Wallet {
                 .and_then(|t| t.ai_fund_url.as_deref())
                 .map(|ai_url| format!("{}/credit", ai_url.trim_end_matches('/')));
             (hash, mode, credit_url)
-        } else if real_rails::execution_allowed_on_chain(self.network.chain_id()) {
-            let (hash, mode) = self
-                .execute_testchain_unshield(src_token_addr, src_units, ephemeral, report)
-                .await?;
-            (hash, mode, None)
-        } else {
-            return Err(Failure::new(
-                Code::Rejected,
-                "Live mainnet Private AI funding execution fails closed unless CLOAK_SHIELDED_MAINNET_EXECUTE=1 is set.",
-                "ai mainnet gate",
-            ));
         };
 
         // Persist the funded EphemeralVaultRecord IMMEDIATELY after on-chain unshield
@@ -2238,14 +2433,28 @@ impl Wallet {
 
     async fn ephemeral_vaults(&self) -> Result<EphemeralVaultsResponse, Failure> {
         let usdc = self.network.usdc();
+        let weth = self.network.config().wrapped_base_token;
         let at = BlockId::latest();
         let mut out = Vec::with_capacity(self.ephemeral_vaults.len());
         for record in &self.ephemeral_vaults {
+            // Privacy hardening: do NOT poll RPC for already-swept vaults or vaults belonging
+            // to a different destination chain on live networks (avoids batching historical
+            // ephemeral addresses into one RPC session).
+            let should_poll = record.status != "swept"
+                && (self.network.is_test()
+                    || record.destination_chain_id == self.network.chain_id());
             let (live_usdc, live_eth) =
-                if let Ok(addr) = record.ephemeral_address.parse::<Address>() {
+                if should_poll && let Ok(addr) = record.ephemeral_address.parse::<Address>() {
                     let usdc_bal = self
                         .rpc
                         .read_required(usdc, Erc20::balanceOfCall { owner: addr }, at)
+                        .await
+                        .ok()
+                        .and_then(|v| u128::try_from(v).ok())
+                        .unwrap_or(0);
+                    let weth_bal = self
+                        .rpc
+                        .read_required(weth, Erc20::balanceOfCall { owner: addr }, at)
                         .await
                         .ok()
                         .and_then(|v| u128::try_from(v).ok())
@@ -2259,7 +2468,7 @@ impl Wallet {
                         .unwrap_or(0);
                     (
                         format_units_decimal(usdc_bal, 6),
-                        format_units_decimal(eth_bal, 18),
+                        format_units_decimal(eth_bal.saturating_add(weth_bal), 18),
                     )
                 } else {
                     ("0".to_owned(), "0".to_owned())
@@ -2309,6 +2518,7 @@ impl Wallet {
 
         self.rpc.check_chain(self.network.chain_id()).await?;
         let usdc = self.network.usdc();
+        let weth = self.network.config().wrapped_base_token;
         let at = BlockId::latest();
         let usdc_units: u128 = self
             .rpc
@@ -2322,6 +2532,19 @@ impl Wallet {
             .await?
             .try_into()
             .unwrap_or(0);
+        let weth_units: u128 = self
+            .rpc
+            .read_required(
+                weth,
+                Erc20::balanceOfCall {
+                    owner: ephemeral_addr,
+                },
+                at,
+            )
+            .await
+            .ok()
+            .and_then(|v| u128::try_from(v).ok())
+            .unwrap_or(0);
         let eth_units: u128 = self
             .rpc
             .eth_balance(ephemeral_addr, at)
@@ -2329,6 +2552,8 @@ impl Wallet {
             .try_into()
             .unwrap_or(0);
 
+        const ETH_DUST_RESERVE: u128 = 3_000_000_000_000_000;
+        let mut sponsored_sweep_gas = false;
         let (swept_token_symbol, swept_amount_decimal, txs) = if usdc_units > 0 {
             // If the ephemeral address holds USDC without ETH gas, sponsor sweep gas
             // via the neutral testchain relayer (main EOA stays completely untouched!).
@@ -2343,6 +2568,7 @@ impl Wallet {
                         &ephemeral_addr.to_checksum(None),
                     )
                     .await?;
+                    sponsored_sweep_gas = true;
                 } else {
                     return Err(Failure::new(
                         Code::InsufficientFunds,
@@ -2355,8 +2581,33 @@ impl Wallet {
                 .deposit_transactions(Some(usdc), usdc_units, ephemeral_addr)
                 .await?;
             ("USDC".to_owned(), format_units_decimal(usdc_units, 6), txs)
-        } else if eth_units > 3_000_000_000_000_000 {
-            let sweepable = eth_units.saturating_sub(3_000_000_000_000_000);
+        } else if weth_units > 0 {
+            if eth_units < 5_000_000_000_000_000 {
+                if let Some(ai_url) = self
+                    .network
+                    .test_chain()
+                    .and_then(|t| t.ai_fund_url.as_deref())
+                {
+                    phase3_swap_ai::request_testchain_sweep_sponsor(
+                        ai_url,
+                        &ephemeral_addr.to_checksum(None),
+                    )
+                    .await?;
+                    sponsored_sweep_gas = true;
+                } else {
+                    return Err(Failure::new(
+                        Code::InsufficientFunds,
+                        "That ephemeral address needs gas to re-shield WETH back into the pool.",
+                        "sweep gas",
+                    ));
+                }
+            }
+            let txs = self
+                .deposit_transactions(Some(weth), weth_units, ephemeral_addr)
+                .await?;
+            ("WETH".to_owned(), format_units_decimal(weth_units, 18), txs)
+        } else if eth_units > ETH_DUST_RESERVE {
+            let sweepable = eth_units.saturating_sub(ETH_DUST_RESERVE);
             let txs = self
                 .deposit_transactions(None, sweepable, ephemeral_addr)
                 .await?;
@@ -2384,12 +2635,53 @@ impl Wallet {
         let hashes = self.submit(&ephemeral_signer, priced_txs, report).await?;
         let tx_hash = hashes.last().map(ToString::to_string).unwrap_or_default();
         let now_unix = unix_now() as i64;
+
+        // Re-check remaining USDC, WETH, and ETH balances before marking `"swept"` so
+        // multi-asset leftovers (e.g., USDC swept while WETH/ETH remains) stay recoverable.
+        let rem_usdc: u128 = self
+            .rpc
+            .read_required(
+                usdc,
+                Erc20::balanceOfCall {
+                    owner: ephemeral_addr,
+                },
+                at,
+            )
+            .await
+            .ok()
+            .and_then(|v| u128::try_from(v).ok())
+            .unwrap_or(0);
+        let rem_weth: u128 = self
+            .rpc
+            .read_required(
+                weth,
+                Erc20::balanceOfCall {
+                    owner: ephemeral_addr,
+                },
+                at,
+            )
+            .await
+            .ok()
+            .and_then(|v| u128::try_from(v).ok())
+            .unwrap_or(0);
+        let rem_eth: u128 = self
+            .rpc
+            .eth_balance(ephemeral_addr, at)
+            .await
+            .ok()
+            .and_then(|v| u128::try_from(v).ok())
+            .unwrap_or(0);
+        let eth_cleared =
+            rem_eth <= ETH_DUST_RESERVE || (sponsored_sweep_gas && eth_units <= ETH_DUST_RESERVE);
+        let all_swept = rem_usdc == 0 && rem_weth == 0 && eth_cleared;
+        let new_status = if all_swept { "swept" } else { "funded" };
+
         if let Some(rec) = self
             .ephemeral_vaults
             .iter_mut()
             .find(|v| v.address_index == address_index)
         {
-            rec.status = "swept".to_owned();
+            rec.status = new_status.to_owned();
             rec.sweep_tx_hash = Some(tx_hash.clone());
         }
         self.activity_history.push(ActivityEntry {
@@ -2416,7 +2708,7 @@ impl Wallet {
             swept_amount_decimal,
             destination_private_address: self.keys.railgun.address().to_string(),
             tx_hash,
-            status: "swept".to_owned(),
+            status: new_status.to_owned(),
         })
     }
 
@@ -2604,11 +2896,29 @@ impl Wallet {
             report(Progress::Step {
                 step: Step::Confirming,
             });
-            let confirmed = broadcast::confirm_by_hash(self.rpc.primary(), tx_hash).await?;
+            let confirmed = match broadcast::confirm_by_hash(self.rpc.primary(), tx_hash).await {
+                Ok(h) => h,
+                Err(err) => {
+                    if matches!(err.code, Code::Reverted) {
+                        self.railgun.discard(&proved.proved_operations).await;
+                    }
+                    return Err(err);
+                }
+            };
             return Ok((confirmed.to_string(), BroadcastMode::PublicBroadcaster));
         }
 
-        // Self-EOA fallback (e.g. WETH unshield or no broadcaster).
+        // Self-EOA fallback is ONLY allowed on the local test chain (`31337`).
+        // Live networks MUST fail closed instead of leaking the user's main public EOA!
+        if !self.network.is_test() {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Refusing to fall back to main public EOA broadcast on a live network.",
+                "live self-eoa blocked",
+            ));
+        }
+
+        // Self-EOA fallback (e.g. testchain WETH unshield or no broadcaster).
         let signer = self.sender()?;
         let owner = signer.address();
         report(Progress::Step {
@@ -2618,7 +2928,9 @@ impl Wallet {
         let proved = self.railgun.prove(&spends, &mut rand::rng()).await?;
         let tx = proved.tx_data.from(owner);
         let outcome = self.submit(&signer, vec![tx], report).await;
-        if outcome.is_err() {
+        if let Err(ref err) = outcome
+            && matches!(err.code, Code::Rejected | Code::Reverted)
+        {
             self.railgun.discard(&proved.proved_operations).await;
         }
         let hashes = outcome?;
@@ -2721,6 +3033,7 @@ impl Wallet {
     async fn execute_live_protocol_swap(
         &mut self,
         quote: &PrivateSwapQuote,
+        across_meta: Option<&AcrossQuoteMeta>,
         sell_token_addr: Address,
         sell_units: u128,
         circuit_id: &str,
@@ -2775,10 +3088,22 @@ impl Wallet {
         });
         self.persist_metadata_if_saved()?;
 
-        let (buy_token_addr, buy_decimals) = self.resolve_token_by_symbol_or_addr(
-            &quote.buy_token_symbol,
-            quote.buy_token_address.as_deref(),
-        )?;
+        let (buy_token_addr, buy_decimals) = if quote.rail == "across" {
+            if let Some(meta) = across_meta {
+                (meta.output_token, meta.output_decimals)
+            } else {
+                resolve_destination_chain_token(
+                    quote.destination_chain_id,
+                    &quote.buy_token_symbol,
+                    quote.buy_token_address.as_deref(),
+                )?
+            }
+        } else {
+            self.resolve_token_by_symbol_or_addr(
+                &quote.buy_token_symbol,
+                quote.buy_token_address.as_deref(),
+            )?
+        };
         let min_buy_units = parse_decimal_to_units(&quote.min_buy_amount_decimal, buy_decimals)?;
         let receiver = quote
             .recipient_address
@@ -2845,8 +3170,10 @@ impl Wallet {
                 .find(|v| v.address_index == idx)
             {
                 rec.activation_tx_hash = Some(order_uid.clone());
-                rec.activation_status = Some("activated".to_owned());
-                rec.status = "activated".to_owned();
+                // CoW order submission is asynchronous; mark `"order_submitted"` (not
+                // `"activated"`) so the ephemeral vault stays visible and sweepable if unfilled.
+                rec.activation_status = Some("order_submitted".to_owned());
+                rec.status = "order_submitted".to_owned();
             }
             return Ok((order_uid, mode));
         }
@@ -2854,6 +3181,21 @@ impl Wallet {
         if quote.rail == "across"
             && let Some(spoke_pool) = real_rails::across_spoke_pool(self.network.chain_id())
         {
+            let (exclusive_relayer, quote_timestamp, fill_deadline, exclusivity_deadline) =
+                match across_meta {
+                    Some(meta) => (
+                        meta.exclusive_relayer,
+                        meta.quote_timestamp,
+                        meta.fill_deadline,
+                        meta.exclusivity_deadline,
+                    ),
+                    None => (
+                        Address::ZERO,
+                        u32::try_from(now_unix).unwrap_or(0),
+                        u32::try_from(now_unix.saturating_add(21_600)).unwrap_or(u32::MAX),
+                        0,
+                    ),
+                };
             let params = real_rails::AcrossDepositV3Params {
                 depositor: ephemeral_addr,
                 recipient: receiver,
@@ -2862,10 +3204,10 @@ impl Wallet {
                 input_amount: U256::from(arrived_u128),
                 output_amount: U256::from(min_buy_units),
                 destination_chain_id: quote.destination_chain_id,
-                exclusive_relayer: Address::ZERO,
-                quote_timestamp: u32::try_from(now_unix).unwrap_or(0),
-                fill_deadline: u32::try_from(now_unix.saturating_add(21_600)).unwrap_or(u32::MAX),
-                exclusivity_deadline: 0,
+                exclusive_relayer,
+                quote_timestamp,
+                fill_deadline,
+                exclusivity_deadline,
                 message: alloy::primitives::Bytes::new(),
             };
             let approve_tx =
@@ -3240,6 +3582,43 @@ impl Wallet {
         });
         chain::confirm(pending).await
     }
+}
+
+fn same_bridge_asset(sell_symbol: &str, buy_symbol: &str) -> bool {
+    let norm = |s: &str| {
+        let up = s.trim().to_ascii_uppercase();
+        match up.as_str() {
+            "USDC" | "USDC.E" => "USDC".to_owned(),
+            "ETH" | "WETH" => "ETH".to_owned(),
+            _ => up,
+        }
+    };
+    norm(sell_symbol) == norm(buy_symbol)
+}
+
+fn resolve_destination_chain_token(
+    destination_chain_id: u64,
+    symbol: &str,
+    explicit_addr: Option<&str>,
+) -> Result<(Address, u8), Failure> {
+    if let Some((canonical_addr, dec)) =
+        real_rails::canonical_token_address(destination_chain_id, symbol)
+    {
+        return Ok((canonical_addr, dec));
+    }
+    if let Some(raw) = explicit_addr
+        && let Some(addr) = hex_address(raw)
+    {
+        let dec = match symbol.trim().to_ascii_uppercase().as_str() {
+            "USDC" | "USDC.E" | "USDT" => 6,
+            _ => 18,
+        };
+        return Ok((addr, dec));
+    }
+    Err(Failure::invalid_request(
+        "Unsupported destination chain or token for cross-chain bridge.",
+        "bridge destination token",
+    ))
 }
 
 fn extract_nullifiers(ops: &[ProvedOperation]) -> (u32, Vec<String>) {

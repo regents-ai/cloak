@@ -615,11 +615,14 @@ public final class SystemShieldedPasteboard: ShieldedPasteboardBacking {
 
     public func write(_ text: String, concealed: Bool) -> Int {
         let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
+        // Restrict clipboard contents to this Mac only (blocks Universal Clipboard iCloud/BLE sync).
+        pasteboard.prepareForNewContents(with: .currentHostOnly)
         let item = NSPasteboardItem()
         item.setString(text, forType: .string)
+        // Always mark shielded copies transient so clipboard history managers do not persist
+        // 0zk addresses, ephemeral addresses, tx hashes, or recovery phrases.
+        item.setData(Data(), forType: Self.transientType)
         if concealed {
-            item.setData(Data(), forType: Self.transientType)
             item.setData(Data(), forType: Self.concealedType)
         }
         pasteboard.writeObjects([item])

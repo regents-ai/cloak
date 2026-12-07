@@ -127,13 +127,17 @@ public struct PoolAnonymitySnapshot: Codable, Hashable, Sendable {
         max(0, nowUnix - asOfUnix)
     }
 
+    /// True when `asOfUnix` lies abnormally far ahead of this Mac's clock.
+    public func isAheadOfClock(nowUnix: Int64) -> Bool {
+        asOfUnix > 0 && (asOfUnix - nowUnix) > Self.maxFutureClockSkewSeconds
+    }
+
     /// True when the snapshot is older than `staleAfterSeconds`, has a non-positive
     /// cutoff/timestamp, or lies abnormally far in the future.
     public func isStale(nowUnix: Int64) -> Bool {
         guard asOfUnix > 0, staleAfterSeconds > 0 else { return true }
-        let delta = nowUnix - asOfUnix
-        if delta < -Self.maxFutureClockSkewSeconds { return true }
-        return delta > Int64(staleAfterSeconds)
+        if isAheadOfClock(nowUnix: nowUnix) { return true }
+        return (nowUnix - asOfUnix) > Int64(staleAfterSeconds)
     }
 
     /// Distinct token symbols present in this snapshot, preserving stable display order
@@ -633,11 +637,16 @@ public enum ShieldedPrivacyHintEngine {
             action: action,
             minimumEventCount: thresholds.minimumPopularBucketEvents
         )
-        let actionWord = action == .shield ? "deposits" : "withdrawals"
         let detail: String
         if let nearest {
             let count = action == .shield ? nearest.depositCount : max(nearest.depositCount, nearest.exitCount)
-            detail = "This exact \(tokenSymbol) amount is uncommon in the last \(nearest.windowDays) days. A rounded amount like \(nearest.formattedAmountLabel) saw \(count) \(actionWord) (events, not distinct depositors)."
+            let dayWord = nearest.windowDays == 1 ? "day" : "days"
+            let actionWord = if action == .shield {
+                count == 1 ? "deposit" : "deposits"
+            } else {
+                count == 1 ? "withdrawal" : "withdrawals"
+            }
+            detail = "This exact \(tokenSymbol) amount is uncommon in the last \(nearest.windowDays) \(dayWord). A rounded amount like \(nearest.formattedAmountLabel) saw \(count) \(actionWord) (events, not distinct depositors)."
         } else {
             detail = "This exact \(tokenSymbol) amount does not match a common pool denomination in the current window, which can make on-chain matching easier."
         }
@@ -693,11 +702,25 @@ public enum ShieldedDecimalParser {
         return decimal
     }
 
+    /// Parses a strictly positive (`> 0`) user-entered amount string, stripping benign
+    /// grouping commas and rejecting negative, zero, non-numeric, or overlong strings.
+    public static func parsePositiveAmount(_ raw: String) -> Decimal? {
+        let cleaned = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: "")
+        guard !cleaned.isEmpty, cleaned.count <= 64, !cleaned.hasPrefix("-") else { return nil }
+        guard let value = parsePOSIX(cleaned), value > 0 else { return nil }
+        return value
+    }
+
     /// Formats a POSIX decimal string cleanly with grouping separators and trimmed trailing zeros.
+    /// Positive dust below the display precision renders `"<0.000001"` (or `"<0.01"` for 2 places)
+    /// instead of silently rounding to `"0"`, and tiny negative values never render `"−0"`.
     public static func formattedDisplay(_ raw: String, maxFractionDigits: Int = 6) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard parsePOSIX(trimmed) != nil else { return trimmed }
+        guard let parsed = parsePOSIX(trimmed) else { return trimmed }
 
+        let places = max(0, maxFractionDigits)
         let isNegative = trimmed.hasPrefix("-")
         let unsigned = isNegative ? String(trimmed.dropFirst()) : trimmed
         let parts = unsigned.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
@@ -705,8 +728,17 @@ public enum ShieldedDecimalParser {
         let wholeClean = String(rawWhole.drop(while: { $0 == "0" }))
         let whole = wholeClean.isEmpty ? "0" : wholeClean
 
-        var fraction = parts.count > 1 ? String(parts[1].prefix(maxFractionDigits)) : ""
+        var fraction = parts.count > 1 ? String(parts[1].prefix(places)) : ""
         while fraction.last == "0" { fraction.removeLast() }
+
+        let displaysZero = whole == "0" && fraction.isEmpty
+        if displaysZero {
+            if parsed > 0 {
+                if places == 0 { return "<1" }
+                return "<0.\(String(repeating: "0", count: places - 1))1"
+            }
+            return "0"
+        }
 
         let groupedWhole = groupDigits(whole)
         let prefix = isNegative ? "−" : ""

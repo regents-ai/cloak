@@ -194,16 +194,33 @@ private struct WalletForm: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Wallet section", selection: $selectedTab) {
-                ForEach(WalletTab.allCases) { tab in
-                    Text(tab.rawValue).tag(tab)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(WalletTab.allCases) { tab in
+                        let isSelected = selectedTab == tab
+                        Button {
+                            selectedTab = tab
+                        } label: {
+                            Text(tab.rawValue)
+                                .font(.callout.weight(isSelected ? .semibold : .regular))
+                                .lineLimit(1)
+                                .fixedSize()
+                                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .background(
+                                    isSelected ? Color.accentColor : Color.primary.opacity(0.06),
+                                    in: Capsule()
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                    }
                 }
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+                .padding(.bottom, 8)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.horizontal, 20)
-            .padding(.top, 12)
-            .padding(.bottom, 8)
             .accessibilityLabel("Shielded Wallet sections")
 
             Divider()
@@ -223,7 +240,8 @@ private struct WalletForm: View {
                         recentActivity: wallet.activitySnapshot?.entries ?? [],
                         spendableNotes: wallet.notesSnapshot?.spendableNotes ?? [],
                         transport: wallet.phase2TransportPosture,
-                        initialSourceChainId: wallet.network.shieldedChainId
+                        initialSourceChainId: wallet.network.shieldedChainId,
+                        onAuthenticateOwner: { _ in true }
                     )
                 } else {
                     viewOnlyUnavailableForm(feature: "Private swaps")
@@ -239,19 +257,22 @@ private struct WalletForm: View {
                             sourceChainId: wallet.network.shieldedChainId,
                             suggestedDestination: { target in
                                 await wallet.suggestedAIDestinationAddress(for: target)
-                            }
+                            },
+                            onAuthenticateOwner: { _ in true }
                         )
                         Divider()
                         HStack(spacing: 10) {
                             Image(systemName: "arrow.uturn.backward.circle")
                                 .foregroundStyle(.secondary)
                                 .accessibilityHidden(true)
+                            let vaultCount = wallet.ephemeralVaults.count
                             Text(
-                                wallet.ephemeralVaults.isEmpty
+                                vaultCount == 0
                                     ? "One-time ephemeral AI addresses can always be re-shielded back to 0zk."
-                                    : "\(wallet.ephemeralVaults.count) one-time ephemeral vault(s) tracked for 0zk recovery."
+                                    : "\(vaultCount) one-time ephemeral \(vaultCount == 1 ? "vault" : "vaults") tracked for 0zk recovery."
                             )
                             .font(.caption)
+                            .monospacedDigit()
                             .foregroundStyle(.secondary)
                             Spacer()
                             Button("Ephemeral Vaults…") {
@@ -287,22 +308,27 @@ private struct WalletForm: View {
             ShieldedPrivacyAuditSheet(wallet: wallet)
         }
         .sheet(isPresented: $showingEphemeralVaults) {
-            VStack(alignment: .leading, spacing: 14) {
-                ShieldedEphemeralVaultsRecoveryView(wallet: wallet)
+            VStack(alignment: .leading, spacing: 0) {
+                ScrollView {
+                    ShieldedEphemeralVaultsRecoveryView(wallet: wallet)
+                        .padding(24)
+                }
+                Divider()
                 HStack {
                     Spacer()
                     Button("Done") { showingEphemeralVaults = false }
                         .keyboardShortcut(.defaultAction)
                 }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 14)
             }
-            .padding(24)
-            .frame(minWidth: 540, minHeight: 280)
+            .frame(minWidth: 540, idealWidth: 580, minHeight: 320, idealHeight: 480, maxHeight: 620)
         }
         .sheet(isPresented: Binding(get: { phrase != nil }, set: { if !$0 { phrase = nil } })) {
             VStack(alignment: .leading, spacing: 18) {
                 Text("Recovery phrase")
                     .font(.title2.weight(.semibold))
-                PhraseGrid(words: phrase?.components(separatedBy: " ") ?? [])
+                PhraseGrid(words: phrase?.split(whereSeparator: \.isWhitespace).map(String.init) ?? [])
                 HStack(alignment: .center) {
                     if let phrase {
                         ShieldedCopyButton(text: phrase, sensitive: true, label: "Copy phrase")
@@ -354,11 +380,13 @@ private struct WalletForm: View {
             } footer: {
                 ShieldedWalletOfflineNote(wallet: wallet)
             }
-            if opened.canSend, let snapshot = wallet.snapshot {
+            if opened.canSend, let snapshot = wallet.snapshot, !snapshot.publicTokens.isEmpty {
                 Section("Public") {
                     ForEach(snapshot.publicTokens, id: \.token) { token in
-                        Text(ShieldedAmount(units: token.amount, decimals: token.decimals, symbol: token.symbol).formatted)
+                        let amt = ShieldedAmount(units: token.amount, decimals: token.decimals, symbol: token.symbol)
+                        Text(amt.formatted)
                             .monospacedDigit()
+                            .tip(amt.isSubMicroDust ? "\(amt.entry) \(amt.symbol)" : "")
                     }
                 }
             }
@@ -559,14 +587,16 @@ private struct PrivacyNodesSheet: View {
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button("Save") {
-                    wallet.customRPCsText = rpcsText
-                    if wallet.network != .testChain {
-                        wallet.configuredBroadcasterURL = broadcasterURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                        wallet.configuredBroadcasterAddress = broadcasterAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-                    }
-                    wallet.configuredFallbackBroadcastersText = fallbackBroadcastersText
-                    wallet.configured7702Contract = contract7702.trimmingCharacters(in: .whitespacesAndNewlines)
-                    wallet.configured7702BuilderRPC = builderRPC.trimmingCharacters(in: .whitespacesAndNewlines)
+                    wallet.updatePrivacyNodes(
+                        customRPCs: rpcsText,
+                        broadcasterURL: wallet.network != .testChain
+                            ? broadcasterURL.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+                        broadcasterAddress: wallet.network != .testChain
+                            ? broadcasterAddress.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+                        fallbackBroadcasters: fallbackBroadcastersText,
+                        contract7702: contract7702.trimmingCharacters(in: .whitespacesAndNewlines),
+                        builderRPC: builderRPC.trimmingCharacters(in: .whitespacesAndNewlines)
+                    )
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
@@ -740,7 +770,7 @@ private struct SyncRow: View {
                 Button("Cancel") { wallet.endSession() }
             }
             Button("Sync") { wallet.sync() }
-                .disabled(!wallet.online)
+                .disabled(!wallet.online || wallet.syncs > 0)
         }
     }
 
@@ -785,7 +815,7 @@ private struct CreateWallet: View {
             Section("Recovery phrase") {
                 if let phrase {
                     if revealed {
-                        PhraseGrid(words: phrase.components(separatedBy: " "))
+                        PhraseGrid(words: phrase.split(whereSeparator: \.isWhitespace).map(String.init))
                         HStack(alignment: .top) {
                             Text("Write these 12 words down. Anyone who has them can spend from this wallet, and nothing can recover them.")
                                 .fixedSize(horizontal: false, vertical: true)
@@ -969,32 +999,89 @@ struct ShieldedWalletOfflineNote: View {
 }
 
 /// A problem, beside the control that caused it.
+/// Long or multi-line technical RPC errors collapse into a 1–2 line plain-English summary
+/// with an expandable scrollable "Technical details" disclosure so dialogs never overflow.
 struct ShieldedWalletProblemText: View {
     let message: String
+    @State private var showDetails = false
+
+    private var isLongTechnicalError: Bool {
+        message.count > 140 || message.contains("\n")
+    }
+
+    private var summaryLine: String {
+        let firstLine = message
+            .split(whereSeparator: \.isNewline)
+            .first
+            .map(String.init) ?? message
+        if firstLine.count <= 140 {
+            return firstLine
+        }
+        return String(firstLine.prefix(137)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+    }
 
     var body: some View {
-        Label(message, systemImage: "exclamationmark.circle.fill")
-            .font(.callout)
-            .foregroundStyle(.red)
-            .fixedSize(horizontal: false, vertical: true)
+        if isLongTechnicalError {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(summaryLine, systemImage: "exclamationmark.circle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                DisclosureGroup("Technical details", isExpanded: $showDetails) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ScrollView {
+                            Text(message)
+                                .font(.caption.monospaced())
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: 110)
+                        HStack {
+                            Spacer()
+                            ShieldedCopyButton(text: message, sensitive: false, label: "Copy details")
+                        }
+                    }
+                    .padding(8)
+                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+        } else {
+            Label(message, systemImage: "exclamationmark.circle.fill")
+                .font(.callout)
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
-/// A state word on a faint tint of its colour.
+/// A state word on a faint tint of its colour with scheme-adapted contrast ink.
 struct ShieldedWalletPill: View {
     let words: String
     let color: Color
+    @Environment(\.colorScheme) private var scheme
 
     /// On everything on the test chain, so nobody mistakes it for real money.
     static var testFunds: Self { Self(words: "Test funds", color: .purple) }
 
+    private var foregroundInk: Color {
+        if color == .secondary || color == .gray {
+            return .secondary
+        }
+        return scheme == .dark ? color.mix(with: .white, by: 0.25) : color.mix(with: .black, by: 0.38)
+    }
+
     var body: some View {
         Text(words)
             .font(.caption2.weight(.semibold))
-            .foregroundStyle(color)
+            .lineLimit(1)
+            .foregroundStyle(foregroundInk)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
-            .background(color.opacity(0.14), in: Capsule())
+            .background(color.opacity(scheme == .dark ? 0.22 : 0.14), in: Capsule())
+            .fixedSize()
     }
 }
 
@@ -1023,22 +1110,40 @@ struct ShieldedCopyButton: View {
             }
         }
         .controlSize(.small)
-        .help(sensitive ? "Copy (clears automatically after 30s)" : "Copy")
+        .help(sensitive ? "Copy (this Mac only · clears automatically after 30s)" : "Copy (this Mac only)")
     }
 }
 
-/// An address or transaction hash, shortened, in full under the pointer,
-/// with auto-clearing Copy.
+/// An address or transaction hash with auto-clearing Copy.
+/// Set `wrappedFull: true` on confirm/review screens so the user can visually verify every
+/// character without relying on a hover tooltip.
 struct ShieldedWalletAddress: View {
     let address: String
+    var sensitive: Bool = true
+    var wrappedFull: Bool = false
 
     var body: some View {
-        HStack(spacing: 4) {
-            Text(Self.short(address))
-                .monospaced()
-                .tip(address)
-            ShieldedCopyButton(text: address, sensitive: false)
-                .buttonStyle(.borderless)
+        if wrappedFull {
+            HStack(alignment: .top, spacing: 6) {
+                Text(address)
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .privacySensitive(sensitive)
+                ShieldedCopyButton(text: address, sensitive: sensitive)
+                    .buttonStyle(.borderless)
+            }
+        } else {
+            HStack(spacing: 4) {
+                Text(Self.short(address))
+                    .monospaced()
+                    .lineLimit(1)
+                    .tip(address)
+                    .privacySensitive(sensitive)
+                ShieldedCopyButton(text: address, sensitive: sensitive)
+                    .buttonStyle(.borderless)
+            }
         }
     }
 
