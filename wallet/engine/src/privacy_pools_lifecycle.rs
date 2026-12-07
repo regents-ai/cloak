@@ -136,10 +136,14 @@ pub struct PrivacyPoolsVaultStore {
 }
 
 impl PrivacyPoolsVaultStore {
+    /// Creates an owner-only `CSW2` AEAD+AAD vault store whose encryption and MAC
+    /// keys are derived via keyed HMAC-SHA256 domain separation from high-entropy
+    /// 32-byte host secret key material (matching `wallet/engine/src/state.rs`).
+    /// Never pass public identifiers or summary fingerprints here.
     pub fn new(
         directory: &Path,
         chain_id: u64,
-        account_fingerprint: &str,
+        vault_secret_key: &[u8; 32],
     ) -> Result<Self, Failure> {
         fs::DirBuilder::new()
             .recursive(true)
@@ -149,8 +153,8 @@ impl PrivacyPoolsVaultStore {
         fs::set_permissions(directory, fs::Permissions::from_mode(0o700))
             .map_err(|_| Failure::internal("pp vault chmod"))?;
 
-        let enc_key = derive_domain_key(b"cloak-ppv2-vault-enc-v1", account_fingerprint);
-        let mac_key = derive_domain_key(b"cloak-ppv2-vault-mac-v1", account_fingerprint);
+        let enc_key = derive_hmac_domain_key(vault_secret_key, b"cloak-ppv2-vault-enc-v1");
+        let mac_key = derive_hmac_domain_key(vault_secret_key, b"cloak-ppv2-vault-mac-v1");
         let file_tag = hmac_tag(&mac_key, b"cloak-ppv2-file-v1", &chain_id.to_be_bytes());
         let path = directory.join(format!("pp-{file_tag}.state2"));
         let aad = format!("cloak-ppv2-csw2:{chain_id}:{file_tag}").into_bytes();
@@ -303,14 +307,31 @@ impl PrivacyPoolsVaultStore {
     }
 }
 
-fn derive_domain_key(domain: &[u8], fingerprint: &str) -> Zeroizing<[u8; 32]> {
-    let mut hasher = Sha256::new();
-    hasher.update(domain);
-    hasher.update(b":");
-    hasher.update(fingerprint.as_bytes());
+fn derive_hmac_domain_key(secret_key: &[u8; 32], domain: &[u8]) -> Zeroizing<[u8; 32]> {
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(secret_key).expect("32-byte HMAC key");
+    mac.update(domain);
     let mut key = Zeroizing::new([0u8; 32]);
-    key.copy_from_slice(&hasher.finalize());
+    key.copy_from_slice(&mac.finalize().into_bytes());
     key
+}
+
+fn random_bn254_scalar_hex() -> Result<String, Failure> {
+    let mut bytes = [0u8; 32];
+    SysRng
+        .try_fill_bytes(&mut bytes)
+        .map_err(|_| Failure::internal("pp note salt rng"))?;
+    // Mask top 3 bits -> 253 bits of CSPRNG entropy strictly below BN254_SCALAR_MODULUS.
+    bytes[0] &= 0x1f;
+    Ok(format!("0x{}", hex::encode(bytes)))
+}
+
+fn random_note_label_decimal() -> Result<String, Failure> {
+    let mut bytes = [0u8; 16];
+    SysRng
+        .try_fill_bytes(&mut bytes)
+        .map_err(|_| Failure::internal("pp note label rng"))?;
+    let val = u128::from_be_bytes(bytes).max(1);
+    Ok(val.to_string())
 }
 
 fn hmac_tag(mac_key: &[u8; 32], domain: &[u8], payload: &[u8]) -> String {
@@ -341,6 +362,7 @@ struct PendingPreparedContext {
     plan: PreparedOperationPlan,
     asp_root_at_prepare: String,
     amount_raw: u128,
+    quoted_fee_raw: u128,
     selected_note_commitments: Vec<String>,
     selected_input_nullifiers: Vec<String>,
     pending_deposit_note: Option<PrivacyPoolsNoteRecord>,
@@ -362,7 +384,6 @@ pub struct SandboxedPrivacyPoolsBackend {
     prewarmed_circuits: BTreeMap<String, VerifiedCircuitFiles>,
     prepared_ops: BTreeMap<String, PendingPreparedContext>,
     clock_override_unix: Option<i64>,
-    next_salt_counter: u64,
 }
 
 impl SandboxedPrivacyPoolsBackend {
@@ -401,7 +422,6 @@ impl SandboxedPrivacyPoolsBackend {
             prewarmed_circuits: BTreeMap::new(),
             prepared_ops: BTreeMap::new(),
             clock_override_unix: None,
-            next_salt_counter: 1,
         })
     }
 
@@ -831,16 +851,15 @@ impl PrivacyPoolsBackend for SandboxedPrivacyPoolsBackend {
         let mut selected_nullifiers = Vec::new();
         let mut pending_deposit_note = None;
         let mut quoted_fee_raw = "0".to_owned();
+        let mut quoted_fee_u128 = 0u128;
         let processor_address;
         let privacy_impact_summary;
 
         match req.kind {
             PrivacyPoolsOpKind::Deposit => {
                 processor_address = self.manifest.entrypoint.to_owned();
-                let salt_id = self.next_salt_counter;
-                self.next_salt_counter += 1;
-                let label = format!("{}", 1_000_000_000u64 + salt_id);
-                let salt_hex = format!("0x{salt_id:064x}");
+                let label = random_note_label_decimal()?;
+                let salt_hex = random_bn254_scalar_hex()?;
                 let derived = self
                     .call_worker(
                         "compute_note_commitment",
@@ -881,8 +900,8 @@ impl PrivacyPoolsBackend for SandboxedPrivacyPoolsBackend {
                         "pp relayer unverified",
                     ));
                 }
-                // Select strictly ASP-approved notes (NEVER spend AspScreeningPending or InFlight notes!).
-                let mut total = 0u128;
+                // Check ASP-approved vs pending balance before quoting.
+                let mut total_approved = 0u128;
                 let mut saw_pending = false;
                 for note in &self.state.notes {
                     if !note.asset_symbol.eq_ignore_ascii_case(&req.asset_symbol) {
@@ -890,12 +909,7 @@ impl PrivacyPoolsBackend for SandboxedPrivacyPoolsBackend {
                     }
                     match note.status {
                         PrivacyPoolsNoteStatus::AspApprovedSpendable => {
-                            selected_commitments.push(note.commitment.clone());
-                            selected_nullifiers.push(note.nullifier.clone());
-                            total = total.saturating_add(note.amount_raw);
-                            if total >= amount_raw {
-                                break;
-                            }
+                            total_approved = total_approved.saturating_add(note.amount_raw);
                         }
                         PrivacyPoolsNoteStatus::AspScreeningPending => {
                             saw_pending = true;
@@ -903,7 +917,7 @@ impl PrivacyPoolsBackend for SandboxedPrivacyPoolsBackend {
                         _ => {}
                     }
                 }
-                if total < amount_raw {
+                if total_approved < amount_raw {
                     if saw_pending {
                         return Err(Failure::new(
                             Code::Rejected,
@@ -944,18 +958,26 @@ impl PrivacyPoolsBackend for SandboxedPrivacyPoolsBackend {
                         body_base64: Some(base64_encode(quote_body.to_string().as_bytes())),
                     })
                     .await
-                    .map_err(|_| {
-                        Failure::new(
+                    .map_err(|err| match err.code {
+                        Code::Network => Failure::new(
                             Code::Network,
                             "Relayer is unavailable; failing closed with zero silent fallback to self-relay or public Ragequit.",
                             "pp relayer unavailable",
-                        )
+                        ),
+                        _ => err,
                     })?;
                 let quote_bytes = base64_decode(&quote_resp.body_base64)
                     .ok_or_else(|| Failure::internal("pp quote decode"))?;
                 let quote_json: Value = serde_json::from_slice(&quote_bytes)
                     .map_err(|_| Failure::network("pp quote json"))?;
                 quoted_fee_raw = quote_json["feeRaw"].as_str().unwrap_or("21000").to_owned();
+                quoted_fee_u128 = quoted_fee_raw.parse::<u128>().map_err(|_| {
+                    Failure::new(
+                        Code::Rejected,
+                        "Relayer quote returned an invalid fee amount.",
+                        "pp quote invalid_fee",
+                    )
+                })?;
                 processor_address = quote_json["processor"]
                     .as_str()
                     .unwrap_or(self.manifest.privacy_pool_relay)
@@ -965,6 +987,32 @@ impl PrivacyPoolsBackend for SandboxedPrivacyPoolsBackend {
                         Code::Rejected,
                         "Relayer quote returned an unexpected processor address.",
                         "pp relayer processor_mismatch",
+                    ));
+                }
+
+                // Select strictly ASP-approved notes covering `amount_raw + quoted_fee_u128`
+                // so change notes never over-credit the relay fee!
+                let total_required = amount_raw.checked_add(quoted_fee_u128).ok_or_else(|| {
+                    Failure::invalid_request("Amount plus relayer fee overflow.", "pp prepare fee")
+                })?;
+                let mut selected_sum = 0u128;
+                for note in &self.state.notes {
+                    if note.asset_symbol.eq_ignore_ascii_case(&req.asset_symbol)
+                        && note.status == PrivacyPoolsNoteStatus::AspApprovedSpendable
+                    {
+                        selected_commitments.push(note.commitment.clone());
+                        selected_nullifiers.push(note.nullifier.clone());
+                        selected_sum = selected_sum.saturating_add(note.amount_raw);
+                        if selected_sum >= total_required {
+                            break;
+                        }
+                    }
+                }
+                if selected_sum < total_required {
+                    return Err(Failure::new(
+                        Code::Rejected,
+                        "Insufficient ASP-approved shielded balance to cover amount plus relayer fee.",
+                        "pp insufficient_balance",
                     ));
                 }
                 privacy_impact_summary = match req.kind {
@@ -1037,6 +1085,7 @@ impl PrivacyPoolsBackend for SandboxedPrivacyPoolsBackend {
                 plan: plan.clone(),
                 asp_root_at_prepare: self.state.last_verified_asp_root.clone(),
                 amount_raw,
+                quoted_fee_raw: quoted_fee_u128,
                 selected_note_commitments: selected_commitments,
                 selected_input_nullifiers: selected_nullifiers,
                 pending_deposit_note,
@@ -1329,47 +1378,47 @@ impl PrivacyPoolsBackend for SandboxedPrivacyPoolsBackend {
                         note.status = PrivacyPoolsNoteStatus::Spent;
                     }
                 }
-                // If private transfer had change (or self-transfer), credit remaining balance as ASP-approved!
-                if auth.plan.kind == PrivacyPoolsOpKind::PrivateTransfer {
-                    let selected_sum: u128 = self
-                        .state
-                        .notes
-                        .iter()
-                        .filter(|n| ctx.selected_note_commitments.contains(&n.commitment))
-                        .map(|n| n.amount_raw)
-                        .sum();
-                    if selected_sum > ctx.amount_raw {
-                        let change_raw = selected_sum - ctx.amount_raw;
-                        let (_, pool_asset_addr, _) =
-                            self.resolve_asset_route(&auth.plan.asset_route_symbol())?;
-                        let salt_id = self.next_salt_counter;
-                        self.next_salt_counter += 1;
-                        let derived = self
-                            .call_worker(
-                                "compute_note_commitment",
-                                json!({
-                                    "tokenId": pool_asset_addr,
-                                    "valueRaw": change_raw.to_string(),
-                                    "label": format!("{}", 2_000_000_000u64 + salt_id),
-                                    "saltHex": format!("0x{salt_id:064x}"),
-                                }),
-                            )
-                            .await?;
-                        self.state.notes.push(PrivacyPoolsNoteRecord {
-                            commitment: derived["commitment"]
-                                .as_str()
-                                .unwrap_or_default()
-                                .to_owned(),
-                            nullifier: derived["nullifier"].as_str().unwrap_or_default().to_owned(),
-                            label: format!("{}", 2_000_000_000u64 + salt_id),
-                            asset_symbol: auth.plan.asset_route_symbol(),
-                            pool_asset_address: pool_asset_addr,
-                            amount_raw: change_raw,
-                            status: PrivacyPoolsNoteStatus::AspApprovedSpendable,
-                            deposit_tx_hash: Some(tx_hash.clone()),
-                            created_at_unix: self.now_unix(),
-                        });
-                    }
+                // Credit exact post-fee shielded change (`selected_sum - amount_raw - quoted_fee_raw`)
+                // using CSPRNG salt & label so change notes never over-credit the relay fee!
+                let selected_sum: u128 = self
+                    .state
+                    .notes
+                    .iter()
+                    .filter(|n| ctx.selected_note_commitments.contains(&n.commitment))
+                    .map(|n| n.amount_raw)
+                    .sum();
+                let total_debit = ctx.amount_raw.saturating_add(ctx.quoted_fee_raw);
+                if selected_sum > total_debit {
+                    let change_raw = selected_sum - total_debit;
+                    let (_, pool_asset_addr, _) =
+                        self.resolve_asset_route(&auth.plan.asset_route_symbol())?;
+                    let label = random_note_label_decimal()?;
+                    let salt_hex = random_bn254_scalar_hex()?;
+                    let derived = self
+                        .call_worker(
+                            "compute_note_commitment",
+                            json!({
+                                "tokenId": pool_asset_addr,
+                                "valueRaw": change_raw.to_string(),
+                                "label": label,
+                                "saltHex": salt_hex,
+                            }),
+                        )
+                        .await?;
+                    self.state.notes.push(PrivacyPoolsNoteRecord {
+                        commitment: derived["commitment"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                        nullifier: derived["nullifier"].as_str().unwrap_or_default().to_owned(),
+                        label,
+                        asset_symbol: auth.plan.asset_route_symbol(),
+                        pool_asset_address: pool_asset_addr,
+                        amount_raw: change_raw,
+                        status: PrivacyPoolsNoteStatus::AspApprovedSpendable,
+                        deposit_tx_hash: Some(tx_hash.clone()),
+                        created_at_unix: self.now_unix(),
+                    });
                 }
             }
             PrivacyPoolsOpKind::RagequitPublicExit => {

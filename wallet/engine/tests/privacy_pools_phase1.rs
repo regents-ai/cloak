@@ -594,8 +594,9 @@ async fn phase1_priority1_live_sepolia_groth16_deposit_proof_asp_and_relayer() {
         vec!["https://gateway.pinata.cloud/ipfs".to_owned()],
     )
     .unwrap();
+    let vault_secret_key = [0x11u8; 32];
     let vault_store =
-        PrivacyPoolsVaultStore::new(&work_dir.join("vault"), 11_155_111, "live-sepolia-test")
+        PrivacyPoolsVaultStore::new(&work_dir.join("vault"), 11_155_111, &vault_secret_key)
             .unwrap();
 
     let mut backend = SandboxedPrivacyPoolsBackend::new(
@@ -761,8 +762,9 @@ async fn phase1_sepolia_full_lifecycle_asp_pending_transfer_withdraw_restore_rag
         }
         let broker = PrivacyPoolsBroker::new(policy);
         let cache = VerifiedArtifactCache::new(vault_dir.join("cache"), vec![]).unwrap();
+        let vault_secret_key = [0x22u8; 32];
         let store =
-            PrivacyPoolsVaultStore::new(&vault_dir.join("vault"), 11_155_111, "sepolia-e2e-acct")
+            PrivacyPoolsVaultStore::new(&vault_dir.join("vault"), 11_155_111, &vault_secret_key)
                 .unwrap();
         SandboxedPrivacyPoolsBackend::new(
             SandboxedBackendConfig {
@@ -920,16 +922,33 @@ async fn phase1_sepolia_full_lifecycle_asp_pending_transfer_withdraw_restore_rag
         .unwrap();
     let xfer_sub = backend.prove_and_submit(&xfer_auth).await.unwrap();
     assert_eq!(xfer_sub.status, "submitted");
-    assert_eq!(backend.balances_for_asset("USDC"), (60_000_000, 0));
+    // Exact post-fee change: 100.000000 - 40.000000 - 0.021000 relayer fee = 59.979000 USDC!
+    assert_eq!(backend.balances_for_asset("USDC"), (59_979_000, 0));
 
-    // 7. Relayed withdrawal of remaining 60 USDC -> balance drops to 0!
-    let wd_plan = backend
+    // Attempting to withdraw 59.979 USDC without leaving room for the 0.021 USDC relay fee MUST fail closed!
+    let over_fee_err = backend
         .prepare(&PrepareOperationRequest {
-            op_id: "wd-60".to_owned(),
+            op_id: "wd-over-fee".to_owned(),
             chain_id: 11_155_111,
             kind: PrivacyPoolsOpKind::RelayedWithdraw,
             asset_symbol: "USDC".to_owned(),
-            amount_decimal: "60".to_owned(),
+            amount_decimal: "59.979".to_owned(),
+            recipient: Some("0x000000000000000000000000000000000000cafe".to_owned()),
+            artifacts_prewarmed: true,
+            state_synced: true,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(over_fee_err.place, "pp insufficient_balance");
+
+    // 7. Relayed withdrawal of remaining 59.958 USDC (+ 0.021 USDC relay fee = 59.979 USDC) -> balance drops to 0!
+    let wd_plan = backend
+        .prepare(&PrepareOperationRequest {
+            op_id: "wd-59-958".to_owned(),
+            chain_id: 11_155_111,
+            kind: PrivacyPoolsOpKind::RelayedWithdraw,
+            asset_symbol: "USDC".to_owned(),
+            amount_decimal: "59.958".to_owned(),
             recipient: Some("0x000000000000000000000000000000000000cafe".to_owned()),
             artifacts_prewarmed: true,
             state_synced: true,
@@ -940,7 +959,7 @@ async fn phase1_sepolia_full_lifecycle_asp_pending_transfer_withdraw_restore_rag
         .authorize(
             &wd_plan,
             &HostAuthorization {
-                op_id: "wd-60".to_owned(),
+                op_id: "wd-59-958".to_owned(),
                 approved_plan_sha256: wd_plan.plan_sha256.clone(),
                 owner_authenticated: true,
                 custody_model: CustodyAuthorizationModel::HostEnforcedPerOpWithVolatileWorkerKeys,
@@ -1118,9 +1137,9 @@ async fn phase1_mandatory_failure_modes_quote_expiry_asp_drift_timeout_crash_out
     }
     let broker = PrivacyPoolsBroker::new(policy);
     let cache = VerifiedArtifactCache::new(work_dir.join("cache"), vec![]).unwrap();
-    let store =
-        PrivacyPoolsVaultStore::new(&work_dir.join("vault"), 11_155_111, "sepolia-fail-modes")
-            .unwrap();
+    let vault_secret_key = [0x33u8; 32];
+    let store = PrivacyPoolsVaultStore::new(&work_dir.join("vault"), 11_155_111, &vault_secret_key)
+        .unwrap();
     let mut backend = SandboxedPrivacyPoolsBackend::new(
         SandboxedBackendConfig {
             chain_id: 11_155_111,
@@ -1219,7 +1238,7 @@ async fn phase1_mandatory_failure_modes_quote_expiry_asp_drift_timeout_crash_out
             chain_id: 11_155_111,
             kind: PrivacyPoolsOpKind::Deposit,
             asset_symbol: "USDC".to_owned(),
-            amount_decimal: "50".to_owned(),
+            amount_decimal: "49.9".to_owned(),
             recipient: None,
             artifacts_prewarmed: false,
             state_synced: true,
@@ -1284,7 +1303,7 @@ async fn phase1_mandatory_failure_modes_quote_expiry_asp_drift_timeout_crash_out
             chain_id: 11_155_111,
             kind: PrivacyPoolsOpKind::RelayedWithdraw,
             asset_symbol: "USDC".to_owned(),
-            amount_decimal: "50".to_owned(),
+            amount_decimal: "49.9".to_owned(),
             recipient: Some("0x000000000000000000000000000000000000cafe".to_owned()),
             artifacts_prewarmed: true,
             state_synced: true,
@@ -1306,7 +1325,7 @@ async fn phase1_mandatory_failure_modes_quote_expiry_asp_drift_timeout_crash_out
             chain_id: 11_155_111,
             kind: PrivacyPoolsOpKind::RelayedWithdraw,
             asset_symbol: "USDC".to_owned(),
-            amount_decimal: "50".to_owned(),
+            amount_decimal: "49.9".to_owned(),
             recipient: Some("0x000000000000000000000000000000000000cafe".to_owned()),
             artifacts_prewarmed: true,
             state_synced: true,
@@ -1337,7 +1356,7 @@ async fn phase1_mandatory_failure_modes_quote_expiry_asp_drift_timeout_crash_out
             chain_id: 11_155_111,
             kind: PrivacyPoolsOpKind::RelayedWithdraw,
             asset_symbol: "USDC".to_owned(),
-            amount_decimal: "50".to_owned(),
+            amount_decimal: "49.9".to_owned(),
             recipient: Some("0x000000000000000000000000000000000000cafe".to_owned()),
             artifacts_prewarmed: true,
             state_synced: true,
@@ -1385,7 +1404,7 @@ async fn phase1_mandatory_failure_modes_quote_expiry_asp_drift_timeout_crash_out
             chain_id: 11_155_111,
             kind: PrivacyPoolsOpKind::RelayedWithdraw,
             asset_symbol: "USDC".to_owned(),
-            amount_decimal: "50".to_owned(),
+            amount_decimal: "49.9".to_owned(),
             recipient: Some("0x000000000000000000000000000000000000cafe".to_owned()),
             artifacts_prewarmed: true,
             state_synced: true,
@@ -1428,7 +1447,7 @@ async fn phase1_mandatory_failure_modes_quote_expiry_asp_drift_timeout_crash_out
             chain_id: 11_155_111,
             kind: PrivacyPoolsOpKind::RelayedWithdraw,
             asset_symbol: "USDC".to_owned(),
-            amount_decimal: "50".to_owned(),
+            amount_decimal: "49.9".to_owned(),
             recipient: Some("0x000000000000000000000000000000000000cafe".to_owned()),
             artifacts_prewarmed: true,
             state_synced: true,

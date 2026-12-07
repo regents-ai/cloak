@@ -781,7 +781,8 @@ impl PrivacyPoolsBroker {
     }
 
     /// Downloads a single pinned `pp_artifact` payload strictly through the broker,
-    /// returning raw verified bytes (never base64-encoding large `.zkey` files for IPC).
+    /// returning raw verified bytes directly (zero base64 encode/decode overhead for
+    /// 50–100 MB `.zkey` ceremony files).
     pub async fn fetch_verified_artifact_bytes(
         &mut self,
         op_id: &str,
@@ -795,16 +796,26 @@ impl PrivacyPoolsBroker {
             headers: BTreeMap::new(),
             body_base64: None,
         };
-        let resp = self.execute(&req).await?;
-        let bytes = base64_decode(&resp.body_base64)
-            .ok_or_else(|| Failure::internal("pp artifact decode"))?;
-        Ok((bytes, resp.sha256_hex))
+        let (_status, bytes, sha256_hex) = self.execute_raw(&req).await?;
+        Ok((bytes, sha256_hex))
     }
 
     pub async fn execute(
         &mut self,
         req: &BrokerHttpRequest,
     ) -> Result<BrokerHttpResponse, Failure> {
+        let (status, bytes, sha256_hex) = self.execute_raw(req).await?;
+        Ok(BrokerHttpResponse {
+            status,
+            body_base64: base64_encode(&bytes),
+            sha256_hex,
+        })
+    }
+
+    async fn execute_raw(
+        &mut self,
+        req: &BrokerHttpRequest,
+    ) -> Result<(u16, Vec<u8>, String), Failure> {
         let scope_tag = format!("{}-{}", req.role.as_scope(), req.op_id);
         let url = match self.policy.validate(req) {
             Ok(u) => u,
@@ -1062,11 +1073,7 @@ impl PrivacyPoolsBroker {
             outcome: format!("ok:http_{status}"),
         });
 
-        Ok(BrokerHttpResponse {
-            status,
-            body_base64: base64_encode(&bytes),
-            sha256_hex,
-        })
+        Ok((status, bytes, sha256_hex))
     }
 }
 
