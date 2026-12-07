@@ -513,7 +513,7 @@ mod linux_keyring_impl {
         let id = store_id(key_dir);
         run_async(async move {
             let kr = open_unlocked_keyring().await?;
-            let attrs = vec![("application".into(), APP_ID.into()), ("purpose".into(), "master-key".into()), ("store_id".into(), id)];
+            let attrs: Vec<(String, String)> = vec![("application".into(), APP_ID.into()), ("purpose".into(), "master-key".into()), ("store_id".into(), id)];
             for item in kr.search_items(&attrs).await.map_err(|e| StorageError::Crypto(format!("Secret Service lookup failed: {e}")))? {
                 let secret = item.secret().await.map_err(|e| StorageError::Crypto(format!("Secret Service read failed: {e}")))?;
                 if secret.as_bytes().len() == 32 {

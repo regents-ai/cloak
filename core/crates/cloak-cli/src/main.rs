@@ -493,7 +493,7 @@ fn run_scrub(args: ScrubArgs) -> CliRes {
 }
 
 fn emit_check_hits(hits: &[ScrubSecretHit], json_mode: bool) -> ExitCode {
-    emit_json_or(json_mode, &json!({ "clean": hits.is_empty(), "hitCount": hits.len(), "hits": hits }), |_| {
+    let _ = emit_json_or(json_mode, &json!({ "clean": hits.is_empty(), "hitCount": hits.len(), "hits": hits }), |_| {
         if hits.is_empty() {
             println!("Clean: no secrets detected.");
         } else {
@@ -909,7 +909,7 @@ fn run_verify_release(args: VerifyReleaseArgs) -> ExitCode {
         else { Ok(()) }
     })().err();
 
-    emit_json_or(args.json, &doc, |d| if d.verified {
+    let _ = emit_json_or(args.json, &doc, |d| if d.verified {
         println!("VERIFIED: {}", d.installer_path);
         if let Some(v) = &d.feed_version { println!("Release:        Cloak {v} ({})", d.platform_key.as_deref().unwrap_or("custom")); }
         if let Some(s) = &d.actual_sha256 { println!("SHA-256:        {s}"); }
@@ -929,7 +929,7 @@ fn run_trust(action: TrustAction) -> ExitCode {
             let check = verify_receipt_bundle_file(&path);
             let intact = check.is_intact();
             let doc = TrustVerifyCliDocument { path: path.to_string_lossy().into_owned(), check };
-            emit_json_or(json, &doc, |d| match &d.check {
+            let _ = emit_json_or(json, &doc, |d| match &d.check {
                 ReceiptBundleCheck::Intact { entry_count, release, security_profile, bundle_sha256, verified_near_signatures, tee_attested_model, usage_totals } => {
                     println!("INTACT: {}\nRelease:           Cloak {release} ({security_profile})\nReceipts:          {entry_count}\nVerified NEAR sig: {verified_near_signatures}", d.path);
                     if let Some(m) = tee_attested_model { println!("TEE Attested:      {m}"); }
@@ -1060,7 +1060,7 @@ fn run_desktop_overlay(
     #[cfg(not(unix))]
     let _ = (socket_cmd, label);
     let emit = |ok: bool, method: &str, endpoint: Option<String>, summary: String| {
-        emit_json_or(json_mode, &json!({ "triggered": ok, "method": method, "endpoint": endpoint, "summary": summary }), |_| if ok { println!("{summary}"); } else { eprintln!("{summary}"); });
+        let _ = emit_json_or(json_mode, &json!({ "triggered": ok, "method": method, "endpoint": endpoint, "summary": summary }), |_| if ok { println!("{summary}"); } else { eprintln!("{summary}"); });
         if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
     };
     #[cfg(unix)]
@@ -1223,7 +1223,7 @@ fn run_permissions(d: Option<PathBuf>, action: PermissionsAction) -> CliRes {
         PermissionsAction::Revoke { grant_id, json } => {
             let uuid = parse_uuid_arg(&grant_id, "grant ")?;
             let revoked = center.revoke(uuid);
-            emit_json_or(json, &json!({ "revoked": revoked, "grantId": uuid }), |_| {
+            let _ = emit_json_or(json, &json!({ "revoked": revoked, "grantId": uuid }), |_| {
                 if revoked { println!("Revoked permission grant {uuid}."); } else { eprintln!("Permission grant {uuid} not found."); }
             });
             Ok(if revoked { ExitCode::SUCCESS } else { ExitCode::FAILURE })
@@ -1238,7 +1238,7 @@ fn run_permissions(d: Option<PathBuf>, action: PermissionsAction) -> CliRes {
 fn run_demo(action: DemoAction) -> ExitCode {
     let DemoAction::Firewall { json } = action;
     let res = run_secret_firewall_demo();
-    emit_json_or(json, &res, |r| println!("{}\nOutbound masked: {}\nRestored locally: {}", r.summary, r.masked_pii_output, r.restored_pii_output));
+    let _ = emit_json_or(json, &res, |r| println!("{}\nOutbound masked: {}\nRestored locally: {}", r.summary, r.masked_pii_output, r.restored_pii_output));
     if res.secret_blocked && res.pii_roundtrip_exact { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
