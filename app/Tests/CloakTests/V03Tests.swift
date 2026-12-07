@@ -577,18 +577,21 @@ struct V03Tests {
 
     @Test func diagnosticReportRedactsCloakPassesAndIncludesCapabilitiesSummary() async {
         let pass = "cloak-" + String(repeating: "a1", count: 32)
-        let sample = "Connected App auth=\(pass) user=/Users/alice/Vault addr=0x1111111111111111111111111111111111111111 email=alice@example.com"
+        let sample = "2026-12-07 17:15:12.827 Connected App auth=\(pass) user=/Users/alice/.gemini/brain/d6c111e9-fab1-4bd2-8094-703f23f0508b/scratch/Cloak Dev.app/Contents/MacOS/Sparkle addr=0x1111111111111111111111111111111111111111 email=alice@example.com v6=2001:db8::42"
         let scrubbed = DiagnosticReport.redact(sample)
+        #expect(scrubbed.contains("2026-12-07 17:15:12.827"))
         #expect(!scrubbed.contains(pass))
         #expect(scrubbed.contains("<redacted-cloak-pass>"))
-        #expect(!scrubbed.contains("/Users/alice"))
+        #expect(!scrubbed.contains("/Users/alice") && !scrubbed.contains(".gemini") && !scrubbed.contains("d6c111e9"))
+        #expect(scrubbed.contains("/Users/<redacted>/*/Cloak Dev.app/Contents/MacOS/Sparkle"))
         #expect(!scrubbed.contains("0x1111111111111111111111111111111111111111"))
         #expect(!scrubbed.contains("alice@example.com"))
+        #expect(!scrubbed.contains("2001:db8::42") && scrubbed.contains("<redacted-ipv6>"))
         let generated = await DiagnosticReport.generate(
-            release: "0.4.0", build: "dev", phaseTitle: "Running", reason: nil, rewriterModel: "Inkling-2-Mini",
+            release: "0.9.0", build: "dev", phaseTitle: "Running", reason: nil, rewriterModel: "Inkling-2-Mini",
             rewriterResting: false, lastCheckSummary: "Passed", statusDetail: "Ready with token \(pass)",
             capabilitiesSummary: "Chip: Apple M5 Max · 128 GB\nPrivacy Shield: neuralPII=true", minutes: 1)
-        #expect(generated.text.contains("[Hardware & v0.4 Posture (redacted)]"))
+        #expect(generated.text.contains("[Hardware & Posture (redacted)]"))
         #expect(generated.text.contains("Chip: Apple M5 Max · 128 GB"))
         #expect(!generated.text.contains(pass))
     }

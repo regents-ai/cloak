@@ -208,14 +208,23 @@ extension Chat {
         else { settings.pinnedChats.append(id) }
     }
 
-    func keepDraft() { guard let selection else { return }; keepDraft(in: selection) }
+    func keepDraft() { guard let selection else { return }; keepDraft(in: selection, async: false) }
 
-    func keepDraft(in id: UUID) {
+    func keepDraft(in id: UUID, async: Bool = false) {
         guard let index = conversations.firstIndex(where: { $0.id == id }) else { return }
         let text = Self.isBlank(draft) ? nil : draft
         guard conversations[index].draft != text else { return }
         conversations[index].draft = text
-        update(conversations[index])
+        if async { saveDraftAsync(conversations[index]) } else { update(conversations[index]) }
+    }
+
+    private func saveDraftAsync(_ conversation: Conversation) {
+        guard case .open(let store) = access else { return }
+        guard !ephemeralSession, settings.savedChats, !unsaved.contains(conversation.id) else { unsaved.insert(conversation.id); return }
+        Task.detached(priority: .utility) {
+            do { try store.save(conversation) }
+            catch { await MainActor.run { self.logger.error("cannot save a conversation: \(String(describing: error), privacy: .public)"); self.problem = .save } }
+        }
     }
 
     func closeQuickBarOffer() { quickBarOffer = nil }

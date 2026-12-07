@@ -660,6 +660,14 @@ struct StateMachineTests {
         #expect(parsed.summary.contains("EXC_BAD_ACCESS (SIGSEGV)"))
         #expect(parsed.summary.contains("Segmentation fault: 11"))
         #expect(parsed.summary.contains("Chat.send + 42"))
+
+        let crashDir = FileManager.default.temporaryDirectory.appending(path: "cloak-crash-filter-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: crashDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: crashDir) }
+        let devIps = #"{"app_name":"RegentsCloak"}"# + "\n" + #"{"procName":"RegentsCloak","procPath":"/Users/a/scratch/Cloak Dev.app/Contents/MacOS/RegentsCloak","bundleInfo":{"CFBundleIdentifier":"sh.regents.cloak.dev"}}"#
+        try devIps.write(to: crashDir.appending(path: "RegentsCloak-2026-12-07.ips"), atomically: true, encoding: .utf8)
+        #expect(DiagnosticReport.latestCrash(in: crashDir, bundleIdentifier: "sh.regents.cloak") == nil)
+        #expect(DiagnosticReport.latestCrash(in: crashDir, bundleIdentifier: "sh.regents.cloak.dev") != nil)
     }
 
     @Test func supervisorRefusesVerifyAndDirectCloudOutsideAllowedSecurityProfile() async throws {

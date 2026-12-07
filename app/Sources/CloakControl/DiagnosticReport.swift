@@ -24,7 +24,8 @@ public enum DiagnosticReport {
     public static func latestCrash(
         in directory: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/DiagnosticReports"),
         maxAge: TimeInterval = 7 * 86_400,
-        now: Date = .now
+        now: Date = .now,
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier
     ) -> CrashInfo? {
         guard let urls = try? FileManager.default.contentsOfDirectory(
             at: directory,
@@ -33,6 +34,7 @@ public enum DiagnosticReport {
         ) else { return nil }
 
         let cutoff = now.addingTimeInterval(-maxAge)
+        let isProdApp = bundleIdentifier == "sh.regents.cloak"
         let matching: [(URL, Date)] = urls.compactMap { url in
             let ext = url.pathExtension.lowercased()
             let lower = url.lastPathComponent.lowercased()
@@ -46,11 +48,24 @@ public enum DiagnosticReport {
             return (url, modified)
         }.sorted { $0.1 > $1.1 }
 
-        guard let (newestURL, modified) = matching.first,
-              let raw = try? String(contentsOf: newestURL, encoding: .utf8)
-        else { return nil }
-        let extracted = extractCrashSummary(from: raw, filename: newestURL.lastPathComponent)
-        return CrashInfo(filename: newestURL.lastPathComponent, date: modified, processName: extracted.processName, summary: redact(extracted.summary))
+        for (candidateURL, modified) in matching {
+            guard let raw = try? String(contentsOf: candidateURL, encoding: .utf8) else { continue }
+            if isProdApp && isDevOrScratchCrash(raw) { continue }
+            let extracted = extractCrashSummary(from: raw, filename: candidateURL.lastPathComponent)
+            return CrashInfo(filename: candidateURL.lastPathComponent, date: modified, processName: extracted.processName, summary: redact(extracted.summary))
+        }
+        return nil
+    }
+
+    private static func isDevOrScratchCrash(_ raw: String) -> Bool {
+        if raw.contains("sh.regents.cloak.dev") || raw.contains("Cloak Dev.app") { return true }
+        guard let newline = raw.firstIndex(of: "\n"),
+              let data = raw[raw.index(after: newline)...].data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return false }
+        let procPath = (json["procPath"] as? String) ?? ""
+        let bundleID = (json["bundleInfo"] as? [String: Any])?["CFBundleIdentifier"] as? String
+        return bundleID == "sh.regents.cloak.dev" || procPath.contains("/scratch/") || procPath.contains("Cloak Dev.app")
     }
 
     @concurrent
@@ -78,12 +93,12 @@ public enum DiagnosticReport {
             "macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)",
             String(format: "Hardware: %@ · %d cores · %.0f GB RAM", arch, ProcessInfo.processInfo.processorCount, ramGiB),
             "Supervisor: \(redact(phaseTitle))" + (reason.map { " (\(redact($0)))" } ?? ""),
-            "Rewriter: \(redact(rewriterModel))\(rewriterResting ? " (unloaded)" : "")",
+            "Prompt rewriter: \(redact(rewriterModel))\(rewriterResting ? " (unloaded)" : "")",
             "Last check: \(redact(lastCheckSummary))",
             "", "[Status Detail]", redact(statusDetail), "",
         ]
         if let cap = capabilitiesSummary, !cap.isEmpty {
-            lines += ["[Hardware & v0.4 Posture (redacted)]", redact(cap), ""]
+            lines += ["[Hardware & Posture (redacted)]", redact(cap), ""]
         }
         if let crypto = negotiatedCryptoSummary, !crypto.isEmpty {
             lines += ["[Negotiated Crypto Sessions (local only, zero telemetry)]", redact(crypto), ""]
@@ -192,7 +207,10 @@ public enum DiagnosticReport {
     private static func fetchUnifiedLogs(minutes: Int) -> [String] {
         let result = runProcessWithTimeout(
             executableURL: URL(fileURLWithPath: "/usr/bin/log"),
-            arguments: ["show", "--last", "\(max(1, minutes))m", "--info", "--style", "compact", "--predicate", #"subsystem == "sh.regents.cloak.app""#]
+            arguments: [
+                "show", "--last", "\(max(1, minutes))m", "--info", "--style", "compact", "--predicate",
+                #"subsystem == "sh.regents.cloak.app" AND process != "swiftpm-testing-helper" AND process != "xctest""#,
+            ]
         )
         if let err = result.launchError { return ["(unable to read macOS unified log: \(err))"] }
         guard let text = String(data: result.data, encoding: .utf8) else {

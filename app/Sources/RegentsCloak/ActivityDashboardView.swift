@@ -21,8 +21,26 @@ struct ActivityDashboardView: View {
     @State private var filter: Filter = .all
     @State private var firewallTestReport: SecretFirewallDemoReport?
     @State private var inspectingReceipt: SentCloudReceipt?
+    @State private var cachedSummary: ActivityDashboardSummary?
 
-    private var summary: ActivityDashboardSummary {
+    private struct SummaryKey: Equatable {
+        let appCount, reqCount, auditCount, grantCount: Int
+        let lastReqID, lastAuditID: UUID?
+        let spendSnapshot: SpendSnapshot
+        let route: Door.MacRoute
+    }
+
+    private var summaryKey: SummaryKey {
+        SummaryKey(
+            appCount: door.apps.count, reqCount: door.requests.count,
+            auditCount: door.permissionCenter.auditLog.count, grantCount: door.permissionCenter.activeGrants.count,
+            lastReqID: door.requests.last?.id, lastAuditID: door.permissionCenter.auditLog.last?.id,
+            spendSnapshot: door.spendSnapshot, route: settings.doorPayment.macRoute)
+    }
+
+    private var summary: ActivityDashboardSummary { cachedSummary ?? buildSummary() }
+
+    private func buildSummary() -> ActivityDashboardSummary {
         ActivityDashboardSummary.build(
             apps: door.apps,
             requests: door.requests,
@@ -71,7 +89,9 @@ struct ActivityDashboardView: View {
         .task {
             await door.load()
             await door.refreshSpendSnapshot()
+            cachedSummary = buildSummary()
         }
+        .onChange(of: summaryKey) { _, _ in cachedSummary = buildSummary() }
         .sheet(item: $inspectingReceipt) { receipt in
             SentCloudReceiptSheet(receipt: receipt) { inspectingReceipt = nil }
         }

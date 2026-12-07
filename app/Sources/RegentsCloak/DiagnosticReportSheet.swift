@@ -2,6 +2,7 @@ import AppKit
 import CloakControl
 import CloakDoor
 import CloakSupervisor
+import Darwin
 import SwiftUI
 
 /// Inspectable, locally redacted diagnostic report sheet. Nothing leaves this Mac unless copied.
@@ -85,10 +86,38 @@ struct DiagnosticReportSheet: View {
             case .downloading: "downloading"; case .loading: "loading"
             case .ready: "ready (\(NeuralPIIManager.buildInfo))"; case .failed(let msg): "failed (\(msg))"
             }
+            let sw = ShieldedWallet.shared
+            let swPhase: String = switch sw.phase {
+            case .closed: "closed"; case .noWallet: "no_wallet"; case .needsTestChain: "needs_test_chain"
+            case .opening: "opening"; case .ready: "ready"; case .failed: "failed"
+            }
+            let swTor: String = switch sw.torPosture {
+            case .offline: "offline"; case .bootstrapping: "bootstrapping"; case .connected: "connected"
+            case .directClearnet: "direct_clearnet"; case .failed: "failed"
+            }
+            let walletBundled = FileManager.default.isExecutableFile(atPath: Bundle.main.bundleURL.appending(path: "Contents/Helpers/cloak-wallet").path)
+            let profileEmbedded = FileManager.default.fileExists(atPath: Bundle.main.bundleURL.appending(path: "Contents/embedded.provisionprofile").path)
+            let door = AppDelegate.current?.door
+            let doorSummary = door.map {
+                "status=\($0.isPaused ? "paused" : "running"), port=\(settings.doorPort), apps=\($0.apps.count), grants=\($0.permissionCenter.activeGrants.count)"
+            } ?? "not_loaded"
+            let packLabel: (RuntimePackManager.PackState) -> String = { st in
+                switch st {
+                case .bundled: "bundled"; case .installed: "installed"; case .notInstalled: "not_installed"
+                case .downloading: "downloading"; case .extracting: "extracting"; case .failed: "failed"
+                }
+            }
+            let vmPack = packLabel(supervisor.runtimePacks.state(for: .linuxVM))
+            let vmlxPack = packLabel(supervisor.runtimePacks.state(for: .vmlx))
+            let loadedModel = supervisor.loadedLocalModel?.label ?? "none"
+            let rssMB = Self.currentProcessRSSMiB()
             let capabilities = [
                 "Chip: \(hardware.summaryBadge) (M5+: \(hardware.isM5OrNewer), Inkling-2-Small ready: \(hardware.canRunInkling2Small))",
                 "Security Profile: \(settings.securityProfile.title)",
                 "Firewall: secrets=\(settings.doorBlockSecrets), mask=\(settings.doorMaskEntities), neural=\(settings.doorNeuralPII) [\(neuralState), onError=\(settings.doorNeuralPIIFailurePolicy.rawValue)]",
+                "Anon Funds: phase=\(swPhase), tor=\(swTor), network=\(sw.network.title), termsSigned=\(settings.anonFundsTermsAccepted), helperBundled=\(walletBundled)",
+                "Connected Apps (CloakDoor): \(doorSummary)",
+                "Memory & Packs: rss=\(rssMB) MiB, loadedModel=\(loadedModel), linux_vm=\(vmPack), vmlx=\(vmlxPack), provisioningProfile=\(profileEmbedded)",
                 "Local Model Guidance: \(hardware.localModelGuidance.headline)",
             ].joined(separator: "\n")
             report = await DiagnosticReport.generate(
@@ -97,5 +126,14 @@ struct DiagnosticReportSheet: View {
                 lastCheckSummary: checkSummary, statusDetail: status.detail,
                 negotiatedCryptoSummary: negotiatedCryptoSummary, capabilitiesSummary: capabilities)
         }
+    }
+
+    private static func currentProcessRSSMiB() -> Int {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size) / 4
+        let kr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count) }
+        }
+        return kr == KERN_SUCCESS ? Int(info.resident_size / (1 << 20)) : 0
     }
 }

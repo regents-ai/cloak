@@ -14,6 +14,7 @@ public final class ModelDownload {
 
     public private(set) var state: State {
         didSet {
+            guard state != oldValue else { return }
             logger.info("\(String(describing: oldValue), privacy: .public) --> \(String(describing: self.state), privacy: .public)")
             followNetwork(); if state != .downloading { resetSpeed() }
         }
@@ -62,7 +63,10 @@ public final class ModelDownload {
         return free.flatMap { $0 < rem + Self.diskSpare ? .disk(needed: rem + Self.diskSpare, free: $0) : nil }
     }
 
-    private func syncStateFromDisk() { if inPlace.count == files.count { state = .installed } else if state == .installed { state = .stopped(nil) } }
+    private func syncStateFromDisk() {
+        let next: State? = inPlace.count == files.count ? .installed : (state == .installed ? .stopped(nil) : nil)
+        if let next, state != next { state = next }
+    }
     public func refresh() { guard !isUnderWay else { return }; read(); syncStateFromDisk() }
 
     nonisolated private static let freeSpaceCache = Mutex<(path: String, bytes: Int?, at: ContinuousClock.Instant)?>(nil)
@@ -89,7 +93,10 @@ public final class ModelDownload {
         Task { [weak self] in
             let (inPlace, partial, free) = await Self.scanDisk(files: files, folder: folder)
             guard let self, !self.isUnderWay else { return }
-            self.inPlace = inPlace; self.partial = partial; self.free = free; self.syncStateFromDisk()
+            if self.inPlace != inPlace { self.inPlace = inPlace }
+            if self.partial != partial { self.partial = partial }
+            if self.free != free { self.free = free }
+            self.syncStateFromDisk()
         }
     }
 
@@ -120,7 +127,12 @@ public final class ModelDownload {
     private func after(_ step: @escaping @MainActor (ModelDownload) async -> Void) {
         let prev = work; work = Task { await prev?.value; guard !Task.isCancelled else { return }; await step(self) }
     }
-    private func read() { let s = Self.scanFiles(files: files, folder: folder); inPlace = s.inPlace; partial = s.partial; free = Self.freeSpace(at: folder) }
+    private func read() {
+        let s = Self.scanFiles(files: files, folder: folder), f = Self.freeSpace(at: folder)
+        if inPlace != s.inPlace { inPlace = s.inPlace }
+        if partial != s.partial { partial = s.partial }
+        if free != f { free = f }
+    }
 
     private func download() async {
         var failures = 0
@@ -166,7 +178,7 @@ public final class ModelDownload {
         guard let first = samples.first, now - first.at >= .seconds(1) else { return }
         bytesPerSecond = Double(bytes - first.bytes) / ((now - first.at) / .seconds(1))
     }
-    private func resetSpeed() { samples = []; bytesPerSecond = nil }
+    private func resetSpeed() { samples = []; if bytesPerSecond != nil { bytesPerSecond = nil } }
     private func followNetwork() {
         guard isUnderWay else { watch?.cancel(); watch = nil; online = true; return }
         guard watch == nil else { return }

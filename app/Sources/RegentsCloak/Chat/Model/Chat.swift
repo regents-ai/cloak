@@ -179,7 +179,7 @@ final class Chat {
             guard selection != oldValue else { return }
             Speed.untilDrawn("chat switch")
             if let oldValue {
-                keepDraft(in: oldValue)
+                keepDraft(in: oldValue, async: true)
                 draft = ""
                 if quickBarOffer?.conversation == oldValue { quickBarOffer = nil }
             }
