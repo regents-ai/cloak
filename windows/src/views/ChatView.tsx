@@ -91,6 +91,10 @@ import { useDictation } from "../lib/voiceCapture";
 import { extractNearTraceTurns } from "../components/NearTracesModal";
 import { ProjectsModal } from "../components/ProjectsModal";
 import {
+  CodingAgentQuickstartButton,
+  CodingAgentQuickstartModal,
+} from "../components/CodingAgentQuickstartModal";
+import {
   BOUNDLESS_DEFAULT_MODEL,
   NEAR_CATALOG,
   NEAR_DEFAULT_MODEL,
@@ -164,6 +168,8 @@ interface ChatViewProps {
   onUpdateRule: (patch: FirewallRulePatch) => Promise<void>;
   onSetResponseEffort: (effort: ResponseEffort) => Promise<void>;
   onOpenGeneral: () => void;
+  onOpenConnectedApps: () => void;
+  onOpenLiveTraffic: () => void;
   onOpenLocalModels: () => void;
   onOpenPrivateCloud: () => void;
   onStartAgain: (part: StopPart) => Promise<void>;
@@ -804,6 +810,8 @@ export function ChatView({
   onUpdateRule,
   onSetResponseEffort,
   onOpenGeneral,
+  onOpenConnectedApps,
+  onOpenLiveTraffic,
   onOpenLocalModels,
   onOpenPrivateCloud,
   onStartAgain,
@@ -998,6 +1006,8 @@ export function ChatView({
   const [dropping, setDropping] = useState(false);
   /** Projects modal & exported NEAR trace ids (`ProjectProfile.swift`, `NearTraces.swift`). */
   const [projectsOpen, setProjectsOpen] = useState(false);
+  /** Non-blocking 3-step Coding-Agent Protection Quickstart sheet (`CodingAgentQuickstartView.swift`). */
+  const [quickstartOpen, setQuickstartOpen] = useState(false);
   const [exportedTraceIds, setExportedTraceIds] = useState<Set<string>>(() => new Set());
   const [traceBusy, setTraceBusy] = useState(false);
   /** Local offline dictation (`ChatView.swift`, plan row 15). */
@@ -2736,6 +2746,10 @@ export function ChatView({
                   {chatTraceExported ? "Remove Trace" : "Export Trace"}
                 </button>
               )}
+              <CodingAgentQuickstartButton
+                completed={state.completedCodingAgentQuickstart}
+                onClick={() => setQuickstartOpen(true)}
+              />
               <button
                 type="button"
                 className="cloak-btn-secondary inline-flex items-center gap-1.5"
@@ -4073,6 +4087,16 @@ export function ChatView({
         onStateUpdated={onStateUpdated}
         onAnnounce={onAnnounce}
         onClose={() => setProjectsOpen(false)}
+      />
+
+      <CodingAgentQuickstartModal
+        open={quickstartOpen}
+        state={state}
+        onStateUpdated={onStateUpdated}
+        onOpenConnectedApps={onOpenConnectedApps}
+        onOpenLiveTraffic={onOpenLiveTraffic}
+        onAnnounce={onAnnounce}
+        onClose={() => setQuickstartOpen(false)}
       />
     </div>
   );

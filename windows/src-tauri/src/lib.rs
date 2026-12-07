@@ -869,6 +869,7 @@ impl CloakRuntime {
             neural_pii: cfg.neural_pii,
             response_effort: cfg.response_effort,
             welcomed: cfg.welcomed,
+            completed_coding_agent_quickstart: cfg.completed_coding_agent_quickstart,
             venice_all_tiers: cfg.venice_all_tiers,
             venice_pays: cfg.venice_pays,
             proof_freshness: cfg.proof_freshness,
@@ -1166,6 +1167,7 @@ impl CloakRuntime {
             let mut restored = CloakConfig {
                 door_port: cfg.door_port,
                 welcomed: cfg.welcomed,
+                completed_coding_agent_quickstart: cfg.completed_coding_agent_quickstart,
                 chat_models,
                 project_profiles: std::mem::take(&mut cfg.project_profiles),
                 wallet_terms_version: cfg.wallet_terms_version,
@@ -3114,6 +3116,22 @@ async fn mark_welcomed(
 ) -> Result<AppStateSnapshot, AppError> {
     let updated_cfg = runtime.door_state.update_config(|cfg| {
         cfg.welcomed = true;
+    });
+    runtime.save_config_and_sync(&updated_cfg)?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
+/// Records that the 3-step Coding-Agent Protection Quickstart has been completed,
+/// settling the Chat-bar shield icon into its quiet completed state.
+#[tauri::command]
+async fn mark_coding_agent_quickstart_completed(
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    let updated_cfg = runtime.door_state.update_config(|cfg| {
+        cfg.completed_coding_agent_quickstart = true;
     });
     runtime.save_config_and_sync(&updated_cfg)?;
     let snapshot = runtime.snapshot();
@@ -7797,6 +7815,7 @@ pub fn run() {
             set_proof_freshness,
             restore_defaults,
             mark_welcomed,
+            mark_coding_agent_quickstart_completed,
             set_chat_model,
             set_default_route,
             detect_coding_tools,
@@ -8276,6 +8295,7 @@ mod tests {
             cfg.private_words = "Acme".to_string();
             cfg.wallet_terms_version = 1;
             cfg.wallet_terms_accepted_at = Some("2026-12-05T00:00:00Z".to_string());
+            cfg.completed_coding_agent_quickstart = true;
         });
 
         rt.restore_settings().expect("restore settings");
@@ -8284,6 +8304,7 @@ mod tests {
         assert_eq!(restored.spend_policy, chosen.spend_policy);
         assert_eq!(restored.wallet_terms_version, chosen.wallet_terms_version);
         assert_eq!(restored.wallet_terms_accepted_at, chosen.wallet_terms_accepted_at);
+        assert!(restored.completed_coding_agent_quickstart);
         assert!(!restored.firewall_snapshot.spend_guard_enabled);
         assert!(!restored.door_paused);
         assert!(restored.private_words.is_empty());

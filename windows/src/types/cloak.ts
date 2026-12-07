@@ -222,6 +222,8 @@ export interface AppStateSnapshot {
   responseEffort: ResponseEffort;
   /** The welcome tour has been shown once. */
   welcomed: boolean;
+  /** The 3-step Coding-Agent Protection Quickstart has been completed once. */
+  completedCodingAgentQuickstart: boolean;
   /** Venice's Anonymous models are listed beside its Private and TEE ones. */
   veniceAllTiers: boolean;
   /** How a new Venice chat is paid. */

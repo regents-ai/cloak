@@ -49,7 +49,7 @@ import { parityIpc } from "./lib/parityIpc";
 import { platformLabel } from "./lib/platform";
 import { CloakTileLogo } from "./components/BrandMark";
 import { GeneralView } from "./views/GeneralView";
-import { AppsFirewallView } from "./views/AppsFirewallView";
+import { AppsFirewallView, type AppsViewTab } from "./views/AppsFirewallView";
 import { ChatView, type ChatOpenRequest } from "./views/ChatView";
 import { useChatHistory } from "./lib/chatHistory";
 import { LocalModelsView } from "./views/LocalModelsView";
@@ -202,6 +202,10 @@ function MainShell() {
   const [tourOpen, setTourOpen] = useState(false);
   const [checkUpdates, setCheckUpdates] = useState(false);
   const [chatRequest, setChatRequest] = useState<ChatOpenRequest | null>(null);
+  const [appsTabRequest, setAppsTabRequest] = useState<{
+    tab: AppsViewTab;
+    seq: number;
+  } | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -879,6 +883,7 @@ function MainShell() {
             tools={tools}
             apps={apps}
             activity={activity}
+            requestedTab={appsTabRequest}
             onRefreshAll={refreshAll}
             onApplyPreset={handleApplyPreset}
             onUpdateRule={handleUpdateRule}
@@ -932,6 +937,14 @@ function MainShell() {
             onUpdateRule={handleUpdateRule}
             onSetResponseEffort={handleSetResponseEffort}
             onOpenGeneral={() => setSection("general")}
+            onOpenConnectedApps={() => {
+              setAppsTabRequest((prev) => ({ tab: "apps", seq: (prev?.seq ?? 0) + 1 }));
+              setSection("apps");
+            }}
+            onOpenLiveTraffic={() => {
+              setAppsTabRequest((prev) => ({ tab: "activity", seq: (prev?.seq ?? 0) + 1 }));
+              setSection("apps");
+            }}
             onOpenLocalModels={() => setSection("local")}
             onOpenPrivateCloud={() => setSection("cloud")}
             onStartAgain={handleStartAgain}

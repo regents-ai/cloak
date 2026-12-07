@@ -337,6 +337,10 @@ pub struct CloakConfig {
     /// The welcome tour has been shown once.
     #[serde(default)]
     pub welcomed: bool,
+    /// The non-blocking 3-step Coding-Agent Protection Quickstart has been completed once.
+    /// A fact kept, not a setting: Restore Defaults leaves it.
+    #[serde(default)]
+    pub completed_coding_agent_quickstart: bool,
     /// The model last picked in Chat for each cloud provider.
     #[serde(default)]
     pub chat_models: BTreeMap<DoorRoute, String>,
@@ -552,6 +556,7 @@ impl Default for CloakConfig {
             local_use_downloaded_voice: false,
             neural_pii: false,
             welcomed: false,
+            completed_coding_agent_quickstart: false,
             chat_models: BTreeMap::new(),
             response_effort: ResponseEffort::Medium,
             door_model: String::new(),

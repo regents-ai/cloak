@@ -822,6 +822,7 @@ class BrowserMockBackend {
       neuralPii: false,
       responseEffort: "medium",
       welcomed: false,
+      completedCodingAgentQuickstart: false,
       veniceAllTiers: false,
       venicePays: "wallet",
       proofFreshness: "tenMinutes",
@@ -1638,6 +1639,7 @@ class BrowserMockBackend {
     this.state = {
       ...new BrowserMockBackend().state,
       welcomed: this.state.welcomed,
+      completedCodingAgentQuickstart: this.state.completedCodingAgentQuickstart,
       chatModels,
       venicePays: this.state.venicePays,
       surplusUncertainPayment: this.state.surplusUncertainPayment ?? null,
@@ -1651,6 +1653,11 @@ class BrowserMockBackend {
 
   markWelcomed(): AppStateSnapshot {
     this.state.welcomed = true;
+    return this.recompute();
+  }
+
+  markCodingAgentQuickstartCompleted(): AppStateSnapshot {
+    this.state.completedCodingAgentQuickstart = true;
     return this.recompute();
   }
 
@@ -4538,6 +4545,12 @@ export const cloakIpc = {
   /** Records that the welcome tour has been shown. */
   markWelcomed: (): Promise<AppStateSnapshot> =>
     isTauriRuntime() ? invoke("mark_welcomed") : Promise.resolve(mock.markWelcomed()),
+
+  /** Records that the 3-step Coding-Agent Protection Quickstart has been completed. */
+  markCodingAgentQuickstartCompleted: (): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("mark_coding_agent_quickstart_completed")
+      : Promise.resolve(mock.markCodingAgentQuickstartCompleted()),
 
   /** The text read by Windows' own voice, as WAV bytes. */
   synthesizeSpeech: (text: string): Promise<ArrayBuffer> =>

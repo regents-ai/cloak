@@ -57,13 +57,14 @@ import { PermissionsCenterPanel } from "../components/PermissionsCenterPanel";
 import { SecretFirewallDemoCard } from "../components/SecretFirewallDemoCard";
 import { UnifiedActivityPanel } from "../components/UnifiedActivityPanel";
 
-type AppsViewTab = "apps" | "activity" | "permissions";
+export type AppsViewTab = "apps" | "activity" | "permissions";
 
 interface AppsFirewallViewProps {
   state: AppStateSnapshot;
   tools: DetectedCodingTool[];
   apps: ConnectedAppDto[];
   activity: ActivityEntryDto[];
+  requestedTab?: { tab: AppsViewTab; seq: number } | null;
   onRefreshAll: () => Promise<void>;
   onApplyPreset: (preset: FirewallPreset) => Promise<void>;
   onUpdateRule: (patch: FirewallRulePatch) => Promise<void>;
@@ -145,6 +146,7 @@ export function AppsFirewallView({
   tools,
   apps,
   activity,
+  requestedTab,
   onRefreshAll,
   onApplyPreset,
   onUpdateRule,
@@ -158,7 +160,10 @@ export function AppsFirewallView({
   onStartCloak,
   onAnnounce,
 }: AppsFirewallViewProps) {
-  const [activeTab, setActiveTab] = useState<AppsViewTab>("apps");
+  const [activeTab, setActiveTab] = useState<AppsViewTab>(requestedTab?.tab ?? "apps");
+  useEffect(() => {
+    if (requestedTab) setActiveTab(requestedTab.tab);
+  }, [requestedTab]);
   const [toolFilter, setToolFilter] = useState<"all" | "wired" | "wsl">("all");
   const [busyToolId, setBusyToolId] = useState<string | null>(null);
   const [testingToolId, setTestingToolId] = useState<string | null>(null);

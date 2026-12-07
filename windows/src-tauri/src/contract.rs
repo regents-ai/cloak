@@ -703,6 +703,8 @@ pub struct AppStateSnapshot {
     pub response_effort: ResponseEffort,
     /// The welcome tour has been shown once.
     pub welcomed: bool,
+    /// The non-blocking 3-step Coding-Agent Protection Quickstart has been completed once.
+    pub completed_coding_agent_quickstart: bool,
     /// Venice's Anonymous models are listed beside its Private and TEE ones.
     pub venice_all_tiers: bool,
     /// How a new Venice chat is paid.
