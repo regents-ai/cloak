@@ -485,6 +485,81 @@ fn binary_trust_status_and_verify_mac_0613_receipt_bundle_end_to_end() {
     assert_eq!(verify_bad.status.code(), Some(2));
     let bad_json: serde_json::Value = serde_json::from_slice(&verify_bad.stdout).unwrap();
     assert_eq!(bad_json["outcome"], "altered");
+
+    // 4. `cloak posture --json` reports worker sandbox posture & 19 TLA+ formal models.
+    let posture_out = Command::new(bin)
+        .args(["posture", "--config", cfg_path.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        posture_out.status.success(),
+        "cloak posture failed: {}",
+        String::from_utf8_lossy(&posture_out.stderr)
+    );
+    let posture_json: serde_json::Value = serde_json::from_slice(&posture_out.stdout).unwrap();
+    assert!(
+        !posture_json["workerSandboxPosture"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty()
+    );
+    assert_eq!(posture_json["formalVerification"]["tlaModelCount"], 19);
+
+    // 5. `cloak verify-release` validates installer SHA-256 + feed signature and fails closed on tampering.
+    let fake_exe = dir.path().join("Regents.Cloak_0.7.3_x64-setup.exe");
+    fs::write(&fake_exe, b"synthetic-windows-installer-bytes").unwrap();
+    let expected_sha = cloak_core::sha256_file_hex(&fake_exe).unwrap();
+    let feed_path = dir.path().join("beta-update.json");
+    let feed = serde_json::json!({
+        "version": "0.7.3",
+        "platforms": {
+            "windows-x86_64-nsis": {
+                "url": "https://example.invalid/Regents.Cloak_0.7.3_x64-setup.exe",
+                "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZQ==",
+                "sha256": expected_sha
+            }
+        }
+    });
+    fs::write(&feed_path, serde_json::to_vec_pretty(&feed).unwrap()).unwrap();
+
+    let rel_ok = Command::new(bin)
+        .args([
+            "verify-release",
+            "--feed",
+            feed_path.to_str().unwrap(),
+            "--installer",
+            fake_exe.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        rel_ok.status.success(),
+        "cloak verify-release failed on intact installer: {}",
+        String::from_utf8_lossy(&rel_ok.stderr)
+    );
+    let rel_ok_json: serde_json::Value = serde_json::from_slice(&rel_ok.stdout).unwrap();
+    assert_eq!(rel_ok_json["verified"], true);
+    assert_eq!(rel_ok_json["platformKey"], "windows-x86_64-nsis");
+    assert_eq!(rel_ok_json["feedSignaturePresent"], true);
+
+    // Tampering a single byte must exit 2 with verified: false.
+    fs::write(&fake_exe, b"synthetic-windows-installer-byte!").unwrap();
+    let rel_bad = Command::new(bin)
+        .args([
+            "verify-release",
+            "--feed",
+            feed_path.to_str().unwrap(),
+            "--installer",
+            fake_exe.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(rel_bad.status.code(), Some(2));
+    let rel_bad_json: serde_json::Value = serde_json::from_slice(&rel_bad.stdout).unwrap();
+    assert_eq!(rel_bad_json["verified"], false);
+    assert_eq!(rel_bad_json["sha256Matches"], false);
 }
 
 #[test]

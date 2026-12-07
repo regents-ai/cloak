@@ -168,15 +168,35 @@ impl Phase {
     }
 }
 
+/// Per-part non-blocking serialization guards so two overlapping Start/Stop
+/// button presses on the same part (e.g. double-clicking Start Tor) return
+/// `Refusal::Busy` instead of racing and ending each other's running process.
+#[derive(Default)]
+struct PartPressLocks {
+    tor: tokio::sync::Mutex<()>,
+    vm: tokio::sync::Mutex<()>,
+}
+
+impl PartPressLocks {
+    fn try_lock(&self, part: Part) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        match part {
+            Part::Tor => self.tor.try_lock().ok(),
+            Part::SealedVm => self.vm.try_lock().ok(),
+        }
+    }
+}
+
 /// Tor and the Sealed VM as one, for `cloak` and the window's own buttons.
 /// Only `apply` moves the phase, under the `work` lock. A start and a shutdown
-/// each hold `parts` alone, and the window's presses share it.
+/// each hold `parts` alone, and the window's presses share it while serializing
+/// per part via `part_locks`.
 pub struct Control {
     app: AppHandle,
     runtime: Arc<CloakRuntime>,
     phase: watch::Sender<Phase>,
     work: Mutex<Work>,
     parts: RwLock<()>,
+    part_locks: PartPressLocks,
 }
 
 #[derive(Default)]
@@ -207,6 +227,7 @@ pub fn start(app: &AppHandle, runtime: Arc<CloakRuntime>) {
         phase: watch::Sender::new(Phase::Paused),
         work: Mutex::default(),
         parts: RwLock::default(),
+        part_locks: PartPressLocks::default(),
     });
     app.manage(Arc::clone(&control));
     tauri::async_runtime::spawn(Arc::clone(&control).keep_door());
@@ -413,6 +434,9 @@ impl Control {
     ) -> Result<Phase3RuntimeStatusDto, AppError> {
         let busy = || AppError::InvalidInput(Refusal::Busy.title().to_string());
         let Ok(_parts) = self.parts.try_read() else {
+            return Err(busy());
+        };
+        let Some(_part_guard) = self.part_locks.try_lock(part) else {
             return Err(busy());
         };
         if !self.phase.borrow().is_settled() {
@@ -737,5 +761,22 @@ mod tests {
             assert_eq!(phase.after(Event::BothUp), None);
             assert_eq!(phase.after(Event::NotBothUp), None);
         }
+    }
+
+    #[test]
+    fn overlapping_presses_on_same_part_are_refused_while_other_part_stays_free() {
+        let locks = PartPressLocks::default();
+        let tor_guard = locks.try_lock(Part::Tor);
+        assert!(tor_guard.is_some());
+        // A second overlapping Tor press is immediately rejected as busy.
+        assert!(locks.try_lock(Part::Tor).is_none());
+        // Sealed VM remains independently lockable while Tor is held.
+        let vm_guard = locks.try_lock(Part::SealedVm);
+        assert!(vm_guard.is_some());
+        assert!(locks.try_lock(Part::SealedVm).is_none());
+        drop(tor_guard);
+        assert!(locks.try_lock(Part::Tor).is_some());
+        drop(vm_guard);
+        assert!(locks.try_lock(Part::SealedVm).is_some());
     }
 }

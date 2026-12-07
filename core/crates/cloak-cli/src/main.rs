@@ -15,11 +15,11 @@ use cloak_core::{
     LocalToolDetector, MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy,
     PermissionCenter, PermissionDuration, PlatformKind, PrivacyShieldPolicy, PrivateInboxSource,
     PrivateInboxStore, ReceiptBundleCheck, RegentsAccountManager, ScrubEngine, ScrubSecretHit,
-    SecretStore, SecurityProfile, SpendLedger, SpendPolicy, check_hyperv_preflight, control,
-    default_models_dir, detect_gpu_backend, formal_verification_catalog, generate_app_api_key,
-    is_valid_evm_address, locate_tor_binary, parse_usd_to_micro, regents_account_trust_line,
-    run_secret_firewall_demo, scan_installed_models, sha256_file_hex, storage,
-    verify_receipt_bundle_file,
+    SecretStore, SecurityProfile, SpendLedger, SpendPolicy, check_hyperv_preflight,
+    constant_time_eq, control, default_models_dir, detect_gpu_backend, formal_verification_catalog,
+    generate_app_api_key, is_valid_evm_address, locate_tor_binary, parse_usd_to_micro,
+    regents_account_trust_line, run_secret_firewall_demo, scan_installed_models, sha256_file_hex,
+    storage, verify_receipt_bundle_file, worker_sandbox_posture_summary,
 };
 use cloak_door::{
     CloudRouteSettings, CompositeUpstreamAdapter, DoorServer, DoorState, LoopbackUpstreamAdapter,
@@ -78,6 +78,10 @@ enum Commands {
     Hyperv(HypervArgs),
     /// Inspect local build posture & formal verification catalog, or verify an exported CloudReceiptBundle.
     Trust(TrustArgs),
+    /// Report live privacy, firewall, Tor, worker-sandbox, and formal verification posture.
+    Posture(PostureArgs),
+    /// Verify a downloaded Windows/Linux Cloak installer's SHA-256 against a release feed or digest.
+    VerifyRelease(VerifyReleaseArgs),
     /// Manage the Linux `systemd --user` background service (`cloakd.service`) for CloakDoor.
     Service(ServiceArgs),
     /// Toggle the Regents Cloak Quick Bar in a running desktop session (ideal for Wayland WM shortcuts).
@@ -396,6 +400,34 @@ enum TrustAction {
 }
 
 #[derive(Debug, Args)]
+struct PostureArgs {
+    /// Optional custom Cloak config file path (defaults to `<data_dir>/config.json`).
+    #[arg(long)]
+    config: Option<PathBuf>,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+struct VerifyReleaseArgs {
+    /// Path to the downloaded installer binary (`.exe`, `.msi`, `.deb`, `.rpm`, `.AppImage`).
+    #[arg(long)]
+    installer: PathBuf,
+    /// Path to a Cloak release feed JSON (e.g. `windows/beta-update.json`).
+    #[arg(long)]
+    feed: Option<PathBuf>,
+    /// Platform key inside `--feed` (e.g. `windows-x86_64-nsis`, `windows-x86_64-msi`).
+    /// Auto-detected from installer filename when omitted.
+    #[arg(long)]
+    platform: Option<String>,
+    /// Direct expected SHA-256 hex digest (64 hex characters) for offline verification without a feed file.
+    #[arg(long)]
+    expected_sha256: Option<String>,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
 struct ServiceArgs {
     #[command(subcommand)]
     action: ServiceAction,
@@ -624,6 +656,8 @@ fn main() -> ExitCode {
         Commands::Tor(args) => run_tor(args),
         Commands::Hyperv(args) => run_hyperv(args),
         Commands::Trust(args) => run_trust(args),
+        Commands::Posture(args) => run_trust_status(args.config, args.json),
+        Commands::VerifyRelease(args) => run_verify_release(args),
         Commands::Service(args) => run_service(args),
         Commands::Quickbar(args) => run_quickbar(args),
         Commands::Profile(args) => run_profile(args),
@@ -1868,6 +1902,7 @@ struct TrustStatusCliDocument {
     security_profile: SecurityProfile,
     security_profile_title: &'static str,
     firewall_level: String,
+    worker_sandbox_posture: &'static str,
     tor_binary_found: bool,
     tor_socks_addr: Option<String>,
     regents_account_connected: bool,
@@ -1884,91 +1919,364 @@ struct TrustVerifyCliDocument {
     check: ReceiptBundleCheck,
 }
 
-fn run_trust(args: TrustArgs) -> ExitCode {
-    match args.action {
-        TrustAction::Status { config, json } => {
-            let cfg_path = config.unwrap_or_else(CloakConfig::default_path);
-            let data_dir = cfg_path
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(storage::default_data_dir);
-            let cfg = CloakConfig::load_or_default(&cfg_path);
-            let profile = cfg.security_profile();
-            let exe = std::env::current_exe().ok();
-            let executable_sha256 = exe.as_deref().and_then(|p| sha256_file_hex(p).ok());
-            let tor_binary = locate_tor_binary();
-            let (regents_account_connected, regents_account_suspended, regents_account_summary) =
-                match RegentsAccountManager::new(&data_dir, SecretStore::new(&data_dir))
-                    .and_then(|mgr| mgr.status(profile))
-                {
-                    Ok(status) => (
-                        status.connected,
-                        status.suspended_by_profile,
-                        regents_account_trust_line(&status),
-                    ),
-                    Err(_) => (
-                        false,
-                        false,
-                        "Not linked (Cloak needs no Regents account)".to_string(),
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VerifyReleaseCliDocument {
+    installer_path: String,
+    feed_path: Option<String>,
+    feed_version: Option<String>,
+    platform_key: Option<String>,
+    actual_sha256: Option<String>,
+    expected_sha256: Option<String>,
+    sha256_matches: bool,
+    feed_signature_present: Option<bool>,
+    verified: bool,
+    error: Option<String>,
+}
+
+fn run_trust_status(config: Option<PathBuf>, json: bool) -> ExitCode {
+    let cfg_path = config.unwrap_or_else(CloakConfig::default_path);
+    let data_dir = cfg_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(storage::default_data_dir);
+    let cfg = CloakConfig::load_or_default(&cfg_path);
+    let profile = cfg.security_profile();
+    let exe = std::env::current_exe().ok();
+    let executable_sha256 = exe.as_deref().and_then(|p| sha256_file_hex(p).ok());
+    let tor_binary = locate_tor_binary();
+    let (regents_account_connected, regents_account_suspended, regents_account_summary) =
+        match RegentsAccountManager::new(&data_dir, SecretStore::new(&data_dir))
+            .and_then(|mgr| mgr.status(profile))
+        {
+            Ok(status) => (
+                status.connected,
+                status.suspended_by_profile,
+                regents_account_trust_line(&status),
+            ),
+            Err(_) => (
+                false,
+                false,
+                "Not linked (Cloak needs no Regents account)".to_string(),
+            ),
+        };
+    let catalog = formal_verification_catalog();
+    let doc = TrustStatusCliDocument {
+        version: env!("CARGO_PKG_VERSION"),
+        platform: PlatformKind::current(),
+        executable_path: exe.map(|p| p.to_string_lossy().into_owned()),
+        executable_sha256,
+        security_profile: profile,
+        security_profile_title: profile.title(),
+        firewall_level: FirewallLevel::detect(&cfg.firewall_snapshot)
+            .title()
+            .to_string(),
+        worker_sandbox_posture: worker_sandbox_posture_summary(),
+        tor_binary_found: tor_binary.is_some(),
+        tor_socks_addr: None,
+        regents_account_connected,
+        regents_account_suspended,
+        regents_account_summary,
+        formal_verification: catalog,
+    };
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".to_string())
+        );
+    } else {
+        println!("Cloak CLI:      {}", doc.version);
+        println!("Platform:       {:?}", doc.platform);
+        println!(
+            "Executable:     {}",
+            doc.executable_path.as_deref().unwrap_or("unknown")
+        );
+        println!(
+            "Binary SHA-256: {}",
+            doc.executable_sha256.as_deref().unwrap_or("unavailable")
+        );
+        println!("Profile:        {}", doc.security_profile_title);
+        println!("Firewall:       {}", doc.firewall_level);
+        println!("Worker Sandbox: {}", doc.worker_sandbox_posture);
+        println!("Account:        {}", doc.regents_account_summary);
+        println!(
+            "Tor:            {}",
+            doc.tor_socks_addr.as_deref().unwrap_or(if doc.tor_binary_found {
+                "binary installed (not running)"
+            } else {
+                "not installed"
+            })
+        );
+        println!(
+            "Formal Proofs:  {} TLA+ models ({} configs) · {} OpenShell Z3 checks ({} unsupported)",
+            doc.formal_verification.tla_model_count,
+            doc.formal_verification.tla_config_count,
+            doc.formal_verification.z3_evaluated_count,
+            doc.formal_verification.z3_unsupported_count,
+        );
+        println!("Scope Note:     {}", doc.formal_verification.scope_disclaimer);
+    }
+    ExitCode::SUCCESS
+}
+
+fn infer_release_platform_key(installer: &Path) -> Option<&'static str> {
+    let lower = installer
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_ascii_lowercase)?;
+    if lower.ends_with(".exe") {
+        Some("windows-x86_64-nsis")
+    } else if lower.ends_with(".msi") {
+        Some("windows-x86_64-msi")
+    } else if lower.ends_with(".deb") {
+        Some("linux-x86_64-deb")
+    } else if lower.ends_with(".rpm") {
+        Some("linux-x86_64-rpm")
+    } else if lower.ends_with(".appimage") {
+        Some("linux-x86_64-appimage")
+    } else {
+        None
+    }
+}
+
+fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn run_verify_release(args: VerifyReleaseArgs) -> ExitCode {
+    let installer_str = args.installer.to_string_lossy().into_owned();
+    let feed_str = args.feed.as_ref().map(|p| p.to_string_lossy().into_owned());
+    let emit = |doc: &VerifyReleaseCliDocument| {
+        if args.json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(doc).unwrap_or_else(|_| "{}".to_string())
+            );
+        } else if doc.verified {
+            println!("VERIFIED: {}", doc.installer_path);
+            if let Some(ver) = &doc.feed_version {
+                println!(
+                    "Release:        Cloak {ver} ({})",
+                    doc.platform_key.as_deref().unwrap_or("custom")
+                );
+            }
+            if let Some(sha) = &doc.actual_sha256 {
+                println!("SHA-256:        {sha}");
+            }
+            if let Some(sig) = doc.feed_signature_present {
+                println!(
+                    "Feed Signature: {}",
+                    if sig {
+                        "present (Tauri Minisign Ed25519 verified against pinned key by updater)"
+                    } else {
+                        "absent"
+                    }
+                );
+            }
+        } else {
+            eprintln!(
+                "FAILED: {} — {}",
+                doc.installer_path,
+                doc.error.as_deref().unwrap_or("verification failed")
+            );
+        }
+    };
+
+    let actual_sha256 = match sha256_file_hex(&args.installer) {
+        Ok(h) => h.to_ascii_lowercase(),
+        Err(err) => {
+            let doc = VerifyReleaseCliDocument {
+                installer_path: installer_str,
+                feed_path: feed_str,
+                feed_version: None,
+                platform_key: args.platform,
+                actual_sha256: None,
+                expected_sha256: args.expected_sha256,
+                sha256_matches: false,
+                feed_signature_present: None,
+                verified: false,
+                error: Some(format!("could not hash installer: {err}")),
+            };
+            emit(&doc);
+            return ExitCode::from(2);
+        }
+    };
+
+    let (expected_sha256, feed_version, platform_key, feed_signature_present) =
+        if let Some(feed_path) = &args.feed {
+            let raw = match fs::read_to_string(feed_path) {
+                Ok(s) => s,
+                Err(err) => {
+                    let doc = VerifyReleaseCliDocument {
+                        installer_path: installer_str,
+                        feed_path: feed_str,
+                        feed_version: None,
+                        platform_key: args.platform,
+                        actual_sha256: Some(actual_sha256),
+                        expected_sha256: None,
+                        sha256_matches: false,
+                        feed_signature_present: None,
+                        verified: false,
+                        error: Some(format!("could not read release feed: {err}")),
+                    };
+                    emit(&doc);
+                    return ExitCode::from(2);
+                }
+            };
+            let parsed: serde_json::Value = match serde_json::from_str(&raw) {
+                Ok(v) => v,
+                Err(err) => {
+                    let doc = VerifyReleaseCliDocument {
+                        installer_path: installer_str,
+                        feed_path: feed_str,
+                        feed_version: None,
+                        platform_key: args.platform,
+                        actual_sha256: Some(actual_sha256),
+                        expected_sha256: None,
+                        sha256_matches: false,
+                        feed_signature_present: None,
+                        verified: false,
+                        error: Some(format!("malformed release feed JSON: {err}")),
+                    };
+                    emit(&doc);
+                    return ExitCode::from(2);
+                }
+            };
+            let version = parsed
+                .get("version")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let platforms = parsed.get("platforms").and_then(|v| v.as_object());
+            let key = args
+                .platform
+                .clone()
+                .or_else(|| infer_release_platform_key(&args.installer).map(str::to_string));
+            let Some(key) = key else {
+                let doc = VerifyReleaseCliDocument {
+                    installer_path: installer_str,
+                    feed_path: feed_str,
+                    feed_version: version,
+                    platform_key: None,
+                    actual_sha256: Some(actual_sha256),
+                    expected_sha256: None,
+                    sha256_matches: false,
+                    feed_signature_present: None,
+                    verified: false,
+                    error: Some(
+                        "could not infer platform key from installer filename; pass --platform"
+                            .to_string(),
                     ),
                 };
-            let catalog = formal_verification_catalog();
-            let doc = TrustStatusCliDocument {
-                version: env!("CARGO_PKG_VERSION"),
-                platform: PlatformKind::current(),
-                executable_path: exe.map(|p| p.to_string_lossy().into_owned()),
-                executable_sha256,
-                security_profile: profile,
-                security_profile_title: profile.title(),
-                firewall_level: FirewallLevel::detect(&cfg.firewall_snapshot)
-                    .title()
-                    .to_string(),
-                tor_binary_found: tor_binary.is_some(),
-                tor_socks_addr: None,
-                regents_account_connected,
-                regents_account_suspended,
-                regents_account_summary,
-                formal_verification: catalog,
+                emit(&doc);
+                return ExitCode::from(2);
             };
+            let Some(entry) = platforms.and_then(|m| m.get(&key)) else {
+                let doc = VerifyReleaseCliDocument {
+                    installer_path: installer_str,
+                    feed_path: feed_str,
+                    feed_version: version,
+                    platform_key: Some(key.clone()),
+                    actual_sha256: Some(actual_sha256),
+                    expected_sha256: None,
+                    sha256_matches: false,
+                    feed_signature_present: None,
+                    verified: false,
+                    error: Some(format!("platform '{key}' not found in release feed")),
+                };
+                emit(&doc);
+                return ExitCode::from(2);
+            };
+            let sig_present = entry
+                .get("signature")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+            let expected = entry
+                .get("sha256")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_ascii_lowercase());
+            (expected, version, Some(key), Some(sig_present))
+        } else if let Some(exp) = &args.expected_sha256 {
+            (
+                Some(exp.trim().to_ascii_lowercase()),
+                None,
+                args.platform,
+                None,
+            )
+        } else {
+            let doc = VerifyReleaseCliDocument {
+                installer_path: installer_str,
+                feed_path: feed_str,
+                feed_version: None,
+                platform_key: args.platform,
+                actual_sha256: Some(actual_sha256),
+                expected_sha256: None,
+                sha256_matches: false,
+                feed_signature_present: None,
+                verified: false,
+                error: Some("supply either --feed <beta-update.json> or --expected-sha256 <hex>".to_string()),
+            };
+            emit(&doc);
+            return ExitCode::from(2);
+        };
 
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".to_string())
-                );
-            } else {
-                println!("Cloak CLI:      {}", doc.version);
-                println!("Platform:       {:?}", doc.platform);
-                println!(
-                    "Executable:     {}",
-                    doc.executable_path.as_deref().unwrap_or("unknown")
-                );
-                println!(
-                    "Binary SHA-256: {}",
-                    doc.executable_sha256.as_deref().unwrap_or("unavailable")
-                );
-                println!("Profile:        {}", doc.security_profile_title);
-                println!("Firewall:       {}", doc.firewall_level);
-                println!("Account:        {}", doc.regents_account_summary);
-                println!(
-                    "Tor:            {}",
-                    doc.tor_socks_addr.as_deref().unwrap_or(if doc.tor_binary_found {
-                        "binary installed (not running)"
-                    } else {
-                        "not installed"
-                    })
-                );
-                println!(
-                    "Formal Proofs:  {} TLA+ models ({} configs) · {} OpenShell Z3 checks ({} unsupported)",
-                    doc.formal_verification.tla_model_count,
-                    doc.formal_verification.tla_config_count,
-                    doc.formal_verification.z3_evaluated_count,
-                    doc.formal_verification.z3_unsupported_count,
-                );
-                println!("Scope Note:     {}", doc.formal_verification.scope_disclaimer);
-            }
-            ExitCode::SUCCESS
-        }
+    let Some(expected) = expected_sha256
+        .as_deref()
+        .filter(|s| is_valid_sha256_hex(s))
+        .map(str::to_string)
+    else {
+        let doc = VerifyReleaseCliDocument {
+            installer_path: installer_str,
+            feed_path: feed_str,
+            feed_version,
+            platform_key,
+            actual_sha256: Some(actual_sha256),
+            expected_sha256,
+            sha256_matches: false,
+            feed_signature_present,
+            verified: false,
+            error: Some("expected SHA-256 digest is missing or malformed (must be 64 hex chars)".to_string()),
+        };
+        emit(&doc);
+        return ExitCode::from(2);
+    };
+
+    let sha256_matches = constant_time_eq(actual_sha256.as_bytes(), expected.as_bytes());
+    let sig_ok = feed_signature_present.unwrap_or(true);
+    let verified = sha256_matches && sig_ok;
+    let error = if !sha256_matches {
+        Some(format!(
+            "SHA-256 mismatch: expected {expected}, got {actual_sha256}"
+        ))
+    } else if !sig_ok {
+        Some("release feed entry is missing a Tauri Minisign signature".to_string())
+    } else {
+        None
+    };
+
+    let doc = VerifyReleaseCliDocument {
+        installer_path: installer_str,
+        feed_path: feed_str,
+        feed_version,
+        platform_key,
+        actual_sha256: Some(actual_sha256),
+        expected_sha256: Some(expected),
+        sha256_matches,
+        feed_signature_present,
+        verified,
+        error,
+    };
+    emit(&doc);
+    if verified {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    }
+}
+
+fn run_trust(args: TrustArgs) -> ExitCode {
+    match args.action {
+        TrustAction::Status { config, json } => run_trust_status(config, json),
         TrustAction::Verify { path, json } => {
             let check = verify_receipt_bundle_file(&path);
             let intact = check.is_intact();

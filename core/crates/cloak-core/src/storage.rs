@@ -1175,11 +1175,35 @@ mod windows_impl {
         }
     }
 
+    pub const WORKER_JOB_LIMIT_FLAGS: u32 = {
+        use windows_sys::Win32::System::JobObjects::{
+            JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
+    };
+
+    pub const WORKER_JOB_UI_RESTRICTIONS: u32 = {
+        use windows_sys::Win32::System::JobObjects::{
+            JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_DISPLAYSETTINGS,
+            JOB_OBJECT_UILIMIT_EXITWINDOWS, JOB_OBJECT_UILIMIT_GLOBALATOMS,
+            JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_READCLIPBOARD,
+            JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
+        };
+        JOB_OBJECT_UILIMIT_DESKTOP
+            | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS
+            | JOB_OBJECT_UILIMIT_EXITWINDOWS
+            | JOB_OBJECT_UILIMIT_GLOBALATOMS
+            | JOB_OBJECT_UILIMIT_HANDLES
+            | JOB_OBJECT_UILIMIT_READCLIPBOARD
+            | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
+            | JOB_OBJECT_UILIMIT_WRITECLIPBOARD
+    };
+
     pub fn create_kill_on_close_job() -> io::Result<WinJobHandle> {
         use windows_sys::Win32::System::JobObjects::{
-            CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-            SetInformationJobObject,
+            CreateJobObjectW, JOBOBJECT_BASIC_UI_RESTRICTIONS,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicUIRestrictions,
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
         };
 
         let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
@@ -1189,7 +1213,8 @@ mod windows_impl {
         let handle = WinJobHandle(job);
 
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // Explicitly omit BREAKAWAY_OK / SILENT_BREAKAWAY_OK so workers cannot escape the job.
+        info.BasicLimitInformation.LimitFlags = WORKER_JOB_LIMIT_FLAGS;
         let ok = unsafe {
             SetInformationJobObject(
                 handle.0,
@@ -1201,7 +1226,62 @@ mod windows_impl {
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
+
+        // Prevent headless worker processes (llama-server, tor, cloak-sender, cloak-near,
+        // cloak-wallet, cloak-handoff) from reading/writing the clipboard, accessing outside
+        // USER32 window handles, switching desktops, modifying system parameters, or shutting down.
+        let ui = JOBOBJECT_BASIC_UI_RESTRICTIONS {
+            UIRestrictionsClass: WORKER_JOB_UI_RESTRICTIONS,
+        };
+        let ui_ok = unsafe {
+            SetInformationJobObject(
+                handle.0,
+                JobObjectBasicUIRestrictions,
+                (&ui as *const JOBOBJECT_BASIC_UI_RESTRICTIONS).cast(),
+                std::mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
+            )
+        };
+        if ui_ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
         Ok(handle)
+    }
+
+    #[cfg(test)]
+    pub fn query_job_restrictions(job: &WinJobHandle) -> io::Result<(u32, u32)> {
+        use windows_sys::Win32::System::JobObjects::{
+            JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation,
+            QueryInformationJobObject,
+        };
+
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        let ok = unsafe {
+            QueryInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                (&mut info as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut ui: JOBOBJECT_BASIC_UI_RESTRICTIONS = unsafe { std::mem::zeroed() };
+        let ui_ok = unsafe {
+            QueryInformationJobObject(
+                job.0,
+                JobObjectBasicUIRestrictions,
+                (&mut ui as *mut JOBOBJECT_BASIC_UI_RESTRICTIONS).cast(),
+                std::mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
+                ptr::null_mut(),
+            )
+        };
+        if ui_ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((info.BasicLimitInformation.LimitFlags, ui.UIRestrictionsClass))
     }
 
     pub fn assign_pid_to_job(job: &WinJobHandle, pid: u32) -> io::Result<()> {
@@ -1234,11 +1314,29 @@ pub fn command_line(cmd: &std::process::Command) -> Vec<String> {
         .collect()
 }
 
+/// Honest summary of the active OS child-worker containment primitives enforced
+/// on managed helpers (`llama-server`, `tor`, `cloak-sender`, `cloak-near`, `cloak-wallet`).
+pub const fn worker_sandbox_posture_summary() -> &'static str {
+    #[cfg(windows)]
+    {
+        "Win32 Job Object (KILL_ON_JOB_CLOSE + DIE_ON_UNHANDLED_EXCEPTION + 8 UI/clipboard isolation limits) + AppContainer offline media worker"
+    }
+    #[cfg(target_os = "linux")]
+    {
+        "PR_SET_PDEATHSIG(SIGKILL) + PR_SET_NO_NEW_PRIVS + process-group teardown (+ bubblewrap/Landlock where enabled)"
+    }
+    #[cfg(all(not(windows), not(target_os = "linux")))]
+    {
+        "Explicit process supervision + kill-on-drop"
+    }
+}
+
 /// Configures a child `Command` on Linux so the kernel immediately delivers `SIGKILL`
-/// (`PR_SET_PDEATHSIG`) if the parent dies, and places the child in its own process group
-/// (`setpgid(0, 0)`) so [`ProcessJobObject`] can cleanly tear down any grandchildren on drop.
+/// (`PR_SET_PDEATHSIG`) if the parent dies, drops future privilege escalation (`PR_SET_NO_NEW_PRIVS`),
+/// and places the child in its own process group (`setpgid(0, 0)`) so [`ProcessJobObject`] can
+/// cleanly tear down any grandchildren on drop.
 ///
-/// No-op on Windows (handled by Win32 Job Objects) and macOS.
+/// No-op on Windows (handled by hardened Win32 Job Objects) and macOS.
 pub fn configure_child_death_signal(cmd: &mut Command) {
     #[cfg(target_os = "linux")]
     {
@@ -1249,6 +1347,17 @@ pub fn configure_child_death_signal(cmd: &mut Command) {
         unsafe {
             cmd.pre_exec(move || {
                 let _ = libc::setpgid(0, 0);
+                // Prevent spawned workers from ever gaining privileges via setuid or file capabilities.
+                if libc::prctl(
+                    libc::PR_SET_NO_NEW_PRIVS,
+                    1 as libc::c_ulong,
+                    0 as libc::c_ulong,
+                    0 as libc::c_ulong,
+                    0 as libc::c_ulong,
+                ) != 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
                 if libc::prctl(
                     libc::PR_SET_PDEATHSIG,
                     libc::SIGKILL as libc::c_ulong,
@@ -1509,5 +1618,38 @@ mod tests {
         } // drop kills process group with SIGKILL
         let status = child.wait().expect("reap killed child");
         assert!(!status.success());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_child_death_signal_enforces_no_new_privs() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "grep '^NoNewPrivs:' /proc/self/status"]);
+        configure_child_death_signal(&mut cmd);
+        let output = cmd.output().expect("run child to inspect NoNewPrivs");
+        assert!(output.status.success());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("NoNewPrivs:\t1"),
+            "expected NoNewPrivs: 1 in /proc/self/status, got: {stdout:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_process_job_object_enforces_kill_on_close_and_ui_isolation() {
+        let job = ProcessJobObject::new_kill_on_close().expect("create hardened job object");
+        let (limits, ui) =
+            windows_impl::query_job_restrictions(&job.inner).expect("query job restrictions");
+        assert_eq!(
+            limits & windows_impl::WORKER_JOB_LIMIT_FLAGS,
+            windows_impl::WORKER_JOB_LIMIT_FLAGS,
+            "expected KILL_ON_JOB_CLOSE and DIE_ON_UNHANDLED_EXCEPTION"
+        );
+        assert_eq!(
+            ui & windows_impl::WORKER_JOB_UI_RESTRICTIONS,
+            windows_impl::WORKER_JOB_UI_RESTRICTIONS,
+            "expected all 8 UI/clipboard isolation limits"
+        );
     }
 }

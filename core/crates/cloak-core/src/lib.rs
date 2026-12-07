@@ -160,7 +160,7 @@ pub use storage::{
     ProcessJobObject, SecretBacking, SecretStore, StorageError, append_owner_only_line,
     command_line, configure_child_death_signal, default_config_dir, default_data_dir,
     default_runtime_dir, make_owner_only_dir, set_owner_only_file_permissions, user_home_dir,
-    write_owner_only_atomically,
+    worker_sandbox_posture_summary, write_owner_only_atomically,
 };
 pub use ai_profile::{
     AiProfileCategory, AiProfileData, AiProfileEntry, AiProfileEntryStatus, AiProfileError,
