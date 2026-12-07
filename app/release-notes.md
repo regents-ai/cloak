@@ -1,5 +1,5 @@
-Cloak 0.8.0 Beta for Mac
+Cloak 0.9.0 Beta for Mac
 
-- Cut memory use in half with automatic model eviction, VM ballooning, and lazy windows.
-- Unified macOS onto Cloak's shared Rust core with full 11-range invisible-Unicode smuggling defense.
-- Added the native 2-ring Radial Command Wheel, consolidated Cloud & Funds, and 5-step UI polish.
+- Added Anon Funds in Settings with live Privacy Pools v2 (Base, Ethereum, Sepolia) over fresh per-tx Tor circuits.
+- Added Companion v3 remote control, Pi & native Antigravity MCP wiring, and Windows/Linux Command Wheel parity.
+- Synced Trust & Proofs formal claims to v0.9.0 and hardened account linking, Permit2 formatting, and deposit gas.

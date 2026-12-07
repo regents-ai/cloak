@@ -2,6 +2,12 @@
 
 All notable changes to Cloak are documented in this file.
 
+## v0.9.0 (Beta) — 2026-12-07
+
+- **Ungated Anon Funds & live Privacy Pools v2 (Base, Ethereum, Sepolia) in Settings.** Added the **Anon Funds** pane in macOS **Settings** (`Cloud AI` + `Anon Funds`) with a local beta Terms gate, bundled the sandboxed `cloak-wallet` engine and notices in production `Cloak.app` (keeping `cloak-wallet-testchain`, Node/Bun runtimes, and `.zkey`/`.wasm` artifacts excluded), wired all `ShieldedWallet` lifecycle hooks and Companion v3 status reporting, and raised Privacy Pools v2 deposit (`1.5M`) and ragequit (`1.0M`) gas limits to match live LeanIMT growth.
+- **Companion v3 cross-platform control, Connected Apps Pi + native Antigravity MCP, and Windows/Linux post-refactor parity.** Added iOS Companion v3 CloakDoor pause, Darkbloom/Antseed earn, and emergency local lock; added Pi auto-wiring and native Antigravity Context MCP support; and landed Windows/Linux Command Wheel, OS memory pressure, Hyper-V VM ballooning, Rust 1.94+ / Linux keyring / MSVC manifest fixes.
+- **Trust & Proofs v0.9.0 formal claim sync and residual bug fixes.** Updated `formal/{STATUS.md,TRUST.md,CLAIMS.json,README.md}` and Trust & Proofs dialogs for v0.9.0 Anon Funds, fixed `RegentsAccountLinkSheet` live security-profile downgrade cancellation and transient poll retries, fixed `UnifiedBalanceSummary.formatUSD` `UInt64.max` overflow on unlimited Permit2 allowances, and tightened boilerplate to stay below the `-40%` total LOC ceiling (`-40.44%` total / `-44.08%` prod).
+
 ## v0.8.0 (Beta) — 2026-12-07
 
 - **Automatic Homebrew tap updates in the macOS release pipeline (`app/publish.sh` + `app/update-homebrew-tap.sh`).** Every `app/publish.sh` run now verifies the published DMG URL and SHA-256 (cross-checked against GitHub asset digests and `SHA256SUMS.txt`), validates Ruby cask syntax, and atomically updates `Casks/regents-cloak.rb` in `regents-ai/homebrew-tap` (with standalone `--latest`, `--tag`, and `--dry-run` recovery modes).
