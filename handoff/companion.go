@@ -1,14 +1,20 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -76,6 +82,152 @@ func validLANOrigin(raw string) bool {
 
 func validFingerprint(fp string) bool { return fingerprintRegex.MatchString(fp) }
 
+func validSPKIPin(pin string) bool {
+	trimmed := strings.TrimSpace(pin)
+	if trimmed == "" || len(trimmed) > 128 {
+		return false
+	}
+	if strings.HasPrefix(trimmed, "sha256/") {
+		trimmed = strings.TrimPrefix(trimmed, "sha256/")
+	}
+	if sha256HexRegex.MatchString(strings.ToLower(trimmed)) {
+		return true
+	}
+	b, err := base64.StdEncoding.DecodeString(trimmed)
+	return err == nil && len(b) == 32
+}
+
+func computeCertSPKIPin(cert *x509.Certificate) string {
+	if cert == nil || len(cert.RawSubjectPublicKeyInfo) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	return "sha256/" + base64.StdEncoding.EncodeToString(sum[:])
+}
+
+func loadOptionalTLSConfig(certPath, keyPath string) (*tls.Config, string, error) {
+	certPath, keyPath = strings.TrimSpace(certPath), strings.TrimSpace(keyPath)
+	if certPath == "" && keyPath == "" {
+		return nil, "", nil
+	}
+	if certPath == "" || keyPath == "" {
+		return nil, "", errors.New("both TLS cert and key paths must be set")
+	}
+	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		return nil, "", err
+	}
+	var pin string
+	if len(cert.Certificate) > 0 {
+		if leaf, parseErr := x509.ParseCertificate(cert.Certificate[0]); parseErr == nil {
+			pin = computeCertSPKIPin(leaf)
+		}
+	}
+	return &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert},
+	}, pin, nil
+}
+
+func decodeKeyOrSigBytes(raw string) ([]byte, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, errors.New("empty")
+	}
+	if b, err := base64.StdEncoding.DecodeString(trimmed); err == nil && len(b) > 0 {
+		return b, nil
+	}
+	if b, err := base64.RawStdEncoding.DecodeString(trimmed); err == nil && len(b) > 0 {
+		return b, nil
+	}
+	if b, err := base64.RawURLEncoding.DecodeString(trimmed); err == nil && len(b) > 0 {
+		return b, nil
+	}
+	if b, err := hex.DecodeString(strings.TrimPrefix(trimmed, "0x")); err == nil && len(b) > 0 {
+		return b, nil
+	}
+	return nil, errors.New("invalid encoding")
+}
+
+func parseDevicePublicKey(raw string) (any, error) {
+	b, err := decodeKeyOrSigBytes(raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) == ed25519.PublicKeySize {
+		return ed25519.PublicKey(b), nil
+	}
+	if len(b) == 65 && b[0] == 0x04 {
+		x, y := new(big.Int).SetBytes(b[1:33]), new(big.Int).SetBytes(b[33:65])
+		if elliptic.P256().IsOnCurve(x, y) {
+			return &ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y}, nil
+		}
+	}
+	if pub, err := x509.ParsePKIXPublicKey(b); err == nil {
+		switch k := pub.(type) {
+		case ed25519.PublicKey:
+			return k, nil
+		case *ecdsa.PublicKey:
+			if k.Curve == elliptic.P256() {
+				return k, nil
+			}
+		}
+	}
+	return nil, errors.New("unsupported device public key")
+}
+
+func validDevicePublicKey(raw string) bool {
+	if len(raw) > 512 {
+		return false
+	}
+	_, err := parseDevicePublicKey(raw)
+	return err == nil
+}
+
+func verifyApprovalSignature(pubKeyStr, sigStr, approvalID, challengeNonce, decision string) bool {
+	pub, err := parseDevicePublicKey(pubKeyStr)
+	if err != nil {
+		return false
+	}
+	sig, err := decodeKeyOrSigBytes(sigStr)
+	if err != nil {
+		return false
+	}
+	idLower := strings.ToLower(approvalID)
+	payloads := [][]byte{
+		[]byte(idLower + "|" + challengeNonce + "|" + decision),
+		[]byte(idLower + challengeNonce + decision),
+	}
+	switch k := pub.(type) {
+	case ed25519.PublicKey:
+		if len(sig) != ed25519.SignatureSize {
+			return false
+		}
+		for _, msg := range payloads {
+			if ed25519.Verify(k, msg, sig) {
+				return true
+			}
+		}
+		return false
+	case *ecdsa.PublicKey:
+		for _, msg := range payloads {
+			digest := sha256.Sum256(msg)
+			if ecdsa.VerifyASN1(k, digest[:], sig) {
+				return true
+			}
+			if len(sig) == 64 {
+				r, s := new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])
+				if ecdsa.Verify(k, digest[:], r, s) {
+					return true
+				}
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
 func desktopPlatform() string {
 	switch runtime.GOOS {
 	case "darwin":
@@ -89,11 +241,24 @@ func desktopPlatform() string {
 	}
 }
 
-func buildPairingURL(invite, lan, serverOrigin, bonjour, desktopName, fp string) string {
+func desktopLocalRoute() string {
+	switch desktopPlatform() {
+	case "macos":
+		return "cloak_mac_local"
+	case "windows":
+		return "cloak_windows_local"
+	case "linux":
+		return "cloak_linux_local"
+	default:
+		return "cloak_desktop_local"
+	}
+}
+
+func buildPairingURL(invite, lan, serverOrigin, bonjour, desktopName, fp, spkiPin string) string {
 	q := url.Values{"v": {"2"}, "invite": {invite}, "platform": {desktopPlatform()}}
 	for _, kv := range [][2]string{
 		{"lan", strings.TrimRight(lan, "/")}, {"server", strings.TrimRight(serverOrigin, "/")},
-		{"bonjour", bonjour}, {"name", desktopName}, {"fp", fp},
+		{"bonjour", bonjour}, {"name", desktopName}, {"fp", fp}, {"spki", spkiPin},
 	} {
 		if kv[1] != "" {
 			q.Set(kv[0], kv[1])
@@ -222,6 +387,12 @@ var (
 	allowedSecurityProfiles = map[string]bool{"localOnly": true, "anonCloud": true, "privateCloud": true}
 	allowedApprovalKinds    = map[string]bool{"arc_bridge": true, "shielded_withdrawal": true, "spend_cap_override": true, "wallet_transfer": true}
 	allowedVaultWalletKinds = map[string]bool{"venice": true, "surplus": true, "tempo": true, "arc": true}
+	allowedLocalChatRoutes  = map[string]bool{
+		"cloak_mac_local":     true,
+		"cloak_windows_local": true,
+		"cloak_linux_local":   true,
+		"cloak_desktop_local": true,
+	}
 )
 
 func walletDisabled(status string, addr *string, total uint64) bool {
@@ -440,6 +611,9 @@ func (s *server) serveApprovals(w http.ResponseWriter, r *http.Request, subpath 
 		http.NotFound(w, r)
 		return
 	}
+	if !s.requirePaired(w, r) {
+		return
+	}
 	var req approvalDecisionRequest
 	if !decode(w, r, &req) {
 		return
@@ -488,6 +662,16 @@ func (s *server) serveApprovals(w http.ResponseWriter, r *http.Request, subpath 
 	case subtle.ConstantTimeCompare([]byte(req.ChallengeNonce), []byte(target.ChallengeNonce)) != 1:
 		http.Error(w, "challenge nonce mismatch", 403)
 		return
+	}
+	if dev := s.store.data.Device; dev != nil && dev.PublicKey != "" {
+		if req.Signature == nil || strings.TrimSpace(*req.Signature) == "" {
+			http.Error(w, "approval signature required", 403)
+			return
+		}
+		if !verifyApprovalSignature(dev.PublicKey, *req.Signature, target.ID, target.ChallengeNonce, req.Decision) {
+			http.Error(w, "invalid approval signature", 403)
+			return
+		}
 	}
 	decidedAt, deviceName := now.Format(time.RFC3339), req.DecidedByDevice
 	if deviceName == "" {
@@ -744,8 +928,8 @@ func validateChatTurnResponse(body []byte, expectedTurnID string) ([]byte, error
 	switch {
 	case !strings.EqualFold(resp.TurnID, expectedTurnID) || !uuid.MatchString(resp.ThreadID):
 		return nil, errors.New("turn response identifier mismatch")
-	case resp.Route != "cloak_mac_local" || !allowedSecurityProfiles[resp.SecurityProfile]:
-		return nil, errors.New("chat turn must execute strictly on Cloak Mac local route")
+	case !allowedLocalChatRoutes[resp.Route] || !allowedSecurityProfiles[resp.SecurityProfile]:
+		return nil, errors.New("chat turn must execute strictly on Cloak Desktop local route")
 	case containsForbiddenLeak(resp.Model):
 		return nil, errors.New("model name must not contain local paths")
 	}
@@ -906,6 +1090,9 @@ func validateControlStatus(body []byte) ([]byte, error) {
 }
 
 func (s *server) serveControl(w http.ResponseWriter, r *http.Request, subpath string) {
+	if !s.requirePaired(w, r) {
+		return
+	}
 	var op string
 	var reqPayload companionRequest
 

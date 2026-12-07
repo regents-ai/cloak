@@ -155,7 +155,7 @@ struct RequestTexts: View {
             maxHeight: 540
         ) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     if case .stopped(let reason) = request.stage {
                         InlineNoticeBanner(
                             reason,

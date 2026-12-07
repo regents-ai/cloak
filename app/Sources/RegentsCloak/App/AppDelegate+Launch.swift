@@ -215,6 +215,7 @@ extension AppDelegate {
                     dm.setServingMode(.localOnly)
                 }
                 #endif
+                self.madeChat?.phone.syncBonjour(settings: .standard)
             }
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self, supervisor] _ in

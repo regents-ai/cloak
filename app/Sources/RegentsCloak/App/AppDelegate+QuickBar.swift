@@ -1,5 +1,6 @@
 import AppKit
 import CloakChat
+import CloakDoor
 import CloakSupervisor
 
 /// The Quick Bar and its answers.
@@ -73,6 +74,16 @@ extension AppDelegate {
                         let reply = try await AppleFoundationEngine.answerPrompt(text, onPartial: onPartial)
                         return QuickBarAnswer(text: reply, route: .local, providerLabel: AppleFoundationEngine.displayLabel, scrubbedSecretCount: 0)
                     }
+                    if let ext = AppSettings.externalLocalSelection(in: .standard) {
+                        onStage(.answering)
+                        let reqPayload: [String: Any] = ["model": ext.modelID, "messages": [["role": "user", "content": text]], "stream": false]
+                        let reqBody = try JSONSerialization.data(withJSONObject: reqPayload, options: [.withoutEscapingSlashes])
+                        let responseData = try await LocalServerDiscovery.complete(baseURL: ext.baseURL, modelID: ext.modelID, body: reqBody)
+                        guard let reply = Self.extractOpenAIReply(from: responseData), !reply.isEmpty else {
+                            throw LocalServerDiscovery.DiscoveryError.unreachable("\(ext.serverName) returned an empty reply.")
+                        }
+                        return QuickBarAnswer(text: reply, route: .local, providerLabel: ext.serverName, scrubbedSecretCount: 0)
+                    }
                     let installed = self.downloads.filter { !$0.rewords && $0.state == .installed }
                     guard let model = installed.first(where: { $0.model.name == AppSettings.standard.answerModel })?.model ?? installed.first?.model else { return nil }
                     let answer = try await self.supervisor.answer([.user(text)], with: model, reasoningEffort: .fast, onStage: onStage, onPartial: onPartial)
@@ -83,9 +94,49 @@ extension AppDelegate {
                     guard settings.securityProfile.allowsAnyCloud, let provider = self.readyQuickBarCloudProvider() else {
                         throw LocalServerDiscovery.DiscoveryError.unreachable("Private Cloud is unavailable with the '\(settings.securityProfile.title)' security profile.")
                     }
-                    let payload: [String: Any] = ["messages": [["role": "user", "content": text]], "stream": false]
-                    let (responseData, usageReceipt) = try await self.completeQuickBarCloud(provider: provider, payload: payload, settings: settings)
-                    guard let reply = Self.extractOpenAIReply(from: responseData), !reply.isEmpty else {
+                    let privacyPolicy = AppSettings.doorPrivacyPolicy(in: .standard)
+                    let initialData = try JSONSerialization.data(withJSONObject: ["messages": [["role": "user", "content": text]], "stream": false], options: [.withoutEscapingSlashes])
+                    if privacyPolicy.blockSecrets {
+                        let findings = PrivacyShield.scanRequestJSONForSecrets(initialData)
+                        if !findings.isEmpty { throw LocalServerDiscovery.DiscoveryError.unreachable(CloudRequestInspector.secretBlockedMessage(kinds: findings.map(\.kind))) }
+                    }
+                    var redactionMap = RedactionMap(), outgoingText = text
+                    if privacyPolicy.maskEntities {
+                        var degraded: String?
+                        let detector = privacyPolicy.neuralPII ? NeuralPIIManager.shared.detector : nil
+                        outgoingText = try redactionMap.maskStrict(text, privateTerms: privacyPolicy.privateTerms, neuralDetector: detector, failurePolicy: privacyPolicy.neuralPIIFailurePolicy, degradedReason: &degraded).masked
+                    }
+                    let payload: [String: Any] = ["messages": [["role": "user", "content": outgoingText]], "stream": false]
+                    let spendLedger = SpendLedger(file: Launch.layout.wallet.appending(path: "spend-receipts.json")), spendPolicy = AppSettings.spendPolicy(in: .standard)
+                    let providerSlug = provider == "NEAR AI" ? "near" : (provider == "Surplus" ? "surplus" : "venice")
+                    let isAccountCredit = provider == "NEAR AI" || (provider == "Venice" && settings.venicePays == .key) || (provider == "Surplus" && settings.surplusPays == .key)
+                    let networkID: PaymentNetwork.ID? = isAccountCredit ? nil : .base, spec = networkID.map(PaymentNetwork.network(for:))
+                    let estMaxMicroUSD: UInt64 = spendPolicy.enabled ? min(spendPolicy.perCallLimitMicroUSD, 50_000) : 50_000
+                    let quote = SpendQuote(
+                        idempotencyKey: "quickbar-\(UUID().uuidString)", appID: nil, service: "Quick Bar · \(provider)", provider: providerSlug,
+                        network: networkID, expectedChainID: spec?.chainID, asset: isAccountCredit ? "\(provider) credits" : (spec?.stableAsset ?? "USDC"),
+                        maxMicroUSD: estMaxMicroUSD, leavesThisMac: privacyPolicy.maskEntities ? "Alias-shielded Quick Bar prompt" : "Quick Bar prompt",
+                        fundingKind: isAccountCredit ? .accountCredit : .walletPayment)
+                    let reservationID: UUID
+                    switch await spendLedger.authorize(quote, policy: spendPolicy) {
+                    case .approved(let id): reservationID = id
+                    case .idempotentReplay: throw LocalServerDiscovery.DiscoveryError.unreachable("Quick Bar payment authorization was already settled.")
+                    case .rejected(let reason): throw LocalServerDiscovery.DiscoveryError.unreachable(reason.message)
+                    }
+                    let responseData: Data, usageReceipt: CloudUsageReceipt?
+                    do {
+                        (responseData, usageReceipt) = try await self.completeQuickBarCloud(provider: provider, payload: payload, settings: settings)
+                    } catch {
+                        let preCharge = (error as? NearStop).map { !$0.sent } ?? (error as? VeniceStop).map { !$0.sent } ?? (error as? SurplusStop).map { !$0.sent } ?? false
+                        if preCharge { await spendLedger.release(reservationID: reservationID, failed: true) } else { await spendLedger.markAmbiguous(reservationID: reservationID) }
+                        await self.door.refreshSpendSnapshot(); throw error
+                    }
+                    if let actual = usageReceipt?.computeValueMicroUSD {
+                        await spendLedger.settle(reservationID: reservationID, actualMicroUSD: actual, costSource: usageReceipt?.costSource == .reported ? .reported : .estimated)
+                    } else { await spendLedger.markAmbiguous(reservationID: reservationID) }
+                    await self.door.refreshSpendSnapshot()
+                    let restoredData = redactionMap.isEmpty ? responseData : PrivacyShield.restoreCompletionJSON(responseData, map: redactionMap).data
+                    guard let reply = Self.extractOpenAIReply(from: restoredData), !reply.isEmpty else {
                         throw LocalServerDiscovery.DiscoveryError.unreachable("\(provider) returned an empty reply.")
                     }
                     return QuickBarAnswer(text: reply, route: .privateCloud, providerLabel: provider, scrubbedSecretCount: 0, usage: usageReceipt)

@@ -63,7 +63,7 @@ fn insert_handle(inner: HandleInner) -> u64 {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     table()
         .lock()
-        .expect("handle table lock")
+        .unwrap_or_else(|e| e.into_inner())
         .insert(id, Arc::new(Mutex::new(inner)));
     id
 }
@@ -159,17 +159,17 @@ pub fn open(kind: &str, config: Value) -> FfiResult<u64> {
 }
 
 pub fn close(handle: u64) -> bool {
-    table().lock().expect("handle table lock").remove(&handle).is_some()
+    table().lock().unwrap_or_else(|e| e.into_inner()).remove(&handle).is_some()
 }
 
 pub fn invoke(handle: u64, op: &str, params: Value) -> FfiResult {
     let entry = table()
         .lock()
-        .expect("handle table lock")
+        .unwrap_or_else(|e| e.into_inner())
         .get(&handle)
         .cloned()
         .ok_or_else(|| FfiError::new("invalid_handle", format!("handle {handle} not found")))?;
-    let mut guard = entry.lock().map_err(|_| FfiError::new("poisoned", "handle mutex poisoned"))?;
+    let mut guard = entry.lock().unwrap_or_else(|e| e.into_inner());
 
     match (&mut *guard, op) {
         // ---- RedactionMap ----
@@ -492,6 +492,55 @@ pub fn invoke(handle: u64, op: &str, params: Value) -> FfiResult {
             struct P { app_id: Uuid, micro_usd: u64, now: Option<String> }
             let p: P = parse_params(params)?;
             pc.record_inference_spend(p.app_id, p.micro_usd, parse_timestamp(p.now.as_deref())?);
+            Ok(json!({ "recorded": true }))
+        }
+        (HandleInner::Permissions(pc), "active_inference_budget_remaining") => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P { app_id: Uuid, now: Option<String> }
+            let p: P = parse_params(params)?;
+            Ok(json!({ "remainingMicroUsd": pc.active_inference_budget_remaining_micro_usd(p.app_id, parse_timestamp(p.now.as_deref())?) }))
+        }
+        (HandleInner::Permissions(pc), "reserve_inference_budget") => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P { app_id: Uuid, max_micro_usd: u64, now: Option<String> }
+            let p: P = parse_params(params)?;
+            let hold_id = pc
+                .reserve_inference_budget(p.app_id, p.max_micro_usd, parse_timestamp(p.now.as_deref())?)
+                .map_err(|e| FfiError::new("permission_budget_exhausted", e))?;
+            Ok(json!({ "holdId": hold_id }))
+        }
+        (HandleInner::Permissions(pc), "settle_inference_budget_hold") => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P { hold_id: Uuid, actual_micro_usd: u64, now: Option<String> }
+            let p: P = parse_params(params)?;
+            pc.settle_inference_budget_hold(p.hold_id, p.actual_micro_usd, parse_timestamp(p.now.as_deref())?);
+            Ok(json!({ "settled": true }))
+        }
+        (HandleInner::Permissions(pc), "charge_ambiguous_inference_budget_hold") => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P { hold_id: Uuid, now: Option<String> }
+            let p: P = parse_params(params)?;
+            pc.charge_ambiguous_inference_budget_hold(p.hold_id, parse_timestamp(p.now.as_deref())?);
+            Ok(json!({ "charged": true }))
+        }
+        (HandleInner::Permissions(pc), "release_inference_budget_hold") => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P { hold_id: Uuid }
+            let p: P = parse_params(params)?;
+            pc.release_inference_budget_hold(p.hold_id);
+            Ok(json!({ "released": true }))
+        }
+        (HandleInner::Permissions(pc), "record_audit") => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P { app_id: Uuid, app_name: String, scope: ContextPermissionScope, decision: String, detail: String }
+            let p: P = parse_params(params)?;
+            pc.record_audit(p.app_id, &p.app_name, p.scope, &p.decision, &p.detail);
             Ok(json!({ "recorded": true }))
         }
 

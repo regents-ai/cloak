@@ -36,6 +36,7 @@ use crate::error::DoorFailure;
 use crate::failover::ProviderHealth;
 use crate::hold::{self, Pricing};
 use crate::local_server::{LocalLoopbackClient, LocalServerError, is_loopback_url};
+use crate::responses::ResponsesBridge;
 use crate::rewrite::RewriteStop;
 
 pub const MAX_REQUEST_BODY_BYTES: usize = 8 * 1024 * 1024;
@@ -96,8 +97,14 @@ impl UpstreamAdapter for LoopbackUpstreamAdapter {
     fn complete<'a>(&'a self, route: DoorRoute, openai_body: Vec<u8>, _: &'a str) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
         Box::pin(async move {
             match route {
-                DoorRoute::Local => self.local_client()?.chat_completions(&openai_body).await
-                    .map_err(|e| DoorFailure::new(StatusCode::BAD_GATEWAY, "local_failed", e.to_string())),
+                DoorRoute::Local => self.local_client()?.chat_completions(&openai_body).await.map_err(|e| match e {
+                    LocalServerError::ClientError { status, message } => DoorFailure::new(
+                        StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
+                        "local_request_error",
+                        message,
+                    ),
+                    other => DoorFailure::new(StatusCode::BAD_GATEWAY, "local_failed", other.to_string()),
+                }),
                 other => Err(DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "route_unavailable", format!("{} cloud adapter is not attached to this CloakDoor instance.", other.provider_name()))),
             }
         })
@@ -416,6 +423,53 @@ impl Drop for OpenHold {
     fn drop(&mut self) { if let Ok(mut g) = self.state.inner.lock() { g.spend_ledger.mark_ambiguous(self.id); } }
 }
 
+struct OpenPermissionHold {
+    backend: Arc<dyn ContextBackend>,
+    id: Option<Uuid>,
+}
+impl OpenPermissionHold {
+    fn settle(&mut self, actual_micro_usd: u64) {
+        if let Some(id) = self.id.take() {
+            self.backend.settle_inference_budget_hold(id, actual_micro_usd);
+        }
+    }
+    fn charge_ambiguous(&mut self) {
+        if let Some(id) = self.id.take() {
+            self.backend.charge_ambiguous_inference_budget_hold(id);
+        }
+    }
+    fn release(&mut self) {
+        if let Some(id) = self.id.take() {
+            self.backend.release_inference_budget_hold(id);
+        }
+    }
+}
+impl Drop for OpenPermissionHold {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            self.backend.charge_ambiguous_inference_budget_hold(id);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WireFormat {
+    ChatCompletions,
+    Anthropic,
+    Responses,
+}
+
+impl WireFormat {
+    fn is_anthropic(self) -> bool { self == Self::Anthropic }
+    fn endpoint(self) -> &'static str {
+        match self {
+            Self::ChatCompletions => "/v1/chat/completions",
+            Self::Anthropic => "/v1/messages",
+            Self::Responses => "/v1/responses",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct GuestLine {
     connections: mpsc::UnboundedSender<DuplexStream>,
@@ -477,8 +531,9 @@ pub fn build_router(state: DoorState) -> Router { router(state, Side::Host) }
 fn router(state: DoorState, side: Side) -> Router {
     let routes = Router::new()
         .route("/v1/models", get(move |State(s): State<DoorState>, h: HeaderMap| handle_models(s, h, side)))
-        .route("/v1/chat/completions", post(move |State(s): State<DoorState>, h: HeaderMap, b: Body| process_completion_request(s, h, b, false, side)))
-        .route("/v1/messages", post(move |State(s): State<DoorState>, h: HeaderMap, b: Body| process_completion_request(s, h, b, true, side)))
+        .route("/v1/chat/completions", post(move |State(s): State<DoorState>, h: HeaderMap, b: Body| process_completion_request(s, h, b, WireFormat::ChatCompletions, side)))
+        .route("/v1/responses", post(move |State(s): State<DoorState>, h: HeaderMap, b: Body| process_completion_request(s, h, b, WireFormat::Responses, side)))
+        .route("/v1/messages", post(move |State(s): State<DoorState>, h: HeaderMap, b: Body| process_completion_request(s, h, b, WireFormat::Anthropic, side)))
         .route("/v1/messages/count_tokens", post(move |State(s): State<DoorState>, h: HeaderMap, b: Body| handle_count_tokens(s, h, b, side)));
     let routes = match side {
         Side::Host => routes
@@ -648,7 +703,7 @@ async fn handle_count_tokens(state: DoorState, headers: HeaderMap, body: Body, s
 }
 
 async fn handle_not_found() -> Response {
-    DoorFailure::new(StatusCode::NOT_FOUND, "not_found", "Cloak answers /healthz, /v1/models, /v1/chat/completions, /v1/messages, /v1/messages/count_tokens, and /v1/context/* only.").into_http_response(false)
+    DoorFailure::new(StatusCode::NOT_FOUND, "not_found", "Cloak answers /healthz, /v1/models, /v1/chat/completions, /v1/responses, /v1/messages, /v1/messages/count_tokens, and /v1/context/* only.").into_http_response(false)
 }
 
 fn require_context_backend(state: &DoorState) -> Result<Arc<dyn ContextBackend>, DoorFailure> {
@@ -745,9 +800,10 @@ fn log_door_failure(
     });
 }
 
-async fn process_completion_request(state: DoorState, headers: HeaderMap, body: Body, anthropic: bool, side: Side) -> Response {
+async fn process_completion_request(state: DoorState, headers: HeaderMap, body: Body, wire: WireFormat, side: Side) -> Response {
     let started = Instant::now();
-    let endpoint = if anthropic { "/v1/messages" } else { "/v1/chat/completions" };
+    let anthropic = wire.is_anthropic();
+    let endpoint = wire.endpoint();
     let admitted = match admit_request(&state, &headers, side) { Ok(a) => a, Err(e) => return e.into_http_response(anthropic) };
     if let Err(e) = check_json_content_type(&headers) { return e.into_http_response(anthropic); }
     let raw_bytes = match to_bytes(body, MAX_REQUEST_BODY_BYTES).await {
@@ -764,16 +820,25 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
         log_door_failure(&state, &admitted, admitted.primary, None, endpoint, "blocked", &err, 0, Vec::new(), format!("Blocked by SecurityProfile ({}).", cfg.security_profile().as_str()), started);
         return err.into_http_response(anthropic);
     }
-    let read = if anthropic {
-        AnthropicBridge::translate_request(&raw_bytes).and_then(|t| Ok((t.openai_bytes.clone(), t.requested_model, t.streaming, Asked::read(&t.openai_bytes)?)))
-    } else {
-        Asked::read(&raw_bytes).map(|a| { let (m, s) = (a.model.clone(), a.streaming); (raw_bytes.to_vec(), m, s, a) })
+    let read = match wire {
+        WireFormat::Anthropic => AnthropicBridge::translate_request(&raw_bytes)
+            .and_then(|t| Ok((t.openai_bytes.clone(), t.requested_model, t.streaming, Asked::read(&t.openai_bytes)?))),
+        WireFormat::Responses => ResponsesBridge::translate_request(&raw_bytes)
+            .and_then(|t| Ok((t.openai_bytes.clone(), t.requested_model, t.streaming, Asked::read(&t.openai_bytes)?))),
+        WireFormat::ChatCompletions => Asked::read(&raw_bytes)
+            .map(|a| { let (m, s) = (a.model.clone(), a.streaming); (raw_bytes.to_vec(), m, s, a) }),
     };
     let (openai_bytes, requested_model, streaming, asked) = match read { Ok(r) => r, Err(e) => return e.into_http_response(anthropic) };
 
     let shield_policy = cfg.privacy_shield_policy_for_project(admitted.project_id);
     if shield_policy.block_secrets {
-        let kinds: Vec<String> = PrivacyShield::scan_request_json_for_secrets(&openai_bytes).into_iter().map(|f| f.kind).collect();
+        let mut kinds: Vec<String> = PrivacyShield::scan_request_json_for_secrets(&raw_bytes)
+            .into_iter()
+            .chain(PrivacyShield::scan_request_json_for_secrets(&openai_bytes))
+            .map(|f| f.kind)
+            .collect();
+        kinds.sort();
+        kinds.dedup();
         if !kinds.is_empty() {
             let msg = PrivacyShield::secret_blocked_message(&kinds);
             return secret_refused(&state, &admitted, requested_model, endpoint, started, kinds, msg).into_http_response(anthropic);
@@ -830,6 +895,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
 
     let mut reservation_id = None;
     let _open_hold;
+    let mut perm_hold: Option<OpenPermissionHold> = None;
     if route.uses_spend_ledger() {
         let perm_rem = admitted.app_id().and_then(|id| state.context_backend.get().and_then(|b| b.active_inference_budget_remaining_micro_usd(id)));
         if perm_rem == Some(0) {
@@ -837,7 +903,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
             log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "blocked", &err, masked_count, Vec::new(), err.message.clone(), started);
             return err.into_http_response(anthropic);
         }
-        let decision = {
+        let (decision, held_micro_usd) = {
             let mut g = state.inner.lock().unwrap();
             let (funding_kind, network, provider, asset) = match (route, g.config.venice_pays) {
                 (DoorRoute::Zkapi, _) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Ethereum), "zkapi", "ETH"),
@@ -864,10 +930,30 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                 network, expected_chain_id: network.map(|n| n.chain_id()), funding_kind, asset: asset.into(), max_micro_usd: hold,
                 leaves_this_device: if shield_policy.mask_entities { "Rewritten & alias-shielded prompt" } else { "Rewritten prompt only" }.into(),
             };
-            g.spend_ledger.authorize(&quote, &policy, admitted.app_daily_limit, admitted.app_monthly_limit, admitted.app_per_call_limit, Utc::now())
+            (
+                g.spend_ledger.authorize(&quote, &policy, admitted.app_daily_limit, admitted.app_monthly_limit, admitted.app_per_call_limit, Utc::now()),
+                hold,
+            )
         };
         match decision {
-            SpendDecision::Approved { reservation_id: id } => { reservation_id = Some(id); _open_hold = OpenHold { state: state.clone(), id }; }
+            SpendDecision::Approved { reservation_id: id } => {
+                if let (Some(app_id), Some(backend)) = (admitted.app_id(), state.context_backend.get()) {
+                    match backend.reserve_inference_budget(app_id, held_micro_usd) {
+                        Ok(Some(hold_id)) => {
+                            perm_hold = Some(OpenPermissionHold { backend: Arc::clone(backend), id: Some(hold_id) });
+                        }
+                        Ok(None) => {}
+                        Err(msg) => {
+                            state.inner.lock().unwrap().spend_ledger.release(id, false);
+                            let err = DoorFailure::new(StatusCode::FORBIDDEN, "permission_budget_exhausted", msg);
+                            log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "blocked", &err, masked_count, Vec::new(), err.message.clone(), started);
+                            return err.into_http_response(anthropic);
+                        }
+                    }
+                }
+                reservation_id = Some(id);
+                _open_hold = OpenHold { state: state.clone(), id };
+            }
             SpendDecision::IdempotentReplay { .. } => return DoorFailure::new(StatusCode::CONFLICT, "duplicate_request", "This payment authorization was already settled.").into_http_response(anthropic),
             SpendDecision::Rejected(rej) => {
                 let code = rej.door_error_code();
@@ -878,8 +964,18 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
         }
     }
 
+    // Re-check live SecurityProfile right before send for ALL callers (including guest agents).
+    if let Some(refusal) = state.config().security_profile().route_refusal(route) {
+        if let Some(res_id) = reservation_id { state.inner.lock().unwrap().spend_ledger.release(res_id, false); }
+        if let Some(ref mut ph) = perm_hold { ph.release(); }
+        let err = DoorFailure::security_profile_blocked(refusal);
+        log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "blocked", &err, masked_count, Vec::new(), err.message.clone(), started);
+        return err.into_http_response(anthropic);
+    }
+
     if !admitted.agent && let Some(err) = state.refusal_before_send(admitted.id, route) {
         if let Some(res_id) = reservation_id { state.inner.lock().unwrap().spend_ledger.release(res_id, false); }
+        if let Some(ref mut ph) = perm_hold { ph.release(); }
         log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "blocked", &err, masked_count, Vec::new(), err.message.clone(), started);
         return err.into_http_response(anthropic);
     }
@@ -887,9 +983,13 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
     let raw_completion = match state.upstream.complete(route, outbound_bytes, &identity).await {
         Ok(b) => b,
         Err(err) => {
+            let uncharged = hold::nothing_charged(&err);
             if let Some(res_id) = reservation_id {
                 let mut g = state.inner.lock().unwrap();
-                if hold::nothing_charged(&err) { g.spend_ledger.release(res_id, true); } else { g.spend_ledger.mark_ambiguous(res_id); }
+                if uncharged { g.spend_ledger.release(res_id, true); } else { g.spend_ledger.mark_ambiguous(res_id); }
+            }
+            if let Some(ref mut ph) = perm_hold {
+                if uncharged { ph.release(); } else { ph.charge_ambiguous(); }
             }
             state.record_outcome(route, Some(err.code));
             log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "error", &err, masked_count, Vec::new(), format!("Upstream error ({}).", err.code), started);
@@ -907,13 +1007,18 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
             Some(m) => PrivacyShield::restore_completion_json(&raw_completion, &m),
             None => (raw_completion, 0),
         };
-        let shaped = if anthropic { AnthropicBridge::translate_response(&final_openai, &requested_model, streaming) } else { asked::answer(final_openai, streaming) };
+        let shaped = match wire {
+            WireFormat::Anthropic => AnthropicBridge::translate_response(&final_openai, &requested_model, streaming),
+            WireFormat::Responses => ResponsesBridge::translate_response(&final_openai, &requested_model, streaming),
+            WireFormat::ChatCompletions => asked::answer(final_openai, streaming),
+        };
         shaped.map(|(ct, b)| (ct, b, restored))
     };
 
     match answered {
         Ok((content_type, response_body, restored_count)) => {
             if let Some((res_id, outcome)) = settlement {
+                let mut is_unknown = false;
                 let settled = {
                     let mut g = state.inner.lock().unwrap();
                     match outcome {
@@ -927,11 +1032,14 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                         }
                         hold::ChargeOutcome::Unknown => {
                             g.spend_ledger.mark_ambiguous_with_source(res_id, SpendCostSource::Unknown);
+                            is_unknown = true;
                             0
                         }
                     }
                 };
-                if settled > 0 && let (Some(app_id), Some(b)) = (admitted.app_id(), state.context_backend.get()) {
+                if let Some(ref mut ph) = perm_hold {
+                    if is_unknown { ph.charge_ambiguous(); } else { ph.settle(settled); }
+                } else if settled > 0 && let (Some(app_id), Some(b)) = (admitted.app_id(), state.context_backend.get()) {
                     b.record_inference_spend(app_id, settled);
                 }
             }
@@ -952,6 +1060,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
         }
         Err(err) => {
             if let Some((res_id, _)) = settlement { state.inner.lock().unwrap().spend_ledger.mark_ambiguous(res_id); }
+            if let Some(ref mut ph) = perm_hold { ph.charge_ambiguous(); }
             log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "error", &err, masked_count, Vec::new(), err.message.clone(), started);
             err.into_http_response(anthropic)
         }
@@ -1280,6 +1389,55 @@ mod tests {
         let j: Value = ok.json().await.unwrap();
         assert_eq!(j["choices"][0]["message"]["content"].as_str().unwrap(), "Local reply for Email dev@private.org");
 
+        srv.shutdown().await;
+        lh.abort();
+    }
+
+    #[tokio::test]
+    async fn responses_api_local_4xx_passthrough_and_guest_profile_gate() {
+        let local_app = Router::new()
+            .route("/v1/models", get(|| async { axum::Json(json!({"object": "list", "data": [{"id": "qwen3-local"}]})) }))
+            .route("/v1/chat/completions", post(|body: bytes::Bytes| async move {
+                let p: Value = serde_json::from_slice(&body).unwrap();
+                let m = p["messages"][0]["content"].as_str().unwrap_or("");
+                if m.contains("BAD_LOCAL_400") {
+                    return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "context_length_exceeded"}}))).into_response();
+                }
+                axum::Json(json!({"id": "c-resp", "object": "chat.completion", "model": "qwen3-local", "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": format!("Resp for {m}")}}]})).into_response()
+            }));
+        let l = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await.unwrap();
+        let lp = l.local_addr().unwrap().port();
+        let lh = tokio::spawn(async move { let _ = axum::serve(l, local_app).await; });
+
+        let mut cfg = CloakConfig::default();
+        cfg.default_route = DoorRoute::Local;
+        let state = DoorState::new(cfg, SpendLedger::in_memory(), Arc::new(LoopbackUpstreamAdapter::new(Some(format!("http://127.0.0.1:{lp}"))).unwrap()));
+        let key = state.create_app("Codex").one_time_api_key;
+        let srv = DoorServer::bind(state.clone(), 0).await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let resp_ok = client.post(format!("{}/v1/responses", srv.base_url()))
+            .header("Authorization", format!("Bearer {key}")).header("Content-Type", "application/json")
+            .body(r#"{"model":"qwen3-local","input":"Hi Mira Vale at mira@example.com"}"#)
+            .send().await.unwrap();
+        assert_eq!(resp_ok.status(), 200);
+        let rj: Value = resp_ok.json().await.unwrap();
+        assert_eq!(rj["object"], "response");
+        assert!(rj["output"][0]["content"][0]["text"].as_str().unwrap().contains("Mira Vale"));
+
+        let resp_400 = client.post(format!("{}/v1/chat/completions", srv.base_url()))
+            .header("Authorization", format!("Bearer {key}")).header("Content-Type", "application/json")
+            .body(r#"{"model":"qwen3-local","messages":[{"role":"user","content":"BAD_LOCAL_400"}]}"#)
+            .send().await.unwrap();
+        assert_eq!(resp_400.status(), 400);
+        assert!(resp_400.text().await.unwrap().contains("context_length_exceeded"));
+
+        // Guest agent attempting cloud route under LocalOnly must be refused (403) before upstream send.
+        state.update_config(|c| c.set_security_profile(SecurityProfile::LocalOnly));
+        let door = GuestDoor::open(state.clone());
+        let pass = door.pass(Uuid::new_v4(), DoorRoute::Tempo);
+        assert_eq!(ask_guest_door(&door, &pass).await.0, StatusCode::FORBIDDEN);
+        door.close();
         srv.shutdown().await;
         lh.abort();
     }

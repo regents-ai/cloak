@@ -315,9 +315,20 @@ public final class Door {
                 }
             }
         }
+        enum WireFormat: Sendable {
+            case chatCompletions
+            case anthropic(model: String)
+            case responses(model: String)
+        }
         let app: UUID; let listed: AgentRequest.ID; let body: Data; let identity: String; let streaming: Bool
-        let anthropicModel: String?; let reservationID: UUID?; let estimatedMaxMicroUSD: UInt64
+        let wire: WireFormat; let reservationID: UUID?; let permissionHoldID: UUID?; let estimatedMaxMicroUSD: UInt64
         let pricing: ModelPricing?; let restoreAliases: Bool; let degradedPrivacyReason: String?; let way: Way
+    }
+
+    private enum RequestWire: Sendable { case chatCompletions, anthropic, responses }
+
+    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? { nil }
     }
 
     private var opened: UInt16?
@@ -626,15 +637,16 @@ public final class Door {
         else { pass = Pass.make(); probeFingerprint = Pass.fingerprint(pass); usedProbe = true }
         let currentPort = port
         defer { if usedProbe { probeFingerprint = nil } }
-        guard let url = URL(string: "http://127.0.0.1:\(currentPort)/v1/models") else {
+        guard let url = URL(string: "http://127.0.0.1:\(currentPort)/v1/models"),
+              url.user == nil, url.password == nil, url.host()?.lowercased() == "127.0.0.1" else {
             return ConnectionCheck(ok: false, summary: "Invalid local door address.")
         }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"; request.timeoutInterval = 15
         request.setValue("Bearer \(pass)", forHTTPHeaderField: "Authorization")
         let config = URLSessionConfiguration.ephemeral
-        config.connectionProxyDictionary = [:]; config.httpCookieStorage = nil; config.urlCache = nil
-        let session = URLSession(configuration: config)
+        config.connectionProxyDictionary = [:]; config.httpCookieStorage = nil; config.httpShouldSetCookies = false; config.urlCache = nil
+        let session = URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let started = ContinuousClock.now
         do {
@@ -712,13 +724,22 @@ public final class Door {
             }
             group.addTask { await routeTask.value }
             var stage = Routing.preparing
+            var activeSendTask: Task<Routed, Never>?
+            var activeSendIsLocal = false
             while let routed = await group.next() {
                 switch routed {
                 case .ended:
                     preparingCancels.removeValue(forKey: preparingID)
                     switch stage {
                     case .preparing: stage = .dropped; routeTask.cancel(); group.cancelAll()
-                    case .sending: stage = .unread
+                    case .sending:
+                        if activeSendIsLocal {
+                            stage = .dropped
+                            activeSendTask?.cancel()
+                            group.cancelAll()
+                        } else {
+                            stage = .unread
+                        }
                     case .dropped, .unread, .answered: continue
                     }
                     connection.cancel()
@@ -745,6 +766,8 @@ public final class Door {
                         appPausedNow && !isPaused
                             ? Failure(503, "app_paused", "This app is paused in Cloak. Resume it in Connected Apps to send new requests.")
                             : Failure(503, "connected_apps_paused", "Connected apps are paused in Cloak. Resume connected apps to send new requests.")
+                    } else if let profileRefusal = parts.routeAllowed(ready.way.route) {
+                        Failure(403, "security_profile_blocked", profileRefusal)
                     } else if cloudBlockedWhilePreparing, ready.way.route.isCloud {
                         Self.cloudSwitchedOff
                     } else { nil }
@@ -758,14 +781,19 @@ public final class Door {
                         continue
                     }
                     stage = .sending
+                    activeSendIsLocal = (ready.way.route == .local)
                     note(ready.listed) { $0.stage = .sending }
-                    group.addTask { await self.send(ready) }
+                    let sendTask = Task { await self.send(ready) }
+                    activeSendTask = sendTask
+                    group.addTask { await sendTask.value }
                 case .sent(let listed, .success(let response)):
-                    note(listed) { $0.end(stage == .unread ? .left(paid: true) : .answered) }
+                    activeSendTask = nil
+                    note(listed) { $0.end(stage == .unread ? .left(paid: true) : (stage == .dropped ? .left(paid: false) : .answered)) }
                     await finish(response, at: &stage)
                 case .sent(let listed, .failure(let failure)):
+                    activeSendTask = nil
                     if ["tor_down", "tor_exit_blocked", "failed", "timed_out"].contains(failure.code) { memories[app]?.rotateIdentity() }
-                    note(listed) { $0.end(.stopped(failure.message)) }
+                    note(listed) { $0.end(stage == .dropped ? .left(paid: false) : .stopped(failure.message)) }
                     await finish(failure.response(anthropic: isAnthropic), at: &stage)
                 }
             }
@@ -773,6 +801,9 @@ public final class Door {
     }
 
     private func releaseBeforeSend(_ ready: Ready, endStage: AgentRequest.Stage, clearReceipt: Bool) async {
+        if let holdID = ready.permissionHoldID {
+            permissionCenter.releaseInferenceBudgetHold(holdID)
+        }
         if let reservationID = ready.reservationID {
             await parts.spendLedger.release(reservationID: reservationID, failed: false)
             spendSnapshot = await parts.spendLedger.snapshot()
@@ -875,20 +906,21 @@ public final class Door {
             case ("POST", "/v1/messages/count_tokens"):
                 try Asked.check(type: request.headers["content-type"])
                 return .answer(try Anthropic.countTokens(body))
-            case ("POST", "/v1/chat/completions"), ("POST", "/v1/messages"):
+            case ("POST", "/v1/chat/completions"), ("POST", "/v1/messages"), ("POST", "/v1/responses"):
                 let snapshotName = side == .mac ? (app == Self.probeAppID ? "Connection test" : (apps.first { $0.id == app }?.name ?? "Connected app")) : "Cloak agent"
                 var listed = AgentRequest(sender: side == .mac ? .app(app) : .agent, senderName: snapshotName)
                 listed.route = route
                 requests.insert(listed, at: 0)
                 if requests.count > 200 { requests.removeLast() }
                 if requests.count > Self.latest { requests[Self.latest].messages = [] }
+                let wire: RequestWire = path == "/v1/messages" ? .anthropic : (path == "/v1/responses" ? .responses : .chatCompletions)
                 do throws(Failure) {
-                    return .ready(try await prepare(request, body: body, for: app, primaryRoute: route, from: side, anthropic: path == "/v1/messages", listed: listed.id))
+                    return .ready(try await prepare(request, body: body, for: app, primaryRoute: route, from: side, wire: wire, listed: listed.id))
                 } catch { return .stopped(listed.id, error) }
-            case (_, "/v1/models"), (_, "/v1/chat/completions"), (_, "/v1/messages"), (_, "/v1/messages/count_tokens"):
+            case (_, "/v1/models"), (_, "/v1/chat/completions"), (_, "/v1/messages"), (_, "/v1/messages/count_tokens"), (_, "/v1/responses"):
                 throw Failure(405, "method_not_allowed", "Method not allowed.")
             default:
-                throw Failure(404, "not_found", "Cloak answers /v1/chat/completions, /v1/messages, and /v1/models only.")
+                throw Failure(404, "not_found", "Cloak answers /v1/chat/completions, /v1/responses, /v1/messages, and /v1/models only.")
             }
         } catch {
             return .answer(error.response(anthropic: isAnthropic))
@@ -951,25 +983,36 @@ public final class Door {
 
     private func prepare(
         _ request: HTTPRequest, body: [UInt8], for app: UUID, primaryRoute: MacRoute, from side: Side,
-        anthropic: Bool, listed: AgentRequest.ID
+        wire: RequestWire, listed: AgentRequest.ID
     ) async throws(Failure) -> Ready {
         try Asked.check(type: request.headers["content-type"])
+        let anthropic = (wire == .anthropic)
         var openAIBytes: [UInt8]; let requestedModel: String
-        if anthropic {
+        switch wire {
+        case .anthropic:
             let translated = try Anthropic.translateRequest(body)
             openAIBytes = translated.openAIBytes; requestedModel = translated.requestedModel
-        } else {
+        case .responses:
+            let translated = try Responses.translateRequest(body)
+            openAIBytes = translated.openAIBytes; requestedModel = translated.requestedModel
+        case .chatCompletions:
             openAIBytes = body; requestedModel = ""
         }
         var asked = try await Asked.read(openAIBytes)
-        let clientModel = anthropic ? requestedModel : asked.model
+        let clientModel = wire == .chatCompletions ? asked.model : requestedModel
         let appRecord = side == .mac ? apps.first(where: { $0.id == app }) : nil
         let (policy, projectName) = parts.privacyPolicyForProject(appRecord?.policy.projectID)
         note(listed) { $0.model = clientModel; $0.projectName = projectName }
 
         var effectivePrimaryRoute = primaryRoute, scrubbedSecretCount = 0, reroutedLocallyOnTripwire = false
         if policy.blockSecrets {
-            let findings = PrivacyShield.scanRequestJSONForSecrets(Data(openAIBytes))
+            var findings = PrivacyShield.scanRequestJSONForSecrets(Data(openAIBytes))
+            if wire != .chatCompletions {
+                let rawKinds = Set(findings.map(\.kind))
+                for f in PrivacyShield.scanRequestJSONForSecrets(Data(body)) where !rawKinds.contains(f.kind) {
+                    findings.append(f)
+                }
+            }
             if !findings.isEmpty {
                 let kinds = findings.map(\.kind), summary = kinds.joined(separator: ", ")
                 func block() throws(Failure) -> Never {
@@ -1080,7 +1123,7 @@ public final class Door {
             modelPricing = ModelPricing(protocolCapMicroUSD: nil, inputPerMillionUSD: inp, outputPerMillionUSD: out)
         }
 
-        let (estimatedMax, reservationID, spendMethod, spendDetail) = try await authorizeSpendIfCloud(
+        let (estimatedMax, reservationID, permissionHoldID, spendMethod, spendDetail) = try await authorizeSpendIfCloud(
             route: route, way: way, outboundBody: &outboundBody, pricing: modelPricing,
             app: app, side: side, appRecord: appRecord, listed: listed, effectivePolicy: effectivePolicy)
 
@@ -1102,9 +1145,14 @@ public final class Door {
             note(listed) { $0.sentReceipt = SentCloudReceipt(from: prepared, sentAt: .now) }
         }
 
+        let readyWire: Ready.WireFormat = switch wire {
+        case .chatCompletions: .chatCompletions
+        case .anthropic: .anthropic(model: clientModel)
+        case .responses: .responses(model: clientModel)
+        }
         return Ready(
             app: app, listed: listed, body: outboundBody, identity: identity, streaming: asked.streaming,
-            anthropicModel: anthropic ? clientModel : nil, reservationID: reservationID,
+            wire: readyWire, reservationID: reservationID, permissionHoldID: permissionHoldID,
             estimatedMaxMicroUSD: estimatedMax, pricing: modelPricing, restoreAliases: restoreAliases,
             degradedPrivacyReason: degradedPrivacyReason, way: way)
     }
@@ -1112,8 +1160,8 @@ public final class Door {
     private func authorizeSpendIfCloud(
         route: MacRoute, way: Ready.Way, outboundBody: inout Data, pricing: ModelPricing?,
         app: UUID, side: Side, appRecord: AgentApp?, listed: AgentRequest.ID, effectivePolicy: PrivacyShieldPolicy
-    ) async throws(Failure) -> (UInt64, UUID?, String, String) {
-        guard route.isCloud else { return (0, nil, "Free", "Runs on this Mac ($0).") }
+    ) async throws(Failure) -> (UInt64, UUID?, UUID?, String, String) {
+        guard route.isCloud else { return (0, nil, nil, "Free", "Runs on this Mac ($0).") }
         let spendPolicy = parts.spendPolicy(), snap = await parts.spendLedger.snapshot()
         let appDaily = appRecord?.policy.dailyLimitMicroUSD, appMonthly = appRecord?.policy.monthlyLimitMicroUSD, appPerCall = appRecord?.policy.perRequestLimitMicroUSD
         let globalCommitted = snap.spentTodayMicroUSD.saturatingAdd(snap.reservedMicroUSD)
@@ -1163,16 +1211,29 @@ public final class Door {
             service: "Connected App · \(appRecord?.name ?? "Connected App")", provider: providerSlug,
             network: networkID, expectedChainID: spec?.chainID, asset: assetName,
             maxMicroUSD: estimatedMax, leavesThisMac: leaves, fundingKind: fundingKind)
+        let permissionHoldID: UUID?
+        if side == .mac {
+            switch permissionCenter.reserveInferenceBudget(for: app, maxMicroUSD: estimatedMax) {
+            case .notRequired: permissionHoldID = nil
+            case .reserved(let holdID, _): permissionHoldID = holdID
+            case .exhausted:
+                throw Failure(403, "permission_budget_exhausted", "This app reached its temporary inference spend budget in Cloak Permissions.")
+            }
+        } else {
+            permissionHoldID = nil
+        }
         let effPerCall = [appPerCall, grantBudget].compactMap { $0 }.min()
         let decision = await parts.spendLedger.authorize(quote, policy: spendPolicy, appDailyLimitMicroUSD: appDaily, appMonthlyLimitMicroUSD: appMonthly, appPerCallLimitMicroUSD: effPerCall)
         spendSnapshot = await parts.spendLedger.snapshot()
         switch decision {
         case .approved(let id):
             note(listed) { $0.reservedMicroUSD = estimatedMax; $0.spendStatus = .reserved }
-            return (estimatedMax, id, method, detail)
+            return (estimatedMax, id, permissionHoldID, method, detail)
         case .idempotentReplay:
+            if let permissionHoldID { permissionCenter.releaseInferenceBudgetHold(permissionHoldID) }
             throw Failure(409, "duplicate_request", "This payment authorization was already settled.")
         case .rejected(let r):
+            if let permissionHoldID { permissionCenter.releaseInferenceBudgetHold(permissionHoldID) }
             switch r {
             case .ledgerCorrupted: throw Failure(503, "spend_ledger_corrupted", r.message)
             case .clockRollback: throw Failure(503, "spend_clock_rollback", r.message)
@@ -1224,6 +1285,13 @@ public final class Door {
             case .local:
                 do { completion = try await parts.localComplete(ready.body) }
                 catch let f as Failure { throw f }
+                catch let err as LocalServerDiscovery.DiscoveryError {
+                    if case .clientError(let status, let detail) = err {
+                        throw Failure(status, "local_client_error", detail)
+                    }
+                    logger.error("door local completion failed: \(String(describing: err), privacy: .private)")
+                    throw Failure(503, "local_failed", err.localizedDescription)
+                }
                 catch { logger.error("door local completion failed: \(String(describing: error), privacy: .private)"); throw Failure(503, "local_failed", error.localizedDescription) }
             case .near:
                 dispatchedPaidRequest = true
@@ -1264,9 +1332,12 @@ public final class Door {
                 completionData = restored
                 if count > 0 { note(ready.listed) { $0.restoredPlaceholderCount = count; $0.sentReceipt?.restoredPlaceholderCount = count } }
             }
-            var response = if let anthropicModel = ready.anthropicModel {
+            var response = switch ready.wire {
+            case .anthropic(let anthropicModel):
                 try Anthropic.answer(completionData, requestedModel: anthropicModel, streaming: ready.streaming)
-            } else {
+            case .responses(let responsesModel):
+                try Responses.answer(completionData, requestedModel: responsesModel, streaming: ready.streaming)
+            case .chatCompletions:
                 try Asked.answer(completionData, streaming: ready.streaming)
             }
             if ready.degradedPrivacyReason != nil { response.headers.append(("X-Cloak-Privacy-Mode", "degraded-regex-only")) }
@@ -1364,7 +1435,14 @@ public final class Door {
                                       detail: "Usage unknown — Anon Inference omitted token counts (conservatively counted up to \(reservedStr)).")
             }
         }
-        if let charged = requests.first(where: { $0.id == ready.listed })?.chargedMicroUSD, charged > 0 {
+        if let holdID = ready.permissionHoldID {
+            let entry = requests.first(where: { $0.id == ready.listed })
+            if entry?.spendStatus == .ambiguous {
+                permissionCenter.chargeAmbiguousInferenceBudgetHold(holdID)
+            } else {
+                permissionCenter.settleInferenceBudgetHold(holdID, actualMicroUSD: entry?.chargedMicroUSD ?? 0)
+            }
+        } else if let charged = requests.first(where: { $0.id == ready.listed })?.chargedMicroUSD, charged > 0 {
             permissionCenter.recordInferenceSpend(for: ready.app, microUSD: charged)
         }
     }
@@ -1378,7 +1456,12 @@ public final class Door {
         else { await parts.spendLedger.release(reservationID: reservationID, failed: true) }
         let finalStatus: SpendReceipt.Status = isAmbiguous ? .ambiguous : .failed
         spendSnapshot = await parts.spendLedger.snapshot()
-        if isAmbiguous && ready.estimatedMaxMicroUSD > 0 { permissionCenter.recordInferenceSpend(for: ready.app, microUSD: ready.estimatedMaxMicroUSD) }
+        if let holdID = ready.permissionHoldID {
+            if isAmbiguous { permissionCenter.chargeAmbiguousInferenceBudgetHold(holdID) }
+            else { permissionCenter.releaseInferenceBudgetHold(holdID) }
+        } else if isAmbiguous && ready.estimatedMaxMicroUSD > 0 {
+            permissionCenter.recordInferenceSpend(for: ready.app, microUSD: ready.estimatedMaxMicroUSD)
+        }
         note(ready.listed) { entry in
             entry.spendStatus = finalStatus
             if isAmbiguous {

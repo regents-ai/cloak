@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -64,8 +65,17 @@ func main() {
 		fail("could not open local handoff port")
 		return
 	}
+	tlsCfg, tlsPin, err := loadOptionalTLSConfig(os.Getenv("CLOAK_HANDOFF_TLS_CERT"), os.Getenv("CLOAK_HANDOFF_TLS_KEY"))
+	if err != nil {
+		fail("invalid handoff TLS configuration")
+		return
+	}
+	if tlsCfg != nil {
+		ln = tls.NewListener(ln, tlsCfg)
+	}
 	s := newServer(store, name)
-	httpd := &http.Server{Handler: s, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 12 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
+	s.tlsSPKIPin = tlsPin
+	httpd := &http.Server{Handler: s, TLSConfig: tlsCfg, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 12 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
 	go httpd.Serve(ln)
 	defer httpd.Close()
 	_ = out.Encode(struct{}{})

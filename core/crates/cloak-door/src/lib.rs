@@ -11,6 +11,7 @@ mod failover;
 mod hold;
 pub mod llama_runtime;
 pub mod local_server;
+pub mod responses;
 pub mod rewrite;
 pub mod sender;
 pub mod server;
@@ -45,6 +46,7 @@ pub use local_server::{
     DiscoveredLocalServer, LocalLoopbackClient, LocalServerError, discover_loopback_servers,
     is_loopback_url,
 };
+pub use responses::{ResponsesBridge, TranslatedResponses};
 pub use rewrite::RewriteStop;
 pub use sender::{
     ArcBalanceSnapshot, ArcTransferReceipt, BoundlessWithdrawReceipt, CircleCctpAttestation,

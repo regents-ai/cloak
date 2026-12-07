@@ -365,6 +365,15 @@ pub struct WireOutcome {
     pub launch_hint: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextMcpWireOutcome {
+    pub tool_id: String,
+    pub tool_name: String,
+    pub config_path: String,
+    pub summary: String,
+}
+
 #[derive(Debug, Error)]
 pub enum AgentError {
     #[error("Cloak couldn't change that app's settings file. Close the app, then try again.")]
@@ -398,6 +407,9 @@ pub struct AgentAutoWirer;
 impl AgentAutoWirer {
     const MANAGED_START: &'static str = "# >>> cloak-managed >>>";
     const MANAGED_END: &'static str = "# <<< cloak-managed <<<";
+    pub const CONTEXT_MCP_SERVER_NAME: &'static str = "cloak-context";
+    const MCP_MANAGED_START: &'static str = "# >>> cloak-context-mcp >>>";
+    const MCP_MANAGED_END: &'static str = "# <<< cloak-context-mcp <<<";
 
     pub fn is_wired(tool_id: &str, base_url: &str, openai_base_url: &str, home: &Path) -> bool {
         match tool_id {
@@ -516,7 +528,7 @@ impl AgentAutoWirer {
                     home, shell,
                 )?;
                 let block = format!(
-                    "{}\n[model_providers.cloak]\nname = \"Cloak\"\nbase_url = \"{openai_base_url}\"\nenv_key = \"CLOAK_CODEX_API_KEY\"\nwire_api = \"chat\"\n{}",
+                    "{}\n[model_providers.cloak]\nname = \"Cloak\"\nbase_url = \"{openai_base_url}\"\nenv_key = \"CLOAK_CODEX_API_KEY\"\nwire_api = \"responses\"\n{}",
                     Self::MANAGED_START, Self::MANAGED_END
                 );
                 merge_managed_block(&target, &block, &backups.join("codex.json"))?;
@@ -679,7 +691,7 @@ impl AgentAutoWirer {
     pub fn unwire(tool_id: &str, home: &Path, backup_dir: Option<&Path>) -> Result<bool, AgentError> {
         let default_backups = home.join(".cloak/agent-backups");
         let backups = backup_dir.unwrap_or(&default_backups);
-        Ok(match tool_id {
+        let mut changed = match tool_id {
             "claude-code" => restore_claude_code_settings(&home.join(".claude/settings.json"), &backups.join("claude-code.json"))?,
             "opencode" => restore_provider_entry(&home.join(".config/opencode/opencode.json"), "provider", "cloak", &backups.join("opencode.json"))?,
             "goose" => remove_managed_block(&goose_config_path(home, TargetShell::current()), &backups.join("goose.json"))?,
@@ -688,7 +700,101 @@ impl AgentAutoWirer {
             "prime-agent" => restore_provider_entry(&home.join(".prime/agent/models.json"), "providers", "cloak", &backups.join("prime-agent.json"))?,
             "fx" => restore_provider_entry(&home.join(".fx/settings.json"), "providers", "cloak", &backups.join("fx.json"))? | remove_env_profiles("fx", home),
             _ => remove_env_profiles(tool_id, home),
-        })
+        };
+        if Self::unwire_context_mcp(tool_id, home, Some(backups)).unwrap_or(false) {
+            changed = true;
+        }
+        Ok(changed)
+    }
+
+    pub fn supports_native_context_mcp(tool_id: &str) -> bool {
+        matches!(tool_id, "claude-code" | "antigravity" | "opencode" | "codex")
+    }
+
+    pub fn is_context_mcp_wired(tool_id: &str, context_mcp_url: &str, home: &Path) -> bool {
+        let srv = Self::CONTEXT_MCP_SERVER_NAME;
+        match tool_id {
+            "claude-code" => json_str_at(&home.join(".claude.json"), &["mcpServers", srv, "url"]).as_deref() == Some(context_mcp_url),
+            "antigravity" => json_str_at(&home.join(".gemini/config/mcp_config.json"), &["mcpServers", srv, "url"]).as_deref() == Some(context_mcp_url),
+            "opencode" => json_str_at(&home.join(".config/opencode/opencode.json"), &["mcp", srv, "url"]).as_deref() == Some(context_mcp_url),
+            "codex" => fs::read_to_string(home.join(".codex/config.toml"))
+                .is_ok_and(|t| t.contains(Self::MCP_MANAGED_START) && t.contains(context_mcp_url)),
+            _ => json_str_at(&home.join(format!(".cloak/agents/{tool_id}-mcp.json")), &["mcpServers", srv, "url"]).as_deref() == Some(context_mcp_url),
+        }
+    }
+
+    pub fn wire_context_mcp(
+        tool_id: &str,
+        tool_name: &str,
+        context_mcp_url: &str,
+        api_key: &str,
+        home: &Path,
+        backup_dir: Option<&Path>,
+    ) -> Result<ContextMcpWireOutcome, AgentError> {
+        let default_backups = home.join(".cloak/agent-backups");
+        let backups = backup_dir.unwrap_or(&default_backups);
+        storage::make_owner_only_dir(backups)?;
+        let srv = Self::CONTEXT_MCP_SERVER_NAME;
+        let bearer = format!("Bearer {api_key}");
+        let make = |target: &Path, summary: String| ContextMcpWireOutcome {
+            tool_id: tool_id.into(),
+            tool_name: tool_name.into(),
+            config_path: target.to_string_lossy().into_owned(),
+            summary,
+        };
+        match tool_id {
+            "claude-code" => {
+                let target = home.join(".claude.json");
+                merge_named_entry(&target, "mcpServers", srv, json!({"type": "http", "url": context_mcp_url, "headers": {"Authorization": bearer}}), &backups.join("claude-code-mcp.json"))?;
+                Ok(make(&target, format!("Added `{srv}` Streamable HTTP MCP server to ~/.claude.json (0600).")))
+            }
+            "antigravity" => {
+                let target = home.join(".gemini/config/mcp_config.json");
+                merge_named_entry(&target, "mcpServers", srv, json!({"url": context_mcp_url, "headers": {"Authorization": bearer}}), &backups.join("antigravity-mcp.json"))?;
+                Ok(make(&target, format!("Added `{srv}` Streamable HTTP MCP server to ~/.gemini/config/mcp_config.json (0600).")))
+            }
+            "opencode" => {
+                let target = home.join(".config/opencode/opencode.json");
+                merge_named_entry(&target, "mcp", srv, json!({"type": "remote", "url": context_mcp_url, "headers": {"Authorization": bearer}, "enabled": true}), &backups.join("opencode-mcp.json"))?;
+                Ok(make(&target, format!("Added `{srv}` remote MCP server to ~/.config/opencode/opencode.json (0600).")))
+            }
+            "codex" => {
+                let target = home.join(".codex/config.toml");
+                let block = format!(
+                    "{}\n[mcp_servers.cloak_context]\nurl = \"{context_mcp_url}\"\nbearer_token_env_var = \"CLOAK_CODEX_API_KEY\"\n{}",
+                    Self::MCP_MANAGED_START, Self::MCP_MANAGED_END
+                );
+                merge_managed_block_with_markers(&target, Self::MCP_MANAGED_START, Self::MCP_MANAGED_END, &block, &backups.join("codex-mcp.json"))?;
+                Ok(make(&target, "Added `[mcp_servers.cloak_context]` to ~/.codex/config.toml (uses CLOAK_CODEX_API_KEY).".into()))
+            }
+            _ => {
+                let dir = home.join(".cloak/agents");
+                storage::make_owner_only_dir(&dir)?;
+                let target = dir.join(format!("{tool_id}-mcp.json"));
+                let mut root = Map::new();
+                root.insert("mcpServers".into(), json!({ srv: { "type": "http", "url": context_mcp_url, "headers": { "Authorization": bearer } } }));
+                write_json_pretty(&target, &root)?;
+                Ok(make(&target, format!("Saved owner-only Context MCP config to ~/.cloak/agents/{tool_id}-mcp.json (0600).")))
+            }
+        }
+    }
+
+    pub fn unwire_context_mcp(tool_id: &str, home: &Path, backup_dir: Option<&Path>) -> Result<bool, AgentError> {
+        let default_backups = home.join(".cloak/agent-backups");
+        let backups = backup_dir.unwrap_or(&default_backups);
+        let srv = Self::CONTEXT_MCP_SERVER_NAME;
+        match tool_id {
+            "claude-code" => restore_provider_entry(&home.join(".claude.json"), "mcpServers", srv, &backups.join("claude-code-mcp.json")),
+            "antigravity" => restore_provider_entry(&home.join(".gemini/config/mcp_config.json"), "mcpServers", srv, &backups.join("antigravity-mcp.json")),
+            "opencode" => restore_provider_entry(&home.join(".config/opencode/opencode.json"), "mcp", srv, &backups.join("opencode-mcp.json")),
+            "codex" => remove_managed_block_with_markers(&home.join(".codex/config.toml"), Self::MCP_MANAGED_START, Self::MCP_MANAGED_END, &backups.join("codex-mcp.json")),
+            _ => {
+                let target = home.join(format!(".cloak/agents/{tool_id}-mcp.json"));
+                if !target.exists() { return Ok(false); }
+                fs::remove_file(&target)?;
+                Ok(true)
+            }
+        }
     }
 
     pub fn fish_conf_path(home: &Path) -> PathBuf {
@@ -927,13 +1033,17 @@ fn restore_claude_code_settings(target: &Path, backup_file: &Path) -> Result<boo
     Ok(true)
 }
 
-fn merge_provider_entry(target: &Path, section_key: &str, value: Value, backup_file: &Path) -> Result<(), AgentError> {
+fn merge_named_entry(target: &Path, section_key: &str, entry_key: &str, value: Value, backup_file: &Path) -> Result<(), AgentError> {
     save_text_backup_once(target, backup_file)?;
     let mut root = read_json_object(target).unwrap_or_default();
     let mut section = root.get(section_key).and_then(Value::as_object).cloned().unwrap_or_default();
-    section.insert("cloak".into(), value);
+    section.insert(entry_key.into(), value);
     root.insert(section_key.into(), Value::Object(section));
     write_json_pretty(target, &root)
+}
+
+fn merge_provider_entry(target: &Path, section_key: &str, value: Value, backup_file: &Path) -> Result<(), AgentError> {
+    merge_named_entry(target, section_key, "cloak", value, backup_file)
 }
 
 fn restore_provider_entry(target: &Path, section_key: &str, entry_key: &str, backup_file: &Path) -> Result<bool, AgentError> {
@@ -952,24 +1062,32 @@ fn restore_provider_entry(target: &Path, section_key: &str, entry_key: &str, bac
 }
 
 fn merge_managed_block(target: &Path, block: &str, backup_file: &Path) -> Result<(), AgentError> {
+    merge_managed_block_with_markers(target, AgentAutoWirer::MANAGED_START, AgentAutoWirer::MANAGED_END, block, backup_file)
+}
+
+fn merge_managed_block_with_markers(target: &Path, start: &str, end: &str, block: &str, backup_file: &Path) -> Result<(), AgentError> {
     save_text_backup_once(target, backup_file)?;
     let existing = fs::read_to_string(target).unwrap_or_default();
-    let cleaned = strip_marked_block(&existing, AgentAutoWirer::MANAGED_START, AgentAutoWirer::MANAGED_END, "\n").trim_matches('\n').to_string();
+    let cleaned = strip_marked_block(&existing, start, end, "\n").trim_matches('\n').to_string();
     let sep = if cleaned.is_empty() { "" } else { "\n\n" };
     storage::write_owner_only_atomically(target, format!("{cleaned}{sep}{block}\n").as_bytes())?;
     Ok(())
 }
 
 fn remove_managed_block(target: &Path, backup_file: &Path) -> Result<bool, AgentError> {
+    remove_managed_block_with_markers(target, AgentAutoWirer::MANAGED_START, AgentAutoWirer::MANAGED_END, backup_file)
+}
+
+fn remove_managed_block_with_markers(target: &Path, start: &str, end: &str, backup_file: &Path) -> Result<bool, AgentError> {
     if !target.exists() {
         return Ok(false);
     }
     let existing = fs::read_to_string(target)?;
-    if !existing.contains(AgentAutoWirer::MANAGED_START) {
+    if !existing.contains(start) {
         return Ok(false);
     }
     let backup: Option<TextBackup> = fs::read(backup_file).ok().and_then(|b| serde_json::from_slice(&b).ok());
-    let cleaned = strip_marked_block(&existing, AgentAutoWirer::MANAGED_START, AgentAutoWirer::MANAGED_END, "\n").trim().to_string();
+    let cleaned = strip_marked_block(&existing, start, end, "\n").trim().to_string();
     if cleaned.is_empty() && backup.as_ref().is_some_and(|b| !b.existed) {
         let _ = fs::remove_file(target);
     } else {
@@ -1120,5 +1238,27 @@ mod tests {
         assert!(clean_fish.exists());
         assert!(AgentAutoWirer::unwire("aider", clean_home.path(), None).unwrap());
         assert!(!clean_fish.exists());
+    }
+
+    #[test]
+    fn codex_uses_responses_wire_api_and_native_context_mcp_roundtrips() {
+        let home_dir = tempfile::tempdir().unwrap();
+        let home = home_dir.path();
+        let (base_url, openai_url, api_key) = ("http://127.0.0.1:8742", "http://127.0.0.1:8742/v1", format!("cloak-{}", "c".repeat(64)));
+        let codex = mk_tool("codex", "ChatGPT", "/usr/local/bin/codex");
+        AgentAutoWirer::wire(&codex, base_url, openai_url, &api_key, home, None).unwrap();
+        let cfg = fs::read_to_string(home.join(".codex/config.toml")).unwrap();
+        assert!(cfg.contains("wire_api = \"responses\""));
+        assert!(!cfg.contains("wire_api = \"chat\""));
+
+        let mcp_url = "http://127.0.0.1:8742/mcp";
+        for id in ["antigravity", "claude-code", "opencode", "codex"] {
+            assert!(AgentAutoWirer::supports_native_context_mcp(id));
+            let out = AgentAutoWirer::wire_context_mcp(id, id, mcp_url, &api_key, home, None).unwrap();
+            assert!(!out.config_path.is_empty());
+            assert!(AgentAutoWirer::is_context_mcp_wired(id, mcp_url, home), "{id} mcp wired");
+            assert!(AgentAutoWirer::unwire_context_mcp(id, home, None).unwrap(), "{id} mcp unwire");
+            assert!(!AgentAutoWirer::is_context_mcp_wired(id, mcp_url, home), "{id} mcp unwired");
+        }
     }
 }

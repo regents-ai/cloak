@@ -106,6 +106,7 @@ const OPS = {
   inspect_base_pp_router: (p) => adapter.inspectBasePPRouterReadOnly({ ...p, brokerHttp }),
   sync_bulk_asp: (p) =>
     adapter.syncBulkAspAndVerifyOnChain({ ...p, trackedLabels: p.trackedLabels ?? [], brokerHttp }),
+  sync_merkle_trees: (p) => adapter.syncMerkleTrees({ ...p, brokerHttp }),
   verify_relayer_details: (p) => adapter.verifyRelayerDetails({ ...p, brokerHttp }),
   check_nullifiers_spent: (p) =>
     adapter.checkNullifiersSpent({ ...p, nullifiers: p.nullifiers ?? [], brokerHttp }),

@@ -1,5 +1,6 @@
 //! Personal Permission Center (`<data_dir>/permissions/{grants,audit}.json`, owner-only `0600`).
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -110,6 +111,7 @@ impl PermissionGrant {
         !self.scope.is_hard_blocked()
             && self.expires_at.is_none_or(|exp| now < exp)
             && self.remaining_uses.is_none_or(|uses| uses > 0)
+            && self.remaining_inference_budget_micro_usd().is_none_or(|rem| rem > 0)
     }
 }
 
@@ -150,6 +152,7 @@ pub struct PermissionCenter {
     audit_path: PathBuf,
     grants: Vec<PermissionGrant>,
     audit: Vec<PermissionAuditEntry>,
+    active_budget_holds: HashMap<Uuid, (Uuid, u64)>,
 }
 
 impl PermissionCenter {
@@ -158,7 +161,7 @@ impl PermissionCenter {
         let (grants_path, audit_path) = (dir.join("grants.json"), dir.join("audit.json"));
         let grants = load_json_or_default(&grants_path);
         let audit = load_json_or_default(&audit_path);
-        Self { grants_path, audit_path, grants, audit }
+        Self { grants_path, audit_path, grants, audit, active_budget_holds: HashMap::new() }
     }
 
     pub fn list_active_grants(&mut self, now: DateTime<Utc>) -> Vec<PermissionGrant> {
@@ -254,19 +257,75 @@ impl PermissionCenter {
         Ok(grant)
     }
 
+    fn active_held_micro_usd(&self, app_id: Uuid) -> u64 {
+        self.active_budget_holds
+            .values()
+            .filter(|(aid, _)| *aid == app_id)
+            .fold(0u64, |acc, (_, amt)| acc.saturating_add(*amt))
+    }
+
     pub fn active_inference_budget_remaining_micro_usd(&self, app_id: Uuid, now: DateTime<Utc>) -> Option<u64> {
+        let held = self.active_held_micro_usd(app_id);
         self.grants
             .iter()
-            .filter(|g| g.app_id == app_id && g.is_active(now))
+            .filter(|g| {
+                g.app_id == app_id
+                    && !g.scope.is_hard_blocked()
+                    && g.expires_at.is_none_or(|exp| now < exp)
+                    && g.remaining_uses.is_none_or(|uses| uses > 0)
+            })
             .filter_map(PermissionGrant::remaining_inference_budget_micro_usd)
+            .map(|rem| rem.saturating_sub(held))
             .min()
+    }
+
+    /// Atomically reserves `max_micro_usd` against any active permission-grant inference budget
+    /// for `app_id`, preventing concurrent requests from overrunning the cap.
+    /// Returns `Ok(None)` when the app has no budget-capped permission grants.
+    pub fn reserve_inference_budget(
+        &mut self,
+        app_id: Uuid,
+        max_micro_usd: u64,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Uuid>, String> {
+        let Some(remaining) = self.active_inference_budget_remaining_micro_usd(app_id, now) else {
+            return Ok(None);
+        };
+        if remaining == 0 || max_micro_usd > remaining {
+            return Err("This request exceeds the remaining temporary permission inference budget.".into());
+        }
+        let hold_id = Uuid::new_v4();
+        self.active_budget_holds.insert(hold_id, (app_id, max_micro_usd));
+        Ok(Some(hold_id))
+    }
+
+    pub fn settle_inference_budget_hold(&mut self, hold_id: Uuid, actual_micro_usd: u64, now: DateTime<Utc>) {
+        if let Some((app_id, _)) = self.active_budget_holds.remove(&hold_id) {
+            self.record_inference_spend(app_id, actual_micro_usd, now);
+        }
+    }
+
+    /// Fail-closed: charges the full reserved hold when upstream spend is ambiguous or unknown.
+    pub fn charge_ambiguous_inference_budget_hold(&mut self, hold_id: Uuid, now: DateTime<Utc>) {
+        if let Some((app_id, held_micro_usd)) = self.active_budget_holds.remove(&hold_id) {
+            self.record_inference_spend(app_id, held_micro_usd, now);
+        }
+    }
+
+    pub fn release_inference_budget_hold(&mut self, hold_id: Uuid) {
+        self.active_budget_holds.remove(&hold_id);
     }
 
     pub fn record_inference_spend(&mut self, app_id: Uuid, micro_usd: u64, now: DateTime<Utc>) {
         if micro_usd == 0 { return; }
         let mut changed = false;
         for g in &mut self.grants {
-            if g.app_id == app_id && g.is_active(now) && g.inference_budget_micro_usd.is_some() {
+            if g.app_id == app_id
+                && !g.scope.is_hard_blocked()
+                && g.expires_at.is_none_or(|exp| now < exp)
+                && g.remaining_uses.is_none_or(|uses| uses > 0)
+                && g.inference_budget_micro_usd.is_some()
+            {
                 g.inference_spent_micro_usd = g.inference_spent_micro_usd.saturating_add(micro_usd);
                 changed = true;
             }
@@ -311,5 +370,29 @@ mod tests {
         center.grant(app_id, "Claude Code", ContextPermissionScope::ReadMemory, PermissionDuration::Once, vec![], now).unwrap();
         assert!(matches!(center.check_and_consume(app_id, "Claude Code", ContextPermissionScope::ReadMemory, now), PermissionCheckOutcome::Allowed { .. }));
         assert_eq!(center.check_and_consume(app_id, "Claude Code", ContextPermissionScope::ReadMemory, now), PermissionCheckOutcome::NeedsPrompt);
+    }
+
+    #[test]
+    fn atomic_budget_holds_ambiguous_charge_and_exhausted_grant_inactive() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut center = PermissionCenter::open(dir.path());
+        let (app_id, now) = (Uuid::new_v4(), Utc::now());
+        center.grant_with_options(
+            app_id, "Codex", ContextPermissionScope::ReadProjects, PermissionDuration::OneHour,
+            vec![], None, Some(100_000), now,
+        ).unwrap();
+
+        let h1 = center.reserve_inference_budget(app_id, 60_000, now).unwrap().unwrap();
+        assert_eq!(center.active_inference_budget_remaining_micro_usd(app_id, now), Some(40_000));
+        // Concurrent second reservation exceeding remaining fails atomically
+        assert!(center.reserve_inference_budget(app_id, 50_000, now).is_err());
+        let h2 = center.reserve_inference_budget(app_id, 40_000, now).unwrap().unwrap();
+        assert_eq!(center.active_inference_budget_remaining_micro_usd(app_id, now), Some(0));
+
+        // Ambiguous charge deducts full hold h1; settle h2 deducts remaining 40k -> exhausted
+        center.charge_ambiguous_inference_budget_hold(h1, now);
+        center.settle_inference_budget_hold(h2, 40_000, now);
+        assert_eq!(center.active_inference_budget_remaining_micro_usd(app_id, now), Some(0));
+        assert!(center.list_active_grants(now).is_empty(), "exhausted budget grant must be inactive");
     }
 }

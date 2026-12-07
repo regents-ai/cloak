@@ -117,17 +117,6 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
     private static let excludedDirectories: Set<String> = [
         ".git", ".hg", ".svn", ".obsidian", ".trash", "node_modules", ".build", "build", "DerivedData", "target", "_build", "deps", ".venv", "venv", "__pycache__", ".next", ".nuxt", "dist", "Pods", ".swiftpm", ".cache", ".gradle", "vendor",
     ]
-    private static let secretExtensions: Set<String> = ["pem", "key", "p12", "pfx", "jks", "keystore", "cloakvault", "secret", "gpg", "asc", "kdbx", "age", "env"]
-    private static let secretFilenames: Set<String> = [
-        ".env", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", ".netrc", ".npmrc", ".pypirc", "credentials", "credentials.json", "secrets.json", "secrets.yaml", "secrets.yml", "master.key", "auth.json", "token.json",
-    ]
-    private static let indexableTextExtensions: Set<String> = [
-        "md", "markdown", "txt", "rst", "adoc", "org", "swift", "rs", "go", "py", "ts", "tsx", "js", "jsx", "mjs", "cjs", "ex", "exs", "erl", "hrl", "rb", "java", "kt", "kts", "scala", "c", "h", "cc", "cpp", "hpp", "m", "mm", "zig", "sol", "vy", "tla", "json", "yaml", "yml", "toml", "ini", "cfg", "sql", "graphql", "proto", "html", "css", "scss", "xml", "csv", "tsv", "sh", "zsh", "bash", "makefile",
-    ]
-    private static let stopWords: Set<String> = [
-        "the", "and", "for", "with", "that", "this", "from", "have", "what", "when", "where", "which", "who", "whom", "whose", "why", "how", "into", "onto", "about", "your", "you", "are", "was", "were", "will", "would", "could", "should", "can", "does", "did", "not", "but", "all", "any", "some", "more", "most", "out", "use",
-    ]
-
     fileprivate static let maxFileBytes = 2 * 1024 * 1024
     private static let maxFilesPerFolder = 4_000, maxChunksPerFile = 64, targetChunkChars = 1_100, overlapLines = 3
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -141,10 +130,9 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
     deinit { if let db { sqlite3_close_v2(db) } }
 
     public static func isAllowedFile(_ url: URL) -> Bool {
-        let lower = url.lastPathComponent.lowercased(), ext = url.pathExtension.lowercased()
-        if lower.hasPrefix(".") || lower == "env" || lower.contains(".env.") || secretFilenames.contains(lower) || secretExtensions.contains(ext) { return false }
-        if lower.contains("secret") && ["json", "yaml", "yml", "txt"].contains(ext) { return false }
-        return ext == "pdf" || indexableTextExtensions.contains(ext) || (ext.isEmpty && ["readme", "license", "makefile", "dockerfile", "changelog"].contains(lower))
+        struct Req: Encodable { let path: String }
+        struct Res: Decodable { let allowed: Bool }
+        return (try? CloakFFI.invoke("rag.is_allowed_file", params: Req(path: url.path)) as Res)?.allowed ?? false
     }
 
     public static func canonicalPath(_ path: String) -> String {
@@ -508,11 +496,8 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
     }
 
     private static func extractQueryTerms(from query: String) -> [String] {
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_")); var unique: [String] = []
-        for tok in query.lowercased().components(separatedBy: allowed.inverted) where tok.count >= 2 && !stopWords.contains(tok) {
-            if !unique.contains(tok) { unique.append(tok) }; if unique.count >= 12 { break }
-        }
-        return unique
+        struct Req: Encodable { let query: String }
+        return (try? CloakFFI.invoke("rag.extract_safe_query_terms", params: Req(query: query))) ?? []
     }
 
     private static func makeFocusedSnippet(from content: String, terms: [String], maxLength: Int) -> String {

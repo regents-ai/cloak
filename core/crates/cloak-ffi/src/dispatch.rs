@@ -64,9 +64,10 @@ use cloak_core::vault::{
 use cloak_core::{AgentAutoWirer, DetectedCodingTool, LocalToolDetector, TargetShell};
 use cloak_door::anthropic::AnthropicBridge;
 use cloak_door::local_server::is_loopback_url;
+use cloak_door::responses::ResponsesBridge;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{FfiError, FfiResult, b64_decode, b64_encode, parse_params, parse_timestamp};
 
@@ -223,15 +224,19 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
                 rounds: Option<u32>,
                 exported_at: Option<String>,
             }
-            let p: P = parse_params(params)?;
+            let mut p: P = parse_params(params)?;
+            let passphrase = Zeroizing::new(std::mem::take(&mut p.passphrase));
             let ts = parse_timestamp(p.exported_at.as_deref())?;
-            let bytes = WalletRecoveryVault::seal(
+            let res = WalletRecoveryVault::seal(
                 &p.entries,
-                &p.passphrase,
+                &passphrase,
                 p.rounds.unwrap_or(WalletRecoveryVault::DEFAULT_ROUNDS),
                 ts,
-            )
-            .map_err(|e| FfiError::failed("vault_error", e))?;
+            );
+            for entry in &mut p.entries {
+                entry.private_key_hex.zeroize();
+            }
+            let bytes = Zeroizing::new(res.map_err(|e| FfiError::failed("vault_error", e))?);
             Ok(json!({ "vaultBase64": b64_encode(&bytes) }))
         }
         "vault.open" => {
@@ -239,10 +244,15 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
             #[serde(rename_all = "camelCase")]
             struct P { vault_base64: String, passphrase: String }
             let p: P = parse_params(params)?;
-            let bytes = b64_decode(&p.vault_base64)?;
-            let payload = WalletRecoveryVault::open(&bytes, &p.passphrase)
+            let passphrase = Zeroizing::new(p.passphrase);
+            let bytes = Zeroizing::new(b64_decode(&p.vault_base64)?);
+            let mut payload = WalletRecoveryVault::open(&bytes, &passphrase)
                 .map_err(|e| FfiError::failed("vault_error", e))?;
-            val(payload)
+            let out = val(&payload);
+            for entry in &mut payload.entries {
+                entry.private_key_hex.zeroize();
+            }
+            out
         }
         "vault.is_valid_evm_address" => {
             #[derive(Deserialize)]
@@ -255,12 +265,14 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
             #[serde(rename_all = "camelCase")]
             struct P { private_key_hex: String }
             let p: P = parse_params(params)?;
-            let clean = p.private_key_hex.trim().trim_start_matches("0x");
-            let raw = hex::decode(clean).map_err(|e| FfiError::invalid(format!("invalid hex: {e}")))?;
-            let key: [u8; 32] = raw.try_into().map_err(|_| FfiError::invalid("key must be 32 bytes"))?;
+            let key_hex = Zeroizing::new(p.private_key_hex);
+            let clean = key_hex.trim().trim_start_matches("0x");
+            let raw = Zeroizing::new(hex::decode(clean).map_err(|e| FfiError::invalid(format!("invalid hex: {e}")))?);
+            let mut key: [u8; 32] = raw.as_slice().try_into().map_err(|_| FfiError::invalid("key must be 32 bytes"))?;
             let address = derive_evm_address_from_key(&key)
-                .ok_or_else(|| FfiError::invalid("invalid secp256k1 private key"))?;
-            Ok(json!({ "address": address }))
+                .ok_or_else(|| FfiError::invalid("invalid secp256k1 private key"));
+            key.zeroize();
+            Ok(json!({ "address": address? }))
         }
 
         // ---- Spend Guard Stateless Helpers ----
@@ -817,6 +829,48 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
                 .map_err(|e| FfiError::failed("agent_error", e))?;
             Ok(json!({ "changed": changed }))
         }
+        "agents.supports_native_context_mcp" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P { tool_id: String }
+            let p: P = parse_params(params)?;
+            Ok(json!({ "supported": AgentAutoWirer::supports_native_context_mcp(&p.tool_id) }))
+        }
+        "agents.is_context_mcp_wired" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P { tool_id: String, context_mcp_url: String, home: PathBuf }
+            let p: P = parse_params(params)?;
+            Ok(json!({ "wired": AgentAutoWirer::is_context_mcp_wired(&p.tool_id, &p.context_mcp_url, &p.home) }))
+        }
+        "agents.wire_context_mcp" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P {
+                tool_id: String,
+                tool_name: String,
+                context_mcp_url: String,
+                api_key: String,
+                home: PathBuf,
+                backup_dir: Option<PathBuf>,
+            }
+            let p: P = parse_params(params)?;
+            let api_key = Zeroizing::new(p.api_key);
+            let out = AgentAutoWirer::wire_context_mcp(
+                &p.tool_id, &p.tool_name, &p.context_mcp_url, &api_key, &p.home, p.backup_dir.as_deref(),
+            )
+            .map_err(|e| FfiError::failed("agent_error", e))?;
+            val(out)
+        }
+        "agents.unwire_context_mcp" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P { tool_id: String, home: PathBuf, backup_dir: Option<PathBuf> }
+            let p: P = parse_params(params)?;
+            let changed = AgentAutoWirer::unwire_context_mcp(&p.tool_id, &p.home, p.backup_dir.as_deref())
+                .map_err(|e| FfiError::failed("agent_error", e))?;
+            Ok(json!({ "changed": changed }))
+        }
 
         // ---- MCP Firewall Stateless Helpers ----
         "mcp_firewall.tokenize_tool_name" => {
@@ -883,6 +937,33 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
             let (content_type, body) =
                 AnthropicBridge::translate_response(&bytes, &p.requested_model, p.streaming)
                     .map_err(|e| FfiError::new("anthropic_error", e.message))?;
+            Ok(json!({ "contentType": content_type, "bodyBase64": b64_encode(&body) }))
+        }
+
+        // ---- OpenAI Responses API Bridge ----
+        "responses.translate_request" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P { body_base64: String }
+            let p: P = parse_params(params)?;
+            let bytes = b64_decode(&p.body_base64)?;
+            let out = ResponsesBridge::translate_request(&bytes)
+                .map_err(|e| FfiError::new("responses_error", e.message))?;
+            Ok(json!({
+                "openaiBase64": b64_encode(&out.openai_bytes),
+                "requestedModel": out.requested_model,
+                "streaming": out.streaming,
+            }))
+        }
+        "responses.translate_response" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct P { completion_base64: String, requested_model: String, streaming: bool }
+            let p: P = parse_params(params)?;
+            let bytes = b64_decode(&p.completion_base64)?;
+            let (content_type, body) =
+                ResponsesBridge::translate_response(&bytes, &p.requested_model, p.streaming)
+                    .map_err(|e| FfiError::new("responses_error", e.message))?;
             Ok(json!({ "contentType": content_type, "bodyBase64": b64_encode(&body) }))
         }
 
@@ -1009,8 +1090,11 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
             #[derive(Deserialize)]
             struct P { bundle: IntelligenceBundle, password: String }
             let p: P = parse_params(params)?;
-            let bytes = seal_intelligence_archive(&p.bundle, None, &p.password)
-                .map_err(|e| FfiError::new("archive_error", e))?;
+            let password = Zeroizing::new(p.password);
+            let bytes = Zeroizing::new(
+                seal_intelligence_archive(&p.bundle, None, &password)
+                    .map_err(|e| FfiError::new("archive_error", e))?,
+            );
             Ok(json!({ "archiveBase64": b64_encode(&bytes) }))
         }
         "library_archive.open_archive_bytes" => {
@@ -1018,7 +1102,9 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
             #[serde(rename_all = "camelCase")]
             struct P { archive_base64: String, password: String }
             let p: P = parse_params(params)?;
-            let opened = open_archive_bytes(&b64_decode(&p.archive_base64)?, &p.password)
+            let password = Zeroizing::new(p.password);
+            let bytes = Zeroizing::new(b64_decode(&p.archive_base64)?);
+            let opened = open_archive_bytes(&bytes, &password)
                 .map_err(|e| FfiError::new("archive_error", e))?;
             Ok(json!({
                 "version": opened.version,

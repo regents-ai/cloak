@@ -600,11 +600,10 @@ impl PrivacyShield {
     }
 
     pub fn scan_request_json_for_secrets(body: &[u8]) -> Vec<SecretFinding> {
-        let Ok(root) = serde_json::from_slice::<Value>(body) else {
-            return Self::detect_secrets(&String::from_utf8_lossy(body));
-        };
         let (mut seen, mut all) = (HashSet::new(), Vec::new());
-        collect_secrets_in_value(&root, &mut seen, &mut all);
+        if scan_json_stream_for_secrets(body, &mut seen, &mut all).is_err() {
+            return Self::detect_secrets(&String::from_utf8_lossy(body));
+        }
         all
     }
 
@@ -662,12 +661,21 @@ impl PrivacyShield {
             })
         };
 
+        if policy.block_secrets {
+            let (mut seen, mut findings) = (HashSet::new(), Vec::new());
+            if scan_json_stream_for_secrets(body, &mut seen, &mut findings).is_err() {
+                for f in Self::detect_secrets(&String::from_utf8_lossy(body)) {
+                    if seen.insert(f.kind.clone()) {
+                        findings.push(f);
+                    }
+                }
+            }
+            block_if_secrets(findings)?;
+        }
+
         let mut root = match serde_json::from_slice::<Value>(body) {
             Ok(Value::Object(obj)) => obj,
             _ => {
-                if policy.block_secrets {
-                    block_if_secrets(Self::detect_secrets(&String::from_utf8_lossy(body)))?;
-                }
                 return Err(PrivacyShieldError::InvalidJson(
                     "Blocked before sending: outbound request JSON could not be parsed safely by Privacy Shield.".into(),
                 ));
@@ -676,7 +684,8 @@ impl PrivacyShield {
 
         if policy.block_secrets {
             let (mut seen, mut findings) = (HashSet::new(), Vec::new());
-            for val in root.values() {
+            for (k, val) in &root {
+                collect_secrets_in_str(k, &mut seen, &mut findings);
                 collect_secrets_in_value(val, &mut seen, &mut findings);
             }
             block_if_secrets(findings)?;
@@ -710,8 +719,11 @@ impl PrivacyShield {
                 total_masked += mask_text_or_parts(val, false, &mut working_map, &policy.private_terms, &mut neural_ctx)?;
             }
         }
-        if let Some(Value::Object(metadata)) = root.get_mut("metadata") {
-            total_masked += mask_string_values_recursively(metadata, &mut working_map, &policy.private_terms);
+        if let Some(input_val) = root.get_mut("input") {
+            total_masked += mask_responses_input(input_val, &mut working_map, &policy.private_terms, &mut neural_ctx)?;
+        }
+        if let Some(metadata) = root.get_mut("metadata") {
+            total_masked += mask_value_strings_recursively(metadata, &mut working_map, &policy.private_terms);
         }
 
         let degraded_privacy_reason = neural_ctx.degraded_reason;
@@ -969,6 +981,58 @@ fn collect_secrets_in_value(value: &Value, seen: &mut HashSet<String>, findings:
     }
 }
 
+fn scan_json_stream_for_secrets(
+    body: &[u8],
+    seen: &mut HashSet<String>,
+    findings: &mut Vec<SecretFinding>,
+) -> Result<(), serde_json::Error> {
+    use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
+
+    struct Scanner<'a> {
+        seen: &'a mut HashSet<String>,
+        findings: &'a mut Vec<SecretFinding>,
+    }
+
+    impl<'de> DeserializeSeed<'de> for Scanner<'_> {
+        type Value = ();
+        fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+            deserializer.deserialize_any(self)
+        }
+    }
+
+    impl<'de> Visitor<'de> for Scanner<'_> {
+        type Value = ();
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("any JSON value")
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<(), E> { Ok(()) }
+        fn visit_i64<E>(self, _: i64) -> Result<(), E> { Ok(()) }
+        fn visit_u64<E>(self, _: u64) -> Result<(), E> { Ok(()) }
+        fn visit_f64<E>(self, _: f64) -> Result<(), E> { Ok(()) }
+        fn visit_unit<E>(self) -> Result<(), E> { Ok(()) }
+        fn visit_str<E>(self, v: &str) -> Result<(), E> {
+            if !is_binary_media_base64_data_uri(v) {
+                collect_secrets_in_str(v, self.seen, self.findings);
+            }
+            Ok(())
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+            while seq.next_element_seed(Scanner { seen: self.seen, findings: self.findings })?.is_some() {}
+            Ok(())
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            while map.next_key_seed(Scanner { seen: self.seen, findings: self.findings })?.is_some() {
+                map.next_value_seed(Scanner { seen: self.seen, findings: self.findings })?;
+            }
+            Ok(())
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_slice(body);
+    Scanner { seen, findings }.deserialize(&mut de)?;
+    de.end()
+}
+
 fn scrub_secrets_in_value(value: &mut Value, count: &mut usize) {
     match value {
         Value::String(s) if !is_binary_media_base64_data_uri(s) => {
@@ -979,7 +1043,24 @@ fn scrub_secrets_in_value(value: &mut Value, count: &mut usize) {
             }
         }
         Value::Array(arr) => arr.iter_mut().for_each(|v| scrub_secrets_in_value(v, count)),
-        Value::Object(map) => map.values_mut().for_each(|v| scrub_secrets_in_value(v, count)),
+        Value::Object(map) => {
+            let mut rebuilt = serde_json::Map::with_capacity(map.len());
+            let mut key_changed = false;
+            let entries = std::mem::take(map);
+            for (k, mut v) in entries {
+                scrub_secrets_in_value(&mut v, count);
+                let (clean_k, n) = PrivacyShield::scrub_secrets(&k);
+                if n > 0 {
+                    *count += n;
+                    key_changed = true;
+                    rebuilt.insert(clean_k, v);
+                } else {
+                    rebuilt.insert(k, v);
+                }
+            }
+            let _ = key_changed;
+            *map = rebuilt;
+        }
         _ => {}
     }
 }
@@ -1084,7 +1165,9 @@ fn mask_text_or_parts(
         Value::String(text) => count += neural.mask_in_place(map, text, terms)?,
         Value::Array(parts) => {
             for obj in parts.iter_mut().filter_map(Value::as_object_mut) {
-                if require_text_type && obj.get("type").and_then(Value::as_str) != Some("text") {
+                if require_text_type
+                    && !matches!(obj.get("type").and_then(Value::as_str), Some("text" | "input_text" | "output_text"))
+                {
                     continue;
                 }
                 if let Some(Value::String(text)) = obj.get_mut("text") {
@@ -1195,18 +1278,62 @@ fn mask_schema_doc_fields(schema: &mut serde_json::Map<String, Value>, map: &mut
     count
 }
 
-fn mask_string_values_recursively(
-    dict: &mut serde_json::Map<String, Value>,
+fn mask_responses_input(
+    val: &mut Value,
+    map: &mut RedactionMap,
+    terms: &[String],
+    neural: &mut NeuralMaskContext<'_>,
+) -> Result<usize, PrivacyShieldError> {
+    let mut count = 0usize;
+    match val {
+        Value::String(text) => count += neural.mask_in_place(map, text, terms)?,
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                match item {
+                    Value::String(text) => count += neural.mask_in_place(map, text, terms)?,
+                    Value::Object(obj) => {
+                        let item_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
+                        if item_type == "function_call" {
+                            if let Some(Value::String(args)) = obj.get_mut("arguments") {
+                                count += mask_str_in_place(args, map, terms);
+                            }
+                        } else if item_type == "function_call_output" {
+                            if let Some(out) = obj.get_mut("output") {
+                                count += mask_text_or_parts(out, false, map, terms, neural)?;
+                            }
+                        } else {
+                            if obj.contains_key("content") || obj.contains_key("role") {
+                                count += mask_message(obj, map, terms, neural)?;
+                            }
+                            if let Some(Value::String(text)) = obj.get_mut("text") {
+                                count += neural.mask_in_place(map, text, terms)?;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(count)
+}
+
+fn mask_value_strings_recursively(
+    val: &mut Value,
     map: &mut RedactionMap,
     terms: &[String],
 ) -> usize {
-    dict.values_mut().fold(0usize, |acc, val| {
-        acc + match val {
-            Value::String(t) => mask_str_in_place(t, map, terms),
-            Value::Object(nested) => mask_string_values_recursively(nested, map, terms),
-            _ => 0,
-        }
-    })
+    match val {
+        Value::String(t) => mask_str_in_place(t, map, terms),
+        Value::Array(arr) => arr.iter_mut().fold(0usize, |acc, item| {
+            acc + mask_value_strings_recursively(item, map, terms)
+        }),
+        Value::Object(nested) => nested.values_mut().fold(0usize, |acc, item| {
+            acc + mask_value_strings_recursively(item, map, terms)
+        }),
+        _ => 0,
+    }
 }
 
 // --- Entity Regexes, Scanning & Predicates ---
@@ -1584,5 +1711,45 @@ mod tests {
         assert!(degraded.degraded_privacy_reason.is_some());
         let degraded_wire = String::from_utf8(degraded.data).unwrap();
         assert!(!degraded_wire.contains("elena@acme.example") && degraded_wire.contains("[EMAIL_1]") && degraded_wire.contains("Elena Rostova"));
+    }
+
+    #[test]
+    fn detects_duplicate_json_keys_map_keys_metadata_arrays_and_responses_input() {
+        let aws = "AKIAIOSFODNN7EXAMPLE";
+        // Duplicate key where second value overwrites first during serde_json::Value deserialization
+        let dup_json = format!(r#"{{"model":"gpt-4o","secret":"{aws}","secret":"safe","messages":[]}}"#);
+        let hits = PrivacyShield::scan_request_json_for_secrets(dup_json.as_bytes());
+        assert_eq!(hits.len(), 1);
+        assert!(matches!(
+            PrivacyShield::protect_request_json(dup_json.as_bytes(), &mut RedactionMap::new(), &PrivacyShieldPolicy::default()),
+            Err(PrivacyShieldError::SecretBlocked { .. })
+        ));
+
+        // Secret inside top-level map key is blocked and scrubbed
+        let key_json = format!(r#"{{"{aws}":"harmless","messages":[]}}"#);
+        assert!(matches!(
+            PrivacyShield::protect_request_json(key_json.as_bytes(), &mut RedactionMap::new(), &PrivacyShieldPolicy::default()),
+            Err(PrivacyShieldError::SecretBlocked { .. })
+        ));
+        let (scrubbed, n) = PrivacyShield::scrub_secrets_in_request_json(key_json.as_bytes()).unwrap();
+        assert!(n >= 1 && !String::from_utf8_lossy(&scrubbed).contains(aws));
+
+        // Metadata arrays and Responses API input/instructions are masked
+        let resp_req = serde_json::to_vec(&serde_json::json!({
+            "model": "gpt-4o",
+            "instructions": "You assist alice@example.com.",
+            "input": [
+                {"role": "user", "content": [{"type": "input_text", "text": "Review /Users/mira/secret.txt"}]},
+                {"type": "function_call_output", "call_id": "fc_1", "output": "Contact bob@corp.example"}
+            ],
+            "metadata": {"tags": ["owner:alice@example.com", ["nested:bob@corp.example"]]}
+        })).unwrap();
+        let mut map = RedactionMap::new();
+        let prot = PrivacyShield::protect_request_json(&resp_req, &mut map, &PrivacyShieldPolicy::default()).unwrap();
+        let wire = String::from_utf8(prot.data).unwrap();
+        assert!(prot.masked_count >= 5);
+        for leaked in ["alice@example.com", "bob@corp.example", "/Users/mira/secret.txt"] {
+            assert!(!wire.contains(leaked), "leaked {leaked} in {wire}");
+        }
     }
 }

@@ -167,8 +167,14 @@ public enum Darkbloom {
         let folder = URL.temporaryDirectory.appending(path: "darkbloom-\(UUID().uuidString)"); defer { try? FileManager.default.removeItem(at: folder) }
         let script = folder.appending(path: "install.sh")
         do {
+            guard installer.scheme == "https", installer.user == nil, installer.password == nil else {
+                throw URLError(.unsupportedURL)
+            }
             var req = URLRequest(url: installer); req.setValue("curl/8.7.1", forHTTPHeaderField: "User-Agent")
-            let session = URLSession(configuration: .ephemeral); defer { session.finishTasksAndInvalidate() }
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.urlCache = nil; cfg.httpCookieStorage = nil; cfg.httpShouldSetCookies = false
+            let session = URLSession(configuration: cfg, delegate: NoRedirectDelegate(), delegateQueue: nil)
+            defer { session.finishTasksAndInvalidate() }
             let (data, resp) = try await session.data(for: req)
             guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false); try data.write(to: script)
@@ -206,11 +212,18 @@ public enum Darkbloom {
     }
 
     @concurrent public static func fetchPricing() async -> DarkbloomPricing? {
+        guard DarkbloomPricing.endpoint.scheme == "https",
+              DarkbloomPricing.endpoint.user == nil,
+              DarkbloomPricing.endpoint.password == nil else { return nil }
         var req = URLRequest(url: DarkbloomPricing.endpoint); req.timeoutInterval = 10; req.setValue("application/json", forHTTPHeaderField: "Accept")
         let cfg = URLSessionConfiguration.ephemeral; cfg.urlCache = nil; cfg.httpCookieStorage = nil; cfg.httpShouldSetCookies = false
-        let session = URLSession(configuration: cfg); defer { session.finishTasksAndInvalidate() }
+        let session = URLSession(configuration: cfg, delegate: NoRedirectDelegate(), delegateQueue: nil); defer { session.finishTasksAndInvalidate() }
         guard let (data, resp) = try? await session.data(for: req), (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
         return try? JSONDecoder.darkbloom.decode(DarkbloomPricing.self, from: data)
+    }
+
+    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+        func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse, newRequest: URLRequest) async -> URLRequest? { nil }
     }
 }
 

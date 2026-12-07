@@ -96,6 +96,8 @@ pub struct AcquireHeavyPlan {
     pub evict_previous: Option<HeavyModelKind>,
     pub evict_previous_model_id: Option<String>,
     pub evict_auxiliaries: Vec<AuxiliaryRuntimeKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_by_in_flight: Option<HeavyModelKind>,
 }
 
 /// Point-in-time telemetry snapshot of managed runtime residency.
@@ -167,12 +169,17 @@ impl MemoryGovernor {
 
         let mut evict_previous = None;
         let mut evict_previous_model_id = None;
+        let mut blocked_by_in_flight = None;
 
         match g.heavy.as_mut() {
             Some(slot) if slot.kind == kind && slot.model_id == model_id => {
                 slot.in_flight = slot.in_flight.saturating_add(1);
                 slot.last_used = now;
                 slot.estimated_bytes = estimated_bytes;
+            }
+            Some(prev) if prev.in_flight > 0 => {
+                // Never evict an actively running heavy model out from under an in-flight request.
+                blocked_by_in_flight = Some(prev.kind);
             }
             Some(prev) => {
                 evict_previous = Some(prev.kind);
@@ -213,6 +220,7 @@ impl MemoryGovernor {
             evict_previous,
             evict_previous_model_id,
             evict_auxiliaries,
+            blocked_by_in_flight,
         }
     }
 
@@ -315,9 +323,7 @@ impl MemoryGovernor {
         if let Some(slot) = g.heavy.as_ref() {
             let should_evict = match level {
                 MemoryPressureLevel::Critical => true,
-                MemoryPressureLevel::Warning => {
-                    slot.in_flight == 0 || slot.estimated_bytes >= (4_u64 << 30)
-                }
+                MemoryPressureLevel::Warning => slot.in_flight == 0,
                 MemoryPressureLevel::Normal => false,
             };
             if should_evict {
@@ -525,8 +531,18 @@ mod tests {
         let (h_due, _) = gov.sweep_idle(t0 + Duration::from_secs(120));
         assert_eq!(h_due, Some(HeavyModelKind::Rewriter));
 
-        // Memory pressure warning immediately evicts >=4 GiB heavy models.
+        // In-flight heavy models must NOT be evicted by acquire_heavy or Warning pressure.
         gov.acquire_heavy(HeavyModelKind::LocalChat, "inkling-mini", 9_090_000_000, t0);
+        let blocked = gov.acquire_heavy(HeavyModelKind::Rewriter, "small-lead", 5_690_000_000, t0);
+        assert_eq!(blocked.evict_previous, None);
+        assert_eq!(blocked.blocked_by_in_flight, Some(HeavyModelKind::LocalChat));
+        assert_eq!(gov.snapshot().active_heavy, Some(HeavyModelKind::LocalChat));
+
+        let (h_warn_busy, _) = gov.handle_memory_pressure(MemoryPressureLevel::Warning);
+        assert_eq!(h_warn_busy, None);
+
+        // Once idle (in_flight == 0), Warning pressure evicts immediately.
+        gov.release_heavy(HeavyModelKind::LocalChat, t0);
         let (h_warn, _) = gov.handle_memory_pressure(MemoryPressureLevel::Warning);
         assert_eq!(h_warn, Some(HeavyModelKind::LocalChat));
         assert_eq!(gov.snapshot().pressure_evictions, 1);

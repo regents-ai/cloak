@@ -1,3 +1,4 @@
+import CloakFFI
 import Foundation
 
 public struct SurplusX402Terms: Sendable, Equatable {
@@ -171,10 +172,8 @@ public enum SurplusWallet {
     }
 
     public static func parsePaymentResponse(headers: [String: String]) -> SurplusPaymentResponse? {
-        guard let raw = headers["payment-response"] ?? headers["x-payment-response"], let data = decodeBase64Flexible(raw),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        return SurplusPaymentResponse(success: (json["success"] as? Bool) ?? true, transaction: (json["transaction"] as? String) ?? (json["txHash"] as? String) ?? (json["tx_hash"] as? String),
-                                      network: json["network"] as? String, payer: json["payer"] as? String, amount: (json["amount"] as? String) ?? (json["amount"] as? NSNumber)?.stringValue)
+        struct Req: Encodable { let headers: [String: String] }
+        return (try? CloakFFI.invoke("surplus.parse_payment_response", params: Req(headers: headers)) as SurplusPaymentResponse?) ?? nil
     }
 
     static func decodeBase64Flexible(_ value: String) -> Data? {

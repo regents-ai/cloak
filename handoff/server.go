@@ -21,6 +21,7 @@ type server struct {
 	companion   callBroker[companionRequest, companionResponse]
 	walletCache []byte
 	clock       func() time.Time
+	tlsSPKIPin  string
 }
 
 func auth(r *http.Request, hash string) bool {
@@ -44,6 +45,15 @@ func (s *server) requirePairedLocked(w http.ResponseWriter, r *http.Request) (st
 	s.mu.Unlock()
 	http.Error(w, "device not paired", 401)
 	return "", false
+}
+
+// requirePaired validates the paired bearer token without holding s.mu across body reads.
+func (s *server) requirePaired(w http.ResponseWriter, r *http.Request) bool {
+	if _, ok := s.requirePairedLocked(w, r); !ok {
+		return false
+	}
+	s.mu.Unlock()
+	return true
 }
 
 func decode(w http.ResponseWriter, r *http.Request, to any) bool {
@@ -93,7 +103,11 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Read bounded body before locking so a slow sender cannot block desktop actions.
 	var body any
-	var pair struct{ Name, Token string }
+	var pair struct {
+		Name      string
+		Token     string
+		PublicKey string `json:"publicKey,omitempty"`
+	}
 	var t transfer
 	if r.Method == "POST" && r.URL.Path == "/v1/pair" {
 		body = &pair
@@ -108,7 +122,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	db := s.store.data
 	if r.Method == "POST" && r.URL.Path == "/v1/pair" {
-		if !validName(pair.Name) || !validToken(pair.Token) {
+		if !validName(pair.Name) || !validToken(pair.Token) || (pair.PublicKey != "" && !validDevicePublicKey(pair.PublicKey)) {
 			http.Error(w, "invalid device", 400)
 			return
 		}
@@ -120,7 +134,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invitation unavailable", 401)
 			return
 		}
-		s.pending = &pending{device{pair.Name, digest(pair.Token)}, s.inviteHash, s.until}
+		s.pending = &pending{device{Name: pair.Name, Hash: digest(pair.Token), PublicKey: strings.TrimSpace(pair.PublicKey)}, s.inviteHash, s.until}
 		s.inviteHash = ""
 		reply(w, 202, map[string]string{"name": s.desktop, "platform": desktopPlatform()})
 		return
@@ -203,6 +217,7 @@ type command struct {
 	LAN               string               `json:"lan,omitempty"`
 	Bonjour           string               `json:"bonjour,omitempty"`
 	Fingerprint       string               `json:"fingerprint,omitempty"`
+	SPKIPin           string               `json:"spkiPin,omitempty"`
 	Key               string               `json:"key,omitempty"`
 	ID                string               `json:"id,omitempty"`
 	Transfer          *transfer            `json:"transfer,omitempty"`
@@ -233,6 +248,10 @@ func (s *server) control(c command) (any, error) {
 	db := s.store.data
 	switch c.Command {
 	case "invite":
+		spkiPin := strings.TrimSpace(c.SPKIPin)
+		if spkiPin == "" {
+			spkiPin = s.tlsSPKIPin
+		}
 		switch {
 		case c.Server != "" && !validTailscaleOrigin(c.Server):
 			return nil, errors.New("enter the desktop’s HTTPS Tailscale address")
@@ -240,6 +259,8 @@ func (s *server) control(c command) (any, error) {
 			return nil, errors.New("enter a local LAN address")
 		case c.Fingerprint != "" && !validFingerprint(c.Fingerprint):
 			return nil, errors.New("invalid device fingerprint")
+		case spkiPin != "" && !validSPKIPin(spkiPin):
+			return nil, errors.New("invalid TLS SPKI pin")
 		case c.Bonjour != "" && !validName(c.Bonjour):
 			return nil, errors.New("invalid Bonjour service name")
 		}
@@ -250,14 +271,14 @@ func (s *server) control(c command) (any, error) {
 		res := map[string]string{"invite": inv, "expiresAt": s.until.UTC().Format(time.RFC3339)}
 		for k, v := range map[string]string{
 			"lan": strings.TrimRight(c.LAN, "/"), "server": strings.TrimRight(c.Server, "/"),
-			"bonjour": c.Bonjour, "fingerprint": c.Fingerprint,
+			"bonjour": c.Bonjour, "fingerprint": c.Fingerprint, "spkiPin": spkiPin,
 		} {
 			if v != "" {
 				res[k] = v
 			}
 		}
 		if c.Server != "" || c.LAN != "" {
-			pairingURL := buildPairingURL(inv, c.LAN, c.Server, c.Bonjour, s.desktop, c.Fingerprint)
+			pairingURL := buildPairingURL(inv, c.LAN, c.Server, c.Bonjour, s.desktop, c.Fingerprint, spkiPin)
 			code, err := qr.Encode(pairingURL, qr.M)
 			if err != nil {
 				return nil, err

@@ -88,7 +88,11 @@ func (t transfer) valid() bool {
 	return err == nil && len(b) <= maxBody
 }
 
-type device struct{ Name, Hash string }
+type device struct {
+	Name      string
+	Hash      string
+	PublicKey string `json:"publicKey,omitempty"`
+}
 
 type disk struct {
 	Device            *device

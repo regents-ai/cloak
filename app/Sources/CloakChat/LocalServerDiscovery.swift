@@ -95,19 +95,26 @@ public enum LocalModelRanking {
 }
 
 public enum LocalServerDiscovery {
+    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? { nil }
+    }
+
     public enum DiscoveryError: LocalizedError, Sendable {
-        case nonLoopbackRejected, unreachable(String), invalidResponse(Int)
+        case nonLoopbackRejected, unreachable(String), invalidResponse(Int), clientError(Int, String)
         public var errorDescription: String? {
             switch self {
             case .nonLoopbackRejected: "Refused non-loopback local server address. External local servers must listen on 127.0.0.1 only."
             case .unreachable(let detail): "Local server unreachable: \(detail)"
             case .invalidResponse(let status): "Local server returned HTTP \(status)."
+            case .clientError(let status, let detail): detail.isEmpty ? "Local server returned HTTP \(status)." : detail
             }
         }
     }
 
     public static func isLoopback(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "http", let host = url.host()?.lowercased() else { return false }
+        guard url.scheme?.lowercased() == "http",
+              url.user == nil, url.password == nil,
+              let host = url.host()?.lowercased() else { return false }
         return ["127.0.0.1", "localhost", "::1", "[::1]"].contains(host)
     }
 
@@ -148,8 +155,22 @@ public enum LocalServerDiscovery {
         let data: Data, response: URLResponse
         do { (data, response) = try await session.data(for: request) } catch { throw DiscoveryError.unreachable(error.localizedDescription) }
         guard let http = response as? HTTPURLResponse else { throw DiscoveryError.invalidResponse(0) }
+        if (400...499).contains(http.statusCode) {
+            let detail = Self.extractErrorDetail(from: data) ?? "Local server returned HTTP \(http.statusCode)."
+            throw DiscoveryError.clientError(http.statusCode, detail)
+        }
         guard (200...299).contains(http.statusCode) else { throw DiscoveryError.invalidResponse(http.statusCode) }
         return data
+    }
+
+    private static func extractErrorDetail(from data: Data) -> String? {
+        if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let err = root["error"] as? [String: Any], let msg = err["message"] as? String, !msg.isEmpty { return msg }
+            if let msg = root["error"] as? String, !msg.isEmpty { return msg }
+            if let msg = root["message"] as? String, !msg.isEmpty { return msg }
+        }
+        let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : String(text.prefix(400))
     }
 
     public static func parseModels(data: Data, kind: DiscoveredLocalModel.ServerKind, baseURL: URL) -> [DiscoveredLocalModel] {
@@ -186,8 +207,8 @@ public enum LocalServerDiscovery {
 
     private static func loopbackSession(timeout: TimeInterval) -> URLSession {
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.connectionProxyDictionary = [:]; cfg.httpCookieStorage = nil; cfg.urlCache = nil
+        cfg.connectionProxyDictionary = [:]; cfg.httpCookieStorage = nil; cfg.httpShouldSetCookies = false; cfg.urlCache = nil
         cfg.timeoutIntervalForRequest = timeout; cfg.timeoutIntervalForResource = timeout
-        return URLSession(configuration: cfg)
+        return URLSession(configuration: cfg, delegate: NoRedirectDelegate(), delegateQueue: nil)
     }
 }

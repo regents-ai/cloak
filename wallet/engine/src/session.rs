@@ -507,12 +507,15 @@ impl Wallet {
         };
         let mut pp_secret = [0u8; 32];
         pp_secret.copy_from_slice(&keys.viewing.as_bytes()[..32]);
-        let pp_live = crate::privacy_pools_live::PrivacyPoolsLiveSession::open_if_supported(
+        let mut pp_live = crate::privacy_pools_live::PrivacyPoolsLiveSession::open_if_supported(
             network.chain_id(),
             rpc_urls[0].to_string(),
             &state_directory,
             &pp_secret,
         )?;
+        if let Some(pp) = pp_live.as_mut() {
+            pp.spawn_idle_reaper();
+        }
         let wallet = Self {
             network,
             rpc,

@@ -80,6 +80,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let chosen = manifest.answerModels.first { $0.name == settings.answerModel && $0.name != manifest.model }
                 return manifest.cloakMemory + (chosen?.memory ?? 0)
             },
+            fetchPricing: {
+                guard await MainActor.run(body: { AppSettings.standard.securityProfile.allowsNetworkServing }) else { return nil }
+                return await Darkbloom.fetchPricing()
+            },
             openURL: { NSWorkspace.shared.open($0) },
             qosPolicy: { AppSettings.servingQoSPolicy(in: .standard) },
             hostCondition: { AppDelegate.liveServingHostCondition() }

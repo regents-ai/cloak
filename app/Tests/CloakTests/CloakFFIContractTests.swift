@@ -46,10 +46,20 @@ struct CloakFFIContractTests {
         struct GovCfg: Encodable { let heavyIdleTimeoutSecs: UInt64 }
         let gov = try CloakFFIHandle(kind: "memory_governor", config: GovCfg(heavyIdleTimeoutSecs: 120))
         struct AcquireReq: Encodable { let kind: String; let modelId: String; let estimatedBytes: UInt64 }
-        struct AcquirePlan: Decodable { let evictPrevious: String? }
+        struct ReleaseReq: Encodable { let kind: String }
+        struct AcquirePlan: Decodable { let evictPrevious: String?; let blockedByInFlight: String? }
+        struct ReleaseAck: Decodable { let released: Bool }
         let first: AcquirePlan = try gov.call("acquire_heavy", params: AcquireReq(kind: "rewriter", modelId: "small-lead", estimatedBytes: 5_690_000_000))
         #expect(first.evictPrevious == nil)
+        #expect(first.blockedByInFlight == nil)
+        // Must NOT evict an in-flight heavy model.
+        let blocked: AcquirePlan = try gov.call("acquire_heavy", params: AcquireReq(kind: "localChat", modelId: "qwen3-8b", estimatedBytes: 5_000_000_000))
+        #expect(blocked.evictPrevious == nil)
+        #expect(blocked.blockedByInFlight == "rewriter")
+        // Once released, acquiring localChat evicts the idle rewriter.
+        let _: ReleaseAck = try gov.call("release_heavy", params: ReleaseReq(kind: "rewriter"))
         let second: AcquirePlan = try gov.call("acquire_heavy", params: AcquireReq(kind: "localChat", modelId: "qwen3-8b", estimatedBytes: 5_000_000_000))
         #expect(second.evictPrevious == "rewriter")
+        #expect(second.blockedByInFlight == nil)
     }
 }

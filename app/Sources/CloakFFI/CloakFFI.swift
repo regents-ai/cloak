@@ -30,37 +30,80 @@ private struct ResponseEnvelope<R: Decodable>: Decodable {
 
 private struct AnyCodableNull: Decodable {}
 
+public struct CloakFFIRawValue: Encodable, Sendable {
+    public let json: String
+    public init(_ json: String) { self.json = json }
+    public func encode(to encoder: Encoder) throws {
+        let obj = try JSONSerialization.jsonObject(with: Data(json.utf8), options: [.fragmentsAllowed])
+        var container = encoder.singleValueContainer()
+        try container.encode(AnyEncodableJSON(obj))
+    }
+}
+
+private struct AnyEncodableJSON: Encodable {
+    let value: Any
+    init(_ value: Any) { self.value = value }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch value {
+        case is NSNull: try c.encodeNil()
+        case let b as Bool: try c.encode(b)
+        case let n as NSNumber:
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { try c.encode(n.boolValue) }
+            else if n.doubleValue.rounded(.towardZero) == n.doubleValue, let i = Int64(exactly: n) { try c.encode(i) }
+            else { try c.encode(n.doubleValue) }
+        case let s as String: try c.encode(s)
+        case let arr as [Any]: try c.encode(arr.map(AnyEncodableJSON.init))
+        case let dict as [String: Any]: try c.encode(dict.mapValues(AnyEncodableJSON.init))
+        default: try c.encodeNil()
+        }
+    }
+}
+
 public enum CloakFFI {
-    private static func makeEncoder() -> JSONEncoder {
-        let e = JSONEncoder()
-        e.dateEncodingStrategy = .iso8601
-        return e
+    private final class CodecBox: @unchecked Sendable {
+        let encoder: JSONEncoder
+        let decoder: JSONDecoder
+        init() {
+            let e = JSONEncoder()
+            e.dateEncodingStrategy = .iso8601
+            self.encoder = e
+
+            let fFrac = ISO8601DateFormatter()
+            fFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let fBasic = ISO8601DateFormatter()
+            fBasic.formatOptions = [.withInternetDateTime]
+            let d = JSONDecoder()
+            d.dateDecodingStrategy = .custom { decoder in
+                let s = try decoder.singleValueContainer().decode(String.self)
+                if let dt = fFrac.date(from: s) ?? fBasic.date(from: s) { return dt }
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid ISO8601 date: \(s)"))
+            }
+            self.decoder = d
+        }
     }
 
-    private static func makeDecoder() -> JSONDecoder {
-        let d = JSONDecoder()
-        d.dateDecodingStrategy = .custom { decoder in
-            let s = try decoder.singleValueContainer().decode(String.self)
-            let f1 = ISO8601DateFormatter()
-            f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let dt = f1.date(from: s) { return dt }
-            let f2 = ISO8601DateFormatter()
-            f2.formatOptions = [.withInternetDateTime]
-            if let dt = f2.date(from: s) { return dt }
-            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid ISO8601 date: \(s)"))
-        }
-        return d
-    }
+    private static let codec = Mutex(CodecBox())
 
     public static var abiVersion: String {
         takeString(cloak_ffi_version()) ?? "unknown"
     }
 
     public static func invoke<P: Encodable, R: Decodable>(_ op: String, params: P) throws -> R {
-        let reqData = try makeEncoder().encode(InvokeEnvelope(op: op, params: params))
+        let reqData = try codec.withLock { try $0.encoder.encode(InvokeEnvelope(op: op, params: params)) }
         guard let reqStr = String(data: reqData, encoding: .utf8) else {
             throw CloakFFIError(code: "encode", message: "Request JSON not UTF-8")
         }
+        let raw = reqStr.withCString { takeString(cloak_ffi_invoke($0)) }
+        return try decodeResponse(raw)
+    }
+
+    public static func invokeRaw<R: Decodable>(_ op: String, rawParamsJSON: String = "{}") throws -> R {
+        let opData = try codec.withLock { try $0.encoder.encode(op) }
+        guard let opJSON = String(data: opData, encoding: .utf8) else {
+            throw CloakFFIError(code: "encode", message: "Op JSON not UTF-8")
+        }
+        let reqStr = "{\"op\":\(opJSON),\"params\":\(rawParamsJSON)}"
         let raw = reqStr.withCString { takeString(cloak_ffi_invoke($0)) }
         return try decodeResponse(raw)
     }
@@ -80,7 +123,7 @@ public enum CloakFFI {
     }
 
     fileprivate static func encodeJSON<T: Encodable>(_ value: T) throws -> String {
-        let data = try makeEncoder().encode(value)
+        let data = try codec.withLock { try $0.encoder.encode(value) }
         guard let s = String(data: data, encoding: .utf8) else {
             throw CloakFFIError(code: "encode", message: "Params JSON not UTF-8")
         }
@@ -91,7 +134,7 @@ public enum CloakFFI {
         guard let raw, let data = raw.data(using: .utf8) else {
             throw CloakFFIError(code: "null_response", message: "cloak-ffi returned null response")
         }
-        let env = try makeDecoder().decode(ResponseEnvelope<R>.self, from: data)
+        let env = try codec.withLock { try $0.decoder.decode(ResponseEnvelope<R>.self, from: data) }
         if env.ok, let result = env.result {
             return result
         }

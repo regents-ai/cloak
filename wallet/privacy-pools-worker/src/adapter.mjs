@@ -406,8 +406,8 @@ async function createWitnessContext(volatileKeys, ownerAddress, action) {
   const authDigest = ncs.computeAuthDigest(volatileKeys.privateRevocableKey);
   const nullifyingKeyHash = hashService.hash([volatileKeys.privateNullifyingKey]);
   const keystoreLeaf = hashService.hash([ownerAddress, nullifyingKeyHash, authDigest]);
-  const makeNote = ({ tokenId, value, label, noteSecret, status, createdAtBlock, txHash }) => {
-    const noteAddressHash = ncs.computeNoteAddressHash(ownerAddress, noteSecret);
+  const makeNote = ({ tokenId, value, label, noteSecret, status, createdAtBlock, txHash, owner = ownerAddress, isOwned = true }) => {
+    const noteAddressHash = ncs.computeNoteAddressHash(owner, noteSecret);
     const commitment = ncs.computeFullCommitment({ noteAddressHash, tokenId, value, label });
     return {
       noteAddressHash,
@@ -416,10 +416,10 @@ async function createWitnessContext(volatileKeys, ownerAddress, action) {
       tokenId,
       label,
       noteSecret,
-      ownerAddress,
+      ownerAddress: owner,
       metadata: METADATA_STANDARD,
       status,
-      isOwned: true,
+      isOwned,
       ...(createdAtBlock !== undefined ? { createdAtBlock, spentAtBlock: null, txHash } : {}),
     };
   };
@@ -503,6 +503,67 @@ export async function syncBulkAspAndVerifyOnChain({
     rootMatchesOnChain: computedRootBigInt === onChainRootBigInt,
     approvedLabels,
     ...(includeLeaves ? { leavesHex } : {}),
+  };
+}
+
+export async function syncMerkleTrees({
+  aspBaseUrl,
+  rpcUrl,
+  chainId,
+  poolVault,
+  keystore,
+  fromBlock = 0,
+  toBlock = null,
+  opId,
+  brokerHttp,
+}) {
+  const aspHttp = new BrokerHttpClient(brokerHttp, "pp_asp", opId);
+  const rpc = new BrokerRpcInteractor(rpcUrl, brokerHttp, opId);
+  const base = aspBaseUrl.replace(/\/$/, "");
+  const normalizeLeaves = (arr) =>
+    (Array.isArray(arr) ? arr : []).map((l) => bigintToHex(BigInt(l)));
+
+  const fetchLeavesWithLogFallback = async (apiPath, contractAddr) => {
+    try {
+      const data = await aspHttp.get(`${base}${apiPath}`);
+      const leaves = normalizeLeaves(data?.leaves);
+      if (leaves.length > 0) return leaves;
+    } catch {
+      // Fall back to on-chain log extraction when indexer path is unavailable.
+    }
+    const fromHex = `0x${BigInt(fromBlock).toString(16)}`;
+    const toParam = toBlock !== null && toBlock !== undefined ? `0x${BigInt(toBlock).toString(16)}` : "latest";
+    const logs = await rpc.rpcCall("eth_getLogs", [{ address: contractAddr, fromBlock: fromHex, toBlock: toParam }]);
+    const extracted = [];
+    for (const log of Array.isArray(logs) ? logs : []) {
+      const dataHex = typeof log?.data === "string" && log.data.length >= 66 ? `0x${log.data.slice(2, 66)}` : null;
+      const topicLeaf = Array.isArray(log?.topics) && log.topics.length >= 2 ? log.topics[1] : null;
+      const candidate = dataHex ?? topicLeaf;
+      if (candidate) {
+        try { extracted.push(bigintToHex(BigInt(candidate))); } catch { /* skip non-leaf logs */ }
+      }
+    }
+    return extracted;
+  };
+
+  const stateLeavesHex = await fetchLeavesWithLogFallback(
+    `/state-tree/leaves?chainId=${chainId}&poolVault=${poolVault}`,
+    poolVault,
+  );
+  const keystoreLeavesHex = await fetchLeavesWithLogFallback(
+    `/keystore-tree/leaves?chainId=${chainId}&keystore=${keystore}`,
+    keystore,
+  );
+  const merkle = new MerkleService({ hashService: await getPoseidonService() });
+  const stateRoot = stateLeavesHex.length > 0 ? BigInt(merkle.generateTree(stateLeavesHex).root).toString() : null;
+  const keystoreRoot = keystoreLeavesHex.length > 0 ? BigInt(merkle.generateTree(keystoreLeavesHex).root).toString() : null;
+  return {
+    stateLeavesHex,
+    keystoreLeavesHex,
+    stateLeafCount: stateLeavesHex.length,
+    keystoreLeafCount: keystoreLeavesHex.length,
+    stateRoot,
+    keystoreRoot,
   };
 }
 
@@ -697,11 +758,16 @@ export async function proveAndEncodeRagequit({
   valueHex,
   labelHex,
   noteSecretHex,
+  keystoreLeavesHex = null,
+  requireSyncedTrees = false,
   createdAtBlockHex = "0xa7d000",
   txHashHex = `0x${"11".repeat(32)}`,
   verifyOnChain = null,
   brokerHttp = null,
 }) {
+  if (requireSyncedTrees && (!Array.isArray(keystoreLeavesHex) || keystoreLeavesHex.length === 0)) {
+    throw new Error("Synced keystoreLeavesHex is required for live ragequit execution (refusing 1-leaf stub)");
+  }
   const { witnessSvc, keystoreLeaf, makeNote } = await createWitnessContext(volatileKeys, ownerAddress, "ragequit");
   const note = makeNote({
     tokenId,
@@ -719,7 +785,7 @@ export async function proveAndEncodeRagequit({
     privateRevocableKey: volatileKeys.privateRevocableKey,
     tokenId,
     label: labelHex,
-    keystoreLeaves: [keystoreLeaf],
+    keystoreLeaves: Array.isArray(keystoreLeavesHex) && keystoreLeavesHex.length > 0 ? keystoreLeavesHex : [keystoreLeaf],
   });
   const { formatted, localVerified, onChainVerified, proveMs } = await proveAndVerify({
     circuitName: "ragequit",
@@ -764,9 +830,27 @@ export async function proveAndEncodeTransact1x1({
   minUnderlyingOut = null,
   aspLeavesHex = null,
   stateLeavesHex = null,
+  keystoreLeavesHex = null,
+  requireSyncedTrees = false,
+  recipientAddress = null,
+  recipientNoteSecretHex = null,
+  recipientValueHex = null,
+  recipientViewingPublicKey = null,
+  recipientNotes = null,
   createdAtBlockHex = "0xa7d000",
   txHashHex = `0x${"11".repeat(32)}`,
 }) {
+  if (requireSyncedTrees) {
+    if (!Array.isArray(stateLeavesHex) || stateLeavesHex.length === 0) {
+      throw new Error("Synced stateLeavesHex is required for live transact execution (refusing 1-leaf stub)");
+    }
+    if (!Array.isArray(keystoreLeavesHex) || keystoreLeavesHex.length === 0) {
+      throw new Error("Synced keystoreLeavesHex is required for live transact execution (refusing 1-leaf stub)");
+    }
+    if (!Array.isArray(aspLeavesHex) || aspLeavesHex.length === 0) {
+      throw new Error("Synced aspLeavesHex is required for live transact execution (refusing 1-leaf stub)");
+    }
+  }
   const { hashService, ncs, witnessSvc, keystoreLeaf, makeNote } = await createWitnessContext(
     volatileKeys,
     ownerAddress,
@@ -788,13 +872,46 @@ export async function proveAndEncodeTransact1x1({
     noteSecret: changeNoteSecretHex,
     status: "PENDING",
   });
+  let resolvedRecipientNotes = [];
+  if (Array.isArray(recipientNotes) && recipientNotes.length > 0) {
+    resolvedRecipientNotes = recipientNotes.map((r) =>
+      r.commitment
+        ? r
+        : makeNote({
+            tokenId: r.tokenId ?? tokenId,
+            value: r.valueHex ?? r.value,
+            label: r.labelHex ?? r.label ?? labelHex,
+            noteSecret: r.noteSecretHex ?? r.noteSecret,
+            status: "PENDING",
+            owner: r.recipientAddress ?? r.ownerAddress,
+            isOwned: false,
+          }),
+    );
+  } else if (recipientAddress) {
+    if (!recipientNoteSecretHex || !recipientValueHex) {
+      throw new Error("recipientNoteSecretHex and recipientValueHex are required for private transfer");
+    }
+    resolvedRecipientNotes = [
+      makeNote({
+        tokenId,
+        value: recipientValueHex,
+        label: labelHex,
+        noteSecret: recipientNoteSecretHex,
+        status: "PENDING",
+        owner: recipientAddress,
+        isOwned: false,
+      }),
+    ];
+  }
+  const hasChange = BigInt(changeValueHex) > 0n || resolvedRecipientNotes.length === 0;
+  const resolvedChangeNotes = hasChange ? [changeNote] : [];
   const stateLeaf = hashService.hash([COMMITMENT_LEAF_TAG, inputNote.commitment, createdAtBlockHex]);
   const aspLeaf = ncs.computeLabelHash(labelHex);
 
   const txWitness = await witnessSvc.buildTransactWitness({
     inputNotes: [inputNote],
-    changeNotes: [changeNote],
-    recipientNotes: [],
+    changeNotes: resolvedChangeNotes,
+    recipientNotes: resolvedRecipientNotes,
     ownerAddress,
     privateNullifyingKey: volatileKeys.privateNullifyingKey,
     privateRevocableKey: volatileKeys.privateRevocableKey,
@@ -803,20 +920,37 @@ export async function proveAndEncodeTransact1x1({
     tokenIdOut: tokenId,
     context: contextHex,
     stateLeaves: Array.isArray(stateLeavesHex) && stateLeavesHex.length > 0 ? stateLeavesHex : [stateLeaf],
-    keystoreLeaves: [keystoreLeaf],
+    keystoreLeaves: Array.isArray(keystoreLeavesHex) && keystoreLeavesHex.length > 0 ? keystoreLeavesHex : [keystoreLeaf],
     aspLeaves: Array.isArray(aspLeavesHex) && aspLeavesHex.length > 0 ? aspLeavesHex : [aspLeaf],
   });
+  const outputCount = resolvedChangeNotes.length + resolvedRecipientNotes.length;
   const { proofResult: txProof, formatted, localVerified, proveMs } = await proveAndVerify({
     circuitName: "transact_1x1",
     circuitFiles,
-    prove: (ps) => ps.proveTransact(txWitness, 1, 1),
-    verify: (ps, pr) => ps.verifyTransact(pr, 1, 1),
+    prove: (ps) => ps.proveTransact(txWitness, 1, outputCount),
+    verify: (ps, pr) => ps.verifyTransact(pr, 1, outputCount),
     label: "transact_1x1",
   });
 
+  const encryptNote = (noteSecret, value, viewingPubKey) => {
+    const key = viewingPubKey ?? volatileKeys?.viewingPublicKey;
+    if (!key) throw new Error("Viewing public key required to encrypt transact noteData");
+    return ncs.generateNoteData({ noteSecret, value, tokenId, label: labelHex }, key);
+  };
+  const noteData = [
+    ...resolvedChangeNotes.map(() =>
+      encryptNote(changeNoteSecretHex, changeValueHex, volatileKeys?.viewingPublicKey),
+    ),
+    ...resolvedRecipientNotes.map((rn, idx) =>
+      encryptNote(
+        rn.noteSecret ?? recipientNoteSecretHex,
+        rn.value ?? recipientValueHex,
+        recipientNotes?.[idx]?.viewingPublicKey ?? recipientViewingPublicKey ?? volatileKeys?.viewingPublicKey,
+      ),
+    ),
+  ];
   const vaultProofTuple = { pA: formatted.pA, pB: formatted.pB, pC: formatted.pC, pubSignals: [formatted.pubSignals] };
   const transactParams = { processor: processorAddress, data: transactParamsDataHex };
-  const noteData = [{ hint: ZERO_BYTES32, data: "0x" }];
   const transactCalldata = encodeFunctionData({
     abi: POOL_VAULT_TRANSACT_ABI,
     functionName: "transact",
@@ -836,9 +970,14 @@ export async function proveAndEncodeTransact1x1({
     noteData,
     signedFeeCommitment,
     inputNullifierNumber: 1,
-    outputCommitmentNumber: 1,
+    outputCommitmentNumber: outputCount,
     ...(hasMinOut ? { processorAddress, minUnderlyingOut: bigintToHex(BigInt(minUnderlyingOut)) } : {}),
   };
+  const changeCommitment = hasChange ? BigInt(changeNote.commitment).toString() : null;
+  const changeNullifier = hasChange
+    ? BigInt(ncs.computeNullifier(volatileKeys.privateNullifyingKey, changeNote.commitment)).toString()
+    : null;
+  const changeLabel = hasChange ? BigInt(labelHex).toString() : null;
   return {
     localVerified,
     proveMs,
@@ -848,6 +987,11 @@ export async function proveAndEncodeTransact1x1({
     ppRouterWithdrawSelector: ppRouterWithdrawCalldata ? ppRouterWithdrawCalldata.slice(0, 10) : null,
     ppRouterWithdrawCalldata,
     relayPayload,
+    noteData,
+    changeCommitment,
+    changeNullifier,
+    changeLabel,
+    recipientCommitments: resolvedRecipientNotes.map((n) => BigInt(n.commitment).toString()),
   };
 }
 

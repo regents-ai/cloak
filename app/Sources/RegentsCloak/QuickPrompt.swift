@@ -252,7 +252,7 @@ final class QuickPrompt {
         let caps = capabilities(); state.capabilities = caps
         let activeRoute: QuickBarRoute = (state.route == .privateCloud && caps.privateCloudProvider != nil) ? .privateCloud : .local
         state.route = activeRoute
-        let foldersForRAG = state.searchFoldersEnabled ? settings.localApprovedFolders : []
+        let foldersForRAG = (activeRoute == .local && state.searchFoldersEnabled) ? settings.localApprovedFolders : []
 
         answerTask?.cancel()
         state.isAnswering = true
@@ -269,7 +269,7 @@ final class QuickPrompt {
                     usedAIProfile = true
                     enrichedPrompt = "[Portable AI Profile (Local Only)]\n\(profileBlock)\n[/Portable AI Profile]\n\n\(enrichedPrompt)"
                 }
-                if !foldersForRAG.isEmpty {
+                if activeRoute == .local, !foldersForRAG.isEmpty {
                     let hits = await Task.detached(priority: .userInitiated) {
                         LocalFolderRAGIndex.shared.search(query: fullPrompt, folders: foldersForRAG, limit: 4, maxTotalCharacters: 4_000)
                     }.value
@@ -277,7 +277,7 @@ final class QuickPrompt {
                     if !hits.isEmpty {
                         ragHitCount = hits.count
                         let excerpts = hits.map { "### \($0.formattedHeader)\n\($0.snippet)" }.joined(separator: "\n\n")
-                        enrichedPrompt = "[Local Folder Context (RAG)]\n\(excerpts)\n[/Local Folder Context]\n\n\(fullPrompt)"
+                        enrichedPrompt = "[Local Folder Context (RAG)]\n\(excerpts)\n[/Local Folder Context]\n\n\(enrichedPrompt)"
                     }
                 }
                 let outgoingPrompt: String; let localScrubCount: Int

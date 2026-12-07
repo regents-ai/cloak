@@ -16,23 +16,46 @@ struct TrialError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? { nil }
+}
+
+private func makeLoopbackSession() -> URLSession {
+    let cfg = URLSessionConfiguration.ephemeral
+    cfg.connectionProxyDictionary = [:]
+    cfg.httpCookieStorage = nil
+    cfg.httpShouldSetCookies = false
+    cfg.urlCache = nil
+    return URLSession(configuration: cfg, delegate: NoRedirectDelegate(), delegateQueue: nil)
+}
+
 @main
 enum WorkspaceAgent {
     static func main() async {
         do {
             let input = try JSONDecoder().decode(Input.self, from: FileHandle.standardInput.readDataToEndOfFile())
-            let origin = URL(string: "http://127.0.0.1:\(input.port)")!
+            guard let origin = URL(string: "http://127.0.0.1:\(input.port)"),
+                  origin.user == nil, origin.password == nil,
+                  origin.host()?.lowercased() == "127.0.0.1" else {
+                throw TrialError(message: "Invalid local workspace origin.")
+            }
             guard let scratch = ProcessInfo.processInfo.environment["HOME"], scratch.hasPrefix("/") else {
                 throw TrialError(message: "The local session folder is unavailable.")
             }
             let runtime = try NanocodeRuntime(dataDirectory: URL(filePath: scratch, directoryHint: .isDirectory))
             let tool = HostTool(name: "read_passages", description: "Read the numbered source passages selected in Cloak. Use before answering.",
                                 parameters: ["type":"object", "properties":[:], "additionalProperties":false]) { _ in
-                var request = URLRequest(url: origin.appendingPathComponent("passages"))
+                let passageURL = origin.appendingPathComponent("passages")
+                guard passageURL.user == nil, passageURL.password == nil else {
+                    throw TrialError(message: "Refused URL with embedded credentials.")
+                }
+                var request = URLRequest(url: passageURL)
                 request.httpMethod = "POST"
                 request.httpBody = Data("{}".utf8)
                 request.setValue(input.pass, forHTTPHeaderField: "x-workspace-pass")
-                let (data, response) = try await URLSession.shared.data(for: request)
+                let session = makeLoopbackSession()
+                defer { session.invalidateAndCancel() }
+                let (data, response) = try await session.data(for: request)
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else {
                     throw TrialError(message: "The source selection is no longer available.")
                 }

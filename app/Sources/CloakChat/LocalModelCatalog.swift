@@ -69,7 +69,6 @@ public struct TestedModelRecord: Identifiable, Equatable, Codable, Sendable {
 
 public enum LocalModelCatalog {
     public static let records: [TestedModelRecord] = [
-        // Everyday
         .init(id: "inkling-mini-jangh2", builtInModelName: "inkling-mini-jangh2", name: "Inkling 2 Mini (Fast · JANGH2)", role: .everyday,
               usedFor: "Everyday chat, writing, summaries, and local document assistance", repo: "OsaurusAI/Inkling-2-Mini-JANGH2", revision: "4bed4746061177a898320525f4da9aa1a53cde8c",
               license: "Apache-2.0", engine: "vmlx-swift (52fdb628)", status: .verifiedDefault, downloadGB: 10.2, workingMemoryGB: 12.9, testedContextTokens: 19_456, minMacRAMGiB: 16,
@@ -105,7 +104,6 @@ public enum LocalModelCatalog {
               license: "Apache-2.0", engine: "llama.cpp (Q2_0 + Hadamard)", status: .evaluationCandidate, downloadGB: 7.7, workingMemoryGB: 11.0, testedContextTokens: 16_384, minMacRAMGiB: 16,
               capabilities: .init(images: false, tools: false, streaming: true, reasoningEffort: false),
               evidence: "7.67 GB GGUF / 8.86 GB multimodal MLX download (working RAM is higher). Evaluate on Cloak's llama.cpp path first after confirming Q2_0 Hadamard transform compatibility."),
-        // Fast & small
         .init(id: "qwen35-4b-vmlx", builtInModelName: "qwen35-4b-vmlx", name: "Qwen 3.5 4B (Fast + Vision)", role: .fastSmall,
               usedFor: "Quick replies, summaries, built-in Photos Q&A, and 8 GB+ Macs", repo: "mlx-community/Qwen3.5-4B-MLX-4bit", revision: "32f3e8ecf65426fc3306969496342d504bfa13f3",
               license: "Apache-2.0", engine: "vmlx-swift (52fdb628 · MLXVLM)", status: .verifiedDefault, downloadGB: 3.1, workingMemoryGB: 5.0, testedContextTokens: 32_768, minMacRAMGiB: 8,
@@ -116,7 +114,6 @@ public enum LocalModelCatalog {
               license: "MIT", engine: "llama.cpp / vmlx-swift (aion arch pending)", status: .evaluationCandidate, downloadGB: 1.6, workingMemoryGB: 2.8, testedContextTokens: 32_768, minMacRAMGiB: 8,
               capabilities: .init(images: false, tools: false, streaming: true, reasoningEffort: false),
               evidence: "2.29B MIT-licensed text model with 32K context. Requires upstream `aion` / `aion_instruct` architecture support (not yet in llama.cpp b12858 or vmlx-swift 52fdb628)."),
-        // Coding & tools
         .init(id: "qwen38-flash-next-jang2l", builtInModelName: "qwen38-flash-next-jang2l", name: "Qwen 3.8 Flash Next (64 GB+)", role: .codingTools,
               usedFor: "Best local coding model — 181B MoE (6B active) with SSD-streamed n-gram table, Photos Q&A, native MTP, and CloakDoor tools on ≥64 GB Macs", repo: "OsaurusAI/Qwen3.8-Flash-Next-JANG_2L", revision: "c58e138449a3cd1afc3f5511e8a88f75ecb47040",
               license: "qwen-community-1.0", engine: "vmlx-swift (52fdb628 · MLXVLM + MTP)", status: .verifiedDefault, downloadGB: 70.5, workingMemoryGB: 48.0, testedContextTokens: 32_768, minMacRAMGiB: 64, recommendedMinChipTier: .base,
@@ -152,7 +149,6 @@ public enum LocalModelCatalog {
               license: "Apache-2.0", engine: "llama.cpp (requires Qwen3.8-27B Q8 base)", status: .evaluationCandidate, downloadGB: 0.96, workingMemoryGB: 31.0, testedContextTokens: 32_768, minMacRAMGiB: 48, recommendedMinChipTier: .max,
               capabilities: .init(images: false, tools: false, streaming: true, reasoningEffort: false),
               evidence: "956 MB adapter only (needs base model; authors recommend Q8). Published scores used BF16/vLLM — needs CloakDoor OpenCode/pi validation on llama.cpp."),
-        // Specialists
         .init(id: "inkling-mini-cyber-iq4", builtInModelName: "inkling-mini-cyber-iq4", name: "Inkling 2 Mini Cyber (Security + Vision · IQ4_NL)", role: .specialist,
               usedFor: "Authorized cybersecurity research, vulnerability analysis, CVE→CWE triage, detection engineering, and Photos Q&A on ≥32 GB Macs", repo: "sergiogmn/Inkling-2-Mini-Cyber-GGUF", revision: "927509d8d084d9fd5db8fea347e66c67635c8ce5",
               license: "Apache-2.0", engine: "llama.cpp (b12858 + libmtmd)", status: .verifiedAlternative, downloadGB: 18.27, workingMemoryGB: 20.2, testedContextTokens: 19_456, minMacRAMGiB: 32,

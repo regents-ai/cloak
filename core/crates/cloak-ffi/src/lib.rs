@@ -15,6 +15,7 @@ use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use zeroize::{Zeroize, Zeroizing};
 
 pub const ABI_VERSION: &str = "cloak-ffi/1";
 
@@ -63,8 +64,14 @@ pub(crate) fn parse_timestamp(raw: Option<&str>) -> FfiResult<DateTime<Utc>> {
     }
 }
 
-fn to_c_string(s: String) -> *mut c_char {
-    let clean = if s.contains('\0') { s.replace('\0', "") } else { s };
+fn to_c_string(mut s: String) -> *mut c_char {
+    let clean = if s.contains('\0') {
+        let replaced = s.replace('\0', "");
+        s.zeroize();
+        replaced
+    } else {
+        s
+    };
     CString::new(clean).expect("sanitized string has no NUL").into_raw()
 }
 
@@ -75,13 +82,13 @@ fn response_json(res: FfiResult<Value>) -> String {
     }
 }
 
-unsafe fn read_c_str(ptr: *const c_char, field: &str) -> FfiResult<String> {
+unsafe fn read_c_str(ptr: *const c_char, field: &str) -> FfiResult<Zeroizing<String>> {
     if ptr.is_null() {
         return Err(FfiError::invalid(format!("{field} must not be NULL")));
     }
     unsafe { CStr::from_ptr(ptr) }
         .to_str()
-        .map(str::to_owned)
+        .map(|s| Zeroizing::new(s.to_owned()))
         .map_err(|e| FfiError::invalid(format!("{field} is not valid UTF-8: {e}")))
 }
 
@@ -112,7 +119,8 @@ pub fn invoke_json(request_json: &str) -> String {
 pub unsafe extern "C" fn cloak_ffi_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
         let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
-            drop(CString::from_raw(ptr));
+            let mut bytes = CString::from_raw(ptr).into_bytes();
+            bytes.zeroize();
         }));
     }
 }

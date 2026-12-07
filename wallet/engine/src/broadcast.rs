@@ -608,35 +608,64 @@ async fn verify_secondary_receipt(
         "method": "eth_getTransactionReceipt",
         "params": [format!("{tx_hash:#x}")],
     });
-    let Ok(client) = http::build_client("receipt-verify", Duration::from_secs(20)) else {
-        return Ok(());
-    };
-    let Ok(resp) = client.post(secondary_rpc_url).json(&body).send().await else {
-        return Ok(());
-    };
+    let client = http::build_client("receipt-verify", Duration::from_secs(20))?;
+    let resp = client.post(secondary_rpc_url).json(&body).send().await.map_err(|_| {
+        Failure::new(
+            Code::Network,
+            "Secondary RPC could not be reached to cross-verify the transaction receipt.",
+            "dual_receipt unreachable",
+        )
+    })?;
     if !resp.status().is_success() {
-        return Ok(());
+        return Err(Failure::new(
+            Code::Network,
+            "Secondary RPC returned an HTTP error during receipt cross-verification.",
+            "dual_receipt http_status",
+        ));
     }
-    let Ok(val) = resp.json::<serde_json::Value>().await else {
-        return Ok(());
-    };
-    let Some(result) = val.get("result").filter(|v| !v.is_null()) else {
-        return Ok(());
-    };
-    if let Some(status_hex) = result.get("status").and_then(|v| v.as_str()) {
-        let sec_ok = status_hex.eq_ignore_ascii_case("0x1");
-        if !sec_ok {
-            return Err(Failure::new(
-                Code::Reverted,
-                "Secondary RPC reported that the transaction reverted.",
-                "dual_receipt status_mismatch",
-            ));
-        }
+    let val = resp.json::<serde_json::Value>().await.map_err(|_| {
+        Failure::new(
+            Code::Network,
+            "Secondary RPC returned an unreadable receipt response.",
+            "dual_receipt decode",
+        )
+    })?;
+    if val.get("error").is_some_and(|e| !e.is_null()) {
+        return Err(Failure::new(
+            Code::Network,
+            "Secondary RPC returned an RPC error during receipt cross-verification.",
+            "dual_receipt rpc_error",
+        ));
     }
-    if let (Some(expected_bh), Some(sec_bh_str)) = (
-        expected_block_hash,
-        result.get("blockHash").and_then(|v| v.as_str()),
-    ) {
+    let result = val.get("result").filter(|v| !v.is_null()).ok_or_else(|| {
+        Failure::new(
+            Code::Network,
+            "Secondary RPC did not return a receipt for the transaction.",
+            "dual_receipt missing_receipt",
+        )
+    })?;
+    let status_hex = result.get("status").and_then(|v| v.as_str()).ok_or_else(|| {
+        Failure::new(
+            Code::Network,
+            "Secondary RPC receipt is missing execution status.",
+            "dual_receipt missing_status",
+        )
+    })?;
+    if !status_hex.eq_ignore_ascii_case("0x1") {
+        return Err(Failure::new(
+            Code::Reverted,
+            "Secondary RPC reported that the transaction reverted.",
+            "dual_receipt status_mismatch",
+        ));
+    }
+    if let Some(expected_bh) = expected_block_hash {
+        let sec_bh_str = result.get("blockHash").and_then(|v| v.as_str()).ok_or_else(|| {
+            Failure::new(
+                Code::Network,
+                "Secondary RPC receipt is missing blockHash.",
+                "dual_receipt missing_block_hash",
+            )
+        })?;
         let sec_bh = sec_bh_str.parse::<B256>().map_err(|_| {
             Failure::new(
                 Code::Network,
@@ -848,5 +877,28 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.place, "eip7702 hash_mismatch");
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn verify_secondary_receipt_fails_closed_on_errors_and_accepts_match() {
+        use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
+        let (tx_hash, bh, other) = (B256::repeat_byte(0xaa), B256::repeat_byte(0xbb), B256::repeat_byte(0xcc));
+        assert_eq!(verify_secondary_receipt("http://127.0.0.1:1", tx_hash, Some(bh)).await.unwrap_err().place, "dual_receipt unreachable");
+        async fn run_one(status_line: &'static str, body: String) -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096]; let _ = sock.read(&mut buf).await;
+                let resp = format!("HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+            format!("http://127.0.0.1:{port}")
+        }
+        assert_eq!(verify_secondary_receipt(&run_one("500 Internal Server Error", "{}".into()).await, tx_hash, Some(bh)).await.unwrap_err().place, "dual_receipt http_status");
+        assert_eq!(verify_secondary_receipt(&run_one("200 OK", r#"{"jsonrpc":"2.0","id":1,"result":null}"#.into()).await, tx_hash, Some(bh)).await.unwrap_err().place, "dual_receipt missing_receipt");
+        assert_eq!(verify_secondary_receipt(&run_one("200 OK", format!(r#"{{"jsonrpc":"2.0","id":1,"result":{{"blockHash":"{bh:#x}"}}}}"#)).await, tx_hash, Some(bh)).await.unwrap_err().place, "dual_receipt missing_status");
+        assert_eq!(verify_secondary_receipt(&run_one("200 OK", format!(r#"{{"jsonrpc":"2.0","id":1,"result":{{"status":"0x1","blockHash":"{other:#x}"}}}}"#)).await, tx_hash, Some(bh)).await.unwrap_err().place, "dual_receipt block_hash_mismatch");
+        verify_secondary_receipt(&run_one("200 OK", format!(r#"{{"jsonrpc":"2.0","id":1,"result":{{"status":"0x1","blockHash":"{bh:#x}"}}}}"#)).await, tx_hash, Some(bh)).await.unwrap();
     }
 }

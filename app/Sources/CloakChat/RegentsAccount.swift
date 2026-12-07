@@ -1,4 +1,5 @@
 import CloakControl
+import CloakFFI
 import CryptoKit
 import Foundation
 import Security
@@ -157,28 +158,32 @@ public final class NoRedirectRegentsTransport: NSObject, RegentsAccountTransport
 }
 
 public enum RegentsAccountCrypto {
+    private struct PKCEPairRes: Decodable { let verifier, challenge: String }
+    private struct VerifierReq: Encodable { let verifier: String }
+    private struct ChallengeRes: Decodable { let challenge: String }
+    private struct PollMsgReq: Encodable { let linkId, pkceVerifier: String }
+    private struct MsgRes: Decodable { let message: String }
+    private struct VerifyReq: Encodable { let publicKeyB64, signatureB64, linkId, pkceVerifier: String }
+    private struct ValidRes: Decodable { let valid: Bool }
+
     public static func base64URLNoPad(_ data: Data) -> String {
         data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
-
     public static func decodeBase64URLNoPad(_ value: String) -> Data? {
         var b64 = value.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        let rem = b64.count % 4; if rem != 0 { b64 += String(repeating: "=", count: 4 - rem) }
-        return Data(base64Encoded: b64)
+        let rem = b64.count % 4; if rem != 0 { b64 += String(repeating: "=", count: 4 - rem) }; return Data(base64Encoded: b64)
     }
-
     public static func generatePKCEPair() -> (verifier: String, challengeS256: String) {
-        var bytes = [UInt8](repeating: 0, count: 32); _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        let verifier = base64URLNoPad(Data(bytes)); return (verifier, pkceS256Challenge(for: verifier))
+        let p: PKCEPairRes = try! CloakFFI.invoke("regents_account.generate_pkce_pair"); return (p.verifier, p.challenge)
     }
-
-    public static func pkceS256Challenge(for verifier: String) -> String { base64URLNoPad(Data(SHA256.hash(data: Data(verifier.utf8)))) }
-    public static func canonicalPollMessage(linkId: String, pkceVerifier: String) -> String { "\(RegentsAccountConstants.signDomain):\(linkId):\(pkceVerifier)" }
-
+    public static func pkceS256Challenge(for verifier: String) -> String {
+        (try! CloakFFI.invoke("regents_account.compute_pkce_s256_challenge", params: VerifierReq(verifier: verifier)) as ChallengeRes).challenge
+    }
+    public static func canonicalPollMessage(linkId: String, pkceVerifier: String) -> String {
+        (try! CloakFFI.invoke("regents_account.canonical_link_poll_message", params: PollMsgReq(linkId: linkId, pkceVerifier: pkceVerifier)) as MsgRes).message
+    }
     public static func verifyPollSignature(publicKeyB64Url: String, linkId: String, pkceVerifier: String, signatureB64Url: String) -> Bool {
-        guard let pubData = decodeBase64URLNoPad(publicKeyB64Url), let sigData = decodeBase64URLNoPad(signatureB64Url),
-              let pubKey = try? Curve25519.Signing.PublicKey(rawRepresentation: pubData) else { return false }
-        return pubKey.isValidSignature(sigData, for: Data(canonicalPollMessage(linkId: linkId, pkceVerifier: pkceVerifier).utf8))
+        (try? CloakFFI.invoke("regents_account.verify_link_poll_signature", params: VerifyReq(publicKeyB64: publicKeyB64Url, signatureB64: signatureB64Url, linkId: linkId, pkceVerifier: pkceVerifier)) as ValidRes)?.valid ?? false
     }
 }
 

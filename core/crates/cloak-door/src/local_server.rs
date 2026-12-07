@@ -47,6 +47,8 @@ pub enum LocalServerError {
     Unreachable(String),
     #[error("Local server returned HTTP {0}.")]
     InvalidStatus(u16),
+    #[error("{message}")]
+    ClientError { status: u16, message: String },
     #[error("Local server reply failed: {0}")]
     Stream(#[from] ChatStreamError),
 }
@@ -139,10 +141,37 @@ impl LocalLoopbackClient {
             .await
             .map_err(|e| LocalServerError::Unreachable(e.to_string()))?;
         if !resp.status().is_success() {
-            return Err(LocalServerError::InvalidStatus(resp.status().as_u16()));
+            let status = resp.status().as_u16();
+            if (400..500).contains(&status) {
+                let text = resp.text().await.unwrap_or_default();
+                let message = extract_local_error_message(&text)
+                    .unwrap_or_else(|| format!("Local server rejected the request (HTTP {status})."));
+                return Err(LocalServerError::ClientError { status, message });
+            }
+            return Err(LocalServerError::InvalidStatus(status));
         }
         Ok(resp)
     }
+}
+
+fn extract_local_error_message(body: &str) -> Option<String> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        if let Some(msg) = v.get("error").and_then(|e| e.get("message").or(Some(e))).and_then(Value::as_str)
+            && !msg.trim().is_empty()
+        {
+            return Some(msg.trim().chars().take(400).collect());
+        }
+        if let Some(msg) = v.get("message").and_then(Value::as_str)
+            && !msg.trim().is_empty()
+        {
+            return Some(msg.trim().chars().take(400).collect());
+        }
+    }
+    Some(trimmed.chars().take(400).collect())
 }
 
 /// Probes standard loopback OpenAI-compatible local AI servers (`127.0.0.1` only).

@@ -45,7 +45,7 @@ public struct CloakBonjourMetadata: Equatable, Sendable {
 }
 
 public struct CloakPairingPayload: Equatable, Sendable {
-    public let version: Int, invite: String, lanOrigin: URL?, tailscaleOrigin: URL?, bonjourServiceName: String?, deviceName: String?, fingerprint: String?
+    public let version: Int, invite: String, lanOrigin: URL?, tailscaleOrigin: URL?, bonjourServiceName: String?, deviceName: String?, fingerprint: String?, platform: CloakDesktopPlatform
 
     public enum ParseError: LocalizedError, Equatable, Sendable {
         case unsupportedFormat, missingInvite, missingEndpoint, invalidLANOrigin, invalidTailscaleOrigin, invalidFingerprint
@@ -63,7 +63,7 @@ public struct CloakPairingPayload: Equatable, Sendable {
 
     public init(
         version: Int = CloakBonjourConstants.protocolVersion, invite: String, lanOrigin: URL? = nil, tailscaleOrigin: URL? = nil,
-        bonjourServiceName: String? = nil, deviceName: String? = nil, fingerprint: String? = nil
+        bonjourServiceName: String? = nil, deviceName: String? = nil, fingerprint: String? = nil, platform: CloakDesktopPlatform = .macos
     ) throws(ParseError) {
         guard !invite.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw .missingInvite }
         if let lan = lanOrigin, !Self.isValidLANOrigin(lan.absoluteString) { throw .invalidLANOrigin }
@@ -71,7 +71,7 @@ public struct CloakPairingPayload: Equatable, Sendable {
         guard lanOrigin != nil || tailscaleOrigin != nil else { throw .missingEndpoint }
         if let fp = fingerprint, !Self.isValidFingerprint(fp) { throw .invalidFingerprint }
         self.version = version; self.invite = invite; self.lanOrigin = lanOrigin; self.tailscaleOrigin = tailscaleOrigin
-        self.bonjourServiceName = bonjourServiceName; self.deviceName = deviceName; self.fingerprint = fingerprint
+        self.bonjourServiceName = bonjourServiceName; self.deviceName = deviceName; self.fingerprint = fingerprint; self.platform = platform
     }
 
     public static func parse(_ raw: String) throws(ParseError) -> CloakPairingPayload {
@@ -82,22 +82,23 @@ public struct CloakPairingPayload: Equatable, Sendable {
     public static func parseURL(_ raw: String) throws(ParseError) -> CloakPairingPayload {
         guard let comps = URLComponents(string: raw), comps.scheme?.lowercased() == "regentsmobile", comps.host?.lowercased() == "cloak-pair" else { throw .unsupportedFormat }
         let p = Dictionary((comps.queryItems ?? []).compactMap { item in item.value.map { (item.name, $0) } }, uniquingKeysWith: { _, new in new })
-        return try build(version: p["v"].flatMap(Int.init) ?? 1, invite: p["invite"], lan: p["lan"], server: p["server"], bonjour: p["bonjour"], name: p["name"], fp: p["fp"])
+        return try build(version: p["v"].flatMap(Int.init) ?? 1, invite: p["invite"], lan: p["lan"], server: p["server"], bonjour: p["bonjour"], name: p["name"], fp: p["fp"], platform: p["platform"] ?? p["os"])
     }
 
-    private struct JSONPayload: Decodable { let v: Int?, type: String?, invite: String?, lan: String?, server: String?, bonjour: String?, name: String?, fp: String? }
+    private struct JSONPayload: Decodable { let v: Int?, type: String?, invite: String?, lan: String?, server: String?, bonjour: String?, name: String?, fp: String?, platform: String?, os: String? }
 
     public static func parseJSON(_ raw: String) throws(ParseError) -> CloakPairingPayload {
         guard let data = raw.data(using: .utf8), let d = try? JSONDecoder().decode(JSONPayload.self, from: data), d.type == "cloak-pair" else { throw .unsupportedFormat }
-        return try build(version: d.v ?? CloakBonjourConstants.protocolVersion, invite: d.invite, lan: d.lan, server: d.server, bonjour: d.bonjour, name: d.name, fp: d.fp)
+        return try build(version: d.v ?? CloakBonjourConstants.protocolVersion, invite: d.invite, lan: d.lan, server: d.server, bonjour: d.bonjour, name: d.name, fp: d.fp, platform: d.platform ?? d.os)
     }
 
-    private static func build(version: Int, invite: String?, lan: String?, server: String?, bonjour: String?, name: String?, fp: String?) throws(ParseError) -> CloakPairingPayload {
+    private static func build(version: Int, invite: String?, lan: String?, server: String?, bonjour: String?, name: String?, fp: String?, platform: String?) throws(ParseError) -> CloakPairingPayload {
         guard let invite, !invite.isEmpty else { throw .missingInvite }
         var lanURL: URL?, tsURL: URL?
         if let lan, !lan.isEmpty { guard isValidLANOrigin(lan), let u = URL(string: lan) else { throw .invalidLANOrigin }; lanURL = u }
         if let server, !server.isEmpty { guard isValidTailscaleOrigin(server), let u = URL(string: server) else { throw .invalidTailscaleOrigin }; tsURL = u }
-        return try CloakPairingPayload(version: version, invite: invite, lanOrigin: lanURL, tailscaleOrigin: tsURL, bonjourServiceName: bonjour, deviceName: name, fingerprint: fp)
+        let resolvedPlatform = platform.flatMap { CloakDesktopPlatform(rawValue: $0.lowercased()) } ?? .macos
+        return try CloakPairingPayload(version: version, invite: invite, lanOrigin: lanURL, tailscaleOrigin: tsURL, bonjourServiceName: bonjour, deviceName: name, fingerprint: fp, platform: resolvedPlatform)
     }
 
     public func pairingURL() -> URL {
@@ -105,7 +106,7 @@ public struct CloakPairingPayload: Equatable, Sendable {
         let pairs: [(String, String?)] = [
             ("v", "\(version)"), ("invite", invite), ("lan", lanOrigin?.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))),
             ("server", tailscaleOrigin?.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))),
-            ("bonjour", bonjourServiceName), ("name", deviceName), ("fp", fingerprint),
+            ("bonjour", bonjourServiceName), ("name", deviceName), ("fp", fingerprint), ("platform", platform.rawValue),
         ]
         comps.queryItems = pairs.compactMap { k, v in v.flatMap { $0.isEmpty ? nil : URLQueryItem(name: k, value: $0) } }
         return comps.url!

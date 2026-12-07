@@ -1,4 +1,5 @@
 import CloakControl
+import CloakFFI
 import Foundation
 
 public enum BridgeAsset: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
@@ -26,15 +27,9 @@ public enum BridgeAsset: String, CaseIterable, Identifiable, Codable, Hashable, 
     }
 
     public func parseAtomicAmount(_ input: String) -> String? {
-        var s = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if isUSDStablecoin, s.hasPrefix("$") { s.removeFirst() }
-        s = s.replacingOccurrences(of: ",", with: "")
-        guard !s.isEmpty, !s.hasPrefix("-") else { return nil }
-        let parts = s.split(separator: ".", maxSplits: 2, omittingEmptySubsequences: false); guard parts.count <= 2 else { return nil }
-        let wholeStr = parts[0].isEmpty ? "0" : String(parts[0]), fracStr = parts.count == 2 ? String(parts[1]) : ""
-        guard wholeStr.allSatisfy(\.isNumber), fracStr.allSatisfy(\.isNumber), fracStr.count <= (isUSDStablecoin ? 6 : 18) else { return nil }
-        let stripped = String((wholeStr + fracStr + String(repeating: "0", count: relayDecimals - fracStr.count)).drop { $0 == "0" })
-        return stripped.isEmpty ? nil : stripped
+        struct Req: Encodable { let asset: BridgeAsset; let input: String }
+        struct Res: Decodable { let atomic: String? }
+        return (try? CloakFFI.invoke("bridge.parse_atomic_amount", params: Req(asset: self, input: input)) as Res)?.atomic
     }
 
     public func parseStablecoinMicros(_ input: String) -> UInt64? { isUSDStablecoin ? ArcUSDC.parseUSD(input)?.microUnits : nil }

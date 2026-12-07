@@ -537,7 +537,17 @@ mod tests {
     fn fails_closed_with_32003_when_response_secret_cannot_be_scrubbed() {
         let engine = MCPFirewallEngine::new(MCPFirewallPolicy::default(), "untrusted-mcp");
         let aws = "AKIAIOSFODNN7EXAMPLE";
-        let resp = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":99,"result":{ aws: "value" }})).unwrap();
+        // Map-key secret is now scrubbed cleanly without leaking the raw secret.
+        let map_key_resp = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":98,"result":{ aws: "value" }})).unwrap();
+        match engine.inspect_server_message(&map_key_resp) {
+            MCPFirewallDecision::Forward { payload, audit } => {
+                assert!(!String::from_utf8(payload).unwrap().contains(aws));
+                assert_eq!(audit.unwrap().verdict, "scrubbed_response");
+            }
+            other => panic!("Expected scrubbed Forward for map-key secret, got {other:?}"),
+        }
+        // Duplicate-key secret shadowed during serde_json parsing cannot be scrubbed -> fail closed with -32003.
+        let resp = format!(r#"{{"jsonrpc":"2.0","id":99,"result":{{"k":"{aws}","k":"safe"}}}}"#).into_bytes();
         match engine.inspect_server_message(&resp) {
             MCPFirewallDecision::BlockWithResponse { response, audit } => {
                 assert_eq!(audit.verdict, "blocked_secret");

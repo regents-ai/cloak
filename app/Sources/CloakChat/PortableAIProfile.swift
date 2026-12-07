@@ -146,63 +146,44 @@ public final class PortableAIProfileStore: @unchecked Sendable {
     public init(folder: URL = PortableAIProfileStore.defaultFolder) { self.folder = folder }
 
     public func load() -> PortableAIProfile { lock.withLock { PrivateJSONDirectory.load(PortableAIProfile.self, from: fileURL, default: .empty) } }
-
     @discardableResult public func save(_ profile: PortableAIProfile) throws -> PortableAIProfile {
         try lock.withLock { var next = profile; next.updatedAt = .now; try PrivateJSONDirectory.save(next, to: fileURL, in: folder); return next }
     }
-
     @discardableResult public func addManualItem(category: AIProfileCategory, text: String) throws -> PortableAIProfile {
         let cleaned = AIProfileItem.clampedText(text); guard !cleaned.isEmpty else { throw CocoaError(.validationMissingMandatoryProperty) }
-        return try mutateLocked { profile in
-            let now = Date()
-            profile.items.insert(AIProfileItem(category: category, text: cleaned, isEnabled: true, reviewState: .approved, provenance: .init(kind: .manual), createdAt: now, updatedAt: now), at: 0)
-            profile.updatedAt = now; return true
+        return try mutateLocked { p in
+            let now = Date(); p.items.insert(AIProfileItem(category: category, text: cleaned, isEnabled: true, reviewState: .approved, provenance: .init(kind: .manual), createdAt: now, updatedAt: now), at: 0)
+            p.updatedAt = now; return true
         }
     }
-
     @discardableResult public func stageCandidates(_ candidates: [AIProfileItem]) throws -> (profile: PortableAIProfile, addedCount: Int, skippedDuplicates: Int) {
         try lock.withLock {
-            let merged = PrivateJSONDirectory.load(PortableAIProfile.self, from: fileURL, default: .empty).mergingCandidates(candidates)
-            if merged.addedCount > 0 { try PrivateJSONDirectory.save(merged.profile, to: fileURL, in: folder) }; return merged
+            let m = PrivateJSONDirectory.load(PortableAIProfile.self, from: fileURL, default: .empty).mergingCandidates(candidates)
+            if m.addedCount > 0 { try PrivateJSONDirectory.save(m.profile, to: fileURL, in: folder) }; return m
         }
     }
-
     @discardableResult public func reviewCandidate(id: UUID, category: AIProfileCategory? = nil, text: String? = nil, state: AIProfileItem.ReviewState) throws -> PortableAIProfile {
-        try mutateLocked { profile in
-            guard let i = profile.items.firstIndex(where: { $0.id == id }), profile.items[i].reviewState == .pending else { return false }
-            if let category { profile.items[i].category = category }
+        try mutateLocked { p in
+            guard let i = p.items.firstIndex(where: { $0.id == id }), p.items[i].reviewState == .pending else { return false }
+            if let category { p.items[i].category = category }
             if let text {
-                let cleaned = AIProfileItem.clampedText(text)
-                if state == .approved && cleaned.isEmpty { throw CocoaError(.validationMissingMandatoryProperty) }
-                if !cleaned.isEmpty { profile.items[i].text = cleaned }
+                let c = AIProfileItem.clampedText(text); if state == .approved && c.isEmpty { throw CocoaError(.validationMissingMandatoryProperty) }
+                if !c.isEmpty { p.items[i].text = c }
             }
-            profile.items[i].reviewState = state; profile.items[i].isEnabled = (state == .approved)
-            profile.items[i].updatedAt = .now; profile.updatedAt = .now; return true
+            p.items[i].reviewState = state; p.items[i].isEnabled = (state == .approved); p.items[i].updatedAt = .now; p.updatedAt = .now; return true
         }
     }
-
     @discardableResult public func updateItem(id: UUID, category: AIProfileCategory? = nil, text: String? = nil, isEnabled: Bool? = nil) throws -> PortableAIProfile {
-        try mutateLocked { profile in
-            guard let i = profile.items.firstIndex(where: { $0.id == id }) else { return false }
-            if let category { profile.items[i].category = category }
-            if let text {
-                let cleaned = AIProfileItem.clampedText(text); guard !cleaned.isEmpty else { throw CocoaError(.validationMissingMandatoryProperty) }
-                profile.items[i].text = cleaned
-            }
-            if let isEnabled { profile.items[i].isEnabled = isEnabled }
-            profile.items[i].updatedAt = .now; profile.updatedAt = .now; return true
+        try mutateLocked { p in
+            guard let i = p.items.firstIndex(where: { $0.id == id }) else { return false }
+            if let category { p.items[i].category = category }
+            if let text { let c = AIProfileItem.clampedText(text); guard !c.isEmpty else { throw CocoaError(.validationMissingMandatoryProperty) }; p.items[i].text = c }
+            if let isEnabled { p.items[i].isEnabled = isEnabled }; p.items[i].updatedAt = .now; p.updatedAt = .now; return true
         }
     }
-
-    @discardableResult public func deleteItem(id: UUID) throws -> PortableAIProfile {
-        try mutateLocked { profile in profile.items.removeAll { $0.id == id }; profile.updatedAt = .now; return true }
-    }
-
+    @discardableResult public func deleteItem(id: UUID) throws -> PortableAIProfile { try mutateLocked { $0.items.removeAll { $0.id == id }; $0.updatedAt = .now; return true } }
     private func mutateLocked(_ edit: (inout PortableAIProfile) throws -> Bool) throws -> PortableAIProfile {
-        try lock.withLock {
-            var profile = PrivateJSONDirectory.load(PortableAIProfile.self, from: fileURL, default: .empty)
-            if try edit(&profile) { try PrivateJSONDirectory.save(profile, to: fileURL, in: folder) }; return profile
-        }
+        try lock.withLock { var p = PrivateJSONDirectory.load(PortableAIProfile.self, from: fileURL, default: .empty); if try edit(&p) { try PrivateJSONDirectory.save(p, to: fileURL, in: folder) }; return p }
     }
 }
 

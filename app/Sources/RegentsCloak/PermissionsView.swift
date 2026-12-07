@@ -84,7 +84,7 @@ struct PermissionsView: View {
                 }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10)).overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
             } else {
-                VStack(spacing: 8) { ForEach(activeGrants) { grantRow($0) } }
+                LazyVStack(spacing: 8) { ForEach(activeGrants) { grantRow($0) } }
             }
         }
     }
@@ -136,7 +136,7 @@ struct PermissionsView: View {
                     .font(.caption).foregroundStyle(.secondary).padding(10).frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
             } else {
-                VStack(spacing: 6) {
+                LazyVStack(spacing: 6) {
                     ForEach(permissions.auditLog.prefix(25)) { event in
                         HStack(alignment: .top, spacing: 8) {
                             StatusPill(event.verdict.label, event.verdict.isAllowed ? .ready : (event.verdict == .revoked ? .attention : .blocked))

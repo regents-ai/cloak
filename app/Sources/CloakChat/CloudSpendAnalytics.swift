@@ -1,4 +1,5 @@
 import CloakControl
+import CloakFFI
 import Foundation
 
 public enum CloudSpendAnalytics {
@@ -225,8 +226,7 @@ public enum CloudSpendAnalytics {
     }
     private static func decimalString(_ microUnits: UInt64) -> String { String(format: "%llu.%06llu", microUnits / 1_000_000, microUnits % 1_000_000) }
     private static func escapeCSVField(_ raw: String) -> String {
-        var v = raw.replacingOccurrences(of: "\r\n", with: " ").replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ")
-        if let f = v.first, ["=", "+", "-", "@", "\t"].contains(f) { v = "'" + v }
-        return (v.contains(",") || v.contains("\"") || v.contains("'")) ? "\"\(v.replacingOccurrences(of: "\"", with: "\"\""))\"" : v
+        struct Req: Encodable { let raw: String }; struct Res: Decodable { let safe: String }
+        return (try? CloakFFI.invoke("cloud_usage.csv_formula_safe", params: Req(raw: raw)) as Res)?.safe ?? raw
     }
 }

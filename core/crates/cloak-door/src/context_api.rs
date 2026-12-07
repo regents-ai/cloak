@@ -94,6 +94,10 @@ pub trait ContextBackend: Send + Sync {
         Err(DoorFailure::new(StatusCode::NOT_IMPLEMENTED, "write_drafts_unavailable", "Draft writing is not attached to this Context API backend."))
     }
     fn active_inference_budget_remaining_micro_usd(&self, _app_id: Uuid) -> Option<u64> { None }
+    fn reserve_inference_budget(&self, _app_id: Uuid, _max_micro_usd: u64) -> Result<Option<Uuid>, String> { Ok(None) }
+    fn settle_inference_budget_hold(&self, _hold_id: Uuid, _actual_micro_usd: u64) {}
+    fn charge_ambiguous_inference_budget_hold(&self, _hold_id: Uuid) {}
+    fn release_inference_budget_hold(&self, _hold_id: Uuid) {}
     fn record_inference_spend(&self, _app_id: Uuid, _micro_usd: u64) {}
 }
 

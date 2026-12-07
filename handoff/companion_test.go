@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -436,5 +437,78 @@ func TestControlStatusAppsEarnAndFailClosedEmergencyLock(t *testing.T) {
 	badBytes, _ := json.Marshal(bad)
 	if _, err := validateControlStatus(badBytes); err == nil {
 		t.Fatalf("expected validateControlStatus to reject leaked filesystem path")
+	}
+}
+
+func TestControlAuthOrderingApprovalSignaturePinningAndPlatformRoutes(t *testing.T) {
+	// 1. Unauthenticated /v1/control/* returns 401 BEFORE payload/profile checks
+	srv, _ := newTestServer(t, "Workstation")
+	wantStatus(t, doReq(srv, "", "POST", "/v1/control/security-profile", controlSecurityProfileRequest{SecurityProfile: "privateCloud"}), 401)
+	wantStatus(t, doReq(srv, "", "POST", "/v1/control/earn", controlEarnRequest{Provider: "bad", Action: "bad"}), 401)
+	wantStatus(t, doReq(srv, "", "POST", "/v1/control/apps", []byte("{invalid")), 401)
+
+	// 2. SPKI pin validation and pairing URL embedding
+	pinBytes := sha256.Sum256([]byte("test-spki"))
+	pinStr := "sha256/" + base64.StdEncoding.EncodeToString(pinBytes[:])
+	if _, err := srv.control(command{Command: "invite", LAN: "http://192.168.1.9:17654", SPKIPin: "bad-pin"}); err == nil {
+		t.Fatal("expected invalid SPKI pin to be rejected")
+	}
+	invRes := mustControl(t, srv, command{
+		Command: "invite", LAN: "http://192.168.1.9:17654", SPKIPin: pinStr,
+	}).(map[string]string)
+	parsedURL, err := url.Parse(invRes["url"])
+	if err != nil || parsedURL.Query().Get("spki") != pinStr {
+		t.Fatalf("expected spki pin in pairing URL, got %q", invRes["url"])
+	}
+
+	// 3. Pair with Ed25519 device public key & enforce cryptographic approval signatures
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	devToken := token()
+	wantStatus(t, doReq(srv, invRes["invite"], "POST", "/v1/pair", map[string]string{
+		"name": "Signed iPhone", "token": devToken, "publicKey": base64.StdEncoding.EncodeToString(pub),
+	}), 202)
+	mustControl(t, srv, command{Command: "approve", ID: mustControl(t, srv, command{Command: "status"}).(status).RequestID})
+
+	created := mustControl(t, srv, command{Command: "approval-create", Approval: &approvalCreateInput{
+		ID: "88888888-8888-8888-8888-888888888888", Kind: "shielded_withdrawal", Title: "Withdraw 1 ETH",
+		Summary: "Private withdrawal", AmountMicroUSD: 2_500_000_000, FormattedAmount: "1.00 ETH",
+		SourceRail: "shielded", DestinationRail: "base", Reason: "Biometric co-sign", TTLSeconds: 300,
+	}}).(*approvalRecord)
+
+	// Unsigned decision rejected when device key is registered
+	wantStatus(t, doReq(srv, devToken, "POST", "/v1/approvals/"+created.ID+"/decision", approvalDecisionRequest{
+		Decision: "approved", ChallengeNonce: created.ChallengeNonce, BiometricVerified: true, DecidedByDevice: "Signed iPhone",
+	}), 403)
+	// Forged signature rejected
+	forged := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x42}, ed25519.SignatureSize))
+	wantStatus(t, doReq(srv, devToken, "POST", "/v1/approvals/"+created.ID+"/decision", approvalDecisionRequest{
+		Decision: "approved", ChallengeNonce: created.ChallengeNonce, BiometricVerified: true, DecidedByDevice: "Signed iPhone", Signature: &forged,
+	}), 403)
+	// Valid Ed25519 signature over approvalId|challengeNonce|decision accepted
+	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(created.ID+"|"+created.ChallengeNonce+"|approved")))
+	wantStatus(t, doReq(srv, devToken, "POST", "/v1/approvals/"+created.ID+"/decision", approvalDecisionRequest{
+		Decision: "approved", ChallengeNonce: created.ChallengeNonce, BiometricVerified: true, DecidedByDevice: "Signed iPhone", Signature: &sig,
+	}), 200)
+
+	// 4. Platform-aware local chat route labels accepted (backwards compatible)
+	turnID := "99999999-9999-9999-9999-999999999999"
+	for _, route := range []string{"cloak_mac_local", "cloak_windows_local", "cloak_linux_local", "cloak_desktop_local"} {
+		body, _ := json.Marshal(chatTurnResponse{
+			TurnID: turnID, ThreadID: turnID, Answer: "ok", Model: "qwen", Route: route,
+			SecurityProfile: "localOnly", GroundedFolderNames: []string{}, LatencyMs: 10, CompletedAt: "2026-12-07T19:00:00Z",
+		})
+		if _, err := validateChatTurnResponse(body, turnID); err != nil {
+			t.Fatalf("expected local route %q to be accepted: %v", route, err)
+		}
+	}
+	cloudBody, _ := json.Marshal(chatTurnResponse{
+		TurnID: turnID, ThreadID: turnID, Answer: "ok", Model: "qwen", Route: "venice_cloud",
+		SecurityProfile: "privateCloud", GroundedFolderNames: []string{}, LatencyMs: 10, CompletedAt: "2026-12-07T19:00:00Z",
+	})
+	if _, err := validateChatTurnResponse(cloudBody, turnID); err == nil {
+		t.Fatal("expected cloud route to be rejected")
 	}
 }

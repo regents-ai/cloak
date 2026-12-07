@@ -78,9 +78,23 @@ final class PhoneHandoff {
 
         let savedTS = UserDefaults.standard.string(forKey: "phoneHandoffTailscaleOrigin")
         let validTS = savedTS.flatMap { CloakPairingPayload.isValidTailscaleOrigin($0) ? $0 : nil }
-        bonjour.start(serviceName: Host.current().localizedName ?? "Cloak on Mac", port: CloakBonjourConstants.defaultPort, fingerprint: fp, tailscaleOrigin: validTS)
-        bonjourActive = bonjour.isAdvertising
+        syncBonjour(settings: settings, fingerprint: fp, tailscaleOrigin: validTS)
         if FileManager.default.fileExists(atPath: storage.path) { Task { await refresh() } }
+    }
+
+    func syncBonjour(settings: AppSettings = .standard, fingerprint: String? = nil, tailscaleOrigin: String? = nil) {
+        let fp = fingerprint ?? companionFingerprint
+        guard settings.securityProfile != .localOnly, let fp else {
+            bonjour.stop()
+            bonjourActive = false
+            return
+        }
+        let savedTS = tailscaleOrigin ?? UserDefaults.standard.string(forKey: "phoneHandoffTailscaleOrigin")
+        let validTS = savedTS.flatMap { CloakPairingPayload.isValidTailscaleOrigin($0) ? $0 : nil }
+        if !bonjour.isAdvertising {
+            bonjour.start(serviceName: Host.current().localizedName ?? "Cloak on Mac", port: CloakBonjourConstants.defaultPort, fingerprint: fp, tailscaleOrigin: validTS)
+        }
+        bonjourActive = bonjour.isAdvertising
     }
 
     func attachCompanion(chat: Chat) { attachedChat = chat; wireCompanionCallbacks() }
@@ -112,7 +126,8 @@ final class PhoneHandoff {
     func refresh() async {
         guard !refreshing else { return }
         refreshing = true; defer { refreshing = false }
-        detectedLANOrigin = CloakCompanionNetworkDetector.lanOrigin(); bonjourActive = bonjour.isAdvertising
+        detectedLANOrigin = CloakCompanionNetworkDetector.lanOrigin()
+        syncBonjour()
         do {
             state = try JSONDecoder().decode(State.self, from: try await requireHost().command(Command("status")))
             if state.inviting != true { invitation = nil; qrImage = nil }
@@ -131,7 +146,9 @@ final class PhoneHandoff {
             throw Failure("Connect to Wi-Fi or enter your Mac’s HTTPS Tailscale address.")
         }
         let serviceName = bonjour.publishedServiceName ?? Host.current().localizedName ?? "Cloak on Mac"
-        if let fp = companionFingerprint { bonjour.updateTailscaleOrigin(validTS, deviceName: serviceName, fingerprint: fp) }
+        if AppSettings.standard.securityProfile != .localOnly, let fp = companionFingerprint {
+            bonjour.updateTailscaleOrigin(validTS, deviceName: serviceName, fingerprint: fp)
+        }
         let data = try await requireHost().command(Command("invite", server: validTS, lan: detectedLANOrigin, bonjour: serviceName, fingerprint: companionFingerprint))
         let issued = try JSONDecoder().decode(Invitation.self, from: data)
         invitation = issued.url; qrImage = NSImage(data: issued.qrPNG)
@@ -333,9 +350,9 @@ final class PhoneHandoff {
         switch dm.state {
         case .unsupported:
             return .failure(.init(code: 409, error: "darkbloom_unsupported", message: "Darkbloom requires macOS 27+ on Apple silicon."))
-        case .notSetUp, .noModel, .needsUpdate:
-            return .failure(.init(code: 409, error: "darkbloom_not_ready", message: "Finish Darkbloom setup in Cloak Desktop before starting remotely."))
-        default:
+        case .notSetUp, .noModel, .needsUpdate, .notConnected, .installing, .looking, .failed:
+            return .failure(.init(code: 409, error: "darkbloom_not_ready", message: "Darkbloom is not ready on Cloak Desktop. Finish setup or reconnect Darkbloom before starting remotely."))
+        case .connecting, .downloading, .loading, .serving, .stopping, .stopped:
             dm.setServingMode(.network)
             delegate.publishWidgetSnapshot()
             return .success(buildControlStatus())
@@ -348,6 +365,10 @@ final class PhoneHandoff {
     private func handleEmergencySecurityProfile(_ profile: SecurityProfile) -> CloakCompanionControlStatus {
         guard profile == .localOnly else { return buildControlStatus() }
         AppSettings.standard.securityProfile = .localOnly
+        AppSettings.standard.doorPaused = true
+        AppDelegate.current?.door.setPaused(true)
+        bonjour.stop()
+        bonjourActive = false
         #if DARKBLOOM
         if let dm = AppDelegate.current?.madeDarkbloomMode, dm.isOn { dm.setServingMode(.off) }
         #endif
@@ -379,7 +400,7 @@ struct PhoneHandoffView: View {
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: 12) {
                     if let snap = outgoing {
                         Text("Send to \(phone.state.name ?? "iPhone")").font(.headline)
                         transcript(snap)
@@ -550,10 +571,12 @@ struct PhoneHandoffView: View {
 
     @ViewBuilder private func transcript(_ snap: PhoneTranscript) -> some View {
         Text(snap.title).font(.headline)
-        ForEach(snap.messages) { msg in
-            VStack(alignment: .leading, spacing: 3) {
-                Text(msg.role == "user" ? "You" : msg.model ?? "Assistant").font(.caption.bold())
-                Text(msg.text).textSelection(.enabled)
+        LazyVStack(alignment: .leading, spacing: 8) {
+            ForEach(snap.messages) { msg in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(msg.role == "user" ? "You" : msg.model ?? "Assistant").font(.caption.bold())
+                    Text(msg.text).textSelection(.enabled)
+                }
             }
         }
     }
