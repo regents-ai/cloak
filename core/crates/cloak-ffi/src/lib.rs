@@ -1,0 +1,336 @@
+//! Panic-safe C-ABI static library bridging Regents Cloak's shared Rust `cloak-core`
+//! and `cloak-door` engines to native macOS Swift (`CCloakFFI`).
+//!
+//! Strictly production-clean: exports only the 6 generic C-ABI symbols declared in
+//! `include/cloak_ffi.h` and zero dev-only wallet / proof symbols.
+
+mod dispatch;
+mod handles;
+
+use std::ffi::{CStr, CString, c_char};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use base64::Engine;
+use chrono::{DateTime, Utc};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+pub const ABI_VERSION: &str = "cloak-ffi/1";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FfiError {
+    pub code: String,
+    pub message: String,
+}
+
+impl FfiError {
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self { code: code.into(), message: message.into() }
+    }
+
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self::new("invalid_argument", message)
+    }
+
+    pub fn failed(code: impl Into<String>, err: impl std::fmt::Display) -> Self {
+        Self::new(code, err.to_string())
+    }
+}
+
+pub type FfiResult<T = Value> = Result<T, FfiError>;
+
+pub(crate) fn parse_params<T: DeserializeOwned>(value: Value) -> FfiResult<T> {
+    serde_json::from_value(value).map_err(|e| FfiError::invalid(format!("invalid params: {e}")))
+}
+
+pub(crate) fn b64_decode(raw: &str) -> FfiResult<Vec<u8>> {
+    base64::engine::general_purpose::STANDARD
+        .decode(raw)
+        .map_err(|e| FfiError::invalid(format!("invalid base64: {e}")))
+}
+
+pub(crate) fn b64_encode(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+pub(crate) fn parse_timestamp(raw: Option<&str>) -> FfiResult<DateTime<Utc>> {
+    match raw {
+        None | Some("") => Ok(Utc::now()),
+        Some(text) => DateTime::parse_from_rfc3339(text)
+            .map(|dt| dt.with_timezone(&Utc))
+            .map_err(|e| FfiError::invalid(format!("invalid RFC3339 timestamp: {e}"))),
+    }
+}
+
+fn to_c_string(s: String) -> *mut c_char {
+    let clean = if s.contains('\0') { s.replace('\0', "") } else { s };
+    CString::new(clean).expect("sanitized string has no NUL").into_raw()
+}
+
+fn response_json(res: FfiResult<Value>) -> String {
+    match res {
+        Ok(result) => json!({ "ok": true, "result": result }).to_string(),
+        Err(error) => json!({ "ok": false, "error": error }).to_string(),
+    }
+}
+
+unsafe fn read_c_str(ptr: *const c_char, field: &str) -> FfiResult<String> {
+    if ptr.is_null() {
+        return Err(FfiError::invalid(format!("{field} must not be NULL")));
+    }
+    unsafe { CStr::from_ptr(ptr) }
+        .to_str()
+        .map(str::to_owned)
+        .map_err(|e| FfiError::invalid(format!("{field} is not valid UTF-8: {e}")))
+}
+
+#[derive(Deserialize)]
+struct InvokeRequest {
+    op: String,
+    #[serde(default = "default_params")]
+    params: Value,
+}
+
+fn default_params() -> Value {
+    Value::Object(Default::default())
+}
+
+/// Rust-native convenience helper for tests and embedded callers.
+pub fn invoke_json(request_json: &str) -> String {
+    let res = serde_json::from_str::<InvokeRequest>(request_json)
+        .map_err(|e| FfiError::invalid(format!("invalid request JSON: {e}")))
+        .and_then(|req| dispatch::dispatch(&req.op, req.params));
+    response_json(res)
+}
+
+/// Free any UTF-8 C string returned by `cloak_ffi_*`. Safe to pass NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cloak_ffi_free_string(ptr: *mut c_char) {
+    if !ptr.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+            drop(CString::from_raw(ptr));
+        }));
+    }
+}
+
+/// Returns the cloak-ffi ABI version string (caller frees via `cloak_ffi_free_string`).
+#[unsafe(no_mangle)]
+pub extern "C" fn cloak_ffi_version() -> *mut c_char {
+    to_c_string(ABI_VERSION.to_string())
+}
+
+/// Dispatch a stateless JSON request `{"op":"<domain.method>","params":{...}}`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cloak_ffi_invoke(request_json: *const c_char) -> *mut c_char {
+    let out = catch_unwind(AssertUnwindSafe(|| {
+        let raw = unsafe { read_c_str(request_json, "request_json") }?;
+        let req: InvokeRequest = serde_json::from_str(&raw)
+            .map_err(|e| FfiError::invalid(format!("invalid request JSON: {e}")))?;
+        dispatch::dispatch(&req.op, req.params)
+    }));
+    match out {
+        Ok(res) => to_c_string(response_json(res)),
+        Err(_) => to_c_string(response_json(Err(FfiError::new("panic", "internal FFI panic")))),
+    }
+}
+
+/// Open a stateful engine handle. Returns handle > 0 on success, 0 on error.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cloak_ffi_handle_open(
+    kind: *const c_char,
+    config_json: *const c_char,
+    out_error_json: *mut *mut c_char,
+) -> u64 {
+    let write_err = |err: FfiError| {
+        if !out_error_json.is_null() {
+            unsafe {
+                *out_error_json = to_c_string(response_json(Err(err)));
+            }
+        }
+    };
+    let out = catch_unwind(AssertUnwindSafe(|| {
+        let kind_str = unsafe { read_c_str(kind, "kind") }?;
+        let cfg = if config_json.is_null() {
+            Value::Object(Default::default())
+        } else {
+            let raw = unsafe { read_c_str(config_json, "config_json") }?;
+            if raw.trim().is_empty() {
+                Value::Object(Default::default())
+            } else {
+                serde_json::from_str::<Value>(&raw)
+                    .map_err(|e| FfiError::invalid(format!("invalid config JSON: {e}")))?
+            }
+        };
+        handles::open(&kind_str, cfg)
+    }));
+    match out {
+        Ok(Ok(id)) => id,
+        Ok(Err(err)) => {
+            write_err(err);
+            0
+        }
+        Err(_) => {
+            write_err(FfiError::new("panic", "internal FFI panic"));
+            0
+        }
+    }
+}
+
+/// Invoke an operation on an open handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cloak_ffi_handle_invoke(
+    handle: u64,
+    op: *const c_char,
+    params_json: *const c_char,
+) -> *mut c_char {
+    let out = catch_unwind(AssertUnwindSafe(|| {
+        let op_str = unsafe { read_c_str(op, "op") }?;
+        let params = if params_json.is_null() {
+            Value::Object(Default::default())
+        } else {
+            let raw = unsafe { read_c_str(params_json, "params_json") }?;
+            if raw.trim().is_empty() {
+                Value::Object(Default::default())
+            } else {
+                serde_json::from_str::<Value>(&raw)
+                    .map_err(|e| FfiError::invalid(format!("invalid params JSON: {e}")))?
+            }
+        };
+        handles::invoke(handle, &op_str, params)
+    }));
+    match out {
+        Ok(res) => to_c_string(response_json(res)),
+        Err(_) => to_c_string(response_json(Err(FfiError::new("panic", "internal FFI panic")))),
+    }
+}
+
+/// Close and drop an open handle. Returns 1 if existed, 0 otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn cloak_ffi_handle_close(handle: u64) -> i32 {
+    match catch_unwind(AssertUnwindSafe(|| handles::close(handle))) {
+        Ok(true) => 1,
+        _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ptr;
+
+    fn take_c_str(ptr: *mut c_char) -> String {
+        assert!(!ptr.is_null());
+        let s = unsafe { CStr::from_ptr(ptr) }.to_str().unwrap().to_string();
+        unsafe { cloak_ffi_free_string(ptr) };
+        s
+    }
+
+    fn call(op: &str, params: Value) -> Value {
+        let req = CString::new(json!({ "op": op, "params": params }).to_string()).unwrap();
+        let raw = take_c_str(unsafe { cloak_ffi_invoke(req.as_ptr()) });
+        serde_json::from_str(&raw).unwrap()
+    }
+
+    fn open_h(kind: &str, cfg: Value) -> u64 {
+        let k = CString::new(kind).unwrap();
+        let c = CString::new(cfg.to_string()).unwrap();
+        let mut err: *mut c_char = ptr::null_mut();
+        let id = unsafe { cloak_ffi_handle_open(k.as_ptr(), c.as_ptr(), &mut err) };
+        assert!(err.is_null(), "unexpected open error: {}", take_c_str(err));
+        assert!(id > 0);
+        id
+    }
+
+    fn call_h(handle: u64, op: &str, params: Value) -> Value {
+        let o = CString::new(op).unwrap();
+        let p = CString::new(params.to_string()).unwrap();
+        let raw = take_c_str(unsafe { cloak_ffi_handle_invoke(handle, o.as_ptr(), p.as_ptr()) });
+        serde_json::from_str(&raw).unwrap()
+    }
+
+    #[test]
+    fn c_abi_version_and_null_safety() {
+        assert_eq!(take_c_str(cloak_ffi_version()), ABI_VERSION);
+        unsafe { cloak_ffi_free_string(ptr::null_mut()) };
+        let res: Value =
+            serde_json::from_str(&take_c_str(unsafe { cloak_ffi_invoke(ptr::null()) })).unwrap();
+        assert_eq!(res["ok"], false);
+        assert_eq!(res["error"]["code"], "invalid_argument");
+    }
+
+    #[test]
+    fn privacy_shield_firewall_and_redaction_handle_roundtrip() {
+        let demo = call("privacy_shield.run_demo", json!({}));
+        assert_eq!(demo["ok"], true);
+        assert_eq!(demo["result"]["secretBlocked"], true);
+        assert_eq!(demo["result"]["piiRoundtripExact"], true);
+
+        let synthetic_stripe = format!("{}_{}", "sk_live", "0123456789abcdefghijklmno");
+        let det = call(
+            "privacy_shield.detect_secrets",
+            json!({ "text": synthetic_stripe }),
+        );
+        assert_eq!(det["ok"], true);
+        assert!(!det["result"].as_array().unwrap().is_empty());
+
+        let h = open_h("redaction_map", json!({}));
+        let masked = call_h(
+            h,
+            "mask",
+            json!({ "text": "Email alice@example.com about ProjectOrion", "privateTerms": ["ProjectOrion"] }),
+        );
+        assert_eq!(masked["ok"], true);
+        let masked_text = masked["result"]["text"].as_str().unwrap().to_string();
+        assert!(!masked_text.contains("alice@example.com"));
+        assert!(!masked_text.contains("ProjectOrion"));
+        let restored = call_h(h, "restore", json!({ "text": masked_text }));
+        assert_eq!(restored["result"]["text"], "Email alice@example.com about ProjectOrion");
+        assert_eq!(cloak_ffi_handle_close(h), 1);
+        assert_eq!(cloak_ffi_handle_close(h), 0);
+    }
+
+    #[test]
+    fn vault_firewall_anthropic_and_rag_handles_roundtrip() {
+        let snap = json!({
+            "securityProfile": "privateCloud",
+            "blockSecrets": true, "tripwireHud": true, "maskEntities": true,
+            "neuralPiiFailurePolicyIsBlock": true, "spendGuardEnabled": true,
+            "rewriteMode": "review", "tokenTor": true, "nearTor": false,
+            "nearRequireSignature": false, "cover": true,
+            "clipboardSecretGuard": false, "boundlessAttribution": false
+        });
+        let lvl = call("firewall.detect_level", json!({ "snapshot": snap }));
+        assert_eq!(lvl["result"], "standard");
+
+        let paranoid = call("firewall.apply_preset", json!({ "preset": "paranoid", "current": snap }));
+        assert_eq!(paranoid["result"]["securityProfile"], "anonCloud");
+
+        let anthropic_body = b64_encode(
+            br#"{"model":"claude-sonnet-4-6","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}"#,
+        );
+        let translated = call("anthropic.translate_request", json!({ "bodyBase64": anthropic_body }));
+        assert_eq!(translated["ok"], true);
+        assert_eq!(translated["result"]["requestedModel"], "claude-sonnet-4-6");
+
+        let rag = open_h("rag", json!({ "inMemory": true }));
+        let folders = call_h(rag, "list_folders", json!({}));
+        assert_eq!(folders["ok"], true);
+        assert_eq!(folders["result"].as_array().unwrap().len(), 0);
+        assert_eq!(cloak_ffi_handle_close(rag), 1);
+
+        let spend = open_h("spend_ledger", json!({ "inMemory": true }));
+        let s = call_h(spend, "snapshot", json!({}));
+        assert_eq!(s["ok"], true);
+        assert_eq!(cloak_ffi_handle_close(spend), 1);
+
+        let gov = open_h("memory_governor", json!({ "heavyIdleTimeoutSecs": 120 }));
+        let plan = call_h(
+            gov,
+            "acquire_heavy",
+            json!({ "kind": "localChat", "modelId": "qwen3-8b", "estimatedBytes": 5000000000u64 }),
+        );
+        assert_eq!(plan["ok"], true);
+        assert_eq!(cloak_ffi_handle_close(gov), 1);
+    }
+}

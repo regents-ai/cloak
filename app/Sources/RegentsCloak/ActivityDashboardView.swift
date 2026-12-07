@@ -2,9 +2,7 @@ import CloakChat
 import CloakDoor
 import SwiftUI
 
-/// Unified Activity & AI Usage Dashboard inside Local AI & Data:
-/// aggregates model requests (Local vs Cloud), Firewall redactions & secret blocks,
-/// Context API permission decisions, per-app spend, and the interactive Demo 03 Firewall check.
+/// Unified Activity & AI Usage view inside Local AI & Data.
 struct ActivityDashboardView: View {
     let door: Door
     let settings: AppSettings
@@ -17,12 +15,11 @@ struct ActivityDashboardView: View {
         case firewallCloud = "Firewall & Cloud"
         case blocked = "Blocked"
         case spend = "Spend"
-
         var id: Self { self }
     }
 
     @State private var filter: Filter = .all
-    @State private var demoReport: SecretFirewallDemoReport?
+    @State private var firewallTestReport: SecretFirewallDemoReport?
     @State private var inspectingReceipt: SentCloudReceipt?
 
     private var summary: ActivityDashboardSummary {
@@ -50,11 +47,21 @@ struct ActivityDashboardView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 headerRow
-                metricsGrid
+                MetricHairlineStrip(items: [
+                    MetricStripItem("Requests", value: "\(summary.totalRequests)", detail: "\(summary.localRequests) local · \(summary.cloudRequests) cloud"),
+                    MetricStripItem("Firewall", value: "\(summary.totalEntitiesMasked) masked", detail: "\(summary.totalSecretsBlocked) blocked · \(summary.totalPlaceholdersRestored) restored"),
+                    MetricStripItem("Context API", value: "\(summary.contextAllowedCount) allowed", detail: "\(summary.contextDeniedCount) denied · \(summary.activeGrantCount) active grants"),
+                    MetricStripItem("Spend", value: ArcUSDC(microUnits: summary.spendTodayMicroUSD).formattedUSD, detail: "Today · \(ArcUSDC(microUnits: summary.spendMonthMicroUSD).formattedUSD) this month"),
+                ])
                 if let corruption = summary.ledgerCorruption {
-                    ledgerCorruptionBanner(corruption)
+                    InlineNoticeBanner(
+                        text: corruption.reason,
+                        title: "Spend ledger quarantined (spending paused)",
+                        tone: .blocked
+                    ) {
+                        Button("Open Connected Apps", action: openConnectedApps).controlSize(.small)
+                    }
                 }
-                firewallDemoSection
                 perAppSection
                 timelineSection
             }
@@ -66,269 +73,95 @@ struct ActivityDashboardView: View {
             await door.refreshSpendSnapshot()
         }
         .sheet(item: $inspectingReceipt) { receipt in
-            SentCloudReceiptSheet(receipt: receipt) {
-                inspectingReceipt = nil
+            SentCloudReceiptSheet(receipt: receipt) { inspectingReceipt = nil }
+        }
+        .sheet(isPresented: Binding(get: { firewallTestReport != nil }, set: { if !$0 { firewallTestReport = nil } })) {
+            if let report = firewallTestReport {
+                FirewallTestSheet(report: report, onRunAgain: { firewallTestReport = SecretFirewallDemo.run() }) {
+                    firewallTestReport = nil
+                }
             }
         }
     }
 
-    // MARK: - Header
-
     private var headerRow: some View {
         HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) {
-                    Text("Activity")
-                        .font(.title.weight(.semibold))
-                    if summary.totalSecretsBlocked > 0 {
-                        StatusPill("\(summary.totalSecretsBlocked) secrets blocked", .ready, symbol: "shield.checkmark.fill")
-                    } else {
-                        StatusPill("Firewall active", .ready, symbol: "shield.checkmark")
-                    }
+            HStack(spacing: 8) {
+                Text("Activity").font(.title.weight(.semibold))
+                if !settings.doorBlockSecrets {
+                    StatusPill("Firewall off", .attention)
+                } else if summary.ledgerCorruption != nil {
+                    StatusPill("Spending paused", .blocked)
+                } else if summary.totalSecretsBlocked > 0 {
+                    StatusPill("\(summary.totalSecretsBlocked) blocked", .attention, symbol: "shield.checkmark.fill")
                 }
-                Text("Inspect agent context access, outbound disclosures, masked entities, blocked secrets, and AI spending in one place.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
             Spacer()
-            Button {
-                demoReport = SecretFirewallDemo.run()
-            } label: {
-                Label("Test Secret Block", systemImage: "shield.lefthalf.filled")
-            }
+            Button("Test firewall…") { firewallTestReport = SecretFirewallDemo.run() }
             Button("Permissions", action: openPermissions)
         }
     }
 
-    // MARK: - 4 Summary Metric Cards
-
-    private var metricsGrid: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 10)], spacing: 10) {
-            metricCard(
-                title: "Requests",
-                value: "\(summary.totalRequests)",
-                detail: "\(summary.localRequests) local · \(summary.cloudRequests) cloud",
-                symbol: "arrow.left.arrow.right"
-            )
-            metricCard(
-                title: "Firewall",
-                value: "\(summary.totalEntitiesMasked) masked",
-                detail: "\(summary.totalSecretsBlocked) secrets blocked · \(summary.totalPlaceholdersRestored) restored",
-                symbol: "checkmark.shield"
-            )
-            metricCard(
-                title: "Context API",
-                value: "\(summary.contextAllowedCount) allowed",
-                detail: "\(summary.contextDeniedCount) denied · \(summary.activeGrantCount) active grants",
-                symbol: "hand.raised"
-            )
-            metricCard(
-                title: "Spend",
-                value: ArcUSDC(microUnits: summary.spendTodayMicroUSD).formattedUSD,
-                detail: "Today · \(ArcUSDC(microUnits: summary.spendMonthMicroUSD).formattedUSD) this month",
-                symbol: "creditcard"
-            )
-        }
-    }
-
-    private func metricCard(title: String, value: String, detail: String, symbol: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Image(systemName: symbol)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-            Text(value)
-                .font(.title3.weight(.semibold).monospacedDigit())
-            Text(detail)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
-    }
-
-    private func ledgerCorruptionBanner(_ corruption: CorruptLedgerState) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.octagon.fill")
-                .foregroundStyle(.red)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Spend ledger quarantined (spending paused)")
-                    .font(.callout.weight(.semibold))
-                Text(corruption.reason)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("Open Connected Apps", action: openConnectedApps)
-                .controlSize(.small)
-        }
-        .padding(12)
-        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.red.opacity(0.3)))
-    }
-
-    // MARK: - Demo 03: Interactive Firewall Secret-Leak Verification
-
-    private var firewallDemoSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text("Firewall Verification (Demo 03)")
-                    .font(.headline)
-                if let demoReport {
-                    StatusPill(demoReport.passed ? "Verified locally" : "Check failed", demoReport.passed ? .ready : .blocked)
-                } else {
-                    StatusPill("Offline test", .off)
-                }
-                Spacer()
-                Button(demoReport == nil ? "Run Synthetic Secret Check" : "Run Again") {
-                    demoReport = SecretFirewallDemo.run()
-                }
-                .controlSize(.small)
-            }
-
-            Text("Tests Cloak’s real Firewall boundary in memory using a synthetic API key and fictional contact data. Zero bytes leave this Mac.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            if let report = demoReport {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .top, spacing: 8) {
-                        StatusPill(report.secretBlocked ? "Blocked (0 bytes sent)" : "Not blocked", report.secretBlocked ? .ready : .blocked)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("1. Synthetic secret leak caught before dispatch")
-                                .font(.caption.weight(.semibold))
-                            Text("Detected: \(report.detectedSecretKinds.joined(separator: ", ")) — \(report.secretBlockMessage)")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    Divider()
-
-                    HStack(alignment: .top, spacing: 8) {
-                        StatusPill("\(report.maskedEntityCount) masked · \(report.restoredPlaceholderCount) restored", .ready)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("2. Reversible PII masking and local reply restore")
-                                .font(.caption.weight(.semibold))
-                            Text("Outbound masked: \(report.maskedOutboundPrompt)")
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
-                            Text("Restored locally: \(report.restoredLocalReply)")
-                                .font(.caption2)
-                                .foregroundStyle(.primary)
-                                .textSelection(.enabled)
-                        }
-                    }
-                }
-                .padding(12)
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
-            }
-        }
-    }
-
-    // MARK: - Per-App Breakdown
-
     private var perAppSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Connected Agents")
-                    .font(.headline)
-                Spacer()
-                Button("Manage Apps…", action: openConnectedApps)
-                    .controlSize(.small)
-            }
-
+        SectionGroup(title: "Connected Agents") {
+            Button("Manage Apps…", action: openConnectedApps).controlSize(.small)
+        } content: {
             if summary.appSummaries.isEmpty {
                 Text("No connected agents yet. Connect Claude Code, Codex, OpenCode, Goose, or Hermes to track usage, permissions, and disclosures here.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
+                    .font(.caption).foregroundStyle(.secondary)
             } else {
-                VStack(spacing: 8) {
-                    ForEach(summary.appSummaries) { app in
+                VStack(spacing: 0) {
+                    ForEach(Array(summary.appSummaries.enumerated()), id: \.element.id) { idx, app in
+                        if idx > 0 { Divider() }
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
-                                    Text(app.appName)
-                                        .font(.callout.weight(.semibold))
-                                    StatusPill(app.isPaused ? "Paused" : app.routeLabel, app.isPaused ? .attention : .ready)
+                                    Text(app.appName).font(.callout.weight(.semibold))
+                                    if app.isPaused {
+                                        StatusPill("Paused", .attention)
+                                    } else {
+                                        Text(app.routeLabel).font(.caption).foregroundStyle(.secondary)
+                                    }
                                     if app.activeGrantCount > 0 {
-                                        StatusPill("\(app.activeGrantCount) \(app.activeGrantCount == 1 ? "grant" : "grants")", .off)
+                                        Text("· \(app.activeGrantCount) \(app.activeGrantCount == 1 ? "grant" : "grants")")
+                                            .font(.caption).foregroundStyle(.secondary)
                                     }
                                 }
-                                Text("\(app.totalRequests) requests (\(app.localRequests) local, \(app.cloudRequests) cloud) · \(app.entitiesMasked) masked · \(app.secretsBlocked) secrets blocked · Context API: \(app.contextAllowed) ok / \(app.contextDenied) denied")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                Text("\(app.totalRequests) requests (\(app.localRequests) local, \(app.cloudRequests) cloud) · \(app.entitiesMasked) masked · \(app.secretsBlocked) blocked · Context API: \(app.contextAllowed) ok / \(app.contextDenied) denied")
+                                    .font(.caption2).foregroundStyle(.secondary)
                             }
                             Spacer()
                             VStack(alignment: .trailing, spacing: 2) {
-                                Text(ArcUSDC(microUnits: app.spentTodayMicroUSD).formattedUSD)
-                                    .font(.callout.monospacedDigit().weight(.medium))
-                                Text("today")
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
+                                Text(ArcUSDC(microUnits: app.spentTodayMicroUSD).formattedUSD).font(.callout.monospacedDigit().weight(.medium))
+                                Text("today").font(.caption2).foregroundStyle(.tertiary)
                             }
                         }
-                        .padding(10)
-                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
+                        .padding(.vertical, 8)
                     }
                 }
             }
         }
     }
 
-    // MARK: - Unified Timeline
-
     private var timelineSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Timeline")
-                    .font(.headline)
-                Spacer()
-                Picker("Timeline filter", selection: $filter) {
-                    ForEach(Filter.allCases) { item in
-                        Text(item.rawValue).tag(item)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 420)
+        SectionGroup(title: "Timeline") {
+            Picker("Timeline filter", selection: $filter) {
+                ForEach(Filter.allCases) { item in Text(item.rawValue).tag(item) }
             }
-
+            .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420)
+        } content: {
             if filteredTimeline.isEmpty {
                 Text("No events recorded for this filter yet. Outbound requests stay in memory only, and Context API audit entries never store raw prompt or file text.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
+                    .font(.caption).foregroundStyle(.secondary)
             } else {
-                VStack(spacing: 6) {
-                    ForEach(filteredTimeline.prefix(60)) { event in
+                VStack(spacing: 0) {
+                    ForEach(Array(filteredTimeline.prefix(60).enumerated()), id: \.element.id) { idx, event in
+                        if idx > 0 { Divider() }
                         HStack(alignment: .top, spacing: 8) {
                             StatusPill(event.badgeLabel, pillTone(for: event.badgeTone))
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("\(event.appName) · \(event.title)")
-                                    .font(.caption.weight(.semibold))
-                                Text(event.detail)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                Text("\(event.appName) · \(event.title)").font(.caption.weight(.semibold))
+                                Text(event.detail).font(.caption2).foregroundStyle(.secondary)
                             }
                             Spacer()
                             if event.hasReceipt, let reqID = event.requestID {
@@ -336,16 +169,12 @@ struct ActivityDashboardView: View {
                                     if let receipt = door.requests.first(where: { $0.id == reqID })?.sentReceipt {
                                         inspectingReceipt = receipt
                                     }
-                                }
-                                .controlSize(.mini)
+                                }.controlSize(.mini)
                             }
                             Text(event.timestamp.formatted(date: .omitted, time: .shortened))
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.tertiary)
+                                .font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
                         }
-                        .padding(8)
-                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
+                        .padding(.vertical, 7)
                     }
                 }
             }
@@ -353,11 +182,48 @@ struct ActivityDashboardView: View {
     }
 
     private func pillTone(for tone: ActivityTimelineEvent.StatusTone) -> Tone {
-        switch tone {
-        case .ready: .ready
-        case .attention: .attention
-        case .blocked: .blocked
-        case .neutral: .off
+        switch tone { case .ready: .ready; case .attention: .attention; case .blocked: .blocked; case .neutral: .off }
+    }
+}
+
+private struct FirewallTestSheet: View {
+    let report: SecretFirewallDemoReport
+    let onRunAgain: () -> Void
+    let onClose: () -> Void
+
+    var body: some View {
+        ActionSheetChrome(
+            title: "Firewall Test",
+            subtitle: "Checks secret blocking and masking in memory on this Mac.",
+            width: 520
+        ) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 8) {
+                    StatusPill(report.secretBlocked ? "Blocked" : "Not blocked", report.secretBlocked ? .ready : .blocked)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Secret check").font(.callout.weight(.medium))
+                        Text("Detected: \(report.detectedSecretKinds.joined(separator: ", ")) — \(report.secretBlockMessage)")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Divider()
+                HStack(alignment: .top, spacing: 8) {
+                    StatusPill("\(report.maskedEntityCount) masked", .ready)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Masking & restore").font(.callout.weight(.medium))
+                        Text("Outbound: \(report.maskedOutboundPrompt)")
+                            .font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                        Text("Restored: \(report.restoredLocalReply)")
+                            .font(.caption).foregroundStyle(.primary).textSelection(.enabled)
+                    }
+                }
+            }
+            .padding(18)
+        } footer: {
+            Button("Run Again", action: onRunAgain)
+            Spacer()
+            Button("Done", action: onClose).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
         }
+        .onExitCommand(perform: onClose)
     }
 }

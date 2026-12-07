@@ -20,6 +20,9 @@ pub mod spec_profile;
 pub mod traits;
 pub mod verifier;
 
+#[cfg(feature = "leanvm-native")]
+pub use lean_sphincs;
+
 use std::fmt;
 
 use serde::{Deserialize, Serialize};

@@ -10,10 +10,8 @@
 //! re-verifying SHA-256 on every read.
 
 use std::{
-    fs::{self, File, OpenOptions},
-    io::Write,
+    fs,
     net::{Ipv4Addr, SocketAddr},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -31,6 +29,7 @@ use crate::{
     http,
     protocol::{ArtifactStatus, Code, Failure, Progress},
     session::Report,
+    state::csw2,
 };
 
 /// Pinned upstream Kohaku artifact commit (matching `kohaku-railgun` `RemoteArtifactLoader::default`).
@@ -43,174 +42,46 @@ pub struct PinnedArtifact {
     pub sha256: &'static str,
 }
 
+const fn pin(path: &'static str, size: usize, sha256: &'static str) -> PinnedArtifact {
+    PinnedArtifact { path, size, sha256 }
+}
+
 /// Core transact (`01x01`..`03x03`, covering self-broadcast and 3-output gasless
 /// broadcaster transactions) + both POI circuits (`poi/03x03`, `poi/13x13`).
 pub const PINNED_ARTIFACTS: &[PinnedArtifact] = &[
-    PinnedArtifact {
-        path: "railgun/01x01/wasm.br",
-        size: 895_378,
-        sha256: "00ac8c66483cd1c499e43005f11aa576bd26f6ada9121ded574acc4e06c799a0",
-    },
-    PinnedArtifact {
-        path: "railgun/01x01/proving_key.bin.br",
-        size: 3_241_389,
-        sha256: "3b8f3232df3d811cec125ea496398cf2e519b74dbd1065f11af710b81131305c",
-    },
-    PinnedArtifact {
-        path: "railgun/01x01/matrices.bin.br",
-        size: 157_040,
-        sha256: "a0b9dc56fc52ee95efae873983383291e4523f0e144aaf83727ba50390a3e1f7",
-    },
-    PinnedArtifact {
-        path: "railgun/01x02/wasm.br",
-        size: 891_957,
-        sha256: "10b8b9fa85df383f16b756094ead008e3c0e1ae728543c99ba40e51b4589f00d",
-    },
-    PinnedArtifact {
-        path: "railgun/01x02/proving_key.bin.br",
-        size: 3_341_841,
-        sha256: "67d71aab9494ef9458ab1a411e41d464cac569e486d300d1bebf6b063eca025f",
-    },
-    PinnedArtifact {
-        path: "railgun/01x02/matrices.bin.br",
-        size: 141_046,
-        sha256: "19168a0d3a23017a831d6987db70d18e69b5c46cbbfe5aa7222635517913df8e",
-    },
-    PinnedArtifact {
-        path: "railgun/01x03/wasm.br",
-        size: 897_691,
-        sha256: "dd2b93b9845e7b7f68c96b13f78580cba7fc652f350f7e87a4b7a6f357e7961e",
-    },
-    PinnedArtifact {
-        path: "railgun/01x03/proving_key.bin.br",
-        size: 3_444_663,
-        sha256: "f137709f89cd78c0b887458693f993ac486159b66869a80ea1af0eb71647084d",
-    },
-    PinnedArtifact {
-        path: "railgun/01x03/matrices.bin.br",
-        size: 174_302,
-        sha256: "08210baa4d27a8c28aa3c1d0b5a980ac11bb5653a9e95cd71e00d958e0b9b17d",
-    },
-    PinnedArtifact {
-        path: "railgun/02x01/wasm.br",
-        size: 896_553,
-        sha256: "7e7779753b77636c5b6cd4c0de10dbcebd9f4dc6f130277b2300249dde63e6c3",
-    },
-    PinnedArtifact {
-        path: "railgun/02x01/proving_key.bin.br",
-        size: 4_390_299,
-        sha256: "f1aa32a2d2fee8f109f8cc718de28acf3c1c59e599de0133f935e265c37012fd",
-    },
-    PinnedArtifact {
-        path: "railgun/02x01/matrices.bin.br",
-        size: 162_957,
-        sha256: "498e7bdbd4626de539409bc0e9da67fd29c4fe549d2ef7da3c6dc1f842e15099",
-    },
-    PinnedArtifact {
-        path: "railgun/02x02/wasm.br",
-        size: 901_910,
-        sha256: "6b13198e49d5c92df395e8b8fc0467ddce6aa64d4108df619519b89b75e90f97",
-    },
-    PinnedArtifact {
-        path: "railgun/02x02/proving_key.bin.br",
-        size: 4_481_699,
-        sha256: "659938621df969f3418b96eafe49897632c413e1abec88052dc56ed38a9613f6",
-    },
-    PinnedArtifact {
-        path: "railgun/02x02/matrices.bin.br",
-        size: 196_536,
-        sha256: "44906077af17b43c1d1bf187b16e9b7dc1ddabe4768efd78bf89a60fbd1bee72",
-    },
-    PinnedArtifact {
-        path: "railgun/02x03/wasm.br",
-        size: 917_132,
-        sha256: "622b156a8521a07d7c63b5e6c9cf4852ad77624cd3a395d51ef80f9b0d2315d9",
-    },
-    PinnedArtifact {
-        path: "railgun/02x03/proving_key.bin.br",
-        size: 4_583_038,
-        sha256: "d87e4588846790a4262006a55940fe46e57d565a664a318a34ba89d85dcde593",
-    },
-    PinnedArtifact {
-        path: "railgun/02x03/matrices.bin.br",
-        size: 206_301,
-        sha256: "f2b23d38da0955fa53b1bcf5fafc81d553fdbe7adc55f36abd952f439871cc1d",
-    },
-    PinnedArtifact {
-        path: "railgun/03x01/wasm.br",
-        size: 914_507,
-        sha256: "0573cda13a85604080d472591a64e3701ce70f4221ac020b2556b414f469c339",
-    },
-    PinnedArtifact {
-        path: "railgun/03x01/proving_key.bin.br",
-        size: 6_567_901,
-        sha256: "6b12a29ad2e1ffe9b43a2bf7f8e47a9a8e095801d94d338aca78bdfad903c885",
-    },
-    PinnedArtifact {
-        path: "railgun/03x01/matrices.bin.br",
-        size: 220_353,
-        sha256: "96ba7ef92727c270fe164613d46c3096980ba42a4198adea76cd8f79626ad0d2",
-    },
-    PinnedArtifact {
-        path: "railgun/03x02/wasm.br",
-        size: 907_288,
-        sha256: "175bb57e99e5bc91df7262edd1a1fa982d2f4f3e3d3a34e04b1152894c5cd70c",
-    },
-    PinnedArtifact {
-        path: "railgun/03x02/proving_key.bin.br",
-        size: 6_669_163,
-        sha256: "4049ef8d549ef2ee7b6b9410599a837681927b87ae41eb557557b1e2e1fc3436",
-    },
-    PinnedArtifact {
-        path: "railgun/03x02/matrices.bin.br",
-        size: 227_929,
-        sha256: "536063b69fc0fa3b241d1b120743cc6d5ee9618c2ed6c6f6ba3130612dec3f23",
-    },
-    PinnedArtifact {
-        path: "railgun/03x03/wasm.br",
-        size: 907_213,
-        sha256: "4833c05308c166d8ac84a75ab9385dc70ec30b0b6a95661c8ac7b40bd1cb57af",
-    },
-    PinnedArtifact {
-        path: "railgun/03x03/proving_key.bin.br",
-        size: 6_768_680,
-        sha256: "e27ba3d70a203e4d489451c4277ec0a657349a930ac03f5258413d8823fd41b4",
-    },
-    PinnedArtifact {
-        path: "railgun/03x03/matrices.bin.br",
-        size: 237_236,
-        sha256: "19f522cb856101a1538431e9e43218595c6b8e1b3f40ee53331690e518bf6260",
-    },
-    PinnedArtifact {
-        path: "railgun/poi/03x03/wasm.br",
-        size: 921_691,
-        sha256: "ff916dc7a95e593b70d0bdf6626bcba1104a22f33298fc1a2a64936325197493",
-    },
-    PinnedArtifact {
-        path: "railgun/poi/03x03/proving_key.bin.br",
-        size: 7_470_379,
-        sha256: "dcb2f6e793fe47a8e32ba457085834dc11aebaab3336783fb9af592b7455b7c9",
-    },
-    PinnedArtifact {
-        path: "railgun/poi/03x03/matrices.bin.br",
-        size: 389_549,
-        sha256: "0d306640d3e6783921facfb60bc01dfe20da5b86fc15258c07d85de0407da347",
-    },
-    PinnedArtifact {
-        path: "railgun/poi/13x13/wasm.br",
-        size: 994_825,
-        sha256: "96c8231557e0f990b0e6cb18fc45dae43f72c7d4c5638fd02753af7c80c2522a",
-    },
-    PinnedArtifact {
-        path: "railgun/poi/13x13/proving_key.bin.br",
-        size: 27_871_160,
-        sha256: "c676d692f4c6b15828ba55318f4ea905e2027a631b90befb7c5900911338bc9a",
-    },
-    PinnedArtifact {
-        path: "railgun/poi/13x13/matrices.bin.br",
-        size: 900_123,
-        sha256: "591a1853808f7e67c787e4b7531ce330b49e16cb7b540da402dce5ed89751b35",
-    },
+    pin("railgun/01x01/wasm.br", 895_378, "00ac8c66483cd1c499e43005f11aa576bd26f6ada9121ded574acc4e06c799a0"),
+    pin("railgun/01x01/proving_key.bin.br", 3_241_389, "3b8f3232df3d811cec125ea496398cf2e519b74dbd1065f11af710b81131305c"),
+    pin("railgun/01x01/matrices.bin.br", 157_040, "a0b9dc56fc52ee95efae873983383291e4523f0e144aaf83727ba50390a3e1f7"),
+    pin("railgun/01x02/wasm.br", 891_957, "10b8b9fa85df383f16b756094ead008e3c0e1ae728543c99ba40e51b4589f00d"),
+    pin("railgun/01x02/proving_key.bin.br", 3_341_841, "67d71aab9494ef9458ab1a411e41d464cac569e486d300d1bebf6b063eca025f"),
+    pin("railgun/01x02/matrices.bin.br", 141_046, "19168a0d3a23017a831d6987db70d18e69b5c46cbbfe5aa7222635517913df8e"),
+    pin("railgun/01x03/wasm.br", 897_691, "dd2b93b9845e7b7f68c96b13f78580cba7fc652f350f7e87a4b7a6f357e7961e"),
+    pin("railgun/01x03/proving_key.bin.br", 3_444_663, "f137709f89cd78c0b887458693f993ac486159b66869a80ea1af0eb71647084d"),
+    pin("railgun/01x03/matrices.bin.br", 174_302, "08210baa4d27a8c28aa3c1d0b5a980ac11bb5653a9e95cd71e00d958e0b9b17d"),
+    pin("railgun/02x01/wasm.br", 896_553, "7e7779753b77636c5b6cd4c0de10dbcebd9f4dc6f130277b2300249dde63e6c3"),
+    pin("railgun/02x01/proving_key.bin.br", 4_390_299, "f1aa32a2d2fee8f109f8cc718de28acf3c1c59e599de0133f935e265c37012fd"),
+    pin("railgun/02x01/matrices.bin.br", 162_957, "498e7bdbd4626de539409bc0e9da67fd29c4fe549d2ef7da3c6dc1f842e15099"),
+    pin("railgun/02x02/wasm.br", 901_910, "6b13198e49d5c92df395e8b8fc0467ddce6aa64d4108df619519b89b75e90f97"),
+    pin("railgun/02x02/proving_key.bin.br", 4_481_699, "659938621df969f3418b96eafe49897632c413e1abec88052dc56ed38a9613f6"),
+    pin("railgun/02x02/matrices.bin.br", 196_536, "44906077af17b43c1d1bf187b16e9b7dc1ddabe4768efd78bf89a60fbd1bee72"),
+    pin("railgun/02x03/wasm.br", 917_132, "622b156a8521a07d7c63b5e6c9cf4852ad77624cd3a395d51ef80f9b0d2315d9"),
+    pin("railgun/02x03/proving_key.bin.br", 4_583_038, "d87e4588846790a4262006a55940fe46e57d565a664a318a34ba89d85dcde593"),
+    pin("railgun/02x03/matrices.bin.br", 206_301, "f2b23d38da0955fa53b1bcf5fafc81d553fdbe7adc55f36abd952f439871cc1d"),
+    pin("railgun/03x01/wasm.br", 914_507, "0573cda13a85604080d472591a64e3701ce70f4221ac020b2556b414f469c339"),
+    pin("railgun/03x01/proving_key.bin.br", 6_567_901, "6b12a29ad2e1ffe9b43a2bf7f8e47a9a8e095801d94d338aca78bdfad903c885"),
+    pin("railgun/03x01/matrices.bin.br", 220_353, "96ba7ef92727c270fe164613d46c3096980ba42a4198adea76cd8f79626ad0d2"),
+    pin("railgun/03x02/wasm.br", 907_288, "175bb57e99e5bc91df7262edd1a1fa982d2f4f3e3d3a34e04b1152894c5cd70c"),
+    pin("railgun/03x02/proving_key.bin.br", 6_669_163, "4049ef8d549ef2ee7b6b9410599a837681927b87ae41eb557557b1e2e1fc3436"),
+    pin("railgun/03x02/matrices.bin.br", 227_929, "536063b69fc0fa3b241d1b120743cc6d5ee9618c2ed6c6f6ba3130612dec3f23"),
+    pin("railgun/03x03/wasm.br", 907_213, "4833c05308c166d8ac84a75ab9385dc70ec30b0b6a95661c8ac7b40bd1cb57af"),
+    pin("railgun/03x03/proving_key.bin.br", 6_768_680, "e27ba3d70a203e4d489451c4277ec0a657349a930ac03f5258413d8823fd41b4"),
+    pin("railgun/03x03/matrices.bin.br", 237_236, "19f522cb856101a1538431e9e43218595c6b8e1b3f40ee53331690e518bf6260"),
+    pin("railgun/poi/03x03/wasm.br", 921_691, "ff916dc7a95e593b70d0bdf6626bcba1104a22f33298fc1a2a64936325197493"),
+    pin("railgun/poi/03x03/proving_key.bin.br", 7_470_379, "dcb2f6e793fe47a8e32ba457085834dc11aebaab3336783fb9af592b7455b7c9"),
+    pin("railgun/poi/03x03/matrices.bin.br", 389_549, "0d306640d3e6783921facfb60bc01dfe20da5b86fc15258c07d85de0407da347"),
+    pin("railgun/poi/13x13/wasm.br", 994_825, "96c8231557e0f990b0e6cb18fc45dae43f72c7d4c5638fd02753af7c80c2522a"),
+    pin("railgun/poi/13x13/proving_key.bin.br", 27_871_160, "c676d692f4c6b15828ba55318f4ea905e2027a631b90befb7c5900911338bc9a"),
+    pin("railgun/poi/13x13/matrices.bin.br", 900_123, "591a1853808f7e67c787e4b7531ce330b49e16cb7b540da402dce5ed89751b35"),
 ];
 
 /// Default circuits pre-warmed by `prewarm`: covers single/double-input self-broadcast,
@@ -259,7 +130,7 @@ pub struct ArtifactStore {
 impl ArtifactStore {
     pub fn new(state_directory: &Path, require_prewarmed: bool) -> Result<Self, Failure> {
         let root = state_directory.join("artifacts");
-        ensure_owner_only_dir(&root)?;
+        csw2::prepare_owner_dir(&root, "artifact folder")?;
         Ok(Self {
             root,
             upstream_base_url: UPSTREAM_BASE_URL.to_owned(),
@@ -332,63 +203,28 @@ impl ArtifactStore {
         verify_bytes(pin, bytes)?;
         let target = self.root.join(pin.path);
         if let Some(parent) = target.parent() {
-            ensure_owner_only_dir(parent)?;
+            csw2::prepare_owner_dir(parent, "artifact folder")?;
         }
-        let mut tmp = target.clone().into_os_string();
-        tmp.push(".tmp");
-        let tmp = PathBuf::from(tmp);
-        let err_write = |_| Failure::internal("artifact write");
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(err_write)?;
-        file.write_all(bytes).map_err(err_write)?;
-        file.sync_all().map_err(err_write)?;
-        fs::rename(&tmp, &target).map_err(err_write)?;
-        if let Some(parent) = target.parent() {
-            let _ = File::open(parent).and_then(|dir| dir.sync_all());
-        }
-        Ok(())
+        csw2::write_atomic(&target, bytes, "artifact write")
     }
 
     /// Fetches a single pinned artifact from upstream over the hardened client, verifies
     /// its SHA-256 digest, and persists it atomically (`0o600`).
     pub async fn fetch_and_pin(&self, rel_path: &str) -> Result<Vec<u8>, Failure> {
         let pin = find_pin(rel_path).ok_or_else(|| {
-            Failure::invalid_request(
-                "That proving file is not in the pinned manifest.",
-                "artifact",
-            )
+            Failure::invalid_request("That proving file is not in the pinned manifest.", "artifact")
         })?;
         if let Some(cached) = self.read_verified(pin.path)? {
             return Ok(cached);
         }
+        let dl_err = |place| Failure::new(Code::Network, "The proving files could not be downloaded.", place);
         let client = http::build_client("artifacts", Duration::from_secs(120))?;
         let url = format!("{}/{}", self.upstream_base_url, pin.path);
-        let resp = client.get(&url).send().await.map_err(|_| {
-            Failure::new(
-                Code::Network,
-                "The proving files could not be downloaded.",
-                "artifact download",
-            )
-        })?;
+        let resp = client.get(&url).send().await.map_err(|_| dl_err("artifact download"))?;
         if !resp.status().is_success() {
-            return Err(Failure::new(
-                Code::Network,
-                "The proving files could not be downloaded.",
-                "artifact status",
-            ));
+            return Err(dl_err("artifact status"));
         }
-        let bytes = resp.bytes().await.map_err(|_| {
-            Failure::new(
-                Code::Network,
-                "The proving files could not be downloaded.",
-                "artifact body",
-            )
-        })?;
+        let bytes = resp.bytes().await.map_err(|_| dl_err("artifact body"))?;
         self.write_verified(pin, &bytes)?;
         Ok(bytes.to_vec())
     }
@@ -837,9 +673,7 @@ async fn write_response(
     content_type: Option<&str>,
     body: &[u8],
 ) -> std::io::Result<()> {
-    let ct_header = content_type
-        .map(|ct| format!("Content-Type: {ct}\r\n"))
-        .unwrap_or_default();
+    let ct_header = content_type.map(|ct| format!("Content-Type: {ct}\r\n")).unwrap_or_default();
     let header = format!(
         "HTTP/1.1 {status}\r\n{ct_header}Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
@@ -847,17 +681,6 @@ async fn write_response(
     stream.write_all(header.as_bytes()).await?;
     stream.write_all(body).await?;
     stream.flush().await
-}
-
-fn ensure_owner_only_dir(dir: &Path) -> Result<(), Failure> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .map_err(|_| Failure::internal("artifact folder"))?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-        .map_err(|_| Failure::internal("artifact chmod"))?;
-    Ok(())
 }
 
 #[cfg(test)]

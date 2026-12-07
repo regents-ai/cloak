@@ -29,10 +29,7 @@ use alloy::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    chains, http,
-    protocol::{Code, Failure},
-};
+use crate::{chains, http, protocol::Failure};
 
 /// Canonical CoW Protocol GPv2Settlement contract (same address on Ethereum, Arbitrum, Base, Sepolia).
 pub const COW_GP_V2_SETTLEMENT: Address = address!("0x9008D19f58AAbD9eD0D60971565AA8510560ab41");
@@ -360,13 +357,8 @@ pub async fn fetch_cow_quote(
     sell_amount_units: u128,
 ) -> Result<CowApiQuoteResponse, Failure> {
     let base = cow_api_base(chain_id).ok_or_else(|| {
-        Failure::invalid_request(
-            "CoW Protocol is not configured for that chain.",
-            "cow chain",
-        )
+        Failure::invalid_request("CoW Protocol is not configured for that chain.", "cow chain")
     })?;
-    let client = http::build_client(&format!("cow-q-{circuit_id}"), Duration::from_secs(30))?;
-    let url = format!("{base}/api/v1/quote");
     let body = serde_json::json!({
         "sellToken": sell_token.to_checksum(None),
         "buyToken": buy_token.to_checksum(None),
@@ -382,23 +374,18 @@ pub async fn fetch_cow_quote(
         "kind": "sell",
         "sellAmountBeforeFee": sell_amount_units.to_string(),
     });
-    let resp = client.post(&url).json(&body).send().await.map_err(|_| {
-        Failure::new(
-            Code::Network,
-            "CoW Protocol quote API could not be reached over Tor.",
-            "cow quote net",
-        )
-    })?;
-    if !resp.status().is_success() {
-        return Err(Failure::new(
-            Code::Rejected,
-            "CoW Protocol refused the quote request.",
-            "cow quote status",
-        ));
-    }
-    resp.json::<CowApiQuoteResponse>()
-        .await
-        .map_err(|_| Failure::network("cow quote decode"))
+    http::post_json(
+        &format!("cow-q-{circuit_id}"),
+        Duration::from_secs(30),
+        &format!("{base}/api/v1/quote"),
+        &body,
+        Some("CoW Protocol quote API could not be reached over Tor."),
+        "cow quote net",
+        "CoW Protocol refused the quote request.",
+        "cow quote status",
+        "cow quote decode",
+    )
+    .await
 }
 
 /// Submits an EIP-712 signed CoW GPv2 order to `POST /api/v1/orders` over an isolated Tor circuit.
@@ -410,13 +397,8 @@ pub async fn submit_cow_order(
     signed: &SignedCowOrder,
 ) -> Result<String, Failure> {
     let base = cow_api_base(chain_id).ok_or_else(|| {
-        Failure::invalid_request(
-            "CoW Protocol is not configured for that chain.",
-            "cow chain",
-        )
+        Failure::invalid_request("CoW Protocol is not configured for that chain.", "cow chain")
     })?;
-    let client = http::build_client(&format!("cow-ord-{circuit_id}"), Duration::from_secs(30))?;
-    let url = format!("{base}/api/v1/orders");
     let body = serde_json::json!({
         "sellToken": order.sellToken.to_checksum(None),
         "buyToken": order.buyToken.to_checksum(None),
@@ -435,23 +417,18 @@ pub async fn submit_cow_order(
         "signature": signed.signature_hex,
         "from": signed.signer_address.to_checksum(None),
     });
-    let resp = client.post(&url).json(&body).send().await.map_err(|_| {
-        Failure::new(
-            Code::Network,
-            "CoW Protocol orderbook could not be reached over Tor.",
-            "cow order net",
-        )
-    })?;
-    if !resp.status().is_success() {
-        return Err(Failure::new(
-            Code::Rejected,
-            "CoW Protocol orderbook refused the signed order.",
-            "cow order status",
-        ));
-    }
-    resp.json::<String>()
-        .await
-        .map_err(|_| Failure::network("cow order decode"))
+    http::post_json(
+        &format!("cow-ord-{circuit_id}"),
+        Duration::from_secs(30),
+        &format!("{base}/api/v1/orders"),
+        &body,
+        Some("CoW Protocol orderbook could not be reached over Tor."),
+        "cow order net",
+        "CoW Protocol orderbook refused the signed order.",
+        "cow order status",
+        "cow order decode",
+    )
+    .await
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -483,7 +460,6 @@ pub async fn fetch_across_suggested_fees(
     output_token: Address,
     amount_units: u128,
 ) -> Result<AcrossSuggestedFeesResponse, Failure> {
-    let client = http::build_client(&format!("across-q-{circuit_id}"), Duration::from_secs(30))?;
     let url = format!(
         "https://app.across.to/api/suggested-fees?inputToken={}&outputToken={}&originChainId={}&destinationChainId={}&amount={}",
         input_token.to_checksum(None),
@@ -492,23 +468,17 @@ pub async fn fetch_across_suggested_fees(
         destination_chain_id,
         amount_units
     );
-    let resp = client.get(&url).send().await.map_err(|_| {
-        Failure::new(
-            Code::Network,
-            "Across suggested-fees API could not be reached over Tor.",
-            "across quote net",
-        )
-    })?;
-    if !resp.status().is_success() {
-        return Err(Failure::new(
-            Code::Rejected,
-            "Across API refused the bridge quote request.",
-            "across quote status",
-        ));
-    }
-    resp.json::<AcrossSuggestedFeesResponse>()
-        .await
-        .map_err(|_| Failure::network("across quote decode"))
+    http::get_json(
+        &format!("across-q-{circuit_id}"),
+        Duration::from_secs(30),
+        &url,
+        "Across suggested-fees API could not be reached over Tor.",
+        "across quote net",
+        "Across API refused the bridge quote request.",
+        "across quote status",
+        "across quote decode",
+    )
+    .await
 }
 
 #[cfg(test)]

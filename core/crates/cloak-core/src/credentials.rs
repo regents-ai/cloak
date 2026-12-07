@@ -30,8 +30,7 @@ pub enum CredentialError {
     CorruptedStore(String),
 }
 
-/// Internal persisted self-custodial wallet record.
-/// Custom `Debug` redacts `private_key_hex`, and `Drop` zeroizes key material in memory.
+/// Internal persisted self-custodial wallet record; redacts `private_key_hex` in `Debug` and zeroizes on `Drop`.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredWallet {
@@ -62,8 +61,7 @@ impl Drop for StoredWallet {
     }
 }
 
-/// A wallet's private key hex copied out for one signing, wiped from memory
-/// when dropped.
+/// A wallet's private key hex copied out for one signing, wiped from memory when dropped.
 pub type WalletSigningKey = zeroize::Zeroizing<String>;
 
 /// Safe public wallet summary DTO — structurally NEVER contains private key material.
@@ -79,13 +77,7 @@ pub struct VaultWalletSummary {
 
 impl From<&StoredWallet> for VaultWalletSummary {
     fn from(w: &StoredWallet) -> Self {
-        Self {
-            id: w.id,
-            kind: w.kind,
-            address: w.address.clone(),
-            label: w.label.clone(),
-            created_at: w.created_at,
-        }
+        Self { id: w.id, kind: w.kind, address: w.address.clone(), label: w.label.clone(), created_at: w.created_at }
     }
 }
 
@@ -127,22 +119,26 @@ struct PersistedCredentials {
 
 impl Drop for PersistedCredentials {
     fn drop(&mut self) {
-        if let Some(ref mut k) = self.near_api_key {
-            k.zeroize();
-        }
-        if let Some(ref mut k) = self.venice_api_key {
-            k.zeroize();
-        }
-        if let Some(ref mut k) = self.surplus_api_key {
-            k.zeroize();
+        for slot in [&mut self.near_api_key, &mut self.venice_api_key, &mut self.surplus_api_key] {
+            if let Some(k) = slot {
+                k.zeroize();
+            }
         }
     }
 }
 
-/// Encrypted at-rest store for provider API keys (`NEAR`, `Venice`) and self-custodial
-/// secp256k1 EVM wallets, backed by `SecretStore` (Windows DPAPI / Unix ChaCha20-Poly1305).
-///
-/// Plaintext secrets never appear in `Debug`, `config.json`, or read DTOs.
+fn trimmed_key(slot: &Option<String>) -> Option<&str> {
+    slot.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn replace_key(slot: &mut Option<String>, key: Option<String>) {
+    if let Some(old) = slot {
+        old.zeroize();
+    }
+    *slot = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+}
+
+/// Encrypted at-rest store for provider API keys and self-custodial secp256k1 EVM wallets.
 pub struct EncryptedCredentialStore {
     path: PathBuf,
     secret_store: SecretStore,
@@ -166,125 +162,55 @@ impl EncryptedCredentialStore {
         storage::default_data_dir().join("credentials.enc")
     }
 
-    /// Opens the default `<data_dir>/credentials.enc` store using the default `SecretStore`.
     pub fn open_default() -> Result<Self, CredentialError> {
         Self::open(Self::default_path(), SecretStore::default_store())
     }
 
-    /// Opens or initializes an encrypted credential store at `path`.
-    /// Fails closed if `path` exists but cannot be decrypted or decoded.
-    pub fn open(
-        path: impl Into<PathBuf>,
-        secret_store: SecretStore,
-    ) -> Result<Self, CredentialError> {
+    /// Opens or initializes an encrypted credential store at `path` (fails closed on corrupt store).
+    pub fn open(path: impl Into<PathBuf>, secret_store: SecretStore) -> Result<Self, CredentialError> {
         let path = path.into();
         let payload = if path.exists() {
-            let ciphertext = fs::read(&path)?;
-            let mut plaintext = secret_store.unprotect(&ciphertext, CREDENTIALS_ENTROPY)?;
-            let decoded: Result<PersistedCredentials, _> = serde_json::from_slice(&plaintext);
-            plaintext.zeroize();
+            let mut plain = secret_store.unprotect(&fs::read(&path)?, CREDENTIALS_ENTROPY)?;
+            let decoded = serde_json::from_slice::<PersistedCredentials>(&plain);
+            plain.zeroize();
             decoded.map_err(|e| CredentialError::CorruptedStore(e.to_string()))?
         } else {
             PersistedCredentials::default()
         };
-
-        Ok(Self {
-            path,
-            secret_store,
-            payload,
-        })
+        Ok(Self { path, secret_store, payload })
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    pub fn has_near_key(&self) -> bool {
-        self.near_api_key().is_some()
-    }
-
-    pub fn has_venice_key(&self) -> bool {
-        self.venice_api_key().is_some()
-    }
-
-    pub fn has_surplus_key(&self) -> bool {
-        self.surplus_api_key().is_some()
-    }
-
-    pub fn near_api_key(&self) -> Option<&str> {
-        self.payload
-            .near_api_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    }
-
-    pub fn venice_api_key(&self) -> Option<&str> {
-        self.payload
-            .venice_api_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    }
-
-    pub fn surplus_api_key(&self) -> Option<&str> {
-        self.payload
-            .surplus_api_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    }
+    pub fn path(&self) -> &Path { &self.path }
+    pub fn has_near_key(&self) -> bool { self.near_api_key().is_some() }
+    pub fn has_venice_key(&self) -> bool { self.venice_api_key().is_some() }
+    pub fn has_surplus_key(&self) -> bool { self.surplus_api_key().is_some() }
+    pub fn near_api_key(&self) -> Option<&str> { trimmed_key(&self.payload.near_api_key) }
+    pub fn venice_api_key(&self) -> Option<&str> { trimmed_key(&self.payload.venice_api_key) }
+    pub fn surplus_api_key(&self) -> Option<&str> { trimmed_key(&self.payload.surplus_api_key) }
 
     pub fn set_near_api_key(&mut self, key: Option<String>) -> Result<(), CredentialError> {
-        if let Some(ref mut old) = self.payload.near_api_key {
-            old.zeroize();
-        }
-        self.payload.near_api_key = key
-            .map(|k| k.trim().to_string())
-            .filter(|k| !k.is_empty());
+        replace_key(&mut self.payload.near_api_key, key);
         self.persist()
     }
 
     pub fn set_venice_api_key(&mut self, key: Option<String>) -> Result<(), CredentialError> {
-        if let Some(ref mut old) = self.payload.venice_api_key {
-            old.zeroize();
-        }
-        self.payload.venice_api_key = key
-            .map(|k| k.trim().to_string())
-            .filter(|k| !k.is_empty());
+        replace_key(&mut self.payload.venice_api_key, key);
         self.persist()
     }
 
     pub fn set_surplus_api_key(&mut self, key: Option<String>) -> Result<(), CredentialError> {
-        if let Some(ref mut old) = self.payload.surplus_api_key {
-            old.zeroize();
-        }
-        self.payload.surplus_api_key = key
-            .map(|k| k.trim().to_string())
-            .filter(|k| !k.is_empty());
+        replace_key(&mut self.payload.surplus_api_key, key);
         self.persist()
     }
 
-    /// Generates a fresh real secp256k1 EVM keypair with EIP-55 checksummed address,
-    /// saves it encrypted at rest, and returns the private-key-free `VaultWalletSummary`.
-    pub fn create_wallet(
-        &mut self,
-        kind: WalletKind,
-        label: impl Into<String>,
-    ) -> Result<VaultWalletSummary, CredentialError> {
+    pub fn create_wallet(&mut self, kind: WalletKind, label: impl Into<String>) -> Result<VaultWalletSummary, CredentialError> {
         let (address, private_key_hex) = generate_secp256k1_evm_keypair();
-        let clean_label = label.into().trim().to_string();
-        let final_label = if clean_label.is_empty() {
-            kind.title().to_string()
-        } else {
-            clean_label
-        };
-
+        let clean = label.into().trim().to_string();
         let wallet = StoredWallet {
             id: Uuid::new_v4(),
             kind,
             address,
-            label: final_label,
+            label: if clean.is_empty() { kind.title().into() } else { clean },
             private_key_hex,
             created_at: Utc::now(),
         };
@@ -294,73 +220,31 @@ impl EncryptedCredentialStore {
         Ok(summary)
     }
 
-    /// Returns safe wallet summaries (NEVER contains private keys).
     pub fn list_wallets(&self) -> Vec<VaultWalletSummary> {
-        self.payload
-            .wallets
-            .iter()
-            .map(VaultWalletSummary::from)
-            .collect()
+        self.payload.wallets.iter().map(VaultWalletSummary::from).collect()
     }
 
-    /// Returns the first stored wallet's EIP-55 address for `kind`, if present.
     pub fn wallet_address_for_kind(&self, kind: WalletKind) -> Option<&str> {
-        self.payload
-            .wallets
-            .iter()
-            .find(|w| w.kind == kind)
-            .map(|w| w.address.as_str())
+        self.payload.wallets.iter().find(|w| w.kind == kind).map(|w| w.address.as_str())
     }
 
-    /// Returns the first stored wallet's private key hex for `kind` solely for in-memory
-    /// signing operations. Never log, serialize, or expose this value across IPC read DTOs.
     pub fn wallet_private_key_for_kind(&self, kind: WalletKind) -> Option<&str> {
-        self.payload
-            .wallets
-            .iter()
-            .find(|w| w.kind == kind)
-            .map(|w| w.private_key_hex.as_str())
+        self.payload.wallets.iter().find(|w| w.kind == kind).map(|w| w.private_key_hex.as_str())
     }
 
-    /// A copy of the first stored wallet's private key hex for `kind`, for one
-    /// signing away from the store's lock. The copy is wiped when dropped.
     pub fn wallet_signing_key_for_kind(&self, kind: WalletKind) -> Option<WalletSigningKey> {
-        self.wallet_private_key_for_kind(kind)
-            .map(|key| WalletSigningKey::new(key.to_string()))
+        self.wallet_private_key_for_kind(kind).map(|k| WalletSigningKey::new(k.to_string()))
     }
 
-    /// Returns one wallet's `(address, private_key_hex)` by `id` solely for explicit user-confirmed
-    /// private key reveal (`reveal_wallet_private_key`, plan row 71). Never log this value.
     pub fn wallet_private_key_by_id(&self, id: Uuid) -> Option<(&str, &str)> {
-        self.payload
-            .wallets
-            .iter()
-            .find(|w| w.id == id)
-            .map(|w| (w.address.as_str(), w.private_key_hex.as_str()))
+        self.payload.wallets.iter().find(|w| w.id == id).map(|w| (w.address.as_str(), w.private_key_hex.as_str()))
     }
 
-    /// Exports stored wallets into a portable, password-encrypted `.cloakvault` file
-    /// using the standard OWASP 600,000 PBKDF2-HMAC-SHA512 rounds and atomic owner-only write.
-    pub fn export_cloakvault(
-        &self,
-        passphrase: &str,
-        destination: &Path,
-    ) -> Result<VaultExportSummary, CredentialError> {
-        self.export_cloakvault_with_rounds(
-            passphrase,
-            destination,
-            WalletRecoveryVault::DEFAULT_ROUNDS,
-        )
+    pub fn export_cloakvault(&self, passphrase: &str, destination: &Path) -> Result<VaultExportSummary, CredentialError> {
+        self.export_cloakvault_with_rounds(passphrase, destination, WalletRecoveryVault::DEFAULT_ROUNDS)
     }
 
-    /// Exports stored wallets into a `.cloakvault` file with an explicit PBKDF2 round count
-    /// (enforced within `100_000..=5_000_000`).
-    pub fn export_cloakvault_with_rounds(
-        &self,
-        passphrase: &str,
-        destination: &Path,
-        rounds: u32,
-    ) -> Result<VaultExportSummary, CredentialError> {
+    pub fn export_cloakvault_with_rounds(&self, passphrase: &str, destination: &Path, rounds: u32) -> Result<VaultExportSummary, CredentialError> {
         let entries: Vec<VaultEntry> = self
             .payload
             .wallets
@@ -369,26 +253,17 @@ impl EncryptedCredentialStore {
             .collect();
         let sealed = WalletRecoveryVault::seal(&entries, passphrase, rounds, Utc::now())?;
         WalletRecoveryVault::write(&sealed, destination)?;
-
-        let digest = Sha256::digest(&sealed);
-        let sha256_prefix = hex::encode(&digest[..8]);
         let count = entries.len();
-        let noun = if count == 1 { "wallet" } else { "wallets" };
         Ok(VaultExportSummary {
             path: destination.to_string_lossy().to_string(),
             entry_count: count,
-            sha256_prefix,
-            summary: format!("Exported {count} encrypted {noun} to {}", destination.display()),
+            sha256_prefix: hex::encode(&Sha256::digest(&sealed)[..8]),
+            summary: format!("Exported {count} encrypted {} to {}", if count == 1 { "wallet" } else { "wallets" }, destination.display()),
         })
     }
 
-    /// Pure read-only verification and inspection of a `.cloakvault` file without mutating state.
-    pub fn inspect_cloakvault(
-        source: &Path,
-        passphrase: &str,
-    ) -> Result<VaultInspectSummary, CredentialError> {
-        let data = fs::read(source)?;
-        let payload = WalletRecoveryVault::open(&data, passphrase)?;
+    pub fn inspect_cloakvault(source: &Path, passphrase: &str) -> Result<VaultInspectSummary, CredentialError> {
+        let payload = WalletRecoveryVault::open(&fs::read(source)?, passphrase)?;
         let entries = payload
             .entries
             .iter()
@@ -396,40 +271,24 @@ impl EncryptedCredentialStore {
                 id: Uuid::new_v4(),
                 kind: e.kind,
                 address: e.address.clone(),
-                label: e.kind.title().to_string(),
+                label: e.kind.title().into(),
                 created_at: payload.exported_at,
             })
             .collect();
-        Ok(VaultInspectSummary {
-            version: WalletRecoveryVault::CURRENT_VERSION,
-            exported_at: payload.exported_at,
-            entries,
-        })
+        Ok(VaultInspectSummary { version: WalletRecoveryVault::CURRENT_VERSION, exported_at: payload.exported_at, entries })
     }
 
-    /// Verifies and imports wallets from a `.cloakvault` file, deduplicating by
-    /// `(kind, address.to_lowercase())` and persisting encrypted via `SecretStore`.
-    pub fn import_cloakvault(
-        &mut self,
-        source: &Path,
-        passphrase: &str,
-    ) -> Result<VaultImportSummary, CredentialError> {
-        let data = fs::read(source)?;
-        let payload = WalletRecoveryVault::open(&data, passphrase)?;
-
-        let mut existing_keys: HashSet<(WalletKind, String)> = self
+    pub fn import_cloakvault(&mut self, source: &Path, passphrase: &str) -> Result<VaultImportSummary, CredentialError> {
+        let payload = WalletRecoveryVault::open(&fs::read(source)?, passphrase)?;
+        let mut existing: HashSet<(WalletKind, String)> = self
             .payload
             .wallets
             .iter()
             .map(|w| (w.kind, w.address.to_lowercase()))
             .collect();
-
-        let mut imported_count = 0usize;
-        let mut skipped_duplicates = 0usize;
-
+        let (mut imported_count, mut skipped_duplicates) = (0usize, 0usize);
         for entry in &payload.entries {
-            let dedup_key = (entry.kind, entry.address.to_lowercase());
-            if !existing_keys.insert(dedup_key) {
+            if !existing.insert((entry.kind, entry.address.to_lowercase())) {
                 skipped_duplicates += 1;
                 continue;
             }
@@ -437,80 +296,58 @@ impl EncryptedCredentialStore {
                 id: Uuid::new_v4(),
                 kind: entry.kind,
                 address: entry.address.clone(),
-                label: entry.kind.title().to_string(),
+                label: entry.kind.title().into(),
                 private_key_hex: entry.private_key_hex.clone(),
                 created_at: payload.exported_at,
             });
             imported_count += 1;
         }
-
         if imported_count > 0 {
             self.persist()?;
         }
-
-        Ok(VaultImportSummary {
-            imported_count,
-            skipped_duplicates,
-            wallets: self.list_wallets(),
-        })
+        Ok(VaultImportSummary { imported_count, skipped_duplicates, wallets: self.list_wallets() })
     }
 
     fn persist(&self) -> Result<(), CredentialError> {
-        let mut plaintext = serde_json::to_vec(&self.payload)
-            .map_err(|e| CredentialError::CorruptedStore(e.to_string()))?;
-        let sealed = self
-            .secret_store
-            .protect(&plaintext, CREDENTIALS_ENTROPY);
-        plaintext.zeroize();
-        let ciphertext = sealed?;
-        storage::write_owner_only_atomically(&self.path, &ciphertext)?;
+        let mut plain = serde_json::to_vec(&self.payload).map_err(|e| CredentialError::CorruptedStore(e.to_string()))?;
+        let sealed = self.secret_store.protect(&plain, CREDENTIALS_ENTROPY);
+        plain.zeroize();
+        storage::write_owner_only_atomically(&self.path, &sealed?)?;
         Ok(())
     }
 }
 
 /// Generates a real secp256k1 EVM keypair, returning `(eip55_address, "0x<64-hex>")`.
 pub fn generate_secp256k1_evm_keypair() -> (String, String) {
-    let signing_key = SigningKey::random(&mut OsRng);
-    let address = derive_eip55_address(&signing_key);
-    let mut secret_bytes = signing_key.to_bytes();
-    let private_key_hex = format!("0x{}", hex::encode(secret_bytes));
-    secret_bytes.zeroize();
-    (address, private_key_hex)
+    let sk = SigningKey::random(&mut OsRng);
+    let address = derive_eip55_address(&sk);
+    let mut bytes = sk.to_bytes();
+    let pk_hex = format!("0x{}", hex::encode(bytes));
+    bytes.zeroize();
+    (address, pk_hex)
 }
 
 /// Derives the EIP-55 checksummed Ethereum address from a secp256k1 `SigningKey`.
 pub fn derive_eip55_address(signing_key: &SigningKey) -> String {
-    let verifying_key = signing_key.verifying_key();
-    let encoded = verifying_key.to_encoded_point(false);
-    // Uncompressed SEC1 point is 65 bytes: `0x04 || X (32B) || Y (32B)`.
-    let pubkey_xy = &encoded.as_bytes()[1..];
-    let hash = keccak256(pubkey_xy);
-    to_eip55_checksum(&hash[12..32])
+    let encoded = signing_key.verifying_key().to_encoded_point(false);
+    to_eip55_checksum(&keccak256(&encoded.as_bytes()[1..])[12..32])
 }
 
 /// Formats a 20-byte Ethereum address with its exact EIP-55 mixed-case checksum.
 pub fn to_eip55_checksum(address_bytes: &[u8]) -> String {
-    let lower_hex = hex::encode(address_bytes);
-    let checksum_hash = keccak256(lower_hex.as_bytes());
+    let lower = hex::encode(address_bytes);
+    let hash = keccak256(lower.as_bytes());
     let mut out = String::with_capacity(42);
     out.push_str("0x");
-    for (i, ch) in lower_hex.chars().enumerate() {
-        if ch.is_ascii_alphabetic() {
-            let byte = checksum_hash[i / 2];
-            let nibble = if i % 2 == 0 { byte >> 4 } else { byte & 0x0f };
-            if nibble >= 8 {
-                out.push(ch.to_ascii_uppercase());
-            } else {
-                out.push(ch);
-            }
-        } else {
-            out.push(ch);
-        }
+    for (i, ch) in lower.chars().enumerate() {
+        let nibble = if i % 2 == 0 { hash[i / 2] >> 4 } else { hash[i / 2] & 0x0f };
+        out.push(if ch.is_ascii_alphabetic() && nibble >= 8 { ch.to_ascii_uppercase() } else { ch });
     }
     out
 }
 
-fn keccak256(data: &[u8]) -> [u8; 32] {
+/// Computes Ethereum Keccak-256 (0x01 domain separator, not NIST SHA3).
+pub fn keccak256(data: &[u8]) -> [u8; 32] {
     let mut hasher = Keccak::v256();
     hasher.update(data);
     let mut out = [0u8; 32];
@@ -525,91 +362,50 @@ mod tests {
 
     #[test]
     fn eip55_checksum_and_known_secp256k1_vector_match_ethereum_spec() {
-        // Known secp256k1 private key = 1 -> 0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf
         let mut key_bytes = [0u8; 32];
         key_bytes[31] = 1;
         let sk = SigningKey::from_slice(&key_bytes).unwrap();
-        assert_eq!(
-            derive_eip55_address(&sk),
-            "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf"
-        );
-
-        // Official EIP-55 test vector
+        assert_eq!(derive_eip55_address(&sk), "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf");
         let raw = hex::decode("5aaeb6053f3e94c9b9a09f33669435e7ef1beaed").unwrap();
-        assert_eq!(
-            to_eip55_checksum(&raw),
-            "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
-        );
+        assert_eq!(to_eip55_checksum(&raw), "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed");
     }
 
     #[test]
     fn encrypted_store_persists_keys_redacts_debug_and_roundtrips_cloakvault() {
         let dir = tempfile::tempdir().unwrap();
         let cred_path = dir.path().join("credentials.enc");
-        let secret_store = SecretStore::new(dir.path());
-        let mut store = EncryptedCredentialStore::open(&cred_path, secret_store).unwrap();
+        let mut store = EncryptedCredentialStore::open(&cred_path, SecretStore::new(dir.path())).unwrap();
 
-        let near_secret = "near-live-secret-key-xyz987654321";
-        let venice_secret = "venice-live-secret-key-abc123456";
-        store.set_near_api_key(Some(near_secret.to_string())).unwrap();
-        store
-            .set_venice_api_key(Some(venice_secret.to_string()))
-            .unwrap();
+        let (near_secret, venice_secret) = ("near-live-secret-key-xyz987654321", "venice-live-secret-key-abc123456");
+        store.set_near_api_key(Some(near_secret.into())).unwrap();
+        store.set_venice_api_key(Some(venice_secret.into())).unwrap();
 
         let w_tempo = store.create_wallet(WalletKind::Tempo, "Primary Tempo").unwrap();
         let w_venice = store.create_wallet(WalletKind::Venice, "Base USDC").unwrap();
-        assert!(is_valid_evm_address(&w_tempo.address));
-        assert!(is_valid_evm_address(&w_venice.address));
-        assert_ne!(w_tempo.address, w_venice.address);
+        assert!(is_valid_evm_address(&w_tempo.address) && is_valid_evm_address(&w_venice.address) && w_tempo.address != w_venice.address);
 
-        // Debug output and raw on-disk ciphertext must NEVER contain plaintext keys!
-        let dbg_str = format!("{store:?}");
-        assert!(!dbg_str.contains(near_secret));
-        assert!(!dbg_str.contains(venice_secret));
-        let disk_bytes = fs::read(&cred_path).unwrap();
-        let disk_lossy = String::from_utf8_lossy(&disk_bytes);
-        assert!(!disk_lossy.contains(near_secret));
-        assert!(!disk_lossy.contains(venice_secret));
+        let dbg = format!("{store:?}");
+        let disk = String::from_utf8_lossy(&fs::read(&cred_path).unwrap()).into_owned();
+        for s in [near_secret, venice_secret] {
+            assert!(!dbg.contains(s) && !disk.contains(s));
+        }
+        assert!(!serde_json::to_string(&store.list_wallets()).unwrap().contains("privateKey"));
 
-        // Wallet summary JSON never leaks private keys
-        let wallets_json = serde_json::to_string(&store.list_wallets()).unwrap();
-        assert!(!wallets_json.contains("privateKey"));
+        let reopened = EncryptedCredentialStore::open(&cred_path, SecretStore::new(dir.path())).unwrap();
+        assert_eq!((reopened.near_api_key(), reopened.venice_api_key(), reopened.list_wallets().len()), (Some(near_secret), Some(venice_secret), 2));
 
-        // Reopen from disk and confirm persistence
-        let reopened =
-            EncryptedCredentialStore::open(&cred_path, SecretStore::new(dir.path())).unwrap();
-        assert_eq!(reopened.near_api_key(), Some(near_secret));
-        assert_eq!(reopened.venice_api_key(), Some(venice_secret));
-        assert_eq!(reopened.list_wallets().len(), 2);
-
-        // Export -> Inspect -> Import (with deduplication!)
         let vault_file = dir.path().join("recovery.cloakvault");
-        let passphrase = "vault-recovery-passphrase-2026";
-        let exported = reopened
-            .export_cloakvault_with_rounds(passphrase, &vault_file, 100_000)
-            .unwrap();
-        assert_eq!(exported.entry_count, 2);
+        let pass = "vault-recovery-passphrase-2026";
+        assert_eq!(reopened.export_cloakvault_with_rounds(pass, &vault_file, 100_000).unwrap().entry_count, 2);
         assert!(vault_file.exists());
+        let inspected = EncryptedCredentialStore::inspect_cloakvault(&vault_file, pass).unwrap();
+        assert_eq!((inspected.version, inspected.entries.len()), (1, 2));
 
-        let inspected =
-            EncryptedCredentialStore::inspect_cloakvault(&vault_file, passphrase).unwrap();
-        assert_eq!(inspected.version, 1);
-        assert_eq!(inspected.entries.len(), 2);
-
-        // Import into a brand new store -> imports 2; second import skips 2 duplicates!
         let dir2 = tempfile::tempdir().unwrap();
-        let mut store2 = EncryptedCredentialStore::open(
-            dir2.path().join("credentials.enc"),
-            SecretStore::new(dir2.path()),
-        )
-        .unwrap();
-        let first_import = store2.import_cloakvault(&vault_file, passphrase).unwrap();
-        assert_eq!(first_import.imported_count, 2);
-        assert_eq!(first_import.skipped_duplicates, 0);
-
-        let second_import = store2.import_cloakvault(&vault_file, passphrase).unwrap();
-        assert_eq!(second_import.imported_count, 0);
-        assert_eq!(second_import.skipped_duplicates, 2);
-        assert_eq!(second_import.wallets.len(), 2);
+        let mut store2 = EncryptedCredentialStore::open(dir2.path().join("credentials.enc"), SecretStore::new(dir2.path())).unwrap();
+        let first = store2.import_cloakvault(&vault_file, pass).unwrap();
+        assert_eq!((first.imported_count, first.skipped_duplicates), (2, 0));
+        let second = store2.import_cloakvault(&vault_file, pass).unwrap();
+        assert_eq!((second.imported_count, second.skipped_duplicates, second.wallets.len()), (0, 2, 2));
     }
 }

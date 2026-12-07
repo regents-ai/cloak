@@ -1,6 +1,5 @@
 //! Private Inbox (`<data_dir>/private-inbox/items.json`, owner-only `0600`).
-//! Captures local notes, clipboard drops, documents, OCR text, and transcripts locally
-//! while hard-refusing credential/key files (`.env`, `.pem`, `.key`, `.p12`, `.pfx`, etc.).
+//! Captures local notes/documents/transcripts while hard-refusing `.env` and key files.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -64,32 +63,19 @@ pub struct PrivateInboxItem {
     pub updated_at: DateTime<Utc>,
 }
 
-/// Returns `true` if `path` looks like an environment secret or cryptographic key file
-/// that Private Inbox must refuse fail-closed.
+/// Returns `true` if `path` looks like an environment secret or cryptographic key file.
 pub fn is_refused_secret_file(path: &Path) -> bool {
-    let file_name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if file_name == ".env" || file_name.starts_with(".env.") || file_name.ends_with(".env") {
-        return true;
-    }
-    let ext = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    matches!(
-        ext.as_str(),
-        "pem" | "key" | "p12" | "pfx" | "keystore" | "jks" | "kdbx" | "cloakvault"
-    )
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    name == ".env"
+        || name.starts_with(".env.")
+        || name.ends_with(".env")
+        || matches!(ext.as_str(), "pem" | "key" | "p12" | "pfx" | "keystore" | "jks" | "kdbx" | "cloakvault")
 }
 
 /// Produces a safe `.md` filename slug when promoting an inbox item into an Approved Library folder.
 pub fn safe_library_slug(title: &str) -> String {
-    let mut out = String::new();
-    let mut last_dash = false;
+    let (mut out, mut last_dash) = (String::new(), false);
     for ch in title.trim().chars() {
         if ch.is_ascii_alphanumeric() {
             out.push(ch.to_ascii_lowercase());
@@ -98,16 +84,10 @@ pub fn safe_library_slug(title: &str) -> String {
             out.push('-');
             last_dash = true;
         }
-        if out.len() >= 60 {
-            break;
-        }
+        if out.len() >= 60 { break; }
     }
     let clean = out.trim_matches('-');
-    if clean.is_empty() {
-        "inbox-note.md".to_string()
-    } else {
-        format!("{clean}.md")
-    }
+    if clean.is_empty() { "inbox-note.md".into() } else { format!("{clean}.md") }
 }
 
 pub struct PrivateInboxStore {
@@ -117,12 +97,8 @@ pub struct PrivateInboxStore {
 
 impl PrivateInboxStore {
     pub fn open(data_dir: &Path) -> Self {
-        let dir = data_dir.join("private-inbox");
-        let file_path = dir.join("items.json");
-        let items = fs::read(&file_path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Vec<PrivateInboxItem>>(&bytes).ok())
-            .unwrap_or_default();
+        let file_path = data_dir.join("private-inbox").join("items.json");
+        let items = fs::read(&file_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         Self { file_path, items }
     }
 
@@ -141,8 +117,7 @@ impl PrivateInboxStore {
     }
 
     pub fn restore_state(&mut self, bytes: &[u8]) -> Result<(), PrivateInboxError> {
-        let restored: Vec<PrivateInboxItem> = serde_json::from_slice(bytes)?;
-        self.items = restored;
+        self.items = serde_json::from_slice(bytes)?;
         self.persist()
     }
 
@@ -154,59 +129,30 @@ impl PrivateInboxStore {
         source_label: Option<String>,
     ) -> Result<PrivateInboxItem, PrivateInboxError> {
         if let Some(ref label) = source_label
-            && matches!(
-                source,
-                PrivateInboxSource::File | PrivateInboxSource::Pdf | PrivateInboxSource::ImageOcr
-            )
+            && matches!(source, PrivateInboxSource::File | PrivateInboxSource::Pdf | PrivateInboxSource::ImageOcr)
             && is_refused_secret_file(Path::new(label))
         {
             return Err(PrivateInboxError::RefusedSecretFile(label.clone()));
         }
-
         let trimmed = content.trim();
-        if trimmed.is_empty() {
-            return Err(PrivateInboxError::EmptyContent);
-        }
+        if trimmed.is_empty() { return Err(PrivateInboxError::EmptyContent); }
         let clipped: String = trimmed.chars().take(MAX_INBOX_ITEM_CHARS).collect();
         let derived_title = title
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| {
-                clipped
-                    .lines()
-                    .next()
-                    .unwrap_or("Untitled note")
-                    .chars()
-                    .take(72)
-                    .collect()
-            });
+            .unwrap_or_else(|| clipped.lines().next().unwrap_or("Untitled note").chars().take(72).collect());
         let now = Utc::now();
         let item = PrivateInboxItem {
-            id: Uuid::new_v4(),
-            title: derived_title,
-            content: clipped,
-            source,
-            source_label,
-            status: PrivateInboxStatus::Inbox,
-            promoted_to: Vec::new(),
-            created_at: now,
-            updated_at: now,
+            id: Uuid::new_v4(), title: derived_title, content: clipped, source, source_label,
+            status: PrivateInboxStatus::Inbox, promoted_to: Vec::new(), created_at: now, updated_at: now,
         };
         self.items.push(item.clone());
         self.persist()?;
         Ok(item)
     }
 
-    pub fn set_status(
-        &mut self,
-        id: Uuid,
-        status: PrivateInboxStatus,
-    ) -> Result<PrivateInboxItem, PrivateInboxError> {
-        let item = self
-            .items
-            .iter_mut()
-            .find(|i| i.id == id)
-            .ok_or(PrivateInboxError::NotFound)?;
+    pub fn set_status(&mut self, id: Uuid, status: PrivateInboxStatus) -> Result<PrivateInboxItem, PrivateInboxError> {
+        let item = self.items.iter_mut().find(|i| i.id == id).ok_or(PrivateInboxError::NotFound)?;
         item.status = status;
         item.updated_at = Utc::now();
         let cloned = item.clone();
@@ -214,22 +160,10 @@ impl PrivateInboxStore {
         Ok(cloned)
     }
 
-    pub fn record_promotion(
-        &mut self,
-        id: Uuid,
-        target: &str,
-    ) -> Result<PrivateInboxItem, PrivateInboxError> {
-        let item = self
-            .items
-            .iter_mut()
-            .find(|i| i.id == id)
-            .ok_or(PrivateInboxError::NotFound)?;
-        if !item.promoted_to.iter().any(|t| t == target) {
-            item.promoted_to.push(target.to_string());
-        }
-        if item.status == PrivateInboxStatus::Inbox {
-            item.status = PrivateInboxStatus::Triaged;
-        }
+    pub fn record_promotion(&mut self, id: Uuid, target: &str) -> Result<PrivateInboxItem, PrivateInboxError> {
+        let item = self.items.iter_mut().find(|i| i.id == id).ok_or(PrivateInboxError::NotFound)?;
+        if !item.promoted_to.iter().any(|t| t == target) { item.promoted_to.push(target.into()); }
+        if item.status == PrivateInboxStatus::Inbox { item.status = PrivateInboxStatus::Triaged; }
         item.updated_at = Utc::now();
         let cloned = item.clone();
         self.persist()?;
@@ -239,18 +173,13 @@ impl PrivateInboxStore {
     pub fn delete(&mut self, id: Uuid) -> Result<(), PrivateInboxError> {
         let before = self.items.len();
         self.items.retain(|i| i.id != id);
-        if self.items.len() == before {
-            return Err(PrivateInboxError::NotFound);
-        }
+        if self.items.len() == before { return Err(PrivateInboxError::NotFound); }
         self.persist()
     }
 
     fn persist(&self) -> Result<(), PrivateInboxError> {
-        if let Some(parent) = self.file_path.parent() {
-            make_owner_only_dir(parent)?;
-        }
-        let bytes = serde_json::to_vec_pretty(&self.items)?;
-        write_owner_only_atomically(&self.file_path, &bytes)?;
+        if let Some(parent) = self.file_path.parent() { make_owner_only_dir(parent)?; }
+        write_owner_only_atomically(&self.file_path, &serde_json::to_vec_pretty(&self.items)?)?;
         Ok(())
     }
 }
@@ -261,40 +190,19 @@ mod tests {
 
     #[test]
     fn refuses_secret_files_and_persists_promotions() {
-        assert!(is_refused_secret_file(Path::new("/app/.env")));
-        assert!(is_refused_secret_file(Path::new(".env.production")));
-        assert!(is_refused_secret_file(Path::new("server.pem")));
-        assert!(is_refused_secret_file(Path::new("private.key")));
-        assert!(is_refused_secret_file(Path::new("backup.cloakvault")));
+        for p in ["/app/.env", ".env.production", "server.pem", "private.key", "backup.cloakvault"] {
+            assert!(is_refused_secret_file(Path::new(p)), "{p}");
+        }
         assert!(!is_refused_secret_file(Path::new("meeting-notes.md")));
 
         let dir = tempfile::tempdir().unwrap();
         let mut store = PrivateInboxStore::open(dir.path());
-        assert!(matches!(
-            store.add_item(
-                None,
-                "API_KEY=secret".into(),
-                PrivateInboxSource::File,
-                Some(".env.local".into())
-            ),
-            Err(PrivateInboxError::RefusedSecretFile(_))
-        ));
-
-        let item = store
-            .add_item(
-                Some("Q4 Roadmap Notes".into()),
-                "Ship Windows 0.7.0 parity cleanly.".into(),
-                PrivateInboxSource::Note,
-                None,
-            )
-            .unwrap();
+        assert!(matches!(store.add_item(None, "API_KEY=secret".into(), PrivateInboxSource::File, Some(".env.local".into())), Err(PrivateInboxError::RefusedSecretFile(_))));
+        let item = store.add_item(Some("Q4 Roadmap Notes".into()), "Ship Windows 0.7.0 parity cleanly.".into(), PrivateInboxSource::Note, None).unwrap();
         assert_eq!(safe_library_slug(&item.title), "q4-roadmap-notes.md");
 
         let promoted = store.record_promotion(item.id, "ai_profile").unwrap();
-        assert_eq!(promoted.status, PrivateInboxStatus::Triaged);
-        assert_eq!(promoted.promoted_to, vec!["ai_profile"]);
-
-        let reopened = PrivateInboxStore::open(dir.path());
-        assert_eq!(reopened.list().len(), 1);
+        assert_eq!((promoted.status, promoted.promoted_to.as_slice()), (PrivateInboxStatus::Triaged, &["ai_profile".to_string()][..]));
+        assert_eq!(PrivateInboxStore::open(dir.path()).list().len(), 1);
     }
 }

@@ -1,0 +1,25 @@
+name: LOC & Memory Budgets
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  budgets-and-memory:
+    name: LOC Ceiling (-40%), Formal Specs & Memory Governor Smoke
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Enforce -40% LOC ceilings (total + non-test prod) and formal spec preservation
+        run: python3 scripts/check_budgets.py
+
+      - name: Verify MemoryGovernor and 4-regime memory invariants (smoke)
+        run: python3 scripts/bench_memory.py --smoke

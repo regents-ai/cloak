@@ -1,8 +1,5 @@
-// Regents Cloak (guest/pay/zz_cloak_prices.go): the prices cloak-pay answers
-// a "GET /cloak/prices" call with (docs/zkapi-mac-side.md, section 1), added
-// to the mainnet daemon's zkapi package by go build -overlay, as it reads
-// with the client's own transport and provider address, which the package
-// keeps to itself.
+// Regents Cloak (guest/pay/zz_cloak_prices.go): GET /cloak/prices handler
+// overlaid into the mainnet daemon's zkapi package.
 package zkapi
 
 import (
@@ -14,20 +11,18 @@ import (
 	"time"
 )
 
-// ModelPrice is what one model costs in the provider's public list: US
-// dollars a token, sent and answered, as the list writes them.
+// ModelPrice is one model's prompt/completion USD-per-token price from the provider catalog.
 type ModelPrice struct {
 	ID         string `json:"id"`
 	Prompt     string `json:"prompt"`
 	Completion string `json:"completion"`
 }
 
-// ModelPrices reads the provider's public list of models, the one Models
-// reads for their names, for what each costs. As there, neither the chosen
-// model nor any credential is sent.
+var errModelsUnavailable = &Error{http.StatusBadGateway, "models_unavailable"}
+
+// ModelPrices reads the provider's public model list (no model choice or credentials sent),
+// retrying once on a fresh Tor circuit.
 func (c *Client) ModelPrices(ctx context.Context) ([]ModelPrice, error) {
-	// Retry once on a fresh Tor circuit (relay.patch assigns a fresh SOCKS
-	// identity per dial when no conversation identity is in ctx).
 	for attempt := 0; attempt < 2; attempt++ {
 		if prices, err := c.fetchModelPricesOnce(ctx); err == nil {
 			return prices, nil
@@ -36,7 +31,7 @@ func (c *Client) ModelPrices(ctx context.Context) ([]ModelPrice, error) {
 			break
 		}
 	}
-	return nil, &Error{http.StatusBadGateway, "models_unavailable"}
+	return nil, errModelsUnavailable
 }
 
 func (c *Client) fetchModelPricesOnce(ctx context.Context) ([]ModelPrice, error) {
@@ -44,12 +39,12 @@ func (c *Client) fetchModelPricesOnce(ctx context.Context) ([]ModelPrice, error)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.config.InferenceBaseURL+"/models", nil)
 	if err != nil {
-		return nil, &Error{http.StatusBadGateway, "models_unavailable"}
+		return nil, errModelsUnavailable
 	}
 	req.Header.Set("Accept", "application/json")
 	res, err := c.inference.Do(req)
 	if err != nil {
-		return nil, &Error{http.StatusBadGateway, "models_unavailable"}
+		return nil, errModelsUnavailable
 	}
 	defer res.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, (16<<20)+1))
@@ -63,14 +58,14 @@ func (c *Client) fetchModelPricesOnce(ctx context.Context) ([]ModelPrice, error)
 		} `json:"data"`
 	}
 	if err != nil || res.StatusCode != http.StatusOK || len(raw) > 16<<20 || json.Unmarshal(raw, &catalog) != nil || len(catalog.Data) == 0 {
-		return nil, &Error{http.StatusBadGateway, "models_unavailable"}
+		return nil, errModelsUnavailable
 	}
 	prices := make([]ModelPrice, 0, len(catalog.Data))
-	for _, model := range catalog.Data {
-		if model.ID == "" || strings.TrimSpace(model.ID) != model.ID {
-			return nil, &Error{http.StatusBadGateway, "models_unavailable"}
+	for _, m := range catalog.Data {
+		if m.ID == "" || strings.TrimSpace(m.ID) != m.ID {
+			return nil, errModelsUnavailable
 		}
-		prices = append(prices, ModelPrice{model.ID, model.Pricing.Prompt, model.Pricing.Completion})
+		prices = append(prices, ModelPrice{m.ID, m.Pricing.Prompt, m.Pricing.Completion})
 	}
 	return prices, nil
 }

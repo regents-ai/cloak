@@ -7,7 +7,7 @@ use std::time::Duration;
 use alloy::{
     consensus::{SignableTransaction, TxEip7702},
     eips::{BlockId, eip2718::Encodable2718, eip7702::Authorization},
-    primitives::{Address, B256, Bytes, TxKind, U256, keccak256},
+    primitives::{Address, B256, Bytes, U256, keccak256},
     providers::{DynProvider, Provider},
     rpc::types::TransactionRequest,
     signers::{SignerSync, local::PrivateKeySigner},
@@ -81,43 +81,16 @@ impl OracleFeeds {
         test_eth_usd: Option<Address>,
         test_usdc_usd: Option<Address>,
     ) -> Self {
-        match chain_id {
-            1 => Self {
-                eth_usd: Some(chains::MAINNET_ETH_USD_FEED),
-                usdc_usd: Some(chains::MAINNET_USDC_USD_FEED),
-                max_age_secs: MAINNET_MAX_ORACLE_AGE_SECS,
-            },
-            42_161 => Self {
-                eth_usd: Some(chains::ARBITRUM_ETH_USD_FEED),
-                usdc_usd: Some(chains::ARBITRUM_USDC_USD_FEED),
-                max_age_secs: MAINNET_MAX_ORACLE_AGE_SECS,
-            },
-            137 => Self {
-                eth_usd: Some(chains::POLYGON_ETH_USD_FEED),
-                usdc_usd: Some(chains::POLYGON_USDC_USD_FEED),
-                max_age_secs: MAINNET_MAX_ORACLE_AGE_SECS,
-            },
-            8_453 => Self {
-                eth_usd: Some(chains::BASE_ETH_USD_FEED),
-                usdc_usd: Some(chains::BASE_USDC_USD_FEED),
-                max_age_secs: MAINNET_MAX_ORACLE_AGE_SECS,
-            },
-            11_155_111 => Self {
-                eth_usd: Some(chains::SEPOLIA_ETH_USD_FEED),
-                usdc_usd: None,
-                max_age_secs: TESTNET_MAX_ORACLE_AGE_SECS,
-            },
-            31_337 => Self {
-                eth_usd: test_eth_usd,
-                usdc_usd: test_usdc_usd,
-                max_age_secs: TESTNET_MAX_ORACLE_AGE_SECS,
-            },
-            _ => Self {
-                eth_usd: None,
-                usdc_usd: None,
-                max_age_secs: MAINNET_MAX_ORACLE_AGE_SECS,
-            },
-        }
+        let (eth_usd, usdc_usd, max_age_secs) = match chain_id {
+            1 => (Some(chains::MAINNET_ETH_USD_FEED), Some(chains::MAINNET_USDC_USD_FEED), MAINNET_MAX_ORACLE_AGE_SECS),
+            42_161 => (Some(chains::ARBITRUM_ETH_USD_FEED), Some(chains::ARBITRUM_USDC_USD_FEED), MAINNET_MAX_ORACLE_AGE_SECS),
+            137 => (Some(chains::POLYGON_ETH_USD_FEED), Some(chains::POLYGON_USDC_USD_FEED), MAINNET_MAX_ORACLE_AGE_SECS),
+            8_453 => (Some(chains::BASE_ETH_USD_FEED), Some(chains::BASE_USDC_USD_FEED), MAINNET_MAX_ORACLE_AGE_SECS),
+            11_155_111 => (Some(chains::SEPOLIA_ETH_USD_FEED), None, TESTNET_MAX_ORACLE_AGE_SECS),
+            31_337 => (test_eth_usd, test_usdc_usd, TESTNET_MAX_ORACLE_AGE_SECS),
+            _ => (None, None, MAINNET_MAX_ORACLE_AGE_SECS),
+        };
+        Self { eth_usd, usdc_usd, max_age_secs }
     }
 }
 
@@ -148,41 +121,24 @@ pub async fn read_chainlink_round(
         .read_required(feed, AggregatorV3Interface::latestRoundDataCall {}, block)
         .await?;
     if round.answer.is_negative() || round.answer.is_zero() {
-        return Err(Failure::new(
-            Code::Rejected,
-            "The on-chain price oracle returned a non-positive price.",
-            "chainlink answer",
-        ));
+        return Err(Failure::rejected("The on-chain price oracle returned a non-positive price.", "chainlink answer"));
     }
     if round.answeredInRound < round.roundId {
-        return Err(Failure::new(
-            Code::Rejected,
-            "The on-chain price oracle round is incomplete.",
-            "chainlink round",
-        ));
+        return Err(Failure::rejected("The on-chain price oracle round is incomplete.", "chainlink round"));
     }
     let updated_at: u64 = round.updatedAt.try_into().unwrap_or(0);
     if updated_at == 0 || block_timestamp.saturating_sub(updated_at) > max_age_secs {
-        return Err(Failure::new(
-            Code::Rejected,
-            "The on-chain price oracle data is stale.",
-            "chainlink stale",
-        ));
+        return Err(Failure::rejected("The on-chain price oracle data is stale.", "chainlink stale"));
     }
     if updated_at > block_timestamp.saturating_add(120) {
-        return Err(Failure::new(
-            Code::Rejected,
-            "The on-chain price oracle timestamp is in the future.",
-            "chainlink skew",
-        ));
+        return Err(Failure::rejected("The on-chain price oracle timestamp is in the future.", "chainlink skew"));
     }
-    let round_id: u128 = round.roundId.try_into().unwrap_or(0);
     Ok(ChainlinkReading {
         feed,
         answer: round.answer.into_raw(),
         decimals,
         updated_at,
-        round_id,
+        round_id: round.roundId.try_into().unwrap_or(0),
     })
 }
 
@@ -211,17 +167,10 @@ pub async fn check_broadcaster_fee_sanity(
     max_fee_cap: u128,
 ) -> Result<OracleSanity, Failure> {
     if fee_amount == 0 {
-        return Err(Failure::invalid_request(
-            "Broadcaster fee must be greater than zero.",
-            "broadcaster fee",
-        ));
+        return Err(Failure::invalid_request("Broadcaster fee must be greater than zero.", "broadcaster fee"));
     }
     if max_fee_cap == 0 || fee_amount > max_fee_cap {
-        return Err(Failure::new(
-            Code::Rejected,
-            "The broadcaster's fee exceeds your maximum fee cap.",
-            "broadcaster fee cap",
-        ));
+        return Err(Failure::rejected("The broadcaster's fee exceeds your maximum fee cap.", "broadcaster fee cap"));
     }
 
     let block_num = rpc.block_number().await?;
@@ -229,57 +178,34 @@ pub async fn check_broadcaster_fee_sanity(
     let block_ts = rpc.block_timestamp(block_num).await?;
 
     let (fair_fee_units, floor_units, source_label) = if fee_token == weth {
-        let fair: u128 = gas_ceiling_wei.try_into().unwrap_or(u128::MAX);
-        (fair, MIN_WETH_FEE_FLOOR, "native-weth-1:1")
+        (gas_ceiling_wei.try_into().unwrap_or(u128::MAX), MIN_WETH_FEE_FLOOR, "native-weth-1:1")
     } else if fee_token == usdc {
-        let Some(eth_feed) = feeds.eth_usd else {
-            return Err(Failure::new(
-                Code::Rejected,
-                "No on-chain Chainlink oracle is configured to verify broadcaster fees.",
-                "chainlink missing",
-            ));
-        };
-        let (eth_price, eth_dec) =
-            read_chainlink_price(rpc, eth_feed, block_ts, feeds.max_age_secs, block).await?;
+        let eth_feed = feeds.eth_usd.ok_or_else(|| {
+            Failure::rejected("No on-chain Chainlink oracle is configured to verify broadcaster fees.", "chainlink missing")
+        })?;
+        let (eth_price, eth_dec) = read_chainlink_price(rpc, eth_feed, block_ts, feeds.max_age_secs, block).await?;
         let (usdc_price, usdc_dec) = match feeds.usdc_usd {
-            Some(usdc_feed) => {
-                read_chainlink_price(rpc, usdc_feed, block_ts, feeds.max_age_secs, block).await?
-            }
+            Some(usdc_feed) => read_chainlink_price(rpc, usdc_feed, block_ts, feeds.max_age_secs, block).await?,
             None => (U256::from(100_000_000u64), 8u8),
         };
-        // fair_usdc_6dec = ceil(gas_ceiling_wei * eth_price * 10^(6 + usdc_dec) / (10^(18 + eth_dec) * usdc_price))
         let num = gas_ceiling_wei
             .saturating_mul(eth_price)
             .saturating_mul(U256::from(10u64).pow(U256::from(6u8 + usdc_dec)));
         let den = U256::from(10u64)
             .pow(U256::from(18u8 + eth_dec))
             .saturating_mul(usdc_price);
-        let fair_u256 = if den.is_zero() {
-            U256::ZERO
-        } else {
-            (num + den - U256::from(1)) / den
-        };
-        let fair: u128 = fair_u256.try_into().unwrap_or(u128::MAX);
-        (fair, MIN_USDC_FEE_FLOOR, "chainlink-eth-usdc")
+        let fair_u256 = if den.is_zero() { U256::ZERO } else { (num + den - U256::from(1)) / den };
+        (fair_u256.try_into().unwrap_or(u128::MAX), MIN_USDC_FEE_FLOOR, "chainlink-eth-usdc")
     } else {
-        return Err(Failure::new(
-            Code::Rejected,
-            "Gasless broadcaster fee verification currently supports USDC and WETH only.",
-            "broadcaster fee token",
-        ));
+        return Err(Failure::rejected("Gasless broadcaster fee verification currently supports USDC and WETH only.", "broadcaster fee token"));
     };
 
     let oracle_max = fair_fee_units
         .saturating_mul(MAX_ORACLE_MARKUP_BPS)
         .div_ceil(10_000)
         .max(floor_units);
-
     if fee_amount > oracle_max {
-        return Err(Failure::new(
-            Code::Rejected,
-            "The broadcaster's fee is abusively high compared to on-chain gas prices.",
-            "chainlink sanity",
-        ));
+        return Err(Failure::rejected("The broadcaster's fee is abusively high compared to on-chain gas prices.", "chainlink sanity"));
     }
 
     Ok(OracleSanity {
@@ -322,10 +248,8 @@ pub async fn any_nullifier_spent_on_chain(
 /// broadcast's nullifiers so RAILGUN's on-chain nullifier set enforces mutual exclusion
 /// (at most ONE of the two proofs can ever be mined).
 pub fn require_shared_nullifier(previous: &[String], candidate: &[String]) -> Result<(), Failure> {
-    let shares_input = candidate.iter().any(|nf| previous.contains(nf));
-    if !shares_input {
-        return Err(Failure::new(
-            Code::Rejected,
+    if !candidate.iter().any(|nf| previous.contains(nf)) {
+        return Err(Failure::rejected(
             "Cannot retry through an alternate broadcaster without sharing an input note with the pending broadcast.",
             "shared nullifier",
         ));
@@ -375,8 +299,7 @@ pub async fn submit_to_broadcaster(
         max_fee_cap: spec.max_fee_cap.clone(),
         nullifiers: nullifiers.to_vec(),
     };
-    let client = http::build_client("broadcast", Duration::from_secs(60))?;
-    let resp = client
+    let resp = http::build_client("broadcast", Duration::from_secs(60))?
         .post(&spec.url)
         .json(&payload)
         .send()
@@ -391,35 +314,20 @@ pub async fn submit_to_broadcaster(
     let status = resp.status();
     if !status.is_success() {
         let detail = resp.text().await.unwrap_or_default();
-        let snippet: String = detail.chars().take(200).collect();
-        eprintln!("cloak-wallet: broadcaster HTTP {status}: {snippet}");
-        if status.is_server_error() {
-            return Err(Failure::new(
-                Code::Network,
-                "The broadcaster encountered a server error. Sync or retry with an alternate broadcaster.",
-                "broadcaster 5xx",
-            ));
-        }
-        return Err(Failure::new(
-            Code::Rejected,
-            "The broadcaster refused the transaction.",
-            "broadcaster status",
-        ));
+        eprintln!("cloak-wallet: broadcaster HTTP {status}: {}", detail.chars().take(200).collect::<String>());
+        return Err(if status.is_server_error() {
+            Failure::new(Code::Network, "The broadcaster encountered a server error. Sync or retry with an alternate broadcaster.", "broadcaster 5xx")
+        } else {
+            Failure::rejected("The broadcaster refused the transaction.", "broadcaster status")
+        });
     }
-    let body: BroadcasterSubmitResponse = resp.json().await.map_err(|_| {
-        Failure::new(
-            Code::Network,
-            "The broadcaster returned an unreadable answer.",
-            "broadcaster decode",
-        )
-    })?;
-    body.tx_hash.parse::<B256>().map_err(|_| {
-        Failure::new(
-            Code::Network,
-            "The broadcaster returned an invalid transaction hash.",
-            "broadcaster txHash",
-        )
-    })
+    let body: BroadcasterSubmitResponse = resp
+        .json()
+        .await
+        .map_err(|_| Failure::new(Code::Network, "The broadcaster returned an unreadable answer.", "broadcaster decode"))?;
+    body.tx_hash
+        .parse::<B256>()
+        .map_err(|_| Failure::new(Code::Network, "The broadcaster returned an invalid transaction hash.", "broadcaster txHash"))
 }
 
 /// Deterministically binds the RelayAdapt7702 coinbase tip ceiling, gas price ceiling,
@@ -509,60 +417,33 @@ pub async fn submit_eip7702_to_builder(
     spec: &RelayAdapt7702Spec,
     raw_tx: &Bytes,
 ) -> Result<B256, Failure> {
-    let client = http::build_client("broadcast-7702", Duration::from_secs(60))?;
     let body = serde_json::json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "eth_sendRawTransaction",
         "params": [format!("0x{}", hex::encode(raw_tx))],
     });
-    let resp = client
+    let resp = http::build_client("broadcast-7702", Duration::from_secs(60))?
         .post(&spec.builder_rpc)
         .json(&body)
         .send()
         .await
-        .map_err(|_| {
-            Failure::new(
-                Code::Network,
-                "The block builder could not be reached. Sync to see whether anything was sent.",
-                "eip7702 builder",
-            )
-        })?;
+        .map_err(|_| Failure::new(Code::Network, "The block builder could not be reached. Sync to see whether anything was sent.", "eip7702 builder"))?;
     if !resp.status().is_success() {
-        return Err(Failure::new(
-            Code::Rejected,
-            "The block builder refused the EIP-7702 transaction.",
-            "eip7702 builder status",
-        ));
+        return Err(Failure::rejected("The block builder refused the EIP-7702 transaction.", "eip7702 builder status"));
     }
-    let val: serde_json::Value = resp.json().await.map_err(|_| {
-        Failure::new(
-            Code::Network,
-            "The block builder returned an unreadable answer.",
-            "eip7702 decode",
-        )
-    })?;
+    let val: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|_| Failure::new(Code::Network, "The block builder returned an unreadable answer.", "eip7702 decode"))?;
     if val.get("error").is_some() {
-        return Err(Failure::new(
-            Code::Rejected,
-            "The block builder refused the EIP-7702 transaction.",
-            "eip7702 rpc error",
-        ));
+        return Err(Failure::rejected("The block builder refused the EIP-7702 transaction.", "eip7702 rpc error"));
     }
-    let hash_str = val.get("result").and_then(|v| v.as_str()).ok_or_else(|| {
-        Failure::new(
-            Code::Network,
-            "The block builder returned no transaction hash.",
-            "eip7702 txHash",
-        )
-    })?;
-    hash_str.parse::<B256>().map_err(|_| {
-        Failure::new(
-            Code::Network,
-            "The block builder returned an invalid transaction hash.",
-            "eip7702 txHash parse",
-        )
-    })
+    val.get("result")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| Failure::new(Code::Network, "The block builder returned no transaction hash.", "eip7702 txHash"))?
+        .parse::<B256>()
+        .map_err(|_| Failure::new(Code::Network, "The block builder returned an invalid transaction hash.", "eip7702 txHash parse"))
 }
 
 /// Waits for a gasless transaction hash (submitted by a broadcaster or block builder)
@@ -571,14 +452,11 @@ pub async fn confirm_by_hash(provider: &DynProvider, tx_hash: B256) -> Result<B2
     let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
     loop {
         if let Ok(Some(receipt)) = provider.get_transaction_receipt(tx_hash).await {
-            if receipt.status() {
-                return Ok(tx_hash);
-            }
-            return Err(Failure::new(
-                Code::Reverted,
-                "The transaction failed on the network.",
-                "gasless receipt",
-            ));
+            return if receipt.status() {
+                Ok(tx_hash)
+            } else {
+                Err(Failure::new(Code::Reverted, "The transaction failed on the network.", "gasless receipt"))
+            };
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(Failure::new(
@@ -589,12 +467,6 @@ pub async fn confirm_by_hash(provider: &DynProvider, tx_hash: B256) -> Result<B2
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-}
-
-/// Helper to keep unused import lint clean if `TxKind` is needed in callers.
-#[allow(dead_code)]
-fn _tx_kind_call(addr: Address) -> TxKind {
-    TxKind::Call(addr)
 }
 
 #[cfg(test)]

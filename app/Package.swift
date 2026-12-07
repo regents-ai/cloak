@@ -3,6 +3,12 @@ import PackageDescription
 import Foundation
 
 let workspaceAgent = ProcessInfo.processInfo.environment["CLOAK_WORKSPACE_AGENT"] == "1"
+let cloakFFIProfile = ProcessInfo.processInfo.environment["CLOAK_FFI_PROFILE"] ?? "debug"
+let cloakFFILibDir = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent()
+    .deletingLastPathComponent()
+    .appendingPathComponent("core/target/\(cloakFFIProfile)")
+    .path
 
 let package = Package(
     name: "RegentsCloak",
@@ -17,25 +23,35 @@ let package = Package(
         .package(url: "https://github.com/nanocodexyz/nanocode-swift.git", revision: "1e5768ca3a56415b0f4c0a9b8091c89deab56b1e")
     ] : []),
     targets: [
-        .target(name: "CloakControl"),
+        .target(name: "CCloakFFI", publicHeadersPath: "include"),
+        .target(
+            name: "CloakFFI",
+            dependencies: ["CCloakFFI"],
+            linkerSettings: [
+                .unsafeFlags(["-L\(cloakFFILibDir)", "-lcloak_ffi"]),
+                .linkedFramework("Security"),
+                .linkedFramework("SystemConfiguration"),
+                .linkedLibrary("iconv"),
+            ]),
+        .target(name: "CloakControl", dependencies: ["CloakFFI"]),
         .target(
             name: "CloakSupervisor",
-            dependencies: ["CloakControl", .product(name: "CloakHost", package: "host")]),
+            dependencies: ["CloakFFI", "CloakControl", .product(name: "CloakHost", package: "host")]),
         .target(
             name: "CloakChat",
-            dependencies: ["CloakControl", .product(name: "CloakHost", package: "host")],
+            dependencies: ["CloakFFI", "CloakControl", .product(name: "CloakHost", package: "host")],
             linkerSettings: [.linkedLibrary("sqlite3")]),
         .target(name: "CloakDarkbloom"),
         .target(
             name: "CloakDoor",
             dependencies: [
-                "CloakControl", "CloakSupervisor", "CloakChat",
+                "CloakFFI", "CloakControl", "CloakSupervisor", "CloakChat",
                 .product(name: "NewmeanPII", package: "pii"),
             ]),
         .executableTarget(
             name: "RegentsCloak",
             dependencies: [
-                "CloakControl", "CloakSupervisor", "CloakChat", "CloakDarkbloom", "CloakDoor",
+                "CloakFFI", "CloakControl", "CloakSupervisor", "CloakChat", "CloakDarkbloom", "CloakDoor",
                 .product(name: "FluidAudio", package: "FluidAudio"),
                 .product(name: "Sparkle", package: "Sparkle"),
             ]),
@@ -45,6 +61,7 @@ let package = Package(
         .executableTarget(
             name: "cloak",
             dependencies: [
+                "CloakFFI",
                 "CloakControl",
                 "CloakDoor",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
@@ -52,7 +69,7 @@ let package = Package(
         .testTarget(
             name: "CloakTests",
             dependencies: [
-                "CloakChat", "CloakDarkbloom", "CloakDoor", "CloakSupervisor",
+                "CloakFFI", "CloakChat", "CloakDarkbloom", "CloakDoor", "CloakSupervisor",
                 .product(name: "CloakHost", package: "host"),
                 .product(name: "NewmeanPII", package: "pii"),
             ]),

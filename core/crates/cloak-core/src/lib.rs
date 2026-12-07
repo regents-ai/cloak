@@ -82,8 +82,7 @@ pub use bridge::{
 pub use credentials::{
     CredentialError, EncryptedCredentialStore, StoredWallet, VaultExportSummary,
     VaultImportSummary, VaultInspectSummary, VaultWalletSummary, WalletSigningKey,
-    derive_eip55_address,
-    generate_secp256k1_evm_keypair, to_eip55_checksum,
+    derive_eip55_address, generate_secp256k1_evm_keypair, keccak256, to_eip55_checksum,
 };
 pub use diagnostics::{redact_and_truncate_line, redact_diagnostic_text};
 pub use firewall::{
@@ -107,19 +106,19 @@ pub use mcp_firewall::{
 };
 pub use memory_governor::{
     AcquireHeavyPlan, AuxiliaryRuntimeKind, DEFAULT_AUXILIARY_IDLE_TIMEOUT,
-    DEFAULT_HEAVY_IDLE_TIMEOUT, DEFAULT_PRIVACY_POOLS_IDLE_TIMEOUT,
+    DEFAULT_HEAVY_IDLE_TIMEOUT, DEFAULT_SIDECAR_PROVER_IDLE_TIMEOUT,
     DEFAULT_WEBVIEW_HIBERNATE_DELAY, HeavyModelKind, MemoryGovernor, MemoryGovernorSnapshot,
     MemoryPressureLevel,
 };
 pub use models::{
     AdapterSpec, AdapterStatus, CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL, GpuBackend,
     InstalledModelStatus, ModelDownloadProgress, ModelError, ModelFileSpec, ModelRole,
-    RewordingModelSpec, RewordingModelStatus, default_cpu_backend, default_models_dir,
+    RewordingModelSpec, RewordingModelStatus, RewordingTier, default_cpu_backend, default_models_dir,
     delete_model_files, detect_gpu_backend, detect_linux_gpu_from_paths, detect_linux_vram_bytes,
     detect_linux_vram_bytes_in, detect_system_memory_gib, download_files, download_model_files,
     download_model_files_from_base, find_curated_model, inspect_adapter_on_disk,
     inspect_model_on_disk, inspect_rewording_model, is_safe_model_id, load_curated_catalog,
-    parse_curated_catalog_json, rewording_model, scan_installed_models, verify_adapter,
+    parse_curated_catalog_json, rewording_model, rewording_model_for_tier, scan_installed_models, verify_adapter,
     verify_rewording_model,
 };
 pub use neural_pii::{

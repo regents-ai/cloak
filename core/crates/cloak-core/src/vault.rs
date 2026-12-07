@@ -17,14 +17,8 @@ use zeroize::Zeroize;
 use crate::credentials::derive_eip55_address;
 use crate::storage;
 
-/// Portable, password-encrypted self-custodial wallet recovery vault (`.cloakvault`).
-///
-/// Wire format is byte-for-byte interoperable with macOS `WalletRecoveryVault.swift`:
-/// - KDF: PBKDF2-HMAC-SHA512 (`600_000` default rounds, allowed `100_000..=5_000_000`)
-///   with a fresh 32-byte CSPRNG salt.
-/// - AEAD: `ChaCha20Poly1305` (256-bit key, 96-bit nonce, 128-bit Poly1305 tag)
-///   stored as Apple CryptoKit `combined` layout: `nonce (12B) || ciphertext || tag (16B)`.
-/// - AAD: UTF-8 `"{format}|v{version}|{kdf}|{rounds}|{saltBase64}"`.
+/// Portable, password-encrypted self-custodial wallet recovery vault (`.cloakvault`),
+/// byte-for-byte interoperable with macOS `WalletRecoveryVault.swift`.
 pub struct WalletRecoveryVault;
 
 impl WalletRecoveryVault {
@@ -38,155 +32,79 @@ impl WalletRecoveryVault {
     pub const FILE_EXTENSION: &'static str = "cloakvault";
 
     /// Encrypts `entries` into a versioned `.cloakvault` JSON envelope.
-    pub fn seal(
-        entries: &[VaultEntry],
-        passphrase: &str,
-        rounds: u32,
-        exported_at: DateTime<Utc>,
-    ) -> Result<Vec<u8>, VaultError> {
-        if entries.is_empty() {
-            return Err(VaultError::EmptyEntries);
-        }
+    pub fn seal(entries: &[VaultEntry], passphrase: &str, rounds: u32, exported_at: DateTime<Utc>) -> Result<Vec<u8>, VaultError> {
+        if entries.is_empty() { return Err(VaultError::EmptyEntries); }
         if passphrase.trim().chars().count() < Self::MINIMUM_PASSPHRASE_LENGTH {
-            return Err(VaultError::PassphraseTooShort {
-                minimum: Self::MINIMUM_PASSPHRASE_LENGTH,
-            });
+            return Err(VaultError::PassphraseTooShort { minimum: Self::MINIMUM_PASSPHRASE_LENGTH });
         }
         if !(Self::MIN_ROUNDS..=Self::MAX_ROUNDS).contains(&rounds) {
-            return Err(VaultError::InvalidEnvelope(
-                "KDF rounds out of allowed range".to_string(),
-            ));
+            return Err(VaultError::InvalidEnvelope("KDF rounds out of allowed range".into()));
         }
         validate_entries(entries)?;
 
-        let mut salt = [0u8; 32];
+        let (mut salt, mut nonce_bytes) = ([0u8; 32], [0u8; 12]);
         OsRng.fill_bytes(&mut salt);
+        OsRng.fill_bytes(&mut nonce_bytes);
         let salt_base64 = BASE64.encode(salt);
+        let aad = additional_authenticated_data(Self::FORMAT_NAME, Self::CURRENT_VERSION, Self::KDF_NAME, rounds, &salt_base64);
 
-        let mut key = derive_key(passphrase, &salt, rounds);
-        let aad = additional_authenticated_data(
-            Self::FORMAT_NAME,
-            Self::CURRENT_VERSION,
-            Self::KDF_NAME,
-            rounds,
-            &salt_base64,
-        );
-
-        let payload = WirePayload {
+        let mut plaintext = serde_json::to_vec(&WirePayload {
             exported_at: exported_at.to_rfc3339_opts(SecondsFormat::Secs, true),
             entries: entries.to_vec(),
-        };
-        let mut plaintext = serde_json::to_vec(&payload)
-            .map_err(|_| VaultError::InvalidEntry("Could not encode wallet payload.".to_string()))?;
+        })
+        .map_err(|_| VaultError::InvalidEntry("Could not encode wallet payload.".into()))?;
 
-        let cipher = ChaCha20Poly1305::new_from_slice(&key).map_err(|_| VaultError::KdfFailed)?;
-        key.zeroize();
-
-        let mut nonce_bytes = [0u8; 12];
-        OsRng.fill_bytes(&mut nonce_bytes);
-        let nonce = Nonce::from_slice(&nonce_bytes);
-
+        let cipher = derive_cipher(passphrase, &salt, rounds)?;
         let encrypted = cipher
-            .encrypt(
-                nonce,
-                Payload {
-                    msg: &plaintext,
-                    aad: aad.as_bytes(),
-                },
-            )
+            .encrypt(Nonce::from_slice(&nonce_bytes), Payload { msg: &plaintext, aad: aad.as_bytes() })
             .map_err(|_| VaultError::KdfFailed);
         plaintext.zeroize();
-        let ciphertext_and_tag = encrypted?;
+        let ct_and_tag = encrypted?;
 
-        // CryptoKit `ChaChaPoly.SealedBox.combined` layout: nonce (12) || ciphertext || tag (16).
-        let mut combined = Vec::with_capacity(12 + ciphertext_and_tag.len());
+        let mut combined = Vec::with_capacity(12 + ct_and_tag.len());
         combined.extend_from_slice(&nonce_bytes);
-        combined.extend_from_slice(&ciphertext_and_tag);
+        combined.extend_from_slice(&ct_and_tag);
 
-        let envelope = VaultEnvelope {
+        serde_json::to_vec_pretty(&VaultEnvelope {
             ciphertext_base64: BASE64.encode(&combined),
-            format: Self::FORMAT_NAME.to_string(),
-            kdf: Self::KDF_NAME.to_string(),
+            format: Self::FORMAT_NAME.into(),
+            kdf: Self::KDF_NAME.into(),
             rounds,
             salt_base64,
             version: Self::CURRENT_VERSION,
-        };
-        serde_json::to_vec_pretty(&envelope)
-            .map_err(|_| VaultError::InvalidEnvelope("Could not encode vault envelope.".to_string()))
+        })
+        .map_err(|_| VaultError::InvalidEnvelope("Could not encode vault envelope.".into()))
     }
 
     /// Decrypts and authenticates a `.cloakvault` JSON envelope using `passphrase`.
     pub fn open(data: &[u8], passphrase: &str) -> Result<VaultPayload, VaultError> {
-        let envelope: VaultEnvelope = serde_json::from_slice(data).map_err(|_| {
-            VaultError::InvalidEnvelope("File is not a valid Cloak wallet backup.".to_string())
-        })?;
-        if envelope.format != Self::FORMAT_NAME {
-            return Err(VaultError::InvalidEnvelope(format!(
-                "Unrecognized backup format '{}'.",
-                envelope.format
-            )));
+        let env: VaultEnvelope = serde_json::from_slice(data)
+            .map_err(|_| VaultError::InvalidEnvelope("File is not a valid Cloak wallet backup.".into()))?;
+        if env.format != Self::FORMAT_NAME {
+            return Err(VaultError::InvalidEnvelope(format!("Unrecognized backup format '{}'.", env.format)));
         }
-        if envelope.version != Self::CURRENT_VERSION {
-            return Err(VaultError::InvalidEnvelope(format!(
-                "Unsupported backup version {}.",
-                envelope.version
-            )));
+        if env.version != Self::CURRENT_VERSION {
+            return Err(VaultError::InvalidEnvelope(format!("Unsupported backup version {}.", env.version)));
         }
-        if envelope.kdf != Self::KDF_NAME {
-            return Err(VaultError::InvalidEnvelope(format!(
-                "Unsupported KDF '{}'.",
-                envelope.kdf
-            )));
+        if env.kdf != Self::KDF_NAME {
+            return Err(VaultError::InvalidEnvelope(format!("Unsupported KDF '{}'.", env.kdf)));
         }
-        if !(Self::MIN_ROUNDS..=Self::MAX_ROUNDS).contains(&envelope.rounds) {
-            return Err(VaultError::InvalidEnvelope(
-                "Invalid KDF iteration count.".to_string(),
-            ));
+        if !(Self::MIN_ROUNDS..=Self::MAX_ROUNDS).contains(&env.rounds) {
+            return Err(VaultError::InvalidEnvelope("Invalid KDF iteration count.".into()));
         }
-        let salt = BASE64
-            .decode(&envelope.salt_base64)
-            .map_err(|_| VaultError::InvalidEnvelope("Invalid salt.".to_string()))?;
-        if salt.len() != 32 {
-            return Err(VaultError::InvalidEnvelope("Invalid salt.".to_string()));
-        }
-        let combined = BASE64
-            .decode(&envelope.ciphertext_base64)
-            .map_err(|_| VaultError::InvalidEnvelope("Corrupted ciphertext.".to_string()))?;
-        // 12-byte nonce + 16-byte Poly1305 tag minimum.
-        if combined.len() < 28 {
-            return Err(VaultError::InvalidEnvelope(
-                "Corrupted ciphertext.".to_string(),
-            ));
-        }
+        let salt = BASE64.decode(&env.salt_base64).ok().filter(|s| s.len() == 32)
+            .ok_or_else(|| VaultError::InvalidEnvelope("Invalid salt.".into()))?;
+        let combined = BASE64.decode(&env.ciphertext_base64).ok().filter(|c| c.len() >= 28)
+            .ok_or_else(|| VaultError::InvalidEnvelope("Corrupted ciphertext.".into()))?;
 
-        let mut key = derive_key(passphrase, &salt, envelope.rounds);
-        let aad = additional_authenticated_data(
-            &envelope.format,
-            envelope.version,
-            &envelope.kdf,
-            envelope.rounds,
-            &envelope.salt_base64,
-        );
-
-        let cipher = ChaCha20Poly1305::new_from_slice(&key).map_err(|_| VaultError::KdfFailed)?;
-        key.zeroize();
-
-        let nonce = Nonce::from_slice(&combined[..12]);
+        let aad = additional_authenticated_data(&env.format, env.version, &env.kdf, env.rounds, &env.salt_base64);
+        let cipher = derive_cipher(passphrase, &salt, env.rounds)?;
         let mut plaintext = cipher
-            .decrypt(
-                nonce,
-                Payload {
-                    msg: &combined[12..],
-                    aad: aad.as_bytes(),
-                },
-            )
+            .decrypt(Nonce::from_slice(&combined[..12]), Payload { msg: &combined[12..], aad: aad.as_bytes() })
             .map_err(|_| VaultError::AuthenticationFailed)?;
-
-        let decoded: Result<VaultPayload, _> = serde_json::from_slice(&plaintext);
+        let decoded = serde_json::from_slice::<VaultPayload>(&plaintext);
         plaintext.zeroize();
-        let payload = decoded.map_err(|_| {
-            VaultError::InvalidEnvelope("Decrypted payload format was unreadable.".to_string())
-        })?;
+        let payload = decoded.map_err(|_| VaultError::InvalidEnvelope("Decrypted payload format was unreadable.".into()))?;
         if payload.entries.is_empty() {
             return Err(VaultError::EmptyEntries);
         }
@@ -194,7 +112,6 @@ impl WalletRecoveryVault {
         Ok(payload)
     }
 
-    /// Writes sealed `.cloakvault` bytes atomically with owner-only permissions.
     pub fn write(data: &[u8], path: &Path) -> std::io::Result<()> {
         storage::write_owner_only_atomically(path, data)
     }
@@ -246,32 +163,17 @@ pub struct VaultEntry {
     #[serde(rename = "chainID")]
     pub chain_id: u64,
     pub kind: WalletKind,
-    /// Lowercase `0x`-prefixed 32-byte private key hex.
     pub private_key_hex: String,
 }
 
 impl VaultEntry {
     pub fn new(kind: WalletKind, address: impl Into<String>, private_key_hex: impl Into<String>) -> Self {
-        Self {
-            address: address.into(),
-            chain_id: kind.chain_id(),
-            kind,
-            private_key_hex: private_key_hex.into(),
-        }
+        Self { address: address.into(), chain_id: kind.chain_id(), kind, private_key_hex: private_key_hex.into() }
     }
 
     pub fn key_bytes(&self) -> Option<[u8; 32]> {
-        let trimmed = self
-            .private_key_hex
-            .strip_prefix("0x")
-            .or_else(|| self.private_key_hex.strip_prefix("0X"))
-            .unwrap_or(&self.private_key_hex);
-        if trimmed.len() != 64 {
-            return None;
-        }
-        let decoded = hex::decode(trimmed).ok()?;
-        let arr: [u8; 32] = decoded.try_into().ok()?;
-        Some(arr)
+        let trimmed = self.private_key_hex.strip_prefix("0x").or_else(|| self.private_key_hex.strip_prefix("0X")).unwrap_or(&self.private_key_hex);
+        (trimmed.len() == 64).then(|| hex::decode(trimmed).ok()?.try_into().ok()).flatten()
     }
 }
 
@@ -288,7 +190,6 @@ pub struct VaultPayload {
     pub entries: Vec<VaultEntry>,
 }
 
-/// Wire encoding matching Swift `JSONEncoder` `.iso8601` + `.sortedKeys`.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WirePayload {
@@ -324,235 +225,110 @@ pub enum VaultError {
 }
 
 pub fn is_valid_evm_address(address: &str) -> bool {
-    let Some(hex_part) = address.strip_prefix("0x") else {
-        return false;
-    };
-    hex_part.len() == 40 && hex_part.bytes().all(|b| b.is_ascii_hexdigit())
+    address.strip_prefix("0x").is_some_and(|h| h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// Derives the canonical EIP-55 checksummed Ethereum address from a 32-byte
-/// secp256k1 private key (`0 < k < n`), returning `None` for out-of-range scalars.
 pub fn derive_evm_address_from_key(private_key: &[u8; 32]) -> Option<String> {
-    let signing_key = SigningKey::from_slice(private_key).ok()?;
-    Some(derive_eip55_address(&signing_key))
+    Some(derive_eip55_address(&SigningKey::from_slice(private_key).ok()?))
 }
 
 fn validate_entries(entries: &[VaultEntry]) -> Result<(), VaultError> {
     let mut seen = HashSet::new();
-    for entry in entries {
-        if !seen.insert(entry.kind) {
-            return Err(VaultError::InvalidEntry(format!(
-                "Duplicate {} entry in backup.",
-                entry.kind.title()
-            )));
-        }
-        if entry.chain_id != entry.kind.chain_id() {
-            return Err(VaultError::InvalidEntry(format!(
-                "{} chain ID mismatch.",
-                entry.kind.title()
-            )));
-        }
-        if !is_valid_evm_address(&entry.address) {
-            return Err(VaultError::InvalidEntry(format!(
-                "{} has an invalid EVM address.",
-                entry.kind.title()
-            )));
-        }
-        let mut bytes = match entry.key_bytes() {
-            Some(bytes) if bytes.iter().any(|&b| b != 0) => bytes,
-            _ => {
-                return Err(VaultError::InvalidEntry(format!(
-                    "{} key must be a non-zero 32-byte key.",
-                    entry.kind.title()
-                )));
-            }
-        };
+    for e in entries {
+        let title = e.kind.title();
+        if !seen.insert(e.kind) { return Err(VaultError::InvalidEntry(format!("Duplicate {title} entry in backup."))); }
+        if e.chain_id != e.kind.chain_id() { return Err(VaultError::InvalidEntry(format!("{title} chain ID mismatch."))); }
+        if !is_valid_evm_address(&e.address) { return Err(VaultError::InvalidEntry(format!("{title} has an invalid EVM address."))); }
+        let mut bytes = e.key_bytes().filter(|b| b.iter().any(|&x| x != 0))
+            .ok_or_else(|| VaultError::InvalidEntry(format!("{title} key must be a non-zero 32-byte key.")))?;
         let derived = derive_evm_address_from_key(&bytes);
         bytes.zeroize();
-        let Some(derived) = derived else {
-            return Err(VaultError::InvalidEntry(format!(
-                "{} private key is outside the secp256k1 scalar range.",
-                entry.kind.title()
-            )));
-        };
-        if !derived.eq_ignore_ascii_case(&entry.address) {
-            return Err(VaultError::InvalidEntry(format!(
-                "{} private key does not match address {} (derived {derived}).",
-                entry.kind.title(),
-                entry.address
-            )));
+        let derived = derived.ok_or_else(|| VaultError::InvalidEntry(format!("{title} private key is outside the secp256k1 scalar range.")))?;
+        if !derived.eq_ignore_ascii_case(&e.address) {
+            return Err(VaultError::InvalidEntry(format!("{title} private key does not match address {} (derived {derived}).", e.address)));
         }
     }
     Ok(())
 }
 
-/// Exact versioned AAD matching `WalletRecoveryVault.swift`:
-/// `"{format}|v{version}|{kdf}|{rounds}|{saltBase64}"`
-pub fn additional_authenticated_data(
-    format: &str,
-    version: u32,
-    kdf: &str,
-    rounds: u32,
-    salt_base64: &str,
-) -> String {
+/// Exact versioned AAD matching `WalletRecoveryVault.swift`: `"{format}|v{version}|{kdf}|{rounds}|{saltBase64}"`.
+pub fn additional_authenticated_data(format: &str, version: u32, kdf: &str, rounds: u32, salt_base64: &str) -> String {
     format!("{format}|v{version}|{kdf}|{rounds}|{salt_base64}")
 }
 
-fn derive_key(passphrase: &str, salt: &[u8], rounds: u32) -> [u8; 32] {
-    let mut derived = [0u8; 32];
-    pbkdf2_hmac::<Sha512>(passphrase.as_bytes(), salt, rounds, &mut derived);
-    derived
+fn derive_cipher(passphrase: &str, salt: &[u8], rounds: u32) -> Result<ChaCha20Poly1305, VaultError> {
+    let mut key = [0u8; 32];
+    pbkdf2_hmac::<Sha512>(passphrase.as_bytes(), salt, rounds, &mut key);
+    let cipher = ChaCha20Poly1305::new_from_slice(&key).map_err(|_| VaultError::KdfFailed);
+    key.zeroize();
+    cipher
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn entry_for_key(kind: WalletKind, private_key_hex: &str) -> VaultEntry {
-        let trimmed = private_key_hex.strip_prefix("0x").unwrap_or(private_key_hex);
-        let bytes: [u8; 32] = hex::decode(trimmed).unwrap().try_into().unwrap();
-        let addr = derive_evm_address_from_key(&bytes).unwrap();
-        VaultEntry::new(kind, addr, private_key_hex)
+    fn entry_for_key(kind: WalletKind, pk: &str) -> VaultEntry {
+        let bytes: [u8; 32] = hex::decode(pk.strip_prefix("0x").unwrap_or(pk)).unwrap().try_into().unwrap();
+        VaultEntry::new(kind, derive_evm_address_from_key(&bytes).unwrap(), pk)
     }
 
     fn sample_entries() -> Vec<VaultEntry> {
         vec![
-            entry_for_key(
-                WalletKind::Venice,
-                "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-            ),
-            entry_for_key(
-                WalletKind::Tempo,
-                "0xfedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
-            ),
-            entry_for_key(
-                WalletKind::Arc,
-                "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            ),
+            entry_for_key(WalletKind::Venice, "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+            entry_for_key(WalletKind::Tempo, "0xfedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"),
+            entry_for_key(WalletKind::Arc, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
         ]
     }
 
     #[test]
     fn seal_and_open_roundtrip_and_aad_matches_swift() {
-        let now = DateTime::parse_from_rfc3339("2026-12-01T18:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let now = DateTime::parse_from_rfc3339("2026-12-01T18:00:00Z").unwrap().with_timezone(&Utc);
         let entries = sample_entries();
-        let passphrase = "correct-horse-battery-staple";
-
-        // Use MIN_ROUNDS (100_000) in unit tests for fast CI; default constant stays 600_000.
+        let pass = "correct-horse-battery-staple";
         assert_eq!(WalletRecoveryVault::DEFAULT_ROUNDS, 600_000);
-        let sealed = WalletRecoveryVault::seal(&entries, passphrase, 100_000, now).unwrap();
-
+        let sealed = WalletRecoveryVault::seal(&entries, pass, 100_000, now).unwrap();
         let env: VaultEnvelope = serde_json::from_slice(&sealed).unwrap();
-        assert_eq!(env.format, "regents-cloak-wallet-vault");
-        assert_eq!(env.version, 1);
-        assert_eq!(env.kdf, "pbkdf2-hmac-sha512");
-        assert_eq!(env.rounds, 100_000);
-
-        let aad = additional_authenticated_data(
-            &env.format,
-            env.version,
-            &env.kdf,
-            env.rounds,
-            &env.salt_base64,
-        );
+        assert_eq!((env.format.as_str(), env.version, env.kdf.as_str(), env.rounds), ("regents-cloak-wallet-vault", 1, "pbkdf2-hmac-sha512", 100_000));
         assert_eq!(
-            aad,
-            format!(
-                "regents-cloak-wallet-vault|v1|pbkdf2-hmac-sha512|100000|{}",
-                env.salt_base64
-            )
+            additional_authenticated_data(&env.format, env.version, &env.kdf, env.rounds, &env.salt_base64),
+            format!("regents-cloak-wallet-vault|v1|pbkdf2-hmac-sha512|100000|{}", env.salt_base64)
         );
-
-        let opened = WalletRecoveryVault::open(&sealed, passphrase).unwrap();
-        assert_eq!(opened.exported_at, now);
-        assert_eq!(opened.entries, entries);
+        let opened = WalletRecoveryVault::open(&sealed, pass).unwrap();
+        assert_eq!((opened.exported_at, opened.entries), (now, entries));
     }
 
     #[test]
     fn wrong_passphrase_and_tampering_rejected() {
-        let now = Utc::now();
-        let entries = sample_entries();
-        let sealed = WalletRecoveryVault::seal(&entries, "strong-passphrase-1234", 100_000, now).unwrap();
+        let sealed = WalletRecoveryVault::seal(&sample_entries(), "strong-passphrase-1234", 100_000, Utc::now()).unwrap();
+        assert_eq!(WalletRecoveryVault::open(&sealed, "wrong-passphrase-1234"), Err(VaultError::AuthenticationFailed));
 
-        // Wrong passphrase -> AuthenticationFailed
-        assert_eq!(
-            WalletRecoveryVault::open(&sealed, "wrong-passphrase-1234"),
-            Err(VaultError::AuthenticationFailed)
-        );
-
-        // Tampering ciphertext flips Poly1305 tag -> AuthenticationFailed
         let mut env: VaultEnvelope = serde_json::from_slice(&sealed).unwrap();
         let mut raw = BASE64.decode(&env.ciphertext_base64).unwrap();
-        let last = raw.len() - 1;
-        raw[last] ^= 0x01;
+        *raw.last_mut().unwrap() ^= 0x01;
         env.ciphertext_base64 = BASE64.encode(&raw);
-        let tampered = serde_json::to_vec(&env).unwrap();
-        assert_eq!(
-            WalletRecoveryVault::open(&tampered, "strong-passphrase-1234"),
-            Err(VaultError::AuthenticationFailed)
-        );
+        assert_eq!(WalletRecoveryVault::open(&serde_json::to_vec(&env).unwrap(), "strong-passphrase-1234"), Err(VaultError::AuthenticationFailed));
 
-        // Tampering rounds in envelope breaks AAD binding -> AuthenticationFailed
         let mut env2: VaultEnvelope = serde_json::from_slice(&sealed).unwrap();
         env2.rounds = 100_001;
-        let downgraded = serde_json::to_vec(&env2).unwrap();
-        assert_eq!(
-            WalletRecoveryVault::open(&downgraded, "strong-passphrase-1234"),
-            Err(VaultError::AuthenticationFailed)
-        );
+        assert_eq!(WalletRecoveryVault::open(&serde_json::to_vec(&env2).unwrap(), "strong-passphrase-1234"), Err(VaultError::AuthenticationFailed));
     }
 
     #[test]
     fn rejects_short_passphrase_empty_entries_and_zero_keys() {
         let now = Utc::now();
-        assert_eq!(
-            WalletRecoveryVault::seal(&[], "long-enough-passphrase", 100_000, now),
-            Err(VaultError::EmptyEntries)
-        );
-        assert_eq!(
-            WalletRecoveryVault::seal(&sample_entries(), "too-short", 100_000, now),
-            Err(VaultError::PassphraseTooShort { minimum: 12 })
-        );
-        let zero_entry = vec![VaultEntry::new(
-            WalletKind::Arc,
-            "0x3333333333333333333333333333333333333333",
-            "0x0000000000000000000000000000000000000000000000000000000000000000",
-        )];
-        assert!(matches!(
-            WalletRecoveryVault::seal(&zero_entry, "long-enough-passphrase", 100_000, now),
-            Err(VaultError::InvalidEntry(_))
-        ));
+        assert_eq!(WalletRecoveryVault::seal(&[], "long-enough-passphrase", 100_000, now), Err(VaultError::EmptyEntries));
+        assert_eq!(WalletRecoveryVault::seal(&sample_entries(), "too-short", 100_000, now), Err(VaultError::PassphraseTooShort { minimum: 12 }));
+        let zero = [VaultEntry::new(WalletKind::Arc, "0x3333333333333333333333333333333333333333", "0x0000000000000000000000000000000000000000000000000000000000000000")];
+        assert!(matches!(WalletRecoveryVault::seal(&zero, "long-enough-passphrase", 100_000, now), Err(VaultError::InvalidEntry(_))));
     }
 
     #[test]
     fn rejects_mismatched_address_and_out_of_range_secp256k1_scalar() {
         let now = Utc::now();
-        // Valid secp256k1 key = 1 derives 0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf, NOT 0x1111...
-        let mismatched = vec![VaultEntry::new(
-            WalletKind::Venice,
-            "0x1111111111111111111111111111111111111111",
-            "0x0000000000000000000000000000000000000000000000000000000000000001",
-        )];
-        let err = WalletRecoveryVault::seal(&mismatched, "long-enough-passphrase", 100_000, now)
-            .unwrap_err();
-        assert!(
-            matches!(err, VaultError::InvalidEntry(ref msg) if msg.contains("does not match address")),
-            "unexpected error: {err:?}"
-        );
-
-        // secp256k1 curve order n is outside the valid private key scalar range (0 < k < n).
-        let out_of_range = vec![VaultEntry::new(
-            WalletKind::Arc,
-            "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
-            "0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141",
-        )];
-        let err = WalletRecoveryVault::seal(&out_of_range, "long-enough-passphrase", 100_000, now)
-            .unwrap_err();
-        assert!(
-            matches!(err, VaultError::InvalidEntry(ref msg) if msg.contains("secp256k1 scalar range")),
-            "unexpected error: {err:?}"
-        );
+        let mismatched = [VaultEntry::new(WalletKind::Venice, "0x1111111111111111111111111111111111111111", "0x0000000000000000000000000000000000000000000000000000000000000001")];
+        assert!(matches!(WalletRecoveryVault::seal(&mismatched, "long-enough-passphrase", 100_000, now), Err(VaultError::InvalidEntry(m)) if m.contains("does not match address")));
+        let oor = [VaultEntry::new(WalletKind::Arc, "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf", "0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141")];
+        assert!(matches!(WalletRecoveryVault::seal(&oor, "long-enough-passphrase", 100_000, now), Err(VaultError::InvalidEntry(m)) if m.contains("secp256k1 scalar range")));
     }
 }

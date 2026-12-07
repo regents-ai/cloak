@@ -21,59 +21,23 @@ import os
 // Sandbox with no network and reads files only under
 // ~/Library/Application Support/Regents Cloak/models/.
 
-Frames.claimOutput()
-signal(SIGPIPE, SIG_IGN)
-
-var arguments = [String: String]()
-var rest = CommandLine.arguments.dropFirst()
-while let flag = rest.popFirst() {
-    guard ["--name", "--dir", "--lora"].contains(flag), arguments[flag] == nil, let value = rest.popFirst() else {
-        stop("usage: cloak-rewriter-llama --name <model> --dir <model directory> [--lora <adapter path>]")
-    }
-    arguments[flag] = value
-}
-guard let name = arguments["--name"], let dir = arguments["--dir"] else {
-    stop("usage: cloak-rewriter-llama --name <model> --dir <model directory> [--lora <adapter path>]")
-}
-let directory = URL(filePath: dir, directoryHint: .isDirectory)
-let lora = arguments["--lora"].map { URL(filePath: $0, directoryHint: .notDirectory) }
-
-let pin: ModelPin
-do {
-    pin = try ModelPin.load(name: name)
-} catch {
-    stop("cannot load \(name): \(error)")
-}
-do {
-    try pin.verify(directory: directory)
-    if let lora {
-        try pin.verifyLora(file: lora)
-    }
-} catch {
-    stop("cannot load \(name): \(error)", status: 3)
-}
+let opts = WorkerBootstrap.initialize(
+    usage: "usage: cloak-rewriter-llama --name <model> --dir <model directory> [--lora <adapter path>]",
+    allowLora: true
+)
 let worker: Worker
 do {
-    worker = Worker(pin: pin, engine: try Engine(pin: pin, directory: directory, lora: lora))
+    worker = Worker(pin: opts.pin, engine: try Engine(pin: opts.pin, directory: opts.directory, lora: opts.lora))
 } catch {
-    stop("cannot load \(name): \(error)")
+    stop("cannot load \(opts.name): \(error)")
 }
 log.info(
-    "loaded \(name, privacy: .public); weights \(worker.engine.weightsBytes) bytes, vision \(worker.engine.supportsVision), Metal allocated \(Engine.metalAllocatedBytes) bytes"
+    "loaded \(opts.name, privacy: .public); weights \(worker.engine.weightsBytes) bytes, vision \(worker.engine.supportsVision), Metal allocated \(Engine.metalAllocatedBytes) bytes"
 )
-guard Frames.ready() else {
-    worker.engine.close()
-    stop("supervisor channel closed")
-}
-
-do {
-    for try await frame in Frames.incoming() {
-        try worker.receive(frame)
+await WorkerBootstrap.runLoop(
+    receive: { try worker.receive($0) },
+    finish: {
+        await worker.finish()
+        worker.engine.close()
     }
-    await worker.finish()
-    worker.engine.close()
-} catch {
-    await worker.finish()
-    worker.engine.close()
-    stop("\(error)")
-}
+)

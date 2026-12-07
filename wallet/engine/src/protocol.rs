@@ -819,6 +819,10 @@ impl Failure {
         Self::new(Code::InvalidRequest, message, place)
     }
 
+    pub fn rejected(message: impl Into<String>, place: &'static str) -> Self {
+        Self::new(Code::Rejected, message, place)
+    }
+
     pub fn network(place: &'static str) -> Self {
         Self::new(
             Code::Network,

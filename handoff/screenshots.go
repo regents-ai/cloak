@@ -12,6 +12,103 @@ import (
 
 var folderIDPattern = regexp.MustCompile("^[0-9a-f]{64}$")
 
+type pendingCall[Req, Res any] struct {
+	ticket  string
+	request Req
+	sent    bool
+	done    chan Res
+}
+
+type callBroker[Req, Res any] struct {
+	epoch string
+	calls []*pendingCall[Req, Res]
+}
+
+// The third private pipe carries a wake-up byte; content and replies use the desktop command channel.
+func wakeDesktop() { _, _ = os.Stderr.Write([]byte{1}) }
+
+func (b *callBroker[Req, Res]) reset(closed Res) {
+	b.epoch = token()
+	for _, call := range b.calls {
+		call.done <- closed
+	}
+	b.calls = nil
+	wakeDesktop()
+}
+
+func (b *callBroker[Req, Res]) next(shared []string) any {
+	out := struct {
+		Epoch   string   `json:"epoch"`
+		Shared  []string `json:"shared"`
+		Request *Req     `json:"request,omitempty"`
+	}{Epoch: b.epoch, Shared: append([]string{}, shared...)}
+	for _, call := range b.calls {
+		if !call.sent {
+			call.sent = true
+			out.Request = &call.request
+			break
+		}
+	}
+	return out
+}
+
+func (b *callBroker[Req, Res]) finish(ticket string, res *Res) {
+	if res == nil {
+		return
+	}
+	for i, call := range b.calls {
+		if call.ticket == ticket && call.sent {
+			b.calls = slices.Delete(b.calls, i, i+1)
+			call.done <- *res
+			return
+		}
+	}
+}
+
+// dispatchCallLocked expects s.mu to be held and always unlocks it before returning.
+func dispatchCallLocked[Req, Res any](
+	s *server, b *callBroker[Req, Res], w http.ResponseWriter, r *http.Request,
+	limit int, timeout time.Duration, timeoutCode int, timeoutMsg, changedMsg, ticket string, req Req,
+) (Res, bool) {
+	var zero Res
+	if len(b.calls) >= limit {
+		s.mu.Unlock()
+		http.Error(w, "Mac is busy", 429)
+		return zero, false
+	}
+	epoch := b.epoch
+	call := &pendingCall[Req, Res]{ticket: ticket, request: req, done: make(chan Res, 1)}
+	b.calls = append(b.calls, call)
+	wakeDesktop()
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		b.calls = slices.DeleteFunc(b.calls, func(p *pendingCall[Req, Res]) bool { return p == call })
+		s.mu.Unlock()
+	}()
+	select {
+	case res := <-call.done:
+		s.mu.Lock()
+		_, paired := s.pairedHashLocked(r)
+		current := b.epoch == epoch
+		s.mu.Unlock()
+		if !paired {
+			http.Error(w, "device not paired", 401)
+			return zero, false
+		}
+		if !current {
+			http.Error(w, changedMsg, 403)
+			return zero, false
+		}
+		return res, true
+	case <-r.Context().Done():
+		return zero, false
+	case <-time.After(timeout):
+		http.Error(w, timeoutMsg, timeoutCode)
+		return zero, false
+	}
+}
+
 type screenRequest struct {
 	Ticket    string `json:"ticket"`
 	Operation string `json:"operation"`
@@ -20,41 +117,22 @@ type screenRequest struct {
 	ResultID  string `json:"resultID,omitempty"`
 	Query     string `json:"query,omitempty"`
 }
+
 type screenResponse struct {
 	Code int    `json:"code"`
 	Body []byte `json:"body,omitempty"`
 	JPEG bool   `json:"jpeg,omitempty"`
 }
-type pendingScreen struct {
-	request screenRequest
-	sent    bool
-	done    chan screenResponse
-}
-type screenshotBroker struct {
-	epoch string
-	calls []*pendingScreen
-}
 
-// The third private pipe carries a wake-up byte. Content and replies use the existing
-// desktop command channel. No caller can submit a filesystem path or an admin action.
-func wakeDesktop() { _, _ = os.Stderr.Write([]byte{1}) }
-
-func (s *server) resetScreens() {
-	s.screens.epoch = token()
-	for _, call := range s.screens.calls {
-		call.done <- screenResponse{Code: 403}
-	}
-	s.screens.calls = nil
-	wakeDesktop()
-}
 func (s *server) disconnect() error {
 	if err := s.revoke(); err != nil {
 		return err
 	}
-	s.resetScreens()
+	s.screens.reset(screenResponse{Code: 403})
 	s.resetCompanionLocked()
 	return nil
 }
+
 func (s *server) shareFolder(c command) (any, error) {
 	db := s.store.data
 	if db.Device == nil || c.ID != db.Device.Hash || !folderIDPattern.MatchString(c.FolderID) {
@@ -73,33 +151,8 @@ func (s *server) shareFolder(c command) (any, error) {
 	if err := s.store.save(db); err != nil {
 		return nil, err
 	}
-	s.resetScreens()
+	s.screens.reset(screenResponse{Code: 403})
 	return struct{}{}, nil
-}
-
-func (s *server) nextScreen() any {
-	out := struct {
-		Epoch   string         `json:"epoch"`
-		Shared  []string       `json:"shared"`
-		Request *screenRequest `json:"request,omitempty"`
-	}{Epoch: s.screens.epoch, Shared: append([]string{}, s.store.data.ScreenshotFolders...)}
-	for _, call := range s.screens.calls {
-		if !call.sent {
-			call.sent = true
-			out.Request = &call.request
-			break
-		}
-	}
-	return out
-}
-func (s *server) finishScreen(c command) {
-	for i, call := range s.screens.calls {
-		if call.request.Ticket == c.ID && call.sent && c.Response != nil {
-			s.screens.calls = slices.Delete(s.screens.calls, i, i+1)
-			call.done <- *c.Response
-			return
-		}
-	}
 }
 
 func (s *server) serveScreenshots(w http.ResponseWriter, r *http.Request) {
@@ -113,33 +166,23 @@ func (s *server) serveScreenshots(w http.ResponseWriter, r *http.Request) {
 		if !decode(w, r, &params) {
 			return
 		}
-		req.Operation = "start"
-		req.SearchID = strings.ToLower(params.ID)
-		req.FolderID = params.FolderID
-		req.Query = strings.TrimSpace(params.Query)
+		req.Operation, req.SearchID, req.FolderID, req.Query = "start", strings.ToLower(params.ID), params.FolderID, strings.TrimSpace(params.Query)
 		if !uuid.MatchString(req.SearchID) || !folderIDPattern.MatchString(req.FolderID) || len(req.Query) == 0 || len(req.Query) > 256 {
 			http.Error(w, "invalid search", 400)
 			return
 		}
-	case r.Method == "GET" && len(path) == 2 && path[0] == "search" && uuid.MatchString(path[1]):
-		req.Operation = "status"
-		req.SearchID = strings.ToLower(path[1])
-	case r.Method == "DELETE" && len(path) == 2 && path[0] == "search" && uuid.MatchString(path[1]):
-		req.Operation = "cancel"
-		req.SearchID = strings.ToLower(path[1])
+	case (r.Method == "GET" || r.Method == "DELETE") && len(path) == 2 && path[0] == "search" && uuid.MatchString(path[1]):
+		req.Operation, req.SearchID = "status", strings.ToLower(path[1])
+		if r.Method == "DELETE" {
+			req.Operation = "cancel"
+		}
 	case r.Method == "GET" && len(path) == 4 && path[0] == "search" && uuid.MatchString(path[1]) && path[2] == "results" && uuid.MatchString(path[3]):
-		req.Operation = "image"
-		req.SearchID = strings.ToLower(path[1])
-		req.ResultID = strings.ToLower(path[3])
+		req.Operation, req.SearchID, req.ResultID = "image", strings.ToLower(path[1]), strings.ToLower(path[3])
 	default:
 		http.NotFound(w, r)
 		return
 	}
-	s.mu.Lock()
-	device := s.store.data.Device
-	if device == nil || !auth(r, device.Hash) {
-		s.mu.Unlock()
-		http.Error(w, "device not paired", 401)
+	if _, ok := s.requirePairedLocked(w, r); !ok {
 		return
 	}
 	if req.Operation == "start" && !slices.Contains(s.store.data.ScreenshotFolders, req.FolderID) {
@@ -147,55 +190,24 @@ func (s *server) serveScreenshots(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "folder unavailable", 403)
 		return
 	}
-	if len(s.screens.calls) >= 8 {
-		s.mu.Unlock()
-		http.Error(w, "Mac is busy", 429)
+	req.Ticket = token()
+	res, ok := dispatchCallLocked(s, &s.screens, w, r, 8, 10*time.Second, 503, "Cloak is unavailable", "sharing changed", req.Ticket, req)
+	if !ok {
 		return
 	}
-	epoch := s.screens.epoch
-	req.Ticket = token()
-	call := &pendingScreen{request: req, done: make(chan screenResponse, 1)}
-	s.screens.calls = append(s.screens.calls, call)
-	wakeDesktop()
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		s.screens.calls = slices.DeleteFunc(s.screens.calls, func(p *pendingScreen) bool { return p == call })
-		s.mu.Unlock()
-	}()
-
-	select {
-	case res := <-call.done:
-		s.mu.Lock()
-		device = s.store.data.Device
-		paired := device != nil && auth(r, device.Hash)
-		current := s.screens.epoch == epoch
-		s.mu.Unlock()
-		if !paired {
-			http.Error(w, "device not paired", 401)
-			return
-		}
-		if !current {
-			http.Error(w, "sharing changed", 403)
-			return
-		}
-		if res.Code == http.StatusNoContent && req.Operation == "cancel" {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		if res.Code != 200 && res.Code != 202 {
-			http.Error(w, http.StatusText(res.Code), res.Code)
-			return
-		}
-		if res.JPEG {
-			w.Header().Set("Content-Type", "image/jpeg")
-		} else {
-			w.Header().Set("Content-Type", "application/json")
-		}
-		w.WriteHeader(res.Code)
-		_, _ = w.Write(res.Body)
-	case <-r.Context().Done():
-	case <-time.After(10 * time.Second):
-		http.Error(w, "Cloak is unavailable", 503)
+	if res.Code == http.StatusNoContent && req.Operation == "cancel" {
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
+	if res.Code != 200 && res.Code != 202 {
+		http.Error(w, http.StatusText(res.Code), res.Code)
+		return
+	}
+	ct := "application/json"
+	if res.JPEG {
+		ct = "image/jpeg"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.WriteHeader(res.Code)
+	_, _ = w.Write(res.Body)
 }

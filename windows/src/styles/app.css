@@ -1,5 +1,32 @@
 @import "tailwindcss";
 
+@theme inline {
+  --color-mica: var(--bg-mica);
+  --color-canvas: var(--bg-canvas);
+  --color-card: var(--bg-card);
+  --color-subtle: var(--bg-card-subtle);
+  --color-input: var(--bg-input);
+  --color-hover: var(--bg-hover);
+  --color-active: var(--bg-active);
+  --color-hairline: var(--border-hairline);
+  --color-strong: var(--border-strong);
+  --color-ink: var(--text-primary);
+  --color-sec: var(--text-secondary);
+  --color-muted: var(--text-muted);
+  --color-cta: var(--cta-bg);
+  --color-cta-text: var(--cta-text);
+  --color-ok: var(--status-green);
+  --color-ok-bg: var(--status-green-bg);
+  --color-ok-border: var(--status-green-border);
+  --color-warn: var(--status-amber);
+  --color-warn-bg: var(--status-amber-bg);
+  --color-warn-border: var(--status-amber-border);
+  --color-err: var(--status-red);
+  --color-err-bg: var(--status-red-bg);
+  --color-err-border: var(--status-red-border);
+  --color-info: var(--status-blue);
+}
+
 :root {
   color-scheme: light dark;
   --font-sans: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
@@ -44,6 +71,9 @@
 
   --shadow-card: 0 1px 2px rgba(10, 10, 10, 0.04), 0 4px 12px rgba(10, 10, 10, 0.03);
   --shadow-float: 0 10px 30px rgba(10, 10, 10, 0.14), 0 2px 8px rgba(10, 10, 10, 0.08);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -165,6 +195,42 @@ body,
   box-shadow: var(--shadow-card);
 }
 
+.cloak-subtle {
+  background: var(--bg-card-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: 8px;
+}
+
+.cloak-tone-info {
+  background: color-mix(in srgb, var(--status-blue) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--status-blue) 28%, transparent);
+  color: var(--text-primary);
+}
+
+.cloak-tone-ok {
+  background: var(--status-green-bg);
+  border: 1px solid var(--status-green-border);
+  color: var(--text-primary);
+}
+
+.cloak-tone-warn {
+  background: var(--status-amber-bg);
+  border: 1px solid var(--status-amber-border);
+  color: var(--text-primary);
+}
+
+.cloak-tone-err {
+  background: var(--status-red-bg);
+  border: 1px solid var(--status-red-border);
+  color: var(--text-primary);
+}
+
+.cloak-tone-neutral {
+  background: var(--bg-card-subtle);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-primary);
+}
+
 .cloak-input {
   background: var(--bg-input);
   border: 1px solid var(--border-strong);
@@ -172,7 +238,7 @@ body,
   color: var(--text-primary);
   font-size: 13px;
   padding: 6px 10px;
-  transition: border-color 140ms ease-out;
+  transition: border-color 140ms ease;
 }
 
 .cloak-input:focus-visible {
@@ -199,74 +265,76 @@ summary:focus-visible {
 }
 
 .cloak-btn-primary {
-  background: var(--cta-bg);
-  color: var(--cta-text);
-  border: 1px solid transparent;
-  border-radius: 6px;
-  font-weight: 600;
-  font-size: 12.5px;
-  padding: 5px 11px;
-  cursor: pointer;
-  transition: background-color 140ms ease-out, transform 100ms ease-out;
+  background: var(--cta-bg); color: var(--cta-text); border: 1px solid transparent; border-radius: 6px;
+  font-weight: 600; font-size: 12.5px; padding: 5px 11px; cursor: pointer;
+  transition: background-color 140ms ease, transform 160ms var(--ease-out);
 }
-
-.cloak-btn-primary:hover:not(:disabled) {
-  background: var(--cta-bg-hover);
-}
-
-.cloak-btn-primary:active:not(:disabled) {
-  transform: scale(0.985);
-}
-
-.cloak-btn-primary:disabled {
-  opacity: 0.48;
-  cursor: not-allowed;
-}
+.cloak-btn-primary:active:not(:disabled) { transform: scale(0.97); }
+.cloak-btn-primary:disabled { opacity: 0.48; cursor: not-allowed; }
 
 .cloak-btn-secondary {
-  background: var(--bg-card);
-  color: var(--text-primary);
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  font-weight: 500;
-  font-size: 12.5px;
-  padding: 5px 11px;
-  cursor: pointer;
-  transition: background-color 140ms ease-out, border-color 140ms ease-out, transform 100ms ease-out;
+  background: var(--bg-card); color: var(--text-primary); border: 1px solid var(--border-strong); border-radius: 6px;
+  font-weight: 500; font-size: 12.5px; padding: 5px 11px; cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 160ms var(--ease-out);
 }
-
-.cloak-btn-secondary:hover:not(:disabled) {
-  background: var(--bg-hover);
-}
-
-.cloak-btn-secondary:active:not(:disabled) {
-  transform: scale(0.985);
-}
-
-.cloak-btn-secondary:disabled {
-  opacity: 0.48;
-  cursor: not-allowed;
-}
+.cloak-btn-secondary:active:not(:disabled) { transform: scale(0.97); }
+.cloak-btn-secondary:disabled { opacity: 0.48; cursor: not-allowed; }
 
 .cloak-btn-danger {
-  background: var(--status-red-bg);
-  color: var(--status-red);
-  border: 1px solid var(--status-red-border);
-  border-radius: 6px;
-  font-weight: 600;
-  font-size: 12.5px;
-  padding: 5px 11px;
-  cursor: pointer;
-  transition: background-color 140ms ease-out, transform 100ms ease-out;
+  background: var(--status-red-bg); color: var(--status-red); border: 1px solid var(--status-red-border); border-radius: 6px;
+  font-weight: 600; font-size: 12.5px; padding: 5px 11px; cursor: pointer;
+  transition: background-color 140ms ease, transform 160ms var(--ease-out);
+}
+.cloak-btn-danger:active:not(:disabled) { transform: scale(0.97); }
+
+@media (hover: hover) and (pointer: fine) {
+  .cloak-btn-primary:hover:not(:disabled) { background: var(--cta-bg-hover); }
+  .cloak-btn-secondary:hover:not(:disabled) { background: var(--bg-hover); }
+  .cloak-btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--status-red) 18%, transparent); }
 }
 
-.cloak-btn-danger:hover:not(:disabled) {
-  filter: brightness(1.06);
+@keyframes cloak-countdown { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+.cloak-countdown-bar { width: 100%; transform-origin: left center; animation: cloak-countdown linear forwards; }
+
+.cloak-modal[open] {
+  transform-origin: center; opacity: 1; transform: scale(1);
+  transition: opacity 220ms var(--ease-out), transform 220ms var(--ease-out);
+  @starting-style { opacity: 0; transform: scale(0.96); }
+}
+.cloak-modal[open]::backdrop { opacity: 1; transition: opacity 220ms var(--ease-out); @starting-style { opacity: 0; } }
+
+.cloak-drawer[open] {
+  transform: translateX(0); transition: transform 350ms var(--ease-drawer);
+  @starting-style { transform: translateX(100%); }
+}
+.cloak-drawer[open]::backdrop { opacity: 1; transition: opacity 250ms var(--ease-out); @starting-style { opacity: 0; } }
+
+.cloak-toast {
+  opacity: 1; transform: translateY(0); transition: opacity 360ms ease, transform 360ms ease;
+  @starting-style { opacity: 0; transform: translateY(-100%); }
+}
+.cloak-toast[data-exiting="true"] {
+  opacity: 0; transform: translateY(-100%); transition: opacity 220ms ease, transform 220ms ease; pointer-events: none;
 }
 
-.cloak-btn-danger:active:not(:disabled) {
-  transform: scale(0.985);
+.cloak-popover {
+  transform-origin: bottom right; opacity: 1; transform: scale(1) translateY(0);
+  transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out);
+  @starting-style { opacity: 0; transform: scale(0.95) translateY(4px); }
 }
+
+.cloak-disclosure-panel {
+  opacity: 1; transform: translateY(0); transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out);
+  @starting-style { opacity: 0; transform: translateY(-4px); }
+}
+
+.cloak-hold-btn { position: relative; overflow: hidden; user-select: none; }
+.cloak-hold-overlay {
+  position: absolute; inset: 0; pointer-events: none;
+  background: color-mix(in srgb, var(--status-red) 28%, transparent);
+  clip-path: inset(0 100% 0 0); transition: clip-path 200ms var(--ease-out);
+}
+.cloak-hold-btn[data-holding="true"] .cloak-hold-overlay { clip-path: inset(0 0 0 0); transition: clip-path 1500ms linear; }
 
 .skip-link {
   position: absolute;
@@ -301,14 +369,17 @@ summary:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
+  html { scroll-behavior: auto !important; }
+  .cloak-btn-primary:active:not(:disabled), .cloak-btn-secondary:active:not(:disabled), .cloak-btn-danger:active:not(:disabled) { transform: none; }
+  .cloak-reduce-no-transform {
+    transition-property: opacity, background-color, border-color, color !important;
+    transition-duration: 120ms !important; transition-timing-function: ease !important;
   }
+  .cloak-modal[open], .cloak-drawer[open], .cloak-toast, .cloak-popover, .cloak-disclosure-panel {
+    transform: none; transition: opacity 160ms ease;
+    @starting-style { opacity: 0; transform: none; }
+  }
+  .cloak-toast[data-exiting="true"] { opacity: 0; transform: none; transition: opacity 140ms ease; }
 }
 
 .web-library { max-width: 55rem; margin-inline: auto; display: grid; gap: 20px; }
@@ -329,7 +400,7 @@ summary:focus-visible {
 .web-saved > h2 { margin-bottom: 10px; }
 .web-saved li + li { border-top: 1px solid var(--border-hairline); }
 .web-saved li button { width: 100%; display: flex; align-items: center; gap: 12px; text-align: left; padding: 12px 6px; border-radius: 5px; cursor: pointer; }
-.web-saved li button:hover { background: var(--bg-hover); }
+@media (hover: hover) and (pointer: fine) { .web-saved li button:hover { background: var(--bg-hover); } }
 .web-saved li span { flex: 1; min-width: 0; }
 .web-saved strong, .web-saved small { display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
 .web-saved strong { font-size: 14px; font-weight: 550; }
@@ -372,40 +443,8 @@ summary:focus-visible {
 .answer-address { color: var(--text-muted); }
 .answer-text .katex-display { overflow-x: auto; overflow-y: hidden; padding-block: 2px; }
 
-/* Non-blocking Coding-Agent Protection Quickstart Chat-bar shimmer shield.
-   Shuts off completely once completed or when prefers-reduced-motion: reduce is active. */
-@keyframes cloak-quickstart-halo {
-  0%, 100% {
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--status-blue) 35%, transparent),
-      0 0 10px color-mix(in srgb, var(--status-blue) 22%, transparent);
-  }
-  50% {
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--status-blue) 58%, transparent),
-      0 0 16px color-mix(in srgb, var(--status-blue) 38%, transparent);
-  }
-}
-
-@keyframes cloak-quickstart-sheen {
-  0% {
-    transform: translateX(-160%) rotate(22deg);
-    opacity: 0;
-  }
-  12% {
-    opacity: 1;
-  }
-  38% {
-    transform: translateX(180%) rotate(22deg);
-    opacity: 0;
-  }
-  100% {
-    transform: translateX(180%) rotate(22deg);
-    opacity: 0;
-  }
-}
-
+/* Calm, static Coding-Agent Protection Quickstart toolbar button. */
 .cloak-quickstart-btn {
-  position: relative;
-  overflow: hidden;
   border-radius: 7px;
   border: 1px solid var(--border-hairline);
   background: var(--bg-card);
@@ -416,41 +455,4 @@ summary:focus-visible {
 .cloak-quickstart-btn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
-}
-
-.cloak-quickstart-btn[data-active="true"] {
-  border-color: color-mix(in srgb, var(--status-blue) 42%, transparent);
-  background: color-mix(in srgb, var(--status-blue) 12%, var(--bg-card));
-  color: var(--status-blue);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--status-blue) 28%, transparent),
-    0 0 10px color-mix(in srgb, var(--status-blue) 20%, transparent);
-}
-
-.cloak-quickstart-btn[data-shimmer="true"] {
-  animation: cloak-quickstart-halo 3.4s ease-in-out infinite;
-}
-
-.cloak-quickstart-btn[data-shimmer="true"]::after {
-  content: "";
-  position: absolute;
-  inset: -40% auto -40% -25%;
-  width: 48%;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(255, 255, 255, 0.55) 50%,
-    transparent 100%
-  );
-  pointer-events: none;
-  animation: cloak-quickstart-sheen 3.4s ease-in-out infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .cloak-quickstart-btn[data-shimmer="true"],
-  .cloak-quickstart-btn[data-shimmer="true"]::after {
-    animation: none !important;
-  }
-  .cloak-quickstart-btn[data-shimmer="true"]::after {
-    display: none;
-  }
 }

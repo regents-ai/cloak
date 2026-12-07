@@ -7,59 +7,44 @@ extension AppDelegate {
     private var recommendedChatDownload: ModelDownload? {
         let chatDownloads = downloads.filter { !$0.rewords }
         return chatDownloads.first(where: { $0.fits && $0.model.engine == .vmlx })
-            ?? chatDownloads.first(where: \.fits)
-            ?? chatDownloads.first
+            ?? chatDownloads.first(where: \.fits) ?? chatDownloads.first
     }
 
     private func readyQuickBarCloudProvider() -> String? {
         let settings = AppSettings.standard
         guard settings.securityProfile.allowsAnyCloud else { return nil }
         let nearReady = settings.securityProfile.allowsNear && nearMode.sendBlock == nil
-        let veniceReady: Bool = {
-            guard settings.securityProfile.allowsTokenInference else { return false }
-            guard !settings.tokenTor || supervisor.phase == .running else { return false }
-            guard let vm = madeChat?.veniceMode else { return false }
-            switch settings.venicePays {
-            case .key: return vm.isKeyRouteAvailable()
-            case .wallet: return vm.presence.address != nil
-            }
-        }()
-        let surplusReady: Bool = {
-            guard settings.securityProfile.allowsTokenInference else { return false }
-            guard !settings.tokenTor || supervisor.phase == .running else { return false }
-            guard let sm = madeChat?.surplusMode else { return false }
-            return sm.isReadyForSending
-        }()
-        if settings.doorPayment == .near {
-            if nearReady { return "NEAR AI" }
-            if veniceReady { return "Venice" }
-            if surplusReady { return "Surplus" }
+        let tokenBase = settings.securityProfile.allowsTokenInference && (!settings.tokenTor || supervisor.phase == .running)
+        let veniceReady = tokenBase && (madeChat?.veniceMode).map {
+            settings.venicePays == .key ? $0.isKeyRouteAvailable() : $0.presence.address != nil
+        } == true
+        let surplusReady = tokenBase && madeChat?.surplusMode.isReadyForSending == true
+        let order: [(String, Bool)] = if settings.doorPayment == .near {
+            [("NEAR AI", nearReady), ("Venice", veniceReady), ("Surplus", surplusReady)]
         } else if settings.doorPayment == .surplus || settings.payProvider == .surplus {
-            if surplusReady { return "Surplus" }
-            if veniceReady { return "Venice" }
-            if nearReady { return "NEAR AI" }
+            [("Surplus", surplusReady), ("Venice", veniceReady), ("NEAR AI", nearReady)]
         } else {
-            if veniceReady { return "Venice" }
-            if surplusReady { return "Surplus" }
-            if nearReady { return "NEAR AI" }
+            [("Venice", veniceReady), ("Surplus", surplusReady), ("NEAR AI", nearReady)]
         }
-        return nil
+        return order.first(where: \.1)?.0
     }
 
     private static func extractOpenAIReply(from data: Data) -> String? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let choices = root["choices"] as? [[String: Any]],
-              let first = choices.first,
-              let message = first["message"] as? [String: Any]
-        else { return nil }
-        if let content = message["content"] as? String {
-            return content.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
+              let message = ((root["choices"] as? [[String: Any]])?.first)?["message"] as? [String: Any] else { return nil }
+        if let content = message["content"] as? String { return content.trimmingCharacters(in: .whitespacesAndNewlines) }
         if let parts = message["content"] as? [[String: Any]] {
-            let joined = parts.compactMap { $0["text"] as? String }.joined()
-            return joined.trimmingCharacters(in: .whitespacesAndNewlines)
+            return parts.compactMap { $0["text"] as? String }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return nil
+    }
+
+    private func quickBarExchange(useTor: Bool) -> Exchange {
+        { [unowned self] request, keep in
+            useTor
+                ? try await self.supervisor.exchange(request: request, keep: keep)
+                : try await self.supervisor.exchangeDirect(request: request, keep: keep)
+        }
     }
 
     func makeQuickPrompt() -> QuickPrompt {
@@ -67,243 +52,136 @@ extension AppDelegate {
             settings: .standard,
             capabilities: { [unowned self] in
                 let chatDownloads = self.downloads.filter { !$0.rewords }
-                let appleFMReady = AppSettings.standard.localUseAppleFoundationModels
-                    && AppleFoundationEngine.currentStatus().isAvailable
-                let hasLocal = appleFMReady
-                    || chatDownloads.contains { $0.state == .installed }
-                    || AppSettings.externalLocalSelection(in: .standard) != nil
-                let isDownloading = chatDownloads.contains { $0.isUnderWay }
-                let recTitle = self.recommendedChatDownload.map {
-                    LocalModelCatalog.builtInRecord(for: $0.model.name)?.name ?? $0.model.name
-                } ?? "Inkling 2 Mini"
+                let appleFMReady = AppSettings.standard.localUseAppleFoundationModels && AppleFoundationEngine.currentStatus().isAvailable
+                let hasLocal = appleFMReady || chatDownloads.contains { $0.state == .installed } || AppSettings.externalLocalSelection(in: .standard) != nil
+                let recTitle = self.recommendedChatDownload.map { LocalModelCatalog.builtInRecord(for: $0.model.name)?.name ?? $0.model.name } ?? "Inkling 2 Mini"
                 if AppSettings.standard.securityProfile.allowsNear && self.nearMode.hasKey == nil {
                     Task { try? await self.nearMode.find() }
                 }
                 return QuickBarCapabilities(
-                    hasLocalModel: hasLocal,
-                    isDownloadingLocalModel: isDownloading,
-                    recommendedLocalModelTitle: recTitle,
-                    privateCloudProvider: self.readyQuickBarCloudProvider(),
-                    appleFoundationReady: appleFMReady
-                )
+                    hasLocalModel: hasLocal, isDownloadingLocalModel: chatDownloads.contains { $0.isUnderWay },
+                    recommendedLocalModelTitle: recTitle, privateCloudProvider: self.readyQuickBarCloudProvider(),
+                    appleFoundationReady: appleFMReady)
             },
-            startRecommendedDownload: { [unowned self] in
-                self.recommendedChatDownload?.start()
-            },
-            openLocalModels: { [unowned self] in
-                self.showLocalModelsSettings(.models)
-            },
+            startRecommendedDownload: { [unowned self] in self.recommendedChatDownload?.start() },
+            openLocalModels: { [unowned self] in self.showLocalModelsSettings(.models) },
             instantAnswer: { [unowned self] text, route, onStage, onPartial in
                 switch route {
                 case .local:
-                    if AppSettings.standard.localUseAppleFoundationModels
-                        && AppleFoundationEngine.currentStatus().isAvailable
-                    {
+                    if AppSettings.standard.localUseAppleFoundationModels && AppleFoundationEngine.currentStatus().isAvailable {
                         onStage(.answering)
                         let reply = try await AppleFoundationEngine.answerPrompt(text, onPartial: onPartial)
-                        return QuickBarAnswer(
-                            text: reply,
-                            route: .local,
-                            providerLabel: AppleFoundationEngine.displayLabel,
-                            scrubbedSecretCount: 0
-                        )
+                        return QuickBarAnswer(text: reply, route: .local, providerLabel: AppleFoundationEngine.displayLabel, scrubbedSecretCount: 0)
                     }
                     let installed = self.downloads.filter { !$0.rewords && $0.state == .installed }
-                    let preferredName = AppSettings.standard.answerModel
-                    let chosen = installed.first { $0.model.name == preferredName }?.model ?? installed.first?.model
-                    guard let model = chosen else { return nil }
-                    let answer = try await self.supervisor.answer(
-                        [.user(text)],
-                        with: model,
-                        reasoningEffort: .fast,
-                        onStage: onStage,
-                        onPartial: onPartial
-                    )
+                    guard let model = installed.first(where: { $0.model.name == AppSettings.standard.answerModel })?.model ?? installed.first?.model else { return nil }
+                    let answer = try await self.supervisor.answer([.user(text)], with: model, reasoningEffort: .fast, onStage: onStage, onPartial: onPartial)
                     return QuickBarAnswer(text: answer.text, route: .local, providerLabel: nil, scrubbedSecretCount: 0)
 
                 case .privateCloud:
                     let settings = AppSettings.standard
-                    guard settings.securityProfile.allowsAnyCloud,
-                          let provider = self.readyQuickBarCloudProvider()
-                    else {
-                        throw LocalServerDiscovery.DiscoveryError.unreachable(
-                            "Private Cloud is unavailable with the '\(settings.securityProfile.title)' security profile."
-                        )
+                    guard settings.securityProfile.allowsAnyCloud, let provider = self.readyQuickBarCloudProvider() else {
+                        throw LocalServerDiscovery.DiscoveryError.unreachable("Private Cloud is unavailable with the '\(settings.securityProfile.title)' security profile.")
                     }
-                    let payload: [String: Any] = [
-                        "messages": [["role": "user", "content": text]],
-                        "stream": false,
-                    ]
-                    let body = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
-                    let responseData: Data
-                    let usageReceipt: CloudUsageReceipt?
-                    if provider == "NEAR AI" {
-                        let nearRoute: NearRoute
-                        if settings.nearTor {
-                            guard let socket = self.supervisor.torSocket else {
-                                throw LocalServerDiscovery.DiscoveryError.unreachable("Start Cloak to route NEAR AI through Tor.")
-                            }
-                            nearRoute = .tor(socket: socket, near: Chat.newIdentity(), intel: Chat.newIdentity())
-                        } else {
-                            nearRoute = .direct
-                        }
-                        let near = self.near
-                        let defaultModel = settings.nearModel
-                        let allowedModels = self.nearMode.allowedModelIDs
-                        let proofAge = settings.proofFreshness
-                        let requireSignature = settings.nearRequireSignature
-                        do throws(NearStop) {
-                            responseData = try await near.complete(
-                                defaultModel: defaultModel,
-                                allowedModels: allowedModels,
-                                route: nearRoute,
-                                proofAge: proofAge,
-                                key: { try NearKeychain.key() },
-                                body: body,
-                                requireSignature: requireSignature
-                            )
-                            self.nearMode.noteKeyVerified()
-                        } catch {
-                            if error.kind == .key {
-                                self.nearMode.noteKeyRejected()
-                            }
-                            throw error
-                        }
-                        let tokens = Remote.parseTokens(from: responseData)
-                        let nearModel = self.nearMode.models.first(where: { $0.id == defaultModel })
-                            ?? NearModel.defaultCatalog.first(where: { $0.id == defaultModel })
-                        usageReceipt = CloudUsageReceipt.forNearCompletion(
-                            promptTokens: tokens?.input,
-                            answerTokens: tokens?.output,
-                            inputPerMillionUSD: nearModel?.inputPricePerMillion.map { Decimal($0) },
-                            outputPerMillionUSD: nearModel?.outputPricePerMillion.map { Decimal($0) })
-                    } else if provider == "Surplus" {
-                        let useTor = settings.tokenTor
-                        let identity = Chat.newIdentity()
-                        let exchange: Exchange = { request, keep in
-                            if useTor {
-                                try await self.supervisor.exchange(request: request, keep: keep)
-                            } else {
-                                try await self.supervisor.exchangeDirect(request: request, keep: keep)
-                            }
-                        }
-                        let transport = Remote.surplusTransport(identity: identity) {
-                            if useTor {
-                                try await self.supervisor.surplus($0)
-                            } else {
-                                try await self.supervisor.surplusDirect($0)
-                            }
-                        }
-                        let auth: SurplusAuth
-                        switch settings.surplusPays {
-                        case .key:
-                            auth = .key(try ProviderKeychain.surplus.key())
-                        case .wallet:
-                            guard let address = try await SurplusWalletKeychain.address() else {
-                                throw LocalServerDiscovery.DiscoveryError.unreachable("Create and fund your Surplus Base USDC wallet in Settings → Cloud → Surplus first.")
-                            }
-                            auth = .wallet(Remote.veniceSigner(address: address, key: { try SurplusWalletKeychain.key() }, exchange: exchange))
-                        }
-                        var surplusBody = payload
-                        let modelID = settings.surplusModel?.id.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let chosenModel = (modelID?.isEmpty == false ? modelID! : Surplus.defaultModelID)
-                        surplusBody["model"] = chosenModel
-                        let surplusData = try JSONSerialization.data(withJSONObject: surplusBody, options: [.withoutEscapingSlashes])
-                        let chatConfig = SurplusChat(
-                            model: chosenModel,
-                            pays: settings.surplusPays,
-                            privacyLevel: settings.surplusPrivacyLevel,
-                            requireZDR: settings.surplusRequireZDR,
-                            trustedOnly: settings.surplusTrustedOnly,
-                            routeObjective: settings.surplusRouteObjective
-                        )
-                        let catalog = try? await Surplus.providers(transport: transport)
-                        let surplusResult = try await Surplus(auth: auth, transport: transport).complete(
-                            body: surplusData,
-                            chat: chatConfig,
-                            providers: catalog,
-                            maxTurnCapMicroUSD: settings.surplusMaxTurnMicroUSD
-                        )
-                        responseData = surplusResult.data
-                        if let micro = surplusResult.receipt.buyerCostMicro {
-                            usageReceipt = CloudUsageReceipt(
-                                fundingKind: settings.surplusPays == .key ? .accountCredit : .walletPayment,
-                                costSource: .reported,
-                                status: .settled,
-                                computeValueMicroUSD: micro,
-                                railLabel: settings.surplusPays == .key ? "Surplus API key" : "Base USDC wallet (Surplus x402)",
-                                note: "Surplus order-book turn cost (\(UnifiedBalanceSummary.formatUSD(micro)))."
-                            )
-                        } else {
-                            usageReceipt = nil
-                        }
-                    } else {
-                        let useTor = settings.tokenTor
-                        let identity = Chat.newIdentity()
-                        let exchange: Exchange = { request, keep in
-                            if useTor {
-                                try await self.supervisor.exchange(request: request, keep: keep)
-                            } else {
-                                try await self.supervisor.exchangeDirect(request: request, keep: keep)
-                            }
-                        }
-                        let transport = Remote.veniceTransport(identity: identity) {
-                            if useTor {
-                                try await self.supervisor.venice($0)
-                            } else {
-                                try await self.supervisor.veniceDirect($0)
-                            }
-                        }
-                        let auth: VeniceAuth
-                        switch settings.venicePays {
-                        case .key:
-                            auth = .key(try ProviderKeychain.venice.key())
-                        case .wallet:
-                            guard let address = try await VeniceWalletKeychain.address() else {
-                                throw LocalServerDiscovery.DiscoveryError.unreachable("Create and fund your Venice Base USDC wallet in Funds first.")
-                            }
-                            auth = .wallet(Remote.veniceSigner(address: address, key: { try VeniceWalletKeychain.key() }, exchange: exchange))
-                        }
-                        var veniceBody = payload
-                        let preferredModelID = settings.veniceModel?.id.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if let preferred = preferredModelID, !preferred.isEmpty {
-                            veniceBody["model"] = preferred
-                        }
-                        let veniceData = try JSONSerialization.data(withJSONObject: veniceBody, options: [.withoutEscapingSlashes])
-                        responseData = try await Venice(auth: auth, transport: transport).complete(body: veniceData)
-                        let tokens = Remote.parseTokens(from: responseData)
-                        let parsedCost = VeniceCost.parse(fromCompletionJSON: responseData)
-                        let matchedModel = preferredModelID.flatMap { id in
-                            self.madeChat?.veniceMode.models?.first(where: { $0.id == id })
-                        }
-                        usageReceipt = CloudUsageReceipt.forVeniceCompletion(
-                            pays: settings.venicePays,
-                            usageCost: parsedCost,
-                            promptTokens: tokens?.input,
-                            answerTokens: tokens?.output,
-                            inputPerMillionUSD: matchedModel?.input,
-                            outputPerMillionUSD: matchedModel?.output)
-                        if settings.venicePays == .key {
-                            Task { await self.madeChat?.veniceMode.refreshKeyAccount() }
-                        } else {
-                            Task { await self.madeChat?.veniceMode.refreshBalances() }
-                        }
-                    }
+                    let payload: [String: Any] = ["messages": [["role": "user", "content": text]], "stream": false]
+                    let (responseData, usageReceipt) = try await self.completeQuickBarCloud(provider: provider, payload: payload, settings: settings)
                     guard let reply = Self.extractOpenAIReply(from: responseData), !reply.isEmpty else {
                         throw LocalServerDiscovery.DiscoveryError.unreachable("\(provider) returned an empty reply.")
                     }
-                    return QuickBarAnswer(
-                        text: reply,
-                        route: .privateCloud,
-                        providerLabel: provider,
-                        scrubbedSecretCount: 0,
-                        usage: usageReceipt)
+                    return QuickBarAnswer(text: reply, route: .privateCloud, providerLabel: provider, scrubbedSecretCount: 0, usage: usageReceipt)
                 }
             },
-            hand: { [unowned self] text in
-                conversations.compose(text)
-                showChat()
+            hand: { [unowned self] text in conversations.compose(text); showChat() })
+    }
+
+    private func completeQuickBarCloud(provider: String, payload: [String: Any], settings: AppSettings) async throws -> (Data, CloudUsageReceipt?) {
+        if provider == "NEAR AI" {
+            let nearRoute: NearRoute
+            if settings.nearTor {
+                guard let socket = supervisor.torSocket else {
+                    throw LocalServerDiscovery.DiscoveryError.unreachable("Start Cloak to route NEAR AI through Tor.")
+                }
+                nearRoute = .tor(socket: socket, near: Chat.newIdentity(), intel: Chat.newIdentity())
+            } else { nearRoute = .direct }
+            let defaultModel = settings.nearModel
+            let body = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
+            let responseData: Data
+            do throws(NearStop) {
+                responseData = try await near.complete(
+                    defaultModel: defaultModel, allowedModels: nearMode.allowedModelIDs, route: nearRoute,
+                    proofAge: settings.proofFreshness, key: { try NearKeychain.key() }, body: body, requireSignature: settings.nearRequireSignature)
+                nearMode.noteKeyVerified()
+            } catch {
+                if error.kind == .key { nearMode.noteKeyRejected() }
+                throw error
             }
-        )
+            let tokens = Remote.parseTokens(from: responseData)
+            let nearModel = nearMode.models.first { $0.id == defaultModel } ?? NearModel.defaultCatalog.first { $0.id == defaultModel }
+            return (responseData, CloudUsageReceipt.forNearCompletion(
+                promptTokens: tokens?.input, answerTokens: tokens?.output,
+                inputPerMillionUSD: nearModel?.inputPricePerMillion.map { Decimal($0) },
+                outputPerMillionUSD: nearModel?.outputPricePerMillion.map { Decimal($0) }))
+        }
+
+        let useTor = settings.tokenTor, identity = Chat.newIdentity(), exchange = quickBarExchange(useTor: useTor)
+        if provider == "Surplus" {
+            let transport = Remote.surplusTransport(identity: identity) {
+                useTor ? try await self.supervisor.surplus($0) : try await self.supervisor.surplusDirect($0)
+            }
+            let auth: SurplusAuth
+            switch settings.surplusPays {
+            case .key: auth = .key(try ProviderKeychain.surplus.key())
+            case .wallet:
+                guard let address = try await SurplusWalletKeychain.address() else {
+                    throw LocalServerDiscovery.DiscoveryError.unreachable("Create and fund your Surplus Base USDC wallet in Settings → Cloud → Surplus first.")
+                }
+                auth = .wallet(Remote.veniceSigner(address: address, key: { try SurplusWalletKeychain.key() }, exchange: exchange))
+            }
+            let modelID = settings.surplusModel?.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            let chosenModel = (modelID?.isEmpty == false ? modelID! : Surplus.defaultModelID)
+            var surplusBody = payload; surplusBody["model"] = chosenModel
+            let surplusData = try JSONSerialization.data(withJSONObject: surplusBody, options: [.withoutEscapingSlashes])
+            let chatConfig = SurplusChat(
+                model: chosenModel, pays: settings.surplusPays, privacyLevel: settings.surplusPrivacyLevel,
+                requireZDR: settings.surplusRequireZDR, trustedOnly: settings.surplusTrustedOnly, routeObjective: settings.surplusRouteObjective)
+            let catalog = try? await Surplus.providers(transport: transport)
+            let surplusResult = try await Surplus(auth: auth, transport: transport).complete(
+                body: surplusData, chat: chatConfig, providers: catalog, maxTurnCapMicroUSD: settings.surplusMaxTurnMicroUSD)
+            let receipt = surplusResult.receipt.buyerCostMicro.map { micro in
+                CloudUsageReceipt(
+                    fundingKind: settings.surplusPays == .key ? .accountCredit : .walletPayment, costSource: .reported,
+                    status: .settled, computeValueMicroUSD: micro,
+                    railLabel: settings.surplusPays == .key ? "Surplus API key" : "Base USDC wallet (Surplus x402)",
+                    note: "Surplus order-book turn cost (\(UnifiedBalanceSummary.formatUSD(micro))).")
+            }
+            return (surplusResult.data, receipt)
+        }
+
+        let transport = Remote.veniceTransport(identity: identity) {
+            useTor ? try await self.supervisor.venice($0) : try await self.supervisor.veniceDirect($0)
+        }
+        let auth: VeniceAuth
+        switch settings.venicePays {
+        case .key: auth = .key(try ProviderKeychain.venice.key())
+        case .wallet:
+            guard let address = try await VeniceWalletKeychain.address() else {
+                throw LocalServerDiscovery.DiscoveryError.unreachable("Create and fund your Venice Base USDC wallet in Funds first.")
+            }
+            auth = .wallet(Remote.veniceSigner(address: address, key: { try VeniceWalletKeychain.key() }, exchange: exchange))
+        }
+        var veniceBody = payload
+        let preferredModelID = settings.veniceModel?.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let preferred = preferredModelID, !preferred.isEmpty { veniceBody["model"] = preferred }
+        let veniceData = try JSONSerialization.data(withJSONObject: veniceBody, options: [.withoutEscapingSlashes])
+        let responseData = try await Venice(auth: auth, transport: transport).complete(body: veniceData)
+        let tokens = Remote.parseTokens(from: responseData)
+        let matchedModel = preferredModelID.flatMap { id in madeChat?.veniceMode.models?.first { $0.id == id } }
+        let usage = CloudUsageReceipt.forVeniceCompletion(
+            pays: settings.venicePays, usageCost: VeniceCost.parse(fromCompletionJSON: responseData),
+            promptTokens: tokens?.input, answerTokens: tokens?.output,
+            inputPerMillionUSD: matchedModel?.input, outputPerMillionUSD: matchedModel?.output)
+        if settings.venicePays == .key { Task { await self.madeChat?.veniceMode.refreshKeyAccount() } }
+        else { Task { await self.madeChat?.veniceMode.refreshBalances() } }
+        return (responseData, usage)
     }
 }

@@ -7,9 +7,7 @@ export interface SegmentedOption<T extends string> {
   disabled?: boolean;
 }
 
-/**
- * WAI-ARIA radiogroup segmented control with Left/Right arrow navigation.
- */
+/** WAI-ARIA radiogroup segmented control with Left/Right arrow navigation. */
 export function SegmentedControl<T extends string>({
   ariaLabel,
   options,
@@ -22,68 +20,40 @@ export function SegmentedControl<T extends string>({
   onChange: (next: T) => void;
 }) {
   const buttonsRef = useRef<Array<HTMLButtonElement | null>>([]);
-
   const handleKeyDown = (index: number, e: React.KeyboardEvent) => {
-    const enabled = options
-      .map((opt, idx) => ({ opt, idx }))
-      .filter(({ opt }) => !opt.disabled);
-    if (enabled.length === 0) return;
-
-    const currentEnabledPos = enabled.findIndex((x) => x.idx === index);
-    if (e.key === "ArrowRight" || e.key === "ArrowDown") {
-      e.preventDefault();
-      const next = enabled[(currentEnabledPos + 1) % enabled.length];
-      onChange(next.opt.value);
-      buttonsRef.current[next.idx]?.focus();
-    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
-      e.preventDefault();
-      const prev =
-        enabled[(currentEnabledPos - 1 + enabled.length) % enabled.length];
-      onChange(prev.opt.value);
-      buttonsRef.current[prev.idx]?.focus();
-    }
+    const enabled = options.map((opt, idx) => ({ opt, idx })).filter(({ opt }) => !opt.disabled);
+    if (!enabled.length) return;
+    const pos = enabled.findIndex((x) => x.idx === index);
+    const delta = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+    if (!delta) return;
+    e.preventDefault();
+    const target = enabled[(pos + delta + enabled.length) % enabled.length];
+    onChange(target.opt.value);
+    buttonsRef.current[target.idx]?.focus();
   };
 
   return (
     <div
       role="radiogroup"
       aria-label={ariaLabel}
-      className="flex max-w-full overflow-x-auto items-center gap-1 rounded-[7px] p-1"
-      style={{
-        background: "var(--bg-card-subtle)",
-        border: "1px solid var(--border-hairline)",
-      }}
+      className="flex max-w-full overflow-x-auto items-center gap-1 rounded-[7px] p-1 bg-subtle border border-hairline"
     >
       {options.map((opt, idx) => {
         const selected = value === opt.value;
-        const tabIndex =
-          selected || (value === null && idx === 0) ? 0 : -1;
         return (
           <button
             key={opt.value}
-            ref={(el) => {
-              buttonsRef.current[idx] = el;
-            }}
+            ref={(el) => { buttonsRef.current[idx] = el; }}
             type="button"
             role="radio"
             aria-checked={selected}
             disabled={opt.disabled}
-            tabIndex={tabIndex}
+            tabIndex={selected || (value === null && idx === 0) ? 0 : -1}
             onKeyDown={(e) => handleKeyDown(idx, e)}
             onClick={() => !opt.disabled && onChange(opt.value)}
-            className="flex-1 shrink-0 whitespace-nowrap rounded-[5px] px-3 py-1.5 text-[12.5px] font-medium transition-[background-color,color,box-shadow] duration-150 ease-out cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-            style={
-              selected
-                ? {
-                    background: "var(--cta-bg)",
-                    color: "var(--cta-text)",
-                    boxShadow: "0 1px 2px rgba(0,0,0,0.12)",
-                  }
-                : {
-                    background: "transparent",
-                    color: "var(--text-secondary)",
-                  }
-            }
+            className={`flex-1 shrink-0 whitespace-nowrap rounded-[5px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+              selected ? "bg-cta text-cta-text shadow-[0_1px_2px_rgba(0,0,0,0.12)]" : "bg-transparent text-sec"
+            }`}
           >
             {opt.label}
           </button>
@@ -93,9 +63,7 @@ export function SegmentedControl<T extends string>({
   );
 }
 
-/**
- * Accessible toggle switch (`role="switch"`).
- */
+/** Accessible toggle switch (`role="switch"`). */
 export function Switch({
   checked,
   onChange,
@@ -118,25 +86,21 @@ export function Switch({
       aria-label={label}
       disabled={disabled}
       onClick={() => !disabled && onChange(!checked)}
-      className="relative inline-flex h-[22px] w-[40px] shrink-0 items-center rounded-full transition-colors duration-150 ease-out cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-      style={{
-        background: checked ? "var(--status-green)" : "var(--border-strong)",
-      }}
+      className={`relative inline-flex h-[22px] w-[40px] shrink-0 items-center rounded-full transition-colors duration-150 ease-[var(--ease-out)] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+        checked ? "bg-ok" : "bg-strong"
+      }`}
     >
       <span
         aria-hidden="true"
-        className="inline-block h-[16px] w-[16px] rounded-full bg-white shadow-xs transition-transform duration-150 ease-out"
-        style={{
-          transform: checked ? "translateX(21px)" : "translateX(3px)",
-        }}
+        className={`inline-block h-[16px] w-[16px] rounded-full bg-white shadow-xs transition-transform duration-150 ease-[var(--ease-out)] cloak-reduce-no-transform ${
+          checked ? "translate-x-[21px]" : "translate-x-[3px]"
+        }`}
       />
     </button>
   );
 }
 
-/**
- * Progressive-disclosure accordion row matching Cloak v0.6.3 grouped forms.
- */
+/** Progressive-disclosure accordion row. */
 export function Disclosure({
   title,
   subtitle,
@@ -152,47 +116,25 @@ export function Disclosure({
 }) {
   const panelId = useId();
   return (
-    <div
-      className="rounded-[8px]"
-      style={{
-        border: "1px solid var(--border-hairline)",
-        background: "var(--bg-card-subtle)",
-      }}
-    >
+    <div className="cloak-subtle">
       <button
         type="button"
         aria-expanded={open}
         aria-controls={panelId}
         onClick={onToggle}
-        className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[13px] font-medium cursor-pointer rounded-[8px] transition-colors duration-150"
-        style={{ color: "var(--text-primary)" }}
+        className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[13px] font-medium cursor-pointer rounded-[8px] transition-colors duration-150 text-ink"
       >
         <span className="flex items-center gap-2 min-w-0">
           <ChevronRight
             aria-hidden="true"
-            className="h-4 w-4 shrink-0 transition-transform duration-150 ease-out"
-            style={{
-              color: "var(--text-muted)",
-              transform: open ? "rotate(90deg)" : "rotate(0deg)",
-            }}
+            className={`h-4 w-4 shrink-0 text-muted transition-transform duration-150 ease-[var(--ease-out)] cloak-reduce-no-transform ${open ? "rotate-90" : ""}`}
           />
           <span className="truncate">{title}</span>
-          {subtitle && (
-            <span
-              className="hidden sm:inline truncate text-[12px] font-normal"
-              style={{ color: "var(--text-muted)" }}
-            >
-              {subtitle}
-            </span>
-          )}
+          {subtitle && <span className="hidden sm:inline truncate text-[12px] font-normal text-muted">{subtitle}</span>}
         </span>
       </button>
       {open && (
-        <div
-          id={panelId}
-          className="px-3.5 pb-3.5 pt-2 space-y-3"
-          style={{ borderTop: "1px solid var(--border-hairline)" }}
-        >
+        <div id={panelId} className="cloak-disclosure-panel px-3.5 pb-3.5 pt-2 space-y-3 border-t border-hairline">
           {children}
         </div>
       )}
@@ -200,11 +142,7 @@ export function Disclosure({
   );
 }
 
-/**
- * Monospace copyable code snippet with visual checkmark feedback. A `multiline`
- * snippet wraps its lines instead of cutting one line off, and shows up to
- * eight lines, scrolling for more.
- */
+/** Monospace copyable code snippet with visual checkmark feedback. */
 export function CopySnippet({
   value,
   label,
@@ -219,7 +157,6 @@ export function CopySnippet({
   autoFocus?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
-
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(value);
@@ -232,18 +169,10 @@ export function CopySnippet({
   };
 
   return (
-    <div
-      className={`flex justify-between gap-2 rounded-[6px] px-2.5 py-1.5 ${multiline ? "items-start" : "items-center"}`}
-      style={{
-        background: "var(--bg-input)",
-        border: "1px solid var(--border-hairline)",
-      }}
-    >
+    <div className={`flex justify-between gap-2 rounded-[6px] px-2.5 py-1.5 bg-input border border-hairline ${multiline ? "items-start" : "items-center"}`}>
       <code
         className={`font-mono-cloak min-w-0 flex-1 text-[12px] select-all ${
-          multiline
-            ? "max-h-[8lh] overflow-y-auto whitespace-pre-wrap leading-[1.5] [overflow-wrap:anywhere]"
-            : "truncate"
+          multiline ? "max-h-[8lh] overflow-y-auto whitespace-pre-wrap leading-[1.5] [overflow-wrap:anywhere]" : "truncate"
         }`}
       >
         {value}
@@ -253,31 +182,26 @@ export function CopySnippet({
         autoFocus={autoFocus}
         onClick={handleCopy}
         aria-label={label ? `Copy ${label}` : "Copy snippet"}
-        className="inline-flex shrink-0 items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-medium cursor-pointer transition-colors duration-150"
-        style={{
-          background: copied ? "var(--status-green-bg)" : "var(--bg-hover)",
-          color: copied ? "var(--status-green)" : "var(--text-secondary)",
-        }}
+        className={`inline-flex shrink-0 items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-medium cursor-pointer transition-colors duration-150 ${
+          copied ? "bg-ok-bg text-ok" : "bg-hover text-sec"
+        }`}
       >
-        {copied ? (
-          <>
-            <Check aria-hidden="true" className="h-3.5 w-3.5" />
-            <span>Copied</span>
-          </>
-        ) : (
-          <>
-            <Copy aria-hidden="true" className="h-3.5 w-3.5" />
-            <span>Copy</span>
-          </>
-        )}
+        {copied ? <Check aria-hidden="true" className="h-3.5 w-3.5" /> : <Copy aria-hidden="true" className="h-3.5 w-3.5" />}
+        <span>{copied ? "Copied" : "Copy"}</span>
       </button>
     </div>
   );
 }
 
-/**
- * Status pill that always pairs an icon/dot and visible text (WCAG 1.4.1).
- */
+const PILL_CLASS = {
+  green: "text-ok bg-ok-bg border-ok-border",
+  amber: "text-warn bg-warn-bg border-warn-border",
+  red: "text-err bg-err-bg border-err-border",
+  blue: "text-info cloak-tone-info",
+  neutral: "text-sec bg-hover border-hairline",
+} as const;
+
+/** Status pill that always pairs an icon/dot and visible text (WCAG 1.4.1). */
 export function StatusPill({
   tone,
   icon,
@@ -287,53 +211,15 @@ export function StatusPill({
   icon?: ReactNode;
   children: ReactNode;
 }) {
-  const styles =
-    tone === "green"
-      ? {
-          color: "var(--status-green)",
-          background: "var(--status-green-bg)",
-          borderColor: "var(--status-green-border)",
-        }
-      : tone === "amber"
-        ? {
-            color: "var(--status-amber)",
-            background: "var(--status-amber-bg)",
-            borderColor: "var(--status-amber-border)",
-          }
-        : tone === "red"
-          ? {
-              color: "var(--status-red)",
-              background: "var(--status-red-bg)",
-              borderColor: "var(--status-red-border)",
-            }
-          : tone === "blue"
-            ? {
-                color: "var(--status-blue)",
-                background: "color-mix(in srgb, var(--status-blue) 12%, transparent)",
-                borderColor: "color-mix(in srgb, var(--status-blue) 30%, transparent)",
-              }
-            : {
-                color: "var(--text-secondary)",
-                background: "var(--bg-hover)",
-                borderColor: "var(--border-hairline)",
-              };
-
   return (
-    <span
-      className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-full border px-2 py-0.5 text-[11.5px] font-semibold leading-tight"
-      style={styles}
-    >
+    <span className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-full border px-2 py-0.5 text-[11.5px] font-semibold leading-tight ${PILL_CLASS[tone]}`}>
       {icon}
       <span>{children}</span>
     </span>
   );
 }
 
-/**
- * A modal dialog. The browser keeps the keyboard inside it and switches off the screen behind;
- * Escape, the close button and a press outside close it, and focus returns to where it was.
- * A field marked `data-autofocus` takes the keyboard when the dialog opens.
- */
+/** Accessible modal dialog backed by native `<dialog>`. */
 export function Modal({
   open,
   title,
@@ -368,47 +254,79 @@ export function Modal({
       ref={dialogRef}
       aria-labelledby={titleId}
       tabIndex={-1}
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
+      onCancel={(e) => { e.preventDefault(); onClose(); }}
       onClose={onClose}
       onMouseDown={(e) => {
-        // A press on the dimmed area lands on the dialog element, outside its box.
         const box = e.currentTarget.getBoundingClientRect();
-        const outside = e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom;
-        if (outside) onClose();
+        if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) onClose();
       }}
-      className={`m-auto w-[calc(100vw-2rem)] ${maxWidth} max-h-[85vh] overflow-y-auto overscroll-contain rounded-[12px] p-5 backdrop:bg-[rgba(10,10,10,0.45)] backdrop:backdrop-blur-[3px]`}
-      style={{
-        background: "var(--bg-card)",
-        color: "var(--text-primary)",
-        border: "1px solid var(--border-strong)",
-        boxShadow: "var(--shadow-float)",
-      }}
+      className={`cloak-modal m-auto w-[calc(100vw-2rem)] ${maxWidth} max-h-[85vh] overflow-y-auto overscroll-contain rounded-[12px] p-5 bg-card text-ink border border-strong shadow-[var(--shadow-float)] backdrop:bg-[rgba(10,10,10,0.45)] backdrop:backdrop-blur-[3px]`}
     >
-      <div className="flex items-start justify-between gap-3 pb-3" style={{ borderBottom: "1px solid var(--border-hairline)" }}>
+      <div className="flex items-start justify-between gap-3 pb-3 border-b border-hairline">
         <div className="min-w-0">
-          <h2 id={titleId} className="text-[15px] font-semibold tracking-tight">
-            {title}
-          </h2>
-          {subtitle && (
-            <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              {subtitle}
-            </p>
-          )}
+          <h2 id={titleId} className="text-[15px] font-semibold tracking-tight">{title}</h2>
+          {subtitle && <p className="mt-0.5 text-[12px] text-sec">{subtitle}</p>}
         </div>
         <button
           type="button"
           onClick={onClose}
           aria-label="Close dialog"
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] cursor-pointer"
-          style={{ color: "var(--text-secondary)", background: "var(--bg-hover)" }}
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] cursor-pointer text-sec bg-hover"
         >
           <X aria-hidden="true" className="h-4 w-4" />
         </button>
       </div>
       <div className="pt-4">{children}</div>
     </dialog>
+  );
+}
+
+/** High-stakes destructive confirmation button with asymmetric press-and-hold timing. */
+export function HoldToConfirmButton({
+  onConfirm, children, holdingLabel, durationMs = 1500, disabled = false, className = "cloak-btn-danger",
+}: {
+  onConfirm: () => void | Promise<void>; children: ReactNode; holdingLabel?: ReactNode;
+  durationMs?: number; disabled?: boolean; className?: string;
+}) {
+  const [holding, setHolding] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  const confirmedRef = useRef(false);
+
+  const cancel = () => {
+    if (timerRef.current !== null) { window.clearTimeout(timerRef.current); timerRef.current = null; }
+    setHolding(false);
+  };
+  useEffect(() => cancel, []);
+  useEffect(() => { if (disabled) cancel(); }, [disabled]);
+
+  const begin = () => {
+    if (disabled || holding) return;
+    confirmedRef.current = false;
+    setHolding(true);
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      confirmedRef.current = true;
+      setHolding(false);
+      void onConfirm();
+    }, durationMs);
+  };
+
+  return (
+    <button
+      type="button" disabled={disabled} data-holding={holding ? "true" : undefined}
+      aria-description={`Press and hold for ${(durationMs / 1000).toFixed(1)} seconds to confirm`}
+      title={`Hold ${(durationMs / 1000).toFixed(1)}s to confirm`}
+      onPointerDown={(e) => { if (e.button !== 0 && e.pointerType === "mouse") return; e.currentTarget.setPointerCapture?.(e.pointerId); begin(); }}
+      onPointerUp={(e) => { e.currentTarget.releasePointerCapture?.(e.pointerId); cancel(); }}
+      onPointerCancel={cancel} onLostPointerCapture={cancel} onBlur={cancel}
+      onKeyDown={(e) => { if ((e.key === " " || e.key === "Enter") && !e.repeat) { e.preventDefault(); begin(); } }}
+      onKeyUp={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); cancel(); } }}
+      onClick={(e) => { if (!confirmedRef.current) e.preventDefault(); }}
+      className={`cloak-hold-btn ${className}`}
+    >
+      <span aria-hidden="true" className="cloak-hold-overlay"
+        style={holding && durationMs !== 1500 ? { transitionDuration: `${durationMs}ms` } : undefined} />
+      <span className="relative z-10 inline-flex items-center gap-1.5">{holding && holdingLabel ? holdingLabel : children}</span>
+    </button>
   );
 }

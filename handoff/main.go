@@ -1,6 +1,5 @@
 // cloak-handoff exposes reviewed chats and explicitly shared screenshot collections.
-// Administrative operations use
-// the parent app's private stdin/stdout pipes; none is an HTTP route.
+// Administrative operations use the parent app's private stdin/stdout pipes; none is an HTTP route.
 package main
 
 import (
@@ -22,8 +21,8 @@ var listenHost = "0.0.0.0"
 func newServer(store *storage, desktop string) *server {
 	return &server{
 		service:   &service{store: store, desktop: desktop},
-		screens:   screenshotBroker{epoch: token()},
-		companion: companionBroker{epoch: token()},
+		screens:   callBroker[screenRequest, screenResponse]{epoch: token()},
+		companion: callBroker[companionRequest, companionResponse]{epoch: token()},
 	}
 }
 
@@ -36,6 +35,7 @@ func main() {
 	lines.Buffer(make([]byte, 64*1024), 2*maxBody)
 	out := json.NewEncoder(os.Stdout)
 	fail := func(msg string) { _ = out.Encode(map[string]string{"error": msg}) }
+
 	var init command
 	if !lines.Scan() || strict(strings.NewReader(lines.Text()), &init) != nil || init.Command != "open" {
 		fail("expected initial storage key")
@@ -71,12 +71,11 @@ func main() {
 	_ = out.Encode(struct{}{})
 	for lines.Scan() {
 		var c command
-		if e := strict(strings.NewReader(lines.Text()), &c); e != nil {
+		if strict(strings.NewReader(lines.Text()), &c) != nil {
 			fail("invalid desktop command")
 			continue
 		}
-		res, e := s.control(c)
-		if e != nil {
+		if res, e := s.control(c); e != nil {
 			fail(e.Error())
 		} else {
 			_ = out.Encode(res)

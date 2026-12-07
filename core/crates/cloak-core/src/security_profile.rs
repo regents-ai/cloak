@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// Target operating system platform reported in state snapshots and used for
-/// platform-appropriate security profile copy (`Local PC only` vs `Local Mac only`).
+/// Target operating system platform reported in state snapshots and platform copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PlatformKind {
@@ -13,17 +12,11 @@ pub enum PlatformKind {
 impl PlatformKind {
     pub const fn current() -> Self {
         #[cfg(target_os = "windows")]
-        {
-            Self::Windows
-        }
+        { Self::Windows }
         #[cfg(target_os = "macos")]
-        {
-            Self::Macos
-        }
+        { Self::Macos }
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        {
-            Self::Linux
-        }
+        { Self::Linux }
     }
 
     pub const fn device_noun(self) -> &'static str {
@@ -35,8 +28,7 @@ impl PlatformKind {
     }
 }
 
-/// Destination rail for `CloakDoor` and Connected Apps.
-/// Raw JSON values match macOS `v0.6.3` (`Door.MacRoute`) and `docs/windows-plan.md`.
+/// Destination rail for `CloakDoor` and Connected Apps (matches macOS `v0.6.3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DoorRoute {
@@ -49,18 +41,9 @@ pub enum DoorRoute {
 }
 
 impl DoorRoute {
-    pub const ALL: [Self; 6] = [
-        Self::Local,
-        Self::Near,
-        Self::Venice,
-        Self::Tempo,
-        Self::Surplus,
-        Self::Zkapi,
-    ];
+    pub const ALL: [Self; 6] = [Self::Local, Self::Near, Self::Venice, Self::Tempo, Self::Surplus, Self::Zkapi];
 
-    pub const fn is_cloud(self) -> bool {
-        !matches!(self, Self::Local)
-    }
+    pub const fn is_cloud(self) -> bool { !matches!(self, Self::Local) }
 
     pub const fn provider_name(self) -> &'static str {
         match self {
@@ -103,19 +86,12 @@ impl DoorRoute {
         }
     }
 
-    /// Whether a message to this route is reworded on this device before it leaves: zkAPI,
-    /// Boundless, Surplus, and Venice. Local AI and NEAR take it as written (`Door.swift:1729`).
     pub const fn rewords(self) -> bool {
         matches!(self, Self::Venice | Self::Tempo | Self::Surplus | Self::Zkapi)
     }
 
-    /// True for cloud routes governed by Cloak's local `SpendLedger` (wallet rails
-    /// plus API-key account-credit routes like Venice key and NEAR AI).
     pub const fn uses_spend_ledger(self) -> bool {
-        matches!(
-            self,
-            Self::Zkapi | Self::Tempo | Self::Venice | Self::Surplus | Self::Near
-        )
+        matches!(self, Self::Zkapi | Self::Tempo | Self::Venice | Self::Surplus | Self::Near)
     }
 
     pub const fn as_str(self) -> &'static str {
@@ -128,26 +104,50 @@ impl DoorRoute {
             Self::Zkapi => "zkapi",
         }
     }
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Local => "Local AI",
+            Self::Near => "NEAR TEE",
+            Self::Venice => "Direct Venice",
+            Self::Tempo => "Boundless Tempo",
+            Self::Surplus => "Surplus",
+            Self::Zkapi => "zkAPI",
+        }
+    }
+
+    pub const fn destination_host(self) -> &'static str {
+        match self {
+            Self::Local => "This PC",
+            Self::Near => "cloud-api.near.ai",
+            Self::Venice => "api.venice.ai",
+            Self::Tempo => "api.boundless.computer",
+            Self::Surplus => "api.surplusintelligence.ai",
+            Self::Zkapi => "zkapi.regents.sh",
+        }
+    }
+
+    pub const fn spending(self, venice: crate::state::VenicePays) -> (&'static str, &'static str) {
+        match self {
+            Self::Local => ("None", "Answered on this PC."),
+            Self::Near => ("NEAR key", "Billed to your NEAR AI account."),
+            Self::Venice => match venice {
+                crate::state::VenicePays::Key => ("Venice key", "Billed to your Venice key."),
+                crate::state::VenicePays::Wallet => ("Venice wallet", "Paid per message in USDC from your Venice wallet on Base."),
+            },
+            Self::Tempo => ("Tempo wallet", "Paid per message in USDC.e from your Tempo wallet."),
+            Self::Surplus => ("Surplus Base USDC", "Paid per message in USDC on Base from your isolated Surplus wallet (or Surplus API key)."),
+            Self::Zkapi => ("zkAPI deposit", "Each message uses a fresh one-time key from your zkAPI deposit."),
+        }
+    }
 }
 
-/// Master app-wide Security & Privacy Profile governing which network modes,
-/// Connected Apps rails, Inference Serving modes, and integrations are permitted.
-/// Enforced both in UI (disabling disallowed controls) and fail-closed at routing seams.
-///
-/// Raw JSON values match macOS `v0.6.3` (`SecurityProfile.swift`) 1:1:
-/// `"localOnly"`, `"anonCloud"`, `"privateCloud"`.
+/// Master app-wide Security & Privacy Profile (`"localOnly"`, `"anonCloud"`, `"privateCloud"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SecurityProfile {
-    /// Zero cloud AI traffic: local built-in + loopback `127.0.0.1` servers,
-    /// Local Connected Apps ($0), and explicit model/offline-data downloads only.
     LocalOnly,
-    /// Strictly anonymous cloud posture: Local AI + zkAPI Anon Inference ONLY.
-    /// Forces Tor, Cover Traffic, and Local Prompt Rewriting ON; blocks account-linked
-    /// or single-wallet cloud rails (NEAR, Venice, Boundless) and Network Serving.
     AnonCloud,
-    /// Full Private Cloud AI posture: unlocks all local + cloud rails (Local, NEAR TEE,
-    /// Venice Base, Boundless Tempo, zkAPI Anon), Connected Apps on all 5 rails, and serving.
     PrivateCloud,
 }
 
@@ -174,13 +174,8 @@ impl SecurityProfile {
         }
     }
 
-    pub const fn title(self) -> &'static str {
-        self.title_for_platform(PlatformKind::current())
-    }
-
-    pub const fn short_title(self) -> &'static str {
-        self.title()
-    }
+    pub const fn title(self) -> &'static str { self.title_for_platform(PlatformKind::current()) }
+    pub const fn short_title(self) -> &'static str { self.title() }
 
     pub const fn symbol(self) -> &'static str {
         match self {
@@ -192,15 +187,9 @@ impl SecurityProfile {
 
     pub const fn summary(self) -> &'static str {
         match self {
-            Self::LocalOnly => {
-                "Permission policy: blocks all cloud AI traffic, cloud wallets, and network serving. Only models on this device (built-in or 127.0.0.1 local servers), local Connected Apps, and explicit model/data downloads are allowed."
-            }
-            Self::AnonCloud => {
-                "Advanced restriction: allows local models plus zkAPI only. Requires Tor, Cover Traffic, local prompt rewriting, and an ETH deposit for fresh one-time ZK keys. Blocks account-linked and single-wallet cloud providers and network serving."
-            }
-            Self::PrivateCloud => {
-                "Permission policy: allows local models plus cloud providers (NEAR, Venice, Boundless, zkAPI), Connected Apps on any route, and optional idle serving. Each provider has its own distinct privacy protections and payment method."
-            }
+            Self::LocalOnly => "Permission policy: blocks all cloud AI traffic, cloud wallets, and network serving. Only models on this device (built-in or 127.0.0.1 local servers), local Connected Apps, and explicit model/data downloads are allowed.",
+            Self::AnonCloud => "Advanced restriction: allows local models plus zkAPI only. Requires Tor, Cover Traffic, local prompt rewriting, and an ETH deposit for fresh one-time ZK keys. Blocks account-linked and single-wallet cloud providers and network serving.",
+            Self::PrivateCloud => "Permission policy: allows local models plus cloud providers (NEAR, Venice, Boundless, zkAPI), Connected Apps on any route, and optional idle serving. Each provider has its own distinct privacy protections and payment method.",
         }
     }
 
@@ -242,91 +231,40 @@ impl SecurityProfile {
         }
     }
 
-    // --- Capability Predicates (1:1 parity with SecurityProfile.swift) ---
+    pub const fn allows_near(self) -> bool { matches!(self, Self::PrivateCloud) }
+    pub const fn allows_token_inference(self) -> bool { matches!(self, Self::PrivateCloud) }
+    pub const fn allows_zkapi(self) -> bool { matches!(self, Self::AnonCloud | Self::PrivateCloud) }
+    pub const fn allows_any_cloud(self) -> bool { !matches!(self, Self::LocalOnly) }
+    pub const fn allows_network_serving(self) -> bool { matches!(self, Self::PrivateCloud) }
+    pub const fn enforces_tor_and_cover(self) -> bool { matches!(self, Self::AnonCloud) }
+    pub const fn enforces_prompt_rewriting(self) -> bool { matches!(self, Self::AnonCloud) }
+    pub const fn allows_cloud_integrations(self) -> bool { matches!(self, Self::PrivateCloud) }
+    pub const fn allows_boundless_attribution(self) -> bool { matches!(self, Self::PrivateCloud) }
 
-    /// Whether NEAR AI Gateway (TEE, account API key) is allowed.
-    pub const fn allows_near(self) -> bool {
-        matches!(self, Self::PrivateCloud)
-    }
-
-    /// Whether Token Inference (Venice Base USDC & Boundless Tempo USDC.e) is allowed.
-    pub const fn allows_token_inference(self) -> bool {
-        matches!(self, Self::PrivateCloud)
-    }
-
-    /// Whether zkAPI Anon Inference (Ethereum ETH deposit + one-time ZK keys over Tor) is allowed.
-    pub const fn allows_zkapi(self) -> bool {
-        matches!(self, Self::AnonCloud | Self::PrivateCloud)
-    }
-
-    /// Whether any remote cloud chat or cloud wallet network traffic is allowed.
-    pub const fn allows_any_cloud(self) -> bool {
-        !matches!(self, Self::LocalOnly)
-    }
-
-    /// Whether account-linked Network Inference Serving is allowed.
-    pub const fn allows_network_serving(self) -> bool {
-        matches!(self, Self::PrivateCloud)
-    }
-
-    /// Whether Tor routing and Cover Traffic are locked ON for all cloud traffic.
-    pub const fn enforces_tor_and_cover(self) -> bool {
-        matches!(self, Self::AnonCloud)
-    }
-
-    /// Whether Local Prompt Rewriting is locked ON for all cloud chat turns.
-    pub const fn enforces_prompt_rewriting(self) -> bool {
-        matches!(self, Self::AnonCloud)
-    }
-
-    /// Whether third-party cloud integrations are unlocked.
-    pub const fn allows_cloud_integrations(self) -> bool {
-        matches!(self, Self::PrivateCloud)
-    }
-
-    /// Whether optional Boundless app attribution (`User-Agent: Cloak`) can be opted into.
-    pub const fn allows_boundless_attribution(self) -> bool {
-        matches!(self, Self::PrivateCloud)
-    }
-
-    /// Fail-closed check for a specific `DoorRoute`.
     pub const fn allows_route(self, route: DoorRoute) -> bool {
         match route {
             DoorRoute::Local => true,
             DoorRoute::Near => self.allows_near(),
-            DoorRoute::Venice | DoorRoute::Tempo | DoorRoute::Surplus => {
-                self.allows_token_inference()
-            }
+            DoorRoute::Venice | DoorRoute::Tempo | DoorRoute::Surplus => self.allows_token_inference(),
             DoorRoute::Zkapi => self.allows_zkapi(),
         }
     }
 
-    /// Returns `None` if `route` is allowed, or a plain-English refusal message if blocked.
     pub fn route_refusal(self, route: DoorRoute) -> Option<String> {
-        if self.allows_route(route) {
-            None
-        } else {
-            Some(self.refusal_message(route.provider_name()))
-        }
+        (!self.allows_route(route)).then(|| self.refusal_message(route.provider_name()))
     }
 
-    /// Plain-English refusal reason when an action is blocked by Allowed connections.
     pub fn refusal_message(self, feature: &str) -> String {
-        let required = Self::required_profile(feature);
         format!(
             "{feature} is disabled with the '{}' security profile. Change Allowed connections to {} in Settings → General to enable it.",
             self.short_title(),
-            required.short_title()
+            Self::required_profile(feature).short_title()
         )
     }
 
     fn required_profile(feature: &str) -> Self {
         let lower = feature.to_ascii_lowercase();
-        if lower.contains("zkapi") || lower.contains("anon") {
-            Self::AnonCloud
-        } else {
-            Self::PrivateCloud
-        }
+        if lower.contains("zkapi") || lower.contains("anon") { Self::AnonCloud } else { Self::PrivateCloud }
     }
 }
 
@@ -336,97 +274,45 @@ mod tests {
 
     #[test]
     fn serde_raw_values_match_macos_v063() {
-        assert_eq!(
-            serde_json::to_string(&SecurityProfile::LocalOnly).unwrap(),
-            "\"localOnly\""
-        );
-        assert_eq!(
-            serde_json::to_string(&SecurityProfile::AnonCloud).unwrap(),
-            "\"anonCloud\""
-        );
-        assert_eq!(
-            serde_json::to_string(&SecurityProfile::PrivateCloud).unwrap(),
-            "\"privateCloud\""
-        );
-
-        assert_eq!(
-            serde_json::to_string(&DoorRoute::Local).unwrap(),
-            "\"local\""
-        );
-        assert_eq!(
-            serde_json::to_string(&DoorRoute::Zkapi).unwrap(),
-            "\"zkapi\""
-        );
+        assert_eq!(serde_json::to_string(&SecurityProfile::LocalOnly).unwrap(), "\"localOnly\"");
+        assert_eq!(serde_json::to_string(&SecurityProfile::AnonCloud).unwrap(), "\"anonCloud\"");
+        assert_eq!(serde_json::to_string(&SecurityProfile::PrivateCloud).unwrap(), "\"privateCloud\"");
+        assert_eq!(serde_json::to_string(&DoorRoute::Local).unwrap(), "\"local\"");
+        assert_eq!(serde_json::to_string(&DoorRoute::Zkapi).unwrap(), "\"zkapi\"");
     }
 
     #[test]
     fn capability_predicates_match_swift_reference() {
-        // LocalOnly blocks every cloud capability.
         let local = SecurityProfile::LocalOnly;
-        assert!(!local.allows_near());
-        assert!(!local.allows_token_inference());
-        assert!(!local.allows_zkapi());
-        assert!(!local.allows_any_cloud());
-        assert!(!local.allows_network_serving());
-        assert!(!local.enforces_tor_and_cover());
-        assert!(!local.enforces_prompt_rewriting());
-        assert!(!local.allows_cloud_integrations());
-        assert!(!local.allows_boundless_attribution());
-        assert!(local.allows_route(DoorRoute::Local));
-        assert!(!local.allows_route(DoorRoute::Zkapi));
-        assert!(local.route_refusal(DoorRoute::Near).is_some());
+        assert!(!local.allows_near() && !local.allows_token_inference() && !local.allows_zkapi()
+            && !local.allows_any_cloud() && !local.allows_network_serving()
+            && !local.enforces_tor_and_cover() && !local.enforces_prompt_rewriting()
+            && !local.allows_cloud_integrations() && !local.allows_boundless_attribution());
+        assert!(local.allows_route(DoorRoute::Local) && !local.allows_route(DoorRoute::Zkapi) && local.route_refusal(DoorRoute::Near).is_some());
 
-        // AnonCloud allows Local + zkAPI only, enforces Tor/Cover/Rewriting.
         let anon = SecurityProfile::AnonCloud;
-        assert!(!anon.allows_near());
-        assert!(!anon.allows_token_inference());
-        assert!(anon.allows_zkapi());
-        assert!(anon.allows_any_cloud());
-        assert!(!anon.allows_network_serving());
-        assert!(anon.enforces_tor_and_cover());
-        assert!(anon.enforces_prompt_rewriting());
-        assert!(!anon.allows_cloud_integrations());
-        assert!(!anon.allows_boundless_attribution());
-        assert!(anon.allows_route(DoorRoute::Local));
-        assert!(anon.allows_route(DoorRoute::Zkapi));
-        assert!(!anon.allows_route(DoorRoute::Near));
-        assert!(!anon.allows_route(DoorRoute::Venice));
-        assert!(!anon.allows_route(DoorRoute::Tempo));
+        assert!(!anon.allows_near() && !anon.allows_token_inference() && anon.allows_zkapi()
+            && anon.allows_any_cloud() && !anon.allows_network_serving()
+            && anon.enforces_tor_and_cover() && anon.enforces_prompt_rewriting()
+            && !anon.allows_cloud_integrations() && !anon.allows_boundless_attribution());
+        assert!(anon.allows_route(DoorRoute::Local) && anon.allows_route(DoorRoute::Zkapi));
+        assert!(!anon.allows_route(DoorRoute::Near) && !anon.allows_route(DoorRoute::Venice) && !anon.allows_route(DoorRoute::Tempo));
 
-        // PrivateCloud unlocks all rails.
         let cloud = SecurityProfile::PrivateCloud;
-        assert!(cloud.allows_near());
-        assert!(cloud.allows_token_inference());
-        assert!(cloud.allows_zkapi());
-        assert!(cloud.allows_any_cloud());
-        assert!(cloud.allows_network_serving());
-        assert!(!cloud.enforces_tor_and_cover());
-        assert!(!cloud.enforces_prompt_rewriting());
-        assert!(cloud.allows_cloud_integrations());
-        assert!(cloud.allows_boundless_attribution());
+        assert!(cloud.allows_near() && cloud.allows_token_inference() && cloud.allows_zkapi()
+            && cloud.allows_any_cloud() && cloud.allows_network_serving()
+            && !cloud.enforces_tor_and_cover() && !cloud.enforces_prompt_rewriting()
+            && cloud.allows_cloud_integrations() && cloud.allows_boundless_attribution());
         for route in DoorRoute::ALL {
-            assert!(cloud.allows_route(route));
-            assert!(cloud.route_refusal(route).is_none());
+            assert!(cloud.allows_route(route) && cloud.route_refusal(route).is_none());
         }
     }
 
     #[test]
     fn platform_titles_follow_contract() {
-        assert_eq!(
-            SecurityProfile::LocalOnly.title_for_platform(PlatformKind::Windows),
-            "Local PC only"
-        );
-        assert_eq!(
-            SecurityProfile::LocalOnly.title_for_platform(PlatformKind::Macos),
-            "Local Mac only"
-        );
-        assert_eq!(
-            SecurityProfile::AnonCloud.title_for_platform(PlatformKind::Windows),
-            "zkAPI only"
-        );
-        assert_eq!(
-            SecurityProfile::PrivateCloud.title_for_platform(PlatformKind::Windows),
-            "Cloud allowed"
-        );
+        assert_eq!(SecurityProfile::LocalOnly.title_for_platform(PlatformKind::Windows), "Local PC only");
+        assert_eq!(SecurityProfile::LocalOnly.title_for_platform(PlatformKind::Macos), "Local Mac only");
+        assert_eq!(SecurityProfile::AnonCloud.title_for_platform(PlatformKind::Windows), "zkAPI only");
+        assert_eq!(SecurityProfile::PrivateCloud.title_for_platform(PlatformKind::Windows), "Cloud allowed");
     }
 }

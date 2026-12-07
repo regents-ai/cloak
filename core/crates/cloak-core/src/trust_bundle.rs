@@ -41,12 +41,12 @@ impl ReceiptTime {
     pub fn parse(text: &str) -> Option<Self> {
         let bytes = text.as_bytes();
         let shaped = bytes.len() == 20
-            && bytes.iter().enumerate().all(|(at, byte)| match at {
-                4 | 7 => *byte == b'-',
-                10 => *byte == b'T',
-                13 | 16 => *byte == b':',
-                19 => *byte == b'Z',
-                _ => byte.is_ascii_digit(),
+            && bytes.iter().enumerate().all(|(at, b)| match at {
+                4 | 7 => *b == b'-',
+                10 => *b == b'T',
+                13 | 16 => *b == b':',
+                19 => *b == b'Z',
+                _ => b.is_ascii_digit(),
             });
         if !shaped {
             return None;
@@ -84,10 +84,7 @@ impl ReceiptId {
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        if text.len() != 36 {
-            return None;
-        }
-        Uuid::try_parse(text).ok().map(Self)
+        (text.len() == 36).then(|| Uuid::try_parse(text).ok().map(Self)).flatten()
     }
 
     pub fn as_uuid(self) -> Uuid {
@@ -157,10 +154,8 @@ pub struct SignatureSummary {
     pub verified: bool,
 }
 
-/// Mac `CloudUsageReceipt` (`app/Sources/CloakChat/CloudRequestInspector.swift`),
-/// with fields ordered strictly in ASCII `.sortedKeys` byte order so canonical
-/// SHA-256 digests match Swift `JSONEncoder([.sortedKeys, .withoutEscapingSlashes])`
-/// byte for byte.
+/// Mac `CloudUsageReceipt` in strict ASCII `.sortedKeys` byte order so canonical SHA-256 digests
+/// match Swift `JSONEncoder([.sortedKeys, .withoutEscapingSlashes])` byte for byte.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageSummary {
@@ -234,6 +229,23 @@ struct CanonicalPayload<'a> {
     tee_attestation: Option<&'a AttestationSummary>,
 }
 
+fn canonical_digest(
+    build: &BuildPosture,
+    entries: &[ReceiptEntry],
+    exported_at: ReceiptTime,
+    schema_version: i64,
+    tee_attestation: Option<&AttestationSummary>,
+) -> serde_json::Result<String> {
+    let bytes = serde_json::to_vec(&CanonicalPayload {
+        build,
+        entries,
+        exported_at,
+        schema_version,
+        tee_attestation,
+    })?;
+    Ok(sha256_hex(&bytes))
+}
+
 impl ReceiptBundle {
     /// Builds a signed `ReceiptBundle`, sorting entries newest-first and computing `bundleSHA256`.
     pub fn build(
@@ -244,16 +256,16 @@ impl ReceiptBundle {
     ) -> serde_json::Result<Self> {
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.sent_at));
         let exported_at = ReceiptTime::new(exported_at);
-        let digest = sha256_hex(&serde_json::to_vec(&CanonicalPayload {
-            build: &build,
-            entries: &entries,
+        let bundle_sha256 = canonical_digest(
+            &build,
+            &entries,
             exported_at,
-            schema_version: RECEIPT_SCHEMA_VERSION,
-            tee_attestation: tee_attestation.as_ref(),
-        })?);
+            RECEIPT_SCHEMA_VERSION,
+            tee_attestation.as_ref(),
+        )?;
         Ok(Self {
             build,
-            bundle_sha256: digest,
+            bundle_sha256,
             entries,
             exported_at,
             redaction_policy: REDACTION_POLICY.to_string(),
@@ -264,40 +276,29 @@ impl ReceiptBundle {
 
     /// Recomputes the canonical SHA-256 digest over the bundle's signed fields.
     pub fn recompute_digest(&self) -> serde_json::Result<String> {
-        let bytes = serde_json::to_vec(&CanonicalPayload {
-            build: &self.build,
-            entries: &self.entries,
-            exported_at: self.exported_at,
-            schema_version: self.schema_version,
-            tee_attestation: self.tee_attestation.as_ref(),
-        })?;
-        Ok(sha256_hex(&bytes))
+        canonical_digest(
+            &self.build,
+            &self.entries,
+            self.exported_at,
+            self.schema_version,
+            self.tee_attestation.as_ref(),
+        )
     }
 
     /// Aggregates structured usage metadata across all entries in the bundle.
     pub fn usage_totals(&self) -> ReceiptUsageTotals {
-        let mut totals = ReceiptUsageTotals::default();
-        for entry in &self.entries {
-            if let Some(usage) = &entry.usage {
-                totals.usage_entry_count += 1;
-                totals.total_diem_micro_usd = totals
-                    .total_diem_micro_usd
-                    .saturating_add(usage.diem_credits_micro_usd.unwrap_or(0));
-                totals.total_usd_credits_micro_usd = totals
-                    .total_usd_credits_micro_usd
-                    .saturating_add(usage.usd_credits_micro_usd.unwrap_or(0));
-                totals.total_compute_value_micro_usd = totals
-                    .total_compute_value_micro_usd
-                    .saturating_add(usage.compute_value_micro_usd.unwrap_or(0));
-                totals.total_eth_spent_gwei = totals
-                    .total_eth_spent_gwei
-                    .saturating_add(usage.eth_spent_gwei.unwrap_or(0));
-                if usage.status == "unresolved" || usage.cost_source == "unknown" {
-                    totals.unresolved_usage_count += 1;
-                }
+        let mut t = ReceiptUsageTotals::default();
+        for usage in self.entries.iter().filter_map(|e| e.usage.as_ref()) {
+            t.usage_entry_count += 1;
+            t.total_diem_micro_usd = t.total_diem_micro_usd.saturating_add(usage.diem_credits_micro_usd.unwrap_or(0));
+            t.total_usd_credits_micro_usd = t.total_usd_credits_micro_usd.saturating_add(usage.usd_credits_micro_usd.unwrap_or(0));
+            t.total_compute_value_micro_usd = t.total_compute_value_micro_usd.saturating_add(usage.compute_value_micro_usd.unwrap_or(0));
+            t.total_eth_spent_gwei = t.total_eth_spent_gwei.saturating_add(usage.eth_spent_gwei.unwrap_or(0));
+            if usage.status == "unresolved" || usage.cost_source == "unknown" {
+                t.unresolved_usage_count += 1;
             }
         }
-        totals
+        t
     }
 
     /// Encodes the bundle in Swift `JSONEncoder([.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])` layout.
@@ -315,86 +316,46 @@ struct MacPrettyFormatter {
 }
 
 impl MacPrettyFormatter {
-    fn open<W: ?Sized + io::Write>(&mut self, writer: &mut W, bracket: &[u8]) -> io::Result<()> {
+    fn open<W: ?Sized + io::Write>(&mut self, w: &mut W, b: &[u8]) -> io::Result<()> {
         self.depth += 1;
         self.has_value = false;
-        writer.write_all(bracket)
+        w.write_all(b)
     }
-
-    fn close<W: ?Sized + io::Write>(&mut self, writer: &mut W, bracket: &[u8]) -> io::Result<()> {
+    fn close<W: ?Sized + io::Write>(&mut self, w: &mut W, b: &[u8]) -> io::Result<()> {
         self.depth -= 1;
         if !self.has_value {
-            writer.write_all(b"\n")?;
+            w.write_all(b"\n")?;
         }
-        writer.write_all(b"\n")?;
-        self.indent(writer)?;
-        writer.write_all(bracket)
+        w.write_all(b"\n")?;
+        self.indent(w)?;
+        w.write_all(b)
     }
-
-    fn item<W: ?Sized + io::Write>(&mut self, writer: &mut W, first: bool) -> io::Result<()> {
-        writer.write_all(if first { b"\n" } else { b",\n" })?;
-        self.indent(writer)
+    fn item<W: ?Sized + io::Write>(&mut self, w: &mut W, first: bool) -> io::Result<()> {
+        w.write_all(if first { b"\n" } else { b",\n" })?;
+        self.indent(w)
     }
-
-    fn indent<W: ?Sized + io::Write>(&self, writer: &mut W) -> io::Result<()> {
-        (0..self.depth).try_for_each(|_| writer.write_all(b"  "))
+    fn indent<W: ?Sized + io::Write>(&self, w: &mut W) -> io::Result<()> {
+        (0..self.depth).try_for_each(|_| w.write_all(b"  "))
     }
 }
 
 impl serde_json::ser::Formatter for MacPrettyFormatter {
-    fn begin_array<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
-        self.open(writer, b"[")
-    }
-
-    fn end_array<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
-        self.close(writer, b"]")
-    }
-
-    fn begin_array_value<W: ?Sized + io::Write>(
-        &mut self,
-        writer: &mut W,
-        first: bool,
-    ) -> io::Result<()> {
-        self.item(writer, first)
-    }
-
-    fn end_array_value<W: ?Sized + io::Write>(&mut self, _writer: &mut W) -> io::Result<()> {
-        self.has_value = true;
-        Ok(())
-    }
-
-    fn begin_object<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
-        self.open(writer, b"{")
-    }
-
-    fn end_object<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
-        self.close(writer, b"}")
-    }
-
-    fn begin_object_key<W: ?Sized + io::Write>(
-        &mut self,
-        writer: &mut W,
-        first: bool,
-    ) -> io::Result<()> {
-        self.item(writer, first)
-    }
-
-    fn begin_object_value<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
-        writer.write_all(b" : ")
-    }
-
-    fn end_object_value<W: ?Sized + io::Write>(&mut self, _writer: &mut W) -> io::Result<()> {
-        self.has_value = true;
-        Ok(())
-    }
+    fn begin_array<W: ?Sized + io::Write>(&mut self, w: &mut W) -> io::Result<()> { self.open(w, b"[") }
+    fn end_array<W: ?Sized + io::Write>(&mut self, w: &mut W) -> io::Result<()> { self.close(w, b"]") }
+    fn begin_array_value<W: ?Sized + io::Write>(&mut self, w: &mut W, first: bool) -> io::Result<()> { self.item(w, first) }
+    fn end_array_value<W: ?Sized + io::Write>(&mut self, _: &mut W) -> io::Result<()> { self.has_value = true; Ok(()) }
+    fn begin_object<W: ?Sized + io::Write>(&mut self, w: &mut W) -> io::Result<()> { self.open(w, b"{") }
+    fn end_object<W: ?Sized + io::Write>(&mut self, w: &mut W) -> io::Result<()> { self.close(w, b"}") }
+    fn begin_object_key<W: ?Sized + io::Write>(&mut self, w: &mut W, first: bool) -> io::Result<()> { self.item(w, first) }
+    fn begin_object_value<W: ?Sized + io::Write>(&mut self, w: &mut W) -> io::Result<()> { w.write_all(b" : ") }
+    fn end_object_value<W: ?Sized + io::Write>(&mut self, _: &mut W) -> io::Result<()> { self.has_value = true; Ok(()) }
 }
 
 /// Serializes any `Serialize` value using Swift `JSONEncoder` `.prettyPrinted` formatting.
 pub fn mac_pretty_json<T: Serialize>(value: &T) -> serde_json::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    let mut serializer =
-        serde_json::Serializer::with_formatter(&mut bytes, MacPrettyFormatter::default());
-    value.serialize(&mut serializer)?;
+    let mut ser = serde_json::Serializer::with_formatter(&mut bytes, MacPrettyFormatter::default());
+    value.serialize(&mut ser)?;
     Ok(bytes)
 }
 
@@ -467,21 +428,14 @@ pub fn verify_receipt_bundle_bytes(bytes: &[u8]) -> ReceiptBundleCheck {
         return ReceiptBundleCheck::Unreadable;
     };
     if bundle.schema_version != RECEIPT_SCHEMA_VERSION {
-        return ReceiptBundleCheck::Unsupported {
-            schema_version: bundle.schema_version,
-        };
+        return ReceiptBundleCheck::Unsupported { schema_version: bundle.schema_version };
     }
     match bundle.recompute_digest() {
         Ok(digest) if digest == bundle.bundle_sha256 => {
             let verified_near_signatures = bundle
                 .entries
                 .iter()
-                .filter(|entry| {
-                    entry
-                        .near_signature
-                        .as_ref()
-                        .is_some_and(|sig| sig.verified)
-                })
+                .filter(|e| e.near_signature.as_ref().is_some_and(|s| s.verified))
                 .count();
             let usage_totals = bundle.usage_totals();
             ReceiptBundleCheck::Intact {
@@ -537,312 +491,114 @@ pub struct FormalVerificationCatalog {
     pub containment_policies: Vec<FormalSpecItem>,
 }
 
+const fn spec(
+    id: &'static str,
+    name: &'static str,
+    engine: &'static str,
+    scope: &'static str,
+    mapped_code: &'static str,
+    invariants: &'static [&'static str],
+) -> FormalSpecItem {
+    FormalSpecItem { id, name, engine, scope, mapped_code, invariants }
+}
+
+const TLA: &str = "Everystate TLA+";
+const TLA_SL: &str = "Everystate TLA+ (safety + liveness)";
+const Z3: &str = "OpenShell Z3 SMT";
+
+const STATE_MACHINE_SPECS: &[FormalSpecItem] = &[
+    spec("ModeIsolation", "ModeIsolation.tla", TLA, "Mac app",
+        "Conversation.swift · LocalContext.swift",
+        &["ModeLockedAfterFirstTurn", "NoLocalAccessToCloud"]),
+    spec("CloakDoorFailClosed", "CloakDoorFailClosed.tla", TLA, "Both apps",
+        "CloakDoor/Door.swift · core/crates/cloak-door",
+        &["NoSecretLeakOrSpend", "NoRawFallbackOnRewriterError", "NeuralPiiFailClosed", "NoAliasRestoreInToolArgs"]),
+    spec("ZkApiExpiryGuard", "ZkApiExpiryGuard.tla", TLA, "Both apps",
+        "CloakChat/ExpiryGuard.swift · windows/src-tauri/src/expiry_care.rs",
+        &["NoGasShortfallFreeze", "NoWithdrawWhileTurnActive", "NoActiveEscrowWhenWithdrawn"]),
+    spec("TempoChannel", "TempoChannel.tla", TLA, "Both apps",
+        "guest/sender · mpp 0.20.0",
+        &["WithinDeposit", "SingleSettlement", "GracePeriodRespected", "NoSpendAfterClose"]),
+    spec("SessionHistoryIsolation", "SessionHistoryIsolation.tla", TLA, "Both apps",
+        "guest/runner · cloak-session-guard.ts",
+        &["NoRawSecretInSessionStore", "NoEncodedRedactionBypass"]),
+    spec("GuestFilesystemIsolation", "GuestFilesystemIsolation.tla", TLA, "Both apps",
+        "reference/wrapper/sandbox · guest/image/init · guest/runner/main.go",
+        &["WrapperReadOnlyPreserved", "PayDiskIsolatedFromSandbox", "NoSymlinkEscapeToProtectedPath"]),
+    spec("SpendLedger", "SpendLedger.tla", TLA_SL, "Both apps",
+        "CloakChat/SpendGuard.swift · core/crates/cloak-core/src/spend_guard.rs",
+        &["NoSpendPastDailyCap", "NoSpendWhileCorrupt", "NoPostDispatchReleaseBypass", "NoDoubleChargeOnIdempotencyReplay", "EveryReservationTerminates"]),
+    spec("ArcBridgeJournal", "ArcBridgeJournal.tla", TLA_SL, "Both apps",
+        "CloakChat/ArcWallet.swift · core/crates/cloak-core/src/bridge.rs",
+        &["NoDoubleClaim", "NoLostPendingBurnOnCorruptJournal", "NoLostPendingBurnOnOverflow", "NoMintWithoutReadyAttestation", "PersistedBurnEventuallyClaimed"]),
+    spec("SecurityProfileGate", "SecurityProfileGate.tla", TLA_SL, "Both apps",
+        "SecurityProfile.swift · core/crates/cloak-core/src/security_profile.rs",
+        &["NoNewCloudStartUnderLocalOnly", "NoDirectCloudOutsidePrivateCloud", "LocalOnlyEventuallyStopsCloud", "NonPrivateEventuallyStopsDirectSender"]),
+    spec("ShieldedWallet", "ShieldedWallet.tla", TLA_SL, "Shared engine",
+        "wallet/engine/src/{session,chain,state}.rs · ShieldedWallet.swift",
+        &["NoDoubleBroadcastPerQuote", "NoBroadcastWhenFeeChanged", "NoBroadcastWithoutFullSimulation", "NoBroadcastWhenViewOnlyOrOffline", "NoBroadcastOnDamagedState", "NoLeakedPendingOpsOnFailure", "ActiveActionEventuallyCompletes"]),
+    spec("KeychainKeySafety", "KeychainKeySafety.tla", TLA_SL, "Mac app",
+        "CloakControl/KeychainStore.swift · ConversationStore.swift · ShieldedWalletVault.swift",
+        &["NoOverwriteOfExistingKey", "NoKeyMintOverSealedData", "NoLegacyKeychainTouchInIsolatedDev", "KeyLookupEventuallyResolves"]),
+    spec("ShieldedWalletBroadcast", "ShieldedWalletBroadcast.tla", TLA_SL, "Shared engine",
+        "wallet/engine/src/{broadcast,artifacts,session}.rs · ShieldedWalletPhase1Core.swift",
+        &["NoDoublePaymentOnBroadcasterRetry", "BroadcasterFeeCapRespected", "NoClearnetLeakUnderTorPolicy", "NoUnverifiedArtifactInProver", "BroadcastAttemptEventuallyResolves"]),
+    spec("ShieldedWalletPhase3SwapAndAIFund", "ShieldedWalletPhase3SwapAndAIFund.tla", TLA_SL, "Shared engine",
+        "wallet/engine/src/{phase3_swap_ai,keys,state,session}.rs · ShieldedWalletMultiChain.swift",
+        &["NoReplayOrTamperedQuoteExecution", "NoEphemeralReuseOrEOALinkage", "NoExecutionOnStaleOracleOrExcessSlippage", "NoClearnetSwapOrAIFundUnderAnon", "NoEphemeralSweepToMainEOA", "Phase3QuoteEventuallyResolves"]),
+    spec("SurplusPaymentAndPrivacy", "SurplusPaymentAndPrivacy.tla", TLA, "Shared core",
+        "CloakChat/{Surplus,SurplusWallet}.swift · core/crates/cloak-core/src/surplus.rs · guest/sender/src/lib.rs",
+        &["NoSurplusOutsidePrivateCloud", "NoZdrSilentDowngrade", "NoDoubleSignWhileUncertain", "NeverExceedsTurnSpendCap", "Permit2UptoRequiresAllowance"]),
+    spec("ShieldedWalletHardwareCustody", "ShieldedWalletHardwareCustody.tla", TLA_SL, "Shared engine",
+        "wallet/engine/src/hardware.rs · ShieldedWalletHardwareCustody.swift · windows/src-tauri/src/shielded_hw.rs",
+        &["NoBluetoothOrWirelessDerivation", "NoUnsafeFirmwareOrAppDerivation", "NoUnverifiedSignatureDerivation", "NoUndisclosedOrUnwrappedKeyPersistence", "HardwareDerivationEventuallyResolves"]),
+    spec("PrivacyPoolsV2Lifecycle", "PrivacyPoolsV2Lifecycle.tla", TLA_SL, "Shared engine",
+        "wallet/engine/src/{privacy_pools,privacy_pools_lifecycle}.rs · wallet/privacy-pools-worker",
+        &["NoProvingWithMismatchedVerifier", "NoSpendOfPendingAspNote", "NoSubmitWithExpiredQuoteOrStaleAspRoot", "NoSilentSelfRelayOrRagequitFallback", "NoDoubleSpendAfterTimeoutOrCrash", "InFlightOpEventuallyReconciles"]),
+    spec("RegentsAccountLink", "RegentsAccountLink.tla", TLA_SL, "Shared core",
+        "core/crates/cloak-core/src/regents_account.rs · app/Sources/CloakChat/RegentsAccount.swift · windows/src-tauri/src/regents_account.rs",
+        &["NoNetworkInRestrictedProfiles", "NoReplayOrExpiredApproval", "DisconnectClearsLocalToken", "StrictCustodyIsolation", "PendingChallengeEventuallyResolves"]),
+    spec("PqFramesAccountLifecycle", "PqFramesAccountLifecycle.tla", "Everystate TLA+ (safety + liveness · experimental dev-only)", "Shared engine",
+        "wallet/engine/src/{pq_frames,lean_sphincs,frames_account}.rs · ShieldedWalletPqFrames.swift",
+        &["NoSigningWithMismatchedProfileOrVersion", "FullIntentApprovalCoversAllFrames", "NoFalseSuccessOnPartialFrameRevert", "NoDoubleSubmitOrSilentIntentMutation", "NoClearnetBrokerBypass", "PendingFramesOpEventuallyReconciles"]),
+    spec("ShieldedWalletLeanPcs", "ShieldedWalletLeanPcs.tla", "Everystate TLA+ (safety + liveness · experimental dev-only · synthetic non-ZK prototype)", "Shared engine",
+        "wallet/lean-interop/src/{spec_profile,derivation,clear_sign,prover,verifier,aggregator,daisugi_rlp}.rs · wallet/engine/src/{lean_pcs,privacy_rail}.rs",
+        &["NoUnboundOrMutatedReviewApproval", "NoUnverifiedAggregateTrustedAsFinal", "NoSpecOrHidingModeViolation", "NoWitnessOrClearnetLeakAcrossInventory", "NoStatefulKeyReuseOrIncompleteRecoverySpend", "LeanPcsSubmissionEventuallyResolves"]),
+];
+
+const CONTAINMENT_SPECS: &[FormalSpecItem] = &[
+    spec("GuestBoundaryZ3", "cloak-guest-boundary.yaml (4 Z3 checks)", Z3, "Both apps",
+        "guest/image/init · guest/runner/main.go · reference/wrapper/sandbox",
+        &["ValidCandidateWithinBoundary", "UnsafeEgressExceedsBoundary", "UnsafeL4ExfilExceedsBoundary", "UnsafeRootExceedsBoundary"]),
+    spec("GuestReadOnlyBoundaryZ3", "cloak-guest-readonly-boundary.yaml (2 Z3 filesystem checks)", Z3, "Both apps",
+        "reference/wrapper/sandbox · guest/image/init (read_write: [])",
+        &["UnsafeWrapperWriteExceedsBoundary", "UnsafePayDiskWriteExceedsBoundary"]),
+];
+
 /// Returns the canonical formal verification catalog matching `formal/check.py` and
 /// `app/Sources/CloakChat/CloudReceiptBundle.swift`.
 pub fn formal_verification_catalog() -> FormalVerificationCatalog {
-    let state_machines = vec![
-        FormalSpecItem {
-            id: "ModeIsolation",
-            name: "ModeIsolation.tla",
-            engine: "Everystate TLA+",
-            scope: "Mac app",
-            mapped_code: "Conversation.swift · LocalContext.swift",
-            invariants: &["ModeLockedAfterFirstTurn", "NoLocalAccessToCloud"],
-        },
-        FormalSpecItem {
-            id: "CloakDoorFailClosed",
-            name: "CloakDoorFailClosed.tla",
-            engine: "Everystate TLA+",
-            scope: "Both apps",
-            mapped_code: "CloakDoor/Door.swift · core/crates/cloak-door",
-            invariants: &[
-                "NoSecretLeakOrSpend",
-                "NoRawFallbackOnRewriterError",
-                "NeuralPiiFailClosed",
-                "NoAliasRestoreInToolArgs",
-            ],
-        },
-        FormalSpecItem {
-            id: "ZkApiExpiryGuard",
-            name: "ZkApiExpiryGuard.tla",
-            engine: "Everystate TLA+",
-            scope: "Both apps",
-            mapped_code: "CloakChat/ExpiryGuard.swift · windows/src-tauri/src/expiry_care.rs",
-            invariants: &[
-                "NoGasShortfallFreeze",
-                "NoWithdrawWhileTurnActive",
-                "NoActiveEscrowWhenWithdrawn",
-            ],
-        },
-        FormalSpecItem {
-            id: "TempoChannel",
-            name: "TempoChannel.tla",
-            engine: "Everystate TLA+",
-            scope: "Both apps",
-            mapped_code: "guest/sender · mpp 0.20.0",
-            invariants: &[
-                "WithinDeposit",
-                "SingleSettlement",
-                "GracePeriodRespected",
-                "NoSpendAfterClose",
-            ],
-        },
-        FormalSpecItem {
-            id: "SessionHistoryIsolation",
-            name: "SessionHistoryIsolation.tla",
-            engine: "Everystate TLA+",
-            scope: "Both apps",
-            mapped_code: "guest/runner · cloak-session-guard.ts",
-            invariants: &["NoRawSecretInSessionStore", "NoEncodedRedactionBypass"],
-        },
-        FormalSpecItem {
-            id: "GuestFilesystemIsolation",
-            name: "GuestFilesystemIsolation.tla",
-            engine: "Everystate TLA+",
-            scope: "Both apps",
-            mapped_code: "reference/wrapper/sandbox · guest/image/init · guest/runner/main.go",
-            invariants: &[
-                "WrapperReadOnlyPreserved",
-                "PayDiskIsolatedFromSandbox",
-                "NoSymlinkEscapeToProtectedPath",
-            ],
-        },
-        FormalSpecItem {
-            id: "SpendLedger",
-            name: "SpendLedger.tla",
-            engine: "Everystate TLA+ (safety + liveness)",
-            scope: "Both apps",
-            mapped_code: "CloakChat/SpendGuard.swift · core/crates/cloak-core/src/spend_guard.rs",
-            invariants: &[
-                "NoSpendPastDailyCap",
-                "NoSpendWhileCorrupt",
-                "NoPostDispatchReleaseBypass",
-                "NoDoubleChargeOnIdempotencyReplay",
-                "EveryReservationTerminates",
-            ],
-        },
-        FormalSpecItem {
-            id: "ArcBridgeJournal",
-            name: "ArcBridgeJournal.tla",
-            engine: "Everystate TLA+ (safety + liveness)",
-            scope: "Both apps",
-            mapped_code: "CloakChat/ArcWallet.swift · core/crates/cloak-core/src/bridge.rs",
-            invariants: &[
-                "NoDoubleClaim",
-                "NoLostPendingBurnOnCorruptJournal",
-                "NoLostPendingBurnOnOverflow",
-                "NoMintWithoutReadyAttestation",
-                "PersistedBurnEventuallyClaimed",
-            ],
-        },
-        FormalSpecItem {
-            id: "SecurityProfileGate",
-            name: "SecurityProfileGate.tla",
-            engine: "Everystate TLA+ (safety + liveness)",
-            scope: "Both apps",
-            mapped_code: "SecurityProfile.swift · core/crates/cloak-core/src/security_profile.rs",
-            invariants: &[
-                "NoNewCloudStartUnderLocalOnly",
-                "NoDirectCloudOutsidePrivateCloud",
-                "LocalOnlyEventuallyStopsCloud",
-                "NonPrivateEventuallyStopsDirectSender",
-            ],
-        },
-        FormalSpecItem {
-            id: "ShieldedWallet",
-            name: "ShieldedWallet.tla",
-            engine: "Everystate TLA+ (safety + liveness)",
-            scope: "Shared engine",
-            mapped_code: "wallet/engine/src/{session,chain,state}.rs · ShieldedWallet.swift",
-            invariants: &[
-                "NoDoubleBroadcastPerQuote",
-                "NoBroadcastWhenFeeChanged",
-                "NoBroadcastWithoutFullSimulation",
-                "NoBroadcastWhenViewOnlyOrOffline",
-                "NoBroadcastOnDamagedState",
-                "NoLeakedPendingOpsOnFailure",
-                "ActiveActionEventuallyCompletes",
-            ],
-        },
-        FormalSpecItem {
-            id: "KeychainKeySafety",
-            name: "KeychainKeySafety.tla",
-            engine: "Everystate TLA+ (safety + liveness)",
-            scope: "Mac app",
-            mapped_code: "CloakControl/KeychainStore.swift · ConversationStore.swift · ShieldedWalletVault.swift",
-            invariants: &[
-                "NoOverwriteOfExistingKey",
-                "NoKeyMintOverSealedData",
-                "NoLegacyKeychainTouchInIsolatedDev",
-                "KeyLookupEventuallyResolves",
-            ],
-        },
-        FormalSpecItem {
-            id: "ShieldedWalletBroadcast",
-            name: "ShieldedWalletBroadcast.tla",
-            engine: "Everystate TLA+ (safety + liveness)",
-            scope: "Shared engine",
-            mapped_code: "wallet/engine/src/{broadcast,artifacts,session}.rs · ShieldedWalletPhase1Core.swift",
-            invariants: &[
-                "NoDoublePaymentOnBroadcasterRetry",
-                "BroadcasterFeeCapRespected",
-                "NoClearnetLeakUnderTorPolicy",
-                "NoUnverifiedArtifactInProver",
-                "BroadcastAttemptEventuallyResolves",
-            ],
-        },
-        FormalSpecItem {
-            id: "ShieldedWalletPhase3SwapAndAIFund",
-            name: "ShieldedWalletPhase3SwapAndAIFund.tla",
-            engine: "Everystate TLA+ (safety + liveness)",
-            scope: "Shared engine",
-            mapped_code: "wallet/engine/src/{phase3_swap_ai,keys,state,session}.rs · ShieldedWalletMultiChain.swift",
-            invariants: &[
-                "NoReplayOrTamperedQuoteExecution",
-                "NoEphemeralReuseOrEOALinkage",
-                "NoExecutionOnStaleOracleOrExcessSlippage",
-                "NoClearnetSwapOrAIFundUnderAnon",
-                "NoEphemeralSweepToMainEOA",
-                "Phase3QuoteEventuallyResolves",
-            ],
-        },
-        FormalSpecItem {
-            id: "SurplusPaymentAndPrivacy",
-            name: "SurplusPaymentAndPrivacy.tla",
-            engine: "Everystate TLA+",
-            scope: "Shared core",
-            mapped_code: "CloakChat/{Surplus,SurplusWallet}.swift · core/crates/cloak-core/src/surplus.rs · guest/sender/src/lib.rs",
-            invariants: &[
-                "NoSurplusOutsidePrivateCloud",
-                "NoZdrSilentDowngrade",
-                "NoDoubleSignWhileUncertain",
-                "NeverExceedsTurnSpendCap",
-                "Permit2UptoRequiresAllowance",
-            ],
-        },
-        FormalSpecItem {
-            id: "ShieldedWalletHardwareCustody",
-            name: "ShieldedWalletHardwareCustody.tla",
-            engine: "Everystate TLA+ (safety + liveness)",
-            scope: "Shared engine",
-            mapped_code: "wallet/engine/src/hardware.rs · ShieldedWalletHardwareCustody.swift · windows/src-tauri/src/shielded_hw.rs",
-            invariants: &[
-                "NoBluetoothOrWirelessDerivation",
-                "NoUnsafeFirmwareOrAppDerivation",
-                "NoUnverifiedSignatureDerivation",
-                "NoUndisclosedOrUnwrappedKeyPersistence",
-                "HardwareDerivationEventuallyResolves",
-            ],
-        },
-        FormalSpecItem {
-            id: "PrivacyPoolsV2Lifecycle",
-            name: "PrivacyPoolsV2Lifecycle.tla",
-            engine: "Everystate TLA+ (safety + liveness)",
-            scope: "Shared engine",
-            mapped_code: "wallet/engine/src/{privacy_pools,privacy_pools_lifecycle}.rs · wallet/privacy-pools-worker",
-            invariants: &[
-                "NoProvingWithMismatchedVerifier",
-                "NoSpendOfPendingAspNote",
-                "NoSubmitWithExpiredQuoteOrStaleAspRoot",
-                "NoSilentSelfRelayOrRagequitFallback",
-                "NoDoubleSpendAfterTimeoutOrCrash",
-                "InFlightOpEventuallyReconciles",
-            ],
-        },
-        FormalSpecItem {
-            id: "RegentsAccountLink",
-            name: "RegentsAccountLink.tla",
-            engine: "Everystate TLA+ (safety + liveness)",
-            scope: "Shared core",
-            mapped_code: "core/crates/cloak-core/src/regents_account.rs · app/Sources/CloakChat/RegentsAccount.swift · windows/src-tauri/src/regents_account.rs",
-            invariants: &[
-                "NoNetworkInRestrictedProfiles",
-                "NoReplayOrExpiredApproval",
-                "DisconnectClearsLocalToken",
-                "StrictCustodyIsolation",
-                "PendingChallengeEventuallyResolves",
-            ],
-        },
-        FormalSpecItem {
-            id: "PqFramesAccountLifecycle",
-            name: "PqFramesAccountLifecycle.tla",
-            engine: "Everystate TLA+ (safety + liveness · experimental dev-only)",
-            scope: "Shared engine",
-            mapped_code: "wallet/engine/src/{pq_frames,lean_sphincs,frames_account}.rs · ShieldedWalletPqFrames.swift",
-            invariants: &[
-                "NoSigningWithMismatchedProfileOrVersion",
-                "FullIntentApprovalCoversAllFrames",
-                "NoFalseSuccessOnPartialFrameRevert",
-                "NoDoubleSubmitOrSilentIntentMutation",
-                "NoClearnetBrokerBypass",
-                "PendingFramesOpEventuallyReconciles",
-            ],
-        },
-        FormalSpecItem {
-            id: "ShieldedWalletLeanPcs",
-            name: "ShieldedWalletLeanPcs.tla",
-            engine: "Everystate TLA+ (safety + liveness · experimental dev-only · synthetic non-ZK prototype)",
-            scope: "Shared engine",
-            mapped_code: "wallet/lean-interop/src/{spec_profile,derivation,clear_sign,prover,verifier,aggregator,daisugi_rlp}.rs · wallet/engine/src/{lean_pcs,privacy_rail}.rs",
-            invariants: &[
-                "NoUnboundOrMutatedReviewApproval",
-                "NoUnverifiedAggregateTrustedAsFinal",
-                "NoSpecOrHidingModeViolation",
-                "NoWitnessOrClearnetLeakAcrossInventory",
-                "NoStatefulKeyReuseOrIncompleteRecoverySpend",
-                "LeanPcsSubmissionEventuallyResolves",
-            ],
-        },
-    ];
-
-    let containment_policies = vec![
-        FormalSpecItem {
-            id: "GuestBoundaryZ3",
-            name: "cloak-guest-boundary.yaml (4 Z3 checks)",
-            engine: "OpenShell Z3 SMT",
-            scope: "Both apps",
-            mapped_code: "guest/image/init · guest/runner/main.go · reference/wrapper/sandbox",
-            invariants: &[
-                "ValidCandidateWithinBoundary",
-                "UnsafeEgressExceedsBoundary",
-                "UnsafeL4ExfilExceedsBoundary",
-                "UnsafeRootExceedsBoundary",
-            ],
-        },
-        FormalSpecItem {
-            id: "GuestReadOnlyBoundaryZ3",
-            name: "cloak-guest-readonly-boundary.yaml (2 Z3 filesystem checks)",
-            engine: "OpenShell Z3 SMT",
-            scope: "Both apps",
-            mapped_code: "reference/wrapper/sandbox · guest/image/init (read_write: [])",
-            invariants: &[
-                "UnsafeWrapperWriteExceedsBoundary",
-                "UnsafePayDiskWriteExceedsBoundary",
-            ],
-        },
-    ];
-
     FormalVerificationCatalog {
-        tla_model_count: state_machines.len(),
+        tla_model_count: STATE_MACHINE_SPECS.len(),
         tla_config_count: 89,
         z3_evaluated_count: 6,
         z3_unsupported_count: 0,
         z3_summary_note: "6 OpenShell Z3 checks pass in repo CI with zero unsupported outcomes: 4 against cloak-guest-boundary.yaml (valid candidate + network/L4/root rejections) and 2 read-only filesystem write-denial checks against cloak-guest-readonly-boundary.yaml (/opt/cloak/wrapper and /var/lib/cloak-pay). Writable /workspace + /tmp isolation with symlink canonicalization is modeled in GuestFilesystemIsolation.tla.",
         scope_disclaimer: "These Everystate TLA+ and OpenShell Z3 specs are verified in the repository's formal/ suite at build/review time, not executed inside the installed app at runtime. Bounded checks verify stated invariants inside each spec's model bounds; they do not prove the Swift/Rust/Linux code bug-free or replace a security audit.",
-        state_machines,
-        containment_policies,
+        state_machines: STATE_MACHINE_SPECS.to_vec(),
+        containment_policies: CONTAINMENT_SPECS.to_vec(),
     }
 }
 
 /// Honest single-line Regents Account summary for Trust & Proofs and `cloak trust status`.
 pub fn regents_account_trust_line(status: &crate::RegentsAccountStatusDto) -> String {
     if !status.connected {
-        return "Not linked (Cloak needs no Regents account)".to_string();
+        "Not linked (Cloak needs no Regents account)".to_string()
+    } else if status.suspended_by_profile {
+        "Regents account linked (paused outside All modes) — Disconnect".to_string()
+    } else {
+        "Regents account linked (All modes only) — Disconnect".to_string()
     }
-    if status.suspended_by_profile {
-        return "Regents account linked (paused outside All modes) — Disconnect".to_string();
-    }
-    "Regents account linked (All modes only) — Disconnect".to_string()
 }
 
 #[cfg(test)]
@@ -851,123 +607,97 @@ mod tests {
 
     fn sample_build() -> BuildPosture {
         BuildPosture {
-            apple_cd_hash: Some("e8d1d885569167f2fcd6e93217f4d66f3e9cf35d".to_string()),
-            apple_team_id: Some("367G3Z7G3J".to_string()),
-            binary_sha256: Some(
-                "6c83abc132644423c307d9a2da938e8e21603067083ee83351ce4f78268cc8ed".to_string(),
-            ),
+            apple_cd_hash: Some("e8d1d885569167f2fcd6e93217f4d66f3e9cf35d".into()),
+            apple_team_id: Some("367G3Z7G3J".into()),
+            binary_sha256: Some("6c83abc132644423c307d9a2da938e8e21603067083ee83351ce4f78268cc8ed".into()),
             pq_key_fingerprint: None,
-            release: "0.6.13".to_string(),
-            security_profile: "Cloud allowed".to_string(),
+            release: "0.6.13".into(),
+            security_profile: "Cloud allowed".into(),
         }
     }
 
     fn sample_entry_with_usage() -> ReceiptEntry {
         ReceiptEntry {
             degraded_notice: None,
-            destination: "Venice AI · llama-3.3-70b".to_string(),
-            model_name: "llama-3.3-70b".to_string(),
+            destination: "Venice AI · llama-3.3-70b".into(),
+            model_name: "llama-3.3-70b".into(),
             near_signature: None,
             outgoing_text_sha256: sha256_hex(b"Summarize [PERSON 1]'s draft"),
             prior_turn_count: 1,
-            provider_name: "Venice AI".to_string(),
+            provider_name: "Venice AI".into(),
             receipt_id: ReceiptId::parse("11111111-2222-4333-8444-55555555aaaa").unwrap(),
-            replaced_kinds: vec!["PERSON".to_string()],
+            replaced_kinds: vec!["PERSON".into()],
             replacement_count: 1,
             restored_placeholder_count: 1,
             rewritten_locally: true,
             sent_at: ReceiptTime::parse("2026-12-06T15:30:00Z").unwrap(),
-            spending_detail: "0.0125 DIEM · Venice account".to_string(),
-            spending_method: "Venice API key".to_string(),
-            transport: "Tor · Venice AI".to_string(),
+            spending_detail: "0.0125 DIEM · Venice account".into(),
+            spending_method: "Venice API key".into(),
+            transport: "Tor · Venice AI".into(),
             usage: Some(UsageSummary {
                 compute_value_micro_usd: Some(12_500),
-                cost_source: "reported".to_string(),
+                cost_source: "reported".into(),
                 diem_credits_micro_usd: Some(12_500),
                 eth_spent_gwei: None,
-                funding_kind: "account_credit".to_string(),
-                note: "Reported by Venice API key.".to_string(),
-                rail_label: Some("Venice account — DIEM / credits".to_string()),
-                status: "settled".to_string(),
+                funding_kind: "account_credit".into(),
+                note: "Reported by Venice API key.".into(),
+                rail_label: Some("Venice account — DIEM / credits".into()),
+                status: "settled".into(),
                 usd_credits_micro_usd: Some(250),
             }),
         }
     }
 
+    fn build_at(entries: Vec<ReceiptEntry>, ts: &str) -> ReceiptBundle {
+        ReceiptBundle::build(entries, sample_build(), None, ReceiptTime::parse(ts).unwrap().as_datetime()).unwrap()
+    }
+
     #[test]
     fn mac_0613_bundle_with_usage_verifies_intact_and_detects_usage_tampering() {
-        let zkapi_entry = ReceiptEntry {
-            degraded_notice: None,
-            destination: "Anon Inference · deepseek-v3".to_string(),
-            model_name: "deepseek-v3".to_string(),
-            near_signature: None,
-            outgoing_text_sha256: sha256_hex(b"hello"),
-            prior_turn_count: 0,
-            provider_name: "Anon Inference".to_string(),
-            receipt_id: ReceiptId::parse("22222222-2222-4333-8444-55555555bbbb").unwrap(),
-            replaced_kinds: vec![],
-            replacement_count: 0,
-            restored_placeholder_count: 0,
-            rewritten_locally: true,
-            sent_at: ReceiptTime::parse("2026-12-06T15:25:00Z").unwrap(),
-            spending_detail: "0.00012 ETH".to_string(),
-            spending_method: "zkAPI deposit".to_string(),
-            transport: "Tor · Sealed VM".to_string(),
-            usage: Some(UsageSummary {
-                compute_value_micro_usd: None,
-                cost_source: "unknown".to_string(),
-                diem_credits_micro_usd: None,
-                eth_spent_gwei: Some(120_000),
-                funding_kind: "wallet_payment".to_string(),
-                note: "Observed ETH deducted from zkAPI deposit.".to_string(),
-                rail_label: Some("Ethereum ETH deposit (zkAPI)".to_string()),
-                status: "unresolved".to_string(),
-                usd_credits_micro_usd: None,
-            }),
-        };
+        let mut zkapi = sample_entry_with_usage();
+        zkapi.destination = "Anon Inference · deepseek-v3".into();
+        zkapi.model_name = "deepseek-v3".into();
+        zkapi.outgoing_text_sha256 = sha256_hex(b"hello");
+        zkapi.prior_turn_count = 0;
+        zkapi.provider_name = "Anon Inference".into();
+        zkapi.receipt_id = ReceiptId::parse("22222222-2222-4333-8444-55555555bbbb").unwrap();
+        zkapi.replaced_kinds = vec![];
+        zkapi.replacement_count = 0;
+        zkapi.restored_placeholder_count = 0;
+        zkapi.sent_at = ReceiptTime::parse("2026-12-06T15:25:00Z").unwrap();
+        zkapi.spending_detail = "0.00012 ETH".into();
+        zkapi.spending_method = "zkAPI deposit".into();
+        zkapi.transport = "Tor · Sealed VM".into();
+        zkapi.usage = Some(UsageSummary {
+            compute_value_micro_usd: None,
+            cost_source: "unknown".into(),
+            diem_credits_micro_usd: None,
+            eth_spent_gwei: Some(120_000),
+            funding_kind: "wallet_payment".into(),
+            note: "Observed ETH deducted from zkAPI deposit.".into(),
+            rail_label: Some("Ethereum ETH deposit (zkAPI)".into()),
+            status: "unresolved".into(),
+            usd_credits_micro_usd: None,
+        });
 
-        let bundle = ReceiptBundle::build(
-            vec![zkapi_entry, sample_entry_with_usage()],
-            sample_build(),
-            None,
-            ReceiptTime::parse("2026-12-06T15:35:00Z")
-                .unwrap()
-                .as_datetime(),
-        )
-        .unwrap();
-
+        let bundle = build_at(vec![zkapi, sample_entry_with_usage()], "2026-12-06T15:35:00Z");
         let pretty_bytes = bundle.to_mac_pretty_json().unwrap();
         let pretty_text = String::from_utf8(pretty_bytes.clone()).unwrap();
 
-        // Verify exact `.sortedKeys` ordering inside `usage` and after `transport`.
-        let transport_pos = pretty_text.find("\"transport\" : ").unwrap();
-        let usage_pos = pretty_text.find("\"usage\" : {").unwrap();
-        assert!(transport_pos < usage_pos, "`usage` must sort after `transport`");
-        let com_pos = pretty_text.find("\"computeValueMicroUSD\"").unwrap();
-        let cos_pos = pretty_text.find("\"costSource\"").unwrap();
-        let diem_pos = pretty_text.find("\"diemCreditsMicroUSD\"").unwrap();
-        let fund_pos = pretty_text.find("\"fundingKind\"").unwrap();
-        let note_pos = pretty_text.find("\"note\"").unwrap();
-        let rail_pos = pretty_text.find("\"railLabel\"").unwrap();
-        let status_pos = pretty_text.find("\"status\"").unwrap();
-        let usd_pos = pretty_text.find("\"usdCreditsMicroUSD\"").unwrap();
-        assert!(
-            com_pos < cos_pos
-                && cos_pos < diem_pos
-                && diem_pos < fund_pos
-                && fund_pos < note_pos
-                && note_pos < rail_pos
-                && rail_pos < status_pos
-                && status_pos < usd_pos
-        );
+        let keys = [
+            "\"transport\" : ", "\"usage\" : {", "\"computeValueMicroUSD\"", "\"costSource\"",
+            "\"diemCreditsMicroUSD\"", "\"fundingKind\"", "\"note\"", "\"railLabel\"",
+            "\"status\"", "\"usdCreditsMicroUSD\"",
+        ];
+        let positions: Vec<usize> = keys.iter().map(|k| pretty_text.find(k).unwrap()).collect();
+        assert!(positions.windows(2).all(|w| w[0] < w[1]), "keys must stay in .sortedKeys order");
 
-        let check = verify_receipt_bundle_bytes(&pretty_bytes);
         assert_eq!(
-            check,
+            verify_receipt_bundle_bytes(&pretty_bytes),
             ReceiptBundleCheck::Intact {
                 entry_count: 2,
-                release: "0.6.13".to_string(),
-                security_profile: "Cloud allowed".to_string(),
+                release: "0.6.13".into(),
+                security_profile: "Cloud allowed".into(),
                 bundle_sha256: bundle.bundle_sha256.clone(),
                 verified_near_signatures: 0,
                 tee_attested_model: None,
@@ -982,7 +712,6 @@ mod tests {
             }
         );
 
-        // Tampering ANY field inside `usage` must trigger `Altered`.
         for (from, to) in [
             ("\"diemCreditsMicroUSD\" : 12500", "\"diemCreditsMicroUSD\" : 12501"),
             ("\"usdCreditsMicroUSD\" : 250", "\"usdCreditsMicroUSD\" : 251"),
@@ -995,9 +724,8 @@ mod tests {
             ("\"note\" : \"Reported by Venice API key.\"", "\"note\" : \"Tampered.\""),
         ] {
             assert!(pretty_text.contains(from), "missing test needle {from}");
-            let tampered = pretty_text.replace(from, to);
             assert_eq!(
-                verify_receipt_bundle_bytes(tampered.as_bytes()),
+                verify_receipt_bundle_bytes(pretty_text.replace(from, to).as_bytes()),
                 ReceiptBundleCheck::Altered,
                 "tampering {from} must fail verification"
             );
@@ -1008,28 +736,11 @@ mod tests {
     fn legacy_mac_v1_bundle_without_usage_still_verifies_intact() {
         let mut entry = sample_entry_with_usage();
         entry.usage = None;
-        let bundle = ReceiptBundle::build(
-            vec![entry],
-            sample_build(),
-            None,
-            ReceiptTime::parse("2026-12-05T23:48:14Z")
-                .unwrap()
-                .as_datetime(),
-        )
-        .unwrap();
-        let pretty = bundle.to_mac_pretty_json().unwrap();
-        let text = String::from_utf8(pretty.clone()).unwrap();
-        assert!(!text.contains("\"usage\""));
+        let pretty = build_at(vec![entry], "2026-12-05T23:48:14Z").to_mac_pretty_json().unwrap();
+        assert!(!String::from_utf8_lossy(&pretty).contains("\"usage\""));
         assert!(matches!(
             verify_receipt_bundle_bytes(&pretty),
-            ReceiptBundleCheck::Intact {
-                entry_count: 1,
-                usage_totals: ReceiptUsageTotals {
-                    usage_entry_count: 0,
-                    ..
-                },
-                ..
-            }
+            ReceiptBundleCheck::Intact { entry_count: 1, usage_totals: ReceiptUsageTotals { usage_entry_count: 0, .. }, .. }
         ));
     }
 
@@ -1038,93 +749,41 @@ mod tests {
         assert_eq!(verify_receipt_bundle_bytes(b""), ReceiptBundleCheck::Unreadable);
         assert_eq!(verify_receipt_bundle_bytes(b"null"), ReceiptBundleCheck::Unreadable);
 
-        let bundle = ReceiptBundle::build(
-            vec![sample_entry_with_usage()],
-            sample_build(),
-            None,
-            ReceiptTime::parse("2026-12-06T15:35:00Z")
-                .unwrap()
-                .as_datetime(),
-        )
-        .unwrap();
-        let text = String::from_utf8(bundle.to_mac_pretty_json().unwrap()).unwrap();
-        let v2 = text.replace("\"schemaVersion\" : 1", "\"schemaVersion\" : 2");
+        let text = String::from_utf8(build_at(vec![sample_entry_with_usage()], "2026-12-06T15:35:00Z").to_mac_pretty_json().unwrap()).unwrap();
         assert_eq!(
-            verify_receipt_bundle_bytes(v2.as_bytes()),
+            verify_receipt_bundle_bytes(text.replace("\"schemaVersion\" : 1", "\"schemaVersion\" : 2").as_bytes()),
             ReceiptBundleCheck::Unsupported { schema_version: 2 }
         );
-        // Hostile nested JSON inside `usage` is refused as Unreadable.
         let deep = "[".repeat(10_000) + &"]".repeat(10_000);
-        let hostile_usage = text.replace("\"usage\" : {", &format!("\"usage\" : {deep}, \"x\" : {{"));
-        assert_eq!(
-            verify_receipt_bundle_bytes(hostile_usage.as_bytes()),
-            ReceiptBundleCheck::Unreadable
-        );
+        let hostile = text.replace("\"usage\" : {", &format!("\"usage\" : {deep}, \"x\" : {{"));
+        assert_eq!(verify_receipt_bundle_bytes(hostile.as_bytes()), ReceiptBundleCheck::Unreadable);
     }
 
     #[test]
     fn formal_verification_catalog_matches_repo_suite() {
-        let catalog = formal_verification_catalog();
-        assert_eq!(catalog.tla_model_count, 19);
-        assert_eq!(catalog.state_machines.len(), 19);
-        assert_eq!(catalog.tla_config_count, 89);
-        assert_eq!(catalog.z3_evaluated_count, 6);
-        assert_eq!(catalog.z3_unsupported_count, 0);
-        assert_eq!(catalog.containment_policies.len(), 2);
+        let c = formal_verification_catalog();
+        assert_eq!((c.tla_model_count, c.state_machines.len(), c.tla_config_count, c.z3_evaluated_count, c.z3_unsupported_count, c.containment_policies.len()), (19, 19, 89, 6, 0, 2));
         for expected in [
-            "GuestFilesystemIsolation",
-            "ShieldedWalletHardwareCustody",
-            "PrivacyPoolsV2Lifecycle",
-            "RegentsAccountLink",
-            "PqFramesAccountLifecycle",
-            "ShieldedWalletLeanPcs",
+            "GuestFilesystemIsolation", "ShieldedWalletHardwareCustody", "PrivacyPoolsV2Lifecycle",
+            "RegentsAccountLink", "PqFramesAccountLifecycle", "ShieldedWalletLeanPcs",
         ] {
-            assert!(
-                catalog.state_machines.iter().any(|item| item.id == expected),
-                "missing expected formal spec {expected}"
-            );
+            assert!(c.state_machines.iter().any(|i| i.id == expected), "missing expected formal spec {expected}");
         }
     }
 
     #[test]
     fn regents_account_trust_line_is_honest_for_every_state() {
-        let disconnected = crate::RegentsAccountStatusDto {
-            connected: false,
-            suspended_by_profile: false,
-            allowed_in_current_profile: true,
-            profile_notice: None,
-            device_id: None,
+        let dto = |connected, suspended, allowed, notice: Option<&str>| crate::RegentsAccountStatusDto {
+            connected,
+            suspended_by_profile: suspended,
+            allowed_in_current_profile: allowed,
+            profile_notice: notice.map(str::to_string),
+            device_id: connected.then(|| "dev_1".into()),
             account: None,
-            session_expires_at_unix: None,
+            session_expires_at_unix: connected.then_some(1_800_000_000),
         };
-        assert_eq!(
-            regents_account_trust_line(&disconnected),
-            "Not linked (Cloak needs no Regents account)"
-        );
-
-        let linked = crate::RegentsAccountStatusDto {
-            connected: true,
-            suspended_by_profile: false,
-            allowed_in_current_profile: true,
-            profile_notice: None,
-            device_id: Some("dev_1".to_string()),
-            account: None,
-            session_expires_at_unix: Some(1_800_000_000),
-        };
-        assert_eq!(
-            regents_account_trust_line(&linked),
-            "Regents account linked (All modes only) — Disconnect"
-        );
-
-        let suspended = crate::RegentsAccountStatusDto {
-            connected: true,
-            suspended_by_profile: true,
-            allowed_in_current_profile: false,
-            profile_notice: Some("paused".to_string()),
-            device_id: Some("dev_1".to_string()),
-            account: None,
-            session_expires_at_unix: Some(1_800_000_000),
-        };
-        assert!(regents_account_trust_line(&suspended).contains("paused outside All modes"));
+        assert_eq!(regents_account_trust_line(&dto(false, false, true, None)), "Not linked (Cloak needs no Regents account)");
+        assert_eq!(regents_account_trust_line(&dto(true, false, true, None)), "Regents account linked (All modes only) — Disconnect");
+        assert!(regents_account_trust_line(&dto(true, true, false, Some("paused"))).contains("paused outside All modes"));
     }
 }

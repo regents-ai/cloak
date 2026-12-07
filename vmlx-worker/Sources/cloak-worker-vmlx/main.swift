@@ -18,36 +18,13 @@ import os
 @main
 struct CloakVmlxWorkerMain {
     static func main() async {
-        Frames.claimOutput()
-        signal(SIGPIPE, SIG_IGN)
-
-        var arguments = [String: String]()
-        var rest = CommandLine.arguments.dropFirst()
-        while let flag = rest.popFirst() {
-            guard ["--name", "--dir"].contains(flag), arguments[flag] == nil, let value = rest.popFirst() else {
-                stop("usage: cloak-worker-vmlx --name <model> --dir <model directory>")
+        let opts = WorkerBootstrap.initialize(
+            usage: "usage: cloak-worker-vmlx --name <model> --dir <model directory>",
+            validatePin: { pin in
+                (pin.engine == .vmlx && pin.answers != nil) ? nil : "\(pin.name) is not a vMLX answer model"
             }
-            arguments[flag] = value
-        }
-        guard let name = arguments["--name"], let dir = arguments["--dir"] else {
-            stop("usage: cloak-worker-vmlx --name <model> --dir <model directory>")
-        }
-        let directory = URL(filePath: dir, directoryHint: .isDirectory)
-
-        let pin: ModelPin
-        do {
-            pin = try ModelPin.load(name: name)
-        } catch {
-            stop("cannot load \(name): \(error)")
-        }
-        guard pin.engine == .vmlx, pin.answers != nil else {
-            stop("\(name) is not a vMLX answer model")
-        }
-        do {
-            try pin.verify(directory: directory)
-        } catch {
-            stop("cannot load \(name): \(error)", status: 3)
-        }
+        )
+        let (name, directory, pin) = (opts.name, opts.directory, opts.pin)
 
         // Keep MLX buffer cache and RAM-only paged KV pool tight across all RAM tiers
         // so active Local Chat stays lean and never crowds out macOS memory headroom.
@@ -130,19 +107,10 @@ struct CloakVmlxWorkerMain {
         log.info(
             "loaded vmlx \(name, privacy: .public); active \(Memory.activeMemory) bytes, peak \(Memory.peakMemory) bytes, draft=\(worker.draftStrategyLabel, privacy: .public), vision=\(supportsImages), pagedKV=true"
         )
-        guard Frames.ready() else {
-            stop("supervisor channel closed")
-        }
-
-        do {
-            for try await frame in Frames.incoming() {
-                try worker.receive(frame)
-            }
-            await worker.finish()
-        } catch {
-            await worker.finish()
-            stop("\(error)")
-        }
+        await WorkerBootstrap.runLoop(
+            receive: { try worker.receive($0) },
+            finish: { await worker.finish() }
+        )
     }
 }
 

@@ -24,8 +24,8 @@ export function TripwireHudWindow({
   const [prompt, setPrompt] = useState<TripwirePromptEvent | null>(
     () => initialPrompt ?? (isTauriRuntime() ? null : DEFAULT_SAMPLE_PROMPT)
   );
-  const [remainingMs, setRemainingMs] = useState(
-    (initialPrompt?.timeoutSeconds ?? DEFAULT_SAMPLE_PROMPT.timeoutSeconds) * 1000
+  const [secondsLeft, setSecondsLeft] = useState(
+    Math.max(2, initialPrompt?.timeoutSeconds ?? DEFAULT_SAMPLE_PROMPT.timeoutSeconds)
   );
   const resolvedRef = useRef(false);
 
@@ -55,7 +55,7 @@ export function TripwireHudWindow({
         if (!active) return;
         resolvedRef.current = false;
         setPrompt(incoming);
-        setRemainingMs(Math.max(2, incoming.timeoutSeconds) * 1000);
+        setSecondsLeft(Math.max(2, incoming.timeoutSeconds));
       })
       .then((fn) => {
         if (active) unlisten = fn;
@@ -80,22 +80,24 @@ export function TripwireHudWindow({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [prompt, decide]);
 
-  // Smooth countdown timer (fails closed to Block at 0ms)
+  // Fail-closed countdown timer (only updates React state once per whole second;
+  // the progress bar runs off-main-thread via GPU-composited `.cloak-countdown-bar`).
   useEffect(() => {
     if (!prompt) return;
     const startedAt = performance.now();
     const totalMs = Math.max(2, prompt.timeoutSeconds) * 1000;
     resolvedRef.current = false;
+    setSecondsLeft(Math.ceil(totalMs / 1000));
 
     const interval = window.setInterval(() => {
-      const elapsed = performance.now() - startedAt;
-      const left = Math.max(0, totalMs - elapsed);
-      setRemainingMs(left);
+      const left = Math.max(0, totalMs - (performance.now() - startedAt));
+      const nextSec = Math.ceil(left / 1000);
+      setSecondsLeft((prev) => (prev === nextSec ? prev : nextSec));
       if (left <= 0) {
         window.clearInterval(interval);
         void decide("block");
       }
-    }, 60);
+    }, 200);
 
     return () => window.clearInterval(interval);
   }, [prompt, decide]);
@@ -103,8 +105,6 @@ export function TripwireHudWindow({
   if (!prompt) return null;
 
   const totalMs = Math.max(2, prompt.timeoutSeconds) * 1000;
-  const progress = Math.max(0, Math.min(1, remainingMs / totalMs));
-  const secondsLeft = Math.ceil(remainingMs / 1000);
 
   return (
     <div
@@ -177,9 +177,10 @@ export function TripwireHudWindow({
         aria-hidden="true"
       >
         <div
-          className="h-full rounded-full"
+          key={prompt.id}
+          className="cloak-countdown-bar h-full rounded-full"
           style={{
-            width: `${progress * 100}%`,
+            animationDuration: `${totalMs}ms`,
             background: "var(--status-amber)",
           }}
         />

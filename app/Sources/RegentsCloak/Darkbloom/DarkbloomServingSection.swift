@@ -4,16 +4,13 @@ import CloakChat
 import CloakDarkbloom
 import SwiftUI
 
-/// Serving mode master control, account linking, live payout balance,
-/// settled earnings, and external setup warnings.
+/// Serving mode master control, account linking, live payout balance, settled earnings, and external setup warnings.
 struct DarkbloomServingSection: View {
     let mode: DarkbloomMode
     @Bindable var settings: AppSettings = .standard
     let onSelectMode: (DarkbloomMode.ServingMode) -> Void
 
-    // A literal address, so it always parses.
     private static let dashboard = URL(string: "https://console.darkbloom.dev/")!
-
     private static let networkBullets = [
         "Your local requests stay on this Mac and always take priority.",
         "Control whether Darkbloom pauses while you use this Mac or stays within your active RAM & compute caps below.",
@@ -23,16 +20,9 @@ struct DarkbloomServingSection: View {
 
     private var servingModeSubtitle: String {
         switch mode.servingMode {
-        case .off:
-            "Darkbloom is stopped. Choose My apps to serve apps on this Mac, or Earn to get paid."
-        case .localOnly:
-            "Serving apps on this Mac only. Switch to Earn to get paid."
-        case .network:
-            if settings.servingInUseComputePercent > 0 {
-                "Earning on Darkbloom's network within your limits below."
-            } else {
-                "Earning on Darkbloom's network while your Mac is idle. Your own apps come first."
-            }
+        case .off: "Darkbloom is stopped. Choose My apps to serve apps on this Mac, or Earn to get paid."
+        case .localOnly: "Serving apps on this Mac only. Switch to Earn to get paid."
+        case .network: settings.servingInUseComputePercent > 0 ? "Earning on Darkbloom's network within your limits below." : "Earning on Darkbloom's network while your Mac is idle. Your own apps come first."
         }
     }
 
@@ -41,173 +31,75 @@ struct DarkbloomServingSection: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     HStack(spacing: 4) {
-                        Text("Serving Mode")
-                            .font(.headline)
-                        InfoButton("About Serving Mode", hint: Self.networkBullets.joined(separator: " ")) {
-                            BulletNote("Darkbloom Serving Modes", bullets: Self.networkBullets)
-                        }
+                        Text("Serving Mode").font(.headline)
+                        InfoButton("About Serving Mode", hint: Self.networkBullets.joined(separator: " ")) { BulletNote("Darkbloom Serving Modes", bullets: Self.networkBullets) }
                     }
                     Spacer(minLength: 8)
-                    let allowNetwork = AppSettings.standard.securityProfile.allowsNetworkServing
-                    ServingModeControl(
-                        selection: mode.servingMode,
-                        canServeNetwork: mode.canAlsoServe && allowNetwork,
-                        disabled: mode.state == .stopping,
-                        onSelect: onSelectMode
-                    )
+                    ServingModeControl(selection: mode.servingMode, canServeNetwork: mode.canAlsoServe && AppSettings.standard.securityProfile.allowsNetworkServing, disabled: mode.state == .stopping, onSelect: onSelectMode)
                 }
-                Text(servingModeSubtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(servingModeSubtitle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if !AppSettings.standard.securityProfile.allowsNetworkServing {
-                    Label(
-                        "\(AppSettings.standard.securityProfile.title) turns off Darkbloom Earn. Choose \(SecurityProfile.privateCloud.title) in Settings → General to earn.",
-                        systemImage: AppSettings.standard.securityProfile.symbol
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+                    Label("\(AppSettings.standard.securityProfile.title) turns off Darkbloom Earn. Choose \(SecurityProfile.privateCloud.title) in Settings → General to earn.", systemImage: AppSettings.standard.securityProfile.symbol)
+                        .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
-            }
-            .padding(.vertical, 2)
+            }.padding(.vertical, 2)
 
             LabeledContent("Status") {
                 VStack(alignment: .trailing, spacing: 2) {
                     status
-                    if mode.lastChangeFromCLI {
-                        Text("Changed outside Cloak")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
+                    if mode.lastChangeFromCLI { Text("Changed outside Cloak").font(.caption2).foregroundStyle(.secondary) }
                 }
             }
 
             if mode.localBurstYielded {
-                HStack(spacing: 8) {
-                    Image(systemName: "bolt.shield.fill")
-                        .foregroundStyle(.teal)
-                        .accessibilityHidden(true)
-                    Text(mode.lastHandoffNote ?? "Paused for a model on this Mac. Resumes when idle.")
-                        .font(.caption)
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.vertical, 2)
+                BannerBox(symbol: "bolt.shield.fill", tint: .teal, detail: mode.lastHandoffNote ?? "Paused for a model on this Mac. Resumes when idle.")
             } else if let handoffNote = mode.lastHandoffNote {
-                HStack(spacing: 8) {
-                    Image(systemName: "arrow.triangle.swap")
-                        .foregroundStyle(.green)
-                        .accessibilityHidden(true)
-                    Text(handoffNote)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.vertical, 2)
+                BannerBox(symbol: "arrow.triangle.swap", tint: .green, detail: handoffNote)
             }
 
             LabeledContent {
-                Toggle("Instant Handoff", isOn: $settings.darkbloomLocalHandoff)
-                    .toggleStyle(.switch)
-                    .labelsHidden()
+                Toggle("Instant Handoff", isOn: $settings.darkbloomLocalHandoff).toggleStyle(.switch).labelsHidden()
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 2) {
                         Text("Instant Handoff")
-                        InfoButton(
-                            "Instant Handoff",
-                            note: "Routes Connected Apps to Darkbloom's --me-first endpoint for sub-second handoff with no duplicate RAM. Darkbloom yields if a heavy separate model runs on this Mac."
-                        )
+                        InfoButton("Instant Handoff", note: "Routes Connected Apps to Darkbloom's --me-first endpoint for sub-second handoff with no duplicate RAM. Darkbloom yields if a heavy separate model runs on this Mac.")
                     }
-                    Text("Sends Connected Apps requests straight to Darkbloom's model, without loading it twice.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Sends Connected Apps requests straight to Darkbloom's model, without loading it twice.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
 
-            if case .pause(let reason) = mode.qosDecision {
-                HStack(spacing: 8) {
-                    Image(systemName: "shield.lefthalf.filled")
-                        .foregroundStyle(.orange)
-                        .accessibilityHidden(true)
-                    Text(reason.summary)
-                        .font(.caption)
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.vertical, 2)
-            }
+            if case .pause(let reason) = mode.qosDecision { BannerBox(symbol: "shield.lefthalf.filled", tint: .orange, detail: reason.summary) }
 
             if mode.needsModelNotice {
-                HStack(spacing: 8) {
-                    Image(systemName: "arrow.down.circle.fill")
-                        .foregroundStyle(.orange)
-                        .accessibilityHidden(true)
-                    Text("Download a model below first to start serving.")
-                        .font(.callout)
-                        .foregroundStyle(.primary)
-                    Spacer(minLength: 0)
+                BannerBox(symbol: "arrow.down.circle.fill", tint: .orange, detail: "Download a model below first to start serving.") {
                     if let target = mode.recommended {
-                        Button("Download \(target.displayName)") {
-                            mode.downloadModel(target.id)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                        Button("Download \(target.displayName)") { mode.downloadModel(target.id) }.buttonStyle(.borderedProminent).controlSize(.small)
                     }
                 }
-                .padding(.vertical, 2)
             }
 
             if let snapshot = mode.snapshot {
                 if let link = mode.linking {
-                    LabeledContent("Sign-in Code") {
-                        Text(link.code)
-                            .font(.title3.monospaced())
-                            .textSelection(.enabled)
-                    }
-                    HStack {
-                        Spacer()
-                        Button("Continue in Browser") { mode.continueInBrowser() }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                    }
+                    LabeledContent("Sign-in Code") { Text(link.code).font(.title3.monospaced()).textSelection(.enabled) }
+                    HStack { Spacer(); Button("Continue in Browser") { mode.continueInBrowser() }.buttonStyle(.borderedProminent).controlSize(.small) }
                 }
-                LabeledContent {
+                LabeledContent("Earning As") {
                     if let identity = snapshot.account?.identity {
                         VStack(alignment: .trailing, spacing: 1) {
-                            Label(identity, systemImage: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
-                            if let provider = snapshot.providerName, provider != identity {
-                                Text("Provider: \(provider)")
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(.secondary)
-                            }
+                            Label(identity, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                            if let provider = snapshot.providerName, provider != identity { Text("Provider: \(provider)").font(.caption2.monospaced()).foregroundStyle(.secondary) }
                         }
                     } else if snapshot.linked {
                         VStack(alignment: .trailing, spacing: 1) {
-                            Label(snapshot.providerName ?? "Linked", systemImage: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
-                            Text("Linked · email shows in the Darkbloom console")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                            Label(snapshot.providerName ?? "Linked", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                            Text("Linked · email shows in the Darkbloom console").font(.caption2).foregroundStyle(.secondary)
                         }
-                    } else if snapshot.operations.contains(where: {
-                        $0.state == "running" && ($0.action == "link" || $0.action == "account-signin")
-                    }) {
+                    } else if snapshot.operations.contains(where: { $0.state == "running" && ($0.action == "link" || $0.action == "account-signin") }) {
                         StatusPill("Signing in", .working)
-                    } else {
-                        StatusPill("Not linked", .off)
-                    }
-                } label: {
-                    Text("Earning As")
+                    } else { StatusPill("Not linked", .off) }
                 }
-                if mode.alsoServe, snapshot.linked {
-                    LabeledContent("Network") {
-                        networkStatus(snapshot)
-                    }
-                }
+                if mode.alsoServe, snapshot.linked { LabeledContent("Network") { networkStatus(snapshot) } }
             }
 
             if let earnings = mode.cloudEarnings, earnings.linked {
@@ -215,20 +107,10 @@ struct DarkbloomServingSection: View {
                     LabeledContent("Payout Balance") {
                         VStack(alignment: .trailing, spacing: 2) {
                             HStack(spacing: 8) {
-                                Text(DarkbloomCloudEarnings.formatMicroUSD(balance))
-                                    .font(.callout.weight(.semibold))
-                                    .foregroundStyle(.green)
-                                    .monospacedDigit()
-                                SymbolButton("Refresh Earnings", symbol: "arrow.clockwise") {
-                                    mode.refreshEarnings(force: true)
-                                }
-                                .overhanging()
+                                Text(DarkbloomCloudEarnings.formatMicroUSD(balance)).font(.callout.weight(.semibold)).foregroundStyle(.green).monospacedDigit()
+                                SymbolButton("Refresh Earnings", symbol: "arrow.clockwise") { mode.refreshEarnings(force: true) }.overhanging()
                             }
-                            if let caption = ServingQoS.earnToSpendCaption(microUSD: balance) {
-                                Text(caption)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
+                            if let caption = ServingQoS.earnToSpendCaption(microUSD: balance) { Text(caption).font(.caption2).foregroundStyle(.secondary) }
                         }
                     }
                 }
@@ -236,34 +118,17 @@ struct DarkbloomServingSection: View {
                     LabeledContent("Settled Earnings") {
                         VStack(alignment: .trailing, spacing: 1) {
                             let jobs = earnings.settledRecords.map { " · \($0.formatted()) jobs" } ?? ""
-                            Text("\(DarkbloomCloudEarnings.formatMicroUSD(lifetime)) lifetime\(jobs)")
-                                .font(.callout)
-                                .monospacedDigit()
-                            if let week = earnings.weekMicroUsd {
-                                Text("\(DarkbloomCloudEarnings.formatMicroUSD(week)) last 7d")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
-                            }
-                            if (earnings.balanceMicroUsd ?? 0) == 0,
-                                let caption = ServingQoS.earnToSpendCaption(microUSD: lifetime)
-                            {
-                                Text(caption)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
+                            Text("\(DarkbloomCloudEarnings.formatMicroUSD(lifetime)) lifetime\(jobs)").font(.callout).monospacedDigit()
+                            if let week = earnings.weekMicroUsd { Text("\(DarkbloomCloudEarnings.formatMicroUSD(week)) last 7d").font(.caption2).foregroundStyle(.secondary).monospacedDigit() }
+                            if (earnings.balanceMicroUsd ?? 0) == 0, let caption = ServingQoS.earnToSpendCaption(microUSD: lifetime) { Text(caption).font(.caption2).foregroundStyle(.secondary) }
                         }
                     }
                 }
             } else if let err = mode.cloudEarningsError, mode.snapshot?.linked == true {
                 LabeledContent("Account Earnings") {
                     HStack(spacing: 8) {
-                        Text(err)
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                            .lineLimit(1)
-                        Button("Sign In") { mode.signInAccount() }
-                            .controlSize(.small)
+                        Text(err).font(.caption).foregroundStyle(.orange).lineLimit(1)
+                        Button("Sign In") { mode.signInAccount() }.controlSize(.small)
                     }
                 }
             }
@@ -271,208 +136,93 @@ struct DarkbloomServingSection: View {
             LabeledContent {
                 HStack(spacing: 8) {
                     if mode.snapshot?.linked == true, mode.snapshot?.account?.signedIn == false, mode.linking == nil {
-                        Button("Sign In") { mode.signInAccount() }
-                            .controlSize(.small)
-                            .tip("Sign into your Darkbloom dashboard account to keep email and earnings synced.")
+                        Button("Sign In") { mode.signInAccount() }.controlSize(.small).tip("Sign into your Darkbloom dashboard account to keep email and earnings synced.")
                     }
-                    Button {
-                        NSWorkspace.shared.open(Self.dashboard)
-                    } label: {
-                        Label("Dashboard & Payouts", systemImage: "arrow.up.right.square")
-                    }
-                    .controlSize(.small)
+                    Button { NSWorkspace.shared.open(Self.dashboard) } label: { Label("Dashboard & Payouts", systemImage: "arrow.up.right.square") }.controlSize(.small)
                 }
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Earnings & Payouts")
-                    Text("Accrue to your linked console.darkbloom.dev account — safe even if Cloak is uninstalled or reinstalled.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Accrue to your linked console.darkbloom.dev account — safe even if Cloak is uninstalled or reinstalled.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
     }
 
-    @ViewBuilder
-    private var status: some View {
+    @ViewBuilder private var status: some View {
         switch mode.state {
-        case .serving:
-            let words = switch mode.setup.job?.mode {
-            case .both?, .network?: "Earning"
-            case .onlyMe?, nil: "Serving"
-            }
-            StatusPill(words, .ready)
-        case .loading:
-            StatusPill("Loading", .working)
-        case .stopping:
-            StatusPill("Stopping", .working)
-        case .stopped:
-            StatusPill("Stopped", .off)
-        case .noModel:
-            StatusPill("No model", .attention)
-        case .downloading(let progress):
-            StatusPill(
-                progress.map { "Downloading \($0.formatted(.percent.precision(.fractionLength(0))))" } ?? "Downloading",
-                .working)
-        case .failed(let failure):
-            DarkbloomFailureBadge(failure: failure)
-        case .unsupported, .looking, .notSetUp, .needsUpdate, .installing, .notConnected, .connecting:
-            StatusPill("Connecting", .working)
+        case .serving: StatusPill(mode.setup.job?.mode == .onlyMe || mode.setup.job?.mode == nil ? "Serving" : "Earning", .ready)
+        case .loading: StatusPill("Loading", .working)
+        case .stopping: StatusPill("Stopping", .working)
+        case .stopped: StatusPill("Stopped", .off)
+        case .noModel: StatusPill("No model", .attention)
+        case .downloading(let p): StatusPill(p.map { "Downloading \($0.formatted(.percent.precision(.fractionLength(0))))" } ?? "Downloading", .working)
+        case .failed(let f): DarkbloomFailureBadge(failure: f)
+        case .unsupported, .looking, .notSetUp, .needsUpdate, .installing, .notConnected, .connecting: StatusPill("Connecting", .working)
         }
     }
 
-    @ViewBuilder
-    private func networkStatus(_ snapshot: DarkbloomSnapshot) -> some View {
-        if snapshot.state != "running" || mode.setup.job?.mode == .onlyMe {
-            StatusPill("Off", .off)
-        } else if snapshot.providerStatus == "untrusted" {
-            StatusPill("Not verified", .attention)
-                .tip("Darkbloom hasn't verified this Mac yet.")
-        } else if snapshot.providerStatus == "offline" {
-            StatusPill("Connecting", .working)
-        } else if let status = snapshot.providerStatus, !status.isEmpty, status != "online", status != "trusted" {
-            StatusPill(status.replacingOccurrences(of: "_", with: " ").capitalized, .attention)
-                .tip("Darkbloom reports \"\(status)\". Run Checks under Troubleshooting if serving stays held.")
-        } else if snapshot.models.contains(where: { $0.registration == "routable" }) {
-            StatusPill("Serving", .ready)
-        } else {
-            StatusPill("Joining", .working)
-        }
+    @ViewBuilder private func networkStatus(_ snapshot: DarkbloomSnapshot) -> some View {
+        if snapshot.state != "running" || mode.setup.job?.mode == .onlyMe { StatusPill("Off", .off) }
+        else if snapshot.providerStatus == "untrusted" { StatusPill("Not verified", .attention).tip("Darkbloom hasn't verified this Mac yet.") }
+        else if snapshot.providerStatus == "offline" { StatusPill("Connecting", .working) }
+        else if let s = snapshot.providerStatus, !s.isEmpty, s != "online", s != "trusted" {
+            StatusPill(s.replacingOccurrences(of: "_", with: " ").capitalized, .attention).tip("Darkbloom reports \"\(s)\". Run Checks under Troubleshooting if serving stays held.")
+        } else if snapshot.models.contains(where: { $0.registration == "routable" }) { StatusPill("Serving", .ready) }
+        else { StatusPill("Joining", .working) }
     }
 }
 
 struct DarkbloomCurrentSetupSection: View {
     let changes: [DarkbloomMode.Change]
-
     var body: some View {
         Section {
-            ForEach(changes, id: \.self) { change in
-                Label(change.words, systemImage: "exclamationmark.triangle.fill")
-                    .symbolRenderingMode(.multicolor)
-            }
+            ForEach(changes, id: \.self) { Label($0.words, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor) }
         } header: {
-            HStack(spacing: 2) {
-                Text("Current Setup")
-                InfoButton(
-                    "About Current Setup",
-                    note: "How Darkbloom serves on this Mac now, set outside Cloak. Cloak changes nothing until you switch Serving Mode below, which serves the model with your requests kept on this Mac and its address open to this Mac only.")
-            }
+            SectionHeader("Current Setup", infoNote: "How Darkbloom serves on this Mac now, set outside Cloak. Cloak changes nothing until you switch Serving Mode below, which serves the model with your requests kept on this Mac and its address open to this Mac only.")
         }
     }
 }
 
-/// Custom 3-way segmented control (`Off` | `My apps` | `Earn`)
-/// with distinct color weight and a subtle breathing green glow when earning
-/// on Darkbloom's network.
 private struct ServingModeControl: View {
-    let selection: DarkbloomMode.ServingMode
-    let canServeNetwork: Bool
-    let disabled: Bool
-    let onSelect: (DarkbloomMode.ServingMode) -> Void
-
+    let selection: DarkbloomMode.ServingMode; let canServeNetwork: Bool; let disabled: Bool; let onSelect: (DarkbloomMode.ServingMode) -> Void
     @Namespace private var thumbSpace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var glowHigh = false
 
-    private var activeFill: Color {
-        switch selection {
-        case .off: Color.primary.opacity(0.16)
-        case .localOnly: Color.green.opacity(0.18)
-        case .network: Color.green.opacity(0.86)
-        }
-    }
+    private var activeFill: Color { switch selection { case .off: .primary.opacity(0.16); case .localOnly: .green.opacity(0.18); case .network: .green.opacity(0.86) } }
+    private var activeStroke: Color { switch selection { case .off: .primary.opacity(0.20); case .localOnly: .green.opacity(0.32); case .network: .green } }
+    private var containerStroke: Color { switch selection { case .off: .primary.opacity(0.12); case .localOnly: .green.opacity(0.22); case .network: .green.opacity(0.40) } }
 
-    private var activeStroke: Color {
-        switch selection {
-        case .off: Color.primary.opacity(0.20)
-        case .localOnly: Color.green.opacity(0.32)
-        case .network: Color.green
-        }
-    }
-
-    private var containerStroke: Color {
-        switch selection {
-        case .off: Color.primary.opacity(0.12)
-        case .localOnly: Color.green.opacity(0.22)
-        case .network: Color.green.opacity(glowHigh ? 0.55 : 0.32)
-        }
+    private func labelColor(option: DarkbloomMode.ServingMode, isSelected: Bool, optDisabled: Bool) -> Color {
+        if optDisabled { return Color.secondary.opacity(0.45) }
+        if !isSelected { return Color.secondary }
+        if option == .network { return Color.white }
+        return Color.primary.opacity(option == .off ? 0.82 : 0.90)
     }
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(DarkbloomMode.ServingMode.allCases) { option in
-                let isSelected = option == selection
-                let optionDisabled = disabled || (option == .network && !canServeNetwork)
-                Button {
-                    guard !optionDisabled else { return }
-                    onSelect(option)
-                } label: {
+                let isSelected = option == selection, optDisabled = disabled || (option == .network && !canServeNetwork)
+                Button { if !optDisabled { onSelect(option) } } label: {
                     HStack(spacing: 5) {
-                        if option == .network, isSelected {
-                            Circle()
-                                .fill(Color.white)
-                                .frame(width: 6, height: 6)
-                                .opacity(glowHigh ? 1.0 : 0.65)
-                        }
-                        Text(option.label)
-                            .font(.callout.weight(isSelected ? .semibold : .regular))
-                            .lineLimit(1)
+                        if option == .network, isSelected { Circle().fill(Color.white).frame(width: 6, height: 6) }
+                        Text(option.label).font(.callout.weight(isSelected ? .semibold : .regular)).lineLimit(1)
                     }
-                    .foregroundStyle(labelColor(for: option, selected: isSelected, disabled: optionDisabled))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
+                    .foregroundStyle(labelColor(option: option, isSelected: isSelected, optDisabled: optDisabled))
+                    .padding(.horizontal, 10).padding(.vertical, 5)
                     .background {
                         if isSelected {
-                            Capsule()
-                                .fill(activeFill)
-                                .overlay(Capsule().strokeBorder(activeStroke, lineWidth: 1))
-                                .shadow(
-                                    color: selection == .network ? Color.green.opacity(glowHigh ? 0.55 : 0.22) : .clear,
-                                    radius: selection == .network ? (glowHigh ? 9 : 4) : 0
-                                )
+                            Capsule().fill(activeFill).overlay(Capsule().strokeBorder(activeStroke, lineWidth: 1))
                                 .matchedGeometryEffect(id: "servingModeThumb", in: thumbSpace)
                         }
-                    }
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .disabled(optionDisabled)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    }.contentShape(Capsule())
+                }.buttonStyle(.plain).disabled(optDisabled).accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
-        .padding(3)
-        .background(Color.primary.opacity(0.06), in: Capsule())
+        .padding(3).background(Color.primary.opacity(0.06), in: Capsule())
         .overlay(Capsule().strokeBorder(containerStroke, lineWidth: 1))
-        .shadow(
-            color: selection == .network ? Color.green.opacity(glowHigh ? 0.28 : 0.10) : .clear,
-            radius: selection == .network ? (glowHigh ? 12 : 5) : 0
-        )
         .animation(reduceMotion ? nil : Motion.quick, value: selection)
-        .onAppear { syncGlow() }
-        .onChange(of: selection) { _, _ in syncGlow() }
-        .onChange(of: reduceMotion) { _, _ in syncGlow() }
-    }
-
-    private func labelColor(for option: DarkbloomMode.ServingMode, selected: Bool, disabled: Bool) -> Color {
-        if disabled { return .secondary.opacity(0.45) }
-        guard selected else { return .secondary }
-        switch option {
-        case .off: return .primary.opacity(0.82)
-        case .localOnly: return .primary.opacity(0.90)
-        case .network: return .white
-        }
-    }
-
-    private func syncGlow() {
-        guard selection == .network, !reduceMotion else {
-            withAnimation(Motion.settle) { glowHigh = false }
-            return
-        }
-        glowHigh = false
-        withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) {
-            glowHigh = true
-        }
     }
 }
 #endif

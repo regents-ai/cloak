@@ -5,33 +5,56 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
-	"rsc.io/qr"
 	"strings"
 	"sync"
 	"time"
+
+	"rsc.io/qr"
 )
 
 type server struct {
 	*service
-	mu        sync.Mutex
-	screens   screenshotBroker
-	companion companionBroker
-	clock     func() time.Time
+	mu          sync.Mutex
+	screens     callBroker[screenRequest, screenResponse]
+	companion   callBroker[companionRequest, companionResponse]
+	walletCache []byte
+	clock       func() time.Time
 }
 
 func auth(r *http.Request, hash string) bool {
 	v, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	return ok && validToken(v) && hash != "" && subtle.ConstantTimeCompare([]byte(digest(v)), []byte(hash)) == 1
 }
+
+func (s *server) pairedHashLocked(r *http.Request) (string, bool) {
+	if d := s.store.data.Device; d != nil && auth(r, d.Hash) {
+		return d.Hash, true
+	}
+	return "", false
+}
+
+// requirePairedLocked acquires s.mu and validates the paired bearer token; on failure it writes 401 and unlocks.
+func (s *server) requirePairedLocked(w http.ResponseWriter, r *http.Request) (string, bool) {
+	s.mu.Lock()
+	if hash, ok := s.pairedHashLocked(r); ok {
+		return hash, true
+	}
+	s.mu.Unlock()
+	http.Error(w, "device not paired", 401)
+	return "", false
+}
+
 func decode(w http.ResponseWriter, r *http.Request, to any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
-	if err := strict(r.Body, to); err != nil {
+	if strict(r.Body, to) != nil {
 		http.Error(w, "invalid request", 400)
 		return false
 	}
 	return true
 }
+
 func reply(w http.ResponseWriter, code int, data any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
@@ -39,6 +62,7 @@ func reply(w http.ResponseWriter, code int, data any) {
 		_ = json.NewEncoder(w).Encode(data)
 	}
 }
+
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Header.Get("Origin") != "" {
@@ -49,37 +73,34 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveScreenshots(w, r)
 		return
 	}
-	switch {
-	case r.URL.Path == "/v1/wallets/summary" || r.URL.Path == "/wallets/summary":
+	switch p := strings.TrimPrefix(r.URL.Path, "/v1"); {
+	case p == "/wallets/summary":
 		s.serveWalletsSummary(w, r)
 		return
-	case strings.HasPrefix(r.URL.Path, "/v1/approvals/"):
-		s.serveApprovals(w, r, strings.TrimPrefix(r.URL.Path, "/v1/approvals/"))
+	case strings.HasPrefix(p, "/approvals/"):
+		s.serveApprovals(w, r, strings.TrimPrefix(p, "/approvals/"))
 		return
-	case strings.HasPrefix(r.URL.Path, "/approvals/"):
-		s.serveApprovals(w, r, strings.TrimPrefix(r.URL.Path, "/approvals/"))
-		return
-	case r.URL.Path == "/v1/vault/guardian-bundle" || r.URL.Path == "/vault/guardian-bundle":
+	case p == "/vault/guardian-bundle":
 		s.serveGuardianBundle(w, r)
 		return
-	case r.URL.Path == "/v1/chat/turn" || r.URL.Path == "/chat/turn":
+	case p == "/chat/turn":
 		s.serveChatTurn(w, r)
 		return
 	}
-	// Read the bounded body before taking the mutex, so a slow sender can't stop
-	// the local app from revoking access or reviewing another transfer.
+
+	// Read bounded body before locking so a slow sender cannot block desktop actions.
 	var body any
-	pair := struct{ Name, Token string }{}
+	var pair struct{ Name, Token string }
 	var t transfer
-	switch {
-	case r.Method == "POST" && r.URL.Path == "/v1/pair":
+	if r.Method == "POST" && r.URL.Path == "/v1/pair" {
 		body = &pair
-	case r.Method == "POST" && r.URL.Path == "/v1/transfers":
+	} else if r.Method == "POST" && r.URL.Path == "/v1/transfers" {
 		body = &t
 	}
 	if body != nil && !decode(w, r, body) {
 		return
 	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	db := s.store.data
@@ -101,7 +122,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, 202, map[string]string{"name": s.desktop})
 		return
 	}
-	if db.Device == nil || !auth(r, db.Device.Hash) {
+	if _, ok := s.pairedHashLocked(r); !ok {
 		if r.Method == "GET" && r.URL.Path == "/v1/device" && s.pending != nil && time.Now().Before(s.pending.Until) && auth(r, s.pending.Hash) {
 			reply(w, 202, map[string]string{"name": s.desktop})
 			return
@@ -109,6 +130,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "device not paired", 401)
 		return
 	}
+
 	var err error
 	switch {
 	case r.Method == "GET" && r.URL.Path == "/v1/device":
@@ -117,8 +139,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "DELETE" && r.URL.Path == "/v1/device":
 		err = s.disconnect()
 	case r.Method == "GET" && r.URL.Path == "/v1/transfers":
-		q := []transfer{}
-		size := 2
+		q, size := []transfer{}, 2
 		for _, item := range db.Outbox {
 			encoded, _ := json.Marshal(item)
 			size += len(encoded) + 1
@@ -134,8 +155,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid reviewed transcript", 422)
 			return
 		}
-		id := strings.ToLower(t.ID)
-		hash := t.fingerprint()
+		id, hash := strings.ToLower(t.ID), t.fingerprint()
 		if old, ok := db.Seen[id]; ok {
 			if old != hash {
 				http.Error(w, "transfer ID already used", 409)
@@ -144,16 +164,13 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(204)
 			return
 		}
-		var q []transfer
-		q, err = push(db.Inbox, t)
-		if err != nil {
+		if db.Inbox, err = push(db.Inbox, t); err != nil {
 			http.Error(w, err.Error(), 409)
 			return
 		}
-		db.Inbox = q
-		seen := make(map[string]string, len(db.Seen)+1)
-		for k, v := range db.Seen {
-			seen[k] = v
+		seen := maps.Clone(db.Seen)
+		if seen == nil {
+			seen = map[string]string{}
 		}
 		seen[id] = hash
 		db.Seen = seen
@@ -194,6 +211,7 @@ type command struct {
 	Approval          *approvalCreateInput `json:"approval,omitempty"`
 	GuardianBundle    *guardianBundle      `json:"guardianBundle,omitempty"`
 }
+
 type status struct {
 	SharedFolders     []string         `json:"sharedFolders,omitempty"`
 	Name              string           `json:"name,omitempty"`
@@ -212,37 +230,28 @@ func (s *server) control(c command) (any, error) {
 	db := s.store.data
 	switch c.Command {
 	case "invite":
-		if c.Server != "" && !validTailscaleOrigin(c.Server) {
+		switch {
+		case c.Server != "" && !validTailscaleOrigin(c.Server):
 			return nil, errors.New("enter the desktop’s HTTPS Tailscale address")
-		}
-		if c.LAN != "" && !validLANOrigin(c.LAN) {
+		case c.LAN != "" && !validLANOrigin(c.LAN):
 			return nil, errors.New("enter a local LAN address")
-		}
-		if c.Fingerprint != "" && !validFingerprint(c.Fingerprint) {
+		case c.Fingerprint != "" && !validFingerprint(c.Fingerprint):
 			return nil, errors.New("invalid device fingerprint")
-		}
-		if c.Bonjour != "" && !validName(c.Bonjour) {
+		case c.Bonjour != "" && !validName(c.Bonjour):
 			return nil, errors.New("invalid Bonjour service name")
 		}
 		inv, err := s.issue()
 		if err != nil {
 			return nil, err
 		}
-		result := map[string]string{
-			"invite":    inv,
-			"expiresAt": s.until.UTC().Format(time.RFC3339),
-		}
-		if c.LAN != "" {
-			result["lan"] = strings.TrimRight(c.LAN, "/")
-		}
-		if c.Server != "" {
-			result["server"] = strings.TrimRight(c.Server, "/")
-		}
-		if c.Bonjour != "" {
-			result["bonjour"] = c.Bonjour
-		}
-		if c.Fingerprint != "" {
-			result["fingerprint"] = c.Fingerprint
+		res := map[string]string{"invite": inv, "expiresAt": s.until.UTC().Format(time.RFC3339)}
+		for k, v := range map[string]string{
+			"lan": strings.TrimRight(c.LAN, "/"), "server": strings.TrimRight(c.Server, "/"),
+			"bonjour": c.Bonjour, "fingerprint": c.Fingerprint,
+		} {
+			if v != "" {
+				res[k] = v
+			}
 		}
 		if c.Server != "" || c.LAN != "" {
 			pairingURL := buildPairingURL(inv, c.LAN, c.Server, c.Bonjour, s.desktop, c.Fingerprint)
@@ -250,30 +259,22 @@ func (s *server) control(c command) (any, error) {
 			if err != nil {
 				return nil, err
 			}
-			result["url"] = pairingURL
-			result["qrPNG"] = base64.StdEncoding.EncodeToString(code.PNG())
+			res["url"], res["qrPNG"] = pairingURL, base64.StdEncoding.EncodeToString(code.PNG())
 		}
-		return result, nil
+		return res, nil
 	case "status":
-		if s.sweepExpiredApprovalsLocked(s.nowTime()) {
-			_ = s.store.save(s.store.data)
-			db = s.store.data
-		}
+		s.sweepAndSaveApprovalsLocked(s.nowTime())
+		db = s.store.data
 		st := status{
-			SharedFolders:     db.ScreenshotFolders,
-			Inbox:             db.Inbox,
-			Outbox:            len(db.Outbox),
-			Inviting:          s.inviteHash != "" && time.Now().Before(s.until),
-			Approvals:         db.Approvals,
-			HasGuardianBundle: db.GuardianBundle != nil,
+			SharedFolders: db.ScreenshotFolders, Inbox: db.Inbox, Outbox: len(db.Outbox),
+			Inviting:  s.inviteHash != "" && time.Now().Before(s.until),
+			Approvals: db.Approvals, HasGuardianBundle: db.GuardianBundle != nil,
 		}
 		if db.Device != nil {
-			st.Name = db.Device.Name
-			st.RequestID = db.Device.Hash
+			st.Name, st.RequestID = db.Device.Name, db.Device.Hash
 		}
 		if s.pending != nil && time.Now().Before(s.pending.Until) {
-			st.Pending = s.pending.Name
-			st.RequestID = s.pending.Hash
+			st.Pending, st.RequestID = s.pending.Name, s.pending.Hash
 		}
 		return st, nil
 	case "approve":
@@ -290,40 +291,36 @@ func (s *server) control(c command) (any, error) {
 	case "share-folder":
 		return s.shareFolder(c)
 	case "screens-next":
-		return s.nextScreen(), nil
+		return s.screens.next(db.ScreenshotFolders), nil
 	case "screens-reply":
-		s.finishScreen(c)
+		s.screens.finish(c.ID, c.Response)
 		return struct{}{}, nil
 	case "companion-next":
-		return s.nextCompanionLocked(), nil
+		return s.companion.next(db.ScreenshotFolders), nil
 	case "companion-reply":
-		s.finishCompanionLocked(c)
+		s.companion.finish(c.ID, c.CompanionResponse)
 		return struct{}{}, nil
 	case "wallets-summary-set":
 		clean, err := validateWalletSummary(c.WalletSummary)
 		if err != nil {
 			return nil, err
 		}
-		s.companion.walletCache = clean
+		s.walletCache = clean
 		return struct{}{}, nil
 	case "approval-create":
 		return s.createApprovalLocked(c.Approval)
 	case "approval-cancel":
 		return struct{}{}, s.cancelApprovalLocked(c.ID)
 	case "approval-list":
-		if s.sweepExpiredApprovalsLocked(s.nowTime()) {
-			_ = s.store.save(s.store.data)
-		}
+		s.sweepAndSaveApprovalsLocked(s.nowTime())
 		return map[string]any{"approvals": s.store.data.Approvals}, nil
 	case "vault-guardian-set":
 		if _, err := validateGuardianBundle(c.GuardianBundle); err != nil {
 			return nil, err
 		}
 		db.GuardianBundle = c.GuardianBundle
-		return struct{}{}, s.store.save(db)
 	case "vault-guardian-clear":
 		db.GuardianBundle = nil
-		return struct{}{}, s.store.save(db)
 	case "ack":
 		db.Inbox = remove(db.Inbox, c.ID)
 	case "send":
@@ -333,14 +330,14 @@ func (s *server) control(c command) (any, error) {
 		if c.Transfer == nil || !c.Transfer.valid() {
 			return nil, errors.New("invalid reviewed transcript")
 		}
-		q, err := push(db.Outbox, *c.Transfer)
-		if err != nil {
+		var err error
+		if db.Outbox, err = push(db.Outbox, *c.Transfer); err != nil {
 			return nil, err
 		}
-		db.Outbox = q
 	default:
 		return nil, errors.New("unknown desktop action")
 	}
 	return struct{}{}, s.store.save(db)
 }
+
 func validTokenHash(h string) bool { return len(h) == 64 }

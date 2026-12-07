@@ -7,11 +7,12 @@ use std::process::Command;
 use chacha20poly1305::aead::{Aead, KeyInit, OsRng, Payload};
 #[cfg(not(windows))]
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
+use chrono::Utc;
 #[cfg(not(windows))]
 use pbkdf2::pbkdf2_hmac;
 #[cfg(not(windows))]
 use rand::RngCore;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 #[cfg(not(windows))]
 use sha2::Sha512;
 use thiserror::Error;
@@ -29,118 +30,63 @@ pub enum StorageError {
     Permissions(String),
 }
 
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+fn env_path(var: &str) -> Option<PathBuf> {
+    std::env::var(var).ok().filter(|v| !v.trim().is_empty()).map(PathBuf::from)
+}
+
+fn home_or_dot() -> PathBuf {
+    user_home_dir().unwrap_or_else(|| PathBuf::from("."))
+}
+
 /// Returns the user's home directory across Windows, macOS, and Linux.
 pub fn user_home_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        if let Ok(profile) = std::env::var("USERPROFILE")
-            && !profile.trim().is_empty()
-        {
-            return Some(PathBuf::from(profile));
-        }
-        if let (Ok(drive), Ok(path)) = (std::env::var("HOMEDRIVE"), std::env::var("HOMEPATH")) {
-            let combined = format!("{drive}{path}");
-            if !combined.trim().is_empty() {
-                return Some(PathBuf::from(combined));
-            }
-        }
-        None
+        env_path("USERPROFILE").or_else(|| {
+            let combined = format!("{}{}", std::env::var("HOMEDRIVE").ok()?, std::env::var("HOMEPATH").ok()?);
+            (!combined.trim().is_empty()).then(|| PathBuf::from(combined))
+        })
     }
     #[cfg(not(windows))]
     {
-        std::env::var_os("HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
+        std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
     }
 }
 
 /// Default owner-only application support directory for Cloak state, audit logs, and ledgers.
 pub fn default_data_dir() -> PathBuf {
     #[cfg(windows)]
-    {
-        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA")
-            && !local_app_data.trim().is_empty()
-        {
-            return PathBuf::from(local_app_data).join("Regents").join("Cloak");
-        }
-        user_home_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(".cloak")
-    }
+    { env_path("LOCALAPPDATA").map(|p| p.join("Regents").join("Cloak")).unwrap_or_else(|| home_or_dot().join(".cloak")) }
     #[cfg(target_os = "macos")]
-    {
-        user_home_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("Library")
-            .join("Application Support")
-            .join("Regents Cloak")
-    }
+    { home_or_dot().join("Library").join("Application Support").join("Regents Cloak") }
     #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
-            && !xdg.trim().is_empty()
-        {
-            return PathBuf::from(xdg).join("regents-cloak");
-        }
-        user_home_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(".local")
-            .join("share")
-            .join("regents-cloak")
-    }
+    { env_path("XDG_DATA_HOME").map(|p| p.join("regents-cloak")).unwrap_or_else(|| home_or_dot().join(".local").join("share").join("regents-cloak")) }
 }
 
 /// Default owner-only user configuration directory (`$XDG_CONFIG_HOME/regents-cloak` on Linux).
 pub fn default_config_dir() -> PathBuf {
     #[cfg(windows)]
-    {
-        if let Ok(app_data) = std::env::var("APPDATA")
-            && !app_data.trim().is_empty()
-        {
-            return PathBuf::from(app_data).join("Regents").join("Cloak");
-        }
-        default_data_dir()
-    }
+    { env_path("APPDATA").map(|p| p.join("Regents").join("Cloak")).unwrap_or_else(default_data_dir) }
     #[cfg(target_os = "macos")]
-    {
-        default_data_dir()
-    }
+    { default_data_dir() }
     #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-            && !xdg.trim().is_empty()
-        {
-            return PathBuf::from(xdg).join("regents-cloak");
-        }
-        user_home_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(".config")
-            .join("regents-cloak")
-    }
+    { env_path("XDG_CONFIG_HOME").map(|p| p.join("regents-cloak")).unwrap_or_else(|| home_or_dot().join(".config").join("regents-cloak")) }
 }
 
-/// Default owner-only runtime socket directory (`$XDG_RUNTIME_DIR/regents-cloak` on Linux,
-/// falling back to `<data_dir>/run` when `XDG_RUNTIME_DIR` is unset).
+/// Default owner-only runtime socket directory (`$XDG_RUNTIME_DIR/regents-cloak` on Linux).
 pub fn default_runtime_dir() -> PathBuf {
     #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        if let Ok(xdg_runtime) = std::env::var("XDG_RUNTIME_DIR")
-            && !xdg_runtime.trim().is_empty()
-        {
-            return PathBuf::from(xdg_runtime).join("regents-cloak");
-        }
-        default_data_dir().join("run")
-    }
+    { env_path("XDG_RUNTIME_DIR").map(|p| p.join("regents-cloak")).unwrap_or_else(|| default_data_dir().join("run")) }
     #[cfg(any(windows, target_os = "macos"))]
-    {
-        default_data_dir().join("run")
-    }
+    { default_data_dir().join("run") }
 }
 
-/// Creates `dir` (and parents) and applies owner-only permissions:
-/// - Unix: `0o700`
-/// - Windows: protected owner-only DACL via `SetNamedSecurityInfoW` granting `GENERIC_ALL`
-///   exclusively to the current user SID (with inheritance stripped).
+fn parent_or_dot(path: &Path) -> &Path {
+    path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."))
+}
+
+/// Creates `dir` (and parents) with owner-only permissions (`0o700` on Unix, owner-only DACL on Windows).
 pub fn make_owner_only_dir(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     #[cfg(unix)]
@@ -149,21 +95,16 @@ pub fn make_owner_only_dir(dir: &Path) -> io::Result<()> {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     }
     #[cfg(windows)]
-    {
-        windows_impl::set_owner_only_dacl(dir, true)?;
-    }
+    windows_impl::set_owner_only_dacl(dir, true)?;
     Ok(())
 }
 
-/// The per-boot directory is private to the owner and readable by the Windows
-/// Host Compute Service. Both entries inherit onto the two staged boot files.
 #[cfg(windows)]
 pub(crate) fn set_hyperv_boot_directory_permissions(dir: &Path) -> io::Result<()> {
     windows_impl::set_private_dacl(dir, true, true)
 }
 
-/// Applies owner-only permissions to an existing file (`0o600` on Unix, protected owner-only
-/// DACL on Windows).
+/// Applies owner-only permissions to an existing file (`0o600` on Unix, owner-only DACL on Windows).
 pub fn set_owner_only_file_permissions(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -171,28 +112,17 @@ pub fn set_owner_only_file_permissions(path: &Path) -> io::Result<()> {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     }
     #[cfg(windows)]
-    {
-        windows_impl::set_owner_only_dacl(path, false)?;
-    }
+    windows_impl::set_owner_only_dacl(path, false)?;
     Ok(())
 }
 
-/// Atomically writes `data` to `path` with owner-only permissions (`0o600` on Unix,
-/// owner-only DACL on Windows) using a same-directory temp file + `sync_all()` + atomic replace.
+/// Atomically writes `data` to `path` with owner-only permissions (`sync_all` + atomic replace).
 pub fn write_owner_only_atomically(path: &Path, data: &[u8]) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let parent = parent_or_dot(path);
     make_owner_only_dir(parent)?;
-
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("cloak-data");
-    let tmp_path = parent.join(format!(".{file_name}.{}.tmp", Uuid::new_v4()));
-
-    let write_result = (|| -> io::Result<()> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("cloak-data");
+    let tmp = parent.join(format!(".{name}.{}.tmp", Uuid::new_v4()));
+    let res = (|| -> io::Result<()> {
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -200,34 +130,23 @@ pub fn write_owner_only_atomically(path: &Path, data: &[u8]) -> io::Result<()> {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        let mut file = opts.open(&tmp_path)?;
-        file.write_all(data)?;
-        file.sync_all()?;
-        drop(file);
-        set_owner_only_file_permissions(&tmp_path)?;
-        atomic_replace(&tmp_path, path)?;
-        // Re-assert owner-only ACL on destination (defense-in-depth on Windows NTFS).
+        let mut f = opts.open(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        drop(f);
+        set_owner_only_file_permissions(&tmp)?;
+        atomic_replace(&tmp, path)?;
         #[cfg(windows)]
-        {
-            let _ = set_owner_only_file_permissions(path);
-        }
+        let _ = set_owner_only_file_permissions(path);
         Ok(())
     })();
-
-    if write_result.is_err() {
-        let _ = fs::remove_file(&tmp_path);
-    }
-    write_result
+    if res.is_err() { let _ = fs::remove_file(&tmp); }
+    res
 }
 
 /// Appends a single UTF-8/binary line plus trailing `\n` to an owner-only file.
 pub fn append_owner_only_line(path: &Path, line: &[u8]) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    make_owner_only_dir(parent)?;
-
+    make_owner_only_dir(parent_or_dot(path))?;
     let existed = path.exists();
     let mut opts = OpenOptions::new();
     opts.create(true).append(true);
@@ -236,41 +155,102 @@ pub fn append_owner_only_line(path: &Path, line: &[u8]) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut file = opts.open(path)?;
-    file.write_all(line)?;
-    if !line.ends_with(b"\n") {
-        file.write_all(b"\n")?;
-    }
-    file.flush()?;
-    drop(file);
-    if !existed {
-        set_owner_only_file_permissions(path)?;
-    }
+    let mut f = opts.open(path)?;
+    f.write_all(line)?;
+    if !line.ends_with(b"\n") { f.write_all(b"\n")?; }
+    f.flush()?;
+    drop(f);
+    if !existed { set_owner_only_file_permissions(path)?; }
     Ok(())
+}
+
+/// Preserves an unreadable file into an owner-only `.corrupt-<ts>-<id>.<ext>` copy.
+pub(crate) fn quarantine_corrupt_file(original: &Path, raw: &[u8], default_stem: &str) -> Option<PathBuf> {
+    let dir = original.parent()?;
+    let ts = Utc::now().timestamp().max(0);
+    let stem = original.file_stem().and_then(|s| s.to_str()).unwrap_or(default_stem);
+    let ext = original.extension().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("json");
+    let backup = dir.join(format!("{stem}.corrupt-{ts}-{}.{ext}", &Uuid::new_v4().to_string()[..8]));
+    write_owner_only_atomically(&backup, raw).ok()?;
+    Some(backup)
+}
+
+/// Shared owner-only, fail-closed JSON store backing persistent journals.
+#[derive(Debug, Clone)]
+pub(crate) struct FailClosedJsonStore<T> {
+    path: PathBuf,
+    data: T,
+    corruption_error: Option<String>,
+    quarantined_backup: Option<PathBuf>,
+}
+
+impl<T: Default + Serialize + DeserializeOwned> FailClosedJsonStore<T> {
+    pub(crate) fn open(path: impl Into<PathBuf>, label: &str) -> Self {
+        let path = path.into();
+        let (data, corruption_error, quarantined_backup) = match fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<T>(&bytes) {
+                Ok(data) => (data, None, None),
+                Err(err) => (
+                    T::default(),
+                    Some(format!("{label} is unreadable and was kept intact fail-closed ({err}).")),
+                    quarantine_corrupt_file(&path, &bytes, "journal"),
+                ),
+            },
+            Err(err) if err.kind() == io::ErrorKind::NotFound => (T::default(), None, None),
+            Err(err) => (T::default(), Some(format!("{label} could not be read fail-closed ({err}).")), None),
+        };
+        Self { path, data, corruption_error, quarantined_backup }
+    }
+
+    pub(crate) fn is_corrupted(&self) -> bool { self.corruption_error.is_some() }
+    pub(crate) fn corruption_error(&self) -> Option<&str> { self.corruption_error.as_deref() }
+    pub(crate) fn quarantined_backup(&self) -> Option<&Path> { self.quarantined_backup.as_deref() }
+    pub(crate) fn path(&self) -> &Path { &self.path }
+    pub(crate) fn data(&self) -> &T { &self.data }
+
+    pub(crate) fn ensure_healthy(&self) -> Result<(), StorageError> {
+        match &self.corruption_error {
+            Some(err) => Err(StorageError::Crypto(err.clone())),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn mutate_and_persist<R>(&mut self, label: &str, f: impl FnOnce(&mut T) -> R) -> Result<R, StorageError> {
+        self.ensure_healthy()?;
+        let out = f(&mut self.data);
+        self.persist(label)?;
+        Ok(out)
+    }
+
+    pub(crate) fn try_mutate_and_persist<R>(&mut self, label: &str, f: impl FnOnce(&mut T) -> Option<R>) -> Result<Option<R>, StorageError> {
+        self.ensure_healthy()?;
+        let Some(out) = f(&mut self.data) else { return Ok(None) };
+        self.persist(label)?;
+        Ok(Some(out))
+    }
+
+    fn persist(&self, label: &str) -> Result<(), StorageError> {
+        self.ensure_healthy()?;
+        let bytes = serde_json::to_vec_pretty(&self.data).map_err(|e| StorageError::Crypto(format!("failed to serialize {label}: {e}")))?;
+        write_owner_only_atomically(&self.path, &bytes)?;
+        Ok(())
+    }
 }
 
 fn atomic_replace(src: &Path, dst: &Path) -> io::Result<()> {
     #[cfg(unix)]
-    {
-        fs::rename(src, dst)
-    }
+    { fs::rename(src, dst) }
     #[cfg(windows)]
-    {
-        windows_impl::move_file_replace(src, dst)
-    }
+    { windows_impl::move_file_replace(src, dst) }
 }
 
 /// Honest reporting of the cryptographic backing protecting `SecretStore` at rest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SecretBacking {
-    /// Windows DPAPI (`CryptProtectData`, current-user scope).
     WindowsDpapi,
-    /// Freedesktop Secret Service (`org.freedesktop.secrets`, e.g. GNOME Keyring / KWallet).
     SecretService,
-    /// Explicit passphrase-derived master key (PBKDF2-HMAC-SHA512 + ChaCha20-Poly1305).
     PassphraseDerived,
-    /// Owner-only (`0o600`) local 256-bit key file (`CLKSEC01`).
     LocalKeyFile,
 }
 
@@ -286,18 +266,10 @@ impl SecretBacking {
 
     pub const fn description(self) -> &'static str {
         match self {
-            Self::WindowsDpapi => {
-                "Protected by Windows DPAPI bound to the current Windows user account."
-            }
-            Self::SecretService => {
-                "Master key stored in your Linux desktop keyring (org.freedesktop.secrets)."
-            }
-            Self::PassphraseDerived => {
-                "Master key derived on demand from your recovery passphrase (PBKDF2-HMAC-SHA512)."
-            }
-            Self::LocalKeyFile => {
-                "Encrypted with an owner-only (0600) local key file on disk (no OS keyring active)."
-            }
+            Self::WindowsDpapi => "Protected by Windows DPAPI bound to the current Windows user account.",
+            Self::SecretService => "Master key stored in your Linux desktop keyring (org.freedesktop.secrets).",
+            Self::PassphraseDerived => "Master key derived on demand from your recovery passphrase (PBKDF2-HMAC-SHA512).",
+            Self::LocalKeyFile => "Encrypted with an owner-only (0600) local key file on disk (no OS keyring active).",
         }
     }
 
@@ -308,30 +280,13 @@ impl SecretBacking {
 
 #[cfg(not(windows))]
 enum UnixSecretMode {
-    /// Prefer Freedesktop Secret Service on Linux when compiled with `linux-keyring` and
-    /// reachable over the session D-Bus; otherwise fall back to `0o600` local key file.
     Auto,
-    /// Fail-closed mode requiring Freedesktop Secret Service (`CLKSEC02`).
     RequireSecretService,
-    /// Explicit owner-only `0o600` local key file (`CLKSEC01`).
     LocalKeyFile,
-    /// Explicit passphrase-derived master key (`CLKSEC03`, PBKDF2-HMAC-SHA512).
-    Passphrase {
-        passphrase: Zeroizing<String>,
-        rounds: u32,
-    },
+    Passphrase { passphrase: Zeroizing<String>, rounds: u32 },
 }
 
 /// Cross-platform OS-bound secret encryption for sensitive material at rest.
-///
-/// - On **Windows**: uses native DPAPI (`CryptProtectData` / `CryptUnprotectData`,
-///   current-user scope, `CRYPTPROTECT_UI_FORBIDDEN`) bound to the current Windows user account.
-/// - On **Linux**: supports Freedesktop Secret Service (`CLKSEC02` via `oo7` when built with
-///   the `linux-keyring` feature and reachable), passphrase-derived keys (`CLKSEC03`), and
-///   owner-only (`0o600`) local key file fallback (`CLKSEC01`), with transparent read migration
-///   from `CLKSEC01` and honest [`SecretBacking`] reporting.
-/// - On **macOS / other Unix**: uses owner-only (`0o600`) local master key (`CLKSEC01`) or
-///   explicit passphrase-derived key (`CLKSEC03`) with `ChaCha20-Poly1305` and AAD binding.
 pub struct SecretStore {
     #[cfg_attr(windows, allow(dead_code))]
     key_dir: PathBuf,
@@ -345,231 +300,115 @@ impl SecretStore {
     pub const MAX_PASSPHRASE_ROUNDS: u32 = 5_000_000;
     pub const MIN_PASSPHRASE_LENGTH: usize = 12;
 
+    #[cfg(not(windows))]
+    fn with_mode(key_dir: impl Into<PathBuf>, mode: UnixSecretMode) -> Self {
+        Self { key_dir: key_dir.into(), mode }
+    }
+
     pub fn new(key_dir: impl Into<PathBuf>) -> Self {
-        Self {
-            key_dir: key_dir.into(),
-            #[cfg(not(windows))]
-            mode: UnixSecretMode::Auto,
-        }
+        #[cfg(windows)] { Self { key_dir: key_dir.into() } }
+        #[cfg(not(windows))] { Self::with_mode(key_dir, UnixSecretMode::Auto) }
     }
 
-    pub fn default_store() -> Self {
-        Self::new(default_data_dir())
-    }
+    pub fn default_store() -> Self { Self::new(default_data_dir()) }
 
-    /// Creates a `SecretStore` explicitly backed by the owner-only (`0o600`) local key file
-    /// on Unix (on Windows, DPAPI is always used).
     pub fn with_local_key_file(key_dir: impl Into<PathBuf>) -> Self {
-        Self {
-            key_dir: key_dir.into(),
-            #[cfg(not(windows))]
-            mode: UnixSecretMode::LocalKeyFile,
-        }
+        #[cfg(windows)] { Self { key_dir: key_dir.into() } }
+        #[cfg(not(windows))] { Self::with_mode(key_dir, UnixSecretMode::LocalKeyFile) }
     }
 
-    /// Creates a `SecretStore` that requires Freedesktop Secret Service (`org.freedesktop.secrets`)
-    /// and fails closed if unavailable (on Windows, DPAPI is used).
     pub fn with_required_secret_service(key_dir: impl Into<PathBuf>) -> Self {
-        Self {
-            key_dir: key_dir.into(),
-            #[cfg(not(windows))]
-            mode: UnixSecretMode::RequireSecretService,
-        }
+        #[cfg(windows)] { Self { key_dir: key_dir.into() } }
+        #[cfg(not(windows))] { Self::with_mode(key_dir, UnixSecretMode::RequireSecretService) }
     }
 
-    /// Creates a `SecretStore` backed by a passphrase-derived master key (`PBKDF2-HMAC-SHA512`,
-    /// 600,000 rounds) on Unix/headless Linux. Rejects passphrases shorter than 12 characters.
-    pub fn with_passphrase(
-        key_dir: impl Into<PathBuf>,
-        passphrase: impl Into<String>,
-    ) -> Result<Self, StorageError> {
+    pub fn with_passphrase(key_dir: impl Into<PathBuf>, passphrase: impl Into<String>) -> Result<Self, StorageError> {
         Self::with_passphrase_rounds(key_dir, passphrase, Self::DEFAULT_PASSPHRASE_ROUNDS)
     }
 
-    /// Creates a passphrase-backed `SecretStore` with an explicit PBKDF2 round count
-    /// (clamped to `[100_000, 5_000_000]`).
-    pub fn with_passphrase_rounds(
-        key_dir: impl Into<PathBuf>,
-        passphrase: impl Into<String>,
-        rounds: u32,
-    ) -> Result<Self, StorageError> {
+    pub fn with_passphrase_rounds(key_dir: impl Into<PathBuf>, passphrase: impl Into<String>, rounds: u32) -> Result<Self, StorageError> {
         let pass = passphrase.into();
         if pass.trim().chars().count() < Self::MIN_PASSPHRASE_LENGTH {
-            return Err(StorageError::Crypto(format!(
-                "passphrase must be at least {} characters",
-                Self::MIN_PASSPHRASE_LENGTH
-            )));
+            return Err(StorageError::Crypto(format!("passphrase must be at least {} characters", Self::MIN_PASSPHRASE_LENGTH)));
         }
         if !(Self::MIN_PASSPHRASE_ROUNDS..=Self::MAX_PASSPHRASE_ROUNDS).contains(&rounds) {
-            return Err(StorageError::Crypto(
-                "PBKDF2 round count out of allowed range".to_string(),
-            ));
+            return Err(StorageError::Crypto("PBKDF2 round count out of allowed range".into()));
         }
-        #[cfg(windows)]
-        {
-            let _ = (pass, rounds);
-            Ok(Self {
-                key_dir: key_dir.into(),
-            })
-        }
-        #[cfg(not(windows))]
-        {
-            Ok(Self {
-                key_dir: key_dir.into(),
-                mode: UnixSecretMode::Passphrase {
-                    passphrase: Zeroizing::new(pass),
-                    rounds,
-                },
-            })
-        }
+        #[cfg(windows)] { let _ = (pass, rounds); Ok(Self { key_dir: key_dir.into() }) }
+        #[cfg(not(windows))] { Ok(Self::with_mode(key_dir, UnixSecretMode::Passphrase { passphrase: Zeroizing::new(pass), rounds })) }
     }
 
-    /// Reports whether Freedesktop Secret Service (`org.freedesktop.secrets`) is reachable in
-    /// the current Linux session. Always `false` on Windows, macOS, or builds without `linux-keyring`.
     pub fn is_secret_service_available() -> bool {
-        #[cfg(all(target_os = "linux", feature = "linux-keyring"))]
-        {
-            linux_keyring_impl::probe_available()
-        }
-        #[cfg(not(all(target_os = "linux", feature = "linux-keyring")))]
-        {
-            false
-        }
+        #[cfg(all(target_os = "linux", feature = "linux-keyring"))] { linux_keyring_impl::probe_available() }
+        #[cfg(not(all(target_os = "linux", feature = "linux-keyring")))] { false }
     }
 
-    /// Honestly reports which cryptographic backing this `SecretStore` uses for new writes.
     pub fn backing(&self) -> SecretBacking {
-        #[cfg(windows)]
-        {
-            SecretBacking::WindowsDpapi
-        }
+        #[cfg(windows)] { SecretBacking::WindowsDpapi }
         #[cfg(not(windows))]
-        {
-            match &self.mode {
-                UnixSecretMode::LocalKeyFile => SecretBacking::LocalKeyFile,
-                UnixSecretMode::Passphrase { .. } => SecretBacking::PassphraseDerived,
-                UnixSecretMode::RequireSecretService => SecretBacking::SecretService,
-                UnixSecretMode::Auto => {
-                    if Self::is_secret_service_available() {
-                        SecretBacking::SecretService
-                    } else {
-                        SecretBacking::LocalKeyFile
-                    }
-                }
-            }
+        match &self.mode {
+            UnixSecretMode::LocalKeyFile => SecretBacking::LocalKeyFile,
+            UnixSecretMode::Passphrase { .. } => SecretBacking::PassphraseDerived,
+            UnixSecretMode::RequireSecretService => SecretBacking::SecretService,
+            UnixSecretMode::Auto => if Self::is_secret_service_available() { SecretBacking::SecretService } else { SecretBacking::LocalKeyFile },
         }
     }
 
     pub fn protect(&self, plaintext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, StorageError> {
-        #[cfg(windows)]
-        {
-            windows_impl::dpapi_protect(plaintext, entropy)
-        }
-        #[cfg(not(windows))]
-        {
-            self.unix_protect(plaintext, entropy)
-        }
+        #[cfg(windows)] { windows_impl::dpapi_protect(plaintext, entropy) }
+        #[cfg(not(windows))] { self.unix_protect(plaintext, entropy) }
     }
 
     pub fn unprotect(&self, ciphertext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, StorageError> {
-        #[cfg(windows)]
-        {
-            windows_impl::dpapi_unprotect(ciphertext, entropy)
-        }
-        #[cfg(not(windows))]
-        {
-            self.unix_unprotect(ciphertext, entropy)
-        }
+        #[cfg(windows)] { windows_impl::dpapi_unprotect(ciphertext, entropy) }
+        #[cfg(not(windows))] { self.unix_unprotect(ciphertext, entropy) }
     }
 
-    #[cfg(not(windows))]
-    const UNIX_MAGIC_LOCAL: &'static [u8; 8] = b"CLKSEC01";
-    #[cfg(not(windows))]
-    const UNIX_MAGIC_SECRET_SERVICE: &'static [u8; 8] = b"CLKSEC02";
-    #[cfg(not(windows))]
-    const UNIX_MAGIC_PASSPHRASE: &'static [u8; 8] = b"CLKSEC03";
-
-    #[cfg(not(windows))]
-    fn unix_key_path(&self) -> PathBuf {
-        self.key_dir.join(".cloak-secret-key")
-    }
+    #[cfg(not(windows))] const UNIX_MAGIC_LOCAL: &'static [u8; 8] = b"CLKSEC01";
+    #[cfg(not(windows))] const UNIX_MAGIC_SECRET_SERVICE: &'static [u8; 8] = b"CLKSEC02";
+    #[cfg(not(windows))] const UNIX_MAGIC_PASSPHRASE: &'static [u8; 8] = b"CLKSEC03";
 
     #[cfg(not(windows))]
     fn load_or_create_unix_key(&self) -> Result<[u8; 32], StorageError> {
-        let path = self.unix_key_path();
+        let path = self.key_dir.join(".cloak-secret-key");
+        let mut key = [0u8; 32];
         if path.exists() {
             let bytes = fs::read(&path)?;
-            if bytes.len() != 32 {
-                return Err(StorageError::Crypto(
-                    "local secret master key has invalid length".to_string(),
-                ));
-            }
-            let mut key = [0u8; 32];
+            if bytes.len() != 32 { return Err(StorageError::Crypto("local secret master key has invalid length".into())); }
             key.copy_from_slice(&bytes);
-            return Ok(key);
+        } else {
+            OsRng.fill_bytes(&mut key);
+            write_owner_only_atomically(&path, &key)?;
         }
-        let mut key = [0u8; 32];
-        OsRng.fill_bytes(&mut key);
-        write_owner_only_atomically(&path, &key)?;
         Ok(key)
     }
 
     #[cfg(not(windows))]
     fn load_or_create_secret_service_key(&self) -> Result<[u8; 32], StorageError> {
-        #[cfg(all(target_os = "linux", feature = "linux-keyring"))]
-        {
-            linux_keyring_impl::load_or_create_master_key(&self.key_dir)
-        }
+        #[cfg(all(target_os = "linux", feature = "linux-keyring"))] { linux_keyring_impl::load_or_create_master_key(&self.key_dir) }
         #[cfg(not(all(target_os = "linux", feature = "linux-keyring")))]
-        {
-            Err(StorageError::Crypto(
-                "Freedesktop Secret Service (org.freedesktop.secrets) is unavailable in this session; choose a passphrase or owner-only local key file explicitly."
-                    .to_string(),
-            ))
-        }
+        { Err(StorageError::Crypto("Freedesktop Secret Service (org.freedesktop.secrets) is unavailable in this session; choose a passphrase or owner-only local key file explicitly.".into())) }
     }
 
     #[cfg(not(windows))]
-    fn seal_with_key(
-        magic: &[u8; 8],
-        key: &mut [u8; 32],
-        plaintext: &[u8],
-        aad: &[u8],
-    ) -> Result<Vec<u8>, StorageError> {
-        let cipher = ChaCha20Poly1305::new_from_slice(key)
-            .map_err(|e| StorageError::Crypto(e.to_string()))?;
+    fn seal_envelope(prefix: &[u8], key: &mut [u8; 32], plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, StorageError> {
+        let cipher = ChaCha20Poly1305::new_from_slice(key).map_err(|e| StorageError::Crypto(e.to_string()))?;
         key.zeroize();
-
-        let mut nonce_bytes = [0u8; 12];
-        OsRng.fill_bytes(&mut nonce_bytes);
-        let nonce = Nonce::from_slice(&nonce_bytes);
-
-        let sealed = cipher
-            .encrypt(nonce, Payload { msg: plaintext, aad })
-            .map_err(|_| StorageError::Crypto("encryption failed".to_string()))?;
-
-        let mut out = Vec::with_capacity(magic.len() + 12 + sealed.len());
-        out.extend_from_slice(magic);
-        out.extend_from_slice(&nonce_bytes);
+        let mut nonce = [0u8; 12];
+        OsRng.fill_bytes(&mut nonce);
+        let sealed = cipher.encrypt(Nonce::from_slice(&nonce), Payload { msg: plaintext, aad }).map_err(|_| StorageError::Crypto("encryption failed".into()))?;
+        let mut out = Vec::with_capacity(prefix.len() + 12 + sealed.len());
+        out.extend_from_slice(prefix);
+        out.extend_from_slice(&nonce);
         out.extend_from_slice(&sealed);
         Ok(out)
     }
 
     #[cfg(not(windows))]
-    fn open_with_key(
-        key: &mut [u8; 32],
-        nonce_bytes: &[u8],
-        body: &[u8],
-        aad: &[u8],
-    ) -> Result<Vec<u8>, StorageError> {
-        let cipher = ChaCha20Poly1305::new_from_slice(key)
-            .map_err(|e| StorageError::Crypto(e.to_string()))?;
+    fn open_with_key(key: &mut [u8; 32], nonce: &[u8], body: &[u8], aad: &[u8]) -> Result<Vec<u8>, StorageError> {
+        let cipher = ChaCha20Poly1305::new_from_slice(key).map_err(|e| StorageError::Crypto(e.to_string()))?;
         key.zeroize();
-
-        let nonce = Nonce::from_slice(nonce_bytes);
-        cipher
-            .decrypt(nonce, Payload { msg: body, aad })
-            .map_err(|_| StorageError::Crypto("authentication failed".to_string()))
+        cipher.decrypt(Nonce::from_slice(nonce), Payload { msg: body, aad }).map_err(|_| StorageError::Crypto("authentication failed".into()))
     }
 
     #[cfg(not(windows))]
@@ -581,134 +420,56 @@ impl SecretStore {
 
     #[cfg(not(windows))]
     fn passphrase_aad(entropy: &[u8], rounds: u32, salt: &[u8; 32]) -> Vec<u8> {
-        let mut aad = Vec::with_capacity(entropy.len() + 10 + 4 + 32);
-        aad.extend_from_slice(entropy);
-        aad.extend_from_slice(b"|CLKSEC03|");
-        aad.extend_from_slice(&rounds.to_be_bytes());
-        aad.extend_from_slice(salt);
-        aad
+        [entropy, b"|CLKSEC03|", &rounds.to_be_bytes(), salt].concat()
     }
 
     #[cfg(not(windows))]
     fn unix_protect(&self, plaintext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, StorageError> {
         match &self.mode {
-            UnixSecretMode::LocalKeyFile => {
-                let mut key = self.load_or_create_unix_key()?;
-                Self::seal_with_key(Self::UNIX_MAGIC_LOCAL, &mut key, plaintext, entropy)
-            }
-            UnixSecretMode::RequireSecretService => {
-                let mut key = self.load_or_create_secret_service_key()?;
-                Self::seal_with_key(Self::UNIX_MAGIC_SECRET_SERVICE, &mut key, plaintext, entropy)
-            }
+            UnixSecretMode::LocalKeyFile => Self::seal_envelope(Self::UNIX_MAGIC_LOCAL, &mut self.load_or_create_unix_key()?, plaintext, entropy),
+            UnixSecretMode::RequireSecretService => Self::seal_envelope(Self::UNIX_MAGIC_SECRET_SERVICE, &mut self.load_or_create_secret_service_key()?, plaintext, entropy),
             UnixSecretMode::Auto => {
-                if Self::is_secret_service_available()
-                    && let Ok(mut key) = self.load_or_create_secret_service_key()
-                {
-                    return Self::seal_with_key(
-                        Self::UNIX_MAGIC_SECRET_SERVICE,
-                        &mut key,
-                        plaintext,
-                        entropy,
-                    );
+                if Self::is_secret_service_available() && let Ok(mut key) = self.load_or_create_secret_service_key() {
+                    return Self::seal_envelope(Self::UNIX_MAGIC_SECRET_SERVICE, &mut key, plaintext, entropy);
                 }
-                let mut key = self.load_or_create_unix_key()?;
-                Self::seal_with_key(Self::UNIX_MAGIC_LOCAL, &mut key, plaintext, entropy)
+                Self::seal_envelope(Self::UNIX_MAGIC_LOCAL, &mut self.load_or_create_unix_key()?, plaintext, entropy)
             }
             UnixSecretMode::Passphrase { passphrase, rounds } => {
                 let mut salt = [0u8; 32];
                 OsRng.fill_bytes(&mut salt);
                 let mut key = Self::derive_passphrase_key(passphrase.as_str(), &salt, *rounds);
-                let cipher = ChaCha20Poly1305::new_from_slice(&key)
-                    .map_err(|e| StorageError::Crypto(e.to_string()))?;
-                key.zeroize();
-
-                let mut nonce_bytes = [0u8; 12];
-                OsRng.fill_bytes(&mut nonce_bytes);
-                let nonce = Nonce::from_slice(&nonce_bytes);
                 let aad = Self::passphrase_aad(entropy, *rounds, &salt);
-                let sealed = cipher
-                    .encrypt(
-                        nonce,
-                        Payload {
-                            msg: plaintext,
-                            aad: &aad,
-                        },
-                    )
-                    .map_err(|_| StorageError::Crypto("encryption failed".to_string()))?;
-
-                let mut out = Vec::with_capacity(8 + 4 + 32 + 12 + sealed.len());
-                out.extend_from_slice(Self::UNIX_MAGIC_PASSPHRASE);
-                out.extend_from_slice(&rounds.to_be_bytes());
-                out.extend_from_slice(&salt);
-                out.extend_from_slice(&nonce_bytes);
-                out.extend_from_slice(&sealed);
-                Ok(out)
+                let prefix = [Self::UNIX_MAGIC_PASSPHRASE.as_slice(), &rounds.to_be_bytes(), &salt].concat();
+                Self::seal_envelope(&prefix, &mut key, plaintext, &aad)
             }
         }
     }
 
     #[cfg(not(windows))]
     fn unix_unprotect(&self, ciphertext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, StorageError> {
-        if ciphertext.len() < 8 {
-            return Err(StorageError::Crypto(
-                "invalid secret envelope header".to_string(),
-            ));
-        }
-        let magic = &ciphertext[..8];
-        if magic == Self::UNIX_MAGIC_LOCAL {
-            let header_len = 8 + 12;
-            if ciphertext.len() < header_len + 16 {
-                return Err(StorageError::Crypto(
-                    "invalid secret envelope header".to_string(),
-                ));
+        let invalid = || StorageError::Crypto("invalid secret envelope header".into());
+        if ciphertext.len() < 8 { return Err(invalid()); }
+        match &ciphertext[..8] {
+            m if m == Self::UNIX_MAGIC_LOCAL || m == Self::UNIX_MAGIC_SECRET_SERVICE => {
+                if ciphertext.len() < 36 { return Err(invalid()); }
+                let mut key = if m == Self::UNIX_MAGIC_LOCAL { self.load_or_create_unix_key()? } else { self.load_or_create_secret_service_key()? };
+                Self::open_with_key(&mut key, &ciphertext[8..20], &ciphertext[20..], entropy)
             }
-            // Transparent read migration: allow opening existing CLKSEC01 envelopes using the
-            // local key file even when new writes target Secret Service.
-            let mut key = self.load_or_create_unix_key()?;
-            Self::open_with_key(&mut key, &ciphertext[8..header_len], &ciphertext[header_len..], entropy)
-        } else if magic == Self::UNIX_MAGIC_SECRET_SERVICE {
-            let header_len = 8 + 12;
-            if ciphertext.len() < header_len + 16 {
-                return Err(StorageError::Crypto(
-                    "invalid secret envelope header".to_string(),
-                ));
+            m if m == Self::UNIX_MAGIC_PASSPHRASE => {
+                if ciphertext.len() < 72 { return Err(invalid()); }
+                let UnixSecretMode::Passphrase { passphrase, .. } = &self.mode else {
+                    return Err(StorageError::Crypto("passphrase required to unlock CLKSEC03 secret envelope".into()));
+                };
+                let rounds = u32::from_be_bytes(ciphertext[8..12].try_into().unwrap());
+                if !(Self::MIN_PASSPHRASE_ROUNDS..=Self::MAX_PASSPHRASE_ROUNDS).contains(&rounds) {
+                    return Err(StorageError::Crypto("invalid PBKDF2 round count in secret envelope".into()));
+                }
+                let salt: [u8; 32] = ciphertext[12..44].try_into().unwrap();
+                let mut key = Self::derive_passphrase_key(passphrase.as_str(), &salt, rounds);
+                let aad = Self::passphrase_aad(entropy, rounds, &salt);
+                Self::open_with_key(&mut key, &ciphertext[44..56], &ciphertext[56..], &aad)
             }
-            let mut key = self.load_or_create_secret_service_key()?;
-            Self::open_with_key(&mut key, &ciphertext[8..header_len], &ciphertext[header_len..], entropy)
-        } else if magic == Self::UNIX_MAGIC_PASSPHRASE {
-            let header_len = 8 + 4 + 32 + 12;
-            if ciphertext.len() < header_len + 16 {
-                return Err(StorageError::Crypto(
-                    "invalid secret envelope header".to_string(),
-                ));
-            }
-            let UnixSecretMode::Passphrase { passphrase, .. } = &self.mode else {
-                return Err(StorageError::Crypto(
-                    "passphrase required to unlock CLKSEC03 secret envelope".to_string(),
-                ));
-            };
-            let rounds = u32::from_be_bytes([
-                ciphertext[8],
-                ciphertext[9],
-                ciphertext[10],
-                ciphertext[11],
-            ]);
-            if !(Self::MIN_PASSPHRASE_ROUNDS..=Self::MAX_PASSPHRASE_ROUNDS).contains(&rounds) {
-                return Err(StorageError::Crypto(
-                    "invalid PBKDF2 round count in secret envelope".to_string(),
-                ));
-            }
-            let mut salt = [0u8; 32];
-            salt.copy_from_slice(&ciphertext[12..44]);
-            let nonce_bytes = &ciphertext[44..56];
-            let body = &ciphertext[56..];
-            let mut key = Self::derive_passphrase_key(passphrase.as_str(), &salt, rounds);
-            let aad = Self::passphrase_aad(entropy, rounds, &salt);
-            Self::open_with_key(&mut key, nonce_bytes, body, &aad)
-        } else {
-            Err(StorageError::Crypto(
-                "invalid secret envelope header".to_string(),
-            ))
+            _ => Err(invalid()),
         }
     }
 }
@@ -716,96 +477,54 @@ impl SecretStore {
 #[cfg(all(target_os = "linux", feature = "linux-keyring"))]
 mod linux_keyring_impl {
     use std::path::Path;
-
     use chacha20poly1305::aead::OsRng;
     use rand::RngCore;
     use sha2::{Digest, Sha256};
-
     use super::StorageError;
 
     const APP_ID: &str = "sh.regents.cloak";
 
     fn store_id(key_dir: &Path) -> String {
-        let canonical = key_dir
-            .canonicalize()
-            .unwrap_or_else(|_| key_dir.to_path_buf());
-        let digest = Sha256::digest(canonical.to_string_lossy().as_bytes());
-        hex::encode(digest)
+        let canonical = key_dir.canonicalize().unwrap_or_else(|_| key_dir.to_path_buf());
+        hex::encode(Sha256::digest(canonical.to_string_lossy().as_bytes()))
     }
 
-    fn run_async<T, F>(fut: F) -> Result<T, StorageError>
-    where
-        T: Send + 'static,
-        F: std::future::Future<Output = Result<T, StorageError>> + Send + 'static,
-    {
+    fn run_async<T: Send + 'static, F: std::future::Future<Output = Result<T, StorageError>> + Send + 'static>(fut: F) -> Result<T, StorageError> {
         std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| StorageError::Crypto(format!("keyring runtime failed: {e}")))?;
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| StorageError::Crypto(format!("keyring runtime failed: {e}")))?;
             rt.block_on(fut)
         })
         .join()
-        .map_err(|_| StorageError::Crypto("keyring worker thread panicked".to_string()))?
+        .map_err(|_| StorageError::Crypto("keyring worker thread panicked".into()))?
+    }
+
+    async fn open_unlocked_keyring() -> Result<oo7::Keyring, StorageError> {
+        let kr = oo7::Keyring::new().await.map_err(|e| StorageError::Crypto(format!("Secret Service unavailable: {e}")))?;
+        kr.unlock().await.map_err(|e| StorageError::Crypto(format!("Secret Service unlock failed: {e}")))?;
+        Ok(kr)
     }
 
     pub fn probe_available() -> bool {
-        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
-            return false;
-        }
-        run_async(async {
-            let keyring = oo7::Keyring::new()
-                .await
-                .map_err(|e| StorageError::Crypto(e.to_string()))?;
-            keyring
-                .unlock()
-                .await
-                .map_err(|e| StorageError::Crypto(e.to_string()))?;
-            Ok(true)
-        })
-        .unwrap_or(false)
+        std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some()
+            && run_async(async { open_unlocked_keyring().await.map(|_| true) }).unwrap_or(false)
     }
 
     pub fn load_or_create_master_key(key_dir: &Path) -> Result<[u8; 32], StorageError> {
         let id = store_id(key_dir);
         run_async(async move {
-            let keyring = oo7::Keyring::new()
-                .await
-                .map_err(|e| StorageError::Crypto(format!("Secret Service unavailable: {e}")))?;
-            keyring
-                .unlock()
-                .await
-                .map_err(|e| StorageError::Crypto(format!("Secret Service unlock failed: {e}")))?;
-
-            let attrs = vec![
-                ("application".to_string(), APP_ID.to_string()),
-                ("purpose".to_string(), "master-key".to_string()),
-                ("store_id".to_string(), id),
-            ];
-            let items = keyring
-                .search_items(&attrs)
-                .await
-                .map_err(|e| StorageError::Crypto(format!("Secret Service lookup failed: {e}")))?;
-            for item in items {
-                let secret = item.secret().await.map_err(|e| {
-                    StorageError::Crypto(format!("Secret Service read failed: {e}"))
-                })?;
+            let kr = open_unlocked_keyring().await?;
+            let attrs = vec![("application".into(), APP_ID.into()), ("purpose".into(), "master-key".into()), ("store_id".into(), id)];
+            for item in kr.search_items(&attrs).await.map_err(|e| StorageError::Crypto(format!("Secret Service lookup failed: {e}")))? {
+                let secret = item.secret().await.map_err(|e| StorageError::Crypto(format!("Secret Service read failed: {e}")))?;
                 if secret.as_bytes().len() == 32 {
                     let mut key = [0u8; 32];
                     key.copy_from_slice(secret.as_bytes());
                     return Ok(key);
                 }
             }
-
             let mut key = [0u8; 32];
             OsRng.fill_bytes(&mut key);
-            keyring
-                .create_item(
-                    "Regents Cloak Master Key",
-                    &attrs,
-                    &key[..],
-                    true,
-                )
+            kr.create_item("Regents Cloak Master Key", &attrs, &key[..], true)
                 .await
                 .map_err(|e| StorageError::Crypto(format!("Secret Service write failed: {e}")))?;
             Ok(key)
@@ -824,9 +543,7 @@ mod windows_impl {
     use std::path::Path;
     use std::ptr;
 
-    use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_SUCCESS, GENERIC_ALL, HANDLE, LocalFree,
-    };
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, GENERIC_ALL, HANDLE, LocalFree};
     use windows_sys::Win32::Security::Authorization::{
         ConvertSidToStringSidA, EXPLICIT_ACCESS_W, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, SET_ACCESS,
         SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_W,
@@ -835,49 +552,43 @@ mod windows_impl {
         CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
     };
     use windows_sys::Win32::Security::{
-        ACL, CONTAINER_INHERIT_ACE, CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid, GetTokenInformation,
-        NO_INHERITANCE, OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY,
-        SECURITY_MAX_SID_SIZE, TOKEN_USER, TokenUser, WinLocalSystemSid,
+        ACL, CONTAINER_INHERIT_ACE, CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid,
+        GetTokenInformation, NO_INHERITANCE, OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION,
+        SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, TokenUser, WinLocalSystemSid,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-        MoveFileExW,
+        FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_DISPLAYSETTINGS,
+        JOB_OBJECT_UILIMIT_EXITWINDOWS, JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES,
+        JOB_OBJECT_UILIMIT_READCLIPBOARD, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
+        JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicUIRestrictions,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
     };
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SET_QUOTA, PROCESS_TERMINATE,
     };
     use zeroize::Zeroize;
 
     use super::StorageError;
 
-    fn to_wide_null(s: &OsStr) -> Vec<u16> {
-        s.encode_wide().chain(std::iter::once(0)).collect()
-    }
+    fn to_wide_null(s: &OsStr) -> Vec<u16> { s.encode_wide().chain(std::iter::once(0)).collect() }
 
     pub fn move_file_replace(src: &Path, dst: &Path) -> io::Result<()> {
-        let src_w = to_wide_null(src.as_os_str());
-        let dst_w = to_wide_null(dst.as_os_str());
-        let ok = unsafe {
-            MoveFileExW(
-                src_w.as_ptr(),
-                dst_w.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        };
-        if ok == 0 {
+        let (sw, dw) = (to_wide_null(src.as_os_str()), to_wide_null(dst.as_os_str()));
+        if unsafe { MoveFileExW(sw.as_ptr(), dw.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) } == 0 {
             Err(io::Error::last_os_error())
         } else {
             Ok(())
         }
     }
 
-    pub fn set_owner_only_dacl(path: &Path, is_dir: bool) -> io::Result<()> {
-        set_private_dacl(path, is_dir, false)
-    }
+    pub fn set_owner_only_dacl(path: &Path, is_dir: bool) -> io::Result<()> { set_private_dacl(path, is_dir, false) }
 
-    // TokenUser returns a pointer into its caller-owned, pointer-aligned buffer.
     struct ProcessUser(Vec<usize>);
-
     impl ProcessUser {
         fn sid(&self) -> windows_sys::Win32::Security::PSID {
             unsafe { (*self.0.as_ptr().cast::<TOKEN_USER>()).User.Sid }
@@ -885,69 +596,45 @@ mod windows_impl {
     }
 
     struct HandleGuard(HANDLE);
-
     impl Drop for HandleGuard {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe {
-                    CloseHandle(self.0);
-                }
-            }
-        }
+        fn drop(&mut self) { if !self.0.is_null() { unsafe { CloseHandle(self.0); } } }
     }
 
-    /// The account `process` runs as.
+    struct LocalFreeGuard(*mut ACL);
+    impl Drop for LocalFreeGuard {
+        fn drop(&mut self) { if !self.0.is_null() { unsafe { LocalFree(self.0.cast()); } } }
+    }
+
     fn process_user(process: HANDLE) -> io::Result<ProcessUser> {
         unsafe {
             let mut token: HANDLE = ptr::null_mut();
-            if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
-                return Err(io::Error::last_os_error());
-            }
+            if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 { return Err(io::Error::last_os_error()); }
             let _guard = HandleGuard(token);
-
             let mut needed: u32 = 0;
             GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut needed);
-            if needed == 0 {
-                return Err(io::Error::last_os_error());
-            }
+            if needed == 0 { return Err(io::Error::last_os_error()); }
             let mut buf = vec![0usize; (needed as usize).div_ceil(size_of::<usize>())];
-            if GetTokenInformation(
-                token,
-                TokenUser,
-                buf.as_mut_ptr().cast(),
-                needed,
-                &mut needed,
-            ) == 0
-            {
+            if GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), needed, &mut needed) == 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(ProcessUser(buf))
         }
     }
 
-    /// Whether the process `pid` runs as the same account as this one.
     pub(crate) fn runs_as_this_account(pid: u32) -> io::Result<bool> {
         let this = process_user(unsafe { GetCurrentProcess() })?;
-        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if process.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        let _guard = HandleGuard(process);
-        let that = process_user(process)?;
-        Ok(unsafe { EqualSid(this.sid(), that.sid()) } != 0)
+        let proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if proc.is_null() { return Err(io::Error::last_os_error()); }
+        let _guard = HandleGuard(proc);
+        Ok(unsafe { EqualSid(this.sid(), process_user(proc)?.sid()) } != 0)
     }
 
     pub(crate) fn current_user_sid_string() -> io::Result<String> {
         let user = process_user(unsafe { GetCurrentProcess() })?;
         unsafe {
             let mut text = ptr::null_mut();
-            if ConvertSidToStringSidA(user.sid(), &mut text) == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            // Windows returns an allocated, NUL-terminated ASCII SID.
-            let sid = std::ffi::CStr::from_ptr(text.cast())
-                .to_string_lossy()
-                .into_owned();
+            if ConvertSidToStringSidA(user.sid(), &mut text) == 0 { return Err(io::Error::last_os_error()); }
+            let sid = std::ffi::CStr::from_ptr(text.cast()).to_string_lossy().into_owned();
             LocalFree(text.cast());
             Ok(sid)
         }
@@ -960,11 +647,7 @@ mod windows_impl {
             let ea = EXPLICIT_ACCESS_W {
                 grfAccessPermissions: GENERIC_ALL,
                 grfAccessMode: SET_ACCESS,
-                grfInheritance: if is_dir {
-                    OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
-                } else {
-                    NO_INHERITANCE
-                },
+                grfInheritance: if is_dir { OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE } else { NO_INHERITANCE },
                 Trustee: TRUSTEE_W {
                     pMultipleTrustee: ptr::null_mut(),
                     MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
@@ -973,431 +656,164 @@ mod windows_impl {
                     ptstrName: user_sid.cast(),
                 },
             };
-
-            let mut entries = [ea; 2];
-            let mut entry_count = 1;
-            let mut system_sid = [0u32; SECURITY_MAX_SID_SIZE as usize / size_of::<u32>()];
+            let (mut entries, mut count) = ([ea; 2], 1);
+            let mut sys_sid = [0u32; SECURITY_MAX_SID_SIZE as usize / size_of::<u32>()];
             if hyperv_boot {
-                let mut size = SECURITY_MAX_SID_SIZE;
-                let sid = system_sid.as_mut_ptr().cast();
-                if CreateWellKnownSid(WinLocalSystemSid, ptr::null_mut(), sid, &mut size) == 0 {
-                    return Err(io::Error::last_os_error());
-                }
+                let (mut sz, sid) = (SECURITY_MAX_SID_SIZE, sys_sid.as_mut_ptr().cast());
+                if CreateWellKnownSid(WinLocalSystemSid, ptr::null_mut(), sid, &mut sz) == 0 { return Err(io::Error::last_os_error()); }
                 if EqualSid(user_sid, sid) == 0 {
                     entries[1] = EXPLICIT_ACCESS_W {
                         grfAccessPermissions: FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
-                        Trustee: TRUSTEE_W {
-                            ptstrName: sid.cast(),
-                            ..ea.Trustee
-                        },
+                        Trustee: TRUSTEE_W { ptstrName: sid.cast(), ..ea.Trustee },
                         ..ea
                     };
-                    entry_count = 2;
+                    count = 2;
                 }
             }
             let mut dacl: *mut ACL = ptr::null_mut();
-            let acl_status = SetEntriesInAclW(entry_count, entries.as_ptr(), ptr::null(), &mut dacl);
-            if acl_status != ERROR_SUCCESS {
-                return Err(io::Error::from_raw_os_error(acl_status as i32));
-            }
-            struct LocalFreeGuard(*mut ACL);
-            impl Drop for LocalFreeGuard {
-                fn drop(&mut self) {
-                    if !self.0.is_null() {
-                        unsafe {
-                            LocalFree(self.0.cast());
-                        }
-                    }
-                }
-            }
-            let _acl_guard = LocalFreeGuard(dacl);
-
-            let wide_path = to_wide_null(path.as_os_str());
-            let sec_status = SetNamedSecurityInfoW(
-                wide_path.as_ptr(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                dacl,
-                ptr::null_mut(),
+            let status = SetEntriesInAclW(count, entries.as_ptr(), ptr::null(), &mut dacl);
+            if status != ERROR_SUCCESS { return Err(io::Error::from_raw_os_error(status as i32)); }
+            let _guard = LocalFreeGuard(dacl);
+            let wide = to_wide_null(path.as_os_str());
+            let sec = SetNamedSecurityInfoW(
+                wide.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                ptr::null_mut(), ptr::null_mut(), dacl, ptr::null_mut(),
             );
-            if sec_status != ERROR_SUCCESS {
-                return Err(io::Error::from_raw_os_error(sec_status as i32));
+            if sec != ERROR_SUCCESS { Err(io::Error::from_raw_os_error(sec as i32)) } else { Ok(()) }
+        }
+    }
+
+    fn make_blob(buf: &mut [u8], label: &str) -> Result<CRYPT_INTEGER_BLOB, StorageError> {
+        let len = u32::try_from(buf.len()).map_err(|_| StorageError::Crypto(format!("{label} exceeds DPAPI limit")))?;
+        Ok(CRYPT_INTEGER_BLOB { cbData: len, pbData: if buf.is_empty() { ptr::null_mut() } else { buf.as_mut_ptr() } })
+    }
+
+    fn dpapi_call(input: &[u8], entropy: &[u8], protect: bool) -> Result<Vec<u8>, StorageError> {
+        let (mut in_copy, mut ent_copy) = (input.to_vec(), entropy.to_vec());
+        let data_in = make_blob(&mut in_copy, if protect { "plaintext" } else { "ciphertext" })?;
+        let ent_blob = make_blob(&mut ent_copy, "entropy")?;
+        let ent_ptr = if ent_copy.is_empty() { ptr::null() } else { &ent_blob as *const _ };
+        let mut data_out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: ptr::null_mut() };
+        let ok = unsafe {
+            if protect {
+                CryptProtectData(&data_in, ptr::null(), ent_ptr, ptr::null(), ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut data_out)
+            } else {
+                CryptUnprotectData(&data_in, ptr::null_mut(), ent_ptr, ptr::null(), ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut data_out)
             }
+        };
+        if protect { in_copy.zeroize(); }
+        ent_copy.zeroize();
+        if ok == 0 {
+            let op = if protect { "CryptProtectData" } else { "CryptUnprotectData" };
+            return Err(StorageError::Crypto(format!("DPAPI {op} failed: {}", io::Error::last_os_error())));
+        }
+        Ok(unsafe {
+            let slice = std::slice::from_raw_parts_mut(data_out.pbData, data_out.cbData as usize);
+            let vec = slice.to_vec();
+            if !protect { slice.zeroize(); }
+            LocalFree(data_out.pbData.cast());
+            vec
+        })
+    }
+
+    pub fn dpapi_protect(plaintext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, StorageError> { dpapi_call(plaintext, entropy, true) }
+    pub fn dpapi_unprotect(ciphertext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, StorageError> { dpapi_call(ciphertext, entropy, false) }
+
+    pub struct WinJobHandle(pub HANDLE);
+    unsafe impl Send for WinJobHandle {}
+    unsafe impl Sync for WinJobHandle {}
+    impl Drop for WinJobHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() { unsafe { CloseHandle(self.0); } self.0 = ptr::null_mut(); }
+        }
+    }
+
+    pub const WORKER_JOB_LIMIT_FLAGS: u32 = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+    pub const WORKER_JOB_UI_RESTRICTIONS: u32 = JOB_OBJECT_UILIMIT_DESKTOP | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS
+        | JOB_OBJECT_UILIMIT_EXITWINDOWS | JOB_OBJECT_UILIMIT_GLOBALATOMS | JOB_OBJECT_UILIMIT_HANDLES
+        | JOB_OBJECT_UILIMIT_READCLIPBOARD | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS | JOB_OBJECT_UILIMIT_WRITECLIPBOARD;
+
+    fn set_job_info<T>(job: HANDLE, class: i32, val: &T) -> io::Result<()> {
+        if unsafe { SetInformationJobObject(job, class, (val as *const T).cast(), size_of::<T>() as u32) } == 0 {
+            Err(io::Error::last_os_error())
+        } else {
             Ok(())
         }
     }
 
-    pub fn dpapi_protect(plaintext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, StorageError> {
-        let len_u32 = u32::try_from(plaintext.len())
-            .map_err(|_| StorageError::Crypto("plaintext exceeds DPAPI limit".to_string()))?;
-        let ent_len_u32 = u32::try_from(entropy.len())
-            .map_err(|_| StorageError::Crypto("entropy exceeds DPAPI limit".to_string()))?;
-
-        let mut in_copy = plaintext.to_vec();
-        let mut ent_copy = entropy.to_vec();
-        let data_in = CRYPT_INTEGER_BLOB {
-            cbData: len_u32,
-            pbData: if in_copy.is_empty() {
-                ptr::null_mut()
-            } else {
-                in_copy.as_mut_ptr()
-            },
-        };
-        let entropy_blob = CRYPT_INTEGER_BLOB {
-            cbData: ent_len_u32,
-            pbData: if ent_copy.is_empty() {
-                ptr::null_mut()
-            } else {
-                ent_copy.as_mut_ptr()
-            },
-        };
-        let entropy_ptr = if ent_copy.is_empty() {
-            ptr::null()
-        } else {
-            &entropy_blob as *const _
-        };
-        let mut data_out = CRYPT_INTEGER_BLOB {
-            cbData: 0,
-            pbData: ptr::null_mut(),
-        };
-
-        let ok = unsafe {
-            CryptProtectData(
-                &data_in,
-                ptr::null(),
-                entropy_ptr,
-                ptr::null(),
-                ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut data_out,
-            )
-        };
-        in_copy.zeroize();
-        ent_copy.zeroize();
-
-        if ok == 0 {
-            return Err(StorageError::Crypto(format!(
-                "DPAPI CryptProtectData failed: {}",
-                io::Error::last_os_error()
-            )));
-        }
-
-        let out = unsafe {
-            let slice = std::slice::from_raw_parts(data_out.pbData, data_out.cbData as usize);
-            let vec = slice.to_vec();
-            LocalFree(data_out.pbData.cast());
-            vec
-        };
-        Ok(out)
-    }
-
-    pub fn dpapi_unprotect(ciphertext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, StorageError> {
-        let len_u32 = u32::try_from(ciphertext.len())
-            .map_err(|_| StorageError::Crypto("ciphertext exceeds DPAPI limit".to_string()))?;
-        let ent_len_u32 = u32::try_from(entropy.len())
-            .map_err(|_| StorageError::Crypto("entropy exceeds DPAPI limit".to_string()))?;
-
-        let mut in_copy = ciphertext.to_vec();
-        let mut ent_copy = entropy.to_vec();
-        let data_in = CRYPT_INTEGER_BLOB {
-            cbData: len_u32,
-            pbData: if in_copy.is_empty() {
-                ptr::null_mut()
-            } else {
-                in_copy.as_mut_ptr()
-            },
-        };
-        let entropy_blob = CRYPT_INTEGER_BLOB {
-            cbData: ent_len_u32,
-            pbData: if ent_copy.is_empty() {
-                ptr::null_mut()
-            } else {
-                ent_copy.as_mut_ptr()
-            },
-        };
-        let entropy_ptr = if ent_copy.is_empty() {
-            ptr::null()
-        } else {
-            &entropy_blob as *const _
-        };
-        let mut data_out = CRYPT_INTEGER_BLOB {
-            cbData: 0,
-            pbData: ptr::null_mut(),
-        };
-
-        let ok = unsafe {
-            CryptUnprotectData(
-                &data_in,
-                ptr::null_mut(),
-                entropy_ptr,
-                ptr::null(),
-                ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut data_out,
-            )
-        };
-        ent_copy.zeroize();
-
-        if ok == 0 {
-            return Err(StorageError::Crypto(format!(
-                "DPAPI CryptUnprotectData failed: {}",
-                io::Error::last_os_error()
-            )));
-        }
-
-        let out = unsafe {
-            let slice = std::slice::from_raw_parts_mut(data_out.pbData, data_out.cbData as usize);
-            let vec = slice.to_vec();
-            slice.zeroize();
-            LocalFree(data_out.pbData.cast());
-            vec
-        };
-        Ok(out)
-    }
-
-    pub struct WinJobHandle(pub HANDLE);
-
-    // SAFETY: Windows Job Object kernel handles are kernel-synchronized and may be moved or
-    // dropped on any thread; all operations are performed exclusively through Win32 syscalls.
-    unsafe impl Send for WinJobHandle {}
-    unsafe impl Sync for WinJobHandle {}
-
-    impl Drop for WinJobHandle {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe {
-                    CloseHandle(self.0);
-                }
-                self.0 = ptr::null_mut();
-            }
-        }
-    }
-
-    pub const WORKER_JOB_LIMIT_FLAGS: u32 = {
-        use windows_sys::Win32::System::JobObjects::{
-            JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        };
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
-    };
-
-    pub const WORKER_JOB_UI_RESTRICTIONS: u32 = {
-        use windows_sys::Win32::System::JobObjects::{
-            JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_DISPLAYSETTINGS,
-            JOB_OBJECT_UILIMIT_EXITWINDOWS, JOB_OBJECT_UILIMIT_GLOBALATOMS,
-            JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_READCLIPBOARD,
-            JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
-        };
-        JOB_OBJECT_UILIMIT_DESKTOP
-            | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS
-            | JOB_OBJECT_UILIMIT_EXITWINDOWS
-            | JOB_OBJECT_UILIMIT_GLOBALATOMS
-            | JOB_OBJECT_UILIMIT_HANDLES
-            | JOB_OBJECT_UILIMIT_READCLIPBOARD
-            | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
-            | JOB_OBJECT_UILIMIT_WRITECLIPBOARD
-    };
-
     pub fn create_kill_on_close_job() -> io::Result<WinJobHandle> {
-        use windows_sys::Win32::System::JobObjects::{
-            CreateJobObjectW, JOBOBJECT_BASIC_UI_RESTRICTIONS,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicUIRestrictions,
-            JobObjectExtendedLimitInformation, SetInformationJobObject,
-        };
-
         let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
-        if job.is_null() {
-            return Err(io::Error::last_os_error());
-        }
+        if job.is_null() { return Err(io::Error::last_os_error()); }
         let handle = WinJobHandle(job);
-
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        // Explicitly omit BREAKAWAY_OK / SILENT_BREAKAWAY_OK so workers cannot escape the job.
         info.BasicLimitInformation.LimitFlags = WORKER_JOB_LIMIT_FLAGS;
-        let ok = unsafe {
-            SetInformationJobObject(
-                handle.0,
-                JobObjectExtendedLimitInformation,
-                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-
-        // Prevent headless worker processes (llama-server, tor, cloak-sender, cloak-near,
-        // cloak-wallet, cloak-handoff) from reading/writing the clipboard, accessing outside
-        // USER32 window handles, switching desktops, modifying system parameters, or shutting down.
-        let ui = JOBOBJECT_BASIC_UI_RESTRICTIONS {
-            UIRestrictionsClass: WORKER_JOB_UI_RESTRICTIONS,
-        };
-        let ui_ok = unsafe {
-            SetInformationJobObject(
-                handle.0,
-                JobObjectBasicUIRestrictions,
-                (&ui as *const JOBOBJECT_BASIC_UI_RESTRICTIONS).cast(),
-                std::mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
-            )
-        };
-        if ui_ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        set_job_info(handle.0, JobObjectExtendedLimitInformation, &info)?;
+        set_job_info(handle.0, JobObjectBasicUIRestrictions, &JOBOBJECT_BASIC_UI_RESTRICTIONS { UIRestrictionsClass: WORKER_JOB_UI_RESTRICTIONS })?;
         Ok(handle)
     }
 
     #[cfg(test)]
     pub fn query_job_restrictions(job: &WinJobHandle) -> io::Result<(u32, u32)> {
-        use windows_sys::Win32::System::JobObjects::{
-            JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation,
-            QueryInformationJobObject,
-        };
-
-        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        let ok = unsafe {
-            QueryInformationJobObject(
-                job.0,
-                JobObjectExtendedLimitInformation,
-                (&mut info as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                ptr::null_mut(),
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
+        use windows_sys::Win32::System::JobObjects::QueryInformationJobObject;
+        fn query<T>(job: HANDLE, class: i32) -> io::Result<T> {
+            let mut val: T = unsafe { std::mem::zeroed() };
+            if unsafe { QueryInformationJobObject(job, class, (&mut val as *mut T).cast(), size_of::<T>() as u32, ptr::null_mut()) } == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(val)
+            }
         }
-        let mut ui: JOBOBJECT_BASIC_UI_RESTRICTIONS = unsafe { std::mem::zeroed() };
-        let ui_ok = unsafe {
-            QueryInformationJobObject(
-                job.0,
-                JobObjectBasicUIRestrictions,
-                (&mut ui as *mut JOBOBJECT_BASIC_UI_RESTRICTIONS).cast(),
-                std::mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
-                ptr::null_mut(),
-            )
-        };
-        if ui_ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = query(job.0, JobObjectExtendedLimitInformation)?;
+        let ui: JOBOBJECT_BASIC_UI_RESTRICTIONS = query(job.0, JobObjectBasicUIRestrictions)?;
         Ok((info.BasicLimitInformation.LimitFlags, ui.UIRestrictionsClass))
     }
 
     pub fn assign_pid_to_job(job: &WinJobHandle, pid: u32) -> io::Result<()> {
-        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
-        use windows_sys::Win32::System::Threading::{
-            OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
-        };
-
-        let proc_handle = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid) };
-        if proc_handle.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        let ok = unsafe { AssignProcessToJobObject(job.0, proc_handle) };
-        let err = io::Error::last_os_error();
-        unsafe {
-            CloseHandle(proc_handle);
-        }
-        if ok == 0 {
-            return Err(err);
-        }
-        Ok(())
+        let proc = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid) };
+        if proc.is_null() { return Err(io::Error::last_os_error()); }
+        let _guard = HandleGuard(proc);
+        if unsafe { AssignProcessToJobObject(job.0, proc) } == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
     }
 }
 
 /// A process's program and arguments, as `Command` holds them.
 pub fn command_line(cmd: &std::process::Command) -> Vec<String> {
-    std::iter::once(cmd.get_program())
-        .chain(cmd.get_args())
-        .map(|word| word.to_string_lossy().into_owned())
-        .collect()
+    std::iter::once(cmd.get_program()).chain(cmd.get_args()).map(|w| w.to_string_lossy().into_owned()).collect()
 }
 
-/// Honest summary of the active OS child-worker containment primitives enforced
-/// on managed helpers (`llama-server`, `tor`, `cloak-sender`, `cloak-near`, `cloak-wallet`).
 pub const fn worker_sandbox_posture_summary() -> &'static str {
-    #[cfg(windows)]
-    {
-        "Win32 Job Object (KILL_ON_JOB_CLOSE + DIE_ON_UNHANDLED_EXCEPTION + 8 UI/clipboard isolation limits) + AppContainer offline media worker"
-    }
-    #[cfg(target_os = "linux")]
-    {
-        "PR_SET_PDEATHSIG(SIGKILL) + PR_SET_NO_NEW_PRIVS + process-group teardown (+ bubblewrap/Landlock where enabled)"
-    }
-    #[cfg(all(not(windows), not(target_os = "linux")))]
-    {
-        "Explicit process supervision + kill-on-drop"
-    }
+    #[cfg(windows)] { "Win32 Job Object (KILL_ON_JOB_CLOSE + DIE_ON_UNHANDLED_EXCEPTION + 8 UI/clipboard isolation limits) + AppContainer offline media worker" }
+    #[cfg(target_os = "linux")] { "PR_SET_PDEATHSIG(SIGKILL) + PR_SET_NO_NEW_PRIVS + process-group teardown (+ bubblewrap/Landlock where enabled)" }
+    #[cfg(all(not(windows), not(target_os = "linux")))] { "Explicit process supervision + kill-on-drop" }
 }
 
-/// Configures a child `Command` on Linux so the kernel immediately delivers `SIGKILL`
-/// (`PR_SET_PDEATHSIG`) if the parent dies, drops future privilege escalation (`PR_SET_NO_NEW_PRIVS`),
-/// and places the child in its own process group (`setpgid(0, 0)`) so [`ProcessJobObject`] can
-/// cleanly tear down any grandchildren on drop.
-///
-/// No-op on Windows (handled by hardened Win32 Job Objects) and macOS.
+/// Configures Linux child process death signal (`PR_SET_PDEATHSIG`), `PR_SET_NO_NEW_PRIVS`, and `setpgid`.
 pub fn configure_child_death_signal(cmd: &mut Command) {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;
-
         let parent_pid = unsafe { libc::getpid() };
-        // SAFETY: `setpgid`, `prctl`, `getppid`, and `_exit` are async-signal-safe syscalls.
         unsafe {
             cmd.pre_exec(move || {
                 let _ = libc::setpgid(0, 0);
-                // Prevent spawned workers from ever gaining privileges via setuid or file capabilities.
-                if libc::prctl(
-                    libc::PR_SET_NO_NEW_PRIVS,
-                    1 as libc::c_ulong,
-                    0 as libc::c_ulong,
-                    0 as libc::c_ulong,
-                    0 as libc::c_ulong,
-                ) != 0
-                {
-                    return Err(io::Error::last_os_error());
+                for (opt, arg) in [(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong), (libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong)] {
+                    if libc::prctl(opt, arg, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
                 }
-                if libc::prctl(
-                    libc::PR_SET_PDEATHSIG,
-                    libc::SIGKILL as libc::c_ulong,
-                    0 as libc::c_ulong,
-                    0 as libc::c_ulong,
-                    0 as libc::c_ulong,
-                ) != 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                // Guard the classic fork-before-prctl race: if our parent already exited before
-                // PR_SET_PDEATHSIG was installed, terminate immediately instead of leaking.
-                if libc::getppid() != parent_pid {
-                    libc::_exit(128 + libc::SIGKILL);
-                }
+                if libc::getppid() != parent_pid { libc::_exit(128 + libc::SIGKILL); }
                 Ok(())
             });
         }
     }
     #[cfg(not(target_os = "linux"))]
-    {
-        let _ = cmd;
-    }
+    let _ = cmd;
 }
 
 /// Cross-platform child-process lifetime guard.
-///
-/// - On **Windows**: wraps a Win32 Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
-///   so managed daemons (`tor.exe`, `llama-server.exe`, `cloak-sender.exe`) terminate immediately
-///   if the parent exits or crashes.
-/// - On **Linux**: tracks child PIDs and tears down each child's process group (`kill(-pid, SIGKILL)`)
-///   plus direct PID on drop, pairing with [`configure_child_death_signal`] (`PR_SET_PDEATHSIG(SIGKILL)`)
-///   so managed helpers cannot orphan on parent crash or teardown.
-/// - On **macOS / other Unix**: acts as a lightweight handle while child lifecycles are bounded
-///   by explicit kill-on-drop and controller signals.
 pub struct ProcessJobObject {
-    #[cfg(windows)]
-    inner: windows_impl::WinJobHandle,
-    #[cfg(target_os = "linux")]
-    pids: std::sync::Mutex<Vec<u32>>,
+    #[cfg(windows)] inner: windows_impl::WinJobHandle,
+    #[cfg(target_os = "linux")] pids: std::sync::Mutex<Vec<u32>>,
 }
 
 impl std::fmt::Debug for ProcessJobObject {
@@ -1407,75 +823,37 @@ impl std::fmt::Debug for ProcessJobObject {
 }
 
 impl ProcessJobObject {
-    /// Creates a new Job Object configured to kill assigned processes on close.
     pub fn new_kill_on_close() -> io::Result<Self> {
-        #[cfg(windows)]
-        {
-            Ok(Self {
-                inner: windows_impl::create_kill_on_close_job()?,
-            })
-        }
-        #[cfg(target_os = "linux")]
-        {
-            Ok(Self {
-                pids: std::sync::Mutex::new(Vec::new()),
-            })
-        }
-        #[cfg(all(not(windows), not(target_os = "linux")))]
-        {
-            Ok(Self {})
-        }
+        #[cfg(windows)] { Ok(Self { inner: windows_impl::create_kill_on_close_job()? }) }
+        #[cfg(target_os = "linux")] { Ok(Self { pids: std::sync::Mutex::new(Vec::new()) }) }
+        #[cfg(all(not(windows), not(target_os = "linux")))] { Ok(Self {}) }
     }
 
-    /// Assigns an existing child process ID to this Job Object.
     pub fn assign_pid(&self, pid: u32) -> io::Result<()> {
-        #[cfg(windows)]
-        {
-            windows_impl::assign_pid_to_job(&self.inner, pid)
-        }
+        #[cfg(windows)] { windows_impl::assign_pid_to_job(&self.inner, pid) }
         #[cfg(target_os = "linux")]
         {
             if pid <= 1 || pid > i32::MAX as u32 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("refusing to track unsafe PID {pid}"),
-                ));
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("refusing to track unsafe PID {pid}")));
             }
-            let mut guard = self.pids.lock().unwrap_or_else(|e| e.into_inner());
-            if !guard.contains(&pid) {
-                guard.push(pid);
-            }
+            let mut g = self.pids.lock().unwrap_or_else(|e| e.into_inner());
+            if !g.contains(&pid) { g.push(pid); }
             Ok(())
         }
-        #[cfg(all(not(windows), not(target_os = "linux")))]
-        {
-            let _ = pid;
-            Ok(())
-        }
+        #[cfg(all(not(windows), not(target_os = "linux")))] { let _ = pid; Ok(()) }
     }
 
-    /// Immediately terminates all tracked child process groups (used on drop on Linux).
     pub fn terminate_all(&self) {
         #[cfg(target_os = "linux")]
         {
-            let pids = {
-                let mut guard = self.pids.lock().unwrap_or_else(|e| e.into_inner());
-                std::mem::take(&mut *guard)
-            };
-            for pid in pids {
-                if pid > 1 && pid <= i32::MAX as u32 {
-                    let raw = pid as libc::pid_t;
-                    // SAFETY: raw > 1 so `-raw` targets strictly the child's process group.
-                    unsafe {
-                        let _ = libc::kill(-raw, libc::SIGKILL);
-                        let _ = libc::kill(raw, libc::SIGKILL);
-                    }
-                }
+            let pids = std::mem::take(&mut *self.pids.lock().unwrap_or_else(|e| e.into_inner()));
+            for pid in pids.into_iter().filter(|&p| p > 1 && p <= i32::MAX as u32) {
+                let raw = pid as libc::pid_t;
+                unsafe { let _ = libc::kill(-raw, libc::SIGKILL); let _ = libc::kill(raw, libc::SIGKILL); }
             }
         }
     }
 
-    /// Creates a Job Object and immediately assigns `pid` to it.
     pub fn attach_pid(pid: u32) -> io::Result<Self> {
         let job = Self::new_kill_on_close()?;
         job.assign_pid(pid)?;
@@ -1485,9 +863,7 @@ impl ProcessJobObject {
 
 #[cfg(target_os = "linux")]
 impl Drop for ProcessJobObject {
-    fn drop(&mut self) {
-        self.terminate_all();
-    }
+    fn drop(&mut self) { self.terminate_all(); }
 }
 
 #[cfg(test)]
@@ -1500,22 +876,13 @@ mod tests {
         let target = dir.path().join("nested").join("config.json");
         write_owner_only_atomically(&target, br#"{"ok":true}"#).unwrap();
         assert_eq!(fs::read(&target).unwrap(), br#"{"ok":true}"#);
-
-        // Overwrite atomically.
         write_owner_only_atomically(&target, br#"{"ok":2}"#).unwrap();
         assert_eq!(fs::read(&target).unwrap(), br#"{"ok":2}"#);
-
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let dir_mode = fs::metadata(target.parent().unwrap())
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777;
-            let file_mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
-            assert_eq!(dir_mode, 0o700);
-            assert_eq!(file_mode, 0o600);
+            let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!((mode(target.parent().unwrap()), mode(&target)), (0o700, 0o600));
         }
     }
 
@@ -1523,9 +890,7 @@ mod tests {
     fn secret_store_roundtrip_and_entropy_binding() {
         let dir = tempfile::tempdir().unwrap();
         let store = SecretStore::new(dir.path());
-        let secret = b"cloak-test-secret-material-1234";
-        let entropy = b"regents-cloak-v1";
-
+        let (secret, entropy) = (b"cloak-test-secret-material-1234", b"regents-cloak-v1");
         let sealed = store.protect(secret, entropy).unwrap();
         assert_ne!(sealed, secret);
         assert_eq!(store.unprotect(&sealed, entropy).unwrap(), secret);
@@ -1535,54 +900,27 @@ mod tests {
     #[test]
     fn secret_backing_reports_honestly_and_supports_passphrase_and_migration() {
         let dir = tempfile::tempdir().unwrap();
-        let entropy = b"cloak-backing-test";
-        let payload = b"sensitive-key-material-0x1234";
+        let (entropy, payload) = (b"cloak-backing-test", b"sensitive-key-material-0x1234");
+        let local = SecretStore::with_local_key_file(dir.path());
+        #[cfg(windows)] assert_eq!(local.backing(), SecretBacking::WindowsDpapi);
+        #[cfg(not(windows))] assert_eq!(local.backing(), SecretBacking::LocalKeyFile);
 
-        // Explicit local key file backing (`CLKSEC01` on Unix, DPAPI on Windows).
-        let local_store = SecretStore::with_local_key_file(dir.path());
-        #[cfg(windows)]
-        assert_eq!(local_store.backing(), SecretBacking::WindowsDpapi);
-        #[cfg(not(windows))]
-        assert_eq!(local_store.backing(), SecretBacking::LocalKeyFile);
+        let sealed_v1 = local.protect(payload, entropy).unwrap();
+        #[cfg(not(windows))] assert!(sealed_v1.starts_with(b"CLKSEC01"));
+        assert_eq!(SecretStore::new(dir.path()).unprotect(&sealed_v1, entropy).unwrap(), payload);
 
-        let sealed_v1 = local_store.protect(payload, entropy).unwrap();
-        #[cfg(not(windows))]
-        assert!(sealed_v1.starts_with(b"CLKSEC01"));
-
-        // Default auto store can transparently open existing `CLKSEC01` envelopes.
-        let auto_store = SecretStore::new(dir.path());
-        assert_eq!(auto_store.unprotect(&sealed_v1, entropy).unwrap(), payload);
-
-        // Passphrase-derived backing rejects short passphrases and verifies wrong passphrases.
         assert!(SecretStore::with_passphrase(dir.path(), "short").is_err());
-
-        let pass_store = SecretStore::with_passphrase_rounds(
-            dir.path(),
-            "correct-horse-battery-staple",
-            SecretStore::MIN_PASSPHRASE_ROUNDS,
-        )
-        .unwrap();
-        #[cfg(windows)]
-        assert_eq!(pass_store.backing(), SecretBacking::WindowsDpapi);
+        let pass = SecretStore::with_passphrase_rounds(dir.path(), "correct-horse-battery-staple", SecretStore::MIN_PASSPHRASE_ROUNDS).unwrap();
+        #[cfg(windows)] assert_eq!(pass.backing(), SecretBacking::WindowsDpapi);
         #[cfg(not(windows))]
         {
-            assert_eq!(pass_store.backing(), SecretBacking::PassphraseDerived);
-            assert!(!pass_store.backing().is_os_managed());
-            let sealed_v3 = pass_store.protect(payload, entropy).unwrap();
+            assert!(pass.backing() == SecretBacking::PassphraseDerived && !pass.backing().is_os_managed());
+            let sealed_v3 = pass.protect(payload, entropy).unwrap();
             assert!(sealed_v3.starts_with(b"CLKSEC03"));
-            assert_eq!(pass_store.unprotect(&sealed_v3, entropy).unwrap(), payload);
-            assert!(pass_store.unprotect(&sealed_v3, b"wrong-aad").is_err());
-
-            let wrong_pass = SecretStore::with_passphrase_rounds(
-                dir.path(),
-                "different-valid-passphrase-99",
-                SecretStore::MIN_PASSPHRASE_ROUNDS,
-            )
-            .unwrap();
-            assert!(wrong_pass.unprotect(&sealed_v3, entropy).is_err());
-            assert!(local_store.unprotect(&sealed_v3, entropy).is_err());
-
-            // Fail-closed SecretService store refuses to silently downgrade when unavailable.
+            assert_eq!(pass.unprotect(&sealed_v3, entropy).unwrap(), payload);
+            assert!(pass.unprotect(&sealed_v3, b"wrong-aad").is_err());
+            let wrong = SecretStore::with_passphrase_rounds(dir.path(), "different-valid-passphrase-99", SecretStore::MIN_PASSPHRASE_ROUNDS).unwrap();
+            assert!(wrong.unprotect(&sealed_v3, entropy).is_err() && local.unprotect(&sealed_v3, entropy).is_err());
             if !SecretStore::is_secret_service_available() {
                 let strict = SecretStore::with_required_secret_service(dir.path());
                 assert_eq!(strict.backing(), SecretBacking::SecretService);
@@ -1593,14 +931,10 @@ mod tests {
 
     #[test]
     fn default_xdg_dirs_and_child_death_signal_helper() {
-        assert!(!default_data_dir().as_os_str().is_empty());
-        assert!(!default_config_dir().as_os_str().is_empty());
-        assert!(!default_runtime_dir().as_os_str().is_empty());
-
+        assert!(!default_data_dir().as_os_str().is_empty() && !default_config_dir().as_os_str().is_empty() && !default_runtime_dir().as_os_str().is_empty());
         let mut cmd = Command::new("true");
         configure_child_death_signal(&mut cmd);
-        let job = ProcessJobObject::new_kill_on_close().unwrap();
-        job.terminate_all();
+        ProcessJobObject::new_kill_on_close().unwrap().terminate_all();
     }
 
     #[cfg(target_os = "linux")]
@@ -1610,14 +944,11 @@ mod tests {
         cmd.arg("60");
         configure_child_death_signal(&mut cmd);
         let mut child = cmd.spawn().expect("spawn sleep");
-        let pid = child.id();
         {
-            let job = ProcessJobObject::attach_pid(pid).expect("attach pid");
-            assert!(job.assign_pid(0).is_err());
-            assert!(job.assign_pid(1).is_err());
-        } // drop kills process group with SIGKILL
-        let status = child.wait().expect("reap killed child");
-        assert!(!status.success());
+            let job = ProcessJobObject::attach_pid(child.id()).expect("attach pid");
+            assert!(job.assign_pid(0).is_err() && job.assign_pid(1).is_err());
+        }
+        assert!(!child.wait().expect("reap killed child").success());
     }
 
     #[cfg(target_os = "linux")]
@@ -1626,30 +957,16 @@ mod tests {
         let mut cmd = Command::new("/bin/sh");
         cmd.args(["-c", "grep '^NoNewPrivs:' /proc/self/status"]);
         configure_child_death_signal(&mut cmd);
-        let output = cmd.output().expect("run child to inspect NoNewPrivs");
-        assert!(output.status.success());
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            stdout.contains("NoNewPrivs:\t1"),
-            "expected NoNewPrivs: 1 in /proc/self/status, got: {stdout:?}"
-        );
+        let out = cmd.output().expect("run child to inspect NoNewPrivs");
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("NoNewPrivs:\t1"));
     }
 
     #[cfg(windows)]
     #[test]
     fn windows_process_job_object_enforces_kill_on_close_and_ui_isolation() {
         let job = ProcessJobObject::new_kill_on_close().expect("create hardened job object");
-        let (limits, ui) =
-            windows_impl::query_job_restrictions(&job.inner).expect("query job restrictions");
-        assert_eq!(
-            limits & windows_impl::WORKER_JOB_LIMIT_FLAGS,
-            windows_impl::WORKER_JOB_LIMIT_FLAGS,
-            "expected KILL_ON_JOB_CLOSE and DIE_ON_UNHANDLED_EXCEPTION"
-        );
-        assert_eq!(
-            ui & windows_impl::WORKER_JOB_UI_RESTRICTIONS,
-            windows_impl::WORKER_JOB_UI_RESTRICTIONS,
-            "expected all 8 UI/clipboard isolation limits"
-        );
+        let (limits, ui) = windows_impl::query_job_restrictions(&job.inner).expect("query job restrictions");
+        assert_eq!(limits & windows_impl::WORKER_JOB_LIMIT_FLAGS, windows_impl::WORKER_JOB_LIMIT_FLAGS);
+        assert_eq!(ui & windows_impl::WORKER_JOB_UI_RESTRICTIONS, windows_impl::WORKER_JOB_UI_RESTRICTIONS);
     }
 }

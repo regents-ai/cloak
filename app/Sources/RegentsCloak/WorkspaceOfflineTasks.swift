@@ -18,8 +18,7 @@ enum WorkspaceOfflineTasks {
         case .unsupported: throw RecipeError("English to French is unsupported on this device.")
         @unknown default: throw RecipeError("The translation languages are unavailable.")
         }
-        let session = TranslationSession(installedSource: english, target: french)
-        let output = try await session.translate(text).targetText
+        let output = try await TranslationSession(installedSource: english, target: french).translate(text).targetText
         try Task.checkCancellation()
         guard !output.isEmpty else { throw RecipeError("The translation engine returned no text.") }
         return output
@@ -61,14 +60,11 @@ enum WorkspaceOfflineTasks {
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         async let collected: String = {
             var words = [String]()
-            for try await result in transcriber.results where result.isFinal {
-                words.append(String(result.text.characters))
-            }
+            for try await result in transcriber.results where result.isFinal { words.append(String(result.text.characters)) }
             return words.joined(separator: " ")
         }()
         do {
-            let file = try AVAudioFile(forReading: sample)
-            guard let end = try await analyzer.analyzeSequence(from: file) else {
+            guard let end = try await analyzer.analyzeSequence(from: try AVAudioFile(forReading: sample)) else {
                 throw RecipeError("The sample recording could not be decoded.")
             }
             try await analyzer.finalizeAndFinish(through: end)
@@ -101,19 +97,15 @@ enum WorkspaceOfflineTasks {
             let rows = recipe.run(in: roots, index: index)
             guard Set(rows.map(\.name)) == Set(documents.map(\.relativePath)) else { throw RecipeError("The collection changed. Run the check again.") }
             let matched = rows.filter { !$0.hits.isEmpty }
-            for source in matched {
-                for hit in source.hits {
-                    try Task.checkCancellation()
-                    guard LocalLibraryOriginal.read(hit, folders: roots) != nil else {
-                        throw RecipeError("Could not reopen \(hit.formattedHeader). Run the check again.")
-                    }
+            for hit in matched.flatMap(\.hits) {
+                try Task.checkCancellation()
+                guard LocalLibraryOriginal.read(hit, folders: roots) != nil else {
+                    throw RecipeError("Could not reopen \(hit.formattedHeader). Run the check again.")
                 }
             }
-            if let first = matched.first?.hits.first {
-                outcome = "“\(recipe.title)” matched \(matched.count) \(matched.count == 1 ? "document" : "documents"). Verified \(first.formattedHeader)."
-            } else {
-                outcome = "“\(recipe.title)” found no matching clause in the indexed passages."
-            }
+            outcome = matched.first?.hits.first.map {
+                "“\(recipe.title)” matched \(matched.count) \(matched.count == 1 ? "document" : "documents"). Verified \($0.formattedHeader)."
+            } ?? "“\(recipe.title)” found no matching clause in the indexed passages."
         } else {
             var opened: LocalFolderRAGHit?
             for sample in samples {
@@ -122,8 +114,7 @@ enum WorkspaceOfflineTasks {
                 let hits = index.search(query: terms, folders: roots, refreshIndex: false, includeWikilinkNeighbors: false)
                 if let hit = hits.first(where: { $0.id == sample.id && $0.passage == sample.passage }),
                    LocalLibraryOriginal.read(hit, folders: roots) != nil {
-                    opened = hit
-                    break
+                    opened = hit; break
                 }
             }
             guard let opened else { throw RecipeError(coverage + " Document search could not reopen a cited result.") }

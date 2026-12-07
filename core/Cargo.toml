@@ -4,6 +4,7 @@ members = [
     "crates/cloak-core",
     "crates/cloak-door",
     "crates/cloak-cli",
+    "crates/cloak-ffi",
 ]
 
 [workspace.package]

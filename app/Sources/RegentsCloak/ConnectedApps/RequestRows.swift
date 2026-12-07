@@ -2,14 +2,8 @@ import CloakChat
 import CloakDoor
 import SwiftUI
 
-// MARK: - Door State & Request Rows
-
 enum DoorLine: Equatable {
-    case open
-    case stopped
-    case opening
-    case refused(Door.Refusal)
-
+    case open, stopped, opening, refused(Door.Refusal)
     init(_ state: Door.State, running: Bool) {
         switch state {
         case .open: self = .open
@@ -31,15 +25,15 @@ extension Door.Refusal {
 
 extension Door {
     func sender(of request: AgentRequest) -> String {
-        switch request.sender {
-        case .app(let id): apps.first { $0.id == id }?.name ?? "Removed app"
+        if let name = request.senderName, !name.isEmpty { return name }
+        return switch request.sender {
+        case .app(let id): apps.first { $0.id == id }?.name ?? "Connection test"
         case .agent: "Cloak agent"
         }
     }
 }
 
-/// One chat request in Activity: App, Destination, Replacements, Charge/Status,
-/// and click-through to its Receipt (for cloud requests) or texts (local).
+/// One chat request row in Activity.
 struct RequestRow: View {
     let request: AgentRequest
     let sender: String
@@ -51,20 +45,13 @@ struct RequestRow: View {
             let when = request.started.formatted(.relative(presentation: .named))
             let words = ([stageWords] + details + [when]).joined(separator: ", ")
             if let open {
-                Button(action: open) {
-                    row(when: when)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .hover(RoundedRectangle(cornerRadius: 6), outset: 4)
-                .accessibilityLabel(sender)
-                .accessibilityValue(words)
-                .accessibilityHint(hasCloudReceipt ? "Opens the receipt for this request." : "Shows what the app wrote and what Cloak sent.")
+                Button(action: open) { row(when: when).contentShape(.rect) }
+                    .buttonStyle(.plain)
+                    .hover(RoundedRectangle(cornerRadius: 6), outset: 4)
+                    .accessibilityLabel(sender).accessibilityValue(words)
+                    .accessibilityHint(hasCloudReceipt ? "Opens the receipt for this request." : "Shows what the app wrote and what Cloak sent.")
             } else {
-                row(when: when)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(sender)
-                    .accessibilityValue(words)
+                row(when: when).accessibilityElement(children: .ignore).accessibilityLabel(sender).accessibilityValue(words)
             }
         }
     }
@@ -73,37 +60,17 @@ struct RequestRow: View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(sender)
-                        .fontWeight(.medium)
-                    if let destination = request.destination {
-                        Text(destination)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    if hasCloudReceipt {
-                        Text("Receipt")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                    Text(sender).fontWeight(.medium)
+                    if let destination = request.destination { Text(destination).font(.caption).foregroundStyle(.secondary) }
+                    if hasCloudReceipt { Text("Receipt").font(.caption).foregroundStyle(.secondary) }
                 }
-                if !details.isEmpty {
-                    Text(details.joined(separator: " · "))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
+                if !details.isEmpty { Text(details.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary) }
             }
             Spacer()
-            VStack(alignment: .trailing, spacing: 2) {
-                stage
-                Text(when)
-            }
-            .font(.callout)
-            .foregroundStyle(.secondary)
+            VStack(alignment: .trailing, spacing: 2) { stage; Text(when) }
+                .font(.callout).foregroundStyle(.secondary)
             if open != nil {
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
             }
         }
     }
@@ -111,21 +78,11 @@ struct RequestRow: View {
     @ViewBuilder
     private var stage: some View {
         switch request.stage {
-        case .rewording, .sending:
-            StatusPill(stageWords, .working)
+        case .rewording, .sending: StatusPill(stageWords, .working)
         case .answered:
-            if let charge = chargeLabel {
-                Text(charge)
-                    .monospacedDigit()
-            } else {
-                StatusPill(stageWords, .ready)
-            }
-        case .stopped(let words):
-            StatusPill("Stopped", .attention)
-                .tip(words)
-        case .left(let paid):
-            StatusPill("Disconnected", paid ? .attention : .off)
-                .tip(Self.left(paid: paid))
+            if let charge = chargeLabel { Text(charge).monospacedDigit() } else { StatusPill(stageWords, .ready) }
+        case .stopped(let words): StatusPill("Stopped", .attention).tip(words)
+        case .left(let paid): StatusPill("Disconnected", paid ? .attention : .off).tip(Self.left(paid: paid))
         }
     }
 
@@ -137,10 +94,7 @@ struct RequestRow: View {
         if request.spendStatus == .reserved, let reserved = request.reservedMicroUSD {
             return "\(ArcUSDC(microUnits: reserved).formattedUSD) pending"
         }
-        if request.route == .local {
-            return "$0"
-        }
-        return nil
+        return request.route == .local ? "$0" : nil
     }
 
     private var stageWords: String {
@@ -162,28 +116,16 @@ struct RequestRow: View {
     private var details: [String] {
         var items = [String]()
         if request.destination == nil, let model = request.model { items.append(model) }
-        if let shielded = request.shielded, shielded > 0 {
-            items.append(CloudRequestInspector.replacementSummary(count: shielded))
-        }
-        if request.restoredPlaceholderCount > 0 {
-            items.append("Names restored")
-        }
+        if let shielded = request.shielded, shielded > 0 { items.append(CloudRequestInspector.replacementSummary(count: shielded)) }
+        if request.restoredPlaceholderCount > 0 { items.append("Names restored") }
         if let reworded = request.reworded, reworded > 0 {
             items.append(reworded == 1 ? "1 message reworded" : "\(reworded.formatted()) messages reworded")
         }
-        if let blocked = request.blockedSecret, !blocked.isEmpty {
-            items.append("Secret blocked")
-        }
+        if let blocked = request.blockedSecret, !blocked.isEmpty { items.append("Secret blocked") }
         if let degraded = request.privacyDegraded, !degraded.isEmpty {
-            if case .stopped = request.stage {
-                items.append("Smart masking failed")
-            } else {
-                items.append("Reduced protection")
-            }
+            if case .stopped = request.stage { items.append("Smart masking failed") } else { items.append("Reduced protection") }
         }
-        if let project = request.projectName {
-            items.append(project)
-        }
+        if let project = request.projectName { items.append(project) }
         if let took = request.took {
             items.append(took.formatted(.units(allowed: [.minutes, .seconds], width: .wide, fractionalPart: .show(length: 1))))
         }
@@ -191,7 +133,7 @@ struct RequestRow: View {
     }
 }
 
-/// Local / non-receipt request texts viewer.
+/// Flattened local / non-receipt request texts viewer with prominent stop reason banner.
 struct RequestTexts: View {
     let request: AgentRequest
     let sender: String
@@ -206,42 +148,37 @@ struct RequestTexts: View {
 
     var body: some View {
         let when = request.started.formatted(date: .abbreviated, time: .shortened)
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(sender)
-                    .font(.headline)
-                Text((request.destination ?? request.model).map { "\($0) · \(when)" } ?? when)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
-            .padding(20)
-            Divider()
+        ActionSheetChrome(
+            title: sender,
+            subtitle: (request.destination ?? request.model).map { "\($0) · \(when)" } ?? when,
+            width: 500,
+            maxHeight: 540
+        ) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 14) {
+                    if case .stopped(let reason) = request.stage {
+                        InlineNoticeBanner(
+                            reason,
+                            title: "Stopped before sending",
+                            tone: request.blockedSecret != nil ? .blocked : .attention
+                        )
+                    }
                     if request.messages.isEmpty {
                         Text("Cloak keeps the texts of the latest \(Door.latest) requests only.")
                             .foregroundStyle(.secondary)
                     }
-                    ForEach(Array(request.messages.enumerated().reversed()), id: \.offset) { _, message in
+                    ForEach(Array(request.messages.enumerated().reversed()), id: \.offset) { idx, message in
+                        if idx < request.messages.count - 1 { Divider() }
                         MessageTexts(message: message, went: went)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(20)
+                .padding(18)
             }
-            Divider()
-            HStack {
-                Spacer()
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 16)
+        } footer: {
+            Spacer()
+            Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
         }
-        .frame(width: 500)
-        .frame(maxHeight: 540)
         .onExitCommand { dismiss() }
     }
 }
@@ -252,14 +189,12 @@ private struct MessageTexts: View {
 
     var body: some View {
         let sent = went ? "Sent" : "Reworded"
-        Card {
+        VStack(alignment: .leading, spacing: 10) {
             if message.written == message.sent {
                 Pane(title: "Written", count: nil, mark: .removed) {
                     TextBox(text: .constant(message.written), label: "Written", editable: false)
                 }
-                Text(went ? "Sent as written" : "Not reworded")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                Text(went ? "Sent as written" : "Not reworded").font(.callout).foregroundStyle(.secondary)
             } else {
                 let diff = WordDiff(original: message.written, reworded: message.sent)
                 Pane(title: "Written", count: diff.removed.count, mark: .removed) {

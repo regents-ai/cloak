@@ -45,27 +45,18 @@ sol! {
     }
 }
 
-/// JSON-RPC's code for a method the node does not offer.
 const METHOD_NOT_FOUND: i64 = -32601;
-
-/// How long to wait for a broadcast transaction to be mined.
 const CONFIRMATION_WAIT: Duration = Duration::from_secs(600);
 
-/// Hardened HTTP RPC provider (TLS session resumption disabled, Referer disabled,
-/// isolated Tor circuit tag via `HTTPS_PROXY` when present).
+/// Hardened HTTP RPC provider (TLS session resumption disabled, isolated Tor circuit tag).
 pub fn provider_scoped(rpc: Url, scope: &str) -> Result<DynProvider, Failure> {
     let is_local = matches!(rpc.host_str(), Some("127.0.0.1" | "localhost"));
     let client = http::build_client(scope, Duration::from_secs(45))?;
-    let transport = Http::with_client(client, rpc);
-    let rpc_client = RpcClient::new(transport, is_local);
+    let rpc_client = RpcClient::new(Http::with_client(client, rpc), is_local);
     Ok(RootProvider::new(rpc_client).erased())
 }
 
-/// Primary RPC provider plus optional secondary RPC providers for multi-RPC quorum.
-/// When `providers.len() >= 2`, critical reads (`eth_chainId`, `eth_getBalance`,
-/// `shieldFee`/`unshieldFee`, Chainlink `latestRoundData`, `balanceOf`) query
-/// endpoints and require matching agreement across >= 2 endpoints (fail-closed on
-/// disagreement).
+/// Primary RPC provider plus optional secondary endpoints for fail-closed multi-RPC quorum.
 #[derive(Clone)]
 pub struct QuorumRpc {
     providers: Vec<DynProvider>,
@@ -74,32 +65,26 @@ pub struct QuorumRpc {
 impl QuorumRpc {
     pub fn new(urls: &[Url]) -> Result<Self, Failure> {
         if urls.is_empty() {
-            return Err(Failure::invalid_request(
-                "At least one RPC address is required.",
-                "rpc",
-            ));
+            return Err(Failure::invalid_request("At least one RPC address is required.", "rpc"));
         }
-        let mut providers = Vec::with_capacity(urls.len());
-        for (idx, url) in urls.iter().enumerate() {
-            providers.push(provider_scoped(url.clone(), &format!("rpc-{idx}"))?);
-        }
+        let providers = urls
+            .iter()
+            .enumerate()
+            .map(|(i, url)| provider_scoped(url.clone(), &format!("rpc-{i}")))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Self { providers })
     }
 
     pub fn primary(&self) -> &DynProvider {
         &self.providers[0]
     }
-
     pub fn endpoint_count(&self) -> usize {
         self.providers.len()
     }
-
     pub fn quorum_active(&self) -> bool {
         self.providers.len() >= 2
     }
 
-    /// Checks `eth_chainId` across all configured endpoints (requiring unanimous match
-    /// across at least 2 endpoints when quorum is active).
     pub async fn check_chain(&self, expected_chain_id: u64) -> Result<(), Failure> {
         let mut agreed = 0usize;
         for provider in &self.providers {
@@ -112,14 +97,11 @@ impl QuorumRpc {
                         "eth_chainId",
                     ));
                 }
-                Err(_) if self.providers.len() == 1 => {
-                    return Err(Failure::network("eth_chainId"));
-                }
+                Err(_) if self.providers.len() == 1 => return Err(Failure::network("eth_chainId")),
                 Err(_) => {}
             }
         }
-        let needed = if self.quorum_active() { 2 } else { 1 };
-        if agreed < needed {
+        if agreed < if self.quorum_active() { 2 } else { 1 } {
             return Err(Failure::new(
                 Code::Network,
                 "Could not reach enough RPC endpoints to agree on the network.",
@@ -130,40 +112,26 @@ impl QuorumRpc {
     }
 
     pub async fn block_number(&self) -> Result<u64, Failure> {
-        const MAX_QUORUM_BLOCK_DRIFT: u64 = 32;
         if !self.quorum_active() {
             return block_number(self.primary()).await;
         }
         let mut blocks = Vec::with_capacity(self.providers.len());
-        for provider in &self.providers {
-            if let Ok(num) = provider.get_block_number().await {
+        for p in &self.providers {
+            if let Ok(num) = p.get_block_number().await {
                 blocks.push(num);
             }
         }
-        if blocks.len() < 2 {
-            return Err(Failure::new(
-                Code::Network,
-                "Could not reach at least two RPC endpoints for quorum.",
-                "eth_blockNumber quorum",
-            ));
-        }
-        blocks.sort_unstable();
-        // Find a quorum pair within MAX_QUORUM_BLOCK_DRIFT blocks (tolerating normal
-        // 1-2 block propagation jitter while failing closed on forked/spoofed tips).
-        for pair in blocks.windows(2) {
-            if pair[1].saturating_sub(pair[0]) <= MAX_QUORUM_BLOCK_DRIFT {
-                return Ok(pair[0]);
-            }
-        }
-        Err(Failure::new(
-            Code::Network,
+        quorum_within_window(
+            &mut blocks,
+            32,
+            false,
+            "Could not reach at least two RPC endpoints for quorum.",
             "RPC endpoints disagreed on the current block height.",
             "eth_blockNumber quorum",
-        ))
+        )
     }
 
     pub async fn block_timestamp(&self, number: u64) -> Result<u64, Failure> {
-        const MAX_QUORUM_TIMESTAMP_SKEW_SECS: u64 = 60;
         if !self.quorum_active() {
             let block = self
                 .primary()
@@ -174,29 +142,19 @@ impl QuorumRpc {
             return Ok(block.header.timestamp);
         }
         let mut timestamps = Vec::with_capacity(self.providers.len());
-        for provider in &self.providers {
-            if let Ok(Some(block)) = provider.get_block_by_number(number.into()).await {
-                timestamps.push(block.header.timestamp);
+        for p in &self.providers {
+            if let Ok(Some(b)) = p.get_block_by_number(number.into()).await {
+                timestamps.push(b.header.timestamp);
             }
         }
-        if timestamps.len() < 2 {
-            return Err(Failure::new(
-                Code::Network,
-                "Could not reach at least two RPC endpoints for block timestamp quorum.",
-                "eth_getBlockByNumber quorum",
-            ));
-        }
-        timestamps.sort_unstable();
-        for pair in timestamps.windows(2) {
-            if pair[1].saturating_sub(pair[0]) <= MAX_QUORUM_TIMESTAMP_SKEW_SECS {
-                return Ok(pair[1]);
-            }
-        }
-        Err(Failure::new(
-            Code::Network,
+        quorum_within_window(
+            &mut timestamps,
+            60,
+            true,
+            "Could not reach at least two RPC endpoints for block timestamp quorum.",
             "RPC endpoints disagreed on the block timestamp.",
             "eth_getBlockByNumber quorum",
-        ))
+        )
     }
 
     pub async fn eth_balance(&self, owner: Address, block: BlockId) -> Result<U256, Failure> {
@@ -204,16 +162,14 @@ impl QuorumRpc {
             return eth_balance(self.primary(), owner, block).await;
         }
         let mut answers = Vec::with_capacity(self.providers.len());
-        for provider in &self.providers {
-            if let Ok(val) = provider.get_balance(owner).block_id(block).await {
+        for p in &self.providers {
+            if let Ok(val) = p.get_balance(owner).block_id(block).await {
                 answers.push(val);
             }
         }
         require_quorum_agreement(&answers, "eth_getBalance quorum")
     }
 
-    /// Calls a required view function across configured RPC endpoints and requires >= 2
-    /// agreeing answers when multi-RPC quorum is active.
     pub async fn read_required<C: SolCall>(
         &self,
         contract: Address,
@@ -224,28 +180,40 @@ impl QuorumRpc {
             return read_required(self.primary(), contract, call, block).await;
         }
         let encoded = Bytes::from(call.abi_encode());
-        let mut raw_answers: Vec<Bytes> = Vec::with_capacity(self.providers.len());
-        for provider in &self.providers {
-            let request = TransactionRequest::default()
-                .to(contract)
-                .input(encoded.clone().into());
-            if let Ok(output) = provider.call(request).block(block).await {
+        let mut raw_answers = Vec::with_capacity(self.providers.len());
+        for p in &self.providers {
+            let req = TransactionRequest::default().to(contract).input(encoded.clone().into());
+            if let Ok(output) = p.call(req).block(block).await {
                 raw_answers.push(output);
             }
         }
         let agreed = require_quorum_agreement(&raw_answers, "eth_call quorum")?;
-        C::abi_decode_returns(&agreed).map_err(|_| {
-            Failure::new(
-                Code::Network,
-                "The network gave a wrong answer.",
-                "contract call quorum",
-            )
-        })
+        C::abi_decode_returns(&agreed)
+            .map_err(|_| Failure::new(Code::Network, "The network gave a wrong answer.", "contract call quorum"))
     }
 }
 
-/// Requires at least 2 identical answers across responding RPC endpoints; fails closed on
-/// disagreement or insufficient responses.
+fn quorum_within_window(
+    values: &mut [u64],
+    max_delta: u64,
+    pick_high: bool,
+    too_few_msg: &'static str,
+    disagree_msg: &'static str,
+    place: &'static str,
+) -> Result<u64, Failure> {
+    if values.len() < 2 {
+        return Err(Failure::new(Code::Network, too_few_msg, place));
+    }
+    values.sort_unstable();
+    for pair in values.windows(2) {
+        if pair[1].saturating_sub(pair[0]) <= max_delta {
+            return Ok(if pick_high { pair[1] } else { pair[0] });
+        }
+    }
+    Err(Failure::new(Code::Network, disagree_msg, place))
+}
+
+/// Requires at least 2 identical answers across responding RPC endpoints; fails closed otherwise.
 pub fn require_quorum_agreement<T: PartialEq + Clone>(
     answers: &[T],
     place: &'static str,
@@ -258,144 +226,87 @@ pub fn require_quorum_agreement<T: PartialEq + Clone>(
         ));
     }
     for candidate in answers {
-        let count = answers.iter().filter(|other| *other == candidate).count();
-        if count >= 2 {
+        if answers.iter().filter(|other| *other == candidate).count() >= 2 {
             return Ok(candidate.clone());
         }
     }
-    Err(Failure::new(
-        Code::Network,
-        "Configured RPC endpoints disagreed on chain state.",
-        place,
-    ))
+    Err(Failure::new(Code::Network, "Configured RPC endpoints disagreed on chain state.", place))
 }
 
 pub async fn block_number(provider: &DynProvider) -> Result<u64, Failure> {
-    provider
-        .get_block_number()
-        .await
-        .map_err(|_| Failure::network("eth_blockNumber"))
+    provider.get_block_number().await.map_err(|_| Failure::network("eth_blockNumber"))
 }
 
-pub async fn eth_balance(
-    provider: &DynProvider,
-    owner: Address,
-    block: BlockId,
-) -> Result<U256, Failure> {
-    provider
-        .get_balance(owner)
-        .block_id(block)
-        .await
-        .map_err(|_| Failure::network("eth_getBalance"))
+pub async fn eth_balance(provider: &DynProvider, owner: Address, block: BlockId) -> Result<U256, Failure> {
+    provider.get_balance(owner).block_id(block).await.map_err(|_| Failure::network("eth_getBalance"))
 }
 
-/// Calls a view function. `None` means the contract did not answer as the function promises.
 pub async fn read<C: SolCall>(
     provider: &DynProvider,
     contract: Address,
     call: C,
     block: BlockId,
 ) -> Result<Option<C::Return>, Failure> {
-    let request = TransactionRequest::default()
-        .to(contract)
-        .input(call.abi_encode().into());
-    match provider.call(request).block(block).await {
+    let req = TransactionRequest::default().to(contract).input(call.abi_encode().into());
+    match provider.call(req).block(block).await {
         Ok(output) => Ok(C::abi_decode_returns(&output).ok()),
         Err(RpcError::ErrorResp(_)) => Ok(None),
         Err(_) => Err(Failure::network("eth_call")),
     }
 }
 
-/// Like [`read`], for a contract that must answer: the network's USDC and RAILGUN pool.
 pub async fn read_required<C: SolCall>(
     provider: &DynProvider,
     contract: Address,
     call: C,
     block: BlockId,
 ) -> Result<C::Return, Failure> {
-    read(provider, contract, call, block).await?.ok_or_else(|| {
-        Failure::new(
-            Code::Network,
-            "The network gave a wrong answer.",
-            "contract call",
-        )
-    })
+    read(provider, contract, call, block)
+        .await?
+        .ok_or_else(|| Failure::new(Code::Network, "The network gave a wrong answer.", "contract call"))
 }
 
 pub fn approve(token: Address, spender: Address, value: u128) -> TransactionRequest {
     TransactionRequest::default().to(token).input(
-        Erc20::approveCall {
-            spender,
-            value: U256::from(value),
-        }
-        .abi_encode()
-        .into(),
+        Erc20::approveCall { spender, value: U256::from(value) }.abi_encode().into(),
     )
 }
 
-/// Executes the transactions in order on top of the latest block and returns the gas each
-/// used. Any failure means the network would refuse them.
-pub async fn simulate(
-    provider: &DynProvider,
-    calls: Vec<TransactionRequest>,
-) -> Result<Vec<u64>, Failure> {
+pub async fn simulate(provider: &DynProvider, calls: Vec<TransactionRequest>) -> Result<Vec<u64>, Failure> {
     let expected = calls.len();
     let payload = SimulatePayload {
-        block_state_calls: vec![SimBlock {
-            calls,
-            ..SimBlock::default()
-        }],
+        block_state_calls: vec![SimBlock { calls, ..SimBlock::default() }],
         ..SimulatePayload::default()
     };
     let blocks = provider
         .simulate(&payload)
         .latest()
         .await
-        .map_err(|error| refusal_or_network(&error, "eth_simulateV1"))?;
+        .map_err(|e| refusal_or_network(&e, "eth_simulateV1"))?;
     let results: Vec<u64> = blocks
         .into_iter()
-        .flat_map(|block| block.calls)
-        .map(|call| {
-            if call.status {
-                Ok(call.gas_used)
-            } else {
-                Err(refused("simulation"))
-            }
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+        .flat_map(|b| b.calls)
+        .map(|c| if c.status { Ok(c.gas_used) } else { Err(refused("simulation")) })
+        .collect::<Result<_, _>>()?;
     if results.len() != expected {
-        return Err(Failure::new(
-            Code::Network,
-            "The network gave a wrong answer.",
-            "eth_simulateV1",
-        ));
+        return Err(Failure::new(Code::Network, "The network gave a wrong answer.", "eth_simulateV1"));
     }
     Ok(results)
 }
 
-/// Gas for a RAILGUN transaction carrying a dummy proof, estimated from the address the
-/// contract lets skip the proof check.
-pub async fn estimate_gas(
-    provider: &DynProvider,
-    transaction: TransactionRequest,
-) -> Result<u64, Failure> {
+pub async fn estimate_gas(provider: &DynProvider, tx: TransactionRequest) -> Result<u64, Failure> {
     provider
-        .estimate_gas(transaction)
+        .estimate_gas(tx)
         .block(BlockId::latest())
         .await
-        .map_err(|error| refusal_or_network(&error, "eth_estimateGas"))
+        .map_err(|e| refusal_or_network(&e, "eth_estimateGas"))
 }
 
-/// EIP-1559 fees from the node: the maximum fee and the priority fee, in wei per gas.
 pub async fn fees(provider: &DynProvider) -> Result<(u128, u128), Failure> {
-    let estimate = provider
-        .estimate_eip1559_fees()
-        .await
-        .map_err(|_| Failure::network("eth_feeHistory"))?;
-    Ok((estimate.max_fee_per_gas, estimate.max_priority_fee_per_gas))
+    let e = provider.estimate_eip1559_fees().await.map_err(|_| Failure::network("eth_feeHistory"))?;
+    Ok((e.max_fee_per_gas, e.max_priority_fee_per_gas))
 }
 
-/// Signs and broadcasts the transactions in nonce order without waiting between them.
 pub async fn broadcast(
     provider: &DynProvider,
     signer: &PrivateKeySigner,
@@ -409,8 +320,8 @@ pub async fn broadcast(
         .map_err(|_| Failure::network("eth_getTransactionCount"))?;
     let wallet = EthereumWallet::from(signer.clone());
     let mut pending = Vec::with_capacity(transactions.len());
-    for (offset, transaction) in (0u64..).zip(transactions) {
-        let envelope = transaction
+    for (offset, tx) in (0u64..).zip(transactions) {
+        let envelope = tx
             .with_nonce(nonce + offset)
             .with_chain_id(chain_id)
             .build(&wallet)
@@ -426,8 +337,7 @@ pub async fn broadcast(
                 ));
             }
             Err(RpcError::ErrorResp(_)) => {
-                return Err(Failure::new(
-                    Code::Rejected,
+                return Err(Failure::rejected(
                     "The network refused the transaction, so nothing was sent.",
                     "eth_sendRawTransaction",
                 ));
@@ -444,37 +354,26 @@ pub async fn broadcast(
     Ok(pending)
 }
 
-/// Waits for each transaction to be mined. Returns their hashes.
 pub async fn confirm(
     pending: Vec<PendingTransactionBuilder<alloy::network::Ethereum>>,
 ) -> Result<Vec<B256>, Failure> {
     let mut hashes = Vec::with_capacity(pending.len());
     for sent in pending {
         hashes.push(*sent.tx_hash());
-        let receipt = sent
-            .with_timeout(Some(CONFIRMATION_WAIT))
-            .get_receipt()
-            .await
-            .map_err(|_| {
-                Failure::new(
-                    Code::Network,
-                    "The transaction was sent, but its confirmation could not be read. Sync to see the result.",
-                    "receipt",
-                )
-            })?;
-        if !receipt.status() {
-            return Err(Failure::new(
-                Code::Reverted,
-                "The transaction failed on the network.",
+        let receipt = sent.with_timeout(Some(CONFIRMATION_WAIT)).get_receipt().await.map_err(|_| {
+            Failure::new(
+                Code::Network,
+                "The transaction was sent, but its confirmation could not be read. Sync to see the result.",
                 "receipt",
-            ));
+            )
+        })?;
+        if !receipt.status() {
+            return Err(Failure::new(Code::Reverted, "The transaction failed on the network.", "receipt"));
         }
     }
     Ok(hashes)
 }
 
-/// Test chain only: sets the address's ETH balance and mints test USDC to it from the node's
-/// first unlocked account.
 pub async fn faucet(
     provider: &DynProvider,
     owner: Address,
@@ -494,42 +393,24 @@ pub async fn faucet(
         .into_iter()
         .next()
         .ok_or_else(|| Failure::internal("eth_accounts"))?;
-    let mint: Bytes = Erc20::mintCall {
-        to: owner,
-        value: usdc_amount,
-    }
-    .abi_encode()
-    .into();
+    let mint: Bytes = Erc20::mintCall { to: owner, value: usdc_amount }.abi_encode().into();
     let receipt = provider
-        .send_transaction(
-            TransactionRequest::default()
-                .from(minter)
-                .to(usdc)
-                .input(mint.into()),
-        )
+        .send_transaction(TransactionRequest::default().from(minter).to(usdc).input(mint.into()))
         .await
         .map_err(|_| Failure::network("eth_sendTransaction"))?
         .get_receipt()
         .await
         .map_err(|_| Failure::network("receipt"))?;
-    if receipt.status() {
-        Ok(())
-    } else {
-        Err(Failure::internal("mint"))
-    }
+    if receipt.status() { Ok(()) } else { Err(Failure::internal("mint")) }
 }
 
 fn refused(place: &'static str) -> Failure {
-    Failure::new(
-        Code::Rejected,
-        "The network would refuse this transaction, so nothing was sent.",
-        place,
-    )
+    Failure::rejected("The network would refuse this transaction, so nothing was sent.", place)
 }
 
 fn refusal_or_network(error: &RpcError<TransportErrorKind>, place: &'static str) -> Failure {
     match error {
-        RpcError::ErrorResp(payload) if payload.code == METHOD_NOT_FOUND => Failure::new(
+        RpcError::ErrorResp(p) if p.code == METHOD_NOT_FOUND => Failure::new(
             Code::Network,
             "The network cannot check transactions before they are sent.",
             place,
@@ -545,15 +426,9 @@ mod tests {
 
     #[test]
     fn multi_rpc_quorum_requires_agreement_and_rejects_mismatch() {
-        assert_eq!(
-            require_quorum_agreement(&[100u64, 100u64], "test").unwrap(),
-            100
-        );
-        assert_eq!(
-            require_quorum_agreement(&[100u64, 200u64, 100u64], "test").unwrap(),
-            100
-        );
+        assert_eq!(require_quorum_agreement(&[100u64, 100], "test").unwrap(), 100);
+        assert_eq!(require_quorum_agreement(&[100u64, 200, 100], "test").unwrap(), 100);
         assert!(require_quorum_agreement(&[100u64], "test").is_err());
-        assert!(require_quorum_agreement(&[100u64, 200u64], "test").is_err());
+        assert!(require_quorum_agreement(&[100u64, 200], "test").is_err());
     }
 }

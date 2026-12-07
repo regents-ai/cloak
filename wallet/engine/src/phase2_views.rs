@@ -45,83 +45,70 @@ struct BucketDef {
     exits: i64,
 }
 
+const CANONICAL_BUCKETS: &[(&str, &str, u128)] = &[
+    ("USDC", "100", 100_000_000),
+    ("USDC", "500", 500_000_000),
+    ("USDC", "1000", 1_000_000_000),
+    ("USDC", "5000", 5_000_000_000),
+    ("ETH", "0.1", 100_000_000_000_000_000),
+    ("ETH", "0.5", 500_000_000_000_000_000),
+    ("ETH", "1", 1_000_000_000_000_000_000),
+];
+
 fn canonical_buckets() -> Vec<BucketDef> {
-    vec![
-        BucketDef {
-            symbol: "USDC",
-            label: "100",
-            target_units: 100_000_000,
+    CANONICAL_BUCKETS
+        .iter()
+        .map(|&(symbol, label, target_units)| BucketDef {
+            symbol,
+            label,
+            target_units,
             deposits: 0,
             exits: 0,
-        },
-        BucketDef {
-            symbol: "USDC",
-            label: "500",
-            target_units: 500_000_000,
-            deposits: 0,
-            exits: 0,
-        },
-        BucketDef {
-            symbol: "USDC",
-            label: "1000",
-            target_units: 1_000_000_000,
-            deposits: 0,
-            exits: 0,
-        },
-        BucketDef {
-            symbol: "USDC",
-            label: "5000",
-            target_units: 5_000_000_000,
-            deposits: 0,
-            exits: 0,
-        },
-        BucketDef {
-            symbol: "ETH",
-            label: "0.1",
-            target_units: 100_000_000_000_000_000,
-            deposits: 0,
-            exits: 0,
-        },
-        BucketDef {
-            symbol: "ETH",
-            label: "0.5",
-            target_units: 500_000_000_000_000_000,
-            deposits: 0,
-            exits: 0,
-        },
-        BucketDef {
-            symbol: "ETH",
-            label: "1",
-            target_units: 1_000_000_000_000_000_000,
-            deposits: 0,
-            exits: 0,
-        },
-    ]
+        })
+        .collect()
 }
 
-fn tally_bucket_units(
+fn tally_erc20(
     buckets: &mut [BucketDef],
-    symbol: &str,
-    amount_units: u128,
+    addr: Address,
+    usdc: Address,
+    weth: Address,
+    gross: u128,
     is_deposit: bool,
 ) {
-    for bucket in buckets.iter_mut() {
-        if bucket.symbol != symbol {
-            continue;
-        }
-        let diff = amount_units.abs_diff(bucket.target_units);
-        let max_diff = bucket
-            .target_units
-            .saturating_mul(BUCKET_MATCH_TOLERANCE_BPS)
-            / 10_000;
-        if diff <= max_diff {
-            if is_deposit {
-                bucket.deposits += 1;
-            } else {
-                bucket.exits += 1;
-            }
+    let sym = if addr == usdc {
+        "USDC"
+    } else if addr == weth {
+        "ETH"
+    } else {
+        return;
+    };
+    for bucket in buckets.iter_mut().filter(|b| b.symbol == sym) {
+        let max_diff = bucket.target_units.saturating_mul(BUCKET_MATCH_TOLERANCE_BPS) / 10_000;
+        if gross.abs_diff(bucket.target_units) <= max_diff {
+            if is_deposit { bucket.deposits += 1; } else { bucket.exits += 1; }
             return;
         }
+    }
+}
+
+fn finish_pool_stats(chain_id: u64, as_of_unix: i64, buckets: Vec<BucketDef>) -> PoolStatsSnapshot {
+    PoolStatsSnapshot {
+        chain_id,
+        as_of_unix,
+        stale_after_seconds: 1_800,
+        buckets: buckets
+            .into_iter()
+            .map(|b| PoolBucketStat {
+                token_symbol: b.symbol.to_owned(),
+                bucket_amount_decimal: b.label.to_owned(),
+                deposit_count: b.deposits,
+                exit_count: b.exits,
+                window_days: 30,
+            })
+            .collect(),
+        is_distinct_depositor_estimate: false,
+        disclaimer: HONEST_POOL_DISCLAIMER.to_owned(),
     }
 }
 
@@ -143,14 +130,11 @@ pub async fn scan_onchain_pool_stats(
     local_activity: &[ActivityEntry],
 ) -> PoolStatsSnapshot {
     let mut buckets = canonical_buckets();
-    let start_block = if head_block.saturating_sub(deployment_block) <= MAX_ONCHAIN_SCAN_SPAN {
-        deployment_block
-    } else {
-        head_block.saturating_sub(MAX_ONCHAIN_SCAN_SPAN)
-    };
-
-    let shield_sig = RailgunSmartWallet::Shield::SIGNATURE_HASH;
-    let unshield_sig = RailgunSmartWallet::Unshield::SIGNATURE_HASH;
+    let start_block = head_block.saturating_sub(MAX_ONCHAIN_SCAN_SPAN).max(deployment_block);
+    let event_sigs = vec![
+        RailgunSmartWallet::Shield::SIGNATURE_HASH,
+        RailgunSmartWallet::Unshield::SIGNATURE_HASH,
+    ];
     let mut scan_succeeded = false;
     let mut cursor = start_block;
 
@@ -158,54 +142,29 @@ pub async fn scan_onchain_pool_stats(
         let to_block = head_block.min(cursor.saturating_add(LOG_CHUNK_BLOCKS.saturating_sub(1)));
         let filter = Filter::new()
             .address(pool)
-            .event_signature(vec![shield_sig, unshield_sig])
+            .event_signature(event_sigs.clone())
             .from_block(cursor)
             .to_block(to_block);
-        match provider.get_logs(&filter).await {
-            Ok(logs) => {
-                scan_succeeded = true;
-                for log in logs {
-                    if let Ok(decoded) = RailgunSmartWallet::Shield::decode_log(log.as_ref()) {
-                        for (idx, commitment) in decoded.data.commitments.iter().enumerate() {
-                            if commitment.token.tokenType != TokenType::ERC20 {
-                                continue;
-                            }
-                            let fee = decoded
-                                .data
-                                .fees
-                                .get(idx)
-                                .copied()
-                                .unwrap_or_default()
-                                .try_into()
-                                .unwrap_or(0u128);
-                            let val: u128 = commitment.value.try_into().unwrap_or(0u128);
-                            let gross = val.saturating_add(fee);
-                            if commitment.token.tokenAddress == usdc {
-                                tally_bucket_units(&mut buckets, "USDC", gross, true);
-                            } else if commitment.token.tokenAddress == weth {
-                                tally_bucket_units(&mut buckets, "ETH", gross, true);
-                            }
-                        }
-                    } else if let Ok(decoded) =
-                        RailgunSmartWallet::Unshield::decode_log(log.as_ref())
-                    {
-                        if decoded.data.token.tokenType != TokenType::ERC20 {
-                            continue;
-                        }
-                        let amount: u128 = decoded.data.amount.try_into().unwrap_or(0u128);
-                        let fee: u128 = decoded.data.fee.try_into().unwrap_or(0u128);
-                        let gross = amount.saturating_add(fee);
-                        if decoded.data.token.tokenAddress == usdc {
-                            tally_bucket_units(&mut buckets, "USDC", gross, false);
-                        } else if decoded.data.token.tokenAddress == weth {
-                            tally_bucket_units(&mut buckets, "ETH", gross, false);
-                        }
+        let Ok(logs) = provider.get_logs(&filter).await else {
+            break;
+        };
+        scan_succeeded = true;
+        for log in logs {
+            if let Ok(decoded) = RailgunSmartWallet::Shield::decode_log(log.as_ref()) {
+                for (idx, c) in decoded.data.commitments.iter().enumerate() {
+                    if c.token.tokenType != TokenType::ERC20 {
+                        continue;
                     }
+                    let fee = decoded.data.fees.get(idx).copied().unwrap_or_default().try_into().unwrap_or(0u128);
+                    let gross = c.value.try_into().unwrap_or(0u128).saturating_add(fee);
+                    tally_erc20(&mut buckets, c.token.tokenAddress, usdc, weth, gross, true);
                 }
-            }
-            Err(_) => {
-                // Public RPC rate-limit or log range restriction: stop scanning further chunks.
-                break;
+            } else if let Ok(decoded) = RailgunSmartWallet::Unshield::decode_log(log.as_ref())
+                && decoded.data.token.tokenType == TokenType::ERC20
+            {
+                let gross = decoded.data.amount.try_into().unwrap_or(0u128)
+                    .saturating_add(decoded.data.fee.try_into().unwrap_or(0u128));
+                tally_erc20(&mut buckets, decoded.data.token.tokenAddress, usdc, weth, gross, false);
             }
         }
         if to_block == head_block {
@@ -217,24 +176,7 @@ pub async fn scan_onchain_pool_stats(
     if !scan_succeeded {
         return build_pool_stats(chain_id, as_of_unix, local_activity);
     }
-
-    PoolStatsSnapshot {
-        chain_id,
-        as_of_unix,
-        stale_after_seconds: 1_800,
-        buckets: buckets
-            .into_iter()
-            .map(|b| PoolBucketStat {
-                token_symbol: b.symbol.to_owned(),
-                bucket_amount_decimal: b.label.to_owned(),
-                deposit_count: b.deposits,
-                exit_count: b.exits,
-                window_days: 30,
-            })
-            .collect(),
-        is_distinct_depositor_estimate: false,
-        disclaimer: HONEST_POOL_DISCLAIMER.to_owned(),
-    }
+    finish_pool_stats(chain_id, as_of_unix, buckets)
 }
 
 /// Offline / fallback `pool_stats` builder anchored to recorded local activity.
@@ -245,13 +187,8 @@ pub fn build_pool_stats(
     activity: &[ActivityEntry],
 ) -> PoolStatsSnapshot {
     let mut buckets = canonical_buckets();
-
     for entry in activity {
-        let sym = if entry.token_symbol.eq_ignore_ascii_case("WETH") {
-            "ETH"
-        } else {
-            entry.token_symbol.as_str()
-        };
+        let sym = if entry.token_symbol.eq_ignore_ascii_case("WETH") { "ETH" } else { entry.token_symbol.as_str() };
         if let Some(bucket) = buckets
             .iter_mut()
             .find(|b| b.symbol == sym && canonical_decimal_eq(&entry.amount_decimal, b.label))
@@ -263,24 +200,7 @@ pub fn build_pool_stats(
             }
         }
     }
-
-    PoolStatsSnapshot {
-        chain_id,
-        as_of_unix,
-        stale_after_seconds: 1_800,
-        buckets: buckets
-            .into_iter()
-            .map(|b| PoolBucketStat {
-                token_symbol: b.symbol.to_owned(),
-                bucket_amount_decimal: b.label.to_owned(),
-                deposit_count: b.deposits,
-                exit_count: b.exits,
-                window_days: 30,
-            })
-            .collect(),
-        is_distinct_depositor_estimate: false,
-        disclaimer: HONEST_POOL_DISCLAIMER.to_owned(),
-    }
+    finish_pool_stats(chain_id, as_of_unix, buckets)
 }
 
 /// Builds a `notes_and_utxos` snapshot directly from Kohaku's real per-UTXO
@@ -328,27 +248,27 @@ pub fn build_notes_snapshot(
         });
     }
 
+    let token_sym_dec = |addr: Address| {
+        tokens
+            .get(&addr)
+            .map(|t| (t.symbol.clone(), t.decimals))
+            .unwrap_or_else(|| ("ERC20".to_owned(), 6))
+    };
+    let poi_standby = || NoteLockReason::PoiStandby {
+        remaining_seconds: 3_600,
+        standby_ends_at_unix: as_of_unix.saturating_add(3_600),
+    };
+
     // 2. Real individual unspent UTXO notes from Kohaku's Merkle indexer.
     if !unspent.is_empty() {
         for entry in unspent {
-            let AssetId::Erc20(token_addr) = entry.asset else {
-                continue;
-            };
-            if entry.amount == 0 {
-                continue;
-            }
-            let (symbol, decimals) = tokens
-                .get(&token_addr)
-                .map(|t| (t.symbol.clone(), t.decimals))
-                .unwrap_or_else(|| ("ERC20".to_owned(), 6));
+            let AssetId::Erc20(token_addr) = entry.asset else { continue };
+            if entry.amount == 0 { continue; }
+            let (symbol, decimals) = token_sym_dec(token_addr);
             let lock_reason = match entry.poi_status {
                 None | Some(PoiStatus::Valid) => NoteLockReason::Spendable,
-                Some(_) => NoteLockReason::PoiStandby {
-                    remaining_seconds: 3_600,
-                    standby_ends_at_unix: as_of_unix.saturating_add(3_600),
-                },
+                Some(_) => poi_standby(),
             };
-            let prefix: String = entry.blinded_commitment.chars().take(14).collect();
             notes.push(NoteRecord {
                 id: format!("utxo-t{}-l{}", entry.tree_number, entry.leaf_index),
                 token_symbol: symbol,
@@ -356,69 +276,45 @@ pub fn build_notes_snapshot(
                 chain_id,
                 lock_reason,
                 received_at_unix: as_of_unix,
-                commitment_prefix: prefix,
+                commitment_prefix: entry.blinded_commitment.chars().take(14).collect(),
             });
         }
     } else if let Some(snap) = fallback_snapshot {
-        // Fallback when wallet hasn't hydrated individual UTXOs yet.
         for row in &snap.private {
-            let avail = row.available.parse::<u128>().unwrap_or(0);
-            if avail > 0 {
-                let tag = short_commitment_tag(chain_id, &row.token, "avail", as_of_block);
-                notes.push(NoteRecord {
-                    id: format!("spendable-{}-{as_of_block}", row.symbol.to_lowercase()),
-                    token_symbol: row.symbol.clone(),
-                    amount_decimal: format_units_decimal(avail, row.decimals),
-                    chain_id,
-                    lock_reason: NoteLockReason::Spendable,
-                    received_at_unix: as_of_unix,
-                    commitment_prefix: tag,
-                });
-            }
-            let pending = row.pending.parse::<u128>().unwrap_or(0);
-            if pending > 0 {
-                let tag = short_commitment_tag(chain_id, &row.token, "poi", as_of_block);
-                notes.push(NoteRecord {
-                    id: format!("poi-standby-{}-{as_of_block}", row.symbol.to_lowercase()),
-                    token_symbol: row.symbol.clone(),
-                    amount_decimal: format_units_decimal(pending, row.decimals),
-                    chain_id,
-                    lock_reason: NoteLockReason::PoiStandby {
-                        remaining_seconds: 3_600,
-                        standby_ends_at_unix: as_of_unix.saturating_add(3_600),
-                    },
-                    received_at_unix: as_of_unix,
-                    commitment_prefix: tag,
-                });
+            for (kind, id_prefix, raw, lock_reason) in [
+                ("avail", "spendable", &row.available, NoteLockReason::Spendable),
+                ("poi", "poi-standby", &row.pending, poi_standby()),
+            ] {
+                let units = raw.parse::<u128>().unwrap_or(0);
+                if units > 0 {
+                    notes.push(NoteRecord {
+                        id: format!("{id_prefix}-{}-{as_of_block}", row.symbol.to_lowercase()),
+                        token_symbol: row.symbol.clone(),
+                        amount_decimal: format_units_decimal(units, row.decimals),
+                        chain_id,
+                        lock_reason,
+                        received_at_unix: as_of_unix,
+                        commitment_prefix: short_commitment_tag(chain_id, &row.token, kind, as_of_block),
+                    });
+                }
             }
         }
     }
 
     // 3. Real spent UTXO notes from Kohaku's indexed account history.
     for spent_note in spent {
-        let AssetId::Erc20(token_addr) = spent_note.asset() else {
-            continue;
-        };
-        if spent_note.value() == 0 {
-            continue;
-        }
-        let (symbol, decimals) = tokens
-            .get(&token_addr)
-            .map(|t| (t.symbol.clone(), t.decimals))
-            .unwrap_or_else(|| ("ERC20".to_owned(), 6));
+        let AssetId::Erc20(token_addr) = spent_note.asset() else { continue };
+        if spent_note.value() == 0 { continue; }
+        let (symbol, decimals) = token_sym_dec(token_addr);
         let full_commitment = format!("0x{:064x}", spent_note.blinded_commitment);
-        let prefix: String = full_commitment.chars().take(14).collect();
         notes.push(NoteRecord {
-            id: format!(
-                "spent-t{}-l{}",
-                spent_note.tree_number, spent_note.leaf_index
-            ),
+            id: format!("spent-t{}-l{}", spent_note.tree_number, spent_note.leaf_index),
             token_symbol: symbol,
             amount_decimal: format_units_decimal(spent_note.value(), decimals),
             chain_id,
             lock_reason: NoteLockReason::Spent,
             received_at_unix: as_of_unix,
-            commitment_prefix: prefix,
+            commitment_prefix: full_commitment.chars().take(14).collect(),
         });
     }
 

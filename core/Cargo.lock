@@ -538,6 +538,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "cloak-ffi"
+version = "0.6.4"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "cloak-core",
+ "cloak-door",
+ "hex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "colorchoice"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

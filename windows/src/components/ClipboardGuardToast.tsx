@@ -9,14 +9,30 @@ import { cloakIpc } from "../lib/ipc";
  */
 export function ClipboardGuardToast({ onAnnounce }: { onAnnounce: (msg: string) => void }) {
   const [alert, setAlert] = useState<ClipboardSecretAlertDto | null>(null);
+  const [exiting, setExiting] = useState(false);
   const [busy, setBusy] = useState(false);
   const hovered = useRef(false);
   const timer = useRef<number | null>(null);
+  const exitTimer = useRef<number | null>(null);
+
+  const dismissSmoothly = () => {
+    if (timer.current !== null) {
+      window.clearTimeout(timer.current);
+      timer.current = null;
+    }
+    setExiting(true);
+    if (exitTimer.current !== null) window.clearTimeout(exitTimer.current);
+    exitTimer.current = window.setTimeout(() => {
+      exitTimer.current = null;
+      setAlert(null);
+      setExiting(false);
+    }, 220);
+  };
 
   const scheduleDismiss = () => {
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
-      if (!hovered.current) setAlert(null);
+      if (!hovered.current) dismissSmoothly();
     }, 6000);
   };
 
@@ -26,6 +42,11 @@ export function ClipboardGuardToast({ onAnnounce }: { onAnnounce: (msg: string) 
     void cloakIpc
       .onClipboardSecretDetected((payload) => {
         if (!active) return;
+        if (exitTimer.current !== null) {
+          window.clearTimeout(exitTimer.current);
+          exitTimer.current = null;
+        }
+        setExiting(false);
         setAlert(payload);
         scheduleDismiss();
       })
@@ -36,6 +57,7 @@ export function ClipboardGuardToast({ onAnnounce }: { onAnnounce: (msg: string) 
     return () => {
       active = false;
       if (timer.current !== null) window.clearTimeout(timer.current);
+      if (exitTimer.current !== null) window.clearTimeout(exitTimer.current);
       unlisten?.();
     };
   }, []);
@@ -46,7 +68,7 @@ export function ClipboardGuardToast({ onAnnounce }: { onAnnounce: (msg: string) 
     setBusy(true);
     try {
       const res = await cloakIpc.scrubClipboardSecrets();
-      setAlert(null);
+      dismissSmoothly();
       onAnnounce(
         res.scrubbedCount > 0
           ? `Scrubbed ${res.scrubbedCount} secret${res.scrubbedCount === 1 ? "" : "s"} on clipboard`
@@ -63,7 +85,7 @@ export function ClipboardGuardToast({ onAnnounce }: { onAnnounce: (msg: string) 
     setBusy(true);
     try {
       await cloakIpc.clearClipboard();
-      setAlert(null);
+      dismissSmoothly();
       onAnnounce("Cleared clipboard");
     } catch {
       onAnnounce("Cloak couldn’t clear the clipboard. Try again.");
@@ -75,14 +97,15 @@ export function ClipboardGuardToast({ onAnnounce }: { onAnnounce: (msg: string) 
   return (
     <div
       role="alert"
+      data-exiting={exiting ? "true" : undefined}
       onMouseEnter={() => {
         hovered.current = true;
       }}
       onMouseLeave={() => {
         hovered.current = false;
-        scheduleDismiss();
+        if (!exiting) scheduleDismiss();
       }}
-      className="fixed right-4 top-4 z-50 w-[340px] max-w-[calc(100vw-2rem)] rounded-[10px] p-3.5 shadow-lg space-y-2.5"
+      className="cloak-toast fixed right-4 top-4 z-50 w-[340px] max-w-[calc(100vw-2rem)] rounded-[10px] p-3.5 shadow-lg space-y-2.5"
       style={{
         background: "var(--bg-card)",
         border: "1px solid var(--status-amber-border)",
@@ -105,7 +128,7 @@ export function ClipboardGuardToast({ onAnnounce }: { onAnnounce: (msg: string) 
         <button
           type="button"
           aria-label="Dismiss"
-          onClick={() => setAlert(null)}
+          onClick={dismissSmoothly}
           className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] cursor-pointer hover:bg-[var(--bg-hover)]"
           style={{ color: "var(--text-muted)" }}
         >

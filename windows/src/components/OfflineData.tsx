@@ -255,8 +255,11 @@ function DatasetCard({
               style={{ background: "var(--bg-hover)" }}
             >
               <div
-                className="h-full rounded-full transition-[width] duration-150 ease-out"
-                style={{ width: `${percent}%`, background: "var(--status-green)" }}
+                className="h-full w-full origin-left rounded-full transition-transform duration-150 ease-[var(--ease-out)]"
+                style={{
+                  transform: `scaleX(${Math.max(0, Math.min(1, percent / 100))})`,
+                  background: "var(--status-green)",
+                }}
               />
             </div>
             <div className="flex items-center justify-between gap-3 text-[12px] tabular-nums" style={secondary}>

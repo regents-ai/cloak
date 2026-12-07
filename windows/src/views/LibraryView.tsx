@@ -1,27 +1,39 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { cloakIpc, isTauriRuntime, pickFolderDialog } from "../lib/ipc";
 import type { RagFolderDto, RagHitDto } from "../types/cloak";
 import OfflineData from "../components/OfflineData";
-import { SegmentedControl } from "../components/Controls";
+import { Disclosure, SegmentedControl } from "../components/Controls";
 import { PrivateInboxPanel } from "../components/PrivateInboxPanel";
 import { AiProfilePanel } from "../components/AiProfilePanel";
 
 import { RecipeDraftView, type Recipe } from "./RecipeDraftView";
 
-type LibraryTab = "library" | "inbox" | "profile";
+const WebsitesView = lazy(() => import("./WebsitesView"));
+const WindowsWorkspaceTools = lazy(() => import("./WindowsWorkspaceTools"));
+
+type LibraryTab = "library" | "websites" | "voice" | "inbox" | "profile" | "offline";
 
 type Passage = {citation: string; text: string};
 type Source = {relativePath: string; passages: Passage[]};
 type LibraryAnswer = {method: "textSearch" | "modelSelection"; passages: RagHitDto[]};
 type ReportRow = {document: Source; hadText: boolean};
 
-export default function LibraryView({folders, refresh, onAnnounce}: {
+export default function LibraryView({
+  folders,
+  refresh,
+  localModel = "",
+  onOpenInChat,
+  onAnnounce,
+}: {
   folders: RagFolderDto[];
   refresh: () => Promise<RagFolderDto[]>;
+  localModel?: string;
+  onOpenInChat?: (text: string) => void;
   onAnnounce?: (msg: string) => void;
 }) {
   const [tab, setTab] = useState<LibraryTab>("library");
+  const [showBackupsAndReadiness, setShowBackupsAndReadiness] = useState(false);
   const [selected, select] = useState("");
   const [question, setQuestion] = useState("");
   const [passphrase, setPassphrase] = useState("");
@@ -111,18 +123,34 @@ export default function LibraryView({folders, refresh, onAnnounce}: {
         })}>Add folder</button>
       )}
     </div>
-    <div className="max-w-[440px]">
+    <div className="max-w-[740px]">
       <SegmentedControl<LibraryTab>
         ariaLabel="Library section"
         value={tab}
         onChange={setTab}
         options={[
           { value: "library", label: "Library" },
+          { value: "websites", label: "Websites" },
+          { value: "voice", label: "Voice & Media" },
           { value: "inbox", label: "Private Inbox" },
           { value: "profile", label: "AI Profile" },
+          { value: "offline", label: "Offline Packs" },
         ]}
       />
     </div>
+    {tab === "websites" && (
+      <Suspense fallback={<p role="status">Opening Websites…</p>}>
+        <WebsitesView localModel={localModel} />
+      </Suspense>
+    )}
+    {tab === "voice" && (
+      <Suspense fallback={<p role="status">Opening Voice &amp; Media…</p>}>
+        <WindowsWorkspaceTools
+          folders={folders}
+          onOpenInChat={onOpenInChat ?? (() => {})}
+        />
+      </Suspense>
+    )}
     {tab === "inbox" && (
       <PrivateInboxPanel
         folders={folders}
@@ -131,6 +159,7 @@ export default function LibraryView({folders, refresh, onAnnounce}: {
       />
     )}
     {tab === "profile" && <AiProfilePanel onAnnounce={notify} />}
+    {tab === "offline" && <OfflineData folders={folders} refresh={refresh} />}
     {tab === "library" && <>
     {!native && <p>Open the Cloak desktop app to work with local folders.</p>}
     <section className="cloak-card space-y-3 p-5">
@@ -170,6 +199,12 @@ export default function LibraryView({folders, refresh, onAnnounce}: {
         <button className="cloak-btn-secondary" onClick={() => setOriginal(null)}>Close passage</button>
       </section>}
     </section>
+    <Disclosure
+      title="Backups, Recipes & Offline Readiness"
+      subtitle="Encrypted .cloaklibrary v2 archives and offline checks"
+      open={showBackupsAndReadiness}
+      onToggle={() => setShowBackupsAndReadiness((v) => !v)}
+    >
     <section className="cloak-card space-y-3 p-5">
       <h2 className="font-semibold">Encrypted collection</h2>
       <label className="block space-y-1.5"><span className="block text-[12.5px] font-medium">Archive passphrase</span>
@@ -255,7 +290,7 @@ export default function LibraryView({folders, refresh, onAnnounce}: {
     {native && <RecipeDraftView onSaved={async recipe=>{
       setRecipes(await invoke<Recipe[]>("recipe_list")); setRecipeName(recipe.title); setReport([]); setJobResults([]);
     }}/>}
-    <OfflineData folders={folders} refresh={refresh} />
+    </Disclosure>
     {failure && <p role="alert">{failure}</p>}
     <p role="status" aria-live="polite">{busy ? "Working…" : status}</p>
     </>}

@@ -1,22 +1,33 @@
-//! cloak-sender: listens on the guest's vsock port for the host only, prints
-//! "ready" on standard output once it listens, then serves one connection at
-//! a time. Each connection's request and outcome go to standard error by
-//! name, never its content.
+//! cloak-sender daemon: listens on vsock (Linux guest), Unix socket (macOS),
+//! or loopback TCP (Windows), prints "ready", and serves each connection concurrently.
 
-#[cfg(target_os = "linux")]
-fn main() -> std::process::ExitCode {
-    use std::io::Write;
-    use std::sync::Arc;
-    use std::time::Instant;
-    use vsock::{VsockAddr, VsockListener, VMADDR_CID_ANY, VMADDR_CID_HOST};
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Instant;
 
-    let listener = match VsockListener::bind(&VsockAddr::new(VMADDR_CID_ANY, cloak_sender::PORT)) {
-        Ok(listener) => listener,
-        Err(error) => {
-            eprintln!("cloak-sender: cannot listen: {error}");
-            return std::process::ExitCode::FAILURE;
+fn spawn_stdin_watchdog(cleanup: Option<PathBuf>) {
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 64];
+        let mut stdin = std::io::stdin();
+        while let Ok(n) = stdin.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
         }
-    };
+        if let Some(p) = cleanup {
+            let _ = std::fs::remove_file(p);
+        }
+        std::process::exit(0);
+    });
+}
+
+fn run_loop<S, A>(network: cloak_sender::Network, ready_line: &str, mut accept: A) -> !
+where
+    S: Read + Write + Send + 'static,
+    A: FnMut() -> std::io::Result<Option<S>>,
+{
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
@@ -24,215 +35,101 @@ fn main() -> std::process::ExitCode {
             .build()
             .expect("runtime"),
     );
-    let network = Arc::new(cloak_sender::Network::live());
-    println!("ready");
+    let network = Arc::new(network);
+    println!("{ready_line}");
     let _ = std::io::stdout().flush();
     loop {
-        let (stream, peer) = match listener.accept() {
-            Ok(accepted) => accepted,
-            Err(error) => {
-                eprintln!("cloak-sender: accept failed: {error}");
+        let stream = match accept() {
+            Ok(Some(s)) => s,
+            Ok(None) => continue,
+            Err(e) => {
+                eprintln!("cloak-sender: accept failed: {e}");
                 continue;
             }
         };
-        // Only the host reaches this port; a connection from inside the
-        // guest is closed unanswered.
-        if peer.cid() != VMADDR_CID_HOST {
-            continue;
-        }
-        // Serve each connection concurrently so long-running streaming Venice
-        // requests never block Tempo wallet refreshes or other chats.
-        let runtime = Arc::clone(&runtime);
-        let network = Arc::clone(&network);
+        let (rt, net) = (Arc::clone(&runtime), Arc::clone(&network));
         std::thread::spawn(move || {
-            let started = Instant::now();
-            match cloak_sender::serve(&runtime, &network, stream) {
-                Ok((name, outcome)) => eprintln!(
-                    "cloak-sender: {name} {outcome} in {:.2} s",
-                    started.elapsed().as_secs_f64()
-                ),
-                Err(error) => eprintln!("cloak-sender: connection failed: {error}"),
+            let t0 = Instant::now();
+            match cloak_sender::serve(&rt, &net, stream) {
+                Ok((name, out)) => eprintln!("cloak-sender: {name} {out} in {:.2} s", t0.elapsed().as_secs_f64()),
+                Err(e) => eprintln!("cloak-sender: connection failed: {e}"),
             }
         });
     }
+}
+
+#[cfg(target_os = "linux")]
+fn main() -> ExitCode {
+    use vsock::{VsockAddr, VsockListener, VMADDR_CID_ANY, VMADDR_CID_HOST};
+    let listener = match VsockListener::bind(&VsockAddr::new(VMADDR_CID_ANY, cloak_sender::PORT)) {
+        Ok(l) => l,
+        Err(e) => { eprintln!("cloak-sender: cannot listen: {e}"); return ExitCode::FAILURE; }
+    };
+    let _ = spawn_stdin_watchdog; // Linux guest runs under init without stdin watchdog
+    run_loop(cloak_sender::Network::live(), "ready", || {
+        let (s, peer) = listener.accept()?;
+        Ok((peer.cid() == VMADDR_CID_HOST).then_some(s))
+    })
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
-fn main() -> std::process::ExitCode {
-    use std::io::{Read, Write};
+fn main() -> ExitCode {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
-    use std::path::PathBuf;
-    use std::sync::Arc;
-    use std::time::Instant;
-
     let mut args = std::env::args().skip(1);
-    let socket_path = match (args.next().as_deref(), args.next()) {
-        (Some("--unix"), Some(path)) if args.next().is_none() => PathBuf::from(path),
-        _ => {
-            eprintln!("usage: cloak-sender --unix <socket-path>");
-            return std::process::ExitCode::from(2);
-        }
+    let path = match (args.next().as_deref(), args.next()) {
+        (Some("--unix"), Some(p)) if args.next().is_none() => PathBuf::from(p),
+        _ => { eprintln!("usage: cloak-sender --unix <socket-path>"); return ExitCode::from(2); }
     };
-
-    let _ = std::fs::remove_file(&socket_path);
-    let listener = match UnixListener::bind(&socket_path) {
-        Ok(listener) => listener,
-        Err(error) => {
-            eprintln!("cloak-sender: cannot listen on {}: {error}", socket_path.display());
-            return std::process::ExitCode::FAILURE;
-        }
+    let _ = std::fs::remove_file(&path);
+    let listener = match UnixListener::bind(&path) {
+        Ok(l) => l,
+        Err(e) => { eprintln!("cloak-sender: cannot listen on {}: {e}", path.display()); return ExitCode::FAILURE; }
     };
-    if let Err(error) = std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600)) {
-        eprintln!("cloak-sender: cannot secure socket: {error}");
-        let _ = std::fs::remove_file(&socket_path);
-        return std::process::ExitCode::FAILURE;
+    if let Err(e) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
+        eprintln!("cloak-sender: cannot secure socket: {e}");
+        let _ = std::fs::remove_file(&path);
+        return ExitCode::FAILURE;
     }
-
-    // Exit cleanly if the parent app closes our stdin pipe so the helper can
-    // never orphan after an unexpected app exit.
-    let cleanup_path = socket_path.clone();
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 64];
-        let mut stdin = std::io::stdin();
-        while let Ok(n) = stdin.read(&mut buf) {
-            if n == 0 {
-                break;
-            }
-        }
-        let _ = std::fs::remove_file(&cleanup_path);
-        std::process::exit(0);
-    });
-
-    let runtime = Arc::new(
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(4)
-            .enable_all()
-            .build()
-            .expect("runtime"),
-    );
-    let network = Arc::new(cloak_sender::Network::direct());
-    println!("ready");
-    let _ = std::io::stdout().flush();
-
-    loop {
-        let (stream, _) = match listener.accept() {
-            Ok(accepted) => accepted,
-            Err(error) => {
-                eprintln!("cloak-sender: accept failed: {error}");
-                continue;
-            }
-        };
-        let runtime = Arc::clone(&runtime);
-        let network = Arc::clone(&network);
-        std::thread::spawn(move || {
-            let started = Instant::now();
-            match cloak_sender::serve(&runtime, &network, stream) {
-                Ok((name, outcome)) => eprintln!(
-                    "cloak-sender: {name} {outcome} in {:.2} s",
-                    started.elapsed().as_secs_f64()
-                ),
-                Err(error) => eprintln!("cloak-sender: connection failed: {error}"),
-            }
-        });
-    }
+    spawn_stdin_watchdog(Some(path));
+    run_loop(cloak_sender::Network::direct(), "ready", || Ok(Some(listener.accept()?.0)))
 }
 
 #[cfg(windows)]
-fn main() -> std::process::ExitCode {
-    use std::io::{Read, Write};
+fn main() -> ExitCode {
     use std::net::{Ipv4Addr, SocketAddr, TcpListener};
-    use std::sync::Arc;
-    use std::time::Instant;
-
     let mut args = std::env::args().skip(1);
-    let mut bind_port: u16 = 0;
-
+    let mut port = 0u16;
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--tcp" => {
-                let Some(raw) = args.next() else {
-                    eprintln!("usage: cloak-sender --tcp 127.0.0.1:<port>");
-                    return std::process::ExitCode::from(2);
-                };
-                let Ok(addr) = raw.parse::<SocketAddr>() else {
-                    eprintln!("cloak-sender: invalid --tcp address '{raw}'");
-                    return std::process::ExitCode::from(2);
-                };
-                if !addr.ip().is_loopback() {
-                    eprintln!("cloak-sender: refusing non-loopback bind address '{raw}'");
-                    return std::process::ExitCode::from(2);
-                }
-                bind_port = addr.port();
-            }
-            _ => {
-                eprintln!("usage: cloak-sender --tcp 127.0.0.1:<port>");
-                return std::process::ExitCode::from(2);
-            }
+        if arg != "--tcp" {
+            eprintln!("usage: cloak-sender --tcp 127.0.0.1:<port>");
+            return ExitCode::from(2);
         }
-    }
-
-    let listener = match TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, bind_port))) {
-        Ok(listener) => listener,
-        Err(error) => {
-            eprintln!("cloak-sender: cannot bind 127.0.0.1:{bind_port}: {error}");
-            return std::process::ExitCode::FAILURE;
-        }
-    };
-    let bound_port = match listener.local_addr() {
-        Ok(addr) => addr.port(),
-        Err(error) => {
-            eprintln!("cloak-sender: could not read local address: {error}");
-            return std::process::ExitCode::FAILURE;
-        }
-    };
-
-    // Exit cleanly if the parent desktop app closes stdin so the helper can never orphan.
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 64];
-        let mut stdin = std::io::stdin();
-        while let Ok(n) = stdin.read(&mut buf) {
-            if n == 0 {
-                break;
-            }
-        }
-        std::process::exit(0);
-    });
-
-    let runtime = Arc::new(
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(4)
-            .enable_all()
-            .build()
-            .expect("runtime"),
-    );
-    let network = Arc::new(cloak_sender::Network::direct());
-
-    println!("ready 127.0.0.1:{bound_port}");
-    let _ = std::io::stdout().flush();
-
-    loop {
-        let (stream, peer) = match listener.accept() {
-            Ok(accepted) => accepted,
-            Err(error) => {
-                eprintln!("cloak-sender: accept failed: {error}");
-                continue;
-            }
+        let Some(raw) = args.next() else {
+            eprintln!("usage: cloak-sender --tcp 127.0.0.1:<port>");
+            return ExitCode::from(2);
         };
-        if !peer.ip().is_loopback() {
-            continue;
+        let Ok(addr) = raw.parse::<SocketAddr>() else {
+            eprintln!("cloak-sender: invalid --tcp address '{raw}'");
+            return ExitCode::from(2);
+        };
+        if !addr.ip().is_loopback() {
+            eprintln!("cloak-sender: refusing non-loopback bind address '{raw}'");
+            return ExitCode::from(2);
         }
-        let runtime = Arc::clone(&runtime);
-        let network = Arc::clone(&network);
-        std::thread::spawn(move || {
-            let started = Instant::now();
-            match cloak_sender::serve(&runtime, &network, stream) {
-                Ok((name, outcome)) => eprintln!(
-                    "cloak-sender: {name} {outcome} in {:.2} s",
-                    started.elapsed().as_secs_f64()
-                ),
-                Err(error) => eprintln!("cloak-sender: connection failed: {error}"),
-            }
-        });
+        port = addr.port();
     }
+    let listener = match TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port))) {
+        Ok(l) => l,
+        Err(e) => { eprintln!("cloak-sender: cannot bind 127.0.0.1:{port}: {e}"); return ExitCode::FAILURE; }
+    };
+    let bound = match listener.local_addr() {
+        Ok(a) => a.port(),
+        Err(e) => { eprintln!("cloak-sender: could not read local address: {e}"); return ExitCode::FAILURE; }
+    };
+    spawn_stdin_watchdog(None);
+    run_loop(cloak_sender::Network::direct(), &format!("ready 127.0.0.1:{bound}"), || {
+        let (s, peer) = listener.accept()?;
+        Ok(peer.ip().is_loopback().then_some(s))
+    })
 }

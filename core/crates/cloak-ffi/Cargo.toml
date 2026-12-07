@@ -1,0 +1,26 @@
+[package]
+name = "cloak-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Zero-new-dep C-ABI static library bridging Regents Cloak's shared Rust core/door engine to native macOS Swift"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+base64.workspace = true
+chrono.workspace = true
+cloak-core = { path = "../cloak-core" }
+cloak-door = { path = "../cloak-door" }
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

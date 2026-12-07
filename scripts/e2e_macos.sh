@@ -316,6 +316,9 @@ assert all("error" in msg for msg in lines), lines
 }
 
 run_layer_unit() {
+  run_step "unit" "build-cloak-ffi-debug" \
+    "$ROOT/scripts/build_cloak_ffi.sh" debug || return
+
   run_step "unit" "swift-test" \
     run_locked swift test --package-path "$ROOT/app" -j "$JOBS" || true
 
@@ -741,11 +744,14 @@ PY
 }
 
 run_layer_app() {
+  run_step "app" "build-cloak-ffi-release" \
+    "$ROOT/scripts/build_cloak_ffi.sh" release || return
+
   run_step "app" "release-build-darkbloom" \
-    run_locked swift build --package-path "$ROOT/app" -c release -j "$JOBS" -Xswiftc -DDARKBLOOM || return
+    run_locked env CLOAK_FFI_PROFILE=release swift build --package-path "$ROOT/app" -c release -j "$JOBS" -Xswiftc -DDARKBLOOM || return
 
   local bin_dir app_bundle
-  bin_dir="$(swift build --package-path "$ROOT/app" -c release --show-bin-path)"
+  bin_dir="$(CLOAK_FFI_PROFILE=release swift build --package-path "$ROOT/app" -c release --show-bin-path)"
   app_bundle="$E2E_TMP/Cloak Dev.app"
 
   run_step "app" "package-isolated-dev-app" \

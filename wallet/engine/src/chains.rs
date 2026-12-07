@@ -46,6 +46,10 @@ pub const SEPOLIA_ETH_USD_FEED: Address = address!("0x694AA1769357215DE4FAC081bf
 /// Official CoW Protocol VaultRelayer on Ethereum / Arbitrum.
 pub const COW_VAULT_RELAYER: Address = address!("0xC92E8bdf79f0507f65a392b0ab4667716BFE0110");
 
+const RAILGUN_POI_URL: &str = "https://ppoi.fdi.network/";
+const RAILGUN_LIST_KEYS: &[&str] =
+    &["efc6ddb59c098a13fb2b618fdae94c1c3a807abc8fb1837c93620c9143ee9e88"];
+
 /// RAILGUN v2 ChainConfig for Arbitrum One (chain ID 42161).
 pub fn arbitrum_railgun_config() -> ChainConfig {
     ChainConfig::new(
@@ -57,8 +61,8 @@ pub fn arbitrum_railgun_config() -> ChainConfig {
         56_109_834,
         152_832_527,
         "https://rail-squid.squids.live/squid-railgun-arbitrum-v2/v/v1/graphql",
-        "https://ppoi.fdi.network/",
-        &["efc6ddb59c098a13fb2b618fdae94c1c3a807abc8fb1837c93620c9143ee9e88"],
+        RAILGUN_POI_URL,
+        RAILGUN_LIST_KEYS,
         None,
         None,
     )
@@ -75,107 +79,46 @@ pub fn polygon_railgun_config() -> ChainConfig {
         28_083_766,
         50_000_000,
         "https://rail-squid.squids.live/squid-railgun-polygon-v2/v/v1/graphql",
-        "https://ppoi.fdi.network/",
-        &["efc6ddb59c098a13fb2b618fdae94c1c3a807abc8fb1837c93620c9143ee9e88"],
+        RAILGUN_POI_URL,
+        RAILGUN_LIST_KEYS,
         None,
         None,
     )
+}
+
+fn chain_info(
+    chain_id: u64,
+    name: &str,
+    native_symbol: &str,
+    is_testnet: bool,
+    has_native_railgun_pool: bool,
+    rails: &[&str],
+    tokens: &[&str],
+) -> SupportedChainInfo {
+    SupportedChainInfo {
+        chain_id,
+        name: name.to_owned(),
+        native_symbol: native_symbol.to_owned(),
+        is_testnet,
+        has_native_railgun_pool,
+        available_rails: rails.iter().map(|&s| s.to_owned()).collect(),
+        supported_tokens: tokens.iter().map(|&s| s.to_owned()).collect(),
+        enabled: true,
+    }
 }
 
 /// Canonical multi-chain capability table returned by `supported_chains` / `supportedChains`.
 pub fn supported_chains_response() -> SupportedChainsResponse {
     SupportedChainsResponse {
         chains: vec![
-            SupportedChainInfo {
-                chain_id: 1,
-                name: "Ethereum".to_owned(),
-                native_symbol: "ETH".to_owned(),
-                is_testnet: false,
-                has_native_railgun_pool: true,
-                available_rails: vec![
-                    "direct".to_owned(),
-                    "cow".to_owned(),
-                    "across".to_owned(),
-                    "cctp".to_owned(),
-                ],
-                supported_tokens: vec!["USDC".to_owned(), "ETH".to_owned(), "WETH".to_owned()],
-                enabled: true,
-            },
-            SupportedChainInfo {
-                chain_id: 42_161,
-                name: "Arbitrum".to_owned(),
-                native_symbol: "ETH".to_owned(),
-                is_testnet: false,
-                has_native_railgun_pool: true,
-                available_rails: vec![
-                    "direct".to_owned(),
-                    "cow".to_owned(),
-                    "across".to_owned(),
-                    "cctp".to_owned(),
-                ],
-                supported_tokens: vec!["USDC".to_owned(), "ETH".to_owned(), "WETH".to_owned()],
-                enabled: true,
-            },
-            SupportedChainInfo {
-                chain_id: 137,
-                name: "Polygon".to_owned(),
-                native_symbol: "POL".to_owned(),
-                is_testnet: false,
-                has_native_railgun_pool: true,
-                available_rails: vec!["direct".to_owned(), "across".to_owned(), "cctp".to_owned()],
-                supported_tokens: vec!["USDC".to_owned(), "POL".to_owned(), "WETH".to_owned()],
-                enabled: true,
-            },
-            SupportedChainInfo {
-                chain_id: 8_453,
-                name: "Base".to_owned(),
-                native_symbol: "ETH".to_owned(),
-                is_testnet: false,
-                has_native_railgun_pool: false,
-                available_rails: vec!["across".to_owned(), "cctp".to_owned(), "cow".to_owned()],
-                supported_tokens: vec!["USDC".to_owned(), "ETH".to_owned()],
-                enabled: true,
-            },
-            SupportedChainInfo {
-                chain_id: 4_217,
-                name: "Tempo".to_owned(),
-                native_symbol: "USDC.e".to_owned(),
-                is_testnet: false,
-                has_native_railgun_pool: false,
-                available_rails: vec!["across".to_owned()],
-                supported_tokens: vec!["USDC.e".to_owned()],
-                enabled: true,
-            },
-            SupportedChainInfo {
-                chain_id: 5_042,
-                name: "Arc".to_owned(),
-                native_symbol: "USDC".to_owned(),
-                is_testnet: false,
-                has_native_railgun_pool: false,
-                available_rails: vec!["cctp".to_owned(), "across".to_owned()],
-                supported_tokens: vec!["USDC".to_owned()],
-                enabled: true,
-            },
-            SupportedChainInfo {
-                chain_id: 11_155_111,
-                name: "Sepolia".to_owned(),
-                native_symbol: "ETH".to_owned(),
-                is_testnet: true,
-                has_native_railgun_pool: true,
-                available_rails: vec!["direct".to_owned(), "cow".to_owned()],
-                supported_tokens: vec!["USDC".to_owned(), "ETH".to_owned(), "WETH".to_owned()],
-                enabled: true,
-            },
-            SupportedChainInfo {
-                chain_id: 31_337,
-                name: "Local test chain".to_owned(),
-                native_symbol: "ETH".to_owned(),
-                is_testnet: true,
-                has_native_railgun_pool: true,
-                available_rails: vec!["direct".to_owned(), "cow".to_owned(), "across".to_owned()],
-                supported_tokens: vec!["USDC".to_owned(), "ETH".to_owned(), "WETH".to_owned()],
-                enabled: true,
-            },
+            chain_info(1, "Ethereum", "ETH", false, true, &["direct", "cow", "across", "cctp"], &["USDC", "ETH", "WETH"]),
+            chain_info(42_161, "Arbitrum", "ETH", false, true, &["direct", "cow", "across", "cctp"], &["USDC", "ETH", "WETH"]),
+            chain_info(137, "Polygon", "POL", false, true, &["direct", "across", "cctp"], &["USDC", "POL", "WETH"]),
+            chain_info(8_453, "Base", "ETH", false, false, &["across", "cctp", "cow"], &["USDC", "ETH"]),
+            chain_info(4_217, "Tempo", "USDC.e", false, false, &["across"], &["USDC.e"]),
+            chain_info(5_042, "Arc", "USDC", false, false, &["cctp", "across"], &["USDC"]),
+            chain_info(11_155_111, "Sepolia", "ETH", true, true, &["direct", "cow"], &["USDC", "ETH", "WETH"]),
+            chain_info(31_337, "Local test chain", "ETH", true, true, &["direct", "cow", "across"], &["USDC", "ETH", "WETH"]),
         ],
     }
 }

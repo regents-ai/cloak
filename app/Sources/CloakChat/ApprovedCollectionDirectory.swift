@@ -1,11 +1,9 @@
 import Darwin
 import Foundation
 
-/// Keeps the directory selected for this operation open while its files are read.
 final class ApprovedCollectionDirectory {
     struct Identity: Equatable, Sendable {
-        let device: dev_t
-        let inode: ino_t
+        let device: dev_t; let inode: ino_t
         init(_ info: stat) { device = info.st_dev; inode = info.st_ino }
     }
 
@@ -24,10 +22,8 @@ final class ApprovedCollectionDirectory {
         identity = Identity(info)
     }
 
-    // These two macOS system aliases are also accepted when they are the selected root.
     static func physicalPath(_ path: String) -> String {
-        if path == "/tmp" || path == "/var" || path.hasPrefix("/tmp/") || path.hasPrefix("/var/") { return "/private" + path }
-        return path
+        (path == "/tmp" || path == "/var" || path.hasPrefix("/tmp/") || path.hasPrefix("/var/")) ? "/private" + path : path
     }
 
     private static func path(of fd: Int32) -> String? {
@@ -37,15 +33,13 @@ final class ApprovedCollectionDirectory {
     }
 
     func check() throws {
-        let expected = Self.physicalPath(url.path)
-        var info = stat()
+        let expected = Self.physicalPath(url.path); var info = stat()
         guard Self.path(of: descriptor.fileDescriptor) == expected, lstat(expected, &info) == 0,
               (info.st_mode & S_IFMT) == S_IFDIR, Identity(info) == identity else { throw CocoaError(.fileReadNoPermission) }
     }
 
     func relativePath(of source: URL) throws -> String {
-        let path = source.standardizedFileURL.path
-        let prefix = url.path == "/" ? "/" : url.path + "/"
+        let path = source.standardizedFileURL.path, prefix = url.path == "/" ? "/" : url.path + "/"
         guard path.hasPrefix(prefix), path.count > prefix.count else { throw CocoaError(.fileReadNoPermission) }
         return String(path.dropFirst(prefix.count))
     }
@@ -56,18 +50,16 @@ final class ApprovedCollectionDirectory {
         var fd = dup(descriptor.fileDescriptor)
         guard fd >= 0 else { throw CocoaError(.fileReadNoPermission) }
         for (i, part) in parts.enumerated() {
-            let flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | (i + 1 < parts.count ? O_DIRECTORY : 0)
-            let next = openat(fd, String(part), flags)
+            let next = openat(fd, String(part), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | (i + 1 < parts.count ? O_DIRECTORY : 0))
             close(fd)
             guard next >= 0 else { throw CocoaError(.fileReadNoPermission) }
             fd = next
         }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? file.close() }
-        let expected = Self.physicalPath(source.standardizedFileURL.path)
-        var info = stat()
-        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
-              info.st_size >= 0, info.st_size <= limit, Self.path(of: fd) == expected else { throw CocoaError(.fileReadNoPermission) }
+        let expected = Self.physicalPath(source.standardizedFileURL.path); var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_size >= 0, info.st_size <= limit,
+              Self.path(of: fd) == expected else { throw CocoaError(.fileReadNoPermission) }
         let data = try file.read(upToCount: Int(info.st_size) + 1) ?? Data()
         guard data.count == info.st_size, Self.path(of: fd) == expected else { throw CocoaError(.fileReadCorruptFile) }
         try check()

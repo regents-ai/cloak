@@ -25,8 +25,8 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_HEAVY_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 /// Default idle eviction window for auxiliary on-device runtimes (`Supertonic`, `NeuralPii`, `RagEmbedder`).
 pub const DEFAULT_AUXILIARY_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
-/// Default idle eviction window for ephemeral `PrivacyPoolsWorker` Node.js child processes.
-pub const DEFAULT_PRIVACY_POOLS_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Default idle eviction window for ephemeral sidecar prover child processes.
+pub const DEFAULT_SIDECAR_PROVER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Default delay before destroying a closed/hidden WebView window on Windows/Linux.
 pub const DEFAULT_WEBVIEW_HIBERNATE_DELAY: Duration = Duration::from_secs(30);
 
@@ -46,14 +46,14 @@ pub enum AuxiliaryRuntimeKind {
     SupertonicVoice,
     NeuralPii,
     RagEmbedder,
-    PrivacyPoolsWorker,
+    SidecarProverWorker,
 }
 
 impl AuxiliaryRuntimeKind {
     pub const fn default_idle_timeout(self) -> Duration {
         match self {
             Self::VisionProjector => Duration::from_secs(0),
-            Self::PrivacyPoolsWorker => DEFAULT_PRIVACY_POOLS_IDLE_TIMEOUT,
+            Self::SidecarProverWorker => DEFAULT_SIDECAR_PROVER_IDLE_TIMEOUT,
             Self::SupertonicVoice | Self::NeuralPii | Self::RagEmbedder => {
                 DEFAULT_AUXILIARY_IDLE_TIMEOUT
             }
@@ -393,13 +393,13 @@ mod tests {
         assert!(gov.snapshot().active_auxiliaries.is_empty());
 
         gov.acquire_auxiliary(AuxiliaryRuntimeKind::SupertonicVoice, 240_000_000, t0);
-        gov.acquire_auxiliary(AuxiliaryRuntimeKind::PrivacyPoolsWorker, 280_000_000, t0);
+        gov.acquire_auxiliary(AuxiliaryRuntimeKind::SidecarProverWorker, 280_000_000, t0);
         assert!(!gov.release_auxiliary(AuxiliaryRuntimeKind::SupertonicVoice, t0));
-        assert!(!gov.release_auxiliary(AuxiliaryRuntimeKind::PrivacyPoolsWorker, t0));
+        assert!(!gov.release_auxiliary(AuxiliaryRuntimeKind::SidecarProverWorker, t0));
 
-        // After 31s, PrivacyPoolsWorker reaps while Supertonic remains warm until 60s.
+        // After 31s, SidecarProverWorker reaps while Supertonic remains warm until 60s.
         let (_, aux_31) = gov.sweep_idle(t0 + Duration::from_secs(31));
-        assert_eq!(aux_31, vec![AuxiliaryRuntimeKind::PrivacyPoolsWorker]);
+        assert_eq!(aux_31, vec![AuxiliaryRuntimeKind::SidecarProverWorker]);
 
         let (_, aux_61) = gov.sweep_idle(t0 + Duration::from_secs(61));
         assert_eq!(aux_61, vec![AuxiliaryRuntimeKind::SupertonicVoice]);

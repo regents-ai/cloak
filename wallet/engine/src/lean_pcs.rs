@@ -1,12 +1,9 @@
 //! Phase 5 experimental `leanPCS`, Daisugi `devnet-0`, and ERC-8499 post-quantum account
 //! integration inside `cloak-wallet`.
 //!
-//! - When compiled **without** `--features lean-pcs-experimental` (production release builds),
-//!   all handlers fail closed with `Code::InvalidRequest` and zero `cloak-lean-interop` symbols
-//!   are linked into the binary.
-//! - When compiled **with** `--features lean-pcs-experimental` (Dev/CI builds), routes every
-//!   outbound aggregator request strictly through `crate::http::build_client("aggregate", ...)`
-//!   (dedicated Tor `IsolateSOCKSAuth`, zero TLS session resumption, zero clearnet fallback).
+//! - Without `--features lean-pcs-experimental`, all handlers fail closed with `Code::InvalidRequest`.
+//! - With `--features lean-pcs-experimental`, routes every outbound aggregator request strictly
+//!   through `crate::http::build_client("aggregate", ...)` (Tor `IsolateSOCKSAuth`, zero TLS resumption).
 
 use serde::{Deserialize, Serialize};
 
@@ -24,55 +21,44 @@ pub struct CryptoPostureDto {
 }
 
 impl CryptoPostureDto {
-    pub fn railgun_classical_baseline() -> Self {
+    fn new(a: &str, b: &str, c: &str, d: &str, e: &str) -> Self {
         Self {
-            account_authorization: "ecdsa-secp256k1 (or zero-ETH gasless broadcaster; experimental Daisugi LeanSPHINCS software devnet-only)"
-                .to_string(),
-            application_proof_and_wrapper:
-                "railgun-groth16-bn254 + privacy-pools-v2-sdk@1.1.0-groth16-bn254 (classical; leanPCS WHIR synthetic non-ZK lab only)"
-                    .to_string(),
-            privacy_rail_spend_auth:
-                "railgun-babyjubjub-eddsa / privacy-pools-v2-poseidon-asp (classical)".to_string(),
-            note_encryption: "railgun-x25519-chacha20 / privacy-pools-v2-x25519 (classical)"
-                .to_string(),
-            recovery_and_upgrade_authority:
-                "bip39-babyjubjub + eip712-secret-derivation + usb-hardware-derived-eip191 (no hardware PQ)"
-                    .to_string(),
+            account_authorization: a.into(),
+            application_proof_and_wrapper: b.into(),
+            privacy_rail_spend_auth: c.into(),
+            note_encryption: d.into(),
+            recovery_and_upgrade_authority: e.into(),
         }
+    }
+
+    pub fn railgun_classical_baseline() -> Self {
+        Self::new(
+            "ecdsa-secp256k1 (or zero-ETH gasless broadcaster; experimental Daisugi LeanSPHINCS software devnet-only)",
+            "railgun-groth16-bn254 + privacy-pools-v2-sdk@1.1.0-groth16-bn254 (classical; leanPCS WHIR synthetic non-ZK lab only)",
+            "railgun-babyjubjub-eddsa / privacy-pools-v2-poseidon-asp (classical)",
+            "railgun-x25519-chacha20 / privacy-pools-v2-x25519 (classical)",
+            "bip39-babyjubjub + eip712-secret-derivation + usb-hardware-derived-eip191 (no hardware PQ)",
+        )
     }
 
     pub fn privacy_pools_v2_baseline() -> Self {
-        Self {
-            account_authorization: "ecdsa-secp256k1 (EIP-1559 Entrypoint/PPRouter + relayer)"
-                .to_string(),
-            application_proof_and_wrapper:
-                "privacy-pools-v2-sdk@1.1.0-groth16-bn254 (classical, 0o400 verified cache)"
-                    .to_string(),
-            privacy_rail_spend_auth:
-                "privacy-pools-v2-poseidon-leanimt + bulk-asp-screening (classical)".to_string(),
-            note_encryption: "privacy-pools-v2-x25519 + 0o600-csw2-host-vault (classical)"
-                .to_string(),
-            recovery_and_upgrade_authority:
-                "eip712-standardized-secret-derivation (volatile Seatbelt worker RAM)".to_string(),
-        }
+        Self::new(
+            "ecdsa-secp256k1 (EIP-1559 Entrypoint/PPRouter + relayer)",
+            "privacy-pools-v2-sdk@1.1.0-groth16-bn254 (classical, 0o400 verified cache)",
+            "privacy-pools-v2-poseidon-leanimt + bulk-asp-screening (classical)",
+            "privacy-pools-v2-x25519 + 0o600-csw2-host-vault (classical)",
+            "eip712-standardized-secret-derivation (volatile Seatbelt worker RAM)",
+        )
     }
 
     pub fn pq_frames_daisugi_experimental() -> Self {
-        Self {
-            account_authorization:
-                "experimental-leansphincs-keccak256-v5 (7740B sig, disposable software devnet keys)"
-                    .to_string(),
-            application_proof_and_wrapper:
-                "eip-8141/8250/8288-frames (Daisugi devnet-0 only; mainnet/base/sepolia blocked)"
-                    .to_string(),
-            privacy_rail_spend_auth: "none (Layer 1 account auth only; classical pools separate)"
-                .to_string(),
-            note_encryption: "none (Layer 1 account auth only; no PQ pool privacy claim)"
-                .to_string(),
-            recovery_and_upgrade_authority:
-                "0o600-csw2-disposable-devnet-keystore (no Ledger/Trezor PQ hardware support)"
-                    .to_string(),
-        }
+        Self::new(
+            "experimental-leansphincs-keccak256-v5 (7740B sig, disposable software devnet keys)",
+            "eip-8141/8250/8288-frames (Daisugi devnet-0 only; mainnet/base/sepolia blocked)",
+            "none (Layer 1 account auth only; classical pools separate)",
+            "none (Layer 1 account auth only; no PQ pool privacy claim)",
+            "0o600-csw2-disposable-devnet-keystore (no Ledger/Trezor PQ hardware support)",
+        )
     }
 }
 
@@ -90,7 +76,7 @@ impl NetworkPrivacyInventoryDto {
         Self {
             tls_resumption_disabled: true,
             zero_witness_egress_guard: true,
-            isolated_tor_request_classes: vec![
+            isolated_tor_request_classes: [
                 "rpc",
                 "quote",
                 "artifacts",
@@ -113,7 +99,6 @@ impl NetworkPrivacyInventoryDto {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LeanPcsStatusRequest {
-    /// Optional profile selector: `"daisugi-devnet-0"` | `"leanpcs-draft-pr15"` | `"ethrex-eip8288"`.
     #[serde(default)]
     pub profile: Option<String>,
 }
@@ -135,22 +120,23 @@ pub struct LeanPcsStatusResponse {
     pub unsatisfied_production_gates: Vec<String>,
 }
 
+fn default_seed_tag() -> u64 {
+    42
+}
+fn default_classification() -> String {
+    "synthetic_test_fixture".to_string()
+}
+fn default_whir_vars() -> u8 {
+    15
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LeanPcsProveRequest {
     #[serde(default = "default_seed_tag")]
     pub synthetic_seed_tag: u64,
-    /// Must be `"synthetic_test_fixture"` under `NonZkPrototypeGf192`; `"real_wallet_note"` fails closed.
     #[serde(default = "default_classification")]
     pub witness_classification: String,
-}
-
-fn default_seed_tag() -> u64 {
-    42
-}
-
-fn default_classification() -> String {
-    "synthetic_test_fixture".to_string()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -178,10 +164,6 @@ pub struct LeanPcsWhirRequest {
     pub synthetic_seed_tag: u64,
     #[serde(default = "default_classification")]
     pub witness_classification: String,
-}
-
-fn default_whir_vars() -> u8 {
-    15
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -215,7 +197,6 @@ pub struct LeanPcsBuildEnvelopeRequest {
     pub amount_decimal: Option<String>,
     #[serde(default)]
     pub synthetic_seed_tag: Option<u64>,
-    /// Optional builder/Daisugi aggregator URL; when present, submitted over isolated Tor `"aggregate"` scope.
     #[serde(default)]
     pub aggregator_url: Option<String>,
 }
@@ -257,54 +238,19 @@ pub struct LeanPcsBenchmarkResponse {
 }
 
 #[cfg(not(feature = "lean-pcs-experimental"))]
-fn disabled_err() -> Failure {
-    Failure::invalid_request(
-        "Experimental leanPCS support is not enabled in this build.",
-        "lean_pcs disabled",
-    )
+mod disabled {
+    use super::*;
+    fn err() -> Failure {
+        Failure::invalid_request("Experimental leanPCS support is not enabled in this build.", "lean_pcs disabled")
+    }
+    pub fn handle_status(_: &Keys, _: u64, _: &LeanPcsStatusRequest) -> Result<LeanPcsStatusResponse, Failure> { Err(err()) }
+    pub fn handle_prove_prototype(_: u64, _: bool, _: &LeanPcsProveRequest) -> Result<LeanPcsProveResponse, Failure> { Err(err()) }
+    pub fn handle_prove_whir(_: u64, _: bool, _: &LeanPcsWhirRequest) -> Result<LeanPcsWhirResponse, Failure> { Err(err()) }
+    pub async fn handle_build_envelope(_: &Keys, _: u64, _: bool, _: &LeanPcsBuildEnvelopeRequest) -> Result<LeanPcsBuildEnvelopeResponse, Failure> { Err(err()) }
+    pub fn handle_benchmark(_: &Keys, _: u64) -> Result<LeanPcsBenchmarkResponse, Failure> { Err(err()) }
 }
-
 #[cfg(not(feature = "lean-pcs-experimental"))]
-pub fn handle_status(
-    _keys: &Keys,
-    _chain_id: u64,
-    _req: &LeanPcsStatusRequest,
-) -> Result<LeanPcsStatusResponse, Failure> {
-    Err(disabled_err())
-}
-
-#[cfg(not(feature = "lean-pcs-experimental"))]
-pub fn handle_prove_prototype(
-    _chain_id: u64,
-    _recovery_complete: bool,
-    _req: &LeanPcsProveRequest,
-) -> Result<LeanPcsProveResponse, Failure> {
-    Err(disabled_err())
-}
-
-#[cfg(not(feature = "lean-pcs-experimental"))]
-pub fn handle_prove_whir(
-    _chain_id: u64,
-    _recovery_complete: bool,
-    _req: &LeanPcsWhirRequest,
-) -> Result<LeanPcsWhirResponse, Failure> {
-    Err(disabled_err())
-}
-
-#[cfg(not(feature = "lean-pcs-experimental"))]
-pub async fn handle_build_envelope(
-    _keys: &Keys,
-    _chain_id: u64,
-    _recovery_complete: bool,
-    _req: &LeanPcsBuildEnvelopeRequest,
-) -> Result<LeanPcsBuildEnvelopeResponse, Failure> {
-    Err(disabled_err())
-}
-
-#[cfg(not(feature = "lean-pcs-experimental"))]
-pub fn handle_benchmark(_keys: &Keys, _chain_id: u64) -> Result<LeanPcsBenchmarkResponse, Failure> {
-    Err(disabled_err())
-}
+pub use disabled::*;
 
 #[cfg(feature = "lean-pcs-experimental")]
 mod enabled {
@@ -328,10 +274,21 @@ mod enabled {
             PROTOTYPE_MERKLE_PIOP_ADDRESS, PrototypeKeccakMerkleProver, current_peak_rss_bytes,
             run_upstream_whir_pcs_roundtrip,
         },
-        spec_profile::SpecFingerprint,
+        spec_profile::{ProtocolDialect, SpecFingerprint},
         traits::{AuthorizationProvider, ProofProvider, WitnessClassification},
         verifier::LocalVerifier,
     };
+
+    fn hex0x(bytes: impl AsRef<[u8]>) -> String {
+        format!("0x{}", hex::encode(bytes))
+    }
+
+    fn parse_classification(s: &str) -> WitnessClassification {
+        match s {
+            "synthetic_test_fixture" => WitnessClassification::SyntheticTestFixture,
+            _ => WitnessClassification::RealWalletNote,
+        }
+    }
 
     fn map_err(err: InteropError) -> Failure {
         let code = match err {
@@ -362,20 +319,13 @@ mod enabled {
         }
     }
 
-    fn signer_from_keys(
-        keys: &Keys,
-    ) -> Result<(LeanSphincsProvider, DerivationProfile, u64), Failure> {
+    fn signer_from_keys(keys: &Keys) -> Result<(LeanSphincsProvider, DerivationProfile, u64), Failure> {
         let seed = keys.erc8499_bip39_seed.as_ref().ok_or_else(|| {
-            Failure::new(
-                Code::ViewOnly,
-                "A viewing-key wallet cannot derive PQ signing keys.",
-                "lean_pcs view_only",
-            )
+            Failure::new(Code::ViewOnly, "A viewing-key wallet cannot derive PQ signing keys.", "lean_pcs view_only")
         })?;
         let root = Erc8499Root::from_bip39_seed(seed.as_slice());
         let deriv = DerivationProfile::erc8499_leansphincs_primary();
-        let (signer, keygen_us) =
-            LeanSphincsProvider::from_erc8499(&root, 0, deriv.clone()).map_err(map_err)?;
+        let (signer, keygen_us) = LeanSphincsProvider::from_erc8499(&root, 0, deriv.clone()).map_err(map_err)?;
         Ok((signer, deriv, keygen_us))
     }
 
@@ -386,11 +336,8 @@ mod enabled {
     ) -> Result<LeanPcsStatusResponse, Failure> {
         let spec = resolve_spec(req.profile.as_deref(), chain_id);
         let deriv = DerivationProfile::erc8499_leansphincs_primary();
-        let pq_pk = signer_from_keys(keys)
-            .ok()
-            .map(|(s, _, _)| format!("0x{}", hex::encode(s.public_key_bytes())));
-        let posture =
-            CryptoPosture::railgun_with_experimental_pq_auth(&deriv.derivation_profile_id);
+        let pq_public_key_hex = signer_from_keys(keys).ok().map(|(s, _, _)| hex0x(s.public_key_bytes()));
+        let posture = CryptoPosture::railgun_with_experimental_pq_auth(&deriv.derivation_profile_id);
         Ok(LeanPcsStatusResponse {
             experimental_enabled: true,
             profile_id: spec.profile_id.clone(),
@@ -400,13 +347,9 @@ mod enabled {
             interoperating_execution_clients: spec.interoperating_execution_clients,
             derivation_profile_id: deriv.derivation_profile_id,
             derivation_key_type: deriv.key_type,
-            pq_public_key_hex: pq_pk,
+            pq_public_key_hex,
             crypto_posture: map_posture(posture),
-            unsatisfied_production_gates: spec
-                .unsatisfied_production_gates()
-                .into_iter()
-                .map(String::from)
-                .collect(),
+            unsatisfied_production_gates: spec.unsatisfied_production_gates().into_iter().map(String::from).collect(),
         })
     }
 
@@ -417,27 +360,21 @@ mod enabled {
     ) -> Result<LeanPcsProveResponse, Failure> {
         ensure_recovery_complete(recovery_complete)?;
         let spec = SpecFingerprint::leanpcs_draft_pr15(chain_id);
-        let prover = PrototypeKeccakMerkleProver::new(spec.clone());
-        let mut proof_req =
-            PrototypeKeccakMerkleProver::synthetic_depth32_fixture(req.synthetic_seed_tag);
-        proof_req.classification = match req.witness_classification.as_str() {
-            "synthetic_test_fixture" => WitnessClassification::SyntheticTestFixture,
-            _ => WitnessClassification::RealWalletNote,
-        };
-        let bundle = prover.prove_membership(&proof_req).map_err(map_err)?;
+        let mut proof_req = PrototypeKeccakMerkleProver::synthetic_depth32_fixture(req.synthetic_seed_tag);
+        proof_req.classification = parse_classification(&req.witness_classification);
+        let b = PrototypeKeccakMerkleProver::new(spec.clone()).prove_membership(&proof_req).map_err(map_err)?;
         Ok(LeanPcsProveResponse {
             profile_id: spec.profile_id,
-            hiding_mode: "non_zk_prototype_gf192".to_string(),
-            is_zero_knowledge: bundle.is_zero_knowledge,
-            statement_hex: format!("0x{}", hex::encode(bundle.statement)),
-            verifier_key_hex: format!("0x{}", hex::encode(bundle.verifier_key)),
-            calldata_bytes: bundle.calldata_bytes,
-            prove_time_us: bundle.prove_time_us,
-            verify_time_us: bundle.verify_time_us,
-            peak_rss_bytes: bundle.peak_rss_bytes,
+            hiding_mode: "non_zk_prototype_gf192".into(),
+            is_zero_knowledge: b.is_zero_knowledge,
+            statement_hex: hex0x(b.statement),
+            verifier_key_hex: hex0x(b.verifier_key),
+            calldata_bytes: b.calldata_bytes,
+            prove_time_us: b.prove_time_us,
+            verify_time_us: b.verify_time_us,
+            peak_rss_bytes: b.peak_rss_bytes,
             verified_locally: true,
-            warning: "Prototype GF(2^192) membership proof is NOT zero-knowledge; synthetic test data only."
-                .to_string(),
+            warning: "Prototype GF(2^192) membership proof is NOT zero-knowledge; synthetic test data only.".into(),
         })
     }
 
@@ -448,34 +385,29 @@ mod enabled {
     ) -> Result<LeanPcsWhirResponse, Failure> {
         ensure_recovery_complete(recovery_complete)?;
         let spec = SpecFingerprint::leanpcs_draft_pr15(chain_id);
-        let classification = match req.witness_classification.as_str() {
-            "synthetic_test_fixture" => WitnessClassification::SyntheticTestFixture,
-            _ => WitnessClassification::RealWalletNote,
-        };
-        let tel = run_upstream_whir_pcs_roundtrip(
+        let t = run_upstream_whir_pcs_roundtrip(
             &spec,
-            classification,
+            parse_classification(&req.witness_classification),
             req.num_variables,
             req.synthetic_seed_tag,
         )
         .map_err(map_err)?;
         Ok(LeanPcsWhirResponse {
             profile_id: spec.profile_id,
-            hiding_mode: "non_zk_prototype_gf192".to_string(),
-            is_zero_knowledge: tel.is_zero_knowledge,
-            num_variables: tel.num_variables,
-            committed_words: tel.committed_words,
-            claim_wire_bytes: tel.claim_wire_bytes,
-            claim_hash_hex: tel.claim_hash_hex,
-            commit_time_us: tel.commit_time_us,
-            open_time_us: tel.open_time_us,
-            verify_time_us: tel.verify_time_us,
-            stream_elements: tel.stream_elements,
-            merkle_batch_count: tel.merkle_batch_count,
-            verified_by_upstream_whir: tel.verified_by_upstream_whir,
-            peak_rss_bytes: tel.peak_rss_bytes,
-            warning: "Real upstream leanPCS WHIR pcs_claim (GF(2^64)/GF(2^192)) is NOT zero-knowledge; synthetic data only until ZK-WHIR v1."
-                .to_string(),
+            hiding_mode: "non_zk_prototype_gf192".into(),
+            is_zero_knowledge: t.is_zero_knowledge,
+            num_variables: t.num_variables,
+            committed_words: t.committed_words,
+            claim_wire_bytes: t.claim_wire_bytes,
+            claim_hash_hex: t.claim_hash_hex,
+            commit_time_us: t.commit_time_us,
+            open_time_us: t.open_time_us,
+            verify_time_us: t.verify_time_us,
+            stream_elements: t.stream_elements,
+            merkle_batch_count: t.merkle_batch_count,
+            verified_by_upstream_whir: t.verified_by_upstream_whir,
+            peak_rss_bytes: t.peak_rss_bytes,
+            warning: "Real upstream leanPCS WHIR pcs_claim (GF(2^64)/GF(2^192)) is NOT zero-knowledge; synthetic data only until ZK-WHIR v1.".into(),
         })
     }
 
@@ -489,33 +421,21 @@ mod enabled {
         let spec = resolve_spec(req.profile.as_deref(), chain_id);
         let (mut signer, deriv, _) = signer_from_keys(keys)?;
 
-        let mut frames = Vec::new();
-        let mut deps = Vec::new();
-        let mut forbidden_witness: Option<Vec<u8>> = None;
-
-        if spec.dialect != cloak_lean_interop::spec_profile::ProtocolDialect::DaisugiDevnet0 {
-            let prover = PrototypeKeccakMerkleProver::new(spec.clone());
-            let proof_req = PrototypeKeccakMerkleProver::synthetic_depth32_fixture(
-                req.synthetic_seed_tag.unwrap_or(7),
-            );
+        let (mut frames, mut deps, mut forbidden_witness) = (Vec::new(), Vec::new(), None);
+        if spec.dialect != ProtocolDialect::DaisugiDevnet0 {
+            let proof_req = PrototypeKeccakMerkleProver::synthetic_depth32_fixture(req.synthetic_seed_tag.unwrap_or(7));
             forbidden_witness = Some(proof_req.leaf_preimage.clone());
-            let bundle = prover.prove_membership(&proof_req).map_err(map_err)?;
-            let frame = LeanPcsProofFrame {
-                verifier_key: bundle.verifier_key,
-                statement: bundle.statement,
+            let b = PrototypeKeccakMerkleProver::new(spec.clone()).prove_membership(&proof_req).map_err(map_err)?;
+            deps.push(DependencyTriple { scheme: spec.proof_scheme, data_hash: b.statement, verification_key_hash: b.verifier_key });
+            frames.push(LeanPcsProofFrame {
+                verifier_key: b.verifier_key,
+                statement: b.statement,
                 piop_address: PROTOTYPE_MERKLE_PIOP_ADDRESS,
-                piop_key: bundle.piop_key,
-                transcript: bundle.transcript,
-                pcs_claims: bundle.pcs_claims,
-            };
-            deps.push(DependencyTriple {
-                scheme: spec.proof_scheme,
-                data_hash: frame.statement,
-                verification_key_hash: frame.verifier_key,
+                piop_key: b.piop_key,
+                transcript: b.transcript,
+                pcs_claims: b.pcs_claims,
             });
-            frames.push(frame);
         }
-
         deps.push(DependencyTriple {
             scheme: spec.pq_sig_scheme,
             data_hash: keccak256(signer.public_key_bytes()).into(),
@@ -523,19 +443,14 @@ mod enabled {
         });
 
         let deps_hash = compute_deps_hash(spec.dialect, &deps).map_err(map_err)?;
-        let sender_bytes = keys
-            .public
-            .as_ref()
-            .map(|s| s.address().into_array())
-            .unwrap_or([0x11u8; 20]);
-
+        let sender_bytes = keys.public.as_ref().map_or([0x11u8; 20], |s| s.address().into_array());
         let tx = FrameTransactionPayload {
             chain_id: spec.chain_id,
             nonce_key: [0u8; 24],
             nonce_seq: 0,
             sender: sender_bytes,
             recipient: [0x22u8; 20],
-            value_wei: "0".to_string(),
+            value_wei: "0".into(),
             calldata: vec![],
             max_fee_per_gas: 10_000_000_000,
             max_priority_fee_per_gas: 1_000_000_000,
@@ -543,21 +458,13 @@ mod enabled {
             execution_gas_limit: 100_000,
             signature_byte_length: signer.signature_byte_length(),
             frame_order: if frames.is_empty() {
-                vec!["verify:leansphincs".to_string()]
+                vec!["verify:leansphincs".into()]
             } else {
-                vec![
-                    "verify:leansphincs".to_string(),
-                    "proof:leanpcs-proto-merkle-d32".to_string(),
-                ]
+                vec!["verify:leansphincs".into(), "proof:leanpcs-proto-merkle-d32".into()]
             },
         };
-
-        let canonical_hash =
-            compute_canonical_signing_hash(&spec, &tx, &deps_hash).map_err(map_err)?;
-        let auth = signer
-            .authorize_canonical_hash(&canonical_hash)
-            .map_err(map_err)?;
-
+        let canonical_hash = compute_canonical_signing_hash(&spec, &tx, &deps_hash).map_err(map_err)?;
+        let auth = signer.authorize_canonical_hash(&canonical_hash).map_err(map_err)?;
         let envelope = DependencyEnvelope {
             spec: spec.clone(),
             tx,
@@ -578,16 +485,10 @@ mod enabled {
         let intent = HumanReadableIntent {
             action_summary: format!("Experimental {} envelope", spec.profile_id),
             chain_id: spec.chain_id,
-            recipient_display: req
-                .recipient
-                .clone()
-                .unwrap_or_else(|| "0x2222222222222222222222222222222222222222".to_string()),
-            asset_symbol: "ETH".to_string(),
-            amount_decimal: req
-                .amount_decimal
-                .clone()
-                .unwrap_or_else(|| "0".to_string()),
-            max_network_fee_wei: "5000000000000000".to_string(),
+            recipient_display: req.recipient.clone().unwrap_or_else(|| "0x2222222222222222222222222222222222222222".into()),
+            asset_symbol: "ETH".into(),
+            amount_decimal: req.amount_decimal.clone().unwrap_or_else(|| "0".into()),
+            max_network_fee_wei: "5000000000000000".into(),
             protocol_profile_id: spec.profile_id.clone(),
             crypto_posture: posture.clone(),
         };
@@ -595,27 +496,16 @@ mod enabled {
 
         let verifier = LocalVerifier::new(spec.clone());
         let forbidden_refs: Vec<&[u8]> = forbidden_witness.as_deref().into_iter().collect();
-        let (mut lifecycle, verified_deps) = AggregationLifecycle::start_verified(
-            &verifier,
-            &envelope,
-            Some(&clear_sign),
-            &forbidden_refs,
-        )
-        .map_err(map_err)?;
+        let (mut lifecycle, verified_deps) =
+            AggregationLifecycle::start_verified(&verifier, &envelope, Some(&clear_sign), &forbidden_refs)
+                .map_err(map_err)?;
 
         let mut receipt_id = None;
         if let Some(url) = &req.aggregator_url {
-            // Every aggregator submission uses Cloak's Tor-isolated hardened TLS client.
             let client = http::build_client("aggregate", Duration::from_secs(20))?;
-            let agg_client = HttpAggregatorClient::new(url.clone(), client);
-            let ack = agg_client
-                .submit_envelope(&envelope)
-                .await
-                .map_err(map_err)?;
+            let ack = HttpAggregatorClient::new(url.clone(), client).submit_envelope(&envelope).await.map_err(map_err)?;
             receipt_id = Some(ack.receipt_id.clone());
-            lifecycle
-                .submit_and_verify_response(&verifier, &verified_deps, url, &ack)
-                .map_err(map_err)?;
+            lifecycle.submit_and_verify_response(&verifier, &verified_deps, url, &ack).map_err(map_err)?;
         }
 
         let stage_label = match &lifecycle.stage {
@@ -626,100 +516,78 @@ mod enabled {
             AggregationStage::FinalizedUnderChainPolicy { .. } => "finalized_under_chain_policy",
         };
 
-        let daisugi_wrapper_rlp_hex =
-            if spec.dialect == cloak_lean_interop::spec_profile::ProtocolDialect::DaisugiDevnet0 {
-                let pk_arr: [u8; 32] = envelope
-                    .authorization_public_key
-                    .clone()
-                    .try_into()
-                    .unwrap_or([0u8; 32]);
-                let frame_dep = DependencyTriple {
+        let daisugi_wrapper_rlp_hex = if spec.dialect == ProtocolDialect::DaisugiDevnet0 {
+            let pk_arr: [u8; 32] = envelope.authorization_public_key.clone().try_into().unwrap_or([0u8; 32]);
+            let dtx = DaisugiFrameTx {
+                chain_id: spec.chain_id,
+                nonce_keys: Some(vec![]),
+                nonce: 0,
+                sender: sender_bytes,
+                frames: vec![DaisugiFrame::dep_verify(&[DependencyTriple {
                     scheme: 0x10,
                     data_hash: [0u8; 32],
                     verification_key_hash: pk_arr,
-                };
-                let dtx = DaisugiFrameTx {
-                    chain_id: spec.chain_id,
-                    nonce_keys: Some(vec![]),
-                    nonce: 0,
-                    sender: sender_bytes,
-                    frames: vec![DaisugiFrame::dep_verify(&[frame_dep])],
-                    signatures: vec![],
-                    max_fee_per_gas: 2_000_000_000,
-                    max_priority_fee_per_gas: 1_000_000_000,
-                    blob_versioned_hashes: vec![],
-                };
-                let dsig_hash = dtx.compute_sig_hash();
-                let dauth = signer
-                    .authorize_canonical_hash(&dsig_hash)
-                    .map_err(map_err)?;
-                let mut witness = Vec::with_capacity(32 + dauth.signature_bytes.len());
-                witness.extend_from_slice(&pk_arr);
-                witness.extend_from_slice(&dauth.signature_bytes);
-                let wrapper = DaisugiMempoolWrapper {
-                    transactions: vec![dtx],
-                    deps: vec![DependencyTriple {
-                        scheme: 0x10,
-                        data_hash: dsig_hash,
-                        verification_key_hash: pk_arr,
-                    }],
-                    content: DaisugiWrapperContent::DirectWitnesses(vec![witness]),
-                };
-                wrapper
-                    .encode_rlp()
-                    .ok()
-                    .map(|b| format!("0x{}", hex::encode(b)))
-            } else {
-                None
+                }])],
+                signatures: vec![],
+                max_fee_per_gas: 2_000_000_000,
+                max_priority_fee_per_gas: 1_000_000_000,
+                blob_versioned_hashes: vec![],
             };
+            let dsig_hash = dtx.compute_sig_hash();
+            let dauth = signer.authorize_canonical_hash(&dsig_hash).map_err(map_err)?;
+            let mut witness = Vec::with_capacity(32 + dauth.signature_bytes.len());
+            witness.extend_from_slice(&pk_arr);
+            witness.extend_from_slice(&dauth.signature_bytes);
+            DaisugiMempoolWrapper {
+                transactions: vec![dtx],
+                deps: vec![DependencyTriple { scheme: 0x10, data_hash: dsig_hash, verification_key_hash: pk_arr }],
+                content: DaisugiWrapperContent::DirectWitnesses(vec![witness]),
+            }
+            .encode_rlp()
+            .ok()
+            .map(hex0x)
+        } else {
+            None
+        };
 
         Ok(LeanPcsBuildEnvelopeResponse {
             profile_id: spec.profile_id.clone(),
-            spec_digest_hex: format!("0x{}", hex::encode(spec.canonical_digest())),
-            deps_hash_hex: format!("0x{}", hex::encode(verified_deps)),
-            canonical_signing_hash_hex: format!("0x{}", hex::encode(canonical_hash)),
-            local_clear_signing_digest_hex: format!(
-                "0x{}",
-                hex::encode(clear_sign.local_clear_signing_digest)
-            ),
+            spec_digest_hex: hex0x(spec.canonical_digest()),
+            deps_hash_hex: hex0x(verified_deps),
+            canonical_signing_hash_hex: hex0x(canonical_hash),
+            local_clear_signing_digest_hex: hex0x(clear_sign.local_clear_signing_digest),
             signature_bytes: auth.signature_bytes.len(),
-            lifecycle_stage: stage_label.to_string(),
+            lifecycle_stage: stage_label.into(),
             receipt_id,
             daisugi_wrapper_rlp_hex,
             crypto_posture: map_posture(posture),
         })
     }
 
-    pub fn handle_benchmark(
-        keys: &Keys,
-        chain_id: u64,
-    ) -> Result<LeanPcsBenchmarkResponse, Failure> {
+    pub fn handle_benchmark(keys: &Keys, chain_id: u64) -> Result<LeanPcsBenchmarkResponse, Failure> {
         let (mut signer, _, keygen_us) = signer_from_keys(keys)?;
         signer.clear_cache();
         let msg = [0x5au8; 32];
         let cold = signer.authorize_canonical_hash(&msg).map_err(map_err)?;
         let warm = signer.authorize_canonical_hash(&msg).map_err(map_err)?;
-
         let spec = SpecFingerprint::leanpcs_draft_pr15(chain_id);
-        let prover = PrototypeKeccakMerkleProver::new(spec.clone());
-        let bundle = prover
+        let b = PrototypeKeccakMerkleProver::new(spec.clone())
             .prove_membership(&PrototypeKeccakMerkleProver::synthetic_depth32_fixture(77))
             .map_err(map_err)?;
-
         Ok(LeanPcsBenchmarkResponse {
-            schema_csp: "ethereum/csp-benchmarks/v1-compatible".to_string(),
-            schema_lean_bench: "leanEthereum/leanBench/v1-compatible".to_string(),
+            schema_csp: "ethereum/csp-benchmarks/v1-compatible".into(),
+            schema_lean_bench: "leanEthereum/leanBench/v1-compatible".into(),
             profile_id: spec.profile_id,
-            hiding_mode: "non_zk_prototype_gf192".to_string(),
+            hiding_mode: "non_zk_prototype_gf192".into(),
             is_zero_knowledge: false,
             keygen_ms: keygen_us as f64 / 1000.0,
             cold_sign_ms: cold.signing_time_us as f64 / 1000.0,
             warm_sign_ms: warm.signing_time_us as f64 / 1000.0,
             signature_bytes: cold.signature_bytes.len(),
             cache_bytes: cold.cache_bytes,
-            prototype_prove_ms: bundle.prove_time_us as f64 / 1000.0,
-            prototype_verify_ms: bundle.verify_time_us as f64 / 1000.0,
-            calldata_bytes: bundle.calldata_bytes,
+            prototype_prove_ms: b.prove_time_us as f64 / 1000.0,
+            prototype_verify_ms: b.verify_time_us as f64 / 1000.0,
+            calldata_bytes: b.calldata_bytes,
             peak_rss_bytes: current_peak_rss_bytes(),
         })
     }

@@ -11,11 +11,11 @@ path = "src/main.rs"
 
 [features]
 default = []
-lean-pcs-experimental = ["dep:cloak-lean-interop"]
+lean-pcs-experimental = ["cloak-lean-interop/leanpcs-proto", "cloak-lean-interop/leanpcs-whir"]
 
 [dependencies]
 aes-gcm = "0.10.3"
-cloak-lean-interop = { path = "../lean-interop", optional = true, features = ["daisugi-profile", "leanpcs-proto", "leanvm-native", "leanpcs-whir"] }
+cloak-lean-interop = { path = "../lean-interop", default-features = false, features = ["daisugi-profile", "leanvm-native"] }
 alloy = { workspace = true, features = [
     "std",
     "consensus",

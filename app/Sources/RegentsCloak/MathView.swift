@@ -7,80 +7,35 @@ import SwiftUI
 struct MathBlock: View {
     let latex: String
     @State private var hovering = false
-    @State private var copied = false
-    @State private var resetTask: Task<Void, Never>?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// The equation's size, which every part of it is drawn from, and which
-    /// grows with the Mac's text size.
     @ScaledMetric(relativeTo: .title3) private var mathSize: CGFloat = 16.5
 
     var body: some View {
-        let nodes = LatexMath.parse(latex)
         ZStack(alignment: .topTrailing) {
             ScrollView(.horizontal) {
-                MathNodesView(nodes: nodes, fontSize: mathSize)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 14)
-                    .padding(.trailing, 24)
+                MathNodesView(nodes: LatexMath.parse(latex), fontSize: mathSize)
+                    .padding(.horizontal, 18).padding(.vertical, 14).padding(.trailing, 24)
                     .frame(minWidth: 120)
             }
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .frame(maxWidth: .infinity, alignment: .center)
 
-            Button {
-                Clipboard.copy(latex)
-                copied = true
-                resetTask?.cancel()
-                resetTask = Task {
-                    try? await Task.sleep(for: .milliseconds(1500))
-                    guard !Task.isCancelled else { return }
-                    copied = false
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(copied ? .green : .secondary)
-                        .contentTransition(.symbolEffect(.replace))
-                    if copied {
-                        Text("Copied")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.green)
-                    }
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4)
-                .background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75))
-                .contentShape(.capsule)
-            }
-            .buttonStyle(.plain)
-            .padding(6)
-            .opacity(hovering || copied ? 1 : 0.25)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: copied)
-            .tip(copied ? "Copied LaTeX" : "Copy LaTeX")
-            .accessibilityLabel("Copy LaTeX")
+            FloatingCopyPill(text: latex, label: "Copy LaTeX", copiedTip: "Copied LaTeX", hovering: hovering, idleOpacity: 0.25)
         }
         .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.75))
         .onHover { hovering = $0 }
-        .onDisappear { resetTask?.cancel() }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Equation: \(latex)")
     }
 }
 
-/// Recursive SwiftUI math layout for a sequence of `LatexMath.Node` values.
 private struct MathNodesView: View {
     let nodes: [LatexMath.Node]
     let fontSize: CGFloat
 
     var body: some View {
         HStack(alignment: .center, spacing: 1) {
-            ForEach(nodes.indices, id: \.self) { index in
-                MathNodeView(node: nodes[index], fontSize: fontSize)
-            }
+            ForEach(nodes.indices, id: \.self) { MathNodeView(node: nodes[$0], fontSize: fontSize) }
         }
     }
 }
@@ -92,38 +47,24 @@ private struct MathNodeView: View {
     var body: some View {
         switch node {
         case .symbol(let text, let italic):
-            Text(verbatim: text)
-                .font(mathFont(size: fontSize, italic: italic))
+            Text(verbatim: text).font(mathFont(size: fontSize, italic: italic))
         case .binaryOp(let op):
-            Text(verbatim: op)
-                .font(mathFont(size: fontSize, italic: false))
-                .padding(.horizontal, max(2.5, fontSize * 0.2))
+            Text(verbatim: op).font(mathFont(size: fontSize, italic: false)).padding(.horizontal, max(2.5, fontSize * 0.2))
         case .relation(let rel):
-            Text(verbatim: rel)
-                .font(mathFont(size: fontSize, italic: false))
-                .padding(.horizontal, max(3.5, fontSize * 0.28))
+            Text(verbatim: rel).font(mathFont(size: fontSize, italic: false)).padding(.horizontal, max(3.5, fontSize * 0.28))
         case .bigOp(let op, _):
-            let isWord = op.unicodeScalars.allSatisfy { $0.isASCII }
-            Text(verbatim: op)
-                .font(mathFont(size: isWord ? fontSize : fontSize * 1.45, italic: false))
-                .padding(.horizontal, 2)
+            let isWord = op.unicodeScalars.allSatisfy(\.isASCII)
+            Text(verbatim: op).font(mathFont(size: isWord ? fontSize : fontSize * 1.45, italic: false)).padding(.horizontal, 2)
         case .text(let s, let style):
-            Text(verbatim: s)
-                .font(styledFont(style: style, size: fontSize))
+            Text(verbatim: s).font(styledFont(style: style, size: fontSize))
         case .script(let base, let sub, let sup, let stacked):
             scriptView(base: base, sub: sub, sup: sup, stacked: stacked)
         case .fraction(let numerator, let denominator, let hasBar):
             let childSize = max(10.5, fontSize * 0.84)
             VStack(spacing: hasBar ? 2 : 3) {
-                MathNodesView(nodes: numerator, fontSize: childSize)
-                    .padding(.horizontal, 3)
-                if hasBar {
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.85))
-                        .frame(height: 1)
-                }
-                MathNodesView(nodes: denominator, fontSize: childSize)
-                    .padding(.horizontal, 3)
+                MathNodesView(nodes: numerator, fontSize: childSize).padding(.horizontal, 3)
+                if hasBar { Rectangle().fill(Color.primary.opacity(0.85)).frame(height: 1) }
+                MathNodesView(nodes: denominator, fontSize: childSize).padding(.horizontal, 3)
             }
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 3)
@@ -132,21 +73,11 @@ private struct MathNodeView: View {
         case .accent(let kind, let body):
             accentView(kind: kind, body: body)
         case .delimited(let left, let right, let body):
-            HStack(alignment: .center, spacing: 2) {
-                if !left.isEmpty {
-                    StretchDelimiter(symbol: left, fontSize: fontSize)
-                }
-                MathNodesView(nodes: body, fontSize: fontSize)
-                if !right.isEmpty {
-                    StretchDelimiter(symbol: right, fontSize: fontSize)
-                }
-            }
-            .fixedSize(horizontal: false, vertical: true)
+            delimited(left: left, right: right, spacing: 2) { MathNodesView(nodes: body, fontSize: fontSize) }
         case .matrix(let kind, let rows):
             matrixView(kind: kind, rows: rows)
         case .space(let width):
-            Spacer()
-                .frame(width: max(0, CGFloat(width)))
+            Spacer().frame(width: max(0, CGFloat(width)))
         case .group(let inner):
             MathNodesView(nodes: inner, fontSize: fontSize)
         }
@@ -157,13 +88,9 @@ private struct MathNodeView: View {
         let scriptSize = max(9.5, fontSize * 0.68)
         if stacked {
             VStack(spacing: 1) {
-                if let sup, !sup.isEmpty {
-                    MathNodesView(nodes: sup, fontSize: scriptSize)
-                }
+                if let sup, !sup.isEmpty { MathNodesView(nodes: sup, fontSize: scriptSize) }
                 MathNodeView(node: base, fontSize: fontSize)
-                if let sub, !sub.isEmpty {
-                    MathNodesView(nodes: sub, fontSize: scriptSize)
-                }
+                if let sub, !sub.isEmpty { MathNodesView(nodes: sub, fontSize: scriptSize) }
             }
             .padding(.horizontal, 2)
         } else {
@@ -175,17 +102,14 @@ private struct MathNodeView: View {
                         MathNodesView(nodes: sub, fontSize: scriptSize)
                     }
                 } else if let sup, !sup.isEmpty {
-                    MathNodesView(nodes: sup, fontSize: scriptSize)
-                        .offset(y: -fontSize * 0.36)
+                    MathNodesView(nodes: sup, fontSize: scriptSize).offset(y: -fontSize * 0.36)
                 } else if let sub, !sub.isEmpty {
-                    MathNodesView(nodes: sub, fontSize: scriptSize)
-                        .offset(y: fontSize * 0.32)
+                    MathNodesView(nodes: sub, fontSize: scriptSize).offset(y: fontSize * 0.32)
                 }
             }
         }
     }
 
-    @ViewBuilder
     private func radicalView(index: [LatexMath.Node]?, radicand: [LatexMath.Node]) -> some View {
         HStack(alignment: .bottom, spacing: 0) {
             ZStack(alignment: .topLeading) {
@@ -193,18 +117,12 @@ private struct MathNodeView: View {
                     .stroke(Color.primary.opacity(0.9), style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
                     .frame(width: max(10, fontSize * 0.65))
                 if let index, !index.isEmpty {
-                    MathNodesView(nodes: index, fontSize: max(8.5, fontSize * 0.56))
-                        .offset(x: 1, y: -2)
+                    MathNodesView(nodes: index, fontSize: max(8.5, fontSize * 0.56)).offset(x: 1, y: -2)
                 }
             }
             MathNodesView(nodes: radicand, fontSize: fontSize)
-                .padding(.horizontal, 4)
-                .padding(.top, 3)
-                .overlay(alignment: .top) {
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.9))
-                        .frame(height: 1.15)
-                }
+                .padding(.horizontal, 4).padding(.top, 3)
+                .overlay(alignment: .top) { Rectangle().fill(Color.primary.opacity(0.9)).frame(height: 1.15) }
         }
         .fixedSize(horizontal: true, vertical: true)
         .padding(.horizontal, 2)
@@ -213,53 +131,35 @@ private struct MathNodeView: View {
     @ViewBuilder
     private func accentView(kind: LatexMath.Accent, body: [LatexMath.Node]) -> some View {
         switch kind {
-        case .bar:
+        case .bar, .underline:
             VStack(spacing: 1) {
-                Rectangle()
-                    .fill(Color.primary.opacity(0.9))
-                    .frame(height: 1)
+                if kind == .bar { Rectangle().fill(Color.primary.opacity(0.9)).frame(height: 1) }
                 MathNodesView(nodes: body, fontSize: fontSize)
+                if kind == .underline { Rectangle().fill(Color.primary.opacity(0.9)).frame(height: 1) }
             }
             .fixedSize(horizontal: true, vertical: false)
-        case .underline:
-            VStack(spacing: 1) {
-                MathNodesView(nodes: body, fontSize: fontSize)
-                Rectangle()
-                    .fill(Color.primary.opacity(0.9))
-                    .frame(height: 1)
-            }
-            .fixedSize(horizontal: true, vertical: false)
-        case .vec:
-            VStack(spacing: -2) {
-                Text("→")
-                    .font(.system(size: max(9, fontSize * 0.58), design: .serif))
-                MathNodesView(nodes: body, fontSize: fontSize)
-            }
-        case .hat:
-            VStack(spacing: -4) {
-                Text("^")
-                    .font(.system(size: max(10, fontSize * 0.65), design: .serif))
-                MathNodesView(nodes: body, fontSize: fontSize)
-            }
-        case .tilde:
-            VStack(spacing: -4) {
-                Text("˜")
-                    .font(.system(size: max(10, fontSize * 0.65), design: .serif))
-                MathNodesView(nodes: body, fontSize: fontSize)
-            }
-        case .dot:
-            VStack(spacing: -4) {
-                Text("·")
-                    .font(.system(size: max(12, fontSize * 0.78), weight: .bold, design: .serif))
-                MathNodesView(nodes: body, fontSize: fontSize)
-            }
-        case .ddot:
-            VStack(spacing: -4) {
-                Text("··")
-                    .font(.system(size: max(10, fontSize * 0.66), weight: .bold, design: .serif))
-                MathNodesView(nodes: body, fontSize: fontSize)
-            }
+        case .vec:   accentGlyph("→", size: max(9, fontSize * 0.58), spacing: -2, body: body)
+        case .hat:   accentGlyph("^", size: max(10, fontSize * 0.65), spacing: -4, body: body)
+        case .tilde: accentGlyph("˜", size: max(10, fontSize * 0.65), spacing: -4, body: body)
+        case .dot:   accentGlyph("·", size: max(12, fontSize * 0.78), weight: .bold, spacing: -4, body: body)
+        case .ddot:  accentGlyph("··", size: max(10, fontSize * 0.66), weight: .bold, spacing: -4, body: body)
         }
+    }
+
+    private func accentGlyph(_ glyph: String, size: CGFloat, weight: Font.Weight = .regular, spacing: CGFloat, body: [LatexMath.Node]) -> some View {
+        VStack(spacing: spacing) {
+            Text(glyph).font(.system(size: size, weight: weight, design: .serif))
+            MathNodesView(nodes: body, fontSize: fontSize)
+        }
+    }
+
+    private func delimited<Content: View>(left: String, right: String, spacing: CGFloat, @ViewBuilder content: () -> Content) -> some View {
+        HStack(alignment: .center, spacing: spacing) {
+            if !left.isEmpty { StretchDelimiter(symbol: left, fontSize: fontSize) }
+            content()
+            if !right.isEmpty { StretchDelimiter(symbol: right, fontSize: fontSize) }
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder
@@ -269,16 +169,10 @@ private struct MathNodeView: View {
                 let row = rows[rowIdx]
                 GridRow {
                     ForEach(row.indices, id: \.self) { colIdx in
-                        let alignment: HorizontalAlignment =
-                            if kind == .aligned {
-                                colIdx.isMultiple(of: 2) ? .trailing : .leading
-                            } else if kind == .cases {
-                                .leading
-                            } else {
-                                .center
-                            }
-                        MathNodesView(nodes: row[colIdx], fontSize: fontSize)
-                            .gridColumnAlignment(alignment)
+                        let alignment: HorizontalAlignment = kind == .aligned
+                            ? (colIdx.isMultiple(of: 2) ? .trailing : .leading)
+                            : (kind == .cases ? .leading : .center)
+                        MathNodesView(nodes: row[colIdx], fontSize: fontSize).gridColumnAlignment(alignment)
                     }
                 }
             }
@@ -286,49 +180,13 @@ private struct MathNodeView: View {
         .padding(.vertical, 2)
 
         switch kind {
-        case .paren:
-            HStack(spacing: 3) {
-                StretchDelimiter(symbol: "(", fontSize: fontSize)
-                content
-                StretchDelimiter(symbol: ")", fontSize: fontSize)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-        case .bracket:
-            HStack(spacing: 3) {
-                StretchDelimiter(symbol: "[", fontSize: fontSize)
-                content
-                StretchDelimiter(symbol: "]", fontSize: fontSize)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-        case .brace:
-            HStack(spacing: 3) {
-                StretchDelimiter(symbol: "{", fontSize: fontSize)
-                content
-                StretchDelimiter(symbol: "}", fontSize: fontSize)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-        case .cases:
-            HStack(spacing: 5) {
-                StretchDelimiter(symbol: "{", fontSize: fontSize)
-                content
-            }
-            .fixedSize(horizontal: false, vertical: true)
-        case .pipe:
-            HStack(spacing: 3) {
-                StretchDelimiter(symbol: "|", fontSize: fontSize)
-                content
-                StretchDelimiter(symbol: "|", fontSize: fontSize)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-        case .doublePipe:
-            HStack(spacing: 3) {
-                StretchDelimiter(symbol: "‖", fontSize: fontSize)
-                content
-                StretchDelimiter(symbol: "‖", fontSize: fontSize)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-        case .plain, .aligned, .gathered:
-            content
+        case .paren: delimited(left: "(", right: ")", spacing: 3) { content }
+        case .bracket: delimited(left: "[", right: "]", spacing: 3) { content }
+        case .brace: delimited(left: "{", right: "}", spacing: 3) { content }
+        case .cases: delimited(left: "{", right: "", spacing: 5) { content }
+        case .pipe: delimited(left: "|", right: "|", spacing: 3) { content }
+        case .doublePipe: delimited(left: "‖", right: "‖", spacing: 3) { content }
+        case .plain, .aligned, .gathered: content
         }
     }
 
@@ -339,37 +197,27 @@ private struct MathNodeView: View {
 
     private func styledFont(style: LatexMath.TextStyle, size: CGFloat) -> Font {
         switch style {
-        case .roman, .blackboard:
-            .system(size: size, design: .serif)
-        case .bold:
-            .system(size: size, weight: .bold, design: .serif)
-        case .italic, .calligraphic:
-            .system(size: size, design: .serif).italic()
-        case .monospace:
-            .system(size: size * 0.9, design: .monospaced)
-        case .sansSerif:
-            .system(size: size, design: .default)
+        case .roman, .blackboard: .system(size: size, design: .serif)
+        case .bold: .system(size: size, weight: .bold, design: .serif)
+        case .italic, .calligraphic: .system(size: size, design: .serif).italic()
+        case .monospace: .system(size: size * 0.9, design: .monospaced)
+        case .sansSerif: .system(size: size, design: .default)
         }
     }
 }
 
-/// Vector radical hook (`√` left half) that scales cleanly to match the height
-/// of any radicand (including tall fractions).
 private struct RadicalHookShape: Shape {
     func path(in rect: CGRect) -> Path {
         var path = Path()
         let startY = rect.minY + rect.height * 0.56
-        let hookX = rect.minX + rect.width * 0.25
-        let bottomX = rect.minX + rect.width * 0.52
         path.move(to: CGPoint(x: rect.minX, y: startY + 2))
-        path.addLine(to: CGPoint(x: hookX, y: startY))
-        path.addLine(to: CGPoint(x: bottomX, y: rect.maxY - 1))
+        path.addLine(to: CGPoint(x: rect.minX + rect.width * 0.25, y: startY))
+        path.addLine(to: CGPoint(x: rect.minX + rect.width * 0.52, y: rect.maxY - 1))
         path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + 0.6))
         return path
     }
 }
 
-/// Height-adaptive delimiter for `\left...\right` and matrix brackets.
 private struct StretchDelimiter: View {
     let symbol: String
     let fontSize: CGFloat
@@ -382,8 +230,7 @@ private struct StretchDelimiter: View {
                 .frame(width: symbol == "|" ? 3 : (symbol == "‖" ? 6 : max(6, fontSize * 0.42)))
                 .padding(.vertical, 1)
         default:
-            Text(verbatim: symbol)
-                .font(.system(size: fontSize, design: .serif))
+            Text(verbatim: symbol).font(.system(size: fontSize, design: .serif))
         }
     }
 }
@@ -393,63 +240,34 @@ private struct DelimiterShape: Shape {
 
     func path(in rect: CGRect) -> Path {
         var p = Path()
-        let w = rect.width
-        let h = rect.height
+        let w = rect.width, h = rect.height
         switch symbol {
         case "(":
-            p.move(to: CGPoint(x: w * 0.85, y: 0))
-            p.addQuadCurve(to: CGPoint(x: w * 0.85, y: h), control: CGPoint(x: -w * 0.15, y: h * 0.5))
+            p.move(to: CGPoint(x: w * 0.85, y: 0)); p.addQuadCurve(to: CGPoint(x: w * 0.85, y: h), control: CGPoint(x: -w * 0.15, y: h * 0.5))
         case ")":
-            p.move(to: CGPoint(x: w * 0.15, y: 0))
-            p.addQuadCurve(to: CGPoint(x: w * 0.15, y: h), control: CGPoint(x: w * 1.15, y: h * 0.5))
+            p.move(to: CGPoint(x: w * 0.15, y: 0)); p.addQuadCurve(to: CGPoint(x: w * 0.15, y: h), control: CGPoint(x: w * 1.15, y: h * 0.5))
         case "[":
-            p.move(to: CGPoint(x: w * 0.9, y: 0))
-            p.addLine(to: CGPoint(x: w * 0.25, y: 0))
-            p.addLine(to: CGPoint(x: w * 0.25, y: h))
-            p.addLine(to: CGPoint(x: w * 0.9, y: h))
+            p.addLines([CGPoint(x: w * 0.9, y: 0), CGPoint(x: w * 0.25, y: 0), CGPoint(x: w * 0.25, y: h), CGPoint(x: w * 0.9, y: h)])
         case "]":
-            p.move(to: CGPoint(x: w * 0.1, y: 0))
-            p.addLine(to: CGPoint(x: w * 0.75, y: 0))
-            p.addLine(to: CGPoint(x: w * 0.75, y: h))
-            p.addLine(to: CGPoint(x: w * 0.1, y: h))
+            p.addLines([CGPoint(x: w * 0.1, y: 0), CGPoint(x: w * 0.75, y: 0), CGPoint(x: w * 0.75, y: h), CGPoint(x: w * 0.1, y: h)])
         case "{":
             p.move(to: CGPoint(x: w * 0.9, y: 0))
-            p.addCurve(
-                to: CGPoint(x: w * 0.15, y: h * 0.5),
-                control1: CGPoint(x: w * 0.35, y: h * 0.05),
-                control2: CGPoint(x: w * 0.65, y: h * 0.45))
-            p.addCurve(
-                to: CGPoint(x: w * 0.9, y: h),
-                control1: CGPoint(x: w * 0.65, y: h * 0.55),
-                control2: CGPoint(x: w * 0.35, y: h * 0.95))
+            p.addCurve(to: CGPoint(x: w * 0.15, y: h * 0.5), control1: CGPoint(x: w * 0.35, y: h * 0.05), control2: CGPoint(x: w * 0.65, y: h * 0.45))
+            p.addCurve(to: CGPoint(x: w * 0.9, y: h), control1: CGPoint(x: w * 0.65, y: h * 0.55), control2: CGPoint(x: w * 0.35, y: h * 0.95))
         case "}":
             p.move(to: CGPoint(x: w * 0.1, y: 0))
-            p.addCurve(
-                to: CGPoint(x: w * 0.85, y: h * 0.5),
-                control1: CGPoint(x: w * 0.65, y: h * 0.05),
-                control2: CGPoint(x: w * 0.35, y: h * 0.45))
-            p.addCurve(
-                to: CGPoint(x: w * 0.1, y: h),
-                control1: CGPoint(x: w * 0.35, y: h * 0.55),
-                control2: CGPoint(x: w * 0.65, y: h * 0.95))
+            p.addCurve(to: CGPoint(x: w * 0.85, y: h * 0.5), control1: CGPoint(x: w * 0.65, y: h * 0.05), control2: CGPoint(x: w * 0.35, y: h * 0.45))
+            p.addCurve(to: CGPoint(x: w * 0.1, y: h), control1: CGPoint(x: w * 0.35, y: h * 0.55), control2: CGPoint(x: w * 0.65, y: h * 0.95))
         case "|":
-            p.move(to: CGPoint(x: w * 0.5, y: 0))
-            p.addLine(to: CGPoint(x: w * 0.5, y: h))
+            p.addLines([CGPoint(x: w * 0.5, y: 0), CGPoint(x: w * 0.5, y: h)])
         case "‖":
-            p.move(to: CGPoint(x: w * 0.28, y: 0))
-            p.addLine(to: CGPoint(x: w * 0.28, y: h))
-            p.move(to: CGPoint(x: w * 0.72, y: 0))
-            p.addLine(to: CGPoint(x: w * 0.72, y: h))
+            p.addLines([CGPoint(x: w * 0.28, y: 0), CGPoint(x: w * 0.28, y: h)])
+            p.move(to: CGPoint(x: w * 0.72, y: 0)); p.addLine(to: CGPoint(x: w * 0.72, y: h))
         case "⟨":
-            p.move(to: CGPoint(x: w * 0.85, y: 0))
-            p.addLine(to: CGPoint(x: w * 0.15, y: h * 0.5))
-            p.addLine(to: CGPoint(x: w * 0.85, y: h))
+            p.addLines([CGPoint(x: w * 0.85, y: 0), CGPoint(x: w * 0.15, y: h * 0.5), CGPoint(x: w * 0.85, y: h)])
         case "⟩":
-            p.move(to: CGPoint(x: w * 0.15, y: 0))
-            p.addLine(to: CGPoint(x: w * 0.85, y: h * 0.5))
-            p.addLine(to: CGPoint(x: w * 0.15, y: h))
-        default:
-            break
+            p.addLines([CGPoint(x: w * 0.15, y: 0), CGPoint(x: w * 0.85, y: h * 0.5), CGPoint(x: w * 0.15, y: h)])
+        default: break
         }
         return p
     }

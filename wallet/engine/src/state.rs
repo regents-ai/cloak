@@ -1,5 +1,6 @@
 //! Encrypted owner-only state file (`v2` AEAD with AAD + opaque HMAC-keyed filenames
-//! and opaque HMAC-keyed in-flight broadcast recovery rows; reads legacy `v1` files).
+//! and opaque HMAC-keyed in-flight broadcast recovery rows; reads legacy `v1` files),
+//! plus shared `csw2` AEAD/HMAC/owner-only filesystem primitives used across all vaults.
 
 use std::{
     collections::BTreeMap,
@@ -23,13 +24,163 @@ use zeroize::Zeroizing;
 
 use crate::{
     network::Checkpoint,
-    protocol::{Action, ActivityEntry, BroadcastMode, Failure, PoolStatsSnapshot, Snapshot},
+    protocol::{Action, ActivityEntry, BroadcastMode, Code, Failure, PoolStatsSnapshot, Snapshot},
 };
 
 type HmacSha256 = Hmac<Sha256>;
 
-const NONCE_LENGTH: usize = 12;
-const V2_MAGIC: &[u8; 4] = b"CSW2";
+/// Shared owner-only `CSW2` AEAD+AAD & HMAC helpers reused by `StateFile`,
+/// `LeanSphincsKeystore`, `PqTxJournal`, and `PrivacyPoolsVaultStore`.
+pub(crate) mod csw2 {
+    use super::*;
+
+    pub const MAGIC: &[u8; 4] = b"CSW2";
+    pub const NONCE_LEN: usize = 12;
+
+    pub fn prepare_owner_dir(dir: &Path, place: &'static str) -> Result<(), Failure> {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|_| Failure::internal(place))?;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+            .map_err(|_| Failure::internal(place))
+    }
+
+    pub fn derive_hmac_domain_key(secret_key: &[u8; 32], domain: &[u8]) -> Zeroizing<[u8; 32]> {
+        let mut mac = <HmacSha256 as Mac>::new_from_slice(secret_key).expect("32-byte HMAC key");
+        mac.update(domain);
+        let mut key = Zeroizing::new([0u8; 32]);
+        key.copy_from_slice(&mac.finalize().into_bytes());
+        key
+    }
+
+    pub fn hmac_tag(mac_key: &[u8; 32], domain: &[u8], payload: &[u8]) -> String {
+        let mut mac = <HmacSha256 as Mac>::new_from_slice(mac_key).expect("32-byte HMAC key");
+        mac.update(domain);
+        mac.update(b":");
+        mac.update(payload);
+        hex::encode(&mac.finalize().into_bytes()[..16])
+    }
+
+    pub fn encrypt<T: Serialize>(
+        enc_key: &[u8; 32],
+        aad: &[u8],
+        value: &T,
+        place: &'static str,
+    ) -> Result<Vec<u8>, Failure> {
+        let plain =
+            Zeroizing::new(rmp_serde::to_vec_named(value).map_err(|_| Failure::internal(place))?);
+        let mut nonce = [0u8; NONCE_LEN];
+        SysRng
+            .try_fill_bytes(&mut nonce)
+            .map_err(|_| Failure::internal(place))?;
+        let cipher = Aes256Gcm::new_from_slice(enc_key).expect("32-byte AES-256 key");
+        let ciphertext = cipher
+            .encrypt(
+                &Nonce::from(nonce),
+                Payload {
+                    msg: plain.as_slice(),
+                    aad,
+                },
+            )
+            .map_err(|_| Failure::internal(place))?;
+        let mut out = Vec::with_capacity(MAGIC.len() + NONCE_LEN + ciphertext.len());
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&nonce);
+        out.extend_from_slice(&ciphertext);
+        Ok(out)
+    }
+
+    pub fn decrypt<T: for<'de> Deserialize<'de>>(
+        enc_key: &[u8; 32],
+        aad: &[u8],
+        sealed: &[u8],
+        place: &'static str,
+    ) -> Result<T, Failure> {
+        if sealed.len() <= MAGIC.len() + NONCE_LEN || &sealed[..4] != MAGIC {
+            return Err(Failure::state_unreadable(place));
+        }
+        let (nonce, ciphertext) = sealed[4..].split_at(NONCE_LEN);
+        let nonce: [u8; NONCE_LEN] = nonce.try_into().expect("12-byte nonce");
+        let cipher = Aes256Gcm::new_from_slice(enc_key).expect("32-byte AES-256 key");
+        let plain = Zeroizing::new(
+            cipher
+                .decrypt(
+                    &Nonce::from(nonce),
+                    Payload {
+                        msg: ciphertext,
+                        aad,
+                    },
+                )
+                .map_err(|_| Failure::state_unreadable(place))?,
+        );
+        rmp_serde::from_slice(&plain).map_err(|_| Failure::state_unreadable(place))
+    }
+
+    pub fn write_atomic(path: &Path, sealed: &[u8], place: &'static str) -> Result<(), Failure> {
+        let mut tmp = path.as_os_str().to_os_string();
+        tmp.push(".tmp");
+        let tmp_path = PathBuf::from(tmp);
+        {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp_path)
+                .map_err(|_| Failure::internal(place))?;
+            file.write_all(sealed)
+                .map_err(|_| Failure::internal(place))?;
+            file.sync_all().map_err(|_| Failure::internal(place))?;
+        }
+        fs::rename(&tmp_path, path).map_err(|_| Failure::internal(place))?;
+        if let Some(parent) = path.parent() {
+            File::open(parent)
+                .and_then(|dir| dir.sync_all())
+                .map_err(|_| Failure::internal(place))?;
+        }
+        Ok(())
+    }
+
+    pub fn load_optional<T: for<'de> Deserialize<'de>>(
+        path: &Path,
+        enc_key: &[u8; 32],
+        aad: &[u8],
+        place: &'static str,
+    ) -> Result<Option<T>, Failure> {
+        match fs::read(path) {
+            Ok(bytes) => decrypt(enc_key, aad, &bytes, place).map(Some),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(Failure::state_unreadable(place)),
+        }
+    }
+
+    pub fn audit_file(path: &Path, required_prefix: Option<&str>) -> (bool, String, bool) {
+        let filename = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let prefix_ok = required_prefix.is_none_or(|p| filename.starts_with(p));
+        let opaque_ok = prefix_ok
+            && filename.ends_with(".state2")
+            && !filename.contains("0zk")
+            && !filename.contains("0x");
+        let dir_ok = path
+            .parent()
+            .and_then(|p| fs::metadata(p).ok())
+            .is_some_and(|m| (m.permissions().mode() & 0o777) == 0o700);
+        let Ok(meta) = fs::metadata(path) else {
+            return (false, "unsaved".to_owned(), opaque_ok && dir_ok);
+        };
+        let mode = meta.permissions().mode() & 0o777;
+        let perms = format!("0{mode:03o}");
+        let magic_ok = fs::read(path)
+            .map(|b| b.len() > MAGIC.len() + NONCE_LEN && &b[..4] == MAGIC)
+            .unwrap_or(false);
+        (magic_ok && mode == 0o600 && dir_ok, perms, opaque_ok)
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Token {
@@ -98,42 +249,30 @@ pub struct Saved {
     pub checkpoint: Checkpoint,
     pub snapshot: Snapshot,
     pub tokens: BTreeMap<Address, Token>,
-    /// Opaque HMAC-keyed recovery rows for crash-safe double-payment protection.
     #[serde(default)]
     pub recovery_rows: BTreeMap<String, RecoveryRow>,
-    /// Locally encrypted activity timeline (Phase 2A/2B `activity_history`).
     #[serde(default)]
     pub activity_history: Vec<ActivityEntry>,
-    /// Monotonic derivation index for single-use Private AI ephemeral addresses.
     #[serde(default)]
     pub next_ephemeral_index: u32,
-    /// Lowercase `0x...` ephemeral funding addresses already consumed (never reused).
     #[serde(default)]
     pub used_ephemeral_addresses: Vec<String>,
-    /// Exact SHA-256 digests of already-executed swap & Private AI funding quotes (never replayed).
     #[serde(default)]
     pub consumed_quote_hashes: Vec<String>,
-    /// Encrypted ledger of one-time Private AI ephemeral vaults for stranded-funds recovery.
     #[serde(default)]
     pub ephemeral_vaults: Vec<EphemeralVaultRecord>,
-    /// Last live on-chain scanned RAILGUN pool denomination snapshot.
     #[serde(default)]
     pub cached_pool_stats: Option<PoolStatsSnapshot>,
-    /// Phase 5 experimental EIP-8288 / Daisugi / leanPCS submission records.
     #[serde(default)]
     pub lean_pcs_submissions: Vec<LeanPcsSubmissionRecord>,
-    /// Atomic pre-sign reservation counters for stateful/few-time PQ test schemes.
     #[serde(default)]
     pub pq_key_reservations: BTreeMap<String, u64>,
-    /// Recovery completeness flag (Privacy Pools fail-closed invariant).
     #[serde(default = "default_true")]
     pub recovery_complete: bool,
 }
 
 pub struct StateFile {
-    /// Opaque HMAC-derived v2 state path (`<opaque-tag>.state2`).
     path: PathBuf,
-    /// Optional legacy v1 state path (`<walletID>-<chain>.state`) read-only fallback.
     legacy_path: Option<PathBuf>,
     aad: Vec<u8>,
     enc_key: Zeroizing<[u8; 32]>,
@@ -170,8 +309,6 @@ impl StateFile {
         }
     }
 
-    /// Computes an opaque HMAC-SHA256 key for a recovery row so row identifiers
-    /// leak neither nullifiers nor transaction metadata.
     pub fn recovery_row_key(&self, tree: u32, nullifiers: &[String]) -> String {
         let mut mac = <HmacSha256 as Mac>::new_from_slice(self.mac_key.as_slice())
             .expect("HMAC accepts 32-byte key");
@@ -186,10 +323,8 @@ impl StateFile {
 
     /// Loads v2 state (falling back read-only to legacy v1 state if v2 does not exist yet).
     pub fn load(&self) -> Result<Option<Saved>, Failure> {
-        match fs::read(&self.path) {
-            Ok(sealed) => return self.decrypt_v2(&sealed),
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(_) => return Err(Failure::state_unreadable("state read")),
+        if let Some(saved) = csw2::load_optional(&self.path, &self.enc_key, &self.aad, "state")? {
+            return Ok(Some(saved));
         }
         if let Some(legacy) = &self.legacy_path {
             match fs::read(legacy) {
@@ -203,46 +338,8 @@ impl StateFile {
 
     /// Writes v2 AEAD state atomically (`0o600`, `fsync`, atomic rename, directory `fsync`).
     pub fn save(&self, saved: &Saved) -> Result<(), Failure> {
-        let unsaved = |_| Failure::internal("state write");
-        let plain = Zeroizing::new(
-            rmp_serde::to_vec_named(saved).map_err(|_| Failure::internal("state encode"))?,
-        );
-        let mut nonce = [0u8; NONCE_LENGTH];
-        SysRng
-            .try_fill_bytes(&mut nonce)
-            .map_err(|_| Failure::internal("random"))?;
-        let ciphertext = self
-            .cipher()
-            .encrypt(
-                &Nonce::from(nonce),
-                Payload {
-                    msg: plain.as_slice(),
-                    aad: &self.aad,
-                },
-            )
-            .map_err(|_| Failure::internal("state encrypt"))?;
-
-        let mut temporary = self.path.clone().into_os_string();
-        temporary.push(".tmp");
-        let temporary = PathBuf::from(temporary);
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&temporary)
-            .map_err(unsaved)?;
-        file.write_all(V2_MAGIC).map_err(unsaved)?;
-        file.write_all(&nonce).map_err(unsaved)?;
-        file.write_all(&ciphertext).map_err(unsaved)?;
-        file.sync_all().map_err(unsaved)?;
-        fs::rename(&temporary, &self.path).map_err(unsaved)?;
-        if let Some(folder) = self.path.parent() {
-            File::open(folder)
-                .and_then(|folder| folder.sync_all())
-                .map_err(unsaved)?;
-        }
-        // Clean up legacy v1 file once v2 is durably on disk.
+        let sealed = csw2::encrypt(&self.enc_key, &self.aad, saved, "state write")?;
+        csw2::write_atomic(&self.path, &sealed, "state write")?;
         if let Some(legacy) = &self.legacy_path
             && legacy != &self.path
         {
@@ -251,36 +348,15 @@ impl StateFile {
         Ok(())
     }
 
-    fn decrypt_v2(&self, sealed: &[u8]) -> Result<Option<Saved>, Failure> {
-        if sealed.len() < V2_MAGIC.len() + NONCE_LENGTH || &sealed[..4] != V2_MAGIC {
-            return Err(Failure::state_unreadable("state header"));
-        }
-        let (nonce, ciphertext) = sealed[4..].split_at(NONCE_LENGTH);
-        let nonce: [u8; NONCE_LENGTH] = nonce.try_into().expect("split at the nonce length");
-        let plain = Zeroizing::new(
-            self.cipher()
-                .decrypt(
-                    &Nonce::from(nonce),
-                    Payload {
-                        msg: ciphertext,
-                        aad: &self.aad,
-                    },
-                )
-                .map_err(|_| Failure::state_unreadable("state decrypt"))?,
-        );
-        rmp_serde::from_slice(&plain)
-            .map(Some)
-            .map_err(|_| Failure::state_unreadable("state decode"))
-    }
-
     fn decrypt_v1(&self, sealed: &[u8]) -> Result<Option<Saved>, Failure> {
-        if sealed.len() < NONCE_LENGTH {
+        if sealed.len() < csw2::NONCE_LEN {
             return Err(Failure::state_unreadable("state length"));
         }
-        let (nonce, ciphertext) = sealed.split_at(NONCE_LENGTH);
-        let nonce: [u8; NONCE_LENGTH] = nonce.try_into().expect("split at the nonce length");
+        let (nonce, ciphertext) = sealed.split_at(csw2::NONCE_LEN);
+        let nonce: [u8; csw2::NONCE_LEN] = nonce.try_into().expect("split at the nonce length");
+        let cipher = Aes256Gcm::new_from_slice(self.enc_key.as_slice()).expect("the key is 32 bytes");
         let plain = Zeroizing::new(
-            self.cipher()
+            cipher
                 .decrypt(&Nonce::from(nonce), ciphertext)
                 .map_err(|_| Failure::state_unreadable("state decrypt"))?,
         );
@@ -293,35 +369,8 @@ impl StateFile {
         &self.path
     }
 
-    /// Actively inspects the on-disk `.state2` file for `CSW2` AEAD magic header,
-    /// `0o600` owner-only permissions, `0o700` parent directory permissions, and
-    /// opaque filename hygiene (never exposing raw `0zk`/`0x` wallet IDs).
     pub fn audit_storage(&self) -> (bool, String, bool) {
-        let filename = self
-            .path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default();
-        let opaque_ok =
-            filename.ends_with(".state2") && !filename.contains("0zk") && !filename.contains("0x");
-        let dir_ok = self
-            .path
-            .parent()
-            .and_then(|p| fs::metadata(p).ok())
-            .is_some_and(|m| (m.permissions().mode() & 0o777) == 0o700);
-        let Ok(meta) = fs::metadata(&self.path) else {
-            return (false, "unsaved".to_owned(), opaque_ok && dir_ok);
-        };
-        let mode = meta.permissions().mode() & 0o777;
-        let perms = format!("0{mode:03o}");
-        let magic_ok = fs::read(&self.path)
-            .map(|b| b.len() > V2_MAGIC.len() + NONCE_LENGTH && &b[..4] == V2_MAGIC)
-            .unwrap_or(false);
-        (magic_ok && mode == 0o600 && dir_ok, perms, opaque_ok)
-    }
-
-    fn cipher(&self) -> Aes256Gcm {
-        Aes256Gcm::new_from_slice(self.enc_key.as_slice()).expect("the key is 32 bytes")
+        csw2::audit_file(&self.path, None)
     }
 }
 
@@ -349,21 +398,9 @@ pub fn prepare_folder(folder: &Path) -> Result<(), Failure> {
         .recursive(true)
         .mode(0o700)
         .create(folder)
-        .map_err(|_| {
-            Failure::new(
-                crate::protocol::Code::Internal,
-                "The wallet folder could not be created.",
-                "state folder",
-            )
-        })?;
-    fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).map_err(|_| {
-        Failure::new(
-            crate::protocol::Code::Internal,
-            "The wallet folder permissions could not be secured.",
-            "state chmod",
-        )
-    })?;
-    Ok(())
+        .map_err(|_| Failure::new(Code::Internal, "The wallet folder could not be created.", "state folder"))?;
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o700))
+        .map_err(|_| Failure::new(Code::Internal, "The wallet folder permissions could not be secured.", "state chmod"))
 }
 
 /// Removes state files left by earlier test-chain instances.
