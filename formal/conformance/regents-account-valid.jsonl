@@ -1,0 +1,6 @@
+{"state":{"profile":"privateCloud","challenge":"none","session":"disconnected","localTokenStored":false,"networkOnline":true,"profileLeakHappened":false,"replayOrExpiredAccept":false,"staleTokenAfterDisconnect":false,"custodyBoundaryBreached":false}}
+{"action":"StartDeviceLink","state":{"challenge":"pending"}}
+{"action":"ApproveOnMobileOrWeb","state":{"challenge":"approved"}}
+{"action":"CompletePollApproved","state":{"challenge":"consumed","session":"connected","localTokenStored":true}}
+{"action":"SwitchProfile","state":{"profile":"localOnly","session":"suspended"}}
+{"action":"DisconnectAccount","state":{"session":"disconnected","localTokenStored":false}}

@@ -46,6 +46,7 @@ pub mod privacy_shield;
 pub mod private_inbox;
 pub mod projects;
 pub mod rag;
+pub mod regents_account;
 pub mod library_archive;
 pub mod scrub_engine;
 pub mod security_profile;
@@ -129,6 +130,14 @@ pub use projects::{
 pub use rag::{
     LocalFolderRagIndex, MarkdownNoteMetadata, RagCitation, RagError, RagFolderSummary, RagHit,
     RagIndexSize, RagWatcher, extract_safe_query_terms, is_allowed_rag_file,
+};
+pub use regents_account::{
+    DEFAULT_REGENTS_API_BASE, DEFAULT_REGENTS_LINK_TTL_SECS, DEFAULT_V1_SCOPES,
+    DeviceLinkPollStatus, LinkedPrivyWallet, LinkedRegentsDevice, PendingDeviceLink,
+    REGENTS_LINK_SIGN_DOMAIN, RegentsAccountError, RegentsAccountManager,
+    RegentsAccountStatusDto, RegentsAccountSummary, assert_profile_allows_regents_account,
+    canonical_link_poll_message, compute_pkce_s256_challenge, generate_pkce_pair,
+    verify_link_poll_signature,
 };
 pub use scrub_engine::{GitHookInstallResult, ScrubEngine, ScrubError, ScrubSecretHit, ScrubTextResult};
 pub use security_profile::{DoorRoute, PlatformKind, SecurityProfile};

@@ -1,0 +1,2 @@
+{"state":{"profile":"localOnly","challenge":"none","session":"disconnected","localTokenStored":false,"networkOnline":true,"profileLeakHappened":false,"replayOrExpiredAccept":false,"staleTokenAfterDisconnect":false,"custodyBoundaryBreached":false}}
+{"action":"StartDeviceLink","state":{"challenge":"pending","profileLeakHappened":true}}

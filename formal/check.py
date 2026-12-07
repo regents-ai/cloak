@@ -108,6 +108,11 @@ MODEL_CHECKS = [
     ("PrivacyPoolsV2Lifecycle", "PrivacyPoolsV2UnsafeStaleQuoteAsp", 12, "invariant", "NoSubmitWithExpiredQuoteOrStaleAspRoot"),
     ("PrivacyPoolsV2Lifecycle", "PrivacyPoolsV2UnsafeSilentFallback", 12, "invariant", "NoSilentSelfRelayOrRagequitFallback"),
     ("PrivacyPoolsV2Lifecycle", "PrivacyPoolsV2UnsafeDoubleSpend", 12, "invariant", "NoDoubleSpendAfterTimeoutOrCrash"),
+    ("RegentsAccountLink", "RegentsAccountLink", 0, "ok", None),
+    ("RegentsAccountLink", "RegentsAccountUnsafeProfileLeak", 12, "invariant", "NoNetworkInRestrictedProfiles"),
+    ("RegentsAccountLink", "RegentsAccountUnsafeReplay", 12, "invariant", "NoReplayOrExpiredApproval"),
+    ("RegentsAccountLink", "RegentsAccountUnsafeDisconnect", 12, "invariant", "DisconnectClearsLocalToken"),
+    ("RegentsAccountLink", "RegentsAccountUnsafeCustodyLeak", 12, "invariant", "StrictCustodyIsolation"),
 ]
 
 CONFORM_CHECKS = [
@@ -296,6 +301,23 @@ CONFORM_CHECKS = [
         "privacy-pools-v2-double-spend-bug.jsonl",
         12,
         "NoDoubleSpendAfterTimeoutOrCrash",
+    ),
+    ("RegentsAccountLink", "RegentsAccountLink", "regents-account-valid.jsonl", 0, None),
+    ("RegentsAccountLink", "RegentsAccountLink", "regents-account-profile-leak-bug.jsonl", 20, None),
+    (
+        "RegentsAccountLink",
+        "RegentsAccountUnsafeProfileLeak",
+        "regents-account-profile-leak-bug.jsonl",
+        12,
+        "NoNetworkInRestrictedProfiles",
+    ),
+    ("RegentsAccountLink", "RegentsAccountLink", "regents-account-replay-bug.jsonl", 20, None),
+    (
+        "RegentsAccountLink",
+        "RegentsAccountUnsafeReplay",
+        "regents-account-replay-bug.jsonl",
+        12,
+        "NoReplayOrExpiredApproval",
     ),
 ]
 

@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 FORBIDDEN_SYMBOL_RE = re.compile(
-    r"(ShieldedWallet|RAILGUN|Railgun|ShieldedHardware|ShieldedMacUSB|PrivacyPools|PrivacyPoolV2|0xbow)",
+    r"(ShieldedWallet|RAILGUN|Railgun|ShieldedHardware|ShieldedMacUSB|PrivacyPools|PrivacyPoolV2|0xbow|LeanSphincs|LeanSPHINCS|lean_vm|FramesAccount|FramesEncoder|Eip8141|Daisugi|PqFrames|PqSigner)",
     re.IGNORECASE,
 )
 
@@ -27,6 +27,7 @@ FORBIDDEN_FILENAME_EXACT = {
     "cloak-wallet",
     "cloak-wallet-testchain",
     "cloak-privacy-pools",
+    "cloak-pq-frames",
     "shielded-wallet-notices.txt",
     "node",
     "bun",
@@ -45,6 +46,12 @@ FORBIDDEN_PATH_SUBSTRINGS = (
     "@kohaku-eth",
     "kohaku-railgun",
     "kohaku-privacy-pools",
+    "leansphincs",
+    "lean_vm",
+    "daisugi",
+    "eip8141",
+    "pq-frames",
+    "pq_frames",
     "snarkjs",
     "circomlib",
     "railgun",
@@ -59,7 +66,7 @@ FORBIDDEN_EXTENSIONS = {
 }
 
 FORBIDDEN_DYLIB_RE = re.compile(
-    r"(libnode|libbun|cloak-wallet|privacy-pools|railgun|rapidsnark)",
+    r"(libnode|libbun|cloak-wallet|privacy-pools|railgun|rapidsnark|lean_vm|leansphincs)",
     re.IGNORECASE,
 )
 

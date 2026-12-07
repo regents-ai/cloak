@@ -1,0 +1,4 @@
+{"state":{"profile":"privateCloud","challenge":"none","session":"disconnected","localTokenStored":false,"networkOnline":true,"profileLeakHappened":false,"replayOrExpiredAccept":false,"staleTokenAfterDisconnect":false,"custodyBoundaryBreached":false}}
+{"action":"StartDeviceLink","state":{"challenge":"pending"}}
+{"action":"ExpireChallenge","state":{"challenge":"expired"}}
+{"action":"ReplayOrExpiredPoll","state":{"session":"connected","localTokenStored":true,"replayOrExpiredAccept":true}}
