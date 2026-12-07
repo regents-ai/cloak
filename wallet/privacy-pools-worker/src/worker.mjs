@@ -16,10 +16,16 @@ import {
   BrokerHttpClient,
   BrokerRpcInteractor,
   buildReferenceSecretDerivationPayload,
+  checkContractCodehash,
+  checkNullifiersSpent,
+  computeNoteCommitmentAndNullifier,
   deriveAccountFromSignature,
   getSdkMetadata,
   probeDirectNetwork,
   probeDiskWrite,
+  proveDepositFromLocalCache,
+  syncBulkAspAndVerifyOnChain,
+  verifyRelayerDetails,
 } from "./adapter.mjs";
 
 const REDACT_HEX_RE = /0x[0-9a-fA-F]{64,}/g;
@@ -118,6 +124,76 @@ async function handleCommand(op, params) {
       const rpc = new BrokerRpcInteractor(params.rpcUrl, brokerHttp, params.opId);
       const blockHex = await rpc.getBlockNumber();
       return { blockNumber: blockHex };
+    }
+
+    case "broker_rpc_finalized_block": {
+      const rpc = new BrokerRpcInteractor(params.rpcUrl, brokerHttp, params.opId);
+      return await rpc.getFinalizedBlockNumber();
+    }
+
+    case "check_contract_codehash": {
+      return await checkContractCodehash({
+        rpcUrl: params.rpcUrl,
+        address: params.address,
+        expectedCodehash: params.expectedCodehash,
+        opId: params.opId,
+        brokerHttp,
+      });
+    }
+
+    case "prove_deposit_local_cache": {
+      return await proveDepositFromLocalCache({
+        circuitFiles: params.circuitFiles,
+        witness: params.witness,
+        verifyOnChain: params.verifyOnChain ?? null,
+        brokerHttp,
+      });
+    }
+
+    case "sync_bulk_asp": {
+      return await syncBulkAspAndVerifyOnChain({
+        aspBaseUrl: params.aspBaseUrl,
+        rpcUrl: params.rpcUrl,
+        chainId: params.chainId,
+        entrypoint: params.entrypoint,
+        aspRegistry: params.aspRegistry,
+        trackedLabels: params.trackedLabels ?? [],
+        opId: params.opId,
+        brokerHttp,
+      });
+    }
+
+    case "verify_relayer_details": {
+      return await verifyRelayerDetails({
+        relayerBaseUrl: params.relayerBaseUrl,
+        chainId: params.chainId,
+        expectedEntrypoint: params.expectedEntrypoint,
+        expectedPoolVault: params.expectedPoolVault,
+        expectedRelay: params.expectedRelay,
+        expectedRelayerAddress: params.expectedRelayerAddress,
+        opId: params.opId,
+        brokerHttp,
+      });
+    }
+
+    case "check_nullifiers_spent": {
+      return await checkNullifiersSpent({
+        rpcUrl: params.rpcUrl,
+        poolVault: params.poolVault,
+        nullifiers: params.nullifiers ?? [],
+        opId: params.opId,
+        brokerHttp,
+      });
+    }
+
+    case "compute_note_commitment": {
+      return await computeNoteCommitmentAndNullifier({
+        volatileKeys: volatileSessionKeys,
+        tokenId: params.tokenId,
+        valueRaw: params.valueRaw,
+        label: params.label,
+        saltHex: params.saltHex,
+      });
     }
 
     case "probe_direct_network": {

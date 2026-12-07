@@ -197,3 +197,18 @@ Evaluated live against `ethereum/kohaku` PR #258 head commit **`65cf571062ceb25f
 
 ### Phase 1 Recommendation
 **Select pinned `@0xbow/privacy-pools-v2-sdk@1.1.0`** behind Cloak's host-owned `PrivacyPoolsBackend` interface for Phase 1 (Sepolia) and Phase 2 (Base & Ethereum canaries), adopting Kohaku PR #258's clean BIP-32 path separation (`m/28784'/2'/<account>'`) for software-wallet EIP-712 signers. Keep `PrivacyPoolsBackend` strictly SDK-agnostic so Cloak can adopt Kohaku v2 or a native Rust prover once all 7 readiness criteria in the integration plan are satisfied.
+
+---
+
+## 7. Phase 1 Sepolia Verification Record (Verified 2026-12-06)
+
+- **Critical per-chain Groth16 ceremony split proven live via `eth_call verifyProof`:**
+  - **Sepolia (`11155111`) `depositVerifier` (`0x6b780f56aa1007AbD19980Cef5b8a68a74F34d06`, codehash `0xe658d2e96dcf785acf351f888dab179628e9afb6c33a949de580753e30e8ed77`):**
+    - `@0xbow/privacy-pools-v2-sdk@1.1.0` `DEFAULT_CIRCUIT_MANIFEST` (`Production` ceremony) → `verifyProof` returns `false` (`0x...00`).
+    - `@0xbow/privacy-pools-v2-sdk@1.0.0` `DEFAULT_CIRCUIT_MANIFEST` (`SepoliaStaging` ceremony, `deposit.zkey` CID `QmapgvDJc2ZSA3FLi9YwA7vd7QNThD2LKa17Zyn4pnDQ6S`, SHA-256 `0e64b6d15ea540b3ab04d5596ab45d1ed6df0872e0261a850039372104837b30`) → `verifyProof` returns **`true` (`0x...01`)** on live Sepolia.
+  - **Base (`8453`) `depositVerifier` (`0x2b77560931C0E502e07a1Ed6deEa6595C49b78d4`) & Ethereum (`1`) `depositVerifier` (`0xEe96Ca04d2Ab2eC9A8803eb78F39b2875dFF6fdf`) (codehash `0x4553d31b...`):**
+    - `@0xbow/privacy-pools-v2-sdk@1.1.0` `DEFAULT_CIRCUIT_MANIFEST` (`Production` ceremony) → `verifyProof` returns **`true` (`0x...01`)** on live Base and live Ethereum.
+- **Runtime verifier pinning:** `SandboxedPrivacyPoolsBackend::capabilities_and_sync` verifies live `keccak256(eth_getCode(depositVerifier))` against the frozen chain manifest (`pp verifier codehash_mismatch` fail-closed) and selects `CeremonyTier::for_chain_id(chain_id)` before proving.
+- **Read-only local artifact cache (`VerifiedArtifactCache`):** Downloads missing ceremony files strictly through `PrivacyPoolsBroker` (`pp_artifact`, exact final-segment SHA-256 pin), stores them atomically with `0o400` permissions inside a `0o700` host directory, re-verifies SHA-256 on every load (`pp artifact cache_tampered` fail-closed), and passes only verified local file paths to the `(deny file-write*)` worker (`VerifiedLocalPathArtifacts`, which re-verifies SHA-256 in worker RAM before `Groth16Prover`) — zero base64-encoded `.zkey` blobs traverse JSON IPC.
+- **Formal proof (`formal/models/PrivacyPoolsV2Lifecycle.tla`):** Verifies all 5 Phase 1 safety invariants (`NoProvingWithMismatchedVerifier`, `NoSpendOfPendingAspNote`, `NoSubmitWithExpiredQuoteOrStaleAspRoot`, `NoSilentSelfRelayOrRagequitFallback`, `NoDoubleSpendAfterTimeoutOrCrash`) and `InFlightOpEventuallyReconciles` liveness across 6 model configs (1 safe + 5 unsafe mutations) and 3 conformance traces in `formal/check.py`.
+- **Honest Gate 1 live-tx boundary:** Phase 1 proves real Groth16 `deposit` proving from Cloak's `0o400` read-only cache, live Sepolia `depositVerifier.verifyProof == true`, live 33k-leaf Poseidon LeanIMT vs `ASPRegistry.latestASPRoot()`, live staging relayer `/v1/details`, CSPRNG note salts + high-entropy 32-byte host-keyed `CSW2` vault encryption + post-fee change accounting, and the complete deterministic lifecycle & 9-vector failure-mode suite. Real ABI-encoded `Entrypoint.deposit` / `ProofService.proveTransact` + signed EIP-1559 Sepolia on-chain broadcast with a funded testnet EOA is the explicit next Gate 1 step before moving to Base/Ethereum mainnet canaries.

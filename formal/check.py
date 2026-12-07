@@ -102,6 +102,12 @@ MODEL_CHECKS = [
     ("ShieldedWalletHardwareCustody", "ShieldedWalletHardwareUnsafeVersion", 12, "invariant", "NoUnsafeFirmwareOrAppDerivation"),
     ("ShieldedWalletHardwareCustody", "ShieldedWalletHardwareUnsafeSignature", 12, "invariant", "NoUnverifiedSignatureDerivation"),
     ("ShieldedWalletHardwareCustody", "ShieldedWalletHardwareUnsafeDisclosure", 12, "invariant", "NoUndisclosedOrUnwrappedKeyPersistence"),
+    ("PrivacyPoolsV2Lifecycle", "PrivacyPoolsV2Lifecycle", 0, "ok", None),
+    ("PrivacyPoolsV2Lifecycle", "PrivacyPoolsV2UnsafeVerifier", 12, "invariant", "NoProvingWithMismatchedVerifier"),
+    ("PrivacyPoolsV2Lifecycle", "PrivacyPoolsV2UnsafeAspPending", 12, "invariant", "NoSpendOfPendingAspNote"),
+    ("PrivacyPoolsV2Lifecycle", "PrivacyPoolsV2UnsafeStaleQuoteAsp", 12, "invariant", "NoSubmitWithExpiredQuoteOrStaleAspRoot"),
+    ("PrivacyPoolsV2Lifecycle", "PrivacyPoolsV2UnsafeSilentFallback", 12, "invariant", "NoSilentSelfRelayOrRagequitFallback"),
+    ("PrivacyPoolsV2Lifecycle", "PrivacyPoolsV2UnsafeDoubleSpend", 12, "invariant", "NoDoubleSpendAfterTimeoutOrCrash"),
 ]
 
 CONFORM_CHECKS = [
@@ -273,6 +279,23 @@ CONFORM_CHECKS = [
         "hardware-custody-bluetooth-bug.jsonl",
         12,
         "NoBluetoothOrWirelessDerivation",
+    ),
+    ("PrivacyPoolsV2Lifecycle", "PrivacyPoolsV2Lifecycle", "privacy-pools-v2-valid.jsonl", 0, None),
+    ("PrivacyPoolsV2Lifecycle", "PrivacyPoolsV2Lifecycle", "privacy-pools-v2-asp-pending-bug.jsonl", 20, None),
+    (
+        "PrivacyPoolsV2Lifecycle",
+        "PrivacyPoolsV2UnsafeAspPending",
+        "privacy-pools-v2-asp-pending-bug.jsonl",
+        12,
+        "NoSpendOfPendingAspNote",
+    ),
+    ("PrivacyPoolsV2Lifecycle", "PrivacyPoolsV2Lifecycle", "privacy-pools-v2-double-spend-bug.jsonl", 20, None),
+    (
+        "PrivacyPoolsV2Lifecycle",
+        "PrivacyPoolsV2UnsafeDoubleSpend",
+        "privacy-pools-v2-double-spend-bug.jsonl",
+        12,
+        "NoDoubleSpendAfterTimeoutOrCrash",
     ),
 ]
 
