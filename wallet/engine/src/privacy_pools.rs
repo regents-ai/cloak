@@ -26,7 +26,9 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs::{self, OpenOptions},
     io::{BufRead, BufReader, Read, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     time::Duration,
@@ -688,13 +690,32 @@ fn normalize_asp_path(raw_path: &str) -> Option<String> {
 }
 
 fn is_allowed_bulk_asp_path(path: &str, allow_loopback_http_for_tests: bool) -> bool {
-    path.starts_with("/association-set/")
+    if path.starts_with("/association-set/")
         || path == "/public-key"
         || path == "/global/public/entrypoints"
         || path.starts_with("/public/event-snapshot/")
         || path == "/public/note-events"
         || path.starts_with("/public/note-events/")
         || (allow_loopback_http_for_tests && path.starts_with("/asp/"))
+    {
+        return true;
+    }
+    // SDK `HttpASPDataProvider` also scopes bulk public endpoints under `/{chainId}/public/...`
+    // (e.g., `/11155111/public/event-snapshot/payload`, `/11155111/public/note-events`,
+    // `/8453/public/ppusdc-rate-history`, `/8453/public/yield-deposits`).
+    if let Some(rest) = path.strip_prefix('/')
+        && let Some((chain_seg, tail)) = rest.split_once('/')
+        && !chain_seg.is_empty()
+        && chain_seg.bytes().all(|b| b.is_ascii_digit())
+    {
+        return tail == "public/event-snapshot/payload"
+            || tail.starts_with("public/event-snapshot/")
+            || tail == "public/note-events"
+            || tail.starts_with("public/note-events/")
+            || tail == "public/ppusdc-rate-history"
+            || tail == "public/yield-deposits";
+    }
+    false
 }
 
 fn artifact_path_segment(url: &Url) -> Option<&str> {
@@ -753,6 +774,31 @@ impl PrivacyPoolsBroker {
 
     pub fn trace(&self) -> &[BrokerTraceEntry] {
         &self.trace
+    }
+
+    pub fn policy_mut(&mut self) -> &mut BrokerPolicy {
+        &mut self.policy
+    }
+
+    /// Downloads a single pinned `pp_artifact` payload strictly through the broker,
+    /// returning raw verified bytes (never base64-encoding large `.zkey` files for IPC).
+    pub async fn fetch_verified_artifact_bytes(
+        &mut self,
+        op_id: &str,
+        url: &str,
+    ) -> Result<(Vec<u8>, String), Failure> {
+        let req = BrokerHttpRequest {
+            role: BrokerRole::PpArtifact,
+            op_id: op_id.to_owned(),
+            method: "GET".to_owned(),
+            url: url.to_owned(),
+            headers: BTreeMap::new(),
+            body_base64: None,
+        };
+        let resp = self.execute(&req).await?;
+        let bytes = base64_decode(&resp.body_base64)
+            .ok_or_else(|| Failure::internal("pp artifact decode"))?;
+        Ok((bytes, resp.sha256_hex))
     }
 
     pub async fn execute(
@@ -1024,6 +1070,335 @@ impl PrivacyPoolsBroker {
     }
 }
 
+// MARK: - Per-Chain Ceremony Manifests & Read-Only Verified Local Artifact Cache
+
+/// Trusted-setup ceremony tier verified live on-chain (`eth_call verifyProof`, 2026-12-06):
+/// - `SepoliaStaging`: `@0xbow/privacy-pools-v2-sdk@1.0.0` ceremony matching Sepolia
+///   `depositVerifier` (`0x6b780f56...`, codehash `0xe658d2e9...`).
+/// - `Production`: `@0xbow/privacy-pools-v2-sdk@1.1.0` ceremony matching Base (`0x2b775609...`)
+///   and Ethereum (`0xEe96Ca04...`) `depositVerifier` (codehash `0x4553d31b...`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CeremonyTier {
+    SepoliaStaging,
+    Production,
+}
+
+impl CeremonyTier {
+    pub fn as_dir_name(self) -> &'static str {
+        match self {
+            CeremonyTier::SepoliaStaging => "sepolia-staging-1.0.0",
+            CeremonyTier::Production => "production-1.1.0",
+        }
+    }
+
+    pub fn for_chain_id(chain_id: u64) -> Result<Self, Failure> {
+        match chain_id {
+            11_155_111 => Ok(CeremonyTier::SepoliaStaging),
+            1 | 8_453 => Ok(CeremonyTier::Production),
+            _ => Err(Failure::invalid_request(
+                "Unsupported Privacy Pools v2 chain ID for ceremony selection.",
+                "pp ceremony chain",
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CircuitArtifactPin {
+    pub circuit: &'static str,
+    pub wasm_cid: &'static str,
+    pub wasm_sha256: &'static str,
+    pub proving_key_cid: &'static str,
+    pub proving_key_sha256: &'static str,
+    pub verification_key_cid: &'static str,
+    pub verification_key_sha256: &'static str,
+}
+
+/// Returns the verified ceremony artifact pins for `tier` (core `deposit`, `ragequit`,
+/// and `transact_1x1`..`transact_2x2` circuits).
+pub fn pinned_circuit_artifacts(tier: CeremonyTier) -> &'static [CircuitArtifactPin] {
+    match tier {
+        CeremonyTier::SepoliaStaging => &[
+            CircuitArtifactPin {
+                circuit: "deposit",
+                wasm_cid: "QmbFwUiZywpkCd9AYr3xiVJN2K99ma7raz5FvAS8A8j8DD",
+                wasm_sha256: "833e7b3c44a900a95496009a36284e11f57ba0385fab6b63f92075750817550a",
+                proving_key_cid: "QmapgvDJc2ZSA3FLi9YwA7vd7QNThD2LKa17Zyn4pnDQ6S",
+                proving_key_sha256: "0e64b6d15ea540b3ab04d5596ab45d1ed6df0872e0261a850039372104837b30",
+                verification_key_cid: "QmPiRu7icgKrxer7DRHwiWHwpyT2UxCfm475FSA5z8APuM",
+                verification_key_sha256: "cc0c1647983f2ca75b192e5c671b9b2932fd690709922bf32443a4053cd0912a",
+            },
+            CircuitArtifactPin {
+                circuit: "ragequit",
+                wasm_cid: "QmfJSLSutPLJgRbtmothHAn3jFpKmXUwFnAdjecCEmJFQz",
+                wasm_sha256: "95108046f922d9cb08a1d4e42c88708af03233551a5e13a7118d7a6eff5d31c4",
+                proving_key_cid: "Qmeqe43QyQcASay6pkAw66N3ceSWNipVYShbd2hLvHxfZD",
+                proving_key_sha256: "3b0d2c3fdf26363be409dc4f01f5beb1c3cbc3b07a0c1ddb9e825e22e46d9bf4",
+                verification_key_cid: "QmP46yuoVXH2KyqMBkkCviTzDqUELiRmAPJDic6P4oUeEn",
+                verification_key_sha256: "d285bf7a8f2e38d206c5513771d80816969c75b87558df194c1804ed1ec484d7",
+            },
+            CircuitArtifactPin {
+                circuit: "transact_1x1",
+                wasm_cid: "QmYLFBpsJzeKXDfxcKdwz4rrhZTDoWiYyHNkDyreFrFrau",
+                wasm_sha256: "bd13ab4130320f095cdee83b42e27877fc6c17f18be3fbdfc55436d33689d262",
+                proving_key_cid: "QmTwJqccgYF7bVvVDVHFGnB96tXQLyhRLohaFm3drKs1hr",
+                proving_key_sha256: "ba00dc63d1ef0b09a49dbf9348430362ef18dca5309ad5b6f06a896349c4c80a",
+                verification_key_cid: "QmfN4QBhkz5NAoo9yd4L8gKjNkap2R4LSKE6yVNS26m4Rh",
+                verification_key_sha256: "e429d3e895de5cc9d2839a3fd8303fadd30be3759bac06ce7fb063ceda198308",
+            },
+            CircuitArtifactPin {
+                circuit: "transact_1x2",
+                wasm_cid: "QmYmzdZR25VGfXnfsKY3tjm4ymjbCt67pgnhdqDBDwvxPR",
+                wasm_sha256: "71ffcdc53e5808c89ebf735ef45d0ffabfce9e6f640d565adc4f02e36ad1a72e",
+                proving_key_cid: "QmUrciJbUu12kwTPxJEwPHmBT9pgeLkxeG1y4agCuMpFFu",
+                proving_key_sha256: "f107598438dee56e053d76724500a58f91457fec14df0f4ee057042a1025bf07",
+                verification_key_cid: "QmRyrzFTq7gGcTcBtAnvA6WLBpX1Csi6SZSSJDgDQLjXFi",
+                verification_key_sha256: "3bb6f18aa4fec0961151fdc21a74ad9ca7326356cd4a4151b3e808dc12e30ad4",
+            },
+            CircuitArtifactPin {
+                circuit: "transact_2x2",
+                wasm_cid: "QmZCCa4bMxB4XesiRQ8Nnxz3PHCdqR9wB14NYz1aaoGmGt",
+                wasm_sha256: "578a1241233edffba81ca58c2fd0af48aa6434bd5a667caf02a5e3393a1b3664",
+                proving_key_cid: "QmYu1XoUzMAjH4JdUiXdSiRTfgpEDVRceHohhLGigMK8b4",
+                proving_key_sha256: "f7c133fd906dae36c88e1052777f03747288c9d4bec2023bf5cd37d315f83355",
+                verification_key_cid: "QmTTH1rkq5TVa4z1KQVL3RqvDJhF7xcbbYHARKrCHidGE3",
+                verification_key_sha256: "73bc886a46bf4b27e84955960964bc6b622c751504baeb49825de4f6eda8b0ca",
+            },
+        ],
+        CeremonyTier::Production => &[
+            CircuitArtifactPin {
+                circuit: "deposit",
+                wasm_cid: "QmbFwUiZywpkCd9AYr3xiVJN2K99ma7raz5FvAS8A8j8DD",
+                wasm_sha256: "833e7b3c44a900a95496009a36284e11f57ba0385fab6b63f92075750817550a",
+                proving_key_cid: "QmRmMxXerqWixoVcsGzW8ighGLWv65ZMHVeuwYFURaHT78",
+                proving_key_sha256: "e6fb5283c7b7511b0422a773d9f054925969e47e8ddf55a6b38b590c951a73a4",
+                verification_key_cid: "QmexBLo5WKqq7KZAkGKHwjpFANYU74GBniPcjtShuc2nAp",
+                verification_key_sha256: "923f71ca381d6f8ee07c18807f738c4b2617494388efc4b1f914c3253f01da86",
+            },
+            CircuitArtifactPin {
+                circuit: "ragequit",
+                wasm_cid: "QmfJSLSutPLJgRbtmothHAn3jFpKmXUwFnAdjecCEmJFQz",
+                wasm_sha256: "95108046f922d9cb08a1d4e42c88708af03233551a5e13a7118d7a6eff5d31c4",
+                proving_key_cid: "QmS2Xus45NU3opv29DphTkNzEavqQpVjtTNJxcXXm41zyW",
+                proving_key_sha256: "044abe871b1b79fecb6b4ca6128d08a142d7ce8665f439032953bae92f6ab076",
+                verification_key_cid: "QmYVyUcHm4YDKNPF8Lxa3JXvaFup9ktqdLRPvCqUmtEmaP",
+                verification_key_sha256: "ea987f112952f0eda4acd5cfe76ea6a3e8114467b1159207b1aedd8b1c631913",
+            },
+            CircuitArtifactPin {
+                circuit: "transact_1x1",
+                wasm_cid: "QmYLFBpsJzeKXDfxcKdwz4rrhZTDoWiYyHNkDyreFrFrau",
+                wasm_sha256: "bd13ab4130320f095cdee83b42e27877fc6c17f18be3fbdfc55436d33689d262",
+                proving_key_cid: "QmVhz51m6PnfCAo4mi9ufbh9Vp9hx8UZhjbQ8eDrxVg5m4",
+                proving_key_sha256: "e92ad88f417c034f073580658839b64fdd1ad3c89a86a9faa926728f80351121",
+                verification_key_cid: "QmR8E16n7fcfuGoi7JKdiX1kg2GB65Dy4fgwkybqFJJ7QV",
+                verification_key_sha256: "6541ab63bd3859452637989aabfc62949b94952bcdc9dd70ef1d38a4e838c155",
+            },
+            CircuitArtifactPin {
+                circuit: "transact_1x2",
+                wasm_cid: "QmYmzdZR25VGfXnfsKY3tjm4ymjbCt67pgnhdqDBDwvxPR",
+                wasm_sha256: "71ffcdc53e5808c89ebf735ef45d0ffabfce9e6f640d565adc4f02e36ad1a72e",
+                proving_key_cid: "QmTQbU7YjFsTm1CjJdWDnYWAbJM7iTAoXf8t1Fc7nMxfyz",
+                proving_key_sha256: "996b738388d50b8e85fa1c84b0733ac70ad3c2f320e226037d91ad8c8bf1335f",
+                verification_key_cid: "QmTKP8kLbyM1go6AWZpsdJRpVry9mKKYcqG4c7XMG6DvzV",
+                verification_key_sha256: "9d272d508ac04695a99cd89fa93e5fcc979fb8ad9a8db919ea28afd3de7e277e",
+            },
+            CircuitArtifactPin {
+                circuit: "transact_2x2",
+                wasm_cid: "QmZCCa4bMxB4XesiRQ8Nnxz3PHCdqR9wB14NYz1aaoGmGt",
+                wasm_sha256: "578a1241233edffba81ca58c2fd0af48aa6434bd5a667caf02a5e3393a1b3664",
+                proving_key_cid: "QmYCFMhu3quTe6PX18Pq2S8ZAGURRZzGXKDxz4Th38LykM",
+                proving_key_sha256: "2083cba8cbeba5eb56756331fc01ce1849ebbec7bc64aaeb7a58a7417264f391",
+                verification_key_cid: "QmeDfZrJd6NSmEDHrdwZ5cBu7zeKRAo6XWTd4kDsZC33Nv",
+                verification_key_sha256: "71f00aab9752367a94373831c17e8227dd538dfb1bbc3226d5fa0359746a0f32",
+            },
+        ],
+    }
+}
+
+/// Verified read-only local file paths handed to the `(deny file-write*)` worker
+/// so 50–100 MB `.zkey` files never traverse base64 JSON IPC.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifiedCircuitFiles {
+    pub circuit: String,
+    pub ceremony_tier: CeremonyTier,
+    pub wasm_path: PathBuf,
+    pub wasm_sha256: String,
+    pub proving_key_path: PathBuf,
+    pub proving_key_sha256: String,
+    pub verification_key_path: PathBuf,
+    pub verification_key_sha256: String,
+}
+
+/// Host-managed `0o700` read-only ceremony cache: downloads missing artifacts strictly
+/// through [`PrivacyPoolsBroker`] (`pp_artifact`), verifies exact SHA-256, writes
+/// atomically with read-only permissions (`0o400`), and re-verifies SHA-256 on every load.
+pub struct VerifiedArtifactCache {
+    root_dir: PathBuf,
+    gateway_base_urls: Vec<String>,
+}
+
+impl VerifiedArtifactCache {
+    pub fn new(root_dir: PathBuf, gateway_base_urls: Vec<String>) -> Result<Self, Failure> {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&root_dir)
+            .map_err(|_| Failure::internal("pp artifact cache mkdir"))?;
+        fs::set_permissions(&root_dir, fs::Permissions::from_mode(0o700))
+            .map_err(|_| Failure::internal("pp artifact cache chmod"))?;
+        Ok(Self {
+            root_dir,
+            gateway_base_urls,
+        })
+    }
+
+    pub fn root_dir(&self) -> &Path {
+        &self.root_dir
+    }
+
+    /// Ensures `circuit` for `tier` is present in the read-only local cache,
+    /// downloading any missing file through `broker` and verifying exact SHA-256
+    /// on both cache hit and fresh download.
+    pub async fn ensure_circuit(
+        &self,
+        tier: CeremonyTier,
+        circuit: &str,
+        op_id: &str,
+        broker: &mut PrivacyPoolsBroker,
+    ) -> Result<VerifiedCircuitFiles, Failure> {
+        let pin = pinned_circuit_artifacts(tier)
+            .iter()
+            .find(|p| p.circuit == circuit)
+            .copied()
+            .ok_or_else(|| {
+                Failure::new(
+                    Code::Rejected,
+                    "Requested Privacy Pools circuit is not in the pinned ceremony manifest.",
+                    "pp artifact unknown_circuit",
+                )
+            })?;
+
+        let circuit_dir = self.root_dir.join(tier.as_dir_name()).join(circuit);
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&circuit_dir)
+            .map_err(|_| Failure::internal("pp artifact circuit dir"))?;
+
+        let wasm_path = self
+            .ensure_single_file(
+                &circuit_dir.join(format!("{circuit}.wasm")),
+                pin.wasm_cid,
+                pin.wasm_sha256,
+                op_id,
+                broker,
+            )
+            .await?;
+        let proving_key_path = self
+            .ensure_single_file(
+                &circuit_dir.join(format!("{circuit}.zkey")),
+                pin.proving_key_cid,
+                pin.proving_key_sha256,
+                op_id,
+                broker,
+            )
+            .await?;
+        let verification_key_path = self
+            .ensure_single_file(
+                &circuit_dir.join(format!("{circuit}.vkey.json")),
+                pin.verification_key_cid,
+                pin.verification_key_sha256,
+                op_id,
+                broker,
+            )
+            .await?;
+
+        Ok(VerifiedCircuitFiles {
+            circuit: circuit.to_owned(),
+            ceremony_tier: tier,
+            wasm_path,
+            wasm_sha256: pin.wasm_sha256.to_owned(),
+            proving_key_path,
+            proving_key_sha256: pin.proving_key_sha256.to_owned(),
+            verification_key_path,
+            verification_key_sha256: pin.verification_key_sha256.to_owned(),
+        })
+    }
+
+    async fn ensure_single_file(
+        &self,
+        dest: &Path,
+        cid: &str,
+        expected_sha256: &str,
+        op_id: &str,
+        broker: &mut PrivacyPoolsBroker,
+    ) -> Result<PathBuf, Failure> {
+        if dest.is_file() {
+            let existing = fs::read(dest).map_err(|_| Failure::internal("pp cache read"))?;
+            let actual = hex::encode(Sha256::digest(&existing));
+            if actual.eq_ignore_ascii_case(expected_sha256) {
+                return Ok(dest.to_path_buf());
+            }
+            // Tampered or corrupt cached artifact MUST fail closed (never silently trust).
+            return Err(Failure::new(
+                Code::Rejected,
+                "Cached Privacy Pools circuit artifact failed SHA-256 verification.",
+                "pp artifact cache_tampered",
+            ));
+        }
+
+        // Register exact CID -> SHA-256 pin in broker policy before fetching.
+        broker
+            .policy_mut()
+            .expected_artifact_sha256
+            .insert(cid.to_owned(), expected_sha256.to_owned());
+
+        let mut last_err = Failure::network("pp artifact download");
+        for gw in &self.gateway_base_urls {
+            let trimmed = gw.trim_end_matches('/');
+            let url = format!("{trimmed}/{cid}");
+            match broker.fetch_verified_artifact_bytes(op_id, &url).await {
+                Ok((bytes, sha256_hex)) => {
+                    if !sha256_hex.eq_ignore_ascii_case(expected_sha256) {
+                        return Err(Failure::new(
+                            Code::Rejected,
+                            "Downloaded Privacy Pools artifact failed SHA-256 verification.",
+                            "pp artifact sha256",
+                        ));
+                    }
+                    let mut tmp = dest.as_os_str().to_os_string();
+                    tmp.push(".tmp");
+                    let tmp_path = PathBuf::from(tmp);
+                    {
+                        let mut f = OpenOptions::new()
+                            .write(true)
+                            .create(true)
+                            .truncate(true)
+                            .mode(0o600)
+                            .open(&tmp_path)
+                            .map_err(|_| Failure::internal("pp cache tmp open"))?;
+                        f.write_all(&bytes)
+                            .map_err(|_| Failure::internal("pp cache tmp write"))?;
+                        f.sync_all()
+                            .map_err(|_| Failure::internal("pp cache tmp sync"))?;
+                    }
+                    fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o400))
+                        .map_err(|_| Failure::internal("pp cache readonly chmod"))?;
+                    fs::rename(&tmp_path, dest)
+                        .map_err(|_| Failure::internal("pp cache atomic rename"))?;
+                    return Ok(dest.to_path_buf());
+                }
+                Err(err) => {
+                    last_err = err;
+                }
+            }
+        }
+        Err(last_err)
+    }
+}
+
 // MARK: - Sandboxed Node Worker Process Harness (macOS `sandbox-exec (deny network*)`)
 
 /// Sandboxed Privacy Pools v2 worker subprocess speaking newline-delimited JSON IPC
@@ -1202,7 +1577,7 @@ impl Drop for SandboxedPrivacyPoolsWorker {
 
 // MARK: - Minimal Base64 Codec (Zero Extra Crate Dependencies)
 
-fn base64_encode(input: &[u8]) -> String {
+pub(crate) fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
@@ -1225,7 +1600,7 @@ fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-fn base64_decode(input: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64_decode(input: &str) -> Option<Vec<u8>> {
     fn val(b: u8) -> Option<u8> {
         match b {
             b'A'..=b'Z' => Some(b - b'A'),

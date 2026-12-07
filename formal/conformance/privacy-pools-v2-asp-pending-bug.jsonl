@@ -1,0 +1,2 @@
+{"state":{"verifierMatches":true,"relayerUp":true,"quoteLive":true,"aspRootFresh":true,"noteState":"aspPending","stage":"idle","csw2RowPersisted":false,"onChainNullifierSpent":false,"primaryNf":0,"retryNf":0,"confirmedSpends":0,"mismatchedVerifierUsed":false,"pendingNoteSpent":false,"staleSubmitHappened":false,"silentFallbackHappened":false}}
+{"action":"PrepareRelayedSpend","state":{"stage":"prepared","pendingNoteSpent":true}}
