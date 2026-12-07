@@ -778,6 +778,21 @@ pub fn formal_verification_catalog() -> FormalVerificationCatalog {
                 "PendingFramesOpEventuallyReconciles",
             ],
         },
+        FormalSpecItem {
+            id: "ShieldedWalletLeanPcs",
+            name: "ShieldedWalletLeanPcs.tla",
+            engine: "Everystate TLA+ (safety + liveness · experimental dev-only · synthetic non-ZK prototype)",
+            scope: "Shared engine",
+            mapped_code: "wallet/lean-interop/src/{spec_profile,derivation,clear_sign,prover,verifier,aggregator,daisugi_rlp}.rs · wallet/engine/src/{lean_pcs,privacy_rail}.rs",
+            invariants: &[
+                "NoUnboundOrMutatedReviewApproval",
+                "NoUnverifiedAggregateTrustedAsFinal",
+                "NoSpecOrHidingModeViolation",
+                "NoWitnessOrClearnetLeakAcrossInventory",
+                "NoStatefulKeyReuseOrIncompleteRecoverySpend",
+                "LeanPcsSubmissionEventuallyResolves",
+            ],
+        },
     ];
 
     let containment_policies = vec![
@@ -809,7 +824,7 @@ pub fn formal_verification_catalog() -> FormalVerificationCatalog {
 
     FormalVerificationCatalog {
         tla_model_count: state_machines.len(),
-        tla_config_count: 83,
+        tla_config_count: 89,
         z3_evaluated_count: 6,
         z3_unsupported_count: 0,
         z3_summary_note: "6 OpenShell Z3 checks pass in repo CI with zero unsupported outcomes: 4 against cloak-guest-boundary.yaml (valid candidate + network/L4/root rejections) and 2 read-only filesystem write-denial checks against cloak-guest-readonly-boundary.yaml (/opt/cloak/wrapper and /var/lib/cloak-pay). Writable /workspace + /tmp isolation with symlink canonicalization is modeled in GuestFilesystemIsolation.tla.",
@@ -1050,9 +1065,9 @@ mod tests {
     #[test]
     fn formal_verification_catalog_matches_repo_suite() {
         let catalog = formal_verification_catalog();
-        assert_eq!(catalog.tla_model_count, 18);
-        assert_eq!(catalog.state_machines.len(), 18);
-        assert_eq!(catalog.tla_config_count, 83);
+        assert_eq!(catalog.tla_model_count, 19);
+        assert_eq!(catalog.state_machines.len(), 19);
+        assert_eq!(catalog.tla_config_count, 89);
         assert_eq!(catalog.z3_evaluated_count, 6);
         assert_eq!(catalog.z3_unsupported_count, 0);
         assert_eq!(catalog.containment_policies.len(), 2);
@@ -1062,6 +1077,7 @@ mod tests {
             "PrivacyPoolsV2Lifecycle",
             "RegentsAccountLink",
             "PqFramesAccountLifecycle",
+            "ShieldedWalletLeanPcs",
         ] {
             assert!(
                 catalog.state_machines.iter().any(|item| item.id == expected),

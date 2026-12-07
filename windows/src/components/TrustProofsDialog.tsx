@@ -192,6 +192,13 @@ const FORMAL_CHECKS: {
     scope: "Shared engine",
   },
   {
+    title: "LeanPCS & WHIR prototype (experimental)",
+    spec: "ShieldedWalletLeanPcs.tla",
+    covers:
+      "Dev-only experimental leanPCS PR #15 / WHIR & Daisugi devnet-0 prototype (synthetic non-ZK witnesses only; never consumes real wallet notes or claims PQ pool privacy): binds clear-signed review to tx hash, requires local verification of returned aggregates, enforces SpecFingerprint and non-ZK witness guards, fails closed across all 11 Tor request classes, and blocks stateful key reuse or spends during incomplete recovery.",
+    scope: "Shared engine",
+  },
+  {
     title: "VM boundary (Z3)",
     spec: "cloak-guest-boundary.yaml · cloak-guest-readonly-boundary.yaml",
     covers:
@@ -530,7 +537,7 @@ function FormalCard({
     <section className="cloak-card space-y-2.5 p-4">
       <CardHeader icon={<FunctionSquare aria-hidden="true" className="h-3.5 w-3.5" />} title="Formal Checks" />
       <div className="flex flex-wrap items-center gap-2">
-        <StatusPill tone="neutral">18 models (83 configs)</StatusPill>
+        <StatusPill tone="neutral">19 models (89 configs)</StatusPill>
         <StatusPill tone="green">6 VM checks · 0 undecided</StatusPill>
       </div>
       <KvRow label="Account">

@@ -1,0 +1,168 @@
+{
+  "schema": "cloak-formal/claims-manifest/v1",
+  "inspiredBy": "Plonky3/Plonky3-lean",
+  "checkedDateUtc": "2026-12-06",
+  "checker": "everystate@0.4.4",
+  "pinnedBaselineCommit": "028811f1",
+  "suiteSummary": {
+    "tlaModelCount": 19,
+    "tlaConfigCount": 89,
+    "z3PolicyCheckCount": 6,
+    "z3UnsupportedCount": 0
+  },
+  "upstreamPins": {
+    "daisugiDevnets": "abc42c6527e77abca7b601b770322fea0e7f16cb",
+    "leanPcsPr15": "db77697f4c3308ff182c6b7ee11f7b525db2f937",
+    "leanVmNative": "5e77be1c5fc2d4dbade2092993260b10bae593ae",
+    "leanVmStandaloneVectorPin": "56f4864cba0a9505c0faa607707daf831db704d0",
+    "eip8141ProofFrameSpec": "7188434ff8a816c192663fb8b150ae344ad52fa3",
+    "executionSpecs": "95094cfed21c2397c2da6b5f51f64cfaf19e7d37",
+    "ethrex": "efe722b2ee37951106fdbaf63c712e84a9510eba",
+    "kohakuRs": "a1936eb6dfe7ec505f9c939a2a789da79883ac12",
+    "privacyPoolsV2Sdk": "@0xbow/privacy-pools-v2-sdk@1.1.0 (b0b9917d1484dc77ae31f2b51dc12407cd64696f)"
+  },
+  "claims": [
+    {
+      "id": "CLOAK-PP-01",
+      "model": "formal/models/PrivacyPoolsV2Lifecycle.tla",
+      "layer": "bounded_tla_wallet_lifecycle",
+      "property": "NoProvingWithMismatchedVerifier",
+      "plantedBugConfig": "PrivacyPoolsV2UnsafeVerifier.cfg",
+      "codeMapped": [
+        "wallet/engine/src/privacy_pools.rs",
+        "wallet/engine/src/privacy_pools_lifecycle.rs",
+        "wallet/privacy-pools-worker/src/worker.mjs"
+      ],
+      "bounds": "Pinned Sepolia staging vs. Base/Ethereum production ceremony verifier codehashes",
+      "notClaimed": "Does not prove Groth16 BN254 circuit soundness or trusted-setup ceremony security"
+    },
+    {
+      "id": "CLOAK-PP-02",
+      "model": "formal/models/PrivacyPoolsV2Lifecycle.tla",
+      "layer": "bounded_tla_wallet_lifecycle",
+      "property": "NoSpendOfPendingAspNote",
+      "plantedBugConfig": "PrivacyPoolsV2UnsafeAspPending.cfg",
+      "conformanceBugTrace": "formal/conformance/privacy-pools-asp-pending-bug.jsonl",
+      "codeMapped": [
+        "wallet/engine/src/privacy_pools_lifecycle.rs",
+        "app/Sources/CloakChat/ShieldedWalletPrivacyPools.swift"
+      ],
+      "bounds": "Single note lifecycle across aspScreeningPending -> aspApprovedSpendable -> spent/ragequitExited",
+      "notClaimed": "Does not prove ASP operator honesty or absence of on-chain timing correlation"
+    },
+    {
+      "id": "CLOAK-PQ-01",
+      "model": "formal/models/PqFramesAccountLifecycle.tla",
+      "layer": "bounded_tla_wallet_lifecycle",
+      "property": "NoSigningWithMismatchedProfileOrVersion",
+      "plantedBugConfig": "PqFramesUnsafeProfileVersion.cfg",
+      "codeMapped": [
+        "wallet/engine/src/pq_frames.rs",
+        "wallet/engine/src/frames_account.rs",
+        "wallet/engine/src/lean_sphincs.rs"
+      ],
+      "bounds": "Daisugi devnet-0 vs. unactivated EVM chains; LeanSPHINCS protocol version pin",
+      "notClaimed": "Does not claim post-quantum privacy pool proofs (Groth16/X25519 remain classical) or hardware PQ signing"
+    },
+    {
+      "id": "CLOAK-PQ-02",
+      "model": "formal/models/PqFramesAccountLifecycle.tla",
+      "layer": "bounded_tla_wallet_lifecycle",
+      "property": "NoFalseSuccessOnPartialFrameRevert",
+      "plantedBugConfig": "PqFramesUnsafePartialRevert.cfg",
+      "conformanceBugTrace": "formal/conformance/pq-frames-partial-revert-bug.jsonl",
+      "codeMapped": [
+        "wallet/engine/src/frames_account.rs",
+        "app/Sources/CloakChat/ShieldedWalletPqFrames.swift"
+      ],
+      "bounds": "Multi-frame EIP-8141 receipt reconciliation across AllSucceeded / PartialRevert / AllFailed",
+      "notClaimed": "Does not prove execution-client EVM state-transition correctness"
+    },
+    {
+      "id": "CLOAK-PQ-03",
+      "model": "formal/models/PqFramesAccountLifecycle.tla",
+      "layer": "bounded_tla_wallet_lifecycle",
+      "property": "NoClearnetBrokerBypass",
+      "plantedBugConfig": "PqFramesUnsafeClearnetBypass.cfg",
+      "conformanceBugTrace": "formal/conformance/pq-frames-clearnet-bypass-bug.jsonl",
+      "codeMapped": [
+        "wallet/engine/src/frames_account.rs",
+        "wallet/engine/src/privacy_pools.rs",
+        "wallet/engine/src/http.rs"
+      ],
+      "bounds": "Tor-brokered RPC routing under PrivacyPoolsBroker",
+      "notClaimed": "Does not defend against global passive Tor traffic-correlation adversaries"
+    },
+    {
+      "id": "CLOAK-P5-01",
+      "model": "formal/models/ShieldedWalletLeanPcs.tla",
+      "layer": "bounded_tla_wallet_lifecycle",
+      "property": "NoUnboundOrMutatedReviewApproval",
+      "plantedBugConfig": "ShieldedWalletLeanPcsUnsafeUnboundReview.cfg",
+      "codeMapped": [
+        "wallet/lean-interop/src/clear_sign.rs",
+        "wallet/lean-interop/src/verifier.rs"
+      ],
+      "bounds": "Single transaction submission lifecycle; boolean mutation flag",
+      "notClaimed": "Does not prove cryptographic collision resistance of Keccak-256 or UI rendering fidelity"
+    },
+    {
+      "id": "CLOAK-P5-02",
+      "model": "formal/models/ShieldedWalletLeanPcs.tla",
+      "layer": "bounded_tla_wallet_lifecycle",
+      "property": "NoUnverifiedAggregateTrustedAsFinal",
+      "plantedBugConfig": "ShieldedWalletLeanPcsUnsafeTrustAck.cfg",
+      "conformanceBugTrace": "formal/conformance/lean-pcs-trust-ack-bug.jsonl",
+      "codeMapped": [
+        "wallet/lean-interop/src/aggregator.rs",
+        "wallet/lean-interop/src/verifier.rs"
+      ],
+      "bounds": "5-stage EIP-8288 AggregationLifecycle",
+      "notClaimed": "Does not prove upstream recursive STARK verifier soundness"
+    },
+    {
+      "id": "CLOAK-P5-03",
+      "model": "formal/models/ShieldedWalletLeanPcs.tla",
+      "layer": "bounded_tla_wallet_lifecycle",
+      "property": "NoSpecOrHidingModeViolation",
+      "plantedBugConfig": "ShieldedWalletLeanPcsUnsafeNonZkRealWitness.cfg",
+      "conformanceBugTrace": "formal/conformance/lean-pcs-nonzk-real-witness-bug.jsonl",
+      "codeMapped": [
+        "wallet/lean-interop/src/spec_profile.rs",
+        "wallet/lean-interop/src/prover.rs",
+        "wallet/engine/src/lean_pcs.rs"
+      ],
+      "bounds": "2 hiding modes (nonZkProto, zkWhirV1) x 2 witness classifications",
+      "notClaimed": "NonZkPrototypeGf192 is strictly non-ZK for synthetic fixtures only; does not prove ZK-WHIR v1 zero-knowledge property once upstream lands"
+    },
+    {
+      "id": "CLOAK-P5-04",
+      "model": "formal/models/ShieldedWalletLeanPcs.tla",
+      "layer": "bounded_tla_wallet_lifecycle",
+      "property": "NoWitnessOrClearnetLeakAcrossInventory",
+      "plantedBugConfig": "ShieldedWalletLeanPcsUnsafeClearnetMidFlight.cfg",
+      "codeMapped": [
+        "wallet/lean-interop/src/clear_sign.rs",
+        "wallet/engine/src/http.rs",
+        "wallet/engine/tests/network_privacy_inventory.rs"
+      ],
+      "bounds": "Boolean Tor policy and availability states across 11 request classes",
+      "notClaimed": "Does not defend against global passive Tor traffic-correlation adversaries"
+    },
+    {
+      "id": "CLOAK-P5-05",
+      "model": "formal/models/ShieldedWalletLeanPcs.tla",
+      "layer": "bounded_tla_wallet_lifecycle",
+      "property": "NoStatefulKeyReuseOrIncompleteRecoverySpend",
+      "plantedBugConfig": "ShieldedWalletLeanPcsUnsafeStatefulKeyReuse.cfg",
+      "codeMapped": [
+        "wallet/lean-interop/src/derivation.rs",
+        "wallet/lean-interop/src/auth_pq.rs",
+        "wallet/engine/src/privacy_rail.rs",
+        "wallet/engine/src/state.rs"
+      ],
+      "bounds": "Single stateful key reservation flag and boolean recovery completeness",
+      "notClaimed": "Does not prevent OS-level VM snapshot rollback outside wallet control"
+    }
+  ]
+}

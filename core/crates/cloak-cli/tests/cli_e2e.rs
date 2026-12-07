@@ -399,8 +399,8 @@ fn binary_trust_status_and_verify_mac_0613_receipt_bundle_end_to_end() {
             .unwrap()
             .contains("needs no Regents account")
     );
-    assert_eq!(status_json["formalVerification"]["tlaModelCount"], 18);
-    assert_eq!(status_json["formalVerification"]["tlaConfigCount"], 83);
+    assert_eq!(status_json["formalVerification"]["tlaModelCount"], 19);
+    assert_eq!(status_json["formalVerification"]["tlaConfigCount"], 89);
     assert_eq!(status_json["formalVerification"]["z3EvaluatedCount"], 6);
     assert_eq!(status_json["formalVerification"]["z3UnsupportedCount"], 0);
 

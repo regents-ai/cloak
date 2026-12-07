@@ -331,7 +331,7 @@ public enum FormalVerificationCatalog {
         public let invariants: [String]
     }
 
-    public static let tlaConfigCount = 83
+    public static let tlaConfigCount = 89
     public static let z3EvaluatedCount = 6
     public static let z3UnsupportedCount = 0
 
@@ -554,6 +554,20 @@ public enum FormalVerificationCatalog {
                 "NoDoubleSubmitOrSilentIntentMutation",
                 "NoClearnetBrokerBypass",
                 "PendingFramesOpEventuallyReconciles",
+            ]
+        ),
+        SpecItem(
+            id: "ShieldedWalletLeanPcs",
+            name: "ShieldedWalletLeanPcs.tla",
+            engine: "Everystate TLA+ (safety + liveness · experimental dev-only · synthetic non-ZK prototype)",
+            mappedCode: "wallet/lean-interop/src/{spec_profile,derivation,clear_sign,prover,verifier,aggregator,daisugi_rlp}.rs · wallet/engine/src/{lean_pcs,privacy_rail}.rs",
+            invariants: [
+                "NoUnboundOrMutatedReviewApproval",
+                "NoUnverifiedAggregateTrustedAsFinal",
+                "NoSpecOrHidingModeViolation",
+                "NoWitnessOrClearnetLeakAcrossInventory",
+                "NoStatefulKeyReuseOrIncompleteRecoverySpend",
+                "LeanPcsSubmissionEventuallyResolves",
             ]
         ),
     ]

@@ -16,7 +16,12 @@ sandbox/mode isolation, and fail-closed proof before sending):
   12. ShieldedWalletBroadcast — gasless broadcaster fee-cap/oracle pinning, shared-nullifier retry mutual exclusion, Tor fail-closed, SHA-256 artifact integrity
   13. ShieldedWalletPhase3SwapAndAIFund — single-use exact-quote SHA-256 binding, monotonic disjoint ephemeral HD addresses, Chainlink staleness/slippage fail-closed, Tor isolation under Anon
   14. SurplusPaymentAndPrivacy — Private Cloud gate, strict ZDR no-silent-downgrade, x402 single-flight nonce lock, Permit2 upto allowance guard, per-turn spend cap
-  15. OpenShell Z3 Policies   — formal containment checks on Cloak's Pi guest & read-only boundary YAML
+  15. ShieldedWalletHardwareCustody — USB-only HID derivation, firmware/app allowlist, verified EIP-191 ecrecover, custody disclosure + OS key wrap
+  16. PrivacyPoolsV2Lifecycle — verifier codehash pin, ASP-pending spend block, quote/root freshness, no silent self-relay/ragequit fallback, crash/timeout double-spend block
+  17. RegentsAccountLink      — zero network outside All modes, single-use expiring QR/PKCE challenge, offline local disconnect wipe, strict custody isolation
+  18. PqFramesAccountLifecycle — Daisugi/version pin, full multi-frame intent approval, honest partial-revert reconciliation, nonce replay/mutation block, Tor broker enforcement
+  19. ShieldedWalletLeanPcs   — clear-sign tx binding, 5-stage aggregate verification, SpecFingerprint + non-ZK synthetic witness guard, Tor inventory fail-closed, stateful key/recovery guard
+  20. OpenShell Z3 Policies   — 6 formal containment checks (0 undecided) on Cloak's Pi guest & read-only boundary YAML
 """
 
 from __future__ import annotations
