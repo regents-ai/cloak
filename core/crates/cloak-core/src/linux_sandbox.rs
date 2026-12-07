@@ -335,14 +335,44 @@ pub fn configure_command_landlock(cmd: &mut Command, policy: &LinuxSandboxPolicy
     configure_child_death_signal(cmd);
     #[cfg(target_os = "linux")]
     {
+        use std::os::unix::io::{AsRawFd, OwnedFd};
         use std::os::unix::process::CommandExt;
-        let cloned = policy.clone();
-        unsafe {
-            cmd.pre_exec(move || {
-                apply_landlock_to_current_process(&cloned)
-                    .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
-                Ok(())
-            });
+        use landlock::{ABI, Access, AccessFs, Ruleset, RulesetAttr, RulesetCreatedAttr, path_beneath_rules};
+
+        // Pre-build the kernel Landlock ruleset fd in the parent process BEFORE fork()
+        // so the child's `pre_exec` closure performs strictly async-signal-safe syscalls
+        // with zero heap allocations, locks, or string formatting.
+        let (access_all, access_ro) = (AccessFs::from_all(ABI::V5), AccessFs::from_read(ABI::V5));
+        let map_err = |e: landlock::RulesetError| LinuxSandboxError::LandlockFailed(e.to_string());
+        let created = Ruleset::default()
+            .handle_access(access_all).map_err(map_err)?
+            .create().map_err(map_err)?
+            .add_rules(path_beneath_rules(&policy.effective_read_only_paths(), access_ro)).map_err(map_err)?
+            .add_rules(path_beneath_rules(&policy.effective_read_write_paths(), access_all)).map_err(map_err)?;
+        let ruleset_fd: Option<OwnedFd> = created.into();
+        match ruleset_fd {
+            Some(fd) => {
+                // SAFETY: Closure executes only async-signal-safe libc syscalls (`prctl`,
+                // `SYS_landlock_restrict_self`) and `io::Error::last_os_error()` (no heap
+                // allocation). `fd` is `O_CLOEXEC` and closed automatically on `execve`.
+                unsafe {
+                    cmd.pre_exec(move || {
+                        if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        if libc::syscall(libc::SYS_landlock_restrict_self, fd.as_raw_fd(), 0u32) != 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+            }
+            None if policy.require_landlock => {
+                return Err(LinuxSandboxError::LandlockUnavailable(
+                    "kernel did not enforce the Landlock ruleset".into(),
+                ));
+            }
+            None => {}
         }
     }
     #[cfg(not(target_os = "linux"))]

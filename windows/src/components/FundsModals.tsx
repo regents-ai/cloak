@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy, Eye, EyeOff, QrCode, RefreshCw } from "lucide-react";
 import {
   VAULT_WALLET_KIND_META, dollarsToCents, ethExact, ethText, ethTextGwei, exactUsd, parseArcUsd,
@@ -194,6 +194,16 @@ export function ZkApiFundsSection({
   const [sendWrong, setSendWrong] = useState<string | null>(null);
   const [tiersOpen, setTiersOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const mountedRef = useRef(true);
+  const askingRef = useRef(false);
+  const refreshingRef = useRef(false);
+  const readStopRef = useRef<string | null>(null);
+  readStopRef.current = readStop;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const prune = (next: ZkApiWalletStatusDto) => {
     const kind = next.state.kind;
@@ -210,16 +220,20 @@ export function ZkApiFundsSection({
   };
 
   const refresh = async (retry = false) => {
-    setReading(true);
+    if (refreshingRef.current && !retry) return;
+    refreshingRef.current = true;
+    if (mountedRef.current) setReading(true);
     try {
       const next = await cloakIpc.getZkapiWalletStatus(retry);
+      if (!mountedRef.current) return;
       setStatus(next);
       setReadStop(null);
       prune(next);
     } catch (err) {
-      setReadStop(fundsErrorText(err));
+      if (mountedRef.current) setReadStop(fundsErrorText(err));
     } finally {
-      setReading(false);
+      refreshingRef.current = false;
+      if (mountedRef.current) setReading(false);
     }
   };
 
@@ -230,11 +244,21 @@ export function ZkApiFundsSection({
 
   const moving = status !== null && (["depositing", "withdrawing", "settling"].includes(status.state.kind) || status.wallet.returning.phase === "return_pending");
   const reviewLive = review !== null && review.quote.expiresAt > now && readStop === null;
+  // Chained setTimeout loop so repeated identical errors never stall polling.
   useEffect(() => {
     if (!vmRunning || (!moving && !reviewLive)) return;
-    const id = window.setTimeout(() => void refresh(), readStop ? 15_000 : 10_000);
-    return () => window.clearTimeout(id);
-  }, [vmRunning, status, readStop, moving, reviewLive]);
+    let active = true;
+    let id: number | undefined;
+    const schedule = () => {
+      id = window.setTimeout(async () => {
+        if (!active) return;
+        await refresh();
+        if (active) schedule();
+      }, readStopRef.current ? 15_000 : 10_000);
+    };
+    schedule();
+    return () => { active = false; if (id !== undefined) window.clearTimeout(id); };
+  }, [vmRunning, moving, reviewLive]);
 
   const ticking = review !== null && review.route !== "return";
   useEffect(() => {
@@ -245,11 +269,19 @@ export function ZkApiFundsSection({
   const noteFor = (route: ZkApiRoute) => (route === "return" ? setWalletNote : setDepositNote);
 
   const ask = async (route: ZkApiRoute, make: () => Promise<ZkApiReview>) => {
+    if (askingRef.current) return;
+    askingRef.current = true;
     const setNote = noteFor(route);
     setAsking("quote"); setNote(null); setPreview(null);
-    try { setReview(await make()); setNow(Date.now()); }
-    catch (err) { setNote({ tone: "error", text: fundsErrorText(err) }); }
-    finally { setAsking(null); }
+    try {
+      const next = await make();
+      if (mountedRef.current) { setReview(next); setNow(Date.now()); }
+    } catch (err) {
+      if (mountedRef.current) setNote({ tone: "error", text: fundsErrorText(err) });
+    } finally {
+      askingRef.current = false;
+      if (mountedRef.current) setAsking(null);
+    }
   };
 
   const quoteDeposit = (microUsd: number) => ask("funding", async () => ({ route: "funding", quote: await cloakIpc.quoteZkapiDeposit(microUsd), microUsd }));
@@ -257,23 +289,34 @@ export function ZkApiFundsSection({
   const quoteTransfer = (to: string, wei: string) => ask("return", async () => ({ route: "return", quote: await cloakIpc.quoteZkapiSendEth(to, wei), to, wei }));
 
   const previewWithdrawal = async () => {
+    if (askingRef.current) return;
+    askingRef.current = true;
     setAsking("preview"); setDepositNote(null); setPreview(null);
-    try { setPreview(await cloakIpc.estimateZkapiWithdrawalFee()); }
-    catch (err) { setDepositNote({ tone: "error", text: fundsErrorText(err) }); }
-    finally { setAsking(null); }
+    try {
+      const est = await cloakIpc.estimateZkapiWithdrawalFee();
+      if (mountedRef.current) setPreview(est);
+    } catch (err) {
+      if (mountedRef.current) setDepositNote({ tone: "error", text: fundsErrorText(err) });
+    } finally {
+      askingRef.current = false;
+      if (mountedRef.current) setAsking(null);
+    }
   };
 
   const confirm = async (shown: ZkApiReview) => {
+    if (askingRef.current) return;
     if (shown.quote.expiresAt <= Date.now()) {
       if (shown.route === "funding") await quoteDeposit(shown.microUsd);
       else if (shown.route === "withdrawal") await quoteWithdrawal();
       else await quoteTransfer(shown.to, shown.wei);
       return;
     }
+    askingRef.current = true;
     const setNote = noteFor(shown.route);
     setAsking("approve"); setNote(null);
     try {
       const outcome = await cloakIpc.approveZkapiQuote(shown.route, shown.quote.id);
+      if (!mountedRef.current) return;
       if (outcome.outcome === "sent") {
         setReview((cur) => (cur?.quote.id === shown.quote.id ? null : cur));
         const text = sentNote(shown.route, outcome.transaction);
@@ -286,9 +329,10 @@ export function ZkApiFundsSection({
         setNote({ tone: "error", text: outcome.message });
       }
     } catch (err) {
-      setNote({ tone: "error", text: fundsErrorText(err) });
+      if (mountedRef.current) setNote({ tone: "error", text: fundsErrorText(err) });
     } finally {
-      setAsking(null);
+      askingRef.current = false;
+      if (mountedRef.current) setAsking(null);
     }
   };
 
@@ -386,8 +430,8 @@ export function ZkApiFundsSection({
             {busyText ?? (timed ? (expired ? "Quote expired" : `Quote valid for ${countdown(quote.expiresAt - now)}`) : null)}
           </span>
           <span className="ml-auto text-[12px] text-sec">{!expired && block}</span>
-          <button type="button" onClick={cancelReview} className="cloak-btn-secondary">{shown.route === "withdrawal" ? "Close" : "Cancel"}</button>
-          <button type="button" disabled={!expired && block !== null} onClick={() => void confirm(shown)} className="cloak-btn-primary">
+          <button type="button" disabled={asking === "approve"} onClick={cancelReview} className="cloak-btn-secondary">{shown.route === "withdrawal" ? "Close" : "Cancel"}</button>
+          <button type="button" disabled={asking !== null || (!expired && block !== null)} onClick={() => void confirm(shown)} className="cloak-btn-primary">
             {expired ? (timed ? "New Quote" : "Update Fee") : title}
           </button>
         </div>
@@ -410,8 +454,8 @@ export function ZkApiFundsSection({
         </p>
         <div className="flex items-center justify-end gap-2">
           <span className="mr-auto text-[12px] text-sec">{asking === "quote" ? "Preparing the withdrawal over Tor…" : null}</span>
-          <button type="button" onClick={cancelReview} className="cloak-btn-secondary">Cancel</button>
-          <button type="button" disabled={block !== null} onClick={() => void quoteWithdrawal()} className="cloak-btn-primary">Start Withdrawal</button>
+          <button type="button" disabled={asking !== null} onClick={cancelReview} className="cloak-btn-secondary">Cancel</button>
+          <button type="button" disabled={asking !== null || block !== null} onClick={() => void quoteWithdrawal()} className="cloak-btn-primary">Start Withdrawal</button>
         </div>
       </div>
     );
@@ -426,7 +470,7 @@ export function ZkApiFundsSection({
           {asking === "preview" ? "Checking the Ethereum gas fee over Tor…" : asking === "quote" ? "Preparing the withdrawal over Tor…" : null}
         </span>
         {withdrawBlock && <span className="text-[12px] text-sec">{withdrawBlock}</span>}
-        <button type="button" disabled={withdrawBlock !== null}
+        <button type="button" disabled={asking !== null || withdrawBlock !== null}
           onClick={() => void (previewFirst ? previewWithdrawal() : quoteWithdrawal())}
           title="Checks the Ethereum gas fee before a withdrawal starts."
           className={prominent ? "cloak-btn-primary" : "cloak-btn-secondary"}>
@@ -474,7 +518,7 @@ export function ZkApiFundsSection({
                 <div className="flex flex-wrap items-center justify-end gap-2">
                   <span className="mr-auto text-[12px] text-sec">{asking === "quote" ? "Getting an ETH quote over Tor…" : null}</span>
                   {depositBlock && <span className="text-[12px] text-sec">{depositBlock}</span>}
-                  <button type="button" disabled={depositBlock !== null} onClick={pressDeposit}
+                  <button type="button" disabled={asking !== null || depositBlock !== null} onClick={pressDeposit}
                     title="Shows what the deposit and Ethereum fee cost in ETH before anything is sent." className="cloak-btn-primary">
                     Get Deposit Quote
                   </button>
@@ -587,7 +631,7 @@ export function ZkApiFundsSection({
           {review?.route === "return" ? reviewBlock(review) : (
             <div className="flex flex-wrap items-center justify-end gap-2">
               {sendBlock && <span className="mr-auto text-[12px] text-sec">{sendBlock}</span>}
-              <button type="button" disabled={sendBlock !== null} onClick={() => { setSendWrong(null); setSendOpen(true); }}
+              <button type="button" disabled={asking !== null || sendBlock !== null} onClick={() => { setSendWrong(null); setSendOpen(true); }}
                 title="Sends ETH from this wallet to an address you type." className="cloak-btn-secondary">
                 Send ETH
               </button>
@@ -661,6 +705,8 @@ export function ZkApiFundsSection({
 interface Confirmation { title: string; message: string; confirmLabel: string; onConfirm: () => void }
 
 function ConfirmModal({ request, onClose }: { request: Confirmation | null; onClose: () => void }) {
+  const confirmedRef = useRef(false);
+  useEffect(() => { confirmedRef.current = false; }, [request]);
   return (
     <Modal open={request !== null} title={request?.title ?? ""} onClose={onClose} maxWidth="max-w-sm">
       {request && (
@@ -668,7 +714,12 @@ function ConfirmModal({ request, onClose }: { request: Confirmation | null; onCl
           <p className="whitespace-pre-line text-[12.5px] text-sec [overflow-wrap:anywhere]">{request.message}</p>
           <div className="flex justify-end gap-2">
             <button type="button" data-autofocus onClick={onClose} className="cloak-btn-secondary">Cancel</button>
-            <button type="button" onClick={() => { onClose(); request.onConfirm(); }} className="cloak-btn-primary">{request.confirmLabel}</button>
+            <button type="button" onClick={() => {
+              if (confirmedRef.current) return;
+              confirmedRef.current = true;
+              onClose();
+              request.onConfirm();
+            }} className="cloak-btn-primary">{request.confirmLabel}</button>
           </div>
         </div>
       )}
@@ -712,6 +763,17 @@ export function VeniceTopUpModal({
   const [confirming, setConfirming] = useState<Confirmation | null>(null);
   const [sent, setSent] = useState<SentTopUp | null>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!open) { setNote(null); setConfirming(null); setSent(null); }
+  }, [open]);
 
   const least = credit?.topUpLeastMicroUsd ?? null;
   const funds = credit?.walletBaseUsdcMicro ?? null;
@@ -725,11 +787,13 @@ export function VeniceTopUpModal({
   const activeUncertain = sent ?? persistedGuard;
 
   const topUp = async (micros: number) => {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     const before: SentTopUp = { amountMicroUsd: micros, beforeUsdcMicro: funds, beforeCreditUsd: credit?.walletCreditUsd ?? null };
     setBusy(true); setSent(null); setNote({ tone: "muted", text: "Topping up…" });
     try {
       const outcome = await cloakIpc.topUpVeniceCredit(micros);
+      if (!mountedRef.current) return;
       if (outcome.outcome === "added") {
         const text = `Added ${dollarsToCents(outcome.credited)} credit.`;
         setNote({ tone: "ok", text });
@@ -742,29 +806,34 @@ export function VeniceTopUpModal({
       }
       await onRefresh();
     } catch (err) {
-      setNote({ tone: "error", text: fundsErrorText(err) });
+      if (mountedRef.current) setNote({ tone: "error", text: fundsErrorText(err) });
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   };
 
   const clearUncertainGuard = async () => {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
-      onStateUpdated?.(await cloakIpc.clearVeniceUncertainTopUp());
+      const next = await cloakIpc.clearVeniceUncertainTopUp();
+      if (!mountedRef.current) return;
+      onStateUpdated?.(next);
       setSent(null);
       setNote({ tone: "ok", text: "Cleared uncertain top-up alert. You can try again if balances stayed unchanged." });
       onAnnounce("Cleared Venice uncertain top-up alert");
     } catch (err) {
-      setNote({ tone: "error", text: fundsErrorText(err) });
+      if (mountedRef.current) setNote({ tone: "error", text: fundsErrorText(err) });
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   };
 
   const prepareTopUp = () => {
-    if (busy || activeUncertain) return;
+    if (busyRef.current || activeUncertain) return;
     const micros = parseTopUpUsd(amountUsd);
     if (micros === null) return setNote({ tone: "error", text: "Enter a valid dollar amount (e.g. 5)." });
     if (least !== null && micros < least) return setNote({ tone: "error", text: `Minimum top-up is ${dollarsToCents(least / 1_000_000)} USDC on Base.` });
@@ -780,13 +849,15 @@ export function VeniceTopUpModal({
   };
 
   const verifyBalances = async () => {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       const next = await onRefresh();
-      if (!activeUncertain || next?.walletBaseUsdcMicro == null || next.walletCreditUsd === null) return;
+      if (!mountedRef.current || !activeUncertain || next?.walletBaseUsdcMicro == null || next.walletCreditUsd === null) return;
       if (topUpSettled(activeUncertain, next.walletBaseUsdcMicro, next.walletCreditUsd)) {
         const cleared = await cloakIpc.clearVeniceUncertainTopUp().catch(() => null);
+        if (!mountedRef.current) return;
         if (cleared) onStateUpdated?.(cleared);
         setSent(null);
         setNote({ tone: "ok", text: `Earlier ${dollarsToCents(activeUncertain.amountMicroUsd / 1_000_000)} top-up settled. Balances updated.` });
@@ -794,7 +865,8 @@ export function VeniceTopUpModal({
         setNote({ tone: "warn", text: "Balances haven't changed yet. Your signed transfer may still settle on Base. Check again before clearing the alert." });
       }
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   };
 
@@ -879,35 +951,54 @@ export function ArcTransfersModal({
   const [note, setNote] = useState<Note | null>(null);
   const [confirming, setConfirming] = useState<Confirmation | null>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   useEffect(() => {
     if (open && veniceAddress && bridgeRecipient === "") setBridgeRecipient(veniceAddress);
   }, [open, veniceAddress, bridgeRecipient]);
 
   const loadKept = async () => {
-    try { setKept(await cloakIpc.listArcBridges()); }
-    catch (err) { setNote({ tone: "error", text: fundsErrorText(err) }); }
+    try {
+      const next = await cloakIpc.listArcBridges();
+      if (mountedRef.current) setKept(next);
+    } catch (err) {
+      if (mountedRef.current) setNote({ tone: "error", text: fundsErrorText(err) });
+    }
   };
 
-  useEffect(() => { if (open) void loadKept(); }, [open]);
+  useEffect(() => {
+    if (open) void loadKept();
+    else { setNote(null); setConfirming(null); }
+  }, [open]);
 
   const run = async (working: string, action: () => Promise<string>) => {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true); setNote({ tone: "muted", text: working });
     try {
       const text = await action();
+      if (!mountedRef.current) return;
       setNote({ tone: "ok", text });
       onAnnounce(text);
       await onBalancesChanged();
     } catch (err) {
-      setNote({ tone: "error", text: fundsErrorText(err) });
+      if (mountedRef.current) setNote({ tone: "error", text: fundsErrorText(err) });
     } finally {
-      setBusy(false);
+      try { await loadKept(); } finally {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
-    await loadKept();
   };
 
   const prepareSend = () => {
+    if (busyRef.current) return;
     const micros = parseArcUsd(sendAmount);
     if (!micros) return setNote({ tone: "error", text: BAD_AMOUNT });
     const to = sendRecipient.trim();
@@ -926,6 +1017,7 @@ export function ArcTransfersModal({
   };
 
   const prepareDeposit = () => {
+    if (busyRef.current) return;
     const micros = parseArcUsd(depositAmount);
     if (!micros) return setNote({ tone: "error", text: BAD_AMOUNT });
     const amount = exactUsd(micros);
@@ -951,6 +1043,7 @@ export function ArcTransfersModal({
   };
 
   const prepareBurn = (recipient: string, micros: number) => {
+    if (busyRef.current) return;
     const amount = exactUsd(micros);
     setNote(null);
     setConfirming({
@@ -967,15 +1060,17 @@ export function ArcTransfersModal({
   };
 
   const prepareBridge = async () => {
-    if (busy) return;
+    if (busyRef.current) return;
     const micros = parseArcUsd(bridgeAmount);
     if (!micros) return setNote({ tone: "error", text: BAD_AMOUNT });
     const recipient = bridgeRecipient.trim();
     if (!isArcAddress(recipient)) return setNote({ tone: "error", text: BAD_ADDRESS });
     if (route === "cctp") return prepareBurn(recipient, micros);
+    busyRef.current = true;
     setBusy(true); setNote({ tone: "muted", text: "Getting Circle's fee…" });
     try {
       const quote = await cloakIpc.circleGatewayEstimate(recipient, micros);
+      if (!mountedRef.current) return;
       const forwarding = quote.forwardingFeeUSDC ? ` + forwarding ${quote.forwardingFeeUSDC}` : "";
       setNote(null);
       setConfirming({
@@ -985,9 +1080,10 @@ export function ArcTransfersModal({
         onConfirm: () => void bridge(recipient, micros, quote.maxFeeMicros),
       });
     } catch (err) {
-      setNote({ tone: "error", text: fundsErrorText(err) });
+      if (mountedRef.current) setNote({ tone: "error", text: fundsErrorText(err) });
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   };
 

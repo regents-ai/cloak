@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Copy, ExternalLink, Globe, Laptop, QrCode, RefreshCw, ShieldCheck, Smartphone, Unlink } from "lucide-react";
 import { Modal, StatusPill } from "./Controls";
 import { QrCodeSvg, SubtlePanel, useCopyFeedback, useQuoteCountdown } from "./primitives";
@@ -36,59 +36,111 @@ export function RegentsAccountCard({ securityProfile, onAnnounce }: RegentsAccou
   const [sheetError, setSheetError] = useState<string | null>(null);
   const [cardError, setCardError] = useState<string | null>(null);
   const { copiedKey, copy } = useCopyFeedback(onAnnounce);
+  const mountedRef = useRef(true);
+  const linkSeqRef = useRef(0);
+  const actionSeqRef = useRef(0);
+  const actionBusyRef = useRef(false);
+  const startBusyRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; linkSeqRef.current += 1; actionSeqRef.current += 1; };
+  }, []);
 
   const loadStatus = useCallback(async () => {
-    try { setStatus(await cloakIpc.getRegentsAccountState()); } catch { /* keep last known local status */ }
+    const seq = actionSeqRef.current;
+    try {
+      const next = await cloakIpc.getRegentsAccountState();
+      if (mountedRef.current && seq === actionSeqRef.current) setStatus(next);
+    } catch { /* keep last known local status */ }
   }, []);
 
   useEffect(() => {
     void loadStatus();
-    if (securityProfile !== "privateCloud") { setSheetOpen(false); setPending(null); setSheetError(null); }
+    if (securityProfile !== "privateCloud") {
+      linkSeqRef.current += 1;
+      setSheetOpen(false); setPending(null); setSheetError(null);
+      void cloakIpc.cancelRegentsDeviceLink().catch(() => {});
+    }
   }, [securityProfile, loadStatus]);
 
   const { secondsLeft, expired: isExpired } = useQuoteCountdown(sheetOpen ? pending?.expiresAtUnix : null);
 
   useEffect(() => {
-    if (!sheetOpen || !pending) return;
+    if (!sheetOpen || !pending || isExpired || securityProfile !== "privateCloud") return;
     let active = true;
+    let timer: number | undefined;
+    const seq = linkSeqRef.current;
     const intervalMs = Math.max(2000, Math.min(5000, pending.pollIntervalSeconds * 1000));
-    const timer = window.setInterval(async () => {
-      try {
-        const res = await cloakIpc.pollRegentsDeviceLink();
-        if (!active) return;
-        setStatus(res.status);
-        if (res.poll.state === "approved") {
-          setPending(null); setSheetOpen(false); setSheetError(null);
-          onAnnounce("Regents Account connected.");
-        } else if (POLL_FAIL_MSG[res.poll.state]) {
-          setPending(null); setSheetError(POLL_FAIL_MSG[res.poll.state]);
+    const schedule = () => {
+      if (!active || seq !== linkSeqRef.current) return;
+      if (Date.now() / 1000 >= pending.expiresAtUnix) return;
+      timer = window.setTimeout(async () => {
+        if (!active || seq !== linkSeqRef.current) return;
+        if (Date.now() / 1000 >= pending.expiresAtUnix) return;
+        try {
+          const res = await cloakIpc.pollRegentsDeviceLink();
+          if (!active || seq !== linkSeqRef.current) return;
+          setStatus(res.status);
+          if (res.poll.state === "approved") {
+            setPending(null); setSheetOpen(false); setSheetError(null);
+            onAnnounce("Regents Account connected.");
+            return;
+          }
+          if (POLL_FAIL_MSG[res.poll.state]) {
+            setPending(null); setSheetError(POLL_FAIL_MSG[res.poll.state]);
+            return;
+          }
+        } catch (err) {
+          if (!active || seq !== linkSeqRef.current) return;
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.toLowerCase().includes("expired")) { setPending(null); setSheetError(msg); return; }
         }
-      } catch (err) {
-        if (!active) return;
-        const msg = err instanceof Error ? err.message : String(err);
-        if (msg.toLowerCase().includes("expired")) { setPending(null); setSheetError(msg); }
-      }
-    }, intervalMs);
-    return () => { active = false; window.clearInterval(timer); };
-  }, [sheetOpen, pending, onAnnounce]);
+        schedule();
+      }, intervalMs);
+    };
+    schedule();
+    return () => { active = false; if (timer !== undefined) window.clearTimeout(timer); };
+  }, [sheetOpen, pending, isExpired, securityProfile, onAnnounce]);
 
   const startLink = useCallback(async () => {
+    if (startBusyRef.current) return;
+    startBusyRef.current = true;
+    const seq = ++linkSeqRef.current;
     setStarting(true); setSheetError(null); setCardError(null);
-    try { setPending(await cloakIpc.startRegentsDeviceLink()); }
-    catch (err) { setPending(null); setSheetError(err instanceof Error ? err.message : String(err)); }
-    finally { setStarting(false); }
+    try {
+      const next = await cloakIpc.startRegentsDeviceLink();
+      if (mountedRef.current && seq === linkSeqRef.current) setPending(next);
+    } catch (err) {
+      if (mountedRef.current && seq === linkSeqRef.current) {
+        setPending(null); setSheetError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      startBusyRef.current = false;
+      if (mountedRef.current) setStarting(false);
+    }
   }, []);
 
   const closeConnectSheet = useCallback(() => {
+    linkSeqRef.current += 1;
     setSheetOpen(false); setPending(null); setSheetError(null);
-    void cloakIpc.cancelRegentsDeviceLink();
+    void cloakIpc.cancelRegentsDeviceLink().catch(() => {});
   }, []);
 
   const runCardAction = async (setBusy: (b: boolean) => void, fn: () => Promise<RegentsAccountStatusDto>, msg: string) => {
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
+    const seq = ++actionSeqRef.current;
     setBusy(true); setCardError(null);
-    try { setStatus(await fn()); onAnnounce(msg); }
-    catch (err) { setCardError(err instanceof Error ? err.message : String(err)); }
-    finally { setBusy(false); }
+    try {
+      const next = await fn();
+      if (mountedRef.current && seq === actionSeqRef.current) { setStatus(next); onAnnounce(msg); }
+    } catch (err) {
+      if (mountedRef.current && seq === actionSeqRef.current) setCardError(err instanceof Error ? err.message : String(err));
+    } finally {
+      actionBusyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
   };
 
   const allowed = securityProfile === "privateCloud";
@@ -135,7 +187,7 @@ export function RegentsAccountCard({ securityProfile, onAnnounce }: RegentsAccou
                   onClick={() => void runCardAction(setRefreshing, () => cloakIpc.refreshRegentsAccount(), "Refreshed Regents Account summary.")}>
                   <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />Refresh
                 </button>
-                <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={disconnecting}
+                <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={disconnecting || refreshing}
                   onClick={() => void runCardAction(setDisconnecting, () => cloakIpc.disconnectRegentsAccount(), "Regents Account disconnected and local token removed.")}>
                   <Unlink aria-hidden="true" className="h-3.5 w-3.5" />{disconnecting ? "Disconnecting…" : "Disconnect"}
                 </button>

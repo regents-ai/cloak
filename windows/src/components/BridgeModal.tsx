@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowLeftRight, Clock, Copy, Eye, Info, RefreshCw, ShieldCheck, Sparkles } from "lucide-react";
 import {
   BRIDGE_ASSET_META, formatRelativeTime, type BridgeAsset, type BridgeQuoteDto,
@@ -29,7 +29,7 @@ export function BridgeModal({ open, securityProfile, balances, onClose, onBalanc
   const [useCustomRecipient, setUseCustomRecipient] = useState(false);
   const [customRecipient, setCustomRecipient] = useState("");
 
-  const [quote, setQuote] = useState<BridgeQuoteDto | null>(null);
+  const [quoted, setQuoted] = useState<{ quote: BridgeQuoteDto; amountText: string; customRecipient: string | null } | null>(null);
   const [quoting, setQuoting] = useState(false);
   const [executing, setExecuting] = useState(false);
   const [checkingId, setCheckingId] = useState<string | null>(null);
@@ -37,11 +37,29 @@ export function BridgeModal({ open, securityProfile, balances, onClose, onBalanc
   const [showAllRecords, setShowAllRecords] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const quoteSeqRef = useRef(0);
+  const executingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const quote = quoted?.quote ?? null;
 
   useEffect(() => {
-    if (!open) return;
-    setError(null); setSuccess(null); setQuote(null);
-    void cloakIpc.listBridgeTransfers().then(setRecords).catch(() => setRecords([]));
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; quoteSeqRef.current += 1; };
+  }, []);
+
+  const invalidateQuote = () => {
+    quoteSeqRef.current += 1;
+    setQuoted(null);
+    setQuoting(false);
+  };
+
+  useEffect(() => {
+    quoteSeqRef.current += 1;
+    if (!open) { setQuoted(null); setQuoting(false); return; }
+    setError(null); setSuccess(null); setQuoted(null); setQuoting(false);
+    let active = true;
+    void cloakIpc.listBridgeTransfers().then((list) => { if (active) setRecords(list); }).catch(() => { if (active) setRecords([]); });
+    return () => { active = false; };
   }, [open]);
 
   const originMeta = BRIDGE_ASSET_META[origin];
@@ -53,48 +71,59 @@ export function BridgeModal({ open, securityProfile, balances, onClose, onBalanc
     setOrigin(next);
     if (next === destination) setDestination(ALL_BRIDGE_ASSETS.find((a) => a !== next) ?? "baseUSDC");
     setAmountText(BRIDGE_ASSET_META[next].presets[0]);
-    setQuote(null); setError(null); setSuccess(null);
+    invalidateQuote(); setError(null); setSuccess(null);
   };
 
   const handleSwap = () => {
     setOrigin(destination);
     setDestination(origin);
     setAmountText(BRIDGE_ASSET_META[destination].presets[0]);
-    setQuote(null); setError(null); setSuccess(null);
+    invalidateQuote(); setError(null); setSuccess(null);
   };
 
   const handleGetQuote = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (executingRef.current) return;
+    const seq = ++quoteSeqRef.current;
+    const reqAmount = amountText.trim();
+    const reqRecipient = useCustomRecipient ? customRecipient.trim() : null;
     setError(null); setSuccess(null); setQuoting(true);
     try {
-      setQuote(await cloakIpc.quoteChainBridge({
-        origin, destination, amountText: amountText.trim(),
-        customRecipient: useCustomRecipient ? customRecipient.trim() : null,
-      }));
+      const next = await cloakIpc.quoteChainBridge({
+        origin, destination, amountText: reqAmount, customRecipient: reqRecipient,
+      });
+      if (!mountedRef.current || seq !== quoteSeqRef.current) return;
+      setQuoted({ quote: next, amountText: reqAmount, customRecipient: reqRecipient });
     } catch (err) {
-      setQuote(null); setError(String(err));
+      if (!mountedRef.current || seq !== quoteSeqRef.current) return;
+      setQuoted(null); setError(String(err));
     } finally {
-      setQuoting(false);
+      if (mountedRef.current && seq === quoteSeqRef.current) setQuoting(false);
     }
   };
 
   const handleConfirmBridge = async () => {
-    if (!quote) return;
+    if (!quoted || executingRef.current) return;
+    executingRef.current = true;
+    const captured = quoted;
+    quoteSeqRef.current += 1;
     setExecuting(true); setError(null); setSuccess(null);
     try {
       const rec = await cloakIpc.executeChainBridge({
-        requestId: quote.requestId, origin: quote.origin, destination: quote.destination,
-        amountText: amountText.trim(), customRecipient: useCustomRecipient ? customRecipient.trim() : null,
+        requestId: captured.quote.requestId, origin: captured.quote.origin, destination: captured.quote.destination,
+        amountText: captured.amountText, customRecipient: captured.customRecipient,
       });
-      setQuote(null);
+      if (!mountedRef.current) return;
+      setQuoted(null);
       setSuccess(rec.summary);
       setRecords((prev) => [rec, ...prev.filter((r) => r.requestId !== rec.requestId)]);
       await onBalancesChanged();
-      onAnnounce(rec.summary);
+      if (mountedRef.current) onAnnounce(rec.summary);
     } catch (err) {
-      setError(String(err));
+      if (mountedRef.current) setError(String(err));
     } finally {
-      setExecuting(false);
+      executingRef.current = false;
+      if (mountedRef.current) setExecuting(false);
     }
   };
 
@@ -139,8 +168,8 @@ export function BridgeModal({ open, securityProfile, balances, onClose, onBalanc
                 <ArrowLeftRight aria-hidden="true" className="h-3.5 w-3.5" />
               </button>
               <FormRow label="To" htmlFor="bridge-destination" className="min-w-0">
-                <select id="bridge-destination" value={destination}
-                  onChange={(e) => { setDestination(e.target.value as BridgeAsset); setQuote(null); setError(null); }}
+                <select id="bridge-destination" value={destination} disabled={executing}
+                  onChange={(e) => { setDestination(e.target.value as BridgeAsset); invalidateQuote(); setError(null); }}
                   className="cloak-input w-full">
                   {ALL_BRIDGE_ASSETS.filter((a) => a !== origin).map((a) => <option key={a} value={a}>{BRIDGE_ASSET_META[a].displayName}</option>)}
                 </select>
@@ -171,7 +200,7 @@ export function BridgeModal({ open, securityProfile, balances, onClose, onBalanc
               actions={
                 <div className="flex items-center gap-1.5">
                   {originMeta.presets.map((preset) => (
-                    <button key={preset} type="button" onClick={() => { setAmountText(preset); setQuote(null); }}
+                    <button key={preset} type="button" disabled={executing} onClick={() => { setAmountText(preset); invalidateQuote(); }}
                       className="cloak-btn-secondary py-0.5 px-2 text-[11.5px] tabular-nums">
                       {originMeta.isUsdStablecoin ? `$${preset}` : `${preset} ETH`}
                     </button>
@@ -179,19 +208,19 @@ export function BridgeModal({ open, securityProfile, balances, onClose, onBalanc
                 </div>
               }
             >
-              <input id="bridge-amount" type="text" inputMode="decimal" value={amountText}
-                onChange={(e) => { setAmountText(e.target.value); setQuote(null); }}
+              <input id="bridge-amount" type="text" inputMode="decimal" value={amountText} disabled={executing}
+                onChange={(e) => { setAmountText(e.target.value); invalidateQuote(); }}
                 placeholder={originMeta.presets[0]} className="cloak-input font-mono-cloak tabular-nums w-full" />
             </FormRow>
 
             <div className="space-y-2">
               <label className="inline-flex items-center gap-2 text-[12px] cursor-pointer">
-                <input type="checkbox" checked={useCustomRecipient} onChange={(e) => { setUseCustomRecipient(e.target.checked); setQuote(null); }} />
+                <input type="checkbox" checked={useCustomRecipient} disabled={executing} onChange={(e) => { setUseCustomRecipient(e.target.checked); invalidateQuote(); }} />
                 <span>Send to another address</span>
               </label>
               {useCustomRecipient ? (
-                <input type="text" aria-label="Recipient address" value={customRecipient}
-                  onChange={(e) => { setCustomRecipient(e.target.value); setQuote(null); }} placeholder="0x…" className="cloak-input font-mono-cloak w-full" />
+                <input type="text" aria-label="Recipient address" value={customRecipient} disabled={executing}
+                  onChange={(e) => { setCustomRecipient(e.target.value); invalidateQuote(); }} placeholder="0x…" className="cloak-input font-mono-cloak w-full" />
               ) : (
                 <div className="space-y-1 text-[11.5px] text-muted">
                   <div className="flex items-center justify-between gap-2">
@@ -253,7 +282,7 @@ export function BridgeModal({ open, securityProfile, balances, onClose, onBalanc
               </div>
 
               <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setQuote(null)} className="cloak-btn-secondary">Discard</button>
+                <button type="button" disabled={executing} onClick={invalidateQuote} className="cloak-btn-secondary">Discard</button>
                 <button type="button" disabled={executing} onClick={() => void handleConfirmBridge()} className="cloak-btn-primary inline-flex items-center gap-1.5">
                   <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5" />
                   {executing ? "Bridging…" : "Confirm & Bridge"}

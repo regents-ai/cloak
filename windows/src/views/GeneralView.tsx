@@ -369,7 +369,7 @@ export function GeneralView({
       <PhoneCompanionCard platform={state.platform} onAnnounce={onAnnounce} />
       <RegentsAccountCard securityProfile={state.securityProfile} onAnnounce={onAnnounce} />
       <WindowsUpdates checkNow={checkUpdates} onCheckStarted={onUpdatesChecked} checksAutomatically={state.checkUpdatesAutomatically}
-        updateAvailable={state.updateAvailable} platform={state.platform} />
+        updateAvailable={state.updateAvailable} securityProfile={state.securityProfile} platform={state.platform} />
 
       {shieldedDev?.devToggleAvailable && onToggleShieldedDev && (
         <section aria-labelledby="dev-preview-heading" className="cloak-card">

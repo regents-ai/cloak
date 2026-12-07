@@ -17,6 +17,38 @@ enum Request {
     Failed,
 }
 
+fn build_workspace_agent_command(helper: &Path) -> Command {
+    #[cfg(target_os = "linux")]
+    {
+        let caps = cloak_core::probe_linux_sandbox_capabilities();
+        let helper_dir = helper.parent().unwrap_or_else(|| Path::new("/")).to_path_buf();
+        let scratch = std::env::temp_dir();
+        let mut policy = cloak_core::LinuxSandboxPolicy::zero_egress_worker(helper_dir, Vec::new(), scratch);
+        policy.require_landlock = false;
+        if caps.bwrap_path.is_some() && caps.unprivileged_userns_allowed != Some(false) {
+            if let Ok(std_cmd) = cloak_core::wrap_command_with_bwrap(&policy, helper, &[]) {
+                crate::session_log::note("sandbox", "wrapping workspace-agent with bubblewrap (--unshare-net)");
+                return Command::from(std_cmd);
+            }
+        }
+        crate::session_log::note("sandbox", format!("workspace-agent running without bubblewrap: {}", caps.summary));
+        let mut cmd = Command::new(helper);
+        if let Err(err) = cloak_core::configure_command_landlock(cmd.as_std_mut(), &policy) {
+            crate::session_log::note("sandbox", format!("workspace-agent Landlock fallback skipped: {err}"));
+            cloak_core::configure_child_death_signal(cmd.as_std_mut());
+        }
+        cmd
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut cmd = Command::new(helper);
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        cloak_core::configure_child_death_signal(cmd.as_std_mut());
+        cmd
+    }
+}
+
 async fn send(pipe: &mut ChildStdin, value: Value) -> Result<(), String> {
     let mut bytes = serde_json::to_vec(&value).map_err(|_| "Could not encode local sources.")?;
     if bytes.len() > 128 * 1024 {
@@ -53,16 +85,13 @@ where
     if *revoked.borrow() {
         return Err("The source selection was stopped.".into());
     }
-    let mut command = Command::new(helper);
+    let mut command = build_workspace_agent_command(helper);
     command
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    #[cfg(windows)]
-    command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    cloak_core::configure_child_death_signal(command.as_std_mut());
     let mut child = command
         .spawn()
         .map_err(|_| "The local source-selection helper is unavailable.")?;

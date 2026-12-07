@@ -86,13 +86,13 @@ pub async fn library_ask_local(
         .join(LLAMA_SERVER_REL)
         .canonicalize()
         .map_err(|_| "The bundled model engine is missing.")?;
-    if worker
+    let running_bin = worker
         .binary_path
         .as_deref()
-        .and_then(|p| Path::new(p).canonicalize().ok())
-        .as_ref()
-        != Some(&installed)
-    {
+        .and_then(|p| Path::new(p).canonicalize().ok());
+    let allowed_wrapper = crate::linux_llama_bwrap_wrapper_path()
+        .and_then(|p| p.canonicalize().ok());
+    if running_bin.as_ref() != Some(&installed) && (allowed_wrapper.is_none() || running_bin != allowed_wrapper) {
         return Err("This action requires Cloak’s bundled model engine.".into());
     }
     let index = runtime.rag_index.clone();

@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "hud",
+  "description": "Strict least-privilege permissions for HUD and tray utility windows (no clipboard, dialog, opener, or global-shortcut access).",
+  "windows": ["traypanel", "tripwire", "permission", "commandwheel"],
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "core:window:allow-show",
+    "core:window:allow-hide",
+    "core:window:allow-close",
+    "core:window:allow-set-focus",
+    "core:window:allow-center",
+    "core:window:allow-start-dragging"
+  ]
+}

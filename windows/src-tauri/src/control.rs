@@ -9,7 +9,7 @@ use cloak_core::HyperVGuestConfig;
 use cloak_core::control::{Check, Command, Finding, NextAction, Reason, Refusal, Response, State, Status, StatusDocument};
 use cloak_door::{locate_llama_server, locate_near_sidecar, locate_sender_sidecar};
 use tauri::async_runtime::JoinHandle;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tokio::sync::{RwLock, watch};
 
@@ -220,6 +220,29 @@ impl Control {
         let _ = run_vm(&self.app, &self.runtime, false).await;
         let _ = run_tor(&self.app, &self.runtime, false).await;
         self.apply(Event::Stopped, None);
+    }
+
+    pub async fn force_local_only(self: &Arc<Self>) {
+        // Cancel any in-flight `Phase::Preparing` or active `Phase::Running` session first,
+        // then wait until `Control` settles so no background prepare task can race and
+        // restart Tor or the Sealed VM after we tear them down.
+        let _ = self.apply(Event::Pause, None);
+        self.settled().await;
+        let _parts = self.parts.write().await;
+        let watches = { let mut w = self.work(); [w.tor_watch.take(), w.vm_watch.take()] };
+        for w in watches.into_iter().flatten() { w.abort(); }
+        if let Some(active) = self.app.try_state::<crate::websites::ActiveImport>() {
+            active.cancel_all();
+        }
+        let _ = run_vm(&self.app, &self.runtime, false).await;
+        let _ = run_tor(&self.app, &self.runtime, false).await;
+        self.runtime.invalidate_sender_client().await;
+        if let Some(w) = self.app.try_state::<Arc<crate::shielded_wallet::ShieldedWalletManager>>() {
+            w.stop_session().await;
+        }
+        self.runtime.door_nudge.notify_one();
+        crate::emit_snapshot(&self.app, &self.runtime);
+        let _ = self.app.emit(crate::EVENT_TOR_CHANGED, ());
     }
 
     pub async fn press(self: &Arc<Self>, part: Part, start: bool) -> Result<Phase3RuntimeStatusDto, AppError> {

@@ -28,6 +28,8 @@ export function TripwireHudWindow({
     Math.max(2, initialPrompt?.timeoutSeconds ?? DEFAULT_SAMPLE_PROMPT.timeoutSeconds)
   );
   const resolvedRef = useRef(false);
+  const onResolvedRef = useRef(onResolvedBrowserPreview);
+  onResolvedRef.current = onResolvedBrowserPreview;
 
   const decide = useCallback(
     async (decision: TripwireDecision) => {
@@ -38,12 +40,12 @@ export function TripwireHudWindow({
         if (isTauriRuntime()) {
           setPrompt(null);
         }
-        onResolvedBrowserPreview?.(decision);
+        onResolvedRef.current?.(decision);
       } catch {
         resolvedRef.current = false;
       }
     },
-    [prompt, onResolvedBrowserPreview]
+    [prompt]
   );
 
   // Listen for new live Tripwire prompts emitted from Rust

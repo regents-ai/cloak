@@ -227,13 +227,19 @@ export function Modal({
   onClose,
   children,
   maxWidth = "max-w-lg",
+  id,
+  hideHeader = false,
+  bodyClassName,
 }: {
   open: boolean;
-  title: string;
+  title?: string;
   subtitle?: string;
   onClose: () => void;
   children: ReactNode;
   maxWidth?: string;
+  id?: string;
+  hideHeader?: boolean;
+  bodyClassName?: string;
 }) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
@@ -251,8 +257,9 @@ export function Modal({
 
   return (
     <dialog
+      id={id}
       ref={dialogRef}
-      aria-labelledby={titleId}
+      aria-labelledby={hideHeader ? undefined : titleId}
       tabIndex={-1}
       onCancel={(e) => { e.preventDefault(); onClose(); }}
       onClose={onClose}
@@ -260,23 +267,25 @@ export function Modal({
         const box = e.currentTarget.getBoundingClientRect();
         if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) onClose();
       }}
-      className={`cloak-modal m-auto w-[calc(100vw-2rem)] ${maxWidth} max-h-[85vh] overflow-y-auto overscroll-contain rounded-[12px] p-5 bg-card text-ink border border-strong shadow-[var(--shadow-float)] backdrop:bg-[rgba(10,10,10,0.45)] backdrop:backdrop-blur-[3px]`}
+      className={`cloak-modal m-auto w-[calc(100vw-2rem)] ${maxWidth} max-h-[85vh] overflow-y-auto overscroll-contain rounded-[12px] ${hideHeader ? "flex flex-col p-0" : "p-5"} bg-card text-ink border border-strong shadow-[var(--shadow-float)] backdrop:bg-[rgba(10,10,10,0.45)] backdrop:backdrop-blur-[3px]`}
     >
-      <div className="flex items-start justify-between gap-3 pb-3 border-b border-hairline">
-        <div className="min-w-0">
-          <h2 id={titleId} className="text-[15px] font-semibold tracking-tight">{title}</h2>
-          {subtitle && <p className="mt-0.5 text-[12px] text-sec">{subtitle}</p>}
+      {!hideHeader && (
+        <div className="flex items-start justify-between gap-3 pb-3 border-b border-hairline">
+          <div className="min-w-0">
+            <h2 id={titleId} className="text-[15px] font-semibold tracking-tight">{title}</h2>
+            {subtitle && <p className="mt-0.5 text-[12px] text-sec">{subtitle}</p>}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close dialog"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] cursor-pointer text-sec bg-hover"
+          >
+            <X aria-hidden="true" className="h-4 w-4" />
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close dialog"
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] cursor-pointer text-sec bg-hover"
-        >
-          <X aria-hidden="true" className="h-4 w-4" />
-        </button>
-      </div>
-      <div className="pt-4">{children}</div>
+      )}
+      <div className={bodyClassName ?? (hideHeader ? "" : "pt-4")}>{children}</div>
     </dialog>
   );
 }

@@ -36,6 +36,8 @@ export function PermissionPromptHudWindow({
     Math.max(5, initialPrompt?.timeoutSeconds ?? SAMPLE_PROMPT.timeoutSeconds)
   );
   const resolvedRef = useRef(false);
+  const onResolvedRef = useRef(onResolvedBrowserPreview);
+  onResolvedRef.current = onResolvedBrowserPreview;
 
   const decide = useCallback(
     async (decision: ContextPermissionDecision) => {
@@ -46,12 +48,12 @@ export function PermissionPromptHudWindow({
         if (isTauriRuntime()) {
           setPrompt(null);
         }
-        onResolvedBrowserPreview?.(decision);
+        onResolvedRef.current?.(decision);
       } catch {
         resolvedRef.current = false;
       }
     },
-    [prompt, onResolvedBrowserPreview]
+    [prompt]
   );
 
   // Fetch any active prompt on mount + subscribe to live prompts

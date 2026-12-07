@@ -173,6 +173,8 @@ export const cloakIpc = {
   stopZkapiVm: (): Promise<T.Phase3RuntimeStatusDto> => rpc("stop_zkapi_vm"),
   onModelDownloadProgress: (h: (e: T.ModelDownloadProgressEvent) => void): Promise<UnlistenFn> => onEvent("cloak://model-download-progress", h),
   onStateChanged: (h: (s: T.AppStateSnapshot) => void): Promise<UnlistenFn> => onEvent("cloak://state-changed", h),
+  onAppsChanged: (h: () => void): Promise<UnlistenFn> => onSignal("cloak://apps-changed", h),
+  onActivityChanged: (h: () => void): Promise<UnlistenFn> => onSignal("cloak://activity-changed", h),
   onChatOutgoing: (h: (s: T.SentRequest) => void): Promise<UnlistenFn> => onEvent("cloak://chat-outgoing", h),
   onChatCompose: (h: (t: string) => void): Promise<UnlistenFn> => onEvent("cloak://chat-compose", h),
   onChatNew: (h: (r: T.DoorRoute) => void): Promise<UnlistenFn> => onEvent("cloak://chat-new", h),
@@ -265,7 +267,7 @@ export const cloakIpc = {
   openRegentsDeviceLinkBrowser: (): Promise<void> => rpc("open_regents_device_link_browser"),
   refreshRegentsAccount: (): Promise<T.RegentsAccountStatusDto> => rpc("refresh_regents_account"),
   disconnectRegentsAccount: (): Promise<T.RegentsAccountStatusDto> => rpc("disconnect_regents_account"),
-  getPhoneCompanionStatus: (): Promise<T.PhoneCompanionStatusDto> => rpc("get_phone_companion_status"),
+  getPhoneCompanionStatus: (syncWallets = false): Promise<T.PhoneCompanionStatusDto> => rpc("get_phone_companion_status", { syncWallets }),
   createPhonePairingInvite: (tailscaleOrigin?: string | null): Promise<T.PhonePairingInviteDto> =>
     rpc("create_phone_pairing_invite", { tailscaleOrigin: tailscaleOrigin ?? null }),
   approvePhonePairing: (requestId: string): Promise<T.PhoneCompanionStatusDto> => rpc("approve_phone_pairing", { requestId }),

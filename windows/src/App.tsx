@@ -177,18 +177,37 @@ function MainShell() {
   useEffect(() => {
     let active = true;
     void refreshAll();
-    let unlisten: (() => void) | undefined;
-    void cloakIpc.onStateChanged((snap) => {
+    const stops: (() => void)[] = [];
+    const keep = (fn: () => void) => { if (active) stops.push(fn); else fn(); };
+    void cloakIpc.onStateChanged((snap) => { if (active) setState(snap); }).then(keep);
+    void cloakIpc.onAppsChanged(() => {
       if (!active) return;
-      setState(snap);
-      void Promise.all([cloakIpc.detectCodingTools(), cloakIpc.listConnectedApps(), cloakIpc.listRecentActivity()])
-        .then(([detected, connected, recent]) => {
-          if (!active) return;
-          setTools(detected); setApps(connected); setActivity(recent);
-        }).catch(() => {});
-    }).then((fn) => { if (active) unlisten = fn; else fn(); });
-    return () => { active = false; unlisten?.(); };
+      void cloakIpc.listConnectedApps().then((connected) => { if (active) setApps(connected); }, () => {});
+    }).then(keep);
+    void cloakIpc.onActivityChanged(() => {
+      if (!active) return;
+      void cloakIpc.listRecentActivity().then((recent) => { if (active) setActivity(recent); }, () => {});
+    }).then(keep);
+    return () => { active = false; stops.forEach((s) => s()); };
   }, [refreshAll]);
+
+  const mountedAppsRef = useRef(false);
+  useEffect(() => {
+    if (!mountedAppsRef.current) { mountedAppsRef.current = true; return; }
+    if (section !== "apps") return;
+    let active = true;
+    void Promise.all([
+      cloakIpc.detectCodingTools().catch(() => null),
+      cloakIpc.listConnectedApps().catch(() => null),
+      cloakIpc.listRecentActivity().catch(() => null),
+    ]).then(([detected, connected, recent]) => {
+      if (!active) return;
+      if (detected) setTools(detected);
+      if (connected) setApps(connected);
+      if (recent) setActivity(recent);
+    });
+    return () => { active = false; };
+  }, [section]);
 
   useEffect(() => {
     let current = true;
@@ -264,6 +283,14 @@ function MainShell() {
   const handleOpenQuickBar = () => runOrPreview(() => cloakIpc.toggleQuickBar(), () => setBrowserQuickBarOpen((v) => !v));
   const handlePreviewTripwire = () => runOrPreview(() => cloakIpc.previewTripwireHud(), () => setBrowserTripwireOpen(true));
   const handlePreviewPermissionHud = () => runOrPreview(() => parityIpc.previewPermissionHud(), () => setBrowserPermissionOpen(true));
+  const handleTripwireBrowserResolved = useCallback((decision: TripwireDecision) => {
+    setBrowserTripwireOpen(false);
+    announce(`Tripwire decision: ${decision}`);
+  }, [announce]);
+  const handlePermissionBrowserResolved = useCallback((d: ContextPermissionDecision) => {
+    setBrowserPermissionOpen(false);
+    announce(d.allowed ? `Permission allowed (${d.duration ?? "once"})` : "Permission denied");
+  }, [announce]);
 
   const openChat = (route: ShortcutRoute | null) => {
     setChatRequest({ kind: "new", route });
@@ -592,7 +619,7 @@ function MainShell() {
       {browserTripwireOpen && (
         <div className="fixed right-4 bottom-4 z-50 h-[170px] w-[440px] max-w-[calc(100vw-2rem)]">
           <Suspense fallback={null}>
-            <TripwireHudWindow onResolvedBrowserPreview={(decision: TripwireDecision) => { setBrowserTripwireOpen(false); announce(`Tripwire decision: ${decision}`); }} />
+            <TripwireHudWindow onResolvedBrowserPreview={handleTripwireBrowserResolved} />
           </Suspense>
         </div>
       )}
@@ -600,10 +627,7 @@ function MainShell() {
       {browserPermissionOpen && (
         <div className="fixed right-4 bottom-4 z-50 w-[440px] max-w-[calc(100vw-2rem)]">
           <Suspense fallback={null}>
-            <PermissionPromptHudWindow onResolvedBrowserPreview={(d: ContextPermissionDecision) => {
-              setBrowserPermissionOpen(false);
-              announce(d.allowed ? `Permission allowed (${d.duration ?? "once"})` : "Permission denied");
-            }} />
+            <PermissionPromptHudWindow onResolvedBrowserPreview={handlePermissionBrowserResolved} />
           </Suspense>
         </div>
       )}

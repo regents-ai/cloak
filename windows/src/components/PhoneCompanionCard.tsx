@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { KeyRound, QrCode, RefreshCw, ShieldCheck, Smartphone, Trash2, Unlink, Wifi } from "lucide-react";
 import { Modal, StatusPill } from "./Controls";
 import { AlertBanner, CopyButton, FormRow, QrCodeSvg, SubtlePanel } from "./primitives";
@@ -30,10 +30,20 @@ export function PhoneCompanionCard({ platform, onAnnounce }: PhoneCompanionCardP
   const [guardianError, setGuardianError] = useState<string | null>(null);
   const [guardianBusy, setGuardianBusy] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+  const guardianBusyRef = useRef(false);
+  const pollingRef = useRef(false);
 
-  const loadStatus = useCallback(async () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  const loadStatus = useCallback(async (syncWallets = false) => {
     try {
-      const next = await cloakIpc.getPhoneCompanionStatus();
+      const next = await cloakIpc.getPhoneCompanionStatus(syncWallets);
+      if (!mountedRef.current) return;
       setStatus(next);
       setTailscaleInput((prev) => (prev ? prev : (next.savedTailscaleOrigin ?? "")));
       if (!next.inviting && !next.pendingDeviceName) setInvite(null);
@@ -41,57 +51,106 @@ export function PhoneCompanionCard({ platform, onAnnounce }: PhoneCompanionCardP
   }, []);
 
   useEffect(() => {
-    void loadStatus();
+    void loadStatus(false);
+    let active = true;
     let unlisten: (() => void) | undefined;
-    void cloakIpc.onPhoneCompanionUpdated(() => void loadStatus()).then((fn) => { unlisten = fn; });
-    return () => { unlisten?.(); };
+    void cloakIpc.onPhoneCompanionUpdated(() => { if (active) void loadStatus(false); }).then((fn) => {
+      if (active) unlisten = fn; else fn();
+    });
+    return () => { active = false; unlisten?.(); };
   }, [loadStatus]);
 
+  const pairedName = status?.pairedDeviceName ?? null;
+  const inviteExpired = invite ? formatCountdown(invite.expiresAt, nowMs).expired : false;
+
   useEffect(() => {
-    if (!pairModalOpen && !status?.pendingDeviceName && !status?.inviting) return;
-    const timer = window.setInterval(() => { setNowMs(Date.now()); void loadStatus(); }, 2000);
-    return () => window.clearInterval(timer);
-  }, [pairModalOpen, status?.pendingDeviceName, status?.inviting, loadStatus]);
+    if (!invite || inviteExpired) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [invite, inviteExpired]);
+
+  // Chained 2s pairing poll decoupled from on-chain wallet RPCs (`syncWallets = false`),
+  // active only while pairing/awaiting approval and stopped once paired or expired.
+  useEffect(() => {
+    const shouldPoll = !pairedName && (Boolean(status?.pendingDeviceName) || Boolean(status?.inviting) || (pairModalOpen && Boolean(invite) && !inviteExpired));
+    if (!shouldPoll) return;
+    let active = true;
+    let timer: number | undefined;
+    const tick = () => {
+      timer = window.setTimeout(async () => {
+        if (!active) return;
+        if (!pollingRef.current) {
+          pollingRef.current = true;
+          try { await loadStatus(false); } finally { pollingRef.current = false; }
+        }
+        if (active) tick();
+      }, 2000);
+    };
+    tick();
+    return () => { active = false; if (timer !== undefined) window.clearTimeout(timer); };
+  }, [pairedName, pairModalOpen, invite, inviteExpired, status?.pendingDeviceName, status?.inviting, loadStatus]);
 
   const runAction = async (fn: () => Promise<PhoneCompanionStatusDto>, msg: string, after?: (next: PhoneCompanionStatusDto) => void) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true); setError(null); setModalError(null);
     try {
       const next = await fn();
+      if (!mountedRef.current) return;
       setStatus(next);
       after?.(next);
       onAnnounce(msg);
     } catch (err) {
+      if (!mountedRef.current) return;
       const m = err instanceof Error ? err.message : String(err);
       setError(m); setModalError(m);
-    } finally { setBusy(false); }
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
   };
 
   const handleCreateInvite = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true); setModalError(null); setError(null);
     try {
-      setInvite(await cloakIpc.createPhonePairingInvite(tailscaleInput.trim() || null));
+      const nextInvite = await cloakIpc.createPhonePairingInvite(tailscaleInput.trim() || null);
+      if (!mountedRef.current) return;
+      setInvite(nextInvite);
       setNowMs(Date.now());
-      await loadStatus();
-    } catch (err) { setModalError(err instanceof Error ? err.message : String(err)); }
-    finally { setBusy(false); }
+      await loadStatus(false);
+    } catch (err) {
+      if (mountedRef.current) setModalError(err instanceof Error ? err.message : String(err));
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
   };
 
   const handleStageGuardian = async () => {
+    if (guardianBusyRef.current) return;
     setGuardianError(null);
     if (guardianPassphrase.trim().length < 12) return setGuardianError("Use a recovery passphrase of at least 12 characters.");
     if (guardianPassphrase !== guardianConfirm) return setGuardianError("Passphrases do not match.");
+    guardianBusyRef.current = true;
     setGuardianBusy(true);
     try {
-      setStatus(await cloakIpc.stagePhoneGuardianVault(guardianPassphrase));
+      const next = await cloakIpc.stagePhoneGuardianVault(guardianPassphrase);
+      if (!mountedRef.current) return;
+      setStatus(next);
       setGuardianPassphrase(""); setGuardianConfirm(""); setGuardianModalOpen(false);
       onAnnounce("Encrypted .cloakvault recovery envelope staged for iPhone Guardian.");
-    } catch (err) { setGuardianError(err instanceof Error ? err.message : String(err)); }
-    finally { setGuardianBusy(false); }
+    } catch (err) {
+      if (mountedRef.current) setGuardianError(err instanceof Error ? err.message : String(err));
+    } finally {
+      guardianBusyRef.current = false;
+      if (mountedRef.current) setGuardianBusy(false);
+    }
   };
 
   const noun = deviceNoun(platform);
   const available = status?.available ?? true;
-  const pairedName = status?.pairedDeviceName ?? null;
   const pendingName = status?.pendingDeviceName ?? null;
   const pendingApprovals = (status?.approvals ?? []).filter((a) => a.status === "pending");
   const countdown = invite ? formatCountdown(invite.expiresAt, nowMs) : null;
@@ -151,7 +210,7 @@ export function PhoneCompanionCard({ platform, onAnnounce }: PhoneCompanionCardP
                 <p className="text-[11.5px] text-muted">Signed read-only wallet summary &amp; local-model Chat Continuity active</p>
               </div>
               <div className="flex shrink-0 items-center gap-2">
-                <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={busy} onClick={() => void loadStatus()}>
+                <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={busy} onClick={() => void loadStatus(true)}>
                   <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />Refresh
                 </button>
                 {confirmDisconnect ? (

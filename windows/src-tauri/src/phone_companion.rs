@@ -25,7 +25,7 @@ use cloak_door::locate_handoff_sidecar;
 use rand::RngCore;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Notify;
 use uuid::Uuid;
 use zeroize::Zeroize;
@@ -122,6 +122,7 @@ pub struct PhoneCompanionRuntime {
     helper: Mutex<Option<HelperProcess>>,
     wake: Arc<Notify>,
     drain_started: Mutex<bool>,
+    app_handle: OnceLock<AppHandle>,
     emit_callback: OnceLock<CompanionEmitCallback>,
 }
 
@@ -129,12 +130,15 @@ impl PhoneCompanionRuntime {
     pub fn open(data_dir: &Path) -> Self {
         Self {
             data_dir: data_dir.to_path_buf(), helper: Mutex::new(None),
-            wake: Arc::new(Notify::new()), drain_started: Mutex::new(false), emit_callback: OnceLock::new(),
+            wake: Arc::new(Notify::new()), drain_started: Mutex::new(false),
+            app_handle: OnceLock::new(), emit_callback: OnceLock::new(),
         }
     }
     pub fn attach_app_handle(&self, app: AppHandle) {
+        let _ = self.app_handle.set(app.clone());
         let _ = self.emit_callback.set(Arc::new(move || { let _ = app.emit(EVENT_PHONE_COMPANION_UPDATED, ()); }));
     }
+    pub fn app_handle(&self) -> Option<&AppHandle> { self.app_handle.get() }
     pub fn has_persisted_pairing(&self) -> bool { self.data_dir.join(STORE_FILE).is_file() }
     pub fn shutdown(&self) { if let Ok(mut slot) = self.helper.lock() { *slot = None; } }
 
@@ -280,12 +284,12 @@ impl PhoneCompanionRuntime {
             .await.map_err(|e| AppError::Runtime(e.to_string()))?.map_err(AppError::Runtime)
     }
 
-    async fn run_cmd_and_status(self: &Arc<Self>, runtime: &Arc<CloakRuntime>, payload: Value, start_if_unpaired: bool) -> Result<PhoneCompanionStatusDto, AppError> {
+    async fn run_cmd_and_status(self: &Arc<Self>, runtime: &Arc<CloakRuntime>, payload: Value, start_if_unpaired: bool, sync_wallets: bool) -> Result<PhoneCompanionStatusDto, AppError> {
         self.run_cmd(payload).await?;
-        Ok(self.status(runtime, start_if_unpaired).await)
+        Ok(self.status(runtime, start_if_unpaired, sync_wallets).await)
     }
 
-    pub async fn status(self: &Arc<Self>, runtime: &Arc<CloakRuntime>, start_if_unpaired: bool) -> PhoneCompanionStatusDto {
+    pub async fn status(self: &Arc<Self>, runtime: &Arc<CloakRuntime>, start_if_unpaired: bool, sync_wallets: bool) -> PhoneCompanionStatusDto {
         self.ensure_drain_loop(Arc::clone(runtime));
         let (available, device_name, lan, ts, fp) = (
             locate_handoff_sidecar().is_some(), device_display_name(),
@@ -302,7 +306,7 @@ impl PhoneCompanionRuntime {
         match raw_status {
             Ok(val) => {
                 let parsed: GoStatus = serde_json::from_value(val).unwrap_or_default();
-                if parsed.name.is_some() && let Ok(summary) = build_redacted_wallet_summary(runtime).await {
+                if sync_wallets && parsed.name.is_some() && let Ok(summary) = build_redacted_wallet_summary(runtime).await {
                     let _ = self.run_cmd(json!({ "command": "wallets-summary-set", "walletSummary": summary })).await;
                 }
                 PhoneCompanionStatusDto {
@@ -336,6 +340,10 @@ async fn handle_companion_callback(runtime: &Arc<CloakRuntime>, req: &GoCompanio
             Some(body) => {
                 let updated = runtime.door_state.update_config(|cfg| cfg.door_paused = body.paused);
                 if runtime.save_config_and_sync(&updated).is_err() { return (500, None); }
+                runtime.door_nudge.notify_one();
+                if let Some(app) = runtime.phone_companion.app_handle() {
+                    crate::emit_snapshot(app, runtime);
+                }
                 serde_json::to_vec(&build_control_status_json(runtime)).map(|b| (200, Some(b))).unwrap_or((500, None))
             }
             None => (400, None),
@@ -359,9 +367,16 @@ async fn handle_companion_callback(runtime: &Arc<CloakRuntime>, req: &GoCompanio
                 });
                 runtime.trust_state.clear_checks();
                 if runtime.save_config_and_sync(&updated).is_err() { return (500, None); }
-                let rt = Arc::clone(runtime);
-                let _ = tokio::task::spawn_blocking(move || { let _ = rt.stop_tor_daemon_internal(); let _ = rt.stop_zkapi_vm_internal(); }).await;
-                runtime.invalidate_sender_client().await;
+                if let Some(app) = runtime.phone_companion.app_handle()
+                    && let Some(control) = app.try_state::<Arc<crate::control::Control>>()
+                {
+                    control.force_local_only().await;
+                } else {
+                    let rt = Arc::clone(runtime);
+                    let _ = tokio::task::spawn_blocking(move || { let _ = rt.stop_tor_daemon_internal(); let _ = rt.stop_zkapi_vm_internal(); }).await;
+                    runtime.invalidate_sender_client().await;
+                    runtime.door_nudge.notify_one();
+                }
                 serde_json::to_vec(&build_control_status_json(runtime)).map(|b| (200, Some(b))).unwrap_or((500, None))
             }
             Some(_) => (403, serde_json::to_vec(&json!({
@@ -376,6 +391,12 @@ async fn handle_companion_callback(runtime: &Arc<CloakRuntime>, req: &GoCompanio
 
 fn desktop_platform_wire_name() -> &'static str {
     if cfg!(windows) { "windows" } else if cfg!(target_os = "linux") { "linux" } else if cfg!(target_os = "macos") { "macos" } else { "unknown" }
+}
+
+pub fn local_chat_route_wire_name() -> &'static str {
+    if cfg!(windows) { "cloak_windows_local" }
+    else if cfg!(target_os = "linux") { "cloak_linux_local" }
+    else { "cloak_mac_local" }
 }
 
 fn build_control_status_json(runtime: &Arc<CloakRuntime>) -> Value {
@@ -434,7 +455,7 @@ async fn handle_remote_local_chat_turn(runtime: &Arc<CloakRuntime>, turn: &GoCha
     let thread_id = turn.thread_id.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| turn.turn_id.clone());
     let body = json!({
         "turnID": turn.turn_id, "threadID": thread_id, "answer": reply.reply,
-        "model": sanitize_model_label(&reply.model), "route": "cloak_mac_local",
+        "model": sanitize_model_label(&reply.model), "route": local_chat_route_wire_name(),
         "securityProfile": security_profile_wire_name(cfg.security_profile()),
         "groundedFolderNames": [], "latencyMs": started.elapsed().as_millis() as i64,
         "completedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
@@ -627,7 +648,7 @@ fn build_guardian_bundle_value(entries: &[VaultEntry], passphrase: &str, device_
 }
 
 // Tauri v2 IPC Commands (Shared Windows + Linux)
-tauri_rt_cmd!(pub get_phone_companion_status() -> PhoneCompanionStatusDto, |rt| Ok(rt.phone_companion.status(rt, false).await));
+tauri_rt_cmd!(pub get_phone_companion_status(sync_wallets: Option<bool>) -> PhoneCompanionStatusDto, |rt| Ok(rt.phone_companion.status(rt, false, sync_wallets.unwrap_or(false)).await));
 
 tauri_rt_cmd!(pub create_phone_pairing_invite(tailscale_origin: Option<String>) -> PhonePairingInviteDto, |rt| {
     rt.phone_companion.ensure_drain_loop(Arc::clone(rt));
@@ -655,10 +676,10 @@ tauri_rt_cmd!(pub create_phone_pairing_invite(tailscale_origin: Option<String>) 
 });
 
 tauri_rt_cmd!(pub approve_phone_pairing(request_id: String) -> PhoneCompanionStatusDto, |rt| {
-    rt.phone_companion.run_cmd_and_status(rt, json!({ "command": "approve", "id": request_id }), true).await
+    rt.phone_companion.run_cmd_and_status(rt, json!({ "command": "approve", "id": request_id }), true, true).await
 });
 tauri_rt_cmd!(pub revoke_phone_pairing() -> PhoneCompanionStatusDto, |rt| {
-    rt.phone_companion.run_cmd_and_status(rt, json!({ "command": "revoke" }), false).await
+    rt.phone_companion.run_cmd_and_status(rt, json!({ "command": "revoke" }), false, false).await
 });
 tauri_rt_cmd!(pub stage_phone_guardian_vault(passphrase: String) -> PhoneCompanionStatusDto, |rt| {
     if passphrase.trim().chars().count() < WalletRecoveryVault::MINIMUM_PASSPHRASE_LENGTH {
@@ -676,16 +697,16 @@ tauri_rt_cmd!(pub stage_phone_guardian_vault(passphrase: String) -> PhoneCompani
     let device_name = device_display_name();
     let bundle = tokio::task::spawn_blocking(move || build_guardian_bundle_value(&entries, &passphrase, &device_name, WalletRecoveryVault::DEFAULT_ROUNDS))
         .await.map_err(|e| AppError::Runtime(e.to_string()))??;
-    rt.phone_companion.run_cmd_and_status(rt, json!({ "command": "vault-guardian-set", "guardianBundle": bundle }), true).await
+    rt.phone_companion.run_cmd_and_status(rt, json!({ "command": "vault-guardian-set", "guardianBundle": bundle }), true, false).await
 });
 tauri_rt_cmd!(pub clear_phone_guardian_vault() -> PhoneCompanionStatusDto, |rt| {
-    rt.phone_companion.run_cmd_and_status(rt, json!({ "command": "vault-guardian-clear" }), true).await
+    rt.phone_companion.run_cmd_and_status(rt, json!({ "command": "vault-guardian-clear" }), true, false).await
 });
 tauri_rt_cmd!(pub cancel_phone_approval(approval_id: String) -> PhoneCompanionStatusDto, |rt| {
-    rt.phone_companion.run_cmd_and_status(rt, json!({ "command": "approval-cancel", "id": approval_id }), true).await
+    rt.phone_companion.run_cmd_and_status(rt, json!({ "command": "approval-cancel", "id": approval_id }), true, false).await
 });
 tauri_rt_cmd!(pub ack_phone_transfer(transfer_id: String) -> PhoneCompanionStatusDto, |rt| {
-    rt.phone_companion.run_cmd_and_status(rt, json!({ "command": "ack", "id": transfer_id }), true).await
+    rt.phone_companion.run_cmd_and_status(rt, json!({ "command": "ack", "id": transfer_id }), true, false).await
 });
 
 #[cfg(test)]
@@ -748,5 +769,13 @@ mod tests {
             for k in ["boundless", "surplus", "venice", "arc"] { assert_eq!(val[k]["status"].as_str(), Some("disabled")); }
             assert!(!contains_forbidden_leak(&val.to_string()));
         }
+    }
+
+    #[test]
+    fn local_chat_route_matches_current_platform() {
+        let expected = if cfg!(windows) { "cloak_windows_local" }
+            else if cfg!(target_os = "linux") { "cloak_linux_local" }
+            else { "cloak_mac_local" };
+        assert_eq!(local_chat_route_wire_name(), expected);
     }
 }

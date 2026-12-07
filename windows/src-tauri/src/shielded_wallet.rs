@@ -177,7 +177,8 @@ fn target_triple_suffix() -> &'static str {
     #[cfg(all(target_os = "windows", target_arch = "aarch64"))] { "aarch64-pc-windows-msvc" }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))] { "aarch64-apple-darwin" }
     #[cfg(all(target_os = "macos", target_arch = "x86_64"))] { "x86_64-apple-darwin" }
-    #[cfg(not(any(all(target_os = "windows", target_arch = "x86_64"), all(target_os = "windows", target_arch = "aarch64"), all(target_os = "macos", target_arch = "aarch64"), all(target_os = "macos", target_arch = "x86_64"))))]
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))] { "aarch64-unknown-linux-gnu" }
+    #[cfg(not(any(all(target_os = "windows", target_arch = "x86_64"), all(target_os = "windows", target_arch = "aarch64"), all(target_os = "macos", target_arch = "aarch64"), all(target_os = "macos", target_arch = "x86_64"), all(target_os = "linux", target_arch = "aarch64"))))]
     { "x86_64-unknown-linux-gnu" }
 }
 
@@ -412,10 +413,15 @@ async fn dial_socks5_domain(socks_addr: SocketAddr, host: &str, port: u16, circu
     }
     let drain_len = match hdr[3] {
         0x01 => 6, 0x04 => 18,
-        0x03 => { let mut len = [0u8; 1]; stream.read_exact(&mut len).await?; (len[0] as usize) + 2 }
+        0x03 => {
+            let mut len = [0u8; 1];
+            read_exact_to(&mut stream, &mut len, 15, "Tor SOCKS5 bound domain length timeout").await?;
+            (len[0] as usize) + 2
+        }
         _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid SOCKS5 bound address type")),
     };
-    stream.read_exact(&mut vec![0u8; drain_len]).await?;
+    let mut drain = vec![0u8; drain_len];
+    read_exact_to(&mut stream, &mut drain, 15, "Tor SOCKS5 bound address timeout").await?;
     Ok(stream)
 }
 

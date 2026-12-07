@@ -84,10 +84,13 @@ export function TrayPanelWindow() {
     }, (err) => setProblem(String(err)));
   });
 
-  const onStateChanged = useEffectEvent((snap: AppStateSnapshot) => {
-    setState(snap);
-    Promise.all([cloakIpc.listConnectedApps(), cloakIpc.getPinnedApps(), cloakIpc.listRecentActivity()])
-      .then(([connected, pins, recent]) => { setApps(connected); setPinned(pins); setActivity(recent); }, (err) => setProblem(String(err)));
+  const onStateChanged = useEffectEvent((snap: AppStateSnapshot) => { setState(snap); });
+  const onAppsChanged = useEffectEvent(() => {
+    Promise.all([cloakIpc.listConnectedApps(), cloakIpc.getPinnedApps()])
+      .then(([connected, pins]) => { setApps(connected); setPinned(pins); }, (err) => setProblem(String(err)));
+  });
+  const onActivityChanged = useEffectEvent(() => {
+    cloakIpc.listRecentActivity().then(setActivity, (err) => setProblem(String(err)));
   });
 
   const dismiss = async () => { if (isTauriRuntime()) await getCurrentWindow().hide(); };
@@ -97,6 +100,8 @@ export function TrayPanelWindow() {
     refresh();
     const stops: Promise<() => void>[] = [
       cloakIpc.onStateChanged((snap) => onStateChanged(snap)),
+      cloakIpc.onAppsChanged(() => onAppsChanged()),
+      cloakIpc.onActivityChanged(() => onActivityChanged()),
       cloakIpc.onTorChanged(() => { cloakIpc.getPhase3RuntimeStatus().then(setPhase3, (err) => setProblem(String(err))); }),
       cloakIpc.onModelDownloadProgress((ev) => setDownloads((prev) => ({ ...prev, [ev.modelId]: ev }))),
     ];

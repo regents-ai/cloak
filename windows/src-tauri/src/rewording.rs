@@ -45,14 +45,23 @@ pub struct Rewording {
     stopped: Notify,
     /// Quit has begun: no rewrite starts the worker again.
     closed: AtomicBool,
+    /// Optional reference to the shared MemoryGovernor for Rewriter lifecycle tracking.
+    governor: Option<Arc<cloak_core::MemoryGovernor>>,
 }
 
 impl Rewording {
+    pub fn with_governor(governor: Arc<cloak_core::MemoryGovernor>) -> Self {
+        Self { governor: Some(governor), ..Self::default() }
+    }
+
     /// Stops the worker, as Pause and Stop do, and ends every rewrite under way as stopped, so
     /// the person sees each one end. It blocks while the worker ends.
     pub fn stop(&self) {
         self.stopped.notify_waiters();
         stop_worker(&self.worker);
+        if let Some(gov) = &self.governor {
+            gov.clear_heavy(Some(cloak_core::HeavyModelKind::Rewriter));
+        }
     }
 
     /// Stops the worker for Quit; from here on no rewrite starts it again.
@@ -95,6 +104,14 @@ impl CloakRuntime {
         let deadline = rewrite::deadline(characters);
         let began = Instant::now();
         let stopped = self.rewording.stopped.notified();
+        let est_bytes = rewording_model().map(|p| p.total_bytes.max(1_073_741_824)).unwrap_or(2_147_483_648);
+        let model_id = rewording_model().map(|p| p.name).unwrap_or_else(|_| "rewording-model".to_string());
+        let _lease = crate::HeavyLeaseGuard::acquire(
+            Arc::clone(&self.memory_governor),
+            cloak_core::HeavyModelKind::Rewriter,
+            &model_id,
+            est_bytes,
+        );
         let worker = self.rewording_worker(deadline);
         let outcome = tokio::select! {
             biased;
@@ -180,8 +197,9 @@ impl CloakRuntime {
             .await
             .inspect_err(|e| cannot_start(e))
             .ok()?;
+        let effective_worker = crate::maybe_wrap_llama_with_bwrap(&worker, &models_dir);
         let mut cfg = ManagedLlamaConfig::new(&pin.name, &pin.label, weights);
-        cfg.binary_override = Some(worker);
+        cfg.binary_override = Some(effective_worker);
         cfg.ctx_size = pin.context_tokens;
         cfg.startup_timeout = startup;
         cfg.sleep_idle = self.door_state.config().free_memory.after();
@@ -192,12 +210,16 @@ impl CloakRuntime {
         // Single-active-model mutual exclusion: stop any resident Local Chat llama-server
         // before spawning the rewriter worker so two multi-GB GGUFs never overlap in VRAM/RAM.
         let _ = self.managed_llama.stop();
+        self.memory_governor.clear_heavy(Some(cloak_core::HeavyModelKind::LocalChat));
         let status = self
             .rewording
             .worker
             .start(cfg)
             .await
-            .inspect_err(|e| cannot_start(e))
+            .inspect_err(|e| {
+                self.memory_governor.clear_heavy(Some(cloak_core::HeavyModelKind::Rewriter));
+                cannot_start(e);
+            })
             .ok()?;
         session_log::note("reword", format!("started the rewording model, {}", status.summary));
         status.base_url

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from "react";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import {
   AudioWaveform, BookOpen, Brain, CheckCircle2, ChevronDown, CircleStop, Cloud, CodeXml, Cpu,
@@ -800,6 +800,7 @@ export function ChatView({
   };
 
   const activeProject = state.projectProfiles.find((p) => p.id === state.activeProjectId) ?? null;
+  const deferredPendingText = useDeferredValue(chat.pending && !chat.pending.steps ? chat.pending.text : "");
   const nearTraceTurns = useMemo(() => (route === "near" ? extractNearTraceTurns(chat) : []), [route, chat]);
   const chatTraceExported = exportedTraceIds.has(chat.id.toLowerCase());
 
@@ -916,7 +917,22 @@ export function ChatView({
       if (modelStopped) { turn.answer({ id: crypto.randomUUID(), role: "assistant", text: modelStopWords(modelStopped), route: resend.route, model: resend.model, failure: { kind: "notSent", stopped: false, question, resend } }); return; }
       const cloakStopped = await cloakFirst(chatId, resend.route);
       if (cloakStopped) { turn.answer({ id: crypto.randomUUID(), role: "assistant", text: cloakStopped.stop ?? "", route: resend.route, model: resend.model, failure: { kind: "notSent", stopped: cloakStopped.stop === null, question, resend } }); return; }
-      const resp: ChatTurnResponse = await cloakIpc.sendChatTurn(turnRequest(chatId, resend, before, turnId, continued, reviewed), turn.write);
+      let buffered = "";
+      let flushTimer: number | null = null;
+      const flushBuffered = () => {
+        if (flushTimer !== null) { window.clearTimeout(flushTimer); flushTimer = null; }
+        if (buffered !== "") { const chunk = buffered; buffered = ""; turn.write(chunk); }
+      };
+      const onStreamPiece = (piece: string) => {
+        buffered += piece;
+        if (flushTimer === null) flushTimer = window.setTimeout(flushBuffered, 65);
+      };
+      let resp: ChatTurnResponse;
+      try {
+        resp = await cloakIpc.sendChatTurn(turnRequest(chatId, resend, before, turnId, continued, reviewed), onStreamPiece);
+      } finally {
+        flushBuffered();
+      }
       const reply: ChatMessage = {
         id: resp.id, role: "assistant", text: resp.reply, route: resp.route, model: resp.model, pays: resend.pays,
         blocked: resp.blocked, neuralPiiBlocked: resp.neuralPiiBlocked, degradedPrivacyReason: resp.degradedPrivacyReason ?? undefined,
@@ -1329,10 +1345,10 @@ export function ChatView({
                     );
                   })}
 
-                  {chat.pending && !chat.pending.steps && chat.pending.text !== "" && (
+                  {chat.pending && !chat.pending.steps && deferredPendingText !== "" && (
                     <article aria-label="Assistant reply" aria-busy="true" className="mr-6 rounded-[9px] border border-hairline bg-card p-3.5 space-y-2">
                       <div className="text-[11.5px] font-semibold">{DOOR_ROUTE_META[chat.pending.route].label} · {chat.pending.model}</div>
-                      <AnswerText text={chat.pending.text} />
+                      <AnswerText text={deferredPendingText} />
                     </article>
                   )}
                   {chat.pending && !chat.pending.steps && <PendingTurnRow key={chat.pending.turnId} pending={chat.pending} cloakStarted={cloakStart?.chat === chat.id ? cloakStart.started : null} onShowSent={() => setSentFor(chat.pending?.turnId ?? null)} />}

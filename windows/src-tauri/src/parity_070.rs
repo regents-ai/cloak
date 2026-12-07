@@ -227,16 +227,30 @@ impl Parity070State {
     }
 
     pub fn resolve_active_prompt(&self, prompt_id: Uuid, decision: ContextPermissionDecision) -> Result<(), AppError> {
-        let responder = {
+        let (matched, has_other, responder) = {
             let mut g = lock_state(&self.active_prompt)?;
             match g.as_ref() {
-                Some(pending) if pending.prompt.prompt_id == prompt_id => g.take().and_then(|p| p.responder),
-                _ => None,
+                Some(pending) if pending.prompt.prompt_id == prompt_id => (true, false, g.take().and_then(|p| p.responder)),
+                Some(_) => (false, true, None),
+                None => (false, false, None),
             }
         };
-        self.set_permission_hud(None);
+        if matched || !has_other {
+            self.set_permission_hud(None);
+        }
         if let Some(tx) = responder { let _ = tx.send(decision); }
         Ok(())
+    }
+
+    pub fn deny_active_prompt(&self) {
+        let responder = self.active_prompt.lock().ok()
+            .and_then(|mut g| g.take())
+            .and_then(|p| p.responder);
+        if let Some(tx) = responder {
+            let _ = tx.send(ContextPermissionDecision {
+                allowed: false, duration: None, allowed_profile_categories: Vec::new(),
+            });
+        }
     }
 }
 
@@ -293,12 +307,16 @@ impl ContextBackend for TauriContextBackend {
             }
             parity.set_permission_hud(Some(&prompt));
             let outcome = tokio::time::timeout(Duration::from_secs(PERMISSION_PROMPT_TIMEOUT_SECS), rx).await;
+            let mut cleared_ours = false;
             if let Ok(mut active) = parity.active_prompt.lock()
                 && active.as_ref().is_some_and(|p| p.prompt.prompt_id == prompt_id)
             {
                 *active = None;
+                cleared_ours = true;
             }
-            parity.set_permission_hud(None);
+            if cleared_ours {
+                parity.set_permission_hud(None);
+            }
             match outcome {
                 Ok(Ok(decision)) => decision,
                 _ => ContextPermissionDecision { allowed: false, duration: None, allowed_profile_categories: Vec::new() },
@@ -325,7 +343,11 @@ impl ContextBackend for TauriContextBackend {
         self.parity.ai_profile.lock().map(|p| p.approved_entries(allowed_categories)).unwrap_or_default()
     }
     fn read_memory(&self) -> ContextMemorySnapshot {
-        let (user_md, memory_md) = local_memory::read_memory_pair(&self.parity.data_dir, &self.door_state.config());
+        let cfg = self.door_state.config();
+        if !cfg.local_use_memory {
+            return ContextMemorySnapshot { user_md: String::new(), memory_md: String::new() };
+        }
+        let (user_md, memory_md) = local_memory::read_memory_pair(&self.parity.data_dir, &cfg);
         ContextMemorySnapshot { user_md, memory_md }
     }
     fn read_projects(&self) -> Vec<ProjectProfile> { self.door_state.config().project_profiles }
@@ -342,37 +364,37 @@ impl ContextBackend for TauriContextBackend {
         let destination = request.destination.as_deref().unwrap_or("inbox").trim().to_ascii_lowercase();
         let forbidden = |msg: &str| DoorFailure::new(reqwest::StatusCode::FORBIDDEN, "folder_not_approved", msg);
         if destination == "folder" || request.folder_path.is_some() || allowed_output_folder.is_some() {
-            let requested = request.folder_path.as_deref().or(allowed_output_folder).map(str::trim).filter(|s| !s.is_empty());
-            if let Some(target_raw) = requested {
-                let target_canon = fs::canonicalize(target_raw)
-                    .map_err(|_| forbidden("Target folder does not exist or is not approved."))?;
-                if let Some(grant_raw) = allowed_output_folder {
-                    let grant_canon = fs::canonicalize(grant_raw).unwrap_or_else(|_| PathBuf::from(grant_raw));
-                    if target_canon != grant_canon {
-                        return Err(forbidden("This grant only allows writing drafts to its approved output folder."));
-                    }
-                }
-                let folder_id = {
-                    let idx = self.rag_index.lock().map_err(|_| {
-                        DoorFailure::new(reqwest::StatusCode::SERVICE_UNAVAILABLE, "library_unavailable", "Library index unavailable.")
-                    })?;
-                    idx.list_folders().unwrap_or_default().into_iter()
-                        .find(|f| fs::canonicalize(&f.path).map(|c| c == target_canon).unwrap_or(false))
-                        .map(|f| f.id)
-                }.ok_or_else(|| forbidden("Target folder is not an approved Cloak Library folder."))?;
-                let base_slug = safe_library_slug(&request.title);
-                let stem = base_slug.strip_suffix(".md").unwrap_or(&base_slug);
-                let (mut dest, mut suffix) = (target_canon.join(&base_slug), 2usize);
-                while dest.exists() { dest = target_canon.join(format!("{stem}-{suffix}.md")); suffix += 1; }
-                let md = format!("# {}\n\n- Drafted by: {app_name}\n- Created: {}\n\n{}\n",
-                    request.title.trim(), Utc::now().to_rfc3339(), request.content.trim());
-                fs::write(&dest, md.as_bytes()).map_err(|e| DoorFailure::new(reqwest::StatusCode::INTERNAL_SERVER_ERROR, "write_failed", e.to_string()))?;
-                if let Ok(mut idx) = self.rag_index.lock() { let _ = idx.reindex_folder(&folder_id); }
-                return Ok(ContextDraftResult {
-                    destination: "folder".to_string(), title: request.title.trim().to_string(),
-                    path: Some(dest.to_string_lossy().to_string()), inbox_item_id: None,
-                });
+            let Some(grant_raw) = allowed_output_folder.map(str::trim).filter(|s| !s.is_empty()) else {
+                return Err(forbidden("Writing drafts to a folder requires an explicit approved output folder grant."));
+            };
+            let target_raw = request.folder_path.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(grant_raw);
+            let target_canon = fs::canonicalize(target_raw)
+                .map_err(|_| forbidden("Target folder does not exist or is not approved."))?;
+            let grant_canon = fs::canonicalize(grant_raw)
+                .map_err(|_| forbidden("Approved output folder does not exist."))?;
+            if target_canon != grant_canon {
+                return Err(forbidden("This grant only allows writing drafts to its approved output folder."));
             }
+            let folder_id = {
+                let idx = self.rag_index.lock().map_err(|_| {
+                    DoorFailure::new(reqwest::StatusCode::SERVICE_UNAVAILABLE, "library_unavailable", "Library index unavailable.")
+                })?;
+                idx.list_folders().unwrap_or_default().into_iter()
+                    .find(|f| fs::canonicalize(&f.path).map(|c| c == target_canon).unwrap_or(false))
+                    .map(|f| f.id)
+            }.ok_or_else(|| forbidden("Target folder is not an approved Cloak Library folder."))?;
+            let base_slug = safe_library_slug(&request.title);
+            let stem = base_slug.strip_suffix(".md").unwrap_or(&base_slug);
+            let (mut dest, mut suffix) = (target_canon.join(&base_slug), 2usize);
+            while dest.exists() { dest = target_canon.join(format!("{stem}-{suffix}.md")); suffix += 1; }
+            let md = format!("# {}\n\n- Drafted by: {app_name}\n- Created: {}\n\n{}\n",
+                request.title.trim(), Utc::now().to_rfc3339(), request.content.trim());
+            fs::write(&dest, md.as_bytes()).map_err(|e| DoorFailure::new(reqwest::StatusCode::INTERNAL_SERVER_ERROR, "write_failed", e.to_string()))?;
+            if let Ok(mut idx) = self.rag_index.lock() { let _ = idx.reindex_folder(&folder_id); }
+            return Ok(ContextDraftResult {
+                destination: "folder".to_string(), title: request.title.trim().to_string(),
+                path: Some(dest.to_string_lossy().to_string()), inbox_item_id: None,
+            });
         }
         let mut inbox = self.parity.private_inbox.lock().map_err(|_| {
             DoorFailure::new(reqwest::StatusCode::SERVICE_UNAVAILABLE, "inbox_unavailable", "Private Inbox is unavailable.")
@@ -858,13 +880,22 @@ tauri_rt_cmd!(pub respond_permission_prompt(prompt_id: Uuid, decision: ContextPe
     rt.parity.resolve_active_prompt(prompt_id, decision)
 });
 tauri_rt_cmd!(pub preview_permission_hud() -> ContextPermissionPrompt, |rt| {
+    let Ok(_gate) = rt.parity.prompt_gate.try_lock() else {
+        return Err(AppError::InvalidInput("A permission request is already active.".to_string()));
+    };
     let prompt = ContextPermissionPrompt {
         prompt_id: Uuid::new_v4(), app_id: Uuid::new_v4(), app_name: "Claude Code".to_string(),
         scope: ContextPermissionScope::ReadAiProfile, scope_title: ContextPermissionScope::ReadAiProfile.title().to_string(),
         detail: "Preview: requesting approved Portable AI Profile categories via MCP".to_string(),
         timeout_seconds: PERMISSION_PROMPT_TIMEOUT_SECS,
     };
-    if let Ok(mut g) = rt.parity.active_prompt.lock() { *g = Some(PendingPermissionPrompt { prompt: prompt.clone(), responder: None }); }
+    {
+        let mut g = lock_state(&rt.parity.active_prompt)?;
+        if g.as_ref().is_some_and(|p| p.responder.is_some()) {
+            return Err(AppError::InvalidInput("A permission request is already active.".to_string()));
+        }
+        *g = Some(PendingPermissionPrompt { prompt: prompt.clone(), responder: None });
+    }
     rt.parity.set_permission_hud(Some(&prompt));
     Ok(prompt)
 });
@@ -1072,6 +1103,27 @@ mod tests {
         assert_eq!(draft_json["destination"], "inbox");
         assert!(draft_json["inboxItemId"].is_string());
 
+        // Folder write MUST be rejected when `allowed_output_folder` is `None`.
+        let denied_mcp = client.post(format!("{}/v1/context/mcp", server.base_url()))
+            .header("Authorization", format!("Bearer {api_key}"))
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+                "params": { "name": "cloak_write_draft", "arguments": {
+                    "title": "Notes", "content": "Must be denied without folder grant.",
+                    "destination": "folder", "folderPath": docs_dir.to_string_lossy()
+                } }
+            })).send().await.unwrap();
+        let denied_json: serde_json::Value = denied_mcp.json().await.unwrap();
+        assert!(denied_json["error"].is_object() || denied_json["result"]["isError"] == true, "expected folder write rejection: {denied_json}");
+
+        // Grant explicit approved output folder and verify collision-safe write succeeds.
+        {
+            let mut perms = runtime.parity.permissions.lock().unwrap();
+            perms.grant_with_options(
+                app_id, "Claude Code", ContextPermissionScope::WriteDrafts, PermissionDuration::OneHour,
+                Vec::new(), Some(docs_dir.to_string_lossy().to_string()), Some(50_000), Utc::now(),
+            ).unwrap();
+        }
         let mcp_resp = client.post(format!("{}/v1/context/mcp", server.base_url()))
             .header("Authorization", format!("Bearer {api_key}"))
             .json(&serde_json::json!({
@@ -1086,6 +1138,20 @@ mod tests {
         let written_path = mcp_json["result"]["structuredContent"]["path"].as_str().unwrap();
         assert!(written_path.ends_with("notes-2.md"), "{written_path}");
         assert!(Path::new(written_path).is_file());
+
+        // `read_memory` MUST return empty when `local_use_memory` is disabled.
+        let mem_dir = local_memory::memories_dir(&runtime.data_dir);
+        fs::create_dir_all(&mem_dir).unwrap();
+        fs::write(mem_dir.join("USER.md"), "Secret user profile").unwrap();
+        fs::write(mem_dir.join("MEMORY.md"), "Secret notes").unwrap();
+        runtime.door_state.update_config(|c| c.local_use_memory = false);
+        let backend = TauriContextBackend::new(Arc::clone(&runtime.parity), runtime.door_state.clone(), Arc::clone(&runtime.rag_index));
+        let disabled_mem = backend.read_memory();
+        assert!(disabled_mem.user_md.is_empty() && disabled_mem.memory_md.is_empty());
+        runtime.door_state.update_config(|c| c.local_use_memory = true);
+        let enabled_mem = backend.read_memory();
+        assert!(enabled_mem.user_md.contains("Secret user profile"));
+
         server.shutdown().await;
 
         runtime.parity.ai_profile.lock().unwrap().add_manual_entry(AiProfileCategory::HowIWork, "Always verify wire compatibility.".into()).unwrap();
@@ -1096,5 +1162,38 @@ mod tests {
         let restored_rt = CloakRuntime::open_in_dir(dir.path().join("restored-data"), home_dir);
         let restored = restore_intelligence_backup_from_path(&restored_rt, &archive_path, "correct-horse-battery-staple", false).unwrap();
         assert!(restored.restored && restored.archive_version == 2 && restored.profile_items_restored == 1 && restored.inbox_items_restored == 1);
+    }
+
+    #[test]
+    fn permission_hud_stale_prompt_id_does_not_hide_live_prompt_and_close_denies() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Parity070State::open(dir.path());
+        let hide_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hides = Arc::clone(&hide_count);
+        *state.hud_callback.lock().unwrap() = Some(Arc::new(move |p| {
+            if p.is_none() { hides.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
+        }));
+
+        let live_id = Uuid::new_v4();
+        let stale_id = Uuid::new_v4();
+        let (tx, mut rx) = oneshot::channel();
+        *state.active_prompt.lock().unwrap() = Some(PendingPermissionPrompt {
+            prompt: ContextPermissionPrompt {
+                prompt_id: live_id, app_id: Uuid::new_v4(), app_name: "Claude Code".into(),
+                scope: ContextPermissionScope::ReadAiProfile, scope_title: "Read".into(),
+                detail: "Test".into(), timeout_seconds: 25,
+            },
+            responder: Some(tx),
+        });
+
+        // Stale prompt_id must neither consume the active prompt nor hide the HUD.
+        state.resolve_active_prompt(stale_id, ContextPermissionDecision { allowed: false, duration: None, allowed_profile_categories: Vec::new() }).unwrap();
+        assert_eq!(hide_count.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(rx.try_recv().is_err());
+
+        // Closing the permission window resolves active prompt fail-closed as Deny.
+        state.deny_active_prompt();
+        let decision = rx.try_recv().expect("deny decision delivered");
+        assert!(!decision.allowed);
     }
 }

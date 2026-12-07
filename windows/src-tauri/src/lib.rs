@@ -228,6 +228,8 @@ use crate::contract::{
 use crate::control::{Control, Part};
 
 const EVENT_STATE_CHANGED: &str = "cloak://state-changed";
+const EVENT_APPS_CHANGED: &str = "cloak://apps-changed";
+const EVENT_ACTIVITY_CHANGED: &str = "cloak://activity-changed";
 const EVENT_TRIPWIRE_PROMPT: &str = "cloak://tripwire-prompt";
 const EVENT_MODEL_DOWNLOAD_PROGRESS: &str = "cloak://model-download-progress";
 const EVENT_CHAT_OUTGOING: &str = "cloak://chat-outgoing";
@@ -371,6 +373,96 @@ pub struct CloakRuntime {
     pub(crate) tempo_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) surplus_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) venice_top_up_gate: Arc<tokio::sync::Mutex<()>>,
+    app_handle: std::sync::OnceLock<AppHandle>,
+    vm_memory_reclaimed: AtomicBool,
+}
+
+pub(crate) struct HeavyLeaseGuard {
+    governor: Arc<cloak_core::MemoryGovernor>,
+    kind: cloak_core::HeavyModelKind,
+}
+
+impl HeavyLeaseGuard {
+    pub(crate) fn acquire(
+        governor: Arc<cloak_core::MemoryGovernor>,
+        kind: cloak_core::HeavyModelKind,
+        model_id: &str,
+        estimated_bytes: u64,
+    ) -> Self {
+        governor.acquire_heavy(kind, model_id, estimated_bytes, Instant::now());
+        Self { governor, kind }
+    }
+}
+
+impl Drop for HeavyLeaseGuard {
+    fn drop(&mut self) {
+        self.governor.release_heavy(self.kind, Instant::now());
+    }
+}
+
+pub(crate) fn require_clearnet_allowed(profile: SecurityProfile, feature: &str) -> Result<(), AppError> {
+    match profile {
+        SecurityProfile::PrivateCloud => Ok(()),
+        SecurityProfile::LocalOnly => Err(AppError::SecurityProfileBlocked(format!(
+            "{feature} is disabled under Local PC only. Switch Allowed connections to Cloud allowed in General."
+        ))),
+        SecurityProfile::AnonCloud => Err(AppError::SecurityProfileBlocked(format!(
+            "{feature} uses direct clearnet connections and is blocked under zkAPI only. Switch Allowed connections to Cloud allowed in General."
+        ))),
+    }
+}
+
+pub(crate) fn linux_llama_bwrap_wrapper_path() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    { Some(storage::default_runtime_dir().join("llama-bwrap-wrapper.sh")) }
+    #[cfg(not(target_os = "linux"))]
+    { None }
+}
+
+pub(crate) fn maybe_wrap_llama_with_bwrap(worker: &Path, models_dir: &Path) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let caps = cloak_core::probe_linux_sandbox_capabilities();
+        if caps.bwrap_path.is_some() && caps.unprivileged_userns_allowed != Some(false) {
+            let worker_dir = worker.parent().unwrap_or_else(|| Path::new("/")).to_path_buf();
+            let policy = cloak_core::LinuxSandboxPolicy::local_inference_worker(&worker_dir, models_dir, None);
+            if let (Some(bwrap), Ok(bwrap_args), Ok(_)) = (
+                cloak_core::locate_bwrap_binary(),
+                cloak_core::build_bwrap_args(&policy, worker, &[]),
+                cloak_core::wrap_command_with_bwrap(&policy, worker, &[]),
+            ) && let Some(wrapper) = linux_llama_bwrap_wrapper_path()
+            {
+                let rt_dir = storage::default_runtime_dir();
+                if storage::make_owner_only_dir(&rt_dir).is_ok() {
+                    let sh_quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+                    let mut parts = vec![sh_quote(&bwrap.to_string_lossy())];
+                    if Path::new("/dev/dri").exists() {
+                        parts.extend(["--dev-bind-try".into(), "/dev/dri".into(), "/dev/dri".into()]);
+                    }
+                    let ld_dir = worker_dir.to_string_lossy();
+                    let vulkan_dir = worker_dir.join("vulkan");
+                    let ld_val = if vulkan_dir.is_dir() { format!("{ld_dir}:{}", vulkan_dir.to_string_lossy()) } else { ld_dir.into_owned() };
+                    parts.extend(["--setenv".into(), "LD_LIBRARY_PATH".into(), sh_quote(&ld_val)]);
+                    parts.extend(bwrap_args.iter().map(|a| sh_quote(a)));
+                    let script = format!("#!/bin/sh\nexec {} \"$@\"\n", parts.join(" "));
+                    if storage::write_owner_only_atomically(&wrapper, script.as_bytes()).is_ok()
+                        && fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).is_ok()
+                    {
+                        session_log::note("sandbox", format!("wrapping llama-server with bubblewrap ({})", bwrap.display()));
+                        return wrapper;
+                    }
+                }
+            }
+        }
+        session_log::note("sandbox", format!("llama-server running without bubblewrap: {}", caps.summary));
+        worker.to_path_buf()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = models_dir;
+        worker.to_path_buf()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -478,6 +570,8 @@ impl CloakRuntime {
         }
         door_state.set_context_backend(Arc::new(parity_070::TauriContextBackend::new(Arc::clone(&parity), door_state.clone(), Arc::clone(&rag_index))));
 
+        let memory_governor = Arc::new(cloak_core::MemoryGovernor::default());
+        memory_governor.set_heavy_idle_timeout(door_state.config().free_memory.after());
         Self {
             bridge_journal: Mutex::new(BridgeTransferJournal::in_data_dir(&data_dir)),
             arc_bridge_journal: Mutex::new(ArcBridgeJournal::in_data_dir(&data_dir)),
@@ -485,7 +579,8 @@ impl CloakRuntime {
             data_dir, home_dir, door_state, local_upstream, composite_upstream, credentials, rag_index,
             rag_watcher: Mutex::new(rag_watcher), cached_bridge_quotes: Mutex::new(HashMap::new()),
             bridge_fee_cache: Mutex::new(HashMap::new()), cctp_attestations: Mutex::new(HashMap::new()),
-            managed_llama: Arc::new(ManagedLlamaRuntime::new()), rewording: rewording::Rewording::default(),
+            managed_llama: Arc::new(ManagedLlamaRuntime::new()),
+            rewording: rewording::Rewording::with_governor(Arc::clone(&memory_governor)),
             tor_manager, helper, zkapi_client: Mutex::new(None), door: Mutex::new(DoorStateDto::Closed),
             door_server: tokio::sync::Mutex::new(None), door_nudge: tokio::sync::Notify::new(),
             persisted_apps: Mutex::new(loaded_apps), tool_app_links: Mutex::new(HashMap::new()),
@@ -496,9 +591,29 @@ impl CloakRuntime {
             model_stop: Mutex::new(None), quick_bar_refusal: Mutex::new(None),
             update_found: Mutex::new(None), trust_state: trust_proofs::TrustState::default(),
             expiry_nudge: tokio::sync::Notify::new(), parity, neural_pii, supertonic_voice,
-            memory_governor: Arc::new(cloak_core::MemoryGovernor::default()),
+            memory_governor,
             expiry_schedule: expiry_care::ExpiryScheduleTracker::default(), regents_account,
             phone_companion, tempo_gate, surplus_gate, venice_top_up_gate,
+            app_handle: std::sync::OnceLock::new(),
+            vm_memory_reclaimed: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn attach_app_handle(&self, app: AppHandle) { let _ = self.app_handle.set(app); }
+    pub(crate) fn emit_apps_changed(&self) { if let Some(app) = self.app_handle.get() { let _ = app.emit(EVENT_APPS_CHANGED, ()); } }
+    pub(crate) fn emit_activity_changed(&self) { if let Some(app) = self.app_handle.get() { let _ = app.emit(EVENT_ACTIVITY_CHANGED, ()); } }
+
+    pub(crate) fn restore_vm_memory_if_reclaimed(&self) {
+        if self.vm_memory_reclaimed.swap(false, Ordering::SeqCst) {
+            let _ = self.hyperv_supervisor.restore_full_memory();
+            #[cfg(target_os = "linux")]
+            {
+                let fc_sock = storage::default_runtime_dir().join("firecracker.sock");
+                if fc_sock.exists() {
+                    let _ = cloak_core::send_firecracker_balloon_patch(&fc_sock, 0);
+                }
+            }
+            session_log::note("memory", "restored full Sealed VM memory for active cloud demand");
         }
     }
 
@@ -530,7 +645,9 @@ impl CloakRuntime {
     }
 
     fn current_zkapi_client(&self) -> Option<Arc<ZkApiClient>> {
-        self.zkapi_client.lock().ok().and_then(|g| g.clone())
+        let client = self.zkapi_client.lock().ok().and_then(|g| g.clone());
+        if client.is_some() { self.restore_vm_memory_if_reclaimed(); }
+        client
     }
 
     fn set_zkapi_client(&self, client: Option<Arc<ZkApiClient>>) {
@@ -538,7 +655,11 @@ impl CloakRuntime {
         if let Ok(mut g) = self.zkapi_client.lock() { *g = client; }
     }
 
-    fn vm_sender(&self) -> Option<Arc<SenderSidecarClient>> { self.composite_upstream.vm_sender_client() }
+    fn vm_sender(&self) -> Option<Arc<SenderSidecarClient>> {
+        let sender = self.composite_upstream.vm_sender_client();
+        if sender.is_some() { self.restore_vm_memory_if_reclaimed(); }
+        sender
+    }
 
     async fn invalidate_sender_client(&self) { *self.helper.lock().await = None; }
 
@@ -893,6 +1014,7 @@ impl CloakRuntime {
         self.door_nudge.notify_one();
         let snap = { let mut g = lock_state(&self.persisted_apps)?; g.push(record); g.clone() };
         self.save_apps_snapshot(&snap)?;
+        self.emit_apps_changed();
         let cfg = self.door_state.config();
         Ok(CreatedAppResponse {
             app: ConnectedAppDto::from_core(&core_dto, fp, cfg.default_route, cfg.security_profile(), cloak_core::AppSpendSummary::default()),
@@ -910,7 +1032,7 @@ impl CloakRuntime {
             (g.len() < before, g.clone())
         };
         if let Ok(mut links) = self.tool_app_links.lock() { links.retain(|_, v| *v != app_id); }
-        if removed_door || removed_store { self.save_apps_snapshot(&snap)?; Ok(true) } else { Ok(false) }
+        if removed_door || removed_store { self.save_apps_snapshot(&snap)?; self.emit_apps_changed(); Ok(true) } else { Ok(false) }
     }
 
     fn update_app_policy(&self, app_id: Uuid, change: impl FnOnce(&mut ConnectedAppPolicy)) -> Result<(), AppError> {
@@ -924,6 +1046,7 @@ impl CloakRuntime {
         *g = records;
         self.door_state.set_app_policy(app_id, policy);
         self.door_nudge.notify_one();
+        self.emit_apps_changed();
         Ok(())
     }
 
@@ -943,6 +1066,7 @@ impl CloakRuntime {
             g.insert(0, entry);
             g.truncate(MAX_UI_ACTIVITY_ENTRIES);
         }
+        self.emit_activity_changed();
     }
 
     pub fn merged_recent_activity(&self) -> Vec<ActivityEntryDto> {
@@ -1275,6 +1399,7 @@ impl CloakRuntime {
             pins::check(pins::PINS, pins::KERNEL, Some(&g.kernel_path))?;
             pins::check(pins::PINS, pins::INITRD, Some(&g.initrd_path))
         }).map_err(|e| { session_log::note("vm", format!("the detail: {e:?}")); AppError::Runtime(e.to_string()) })?;
+        self.vm_memory_reclaimed.store(false, Ordering::SeqCst);
         if let Some(id) = vm.vm_id.as_deref() {
             self.agent_tasks.vm_started(self, id);
             self.guest_tor.vm_started(self, id);
@@ -1306,6 +1431,7 @@ impl CloakRuntime {
     }
 
     pub fn stop_zkapi_vm_internal(&self) -> Phase3RuntimeStatusDto {
+        self.vm_memory_reclaimed.store(false, Ordering::SeqCst);
         self.set_zkapi_client(None);
         self.composite_upstream.set_vm_sender_client(None);
         self.agent_tasks.vm_stopped();
@@ -1384,18 +1510,25 @@ async fn set_security_profile(
     });
     if !updated.security_profile().allows_near() { runtime.trust_state.clear_checks(); }
     runtime.save_config_and_sync(&updated)?;
-    let mut tor_changed = false;
     if !updated.security_profile().allows_any_cloud() {
+        if let Some(control) = app.try_state::<Arc<Control>>() {
+            control.force_local_only().await;
+            return Ok(runtime.snapshot());
+        }
         let rt = Arc::clone(&runtime);
         let _ = tokio::task::spawn_blocking(move || { let _ = rt.stop_tor_daemon_internal(); let _ = rt.stop_zkapi_vm_internal(); }).await;
         runtime.invalidate_sender_client().await;
-        tor_changed = true;
-    } else if updated.firewall_snapshot.token_tor != prev_tor {
+        shielded_wallet.stop_session().await;
+        runtime.door_nudge.notify_one();
+        let snapshot = emit_snapshot(&app, &runtime);
+        let _ = app.emit(EVENT_TOR_CHANGED, ());
+        return Ok(snapshot);
+    }
+    if updated.firewall_snapshot.token_tor != prev_tor {
         runtime.invalidate_sender_client().await;
     }
     shielded_wallet.stop_session().await;
     let snapshot = emit_snapshot(&app, &runtime);
-    if tor_changed { let _ = app.emit(EVENT_TOR_CHANGED, ()); }
     Ok(snapshot)
 }
 
@@ -1465,6 +1598,7 @@ tauri_rt_cmd!(get_neural_pii_status() -> NeuralPiiStatusSnapshot, |rt| Ok(rt.neu
 
 #[tauri::command]
 async fn download_neural_pii_model(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<NeuralPiiStatusSnapshot, AppError> {
+    require_clearnet_allowed(runtime.door_state.config().security_profile(), "Smart masking model download")?;
     update_cfg_and_emit(&app, &runtime, |cfg| cfg.neural_pii = true)?;
     let status = runtime.neural_pii.download_and_load().await.map_err(AppError::Model)?;
     emit_snapshot(&app, &runtime);
@@ -1508,7 +1642,11 @@ config_setter_cmd!(set_door_paused, paused: bool, |cfg| cfg.door_paused = paused
 config_setter_cmd!(set_local_voice_auto_speak, enabled: bool, |cfg| cfg.local_voice_auto_speak = enabled);
 config_setter_cmd!(set_local_use_downloaded_voice, enabled: bool, |cfg| cfg.local_use_downloaded_voice = enabled);
 config_setter_cmd!(set_response_effort, effort: ResponseEffort, |cfg| cfg.response_effort = effort);
-config_setter_cmd!(set_free_memory, free_memory: FreeMemory, |cfg| cfg.free_memory = free_memory);
+#[tauri::command]
+async fn set_free_memory(free_memory: FreeMemory, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
+    runtime.memory_governor.set_heavy_idle_timeout(free_memory.after());
+    update_cfg_and_emit(&app, &runtime, |cfg| cfg.free_memory = free_memory)
+}
 config_setter_cmd!(set_unfiltered_local, on: bool, |cfg| cfg.unfiltered_local = on);
 config_setter_cmd!(set_door_model, model: String, |cfg| cfg.door_model = model.trim().to_string());
 config_setter_cmd!(set_venice_all_tiers, on: bool, |cfg| cfg.venice_all_tiers = on);
@@ -1547,12 +1685,21 @@ async fn set_quick_bar_shortcut(shortcut: Option<String>, app: AppHandle, runtim
 
 #[tauri::command]
 async fn set_check_updates_automatically(on: bool, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
+    if on {
+        require_clearnet_allowed(runtime.door_state.config().security_profile(), "Automatic update checks")?;
+    }
     let snapshot = update_cfg_and_emit(&app, &runtime, |cfg| cfg.check_updates_automatically = on)?;
     if on { tauri::async_runtime::spawn(look_for_update(app.clone())); }
     Ok(snapshot)
 }
 
 async fn look_for_update(app: AppHandle) {
+    let runtime = app.state::<Arc<CloakRuntime>>();
+    let profile = runtime.door_state.config().security_profile();
+    if require_clearnet_allowed(profile, "Automatic update checks").is_err() {
+        session_log::note("update", format!("skipped automatic update check under {profile:?}"));
+        return;
+    }
     let found = match app.updater_builder().timeout(Duration::from_secs(15)).build() {
         Ok(u) => u.check().await,
         Err(e) => Err(e),
@@ -1562,7 +1709,6 @@ async fn look_for_update(app: AppHandle) {
         Some(u) => session_log::note("update", format!("version {} is available", u.version)),
         None => session_log::note("update", "this is the newest version"),
     }
-    let runtime = app.state::<Arc<CloakRuntime>>();
     if let Ok(mut slot) = runtime.update_found.lock() { *slot = update.map(|u| u.version); }
     emit_snapshot(&app, &runtime);
 }
@@ -1578,6 +1724,7 @@ tauri_sync_cmd!(open_door_again(runtime: State<'_, Arc<CloakRuntime>>) => runtim
 #[tauri::command]
 async fn clear_spend_receipts(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
     runtime.door_state.clear_spend_receipts();
+    let _ = app.emit(EVENT_ACTIVITY_CHANGED, ());
     Ok(emit_snapshot(&app, &runtime))
 }
 
@@ -2028,6 +2175,18 @@ async fn answer_chat_turn(
 
     if request.route == DoorRoute::Local {
         let scrub = turn.scrub;
+        let needs_vision = sent_images(&request.attachments).next().is_some()
+            || turn.history.iter().any(|m| sent_images(&m.attachments).next().is_some());
+        if needs_vision && cfg.local_server_url.is_none() {
+            let st = runtime.managed_llama.status();
+            if st.running && !st.has_vision_mmproj
+                && let Some(model_id) = st.model_id.as_deref()
+                && let Ok(spec) = find_curated_model(model_id, None)
+                && inspect_model_on_disk(&default_models_dir(&runtime.data_dir), spec).mmproj_path.is_some()
+            {
+                let _ = start_managed_llama_internal(runtime, model_id, true).await;
+            }
+        }
         let local_ctx = local_memory::build_local_context_prefix(&runtime.data_dir, &cfg);
         let messages = local_chat_messages(local_ctx.as_deref(), turn.rag_context.as_deref(), turn.history, turn.prompt, &request.attachments);
         let answering = dispatch_local_loopback(runtime, &cfg, &request.model, &messages, scrub.secret_count, |p| { let _ = on_reply.send(p.to_string()); });
@@ -2561,6 +2720,14 @@ async fn dispatch_local_loopback(runtime: &CloakRuntime, cfg: &CloakConfig, requ
         }
     };
     if let Some((kind, base_url, model, built_in)) = target && let Ok(client) = LocalLoopbackClient::new(&base_url) {
+        let _lease = built_in.then(|| {
+            let st = runtime.managed_llama.status();
+            let mid = st.model_id.as_deref().unwrap_or(&model);
+            let est_bytes = find_curated_model(mid, None)
+                .map(|s| (s.memory_gib.max(1.0) * 1_073_741_824.0) as u64)
+                .unwrap_or(4_294_967_296);
+            HeavyLeaseGuard::acquire(Arc::clone(&runtime.memory_governor), cloak_core::HeavyModelKind::LocalChat, mid, est_bytes)
+        });
         let body = serde_json::to_vec(&local_request_body(&model, messages, cfg.response_effort, built_in)).unwrap_or_default();
         let guarantees = vec![STAYED_LOCAL.to_string(), kind.clone(), "$0.00".to_string()];
         return match client.stream_chat_completions(&body, on_text).await {
@@ -2905,8 +3072,7 @@ async fn show_gguf_model(model_id: String, app: AppHandle, runtime: State<'_, Ar
 tauri_rt_cmd!(started_commands() -> Vec<Vec<String>>, |rt| Ok([rt.tor_manager.command(), rt.managed_llama.command()].into_iter().flatten().collect()));
 tauri_rt_cmd!(get_managed_llama_status() -> ManagedLlamaStatusDto, |rt| Ok(rt.managed_llama_status_dto(rt.managed_llama.status())));
 
-#[tauri::command]
-async fn start_managed_llama(model_id: String, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<ManagedLlamaStatusDto, AppError> {
+async fn start_managed_llama_internal(runtime: &Arc<CloakRuntime>, model_id: &str, load_vision_mmproj: bool) -> Result<(cloak_door::ManagedLlamaStatus, String), AppError> {
     runtime.workspace_runs.invalidate();
     runtime.set_model_stop(None);
     let spec = find_curated_model(model_id.trim(), None).map_err(logged("model", AppError::Model))?;
@@ -2920,18 +3086,21 @@ async fn start_managed_llama(model_id: String, app: AppHandle, runtime: State<'_
     if adapter.as_ref().is_some_and(|a| !a.installed) {
         return Err(AppError::Model(format!("Download the Unfiltered adapter to start {}, or turn Unfiltered off.", spec.display_name)));
     }
-    let verify_spec = spec.clone();
+    let (verify_dir, verify_spec) = (models_dir.clone(), spec.clone());
     let checked = tokio::task::spawn_blocking(move || {
-        cloak_core::models::verify_installed_model(&models_dir, &verify_spec)
-            .map(|()| adapter.map(|a| verify_adapter(&models_dir, &a.spec)).transpose())
+        cloak_core::models::verify_installed_model(&verify_dir, &verify_spec)
+            .map(|()| adapter.map(|a| verify_adapter(&verify_dir, &a.spec)).transpose())
     }).await?;
     let lora_path = checked
         .inspect_err(|err| if matches!(err, ModelError::ModifiedModel(_)) { runtime.set_model_stop(Some(ModelStopDto::changed(&spec.id, &spec.display_name))); })
         .and_then(|a| a).map_err(logged("model", AppError::Model))?;
     let worker = pins::checked(pins::WORKER, locate_llama_server()).await.map_err(|(r, d)| { session_log::note("model", d); AppError::Model(r.to_string()) })?;
+    let effective_worker = maybe_wrap_llama_with_bwrap(&worker, &models_dir);
     let mut cfg = ManagedLlamaConfig::new(&spec.id, &spec.display_name, weights_path);
-    cfg.binary_override = Some(worker);
-    cfg.mmproj_path = inspected.mmproj_path;
+    cfg.binary_override = Some(effective_worker);
+    // Load vision projector (`mmproj`) strictly on-demand when a turn carries image attachments
+    // rather than permanently pinning hundreds of MB in RAM/VRAM during text-only chats.
+    cfg.mmproj_path = if load_vision_mmproj { inspected.mmproj_path } else { None };
     cfg.lora_path = lora_path;
     let max_ctx = detect_system_memory_gib().map_or(8_192, |gb| if gb <= 16 { 8_192 } else { 16_384 });
     cfg.ctx_size = spec.context_tokens.clamp(4_096, max_ctx);
@@ -2939,14 +3108,28 @@ async fn start_managed_llama(model_id: String, app: AppHandle, runtime: State<'_
     runtime.rewording.stop();
     let est_bytes = (spec.memory_gib.max(1.0) * 1_073_741_824.0) as u64;
     runtime.memory_governor.acquire_heavy(cloak_core::HeavyModelKind::LocalChat, &spec.id, est_bytes, Instant::now());
+    let has_mmproj = cfg.mmproj_path.is_some();
+    if has_mmproj {
+        runtime.memory_governor.acquire_auxiliary(cloak_core::AuxiliaryRuntimeKind::VisionProjector, 512 << 20, Instant::now());
+    }
     let status = runtime.managed_llama.start(cfg).await.map_err(|e| {
         runtime.memory_governor.clear_heavy(Some(cloak_core::HeavyModelKind::LocalChat));
+        if has_mmproj { runtime.memory_governor.release_auxiliary(cloak_core::AuxiliaryRuntimeKind::VisionProjector, Instant::now()); }
         session_log::note("model", format!("could not start {}: {e:?}", spec.display_name));
         AppError::Model(e.to_string())
     })?;
     runtime.memory_governor.release_heavy(cloak_core::HeavyModelKind::LocalChat, Instant::now());
-    session_log::note("model", format!("started {}", spec.display_name));
-    let snap = runtime.set_local_server_internal(None, Some(spec.display_name.clone()))?;
+    if has_mmproj {
+        runtime.memory_governor.release_auxiliary(cloak_core::AuxiliaryRuntimeKind::VisionProjector, Instant::now());
+    }
+    session_log::note("model", format!("started {}{}", spec.display_name, if load_vision_mmproj { " (vision mmproj)" } else { "" }));
+    Ok((status, spec.display_name))
+}
+
+#[tauri::command]
+async fn start_managed_llama(model_id: String, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<ManagedLlamaStatusDto, AppError> {
+    let (status, display_name) = start_managed_llama_internal(&runtime, &model_id, false).await?;
+    let snap = runtime.set_local_server_internal(None, Some(display_name))?;
     sync_tray_and_emit(&app, &snap);
     Ok(runtime.managed_llama_status_dto(status))
 }
@@ -3160,26 +3343,79 @@ fn notify_linux_tripwire(prompt: &TripwirePromptEvent) {
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
 }
 #[cfg(unix)]
+const QUICKBAR_MAX_LINE_BYTES: usize = 4096;
+#[cfg(unix)]
+const QUICKBAR_IO_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[cfg(unix)]
+fn verify_unix_peer_same_uid(stream: &std::os::unix::net::UnixStream) -> bool {
+    use std::os::unix::io::AsRawFd;
+    let fd = stream.as_raw_fd();
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let mut cred: libc::ucred = std::mem::zeroed();
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut cred).cast(), &raw mut len) == 0
+            && cred.uid == libc::geteuid()
+    }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        let (mut euid, mut egid): (libc::uid_t, libc::gid_t) = (0, 0);
+        libc::getpeereid(fd, &raw mut euid, &raw mut egid) == 0 && euid == libc::geteuid()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = fd;
+        false
+    }
+}
+
+#[cfg(unix)]
+fn read_quickbar_command(stream: &mut std::os::unix::net::UnixStream) -> Option<String> {
+    use std::io::{BufRead, BufReader, Read};
+    if !verify_unix_peer_same_uid(stream) { return None; }
+    let _ = stream.set_read_timeout(Some(QUICKBAR_IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(QUICKBAR_IO_TIMEOUT));
+    let mut buf = Vec::new();
+    let reader = BufReader::new(stream);
+    reader.take((QUICKBAR_MAX_LINE_BYTES + 1) as u64).read_until(b'\n', &mut buf).ok()?;
+    if buf.len() > QUICKBAR_MAX_LINE_BYTES { return None; }
+    String::from_utf8(buf).ok().map(|s| s.trim().to_string())
+}
+
+#[cfg(unix)]
+fn bind_owner_only_unix_socket(sock_path: &Path) -> std::io::Result<std::os::unix::net::UnixListener> {
+    use std::os::unix::net::{UnixListener, UnixStream};
+    if sock_path.exists() {
+        if UnixStream::connect(sock_path).is_ok() {
+            return Err(std::io::Error::new(std::io::ErrorKind::AddrInUse, "quickbar socket already active"));
+        }
+        let _ = fs::remove_file(sock_path);
+    }
+    let tmp_path = sock_path.with_extension(format!("sock.tmp.{}", std::process::id()));
+    let _ = fs::remove_file(&tmp_path);
+    let listener = UnixListener::bind(&tmp_path)?;
+    storage::set_owner_only_file_permissions(&tmp_path)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e.to_string()))?;
+    fs::rename(&tmp_path, sock_path)?;
+    Ok(listener)
+}
+
+#[cfg(unix)]
 fn spawn_quickbar_unix_listener(app: AppHandle) {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixListener;
+    use std::io::Write;
     std::thread::spawn(move || {
         let rt_dir = storage::default_runtime_dir();
         if storage::make_owner_only_dir(&rt_dir).is_err() { return; }
         let sock_path = rt_dir.join("quickbar.sock");
-        let _ = fs::remove_file(&sock_path);
-        let Ok(listener) = UnixListener::bind(&sock_path) else { return; };
-        let _ = storage::set_owner_only_file_permissions(&sock_path);
-        for stream in listener.incoming().flatten() {
-            let mut reader = BufReader::new(stream);
-            let mut line = String::new();
-            if reader.read_line(&mut line).is_ok() {
-                match line.trim() {
+        let Ok(listener) = bind_owner_only_unix_socket(&sock_path) else { return; };
+        for mut stream in listener.incoming().flatten() {
+            if let Some(cmd) = read_quickbar_command(&mut stream) {
+                match cmd.as_str() {
                     "toggle-wheel" => { let _ = toggle_command_wheel_window(&app, false); }
                     "toggle-quickbar" | "" => { let _ = toggle_quickbar_window(&app); }
                     _ => {}
                 }
-                let mut stream = reader.into_inner();
                 let _ = stream.write_all(b"ok\n");
                 let _ = stream.flush();
             }
@@ -3305,15 +3541,20 @@ fn apply_memory_pressure(app: Option<&AppHandle>, rt: &CloakRuntime, level: cloa
     rt.rewording.stop();
     let _ = rt.supertonic_voice.unload_if_idle(Duration::ZERO);
     let _ = rt.neural_pii.unload_if_idle(Duration::ZERO);
-    if level == cloak_core::MemoryPressureLevel::Critical || evicted_heavy == Some(cloak_core::HeavyModelKind::LocalChat) {
+    if level == cloak_core::MemoryPressureLevel::Critical
+        || evicted_heavy == Some(cloak_core::HeavyModelKind::LocalChat)
+    {
         let _ = rt.managed_llama.stop();
+        rt.memory_governor.clear_heavy(Some(cloak_core::HeavyModelKind::LocalChat));
     }
-    let _ = rt.hyperv_supervisor.reclaim_idle_memory();
+    if rt.hyperv_supervisor.reclaim_idle_memory().is_ok() {
+        rt.vm_memory_reclaimed.store(true, Ordering::SeqCst);
+    }
     #[cfg(target_os = "linux")]
     {
         let fc_sock = storage::default_runtime_dir().join("firecracker.sock");
-        if fc_sock.exists() {
-            let _ = cloak_core::send_firecracker_balloon_patch(&fc_sock, cloak_core::FIRECRACKER_IDLE_RECLAIM_MIB);
+        if fc_sock.exists() && cloak_core::send_firecracker_balloon_patch(&fc_sock, cloak_core::FIRECRACKER_IDLE_RECLAIM_MIB).is_ok() {
+            rt.vm_memory_reclaimed.store(true, Ordering::SeqCst);
         }
     }
     if let Some(app) = app {
@@ -3677,6 +3918,20 @@ pub fn run() {
             WindowEvent::CloseRequested { api, .. } if matches!(window.label(), "main" | "quickbar" | "tripwire" | "traypanel" | "permission" | "commandwheel") => {
                 if window.label() == "main" && let Some(w) = window.app_handle().try_state::<Arc<shielded_wallet::ShieldedWalletManager>>() {
                     w.stop_session_blocking();
+                } else if window.label() == "permission" && let Some(rt) = window.app_handle().try_state::<Arc<CloakRuntime>>() {
+                    rt.parity.deny_active_prompt();
+                } else if window.label() == "tripwire" && let Some(rt) = window.app_handle().try_state::<Arc<CloakRuntime>>()
+                    && let Ok((Some(prompt), _)) = take_matching_tripwire(&rt.active_tripwire, "")
+                {
+                    let secrets = if prompt.secret_kinds.len() == 1 { "1 secret".to_string() } else { format!("{} secrets", prompt.secret_kinds.len()) };
+                    rt.record_ui_activity(ActivityEntryDto {
+                        id: Uuid::new_v4().to_string(), timestamp: Utc::now().to_rfc3339(), app_name: prompt.app_name.clone(),
+                        route: DoorRoute::Venice, model: "qwen3-235b-a22b".to_string(), status: "blocked".to_string(),
+                        secrets_blocked: prompt.secret_kinds.len() as u32, entities_masked: 0, secret_kinds: prompt.secret_kinds,
+                        cost_micro_usd: 0, summary: format!("Blocked {secrets} from {} before sending", prompt.app_name),
+                        destination_host: DoorRoute::Venice.destination_host().to_string(), privacy_mode: "Secret alert".to_string(),
+                        signature_status: None, redacted_wire_preview: "Window closed — blocked fail-closed. Secrets are never saved.".to_string(),
+                    });
                 }
                 api.prevent_close();
                 let _ = window.hide();
@@ -3701,6 +3956,7 @@ pub fn run() {
             _ => {}
         })
         .setup(move |app| {
+            runtime.attach_app_handle(app.handle().clone());
             shielded_wallet.attach_clipboard(app.handle().clone());
             if !std::env::args().any(|a| a == login_item::BACKGROUND_FLAG) { let _ = show_main_window(app.handle()); }
             let mem_rt = Arc::clone(&runtime);
@@ -3709,15 +3965,37 @@ pub fn run() {
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
                     tick.tick().await;
+                    let (evicted_heavy, evicted_aux) = mem_rt.memory_governor.sweep_idle(Instant::now());
+                    match evicted_heavy {
+                        Some(cloak_core::HeavyModelKind::LocalChat) => {
+                            let rt = Arc::clone(&mem_rt);
+                            let _ = tokio::task::spawn_blocking(move || rt.managed_llama.stop()).await;
+                            let _ = mem_rt.point_local_upstream();
+                            session_log::note("memory", "evicted idle local model via MemoryGovernor");
+                        }
+                        Some(cloak_core::HeavyModelKind::Rewriter) => {
+                            let rt = Arc::clone(&mem_rt);
+                            let _ = tokio::task::spawn_blocking(move || rt.rewording.stop()).await;
+                            session_log::note("memory", "evicted idle rewriter model via MemoryGovernor");
+                        }
+                        None => {}
+                    }
                     let _ = mem_rt.supertonic_voice.unload_if_idle(cloak_core::DEFAULT_AUXILIARY_IDLE_TIMEOUT);
                     let _ = mem_rt.neural_pii.unload_if_idle(cloak_core::DEFAULT_AUXILIARY_IDLE_TIMEOUT);
+                    for aux in evicted_aux {
+                        match aux {
+                            cloak_core::AuxiliaryRuntimeKind::SupertonicVoice => { let _ = mem_rt.supertonic_voice.unload_if_idle(Duration::ZERO); }
+                            cloak_core::AuxiliaryRuntimeKind::NeuralPii => { let _ = mem_rt.neural_pii.unload_if_idle(Duration::ZERO); }
+                            _ => {}
+                        }
+                    }
                 }
             });
             runtime.parity.attach_app_handle(app.handle().clone());
             runtime.phone_companion.attach_app_handle(app.handle().clone());
             if runtime.phone_companion.has_persisted_pairing() {
                 let r = Arc::clone(&runtime);
-                tauri::async_runtime::spawn(async move { let _ = r.phone_companion.status(&r, true).await; });
+                tauri::async_runtime::spawn(async move { let _ = r.phone_companion.status(&r, true, true).await; });
             }
             let initial = runtime.snapshot();
             if let Err(err) = setup_tray(app, &runtime, &initial) {
@@ -3742,7 +4020,10 @@ pub fn run() {
                 daily.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
                     daily.tick().await;
-                    if daily_rt.door_state.config().check_updates_automatically { look_for_update(daily_app.clone()).await; }
+                    let cfg = daily_rt.door_state.config();
+                    if cfg.check_updates_automatically && cfg.security_profile() == SecurityProfile::PrivateCloud {
+                        look_for_update(daily_app.clone()).await;
+                    }
                 }
             });
             expiry_care::spawn_expiry_guard(Arc::clone(&runtime));
@@ -4522,5 +4803,58 @@ mod tests {
         let snap = rt.memory_governor.snapshot();
         assert_eq!(snap.active_heavy, None);
         assert_eq!(snap.pressure_evictions, 1);
+
+        // HeavyLeaseGuard holds `in_flight` across active inference and releases on drop.
+        {
+            let _guard = HeavyLeaseGuard::acquire(Arc::clone(&rt.memory_governor), cloak_core::HeavyModelKind::Rewriter, "reword-2b", 2_000_000_000);
+            let active = rt.memory_governor.snapshot();
+            assert_eq!(active.active_heavy, Some(cloak_core::HeavyModelKind::Rewriter));
+            // Sweep must NOT evict while in_flight > 0.
+            let (evicted, _) = rt.memory_governor.sweep_idle(Instant::now() + Duration::from_secs(600));
+            assert_eq!(evicted, None);
+        }
+        let (evicted, _) = rt.memory_governor.sweep_idle(Instant::now() + Duration::from_secs(600));
+        assert_eq!(evicted, Some(cloak_core::HeavyModelKind::Rewriter));
+    }
+
+    #[test]
+    fn clearnet_gate_blocks_local_only_and_anon_cloud() {
+        assert!(require_clearnet_allowed(SecurityProfile::LocalOnly, "Updates").is_err());
+        assert!(require_clearnet_allowed(SecurityProfile::AnonCloud, "Updates").is_err());
+        assert!(require_clearnet_allowed(SecurityProfile::PrivateCloud, "Updates").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quickbar_unix_socket_enforces_owner_only_uid_and_line_cap() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixStream;
+        let dir = tempfile::tempdir_in("/tmp").expect("short unix socket dir");
+        let sock = dir.path().join("qb.sock");
+        let listener = bind_owner_only_unix_socket(&sock).expect("bind owner-only socket");
+        let mode = fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        // Valid command from same UID succeeds.
+        let sock_ok = sock.clone();
+        let t1 = std::thread::spawn(move || {
+            let mut client = UnixStream::connect(&sock_ok).unwrap();
+            client.write_all(b"toggle-wheel\n").unwrap();
+        });
+        let (mut server, _) = listener.accept().unwrap();
+        assert_eq!(read_quickbar_command(&mut server).as_deref(), Some("toggle-wheel"));
+        t1.join().unwrap();
+
+        // Oversized (> 4 KiB) line is rejected.
+        let sock_big = sock.clone();
+        let t2 = std::thread::spawn(move || {
+            let mut client = UnixStream::connect(&sock_big).unwrap();
+            let _ = client.write_all(&vec![b'a'; QUICKBAR_MAX_LINE_BYTES + 64]);
+            let _ = client.write_all(b"\n");
+        });
+        let (mut server, _) = listener.accept().unwrap();
+        assert_eq!(read_quickbar_command(&mut server), None);
+        t2.join().unwrap();
     }
 }

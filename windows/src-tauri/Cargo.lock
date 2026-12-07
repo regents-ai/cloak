@@ -4172,6 +4172,7 @@ dependencies = [
  "cloak-door",
  "flate2",
  "hex",
+ "libc",
  "ort",
  "rand 0.8.8",
  "reqwest 0.12.28",
