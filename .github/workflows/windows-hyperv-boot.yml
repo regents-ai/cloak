@@ -100,6 +100,10 @@ jobs:
           cache: pnpm
           cache-dependency-path: windows/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: handoff/go.mod
+          cache: false
       - uses: astral-sh/setup-uv@v6
       - uses: Swatinem/rust-cache@v2
         with:

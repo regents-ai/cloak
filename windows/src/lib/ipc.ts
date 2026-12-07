@@ -64,6 +64,8 @@ import type {
   OfflineProgressDto,
   OfflineVoiceStatusDto,
   PendingDeviceLinkDto,
+  PhoneCompanionStatusDto,
+  PhonePairingInviteDto,
   RegentsAccountPollResultDto,
   RegentsAccountStatusDto,
   Phase3RuntimeStatusDto,
@@ -756,6 +758,22 @@ class BrowserMockBackend {
   private regentsSessionExpiresAt: number | null = null;
   private regentsPending: PendingDeviceLinkDto | null = null;
   private regentsPollCount = 0;
+  private phoneCompanion: PhoneCompanionStatusDto = {
+    available: true,
+    deviceName: "Workstation-Win11",
+    detectedLanOrigin: "http://192.168.1.42:17654",
+    savedTailscaleOrigin: null,
+    fingerprint: "a1b2c3d4e5f60718",
+    pairedDeviceName: null,
+    pendingDeviceName: null,
+    requestId: null,
+    inviting: false,
+    hasGuardianBundle: false,
+    outboxCount: 0,
+    inbox: [],
+    approvals: [],
+    problem: null,
+  };
   private voiceNotes: VoiceNoteDto[] = [
     {
       id: "5b0f3c1e-6a3d-4c52-9a51-1f7d0c2e8a41",
@@ -4338,6 +4356,93 @@ class BrowserMockBackend {
     this.regentsSessionExpiresAt = null;
     return this.getRegentsAccountState();
   }
+
+  getPhoneCompanionStatus(): PhoneCompanionStatusDto {
+    return structuredClone(this.phoneCompanion);
+  }
+
+  createPhonePairingInvite(tailscaleOrigin?: string | null): PhonePairingInviteDto {
+    const cleanTs = tailscaleOrigin?.trim() || null;
+    if (cleanTs) {
+      let parsed: URL;
+      try {
+        parsed = new URL(cleanTs);
+      } catch {
+        throw new Error("Tailscale address must be an HTTPS *.ts.net URL (or leave blank for LAN-only pairing).");
+      }
+      if (parsed.protocol !== "https:" || !parsed.hostname.endsWith(".ts.net")) {
+        throw new Error("Tailscale address must be an HTTPS *.ts.net URL (or leave blank for LAN-only pairing).");
+      }
+    }
+    this.phoneCompanion.savedTailscaleOrigin = cleanTs ? cleanTs.replace(/\/+$/, "") : null;
+    this.phoneCompanion.inviting = true;
+    const invite = "preview_cloak_invite_token_v2_32bytes";
+    const params = new URLSearchParams({
+      v: "2",
+      invite,
+    });
+    if (this.phoneCompanion.detectedLanOrigin) {
+      params.set("lan", this.phoneCompanion.detectedLanOrigin);
+    }
+    if (this.phoneCompanion.savedTailscaleOrigin) {
+      params.set("server", this.phoneCompanion.savedTailscaleOrigin);
+    }
+    params.set("name", this.phoneCompanion.deviceName);
+    params.set("fp", this.phoneCompanion.fingerprint);
+    return {
+      url: `regentsmobile://cloak-pair?${params.toString()}`,
+      invite,
+      lanOrigin: this.phoneCompanion.detectedLanOrigin,
+      tailscaleOrigin: this.phoneCompanion.savedTailscaleOrigin,
+      fingerprint: this.phoneCompanion.fingerprint,
+      expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+    };
+  }
+
+  approvePhonePairing(requestId: string): PhoneCompanionStatusDto {
+    this.phoneCompanion.pairedDeviceName = this.phoneCompanion.pendingDeviceName ?? "Sean's iPhone";
+    this.phoneCompanion.pendingDeviceName = null;
+    this.phoneCompanion.requestId = requestId;
+    this.phoneCompanion.inviting = false;
+    return this.getPhoneCompanionStatus();
+  }
+
+  revokePhonePairing(): PhoneCompanionStatusDto {
+    this.phoneCompanion.pairedDeviceName = null;
+    this.phoneCompanion.pendingDeviceName = null;
+    this.phoneCompanion.requestId = null;
+    this.phoneCompanion.inviting = false;
+    this.phoneCompanion.hasGuardianBundle = false;
+    this.phoneCompanion.inbox = [];
+    this.phoneCompanion.approvals = [];
+    this.phoneCompanion.outboxCount = 0;
+    return this.getPhoneCompanionStatus();
+  }
+
+  stagePhoneGuardianVault(passphrase: string): PhoneCompanionStatusDto {
+    if (passphrase.trim().length < 12) {
+      throw new Error("Use a recovery passphrase of at least 12 characters.");
+    }
+    this.phoneCompanion.hasGuardianBundle = true;
+    return this.getPhoneCompanionStatus();
+  }
+
+  clearPhoneGuardianVault(): PhoneCompanionStatusDto {
+    this.phoneCompanion.hasGuardianBundle = false;
+    return this.getPhoneCompanionStatus();
+  }
+
+  cancelPhoneApproval(approvalId: string): PhoneCompanionStatusDto {
+    this.phoneCompanion.approvals = this.phoneCompanion.approvals.map((a) =>
+      a.id === approvalId ? { ...a, status: "cancelled" } : a
+    );
+    return this.getPhoneCompanionStatus();
+  }
+
+  ackPhoneTransfer(transferId: string): PhoneCompanionStatusDto {
+    this.phoneCompanion.inbox = this.phoneCompanion.inbox.filter((t) => t.id !== transferId);
+    return this.getPhoneCompanionStatus();
+  }
 }
 
 const mock = new BrowserMockBackend();
@@ -5564,4 +5669,52 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("disconnect_regents_account")
       : Promise.resolve(mock.disconnectRegentsAccount()),
+
+  // Regents iOS 3.0 Companion (`cloak-handoff` v2 — shared Windows + Linux)
+  getPhoneCompanionStatus: (): Promise<PhoneCompanionStatusDto> =>
+    isTauriRuntime()
+      ? invoke("get_phone_companion_status")
+      : Promise.resolve(mock.getPhoneCompanionStatus()),
+
+  createPhonePairingInvite: (tailscaleOrigin?: string | null): Promise<PhonePairingInviteDto> =>
+    isTauriRuntime()
+      ? invoke("create_phone_pairing_invite", { tailscaleOrigin: tailscaleOrigin ?? null })
+      : Promise.resolve().then(() => mock.createPhonePairingInvite(tailscaleOrigin)),
+
+  approvePhonePairing: (requestId: string): Promise<PhoneCompanionStatusDto> =>
+    isTauriRuntime()
+      ? invoke("approve_phone_pairing", { requestId })
+      : Promise.resolve(mock.approvePhonePairing(requestId)),
+
+  revokePhonePairing: (): Promise<PhoneCompanionStatusDto> =>
+    isTauriRuntime()
+      ? invoke("revoke_phone_pairing")
+      : Promise.resolve(mock.revokePhonePairing()),
+
+  stagePhoneGuardianVault: (passphrase: string): Promise<PhoneCompanionStatusDto> =>
+    isTauriRuntime()
+      ? invoke("stage_phone_guardian_vault", { passphrase })
+      : Promise.resolve().then(() => mock.stagePhoneGuardianVault(passphrase)),
+
+  clearPhoneGuardianVault: (): Promise<PhoneCompanionStatusDto> =>
+    isTauriRuntime()
+      ? invoke("clear_phone_guardian_vault")
+      : Promise.resolve(mock.clearPhoneGuardianVault()),
+
+  cancelPhoneApproval: (approvalId: string): Promise<PhoneCompanionStatusDto> =>
+    isTauriRuntime()
+      ? invoke("cancel_phone_approval", { approvalId })
+      : Promise.resolve(mock.cancelPhoneApproval(approvalId)),
+
+  ackPhoneTransfer: (transferId: string): Promise<PhoneCompanionStatusDto> =>
+    isTauriRuntime()
+      ? invoke("ack_phone_transfer", { transferId })
+      : Promise.resolve(mock.ackPhoneTransfer(transferId)),
+
+  onPhoneCompanionUpdated: async (handler: () => void): Promise<UnlistenFn> => {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listen("cloak://phone-companion-updated", () => handler());
+  },
 };

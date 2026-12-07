@@ -27,6 +27,7 @@ import {
 import { Modal, SegmentedControl, StatusPill, Switch } from "../components/Controls";
 import { KnowledgeHistoryModal } from "../components/KnowledgeHistoryModal";
 import { LocalMemoryModal } from "../components/LocalMemoryModal";
+import { PhoneCompanionCard } from "../components/PhoneCompanionCard";
 import { ProjectsModal } from "../components/ProjectsModal";
 import { RegentsAccountCard } from "../components/RegentsAccountCard";
 import { cloakIpc } from "../lib/ipc";
@@ -711,6 +712,10 @@ export function GeneralView({
           />
         </div>
       </section>
+      <PhoneCompanionCard
+        platform={state.platform}
+        onAnnounce={onAnnounce}
+      />
       <RegentsAccountCard
         securityProfile={state.securityProfile}
         onAnnounce={onAnnounce}

@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - "core/**"
+      - "handoff/**"
       - "windows/**"
       - "guest/near/**"
       - "guest/sender/**"
@@ -103,6 +104,16 @@ jobs:
           cache: pnpm
           cache-dependency-path: windows/pnpm-lock.yaml
 
+      - name: Setup Go toolchain for cloak-handoff tests
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: handoff/go.mod
+          cache: false
+
+      - name: Test cloak-handoff companion server on Linux
+        working-directory: handoff
+        run: go test ./...
+
       - name: Build Tauri frontend
         working-directory: windows
         run: |
@@ -160,6 +171,12 @@ jobs:
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Go toolchain for cloak-handoff sidecar
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: handoff/go.mod
+          cache: false
 
       - name: Cache Rust builds
         uses: Swatinem/rust-cache@v2

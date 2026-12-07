@@ -24,7 +24,7 @@ pub use cloud::{
     NearSidecarClient, NearSignatureBlock, NearSigner, SURPLUS_WALLET_WORDS, SurplusClient,
     SurplusCompletionResult, VENICE_KEY_WORDS, VENICE_WALLET_WORDS, VeniceClient,
     VeniceKeyCreditBalance, VeniceModelRateLimit, VeniceModelsResult, cloak_stopped,
-    locate_near_sidecar, locate_sender_sidecar, parse_near_ask_answer, parse_near_check_answer,
+    locate_handoff_sidecar, locate_near_sidecar, locate_sender_sidecar, parse_near_ask_answer, parse_near_check_answer,
     parse_near_models_answer, shutdown_near_helper,
 };
 pub use context_api::{

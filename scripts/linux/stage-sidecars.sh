@@ -121,7 +121,25 @@ if [[ "${SKIP_BUILD}" -eq 0 ]]; then
 fi
 stage_pinned_bin "${REPO_ROOT}/guest/sender/target/release/cloak-sender" "cloak-sender"
 
-# 4. Stage standalone pinned Tor Expert Bundle (`tor` + bundled `.so*`) into target/cloud-binaries/
+# 4. Build and stage cloak-handoff (iOS Companion sidecar) into pinned target/cloud-binaries/
+if [[ "${SKIP_BUILD}" -eq 0 ]]; then
+  if command -v go >/dev/null 2>&1; then
+    echo "Building cloak-handoff (Go static binary for ${DEFAULT_GUEST_ARCH})..."
+    (
+      cd "${REPO_ROOT}/handoff"
+      CGO_ENABLED=0 GOOS=linux GOARCH="${DEFAULT_GUEST_ARCH}" \
+        go build -trimpath -o "${CLOUD_BIN_DIR}/cloak-handoff" .
+    )
+    chmod 0755 "${CLOUD_BIN_DIR}/cloak-handoff"
+    echo "[staged] ${CLOUD_BIN_DIR}/cloak-handoff"
+  else
+    echo "[warn] go toolchain not found; skipping cloak-handoff sidecar staging." >&2
+  fi
+elif [[ -f "${REPO_ROOT}/handoff/cloak-handoff" ]]; then
+  stage_pinned_bin "${REPO_ROOT}/handoff/cloak-handoff" "cloak-handoff"
+fi
+
+# 5. Stage standalone pinned Tor Expert Bundle (`tor` + bundled `.so*`) into target/cloud-binaries/
 if [[ -n "${TOR_PATH}" ]]; then
   stage_pinned_bin "${TOR_PATH}" "tor"
   TOR_DIR="$(dirname -- "${TOR_PATH}")"

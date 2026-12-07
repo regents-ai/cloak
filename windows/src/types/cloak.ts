@@ -2152,3 +2152,56 @@ export interface RegentsAccountPollResultDto {
   poll: DeviceLinkPollOutcomeDto;
   status: RegentsAccountStatusDto;
 }
+
+// ---------------------------------------------------------------------------
+// Regents iOS 3.0 Companion (`cloak-handoff` v2 — shared Windows + Linux)
+// ---------------------------------------------------------------------------
+
+export interface PhoneRemoteApprovalDto {
+  id: string;
+  kind: string;
+  title: string;
+  summary: string;
+  amountMicroUsd: number;
+  formattedAmount: string;
+  sourceRail: string;
+  destinationRail: string;
+  reason: string;
+  status: "pending" | "approved" | "rejected" | "expired" | "cancelled" | string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface PhoneTransferDto {
+  id: string;
+  threadId: string;
+  title: string;
+  messageCount: number;
+  preview: string;
+}
+
+export interface PhoneCompanionStatusDto {
+  available: boolean;
+  deviceName: string;
+  detectedLanOrigin: string | null;
+  savedTailscaleOrigin: string | null;
+  fingerprint: string;
+  pairedDeviceName: string | null;
+  pendingDeviceName: string | null;
+  requestId: string | null;
+  inviting: boolean;
+  hasGuardianBundle: boolean;
+  outboxCount: number;
+  inbox: PhoneTransferDto[];
+  approvals: PhoneRemoteApprovalDto[];
+  problem: string | null;
+}
+
+export interface PhonePairingInviteDto {
+  url: string;
+  invite: string;
+  lanOrigin: string | null;
+  tailscaleOrigin: string | null;
+  fingerprint: string;
+  expiresAt: string;
+}
