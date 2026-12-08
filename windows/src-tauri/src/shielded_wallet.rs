@@ -1024,6 +1024,10 @@ impl ShieldedWalletManager {
             Ok(p) => (p.transport_mode(), tor), Err(_) => (TransportModeDto::TorRequiredUnavailable, None),
         }
     }
+    pub fn is_tor_active(&self, runtime: &CloakRuntime) -> bool {
+        self.session.try_lock().map(|g| g.is_some()).unwrap_or(true)
+            && self.compute_transport_status(runtime).0 == TransportModeDto::Tor
+    }
     pub fn dev_status(&self, runtime: &CloakRuntime) -> ShieldedWalletDevStatusDto {
         let ((enabled, gate_source), (sidecar_present, sidecar_verified, sidecar_message), (transport_mode, tor)) =
             (self.is_dev_enabled(), self.sidecar_probe(), self.compute_transport_status(runtime));

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   LOCAL_PILLARS, OPERATIONAL_SPHERES, SETTINGS_SPHERE_META, SETTINGS_TABS,
-  allowedCloudTabsForProfile, pillarForLocalPage, resolveCloudTab, resolveScreenRoute, sphereFullTitle,
+  allowedCloudTabsForProfile, pillarForLocalPage, resolveCloudTab, resolveScreenRoute, sphereFullTitle, updatesPausedTitle,
 } from "../src/lib/navigation.ts";
 import { shortcutFor } from "../src/lib/shortcuts.ts";
 import { IDLE_NETWORK_TELEMETRY, buildWavePath, formatCompactBytes, formatCompactRate, isPolicyAnomaly, sigilPresentation } from "../src/lib/networkTelemetry.ts";
@@ -101,4 +101,9 @@ test("NetworkTrafficSigil helpers format rates, wave paths, and policy leak aler
   assert.equal(isPolicyAnomaly("localOnlyLeak"), true);
   assert.equal(isPolicyAnomaly("torOnlyDirectLeak"), true);
   assert.equal(isPolicyAnomaly("torActive"), false);
+  assert.equal(IDLE_NETWORK_TELEMETRY.cloudTorRunning, false);
+  assert.equal(IDLE_NETWORK_TELEMETRY.walletTorRunning, false);
+  assert.equal(updatesPausedTitle("localOnly"), "Updates paused in Local-only Mode");
+  assert.equal(updatesPausedTitle("anonCloud"), "Updates paused in Anon-only mode");
+  assert.equal(updatesPausedTitle("privateCloud"), "Updates paused");
 });

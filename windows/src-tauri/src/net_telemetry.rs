@@ -24,7 +24,8 @@ camel_struct!(@ser_eq pub struct NetworkTelemetrySnapshotDto {
     pub upload_bps: u64, pub download_bps: u64, pub tor_upload_bps: u64, pub tor_download_bps: u64,
     pub direct_upload_bps: u64, pub direct_download_bps: u64, pub total_upload_bytes: u64, pub total_download_bytes: u64,
     pub tor_total_upload_bytes: u64, pub tor_total_download_bytes: u64, pub direct_total_upload_bytes: u64, pub direct_total_download_bytes: u64,
-    pub tx_history: Vec<u64>, pub rx_history: Vec<u64>, pub tor_state: String, pub policy_profile: String, pub verdict: String,
+    pub tx_history: Vec<u64>, pub rx_history: Vec<u64>, pub tor_state: String,
+    pub cloud_tor_running: bool, pub wallet_tor_running: bool, pub policy_profile: String, pub verdict: String,
     pub anomaly_message: Option<String>, pub processes: Vec<NetworkProcessSampleDto>, pub external_sockets: Vec<NetworkExternalSocketDto>,
     pub watcher_active: bool, pub backend: String,
 });
@@ -35,7 +36,7 @@ impl Default for NetworkTelemetrySnapshotDto {
             upload_bps: 0, download_bps: 0, tor_upload_bps: 0, tor_download_bps: 0, direct_upload_bps: 0, direct_download_bps: 0,
             total_upload_bytes: 0, total_download_bytes: 0, tor_total_upload_bytes: 0, tor_total_download_bytes: 0,
             direct_total_upload_bytes: 0, direct_total_download_bytes: 0, tx_history: vec![0; HISTORY_LEN], rx_history: vec![0; HISTORY_LEN],
-            tor_state: "off".into(), policy_profile: "privateCloud".into(), verdict: "quiet".into(), anomaly_message: None,
+            tor_state: "off".into(), cloud_tor_running: false, wallet_tor_running: false, policy_profile: "privateCloud".into(), verdict: "quiet".into(), anomaly_message: None,
             processes: Vec::new(), external_sockets: Vec::new(), watcher_active: false, backend: watcher_backend_name().into(),
         }
     }
@@ -66,15 +67,17 @@ impl Default for SamplerState {
     }
 }
 
-pub fn spawn_network_telemetry_watcher(app: AppHandle, runtime: Arc<CloakRuntime>, state: Arc<NetworkTelemetryState>) {
+pub fn spawn_network_telemetry_watcher(
+    app: AppHandle, runtime: Arc<CloakRuntime>, shielded_wallet: Arc<crate::shielded_wallet::ShieldedWalletManager>, state: Arc<NetworkTelemetryState>,
+) {
     tauri::async_runtime::spawn(async move {
         let sampler = Arc::new(Mutex::new(SamplerState::default()));
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
-            let (rt, smp) = (Arc::clone(&runtime), Arc::clone(&sampler));
-            if let Ok(s) = tokio::task::spawn_blocking(move || sample_once(&rt, &smp)).await {
+            let (rt, sw, smp) = (Arc::clone(&runtime), Arc::clone(&shielded_wallet), Arc::clone(&sampler));
+            if let Ok(s) = tokio::task::spawn_blocking(move || sample_once(&rt, &sw, &smp)).await {
                 state.update(s.clone());
                 let _ = app.emit(EVENT_NETWORK_TELEMETRY, &s);
             }
@@ -88,11 +91,14 @@ fn watcher_backend_name() -> &'static str {
     else { "OS process monitor" }
 }
 
-fn sample_once(runtime: &CloakRuntime, sampler: &Mutex<SamplerState>) -> NetworkTelemetrySnapshotDto {
+fn sample_once(runtime: &CloakRuntime, shielded_wallet: &crate::shielded_wallet::ShieldedWalletManager, sampler: &Mutex<SamplerState>) -> NetworkTelemetrySnapshotDto {
     let profile = runtime.door_state.config().security_profile();
     let profile_str = match profile { SecurityProfile::LocalOnly => "localOnly", SecurityProfile::AnonCloud => "anonCloud", SecurityProfile::PrivateCloud => "privateCloud" };
     let tor_pid = runtime.tor_manager.pid();
-    let tor_state = match runtime.tor_manager.status().state { TorState::Bootstrapped => "on", TorState::Starting => "starting", _ => "off" };
+    let raw_tor_state = runtime.tor_manager.status().state;
+    let cloud_tor_running = raw_tor_state == TorState::Bootstrapped;
+    let wallet_tor_running = shielded_wallet.is_tor_active(runtime);
+    let tor_state = if cloud_tor_running || wallet_tor_running { "on" } else if raw_tor_state == TorState::Starting { "starting" } else { "off" };
     let root_pid = std::process::id();
     let mut pids = vec![root_pid];
     if let Some(ps) = crate::memory::process_list() { pids.extend(crate::memory::descendants(root_pid, &[], &ps)); }
@@ -146,7 +152,7 @@ fn sample_once(runtime: &CloakRuntime, sampler: &Mutex<SamplerState>) -> Network
         upload_bps: tx_step, download_bps: rx_step, tor_upload_bps: tor_tx_step, tor_download_bps: tor_rx_step, direct_upload_bps: dir_tx_step, direct_download_bps: dir_rx_step,
         total_upload_bytes: st.tor_tx_total.saturating_add(st.direct_tx_total), total_download_bytes: st.tor_rx_total.saturating_add(st.direct_rx_total),
         tor_total_upload_bytes: st.tor_tx_total, tor_total_download_bytes: st.tor_rx_total, direct_total_upload_bytes: st.direct_tx_total, direct_total_download_bytes: st.direct_rx_total,
-        tx_history: st.tx_history.clone(), rx_history: st.rx_history.clone(), tor_state: tor_state.into(), policy_profile: profile_str.into(),
+        tx_history: st.tx_history.clone(), rx_history: st.rx_history.clone(), tor_state: tor_state.into(), cloud_tor_running, wallet_tor_running, policy_profile: profile_str.into(),
         verdict: verdict.into(), anomaly_message, processes: proc_samples, external_sockets: sockets, watcher_active: true, backend: watcher_backend_name().into(),
     }
 }

@@ -194,6 +194,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
       {tab === "taskmarket" && (
         <div className="space-y-4">
           {error && <AlertBanner tone="err" title="Taskmarket notice">{error}</AlertBanner>}
+          {snap?.lastSpendPersistenceError && <AlertBanner tone="err" title="Spend ledger persistence failed">{snap.lastSpendPersistenceError}</AlertBanner>}
 
           {cfg?.requireTor && (
             <AlertBanner tone="warn" title="Tor routing is enabled for Taskmarket" actions={
@@ -245,9 +246,14 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                 </label>
                 <div className="space-y-1 text-[12px] sm:col-span-2">
                   <div className="flex items-center justify-between gap-2"><span className="font-medium text-sec">Dedicated single-computer wallet address</span><StatusPill tone="neutral">Single-computer · Dedicated</StatusPill></div>
-                  <div className="flex gap-2">
-                    <input data-testid="cloak-tm-wallet-input" className="cloak-input flex-1 font-mono-cloak text-[12px]" placeholder="0x..." value={walletInput} onChange={(e) => setWalletInput(e.target.value)} />
+                  <div className="flex flex-wrap gap-2">
+                    <input data-testid="cloak-tm-wallet-input" className="cloak-input flex-1 min-w-[200px] font-mono-cloak text-[12px]" placeholder="0x..." value={walletInput} onChange={(e) => setWalletInput(e.target.value)} />
                     <button type="button" data-testid="cloak-tm-wallet-save" className="cloak-btn-secondary" disabled={busy} onClick={() => void act("update_config", { walletAddress: walletInput.trim() || null }, "Wallet address saved")}>Save</button>
+                    {cfg.wallet.walletAddress ? (
+                      <button type="button" data-testid="cloak-tm-wallet-copy" className="cloak-btn-secondary inline-flex items-center gap-1" onClick={() => { void navigator.clipboard.writeText(cfg.wallet.walletAddress!); onAnnounce("Copied Taskmarket wallet address"); }}><Copy aria-hidden="true" className="h-3.5 w-3.5" />Copy</button>
+                    ) : (
+                      <button type="button" data-testid="cloak-tm-wallet-create" className="cloak-btn-primary" disabled={busy} onClick={async () => { const r = await act<{ address: string; snapshot: TaskmarketSnapshotDto }>("create_wallet", {}, "Created dedicated Taskmarket wallet"); if (r?.snapshot) { syncSnap(r.snapshot); if (r.snapshot.networkGate.allowed) void refreshBalance(r.address, r.snapshot.config.chainId); } }}>Create Wallet</button>
+                    )}
                   </div>
                 </div>
               </div>

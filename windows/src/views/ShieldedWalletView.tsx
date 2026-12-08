@@ -87,6 +87,7 @@ export function ShieldedWalletView({
   const [advisoryOpen, setAdvisoryOpen] = useState(false);
   const [subTab, setSubTab] = useState<SubTab>("overview");
   const [syncing, setSyncing] = useState(false);
+  const [syncSeq, setSyncSeq] = useState(0);
   const [syncProgress, setSyncProgress] = useState<{ block: number; target: number } | null>(null);
   const [prewarming, setPrewarming] = useState(false);
   const [artifactProg, setArtifactProg] = useState<{ circuit: string; done: number; total: number } | null>(null);
@@ -158,7 +159,7 @@ export function ShieldedWalletView({
   const handleSync = async () => {
     if (syncing) return;
     setSyncing(true); setSyncProgress(null);
-    await runSafe(async () => { setStatus(await shieldedWalletIpc.sync()); await refreshPhase2(); onAnnounce("Cloak Private Funds synced"); });
+    await runSafe(async () => { setStatus(await shieldedWalletIpc.sync()); await refreshPhase2(); setSyncSeq((n) => n + 1); onAnnounce("Cloak Private Funds synced"); });
     setSyncing(false); setSyncProgress(null);
   };
   const handleCancelSync = async () => { await shieldedWalletIpc.close().catch(() => {}); setSyncing(false); setSyncProgress(null); onAnnounce("Paused sync (checkpoint preserved)"); void refreshStatus(); };
@@ -437,6 +438,7 @@ export function ShieldedWalletView({
             <div role="tabpanel" id="shielded-panel-privacyPools" aria-labelledby="shielded-tab-privacyPools">
               <PrivacyPoolsPanel network={status.network} transportMode={status.transportMode} onlineAllowed={onlineAllowed}
                 sidecarVerified={status.sidecarVerified} canSend={Boolean(status.opened?.canSend)}
+                syncing={syncing} syncSeq={syncSeq}
                 onSwitchNetwork={handleSelectNetwork} onAnnounce={onAnnounce} />
             </div>
           )}

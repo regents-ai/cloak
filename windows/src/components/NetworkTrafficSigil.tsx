@@ -70,9 +70,9 @@ export function NetworkTrafficSigil({ telemetry, onOpenSecuritySettings, onAnnou
             <div className="flex justify-between"><span className="text-sec">Live rate</span><span className="font-mono-cloak tabular-nums">↑ {formatCompactRate(snap.uploadBps)}/s · ↓ {formatCompactRate(snap.downloadBps)}/s</span></div>
             <div className="flex justify-between"><span className="text-sec">Via Tor</span><span className="font-mono-cloak tabular-nums text-ok">↑ {formatCompactBytes(snap.torTotalUploadBytes)} · ↓ {formatCompactBytes(snap.torTotalDownloadBytes)}</span></div>
             <div className="flex justify-between"><span className="text-sec">Direct (non-Tor)</span><span className={`font-mono-cloak tabular-nums ${snap.directTotalUploadBytes + snap.directTotalDownloadBytes > 0 ? "text-warn" : "text-sec"}`}>↑ {formatCompactBytes(snap.directTotalUploadBytes)} · ↓ {formatCompactBytes(snap.directTotalDownloadBytes)}</span></div>
-            <div className="flex justify-between"><span className="text-sec">Tor status</span><span className="font-medium capitalize">{snap.torState}</span></div>
+            <div className="flex justify-between"><span className="text-sec">Tor circuits</span><span className="font-mono-cloak tabular-nums">Cloud: {snap.cloudTorRunning ? "On" : "Off"} · Funds: {snap.walletTorRunning ? "On" : "Off"}</span></div>
           </div>
-          {snap.externalSockets.length > 0 && (
+          {snap.externalSockets.length > 0 ? (
             <div className="border-t border-hairline pt-2 space-y-1">
               <p className="text-[11px] font-semibold text-sec">Active external sockets ({snap.externalSockets.length})</p>
               <div className="space-y-0.5 max-h-[110px] overflow-y-auto">
@@ -80,6 +80,18 @@ export function NetworkTrafficSigil({ telemetry, onOpenSecuritySettings, onAnnou
                   <div key={`${s.pid}:${s.remoteAddress}:${s.remotePort}`} className="flex items-center gap-1.5 text-[10.5px]">
                     <span className={`w-10 shrink-0 font-semibold ${s.isTor ? "text-ok" : snap.policyProfile === "privateCloud" ? "text-warn" : "text-err"}`}>{s.isTor ? "Tor" : "Direct"}</span>
                     <span className="font-mono-cloak truncate text-ink">{s.processName} → {s.remoteAddress}:{s.remotePort}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : snap.processes.length > 0 && (
+            <div className="border-t border-hairline pt-2 space-y-1">
+              <p className="text-[11px] font-semibold text-sec">Watched processes</p>
+              <div className="space-y-0.5">
+                {snap.processes.slice(0, 5).map((p) => (
+                  <div key={p.pid} className="flex items-center justify-between gap-2 text-[10.5px]">
+                    <span className="truncate text-ink">{p.name}{p.isTor ? " (Tor)" : ""}</span>
+                    <span className="font-mono-cloak shrink-0 tabular-nums text-sec">↑{formatCompactBytes(p.totalUpload)} ↓{formatCompactBytes(p.totalDownload)}</span>
                   </div>
                 ))}
               </div>

@@ -244,7 +244,7 @@ export function GeneralView({
             <OfflineVoiceRow useDownloadedVoice={Boolean(state.localUseDownloadedVoice)} onAnnounce={onAnnounce} onStateUpdated={onStateUpdated} />
           </section>
 
-          <WindowsUpdates checkNow={checkUpdates} onCheckStarted={onUpdatesChecked} checksAutomatically={state.checkUpdatesAutomatically} updateAvailable={state.updateAvailable} securityProfile={state.securityProfile} platform={state.platform} />
+          <WindowsUpdates checkNow={checkUpdates} onCheckStarted={onUpdatesChecked} onOpenSecuritySettings={() => document.getElementById("rule-1-heading")?.scrollIntoView({ behavior: "smooth", block: "start" })} checksAutomatically={state.checkUpdatesAutomatically} updateAvailable={state.updateAvailable} securityProfile={state.securityProfile} platform={state.platform} />
         </div>
       )}
 

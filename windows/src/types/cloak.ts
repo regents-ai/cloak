@@ -539,7 +539,7 @@ export interface NetworkTelemetrySnapshotDto {
   uploadBps: number; downloadBps: number; torUploadBps: number; torDownloadBps: number; directUploadBps: number; directDownloadBps: number;
   totalUploadBytes: number; totalDownloadBytes: number; torTotalUploadBytes: number; torTotalDownloadBytes: number;
   directTotalUploadBytes: number; directTotalDownloadBytes: number; txHistory: number[]; rxHistory: number[];
-  torState: NetworkTorState; policyProfile: SecurityProfile | string; verdict: NetworkPolicyVerdict;
+  torState: NetworkTorState; cloudTorRunning: boolean; walletTorRunning: boolean; policyProfile: SecurityProfile | string; verdict: NetworkPolicyVerdict;
   anomalyMessage: string | null; processes: NetworkProcessSampleDto[]; externalSockets: NetworkExternalSocketDto[];
   watcherActive: boolean; backend: string;
 }

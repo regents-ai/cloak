@@ -3142,12 +3142,33 @@ fn build_taskmarket_adapter(c: &cloak_core::TaskmarketController, data_dir: &Pat
 }
 
 pub(crate) async fn run_taskmarket_action(rt: &CloakRuntime, action: &str, params: Value) -> Result<Value, AppError> {
+    use cloak_core::PaymentSigner;
     let mut c = cloak_core::TaskmarketController::open(rt.data_dir.clone()).map_err(taskmarket_err)?;
     let cfg = rt.door_state.config();
     let (profile, tor_port) = (cfg.security_profile(), rt.tor_manager.socks_addr().map(|a| a.port()));
     c.config.security_profile = profile; c.config.tor_socks_port = tor_port;
     match action {
         "snapshot" => taskmarket_snapshot_json(&c),
+        "create_wallet" => {
+            let path = rt.data_dir.join("taskmarket").join("wallet.enc");
+            let existing = fs::read(&path).ok().and_then(|blob| {
+                let raw = SecretStore::new(&rt.data_dir).unprotect(&blob, b"sh.regents.cloak.taskmarket.wallet.v1").ok()?;
+                let hex = Zeroizing::new(String::from_utf8(raw).ok()?);
+                cloak_core::EvmSecp256k1Signer::from_private_key_hex(hex.to_string()).ok().map(|s| s.payer_address().to_string())
+            });
+            let address = if let Some(addr) = existing { addr } else {
+                let (addr, key_hex) = cloak_core::generate_secp256k1_evm_keypair();
+                let key_hex = Zeroizing::new(key_hex);
+                let sealed = SecretStore::new(&rt.data_dir)
+                    .protect(key_hex.as_bytes(), b"sh.regents.cloak.taskmarket.wallet.v1")
+                    .map_err(|e| AppError::Storage(format!("seal Taskmarket wallet key: {e}")))?;
+                cloak_core::write_owner_only_atomically(&path, &sealed).map_err(|e| AppError::Storage(format!("write {}: {e}", path.display())))?;
+                addr
+            };
+            let p = cloak_core::TaskmarketConfigPatch { wallet_address: Some(Some(address.clone())), security_profile: Some(profile), tor_socks_port: Some(tor_port), ..Default::default() };
+            c.update_config(p).map_err(taskmarket_err)?;
+            Ok(json!({ "address": address, "snapshot": taskmarket_snapshot_json(&c)? }))
+        }
         "update_config" => {
             let mut p: cloak_core::TaskmarketConfigPatch = tm_parse(params)?;
             p.security_profile = Some(profile); p.tor_socks_port = Some(tor_port);
@@ -3225,10 +3246,19 @@ pub(crate) async fn run_taskmarket_action(rt: &CloakRuntime, action: &str, param
                 Some(k) => Zeroizing::new(k),
                 None => {
                     let target = c.config.wallet.wallet_address.as_deref();
-                    let g = lock_state(&rt.credentials)?;
-                    [WalletKind::Venice, WalletKind::Surplus, WalletKind::Tempo, WalletKind::Arc].into_iter()
-                        .find_map(|k| g.wallet_address_for_kind(k).filter(|a| target.is_some_and(|t| a.eq_ignore_ascii_case(t))).and_then(|_| g.wallet_private_key_for_kind(k)).map(|s| Zeroizing::new(s.to_string())))
-                        .ok_or_else(|| AppError::InvalidInput("Provide a dedicated Taskmarket signer key or match a vault wallet address before executing.".into()))?
+                    let sealed_path = rt.data_dir.join("taskmarket").join("wallet.enc");
+                    let dedicated = fs::read(&sealed_path).ok().and_then(|blob| {
+                        let raw = SecretStore::new(&rt.data_dir).unprotect(&blob, b"sh.regents.cloak.taskmarket.wallet.v1").ok()?;
+                        let hex = Zeroizing::new(String::from_utf8(raw).ok()?);
+                        let derived = cloak_core::EvmSecp256k1Signer::from_private_key_hex(hex.to_string()).ok()?.payer_address().to_string();
+                        target.is_none_or(|t| derived.eq_ignore_ascii_case(t)).then_some(hex)
+                    });
+                    if let Some(k) = dedicated { k } else {
+                        let g = lock_state(&rt.credentials)?;
+                        [WalletKind::Venice, WalletKind::Surplus, WalletKind::Tempo, WalletKind::Arc].into_iter()
+                            .find_map(|k| g.wallet_address_for_kind(k).filter(|a| target.is_some_and(|t| a.eq_ignore_ascii_case(t))).and_then(|_| g.wallet_private_key_for_kind(k)).map(|s| Zeroizing::new(s.to_string())))
+                            .ok_or_else(|| AppError::InvalidInput("Create a dedicated Taskmarket wallet, match a vault wallet, or provide a signer key before executing.".into()))?
+                    }
                 }
             };
             let signer = cloak_core::EvmSecp256k1Signer::from_private_key_hex(key.to_string()).map_err(taskmarket_err)?;
@@ -3440,7 +3470,7 @@ tauri_async_cmd!(open_chat_with_draft(app: AppHandle, text: String) -> Result<()
 
 tauri_async_cmd!(open_main_window(app: AppHandle, screen: String) -> Result<(), AppError> => match screen.as_str() {
     "chat" | "local" | "local-models" | "library" | "websites" | "voice" | "inbox" | "profile" | "projects" | "offline"
-    | "cloud" | "zkapi" | "apps" | "activity" | "permissions" | "privateFunds"
+    | "cloud" | "zkapi" | "apps" | "activity" | "permissions" | "privateFunds" | "local-work" | "darkbloom" | "taskmarket"
     | "general" | "settings" | "status" | "advanced" | "feedback" | "trust-proofs" | "tour" | "updates" => { open_screen(&app, &screen); Ok(()) }
     other => Err(AppError::InvalidInput(format!("No screen named {other}."))),
 });
@@ -4244,7 +4274,7 @@ pub fn run() {
             expiry_care::spawn_expiry_guard(Arc::clone(&runtime));
             clipboard_guard::spawn_clipboard_secret_guard(app.handle().clone(), Arc::clone(&runtime), Arc::clone(&clipboard_guard));
             cover_traffic::spawn_cover_traffic(app.handle().clone(), Arc::clone(&runtime));
-            net_telemetry::spawn_network_telemetry_watcher(app.handle().clone(), Arc::clone(&runtime), Arc::clone(&net_telemetry_state));
+            net_telemetry::spawn_network_telemetry_watcher(app.handle().clone(), Arc::clone(&runtime), Arc::clone(&shielded_wallet), Arc::clone(&net_telemetry_state));
             control::start(app.handle(), Arc::clone(&runtime));
             Ok(())
         })
@@ -5185,6 +5215,11 @@ mod tests {
         let exp = run_taskmarket_action(&rt, "export_lora_jsonl", json!({})).await.expect("export");
         assert_eq!(exp["exportedCount"], 1);
         assert!(run_taskmarket_action(&rt, "wallet_balance", json!({ "walletAddress": addr })).await.is_err());
+        let w1 = run_taskmarket_action(&rt, "create_wallet", json!({})).await.expect("create_wallet");
+        let w2 = run_taskmarket_action(&rt, "create_wallet", json!({})).await.expect("create_wallet idempotent");
+        assert!(w1["address"].as_str().is_some_and(|a| a.starts_with("0x")));
+        assert_eq!(w1["address"], w2["address"]);
+        assert_eq!(w1["snapshot"]["config"]["wallet"]["walletAddress"], w1["address"]);
         let snap2 = run_taskmarket_action(&rt, "snapshot", json!({})).await.expect("snapshot");
         assert_eq!((snap2["operations"].as_array().unwrap().len(), snap2["playbookCount"].as_u64().unwrap()), (1, 1));
     }

@@ -53,6 +53,12 @@ export function sphereFullTitle(sphere: CloakSphere): string {
   return OPERATIONAL_SPHERES.find((s) => s.id === sphere)?.fullTitle ?? "Regents Cloak";
 }
 
+export function updatesPausedTitle(profile: SecurityProfile): string {
+  if (profile === "localOnly") return "Updates paused in Local-only Mode";
+  if (profile === "anonCloud") return "Updates paused in Anon-only mode";
+  return "Updates paused";
+}
+
 export const LOCAL_PILLARS: ReadonlyArray<{
   id: LocalPillar;
   label: string;

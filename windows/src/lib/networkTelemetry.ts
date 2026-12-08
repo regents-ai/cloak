@@ -4,7 +4,7 @@ export const IDLE_NETWORK_TELEMETRY: NetworkTelemetrySnapshotDto = {
   uploadBps: 0, downloadBps: 0, torUploadBps: 0, torDownloadBps: 0, directUploadBps: 0, directDownloadBps: 0,
   totalUploadBytes: 0, totalDownloadBytes: 0, torTotalUploadBytes: 0, torTotalDownloadBytes: 0,
   directTotalUploadBytes: 0, directTotalDownloadBytes: 0, txHistory: Array(16).fill(0), rxHistory: Array(16).fill(0),
-  torState: "off", policyProfile: "privateCloud", verdict: "quiet", anomalyMessage: null,
+  torState: "off", cloudTorRunning: false, walletTorRunning: false, policyProfile: "privateCloud", verdict: "quiet", anomalyMessage: null,
   processes: [], externalSockets: [], watcherActive: false, backend: "OS watcher",
 };
 

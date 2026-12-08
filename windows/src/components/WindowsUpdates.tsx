@@ -2,20 +2,22 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { cloakIpc, isTauriRuntime } from "../lib/ipc";
+import { updatesPausedTitle } from "../lib/navigation";
 import { deviceNoun, updatesCheckingLabel, updatesHeading, type CloakPlatform } from "../lib/platform";
 import { Switch } from "./Controls";
 import { OutsideLink } from "./Feedback";
 import type { SecurityProfile } from "../types/cloak";
 
-export default function WindowsUpdates({ checkNow, onCheckStarted, checksAutomatically, updateAvailable, securityProfile = "privateCloud", platform = "windows" }: {
-  checkNow: boolean; onCheckStarted: () => void; checksAutomatically: boolean; updateAvailable: string | null; securityProfile?: SecurityProfile; platform?: CloakPlatform;
+export default function WindowsUpdates({ checkNow, onCheckStarted, onOpenSecuritySettings, checksAutomatically, updateAvailable, securityProfile = "privateCloud", platform = "windows" }: {
+  checkNow: boolean; onCheckStarted: () => void; onOpenSecuritySettings?: () => void; checksAutomatically: boolean; updateAvailable: string | null; securityProfile?: SecurityProfile; platform?: CloakPlatform;
 }) {
   const [version, setVersion] = useState(""), [available, setAvailable] = useState(""), [status, setStatus] = useState(""), [busy, setBusy] = useState(false);
-  const mounted = useRef(false), running = useRef(false), candidate = useRef<Update | null>(null);
+  const mounted = useRef(false), running = useRef(false), candidate = useRef<Update | null>(null), sectionRef = useRef<HTMLElement | null>(null);
   const clearnetAllowed = securityProfile === "privateCloud";
+  const pausedTitle = updatesPausedTitle(securityProfile);
   const blockedMessage = securityProfile === "localOnly"
-    ? "Update checks are disabled in Local PC only mode."
-    : "Direct clearnet update checks are blocked under zkAPI only. Switch Allowed connections to Cloud allowed in General.";
+    ? "Update checks connect directly over clearnet HTTPS and are paused while Local PC only is active. Switch Allowed connections to Cloud allowed to check for updates."
+    : "Update checks connect directly over clearnet HTTPS and are paused while zkAPI only is active. Switch Allowed connections to Cloud allowed to check for updates.";
 
   useEffect(() => {
     mounted.current = true;
@@ -55,16 +57,29 @@ export default function WindowsUpdates({ checkNow, onCheckStarted, checksAutomat
     } finally { running.current = false; if (mounted.current) setBusy(false); }
   }
 
-  const startCheck = useEffectEvent(() => { onCheckStarted(); if (!clearnetAllowed) { setStatus(blockedMessage); return; } if (!candidate.current) void checkOrInstall(); });
+  const startCheck = useEffectEvent(() => {
+    onCheckStarted();
+    sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if (!clearnetAllowed) { setStatus(`${pausedTitle}. ${blockedMessage}`); return; }
+    if (!candidate.current) void checkOrInstall();
+  });
   useEffect(() => { if (checkNow) startCheck(); }, [checkNow]);
   const offerFound = useEffectEvent(() => { if (clearnetAllowed && isTauriRuntime() && !candidate.current) void checkOrInstall(); });
   useEffect(() => { if (updateAvailable) offerFound(); }, [updateAvailable]);
 
   return (
-    <section aria-labelledby="windows-updates-heading" className="cloak-card p-5 space-y-3">
+    <section ref={sectionRef} aria-labelledby="windows-updates-heading" className="cloak-card p-5 space-y-3">
       <h2 id="windows-updates-heading" className="text-[15px] font-semibold">{updatesHeading(platform)}</h2>
       {version && <p className="text-[13px]">Installed version {version}</p>}
-      {!clearnetAllowed && <p className="text-[12px] text-sec">{blockedMessage}</p>}
+      {!clearnetAllowed && (
+        <div className="rounded-[8px] border border-hairline bg-subtle p-3 space-y-1 text-[12px]">
+          <p className="font-semibold text-ink">{pausedTitle}</p>
+          <p className="text-sec">{blockedMessage}</p>
+          {onOpenSecuritySettings && (
+            <button type="button" onClick={onOpenSecuritySettings} className="text-[12px] font-medium text-info underline underline-offset-2 cursor-pointer hover:opacity-80">Settings</button>
+          )}
+        </div>
+      )}
       <div className="flex items-center justify-between gap-4">
         <div>
           <label htmlFor="check-updates-switch" className="text-[13.5px] font-medium block">Check automatically</label>

@@ -29,14 +29,15 @@ const routeLabel = (r: PrivacyPoolsRouteDto) => {
 };
 
 export function PrivacyPoolsPanel({
-  network, transportMode, onlineAllowed, sidecarVerified, canSend, onSwitchNetwork, onAnnounce,
+  network, transportMode, onlineAllowed, sidecarVerified, canSend, syncing = false, syncSeq = 0, onSwitchNetwork, onAnnounce,
 }: {
   network: ShieldedWalletNetwork; transportMode: TransportMode; onlineAllowed: boolean;
-  sidecarVerified: boolean; canSend: boolean; onSwitchNetwork: (net: ShieldedWalletNetwork) => void; onAnnounce: (msg: string) => void;
+  sidecarVerified: boolean; canSend: boolean; syncing?: boolean; syncSeq?: number; onSwitchNetwork: (net: ShieldedWalletNetwork) => void; onAnnounce: (msg: string) => void;
 }) {
   const [state, setState] = useState<PrivacyPoolsLiveStateDto | null>(null);
   const [poolStats, setPoolStats] = useState<PoolStatsResponseDto | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadingPoolStats, setLoadingPoolStats] = useState(false);
   const [busyOp, setBusyOp] = useState<null | "prewarm" | "sync" | "reconcile">(null);
   const [artifactProg, setArtifactProg] = useState<{ circuit: string; done: number; total: number } | null>(null);
   const [stepLabel, setStepLabel] = useState<string | null>(null);
@@ -53,11 +54,15 @@ export function PrivacyPoolsPanel({
   const [plan, setPlan] = useState<PrivacyPoolsPreparedPlanDto | null>(null);
   const [executed, setExecuted] = useState<PrivacyPoolsExecutedReplyDto | null>(null);
   const [modalErr, setModalErr] = useState<string | null>(null);
-  const idPrefix = useId(), refreshSeqRef = useRef(0);
+  const idPrefix = useId(), refreshSeqRef = useRef(0), refreshingRef = useRef(false);
+  const syncingRef = useRef(syncing);
+  syncingRef.current = syncing;
   const { nowUnix, secondsLeft } = useQuoteCountdown(plan?.expiresAtUnix);
   const planExpired = plan ? isQuoteExpired(plan.expiresAtUnix, nowUnix) : false;
 
-  const refreshAll = useCallback(async () => {
+  const refreshAll = useCallback(async (force = false) => {
+    if (refreshingRef.current && !force) return;
+    refreshingRef.current = true;
     const seq = ++refreshSeqRef.current;
     setLoading(true); setErrorMsg(null);
     try {
@@ -65,21 +70,29 @@ export function PrivacyPoolsPanel({
       if (refreshSeqRef.current !== seq) return;
       setState(st);
       setLoading(false);
-      if (st.supportedOnChain) {
+      refreshingRef.current = false;
+      if (st.supportedOnChain && onlineAllowed && !syncingRef.current) {
+        setLoadingPoolStats(true);
         void shieldedWalletIpc.poolStats("privacy_pools_v2").then((ps) => {
           if (refreshSeqRef.current === seq && ps) setPoolStats(ps);
-        }).catch(() => {});
+        }).catch(() => {}).finally(() => {
+          if (refreshSeqRef.current === seq) setLoadingPoolStats(false);
+        });
       }
     } catch (err) {
       if (refreshSeqRef.current === seq) { setErrorMsg(errText(err)); setLoading(false); }
+      refreshingRef.current = false;
     }
-  }, []);
+  }, [onlineAllowed]);
 
   useEffect(() => {
     setPlan(null); setExecuted(null); setRagequitAck(false); setModalErr(null);
     setOpModal((prev) => (executing ? prev : null));
-    void refreshAll();
+    void refreshAll(true);
   }, [network, refreshAll]);
+  useEffect(() => {
+    if (syncSeq > 0) void refreshAll();
+  }, [syncSeq, refreshAll]);
   useTauriEvent(shieldedWalletIpc.onProgress, (evt) => {
     if (evt.kind === "artifact") setArtifactProg({ circuit: evt.circuit, done: evt.done, total: evt.total });
     if (evt.kind === "step") setStepLabel(evt.step);
@@ -195,8 +208,14 @@ export function PrivacyPoolsPanel({
         className="p-5 space-y-4">
 
         {state && !state.workerAvailable && (
-          <AlertBanner tone="warn" title="Privacy Pools v2 proving worker not ready on this device">
-            <p className="text-sec">{state.workerHint || "Install the anon_funds_ppv2 runtime pack (or bubblewrap on Linux) to generate Privacy Pools v2 proofs locally."}</p>
+          <AlertBanner tone="warn" title="Privacy Pools v2 proving worker not ready on this device" actions={
+            syncing || loading || loadingPoolStats ? (
+              <span className="inline-flex items-center gap-1.5 text-[12px] text-sec"><Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />{syncing ? "Waiting for sync…" : "Refreshing…"}</span>
+            ) : (
+              <button type="button" className="cloak-btn-secondary" onClick={() => void refreshAll()}>Refresh</button>
+            )
+          }>
+            <p className="text-sec">{syncing ? "Waiting for the active wallet sync to finish before re-checking the Privacy Pools v2 worker…" : (state.workerHint || "Install the anon_funds_ppv2 runtime pack (or bubblewrap on Linux) to generate Privacy Pools v2 proofs locally.")}</p>
           </AlertBanner>
         )}
 
