@@ -1,6 +1,9 @@
 //! Local-only redacted diagnostic report & full license notices.
+#[cfg(not(target_os = "linux"))]
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(target_os = "linux"))]
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 

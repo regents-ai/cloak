@@ -282,7 +282,7 @@ async fn schedule_reminders_in_group(group: &'static str, reminders: &[Reminder]
 }
 async fn show_attention(notice: &Notice) {
     #[cfg(target_os = "linux")]
-    { send_linux_notice(ATTENTION_TITLE, &notice.words()).await; }
+    { let _ = send_linux_notice(ATTENTION_TITLE, &notice.words()).await; }
     #[cfg(not(target_os = "linux"))]
     { run_notice_script(ATTENTION_SCRIPT, &json!({ "title": ATTENTION_TITLE, "body": notice.words() }).to_string()).await; }
 }
