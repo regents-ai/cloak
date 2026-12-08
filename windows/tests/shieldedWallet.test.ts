@@ -60,6 +60,14 @@ test("BigInt formatting, ceiling, and decimal parsing avoid floating-point drift
     shortShieldedAddress("0zk1qy9876543210abcdef1234"),
     "0zk1qy9..1234"
   );
+  assert.equal(
+    shortShieldedAddress("st:eth:0x02a1b2c3d4e5f60718293a4b5c6d7e8f901234567890abcdef1234567890abcd5a56"),
+    "st:eth:0x02a1..5a56"
+  );
+  assert.equal(
+    shortShieldedAddress("st:base:0x99887766554433221100ffeeddccbbaa11223344"),
+    "st:base:0x9988..3344"
+  );
 });
 
 test("Privacy Hints flag non-Tor transport, dust, unique amounts, round-trip timing, and split-batch", () => {
@@ -346,7 +354,34 @@ test("Phase 4C hardware formatting, 0zk-only sweep guard, and privacy audit chec
     consumedQuoteCount: 2,
   });
   assert.equal(degraded.find((c) => c.id === "pinned-artifacts")?.passed, false);
+  assert.equal(degraded.find((c) => c.id === "pinned-artifacts")?.status, "attention");
   assert.equal(degraded.find((c) => c.id === "ephemeral-isolation")?.passed, false);
+
+  // Uncached (0/N, 0 tampered) artifacts render neutral "pending" instead of red "attention"
+  const uncached = evaluatePrivacyAuditChecks({
+    chainId: 1,
+    auditedAtUnix: 1780000000,
+    stateFileEncryptedV2: true,
+    statePermissionsOctal: "0600",
+    opaqueStateFilename: true,
+    artifactsVerifiedCount: 0,
+    artifactsTotalPinned: 6,
+    tamperedArtifactPaths: [],
+    rpcQuorumCount: 3,
+    rpcQuorumAgreed: true,
+    chainlinkLive: true,
+    ethUsdPrice: "2500.00",
+    usdcUsdPrice: "1.00",
+    oracleAgeSeconds: 30,
+    poiPosture: "enforced",
+    tlsResumptionDisabled: true,
+    ephemeralVaultCount: 0,
+    ephemeralReuseCount: 0,
+    mainEoaCollisionCount: 0,
+    consumedQuoteCount: 0,
+  });
+  assert.equal(uncached.find((c) => c.id === "pinned-artifacts")?.status, "pending");
+  assert.match(uncached.find((c) => c.id === "pinned-artifacts")?.detail ?? "", /pre-warm/i);
 });
 
 test("Audit hardening & break-ui formatters handle positive sub-micro dust, NaN, invalid dates, and verbose RPC errors", () => {

@@ -176,7 +176,8 @@ pub use spend_guard::{
     parse_usd_to_micro, summarize_spend_receipts,
 };
 pub use state::{
-    ActivityEntryDto, CURRENT_WALLET_TERMS_VERSION, ChatTurnRequest,
+    ActivityEntryDto, CURRENT_ANON_FUNDS_TERMS_VERSION, CURRENT_WALLET_TERMS_VERSION,
+    ChatTurnRequest,
     ChatTurnResponse, CloakConfig, ConnectedAppDto, ConnectedAppPolicy, ConnectedAppRecord,
     CreatedAppResponse, DEFAULT_DOOR_PORT, DoorConnectionCheck, FirewallRulePatch, FreeMemory,
     ProofFreshness, ResponseEffort, ScrubPreviewResult, SmartPrivatePreset, SpendPolicyDto,

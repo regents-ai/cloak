@@ -17,8 +17,6 @@ import type { CommandWheelActionId } from "./lib/commandWheel";
 import { useChatHistory } from "./lib/chatHistory";
 import { ClipboardGuardToast } from "./components/ClipboardGuardToast";
 import { chatBlockedReason, shortcutFor, type ShortcutRoute } from "./lib/shortcuts";
-import { shieldedWalletIpc } from "./lib/shieldedWalletIpc";
-import type { ShieldedWalletDevStatusDto } from "./types/shieldedWallet";
 
 const GeneralView = lazy(() => import("./views/GeneralView").then((m) => ({ default: m.GeneralView })));
 const AppsFirewallView = lazy(() => import("./views/AppsFirewallView").then((m) => ({ default: m.AppsFirewallView })));
@@ -40,7 +38,8 @@ type BrowserPreviewKind = null | "quickbar" | "tripwire" | "permission" | "comma
 const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof MessageSquare }> = [
   { id: "chat", label: "Chat", icon: MessageSquare }, { id: "apps", label: "Apps & Firewall", icon: Shield },
   { id: "library", label: "Library", icon: BookOpen }, { id: "local", label: "Local Models", icon: Cpu },
-  { id: "cloud", label: "Cloud & Funds", icon: Cloud }, { id: "general", label: "General", icon: Settings },
+  { id: "cloud", label: "Cloud AI", icon: Cloud }, { id: "shieldedWallet", label: "Private Funds", icon: Lock },
+  { id: "general", label: "General", icon: Settings },
 ];
 
 class AppErrorBoundary extends Component<{ children: ReactNode }, { error: string | null }> {
@@ -72,7 +71,6 @@ function MainShell() {
   const [tools, setTools] = useState<DetectedCodingTool[]>([]), [apps, setApps] = useState<ConnectedAppDto[]>([]), [activity, setActivity] = useState<ActivityEntryDto[]>([]);
   const [localServers, setLocalServers] = useState<DiscoveredLocalServerDto[]>([]), [ragFolders, setRagFolders] = useState<RagFolderDto[]>([]);
   const [credentialsStatus, setCredentialsStatus] = useState<ProviderCredentialsStatusDto | null>(null), [phase3Status, setPhase3Status] = useState<Phase3RuntimeStatusDto | null>(null);
-  const [shieldedDev, setShieldedDev] = useState<ShieldedWalletDevStatusDto | null>(null);
   const history = useChatHistory();
   const [theme, setTheme] = useState<"system" | "light" | "dark">("system"), [statusMessage, setStatusMessage] = useState(""), [loadError, setLoadError] = useState<string | null>(null);
   const [preview, setPreview] = useState<BrowserPreviewKind>(null), [tourOpen, setTourOpen] = useState(false), [bugReportOpen, setBugReportOpen] = useState(false);
@@ -93,14 +91,14 @@ function MainShell() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [snap, detected, connected, recent, servers, folders, creds, p3, swDev] = await Promise.all([
+      const [snap, detected, connected, recent, servers, folders, creds, p3] = await Promise.all([
         cloakIpc.getAppState(), cloakIpc.detectCodingTools().catch(() => [] as DetectedCodingTool[]), cloakIpc.listConnectedApps().catch(() => [] as ConnectedAppDto[]),
         cloakIpc.listRecentActivity().catch(() => [] as ActivityEntryDto[]), cloakIpc.discoverLocalServers().catch(() => [] as DiscoveredLocalServerDto[]),
         cloakIpc.listRagFolders().catch(() => [] as RagFolderDto[]), cloakIpc.getProviderCredentialsStatus().catch(() => null),
-        cloakIpc.getPhase3RuntimeStatus().catch(() => null), shieldedWalletIpc.devStatus().catch(() => null),
+        cloakIpc.getPhase3RuntimeStatus().catch(() => null),
       ]);
       setLoadError(null); setState(snap); setTools(detected); setApps(connected); setActivity(recent); setLocalServers(servers); setRagFolders(folders);
-      if (creds) setCredentialsStatus(creds); if (p3) setPhase3Status(p3); if (swDev) setShieldedDev(swDev);
+      if (creds) setCredentialsStatus(creds); if (p3) setPhase3Status(p3);
     } catch (err) { setLoadError(err instanceof Error ? err.message : String(err)); }
   }, []);
 
@@ -135,6 +133,7 @@ function MainShell() {
     else if (screen === "trust-proofs") { setSection("general"); setTrustProofsRequestSeq((n) => n + 1); }
     else if (screen === "activity") openAppsTab("activity");
     else if (screen === "voice" || screen === "library") openLibraryTab(screen);
+    else if (screen === "privateFunds") setSection("shieldedWallet");
     else setSection(screen);
   });
 
@@ -142,18 +141,11 @@ function MainShell() {
     const root = document.documentElement; root.dataset.themePref = theme;
     root.dataset.theme = theme === "system" ? (window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light") : theme;
   }, [theme]);
-  useEffect(() => { document.title = `${section === "shieldedWallet" ? "Shielded Wallet" : NAV_ITEMS.find((n) => n.id === section)?.label ?? "Regents Cloak"} · Regents Cloak`; }, [section]);
+  useEffect(() => { document.title = `${section === "shieldedWallet" ? "Cloak Private Funds" : NAV_ITEMS.find((n) => n.id === section)?.label ?? "Regents Cloak"} · Regents Cloak`; }, [section]);
 
   const runState = async (fn: () => Promise<AppStateSnapshot>, msg?: string) => { try { setState(await fn()); if (msg) announce(msg); } catch (err) { announce(String(err)); } };
   const handleUpdateSettings = (patch: AppSettingsPatch, msg?: string) => runState(() => cloakIpc.updateSettings(patch), msg);
-  const handleToggleShieldedWalletDev = async (enabled: boolean) => {
-    try {
-      const next = await shieldedWalletIpc.setDevEnabled(enabled); setShieldedDev(next);
-      if (!next.enabled && section === "shieldedWallet") setSection("general");
-      announce(next.enabled ? "Shielded Wallet (Dev) enabled in sidebar" : "Shielded Wallet (Dev) hidden");
-    } catch (err) { announce(String(err)); }
-  };
-  const handleSelectProfile = async (profile: SecurityProfile) => { await runState(() => cloakIpc.setSecurityProfile(profile), `Allowed connections set to ${SECURITY_PROFILE_META[profile].title}`); shieldedWalletIpc.devStatus().then(setShieldedDev, () => {}); };
+  const handleSelectProfile = async (profile: SecurityProfile) => { await runState(() => cloakIpc.setSecurityProfile(profile), `Allowed connections set to ${SECURITY_PROFILE_META[profile].title}`); };
   const handleUpdateRule = async (patch: FirewallRulePatch) => { await runState(() => cloakIpc.updateFirewallRule(patch)); if (patch.tokenTor !== undefined) cloakIpc.getProviderCredentialsStatus().then(setCredentialsStatus, () => {}); };
   const handleRestoreDefaults = async () => { await runState(() => cloakIpc.restoreDefaults(), "Settings restored"); await refreshRagFolders(); };
   const runOrPreview = async (ipcFn: () => Promise<unknown>, kind: Exclude<BrowserPreviewKind, null>, toggle = false) => {
@@ -236,7 +228,7 @@ function MainShell() {
     ) : <div className="flex h-full items-center justify-center text-[13px] text-sec">Loading Regents Cloak…</div>;
   }
 
-  const navItems = [...NAV_ITEMS.slice(0, 5), ...(shieldedDev?.enabled ? [{ id: "shieldedWallet" as const, label: "Shielded Wallet", icon: Lock }] : []), ...NAV_ITEMS.slice(5)];
+  const navItems = NAV_ITEMS;
   return (
     <div className="flex h-full w-full overflow-hidden bg-canvas">
       <a href="#main-content" className="skip-link">Skip to main content</a>
@@ -245,7 +237,7 @@ function MainShell() {
           <div className="flex items-center justify-between gap-2 px-1.5 pt-1">
             <div className="flex items-center gap-2.5 min-w-0">
               <CloakTileLogo size={28} />
-              <div className="min-w-0"><p className="truncate text-[13.5px] font-semibold tracking-tight leading-tight">Regents&nbsp;Cloak</p><p className="text-[11px] tabular-nums text-muted">v0.9.1 · {platformLabel(state.platform)}</p></div>
+              <div className="min-w-0"><p className="truncate text-[13.5px] font-semibold tracking-tight leading-tight">Regents&nbsp;Cloak</p><p className="text-[11px] tabular-nums text-muted">v0.9.2 · {platformLabel(state.platform)}</p></div>
             </div>
             <button type="button" onClick={() => setTheme((p) => (p === "system" ? "dark" : p === "dark" ? "light" : "system"))} aria-label={`Appearance: ${theme}. Click to switch theme`} title={`Theme: ${theme}`}
               className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] cursor-pointer transition-colors duration-150 text-sec hover:bg-hover">
@@ -274,12 +266,12 @@ function MainShell() {
       <main id="main-content" ref={mainRef} tabIndex={-1} className="min-w-0 flex-1 overflow-y-auto px-6 py-5">
         {(section === "general" || section === "chat") && history.error && <p role="alert" className="mb-3 text-sm">{history.error}</p>}
         <Suspense fallback={<p role="status">Loading…</p>}>
-          {section === "general" && <GeneralView state={state} ragFolders={ragFolders} saveChatHistory={history.saving} historyBusy={history.busy} onStateUpdated={setState} onUpdateSettings={handleUpdateSettings} onChangeSaveChatHistory={async (v) => { if (await history.change(v)) announce(v ? "New chat messages will be saved" : "Saved chat history deleted"); }} onSelectProfile={handleSelectProfile} onSelectPreset={(preset: FirewallPreset) => runState(() => cloakIpc.applyFirewallPreset(preset), `Cloak Firewall set to ${preset}`)} onOpenAppsFirewall={() => setSection("apps")} onOpenQuickBar={handleOpenQuickBar} onPreviewTripwire={handlePreviewTripwire} onRestoreDefaults={handleRestoreDefaults} onOpenTour={() => setTourOpen(true)} onAnnounce={announce} checkUpdates={checkUpdates} onUpdatesChecked={() => setCheckUpdates(false)} trustProofsRequestSeq={trustProofsRequestSeq} shieldedDev={shieldedDev} onToggleShieldedDev={handleToggleShieldedWalletDev} />}
+          {section === "general" && <GeneralView state={state} ragFolders={ragFolders} saveChatHistory={history.saving} historyBusy={history.busy} onStateUpdated={setState} onUpdateSettings={handleUpdateSettings} onChangeSaveChatHistory={async (v) => { if (await history.change(v)) announce(v ? "New chat messages will be saved" : "Saved chat history deleted"); }} onSelectProfile={handleSelectProfile} onSelectPreset={(preset: FirewallPreset) => runState(() => cloakIpc.applyFirewallPreset(preset), `Cloak Firewall set to ${preset}`)} onOpenAppsFirewall={() => setSection("apps")} onOpenQuickBar={handleOpenQuickBar} onPreviewTripwire={handlePreviewTripwire} onRestoreDefaults={handleRestoreDefaults} onOpenTour={() => setTourOpen(true)} onAnnounce={announce} checkUpdates={checkUpdates} onUpdatesChecked={() => setCheckUpdates(false)} trustProofsRequestSeq={trustProofsRequestSeq} />}
           {section === "apps" && <AppsFirewallView state={state} tools={tools} apps={apps} activity={activity} requestedTab={appsTabRequest} onRefreshAll={refreshAll} onApplyPreset={(preset) => runState(() => cloakIpc.applyFirewallPreset(preset), `Cloak Firewall set to ${preset}`)} onUpdateRule={handleUpdateRule} onUpdateSpend={(patch: SpendPolicyPatch) => runState(() => cloakIpc.updateSpendPolicy(patch))} onSetPaused={(doorPaused) => handleUpdateSettings({ doorPaused }, doorPaused ? "Connected apps paused" : "Connected apps resumed")} onSetDefaultRoute={(route: DoorRoute, smartAutoFailover?: boolean) => runState(() => cloakIpc.setDefaultRoute(route, smartAutoFailover))} onPreviewTripwire={handlePreviewTripwire} onPreviewPermissionHud={handlePreviewPermissionHud} onOpenFunds={() => setSection("cloud")} phase3Status={phase3Status} onStartCloak={handleStartCloak} onAnnounce={announce} />}
           {section === "library" && <LibraryView folders={ragFolders} refresh={refreshRagFolders} localModel={state.defaultModel} requestedTab={libraryTabRequest} onOpenInChat={(text) => { setChatRequest({ kind: "compose", text }); setSection("chat"); }} onAnnounce={announce} />}
           {section === "chat" && <ChatView history={history} state={state} localServers={localServers} ragFolders={ragFolders} credentialsStatus={credentialsStatus} phase3Status={phase3Status} onRefreshState={refreshAll} onStateUpdated={setState} onRefreshLocalServers={refreshLocalServers} onUpdateRule={handleUpdateRule} onUpdateSettings={handleUpdateSettings} onOpenGeneral={() => setSection("general")} onOpenConnectedApps={() => openAppsTab("apps")} onOpenLiveTraffic={() => openAppsTab("activity")} onOpenLocalModels={() => setSection("local")} onOpenPrivateCloud={() => setSection("cloud")} onStartAgain={handleStartAgain} onStartCloak={handleStartCloak} onAnnounce={announce} openRequest={chatRequest} onOpenRequestHandled={() => setChatRequest(null)} />}
           {section === "local" && <LocalModelsView state={state} localServers={localServers} ragFolders={ragFolders} onRefreshServers={refreshLocalServers} onRefreshRag={refreshRagFolders} onStateUpdated={setState} onAnnounce={announce} />}
-          {section === "shieldedWallet" && shieldedDev?.enabled && <ShieldedWalletView onOpenPrivateCloud={() => setSection("cloud")} onOpenGeneral={() => setSection("general")} onAnnounce={announce} />}
+          {section === "shieldedWallet" && <ShieldedWalletView platform={state.platform} termsAccepted={Boolean(state.anonFundsTermsAccepted)} termsAcceptedAt={state.anonFundsTermsAcceptedAt ?? null} onStateUpdated={setState} onOpenPrivateCloud={() => setSection("cloud")} onOpenGeneral={() => setSection("general")} onAnnounce={announce} />}
           {section === "cloud" && <PrivateCloudView state={state} chats={history.chats} phase3Status={phase3Status} onStateUpdated={setState} onPhase3StatusUpdated={setPhase3Status} onCredentialsUpdated={setCredentialsStatus} onUpdateRule={handleUpdateRule} onSetVeniceAllTiers={(veniceAllTiers) => handleUpdateSettings({ veniceAllTiers })} onSetProofFreshness={(proofFreshness) => handleUpdateSettings({ proofFreshness })} onOpenGeneral={() => setSection("general")} onOpenChat={(chatId) => { history.select(chatId); setSection("chat"); }} onAnnounce={announce} />}
         </Suspense>
       </main>
@@ -303,7 +295,7 @@ function MainShell() {
         </div>
       )}
       <button type="button" onClick={() => setBugReportOpen(true)} aria-label="Feedback & Bug Report" title="Feedback & Bug Report" className="fixed right-4 bottom-4 z-40 inline-flex h-8 w-8 items-center justify-center rounded-full border border-strong bg-card/95 text-sec shadow-[var(--shadow-float)] backdrop-blur hover:bg-hover hover:text-ink transition-colors cursor-pointer"><Bug aria-hidden="true" className="h-4 w-4" /></button>
-      {bugReportOpen && <Suspense fallback={null}><FeedbackBugReportModal open={bugReportOpen} version="0.9.1" currentScreenLabel={NAV_ITEMS.find((n) => n.id === section)?.label ?? section} onClose={() => setBugReportOpen(false)} onAnnounce={announce} /></Suspense>}
+      {bugReportOpen && <Suspense fallback={null}><FeedbackBugReportModal open={bugReportOpen} version="0.9.2" currentScreenLabel={NAV_ITEMS.find((n) => n.id === section)?.label ?? section} onClose={() => setBugReportOpen(false)} onAnnounce={announce} /></Suspense>}
     </div>
   );
 }

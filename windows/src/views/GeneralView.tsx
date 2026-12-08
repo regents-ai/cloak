@@ -14,7 +14,6 @@ import { RegentsAccountCard } from "../components/RegentsAccountCard";
 import { errText } from "../lib/format";
 import { useAsyncAction, useTauriEvent } from "../lib/hooks";
 import { cloakIpc } from "../lib/ipc";
-import type { ShieldedWalletDevStatusDto } from "../types/shieldedWallet";
 import { deviceNoun, secretAccountLabel, systemTrayLabel } from "../lib/platform";
 
 const CreditsDialog = lazy(() => import("../components/CreditsDialog"));
@@ -79,7 +78,7 @@ const SettingSwitchRow = ({ id, label, switchLabel, description, checked, disabl
 export function GeneralView({
   state, ragFolders, saveChatHistory, historyBusy, onStateUpdated, onUpdateSettings, onChangeSaveChatHistory,
   onSelectProfile, onSelectPreset, onOpenAppsFirewall, onOpenQuickBar, onPreviewTripwire, onOpenTour,
-  onRestoreDefaults, onAnnounce, checkUpdates, onUpdatesChecked, trustProofsRequestSeq = 0, shieldedDev, onToggleShieldedDev,
+  onRestoreDefaults, onAnnounce, checkUpdates, onUpdatesChecked, trustProofsRequestSeq = 0,
 }: {
   state: AppStateSnapshot; ragFolders: RagFolderDto[]; saveChatHistory: boolean; historyBusy: boolean;
   onStateUpdated: (next: AppStateSnapshot) => void; onUpdateSettings: (patch: AppSettingsPatch, msg?: string) => Promise<void>;
@@ -87,7 +86,7 @@ export function GeneralView({
   onSelectPreset: (preset: FirewallPreset) => Promise<void>; onOpenAppsFirewall: () => void;
   onOpenQuickBar: () => Promise<void>; onPreviewTripwire: () => Promise<void>; onOpenTour: () => void;
   onRestoreDefaults: () => Promise<void>; onAnnounce: (msg: string) => void; checkUpdates: boolean;
-  onUpdatesChecked: () => void; trustProofsRequestSeq?: number; shieldedDev?: ShieldedWalletDevStatusDto | null; onToggleShieldedDev?: (enabled: boolean) => Promise<void>;
+  onUpdatesChecked: () => void; trustProofsRequestSeq?: number;
 }) {
   const [modal, setModal] = useState<null | "credits" | "memory" | "projects" | "history" | "restore" | "trust">(null);
   const [inspectAdvancedOpen, setInspectAdvancedOpen] = useState(false);
@@ -160,15 +159,6 @@ export function GeneralView({
       <PhoneCompanionCard platform={state.platform} onAnnounce={onAnnounce} />
       <RegentsAccountCard securityProfile={state.securityProfile} onAnnounce={onAnnounce} />
       <WindowsUpdates checkNow={checkUpdates} onCheckStarted={onUpdatesChecked} checksAutomatically={state.checkUpdatesAutomatically} updateAvailable={state.updateAvailable} securityProfile={state.securityProfile} platform={state.platform} />
-
-      {shieldedDev?.devToggleAvailable && onToggleShieldedDev && (
-        <section aria-labelledby="dev-preview-heading" className="cloak-card">
-          <div className="flex items-center justify-between gap-4 px-4 py-4">
-            <div><h2 id="dev-preview-heading" className="text-[14px] font-semibold">Developer preview</h2><label htmlFor="shielded-wallet-dev-switch" className="mt-1 text-[13.5px] font-medium block">Shielded Wallet (CLOAK_SHIELDED_WALLET_DEV)</label><p className="mt-0.5 text-[12px] text-sec">Developer-gated RAILGUN shielded wallet powered by the local <code className="font-mono-cloak">cloak-wallet</code> engine. Hidden in standard release builds.</p></div>
-            <Switch id="shielded-wallet-dev-switch" label="Enable Shielded Wallet dev preview" checked={shieldedDev.enabled} onChange={(next) => void onToggleShieldedDev(next)} />
-          </div>
-        </section>
-      )}
 
       <Disclosure title="Inspect & Advanced" subtitle="Trust & Proofs (19 TLA+ models), Cover Log, Commands, Session Log, Feedback & Defaults" open={inspectAdvancedOpen} onToggle={() => setInspectAdvancedOpen((v) => !v)}>
         <section aria-labelledby="about-heading" className="cloak-card">

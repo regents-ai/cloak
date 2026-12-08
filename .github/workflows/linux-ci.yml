@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, "linux/**", "feat/linux-*", "refactor/linux-*"]
   pull_request:
-    paths: ["core/**", "handoff/**", "windows/**", "guest/near/**", "guest/sender/**", "scripts/linux/**", "reference/**", ".github/workflows/linux-ci.yml"]
+    paths: ["core/**", "handoff/**", "wallet/**", "windows/**", "guest/near/**", "guest/sender/**", "scripts/linux/**", "reference/**", ".github/workflows/linux-ci.yml"]
   workflow_dispatch:
 
 concurrency:
@@ -37,6 +37,7 @@ jobs:
             core -> core/target
             guest/near -> guest/near/target
             guest/sender -> guest/sender/target
+            wallet -> wallet/target
             windows/src-tauri -> windows/src-tauri/target
       - name: Test & clippy shared Rust core workspace (default + linux-keyring)
         run: |
@@ -44,11 +45,12 @@ jobs:
           cargo test --manifest-path core/Cargo.toml -p cloak-core --features linux-keyring
           cargo clippy --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings
           cargo clippy --manifest-path core/Cargo.toml -p cloak-core --features linux-keyring --all-targets -- -D warnings
-      - name: Test guest/near and guest/sender on Linux
+      - name: Test guest/near, guest/sender, and cloak-wallet on Linux
         run: |
           cargo test --manifest-path guest/near/Cargo.toml
           cargo check --manifest-path guest/sender/Cargo.toml
           cargo test --manifest-path guest/sender/Cargo.toml --lib
+          (cd wallet && cargo test --locked -p cloak-wallet --lib)
       - uses: pnpm/action-setup@v4
         with: { version: 10 }
       - uses: actions/setup-node@v4
@@ -90,6 +92,7 @@ jobs:
             core -> core/target
             guest/near -> guest/near/target
             guest/sender -> guest/sender/target
+            wallet -> wallet/target
             windows/src-tauri -> windows/src-tauri/target
       - uses: pnpm/action-setup@v4
         with: { version: 10 }

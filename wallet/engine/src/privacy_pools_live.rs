@@ -153,6 +153,7 @@ pub fn resolve_worker_paths() -> Option<(PathBuf, PathBuf)> {
         let s2 = dir.join("worker.mjs");
         s2.is_file().then_some(s2)
     };
+    let node_bin_name = if cfg!(windows) { "node.exe" } else { "node" };
     let find_node = |preferred: Option<PathBuf>| -> Option<PathBuf> {
         if let Some(p) = preferred.filter(|p| p.is_file()) { return Some(p); }
         if let Ok(p) = std::env::var("CLOAK_NODE_BIN") {
@@ -164,7 +165,7 @@ pub fn resolve_worker_paths() -> Option<(PathBuf, PathBuf)> {
             if pb.is_file() { return Some(pb); }
         }
         std::env::var_os("PATH").and_then(|paths| {
-            std::env::split_paths(&paths).map(|d| d.join("node")).find(|p| p.is_file())
+            std::env::split_paths(&paths).map(|d| d.join(node_bin_name)).find(|p| p.is_file())
         })
     };
     if let Ok(dir) = std::env::var("CLOAK_PRIVACY_POOLS_WORKER_DIR")
@@ -176,18 +177,28 @@ pub fn resolve_worker_paths() -> Option<(PathBuf, PathBuf)> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(exe_dir) = exe.parent()
         && let Some(script) = find_script(&exe_dir.join("privacy-pools-worker"))
-        && let Some(node) = find_node(Some(exe_dir.join("node")))
+        && let Some(node) = find_node(Some(exe_dir.join(node_bin_name)))
     {
         return Some((node, script));
     }
-    let support_dir = std::env::var_os("CLOAK_APP_SUPPORT_DIR")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/Regents Cloak")));
-    if let Some(pack) = support_dir.map(|d| d.join("runtime-packs/anon_funds_ppv2"))
-        && let Some(script) = find_script(&pack.join("worker"))
-        && let Some(node) = find_node(Some(pack.join("node")))
+    let mut support_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(d) = std::env::var_os("CLOAK_APP_SUPPORT_DIR") { support_dirs.push(PathBuf::from(d)); }
+    #[cfg(target_os = "macos")]
+    if let Some(h) = std::env::var_os("HOME") { support_dirs.push(PathBuf::from(h).join("Library/Application Support/Regents Cloak")); }
+    #[cfg(target_os = "linux")]
     {
-        return Some((node, script));
+        if let Some(d) = std::env::var_os("XDG_DATA_HOME") { support_dirs.push(PathBuf::from(d).join("sh.regents.cloak")); }
+        if let Some(h) = std::env::var_os("HOME") { support_dirs.push(PathBuf::from(h).join(".local/share/sh.regents.cloak")); }
+    }
+    #[cfg(windows)]
+    if let Some(d) = std::env::var_os("LOCALAPPDATA") { support_dirs.push(PathBuf::from(d).join("sh.regents.cloak")); }
+    for support_dir in support_dirs {
+        let pack = support_dir.join("runtime-packs/anon_funds_ppv2");
+        if let Some(script) = find_script(&pack.join("worker"))
+            && let Some(node) = find_node(Some(pack.join(node_bin_name)))
+        {
+            return Some((node, script));
+        }
     }
     #[cfg(any(test, debug_assertions))]
     if let Some(script) = find_script(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../privacy-pools-worker"))

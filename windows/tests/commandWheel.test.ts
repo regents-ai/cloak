@@ -39,6 +39,7 @@ test("multi-monitor clamping, posture gating, and SVG annular paths work cleanly
 
   const allSnap = buildCommandWheelSnapshot({ profile: "privateCloud", localReady: true, connectedAppsCount: 2, appsPaused: false, balanceSummary: "$3.72" });
   assert.equal(getCommandWheelItem(allSnap, "north", 2)?.isEnabled, true);
+  assert.equal(getCommandWheelItem(allSnap, "west", 1)?.title, "Cloud AI");
   assert.match(allSnap.hubSubtitle, /\$3\.72/);
 
   for (const s of ring2SliceAngles("north")) {

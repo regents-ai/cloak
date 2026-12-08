@@ -6,9 +6,10 @@ use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{ErrorKind, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
@@ -38,13 +39,15 @@ pub(crate) mod csw2 {
     pub const NONCE_LEN: usize = 12;
 
     pub fn prepare_owner_dir(dir: &Path, place: &'static str) -> Result<(), Failure> {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .map_err(|_| Failure::internal(place))?;
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder.create(dir).map_err(|_| Failure::internal(place))?;
+        #[cfg(unix)]
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-            .map_err(|_| Failure::internal(place))
+            .map_err(|_| Failure::internal(place))?;
+        Ok(())
     }
 
     pub fn derive_hmac_domain_key(secret_key: &[u8; 32], domain: &[u8]) -> Zeroizing<[u8; 32]> {
@@ -123,11 +126,11 @@ pub(crate) mod csw2 {
         tmp.push(".tmp");
         let tmp_path = PathBuf::from(tmp);
         {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
+            let mut opts = OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            opts.mode(0o600);
+            let mut file = opts
                 .open(&tmp_path)
                 .map_err(|_| Failure::internal(place))?;
             file.write_all(sealed)
@@ -135,6 +138,7 @@ pub(crate) mod csw2 {
             file.sync_all().map_err(|_| Failure::internal(place))?;
         }
         fs::rename(&tmp_path, path).map_err(|_| Failure::internal(place))?;
+        #[cfg(unix)]
         if let Some(parent) = path.parent() {
             File::open(parent)
                 .and_then(|dir| dir.sync_all())
@@ -166,19 +170,27 @@ pub(crate) mod csw2 {
             && filename.ends_with(".state2")
             && !filename.contains("0zk")
             && !filename.contains("0x");
+        #[cfg(unix)]
         let dir_ok = path
             .parent()
             .and_then(|p| fs::metadata(p).ok())
             .is_some_and(|m| (m.permissions().mode() & 0o777) == 0o700);
+        #[cfg(not(unix))]
+        let dir_ok = path.parent().is_some_and(Path::is_dir);
         let Ok(meta) = fs::metadata(path) else {
             return (false, "unsaved".to_owned(), opaque_ok && dir_ok);
         };
-        let mode = meta.permissions().mode() & 0o777;
-        let perms = format!("0{mode:03o}");
+        #[cfg(unix)]
+        let (perms_ok, perms) = {
+            let mode = meta.permissions().mode() & 0o777;
+            (mode == 0o600, format!("0{mode:03o}"))
+        };
+        #[cfg(not(unix))]
+        let (perms_ok, perms) = (meta.is_file(), "0600".to_owned());
         let magic_ok = fs::read(path)
             .map(|b| b.len() > MAGIC.len() + NONCE_LEN && &b[..4] == MAGIC)
             .unwrap_or(false);
-        (magic_ok && mode == 0o600 && dir_ok, perms, opaque_ok)
+        (magic_ok && perms_ok && dir_ok, perms, opaque_ok)
     }
 }
 
@@ -399,15 +411,19 @@ fn opaque_tag(mac_key: &[u8; 32], chain_id: u64, instance: &str) -> String {
     hex::encode(&mac.finalize().into_bytes()[..16])
 }
 
-/// Creates the folder and enforces strict `0o700` owner-only permissions.
+/// Creates the folder and enforces strict `0o700` owner-only permissions on Unix.
 pub fn prepare_folder(folder: &Path) -> Result<(), Failure> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder
         .create(folder)
         .map_err(|_| Failure::new(Code::Internal, "The wallet folder could not be created.", "state folder"))?;
+    #[cfg(unix)]
     fs::set_permissions(folder, fs::Permissions::from_mode(0o700))
-        .map_err(|_| Failure::new(Code::Internal, "The wallet folder permissions could not be secured.", "state chmod"))
+        .map_err(|_| Failure::new(Code::Internal, "The wallet folder permissions could not be secured.", "state chmod"))?;
+    Ok(())
 }
 
 /// Removes state files left by earlier test-chain instances.

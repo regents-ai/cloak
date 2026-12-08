@@ -5,13 +5,15 @@ import { AlertBanner, FormRow, SectionCard, SubtlePanel } from "./primitives";
 import type { HardwareDeviceDto, HardwareDevicesResponseDto, HardwareDeriveResultDto } from "../types/shieldedWallet";
 import { formatHardwareModelName, formatHardwareTransport, shortShieldedAddress } from "../lib/shieldedWallet";
 import { shieldedWalletIpc } from "../lib/shieldedWalletIpc";
+import { deviceNoun, secretBackingName, type CloakPlatform } from "../lib/platform";
 import { errText } from "../lib/format";
 
-export function ShieldedHardwareCustodyCard({ hasWallet, sidecarVerified, onCopyText, onDerived, onAnnounce }: {
-  hasWallet: boolean; sidecarVerified: boolean;
+export function ShieldedHardwareCustodyCard({ platform, hasWallet, sidecarVerified, onCopyText, onDerived, onAnnounce }: {
+  platform: CloakPlatform; hasWallet: boolean; sidecarVerified: boolean;
   onCopyText: (text: string, label: string, sensitive: boolean) => void;
   onDerived: (result: HardwareDeriveResultDto) => void; onAnnounce: (msg: string) => void;
 }) {
+  const vaultName = secretBackingName(platform), dev = deviceNoun(platform);
   const [data, setData] = useState<HardwareDevicesResponseDto | null>(null);
   const [loading, setLoading] = useState(false);
   const [accountIndex, setAccountIndex] = useState(0);
@@ -56,7 +58,7 @@ export function ShieldedHardwareCustodyCard({ hasWallet, sidecarVerified, onCopy
         deviceAddress: form.address.trim(), signatureHex: form.sig.trim(), disclosureAcknowledged: form.ack,
       });
       setForm((p) => ({ ...p, sig: "", ack: false }));
-      onAnnounce(`Derived Shielded Wallet from ${formatHardwareModelName(result.custody.model)} and sealed to Windows DPAPI vault`);
+      onAnnounce(`Derived Cloak Private Funds wallet from ${formatHardwareModelName(result.custody.model)} and sealed to ${vaultName}`);
       onDerived(result); void refreshDevices(accountIndex);
     } catch (err) { setErrorMsg(errText(err)); } finally { setSubmitting(false); }
   };
@@ -68,14 +70,14 @@ export function ShieldedHardwareCustodyCard({ hasWallet, sidecarVerified, onCopy
   return (
     <SectionCard headingId={`${idPrefix}-heading`} title="Hardware-Derived Custody (Ledger & Trezor)" icon={<Usb aria-hidden="true" className="h-4 w-4 shrink-0" />}
       badge={<StatusPill tone="green" icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>USB-only · Bluetooth blocked</StatusPill>}
-      subtitle={<>Deterministically derive your RAILGUN <code className="font-mono-cloak">0zk</code> wallet from a one-time USB challenge signature, sealed inside your Windows DPAPI vault.</>}
+      subtitle={<>Deterministically derive your RAILGUN <code className="font-mono-cloak">0zk</code> wallet from a one-time USB challenge signature, sealed inside {vaultName}.</>}
       actions={<button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={loading} onClick={() => void refreshDevices(accountIndex)}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /><span>{loading ? "Scanning USB…" : "Scan USB"}</span></button>}
       className="p-5 space-y-4">
       <div role="note" className="flex items-start gap-2.5 rounded-[8px] px-3.5 py-3 text-[12.5px] cloak-tone-warn">
         <ShieldAlert aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-warn" />
         <div className="space-y-1">
           <p className="font-semibold text-warn">Honest custody disclosure: hardware-derived software custody (NOT on-device 0zk signing)</p>
-          <p className="text-sec">{data?.disclosureSummary ?? "Your Ledger or Trezor signs a one-time USB message to deterministically derive your RAILGUN 0zk wallet. Derived 0zk spending keys are stored encrypted in Windows DPAPI (wallet.cloakvault) on this PC — spending proofs are NOT signed on the hardware screen."}</p>
+          <p className="text-sec">{data?.disclosureSummary ?? `Your Ledger or Trezor signs a one-time USB message to deterministically derive your RAILGUN 0zk wallet. Derived 0zk spending keys are stored encrypted in ${vaultName} on this ${dev} — spending proofs are NOT signed on the hardware screen.`}</p>
         </div>
       </div>
 
@@ -179,11 +181,11 @@ export function ShieldedHardwareCustodyCard({ hasWallet, sidecarVerified, onCopy
           </div>
           <label className="flex items-start gap-2.5 text-[12.5px] cursor-pointer">
             <input type="checkbox" className="mt-0.5" checked={form.ack} onChange={(e) => setForm((p) => ({ ...p, ack: e.target.checked }))} />
-            <span>I understand this uses <strong>hardware-derived software custody</strong> (not on-device <code className="font-mono-cloak">0zk</code> signing) and seals derived keys inside my local Windows DPAPI vault.</span>
+            <span>I understand this uses <strong>hardware-derived software custody</strong> (not on-device <code className="font-mono-cloak">0zk</code> signing) and seals derived keys inside {vaultName} on this {dev}.</span>
           </label>
           <div className="flex justify-end">
             <button type="submit" className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={!selectedDevice || !form.ack || !data.engineSupported || !sidecarVerified || submitting}>
-              {submitting ? <><Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" /><span>Deriving &amp; sealing…</span></> : <><Usb aria-hidden="true" className="h-3.5 w-3.5" /><span>Derive &amp; save to Windows vault</span></>}
+              {submitting ? <><Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" /><span>Deriving &amp; sealing…</span></> : <><Usb aria-hidden="true" className="h-3.5 w-3.5" /><span>Derive &amp; save to local vault</span></>}
             </button>
           </div>
         </form>

@@ -22,6 +22,7 @@ use crate::surplus::{
 pub const DEFAULT_DOOR_PORT: u16 = 8742;
 /// Current local wallet terms version required before showing Funds (`WalletTermsGateView.swift`).
 pub const CURRENT_WALLET_TERMS_VERSION: u32 = 1;
+pub const CURRENT_ANON_FUNDS_TERMS_VERSION: u32 = 1;
 
 /// Generates a fresh one-time Connected App bearer key (`cloak-<64 lowercase hex>`).
 pub fn generate_app_api_key() -> String {
@@ -337,6 +338,10 @@ pub struct CloakConfig {
     #[serde(default)]
     pub wallet_terms_accepted_at: Option<String>,
     #[serde(default)]
+    pub anon_funds_terms_version: u32,
+    #[serde(default)]
+    pub anon_funds_terms_accepted_at: Option<String>,
+    #[serde(default)]
     pub offline_data_levels: BTreeMap<String, u8>,
     #[serde(default)]
     pub auto_withdraw_before_expiry: bool,
@@ -476,6 +481,8 @@ impl Default for CloakConfig {
             local_share_machine_info: false,
             wallet_terms_version: 0,
             wallet_terms_accepted_at: None,
+            anon_funds_terms_version: 0,
+            anon_funds_terms_accepted_at: None,
             offline_data_levels: BTreeMap::new(),
             auto_withdraw_before_expiry: false,
             deposit_expires: None,
@@ -600,6 +607,10 @@ impl CloakConfig {
 
     pub fn wallet_terms_accepted(&self) -> bool {
         self.wallet_terms_version >= CURRENT_WALLET_TERMS_VERSION
+    }
+
+    pub fn anon_funds_terms_accepted(&self) -> bool {
+        self.anon_funds_terms_version >= CURRENT_ANON_FUNDS_TERMS_VERSION
     }
 
     pub fn privacy_shield_policy(&self) -> PrivacyShieldPolicy {

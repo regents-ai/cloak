@@ -119,7 +119,7 @@ export function RegentsAccountCard({ securityProfile, onAnnounce }: { securityPr
                 </ul>
               </div>
             )}
-            <p className="text-[11.5px] text-muted">Linked Privy credentials stay strictly separate from your Shielded Wallet, zkAPI VM, and Local Library keys.</p>
+            <p className="text-[11.5px] text-muted">Linked Privy credentials stay strictly separate from your Cloak Private Funds, zkAPI VM, and Local Library keys.</p>
           </div>
         ) : (
           <div className="flex items-center justify-between gap-3 pt-1">
@@ -157,7 +157,7 @@ export function RegentsAccountCard({ securityProfile, onAnnounce }: { securityPr
             </SubtlePanel>
           )}
           {sheetError && pending && !isExpired && <p role="alert" className="text-center text-[12px] text-err">{sheetError}</p>}
-          <p className="text-[11.5px] leading-relaxed text-muted">Requested v1 scopes: identity, paired device discovery, and read-only wallet addresses. Cloak never grants Privy access to your Shielded Wallet, zkAPI VM, or Library keys.</p>
+          <p className="text-[11.5px] leading-relaxed text-muted">Requested v1 scopes: identity, paired device discovery, and read-only wallet addresses. Cloak never grants Privy access to your Cloak Private Funds, zkAPI VM, or Library keys.</p>
           <div className="flex items-center justify-end gap-2 pt-1">
             <button type="button" className="cloak-btn-secondary" onClick={closeSheet} data-autofocus>Cancel</button>
             {pending && !isExpired && (

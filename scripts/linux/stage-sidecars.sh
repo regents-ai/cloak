@@ -41,7 +41,7 @@ stage_bin() {
 build_and_stage_rust() {
   local manifest="$1" src="$2" dst="$3"; shift 3
   if [[ "${SKIP_BUILD}" -eq 0 ]]; then
-    cargo build --release --manifest-path "${REPO_ROOT}/${manifest}" "$@"
+    (cd "$(dirname -- "${REPO_ROOT}/${manifest}")" && cargo build --release "$@")
   fi
   stage_bin "${REPO_ROOT}/${src}" "${dst}"
 }
@@ -50,6 +50,7 @@ echo "Staging Regents Cloak Linux binaries (${TARGET_TRIPLE})..."
 build_and_stage_rust "core/Cargo.toml"         "core/target/release/cloak"                "${BIN_DIR}/cloak-${TARGET_TRIPLE}" -p cloak-cli
 build_and_stage_rust "guest/near/Cargo.toml"   "guest/near/target/release/cloak-near"     "${CLOUD_BIN_DIR}/cloak-near"
 build_and_stage_rust "guest/sender/Cargo.toml" "guest/sender/target/release/cloak-sender" "${CLOUD_BIN_DIR}/cloak-sender"
+build_and_stage_rust "wallet/Cargo.toml"       "wallet/target/release/cloak-wallet"       "${CLOUD_BIN_DIR}/cloak-wallet" --locked -p cloak-wallet --bin cloak-wallet
 
 # iOS Companion handoff sidecar (static Go binary)
 if [[ "${SKIP_BUILD}" -eq 0 ]] && command -v go >/dev/null 2>&1; then

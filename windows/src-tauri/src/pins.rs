@@ -20,6 +20,7 @@ pub const TOR: Part = Part { name: "tor", folder: "binaries", program: bin_name!
 pub const NEAR: Part = Part { name: "near", folder: "binaries", program: bin_name!("cloak-near.exe", "cloak-near") };
 pub const SENDER: Part = Part { name: "sender", folder: "binaries", program: bin_name!("cloak-sender.exe", "cloak-sender") };
 pub const HANDOFF: Part = Part { name: "handoff", folder: "binaries", program: bin_name!("cloak-handoff.exe", "cloak-handoff") };
+pub const WALLET: Part = Part { name: "wallet", folder: "binaries", program: bin_name!("cloak-wallet.exe", "cloak-wallet") };
 pub const WORKER: Part = Part { name: "worker", folder: "llama-runtime", program: bin_name!("llama-server.exe", "llama-server") };
 
 fn is_shared_library(file: &str) -> bool {
@@ -49,6 +50,10 @@ pub fn check(pins: &[Pin], part: Part, program: Option<&Path>) -> Result<(), Fai
 
 pub fn is_pinned(pins: &[Pin], part: Part) -> bool {
     pins.iter().any(|p| p.folder == part.folder && p.file == part.program)
+}
+
+pub fn expected_sha256(pins: &[Pin], part: Part) -> Option<&'static str> {
+    pins.iter().find(|p| p.folder == part.folder && p.file == part.program).map(|p| p.sha256)
 }
 
 pub async fn checked(part: Part, program: Option<PathBuf>) -> Result<PathBuf, Failure> {

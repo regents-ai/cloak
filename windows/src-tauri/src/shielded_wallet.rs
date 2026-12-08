@@ -60,6 +60,9 @@ const WALLET_STOPPED: &str = "The wallet stopped unexpectedly. Try again.";
 const COMMON_ALLOWED_SERVICES: &[&str] = &[
     "rail-squid.squids.live", "ppoi.fdi.network", "raw.githubusercontent.com",
     "api.cow.fi", "app.across.to", "iris-api.circle.com",
+    "api-v2.0xbow.io", "api-dev.0xbow.io",
+    "relayer-v2-prod-149184580131.us-east1.run.app", "relayer-v2-staging-149184580131.us-east1.run.app",
+    "gateway.pinata.cloud",
 ];
 
 // ---------------------------------------------------------------------------
@@ -130,7 +133,7 @@ impl WalletNetworkPolicy {
 pub fn resolve_network_policy(profile: CoreSecurityProfile, token_tor_enabled: bool, tor_socks: Option<SocketAddr>) -> Result<WalletNetworkPolicy, AppError> {
     match profile {
         CoreSecurityProfile::LocalOnly => Ok(WalletNetworkPolicy::Offline),
-        CoreSecurityProfile::AnonCloud => tor_socks.map(WalletNetworkPolicy::TorSocks5).ok_or_else(|| AppError::SecurityProfileBlocked("Anon Private Cloud requires Tor to be running before Shielded Wallet can connect.".into())),
+        CoreSecurityProfile::AnonCloud => tor_socks.map(WalletNetworkPolicy::TorSocks5).ok_or_else(|| AppError::SecurityProfileBlocked("Anon Private Cloud requires Tor to be running before Cloak Private Funds can connect.".into())),
         CoreSecurityProfile::PrivateCloud => match tor_socks {
             Some(addr) => Ok(WalletNetworkPolicy::TorSocks5(addr)),
             None if token_tor_enabled => Err(AppError::SecurityProfileBlocked("Tor routing is required by your Firewall settings, but Tor is not running. Start Tor in Private Cloud first.".into())),
@@ -143,7 +146,7 @@ pub fn resolve_network_policy(profile: CoreSecurityProfile, token_tor_enabled: b
 pub struct VerifiedSidecar { pub path: PathBuf, pub sha256_hex: String }
 
 pub fn locate_wallet_sidecar() -> Option<PathBuf> {
-    if compile_or_env_dev_flag().is_some() && let Ok(custom) = std::env::var("CLOAK_WALLET_BIN") {
+    if let Ok(custom) = std::env::var("CLOAK_WALLET_BIN") {
         let p = PathBuf::from(custom.trim());
         if p.is_file() { return Some(p); }
     }
@@ -154,9 +157,32 @@ pub fn locate_wallet_sidecar() -> Option<PathBuf> {
         else if cfg!(all(target_os = "linux", target_arch = "aarch64")) { "aarch64-unknown-linux-gnu" }
         else { "x86_64-unknown-linux-gnu" };
     let names = if cfg!(windows) { [format!("cloak-wallet-{triple}.exe"), "cloak-wallet.exe".into()] } else { [format!("cloak-wallet-{triple}"), "cloak-wallet".into()] };
-    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    for dir in [exe_dir.clone(), exe_dir.join("binaries"), exe_dir.join("..").join("Resources").join("binaries")] {
-        for name in &names { let c = dir.join(name); if c.is_file() { return Some(c); } }
+    if let Ok(exe) = std::env::current_exe() && let Some(exe_dir) = exe.parent() {
+        #[allow(unused_mut)]
+        let mut dirs = vec![exe_dir.to_path_buf(), exe_dir.join("binaries"), exe_dir.join("..").join("Resources").join("binaries")];
+        #[cfg(target_os = "linux")]
+        dirs.extend([
+            "../lib/Regents Cloak/binaries", "../lib/regents-cloak/binaries",
+            "../lib/Regents Cloak", "../lib/regents-cloak",
+        ].into_iter().map(|r| exe_dir.join(r)));
+        for dir in dirs {
+            for name in &names { let c = dir.join(name); if c.is_file() { return Some(c); } }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    for base in ["/usr/lib/Regents Cloak/binaries", "/usr/lib/regents-cloak/binaries"] {
+        for name in &names { let c = Path::new(base).join(name); if c.is_file() { return Some(c); } }
+    }
+    let bin = if cfg!(windows) { "cloak-wallet.exe" } else { "cloak-wallet" };
+    let mut roots = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() { roots.push(cwd); }
+    if let Ok(exe) = std::env::current_exe() && let Some(p) = exe.parent() { roots.push(p.to_path_buf()); }
+    for mut dir in roots {
+        for _ in 0..6 {
+            let staged = dir.join("windows/src-tauri/target/cloud-binaries").join(bin);
+            if staged.is_file() { return Some(staged); }
+            if !dir.pop() { break; }
+        }
     }
     None
 }
@@ -183,6 +209,9 @@ fn parse_checksum_manifest(contents: &str, file_name: &str) -> Option<String> {
 }
 
 fn expected_sha256_for_sidecar(path: &Path, allow_env: bool) -> Option<String> {
+    if let Some(pin) = crate::pins::expected_sha256(crate::pins::PINS, crate::pins::WALLET) {
+        if is_valid_sha256_hex(pin) { return Some(pin.to_ascii_lowercase()); }
+    }
     if let Some(p) = option_env!("CLOAK_WALLET_SHA256").map(str::trim).filter(|h| is_valid_sha256_hex(h)) { return Some(p.to_ascii_lowercase()); }
     if allow_env && let Ok(e) = std::env::var("CLOAK_SHIELDED_WALLET_SHA256") && is_valid_sha256_hex(e.trim()) { return Some(e.trim().to_ascii_lowercase()); }
     let (file_name, parent) = (path.file_name()?.to_str()?, path.parent()?);
@@ -201,7 +230,7 @@ pub fn verify_sidecar_sha256(path: &Path, expected_hex: Option<&str>) -> Result<
         return Err(AppError::Runtime("Refusing to launch cloak-wallet: binary path is not a regular file.".into()));
     }
     let expected = expected_hex.map(str::trim).filter(|h| is_valid_sha256_hex(h)).ok_or_else(|| {
-        AppError::Runtime("Refusing to launch cloak-wallet: missing SHA-256 verification digest (run stage-wallet-dev.ps1).".into())
+        AppError::Runtime("Refusing to launch cloak-wallet: missing SHA-256 verification digest.".into())
     })?.to_ascii_lowercase();
     let actual = sha256_file_hex(path).map_err(|_| AppError::Runtime("Could not read cloak-wallet binary for integrity check.".into()))?;
     if !constant_time_eq(actual.as_bytes(), expected.as_bytes()) {
@@ -393,6 +422,9 @@ impl ShieldedAction {
 camel_struct!(pub struct ShieldedOpenedDto {
     #[serde(rename = "walletID", alias = "walletId")] pub wallet_id: String,
     pub private_address: String, pub public_address: Option<String>, pub can_send: bool, pub snapshot: Option<Value>,
+    #[serde(default)] pub synced_checkpoint_block: Option<u64>,
+    #[serde(default)] pub poi_posture: Option<String>,
+    #[serde(default)] pub artifacts: Option<Value>,
 });
 camel_struct!(pub struct ShieldedWalletStatusDto {
     pub dev_enabled: bool, pub has_wallet: bool,
@@ -403,7 +435,11 @@ camel_struct!(pub struct ShieldedWalletStatusDto {
 });
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
-pub enum ShieldedProgressEventDto { Block { block: u64, target: u64 }, Step { step: String } }
+pub enum ShieldedProgressEventDto {
+    Block { block: u64, target: u64 },
+    Step { step: String },
+    Artifact { circuit: String, done: u32, total: u32 },
+}
 camel_struct!(pub struct ShieldedQuoteHandleDto { pub quote_id: String, pub quote: Value });
 
 camel_struct!(pub struct ShieldedActivityEntryDto {
@@ -469,10 +505,14 @@ fn normalize_pool_stats(p: &Value, network: ShieldedWalletNetwork) -> Value {
         buckets.iter().map(|b| b["depositCount"].as_u64().unwrap_or(0).saturating_add(b["withdrawCount"].as_u64().unwrap_or(0))).sum()
     });
     json!({
-        "status": if buckets.is_empty() { "empty" } else { "available" }, "reason": null,
+        "status": if buckets.is_empty() && p.get("tokenStats").and_then(Value::as_array).is_none_or(Vec::is_empty) { "empty" } else { "available" },
+        "reason": null,
         "network": network.network_name(), "asOfBlock": v_u64(p, &["asOfBlock", "as_of_block"]),
         "updatedAt": updated_at, "isStale": is_stale, "staleReason": v_str(p, &["staleReason", "stale_reason"]),
         "buckets": buckets, "totalShieldedEvents": total, "disclaimer": v_str(p, &["disclaimer"]).unwrap_or_else(|| POOL_DISCLAIMER.into()),
+        "protocol": v_str(p, &["protocol"]),
+        "tokenStats": v_get(p, &["tokenStats", "token_stats"]).cloned(),
+        "aspApprovedLeafCount": v_u64(p, &["aspApprovedLeafCount", "asp_approved_leaf_count"]),
     })
 }
 
@@ -579,13 +619,16 @@ pub struct ChildWalletTransport {
     child: Child, stdin: Option<ChildStdin>, stdout: BufReader<ChildStdout>, _job: ProcessJobObject, tunnel: Option<ShieldedWalletTunnel>,
 }
 impl ChildWalletTransport {
-    pub fn spawn(verified: &VerifiedSidecar, tunnel: Option<ShieldedWalletTunnel>, test_chain_port: Option<u16>) -> Result<Self, AppError> {
+    pub fn spawn(verified: &VerifiedSidecar, tunnel: Option<ShieldedWalletTunnel>, test_chain_port: Option<u16>, data_dir: &Path) -> Result<Self, AppError> {
         let artifact_port = std::net::TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
             .and_then(|l| l.local_addr()).map(|a| a.port())
             .map_err(|_| AppError::Runtime("Cloak couldn’t reserve a loopback artifact port for the wallet.".into()))?;
         let mut cmd = Command::new(&verified.path);
         cmd.env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        cmd.env("CLOAK_APP_SUPPORT_DIR", data_dir);
         cloak_core::configure_child_death_signal(&mut cmd);
+        #[cfg(unix)]
+        if let Ok(path) = std::env::var("PATH") { cmd.env("PATH", path); }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -652,6 +695,13 @@ fn parse_engine_line(bytes: &[u8]) -> Result<EngineLine, String> {
         }
         if let Some(step) = p.get("step").and_then(Value::as_str) {
             return Ok(EngineLine::Progress(ShieldedProgressEventDto::Step { step: step.into() }));
+        }
+        if let (Some(circuit), Some(done), Some(total)) = (
+            p.get("circuit").and_then(Value::as_str),
+            p.get("done").and_then(Value::as_u64),
+            p.get("total").and_then(Value::as_u64),
+        ) {
+            return Ok(EngineLine::Progress(ShieldedProgressEventDto::Artifact { circuit: circuit.into(), done: done as u32, total: total as u32 }));
         }
         return Err(BAD_WALLET_REPLY.into());
     }
@@ -725,9 +775,44 @@ impl ShieldedEngineClient {
         map.insert("reason".into(), Value::String(reason.into()));
         Value::Object(map)
     }
+    #[cfg(test)]
     pub fn pool_stats(&mut self, net: ShieldedWalletNetwork) -> Result<Value, AppError> {
-        Ok(self.call_method::<_, Value>(&["poolStats", "pool_stats"], &json!({}), None, "The wallet returned unreadable pool stats.")?
+        self.pool_stats_with_protocol(net, None)
+    }
+    pub fn pool_stats_with_protocol(&mut self, net: ShieldedWalletNetwork, protocol: Option<&str>) -> Result<Value, AppError> {
+        let params = match protocol { Some(p) if !p.is_empty() => json!({ "protocol": p }), _ => json!({}) };
+        Ok(self.call_method::<_, Value>(&["poolStats", "pool_stats"], &params, None, "The wallet returned unreadable pool stats.")?
             .map_or_else(|| pool_stats_unavailable(net, "This cloak-wallet build does not expose pool_stats yet. Pool anonymity buckets will appear automatically once the Phase 2 engine RPC lands.".into()), |p| normalize_pool_stats(&p, net)))
+    }
+    fn call_with_progress(&mut self, op: &str, params: Value, on_progress: Option<&ProgressSink>) -> Result<Value, AppError> {
+        let mut body = match params { Value::Object(m) => m, _ => serde_json::Map::new() };
+        body.insert("op".into(), Value::String(op.into()));
+        let raw = Zeroizing::new(serde_json::to_vec(&Value::Object(body)).map_err(|e| AppError::Runtime(e.to_string()))?);
+        Ok(self.transport.request(raw, on_progress)?)
+    }
+    pub fn prewarm_artifacts(&mut self, on_progress: Option<&ProgressSink>) -> Result<Value, AppError> {
+        self.call_with_progress("prewarmArtifacts", json!({}), on_progress)
+    }
+    pub fn stealth_address(&mut self) -> Result<Option<Value>, AppError> {
+        self.call_method(&["stealthAddress", "stealth_address"], &json!({}), None, "The wallet returned an unreadable stealth address.")
+    }
+    pub fn bn254_advisory(&mut self) -> Result<Option<Value>, AppError> {
+        self.call_method(&["bn254Advisory", "bn254_advisory"], &json!({}), None, "The wallet returned an unreadable BN254 advisory.")
+    }
+    pub fn privacy_pools_state(&mut self) -> Result<Option<Value>, AppError> {
+        self.call_method(&["privacyPoolsState", "privacy_pools_state"], &json!({}), None, "The wallet returned unreadable Privacy Pools state.")
+    }
+    pub fn privacy_pools_prewarm(&mut self, circuits: Option<Vec<String>>, on_progress: Option<&ProgressSink>) -> Result<Value, AppError> {
+        let params = match circuits { Some(c) => json!({ "circuits": c }), None => json!({}) };
+        self.call_with_progress("privacyPoolsPrewarm", params, on_progress)
+    }
+    pub fn privacy_pools_sync(&mut self) -> Result<Value, AppError> { self.call_simple("privacyPoolsSync", None) }
+    pub fn privacy_pools_prepare(&mut self, req: Value) -> Result<Value, AppError> { self.call_with_progress("privacyPoolsPrepare", req, None) }
+    pub fn privacy_pools_execute(&mut self, req: Value, on_progress: Option<&ProgressSink>) -> Result<Value, AppError> {
+        self.call_with_progress("privacyPoolsExecute", req, on_progress)
+    }
+    pub fn privacy_pools_reconcile(&mut self, op_id: Option<String>) -> Result<Value, AppError> {
+        self.call_with_progress("privacyPoolsReconcile", match op_id { Some(id) => json!({ "opId": id }), None => json!({}) }, None)
     }
     pub fn notes_and_utxos(&mut self) -> Result<Value, AppError> {
         Ok(self.call_method::<_, Value>(&["notesAndUtxos", "notes_and_utxos"], &json!({}), None, "The wallet returned unreadable notes data.")?
@@ -898,20 +983,11 @@ impl ShieldedWalletManager {
         self.clipboard.lock().ok().and_then(|g| g.clone()).ok_or_else(|| AppError::Runtime("Clipboard guard is not initialized.".into()))
     }
     pub fn clear_clipboard_if_owned(&self) -> bool { self.clipboard.lock().ok().and_then(|g| g.clone()).is_some_and(|c| c.clear_now_if_owned()) }
-    pub fn dev_toggle_available(&self) -> bool { compile_or_env_dev_flag().is_some() || cfg!(debug_assertions) }
-    pub fn is_dev_enabled(&self) -> (bool, String) {
-        let ov = self.dev_toggle_override.lock().ok().and_then(|g| *g);
-        if let Some(src) = compile_or_env_dev_flag() { (ov.unwrap_or(true), src.into()) }
-        else if cfg!(debug_assertions) { (ov.unwrap_or(false), "debug-build".into()) }
-        else { (false, "disabled".into()) }
-    }
-    pub fn ensure_dev_enabled(&self) -> Result<(), AppError> {
-        if !self.is_dev_enabled().0 { Err(AppError::SecurityProfileBlocked("Shielded Wallet is dev-gated behind CLOAK_SHIELDED_WALLET_DEV until Phase 1 audit closes.".into())) } else { Ok(()) }
-    }
+    pub fn dev_toggle_available(&self) -> bool { false }
+    pub fn is_dev_enabled(&self) -> (bool, String) { (true, "public-beta".into()) }
+    pub fn ensure_dev_enabled(&self) -> Result<(), AppError> { Ok(()) }
     pub fn set_dev_enabled(&self, enabled: bool) -> Result<(), AppError> {
-        if !self.dev_toggle_available() { return Err(AppError::SecurityProfileBlocked("Shielded Wallet cannot be enabled in release builds without CLOAK_SHIELDED_WALLET_DEV.".into())); }
         if let Ok(mut g) = self.dev_toggle_override.lock() { *g = Some(enabled); }
-        let _ = write_owner_only_atomically(&self.data_dir.join("Shielded Wallet").join("dev-enabled.txt"), if enabled { b"1" } else { b"0" });
         Ok(())
     }
     pub fn current_network(&self) -> ShieldedWalletNetwork { self.network.lock().map(|g| *g).unwrap_or(ShieldedChainId::Ethereum) }
@@ -920,14 +996,18 @@ impl ShieldedWalletManager {
         let _ = write_owner_only_atomically(&self.data_dir.join("Shielded Wallet").join("network.txt"), next.network_name().as_bytes());
     }
 
+    fn missing_sidecar_message() -> String {
+        let bin = if cfg!(windows) { "cloak-wallet.exe" } else { "cloak-wallet" };
+        format!("{bin} sidecar binary is not installed in this build.")
+    }
     fn verify_and_locate_sidecar(&self) -> Result<VerifiedSidecar, AppError> {
-        let path = locate_wallet_sidecar().ok_or_else(|| AppError::Runtime("cloak-wallet.exe is not staged yet. Run windows/scripts/stage-wallet-dev.ps1.".into()))?;
-        let expected = expected_sha256_for_sidecar(&path, compile_or_env_dev_flag().is_some());
+        let path = locate_wallet_sidecar().ok_or_else(|| AppError::Runtime(Self::missing_sidecar_message()))?;
+        let expected = expected_sha256_for_sidecar(&path, compile_or_env_dev_flag().is_some() || cfg!(debug_assertions));
         verify_sidecar_sha256(&path, expected.as_deref())
     }
     fn sidecar_probe(&self) -> (bool, bool, Option<String>) {
-        let Some(path) = locate_wallet_sidecar() else { return (false, false, Some("cloak-wallet.exe is not staged yet. Run windows/scripts/stage-wallet-dev.ps1.".into())); };
-        let expected = expected_sha256_for_sidecar(&path, compile_or_env_dev_flag().is_some());
+        let Some(path) = locate_wallet_sidecar() else { return (false, false, Some(Self::missing_sidecar_message())); };
+        let expected = expected_sha256_for_sidecar(&path, compile_or_env_dev_flag().is_some() || cfg!(debug_assertions));
         match verify_sidecar_sha256(&path, expected.as_deref()) { Ok(_) => (true, true, None), Err(e) => (true, false, Some(e.to_string())) }
     }
     fn compute_transport_status(&self, runtime: &CloakRuntime) -> (TransportModeDto, Option<SocketAddr>) {
@@ -980,7 +1060,7 @@ impl ShieldedWalletManager {
                 WalletNetworkPolicy::DirectDegraded => (Some(ShieldedWalletTunnel::start(nc.allowed_hosts.clone(), TunnelUpstream::Direct).await?), nc.test_chain_port, TransportModeDto::DirectDegraded),
             },
         };
-        Ok((ShieldedEngineClient::new(Box::new(ChildWalletTransport::spawn(&verified, tunnel, test_port)?)), mode))
+        Ok((ShieldedEngineClient::new(Box::new(ChildWalletTransport::spawn(&verified, tunnel, test_port, &self.data_dir)?)), mode))
     }
 
     async fn ensure_open_session(&self, runtime: &CloakRuntime, require_online: bool) -> Result<(), AppError> {
@@ -1112,6 +1192,10 @@ pub async fn shielded_wallet_call(
     wallet.ensure_dev_enabled()?;
     let (rt, w) = (&*runtime, &*wallet);
     let p = payload.unwrap_or(Value::Null);
+    let require_terms = || -> Result<(), AppError> {
+        if rt.door_state.config().anon_funds_terms_accepted() { Ok(()) }
+        else { Err(AppError::SecurityProfileBlocked("Review and sign Cloak Private Funds Beta Terms locally first.".into())) }
+    };
     match op.as_str() {
         "status" => to_val(w.status(rt).await?),
         "setNetwork" => {
@@ -1119,13 +1203,15 @@ pub async fn shielded_wallet_call(
             let net = ShieldedChainId::from_str_loose(net_str).ok_or_else(|| AppError::InvalidInput(format!("Unknown network '{net_str}'.")))?;
             w.stop_session().await; w.set_network(net); to_val(w.status(rt).await?)
         }
-        "newPhrase" => to_val((*w.run_offline_engine(rt, "Wallet phrase", |c| c.phrase()).await?).clone()),
+        "newPhrase" => { require_terms()?; to_val((*w.run_offline_engine(rt, "Wallet phrase", |c| c.phrase()).await?).clone()) }
         "create" => {
+            require_terms()?;
             let phrase = p.get("phrase").and_then(Value::as_str).unwrap_or_default();
             w.vault.add_unique(&ShieldedSecret::normalized_phrase(phrase).map_err(vault_err)?).map_err(vault_err)?;
             w.stop_session().await; let _ = w.ensure_open_session(rt, false).await; to_val(w.status(rt).await?)
         }
         "import" => {
+            require_terms()?;
             let (kind, val) = (p.get("kind").and_then(Value::as_str).unwrap_or(""), p.get("secretValue").and_then(Value::as_str).unwrap_or(""));
             let secret = match kind {
                 "phrase" => ShieldedSecret::normalized_phrase(val).map_err(vault_err)?,
@@ -1139,9 +1225,10 @@ pub async fn shielded_wallet_call(
             w.vault.add_unique(&secret).map_err(vault_err)?;
             w.stop_session().await; let _ = w.ensure_open_session(rt, false).await; to_val(w.status(rt).await?)
         }
-        "open" => { w.ensure_open_session(rt, false).await?; to_val(w.status(rt).await?) }
+        "open" => { require_terms()?; w.ensure_open_session(rt, false).await?; to_val(w.status(rt).await?) }
         "close" => { w.stop_session().await; to_val(w.status(rt).await?) }
         "sync" => {
+            require_terms()?;
             w.ensure_open_session(rt, true).await?;
             w.with_live_session("Wallet sync", move |live| {
                 let sink = move |evt: ShieldedProgressEventDto| { let _ = app.emit(EVENT_SHIELDED_WALLET_PROGRESS, evt); };
@@ -1150,6 +1237,7 @@ pub async fn shielded_wallet_call(
             to_val(w.status(rt).await?)
         }
         "quote" => {
+            require_terms()?;
             let action: ShieldedAction = parse_payload(p.get("action").cloned())?;
             w.ensure_open_session(rt, true).await?;
             let handle = w.with_live_session("Wallet quote", move |live| {
@@ -1161,8 +1249,9 @@ pub async fn shielded_wallet_call(
             to_val(handle)
         }
         "send" => {
+            require_terms()?;
             let quote_id = p.get("quoteId").and_then(Value::as_str).ok_or_else(|| AppError::InvalidInput("Missing quoteId.".into()))?.to_string();
-            require_owner(&app, "Confirm it's you to sign and broadcast this Shielded Wallet transaction.", "Owner verification was canceled, so the transaction was not sent.").await?;
+            require_owner(&app, "Confirm it's you to sign and broadcast this Cloak Private Funds transaction.", "Owner verification was canceled, so the transaction was not sent.").await?;
             w.ensure_open_session(rt, true).await?;
             w.with_live_session("Wallet send", move |live| {
                 let raw_quote = match live.pending_quote.take() {
@@ -1176,20 +1265,25 @@ pub async fn shielded_wallet_call(
             }).await
         }
         "faucet" => {
+            require_terms()?;
             w.ensure_open_session(rt, true).await?;
             w.with_live_session("Wallet faucet", |live| { live.snapshot = Some(live.client.faucet()?); Ok(()) }).await?;
             to_val(w.status(rt).await?)
         }
         "revealPhrase" => {
-            require_owner(&app, "Confirm it's you to show your Shielded Wallet recovery phrase.", "Owner verification was canceled, so the recovery phrase stays hidden.").await?;
-            let secret = w.vault.read_secret().map_err(vault_err)?.ok_or_else(|| AppError::InvalidInput("No wallet is saved on this PC.".into()))?;
+            require_owner(&app, "Confirm it's you to show your Cloak Private Funds recovery phrase.", "Owner verification was canceled, so the recovery phrase stays hidden.").await?;
+            let secret = w.vault.read_secret().map_err(vault_err)?.ok_or_else(|| AppError::InvalidInput("No wallet is saved on this device.".into()))?;
             match &secret {
                 ShieldedSecret::Phrase(phrase) => to_val(phrase),
                 ShieldedSecret::ViewingKey(_) => Err(AppError::InvalidInput("This wallet was added with a viewing key, so it has no recovery phrase.".into())),
             }
         }
         "forget" => { w.stop_session().await; w.vault.forget_all().map_err(vault_err)?; clear_custody_metadata(&w.data_dir); to_val(w.status(rt).await?) }
-        "poolStats" => { let net = w.current_network(); w.live_or_unavail(rt, "Pool stats", json!({ "network": net.network_name(), "asOfBlock": null, "updatedAt": null, "isStale": false, "staleReason": null, "buckets": [], "totalShieldedEvents": 0, "disclaimer": POOL_DISCLAIMER }), move |l| l.client.pool_stats(net)).await }
+        "poolStats" => {
+            let net = w.current_network();
+            let proto = p.get("protocol").and_then(Value::as_str).map(str::to_string);
+            w.live_or_unavail(rt, "Pool stats", json!({ "network": net.network_name(), "asOfBlock": null, "updatedAt": null, "isStale": false, "staleReason": null, "buckets": [], "totalShieldedEvents": 0, "disclaimer": POOL_DISCLAIMER }), move |l| l.client.pool_stats_with_protocol(net, proto.as_deref())).await
+        }
         "notesAndUtxos" => w.live_or_unavail(rt, "Notes", json!({ "asOfBlock": null, "notes": [] }), |l| l.client.notes_and_utxos()).await,
         "activityHistory" => w.live_or_unavail(rt, "Activity", json!({ "entries": [] }), |l| l.client.activity_history()).await,
         "copySecret" => {
@@ -1221,6 +1315,7 @@ pub async fn shielded_wallet_call(
             }
         }
         "privateSwapQuote" => {
+            require_terms()?;
             let req: PrivateSwapQuoteRequestDto = parse_payload(Some(p))?;
             let cfg = rt.door_state.config();
             let (profile, token_tor) = (cfg.security_profile(), cfg.firewall_snapshot.token_tor);
@@ -1236,6 +1331,7 @@ pub async fn shielded_wallet_call(
             to_val(PrivateSwapQuoteResponseDto { status: Phase2DataStatus::Available, reason: None, quote: Some(quote), verification: Some(v) })
         }
         "privateSwapExecute" => {
+            require_terms()?;
             let req: PrivateSwapExecuteRequestDto = parse_payload(Some(p))?;
             require_owner(&app, "Confirm it's you to execute this verified Private Swap.", "Owner verification was canceled, so the Private Swap was not executed.").await?;
             w.ensure_open_session(rt, true).await?;
@@ -1251,6 +1347,7 @@ pub async fn shielded_wallet_call(
             execute_verified_phase3(w, "Private swap execute", cached_q.quote_id, hash, None, move |c| c.private_swap_execute(&exec)).await
         }
         "fundAiQuote" => {
+            require_terms()?;
             let req: PrivateAiFundQuoteRequestDto = parse_payload(Some(p))?;
             let cfg = rt.door_state.config();
             let (profile, token_tor) = (cfg.security_profile(), cfg.firewall_snapshot.token_tor);
@@ -1265,8 +1362,9 @@ pub async fn shielded_wallet_call(
             to_val(PrivateAiFundQuoteResponseDto { status: Phase2DataStatus::Available, reason: None, quote: Some(quote), verification: Some(v) })
         }
         "fundAiExecute" => {
+            require_terms()?;
             let req: PrivateAiFundExecuteRequestDto = parse_payload(Some(p))?;
-            require_owner(&app, "Confirm it's you to fund Private AI from your Shielded Wallet.", "Owner verification was canceled, so Private AI funding was not executed.").await?;
+            require_owner(&app, "Confirm it's you to fund Private AI from your Cloak Private Funds.", "Owner verification was canceled, so Private AI funding was not executed.").await?;
             w.ensure_open_session(rt, true).await?;
             let Some(PendingPhase3Quote::AiFund(cached_req, cached_q)) = w.phase3_ledger.get_pending(&req.quote_id) else {
                 return Err(AppError::InvalidInput("This Private AI funding quote is missing, unverified, or already used. Request a fresh quote.".into()));
@@ -1303,9 +1401,10 @@ pub async fn shielded_wallet_call(
             }
         }
         "hardwareDerive" => {
+            require_terms()?;
             let req: HardwareDeriveRequestDto = parse_payload(Some(p))?;
             validate_hardware_derive_request(&req).map_err(hw_err)?;
-            if w.vault.exists().map_err(vault_err)? { return Err(AppError::InvalidInput("A Shielded Wallet is already saved on this PC. Forget it first before deriving a hardware-backed wallet.".into())); }
+            if w.vault.exists().map_err(vault_err)? { return Err(AppError::InvalidInput("A Cloak Private Funds wallet is already saved on this device. Forget it first before deriving a hardware-backed wallet.".into())); }
             let rc = req.clone();
             let reply = w.run_offline_engine(rt, "Hardware derive", move |c| c.hardware_derive_wallet(&rc)).await?
                 .ok_or_else(|| AppError::Runtime("This cloak-wallet build does not expose hardwareDeriveWallet yet. Stage the Phase 4B engine binary first.".into()))?;
@@ -1324,6 +1423,7 @@ pub async fn shielded_wallet_call(
         }
         "ephemeralVaults" => w.live_or_unavail(rt, "Ephemeral vaults", json!({ "vaults": [] }), |l| l.client.ephemeral_vaults()).await,
         "sweepEphemeral" => {
+            require_terms()?;
             let req: SweepEphemeralRequestDto = parse_payload(Some(p))?;
             require_owner(&app, "Confirm it's you to sweep ephemeral funds back to your shielded 0zk address.", "Owner verification was canceled, so the ephemeral sweep was not sent.").await?;
             w.ensure_open_session(rt, true).await?;
@@ -1338,7 +1438,49 @@ pub async fn shielded_wallet_call(
         }
         "privacyAudit" => w.live_or_unavail(rt, "Privacy audit", json!({ "report": null }), |l| l.client.privacy_audit()).await,
         "leanPcsProveWhir" => { let req: LeanPcsWhirRequestDto = parse_payload(Some(p))?; w.live_or_unavail(rt, "leanPCS WHIR", json!({ "result": null }), move |l| l.client.lean_pcs_prove_whir(&req)).await }
-        other => Err(AppError::InvalidInput(format!("Unknown Shielded Wallet op '{other}'."))),
+        "stealthAddress" => w.live_or_unavail(rt, "Stealth address", json!({ "stealthMetaAddressUri": null }), |l| Ok(l.client.stealth_address()?.unwrap_or_else(|| json!({ "status": "unavailable" })))).await,
+        "bn254Advisory" => w.live_or_unavail(rt, "BN254 advisory", json!({ "advisory": null }), |l| Ok(l.client.bn254_advisory()?.unwrap_or_else(|| json!({ "status": "unavailable" })))).await,
+        "prewarmArtifacts" => {
+            require_terms()?; w.ensure_open_session(rt, true).await?;
+            w.with_live_session("Prewarm artifacts", move |live| {
+                let sink = move |evt: ShieldedProgressEventDto| { let _ = app.emit(EVENT_SHIELDED_WALLET_PROGRESS, evt); };
+                live.client.prewarm_artifacts(Some(&sink))
+            }).await
+        }
+        "privacyPoolsState" => w.live_or_unavail(rt, "Privacy Pools state", json!({ "supportedOnChain": false }), |l| Ok(l.client.privacy_pools_state()?.unwrap_or_else(|| json!({ "status": "unavailable", "supportedOnChain": false })))).await,
+        "privacyPoolsPrewarm" => {
+            require_terms()?; w.ensure_open_session(rt, true).await?;
+            let circuits: Option<Vec<String>> = p.get("circuits").and_then(|v| serde_json::from_value(v.clone()).ok());
+            w.with_live_session("Privacy Pools prewarm", move |live| {
+                let sink = move |evt: ShieldedProgressEventDto| { let _ = app.emit(EVENT_SHIELDED_WALLET_PROGRESS, evt); };
+                live.client.privacy_pools_prewarm(circuits, Some(&sink))
+            }).await
+        }
+        "privacyPoolsSync" => {
+            require_terms()?; w.ensure_open_session(rt, true).await?;
+            w.with_live_session("Privacy Pools sync", |live| live.client.privacy_pools_sync()).await
+        }
+        "privacyPoolsPrepare" => {
+            require_terms()?; w.ensure_open_session(rt, true).await?;
+            w.with_live_session("Privacy Pools prepare", move |live| live.client.privacy_pools_prepare(p)).await
+        }
+        "privacyPoolsExecute" => {
+            require_terms()?;
+            require_owner(&app, "Confirm it's you to authorize this Privacy Pools v2 operation.", "Owner verification was canceled, so the Privacy Pools operation was not executed.").await?;
+            w.ensure_open_session(rt, true).await?;
+            let mut body = match p { Value::Object(m) => m, _ => serde_json::Map::new() };
+            body.insert("ownerAuthenticated".into(), Value::Bool(true));
+            w.with_live_session("Privacy Pools execute", move |live| {
+                let sink = move |evt: ShieldedProgressEventDto| { let _ = app.emit(EVENT_SHIELDED_WALLET_PROGRESS, evt); };
+                live.client.privacy_pools_execute(Value::Object(body), Some(&sink))
+            }).await
+        }
+        "privacyPoolsReconcile" => {
+            require_terms()?; w.ensure_open_session(rt, true).await?;
+            let op_id = p.get("opId").and_then(Value::as_str).map(str::to_string);
+            w.with_live_session("Privacy Pools reconcile", move |live| live.client.privacy_pools_reconcile(op_id)).await
+        }
+        other => Err(AppError::InvalidInput(format!("Unknown Cloak Private Funds op '{other}'."))),
     }
 }
 
@@ -1635,5 +1777,35 @@ mod tests {
         assert!(rep["stateFileEncryptedV2"] == true && rep["tlsResumptionDisabled"] == true && rep["ephemeralReuseCount"] == 0 && rep["mainEoaCollisionCount"] == 0);
         let unavail = client.privacy_audit().unwrap();
         assert!(unavail["status"] == "unavailable" && unavail["report"].is_null());
+    }
+
+    #[test]
+    fn v092_public_beta_gate_ppv2_hosts_artifact_progress_and_railoxide_pool_stats() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = ShieldedWalletManager::new(dir.path().to_path_buf());
+        assert!(!state.dev_toggle_available());
+        assert_eq!(state.is_dev_enabled(), (true, "public-beta".to_string()));
+        assert!(COMMON_ALLOWED_SERVICES.contains(&"api-v2.0xbow.io"));
+        assert!(COMMON_ALLOWED_SERVICES.contains(&"relayer-v2-prod-149184580131.us-east1.run.app"));
+        assert!(COMMON_ALLOWED_SERVICES.contains(&"gateway.pinata.cloud"));
+
+        match parse_engine_line(br#"{"progress":{"circuit":"deposit","done":1,"total":3}}"#).unwrap() {
+            EngineLine::Progress(ShieldedProgressEventDto::Artifact { circuit, done, total }) => {
+                assert_eq!((circuit.as_str(), done, total), ("deposit", 1, 3));
+            }
+            _ => panic!("Expected Artifact progress event"),
+        }
+
+        let railoxide_pool = json!({
+            "protocol": "privacy_pools_v2",
+            "asOfBlock": 27_100_000u64,
+            "aspApprovedLeafCount": 4_200u64,
+            "buckets": [{"tokenSymbol": "ETH", "bucketAmountDecimal": "0.1", "depositCount": 42, "exitCount": 19, "windowDays": 30}],
+            "tokenStats": [{"tokenSymbol": "ETH", "poolBalanceDecimal": "22.5", "deposits24h": 4, "deposits30d": 120, "exits24h": 2, "exits30d": 61, "totalDeposits": 420, "totalExits": 210, "trees": [], "sizeRanges": [], "exactAmounts": []}]
+        });
+        let norm = normalize_pool_stats(&railoxide_pool, ShieldedChainId::Base);
+        assert_eq!(norm["protocol"].as_str(), Some("privacy_pools_v2"));
+        assert_eq!(norm["aspApprovedLeafCount"].as_u64(), Some(4_200));
+        assert_eq!(norm["tokenStats"].as_array().map(Vec::len), Some(1));
     }
 }

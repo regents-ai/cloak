@@ -8,7 +8,7 @@ import { isTauriRuntime, onEvent, onSignal, rpc } from "./rpc";
 
 export { isTauriRuntime };
 export const SURPLUS_DEFAULT_MODEL = "openai/gpt-4o-mini";
-export type TrayScreen = "chat" | "apps" | "activity" | "library" | "voice" | "cloud" | "general" | "trust-proofs" | "tour" | "updates";
+export type TrayScreen = "chat" | "apps" | "activity" | "library" | "voice" | "cloud" | "privateFunds" | "general" | "trust-proofs" | "tour" | "updates";
 export const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 const firstPicked = (v: string | string[] | null) => (typeof v === "string" ? v : Array.isArray(v) ? (v[0] ?? null) : null);
 const RECORDING_EXTENSIONS = ["m4a", "mp3", "wav", "flac", "aac", "ogg", "opus", "mp4", "mov", "m4v"];

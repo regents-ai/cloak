@@ -63,7 +63,9 @@ export function parseShieldedAmount(text: string, decimals: number): ParsedAmoun
 }
 
 export function shortShieldedAddress(value: string): string {
-  const prefix = value.startsWith("0zk") ? "0zk" : value.startsWith("0x") ? "0x" : "", rest = value.slice(prefix.length);
+  const stealthMatch = value.match(/^(st:[a-z0-9-]+:0x)/i);
+  const prefix = stealthMatch ? stealthMatch[1] : value.startsWith("0zk") ? "0zk" : value.startsWith("0x") ? "0x" : "";
+  const rest = value.slice(prefix.length);
   return rest.length <= 8 ? value : `${prefix}${rest.slice(0, 4)}..${rest.slice(-4)}`;
 }
 
@@ -184,12 +186,21 @@ export function isSweepDestinationAllowed0zk(destination: string, ownPrivateAddr
   return { allowed: true, reason: null };
 }
 
-export interface PrivacyAuditCheckItem { id: string; label: string; passed: boolean; detail: string; }
-export const evaluatePrivacyAuditChecks = (r: PrivacyAuditReportDto): PrivacyAuditCheckItem[] => [
-  { id: "state-encryption", label: "Encrypted local state & opaque filename", passed: r.stateFileEncryptedV2 && r.opaqueStateFilename && (r.statePermissionsOctal === "0600" || r.statePermissionsOctal === "0400"), detail: `v2 encryption: ${r.stateFileEncryptedV2 ? "yes" : "no"} · permissions: ${r.statePermissionsOctal} · opaque filename: ${r.opaqueStateFilename ? "yes" : "no"}` },
-  { id: "pinned-artifacts", label: "Pinned ZK prover artifacts", passed: r.artifactsTotalPinned > 0 && r.artifactsVerifiedCount === r.artifactsTotalPinned && r.tamperedArtifactPaths.length === 0, detail: `${r.artifactsVerifiedCount}/${r.artifactsTotalPinned} verified · ${r.tamperedArtifactPaths.length} tampered` },
-  { id: "rpc-quorum", label: "Multi-provider RPC quorum", passed: r.rpcQuorumAgreed && r.rpcQuorumCount > 0, detail: `${r.rpcQuorumCount} providers · ${r.rpcQuorumAgreed ? "consensus agreed" : "consensus mismatch"}` },
-  { id: "chainlink-oracle", label: "Chainlink reference oracle", passed: r.chainlinkLive, detail: r.chainlinkLive ? `Live${r.ethUsdPrice ? ` · ETH $${r.ethUsdPrice}` : ""}${r.usdcUsdPrice ? ` · USDC $${r.usdcUsdPrice}` : ""}${r.oracleAgeSeconds !== null ? ` · ${r.oracleAgeSeconds}s old` : ""}` : "Oracle unavailable or stale" },
-  { id: "poi-tls", label: "PoI posture & TLS session isolation", passed: r.tlsResumptionDisabled && r.poiPosture.trim().length > 0, detail: `PoI: ${r.poiPosture} · TLS resumption disabled: ${r.tlsResumptionDisabled ? "yes" : "no"}` },
-  { id: "ephemeral-isolation", label: "Ephemeral vault & main EOA separation", passed: r.ephemeralReuseCount === 0 && r.mainEoaCollisionCount === 0, detail: `${r.ephemeralVaultCount} vaults · ${r.ephemeralReuseCount} reused · ${r.mainEoaCollisionCount} EOA collisions · ${r.consumedQuoteCount} single-use quotes` },
-];
+export type PrivacyAuditCheckStatus = "passed" | "pending" | "attention";
+export interface PrivacyAuditCheckItem { id: string; label: string; passed: boolean; status: PrivacyAuditCheckStatus; detail: string; }
+export const evaluatePrivacyAuditChecks = (r: PrivacyAuditReportDto): PrivacyAuditCheckItem[] => {
+  const stateOk = r.stateFileEncryptedV2 && r.opaqueStateFilename && (r.statePermissionsOctal === "0600" || r.statePermissionsOctal === "0400");
+  const artifactsUncached = r.artifactsTotalPinned > 0 && r.artifactsVerifiedCount === 0 && r.tamperedArtifactPaths.length === 0;
+  const artifactsOk = r.artifactsTotalPinned > 0 && r.artifactsVerifiedCount === r.artifactsTotalPinned && r.tamperedArtifactPaths.length === 0;
+  const quorumOk = r.rpcQuorumAgreed && r.rpcQuorumCount > 0;
+  const poiOk = r.tlsResumptionDisabled && r.poiPosture.trim().length > 0;
+  const ephOk = r.ephemeralReuseCount === 0 && r.mainEoaCollisionCount === 0;
+  return [
+    { id: "state-encryption", label: "Encrypted local state & opaque filename", passed: stateOk, status: stateOk ? "passed" : "attention", detail: `v2 encryption: ${r.stateFileEncryptedV2 ? "yes" : "no"} · permissions: ${r.statePermissionsOctal} · opaque filename: ${r.opaqueStateFilename ? "yes" : "no"}` },
+    { id: "pinned-artifacts", label: "Pinned ZK prover artifacts", passed: artifactsOk, status: artifactsOk ? "passed" : artifactsUncached ? "pending" : "attention", detail: artifactsUncached ? `0/${r.artifactsTotalPinned} cached · pre-warm in Overview before proving` : `${r.artifactsVerifiedCount}/${r.artifactsTotalPinned} verified · ${r.tamperedArtifactPaths.length} tampered` },
+    { id: "rpc-quorum", label: "Multi-provider RPC quorum", passed: quorumOk, status: quorumOk ? "passed" : "attention", detail: `${r.rpcQuorumCount} providers · ${r.rpcQuorumAgreed ? "consensus agreed" : "consensus mismatch"}` },
+    { id: "chainlink-oracle", label: "Chainlink reference oracle", passed: r.chainlinkLive, status: r.chainlinkLive ? "passed" : "attention", detail: r.chainlinkLive ? `Live${r.ethUsdPrice ? ` · ETH $${r.ethUsdPrice}` : ""}${r.usdcUsdPrice ? ` · USDC $${r.usdcUsdPrice}` : ""}${r.oracleAgeSeconds !== null ? ` · ${r.oracleAgeSeconds}s old` : ""}` : "Oracle unavailable or stale" },
+    { id: "poi-tls", label: "PoI posture & TLS session isolation", passed: poiOk, status: poiOk ? "passed" : "attention", detail: `PoI: ${r.poiPosture} · TLS resumption disabled: ${r.tlsResumptionDisabled ? "yes" : "no"}` },
+    { id: "ephemeral-isolation", label: "Ephemeral vault & main EOA separation", passed: ephOk, status: ephOk ? "passed" : "attention", detail: `${r.ephemeralVaultCount} vaults · ${r.ephemeralReuseCount} reused · ${r.mainEoaCollisionCount} EOA collisions · ${r.consumedQuoteCount} single-use quotes` },
+  ];
+};

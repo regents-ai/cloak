@@ -155,13 +155,13 @@ if ($Mode -eq "live_micro") {
 
     Write-Host "[3/3] Guided live micro-spend verification (cap: `$$MaxMicroUsdPerRail / rail)" -ForegroundColor Magenta
     $rows = @(
-        @{ row = 77; rail = "Venice Base USDC Top-Up"; action = "In Cloak -> Cloud & Funds -> Venice, confirm Base USDC balance and run minimum top-up within cap." },
-        @{ row = 78; rail = "zkAPI Withdrawal"; action = "In Cloak -> Cloud & Funds -> zkAPI, quote & confirm withdrawal to the funding address." },
-        @{ row = 79; rail = "zkAPI Send ETH"; action = "In Cloak -> Cloud & Funds -> zkAPI, quote, review & confirm micro ETH send." },
-        @{ row = 80; rail = "Boundless Close & Withdraw"; action = "In Cloak -> Cloud & Funds -> Boundless, run Close Channel and Withdraw on saved tempo-deposit.json." },
-        @{ row = 81; rail = "Arc Gateway Deposit & Arc->Base Bridge"; action = "In Cloak -> Cloud & Funds -> Arc, deposit micro USDC to Gateway, estimate & transfer Arc -> Base, then Check Status." },
-        @{ row = 82; rail = "Send Arc USDC"; action = "In Cloak -> Cloud & Funds -> Arc, confirm address/amount checks and send micro Arc USDC." },
-        @{ row = 132; rail = "Arc CCTP V2 Burn, Restart, Check Status, Mint"; action = "In Cloak -> Cloud & Funds -> Arc -> CCTP V2, burn >`$0.10 USDC on Arc, restart Cloak, verify burn stays listed, run Check Status, then Mint on Base." }
+        @{ row = 77; rail = "Venice Base USDC Top-Up"; action = "In Cloak -> Cloud AI -> Venice, confirm Base USDC balance and run minimum top-up within cap." },
+        @{ row = 78; rail = "zkAPI Withdrawal"; action = "In Cloak -> Cloud AI -> zkAPI, quote & confirm withdrawal to the funding address." },
+        @{ row = 79; rail = "zkAPI Send ETH"; action = "In Cloak -> Cloud AI -> zkAPI, quote, review & confirm micro ETH send." },
+        @{ row = 80; rail = "Boundless Close & Withdraw"; action = "In Cloak -> Cloud AI -> Boundless, run Close Channel and Withdraw on saved tempo-deposit.json." },
+        @{ row = 81; rail = "Arc Gateway Deposit & Arc->Base Bridge"; action = "In Cloak -> Cloud AI -> Arc, deposit micro USDC to Gateway, estimate & transfer Arc -> Base, then Check Status." },
+        @{ row = 82; rail = "Send Arc USDC"; action = "In Cloak -> Cloud AI -> Arc, confirm address/amount checks and send micro Arc USDC." },
+        @{ row = 132; rail = "Arc CCTP V2 Burn, Restart, Check Status, Mint"; action = "In Cloak -> Cloud AI -> Arc -> CCTP V2, burn >`$0.10 USDC on Arc, restart Cloak, verify burn stays listed, run Check Status, then Mint on Base." }
     )
 
     foreach ($r in $rows) {

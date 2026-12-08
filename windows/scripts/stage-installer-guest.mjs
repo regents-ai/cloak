@@ -20,10 +20,11 @@ uv("../../web-tools/build.py", at("../src-tauri/target/web-tools"));
 uv("./stage-llama.py", at("../src-tauri/target/llama-runtime"));
 uv("../workspace-agent/build.py", at("../src-tauri/target/workspace-agent/"));
 
-// Cloud helpers (NEAR, Boundless/Venice sender, Tor, and iOS Companion handoff), pinned together.
+// Cloud & Private Funds helpers (NEAR, Boundless/Venice sender, Private Funds wallet, Tor, and iOS Companion handoff), pinned together.
 const binaries = at("../src-tauri/target/cloud-binaries/");
 await cargoBin("../../guest/near/", at("../src-tauri/target/near-build/"), "cloak-near.exe", binaries);
 await cargoBin("../../guest/sender/", at("../src-tauri/target/sender-build/"), "cloak-sender.exe", binaries);
+await cargoBin("../../wallet/", at("../src-tauri/target/wallet-build/"), "cloak-wallet.exe", binaries, ["-p", "cloak-wallet", "--bin", "cloak-wallet"]);
 uv("./stage-tor.py", binaries);
 
 const archKey = process.env.TAURI_ENV_ARCH || process.arch;

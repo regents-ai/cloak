@@ -40,7 +40,7 @@ for candidate in "/usr/lib/Regents Cloak" "/usr/lib/regents-cloak"; do
   if [[ -f "${candidate}/binaries/tor" && -f "${candidate}/llama-runtime/llama-server" ]]; then RESOURCE_ROOT="${candidate}"; break; fi
 done
 [[ -n "${RESOURCE_ROOT}" ]] || { dpkg -L regents-cloak >&2 || true; fail "Could not locate installed sidecars"; }
-for rel in binaries/tor binaries/cloak-near binaries/cloak-sender llama-runtime/llama-server; do
+for rel in binaries/tor binaries/cloak-near binaries/cloak-sender binaries/cloak-wallet llama-runtime/llama-server; do
   [[ -f "${RESOURCE_ROOT}/${rel}" ]] || fail "Missing resource: ${RESOURCE_ROOT}/${rel}"
 done
 TOR_VER="$(LD_LIBRARY_PATH="${RESOURCE_ROOT}/binaries${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" "${RESOURCE_ROOT}/binaries/tor" --version | head -n 1)"
@@ -141,7 +141,7 @@ kill -0 "${APP_PID}" 2>/dev/null || fail "regents-cloak died after serving statu
 
 # Hard kill (-9) + orphan check + stale-socket recovery
 kill -9 "${APP_PID}" 2>/dev/null || true; wait "${APP_PID}" 2>/dev/null || true; sleep 1
-LEFTOVER="$(pgrep -u "$(id -u)" -x 'regents-cloak|tor|cloak-near|cloak-sender|llama-server' || true)"
+LEFTOVER="$(pgrep -u "$(id -u)" -x 'regents-cloak|tor|cloak-near|cloak-sender|cloak-wallet|llama-server' || true)"
 [[ -z "${LEFTOVER}" ]] || fail "Orphaned processes after kill -9: ${LEFTOVER}"
 
 /usr/bin/regents-cloak --background >"${TEST_LOG_DIR}/deb-app-relaunch.log" 2>&1 &

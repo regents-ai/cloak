@@ -107,7 +107,9 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: windows/src-tauri -> target
+          workspaces: |
+            windows/src-tauri -> target
+            wallet -> windows/src-tauri/target/wallet-build
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.9.7

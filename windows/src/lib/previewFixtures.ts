@@ -14,6 +14,7 @@ const BASE_STATE: T.AppStateSnapshot = {
   projectProfiles: [], activeProjectId: null, nearShareTraces: false,
   localUseMemory: true, localSyncHermesMemory: false, localShareMachineInfo: false,
   walletTermsAccepted: false, walletTermsAcceptedAt: null,
+  anonFundsTermsAccepted: true, anonFundsTermsAcceptedAt: null,
   spendSnapshot: { spentTodayMicroUsd: 0, reservedMicroUsd: 0, spentThisMonthMicroUsd: 0, reservedThisMonthMicroUsd: 0, corruptLedgerReason: null, quarantinedFile: null, recentReceipts: [] },
   spendPolicy: { enabled: true, dailyLimitMicroUsd: 10_000_000, monthlyLimitMicroUsd: 100_000_000, perCallLimitMicroUsd: 500_000, allowedNetworks: ["base", "tempo", "ethereum", "arc"] },
   platform: "windows", autoWithdrawBeforeExpiry: false, surplusPrivacyLevel: "zero_retention", surplusRequireZdr: true,
@@ -35,7 +36,7 @@ const PHASE3_STOPPED: T.Phase3RuntimeStatusDto = {
 const REWORDING_MODEL: T.RewordingModelDto = { id: "small-lead-gguf-grammar", name: "Rewriter", state: "notInstalled", totalBytes: 1_500_000_000, downloadedBytes: 0, needsMemoryGb: 2, fits: true, blocked: null, canReword: false };
 const STATIC_RESPONSES: Record<string, unknown> = {
   read_chats: { saving: true, chats: [] }, get_launch_at_login: false, set_launch_at_login: false,
-  shielded_wallet_dev_status: { available: false, enabled: false, reason: "Desktop app required" },
+  shielded_wallet_dev_status: { enabled: true, devToggleAvailable: false, gateSource: "public-beta", sidecarPresent: false, sidecarVerified: false, sidecarMessage: "Desktop app required", transportMode: "offline", torSocksAddr: null },
   get_phase3_runtime_status: PHASE3_STOPPED, start_tor_daemon: PHASE3_STOPPED, stop_tor_daemon: PHASE3_STOPPED, start_zkapi_vm: PHASE3_STOPPED, stop_zkapi_vm: PHASE3_STOPPED,
   list_gguf_catalog: { gpuBackend: "cpu", modelsDir: "", llamaServerAvailable: false, llamaServerPath: null, memoryGb: 16, models: [], activeDownloads: [] } satisfies T.GgufCatalogSnapshotDto,
   get_managed_llama_status: { running: false, modelId: null, modelName: null, baseUrl: null, gpuBackend: "cpu", hasVisionMmproj: false, summary: "Stopped (preview)", stop: null } satisfies T.ManagedLlamaStatusDto,
@@ -54,7 +55,7 @@ const STATIC_RESPONSES: Record<string, unknown> = {
   get_trust_proofs_snapshot: {
     profile: "privateCloud",
     hardware: { allowsNear: true, model: "deepseek-ai/DeepSeek-V3.1", nearTor: false, torRunning: false, helperInstalled: false, requireSignature: true, freshness: "tenMinutes", check: null, checkStop: null, sessions: [] },
-    release: { version: "0.9.1", binarySha256: null, signature: { status: "unverified", detail: "Browser preview", signer: null, thumbprint: null }, updateKeyId: null, commands: [] },
+    release: { version: "0.9.2", binarySha256: null, signature: { status: "unverified", detail: "Browser preview", signer: null, thumbprint: null }, updateKeyId: null, commands: [] },
     expiry: { state: "noDeposit" }, expiryCare: { status: "unverified", scheduledCount: 0, expectedCount: 0, detail: "No active deposit", autoWithdrawBeforeExpiry: false, reminders: [] }, receipts: [],
   } satisfies T.TrustProofsSnapshotDto,
   list_arc_bridges: { cctpBurns: [], gatewayTransfers: [] } satisfies T.ArcBridges,
@@ -66,7 +67,7 @@ const STATIC_RESPONSES: Record<string, unknown> = {
   test_venice_connection: { ok: false, modelCount: 0, sampleModels: [], viaTor: true, latencyMs: 0, summary: "Desktop runtime required to test Venice API key." } satisfies T.VeniceConnectionCheckDto,
   probe_surplus_route: { ok: false, model: "openai/gpt-4o-mini", latencyMs: 0, receipt: null, summary: "Desktop runtime required to probe Surplus route." } satisfies T.SurplusRouteProbeResult,
   run_secret_firewall_demo: { secretBlocked: true, bytesSent: 0, detectedSecretKinds: ["Stripe API Key"], samplePiiInput: "Email alice@example.com about ProjectOrion", maskedPiiOutput: "Email [EMAIL_1] about [TERM_1]", restoredPiiOutput: "Email alice@example.com about ProjectOrion", piiRoundtripExact: true, shieldedEntityCount: 2, summary: "Secret blocked (0 bytes sent) and 2 entities round-tripped." } satisfies T.SecretFirewallDemoResult,
-  generate_diagnostic_report: { generatedAt: new Date().toISOString(), hasCrash: false, text: "Regents Cloak v0.9.1 preview diagnostic report (0 secrets)." } satisfies T.DiagnosticReportDto,
+  generate_diagnostic_report: { generatedAt: new Date().toISOString(), hasCrash: false, text: "Regents Cloak v0.9.2 preview diagnostic report (0 secrets)." } satisfies T.DiagnosticReportDto,
   read_license_notices: "See Credits dialog in the desktop app.", scrub_clipboard_secrets: { scrubbedCount: 1 },
   submit_cloak_feedback: { ok: true, id: "fb_preview000000000", riskLevel: "clean", attachmentCount: 0, secretsRedacted: false, message: "Preview mode feedback received." },
   scrub_feedback_secrets: { scrubbed: "", count: 0 },

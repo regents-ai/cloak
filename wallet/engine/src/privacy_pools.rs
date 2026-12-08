@@ -5,11 +5,12 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, OpenOptions},
     io::{BufRead, BufReader, Read, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     time::Duration,
 };
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use alloy::transports::http::reqwest::{Method, Url};
 use async_trait::async_trait;
@@ -1090,16 +1091,17 @@ impl VerifiedArtifactCache {
                     tmp.push(".tmp");
                     let tmp_path = PathBuf::from(tmp);
                     {
-                        let mut f = OpenOptions::new()
-                            .write(true)
-                            .create(true)
-                            .truncate(true)
-                            .mode(0o600)
+                        let mut opts = OpenOptions::new();
+                        opts.write(true).create(true).truncate(true);
+                        #[cfg(unix)]
+                        opts.mode(0o600);
+                        let mut f = opts
                             .open(&tmp_path)
                             .map_err(|_| Failure::internal("pp cache tmp open"))?;
                         f.write_all(&bytes).map_err(|_| Failure::internal("pp cache tmp write"))?;
                         f.sync_all().map_err(|_| Failure::internal("pp cache tmp sync"))?;
                     }
+                    #[cfg(unix)]
                     fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o400))
                         .map_err(|_| Failure::internal("pp cache readonly chmod"))?;
                     fs::rename(&tmp_path, dest)
@@ -1129,42 +1131,70 @@ impl SandboxedPrivacyPoolsWorker {
         worker_script: &Path,
         stderr_log: PathBuf,
     ) -> Result<Self, Failure> {
-        if !cfg!(target_os = "macos") {
+        #[cfg(target_os = "macos")]
+        let mut cmd = {
+            let mut c = Command::new("/usr/bin/sandbox-exec");
+            c.arg("-p")
+                .arg(MACOS_WORKER_SEATBELT_PROFILE)
+                .arg(node_bin)
+                .arg(worker_script);
+            c
+        };
+        #[cfg(target_os = "linux")]
+        let mut cmd = {
+            let bwrap = Path::new("/usr/bin/bwrap");
+            let bwrap_bin = if bwrap.is_file() {
+                bwrap.to_path_buf()
+            } else {
+                std::env::var_os("PATH")
+                    .and_then(|paths| std::env::split_paths(&paths).map(|d| d.join("bwrap")).find(|p| p.is_file()))
+                    .ok_or_else(|| Failure::rejected(
+                        "Privacy Pools v2 worker requires bubblewrap (bwrap) with user namespaces for zero-network isolation.",
+                        "pp worker bwrap_missing",
+                    ))?
+            };
+            let mut c = Command::new(bwrap_bin);
+            c.args(["--unshare-net", "--die-with-parent", "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"])
+                .arg(node_bin)
+                .arg(worker_script);
+            c
+        };
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (node_bin, worker_script, stderr_log);
             return Err(Failure::rejected(
-                "Privacy Pools worker requires an OS-level network/filesystem sandbox (macOS Seatbelt).",
+                "Privacy Pools v2 local worker sandboxing on Windows requires AppContainer isolation (pending); RAILGUN Kohaku, Private Swaps, Fund Private AI, and Pool Explorer remain available.",
                 "pp worker sandbox_unsupported",
             ));
         }
-        let stderr_file =
-            fs::File::create(&stderr_log).map_err(|_| Failure::internal("pp worker stderr log"))?;
-        let mut cmd = Command::new("/usr/bin/sandbox-exec");
-        cmd.arg("-p")
-            .arg(MACOS_WORKER_SEATBELT_PROFILE)
-            .arg(node_bin)
-            .arg(worker_script);
-        cmd.env_clear();
-        if let Ok(path) = std::env::var("PATH") {
-            cmd.env("PATH", path);
-        }
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::from(stderr_file));
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let stderr_file =
+                fs::File::create(&stderr_log).map_err(|_| Failure::internal("pp worker stderr log"))?;
+            cmd.env_clear();
+            if let Ok(path) = std::env::var("PATH") {
+                cmd.env("PATH", path);
+            }
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::from(stderr_file));
 
-        let mut child = cmd.spawn().map_err(|_| Failure::internal("pp worker spawn"))?;
-        let stdin = child.stdin.take();
-        let stdout = BufReader::new(
-            child
-                .stdout
-                .take()
-                .ok_or_else(|| Failure::internal("pp worker stdout"))?,
-        );
-        Ok(Self {
-            child,
-            stdin,
-            stdout: Some(stdout),
-            next_cmd_id: 1,
-            stderr_log,
-        })
+            let mut child = cmd.spawn().map_err(|_| Failure::internal("pp worker spawn"))?;
+            let stdin = child.stdin.take();
+            let stdout = BufReader::new(
+                child
+                    .stdout
+                    .take()
+                    .ok_or_else(|| Failure::internal("pp worker stdout"))?,
+            );
+            Ok(Self {
+                child,
+                stdin,
+                stdout: Some(stdout),
+                next_cmd_id: 1,
+                stderr_log,
+            })
+        }
     }
 
     pub fn stderr_contents(&self) -> String {

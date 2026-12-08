@@ -129,8 +129,9 @@ export function TrayPanelWindow() {
   const tiles: Array<{ Icon: typeof MessageSquare; title: string; screen: TrayScreen; wide?: boolean; show?: boolean }> = [
     { Icon: MessageSquare, title: "Open Chat", screen: "chat" },
     { Icon: Cable, title: "Connected Apps", screen: "apps" },
-    { Icon: Settings, title: "Settings", screen: "general", wide: !cloudAllowed },
-    { Icon: CreditCard, title: "Cloud & Funds", screen: "cloud", show: cloudAllowed },
+    { Icon: CreditCard, title: "Cloud AI", screen: "cloud", show: cloudAllowed },
+    { Icon: Lock, title: "Private Funds", screen: "privateFunds" },
+    { Icon: Settings, title: "Settings", screen: "general", wide: cloudAllowed },
   ];
 
   return (

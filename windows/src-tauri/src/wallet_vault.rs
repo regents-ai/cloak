@@ -20,12 +20,12 @@ const ENTROPY_DOMAIN: &[u8] = b"sh.regents.cloak.shielded-wallet/v1/";
 
 #[derive(Debug, Error)]
 pub enum WalletVaultError {
-    #[error("A wallet is already saved on this PC.")] AlreadySaved,
-    #[error("No wallet is saved on this PC.")] NotFound,
+    #[error("A wallet is already saved on this device.")] AlreadySaved,
+    #[error("No wallet is saved on this device.")] NotFound,
     #[error("The wallet secret format is not valid.")] InvalidSecret,
     #[error("Cloak couldn’t open the wallet’s folder.")] FolderUnavailable,
-    #[error("Cloak couldn’t access the local Windows credential vault ({0}).")] VaultProtection(String),
-    #[error("The saved shielded wallet vault could not be read or verified.")] CorruptVault,
+    #[error("Cloak couldn’t access the local credential vault ({0}).")] VaultProtection(String),
+    #[error("The saved Cloak Private Funds vault could not be read or verified.")] CorruptVault,
     #[error("Cloak couldn’t delete the wallet’s saved state. Try again.")] CleanupFailed,
 }
 

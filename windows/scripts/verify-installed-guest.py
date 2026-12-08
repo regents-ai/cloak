@@ -102,10 +102,10 @@ def verify(executable, output):
         process, window, actual = launch_installed(desktop, executable)
         receipt.update(processId=process.pid, runningExecutable=str(actual))
 
-        receipt["welcomeTourShown"] = skip_tour(window, "Cloud & Funds")
+        receipt["welcomeTourShown"] = skip_tour(window, "Cloud AI")
         if not receipt["welcomeTourShown"]:
             raise RuntimeError("The welcome tour did not open on the first launch")
-        button(window, "Cloud & Funds").invoke()
+        button(window, "Cloud AI").invoke()
         stopped_pattern = re.escape(STOPPED)
         status_text(window, stopped_pattern, 60)
         start = button(window, "Start Sealed VM")

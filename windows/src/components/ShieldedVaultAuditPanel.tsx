@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useState } from "react";
-import { AlertTriangle, ArrowDownToLine, CheckCircle2, Copy, Info, Loader2, RefreshCw, ShieldCheck, Vault } from "lucide-react";
+import { AlertTriangle, ArrowDownToLine, CheckCircle2, Clock, Copy, Info, Loader2, RefreshCw, ShieldCheck, Vault } from "lucide-react";
 import { StatusPill } from "./Controls";
 import { AlertBanner, SectionCard, SubtlePanel } from "./primitives";
 import type { EphemeralVaultStatusDto, EphemeralVaultsResponseDto, LeanPcsWhirResponseDto, PrivacyAuditResponseDto, ShieldedChainId, SweepEphemeralResponseDto } from "../types/shieldedWallet";
@@ -25,8 +25,11 @@ export function ShieldedVaultAuditPanel({ ownPrivateAddress, onlineAllowed, canS
   const refreshAll = useCallback(async () => {
     setLoading(true); setErrorMsg(null);
     try {
-      const [v, a] = await Promise.all([shieldedWalletIpc.ephemeralVaults().catch(() => null), shieldedWalletIpc.privacyAudit().catch(() => null)]);
-      if (v) setVaultsData(v); if (a) setAuditData(a);
+      const [vRes, aRes] = await Promise.allSettled([shieldedWalletIpc.ephemeralVaults(), shieldedWalletIpc.privacyAudit()]);
+      const errs: string[] = [];
+      if (vRes.status === "fulfilled") setVaultsData(vRes.value); else errs.push(`Ephemeral vaults: ${errText(vRes.reason)}`);
+      if (aRes.status === "fulfilled") setAuditData(aRes.value); else errs.push(`Privacy audit: ${errText(aRes.reason)}`);
+      if (errs.length > 0) setErrorMsg(errs.join(" · "));
     } catch (err) { setErrorMsg(errText(err)); } finally { setLoading(false); }
   }, []);
   useEffect(() => { void refreshAll(); }, [refreshAll]);
@@ -46,7 +49,9 @@ export function ShieldedVaultAuditPanel({ ownPrivateAddress, onlineAllowed, canS
   };
 
   const auditReport = auditData?.report ?? null, auditChecks = auditReport ? evaluatePrivacyAuditChecks(auditReport) : [];
-  const allAuditPassed = auditChecks.length > 0 && auditChecks.every((i) => i.passed), posture = auditReport?.cryptoPosture;
+  const allAuditPassed = auditChecks.length > 0 && auditChecks.every((i) => i.status === "passed");
+  const hasAttention = auditChecks.some((i) => i.status === "attention");
+  const posture = auditReport?.cryptoPosture;
 
   return (
     <div className="space-y-4">
@@ -100,7 +105,7 @@ export function ShieldedVaultAuditPanel({ ownPrivateAddress, onlineAllowed, canS
       </SectionCard>
 
       <SectionCard headingId={`${idPrefix}-audit-heading`} title="Live Privacy Self-Audit" icon={<ShieldCheck aria-hidden="true" className="h-4 w-4 shrink-0" />}
-        badge={auditReport && (allAuditPassed ? <span className="text-[12px] text-sec">All checks passed</span> : <StatusPill tone="amber">Attention required</StatusPill>)}
+        badge={auditReport && (allAuditPassed ? <span className="text-[12px] text-sec">All checks passed</span> : hasAttention ? <StatusPill tone="amber">Attention required</StatusPill> : <StatusPill tone="neutral">Artifacts not pre-warmed</StatusPill>)}
         subtitle={auditReport ? `Chain ${auditReport.chainId} · Audited ${new Date(auditReport.auditedAtUnix * 1000).toLocaleTimeString()}` : "Cryptographic verification of local state encryption, pinned ZK artifacts, RPC quorum, Chainlink oracle, and ephemeral isolation."}
         className="p-5 space-y-4">
         {auditData?.status === "unavailable" || !auditReport ? (
@@ -108,10 +113,12 @@ export function ShieldedVaultAuditPanel({ ownPrivateAddress, onlineAllowed, canS
         ) : (
           <ul className="grid gap-2.5 sm:grid-cols-2" aria-label="Privacy self-audit checklist">
             {auditChecks.map((check) => (
-              <li key={check.id} className={`rounded-[8px] p-3 space-y-1 ${check.passed ? "bg-subtle border border-hairline" : "cloak-tone-err"}`}>
+              <li key={check.id} className={`rounded-[8px] p-3 space-y-1 ${check.status === "attention" ? "cloak-tone-err" : "bg-subtle border border-hairline"}`}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[12.5px] font-semibold">{check.label}</span>
-                  {check.passed ? <CheckCircle2 aria-label="Passed" className="h-4 w-4 shrink-0 text-ok" /> : <AlertTriangle aria-label="Failed" className="h-4 w-4 shrink-0 text-err" />}
+                  {check.status === "passed" ? <CheckCircle2 aria-label="Passed" className="h-4 w-4 shrink-0 text-ok" />
+                    : check.status === "pending" ? <Clock aria-label="Pending" className="h-4 w-4 shrink-0 text-sec" />
+                    : <AlertTriangle aria-label="Failed" className="h-4 w-4 shrink-0 text-err" />}
                 </div>
                 <p className="text-[11.5px] tabular-nums text-sec">{check.detail}</p>
               </li>

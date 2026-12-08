@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowDownLeft, ArrowUpRight, Loader2, Send } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, Loader2, RefreshCw, Send } from "lucide-react";
 import { Modal, StatusPill } from "./Controls";
 import { AlertBanner, FormRow, PrivacyHintsList, SubtlePanel, TechnicalErrorBanner } from "./primitives";
 import type {
@@ -24,11 +24,12 @@ const STEP_LABELS: Record<string, string> = { proving: "Generating zero-knowledg
 
 export function ShieldedWalletActionModal({
   open, kind, network, transportMode, opened, snapshot, buckets, recentActivity, notes,
-  initialAmount, onClose, onCompleted, onAnnounce,
+  initialAmount, syncing = false, onSyncNow, onClose, onCompleted, onAnnounce,
 }: {
   open: boolean; kind: ShieldedActionKind; network: ShieldedWalletNetwork; transportMode: TransportMode;
   opened: ShieldedOpenedDto; snapshot: ShieldedSnapshotDto | null; buckets: PoolBucketDto[];
   recentActivity: ShieldedActivityEntryDto[]; notes: ShieldedNoteDto[]; initialAmount?: string;
+  syncing?: boolean; onSyncNow?: () => void;
   onClose: () => void; onCompleted: (nextSnapshot: ShieldedSnapshotDto) => void; onAnnounce: (msg: string) => void;
 }) {
   const id = useId();
@@ -73,7 +74,7 @@ export function ShieldedWalletActionModal({
     if (quoting || sending || review || confirmedHashes.length > 0) return;
     setFieldError(null);
     if (!onlineAllowed) {
-      return setFieldError({ field: "general", message: transportMode === "torRequiredUnavailable" ? "Start Tor in Private Cloud before quoting or broadcasting." : "Allowed connections is set to Local PC only. Switch to zkAPI only (with Tor) or Cloud allowed to continue." });
+      return setFieldError({ field: "general", message: transportMode === "torRequiredUnavailable" ? "Start Tor in Cloud AI before quoting or broadcasting." : "Allowed connections is set to Local only. Switch to zkAPI only (with Tor) or Cloud allowed to continue." });
     }
     if (!selectedToken) return setFieldError({ field: "general", message: "Sync the wallet first to load available token balances." });
     const parsed = parseShieldedAmount(amount, selectedToken.decimals);
@@ -111,7 +112,7 @@ export function ShieldedWalletActionModal({
       subtitle={network === "testChain" ? "Test chain · Test funds only" : network === "sepolia" ? "Sepolia testnet" : `${chainDisplayName(networkKeyToChainId(network))} mainnet`} maxWidth="max-w-lg">
       {confirmedHashes.length > 0 ? (
         <div className="space-y-4">
-          <AlertBanner tone="ok" title="Confirmed"><p className="text-sec">Your shielded wallet snapshot has been updated.</p></AlertBanner>
+          <AlertBanner tone="ok" title="Confirmed"><p className="text-sec">Your Cloak Private Funds snapshot has been updated.</p></AlertBanner>
           <div className="space-y-2">
             <p className="text-[12px] font-medium text-sec">Transaction hash</p>
             {confirmedHashes.map((hash) => (
@@ -158,7 +159,17 @@ export function ShieldedWalletActionModal({
       ) : (
         <form onSubmit={(e) => void handleRequestQuote(e)} className="space-y-4" noValidate>
           <FormRow label="Token" htmlFor={`${id}-token`}>
-            {!tokens.length ? <p className="text-[12.5px] text-sec">Sync the wallet first to load available balances.</p> : (
+            {!tokens.length ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[7px] bg-subtle border border-hairline px-3 py-2">
+                <p className="text-[12.5px] text-sec">Sync first to load available balances on this network.</p>
+                {onSyncNow && (
+                  <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5 shrink-0" disabled={syncing || !onlineAllowed} onClick={onSyncNow}>
+                    <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
+                    <span>{syncing ? "Syncing…" : "Sync now"}</span>
+                  </button>
+                )}
+              </div>
+            ) : (
               <select id={`${id}-token`} value={selectedToken?.id ?? ""} onChange={(e) => setTokenId(e.target.value)} className="cloak-input w-full">
                 {tokens.map((t) => <option key={t.id} value={t.id}>{t.symbol} — Available {formatShieldedUnits(t.balanceUnits, t.decimals, t.symbol)}</option>)}
               </select>

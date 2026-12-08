@@ -85,6 +85,7 @@ export interface AppStateSnapshot {
   projectProfiles: ProjectProfileDto[]; activeProjectId: string | null; nearShareTraces: boolean;
   localUseMemory: boolean; localSyncHermesMemory: boolean; localShareMachineInfo: boolean;
   walletTermsAccepted: boolean; walletTermsAcceptedAt: string | null;
+  anonFundsTermsAccepted?: boolean; anonFundsTermsAcceptedAt?: string | null;
   spendSnapshot: SpendSnapshot; spendPolicy: SpendPolicyDto;
   platform: "windows" | "macos" | "linux"; autoWithdrawBeforeExpiry: boolean;
   surplusPrivacyLevel?: SurplusPrivacyLevel; surplusRequireZdr?: boolean; surplusTrustedOnly?: boolean;
@@ -472,7 +473,7 @@ export interface AppSettingsPatch {
   welcomed?: boolean; completedCodingAgentQuickstart?: boolean; quickBarShortcut?: string | null;
   checkUpdatesAutomatically?: boolean; smartPrivatePreset?: SmartPrivatePreset;
   autoWithdrawBeforeExpiry?: boolean; localUseMemory?: boolean; localSyncHermesMemory?: boolean;
-  localShareMachineInfo?: boolean; localUseAiProfile?: boolean; acceptWalletTerms?: boolean;
+  localShareMachineInfo?: boolean; localUseAiProfile?: boolean; acceptWalletTerms?: boolean; acceptAnonFundsTerms?: boolean;
   clearVeniceUncertainTopUp?: boolean; clearSurplusUncertainPayment?: boolean;
   surplusPrivacyLevel?: SurplusPrivacyLevel; surplusRequireZdr?: boolean; surplusTrustedOnly?: boolean;
   surplusRouteObjective?: SurplusRouteObjective; surplusMinDiscountPct?: number | null;

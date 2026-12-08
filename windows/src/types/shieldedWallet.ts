@@ -18,7 +18,11 @@ export interface ShieldedWalletDevStatusDto {
 export interface ShieldedPrivateBalanceDto { token: string; symbol: string; decimals: number; available: string; pending: string; }
 export interface ShieldedPublicBalanceDto { token: string | null; symbol: string; decimals: number; amount: string; }
 export interface ShieldedSnapshotDto { block: number; private: ShieldedPrivateBalanceDto[]; public: ShieldedPublicBalanceDto[]; }
-export interface ShieldedOpenedDto { walletID: string; privateAddress: string; publicAddress: string | null; canSend: boolean; snapshot: ShieldedSnapshotDto | null; }
+export interface ShieldedArtifactsSummaryDto { ready: boolean; cachedCircuits: string[]; missingCircuits: string[]; }
+export interface ShieldedOpenedDto {
+  walletID: string; privateAddress: string; publicAddress: string | null; canSend: boolean; snapshot: ShieldedSnapshotDto | null;
+  syncedCheckpointBlock?: number | null; poiPosture?: string | null; artifacts?: ShieldedArtifactsSummaryDto | null;
+}
 export interface ShieldedWalletStatusDto {
   devEnabled: boolean; hasWallet: boolean; network: ShieldedWalletNetwork; transportMode: TransportMode; torSocksAddr: string | null;
   isOpen: boolean; opened: ShieldedOpenedDto | null; snapshot: ShieldedSnapshotDto | null; savedAt: string | null;
@@ -40,12 +44,26 @@ export type LeanPcsWhirResponseDto = StatusRes<{ result: LeanPcsWhirTelemetryDto
 export interface ShieldedQuoteDto { action: ShieldedAction; protocolFee: string; arrives: string; networkFee: string; transactions: ShieldedGasDto[]; }
 export interface ShieldedQuoteHandleDto { quoteId: string; quote: ShieldedQuoteDto; }
 export interface ShieldedSentDto { transactions: string[]; snapshot: ShieldedSnapshotDto; }
-export type ShieldedProgressEventDto = { kind: "block"; block: number; target: number } | { kind: "step"; step: string };
+export type ShieldedProgressEventDto =
+  | { kind: "block"; block: number; target: number }
+  | { kind: "step"; step: string }
+  | { kind: "artifact"; circuit: string; done: number; total: number };
+export interface PoolTreeStatDto { treeNumber: number; depositCount: number; fillPercent: number; isCurrent: boolean; }
+export interface PoolSizeRangeBucketDto { minDecimal: string; maxDecimal: string; depositCount: number; exitCount: number; byTree?: Record<string, number>; }
+export interface PoolExactAmountStatDto { amountDecimal: string; depositCount: number; depositCount30d: number; exitCount: number; exitCount30d: number; depositsByTree?: Record<string, number>; }
+export interface PoolTokenStatsDto {
+  tokenSymbol: string; poolBalanceDecimal: string; deposits24h: number; deposits30d: number; exits24h: number; exits30d: number;
+  totalDeposits: number; totalExits: number; trees: PoolTreeStatDto[]; sizeRanges: PoolSizeRangeBucketDto[]; exactAmounts: PoolExactAmountStatDto[];
+}
 export interface PoolBucketDto {
   token: string | null; symbol: string; label: string; amountUnits: string; decimals: number;
   depositCount: number; withdrawCount: number; recent24hCount: number;
 }
-export type PoolStatsResponseDto = Phase2Res<{ network: string; asOfBlock: number | null; updatedAt: string | null; isStale: boolean; staleReason: string | null; buckets: PoolBucketDto[]; totalShieldedEvents: number; disclaimer: string }>;
+export type PoolStatsResponseDto = Phase2Res<{
+  network: string; asOfBlock: number | null; updatedAt: string | null; isStale: boolean; staleReason: string | null;
+  buckets: PoolBucketDto[]; totalShieldedEvents: number; disclaimer: string;
+  protocol?: string | null; tokenStats?: PoolTokenStatsDto[] | null; aspApprovedLeafCount?: number | null;
+}>;
 export interface ShieldedNoteDto {
   id: string; token: string; symbol: string; decimals: number; amountUnits: string; lockState: NoteLockState;
   lockReason: string; unlocksAt: string | null; blockNumber: number | null; commitmentShort: string | null; txHash: string | null;
@@ -141,3 +159,46 @@ export interface PrivacyAuditReportDto {
   cryptoPosture?: ShieldedCryptoPostureDto | null; networkPrivacyInventory?: NetworkPrivacyInventoryDto | null;
 }
 export type PrivacyAuditResponseDto = StatusRes<{ report: PrivacyAuditReportDto | null }>;
+
+export interface StealthAddressInfoDto {
+  schemaVersion?: string; chainId?: number; schemeId?: number; stealthMetaAddressUri?: string | null;
+  spendingPubkeyHex?: string; viewingPubkeyHex?: string; stealthStartBlock?: number;
+  announcerAddress?: string; registryAddress?: string; atomicAnnounceEnforced?: boolean; status?: string; reason?: string | null;
+}
+export interface Bn254AdvisoryDto {
+  advisoryDate: string; affectedProtocols: string[]; title: string; summary: string; guidance: string; migrationStatus: string; referenceUrl: string;
+}
+export type PrivacyPoolsOpKind = "deposit" | "private_transfer" | "relayed_withdraw" | "ragequit_public_exit";
+export type PrivacyPoolsNoteStatus = "asp_screening_pending" | "asp_approved_spendable" | "in_flight" | "spent" | "ragequit_exited" | string;
+export interface PrivacyPoolsRouteDto {
+  kind: "directPoolAsset" | "yieldShareWrapped" | string;
+  symbol?: string; external_symbol?: string; externalSymbol?: string; share_symbol?: string; shareSymbol?: string;
+  decimals?: number; external_decimals?: number; externalDecimals?: number;
+  vetting_fee_bps?: number; vettingFeeBps?: number;
+  min_amount_raw?: string; minAmountRaw?: string; min_share_amount_raw?: string; minShareAmountRaw?: string;
+}
+export interface PrivacyPoolsNoteDto {
+  commitmentPrefix: string; commitment: string; label: string; assetSymbol: string; amountDecimal: string;
+  status: PrivacyPoolsNoteStatus; spendable: boolean; ragequitEligible: boolean;
+  depositTxHash?: string | null; createdAtUnix: number;
+}
+export interface PrivacyPoolsRecoveryRowDto { opId: string; kind: PrivacyPoolsOpKind; status: string; txHash?: string | null; createdAtUnix: number; }
+export interface PrivacyPoolsLiveStateDto {
+  supportedOnChain: boolean; chainId?: number; chainName?: string; workerAvailable?: boolean; workerHint?: string;
+  artifactsReady?: boolean; cachedCircuits?: string[]; missingCircuits?: string[]; syncedBlock?: number;
+  lastVerifiedAspRoot?: string; verifierCodehashVerified?: boolean; relayerProcessorVerified?: boolean;
+  perTxTorIsolated?: boolean; routes?: PrivacyPoolsRouteDto[]; notes?: PrivacyPoolsNoteDto[];
+  inFlightOps?: PrivacyPoolsRecoveryRowDto[]; spendableByAsset?: Record<string, string>; pendingByAsset?: Record<string, string>;
+  aspLeafCount?: number; poolStats?: PoolStatsResponseDto | null; status?: string; reason?: string | null;
+}
+export interface PrivacyPoolsPrepareRequestDto {
+  kind: PrivacyPoolsOpKind; assetSymbol: string; amountDecimal: string;
+  recipient?: string | null; noteCommitment?: string | null; preferYieldRoute?: boolean;
+}
+export interface PrivacyPoolsPreparedPlanDto {
+  opId: string; chainId: number; kind: PrivacyPoolsOpKind; assetSymbol: string; routeLabel: string; amountDecimal: string;
+  recipient?: string | null; processorAddress: string; feeDecimal: string; feeSymbol: string;
+  expiresAtUnix: number; planSha256: string; privacyImpactSummary: string; torCircuitScope: string; requiresRagequitAck: boolean;
+}
+export interface PrivacyPoolsExecuteRequestDto { opId: string; planSha256: string; explicitRagequitAck?: boolean; }
+export interface PrivacyPoolsExecutedReplyDto { opId: string; txHash: string; status: string; torCircuitScope: string; state: PrivacyPoolsLiveStateDto; }

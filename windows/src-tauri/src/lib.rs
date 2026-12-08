@@ -776,6 +776,8 @@ impl CloakRuntime {
             local_share_machine_info: cfg.local_share_machine_info,
             wallet_terms_accepted: cfg.wallet_terms_accepted(),
             wallet_terms_accepted_at: cfg.wallet_terms_accepted_at.clone(),
+            anon_funds_terms_accepted: cfg.anon_funds_terms_accepted(),
+            anon_funds_terms_accepted_at: cfg.anon_funds_terms_accepted_at.clone(),
             spend_snapshot: SpendSnapshot::from(&core_spend), spend_policy: SpendPolicyDto::from(&cfg.spend_policy),
             platform: platform.to_string(), auto_withdraw_before_expiry: cfg.auto_withdraw_before_expiry,
             surplus_privacy_level: cfg.surplus_privacy_level, surplus_require_zdr: cfg.surplus_require_zdr,
@@ -910,6 +912,8 @@ impl CloakRuntime {
                 chat_models, project_profiles: std::mem::take(&mut cfg.project_profiles),
                 wallet_terms_version: cfg.wallet_terms_version,
                 wallet_terms_accepted_at: cfg.wallet_terms_accepted_at.take(),
+                anon_funds_terms_version: cfg.anon_funds_terms_version,
+                anon_funds_terms_accepted_at: cfg.anon_funds_terms_accepted_at.take(),
                 spend_policy: cfg.spend_policy.clone(), quick_bar_shortcut: cfg.quick_bar_shortcut.take(),
                 offline_data_levels: std::mem::take(&mut cfg.offline_data_levels),
                 deposit_expires: cfg.deposit_expires, venice_pays: cfg.venice_pays,
@@ -1756,6 +1760,7 @@ async fn update_settings(patch: contract::AppSettingsPatch, app: AppHandle, runt
     let notify_expiry = patch.auto_withdraw_before_expiry.is_some();
     let check_updates = patch.check_updates_automatically == Some(true);
     let now_terms = (patch.accept_wallet_terms == Some(true)).then(|| Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+    let now_anon_terms = (patch.accept_anon_funds_terms == Some(true)).then(|| Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
     let snap = update_cfg_and_emit(&app, &runtime, |cfg| {
         macro_rules! set_opt { ($field:ident) => { if let Some(v) = patch.$field { cfg.$field = v; } }; }
         set_opt!(door_paused); set_opt!(local_voice_auto_speak); set_opt!(local_use_downloaded_voice);
@@ -1766,6 +1771,7 @@ async fn update_settings(patch: contract::AppSettingsPatch, app: AppHandle, runt
         set_opt!(check_updates_automatically); set_opt!(smart_private_preset); set_opt!(auto_withdraw_before_expiry);
         set_opt!(local_use_memory); set_opt!(local_sync_hermes_memory); set_opt!(local_share_machine_info); set_opt!(local_use_ai_profile);
         if let Some(at) = now_terms { cfg.wallet_terms_version = cloak_core::CURRENT_WALLET_TERMS_VERSION; cfg.wallet_terms_accepted_at = Some(at); }
+        if let Some(at) = now_anon_terms { cfg.anon_funds_terms_version = cloak_core::CURRENT_ANON_FUNDS_TERMS_VERSION; cfg.anon_funds_terms_accepted_at = Some(at); }
         if patch.clear_venice_uncertain_top_up == Some(true) { cfg.venice_uncertain_top_up = None; }
         if patch.clear_surplus_uncertain_payment == Some(true) { cfg.surplus_uncertain_payment = None; }
         set_opt!(surplus_privacy_level); set_opt!(surplus_require_zdr); set_opt!(surplus_trusted_only);
@@ -3849,7 +3855,8 @@ fn tray_menu<M: Manager<tauri::Wry>>(manager: &M, c: &TrayContents) -> tauri::Re
         &item("chat", "Open Chat")?, &item("quickbar", &qb)?, &item("library", "Library")?,
         &item("apps", "Connected Apps")?, &item("toggle_pause", pause)?,
     ])?;
-    if c.allows_cloud { menu.append(&item("funds", "Cloud & Funds")?)?; }
+    menu.append(&item("private_funds", "Cloak Private Funds")?)?;
+    if c.allows_cloud { menu.append(&item("funds", "Cloud AI")?)?; }
     menu.append(&item("settings", "Models & Settings…")?)?;
     if c.allows_cloud {
         let tor = if c.tor_on { item("stop_tor", "Stop Tor")? } else { item("start_tor", "Start Tor")? };
@@ -3894,7 +3901,7 @@ fn setup_tray(app: &tauri::App, runtime: &CloakRuntime, initial: &AppStateSnapsh
             "panel" => toggle_tray_panel_centered(app),
             "commandwheel" => { let _ = toggle_command_wheel_window(app, false); }
             "chat" => open_screen(app, "chat"), "library" => open_screen(app, "library"), "apps" => open_screen(app, "apps"),
-            "funds" => open_screen(app, "cloud"), "settings" => open_screen(app, "general"),
+            "funds" => open_screen(app, "cloud"), "private_funds" => open_screen(app, "privateFunds"), "settings" => open_screen(app, "general"),
             "tour" => open_screen(app, "tour"), "updates" => open_screen(app, "updates"),
             id @ ("start_tor" | "stop_tor") => {
                 let (app, start) = (app.clone(), id == "start_tor");

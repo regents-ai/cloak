@@ -46,6 +46,7 @@ jobs:
             core -> core/target
             guest/near -> guest/near/target
             guest/sender -> guest/sender/target
+            wallet -> wallet/target
             windows/src-tauri -> windows/src-tauri/target
       - uses: pnpm/action-setup@v4
         with:
@@ -70,6 +71,17 @@ jobs:
           if [[ "${{ matrix.verify_appimage }}" == "true" ]]; then
             LD_LIBRARY_PATH="${{ github.workspace }}/windows/src-tauri/target/cloud-binaries:${{ github.workspace }}/windows/src-tauri/target/llama-runtime${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" \
               pnpm tauri build --verbose --config src-tauri/tauri.linux.conf.json --config src-tauri/tauri.linux.release.conf.json --bundles appimage -- --locked
+            # linuxdeploy runs patchelf on ELF sidecars inside AppDir, mutating their SHA-256 pins.
+            # Restore the untouched pinned sidecars and repack the AppImage with appimage plugin.
+            APPDIR="src-tauri/target/release/bundle/appimage/Regents Cloak.AppDir"
+            cp -af src-tauri/target/cloud-binaries/. "${APPDIR}/usr/lib/Regents Cloak/binaries/"
+            cp -af src-tauri/target/llama-runtime/. "${APPDIR}/usr/lib/Regents Cloak/llama-runtime/"
+            OUT_APPIMAGE="$(ls src-tauri/target/release/bundle/appimage/*.AppImage | head -n 1)"
+            PLUGIN="$(find src-tauri/target/release/bundle/appimage "${HOME}/.cache/tauri" -type f \( -name '*plugin-appimage*' -o -name '*appimagetool*' \) 2>/dev/null | head -n 1)"
+            test -n "${PLUGIN}" && chmod +x "${PLUGIN}"
+            rm -f "${OUT_APPIMAGE}"
+            OUTPUT="${OUT_APPIMAGE}" ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "${PLUGIN}" --appdir "${APPDIR}"
+            if [[ ! -f "${OUT_APPIMAGE}" ]]; then mv -f ./*.AppImage "${OUT_APPIMAGE}"; fi
           fi
           find src-tauri/target/release/bundle -maxdepth 3 -type f -ls
       - name: Install .deb and run real-Linux runtime verification (glibc <= 2.39, D-Bus, keyring, AppArmor, kill -9)

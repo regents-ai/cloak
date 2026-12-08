@@ -167,7 +167,7 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
 
   const button = (name) => page.getByRole("button", { name, exact: true });
   const summary = {
-    prodShieldedWalletHidden: false,
+    prodPrivateFundsBetaGated: false,
     screensWalked: [],
     trayPanelInspected: false,
     trayPanelTextSample: null,
@@ -176,7 +176,7 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
   };
 
   try {
-    // 1. Strict prod dev-gate verification: Shielded Wallet must be completely absent.
+    // 1. Public beta Cloak Private Funds verification: dev toggle stays off, sidebar exposes Private Funds, mandatory Beta Terms gate blocks wallet use until signed.
     const shieldedDev = await page.evaluate(() =>
       window.__TAURI_INTERNALS__.invoke("shielded_wallet_dev_status")
     );
@@ -187,16 +187,18 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
     );
     assert.equal(
       shieldedDev.enabled,
-      false,
-      `Expected Shielded Wallet enabled=false in prod build, got ${JSON.stringify(shieldedDev)}`
+      true,
+      `Expected Cloak Private Funds public-beta enabled=true in 0.9.2 prod build, got ${JSON.stringify(shieldedDev)}`
     );
-    const navShieldedCount = await page
+    const navPrivateFundsBtn = page
       .locator("nav[aria-label='Cloak sections']")
-      .getByRole("button", { name: /Shielded Wallet/i })
-      .count();
-    assert.equal(navShieldedCount, 0, "Shielded Wallet appeared in sidebar during default prod run");
-    summary.prodShieldedWalletHidden = true;
+      .getByRole("button", { name: /^Private Funds$/i });
+    assert.equal(await navPrivateFundsBtn.count(), 1, "Private Funds missing from sidebar in 0.9.2 prod run");
+    await navPrivateFundsBtn.click();
+    await page.getByRole("heading", { name: "Cloak Private Funds Beta Terms", exact: true }).waitFor();
+    summary.prodPrivateFundsBetaGated = true;
     summary.shieldedDevStatus = shieldedDev;
+    summary.screensWalked.push("Private Funds (Cloak Private Funds Beta Terms gate)");
 
     // 2. General (Portable AI Profile, Version History modal, Developer preview absent).
     await page.keyboard.press("Control+,");
@@ -315,8 +317,8 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
     await appsTabs.getByRole("radio", { name: "Apps & Firewall", exact: true }).click();
     summary.screensWalked.push("Apps & Firewall (Secret Firewall Demo 0 bytes sent + Smart masking opt-in + Activity + Permissions)");
 
-    // 7. Cloud & Funds (Surplus Intelligence + Cloud Spend & Activity).
-    await button("Cloud & Funds").click();
+    // 7. Cloud AI (Surplus Intelligence + Cloud Spend & Activity).
+    await button("Cloud AI").click();
     await page.getByRole("heading", { name: /Surplus Intelligence/i }).first().waitFor();
     await page.getByRole("heading", { name: /Cloud Spend & Activity/i }).first().waitFor();
     const spendSection = page.locator("section[aria-labelledby='cloud-spend-activity-heading']");
@@ -391,7 +393,7 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
     assert.deepEqual(consoleErrors, [], `WebView2 console.error(s) during 0.7.1 walk: ${consoleErrors.join("; ")}`);
 
     record(
-      `Real WebView2 walked all 0.7.1 screens (${summary.screensWalked.length} views) with 0 console/page errors and verified Shielded Wallet is strictly hidden in prod`
+      `Real WebView2 walked all 0.9.2 screens (${summary.screensWalked.length} views) with 0 console/page errors and verified Cloak Private Funds Beta Terms gate`
     );
     return summary;
   } finally {
