@@ -248,7 +248,7 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
     await localTabs.getByRole("radio", { name: "Inbox & Profile", exact: true }).click();
     await page.getByRole("radio", { name: "Private Inbox", exact: true }).click();
     await page.getByRole("radio", { name: "AI Profile", exact: true }).click();
-    await page.getByRole("heading", { name: /Portable AI Profile/i }).first().waitFor();
+    await page.getByRole("heading", { name: "AI Profile", exact: true }).first().waitFor();
     await page.getByRole("radio", { name: "Memory & Projects", exact: true }).click();
     const aiProfileSwitch = page.getByRole("switch", { name: "Portable AI Profile", exact: true });
     await aiProfileSwitch.waitFor();
@@ -310,7 +310,7 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
     summary.neuralPiiStatus = neuralPii;
     const appsTabs = page.getByRole("radiogroup", { name: "Connected Apps section", exact: true });
     await appsTabs.getByRole("radio", { name: "Live Activity", exact: true }).click();
-    await page.getByRole("heading", { name: "Unified Activity", exact: true }).waitFor();
+    await page.locator("#unified-activity-heading").waitFor();
     await appsTabs.getByRole("radio", { name: "Permissions", exact: true }).click();
     await page.getByText("Read Portable AI Profile", { exact: true }).first().waitFor();
     await appsTabs.getByRole("radio", { name: "Apps & Rules", exact: true }).click();

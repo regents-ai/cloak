@@ -512,12 +512,6 @@ async function run(exe, proofDir) {
     let toolsError;
     try { await require("./verify-workspace-tools.cjs").runTools({page:page(),app:current.app,proofDir,record,chooseNative}); }
     catch (error) { toolsError = error; }
-    await openFilesSearch();
-    await chooseAgreements();
-    await button("Ask local model").click();
-    await page().getByRole("status").filter({hasText:"SmolLM2 uses Library text search. Showing matching passages."}).waitFor();
-    await page().getByRole("button",{name:/Elm\.md/i}).first().waitFor();
-    record("The starter model showed ordinary Library text matches and identified how to enable model selection");
     const starterModel = "SmolLM2 360M Instruct";
     async function ensureLocalModel() {
       await button("Local").click();
@@ -528,6 +522,13 @@ async function run(exe, proofDir) {
       if (await start.isVisible()) await start.click();
       await serving.waitFor({timeout:120000});
     }
+    await ensureLocalModel();
+    await openFilesSearch();
+    await chooseAgreements();
+    await button("Ask local model").click();
+    await page().getByRole("status").filter({hasText:"SmolLM2 uses Library text search. Showing matching passages."}).waitFor();
+    await page().getByRole("button",{name:/Elm\.md/i}).first().waitFor();
+    record("The starter model showed ordinary Library text matches and identified how to enable model selection");
     await require("./verify-win11-history.cjs").verifyHistory({
       getPage: page, proofDir, ensureLocalModel,
       restart: async () => { await current.close(); current = await launchInstalled(exe); },
