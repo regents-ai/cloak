@@ -2,6 +2,12 @@
 
 All notable changes to Cloak are documented in this file.
 
+## v0.9.5 (Beta) — 2026-12-08
+
+- **Local Work workspace (`⌘⌥6` / `Ctrl+Alt+6`) with Darkbloom Earn, disabled Antseed preview, and native Taskmarket integration.** Moved Darkbloom Earn out of General Settings into the new **Local Work** sphere alongside a non-clickable **Antseed** placeholder and a full native **Taskmarket** client backed by a shared Rust controller, fail-closed `SpendLedger` persistence, Direct HTTPS default with a 1-click **Disable Tor for Taskmarket (Faster)** banner, rich task cards & brief inspector, `PrivacyShield` pre-publication leak scan & prompt-injection fence, macOS Touch ID / Hold-to-Confirm financial approval gating, 1-click **Work in Isolated Cloak Chat**, read-and-propose CloakDoor MCP tools (`cloak_tm_*`), `cloak taskmarket` CLI commands, and local model/LoRA recommendations + Playbook P&L & JSONL export.
+- **Always-on OS network telemetry wave sigil & Privacy Pools v2 refresh stall fix.** Added live OS-level network traffic monitoring (`NetworkTrafficMonitor` / `net_telemetry.rs`) with a continuous wave sigil that flags direct-egress leaks under Local-only and Anon-only modes, and resolved Privacy Pools v2 refresh stalls across macOS, Windows, and Linux.
+- **Paused-update dialog UX & cross-device onboarding parity.** Updated paused Sparkle dialogs to `"Updates paused in Local-only Mode"` and `"Updates paused in Anon-only mode"` with a direct `"Settings"` button opening Settings → Preferences, and added optional Phone + Desktop + Web pairing guides and Windows/Linux parity updates.
+
 ## v0.9.4 (Beta) — 2026-12-08
 
 - **Unified single-window workspace across macOS, Windows, and Linux (`CloakMainWindow` + 72pt compact rail).** Consolidated navigation into one primary window (`860×540` min, anti-squish clamping) with a fixed 72pt left rail (`Chat`, `Local`, `Cloud & Credits`, `Connected Apps`, `Private Funds`, plus bottom `Settings`), collapsible Chat drawer (`⌘⌥S` / `Ctrl+Alt+S`), single-conversation macOS Chat pop-out (`⌘⇧P`), cross-sphere Return breadcrumb, top-segmented `Local` workspace (`Models` first, `Files`, `Voice & Media`, `Inbox & Profile`, `Offline Packs`), tabbed `Cloud & Credits`, and slimmed `Settings` (`Preferences`, `Status & Proofs`, `Advanced`, `Feedback`, plus `Darkbloom Earn` on macOS).
