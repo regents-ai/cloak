@@ -1,0 +1,2 @@
+{"state":{"showing":true,"network":"eth","gen":1,"torRunning":true,"torPosture":"connected","vaultPresent":true,"localStatePresent":true,"snapshotNet":"eth","authGen":0,"authNet":"none","readGen":0,"readNet":"none","crossChainSpendViolation":false,"staleReadOverwriteViolation":false,"stateWipedVaultKeptViolation":false}}
+{"action":"ForgetKeychainFailure","state":{"localStatePresent":false,"stateWipedVaultKeptViolation":true}}

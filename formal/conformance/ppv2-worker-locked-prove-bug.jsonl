@@ -1,0 +1,4 @@
+{"state":{"workerState":"unlocked","treesSynced":true,"opKind":"none","noteStatus":"none","noteSecretStored":false,"rowStatus":"none","preFlightStatus":"none","lockedProveViolation":false,"splitBrainViolation":false,"phantomDepositViolation":false,"ragequitPromotionViolation":false}}
+{"action":"IdleEvictOrCrashWorker","state":{"workerState":"stopped"}}
+{"action":"RespawnWorker","state":{"workerState":"locked"}}
+{"action":"DepositProveAndSubmit","state":{"opKind":"deposit","noteStatus":"inFlight","noteSecretStored":true,"rowStatus":"inFlight","lockedProveViolation":true}}

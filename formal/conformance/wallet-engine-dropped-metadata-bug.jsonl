@@ -1,0 +1,2 @@
+{"state":{"recoveryComplete":true,"hasSyncedSnapshot":false,"persistedMeta":"none","memoryMeta":"none","broadcast7702Stage":"idle","primaryNf":0,"retryNf":0,"confirmedSpends":0,"incompleteRecoverySpendViolation":false,"droppedMetadataViolation":false,"lostTransitionViolation":false}}
+{"action":"Submit7702Primary","state":{"memoryMeta":"preBroadcast","broadcast7702Stage":"uncertain","primaryNf":1,"droppedMetadataViolation":true}}
