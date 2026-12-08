@@ -43,16 +43,19 @@ extension AppDelegate {
                 (supervisor.phase, supervisor.startStep, AppSettings.standard.cover, download.state,
                  self.madeChat?.kind, self.madeChat?.payer.expiry,
                  self.madeDarkbloomMode?.state == .serving,
+                 self.madeSGLNodeMode?.isServing == true,
                  self.madeDarkbloomMode?.snapshot?.liveMetrics?.resolvedTPS,
                  self.madeDarkbloomMode?.snapshot?.liveMetrics?.resolvedRequests)
                 #else
                 (supervisor.phase, supervisor.startStep, AppSettings.standard.cover, download.state,
-                 self.madeChat?.kind, self.madeChat?.payer.expiry)
+                 self.madeChat?.kind, self.madeChat?.payer.expiry,
+                 self.madeSGLNodeMode?.isServing == true)
                 #endif
             }) {
                 #if DARKBLOOM
                 if let dm = self.madeDarkbloomMode { self.menuBarIndicator.isDarkbloomServing = dm.state == .serving }
                 #endif
+                self.menuBarIndicator.isSGLServing = self.madeSGLNodeMode?.isServing == true
                 self.publishWidgetSnapshot()
             }
         }
@@ -68,13 +71,16 @@ extension AppDelegate {
         case .llama: "local"; case .near: "near"; case .token: "token"; case .v: "v"
         }
         let expiryDays = madeChat?.payer.expiry.map { max(0, Int($0.timeIntervalSinceNow / 86_400)) }
+        let sglActive = madeSGLNodeMode?.isServing == true
         #if DARKBLOOM
-        let servingActive = madeDarkbloomMode.map { $0.state == .serving }
-        let servingModel = madeDarkbloomMode?.recommended?.displayName
-        let servingTPS = madeDarkbloomMode?.snapshot?.liveMetrics?.resolvedTPS
-        let servingRequests = madeDarkbloomMode?.snapshot?.liveMetrics?.resolvedRequests
+        let dbActive = madeDarkbloomMode?.state == .serving
+        let servingActive: Bool? = sglActive ? true : dbActive
+        let servingModel = sglActive ? madeSGLNodeMode?.modelName : madeDarkbloomMode?.recommended?.displayName
+        let servingTPS = sglActive ? nil : madeDarkbloomMode?.snapshot?.liveMetrics?.resolvedTPS
+        let servingRequests = sglActive ? madeSGLNodeMode?.nodeStatus?.jobsCompleted.map(Int.init) : madeDarkbloomMode?.snapshot?.liveMetrics?.resolvedRequests
         #else
-        let servingActive: Bool? = nil, servingModel: String? = nil, servingTPS: Double? = nil, servingRequests: Int? = nil
+        let servingActive: Bool? = sglActive ? true : nil, servingModel = sglActive ? madeSGLNodeMode?.modelName : nil
+        let servingTPS: Double? = nil, servingRequests = sglActive ? madeSGLNodeMode?.nodeStatus?.jobsCompleted.map(Int.init) : nil
         #endif
         WidgetBridge.writeSnapshot(WidgetSnapshot(
             phaseRaw: phaseRaw, phaseTitle: phase.title,

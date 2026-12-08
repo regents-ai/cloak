@@ -79,7 +79,7 @@ struct BoundlessTempoNote: View {
     var body: some View { VStack(alignment: .leading, spacing: 8) { Text(Self.words).textSelection(.enabled).fixedSize(horizontal: false, vertical: true); HStack(spacing: 12) { Link("Boundless post", destination: Self.post); Link("Tempo", destination: URL(string: "https://tempo.xyz")!); Link("MPP", destination: URL(string: "https://mpp.dev")!); Link("GitHub", destination: URL(string: "https://github.com/tempoxyz/mpp-rs")!) } }.font(.callout).padding(14).frame(width: 310, alignment: .leading) }
 }
 struct EthereumMark: View { var size: CGFloat = 18; var body: some View { ZStack { BrandMark.ethereumTop.fill(.primary); BrandMark.ethereumBottom.fill(.primary.opacity(0.65)) }.frame(width: size, height: size).accessibilityHidden(true) } }
-private struct ExternalPillLink<Leading: View>: View {
+struct ExternalPillLink<Leading: View>: View {
     let title: String; let url: URL; let tip: String; @ViewBuilder var leading: () -> Leading
     var body: some View {
         Link(destination: url) {
@@ -109,7 +109,7 @@ struct DarkbloomBrandHeader: View {
 }
 
 struct IntegrationCardSpec: Identifiable {
-    enum MarkKind { case thinkingMachinesWordmark, qwen, newmean, boundless, tempo, near, surplus, venice, base, ethereum, darkbloom }
+    enum MarkKind { case thinkingMachinesWordmark, qwen, newmean, boundless, tempo, near, surplus, venice, base, ethereum, darkbloom, sgl }
     struct Partner: Identifiable {
         let id, name: String; let mark: MarkKind; let url: URL; var hidesTextLabel = false
         init(_ id: String, name: String, mark: MarkKind, url: String, hidesTextLabel: Bool = false) { self.id = id; self.name = name; self.mark = mark; self.url = URL(string: url)!; self.hidesTextLabel = hidesTextLabel }
@@ -131,7 +131,8 @@ struct IntegrationCardSpec: Identifiable {
     static let zkapi = IntegrationCardSpec(id: "ethereum-zkapi", eyebrow: "PRIVATE CLOUD", note: "zkAPI · ETH", summary: "Unlinkable zero-knowledge ETH credentials minted freshly per prompt over Tor with Cover Traffic and local prompt rewriting.", partners: [.init("ethereum", name: "Ethereum", mark: .ethereum, url: "https://ethereum.org")], noteURL: URL(string: "https://zkapi.openanonymity.ai"), pills: [.init("zkAPI", "https://zkapi.openanonymity.ai"), .init("Ethereum", "https://ethereum.org")])
     static let privateCloudCards = [boundless, near, surplus, venice, zkapi]
     static let darkbloom = IntegrationCardSpec(id: "darkbloom", eyebrow: "DARKBLOOM EARN", note: "EigenLayer · Apple Silicon", summary: "Decentralized Apple silicon inference serving runtime and network by Eigen Labs.", partners: [.init("darkbloom", name: "Darkbloom", mark: .darkbloom, url: "https://darkbloom.dev")], noteURL: URL(string: "https://eigenlayer.xyz"), pills: [.init("darkbloom.dev", "https://darkbloom.dev"), .init("eigenlayer.xyz", "https://eigenlayer.xyz")])
-    static let inferenceServingCards = [darkbloom]
+    static let sgl = IntegrationCardSpec(id: "sgl", eyebrow: "SGL NODE", note: "Singularity Layer · Apple Silicon", summary: "Sandboxed E2E-encrypted GGUF inference serving on Apple Silicon, linked via browser device-auth to an external staked Solana wallet.", partners: [.init("sgl", name: "Singularity Layer", mark: .sgl, url: "https://grid.x402compute.cc")], noteURL: URL(string: "https://staking.x402layer.cc"), pills: [.init("grid.x402compute.cc", "https://grid.x402compute.cc"), .init("GitHub", "https://github.com/Singularity-Layer/sgl-network-node")])
+    static let inferenceServingCards = [darkbloom, sgl]
 }
 
 struct PartnerMarkGlyph: View {
@@ -150,6 +151,7 @@ struct PartnerMarkGlyph: View {
             case .base: BrandMark.base.fill(.primary).frame(width: 16 * scale, height: 16 * scale)
             case .ethereum: EthereumMark(size: 18 * scale)
             case .darkbloom: BrandMark.darkbloomMark.fill(eigenBlue).frame(width: 15 * scale, height: 18 * scale)
+            case .sgl: Image(systemName: "cpu.fill").font(.system(size: 15 * scale, weight: .semibold))
             }
         }.foregroundStyle(.primary).accessibilityHidden(true)
     }

@@ -122,6 +122,7 @@ public struct ServingNetworkDescriptor: Identifiable, Equatable, Sendable {
 
     public static let catalog: [ServingNetworkDescriptor] = [
         .init(id: "darkbloom", name: "Darkbloom", settlement: "Account balance · console.darkbloom.dev", status: .active, summary: "Serves models from this Mac while it is idle. Your own apps come first."),
+        .init(id: "sgl", name: "Singularity Layer (SGL)", settlement: "80% operator · USDC & $SGL (Solana)", status: .active, summary: "Serves E2E-encrypted GGUF inference on Apple Silicon inside Cloak's Seatbelt sandbox."),
         .init(id: "antseed", name: "Antseed (Mac Colony)", settlement: "USDC on Base + $ANTS", status: .evaluating, summary: "A marketplace where Macs serve models together, paid in USDC on Base."),
         .init(id: "gonka", name: "Gonka", settlement: "Network rewards (DePIN)", status: .evaluating, summary: "A shared AI compute network. Support for Macs is early."),
     ]

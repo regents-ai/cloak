@@ -2,9 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 import CloakChat
 import CloakControl
-#if DARKBLOOM
 import CloakDarkbloom
-#endif
 import CloakDoor
 import CloakSupervisor
 import Darwin
@@ -278,7 +276,6 @@ final class AppSettings {
     var servingIdleAfterMinutes: Int { get { int(\.servingIdleAfterMinutes, .servingIdleAfterMinutes, default: 2) } set { write(\.servingIdleAfterMinutes, .servingIdleAfterMinutes, max(1, min(120, newValue))) } }
     var darkbloomLocalHandoff: Bool { get { bool(\.darkbloomLocalHandoff, .darkbloomLocalHandoff, default: true) } set { write(\.darkbloomLocalHandoff, .darkbloomLocalHandoff, newValue) } }
 
-    #if DARKBLOOM
     nonisolated static func servingQoSPolicy(in defaults: UserDefaults) -> ServingQoSPolicy {
         ServingQoSPolicy(
             pauseOnBattery: defaults.object(forKey: Key.servingPauseOnBattery.rawValue) as? Bool ?? true,
@@ -292,7 +289,6 @@ final class AppSettings {
             idleMaxRAMGB: (defaults.object(forKey: Key.servingIdleMaxRAMGB.rawValue) as? Int) ?? 0,
             idleAfterMinutes: (defaults.object(forKey: Key.servingIdleAfterMinutes.rawValue) as? Int) ?? 2)
     }
-    #endif
 
     // MARK: - Providers & Funding Rails
 

@@ -1,11 +1,9 @@
 import AppKit
 import CloakChat
 import CloakControl
-#if DARKBLOOM
 import CloakDarkbloom
 import CoreGraphics
 import IOKit.ps
-#endif
 import CloakDoor
 import CloakSupervisor
 import os
@@ -74,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 openDoor: { self.turnDoor() }, showSettings: { self.showSettings() }, showDetails: { self.showDetails() },
                 showAdvancedSettings: { self.showAdvancedPortSettings() }, showTour: { self.showTour() },
                 darkbloom: { @MainActor [unowned self] in self.darkbloomMode },
+                sgl: { @MainActor [unowned self] in self.sglNodeMode },
                 selection: mainSelection, localSelection: localWorkspaceSelection, settingsSelection: settingsSelection
             )
             #else
@@ -83,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 indicator: menuBarIndicator,
                 openDoor: { self.turnDoor() }, showSettings: { self.showSettings() }, showDetails: { self.showDetails() },
                 showAdvancedSettings: { self.showAdvancedPortSettings() }, showTour: { self.showTour() },
+                sgl: { @MainActor [unowned self] in self.sglNodeMode },
                 selection: mainSelection, localSelection: localWorkspaceSelection, settingsSelection: settingsSelection
             )
             #endif
@@ -98,6 +98,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.madeDarkbloomMode?.open()
             }
             #endif
+            if self.mainSelection.sphere == .localWork && self.mainSelection.localWorkTab == .sgl {
+                self.madeSGLNodeMode?.open()
+            }
         }
         window.onWillClose = { [weak self] in
             guard let self else { return }
@@ -106,6 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             #if DARKBLOOM
             self.madeDarkbloomMode?.close()
             #endif
+            self.madeSGLNodeMode?.close()
         }
         return window
     }()
@@ -137,9 +141,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }()
     let folderRAGWatcher = LocalFolderRAGWatcher()
 
+    let darkbloomQoSMonitor = DarkbloomQoSMonitor()
+    var madeSGLNodeMode: SGLNodeMode?
+    var sglNodeMode: SGLNodeMode {
+        if let madeSGLNodeMode { return madeSGLNodeMode }
+        let mode = SGLNodeMode(
+            root: Launch.layout.support.appending(path: "sgl"),
+            supportRoot: Launch.layout.support,
+            parts: SGLNodeMode.Parts(
+                allowsNetworkServing: { AppSettings.standard.securityProfile.allowsNetworkServing },
+                onWillStart: { [weak self] in
+                    #if DARKBLOOM
+                    if let dm = self?.madeDarkbloomMode, dm.servingMode == .network { dm.setServingMode(.localOnly) }
+                    #endif
+                },
+                openURL: { NSWorkspace.shared.open($0) },
+                qosPolicy: { AppSettings.servingQoSPolicy(in: .standard) },
+                hostCondition: { AppDelegate.liveServingHostCondition() }
+            ))
+        madeSGLNodeMode = mode
+        darkbloomQoSMonitor.attachSGL(mode, settings: .standard)
+        return mode
+    }
+
     #if DARKBLOOM
     var madeDarkbloomMode: DarkbloomMode?
-    let darkbloomQoSMonitor = DarkbloomQoSMonitor()
     var darkbloomMode: DarkbloomMode {
         if let madeDarkbloomMode { return madeDarkbloomMode }
         let manifest = Launch.manifest, settings = AppSettings.standard
@@ -161,6 +187,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return mode
     }
 
+    func showDarkbloom() {
+        mainSelection.localWorkTab = .darkbloom
+        showMain(sphere: .localWork)
+        darkbloomMode.open()
+        publishWidgetSnapshot()
+    }
+    #endif
+
     private nonisolated static func liveServingHostCondition() -> ServingHostCondition {
         var onBattery = false
         if let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
@@ -175,14 +209,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             thermal: ServingHostCondition.ThermalLevel(ProcessInfo.processInfo.thermalState),
             hour: Calendar.current.component(.hour, from: .now), idleSeconds: idleSeconds)
     }
-
-    func showDarkbloom() {
-        mainSelection.localWorkTab = .darkbloom
-        showMain(sphere: .localWork)
-        darkbloomMode.open()
-        publishWidgetSnapshot()
-    }
-    #endif
 
     lazy var settings: AppWindow = {
         AppWindow { [unowned self, supervisor, prompt, door, updates, nearMode, download, settingsSelection] in
@@ -266,6 +292,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             #endif
+
+            let sglYielded: Bool = await MainActor.run {
+                guard let sgl = AppDelegate.current?.madeSGLNodeMode, sgl.isServing else { return false }
+                let builtInGB = Double(resolvedModel?.memory ?? 0) / 1_073_741_824.0
+                let totalGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0
+                guard builtInGB + (sgl.modelFileSizeGB ?? 4.0) > max(8.0, totalGB * 0.78) else { return false }
+                sgl.beginLocalPriorityBurst(reason: "Paused SGL Node while local model runs on this Mac.")
+                return true
+            }
+            defer { if sglYielded { Task { @MainActor in AppDelegate.current?.madeSGLNodeMode?.endLocalPriorityBurst() } } }
 
             guard let model = resolvedModel else {
                 throw LocalServerDiscovery.DiscoveryError.unreachable("No local model is configured in Settings → Local Models.")
