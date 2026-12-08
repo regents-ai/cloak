@@ -621,7 +621,7 @@ async function verifySettings({ getPage, restart, record }) {
   await invoke("update_settings", { patch: { veniceAllTiers: true, proofFreshness: "oneHour", freeMemory: "oneHour", quickBarShortcut: "Ctrl+Shift+K" } });
   const settings = state => [state.doorPort, state.veniceAllTiers, state.proofFreshness, state.doorModel,
     state.freeMemory, state.quickBarShortcut, state.quickBarRefusal];
-  const defaults = [8742, false, "tenMinutes", "", "fifteenMinutes", "Alt+Space", null];
+  const defaults = [8742, false, "tenMinutes", "", "twoMinutes", "Alt+Space", null];
   assert.deepEqual(settings(await invoke("update_settings", { patch: { doorModel: "cloak-qa/every-app" } })),
     [moved, true, "oneHour", "cloak-qa/every-app", "oneHour", "Ctrl+Shift+K", null],
     "Changed settings were not reported.");
