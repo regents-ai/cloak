@@ -54,7 +54,7 @@ const STATIC_RESPONSES: Record<string, unknown> = {
   get_trust_proofs_snapshot: {
     profile: "privateCloud",
     hardware: { allowsNear: true, model: "deepseek-ai/DeepSeek-V3.1", nearTor: false, torRunning: false, helperInstalled: false, requireSignature: true, freshness: "tenMinutes", check: null, checkStop: null, sessions: [] },
-    release: { version: "0.8.0", binarySha256: null, signature: { status: "unverified", detail: "Browser preview", signer: null, thumbprint: null }, updateKeyId: null, commands: [] },
+    release: { version: "0.9.1", binarySha256: null, signature: { status: "unverified", detail: "Browser preview", signer: null, thumbprint: null }, updateKeyId: null, commands: [] },
     expiry: { state: "noDeposit" }, expiryCare: { status: "unverified", scheduledCount: 0, expectedCount: 0, detail: "No active deposit", autoWithdrawBeforeExpiry: false, reminders: [] }, receipts: [],
   } satisfies T.TrustProofsSnapshotDto,
   list_arc_bridges: { cctpBurns: [], gatewayTransfers: [] } satisfies T.ArcBridges,
@@ -66,7 +66,7 @@ const STATIC_RESPONSES: Record<string, unknown> = {
   test_venice_connection: { ok: false, modelCount: 0, sampleModels: [], viaTor: true, latencyMs: 0, summary: "Desktop runtime required to test Venice API key." } satisfies T.VeniceConnectionCheckDto,
   probe_surplus_route: { ok: false, model: "openai/gpt-4o-mini", latencyMs: 0, receipt: null, summary: "Desktop runtime required to probe Surplus route." } satisfies T.SurplusRouteProbeResult,
   run_secret_firewall_demo: { secretBlocked: true, bytesSent: 0, detectedSecretKinds: ["Stripe API Key"], samplePiiInput: "Email alice@example.com about ProjectOrion", maskedPiiOutput: "Email [EMAIL_1] about [TERM_1]", restoredPiiOutput: "Email alice@example.com about ProjectOrion", piiRoundtripExact: true, shieldedEntityCount: 2, summary: "Secret blocked (0 bytes sent) and 2 entities round-tripped." } satisfies T.SecretFirewallDemoResult,
-  generate_diagnostic_report: { generatedAt: new Date().toISOString(), hasCrash: false, text: "Regents Cloak v0.8.0 preview diagnostic report (0 secrets)." } satisfies T.DiagnosticReportDto,
+  generate_diagnostic_report: { generatedAt: new Date().toISOString(), hasCrash: false, text: "Regents Cloak v0.9.1 preview diagnostic report (0 secrets)." } satisfies T.DiagnosticReportDto,
   read_license_notices: "See Credits dialog in the desktop app.", scrub_clipboard_secrets: { scrubbedCount: 1 },
   submit_cloak_feedback: { ok: true, id: "fb_preview000000000", riskLevel: "clean", attachmentCount: 0, secretsRedacted: false, message: "Preview mode feedback received." },
   scrub_feedback_secrets: { scrubbed: "", count: 0 },

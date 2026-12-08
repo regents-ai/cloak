@@ -3,13 +3,7 @@
 # dependencies = ["pywinauto==0.6.9; sys_platform == 'win32'", "pillow==12.1.1; sys_platform == 'win32'"]
 # ///
 """Use the installed desktop app to save websites and read them after the source goes offline."""
-import argparse
-import json
-import os
-import re
-import socket
-import subprocess
-import threading
+import argparse, json, re, socket, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
 from pathlib import Path
@@ -19,6 +13,17 @@ guest_check = import_module("verify-installed-guest")
 
 
 def serve_site(token, requests):
+    docs = {
+        "/guide/": ("guide", f'<p>GUIDE_{token}</p><a href="/guide/chapter">Read chapter</a>'),
+        "/guide/chapter": ("chapter", f'<p>CHAPTER_{token}</p><a href="/guide/">Read guide</a>'),
+        "/interactive": ("live", """<button id="show">Reveal note</button><p id="note"></p><script>
+          document.getElementById('show').onclick = async function () {
+            const response = await fetch('/reveal', {method: 'POST'});
+            document.getElementById('note').textContent = await response.text();
+            this.hidden = true;
+          };</script>"""),
+    }
+
     class Site(BaseHTTPRequestHandler):
         def send(self, code, text, content_type):
             data = text.encode("utf-8")
@@ -32,72 +37,39 @@ def serve_site(token, requests):
         def do_GET(self):
             requests.append("GET " + self.path)
             if self.path == "/robots.txt":
-                self.send(200, "User-agent: *\nAllow: /\n", "text/plain")
-                return
-            docs = {
-                "/guide/": ("guide", f'<p>GUIDE_{token}</p><a href="/guide/chapter">Read chapter</a>'),
-                "/guide/chapter": ("chapter", f'<p>CHAPTER_{token}</p><a href="/guide/">Read guide</a>'),
-                "/interactive": ("live", """
-                    <button id="show">Reveal note</button><p id="note"></p>
-                    <script>
-                    document.getElementById('show').onclick = async function () {
-                      const response = await fetch('/reveal', {method: 'POST'});
-                      document.getElementById('note').textContent = await response.text();
-                      this.hidden = true;
-                    };
-                    </script>"""),
-            }
+                return self.send(200, "User-agent: *\nAllow: /\n", "text/plain")
             if self.path not in docs:
-                self.send(404, "Missing", "text/plain")
-                return
+                return self.send(404, "Missing", "text/plain")
             title, body = docs[self.path]
-            self.send(200, f"<!doctype html><html lang='en'><title>Cloak fixture {title} {token}</title>"
-                      f"<body><main>{body}</main></body></html>", "text/html")
+            self.send(200, f"<!doctype html><html lang='en'><title>Cloak fixture {title} {token}</title><body><main>{body}</main></body></html>", "text/html")
 
         def do_POST(self):
             requests.append("POST " + self.path)
-            if self.path == "/reveal":
-                self.send(200, f"REVEALED_{token}", "text/plain")
-            else:
-                self.send(404, "Missing", "text/plain")
+            self.send(200, f"REVEALED_{token}", "text/plain") if self.path == "/reveal" else self.send(404, "Missing", "text/plain")
 
         def log_message(self, *_):
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
-
-
-def control(window, kind, name):
-    # WebView2 exposes accessible names on descendants that have no Win32 window title.
-    target = window.child_window(control_type=kind, visible_only=False,
-                                 predicate_func=lambda element: element.name == name)
-    target.wait("exists enabled", timeout=60, retry_interval=0.5)
-    return target.wrapper_object()
 
 
 def saved_entry(window, title_pattern):
     matches = re.compile(title_pattern).match
-    return window.child_window(control_type="Button", visible_only=False,
-                               predicate_func=lambda element: matches(element.name))
+    return window.child_window(control_type="Button", visible_only=False, predicate_func=lambda element: matches(element.name))
 
 
 def verify(executable, output):
-    import win32clipboard
-    import win32con
+    import win32clipboard, win32con
     from pywinauto import Desktop, keyboard
-    from pywinauto.application import process_module
     from pywinauto.uia_defines import IUIA
     from pywinauto.timings import wait_until
 
     desktop = Desktop(backend="uia")
     IUIA().iuia.GetRootElement()
-    button = guest_check.button
-    text = guest_check.status_text
-    token = uuid4().hex[:12]
-    requests = []
+    button, control, text = guest_check.button, guest_check.control, guest_check.status_text
+    token, requests = uuid4().hex[:12], []
     receipt = {
         "startedAtUtc": guest_check.utc_now(), "result": "failed", "fixture": token,
         "driver": "Windows UI Automation", "installedExecutable": str(executable),
@@ -110,21 +82,13 @@ def verify(executable, output):
 
     def launch():
         nonlocal process, window
-        process = subprocess.Popen([str(executable)], cwd=executable.parent, env={
-            **os.environ, "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "--force-renderer-accessibility",
-        })
-        window = desktop.window(process=process.pid, class_name="Tauri Window", title="Regents Cloak")
-        window.wait("visible", timeout=75, retry_interval=0.5)
-        if not executable.samefile(Path(process_module(process.pid))):
-            raise RuntimeError("Unexpected running executable")
-        window.set_focus()
+        process, window, _ = guest_check.launch_installed(desktop, executable)
         if guest_check.skip_tour(window, "Websites"):
             raise RuntimeError("The welcome tour opened again after its first launch")
         button(window, "Websites").invoke()
 
     def enter(path):
-        field = control(window, "Edit", "Website address")
-        expected = address + path
+        field, expected = control(window, "Edit", "Website address"), address + path
         win32clipboard.OpenClipboard()
         try:
             win32clipboard.EmptyClipboard()
@@ -195,11 +159,9 @@ def verify(executable, output):
         receipt["fixtureOfflineAtUtc"] = guest_check.utc_now()
 
         launch()
-        guide_entry = f"^Cloak fixture (guide|chapter) {token}.*"
-        live_entry = f"^Cloak fixture live {token}.*"
+        guide_entry, live_entry = f"^Cloak fixture (guide|chapter) {token}.*", f"^Cloak fixture live {token}.*"
         open_entry(guide_entry)
-        select = control(window, "ComboBox", "Page")
-        select.set_focus()
+        control(window, "ComboBox", "Page").set_focus()
         keyboard.send_keys("{HOME}")
         first = text(window, f"(?s).*(GUIDE|CHAPTER)_{token}.*", 45)
         other = "GUIDE" if f"CHAPTER_{token}" in first else "CHAPTER"
@@ -215,10 +177,7 @@ def verify(executable, output):
         receipt.update(offlinePagesRead=3, removedCopies=2, result="passed")
     except Exception as error:
         receipt["error"] = f"{type(error).__name__}: {error}"
-        if window is not None and window.exists(timeout=1):
-            window.capture_as_image().save(output / "website-failure.png")
-            controls = [f"{c.element_info.control_type}: {c.element_info.name}" for c in window.descendants()]
-            (output / "website-failure-screen.txt").write_text("\n".join(controls), encoding="utf-8")
+        guest_check.capture_failure(window, output, "website-failure")
         raise
     finally:
         receipt["finishedAtUtc"] = guest_check.utc_now()

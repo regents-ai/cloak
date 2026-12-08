@@ -56,10 +56,10 @@ def stage(output: Path, arch: str, backend: str, include_cudart: bool) -> None:
         for pack_name, pack_sha, isolate_vk in packs:
             archive = tmp_dir / pack_name
             print(f"Downloading {pack_name} (pinned SHA-256 verified)...")
-            download_verified(f"{RELEASE_BASE}/{pack_name}", pack_sha, archive, user_agent="RegentsCloak-Stage/0.9.0", timeout=120)
+            download_verified(f"{RELEASE_BASE}/{pack_name}", pack_sha, archive, user_agent="RegentsCloak-Stage/0.9.1", timeout=120)
             extracted.extend(extract_tar_members(archive, output, pick(isolate_vk), {"llama-server"}))
         license_path = tmp_dir / "LICENSE"
-        download_verified(LICENSE_URL, LICENSE_SHA, license_path, user_agent="RegentsCloak-Stage/0.9.0", timeout=120)
+        download_verified(LICENSE_URL, LICENSE_SHA, license_path, user_agent="RegentsCloak-Stage/0.9.1", timeout=120)
         (output / "LICENSE-llama.cpp").write_bytes(license_path.read_bytes())
 
     server_bin = output / "llama-server"

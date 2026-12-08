@@ -2,74 +2,37 @@ import { copyFile, mkdir } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-const source = new URL("../../guest/build/amd64/", import.meta.url);
-const destination = new URL("../src-tauri/target/installer-guest/", import.meta.url);
+const at = (rel) => new URL(rel, import.meta.url);
+const pathOf = (url) => fileURLToPath(url);
+const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { stdio: "inherit", ...opts });
+const uv = (script, out) => run("uv", ["run", "--python", "3.13", pathOf(at(script)), pathOf(out)]);
+const cargoBin = async (cwd, target, bin, outDir, extra = []) => {
+  run("cargo", ["build", "--release", "--locked", ...extra, "--target-dir", pathOf(target)], { cwd: pathOf(at(cwd)) });
+  await mkdir(outDir, { recursive: true });
+  await copyFile(new URL(`release/${bin}`, target), new URL(bin, outDir));
+};
 
-await mkdir(destination, { recursive: true });
-for (const name of ["Image", "initrd.gz"]) {
-  await copyFile(new URL(name, source), new URL(name, destination));
-}
+const guestDst = at("../src-tauri/target/installer-guest/");
+await mkdir(guestDst, { recursive: true });
+for (const name of ["Image", "initrd.gz"]) await copyFile(new URL(name, at("../../guest/build/amd64/")), new URL(name, guestDst));
 
-execFileSync("uv", ["run", "--python", "3.13",
-  fileURLToPath(new URL("../../web-tools/build.py", import.meta.url)),
-  fileURLToPath(new URL("../src-tauri/target/web-tools", import.meta.url)),
-], { stdio: "inherit" });
+uv("../../web-tools/build.py", at("../src-tauri/target/web-tools"));
+uv("./stage-llama.py", at("../src-tauri/target/llama-runtime"));
+uv("../workspace-agent/build.py", at("../src-tauri/target/workspace-agent/"));
 
-execFileSync("uv", ["run", "--python", "3.13",
-  fileURLToPath(new URL("./stage-llama.py", import.meta.url)),
-  fileURLToPath(new URL("../src-tauri/target/llama-runtime", import.meta.url)),
-], { stdio: "inherit" });
+// Cloud helpers (NEAR, Boundless/Venice sender, Tor, and iOS Companion handoff), pinned together.
+const binaries = at("../src-tauri/target/cloud-binaries/");
+await cargoBin("../../guest/near/", at("../src-tauri/target/near-build/"), "cloak-near.exe", binaries);
+await cargoBin("../../guest/sender/", at("../src-tauri/target/sender-build/"), "cloak-sender.exe", binaries);
+uv("./stage-tor.py", binaries);
 
-const workspaceAgent = new URL("../src-tauri/target/workspace-agent/", import.meta.url);
-execFileSync("uv", ["run", "--python", "3.13",
-  fileURLToPath(new URL("../workspace-agent/build.py", import.meta.url)),
-  fileURLToPath(workspaceAgent),
-], { stdio: "inherit" });
+const archKey = process.env.TAURI_ENV_ARCH || process.arch;
+const handoffArch = { x64: "amd64", x86_64: "amd64", arm64: "arm64", aarch64: "arm64" }[archKey];
+if (!handoffArch) throw new Error(`Unsupported Windows architecture for cloak-handoff: ${archKey}`);
+run("go", ["build", "-trimpath", "-o", pathOf(new URL("cloak-handoff.exe", binaries)), "."], {
+  cwd: pathOf(at("../../handoff/")),
+  env: { ...process.env, CGO_ENABLED: "0", GOOS: "windows", GOARCH: handoffArch },
+});
 
-const near = new URL("../../guest/near/", import.meta.url);
-const nearTarget = new URL("../src-tauri/target/near-build/", import.meta.url);
-execFileSync("cargo", ["build", "--release", "--locked", "--target-dir", fileURLToPath(nearTarget)],
-  { cwd: fileURLToPath(near), stdio: "inherit" });
-const binaries = new URL("../src-tauri/target/cloud-binaries/", import.meta.url);
-await mkdir(binaries, { recursive: true });
-await copyFile(new URL("release/cloak-near.exe", nearTarget), new URL("cloak-near.exe", binaries));
-
-// The sender for Boundless and Venice chats paid from this PC's wallet.
-const sender = new URL("../../guest/sender/", import.meta.url);
-const senderTarget = new URL("../src-tauri/target/sender-build/", import.meta.url);
-execFileSync("cargo", ["build", "--release", "--locked", "--target-dir", fileURLToPath(senderTarget)],
-  { cwd: fileURLToPath(sender), stdio: "inherit" });
-await copyFile(new URL("release/cloak-sender.exe", senderTarget), new URL("cloak-sender.exe", binaries));
-
-// Tor, which the Sealed VM, zkAPI and every chat sent over Tor go through.
-execFileSync("uv", ["run", "--python", "3.13",
-  fileURLToPath(new URL("./stage-tor.py", import.meta.url)),
-  fileURLToPath(binaries),
-], { stdio: "inherit" });
-
-// The iOS Companion handoff server (`cloak-handoff.exe`), pinned alongside Tor/NEAR/Sender.
-const handoffArch = { x64: "amd64", x86_64: "amd64", arm64: "arm64", aarch64: "arm64" }[
-  process.env.TAURI_ENV_ARCH || process.arch
-];
-if (!handoffArch) {
-  throw new Error(`Unsupported Windows architecture for cloak-handoff: ${process.env.TAURI_ENV_ARCH || process.arch}`);
-}
-execFileSync(
-  "go",
-  ["build", "-trimpath", "-o", fileURLToPath(new URL("cloak-handoff.exe", binaries)), "."],
-  {
-    cwd: fileURLToPath(new URL("../../handoff/", import.meta.url)),
-    env: { ...process.env, CGO_ENABLED: "0", GOOS: "windows", GOARCH: handoffArch },
-    stdio: "inherit",
-  },
-);
-
-// The `cloak` command, which reaches the running app over its control channel. It gets a
-// folder of its own, the one the installers put on PATH, so no helper is on PATH with it.
-const core = new URL("../../core/", import.meta.url);
-const cliTarget = new URL("../src-tauri/target/cli-build/", import.meta.url);
-execFileSync("cargo", ["build", "--release", "--locked", "--package", "cloak-cli", "--target-dir", fileURLToPath(cliTarget)],
-  { cwd: fileURLToPath(core), stdio: "inherit" });
-const cli = new URL("../src-tauri/target/cloak-cli/", import.meta.url);
-await mkdir(cli, { recursive: true });
-await copyFile(new URL("release/cloak.exe", cliTarget), new URL("cloak.exe", cli));
+// `cloak.exe` gets its own PATH folder so no helper sits on PATH beside it.
+await cargoBin("../../core/", at("../src-tauri/target/cli-build/"), "cloak.exe", at("../src-tauri/target/cloak-cli/"), ["--package", "cloak-cli"]);

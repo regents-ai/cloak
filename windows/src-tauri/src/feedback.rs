@@ -115,7 +115,7 @@ fn validate_and_build_multipart(input: &FeedbackSubmitInput, profile: SecurityPr
     push_field(&mut body, "kind", normalize_kind(&input.kind));
     push_field(&mut body, "message", &trimmed);
     let ver: String = input.app_version.trim().chars().take(64).collect();
-    push_field(&mut body, "app_version", if ver.is_empty() { "0.9.0" } else { &ver });
+    push_field(&mut body, "app_version", if ver.is_empty() { env!("CARGO_PKG_VERSION") } else { &ver });
     push_field(&mut body, "platform", current_platform());
     if let Some(view) = input.active_view.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         push_field(&mut body, "active_view", &view.chars().take(80).collect::<String>());

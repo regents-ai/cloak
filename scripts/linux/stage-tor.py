@@ -36,7 +36,7 @@ def stage(output: Path, arch: str) -> None:
     with TemporaryDirectory() as tmp:
         archive = Path(tmp) / filename
         print(f"Downloading {filename} (pinned SHA-256 verified)...")
-        download_verified(f"{ARCHIVE_BASE}/{filename}", digest, archive, user_agent="RegentsCloak-Stage/0.9.0")
+        download_verified(f"{ARCHIVE_BASE}/{filename}", digest, archive, user_agent="RegentsCloak-Stage/0.9.1")
         extracted = extract_tar_members(archive, output, select_tor_member(output), {"tor"})
 
     tor_bin = output / "tor"

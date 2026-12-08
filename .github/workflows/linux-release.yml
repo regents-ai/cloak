@@ -1,0 +1,101 @@
+name: Linux Release Bundles
+
+on:
+  workflow_dispatch:
+    inputs:
+      llama_backend:
+        description: Bundled llama.cpp backend (vulkan includes CPU fallback)
+        type: choice
+        default: vulkan
+        options:
+          - vulkan
+          - cpu
+
+permissions:
+  contents: read
+
+env:
+  BASE_APT_PKGS: build-essential cmake pkg-config libssl-dev libdbus-1-dev libxdo-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf bubblewrap fakeroot file rpm xvfb dbus-x11 gnome-keyring libsecret-tools libglib2.0-bin apparmor polkitd pkexec
+
+jobs:
+  build-and-verify:
+    name: Linux Release (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, runner: ubuntu-24.04, bundles: "deb,rpm,appimage", verify_appimage: true }
+          - { arch: arm64, runner: ubuntu-24.04-arm, bundles: "deb,rpm", verify_appimage: false }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Linux Tauri v2, desktop runtime, RPM, AppArmor & Polkit dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $BASE_APT_PKGS
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: handoff/go.mod
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-release-${{ matrix.arch }}
+          workspaces: |
+            core -> core/target
+            guest/near -> guest/near/target
+            guest/sender -> guest/sender/target
+            windows/src-tauri -> windows/src-tauri/target
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: windows/pnpm-lock.yaml
+      - name: Stage pinned Linux CLI, sidecars, Tor Expert Bundle & llama.cpp runtime
+        run: |
+          ./scripts/linux/stage-sidecars.sh --stage-llama --llama-backend "${{ inputs.llama_backend || 'vulkan' }}"
+          ls -la windows/src-tauri/binaries windows/src-tauri/target/cloud-binaries windows/src-tauri/target/llama-runtime
+      - name: Build Tauri frontend & pinned Linux release bundles (${{ matrix.bundles }})
+        working-directory: windows
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "true"
+        run: |
+          pnpm install --frozen-lockfile && pnpm build
+          pnpm tauri build --config src-tauri/tauri.linux.conf.json --config src-tauri/tauri.linux.release.conf.json --bundles ${{ matrix.bundles }} -- --locked
+          find src-tauri/target/release/bundle -maxdepth 3 -type f -ls
+      - name: Install .deb and run real-Linux runtime verification (glibc <= 2.39, D-Bus, keyring, AppArmor, kill -9)
+        run: |
+          DEB_FILE="$(ls windows/src-tauri/target/release/bundle/deb/*.deb | head -n 1)"
+          sudo apt-get install -y "./${DEB_FILE}"
+          dpkg -L regents-cloak
+          EXTRA_ARGS=()
+          if [[ "${{ matrix.verify_appimage }}" == "true" ]]; then
+            APPIMAGE_FILE="$(ls windows/src-tauri/target/release/bundle/appimage/*.AppImage | head -n 1)"
+            EXTRA_ARGS+=(--appimage "${APPIMAGE_FILE}")
+          fi
+          ./scripts/linux/verify-installed-linux.sh "${EXTRA_ARGS[@]}" --report "linux-release-${{ matrix.arch }}-report.json"
+          cat "linux-release-${{ matrix.arch }}-report.json"
+      - name: Collect bundles and compute SHA256SUMS
+        run: |
+          mkdir -p release-out
+          cp windows/src-tauri/target/release/bundle/deb/*.deb release-out/
+          cp windows/src-tauri/target/release/bundle/rpm/*.rpm release-out/
+          if [[ "${{ matrix.verify_appimage }}" == "true" ]]; then
+            cp windows/src-tauri/target/release/bundle/appimage/*.AppImage release-out/
+          fi
+          cp "linux-release-${{ matrix.arch }}-report.json" release-out/
+          (cd release-out && sha256sum *.deb *.rpm $(ls *.AppImage 2>/dev/null || true) > "SHA256SUMS-linux-${{ matrix.arch }}.txt")
+          ls -lh release-out/
+          cat "release-out/SHA256SUMS-linux-${{ matrix.arch }}.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cloak-linux-${{ matrix.arch }}-bundles
+          path: release-out/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30

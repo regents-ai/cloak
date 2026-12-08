@@ -348,3 +348,29 @@ export function HoldToConfirmButton({
     </button>
   );
 }
+
+export function MonospaceLogCard({ headingId, title, subtitle, ariaLabel, text, emptyText, heightClass = "h-[140px]", headerActions, footer }: {
+  headingId: string; title: string; subtitle?: string; ariaLabel: string; text: string | null; emptyText: string;
+  heightClass?: string; headerActions?: ReactNode; footer?: ReactNode;
+}) {
+  const box = useRef<HTMLPreElement>(null);
+  useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [text]);
+  return (
+    <section aria-labelledby={headingId} className="cloak-card">
+      <div className="space-y-3 p-4">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h2 id={headingId} className="text-[14px] font-semibold">{title}</h2>
+            {subtitle && <p className="mt-1 text-[12.5px] text-sec">{subtitle}</p>}
+          </div>
+          {headerActions && <div className="flex shrink-0 items-center gap-2">{headerActions}</div>}
+        </div>
+        <pre ref={box} tabIndex={0} aria-label={ariaLabel}
+          className={`font-mono-cloak ${heightClass} overflow-auto rounded-[8px] p-2.5 text-[11.5px] leading-[1.5] bg-input border border-hairline ${text ? "text-ink" : "text-sec"}`}>
+          {text === null ? "" : text || emptyText}
+        </pre>
+        {footer}
+      </div>
+    </section>
+  );
+}
