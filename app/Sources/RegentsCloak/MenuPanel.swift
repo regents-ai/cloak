@@ -368,7 +368,7 @@ private struct MenuPanelView: View {
             MenuActionRow(title: "Connected Apps", symbol: "cable.connector") { dismiss(); actions.showConnectedApps() }
             MenuActionRow(title: "Local AI & Data", symbol: "books.vertical") { dismiss(); actions.showLocalWorkspace() }
             if ShieldedWalletView.isAvailable {
-                MenuActionRow(title: "Shielded Wallet", symbol: "lock.shield") { dismiss(); actions.showShieldedWallet() }
+                MenuActionRow(title: "Cloak Private Funds", symbol: "lock.shield") { dismiss(); actions.showShieldedWallet() }
             }
             if showFundsShortcut {
                 let balanceBadge = actions.fundsBadge()

@@ -52,10 +52,10 @@ struct ShieldedChainPickerStrip: View {
 struct ShieldedPrivateSwapView: View {
     let dataSource: any ShieldedWalletPhase3DataSource; let securityProfile: SecurityProfile; let ledger: ConsumedSwapQuoteLedger
     let poolSnapshot: PoolAnonymitySnapshot?; let recentActivity: [ShieldedActivityEntry]; let spendableNotes: [ShieldedNoteRecord]
-    let transport: ShieldedTransportPosture; let onAuthenticateOwner: @MainActor (_ reason: String) async -> Bool
+    let transport: ShieldedTransportPosture; let networkHeader: AnyView?; let onAuthenticateOwner: @MainActor (_ reason: String) async -> Bool
     let onSubmitted: ((PrivateSwapExecuteResponse) -> Void)?
 
-    @State private var chains: [SupportedChainInfo] = []
+    @State private var chains: [SupportedChainInfo] = []; @State private var chainsError: String?
     @State private var sourceChainId: ShieldedChainId = .ethereum; @State private var destinationChainId: ShieldedChainId = .base
     @State private var sellTokenSymbol = "USDC"; @State private var buyTokenSymbol = "ETH"; @State private var sellAmount = "100"
     @State private var maxSlippageBps = 50; @State private var preferredRail: ShieldedBridgeRail = .across
@@ -71,12 +71,13 @@ struct ShieldedPrivateSwapView: View {
         ledger: ConsumedSwapQuoteLedger = ConsumedSwapQuoteLedger(), poolSnapshot: PoolAnonymitySnapshot? = nil,
         recentActivity: [ShieldedActivityEntry] = [], spendableNotes: [ShieldedNoteRecord] = [],
         transport: ShieldedTransportPosture = .tor, initialSourceChainId: ShieldedChainId = .ethereum,
+        networkHeader: AnyView? = nil,
         onAuthenticateOwner: @escaping @MainActor (_ reason: String) async -> Bool = ShieldedOwnerAuthenticator.authenticate,
         onSubmitted: ((PrivateSwapExecuteResponse) -> Void)? = nil
     ) {
         self.dataSource = dataSource; self.securityProfile = securityProfile; self.ledger = ledger
         self.poolSnapshot = poolSnapshot; self.recentActivity = recentActivity; self.spendableNotes = spendableNotes
-        self.transport = transport; self._sourceChainId = State(initialValue: initialSourceChainId)
+        self.transport = transport; self.networkHeader = networkHeader; self._sourceChainId = State(initialValue: initialSourceChainId)
         if initialSourceChainId == .localTestchain { self._destinationChainId = State(initialValue: .localTestchain); self._preferredRail = State(initialValue: .cow) }
         self.onAuthenticateOwner = onAuthenticateOwner; self.onSubmitted = onSubmitted
     }
@@ -89,18 +90,29 @@ struct ShieldedPrivateSwapView: View {
 
     var body: some View {
         TimelineView(.everyMinute) { content(nowUnix: Int64($0.date.timeIntervalSince1970)) }
-            .task { if chains.isEmpty, let r = try? await dataSource.loadSupportedChains() { chains = r.chains } }
+            .task { if chains.isEmpty { await reloadChains() } }
+    }
+
+    private func reloadChains() async {
+        chainsError = nil
+        do { chains = try await dataSource.loadSupportedChains().chains }
+        catch { chainsError = ShieldedWallet.message(for: error) ?? error.localizedDescription }
     }
 
     @ViewBuilder private func content(nowUnix: Int64) -> some View {
         Form {
+            if let networkHeader { networkHeader }
             if !chains.isEmpty { Section("Source shielded pool") { ShieldedChainPickerStrip(chains: chains.filter(\.hasNativeRailgunPool), selectedChainId: $sourceChainId) } }
+            else if let chainsError {
+                Section("Source shielded pool") {
+                    ShieldedWalletProblemText(message: chainsError)
+                    Button("Retry") { Task { await reloadChains() } }.controlSize(.small)
+                }
+            }
             Section {
                 Picker("Destination", selection: $destinationChainId) { ForEach(availableDestinationChains) { Text($0.displayName).tag($0) } }
-                HStack(spacing: 10) {
-                    Picker("Sell", selection: $sellTokenSymbol) { Text("USDC").tag("USDC"); Text("ETH").tag("ETH") }.frame(width: 130)
-                    TextField("Amount", text: $sellAmount, prompt: Text("100")).monospacedDigit().textFieldStyle(.roundedBorder)
-                }
+                Picker("Sell", selection: $sellTokenSymbol) { Text("USDC").tag("USDC"); Text("ETH").tag("ETH") }
+                TextField("Amount", text: $sellAmount, prompt: Text("100")).monospacedDigit().textFieldStyle(.roundedBorder)
                 Picker("Receive", selection: $buyTokenSymbol) { Text("ETH").tag("ETH"); Text("USDC").tag("USDC") }
                 Picker("Venue rail", selection: $preferredRail) { ForEach(ShieldedBridgeRail.allCases) { Text($0.title).tag($0) } }
                 Picker("Max slippage", selection: $maxSlippageBps) { ForEach(Self.slippagePresets, id: \.bps) { Text($0.label).tag($0.bps) } }.pickerStyle(.segmented)
@@ -203,7 +215,7 @@ struct ShieldedPrivateSwapView: View {
 
 struct ShieldedFundPrivateAIView: View {
     let dataSource: any ShieldedWalletPhase3DataSource; let securityProfile: SecurityProfile; let ledger: ConsumedSwapQuoteLedger
-    let knownPublicEOAs: Set<String>; let sourceChainId: ShieldedChainId
+    let knownPublicEOAs: Set<String>; let sourceChainId: ShieldedChainId; let networkHeader: AnyView?
     let suggestedDestination: (@MainActor (PrivateAIFundingTarget) async -> String?)?
     let onAuthenticateOwner: @MainActor (_ reason: String) async -> Bool
     let onFunded: ((PrivateAIFundingExecuteResponse) -> Void)?
@@ -217,12 +229,12 @@ struct ShieldedFundPrivateAIView: View {
     init(
         dataSource: any ShieldedWalletPhase3DataSource, securityProfile: SecurityProfile = .privateCloud,
         ledger: ConsumedSwapQuoteLedger = ConsumedSwapQuoteLedger(), knownPublicEOAs: Set<String> = [],
-        sourceChainId: ShieldedChainId = .ethereum, suggestedDestination: (@MainActor (PrivateAIFundingTarget) async -> String?)? = nil,
+        sourceChainId: ShieldedChainId = .ethereum, networkHeader: AnyView? = nil, suggestedDestination: (@MainActor (PrivateAIFundingTarget) async -> String?)? = nil,
         onAuthenticateOwner: @escaping @MainActor (_ reason: String) async -> Bool = ShieldedOwnerAuthenticator.authenticate,
         onFunded: ((PrivateAIFundingExecuteResponse) -> Void)? = nil
     ) {
         self.dataSource = dataSource; self.securityProfile = securityProfile; self.ledger = ledger; self.knownPublicEOAs = knownPublicEOAs
-        self.sourceChainId = sourceChainId; self.suggestedDestination = suggestedDestination; self.onAuthenticateOwner = onAuthenticateOwner; self.onFunded = onFunded
+        self.sourceChainId = sourceChainId; self.networkHeader = networkHeader; self.suggestedDestination = suggestedDestination; self.onAuthenticateOwner = onAuthenticateOwner; self.onFunded = onFunded
         let initTarget: PrivateAIFundingTarget = sourceChainId == .localTestchain ? .boundlessTempoUsdce : .zkapiEth
         self._selectedTarget = State(initialValue: initTarget); self._amountText = State(initialValue: initTarget.presetSourceAmounts[1])
     }
@@ -241,6 +253,7 @@ struct ShieldedFundPrivateAIView: View {
 
     @ViewBuilder private func content(nowUnix: Int64) -> some View {
         Form {
+            if let networkHeader { networkHeader }
             Section {
                 let targets = Array(PrivateAIFundingTarget.allCases)
                 VStack(spacing: 0) {
@@ -256,8 +269,11 @@ struct ShieldedFundPrivateAIView: View {
             Section {
                 HStack(spacing: 8) {
                     ForEach(selectedTarget.presetSourceAmounts, id: \.self) { p in
-                        Button("\(p) \(sourceSymbol)") { amountText = p; invalidateQuote() }.controlSize(.small).buttonStyle(.bordered)
-                            .tint(amountText.trimmingCharacters(in: .whitespacesAndNewlines) == p ? .accentColor : .secondary)
+                        if amountText.trimmingCharacters(in: .whitespacesAndNewlines) == p {
+                            Button("\(p) \(sourceSymbol)") { amountText = p; invalidateQuote() }.controlSize(.small).buttonStyle(.borderedProminent)
+                        } else {
+                            Button("\(p) \(sourceSymbol)") { amountText = p; invalidateQuote() }.controlSize(.small).buttonStyle(.bordered)
+                        }
                     }
                     Spacer()
                 }

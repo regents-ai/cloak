@@ -127,6 +127,8 @@ struct DetailsView: View {
                                 runtimePackPill(packState)
                                 if case .installed(let bytes) = packState {
                                     Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                } else if case .stalePin(let bytes) = packState {
+                                    Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                 }
                             }
                             Text(pack.summary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -140,6 +142,8 @@ struct DetailsView: View {
                         }
                     } else if case .extracting = packState {
                         HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Checking and unpacking…").font(.caption).foregroundStyle(.secondary) }
+                    } else if case .stalePin = packState {
+                        Text("Installed files match an earlier Cloak release. Update to match this version’s verified pin.").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                     } else if case .failed(let message) = packState {
                         Text(message).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                     }
@@ -156,6 +160,7 @@ struct DetailsView: View {
     private func runtimePackPill(_ state: RuntimePackManager.PackState) -> StatusPill {
         switch state {
         case .bundled: StatusPill("Bundled", .ready); case .installed: StatusPill("Installed", .ready)
+        case .stalePin: StatusPill("Update required", .attention)
         case .notInstalled: StatusPill("Not installed", .off); case .downloading: StatusPill("Downloading", .working)
         case .extracting: StatusPill("Checking", .working); case .failed: StatusPill("Failed", .attention)
         }
@@ -169,6 +174,9 @@ struct DetailsView: View {
             Button("Remove") { supervisor.runtimePacks.remove(pack.id) }.controlSize(.small)
                 .disabled(vmRunning)
                 .tip(vmRunning ? "Stop Cloak before removing the Linux sandbox runtime." : "Remove downloaded runtime pack from disk.")
+        case .stalePin:
+            Button("Update \(ByteCountFormatter.string(fromByteCount: Int64(pack.archiveSize), countStyle: .file))") { supervisor.runtimePacks.startDownload(pack.id) }
+                .buttonStyle(.borderedProminent).controlSize(.small)
         case .notInstalled, .failed:
             Button("Download \(ByteCountFormatter.string(fromByteCount: Int64(pack.archiveSize), countStyle: .file))") { supervisor.runtimePacks.startDownload(pack.id) }.controlSize(.small)
         case .downloading, .extracting:

@@ -21,9 +21,9 @@ struct RegentsCloakApp: App {
                     Button(Chat.Kind.v.name) { app.openNewChat(mode: .v) }.keyboardShortcut("4")
                         .disabled(!AppSettings.standard.securityProfile.allowsZkAPI)
                 }
-                CommandMenu("Cloak") {
+                CommandMenu("Actions") {
                     Button("Local AI & Data…") { app.showLocalWorkspace() }
-                    if ShieldedWalletView.isAvailable { Button("Shielded Wallet…") { app.showShieldedWallet() } }
+                    if ShieldedWalletView.isAvailable { Button("Cloak Private Funds…") { app.showShieldedWallet() } }
                     Button(app.supervisor.phase == .running ? "Pause Cloak" : "Start Cloak") {
                         app.handleWidgetCommand(app.supervisor.phase == .running ? .pause : .start)
                     }
@@ -33,7 +33,7 @@ struct RegentsCloakApp: App {
                         .disabled(!AppSettings.standard.securityProfile.allowsAnyCloud || AppSettings.standard.securityProfile.enforcesTorAndCover)
                     Divider()
                     Button("Floating Quick Bar") { app.toggleQuickBar() }
-                    Button("Funds…") { app.showFunds() }.disabled(!AppSettings.standard.securityProfile.allowsAnyCloud)
+                    Button("Cloud AI & Balances…") { app.showFunds() }.disabled(!AppSettings.standard.securityProfile.allowsAnyCloud)
                     Button("Welcome…") { app.showTour() }.keyboardShortcut("/")
                 }
             }

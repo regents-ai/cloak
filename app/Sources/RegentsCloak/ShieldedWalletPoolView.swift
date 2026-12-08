@@ -46,8 +46,8 @@ struct ShieldedWalletPoolView: View {
                     }
                 }
                 Spacer()
-                if isLoading { ProgressView().controlSize(.small).accessibilityLabel("Refreshing pool statistics") }
-                if let onRefresh { Button("Refresh", action: onRefresh).controlSize(.small).disabled(isLoading) }
+                if isLoading && snapshot != nil { ProgressView().controlSize(.small).accessibilityLabel("Refreshing pool statistics") }
+                if let onRefresh, snapshot != nil || isLoading { Button("Refresh", action: onRefresh).controlSize(.small).disabled(isLoading) }
             }
             if let errorMessage { ShieldedWalletProblemText(message: errorMessage) }
             if let snapshot {
@@ -806,7 +806,7 @@ struct ShieldedWalletPhase2Panel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Picker("Section", selection: $selectedTab) { ForEach(Tab.allCases) { Text($0.rawValue).tag($0) } }
-                .pickerStyle(.segmented).labelsHidden().accessibilityLabel("Shielded wallet details")
+                .pickerStyle(.segmented).labelsHidden().accessibilityLabel("Cloak Private Funds details")
             switch selectedTab {
             case .pool: ShieldedWalletPoolView(snapshot: poolSnapshot, isLoading: loadingTab == .pool, errorMessage: errorByTab[.pool], ownDepositAmounts: ownDepositsByToken, onRefresh: { Task { await load(.pool) } }, onSelectBucketAmount: onSelectBucketAmount)
             case .notes: ShieldedWalletNotesView(snapshot: notesSnapshot, isLoading: loadingTab == .notes, errorMessage: errorByTab[.notes], onRefresh: { Task { await load(.notes) } })

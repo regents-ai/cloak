@@ -280,10 +280,36 @@ if [ "$pack_mode" = "slim" ]; then
 		mv "$vmlx_tmp" "$vmlx_archive"
 	fi
 
+	# Pack 3: Privacy Pools v2 Runtime (standalone arm64 Node.js + @0xbow/privacy-pools-v2-sdk worker)
+	# Never bundled inside Cloak.app (preserves PROD_EXCLUSION_OK); fetched on demand with SHA-256 verification.
+	ppv2_archive=""
+	ppv2_node="${CLOAK_NODE_BIN:-$(command -v node || true)}"
+	if [ -n "$ppv2_node" ] && [ -f "$ppv2_node" ] && [ -f "wallet/privacy-pools-worker/src/worker.mjs" ] && [ -d "wallet/privacy-pools-worker/node_modules" ]; then
+		if file -L "$ppv2_node" | grep -q 'arm64' && ! otool -L "$ppv2_node" | grep -qE '/opt/homebrew|/usr/local'; then
+			mkdir -p "$packs_stage/anon_funds_ppv2/worker"
+			cp -L "$ppv2_node" "$packs_stage/anon_funds_ppv2/node"
+			chmod 755 "$packs_stage/anon_funds_ppv2/node"
+			sign --entitlements app/CloakNode.entitlements "$packs_stage/anon_funds_ppv2/node"
+			cp wallet/privacy-pools-worker/package.json "$packs_stage/anon_funds_ppv2/worker/"
+			cp -R wallet/privacy-pools-worker/src "$packs_stage/anon_funds_ppv2/worker/src"
+			cp -R wallet/privacy-pools-worker/node_modules "$packs_stage/anon_funds_ppv2/worker/node_modules"
+			find "$packs_stage/anon_funds_ppv2/worker/node_modules" -type l -delete
+			find "$packs_stage/anon_funds_ppv2/worker/node_modules" -type d \( -name 'darwin-x64' -o -name 'win32-*' -o -name 'linux-*' \) -prune -exec rm -rf {} +
+			find "$packs_stage/anon_funds_ppv2/worker/node_modules" -type f -name '*.node' | while IFS= read -r addon; do
+				if file "$addon" | grep -q 'arm64'; then sign "$addon"; else rm -f "$addon"; fi
+			done
+			ppv2_tmp="$packs_out/anon_funds_ppv2.tar.gz"
+			COPYFILE_DISABLE=1 tar -czf "$ppv2_tmp" -C "$packs_stage" anon_funds_ppv2
+			ppv2_sha8=$(shasum -a 256 "$ppv2_tmp" | awk '{print substr($1, 1, 8)}')
+			ppv2_archive="$packs_out/Cloak-Runtime-anon-funds-ppv2-$ppv2_sha8.tar.gz"
+			mv "$ppv2_tmp" "$ppv2_archive"
+		fi
+	fi
+
 	runtime_packs_manifest="$packs_out/packs.json"
-	python3 - "$runtime_packs_manifest" "$downloads_base" "$packs_stage" "$vmlx_archive" "$vm_archive" <<'PY'
+	python3 - "$runtime_packs_manifest" "$downloads_base" "$packs_stage" "$vmlx_archive" "$vm_archive" "$ppv2_archive" <<'PY'
 import json, os, sys
-out_path, base_url, stage_root, vmlx_archive, vm_archive = sys.argv[1:6]
+out_path, base_url, stage_root, vmlx_archive, vm_archive, ppv2_archive = sys.argv[1:7]
 packs = []
 if vmlx_archive:
     packs.append({
@@ -312,6 +338,20 @@ packs.append({
         "initrd": "guest/initrd.gz",
     },
 })
+if ppv2_archive:
+    packs.append({
+        "id": "anon_funds_ppv2",
+        "title": "Privacy Pools v2 Runtime",
+        "summary": "Sandboxed Node.js runtime and Privacy Pools v2 SDK worker for local proving and bulk ASP sync.",
+        "archive_path": ppv2_archive,
+        "archive_url": f"{base_url}/{os.path.basename(ppv2_archive)}",
+        "staging_dir": stage_root,
+        "parts": ["ppv2_node", "ppv2_worker"],
+        "part_files": {
+            "ppv2_node": "anon_funds_ppv2/node",
+            "ppv2_worker": "anon_funds_ppv2/worker/src/worker.mjs",
+        },
+    })
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump(packs, f, indent=2)
 PY

@@ -1,4 +1,5 @@
 import CloakChat
+import CloakSupervisor
 import SwiftUI
 
 struct ShieldedAnonFundsTermsGateView: View {
@@ -12,7 +13,7 @@ struct ShieldedAnonFundsTermsGateView: View {
     @State private var acceptedProtocols = false
 
     private static let riskBullets: [LocalizedStringKey] = [
-        "**Beta software — permanent loss of funds is possible:** Cloak Private Funds (RAILGUN, Privacy Pools v2, stealth addresses, and private swaps) is experimental open-source software offered \"as is\" with zero warranties. Bugs, failed proofs, relayer errors, or lost recovery phrases can permanently lock or destroy funds.",
+        "**Beta software — permanent loss of funds is possible:** Cloak Private Funds (RAILGUN, Privacy Pools v2, stealth addresses, and private swaps) is experimental open-source software offered “as is” with zero warranties. Bugs, failed proofs, relayer errors, or lost recovery phrases can permanently lock or destroy funds.",
         "**Unaudited smart contracts & third-party protocols:** Cloak connects to independent smart contracts, ASP services, relayers, and DEX/bridge routers outside Regents Labs' control. Regents Labs has not audited these contracts and cannot reverse, rescue, or insure transactions.",
         "**BN254 cryptography advisory (keep balances modest):** On December 6, 2026, the Ethereum Foundation highlighted accelerated research into BN254 discrete-log attacks. Keep shielded deposits modest while Cloak migrates toward post-quantum proving.",
         "**Self-custody on this Mac only:** Your recovery phrase, Keychain secrets, and encrypted vault state stay exclusively on this Mac and never sync to iCloud. Back up your 12-word phrase before wiping or replacing this Mac.",
@@ -115,6 +116,7 @@ struct ShieldedPrivacyPoolsTabView: View {
     let opened: ShieldedWalletOpened
     @State private var opSheet: OpLaunch?
     @State private var loadingPoolStats = false
+    @State private var poolStatsError: String?
 
     private struct OpLaunch: Identifiable {
         let id = UUID()
@@ -157,11 +159,15 @@ struct ShieldedPrivacyPoolsTabView: View {
         }
         .formStyle(.grouped)
         .task(id: wallet.network) {
+            poolStatsError = nil
+            Launch.supervisor.runtimePacks.refreshAsync()
             await wallet.refreshPrivacyPoolsState()
             if wallet.privacyPoolsState?.supportedOnChain == true && wallet.privacyPoolsPoolSnapshot == nil && wallet.online {
-                loadingPoolStats = true; defer { loadingPoolStats = false }
-                await wallet.loadPrivacyPoolsStats()
+                await loadStats()
             }
+        }
+        .onChange(of: Launch.supervisor.runtimePacks.state(for: .privacyPoolsV2)) { old, next in
+            if !old.isReady && next.isReady { Task { await wallet.refreshPrivacyPoolsState() } }
         }
         .sheet(item: $opSheet) { launch in
             if let pp = wallet.privacyPoolsState {
@@ -171,9 +177,17 @@ struct ShieldedPrivacyPoolsTabView: View {
     }
 
     private func statusAndActionsSection(_ pp: PrivacyPoolsLiveState) -> some View {
-        Section {
-            if !pp.workerAvailable {
-                Label(pp.workerHint, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.callout).fixedSize(horizontal: false, vertical: true)
+        let runtimePacks = Launch.supervisor.runtimePacks
+        let ppPack = runtimePacks.manifest.pack(.privacyPoolsV2)
+        let ppPackState = runtimePacks.state(for: .privacyPoolsV2)
+        let isStalePack: Bool = if case .stalePin = ppPackState { true } else { false }
+        return Section {
+            if !pp.workerAvailable || ppPackState.isBusy || (ppPack != nil && isStalePack) {
+                if let pack = ppPack {
+                    runtimePackBanner(pack: pack, state: ppPackState, manager: runtimePacks)
+                } else if !pp.workerAvailable {
+                    Label(pp.workerHint, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
             }
             LabeledContent("Circuits (SHA-256 pinned)") {
                 HStack(spacing: 8) {
@@ -283,15 +297,57 @@ struct ShieldedPrivacyPoolsTabView: View {
             ShieldedWalletPoolView(
                 snapshot: wallet.privacyPoolsPoolSnapshot ?? pp.poolStats,
                 isLoading: loadingPoolStats,
+                errorMessage: poolStatsError,
                 ownDepositAmounts: ownMap,
-                onRefresh: wallet.online ? {
-                    Task { loadingPoolStats = true; defer { loadingPoolStats = false }; await wallet.loadPrivacyPoolsStats() }
-                } : nil,
+                onRefresh: wallet.online ? { Task { await loadStats() } } : nil,
                 onSelectBucketAmount: canDeposit ? { sym, amt in
                     opSheet = OpLaunch(kind: .deposit, note: nil, presetSymbol: sym, presetAmount: amt)
                 } : nil
             )
         }
+    }
+
+    private func loadStats() async {
+        loadingPoolStats = true; poolStatsError = nil; defer { loadingPoolStats = false }
+        do { try await wallet.loadPrivacyPoolsStats() }
+        catch { poolStatsError = ShieldedWallet.message(for: error) ?? error.localizedDescription }
+    }
+
+    @ViewBuilder private func runtimePackBanner(pack: Manifest.RuntimePack, state: RuntimePackManager.PackState, manager: RuntimePackManager) -> some View {
+        let sizeText = ByteCountFormatter.string(fromByteCount: Int64(pack.archiveSize), countStyle: .file)
+        let isStale: Bool = if case .stalePin = state { true } else { false }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label(isStale ? "Privacy Pools v2 runtime update required" : "Privacy Pools v2 runtime required",
+                          systemImage: state.isBusy ? "arrow.down.circle" : "exclamationmark.triangle")
+                        .font(.callout.weight(.medium)).foregroundStyle(state.isBusy ? Color.primary : .orange)
+                    Text(isStale ? "Installed files match an earlier Cloak release. Update to match this version’s verified pin." : pack.summary)
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                switch state {
+                case .downloading, .extracting:
+                    Button("Cancel") { manager.cancel(.privacyPoolsV2) }.controlSize(.small)
+                case .stalePin:
+                    Button("Update \(sizeText)") { manager.startDownload(.privacyPoolsV2) }.buttonStyle(.borderedProminent).controlSize(.small).disabled(!wallet.online)
+                case .notInstalled, .failed:
+                    Button("Install \(sizeText)") { manager.startDownload(.privacyPoolsV2) }.buttonStyle(.borderedProminent).controlSize(.small).disabled(!wallet.online)
+                case .installed, .bundled:
+                    Button("Refresh") { Task { await wallet.refreshPrivacyPoolsState() } }.controlSize(.small)
+                }
+            }
+            if case .downloading(let done, let total) = state, total > 0 {
+                HStack(spacing: 8) {
+                    ProgressView(value: Double(done), total: Double(total)).controlSize(.small).accessibilityLabel("Download")
+                    Text("\(ByteCountFormatter.string(fromByteCount: done, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            } else if case .extracting = state {
+                HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Verifying SHA-256 and unpacking…").font(.caption).foregroundStyle(.secondary) }
+            } else if case .failed(let msg) = state {
+                Text(msg).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+        }.padding(.vertical, 2)
     }
 
     private func notesSection(_ pp: PrivacyPoolsLiveState) -> some View {

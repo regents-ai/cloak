@@ -341,7 +341,7 @@ final class ShieldedWallet {
         guard online else { throw ShieldedWalletProblem.offline }
         let kind = quote.terms.action.kind
         if kind == .send || kind == .withdraw {
-            try await authenticateOwner(reason: kind == .send ? "approve this private Shielded Wallet send" : "approve this Shielded Wallet withdrawal")
+            try await authenticateOwner(reason: kind == .send ? "approve this private Cloak Private Funds send" : "approve this Cloak Private Funds withdrawal")
         }
         let sent = try await engine().send(quote, progress: progress)
         apply(sent.snapshot, justSaved: true); await refreshPhase2ReadModelsQuietly()
@@ -370,13 +370,13 @@ final class ShieldedWallet {
     func requestPrivateSwapQuote(_ r: PrivateSwapQuoteRequest) async throws -> PrivateSwapQuote { guard online else { throw ShieldedWalletProblem.offline }; return try await engine().privateSwapQuote(r) }
     func executePrivateSwap(_ r: PrivateSwapExecuteRequest) async throws -> PrivateSwapExecuteResponse {
         guard online else { throw ShieldedWalletProblem.offline }
-        try await authenticateOwner(reason: "confirm this private swap from your Shielded Wallet")
+        try await authenticateOwner(reason: "confirm this private swap from Cloak Private Funds")
         let res = try await engine().privateSwapExecute(r); await syncAfterMutation(); return res
     }
     func requestPrivateAIFundingQuote(_ r: PrivateAIFundingQuoteRequest) async throws -> PrivateAIFundingQuote { guard online else { throw ShieldedWalletProblem.offline }; return try await engine().privateAIFundQuote(r) }
     func executePrivateAIFunding(_ r: PrivateAIFundingExecuteRequest) async throws -> PrivateAIFundingExecuteResponse {
         guard online else { throw ShieldedWalletProblem.offline }
-        try await authenticateOwner(reason: "confirm 1-click Private AI funding from your Shielded Wallet")
+        try await authenticateOwner(reason: "confirm 1-click Private AI funding from Cloak Private Funds")
         let res = try await engine().privateAIFundExecute(r); await syncAfterMutation(reloadVaults: true); return res
     }
     func loadEphemeralVaults() async throws -> [EphemeralVaultStatus] { let r = try await engine().ephemeralVaults(); ephemeralVaults = r.vaults; return r.vaults }
@@ -406,11 +406,10 @@ final class ShieldedWallet {
             if showing, sessionGeneration == gen { show(error, at: .privacyPools) }
         }
     }
-    func loadPrivacyPoolsStats() async {
+    func loadPrivacyPoolsStats() async throws {
         let gen = sessionGeneration; guard showing, online else { return }
-        if let stats = try? await engine().poolStats(protocol: "privacy_pools_v2"), showing, sessionGeneration == gen {
-            privacyPoolsPoolSnapshot = stats
-        }
+        let stats = try await engine().poolStats(protocol: "privacy_pools_v2")
+        if showing, sessionGeneration == gen { privacyPoolsPoolSnapshot = stats }
     }
     func prewarmPrivacyPools() async {
         guard online else { show(ShieldedWalletProblem.offline, at: .privacyPools); return }

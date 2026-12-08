@@ -137,6 +137,13 @@ if [ -f "app/build/runtime-packs-staging/vmlx/worker/cloak-worker-vmlx" ]; then
 	ditto -c -k "app/build/runtime-packs-staging/vmlx/worker/cloak-worker-vmlx" "$work/cloak-worker-vmlx.zip"
 	notarize "$work/cloak-worker-vmlx.zip"
 fi
+if [ -f "app/build/runtime-packs-staging/anon_funds_ppv2/node" ]; then
+	mkdir -p "$work/ppv2-notary"
+	cp "app/build/runtime-packs-staging/anon_funds_ppv2/node" "$work/ppv2-notary/node"
+	find "app/build/runtime-packs-staging/anon_funds_ppv2/worker/node_modules" -type f -name '*.node' -exec cp {} "$work/ppv2-notary/" \;
+	ditto -c -k "$work/ppv2-notary" "$work/anon-funds-ppv2-notary.zip"
+	notarize "$work/anon-funds-ppv2-notary.zip"
+fi
 for pack in app/build/runtime-packs/Cloak-Runtime-*.tar.gz; do
 	[ -f "$pack" ] && cp "$pack" "$out/"
 done

@@ -103,12 +103,13 @@ struct DiagnosticReportSheet: View {
             } ?? "not_loaded"
             let packLabel: (RuntimePackManager.PackState) -> String = { st in
                 switch st {
-                case .bundled: "bundled"; case .installed: "installed"; case .notInstalled: "not_installed"
+                case .bundled: "bundled"; case .installed: "installed"; case .stalePin: "stale_pin"; case .notInstalled: "not_installed"
                 case .downloading: "downloading"; case .extracting: "extracting"; case .failed: "failed"
                 }
             }
             let vmPack = packLabel(supervisor.runtimePacks.state(for: .linuxVM))
             let vmlxPack = packLabel(supervisor.runtimePacks.state(for: .vmlx))
+            let ppv2Pack = packLabel(supervisor.runtimePacks.state(for: .privacyPoolsV2))
             let loadedModel = supervisor.loadedLocalModel?.label ?? "none"
             let rssMB = Self.currentProcessRSSMiB()
             let capabilities = [
@@ -117,7 +118,7 @@ struct DiagnosticReportSheet: View {
                 "Firewall: secrets=\(settings.doorBlockSecrets), mask=\(settings.doorMaskEntities), neural=\(settings.doorNeuralPII) [\(neuralState), onError=\(settings.doorNeuralPIIFailurePolicy.rawValue)]",
                 "Cloak Private Funds: phase=\(swPhase), tor=\(swTor), network=\(sw.network.title), termsSigned=\(settings.anonFundsTermsAccepted), helperBundled=\(walletBundled)",
                 "Connected Apps (CloakDoor): \(doorSummary)",
-                "Memory & Packs: rss=\(rssMB) MiB, loadedModel=\(loadedModel), linux_vm=\(vmPack), vmlx=\(vmlxPack), provisioningProfile=\(profileEmbedded)",
+                "Memory & Packs: rss=\(rssMB) MiB, loadedModel=\(loadedModel), linux_vm=\(vmPack), vmlx=\(vmlxPack), anon_funds_ppv2=\(ppv2Pack), provisioningProfile=\(profileEmbedded)",
                 "Local Model Guidance: \(hardware.localModelGuidance.headline)",
             ].joined(separator: "\n")
             report = await DiagnosticReport.generate(

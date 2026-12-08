@@ -291,7 +291,7 @@ private struct CloudPaneHost: View {
     }
 }
 
-private struct SettingsSubTabBar<Tab: Hashable & Identifiable>: View {
+struct SettingsSubTabBar<Tab: Hashable & Identifiable>: View {
     let tabs: [Tab]; @Binding var selection: Tab; let title: (Tab) -> String
     var body: some View {
         VStack(spacing: 0) {

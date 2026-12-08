@@ -7,7 +7,7 @@ import os
 @MainActor @Observable
 public final class RuntimePackManager {
     public enum PackState: Sendable, Equatable {
-        case bundled, installed(bytesOnDisk: Int64), notInstalled, downloading(bytesDone: Int64, totalBytes: Int64), extracting, failed(String)
+        case bundled, installed(bytesOnDisk: Int64), stalePin(bytesOnDisk: Int64), notInstalled, downloading(bytesDone: Int64, totalBytes: Int64), extracting, failed(String)
         public var isReady: Bool { switch self { case .bundled, .installed: true; default: false } }
         public var isBusy: Bool { switch self { case .downloading, .extracting: true; default: false } }
     }
@@ -35,15 +35,23 @@ public final class RuntimePackManager {
     }
     public func refresh() { for pack in manifest.runtimePacks where !(states[pack.id]?.isBusy == true) { states[pack.id] = computeLocalState(for: pack.id) } }
 
-    public func refreshAsync() {
+    public func refreshAsync() { Task { [weak self] in await self?.refreshVerified() } }
+
+    func refreshVerified() async {
         let packs = manifest.runtimePacks, manifest = self.manifest, layout = self.layout
-        Task { [weak self] in
-            let computed = await Task.detached(priority: .utility) {
-                Dictionary(uniqueKeysWithValues: packs.map { ($0.id, Self.inspectLocalState(pack: $0, manifest: manifest, layout: layout)) })
-            }.value
-            guard let self else { return }
-            for (id, st) in computed where self.inflight[id] == nil { self.states[id] = st }
-        }
+        let computed = await Task.detached(priority: .utility) {
+            var out: [Manifest.RuntimePackID: PackState] = [:]
+            for pack in packs {
+                var st = Self.inspectLocalState(pack: pack, manifest: manifest, layout: layout)
+                if case .installed(let bytes) = st {
+                    let pins = pack.parts.compactMap { manifest.pin(for: $0) }
+                    if !(await Self.allPinsVerified(pins, layout: layout)) { st = .stalePin(bytesOnDisk: bytes) }
+                }
+                out[pack.id] = st
+            }
+            return out
+        }.value
+        for (id, st) in computed where self.inflight[id] == nil { self.states[id] = st }
     }
 
     public func startDownload(_ id: Manifest.RuntimePackID) { guard !state(for: id).isReady, inflight[id] == nil else { return }; _ = launchInstallTask(for: id) }
@@ -68,7 +76,11 @@ public final class RuntimePackManager {
         cancel(id); guard let pack = manifest.pack(id) else { return }
         let pins = pack.parts.compactMap { manifest.pin(for: $0) }
         guard !pins.allSatisfy({ layout.isBundled($0) }) else { return }
-        for pin in pins { try? FileManager.default.removeItem(at: layout.installedRuntimeURL(pin)) }
+        if id == .privacyPoolsV2 {
+            try? FileManager.default.removeItem(at: layout.runtimePacksRoot.appending(path: id.rawValue))
+        } else {
+            for pin in pins { try? FileManager.default.removeItem(at: layout.installedRuntimeURL(pin)) }
+        }
         if id == .vmlx {
             try? FileManager.default.removeItem(at: layout.vmlxWorker)
             try? FileManager.default.removeItem(at: layout.vmlxMetallib.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent())
@@ -77,7 +89,12 @@ public final class RuntimePackManager {
     }
 
     private func pinsForPack(_ id: Manifest.RuntimePackID) -> [Manifest.Pin] {
-        (manifest.pack(id)?.parts ?? (id == .vmlx ? [.vmlxWorker, .vmlxMetallib] : [.kernel, .initrd])).compactMap { manifest.pin(for: $0) }
+        let fallback: [Manifest.Part] = switch id {
+        case .vmlx: [.vmlxWorker, .vmlxMetallib]
+        case .linuxVM: [.kernel, .initrd]
+        case .privacyPoolsV2: [.privacyPoolsNode, .privacyPoolsWorker]
+        }
+        return (manifest.pack(id)?.parts ?? fallback).compactMap { manifest.pin(for: $0) }
     }
     private func computeLocalState(for id: Manifest.RuntimePackID) -> PackState {
         if let pack = manifest.pack(id) { return Self.inspectLocalState(pack: pack, manifest: manifest, layout: layout) }
@@ -93,7 +110,15 @@ public final class RuntimePackManager {
                   attrs[.type] as? FileAttributeType == .typeRegular, let sz = attrs[.size] as? NSNumber else { return .notInstalled }
             total += sz.int64Value
         }
-        return .installed(bytesOnDisk: total)
+        return .installed(bytesOnDisk: pack.id == .privacyPoolsV2 ? max(total, directoryBytes(layout.runtimePacksRoot.appending(path: pack.id.rawValue))) : total)
+    }
+    private nonisolated static func directoryBytes(_ dir: URL) -> Int64 {
+        guard let it = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey]) else { return 0 }
+        var sum: Int64 = 0
+        for case let url as URL in it {
+            if let v = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), v.isRegularFile == true { sum += Int64(v.fileSize ?? 0) }
+        }
+        return sum
     }
     private func partialArchiveURL(for id: Manifest.RuntimePackID) -> URL { layout.runtimes.appending(path: ".\(id.rawValue).tar.gz.part") }
 
@@ -190,6 +215,24 @@ public final class RuntimePackManager {
             let digest = try await Checks.sha256(staged)
             guard digest == pin.sha256 else { throw Failure(.partChanged, "\(pin.part.rawValue): extracted sha256 \(digest) differs from pinned \(pin.sha256)") }
             totalBytes += (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        }
+        if pack.id == .privacyPoolsV2 {
+            for pin in pins { try fm.setAttributes([.posixPermissions: pin.part.installPermissions], ofItemAtPath: staging.appending(path: pin.path).path) }
+            let srcDir = staging.appending(path: pack.id.rawValue), dstDir = layout.runtimePacksRoot.appending(path: pack.id.rawValue)
+            try fm.createDirectory(at: layout.runtimePacksRoot, withIntermediateDirectories: true)
+            let tmpDir = layout.runtimePacksRoot.appending(path: ".\(pack.id.rawValue)-\(UUID().uuidString).new")
+            let oldDir = layout.runtimePacksRoot.appending(path: ".\(pack.id.rawValue)-\(UUID().uuidString).old")
+            try fm.moveItem(at: srcDir, to: tmpDir)
+            let hadExisting = fm.fileExists(atPath: dstDir.path)
+            if hadExisting, rename(dstDir.path, oldDir.path) != 0 {
+                let err = errno; try? fm.removeItem(at: tmpDir); throw Failure(.partMissing, "\(pack.id.rawValue): backup rename failed (errno \(err))")
+            }
+            if rename(tmpDir.path, dstDir.path) != 0 {
+                let err = errno; if hadExisting { _ = rename(oldDir.path, dstDir.path) }; try? fm.removeItem(at: tmpDir)
+                throw Failure(.partMissing, "\(pack.id.rawValue): atomic directory install failed (errno \(err))")
+            }
+            if hadExisting { try? fm.removeItem(at: oldDir) }
+            return max(totalBytes, directoryBytes(dstDir))
         }
         for pin in pins {
             let staged = staging.appending(path: pin.path), dst = layout.installedRuntimeURL(pin), parent = dst.deletingLastPathComponent()

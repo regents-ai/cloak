@@ -239,7 +239,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(Action("Command Wheel (⌥⇧Space)", symbol: "circle.grid.cross", run: showCommandWheel))
         menu.addItem(Action("Open Chat", symbol: "bubble.left", run: showChat))
         menu.addItem(Action("Library", symbol: "books.vertical", run: showLocalWorkspace))
-        if ShieldedWalletView.isAvailable { menu.addItem(Action("Shielded Wallet", symbol: "lock.shield", run: showShieldedWallet)) }
+        if ShieldedWalletView.isAvailable { menu.addItem(Action("Cloak Private Funds", symbol: "lock.shield", run: showShieldedWallet)) }
         menu.addItem(Action("Connected Apps", symbol: "cable.connector", run: showConnectedApps))
         menu.addItem(Action(settings.doorPaused ? "Resume Connected Apps" : "Pause Connected Apps", symbol: settings.doorPaused ? "play.circle" : "pause.circle") { [settings] in
             settings.doorPaused.toggle()

@@ -12,20 +12,21 @@ public struct Manifest: Codable, Sendable, Equatable {
         case kernel, initrd, tor, libevent, worker
         case vmlxWorker = "vmlx_worker", vmlxMetallib = "vmlx_metallib"
         case nanoWorker = "nano_worker", nanoEngine = "nano_engine", nanoPreset = "nano_preset"
+        case privacyPoolsNode = "ppv2_node", privacyPoolsWorker = "ppv2_worker"
         case near, sender
 
         static let core: [Part] = [.kernel, .initrd, .tor, .libevent, .worker, .near, .sender]
 
         public var installPermissions: Int {
             switch self {
-            case .worker, .vmlxWorker, .nanoWorker, .nanoEngine, .tor, .near, .sender: 0o755
-            case .kernel, .initrd, .libevent, .vmlxMetallib, .nanoPreset: 0o644
+            case .worker, .vmlxWorker, .nanoWorker, .nanoEngine, .privacyPoolsNode, .tor, .near, .sender: 0o755
+            case .kernel, .initrd, .libevent, .vmlxMetallib, .nanoPreset, .privacyPoolsWorker: 0o644
             }
         }
     }
 
     public enum RuntimePackID: String, Codable, Sendable, CaseIterable, Identifiable {
-        case vmlx, linuxVM = "linux_vm"
+        case vmlx, linuxVM = "linux_vm", privacyPoolsV2 = "anon_funds_ppv2"
         public var id: String { rawValue }
     }
 
@@ -133,7 +134,7 @@ public struct Manifest: Codable, Sendable, Equatable {
         guard let resources = Bundle.main.resourceURL else { throw CocoaError(.fileReadNoSuchFile) }
         let url = resources.appending(path: "manifest.json")
         let m = try JSONDecoder.snakeCase.decode(Manifest.self, from: Data(contentsOf: url))
-        let expected = Part.core + (m.answerModels.contains { $0.engine == .vmlx } ? [.vmlxWorker, .vmlxMetallib] : []) + (m.answerModels.contains { $0.engine == .nano } ? [.nanoWorker, .nanoEngine, .nanoPreset] : [])
+        let expected = Part.core + (m.answerModels.contains { $0.engine == .vmlx } ? [.vmlxWorker, .vmlxMetallib] : []) + (m.answerModels.contains { $0.engine == .nano } ? [.nanoWorker, .nanoEngine, .nanoPreset] : []) + (m.pack(.privacyPoolsV2) != nil ? [.privacyPoolsNode, .privacyPoolsWorker] : [])
         let pinned = Set(m.pins.map(\.part))
         guard m.pins.map(\.part).sorted(by: { $0.rawValue < $1.rawValue }) == expected.sorted(by: { $0.rawValue < $1.rawValue }),
               m.answerModels.contains(where: { $0.name == m.model }),
@@ -149,8 +150,11 @@ public struct Layout: Sendable {
     public init(bundle: URL, support: URL) { self.bundle = bundle; self.support = support }
 
     public var runtimes: URL { support.appending(path: "runtimes") }
+    public var runtimePacksRoot: URL { support.appending(path: "runtime-packs") }
     public func bundledURL(_ pin: Manifest.Pin) -> URL { bundle.appending(path: pin.path) }
-    public func installedRuntimeURL(_ pin: Manifest.Pin) -> URL { runtimes.appending(path: pin.path) }
+    public func installedRuntimeURL(_ pin: Manifest.Pin) -> URL {
+        (pin.part == .privacyPoolsNode || pin.part == .privacyPoolsWorker) ? runtimePacksRoot.appending(path: pin.path) : runtimes.appending(path: pin.path)
+    }
     public func isBundled(_ pin: Manifest.Pin) -> Bool { FileManager.default.isReadableFile(atPath: bundledURL(pin).path) }
     public func url(_ pin: Manifest.Pin) -> URL { isBundled(pin) ? bundledURL(pin) : installedRuntimeURL(pin) }
     func url(_ part: Manifest.Part, in manifest: Manifest) -> URL { url(manifest.pins.first { $0.part == part }!) }

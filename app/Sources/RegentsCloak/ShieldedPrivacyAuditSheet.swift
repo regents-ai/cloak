@@ -16,7 +16,7 @@ struct ShieldedPrivacyAuditSheet: View {
 
     var body: some View {
         ActionSheetChrome(title: "Privacy Audit", width: 600, height: 620) {
-            if isRunning { ProgressView().controlSize(.small) }
+            if isRunning && report != nil { ProgressView().controlSize(.small) }
         } content: {
             Form {
                 if let errorMessage { Section { ShieldedWalletProblemText(message: errorMessage) } }
@@ -29,9 +29,13 @@ struct ShieldedPrivacyAuditSheet: View {
                         AuditCheckRow(title: "Encrypted Local State (CSW2 AEAD)",
                             detail: r.stateFileEncryptedV2 ? "Verified CSW2 magic · POSIX \(r.statePermissionsOctal) · opaque HMAC filename" : "State \(r.statePermissionsOctal) · opaque filename \(r.opaqueStateFilename ? "ready" : "invalid")",
                             passed: r.opaqueStateFilename && (r.stateFileEncryptedV2 || r.statePermissionsOctal == "unsaved"))
-                        AuditCheckRow(title: "Groth16 Circuit Artifacts (SHA-256)",
-                            detail: r.tamperedArtifactPaths.isEmpty ? "\(r.artifactsVerifiedCount)/\(r.artifactsTotalPinned) pinned .br files actively re-hashed with 0 mismatches" : "TAMPERED: \(r.tamperedArtifactPaths.joined(separator: ", "))",
-                            passed: r.tamperedArtifactPaths.isEmpty)
+                        let artifactsDetail = !r.tamperedArtifactPaths.isEmpty
+                            ? "TAMPERED: \(r.tamperedArtifactPaths.joined(separator: ", "))"
+                            : (r.artifactsVerifiedCount == 0 && r.artifactsTotalPinned > 0
+                                ? "0/\(r.artifactsTotalPinned) cached — pre-warm in Overview before proving"
+                                : "\(r.artifactsVerifiedCount)/\(r.artifactsTotalPinned) pinned .br files actively re-hashed with 0 mismatches")
+                        let artifactsStatus: AuditCheckRow.Status = !r.tamperedArtifactPaths.isEmpty ? .attention : (r.artifactsVerifiedCount == 0 && r.artifactsTotalPinned > 0 ? .pending : .passed)
+                        AuditCheckRow(title: "Groth16 Circuit Artifacts (SHA-256)", detail: artifactsDetail, status: artifactsStatus)
                         AuditCheckRow(title: "Chainlink On-Chain Oracles", detail: oracleDetail(r), passed: r.chainlinkLive)
                         AuditCheckRow(title: "Proof of Innocence", detail: r.poiPosture == "local-merkle-poi" ? "Range-synced local Merkle POI (zero per-note blinded queries)" : (r.poiPosture == "privacy-pools-asp-only" ? "Privacy Pools v2 bulk ASP (root verified on-chain)" : "Local test chain (no external POI)"), passed: true)
                     }
@@ -108,15 +112,21 @@ struct ShieldedPrivacyAuditSheet: View {
 }
 
 private struct AuditCheckRow: View {
-    let title, detail: String; let passed: Bool
+    enum Status { case passed, attention, pending }
+    let title, detail: String; let status: Status
+    init(title: String, detail: String, passed: Bool) { self.title = title; self.detail = detail; self.status = passed ? .passed : .attention }
+    init(title: String, detail: String, status: Status) { self.title = title; self.detail = detail; self.status = status }
+    private var symbol: String { switch status { case .passed: "checkmark.circle.fill"; case .attention: "exclamationmark.triangle.fill"; case .pending: "clock.fill" } }
+    private var tint: Color { switch status { case .passed: .green; case .attention: .orange; case .pending: .secondary } }
+    private var statusWord: String { switch status { case .passed: "Passed"; case .attention: "Attention"; case .pending: "Pending" } }
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: passed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").font(.body).foregroundStyle(passed ? .green : .orange).padding(.top, 1).accessibilityHidden(true)
+            Image(systemName: symbol).font(.body).foregroundStyle(tint).padding(.top, 1).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.body.weight(.medium))
                 Text(detail).font(.caption).monospacedDigit().foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-        }.padding(.vertical, 2).accessibilityElement(children: .combine).accessibilityLabel("\(title): \(passed ? "Passed" : "Attention"). \(detail)")
+        }.padding(.vertical, 2).accessibilityElement(children: .combine).accessibilityLabel("\(title): \(statusWord). \(detail)")
     }
 }
 

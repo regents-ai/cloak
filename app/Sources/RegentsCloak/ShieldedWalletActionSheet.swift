@@ -40,6 +40,11 @@ struct ShieldedWalletActionSheet: View {
             }
         }
         .onChange(of: broadcastMode) { problem = nil }
+        .onChange(of: tokens.map(\.id)) {
+            if tokenID == nil || !tokens.contains(where: { $0.id == tokenID }) {
+                tokenID = initialTokenSymbol.flatMap { sym in tokens.first { $0.symbol.caseInsensitiveCompare(sym) == .orderedSame }?.id } ?? tokens.first?.id
+            }
+        }
         .onAppear {
             tokenID = initialTokenSymbol.flatMap { sym in tokens.first { $0.symbol.caseInsensitiveCompare(sym) == .orderedSame }?.id } ?? tokens.first?.id
             if let initialAmount, !initialAmount.isEmpty { amount = initialAmount }
@@ -63,8 +68,14 @@ struct ShieldedWalletActionSheet: View {
         return VStack(spacing: 0) {
             Form {
                 Section {
-                    if tokens.isEmpty { Text("Sync first to choose a token.").foregroundStyle(.secondary) }
-                    else { Picker("Token", selection: $tokenID) { ForEach(tokens) { Text(name(of: $0, among: tokens)).tag(Optional($0.id)) } } }
+                    if tokens.isEmpty {
+                        HStack(spacing: 8) {
+                            Text(wallet.syncs > 0 ? "Syncing wallet balances…" : "Sync first to choose a token.").foregroundStyle(.secondary)
+                            Spacer()
+                            if wallet.syncs > 0 { ProgressView().controlSize(.small) }
+                            else { Button("Sync now") { wallet.sync() }.buttonStyle(.borderedProminent).controlSize(.small).disabled(!wallet.online) }
+                        }
+                    } else { Picker("Token", selection: $tokenID) { ForEach(tokens) { Text(name(of: $0, among: tokens)).tag(Optional($0.id)) } } }
                     HStack {
                         TextField("Amount", text: $amount, prompt: Text("0"))
                         Button("Max") { if let s = selected { amount = ShieldedAmount(units: s.balance, decimals: s.decimals, symbol: s.symbol).entry } }
