@@ -1,5 +1,5 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useEffectEvent, useRef, useState, type ErrorInfo, type ReactNode } from "react";
-import { Bug, Cable, ChevronLeft, Cloud, Laptop, Lock, MessageSquare, Moon, Settings, Sun, X } from "lucide-react";
+import { Briefcase, Bug, Cable, ChevronLeft, Cloud, Laptop, Lock, MessageSquare, Moon, Settings, Sun, X } from "lucide-react";
 import {
   SECURITY_PROFILE_META, type ActivityEntryDto, type AppSettingsPatch, type AppStateSnapshot, type ConnectedAppDto,
   type ContextPermissionDecision, type DetectedCodingTool, type DiscoveredLocalServerDto, type DoorRoute,
@@ -20,7 +20,7 @@ import { NetworkTrafficSigil } from "./components/NetworkTrafficSigil";
 import { chatBlockedReason, shortcutFor, type ShortcutRoute } from "./lib/shortcuts";
 import {
   OPERATIONAL_SPHERES, SETTINGS_SPHERE_META, resolveScreenRoute, sphereFullTitle,
-  type CloakSphere, type CloudProviderTab, type LocalPage, type ReturnLink, type SettingsTab,
+  type CloakSphere, type CloudProviderTab, type LocalPage, type LocalWorkTab, type ReturnLink, type SettingsTab,
 } from "./lib/navigation";
 
 const GeneralView = lazy(() => import("./views/GeneralView").then((m) => ({ default: m.GeneralView })));
@@ -35,6 +35,7 @@ const PermissionPromptHudWindow = lazy(() => import("./windows/PermissionPromptH
 const CommandWheelWindow = lazy(() => import("./windows/CommandWheelWindow").then((m) => ({ default: m.CommandWheelWindow })));
 const WelcomeTour = lazy(() => import("./components/WelcomeTour").then((m) => ({ default: m.WelcomeTour })));
 const ShieldedWalletView = lazy(() => import("./views/ShieldedWalletView"));
+const LocalWorkView = lazy(() => import("./views/LocalWorkView").then((m) => ({ default: m.LocalWorkView })));
 const FeedbackBugReportModal = lazy(() => import("./components/FeedbackBugReportModal"));
 
 type BrowserPreviewKind = null | "quickbar" | "tripwire" | "permission" | "commandwheel";
@@ -45,6 +46,7 @@ const SPHERE_ICONS: Record<CloakSphere, typeof MessageSquare> = {
   cloud: Cloud,
   apps: Cable,
   privateFunds: Lock,
+  localWork: Briefcase,
   settings: Settings,
 };
 
@@ -81,41 +83,18 @@ export function App() {
   return <AppErrorBoundary><Suspense fallback={null}>{content}</Suspense></AppErrorBoundary>;
 }
 
-function RailButton({
-  label, fullTitle, shortcutHint, icon: Icon, active, badgeCount = 0, badgeTone = "ok", onClick,
-}: {
+function RailButton({ label, fullTitle, shortcutHint, icon: Icon, active, badgeCount = 0, badgeTone = "ok", onClick }: {
   label: string; fullTitle: string; shortcutHint: string; icon: typeof MessageSquare;
   active: boolean; badgeCount?: number; badgeTone?: "ok" | "warn"; onClick: () => void;
 }) {
   return (
-    <button
-      type="button"
-      aria-label={fullTitle}
-      aria-current={active ? "page" : undefined}
-      title={`${fullTitle} (${shortcutHint})`}
-      onClick={onClick}
-      className={`group relative flex w-full flex-col items-center justify-center gap-0.5 rounded-[10px] py-[7px] px-1 border transition-colors duration-150 cursor-pointer ${
-        active
-          ? "bg-active border-strong text-ink"
-          : "bg-transparent border-transparent text-sec hover:bg-hover hover:text-ink"
-      }`}
-    >
+    <button type="button" aria-label={fullTitle} aria-current={active ? "page" : undefined} title={`${fullTitle} (${shortcutHint})`} onClick={onClick}
+      className={`group relative flex w-full flex-col items-center justify-center gap-0.5 rounded-[10px] py-[7px] px-1 border transition-colors duration-150 cursor-pointer ${active ? "bg-active border-strong text-ink" : "bg-transparent border-transparent text-sec hover:bg-hover hover:text-ink"}`}>
       <span className="relative inline-flex h-[22px] w-[26px] items-center justify-center">
         <Icon aria-hidden="true" className={`h-[17px] w-[17px] ${active ? "text-ink" : "text-sec group-hover:text-ink"}`} strokeWidth={active ? 2 : 1.75} />
-        {badgeCount > 0 && (
-          <span
-            aria-hidden="true"
-            className={`absolute -top-1 -right-1.5 min-w-[14px] rounded-full px-1 text-[9px] font-bold leading-[14px] tabular-nums text-center ${
-              badgeTone === "warn" ? "bg-warn text-white" : "bg-ok text-white"
-            }`}
-          >
-            {Math.min(badgeCount, 99)}
-          </span>
-        )}
+        {badgeCount > 0 && <span aria-hidden="true" className={`absolute -top-1 -right-1.5 min-w-[14px] rounded-full px-1 text-[9px] font-bold leading-[14px] tabular-nums text-center ${badgeTone === "warn" ? "bg-warn text-white" : "bg-ok text-white"}`}>{Math.min(badgeCount, 99)}</span>}
       </span>
-      <span className={`max-w-full truncate text-[10px] leading-tight ${active ? "font-semibold text-ink" : "font-medium text-sec group-hover:text-ink"}`}>
-        {label}
-      </span>
+      <span className={`max-w-full truncate text-[10px] leading-tight ${active ? "font-semibold text-ink" : "font-medium text-sec group-hover:text-ink"}`}>{label}</span>
     </button>
   );
 }
@@ -136,17 +115,19 @@ function MainShell() {
   const [appsTabRequest, setAppsTabRequest] = useState<{ tab: AppsViewTab; seq: number } | null>(null);
   const [localPageRequest, setLocalPageRequest] = useState<{ page: LocalPage; seq: number } | null>(null);
   const [cloudTabRequest, setCloudTabRequest] = useState<{ tab: CloudProviderTab; seq: number } | null>(null);
+  const [localWorkTabRequest, setLocalWorkTabRequest] = useState<{ tab: LocalWorkTab; seq: number } | null>(null);
   const [settingsTabRequest, setSettingsTabRequest] = useState<{ tab: SettingsTab; seq: number } | null>(null);
   const mainRef = useRef<HTMLElement | null>(null), toastTimerRef = useRef<number | null>(null);
 
   const navigateTo = useCallback((next: CloakSphere, opts?: {
-    returnTo?: ReturnLink | null; localPage?: LocalPage; cloudTab?: CloudProviderTab; appsTab?: AppsViewTab; settingsTab?: SettingsTab;
+    returnTo?: ReturnLink | null; localPage?: LocalPage; cloudTab?: CloudProviderTab; appsTab?: AppsViewTab; localWorkTab?: LocalWorkTab; settingsTab?: SettingsTab;
   }) => {
     setSphere(next);
     setReturnLink(opts?.returnTo ?? null);
     if (opts?.localPage) setLocalPageRequest((p) => ({ page: opts.localPage!, seq: (p?.seq ?? 0) + 1 }));
     if (opts?.cloudTab) setCloudTabRequest((p) => ({ tab: opts.cloudTab!, seq: (p?.seq ?? 0) + 1 }));
     if (opts?.appsTab) setAppsTabRequest((p) => ({ tab: opts.appsTab!, seq: (p?.seq ?? 0) + 1 }));
+    if (opts?.localWorkTab) setLocalWorkTabRequest((p) => ({ tab: opts.localWorkTab!, seq: (p?.seq ?? 0) + 1 }));
     if (opts?.settingsTab) setSettingsTabRequest((p) => ({ tab: opts.settingsTab!, seq: (p?.seq ?? 0) + 1 }));
     mainRef.current?.scrollTo({ top: 0 });
   }, []);
@@ -216,7 +197,7 @@ function MainShell() {
     const dest = resolveScreenRoute(screen);
     if (!dest) return;
     if (dest.openTour) { setTourOpen(true); return; }
-    navigateTo(dest.sphere, { localPage: dest.localPage, cloudTab: dest.cloudTab, appsTab: dest.appsTab, settingsTab: dest.settingsTab });
+    navigateTo(dest.sphere, { localPage: dest.localPage, cloudTab: dest.cloudTab, appsTab: dest.appsTab, localWorkTab: dest.localWorkTab, settingsTab: dest.settingsTab });
     if (dest.checkUpdates) setCheckUpdates(true);
     if (dest.openTrustProofs) setTrustProofsRequestSeq((n) => n + 1);
   });
@@ -404,124 +385,13 @@ function MainShell() {
         <main id="main-content" ref={mainRef} tabIndex={-1} className="min-w-0 flex-1 overflow-y-auto px-6 py-5">
           {(sphere === "settings" || sphere === "chat") && history.error && <p role="alert" className="mb-3 text-sm">{history.error}</p>}
           <Suspense fallback={<p role="status">Loading…</p>}>
-            {sphere === "settings" && (
-              <GeneralView
-                state={state}
-                phase3Status={phase3Status}
-                requestedTab={settingsTabRequest}
-                saveChatHistory={history.saving}
-                historyBusy={history.busy}
-                onStateUpdated={setState}
-                onPhase3StatusUpdated={setPhase3Status}
-                onUpdateSettings={handleUpdateSettings}
-                onUpdateRule={handleUpdateRule}
-                onChangeSaveChatHistory={async (v) => { if (await history.change(v)) announce(v ? "New chat messages will be saved" : "Saved chat history deleted"); }}
-                onSelectProfile={handleSelectProfile}
-                onSelectPreset={(preset: FirewallPreset) => runState(() => cloakIpc.applyFirewallPreset(preset), `Cloak Firewall set to ${preset}`)}
-                onOpenAppsFirewall={() => navigateTo("apps", { appsTab: "apps", returnTo: { sphere: "settings", label: "Settings" } })}
-                onOpenQuickBar={handleOpenQuickBar}
-                onPreviewTripwire={handlePreviewTripwire}
-                onRestoreDefaults={handleRestoreDefaults}
-                onOpenTour={() => setTourOpen(true)}
-                onAnnounce={announce}
-                checkUpdates={checkUpdates}
-                onUpdatesChecked={() => setCheckUpdates(false)}
-                trustProofsRequestSeq={trustProofsRequestSeq}
-                phonePairRequestSeq={phonePairRequestSeq}
-              />
-            )}
-            {sphere === "apps" && (
-              <AppsFirewallView
-                state={state}
-                tools={tools}
-                apps={apps}
-                activity={activity}
-                requestedTab={appsTabRequest}
-                onRefreshAll={refreshAll}
-                onApplyPreset={(preset) => runState(() => cloakIpc.applyFirewallPreset(preset), `Cloak Firewall set to ${preset}`)}
-                onUpdateRule={handleUpdateRule}
-                onUpdateSpend={(patch: SpendPolicyPatch) => runState(() => cloakIpc.updateSpendPolicy(patch))}
-                onSetPaused={(doorPaused) => handleUpdateSettings({ doorPaused }, doorPaused ? "Connected apps paused" : "Connected apps resumed")}
-                onSetDefaultRoute={(route: DoorRoute, smartAutoFailover?: boolean) => runState(() => cloakIpc.setDefaultRoute(route, smartAutoFailover))}
-                onPreviewTripwire={handlePreviewTripwire}
-                onPreviewPermissionHud={handlePreviewPermissionHud}
-                onOpenFunds={() => navigateTo("cloud", { cloudTab: "wallets", returnTo: { sphere: "apps", label: "Connected Apps" } })}
-                phase3Status={phase3Status}
-                onStartCloak={handleStartCloak}
-                onAnnounce={announce}
-              />
-            )}
-            {sphere === "local" && (
-              <LocalWorkspaceView
-                state={state}
-                localServers={localServers}
-                folders={ragFolders}
-                refreshServers={refreshLocalServers}
-                refreshFolders={refreshRagFolders}
-                requestedPage={localPageRequest}
-                onStateUpdated={setState}
-                onUpdateSettings={handleUpdateSettings}
-                onOpenInChat={(text) => { setChatRequest({ kind: "compose", text }); navigateTo("chat"); }}
-                onOpenAppsTab={(tab) => navigateTo("apps", { appsTab: tab, returnTo: { sphere: "local", localPage: "overview", label: "Local" } })}
-                onAnnounce={announce}
-              />
-            )}
-            {sphere === "chat" && (
-              <ChatView
-                history={history}
-                state={state}
-                localServers={localServers}
-                ragFolders={ragFolders}
-                credentialsStatus={credentialsStatus}
-                phase3Status={phase3Status}
-                drawerOpen={chatDrawerOpen}
-                onToggleDrawer={toggleChatDrawer}
-                onRefreshState={refreshAll}
-                onStateUpdated={setState}
-                onRefreshLocalServers={refreshLocalServers}
-                onUpdateRule={handleUpdateRule}
-                onUpdateSettings={handleUpdateSettings}
-                onOpenGeneral={() => navigateTo("settings", { settingsTab: "preferences", returnTo: { sphere: "chat", label: "Chat" } })}
-                onOpenConnectedApps={() => navigateTo("apps", { appsTab: "apps", returnTo: { sphere: "chat", label: "Chat" } })}
-                onOpenLiveTraffic={() => navigateTo("apps", { appsTab: "activity", returnTo: { sphere: "chat", label: "Chat" } })}
-                onOpenLocalModels={() => navigateTo("local", { localPage: "models", returnTo: { sphere: "chat", label: "Chat" } })}
-                onOpenPrivateCloud={() => navigateTo("cloud", { cloudTab: "wallets", returnTo: { sphere: "chat", label: "Chat" } })}
-                onOpenPhonePairing={openPhonePairing}
-                onStartAgain={handleStartAgain}
-                onStartCloak={handleStartCloak}
-                onAnnounce={announce}
-                openRequest={chatRequest}
-                onOpenRequestHandled={() => setChatRequest(null)}
-              />
-            )}
-            {sphere === "privateFunds" && (
-              <ShieldedWalletView
-                platform={state.platform}
-                termsAccepted={Boolean(state.anonFundsTermsAccepted)}
-                termsAcceptedAt={state.anonFundsTermsAcceptedAt ?? null}
-                onStateUpdated={setState}
-                onOpenPrivateCloud={() => navigateTo("cloud", { cloudTab: "zkapi", returnTo: { sphere: "privateFunds", label: "Private Funds" } })}
-                onOpenGeneral={() => navigateTo("settings", { settingsTab: "preferences", returnTo: { sphere: "privateFunds", label: "Private Funds" } })}
-                onAnnounce={announce}
-              />
-            )}
-            {sphere === "cloud" && (
-              <PrivateCloudView
-                state={state}
-                chats={history.chats}
-                phase3Status={phase3Status}
-                requestedTab={cloudTabRequest}
-                onStateUpdated={setState}
-                onPhase3StatusUpdated={setPhase3Status}
-                onCredentialsUpdated={setCredentialsStatus}
-                onUpdateRule={handleUpdateRule}
-                onSetVeniceAllTiers={(veniceAllTiers) => handleUpdateSettings({ veniceAllTiers })}
-                onSetProofFreshness={(proofFreshness) => handleUpdateSettings({ proofFreshness })}
-                onOpenGeneral={() => navigateTo("settings", { settingsTab: "preferences", returnTo: { sphere: "cloud", label: "Cloud & Credits" } })}
-                onOpenChat={(chatId) => { history.select(chatId); navigateTo("chat"); }}
-                onAnnounce={announce}
-              />
-            )}
+            {sphere === "settings" && <GeneralView state={state} phase3Status={phase3Status} requestedTab={settingsTabRequest} saveChatHistory={history.saving} historyBusy={history.busy} onStateUpdated={setState} onPhase3StatusUpdated={setPhase3Status} onUpdateSettings={handleUpdateSettings} onUpdateRule={handleUpdateRule} onChangeSaveChatHistory={async (v) => { if (await history.change(v)) announce(v ? "New chat messages will be saved" : "Saved chat history deleted"); }} onSelectProfile={handleSelectProfile} onSelectPreset={(preset: FirewallPreset) => runState(() => cloakIpc.applyFirewallPreset(preset), `Cloak Firewall set to ${preset}`)} onOpenAppsFirewall={() => navigateTo("apps", { appsTab: "apps", returnTo: { sphere: "settings", label: "Settings" } })} onOpenQuickBar={handleOpenQuickBar} onPreviewTripwire={handlePreviewTripwire} onRestoreDefaults={handleRestoreDefaults} onOpenTour={() => setTourOpen(true)} onAnnounce={announce} checkUpdates={checkUpdates} onUpdatesChecked={() => setCheckUpdates(false)} trustProofsRequestSeq={trustProofsRequestSeq} phonePairRequestSeq={phonePairRequestSeq} />}
+            {sphere === "apps" && <AppsFirewallView state={state} tools={tools} apps={apps} activity={activity} requestedTab={appsTabRequest} onRefreshAll={refreshAll} onApplyPreset={(preset) => runState(() => cloakIpc.applyFirewallPreset(preset), `Cloak Firewall set to ${preset}`)} onUpdateRule={handleUpdateRule} onUpdateSpend={(patch: SpendPolicyPatch) => runState(() => cloakIpc.updateSpendPolicy(patch))} onSetPaused={(doorPaused) => handleUpdateSettings({ doorPaused }, doorPaused ? "Connected apps paused" : "Connected apps resumed")} onSetDefaultRoute={(route: DoorRoute, smartAutoFailover?: boolean) => runState(() => cloakIpc.setDefaultRoute(route, smartAutoFailover))} onPreviewTripwire={handlePreviewTripwire} onPreviewPermissionHud={handlePreviewPermissionHud} onOpenFunds={() => navigateTo("cloud", { cloudTab: "wallets", returnTo: { sphere: "apps", label: "Connected Apps" } })} phase3Status={phase3Status} onStartCloak={handleStartCloak} onAnnounce={announce} />}
+            {sphere === "local" && <LocalWorkspaceView state={state} localServers={localServers} folders={ragFolders} refreshServers={refreshLocalServers} refreshFolders={refreshRagFolders} requestedPage={localPageRequest} onStateUpdated={setState} onUpdateSettings={handleUpdateSettings} onOpenInChat={(text) => { setChatRequest({ kind: "compose", text }); navigateTo("chat"); }} onOpenAppsTab={(tab) => navigateTo("apps", { appsTab: tab, returnTo: { sphere: "local", localPage: "overview", label: "Local" } })} onAnnounce={announce} />}
+            {sphere === "chat" && <ChatView history={history} state={state} localServers={localServers} ragFolders={ragFolders} credentialsStatus={credentialsStatus} phase3Status={phase3Status} drawerOpen={chatDrawerOpen} onToggleDrawer={toggleChatDrawer} onRefreshState={refreshAll} onStateUpdated={setState} onRefreshLocalServers={refreshLocalServers} onUpdateRule={handleUpdateRule} onUpdateSettings={handleUpdateSettings} onOpenGeneral={() => navigateTo("settings", { settingsTab: "preferences", returnTo: { sphere: "chat", label: "Chat" } })} onOpenConnectedApps={() => navigateTo("apps", { appsTab: "apps", returnTo: { sphere: "chat", label: "Chat" } })} onOpenLiveTraffic={() => navigateTo("apps", { appsTab: "activity", returnTo: { sphere: "chat", label: "Chat" } })} onOpenLocalModels={() => navigateTo("local", { localPage: "models", returnTo: { sphere: "chat", label: "Chat" } })} onOpenPrivateCloud={() => navigateTo("cloud", { cloudTab: "wallets", returnTo: { sphere: "chat", label: "Chat" } })} onOpenPhonePairing={openPhonePairing} onStartAgain={handleStartAgain} onStartCloak={handleStartCloak} onAnnounce={announce} openRequest={chatRequest} onOpenRequestHandled={() => setChatRequest(null)} />}
+            {sphere === "privateFunds" && <ShieldedWalletView platform={state.platform} termsAccepted={Boolean(state.anonFundsTermsAccepted)} termsAcceptedAt={state.anonFundsTermsAcceptedAt ?? null} onStateUpdated={setState} onOpenPrivateCloud={() => navigateTo("cloud", { cloudTab: "zkapi", returnTo: { sphere: "privateFunds", label: "Private Funds" } })} onOpenGeneral={() => navigateTo("settings", { settingsTab: "preferences", returnTo: { sphere: "privateFunds", label: "Private Funds" } })} onAnnounce={announce} />}
+            {sphere === "localWork" && <LocalWorkView state={state} phase3Status={phase3Status} requestedTab={localWorkTabRequest} onOpenGeneral={() => navigateTo("settings", { settingsTab: "preferences", returnTo: { sphere: "localWork", label: "Local Work" } })} onStartTor={() => { void handleStartAgain("tor"); }} onAnnounce={announce} />}
+            {sphere === "cloud" && <PrivateCloudView state={state} chats={history.chats} phase3Status={phase3Status} requestedTab={cloudTabRequest} onStateUpdated={setState} onPhase3StatusUpdated={setPhase3Status} onCredentialsUpdated={setCredentialsStatus} onUpdateRule={handleUpdateRule} onSetVeniceAllTiers={(veniceAllTiers) => handleUpdateSettings({ veniceAllTiers })} onSetProofFreshness={(proofFreshness) => handleUpdateSettings({ proofFreshness })} onOpenGeneral={() => navigateTo("settings", { settingsTab: "preferences", returnTo: { sphere: "cloud", label: "Cloud & Credits" } })} onOpenChat={(chatId) => { history.select(chatId); navigateTo("chat"); }} onAnnounce={announce} />}
           </Suspense>
         </main>
       </div>

@@ -24,6 +24,13 @@ const BASE_STATE: T.AppStateSnapshot = {
 };
 let state: T.AppStateSnapshot = structuredClone(BASE_STATE);
 let aiProfile: T.AiProfileData = { entries: [], enabledCategories: ["about_me", "how_i_work"] };
+let tmSnap: T.TaskmarketSnapshotDto = {
+  config: { enabled: false, paused: false, adapter: "directApi", baseUrl: "https://api.taskmarket.dev/api", chainId: 84532, securityProfile: "privateCloud", requireTor: true, torSocksPort: null, computePolicy: "localOnly", wallet: { walletAddress: null, singleAuthoritativeComputer: true, dedicatedTaskmarketWallet: true }, grant: { allowedCategories: ["data-cleaning", "json-extraction", "csv-normalization", "text-summary"], rollingFeeAllowanceMicroUsd: 500_000, feeSpentMicroUsd: 0, expiresAt: null, maxActiveCommitments: 1, allowBrowse: true, allowPrepare: true, askClaim: true, askSubmit: true, askFund: true, askAccept: true, askReject: true, askRelease: true, allowStake: false, allowPaidBids: false }, escrowAuthority: { requirePerTaskApproval: true, maxSingleEscrowMicroUsd: 25_000_000 }, withdrawalPins: {}, bundledCliPath: null, bundledCliWalletDir: null },
+  networkGate: { allowed: false, securityProfile: "privateCloud", requireTor: true, torSocksPort: null, computePolicy: "localOnly", reason: "Tor SOCKS5 proxy unavailable (preview)" },
+  capabilities: { browse: "allowed", prepare: "allowed", claim: "ask", submit: "ask", fund: "ask", accept: "ask", reject: "ask", release: "ask", stake: "unsupported", paidBid: "unsupported", withdraw: "ownerOnly", xmtpEnabled: false },
+  operations: [], artifacts: [], events: [], queuedNotificationIds: [], spendSnapshot: structuredClone(BASE_STATE.spendSnapshot), lastSpendPersistenceError: null,
+  platformIsolation: { platform: "windows", available: ["browse", "post", "review", "pureFileChecks"], untrustedCommandChecksEnabled: false, note: "Browsing, posting, review, and pure CSV/JSON/text file checks are available. Untrusted command checks are disabled unless packaged sandbox verification passes — never host shell." },
+};
 
 const ARRAY_CMDS = new Set(["detect_coding_tools", "list_connected_apps", "get_pinned_apps", "list_recent_activity", "discover_local_servers", "list_rag_folders", "search_rag", "list_vault_wallets", "list_bridge_transfers", "started_commands", "get_cover_log", "clear_cover_log", "get_offline_data", "read_session_log", "list_voice_notes", "ran_agent_chats", "smart_private_suggestions", "list_private_inbox", "list_knowledge_snapshots", "list_unified_activity", "list_permission_grants", "list_permission_audit"]);
 const NULL_CMDS = new Set(["check_latest_crash", "reveal_wallet_private_key", "export_chat_receipt", "export_trust_receipt_bundle", "verify_trust_receipt_file", "export_cloud_spend_report", "get_active_permission_prompt"]);
@@ -135,6 +142,36 @@ export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): T
   if (cmd === "send_chat_turn") {
     const req = args?.request as T.ChatTurnRequest | undefined;
     return { id: req?.turnId ?? "preview-turn", route: req?.route ?? "local", model: req?.model ?? "cloak-local", reply: "Preview mode: start the Regents Cloak desktop app to run live local or cloud inference.", blocked: false, blockReason: null, failure: null, stopped: false, secretsDetected: 0, secretKinds: [], entitiesMasked: 0, costMicroUsd: 0, tokens: null, restoredCount: 0, nearSignature: null, sentRequest: null, guarantees: ["Preview only"], timestamp: new Date().toISOString() } satisfies T.ChatTurnResponse as TRes;
+  }
+  if (cmd === "taskmarket_action") {
+    const action = String(args?.action ?? ""), p = (args?.params ?? {}) as Record<string, unknown>, now = new Date().toISOString();
+    tmSnap.config.securityProfile = state.securityProfile;
+    tmSnap.networkGate = { allowed: state.securityProfile === "privateCloud" && !tmSnap.config.requireTor, securityProfile: state.securityProfile, requireTor: tmSnap.config.requireTor, torSocksPort: null, computePolicy: tmSnap.config.computePolicy, reason: state.securityProfile !== "privateCloud" ? "Cloud allowed required" : tmSnap.config.requireTor ? "Tor SOCKS5 unavailable (preview)" : null };
+    if (action === "update_config") {
+      Object.assign(tmSnap.config, Object.fromEntries(Object.entries(p).filter(([k, v]) => v !== undefined && k !== "securityProfile" && k !== "torSocksPort" && k !== "walletAddress")));
+      if ("walletAddress" in p) tmSnap.config.wallet.walletAddress = (p.walletAddress as string | null) ?? null;
+    } else if (action === "update_grant") {
+      Object.assign(tmSnap.config.grant, Object.fromEntries(Object.entries(p).filter(([, v]) => v !== undefined)));
+    } else if (action === "pin_withdrawal") {
+      const pin: T.TaskmarketWithdrawalPin = { chainId: Number(p.chainId), pinnedAddress: String(p.address ?? ""), pinnedAt: now };
+      tmSnap.config.withdrawalPins[String(pin.chainId)] = pin;
+      return structuredClone(pin) as TRes;
+    } else if (action === "verify_withdrawal") {
+      const pin = tmSnap.config.withdrawalPins[String(p.chainId)];
+      const ok = Boolean(pin && (!p.serverReported || pin.pinnedAddress.toLowerCase() === String(p.serverReported).toLowerCase()));
+      return (ok ? { verified: true, pinnedAddress: pin.pinnedAddress } : { verified: false, reason: "Withdrawal pin missing or mismatched" }) as TRes;
+    } else if (action === "browse_tasks") return { tasks: [] } as TRes;
+    else if (action === "prepare_op") {
+      const kind = (p.kind as T.TaskmarketOpKind) ?? "createTask", escrow = Number(p.escrowMicroUsd ?? 0), fee = Number(p.feeCeilingMicroUsd ?? 0);
+      const op: T.TaskmarketOperationDto = { opId: `preview-op-${Date.now()}`, kind, phase: "prepared", chainId: tmSnap.config.chainId, taskId: (p.taskId as string) ?? null, workerAddress: (p.workerAddress as string) ?? null, submissionId: (p.submissionId as string) ?? null, artifactId: (p.artifactId as string) ?? null, approvedArtifactSha256: null, idempotencyKey: `idem-${Date.now()}`, requestPath: "/tasks", approvalSummary: `${kind} (${p.taskId ?? "new"})`, exactEffect: kind === "acceptSubmission" ? "Pay this worker for this task" : `Execute ${kind}`, approvedByHuman: false, approvedAt: null, approvedMaxMicroUsd: escrow + fee, escrowMicroUsd: escrow, feeCeilingMicroUsd: fee, paymentTxHash: null, paymentOutcome: "notStarted", taskActionOutcome: "notStarted", indexingOutcome: "notStarted", refundOutcome: "notApplicable", userMessage: null, lastError: null, createdAt: now, updatedAt: now };
+      tmSnap.operations = [op, ...tmSnap.operations];
+      return structuredClone(op) as TRes;
+    } else if (action === "approve_op") {
+      const op = tmSnap.operations.find((o) => o.opId === p.opId);
+      if (op) { op.approvedByHuman = true; op.approvedAt = now; op.phase = "approved"; op.updatedAt = now; }
+      return structuredClone(op ?? null) as TRes;
+    } else if (action === "poll_events") return { added: [], snapshot: structuredClone(tmSnap) } as TRes;
+    return structuredClone(tmSnap) as TRes;
   }
   if (ARRAY_CMDS.has(cmd)) return [] as unknown as TRes;
   if (NULL_CMDS.has(cmd)) return null as unknown as TRes;

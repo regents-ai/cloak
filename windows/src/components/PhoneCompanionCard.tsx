@@ -27,25 +27,12 @@ function formatCountdown(expiresAtIso: string, nowMs: number) {
 }
 
 export function PhoneCompanionCard({ platform, onAnnounce, openPairModalSeq = 0 }: PhoneCompanionCardProps) {
-  const [status, setStatus] = useState<PhoneCompanionStatusDto | null>(null);
-  const [pairModalOpen, setPairModalOpen] = useState(false);
-  const [tailscaleInput, setTailscaleInput] = useState("");
-  const [invite, setInvite] = useState<PhonePairingInviteDto | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [modalError, setModalError] = useState<string | null>(null);
-  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
-  const [guardianModalOpen, setGuardianModalOpen] = useState(false);
-  const [guardianPassphrase, setGuardianPassphrase] = useState("");
-  const [guardianConfirm, setGuardianConfirm] = useState("");
-  const [guardianError, setGuardianError] = useState<string | null>(null);
-  const [guardianBusy, setGuardianBusy] = useState(false);
-  const [meshPeers, setMeshPeers] = useState<MeshPeerConfigDto[]>([]);
-  const [meshModalOpen, setMeshModalOpen] = useState(false);
-  const [meshBusy, setMeshBusy] = useState(false);
-  const [meshError, setMeshError] = useState<string | null>(null);
-  const [meshForm, setMeshForm] = useState(EMPTY_MESH);
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [status, setStatus] = useState<PhoneCompanionStatusDto | null>(null), [pairModalOpen, setPairModalOpen] = useState(false), [tailscaleInput, setTailscaleInput] = useState("");
+  const [invite, setInvite] = useState<PhonePairingInviteDto | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null), [modalError, setModalError] = useState<string | null>(null);
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false), [guardianModalOpen, setGuardianModalOpen] = useState(false), [guardianPassphrase, setGuardianPassphrase] = useState("");
+  const [guardianConfirm, setGuardianConfirm] = useState(""), [guardianError, setGuardianError] = useState<string | null>(null), [guardianBusy, setGuardianBusy] = useState(false);
+  const [meshPeers, setMeshPeers] = useState<MeshPeerConfigDto[]>([]), [meshModalOpen, setMeshModalOpen] = useState(false), [meshBusy, setMeshBusy] = useState(false);
+  const [meshError, setMeshError] = useState<string | null>(null), [meshForm, setMeshForm] = useState(EMPTY_MESH), [nowMs, setNowMs] = useState(() => Date.now());
   const mountedRef = useRef(true), busyRef = useRef(false), guardianBusyRef = useRef(false), meshBusyRef = useRef(false), pollingRef = useRef(false);
 
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);

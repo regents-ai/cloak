@@ -1,8 +1,9 @@
 import type { SecurityProfile } from "../types/cloak";
 
 /** Top-level operational spheres inside Cloak's single Main Window, plus slim Settings. */
-export type CloakSphere = "chat" | "local" | "cloud" | "apps" | "privateFunds" | "settings";
+export type CloakSphere = "chat" | "local" | "cloud" | "apps" | "privateFunds" | "localWork" | "settings";
 export type OperationalSphere = Exclude<CloakSphere, "settings">;
+export type LocalWorkTab = "darkbloom" | "taskmarket";
 
 /** Five top-level pillars inside the Local sphere, matching macOS LocalWorkspaceView.Pillar. */
 export type LocalPillar = "models" | "files" | "voiceMedia" | "inboxProfile" | "offlinePacks";
@@ -37,6 +38,7 @@ export const OPERATIONAL_SPHERES: readonly SphereMeta[] = [
   { id: "cloud", railLabel: "Cloud", fullTitle: "Cloud & Credits", shortcutHint: "Ctrl+Alt+3" },
   { id: "apps", railLabel: "Apps", fullTitle: "Connected Apps", shortcutHint: "Ctrl+Alt+4" },
   { id: "privateFunds", railLabel: "Private", fullTitle: "Private Funds", shortcutHint: "Ctrl+Alt+5" },
+  { id: "localWork", railLabel: "Work", fullTitle: "Local Work", shortcutHint: "Ctrl+Alt+6" },
 ];
 
 export const SETTINGS_SPHERE_META: SphereMeta = {
@@ -143,6 +145,7 @@ export interface ScreenDestination {
   localPage?: LocalPage;
   cloudTab?: CloudProviderTab;
   appsTab?: "apps" | "activity" | "permissions";
+  localWorkTab?: LocalWorkTab;
   settingsTab?: SettingsTab;
   openTrustProofs?: boolean;
   openTour?: boolean;
@@ -171,6 +174,9 @@ export function resolveScreenRoute(screen: string): ScreenDestination | null {
     case "permissions": return { sphere: "apps", appsTab: "permissions" };
     case "privateFunds":
     case "shieldedWallet": return { sphere: "privateFunds" };
+    case "local-work": return { sphere: "localWork" };
+    case "darkbloom": return { sphere: "localWork", localWorkTab: "darkbloom" };
+    case "taskmarket": return { sphere: "localWork", localWorkTab: "taskmarket" };
     case "general":
     case "settings": return { sphere: "settings", settingsTab: "preferences" };
     case "updates": return { sphere: "settings", settingsTab: "preferences", checkUpdates: true };

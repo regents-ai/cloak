@@ -27,6 +27,7 @@ const CTRL_ALT_SPHERES: Record<string, OperationalSphere> = {
   "3": "cloud",
   "4": "apps",
   "5": "privateFunds",
+  "6": "localWork",
 };
 
 export function shortcutFor(e: KeyboardEvent): Shortcut | null {
@@ -35,7 +36,7 @@ export function shortcutFor(e: KeyboardEvent): Shortcut | null {
   if (e.altKey) {
     if (e.shiftKey) return null;
     if (key === "s" || e.code === "KeyS") return { kind: "toggleChatDrawer" };
-    const digit = /^Digit([1-5])$/.exec(e.code)?.[1] ?? (key in CTRL_ALT_SPHERES ? key : null);
+    const digit = /^Digit([1-6])$/.exec(e.code)?.[1] ?? (key in CTRL_ALT_SPHERES ? key : null);
     return digit && CTRL_ALT_SPHERES[digit] ? { kind: "sphere", sphere: CTRL_ALT_SPHERES[digit] } : null;
   }
   return e.shiftKey && key !== e.key ? null : (CTRL_KEYS[key] ?? null);

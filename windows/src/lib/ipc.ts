@@ -10,7 +10,7 @@ export { isTauriRuntime };
 export const SURPLUS_DEFAULT_MODEL = "openai/gpt-4o-mini";
 export type TrayScreen =
   | "chat" | "local" | "local-models" | "library" | "websites" | "voice" | "inbox" | "profile" | "projects" | "offline"
-  | "cloud" | "zkapi" | "apps" | "activity" | "permissions" | "privateFunds"
+  | "cloud" | "zkapi" | "apps" | "activity" | "permissions" | "privateFunds" | "local-work" | "darkbloom" | "taskmarket"
   | "general" | "settings" | "status" | "advanced" | "feedback" | "trust-proofs" | "tour" | "updates";
 export const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 const firstPicked = (v: string | string[] | null) => (typeof v === "string" ? v : Array.isArray(v) ? (v[0] ?? null) : null);
@@ -299,4 +299,5 @@ export const cloakIpc = {
   onPermissionPrompt: (handler: (p: T.ContextPermissionPrompt) => void): Promise<UnlistenFn> => onEvent("cloak://permission-prompt", handler),
   getNetworkTelemetry: (): Promise<T.NetworkTelemetrySnapshotDto> => rpc("get_network_telemetry"),
   onNetworkTelemetry: (handler: (snap: T.NetworkTelemetrySnapshotDto) => void): Promise<UnlistenFn> => onEvent("cloak://network-telemetry", handler),
+  taskmarketAction: <TRes = unknown>(action: string, params: Record<string, unknown> = {}): Promise<TRes> => rpc("taskmarket_action", { action, params }),
 };
