@@ -1,300 +1,173 @@
-"""Watched single guest boot through the rewrite path (guest daemon, host relay, tor, worker tap).
-
-Samples process memory/CPU, VM, host, tor, swap, memory pressure, GPU use, unified worker logs,
-and timed console/stderr streams on CLOCK_MONOTONIC_RAW (nanoseconds).
-"""
-
+"""Watched single guest boot through the rewrite path with memory/CPU/GPU/unified-log sampling."""
 import ctypes, json, os, re, signal, subprocess, sys, tempfile, threading, time
 from dataclasses import dataclass
 from pathlib import Path
-
 from fetch_model import DEST
 
 ROOT = Path(__file__).resolve().parent.parent
-HOST = ROOT / "host/.build/release/cloak-host"
-TOR = ROOT / "host/.build/tor/tor"
-TOR_DATA = DEST.parent / "tor"
-KERNEL = ROOT / "guest/build/Image"
-INITRD = ROOT / "guest/build/initrd.gz"
-TAP = Path(__file__).resolve().parent / "worker_tap.py"
-VM_PROCESS = "com.apple.Virtualization.VirtualMachine"
-LOG_SUBSYSTEM = "sh.regents.cloak"
-SAMPLE_EVERY_S = 1.0
+HOST, TOR, TOR_DATA = ROOT / "host/.build/release/cloak-host", ROOT / "host/.build/tor/tor", DEST.parent / "tor"
+KERNEL, INITRD, TAP = ROOT / "guest/build/Image", ROOT / "guest/build/initrd.gz", Path(__file__).resolve().parent / "worker_tap.py"
+VM_PROCESS, LOG_SUBSYSTEM, SAMPLE_EVERY_S = "com.apple.Virtualization.VirtualMachine", "sh.regents.cloak", 1.0
 
 _libc = ctypes.CDLL(None, use_errno=True)
 _libc.responsibility_get_pid_responsible_for_pid.restype = ctypes.c_int
 
-
 class _Timebase(ctypes.Structure):
     _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
 
-
 _timebase = _Timebase()
 _libc.mach_timebase_info(ctypes.byref(_timebase))
-
-
-def clock() -> int:
-    return time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)
-
-
-def mach_to_ns(ticks: int) -> int:
-    return ticks * _timebase.numer // _timebase.denom
-
+clock = lambda: time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)
+mach_to_ns = lambda ticks: ticks * _timebase.numer // _timebase.denom
 
 _RUSAGE_FIELDS = (
-    "user_time system_time pkg_idle_wkups interrupt_wkups pageins wired_size resident_size "
-    "phys_footprint proc_start_abstime proc_exit_abstime child_user_time child_system_time "
-    "child_pkg_idle_wkups child_interrupt_wkups child_pageins child_elapsed_abstime "
-    "diskio_bytesread diskio_byteswritten cpu_time_qos_default cpu_time_qos_maintenance "
-    "cpu_time_qos_background cpu_time_qos_utility cpu_time_qos_legacy "
-    "cpu_time_qos_user_initiated cpu_time_qos_user_interactive billed_system_time "
-    "serviced_system_time logical_writes lifetime_max_phys_footprint instructions cycles "
-    "billed_energy serviced_energy interval_max_phys_footprint runnable_time"
+    "user_time system_time pkg_idle_wkups interrupt_wkups pageins wired_size resident_size phys_footprint "
+    "proc_start_abstime proc_exit_abstime child_user_time child_system_time child_pkg_idle_wkups "
+    "child_interrupt_wkups child_pageins child_elapsed_abstime diskio_bytesread diskio_byteswritten "
+    "cpu_time_qos_default cpu_time_qos_maintenance cpu_time_qos_background cpu_time_qos_utility "
+    "cpu_time_qos_legacy cpu_time_qos_user_initiated cpu_time_qos_user_interactive billed_system_time "
+    "serviced_system_time logical_writes lifetime_max_phys_footprint instructions cycles billed_energy "
+    "serviced_energy interval_max_phys_footprint runnable_time"
 ).split()
 
-
 class _Rusage(ctypes.Structure):
-    """rusage_info_v4 from <sys/resource.h>."""
     _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [(n, ctypes.c_uint64) for n in _RUSAGE_FIELDS]
-
 
 class _SwapUsage(ctypes.Structure):
     _fields_ = [("total", ctypes.c_uint64), ("avail", ctypes.c_uint64), ("used", ctypes.c_uint64),
                 ("pagesize", ctypes.c_uint32), ("encrypted", ctypes.c_bool)]
 
-
 def process_reading(pid: int) -> list[int] | None:
-    """[phys_footprint, lifetime_max_phys_footprint, cpu_ns], or None if process exited."""
-    usage = _Rusage()
-    if _libc.proc_pid_rusage(pid, 4, ctypes.byref(usage)) != 0:
-        return None
-    return [usage.phys_footprint, usage.lifetime_max_phys_footprint, mach_to_ns(usage.user_time + usage.system_time)]
+    u = _Rusage()
+    return [u.phys_footprint, u.lifetime_max_phys_footprint, mach_to_ns(u.user_time + u.system_time)] if _libc.proc_pid_rusage(pid, 4, ctypes.byref(u)) == 0 else None
 
-
-def vm_processes() -> set[int]:
-    return {int(p) for p in subprocess.run(["pgrep", "-f", VM_PROCESS], capture_output=True, text=True).stdout.split()}
-
+vm_processes = lambda: {int(p) for p in subprocess.run(["pgrep", "-f", VM_PROCESS], capture_output=True, text=True).stdout.split()}
 
 def vm_process_of(host_pid: int, before: set[int]) -> int | None:
-    """Virtual machine process macOS starts for this host (same responsible PID, new since boot)."""
     owner = _libc.responsibility_get_pid_responsible_for_pid(host_pid)
     return next((p for p in vm_processes() - before if _libc.responsibility_get_pid_responsible_for_pid(p) == owner), None)
 
-
 def _sysctl(name: bytes, buf):
     size = ctypes.c_size_t(ctypes.sizeof(buf))
-    if _libc.sysctlbyname(name, ctypes.byref(buf), ctypes.byref(size), None, 0) != 0:
-        raise OSError(ctypes.get_errno(), name.decode())
+    if _libc.sysctlbyname(name, ctypes.byref(buf), ctypes.byref(size), None, 0) != 0: raise OSError(ctypes.get_errno(), name.decode())
     return buf
 
-
-def sysctl_int(name: str) -> int:
-    return _sysctl(name.encode(), ctypes.c_int()).value
-
-
-def swap_used() -> int:
-    return _sysctl(b"vm.swapusage", _SwapUsage()).used
-
+sysctl_int = lambda name: _sysctl(name.encode(), ctypes.c_int()).value
+swap_used = lambda: _sysctl(b"vm.swapusage", _SwapUsage()).used
 
 def gpu_reading() -> tuple[int | None, int | None]:
-    """System-wide GPU device utilization (%) and in-use memory."""
     out = subprocess.run(["ioreg", "-r", "-d", "1", "-w", "0", "-c", "AGXAccelerator"], capture_output=True, text=True).stdout
     util, mem = re.search(r'"Device Utilization %"=(\d+)', out), re.search(r'"In use system memory"=(\d+)', out)
     return (int(util[1]) if util else None, int(mem[1]) if mem else None)
 
-
 def vm_stat() -> dict[str, int]:
-    """Page and swap counters since boot."""
     out = subprocess.run(["vm_stat"], capture_output=True, text=True, check=True).stdout
-    return {k.strip().lower().replace(" ", "_").replace('"', ""): int(v.strip().rstrip("."))
-            for k, v in re.findall(r"^([^:\n]+):\s+(\d+)\.?$", out, re.M)}
+    return {k.strip().lower().replace(" ", "_").replace('"', ""): int(v.strip().rstrip(".")) for k, v in re.findall(r"^([^:\n]+):\s+(\d+)\.?$", out, re.M)}
 
-
-def system_snapshot() -> dict:
-    return {
-        "swap_used_bytes": swap_used(),
-        "pressure_level": sysctl_int("kern.memorystatus_vm_pressure_level"),
-        "free_percent": sysctl_int("kern.memorystatus_level"),
-        "load_average": list(os.getloadavg()),
-        "vm_stat": vm_stat(),
-    }
-
+system_snapshot = lambda: {"swap_used_bytes": swap_used(), "pressure_level": sysctl_int("kern.memorystatus_vm_pressure_level"),
+                           "free_percent": sysctl_int("kern.memorystatus_level"), "load_average": list(os.getloadavg()), "vm_stat": vm_stat()}
 
 @dataclass
 class Boot:
-    name: str
-    started_ns: int
-    ended_ns: int
-    host_status: int | None
-    over_time: bool
-    console: list[tuple[int, str]]
-    host_stderr: list[tuple[int, str]]
-    results: dict[str, dict]
-    events: list[dict]
-    worker_log: list[dict]
-    samples: list[dict]
-    vm_pid: int | None
-    system_start: dict
-    system_end: dict
-
+    name: str; started_ns: int; ended_ns: int; host_status: int | None; over_time: bool
+    console: list[tuple[int, str]]; host_stderr: list[tuple[int, str]]; results: dict[str, dict]
+    events: list[dict]; worker_log: list[dict]; samples: list[dict]; vm_pid: int | None
+    system_start: dict; system_end: dict
 
 def _launcher(directory: Path, events: Path, worker: Path) -> Path:
-    launcher = directory / "tapped-worker"
-    launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I "{TAP}" "{events}" "{worker}" "$@"\n')
-    launcher.chmod(0o755)
-    return launcher
-
+    p = directory / "tapped-worker"
+    p.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I "{TAP}" "{events}" "{worker}" "$@"\n'); p.chmod(0o755)
+    return p
 
 class _LogStream:
-    """Streams unified log lines for LOG_SUBSYSTEM while the boot runs."""
-
     def __init__(self):
         self.lines: list[dict] = []
-        self.process = subprocess.Popen(
-            ["/usr/bin/log", "stream", "--level", "info", "--style", "ndjson", "--predicate", f'subsystem == "{LOG_SUBSYSTEM}"'],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-        )
-        self.process.stdout.readline()  # wait until stream filter is active
-        self.thread = threading.Thread(target=self._read, daemon=True)
-        self.thread.start()
+        self.process = subprocess.Popen(["/usr/bin/log", "stream", "--level", "info", "--style", "ndjson", "--predicate", f'subsystem == "{LOG_SUBSYSTEM}"'],
+                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.process.stdout.readline()
+        self.thread = threading.Thread(target=self._read, daemon=True); self.thread.start()
 
     def _read(self):
         for line in self.process.stdout:
             if line.startswith("{"):
-                ev = json.loads(line)
-                self.lines.append({"t": mach_to_ns(ev["machTimestamp"]), "message": ev["eventMessage"]})
+                ev = json.loads(line); self.lines.append({"t": mach_to_ns(ev["machTimestamp"]), "message": ev["eventMessage"]})
 
     def stop(self) -> list[dict]:
-        time.sleep(2)  # allow buffered unified log lines to arrive
-        self.process.terminate()
-        self.process.wait()
-        self.thread.join()
+        time.sleep(2); self.process.terminate(); self.process.wait(); self.thread.join()
         return self.lines
-
 
 def tor_process_of(host_pid: int) -> int | None:
     found = subprocess.run(["pgrep", "-P", str(host_pid), "-x", "tor"], capture_output=True, text=True).stdout.split()
     return int(found[0]) if found else None
 
-
 class _Sampler:
     def __init__(self, host_pid: int, events: Path, vms_before: set[int]):
         self.host_pid, self.events, self.vms_before = host_pid, events, vms_before
-        self.samples: list[dict] = []
-        self.worker_pids: list[int] = []
-        self.workers_gone: set[int] = set()
-        self.events_read = 0
-        self.vm_pid: int | None = None
-        self.tor_pid: int | None = None
-        self.done = threading.Event()
-        self.thread = threading.Thread(target=self._run, daemon=True)
-        self.thread.start()
+        self.samples, self.worker_pids, self.workers_gone, self.events_read = [], [], set(), 0
+        self.vm_pid = self.tor_pid = None; self.done = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True); self.thread.start()
 
     def _read_spawns(self) -> None:
-        if not self.events.exists():
-            return
+        if not self.events.exists(): return
         with self.events.open("rb") as f:
             f.seek(self.events_read)
             for line in f:
-                if not line.endswith(b"\n"):
-                    break
+                if not line.endswith(b"\n"): break
                 self.events_read += len(line)
-                if b'"spawn"' in line and (e := json.loads(line))["kind"] == "spawn":
-                    self.worker_pids.append(e["pid"])
+                if b'"spawn"' in line and (e := json.loads(line))["kind"] == "spawn": self.worker_pids.append(e["pid"])
 
     def _workers(self) -> dict[str, list[int]]:
-        self._read_spawns()
-        readings = {}
+        self._read_spawns(); readings = {}
         for pid in self.worker_pids:
-            if pid in self.workers_gone:
-                continue
-            if reading := process_reading(pid):
-                readings[str(pid)] = reading
-            else:
-                self.workers_gone.add(pid)
+            if pid in self.workers_gone: continue
+            if r := process_reading(pid): readings[str(pid)] = r
+            else: self.workers_gone.add(pid)
         return readings
 
     def sample(self) -> dict:
-        if self.vm_pid is None:
-            self.vm_pid = vm_process_of(self.host_pid, self.vms_before)
-        if self.tor_pid is None:
-            self.tor_pid = tor_process_of(self.host_pid)
-        gpu_percent, gpu_memory = gpu_reading()
-        return {
-            "t": clock(), "workers": self._workers(),
-            "vm": self.vm_pid and process_reading(self.vm_pid),
-            "host": process_reading(self.host_pid),
-            "tor": self.tor_pid and process_reading(self.tor_pid),
-            "swap_used": swap_used(),
-            "pressure": sysctl_int("kern.memorystatus_vm_pressure_level"),
-            "free_percent": sysctl_int("kern.memorystatus_level"),
-            "gpu_percent": gpu_percent, "gpu_memory": gpu_memory,
-        }
+        if self.vm_pid is None: self.vm_pid = vm_process_of(self.host_pid, self.vms_before)
+        if self.tor_pid is None: self.tor_pid = tor_process_of(self.host_pid)
+        gp, gm = gpu_reading()
+        return {"t": clock(), "workers": self._workers(), "vm": self.vm_pid and process_reading(self.vm_pid),
+                "host": process_reading(self.host_pid), "tor": self.tor_pid and process_reading(self.tor_pid),
+                "swap_used": swap_used(), "pressure": sysctl_int("kern.memorystatus_vm_pressure_level"),
+                "free_percent": sysctl_int("kern.memorystatus_level"), "gpu_percent": gp, "gpu_memory": gm}
 
     def _run(self):
-        while not self.done.is_set():
-            self.samples.append(self.sample())
-            self.done.wait(SAMPLE_EVERY_S)
+        while not self.done.is_set(): self.samples.append(self.sample()); self.done.wait(SAMPLE_EVERY_S)
 
     def stop(self) -> list[dict]:
-        self.done.set()
-        self.thread.join()
-        return self.samples
-
+        self.done.set(); self.thread.join(); return self.samples
 
 def run(name: str, cases: list[dict], worker: Path, model: str, model_dir: Path, time_limit_s: float, during=None) -> Boot:
-    """Boot the guest once, run cases through the rewrite path, and stop if over `time_limit_s`."""
     with tempfile.TemporaryDirectory(prefix="cloak-stage3-") as scratch_dir:
         scratch = Path(scratch_dir)
         events, cases_file = scratch / "events.jsonl", scratch / "cases.jsonl"
         cases_file.write_text("".join(json.dumps(c) + "\n" for c in cases))
         system_start, log, vms_before, started = system_snapshot(), _LogStream(), vm_processes(), clock()
-        host = subprocess.Popen(
-            [HOST, "--kernel", KERNEL, "--initrd", INITRD, "--cases", cases_file,
-             "--worker", _launcher(scratch, events, worker), "--name", model, "--dir", model_dir,
-             "--tor", TOR, "--tor-data", TOR_DATA],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        )
+        host = subprocess.Popen([HOST, "--kernel", KERNEL, "--initrd", INITRD, "--cases", cases_file,
+                                 "--worker", _launcher(scratch, events, worker), "--name", model, "--dir", model_dir,
+                                 "--tor", TOR, "--tor-data", TOR_DATA], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            sampler = _Sampler(host.pid, events, vms_before)
-            console: list[tuple[int, str]] = []
-            stderr: list[tuple[int, str]] = []
-
+            sampler, console, stderr = _Sampler(host.pid, events, vms_before), [], []
             def read_stream(stream, out, echo: bool):
                 for line in stream:
                     out.append((clock(), line.rstrip("\n") if echo else line))
-                    if echo:
-                        print(f"  [{name}] {line.rstrip()[:160]}", flush=True)
-
-            readers = [
-                threading.Thread(target=read_stream, args=(host.stdout, console, True)),
-                threading.Thread(target=read_stream, args=(host.stderr, stderr, False)),
-            ]
-            for r in readers:
-                r.start()
-            if during:
-                during(events, host)
+                    if echo: print(f"  [{name}] {line.rstrip()[:160]}", flush=True)
+            readers = [threading.Thread(target=read_stream, args=a) for a in ((host.stdout, console, True), (host.stderr, stderr, False))]
+            for r in readers: r.start()
+            if during: during(events, host)
             over_time = False
-            try:
-                host.wait(timeout=time_limit_s)
-            except subprocess.TimeoutExpired:
-                over_time = True
-                host.send_signal(signal.SIGTERM)
-                host.wait()
+            try: host.wait(timeout=time_limit_s)
+            except subprocess.TimeoutExpired: over_time = True; host.send_signal(signal.SIGTERM); host.wait()
             ended = clock()
-            for r in readers:
-                r.join()
+            for r in readers: r.join()
             samples, worker_log = sampler.stop(), log.stop()
             results = {r["name"]: r for r in (json.loads(ln) for _, ln in console if ln.startswith("{"))}
-            return Boot(
-                name=name, started_ns=started, ended_ns=ended, host_status=host.returncode,
-                over_time=over_time, console=console, host_stderr=stderr, results=results,
-                events=[json.loads(ln) for ln in events.read_text().splitlines()] if events.exists() else [],
-                worker_log=worker_log, samples=samples, vm_pid=sampler.vm_pid,
-                system_start=system_start, system_end=system_snapshot(),
-            )
+            return Boot(name=name, started_ns=started, ended_ns=ended, host_status=host.returncode, over_time=over_time,
+                        console=console, host_stderr=stderr, results=results,
+                        events=[json.loads(ln) for ln in events.read_text().splitlines()] if events.exists() else [],
+                        worker_log=worker_log, samples=samples, vm_pid=sampler.vm_pid, system_start=system_start, system_end=system_snapshot())
         finally:
-            for process in (host, log.process):
-                if process.poll() is None:
-                    process.terminate()
-                    process.wait()
+            for p in (host, log.process):
+                if p.poll() is None: p.terminate(); p.wait()
