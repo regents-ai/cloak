@@ -531,3 +531,15 @@ export interface PhoneCompanionStatusDto {
   hasGuardianBundle: boolean; outboxCount: number; inbox: PhoneTransferDto[]; approvals: PhoneRemoteApprovalDto[]; devices?: PhonePairedDeviceDto[]; problem: string | null;
 }
 export interface PhonePairingInviteDto { url: string; invite: string; lanOrigin: string | null; tailscaleOrigin: string | null; fingerprint: string; expiresAt: string; }
+export type NetworkTorState = "on" | "starting" | "off";
+export type NetworkPolicyVerdict = "quiet" | "torActive" | "directActive" | "torOnlyDirectLeak" | "localOnlyLeak";
+export interface NetworkExternalSocketDto { pid: number; processName: string; remoteAddress: string; remotePort: number; isTor: boolean; }
+export interface NetworkProcessSampleDto { pid: number; name: string; isTor: boolean; uploadBps: number; downloadBps: number; totalUpload: number; totalDownload: number; externalSocketCount: number; }
+export interface NetworkTelemetrySnapshotDto {
+  uploadBps: number; downloadBps: number; torUploadBps: number; torDownloadBps: number; directUploadBps: number; directDownloadBps: number;
+  totalUploadBytes: number; totalDownloadBytes: number; torTotalUploadBytes: number; torTotalDownloadBytes: number;
+  directTotalUploadBytes: number; directTotalDownloadBytes: number; txHistory: number[]; rxHistory: number[];
+  torState: NetworkTorState; policyProfile: SecurityProfile | string; verdict: NetworkPolicyVerdict;
+  anomalyMessage: string | null; processes: NetworkProcessSampleDto[]; externalSockets: NetworkExternalSocketDto[];
+  watcherActive: boolean; backend: string;
+}

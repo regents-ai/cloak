@@ -61,17 +61,17 @@ export function PrivacyPoolsPanel({
     const seq = ++refreshSeqRef.current;
     setLoading(true); setErrorMsg(null);
     try {
-      const [st, ps] = await Promise.all([
-        shieldedWalletIpc.privacyPoolsState(),
-        shieldedWalletIpc.poolStats("privacy_pools_v2").catch(() => null),
-      ]);
+      const st = await shieldedWalletIpc.privacyPoolsState();
       if (refreshSeqRef.current !== seq) return;
       setState(st);
-      if (ps) setPoolStats(ps);
+      setLoading(false);
+      if (st.supportedOnChain) {
+        void shieldedWalletIpc.poolStats("privacy_pools_v2").then((ps) => {
+          if (refreshSeqRef.current === seq && ps) setPoolStats(ps);
+        }).catch(() => {});
+      }
     } catch (err) {
-      if (refreshSeqRef.current === seq) setErrorMsg(errText(err));
-    } finally {
-      if (refreshSeqRef.current === seq) setLoading(false);
+      if (refreshSeqRef.current === seq) { setErrorMsg(errText(err)); setLoading(false); }
     }
   }, []);
 

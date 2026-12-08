@@ -118,6 +118,7 @@ final class ShieldedWallet {
     private(set) var privacyPoolsPoolSnapshot: PoolAnonymitySnapshot?
     private(set) var ppBusyKind: PPBusyKind?
     var ppBusy: Bool { ppBusyKind != nil }
+    private(set) var ppRefreshing = false
     private(set) var ppProgress: ShieldedArtifactProgress?
     private(set) var custodyMetadata: HardwareCustodyMetadata?
     @ObservationIgnored let phase3Ledger = ConsumedSwapQuoteLedger()
@@ -231,6 +232,7 @@ final class ShieldedWallet {
     var transportDecision: ShieldedWalletTransportDecision { ShieldedWalletTransportPolicy.decide(profile: securityProfile, allowDirectWithoutTor: allowDirectWithoutTor) }
     var online: Bool { transportDecision != .offline }
     var isTorLocked: Bool { securityProfile == .anonCloud }
+    var torPID: pid_t? { tor?.isRunning == true ? tor?.pid : nil }
     var phase2TransportPosture: ShieldedTransportPosture {
         switch transportDecision { case .torRequired: .tor; case .directClearnetOptIn: .directClearnet; case .offline: .init(viaTor: true, label: "Offline (Local only)") }
     }
@@ -245,7 +247,7 @@ final class ShieldedWallet {
     func securityProfileChanged() { endSession(); reopen() }
     func open() { guard !showing else { return }; showing = true; reopen() }
     func close() {
-        showing = false; sessionGeneration += 1; syncs = 0; faucets = 0; prewarming = false; ppBusyKind = nil; startingTestChain = false
+        showing = false; sessionGeneration += 1; syncs = 0; faucets = 0; prewarming = false; ppBusyKind = nil; ppRefreshing = false; startingTestChain = false
         ShieldedWalletClipboard.shared.clearNowIfOwned(); stopEngine(); stopTor(); stopWatching()
         phase = .closed; resetSnapshots(); artifactProgress = nil; visit += 1
     }
@@ -308,6 +310,7 @@ final class ShieldedWallet {
                 }
                 guard self.sessionGeneration == gen else { return }
                 apply(snap, justSaved: true); await refreshPhase2ReadModelsQuietly()
+                if self.sessionGeneration == gen, self.privacyPoolsState != nil { await self.refreshPrivacyPoolsState() }
             } catch {
                 guard self.sessionGeneration == gen else { return }
                 show(error, at: .sync)
@@ -434,7 +437,9 @@ final class ShieldedWallet {
         if opened.canSend, showing, sessionGeneration == gen, let st = try? await engine().stealthAddress(), showing, sessionGeneration == gen { stealthAddressInfo = st }
     }
     func refreshPrivacyPoolsState() async {
-        let gen = sessionGeneration; guard showing else { return }
+        let gen = sessionGeneration; guard showing, !ppRefreshing else { return }
+        ppRefreshing = true
+        defer { if self.sessionGeneration == gen { self.ppRefreshing = false } }
         do {
             let pp = try await engine().privacyPoolsState()
             guard showing, sessionGeneration == gen else { return }
@@ -578,7 +583,7 @@ final class ShieldedWallet {
 
     func reopen() {
         guard showing else { return }
-        sessionGeneration += 1; syncs = 0; faucets = 0; prewarming = false; ppBusyKind = nil; artifactProgress = nil; ppProgress = nil
+        sessionGeneration += 1; syncs = 0; faucets = 0; prewarming = false; ppBusyKind = nil; ppRefreshing = false; artifactProgress = nil; ppProgress = nil
         stopEngine(); resetSnapshots(); testChainMetadata = nil
         do {
             if network == .testChain {

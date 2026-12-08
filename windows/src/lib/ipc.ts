@@ -297,4 +297,6 @@ export const cloakIpc = {
   respondPermissionPrompt: (promptId: string, decision: T.ContextPermissionDecision): Promise<void> => rpc("respond_permission_prompt", { promptId, decision }),
   previewPermissionHud: (): Promise<T.ContextPermissionPrompt> => rpc("preview_permission_hud"),
   onPermissionPrompt: (handler: (p: T.ContextPermissionPrompt) => void): Promise<UnlistenFn> => onEvent("cloak://permission-prompt", handler),
+  getNetworkTelemetry: (): Promise<T.NetworkTelemetrySnapshotDto> => rpc("get_network_telemetry"),
+  onNetworkTelemetry: (handler: (snap: T.NetworkTelemetrySnapshotDto) => void): Promise<UnlistenFn> => onEvent("cloak://network-telemetry", handler),
 };

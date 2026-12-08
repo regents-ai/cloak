@@ -84,6 +84,13 @@ const STATIC_RESPONSES: Record<string, unknown> = {
   check_local_model_updates: [], toggle_pin_local_model: [],
   get_user_model_overrides: { path: null, overrides: [], diagnostics: [] } satisfies T.UserModelOverridesReportDto,
   open_user_model_overrides: { path: null, overrides: [], diagnostics: [] } satisfies T.UserModelOverridesReportDto,
+  get_network_telemetry: {
+    uploadBps: 0, downloadBps: 0, torUploadBps: 0, torDownloadBps: 0, directUploadBps: 0, directDownloadBps: 0,
+    totalUploadBytes: 0, totalDownloadBytes: 0, torTotalUploadBytes: 0, torTotalDownloadBytes: 0,
+    directTotalUploadBytes: 0, directTotalDownloadBytes: 0, txHistory: Array(16).fill(0), rxHistory: Array(16).fill(0),
+    torState: "off", policyProfile: "privateCloud", verdict: "quiet", anomalyMessage: null,
+    processes: [], externalSockets: [], watcherActive: true, backend: "Browser preview",
+  } satisfies T.NetworkTelemetrySnapshotDto,
 };
 
 export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): TRes {

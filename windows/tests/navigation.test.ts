@@ -5,6 +5,7 @@ import {
   allowedCloudTabsForProfile, pillarForLocalPage, resolveCloudTab, resolveScreenRoute, sphereFullTitle,
 } from "../src/lib/navigation.ts";
 import { shortcutFor } from "../src/lib/shortcuts.ts";
+import { IDLE_NETWORK_TELEMETRY, buildWavePath, formatCompactBytes, formatCompactRate, isPolicyAnomaly, sigilPresentation } from "../src/lib/networkTelemetry.ts";
 
 test("operational rail spheres match macOS 4c61ebbf 5-sphere + bottom Settings layout", () => {
   assert.deepEqual(
@@ -77,4 +78,21 @@ test("Ctrl+Alt+1..5 switch spheres, Ctrl+Alt+S toggles Chat drawer, and Ctrl+, o
   assert.deepEqual(shortcutFor(keyEvent({ altKey: true, key: "5", code: "Digit5" })), { kind: "sphere", sphere: "privateFunds" });
   assert.deepEqual(shortcutFor(keyEvent({ altKey: true, key: "s", code: "KeyS" })), { kind: "toggleChatDrawer" });
   assert.deepEqual(shortcutFor(keyEvent({ key: "1", code: "Digit1" })), { kind: "newChat", route: "local" });
+});
+
+test("NetworkTrafficSigil helpers format rates, wave paths, and policy leak alerts", () => {
+  assert.equal(formatCompactRate(0), "0");
+  assert.equal(formatCompactRate(512), "512B");
+  assert.equal(formatCompactRate(2048), "2.0K");
+  assert.equal(formatCompactRate(2_621_440), "2.5M");
+  assert.equal(formatCompactBytes(1_536), "1.5 KB");
+  assert.equal(buildWavePath([0, 0, 0, 0], 38, 8, 6.8, true), null);
+  assert.ok(buildWavePath([0, 512, 4096, 1024], 38, 8, 6.8, true)?.line.startsWith("M "));
+  assert.deepEqual(sigilPresentation({ ...IDLE_NETWORK_TELEMETRY, policyProfile: "localOnly", verdict: "quiet" }), { label: "Local", tone: "neutral" });
+  assert.deepEqual(sigilPresentation({ ...IDLE_NETWORK_TELEMETRY, policyProfile: "localOnly", verdict: "localOnlyLeak" }), { label: "Leak!", tone: "err" });
+  assert.deepEqual(sigilPresentation({ ...IDLE_NETWORK_TELEMETRY, policyProfile: "anonCloud", verdict: "torOnlyDirectLeak" }), { label: "Direct!", tone: "err" });
+  assert.deepEqual(sigilPresentation({ ...IDLE_NETWORK_TELEMETRY, torState: "on", verdict: "torActive" }), { label: "Tor", tone: "ok" });
+  assert.equal(isPolicyAnomaly("localOnlyLeak"), true);
+  assert.equal(isPolicyAnomaly("torOnlyDirectLeak"), true);
+  assert.equal(isPolicyAnomaly("torActive"), false);
 });

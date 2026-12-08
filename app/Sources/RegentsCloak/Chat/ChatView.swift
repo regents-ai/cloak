@@ -294,6 +294,8 @@ private struct ChatDetailPane: View {
 
             Spacer(minLength: 6)
 
+            NetworkTrafficSigil()
+
             if kind != .llama && chat.settings.securityProfile.allowsAnyCloud {
                 if !isPopout, let usage = activeConversation?.cloudUsageSummary {
                     Button { chat.requestedWalletTab = .activity; chat.showingWallet = true } label: {

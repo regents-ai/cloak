@@ -55,7 +55,7 @@ macro_rules! tauri_async_cmd { ($v:vis $fn_name:ident ($($arg:ident : $ty:ty),* 
 
 mod agent_tasks; mod attachments; mod chat_history; mod clipboard_guard; pub mod contract;
 mod control; mod cover_traffic; mod diagnostics; mod expiry_care; mod feedback; mod funds;
-mod library; mod local_memory; mod login_item; mod memory; mod near_traces;
+mod library; mod local_memory; mod login_item; mod memory; mod near_traces; mod net_telemetry;
 mod offline_data; mod parity_070; mod phone_companion; mod pins; mod platform_io;
 mod recipes; mod regents_account; mod rewording; mod session_log; mod shielded_hw;
 mod shielded_phase3; mod shielded_wallet; mod supertonic; mod trust_proofs;
@@ -3953,6 +3953,7 @@ pub fn run() {
     runtime.reword_at_the_door();
     let clipboard_guard = Arc::new(clipboard_guard::ClipboardGuardState::default());
     let shielded_wallet = Arc::new(shielded_wallet::ShieldedWalletManager::new(runtime.data_dir.clone()));
+    let net_telemetry_state = Arc::new(net_telemetry::NetworkTelemetryState::default());
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
@@ -3960,7 +3961,7 @@ pub fn run() {
             else if args.iter().any(|a| a == "--quickbar") { let _ = toggle_quickbar_window(app); }
             else { show_main_window(app); }
         }))
-        .manage(runtime.clone()).manage(clipboard_guard.clone()).manage(shielded_wallet.clone())
+        .manage(runtime.clone()).manage(clipboard_guard.clone()).manage(shielded_wallet.clone()).manage(net_telemetry_state.clone())
         .manage(websites::ActiveImport::default()).manage(offline_data::OfflineData::default())
         .manage(TrayPanelHidden::default()).manage(WindowHibernator::default()).manage(CommandWheelOpenedAt::default())
         .plugin(tauri_plugin_clipboard_manager::init()).plugin(tauri_plugin_opener::init())
@@ -4094,6 +4095,7 @@ pub fn run() {
             expiry_care::spawn_expiry_guard(Arc::clone(&runtime));
             clipboard_guard::spawn_clipboard_secret_guard(app.handle().clone(), Arc::clone(&runtime), Arc::clone(&clipboard_guard));
             cover_traffic::spawn_cover_traffic(app.handle().clone(), Arc::clone(&runtime));
+            net_telemetry::spawn_network_telemetry_watcher(app.handle().clone(), Arc::clone(&runtime), Arc::clone(&net_telemetry_state));
             control::start(app.handle(), Arc::clone(&runtime));
             Ok(())
         })
@@ -4148,7 +4150,7 @@ pub fn run() {
             toggle_quick_bar, toggle_command_wheel, open_chat_with_draft, get_pinned_apps, set_pinned_app_cloud, open_main_window, open_new_chat,
             preview_tripwire_hud, resolve_tripwire_decision, prepare_for_update,
             trust_proofs::get_trust_proofs_snapshot, trust_proofs::export_trust_receipt_bundle, trust_proofs::verify_trust_receipt_file, trust_proofs::send_expiry_test_alert,
-            smart_private_suggestions, memory::read_memory, show_gguf_model,
+            smart_private_suggestions, memory::read_memory, net_telemetry::get_network_telemetry, show_gguf_model,
             rewording::get_rewording_model, rewording::download_rewording_model, rewording::reword_texts, rewording::cancel_reword,
             parity_070::set_surplus_api_key, parity_070::list_surplus_providers,
             parity_070::surplus_permit2_status, parity_070::surplus_permit2_approve, parity_070::probe_surplus_route,

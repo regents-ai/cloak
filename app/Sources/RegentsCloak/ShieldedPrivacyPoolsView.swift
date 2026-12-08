@@ -162,7 +162,7 @@ struct ShieldedPrivacyPoolsTabView: View {
             poolStatsError = nil
             Launch.supervisor.runtimePacks.refreshAsync()
             await wallet.refreshPrivacyPoolsState()
-            if wallet.privacyPoolsState?.supportedOnChain == true && wallet.privacyPoolsPoolSnapshot == nil && wallet.online {
+            if wallet.privacyPoolsState?.supportedOnChain == true && wallet.privacyPoolsPoolSnapshot == nil && wallet.online && wallet.syncs == 0 {
                 await loadStats()
             }
         }
@@ -316,13 +316,21 @@ struct ShieldedPrivacyPoolsTabView: View {
     @ViewBuilder private func runtimePackBanner(pack: Manifest.RuntimePack, state: RuntimePackManager.PackState, manager: RuntimePackManager) -> some View {
         let sizeText = ByteCountFormatter.string(fromByteCount: Int64(pack.archiveSize), countStyle: .file)
         let isStale: Bool = if case .stalePin = state { true } else { false }
+        let isReadyPendingEngine = state.isReady
+        let waitingReason: String = wallet.syncs > 0
+            ? "Installed and verified. Waiting for the active wallet sync to finish before activating…"
+            : (loadingPoolStats ? "Installed and verified. Waiting for the pool stats check to finish…"
+                : (wallet.ppRefreshing ? "Checking installed runtime with wallet engine…" : "Installed and verified on disk. Click Refresh to activate in the wallet engine."))
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Label(isStale ? "Privacy Pools v2 runtime update required" : "Privacy Pools v2 runtime required",
-                          systemImage: state.isBusy ? "arrow.down.circle" : "exclamationmark.triangle")
-                        .font(.callout.weight(.medium)).foregroundStyle(state.isBusy ? Color.primary : .orange)
-                    Text(isStale ? "Installed files match an earlier Cloak release. Update to match this version’s verified pin." : pack.summary)
+                    Label(isStale ? "Privacy Pools v2 runtime update required"
+                            : (isReadyPendingEngine ? "Privacy Pools v2 runtime installed" : "Privacy Pools v2 runtime required"),
+                          systemImage: state.isBusy ? "arrow.down.circle" : (isReadyPendingEngine ? "checkmark.circle" : "exclamationmark.triangle"))
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(state.isBusy ? Color.primary : (isReadyPendingEngine ? .green : .orange))
+                    Text(isStale ? "Installed files match an earlier Cloak release. Update to match this version’s verified pin."
+                            : (isReadyPendingEngine ? waitingReason : pack.summary))
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
@@ -334,7 +342,14 @@ struct ShieldedPrivacyPoolsTabView: View {
                 case .notInstalled, .failed:
                     Button("Install \(sizeText)") { manager.startDownload(.privacyPoolsV2) }.buttonStyle(.borderedProminent).controlSize(.small).disabled(!wallet.online)
                 case .installed, .bundled:
-                    Button("Refresh") { Task { await wallet.refreshPrivacyPoolsState() } }.controlSize(.small)
+                    if wallet.ppRefreshing || wallet.syncs > 0 || loadingPoolStats {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text(wallet.syncs > 0 ? "Waiting for sync…" : "Refreshing…").font(.caption).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Button("Refresh") { Task { await wallet.refreshPrivacyPoolsState() } }.controlSize(.small)
+                    }
                 }
             }
             if case .downloading(let done, let total) = state, total > 0 {

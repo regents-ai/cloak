@@ -3,8 +3,9 @@ import { Bug, Cable, ChevronLeft, Cloud, Laptop, Lock, MessageSquare, Moon, Sett
 import {
   SECURITY_PROFILE_META, type ActivityEntryDto, type AppSettingsPatch, type AppStateSnapshot, type ConnectedAppDto,
   type ContextPermissionDecision, type DetectedCodingTool, type DiscoveredLocalServerDto, type DoorRoute,
-  type FirewallPreset, type FirewallRulePatch, type Phase3RuntimeStatusDto, type ProviderCredentialsStatusDto,
-  type RagFolderDto, type SecurityProfile, type SpendPolicyPatch, type StopPart, type TripwireDecision,
+  type FirewallPreset, type FirewallRulePatch, type NetworkTelemetrySnapshotDto, type Phase3RuntimeStatusDto,
+  type ProviderCredentialsStatusDto, type RagFolderDto, type SecurityProfile, type SpendPolicyPatch, type StopPart,
+  type TripwireDecision,
 } from "./types/cloak";
 import { cloakIpc, isTauriRuntime } from "./lib/ipc";
 import { useTauriEvent } from "./lib/hooks";
@@ -15,6 +16,7 @@ import type { ChatOpenRequest } from "./views/ChatView";
 import type { CommandWheelActionId } from "./lib/commandWheel";
 import { useChatHistory } from "./lib/chatHistory";
 import { ClipboardGuardToast } from "./components/ClipboardGuardToast";
+import { NetworkTrafficSigil } from "./components/NetworkTrafficSigil";
 import { chatBlockedReason, shortcutFor, type ShortcutRoute } from "./lib/shortcuts";
 import {
   OPERATIONAL_SPHERES, SETTINGS_SPHERE_META, resolveScreenRoute, sphereFullTitle,
@@ -125,6 +127,7 @@ function MainShell() {
   const [tools, setTools] = useState<DetectedCodingTool[]>([]), [apps, setApps] = useState<ConnectedAppDto[]>([]), [activity, setActivity] = useState<ActivityEntryDto[]>([]);
   const [localServers, setLocalServers] = useState<DiscoveredLocalServerDto[]>([]), [ragFolders, setRagFolders] = useState<RagFolderDto[]>([]);
   const [credentialsStatus, setCredentialsStatus] = useState<ProviderCredentialsStatusDto | null>(null), [phase3Status, setPhase3Status] = useState<Phase3RuntimeStatusDto | null>(null);
+  const [netTelemetry, setNetTelemetry] = useState<NetworkTelemetrySnapshotDto | null>(null);
   const history = useChatHistory();
   const [theme, setTheme] = useState<"system" | "light" | "dark">("system"), [statusMessage, setStatusMessage] = useState(""), [loadError, setLoadError] = useState<string | null>(null);
   const [preview, setPreview] = useState<BrowserPreviewKind>(null), [tourOpen, setTourOpen] = useState(false), [bugReportOpen, setBugReportOpen] = useState(false);
@@ -187,9 +190,10 @@ function MainShell() {
   const [tourOffered, setTourOffered] = useState(false);
   if (state && !state.welcomed && !tourOffered) { setTourOffered(true); setTourOpen(true); }
   useEffect(() => { if (tourOffered) cloakIpc.updateSettings({ welcomed: true }).then(setState, (err) => announce(String(err))); }, [tourOffered, announce]);
-  useEffect(() => { void refreshAll(); }, [refreshAll]);
+  useEffect(() => { void refreshAll(); cloakIpc.getNetworkTelemetry().then(setNetTelemetry, () => {}); }, [refreshAll]);
 
   useTauriEvent(cloakIpc.onStateChanged, setState);
+  useTauriEvent(cloakIpc.onNetworkTelemetry, setNetTelemetry);
   useTauriEvent(cloakIpc.onAppsChanged, () => { cloakIpc.listConnectedApps().then(setApps, () => {}); });
   useTauriEvent(cloakIpc.onActivityChanged, () => { cloakIpc.listRecentActivity().then(setActivity, () => {}); });
   const mountedAppsRef = useRef(false);
@@ -376,17 +380,26 @@ function MainShell() {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {returnLink && (
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline bg-subtle px-4 py-1.5">
-            <button type="button" onClick={followReturnLink} className="cloak-btn-secondary inline-flex items-center gap-1 py-0.5 text-[12px]">
-              <ChevronLeft aria-hidden="true" className="h-3.5 w-3.5" />
-              <span>Return to {returnLink.label}</span>
-            </button>
-            <button type="button" onClick={() => setReturnLink(null)} aria-label="Dismiss return bar" className="inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-muted hover:bg-hover hover:text-ink cursor-pointer">
-              <X aria-hidden="true" className="h-3.5 w-3.5" />
-            </button>
+        <header className="flex h-[38px] shrink-0 items-center justify-between gap-3 border-b border-hairline bg-mica/70 px-4">
+          <div className="flex min-w-0 items-center gap-2">
+            {returnLink ? (
+              <>
+                <button type="button" onClick={followReturnLink} className="cloak-btn-secondary inline-flex items-center gap-1 py-0.5 text-[12px]">
+                  <ChevronLeft aria-hidden="true" className="h-3.5 w-3.5" />
+                  <span>Return to {returnLink.label}</span>
+                </button>
+                <button type="button" onClick={() => setReturnLink(null)} aria-label="Dismiss return bar" className="inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-muted hover:bg-hover hover:text-ink cursor-pointer">
+                  <X aria-hidden="true" className="h-3.5 w-3.5" />
+                </button>
+              </>
+            ) : (
+              <span className="truncate text-[12px] font-semibold text-sec">{sphere === "privateFunds" ? "Cloak Private Funds" : sphereFullTitle(sphere)}</span>
+            )}
           </div>
-        )}
+          <div className="flex shrink-0 items-center gap-2">
+            <NetworkTrafficSigil telemetry={netTelemetry} onOpenSecuritySettings={() => navigateTo("settings", { settingsTab: "preferences" })} onAnnounce={announce} />
+          </div>
+        </header>
 
         <main id="main-content" ref={mainRef} tabIndex={-1} className="min-w-0 flex-1 overflow-y-auto px-6 py-5">
           {(sphere === "settings" || sphere === "chat") && history.error && <p role="alert" className="mb-3 text-sm">{history.error}</p>}

@@ -29,6 +29,7 @@ enum Launch {
             stop("Cloak can't open.", "Quit Cloak, then open it again.")
         }
     }()
+    static let networkMonitor = NetworkTrafficMonitor()
 
     static func stop(_ message: String, _ remedy: String) -> Never {
         let alert = NSAlert()

@@ -18,6 +18,7 @@ final class ShieldedWalletTor: Sendable {
     }
 
     var isRunning: Bool { !stopped.withLock { $0 } && process.isRunning }
+    var pid: pid_t { process.processIdentifier }
     static var bundledExecutable: URL { Bundle.main.bundleURL.appending(path: "Contents/Resources/tor/tor") }
 
     static func start(executable: URL, dataDirectory: URL) async throws -> ShieldedWalletTor {

@@ -363,6 +363,7 @@ public final class Supervisor {
 
     public var status: StatusDocument { manifest.status(of: phase, check: check, detail: detail) }
     public var torSocket: String? { phase == .running ? stack.tor?.socket : nil }
+    public var torPID: pid_t? { stack.tor?.processIdentifier }
     public func memory() -> Memory { let r = Memory.read(guest: stack.guest != nil); lastMemory = r; return r }
     public func readMemory() async -> Memory { let r = await Memory.readAsync(guest: stack.guest != nil); lastMemory = r; return r }
 

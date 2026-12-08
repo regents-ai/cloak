@@ -186,6 +186,7 @@ struct SettingsView: View {
                 AnyView(generalTabContent(tab))
             }
             .navigationTitle(selection.generalTab.title)
+            .toolbar { ToolbarItem(placement: .automatic) { NetworkTrafficSigil() } }
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         }
         .navigationSplitViewStyle(.balanced)
@@ -242,8 +243,11 @@ struct CloudAndCreditsView: View {
 
     var body: some View {
         if !settings.securityProfile.allowsAnyCloud {
-            PrivateCloudDisabledPane(profile: settings.securityProfile, showGeneral: showGeneral)
-                .settingsPaneStyle()
+            VStack(spacing: 0) {
+                NetworkTrafficTopStrip(title: "Cloud & Credits")
+                PrivateCloudDisabledPane(profile: settings.securityProfile, showGeneral: showGeneral)
+                    .settingsPaneStyle()
+            }
         } else {
             VStack(spacing: 0) {
                 SettingsSubTabBar(
@@ -286,26 +290,30 @@ struct SettingsSubTabBar<Tab: Hashable & Identifiable>: View {
     let tabs: [Tab]; @Binding var selection: Tab; let title: (Tab) -> String
     var body: some View {
         VStack(spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                Picker("Section", selection: $selection) { ForEach(tabs) { Text(title($0)).tag($0) } }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize(horizontal: true, vertical: false)
-                Picker("Section", selection: $selection) { ForEach(tabs) { Text(title($0)).tag($0) } }
-                    .pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize(horizontal: true, vertical: false)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
-                        ForEach(tabs) { tab in
-                            let active = selection == tab
-                            Button(title(tab)) { selection = tab }
-                                .buttonStyle(.plain)
-                                .font(.caption.weight(active ? .semibold : .medium))
-                                .padding(.horizontal, 10).padding(.vertical, 4)
-                                .background(active ? Color.accentColor : Color.primary.opacity(0.08), in: Capsule())
-                                .foregroundStyle(active ? Color.white : Color.primary)
+            HStack(spacing: 12) {
+                ViewThatFits(in: .horizontal) {
+                    Picker("Section", selection: $selection) { ForEach(tabs) { Text(title($0)).tag($0) } }
+                        .pickerStyle(.segmented).labelsHidden().fixedSize(horizontal: true, vertical: false)
+                    Picker("Section", selection: $selection) { ForEach(tabs) { Text(title($0)).tag($0) } }
+                        .pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize(horizontal: true, vertical: false)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            ForEach(tabs) { tab in
+                                let active = selection == tab
+                                Button(title(tab)) { selection = tab }
+                                    .buttonStyle(.plain)
+                                    .font(.caption.weight(active ? .semibold : .medium))
+                                    .padding(.horizontal, 10).padding(.vertical, 4)
+                                    .background(active ? Color.accentColor : Color.primary.opacity(0.08), in: Capsule())
+                                    .foregroundStyle(active ? Color.white : Color.primary)
+                            }
                         }
                     }
                 }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                NetworkTrafficSigil()
             }
-            .padding(.horizontal, 16).padding(.vertical, 10)
+            .padding(.horizontal, 16).padding(.vertical, 8)
             .frame(minWidth: 0, maxWidth: .infinity)
             Divider()
         }

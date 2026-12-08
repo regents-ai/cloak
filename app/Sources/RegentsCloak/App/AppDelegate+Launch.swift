@@ -5,6 +5,7 @@ import CloakControl
 import CloakDarkbloom
 #endif
 import CloakDoor
+import CloakSupervisor
 import os
 import SwiftUI
 
@@ -82,6 +83,21 @@ extension AppDelegate {
             Launch.stop("Cloak can't open.", "Quit Cloak, then open it again.")
         }
         startLaunchObservers()
+        Launch.networkMonitor.start {
+            let sup = Launch.supervisor, wallet = ShieldedWallet.shared
+            var torPIDs: Set<pid_t> = []
+            if let p = sup.torPID { torPIDs.insert(p) }
+            if let p = wallet.torPID { torPIDs.insert(p) }
+            let cloudTorStarting: Bool = if case .preparing = sup.phase { sup.startStep == .tor } else { false }
+            return NetworkTrafficMonitor.PolicyInput(
+                profileRaw: AppSettings.standard.securityProfile.rawValue,
+                cloudTorRunning: sup.torSocket != nil,
+                cloudTorStarting: cloudTorStarting,
+                walletTorRunning: wallet.torPosture == .connected,
+                walletTorStarting: wallet.torPosture == .bootstrapping,
+                knownTorPIDs: torPIDs
+            )
+        }
         if PerfBench.isActive { PerfBench.menuBarReadyMs = Speed.millisecondsSinceLaunch() }
         Speed.sinceLaunch("menu bar ready")
         Task { _ = await LoginItem.fresh() }
@@ -258,6 +274,7 @@ extension AppDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Launch.networkMonitor.stop()
         ShieldedWallet.shared.stopForQuit()
         madeChat?.keepDraft()
         #if DARKBLOOM

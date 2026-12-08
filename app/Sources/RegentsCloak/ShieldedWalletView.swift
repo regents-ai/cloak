@@ -13,14 +13,17 @@ struct ShieldedWalletView: View {
     var body: some View {
         Group {
             if !anonFundsTermsAccepted.wrappedValue {
-                ShieldedAnonFundsTermsGateView(
-                    embeddedInForm: embeddedInSettings,
-                    onAccept: {
-                        anonFundsTermsAccepted.wrappedValue = true
-                        onAcceptAnonFundsTerms?()
-                        ShieldedWallet.shared.setPaneVisible(true)
-                    }
-                )
+                VStack(spacing: 0) {
+                    NetworkTrafficTopStrip(title: "Private Funds")
+                    ShieldedAnonFundsTermsGateView(
+                        embeddedInForm: embeddedInSettings,
+                        onAccept: {
+                            anonFundsTermsAccepted.wrappedValue = true
+                            onAcceptAnonFundsTerms?()
+                            ShieldedWallet.shared.setPaneVisible(true)
+                        }
+                    )
+                }
             } else {
                 WalletScreens(wallet: .shared, termsAcceptedAt: anonFundsTermsAcceptedAt)
                     .id(ShieldedWallet.shared.visit)
@@ -40,56 +43,68 @@ private struct WalletScreens: View {
     var body: some View {
         switch wallet.phase {
         case .closed, .opening:
-            VStack(spacing: 12) {
-                ProgressView()
-                if wallet.torPosture == .bootstrapping { Text("Starting isolated Tor circuit…").font(.callout).foregroundStyle(.secondary) }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 0) {
+                NetworkTrafficTopStrip(title: "Private Funds")
+                VStack(spacing: 12) {
+                    ProgressView()
+                    if wallet.torPosture == .bootstrapping { Text("Starting isolated Tor circuit…").font(.callout).foregroundStyle(.secondary) }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         case .noWallet where creating:
-            CreateWallet(wallet: wallet) { creating = false }
+            VStack(spacing: 0) { NetworkTrafficTopStrip(title: "Private Funds"); CreateWallet(wallet: wallet) { creating = false } }
         case .noWallet:
-            Form {
-                ShieldedNetworkSection(wallet: wallet)
-                Section {
-                    VStack(spacing: 16) {
-                        Image(systemName: "lock.shield").font(.system(size: 34)).foregroundStyle(.tint)
-                        Text("Hold and send USDC and ETH privately on Ethereum.").multilineTextAlignment(.center)
-                        HStack(spacing: 10) {
-                            Button("Create wallet") { creating = true }.buttonStyle(.borderedProminent)
-                            Button("Add existing") { adding = true }
-                            Button("USB Hardware…") { connectingHardware = true }
-                        }.controlSize(.large)
-                    }.frame(maxWidth: .infinity).padding(.vertical, 28)
-                }
-            }.formStyle(.grouped)
+            VStack(spacing: 0) {
+                NetworkTrafficTopStrip(title: "Private Funds")
+                Form {
+                    ShieldedNetworkSection(wallet: wallet)
+                    Section {
+                        VStack(spacing: 16) {
+                            Image(systemName: "lock.shield").font(.system(size: 34)).foregroundStyle(.tint)
+                            Text("Hold and send USDC and ETH privately on Ethereum.").multilineTextAlignment(.center)
+                            HStack(spacing: 10) {
+                                Button("Create wallet") { creating = true }.buttonStyle(.borderedProminent)
+                                Button("Add existing") { adding = true }
+                                Button("USB Hardware…") { connectingHardware = true }
+                            }.controlSize(.large)
+                        }.frame(maxWidth: .infinity).padding(.vertical, 28)
+                    }
+                }.formStyle(.grouped)
+            }
                 .sheet(isPresented: $adding) { AddWallet(wallet: wallet) }
                 .sheet(isPresented: $connectingHardware) { ShieldedWalletHardwareSheet(wallet: wallet) }
         case .needsTestChain:
-            Form {
-                ShieldedNetworkSection(wallet: wallet)
-                Section {
-                    HStack {
-                        Text("Run a chain on this Mac with test funds."); Spacer()
-                        if wallet.startingTestChain { ProgressView().controlSize(.small); Text("Starting…").foregroundStyle(.secondary) }
-                        else { Button("Start") { wallet.startTestChain() }.disabled(!wallet.online) }
-                    }
-                    ProblemText(wallet: wallet, place: .testChain)
-                } footer: { ShieldedWalletOfflineNote(wallet: wallet) }
-            }.formStyle(.grouped)
+            VStack(spacing: 0) {
+                NetworkTrafficTopStrip(title: "Private Funds")
+                Form {
+                    ShieldedNetworkSection(wallet: wallet)
+                    Section {
+                        HStack {
+                            Text("Run a chain on this Mac with test funds."); Spacer()
+                            if wallet.startingTestChain { ProgressView().controlSize(.small); Text("Starting…").foregroundStyle(.secondary) }
+                            else { Button("Start") { wallet.startTestChain() }.disabled(!wallet.online) }
+                        }
+                        ProblemText(wallet: wallet, place: .testChain)
+                    } footer: { ShieldedWalletOfflineNote(wallet: wallet) }
+                }.formStyle(.grouped)
+            }
         case .ready(let opened):
             WalletForm(wallet: wallet, opened: opened, termsAcceptedAt: termsAcceptedAt, selectedTab: $selectedTab)
         case .failed(let message):
-            Form {
-                ShieldedNetworkSection(wallet: wallet)
-                Section {
-                    ShieldedWalletProblemText(message: message)
-                    HStack {
-                        Button("Try again") { wallet.reopen() }
-                            .tip("Re-attempt opening your local encrypted vault and Tor circuit.")
-                        Spacer(); ForgetButton(wallet: wallet)
+            VStack(spacing: 0) {
+                NetworkTrafficTopStrip(title: "Private Funds")
+                Form {
+                    ShieldedNetworkSection(wallet: wallet)
+                    Section {
+                        ShieldedWalletProblemText(message: message)
+                        HStack {
+                            Button("Try again") { wallet.reopen() }
+                                .tip("Re-attempt opening your local encrypted vault and Tor circuit.")
+                            Spacer(); ForgetButton(wallet: wallet)
+                        }
+                        ProblemText(wallet: wallet, place: .forget)
                     }
-                    ProblemText(wallet: wallet, place: .forget)
-                }
-            }.formStyle(.grouped)
+                }.formStyle(.grouped)
+            }
         }
     }
 }

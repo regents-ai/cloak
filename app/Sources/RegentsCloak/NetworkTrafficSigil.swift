@@ -1,0 +1,190 @@
+import AppKit
+import CloakChat
+import CloakSupervisor
+import SwiftUI
+
+/// Compact live network traffic sigil + dual-channel upload/download wave for top bars across Cloak.
+struct NetworkTrafficSigil: View {
+    var monitor: NetworkTrafficMonitor = Launch.networkMonitor
+    @State private var showingInspector = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var snap: NetworkTrafficMonitor.Snapshot { monitor.snapshot }
+
+    private var badge: (icon: String, label: String, color: Color) {
+        switch snap.verdict {
+        case .localOnlyLeak: ("exclamationmark.shield.fill", "Leak!", .red)
+        case .torOnlyDirectLeak: ("exclamationmark.shield.fill", "Direct!", .red)
+        case .directActive: (snap.torState == .on ? "network.badge.shield.half.filled" : "network", snap.torState == .on ? "Tor+Dir" : "Direct", .orange)
+        case .torActive: ("lock.shield.fill", "Tor", .green)
+        case .quiet:
+            if snap.torState == .on { ("lock.shield", "Tor", .green) }
+            else if snap.torState == .starting { ("network", "Tor…", .blue) }
+            else if snap.policyRaw == "localOnly" { ("lock.laptopcomputer", "Local", .secondary) }
+            else { ("network.slash", "No Tor", .secondary) }
+        }
+    }
+
+    var body: some View {
+        let info = badge, hasFlow = snap.uploadBps > 0 || snap.downloadBps > 0
+        Button { showingInspector.toggle() } label: {
+            HStack(spacing: 6) {
+                HStack(spacing: 3) {
+                    Image(systemName: info.icon).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(info.color).accessibilityHidden(true)
+                    Text(info.label).font(.caption2.weight(.semibold)).foregroundStyle(snap.verdict.isAnomaly ? .red : .primary).lineLimit(1)
+                }
+                LiveDualWaveCanvas(txHistory: snap.txHistory, rxHistory: snap.rxHistory, isAnomaly: snap.verdict.isAnomaly, reduceMotion: reduceMotion)
+                    .frame(width: 38, height: 15).accessibilityHidden(true)
+                if hasFlow {
+                    HStack(spacing: 4) {
+                        Text("↑\(Self.compactRate(snap.uploadBps))").foregroundStyle(snap.verdict.isAnomaly ? .red : Color.orange)
+                        Text("↓\(Self.compactRate(snap.downloadBps))").foregroundStyle(snap.verdict.isAnomaly ? .red : Color.green)
+                    }.font(.system(size: 10, weight: .medium, design: .monospaced)).monospacedDigit().lineLimit(1)
+                } else {
+                    Text("0 B/s").font(.system(size: 10, weight: .medium, design: .monospaced)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 8).padding(.vertical, 3.5)
+            .background(snap.verdict.isAnomaly ? Color.red.opacity(0.13) : Color.primary.opacity(0.055), in: Capsule())
+            .overlay(Capsule().strokeBorder(snap.verdict.isAnomaly ? Color.red.opacity(0.45) : Color.primary.opacity(0.1), lineWidth: 0.75))
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showingInspector, arrowEdge: .bottom) {
+            NetworkTrafficInspectorPopover(snapshot: snap, onOpenSecuritySettings: { showingInspector = false; AppDelegate.current?.showSettings(on: .general) })
+        }
+        .tip(snap.anomalyMessage ?? "Live OS network watcher · \(info.label) · ↑ \(Self.compactRate(snap.uploadBps)) · ↓ \(Self.compactRate(snap.downloadBps)). Click to inspect.")
+        .accessibilityLabel("Live network watcher: \(info.label), upload \(Self.compactRate(snap.uploadBps)), download \(Self.compactRate(snap.downloadBps))")
+    }
+
+    static func compactRate(_ bps: UInt64) -> String {
+        if bps == 0 { return "0" }
+        if bps < 1_024 { return "\(bps)B" }
+        let kb = Double(bps) / 1_024.0
+        if kb < 1_024 { return kb < 10 ? String(format: "%.1fK", kb) : "\(Int(kb.rounded()))K" }
+        let mb = kb / 1_024.0; return mb < 10 ? String(format: "%.1fM", mb) : "\(Int(mb.rounded()))M"
+    }
+    static func compactBytes(_ bytes: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))), countStyle: .file) }
+}
+
+struct NetworkTrafficTopStrip: View {
+    let title: String
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) { Text(title).font(.callout.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1); Spacer(minLength: 8); NetworkTrafficSigil() }
+                .padding(.horizontal, 16).padding(.vertical, 8).background(.bar)
+            Divider()
+        }
+    }
+}
+
+private struct LiveDualWaveCanvas: View {
+    let txHistory, rxHistory: [UInt64]; let isAnomaly, reduceMotion: Bool
+    var body: some View {
+        Canvas { ctx, size in
+            let midY = size.height / 2; var axis = Path(); axis.move(to: CGPoint(x: 0, y: midY)); axis.addLine(to: CGPoint(x: size.width, y: midY))
+            ctx.stroke(axis, with: .color(.primary.opacity(0.18)), lineWidth: 0.6)
+            let n = min(txHistory.count, rxHistory.count); guard n > 1 else { return }
+            let txColor: Color = isAnomaly ? .red : .orange, rxColor: Color = isAnomaly ? .red : .green, maxAmp = midY - 1.2, stepX = size.width / CGFloat(n - 1)
+            if reduceMotion {
+                let barW = max(1.5, (size.width / CGFloat(n)) - 0.8)
+                for i in 0..<n {
+                    let x = CGFloat(i) * (size.width / CGFloat(n)), up = Self.norm(txHistory[i]) * maxAmp, dn = Self.norm(rxHistory[i]) * maxAmp
+                    if up > 0.3 { ctx.fill(Path(CGRect(x: x, y: midY - up, width: barW, height: up)), with: .color(txColor.opacity(0.85))) }
+                    if dn > 0.3 { ctx.fill(Path(CGRect(x: x, y: midY, width: barW, height: dn)), with: .color(rxColor.opacity(0.85))) }
+                }
+                return
+            }
+            func drawWave(_ samples: [UInt64], upward: Bool, color: Color) {
+                guard samples.contains(where: { $0 > 0 }) else { return }
+                var line = Path(), fill = Path(); fill.move(to: CGPoint(x: 0, y: midY))
+                for i in 0..<n {
+                    let pt = CGPoint(x: CGFloat(i) * stepX, y: upward ? (midY - Self.norm(samples[i]) * maxAmp) : (midY + Self.norm(samples[i]) * maxAmp))
+                    if i == 0 { line.move(to: pt) } else { line.addLine(to: pt) }; fill.addLine(to: pt)
+                }
+                fill.addLine(to: CGPoint(x: size.width, y: midY)); fill.closeSubpath()
+                ctx.fill(fill, with: .color(color.opacity(0.22)))
+                ctx.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
+            }
+            drawWave(txHistory, upward: true, color: txColor); drawWave(rxHistory, upward: false, color: rxColor)
+        }
+    }
+    private static func norm(_ bps: UInt64) -> CGFloat { bps == 0 ? 0 : CGFloat(min(1.0, max(0.14, log10(1.0 + Double(bps) / 128.0) / 4.8))) }
+}
+
+private struct NetworkTrafficInspectorPopover: View {
+    let snapshot: NetworkTrafficMonitor.Snapshot; let onOpenSecuritySettings: () -> Void
+    @State private var copied = false
+    private var policyLabel: String { snapshot.policyRaw == "localOnly" ? "Local only" : (snapshot.policyRaw == "anonCloud" ? "Tor only (zkAPI)" : "Cloud allowed") }
+    private var verdictText: String {
+        switch snapshot.verdict {
+        case .quiet: snapshot.policyRaw == "localOnly" ? "Silent — no external traffic detected (loopback excluded)." : "Idle — watching Cloak’s process tree for external traffic."
+        case .torActive: "External traffic is routed through Tor."
+        case .directActive: "Direct clearnet traffic active (permitted under Cloud allowed)."
+        case .localOnlyLeak, .torOnlyDirectLeak: snapshot.anomalyMessage ?? "Policy mismatch detected."
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Live Network Watcher").font(.headline)
+                    Text(snapshot.watcherActive ? snapshot.backend : "Starting OS watcher…").font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text(policyLabel).font(.caption2.weight(.semibold)).padding(.horizontal, 7).padding(.vertical, 2).background(Color.primary.opacity(0.08), in: Capsule())
+            }
+            if let msg = snapshot.anomalyMessage {
+                HStack(alignment: .top, spacing: 6) { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red); Text(msg).font(.caption).fixedSize(horizontal: false, vertical: true) }
+                    .padding(8).frame(maxWidth: .infinity, alignment: .leading).background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            } else {
+                HStack(spacing: 6) {
+                    Image(systemName: snapshot.torState == .on ? "lock.shield.fill" : "checkmark.circle.fill").foregroundStyle(snapshot.verdict == .directActive ? .orange : .green)
+                    Text(verdictText).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Divider()
+            VStack(spacing: 5) {
+                metricRow("Live rate", "↑ \(NetworkTrafficSigil.compactRate(snapshot.uploadBps))/s   ↓ \(NetworkTrafficSigil.compactRate(snapshot.downloadBps))/s")
+                metricRow("Via Tor", "↑ \(NetworkTrafficSigil.compactBytes(snapshot.torTotalUploadBytes))   ↓ \(NetworkTrafficSigil.compactBytes(snapshot.torTotalDownloadBytes))", .green)
+                metricRow("Direct (non-Tor)", "↑ \(NetworkTrafficSigil.compactBytes(snapshot.directTotalUploadBytes))   ↓ \(NetworkTrafficSigil.compactBytes(snapshot.directTotalDownloadBytes))", snapshot.directTotalUploadBytes + snapshot.directTotalDownloadBytes > 0 ? .orange : .secondary)
+                metricRow("Tor circuits", "Cloud: \(snapshot.cloudTorRunning ? "On" : "Off") · Funds: \(snapshot.walletTorRunning ? "On" : "Off")")
+            }
+            if !snapshot.externalSockets.isEmpty {
+                Divider()
+                Text("Active external sockets (\(snapshot.externalSockets.count))").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(snapshot.externalSockets.prefix(6)) { s in
+                        HStack(spacing: 6) {
+                            Text(s.isTor ? "Tor" : "Direct").font(.caption2.weight(.semibold)).foregroundStyle(s.isTor ? .green : (snapshot.policyRaw == "privateCloud" ? .orange : .red)).frame(width: 36, alignment: .leading)
+                            Text("\(s.processName) → \(s.remoteAddress):\(s.remotePort)").font(.system(size: 10.5, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                        }
+                    }
+                }
+            } else if !snapshot.processes.isEmpty {
+                Divider()
+                Text("Watched processes").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                ForEach(snapshot.processes.prefix(5)) { p in
+                    HStack {
+                        Text("\(p.name)\(p.isTor ? " (Tor)" : "")").font(.caption).lineLimit(1); Spacer()
+                        Text("↑\(NetworkTrafficSigil.compactBytes(p.totalUpload)) ↓\(NetworkTrafficSigil.compactBytes(p.totalDownload))").font(.system(size: 10.5, design: .monospaced)).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Divider()
+            HStack {
+                Button(copied ? "Copied" : "Copy snapshot") { copySnapshot() }.controlSize(.small); Spacer()
+                Button("Security Settings…", action: onOpenSecuritySettings).controlSize(.small)
+            }
+        }.padding(14).frame(width: 336)
+    }
+
+    private func metricRow(_ label: String, _ value: String, _ tint: Color = .primary) -> some View {
+        HStack { Text(label).font(.caption).foregroundStyle(.secondary); Spacer(); Text(value).font(.system(size: 11, design: .monospaced)).monospacedDigit().foregroundStyle(tint) }
+    }
+    private func copySnapshot() {
+        let socks = snapshot.externalSockets.map { "\($0.isTor ? "tor" : "direct"):\($0.processName)(\($0.pid))->\($0.remoteAddress):\($0.remotePort)" }.joined(separator: ", ")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("Cloak Network Watcher | policy=\(snapshot.policyRaw) verdict=\(snapshot.verdict.rawValue) tor=\(snapshot.torState.rawValue) live=up:\(snapshot.uploadBps)B/s,down:\(snapshot.downloadBps)B/s torTotal=up:\(snapshot.torTotalUploadBytes)B,down:\(snapshot.torTotalDownloadBytes)B directTotal=up:\(snapshot.directTotalUploadBytes)B,down:\(snapshot.directTotalDownloadBytes)B sockets=[\(socks)]", forType: .string)
+        copied = true
+    }
+}

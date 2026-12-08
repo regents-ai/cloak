@@ -24,7 +24,7 @@ fn read(runtime: &CloakRuntime) -> MemoryDto {
     MemoryDto { parts, total }
 }
 
-fn descendants(root: u32, named: &[u32], processes: &[(u32, u32)]) -> Vec<u32> {
+pub(crate) fn descendants(root: u32, named: &[u32], processes: &[(u32, u32)]) -> Vec<u32> {
     let (mut found, mut parents) = (Vec::new(), vec![root]);
     while let Some(parent) = parents.pop() {
         for &(pid, of) in processes {
@@ -37,7 +37,7 @@ fn descendants(root: u32, named: &[u32], processes: &[(u32, u32)]) -> Vec<u32> {
 }
 
 #[cfg(windows)]
-fn process_list() -> Option<Vec<(u32, u32)>> {
+pub(crate) fn process_list() -> Option<Vec<(u32, u32)>> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
     // SAFETY: snapshot checked before use and closed once; zeroed `PROCESSENTRY32W` carries its size in `dwSize`.
@@ -74,7 +74,7 @@ fn parse_smaps_rollup_bytes(text: &str) -> Option<u64> {
 }
 
 #[cfg(target_os = "linux")]
-fn process_list() -> Option<Vec<(u32, u32)>> {
+pub(crate) fn process_list() -> Option<Vec<(u32, u32)>> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir("/proc").ok()?.flatten() {
         let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue; };
@@ -87,7 +87,7 @@ fn process_list() -> Option<Vec<(u32, u32)>> {
     Some(out)
 }
 #[cfg(not(any(windows, target_os = "linux")))]
-fn process_list() -> Option<Vec<(u32, u32)>> { None }
+pub(crate) fn process_list() -> Option<Vec<(u32, u32)>> { None }
 
 #[cfg(windows)]
 fn process_memory(pid: u32) -> Option<u64> {

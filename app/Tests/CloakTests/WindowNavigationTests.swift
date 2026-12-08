@@ -1,4 +1,5 @@
 import CloakControl
+import CloakSupervisor
 import Foundation
 import Testing
 
@@ -85,5 +86,21 @@ struct WindowNavigationTests {
         let closedActive = state.handleDeletedConversation(threadB)
         #expect(closedActive)
         #expect(state.poppedOutConversationID == nil)
+    }
+
+    @Test("NetworkTrafficMonitor parses nettop rows and flags Local Only and Tor Only leaks")
+    func networkTelemetryParsesNettopAndDetectsLeaks() {
+        let row = NetworkTrafficMonitor.parseNettopLine("python3.14.5855,25863,9547,")
+        #expect(row?.name == "python3.14" && row?.pid == 5855 && row?.bytesIn == 25_863 && row?.bytesOut == 9_547)
+        #expect(NetworkTrafficMonitor.parseNettopLine(",bytes_in,bytes_out,") == nil)
+        #expect(NetworkTrafficMonitor.isTorProcess(pid: 42, name: "tor", knownTorPIDs: []))
+        #expect(NetworkTrafficMonitor.isTorProcess(pid: 99, name: "custom", knownTorPIDs: [99]))
+        let dirSock = NetworkTrafficMonitor.ExternalSocket(pid: 10, processName: "RegentsCloak", remoteAddress: "1.1.1.1", remotePort: 443, isTor: false)
+        let torSock = NetworkTrafficMonitor.ExternalSocket(pid: 11, processName: "tor", remoteAddress: "185.220.101.1", remotePort: 9001, isTor: true)
+        #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "localOnly", torState: .off, torBps: 0, directBps: 0, externalSockets: []).0 == .quiet)
+        #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "localOnly", torState: .off, torBps: 0, directBps: 256, externalSockets: [dirSock]).0 == .localOnlyLeak)
+        #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "anonCloud", torState: .on, torBps: 1024, directBps: 0, externalSockets: [torSock]).0 == .torActive)
+        #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "anonCloud", torState: .on, torBps: 1024, directBps: 64, externalSockets: [dirSock]).0 == .torOnlyDirectLeak)
+        #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "privateCloud", torState: .off, torBps: 0, directBps: 128, externalSockets: [dirSock]).0 == .directActive)
     }
 }
