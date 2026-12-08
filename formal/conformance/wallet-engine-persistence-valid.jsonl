@@ -1,0 +1,5 @@
+{"state":{"recoveryComplete":false,"hasSyncedSnapshot":false,"persistedMeta":"none","memoryMeta":"none","broadcast7702Stage":"idle","primaryNf":0,"retryNf":0,"confirmedSpends":0,"incompleteRecoverySpendViolation":false,"droppedMetadataViolation":false,"lostTransitionViolation":false}}
+{"action":"CompleteRecovery","state":{"recoveryComplete":true}}
+{"action":"Submit7702Primary","state":{"hasSyncedSnapshot":true,"persistedMeta":"preBroadcast","memoryMeta":"preBroadcast","broadcast7702Stage":"uncertain","primaryNf":1}}
+{"action":"Retry7702","state":{"retryNf":1,"broadcast7702Stage":"confirmed","confirmedSpends":1}}
+{"action":"ActivateAndRefresh","state":{"memoryMeta":"activated","persistedMeta":"activated"}}

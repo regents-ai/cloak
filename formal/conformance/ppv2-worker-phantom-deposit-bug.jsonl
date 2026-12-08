@@ -1,0 +1,3 @@
+{"state":{"workerState":"unlocked","treesSynced":true,"opKind":"none","noteStatus":"none","noteSecretStored":false,"rowStatus":"none","preFlightStatus":"none","lockedProveViolation":false,"splitBrainViolation":false,"phantomDepositViolation":false,"ragequitPromotionViolation":false}}
+{"action":"DepositProveAndSubmit","state":{"opKind":"deposit","noteStatus":"inFlight","noteSecretStored":true,"rowStatus":"inFlight"}}
+{"action":"DepositReconcileRevertOrStale","state":{"opKind":"none","noteStatus":"aspPending","noteSecretStored":true,"rowStatus":"reverted","phantomDepositViolation":true}}

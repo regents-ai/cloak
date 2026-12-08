@@ -1,0 +1,8 @@
+{"state":{"showing":true,"network":"eth","gen":1,"torRunning":true,"torPosture":"connected","vaultPresent":true,"localStatePresent":true,"snapshotNet":"eth","authGen":0,"authNet":"none","readGen":0,"readNet":"none","crossChainSpendViolation":false,"staleReadOverwriteViolation":false,"stateWipedVaultKeptViolation":false}}
+{"action":"BeginAuthForSpend","state":{"authGen":1,"authNet":"eth"}}
+{"action":"BeginAsyncRead","state":{"readGen":1,"readNet":"eth"}}
+{"action":"SwitchNetworkToBase","state":{"network":"base","gen":2,"snapshotNet":"none"}}
+{"action":"CancelStaleAuth","state":{"authGen":0,"authNet":"none"}}
+{"action":"DropStaleAsyncRead","state":{"readGen":0,"readNet":"none"}}
+{"action":"StopTor","state":{"torRunning":false,"torPosture":"offline"}}
+{"action":"ForgetSuccess","state":{"vaultPresent":false,"localStatePresent":false,"snapshotNet":"none"}}

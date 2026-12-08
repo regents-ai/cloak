@@ -1,0 +1,3 @@
+{"state":{"diskState":"stale","uiState":"stalePin","activeToken":0,"t1Alive":false,"t2Alive":false,"staleClobberViolation":false,"progressRegressionViolation":false,"unverifiedInstalledViolation":false}}
+{"action":"StartTask1","state":{"activeToken":1,"t1Alive":true,"uiState":"downloading"}}
+{"action":"CancelTask1","state":{"activeToken":0,"uiState":"installed","unverifiedInstalledViolation":true}}

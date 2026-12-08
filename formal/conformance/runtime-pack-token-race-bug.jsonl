@@ -1,0 +1,5 @@
+{"state":{"diskState":"none","uiState":"notInstalled","activeToken":0,"t1Alive":false,"t2Alive":false,"staleClobberViolation":false,"progressRegressionViolation":false,"unverifiedInstalledViolation":false}}
+{"action":"StartTask1","state":{"activeToken":1,"t1Alive":true,"uiState":"downloading"}}
+{"action":"CancelTask1","state":{"activeToken":0,"uiState":"notInstalled"}}
+{"action":"StartTask2","state":{"activeToken":2,"t2Alive":true,"uiState":"downloading"}}
+{"action":"Task1LateCleanup","state":{"t1Alive":false,"activeToken":0,"uiState":"notInstalled","staleClobberViolation":true}}

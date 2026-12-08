@@ -21,7 +21,11 @@ sandbox/mode isolation, and fail-closed proof before sending):
   17. RegentsAccountLink      — zero network outside All modes, single-use expiring QR/PKCE challenge, offline local disconnect wipe, strict custody isolation
   18. PqFramesAccountLifecycle — Daisugi/version pin, full multi-frame intent approval, honest partial-revert reconciliation, nonce replay/mutation block, Tor broker enforcement
   19. ShieldedWalletLeanPcs   — clear-sign tx binding, 5-stage aggregate verification, SpecFingerprint + non-ZK synthetic witness guard, Tor inventory fail-closed, stateful key/recovery guard
-  20. OpenShell Z3 Policies   — 6 formal containment checks (0 undecided) on Cloak's Pi guest & read-only boundary YAML
+  20. RuntimePackLifecycle    — UUID task-token isolation, no extracting->downloading regression, stalePin preserved on cancel, completion liveness
+  21. WalletSessionCoordinator — post-auth sessionGeneration guard, no stale-network read overwrite, delete vault before .state2, Tor posture reset
+  22. PrivacyPoolsWorkerAndReconcile — unlock before prove after evict/respawn, restart tree-sync guard, deposit revert note/secret purge, safe Ragequit restore
+  23. WalletEnginePersistenceAndRetry — recovery gate on all spends, initial CSW2 snapshot metadata persistence, EIP-7702 shared-nullifier retry, persist before refresh
+  24. OpenShell Z3 Policies   — 6 formal containment checks (0 undecided) on Cloak's Pi guest & read-only boundary YAML
 """
 
 from __future__ import annotations
@@ -130,6 +134,26 @@ MODEL_CHECKS = [
     ("ShieldedWalletLeanPcs", "ShieldedWalletLeanPcsUnsafeNonZkRealWitness", 12, "invariant", "NoSpecOrHidingModeViolation"),
     ("ShieldedWalletLeanPcs", "ShieldedWalletLeanPcsUnsafeClearnetMidFlight", 12, "invariant", "NoWitnessOrClearnetLeakAcrossInventory"),
     ("ShieldedWalletLeanPcs", "ShieldedWalletLeanPcsUnsafeStatefulKeyReuse", 12, "invariant", "NoStatefulKeyReuseOrIncompleteRecoverySpend"),
+    ("RuntimePackLifecycle", "RuntimePackLifecycle", 0, "ok", None),
+    ("RuntimePackLifecycle", "RuntimePackUnsafeTokenRace", 12, "invariant", "NoStaleTaskClobber"),
+    ("RuntimePackLifecycle", "RuntimePackUnsafeProgressRegression", 12, "invariant", "NoExtractingRegressedToDownloading"),
+    ("RuntimePackLifecycle", "RuntimePackUnsafeStalePinUpgrade", 12, "invariant", "NoUnverifiedStalePinMarkedInstalled"),
+    ("RuntimePackLifecycle", "RuntimePackUnsafeLivenessStuck", 13, "liveness", "BusyInstallEventuallyTerminates"),
+    ("WalletSessionCoordinator", "WalletSessionCoordinator", 0, "ok", None),
+    ("WalletSessionCoordinator", "WalletSessionUnsafeCrossChainSpend", 12, "invariant", "NoCrossChainSpendAfterAuth"),
+    ("WalletSessionCoordinator", "WalletSessionUnsafeStaleOverwrite", 12, "invariant", "NoStaleReadOverwrite"),
+    ("WalletSessionCoordinator", "WalletSessionUnsafeForgetOrder", 12, "invariant", "NoStateWipeWithoutVaultDelete"),
+    ("WalletSessionCoordinator", "WalletSessionUnsafeTorPosture", 12, "invariant", "NoConnectedTorPostureWhenStopped"),
+    ("PrivacyPoolsWorkerAndReconcile", "PrivacyPoolsWorkerAndReconcile", 0, "ok", None),
+    ("PrivacyPoolsWorkerAndReconcile", "PrivacyPoolsWorkerUnsafeLockedProve", 12, "invariant", "NoProvingWithLockedWorker"),
+    ("PrivacyPoolsWorkerAndReconcile", "PrivacyPoolsWorkerUnsafeRestartSplitBrain", 12, "invariant", "NoPrepareWithoutSyncedTrees"),
+    ("PrivacyPoolsWorkerAndReconcile", "PrivacyPoolsWorkerUnsafePhantomDeposit", 12, "invariant", "NoPhantomNoteOrSecretAfterDepositRevert"),
+    ("PrivacyPoolsWorkerAndReconcile", "PrivacyPoolsWorkerUnsafeRagequitPromotion", 12, "invariant", "NoRagequitRevertPromotionToApproved"),
+    ("WalletEnginePersistenceAndRetry", "WalletEnginePersistenceAndRetry", 0, "ok", None),
+    ("WalletEnginePersistenceAndRetry", "WalletEngineUnsafeIncompleteRecovery", 12, "invariant", "NoSpendWhileRecoveryIncomplete"),
+    ("WalletEnginePersistenceAndRetry", "WalletEngineUnsafeDroppedMetadata", 12, "invariant", "NoDroppedPreBroadcastMetadata"),
+    ("WalletEnginePersistenceAndRetry", "WalletEngineUnsafe7702DisjointRetry", 12, "invariant", "No7702DoubleSpendOnRetry"),
+    ("WalletEnginePersistenceAndRetry", "WalletEngineUnsafeLostTransitionOnRefresh", 12, "invariant", "NoLostTransitionOnRefreshFailure"),
 ]
 
 CONFORM_CHECKS = [
@@ -370,6 +394,26 @@ CONFORM_CHECKS = [
         12,
         "NoSpecOrHidingModeViolation",
     ),
+    ("RuntimePackLifecycle", "RuntimePackLifecycle", "runtime-pack-valid.jsonl", 0, None),
+    ("RuntimePackLifecycle", "RuntimePackLifecycle", "runtime-pack-token-race-bug.jsonl", 20, None),
+    ("RuntimePackLifecycle", "RuntimePackUnsafeTokenRace", "runtime-pack-token-race-bug.jsonl", 12, "NoStaleTaskClobber"),
+    ("RuntimePackLifecycle", "RuntimePackLifecycle", "runtime-pack-stalepin-bug.jsonl", 20, None),
+    ("RuntimePackLifecycle", "RuntimePackUnsafeStalePinUpgrade", "runtime-pack-stalepin-bug.jsonl", 12, "NoUnverifiedStalePinMarkedInstalled"),
+    ("WalletSessionCoordinator", "WalletSessionCoordinator", "wallet-session-valid.jsonl", 0, None),
+    ("WalletSessionCoordinator", "WalletSessionCoordinator", "wallet-session-cross-chain-bug.jsonl", 20, None),
+    ("WalletSessionCoordinator", "WalletSessionUnsafeCrossChainSpend", "wallet-session-cross-chain-bug.jsonl", 12, "NoCrossChainSpendAfterAuth"),
+    ("WalletSessionCoordinator", "WalletSessionCoordinator", "wallet-session-forget-order-bug.jsonl", 20, None),
+    ("WalletSessionCoordinator", "WalletSessionUnsafeForgetOrder", "wallet-session-forget-order-bug.jsonl", 12, "NoStateWipeWithoutVaultDelete"),
+    ("PrivacyPoolsWorkerAndReconcile", "PrivacyPoolsWorkerAndReconcile", "ppv2-worker-reconcile-valid.jsonl", 0, None),
+    ("PrivacyPoolsWorkerAndReconcile", "PrivacyPoolsWorkerAndReconcile", "ppv2-worker-locked-prove-bug.jsonl", 20, None),
+    ("PrivacyPoolsWorkerAndReconcile", "PrivacyPoolsWorkerUnsafeLockedProve", "ppv2-worker-locked-prove-bug.jsonl", 12, "NoProvingWithLockedWorker"),
+    ("PrivacyPoolsWorkerAndReconcile", "PrivacyPoolsWorkerAndReconcile", "ppv2-worker-phantom-deposit-bug.jsonl", 20, None),
+    ("PrivacyPoolsWorkerAndReconcile", "PrivacyPoolsWorkerUnsafePhantomDeposit", "ppv2-worker-phantom-deposit-bug.jsonl", 12, "NoPhantomNoteOrSecretAfterDepositRevert"),
+    ("WalletEnginePersistenceAndRetry", "WalletEnginePersistenceAndRetry", "wallet-engine-persistence-valid.jsonl", 0, None),
+    ("WalletEnginePersistenceAndRetry", "WalletEnginePersistenceAndRetry", "wallet-engine-dropped-metadata-bug.jsonl", 20, None),
+    ("WalletEnginePersistenceAndRetry", "WalletEngineUnsafeDroppedMetadata", "wallet-engine-dropped-metadata-bug.jsonl", 12, "NoDroppedPreBroadcastMetadata"),
+    ("WalletEnginePersistenceAndRetry", "WalletEnginePersistenceAndRetry", "wallet-engine-7702-retry-bug.jsonl", 20, None),
+    ("WalletEnginePersistenceAndRetry", "WalletEngineUnsafe7702DisjointRetry", "wallet-engine-7702-retry-bug.jsonl", 12, "No7702DoubleSpendOnRetry"),
 ]
 
 POLICY_BOUNDARY = "cloak-guest-boundary.yaml"

@@ -1,0 +1,14 @@
+{"state":{"workerState":"unlocked","treesSynced":true,"opKind":"none","noteStatus":"none","noteSecretStored":false,"rowStatus":"none","preFlightStatus":"none","lockedProveViolation":false,"splitBrainViolation":false,"phantomDepositViolation":false,"ragequitPromotionViolation":false}}
+{"action":"IdleEvictOrCrashWorker","state":{"workerState":"stopped"}}
+{"action":"RespawnWorker","state":{"workerState":"locked"}}
+{"action":"UnlockWorker","state":{"workerState":"unlocked"}}
+{"action":"DepositProveAndSubmit","state":{"opKind":"deposit","noteStatus":"inFlight","noteSecretStored":true,"rowStatus":"inFlight"}}
+{"action":"DepositReconcileRevertOrStale","state":{"opKind":"none","noteStatus":"none","noteSecretStored":false,"rowStatus":"reverted"}}
+{"action":"DepositProveAndSubmit","state":{"opKind":"deposit","noteStatus":"inFlight","noteSecretStored":true,"rowStatus":"inFlight"}}
+{"action":"DepositReconcileConfirm","state":{"opKind":"none","noteStatus":"aspPending","rowStatus":"confirmed"}}
+{"action":"RestartEngine","state":{"workerState":"stopped","treesSynced":false}}
+{"action":"RespawnWorker","state":{"workerState":"locked"}}
+{"action":"UnlockWorker","state":{"workerState":"unlocked"}}
+{"action":"SyncTrees","state":{"treesSynced":true}}
+{"action":"RagequitPrepareAndSubmit","state":{"opKind":"ragequit","preFlightStatus":"aspPending","noteStatus":"inFlight","rowStatus":"inFlight"}}
+{"action":"RagequitReconcileNotSpent","state":{"opKind":"none","noteStatus":"aspPending","rowStatus":"reverted"}}
