@@ -7,6 +7,7 @@ import SwiftUI
 struct NetworkTrafficSigil: View {
     var monitor: NetworkTrafficMonitor = Launch.networkMonitor
     var compact: Bool = false
+    var inToolbar: Bool = false
     @State private var showingInspector = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var snap: NetworkTrafficMonitor.Snapshot { monitor.snapshot }
@@ -42,8 +43,9 @@ struct NetworkTrafficSigil: View {
         .accessibilityLabel("Live network watcher: \(info.label), upload \(Self.compactRate(snap.uploadBps)), download \(Self.compactRate(snap.downloadBps))")
     }
 
+    @ViewBuilder
     private func sigilPill(info: (icon: String, label: String, color: Color), hasFlow: Bool, showWave: Bool, showRate: Bool) -> some View {
-        HStack(spacing: 6) {
+        let content = HStack(spacing: 6) {
             HStack(spacing: 3) {
                 Image(systemName: info.icon).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(info.color).accessibilityHidden(true)
                 Text(info.label).font(.caption2.weight(.semibold)).foregroundStyle(snap.verdict.isAnomaly ? .red : .primary).lineLimit(1)
@@ -64,9 +66,14 @@ struct NetworkTrafficSigil: View {
             }
         }
         .fixedSize(horizontal: true, vertical: false)
-        .padding(.horizontal, 8).padding(.vertical, 3.5)
-        .background(snap.verdict.isAnomaly ? Color.red.opacity(0.13) : Color.primary.opacity(0.055), in: Capsule())
-        .overlay(Capsule().strokeBorder(snap.verdict.isAnomaly ? Color.red.opacity(0.45) : Color.primary.opacity(0.1), lineWidth: 0.75))
+        .padding(.horizontal, inToolbar ? 6 : 9).padding(.vertical, inToolbar ? 2 : 4)
+        .contentShape(Capsule())
+        if inToolbar { content } else {
+            content
+                .background(snap.verdict.isAnomaly ? Color.red.opacity(0.14) : Color.primary.opacity(0.06), in: Capsule())
+                .overlay(Capsule().strokeBorder(snap.verdict.isAnomaly ? Color.red.opacity(0.35) : .clear, lineWidth: 0.75))
+                .hover(Capsule())
+        }
     }
 
     static func compactRate(_ bps: UInt64) -> String {
@@ -121,7 +128,7 @@ private struct LiveDualWaveCanvas: View {
             drawWave(txHistory, upward: true, color: txColor); drawWave(rxHistory, upward: false, color: rxColor)
         }
     }
-    private static func norm(_ bps: UInt64) -> CGFloat { bps == 0 ? 0 : CGFloat(min(1.0, max(0.14, log10(1.0 + Double(bps) / 128.0) / 4.8))) }
+    nonisolated private static func norm(_ bps: UInt64) -> CGFloat { bps == 0 ? 0 : CGFloat(min(1.0, max(0.14, log10(1.0 + Double(bps) / 128.0) / 4.8))) }
 }
 
 private struct NetworkTrafficInspectorPopover: View {

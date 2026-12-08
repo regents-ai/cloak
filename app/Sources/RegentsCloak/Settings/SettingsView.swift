@@ -147,7 +147,7 @@ struct SettingsView: View {
                 AnyView(generalTabContent(tab))
             }
             .navigationTitle(selection.generalTab.title)
-            .toolbar { ToolbarItem(placement: .automatic) { NetworkTrafficSigil() } }
+            .toolbar { ToolbarItem(placement: .automatic) { NetworkTrafficSigil(inToolbar: true) } }
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         }
         .navigationSplitViewStyle(.balanced)
