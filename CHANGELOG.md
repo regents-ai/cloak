@@ -2,6 +2,11 @@
 
 All notable changes to Cloak are documented in this file.
 
+## v0.9.3 (Beta) — 2026-12-07
+
+- **Fixed Sealed Linux MicroVM boot OOM (`ENOSPC`) on macOS and Windows Hyper-V.** Restored `2048 MiB` demand-paged boot RAM (`Guest.defaultMemorySize = 2048 << 20` on macOS, `GUEST_MEMORY_MIB = 2048` with `AllowOvercommit: true` on Windows Hyper-V) so Linux's 50%-RAM `tmpfs` ceiling (`1024 MiB`) cleanly accommodates extracting and copying the `285.3 MiB` uncompressed initrd during `/init` `switch_root` (previously failing at `512 MiB` with `cloak-guest: cannot load vsock` / `ENOSPC`). Raised the macOS virtio-balloon idle floor from `256 MiB` to `512 MiB` (above the resident tmpfs rootfs) and wired automatic post-verification `guest.reclaimIdleMemory()` alongside permanent regression guards in `scripts/bench_memory.py` and `RamAndDiskHygieneTests`.
+- **Windows/Linux `0.9.1 Beta` runtime & packaging alignment.** Integrated Linux `llama-server` shared library staging (`libllama-server-impl.so` + `--version` check), AppImage `linuxdeploy` Vulkan/LD_LIBRARY_PATH fixes, and Windows 11 Hyper-V `Library` sub-tab QA alignment (`6af0932a`, `c7cd849d`, `abbb5525`).
+
 ## v0.9.2 (Beta) — 2026-12-07
 
 - **On-demand Privacy Pools v2 Runtime Pack, stale-pin update detection, and Cloak Private Funds usability polish.** Added slim-build Runtime Pack 3 (`anon_funds_ppv2` — Developer ID signed and Apple-notarized standalone arm64 Node.js + symlink-stripped `@0xbow/privacy-pools-v2-sdk` worker fetched on demand with SHA-256 verification and inline Install/Update/Progress/Cancel while keeping `Cloak.app` 100% free of JS/Node/ZK artifacts), added async SHA-256 stale runtime-pin detection (`stalePin` / `"Update required"` pill + prominent `Update` CTA + diagnostics), and completed the Cloak Private Funds & menu usability pass (collapsible EIP-7702 section, separated destructive `Forget wallet`, ERC-5564 stealth address shortening, centered segmented tabs, prominent pre-sync & inline `Sync now`, positive `Use Tor for Cloak Private Funds` confirmation toggle, deduplicated spinners, and menu label cleanup).

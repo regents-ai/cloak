@@ -1,5 +1,5 @@
-Cloak 0.9.2 Beta for Mac
+Cloak 0.9.3 Beta for Mac
 
-- Added on-demand Privacy Pools v2 runtime pack, stale-pin update alerts, and Cloak Private Funds usability polish.
-- Fixed live Mainnet & Base Chainlink USDC/USD 24-hour oracle heartbeats so privacy audits and quotes stay live.
-- Added the fail-closed Compete on Yukon tile in Connected Apps, plus cross-platform Linux and Windows parity updates.
+- Fixed a Sealed Linux MicroVM startup crash caused by 512 MiB boot RAM starving initramfs rootfs extraction.
+- Restored 2048 MiB demand-paged VM boot headroom with automatic 512 MiB post-boot and idle virtio-balloon reclaim.
+- Added permanent VM memory floor guards and aligned Windows/Linux 0.9.1 Beta Hyper-V and llama-server fixes.
