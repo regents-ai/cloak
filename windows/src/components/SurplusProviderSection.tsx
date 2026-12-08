@@ -6,7 +6,7 @@ import {
   type SurplusRouteObjective, type SurplusRouteProbeResult, type VaultWalletDto,
 } from "../types/cloak";
 import { errText } from "../lib/format";
-import { parityIpc, SURPLUS_DEFAULT_MODEL } from "../lib/parityIpc";
+import { cloakIpc, SURPLUS_DEFAULT_MODEL } from "../lib/ipc";
 import { Disclosure, SegmentedControl, StatusPill, Switch } from "./Controls";
 import { AlertBanner, CopyButton, SectionCard, SubtlePanel } from "./primitives";
 
@@ -55,26 +55,38 @@ export function SurplusProviderSection({
     setProviderPinDraft(state.surplusProviderPin ?? "");
   }, [state.surplusMaxTurnMicroUSD, state.surplusMinDiscountPct, state.surplusProviderPin]);
 
-  const updateSettings = async (patch: Parameters<typeof parityIpc.updateSurplusSettings>[0], msg?: string) => {
+  const updateSettings = async (patch: {
+    privacyLevel?: SurplusPrivacyLevel; requireZdr?: boolean; trustedOnly?: boolean;
+    routeObjective?: SurplusRouteObjective; minDiscountPct?: number | null; providerPin?: string | null;
+    maxTurnMicroUSD?: number; preferPermit2Upto?: boolean;
+  }, msg?: string) => {
     setError(null);
-    try { onStateUpdated(await parityIpc.updateSurplusSettings(patch, state)); if (msg) onAnnounce(msg); } catch (err) { setError(errText(err)); }
+    try {
+      onStateUpdated(await cloakIpc.updateSettings({
+        surplusPrivacyLevel: patch.privacyLevel, surplusRequireZdr: patch.requireZdr,
+        surplusTrustedOnly: patch.trustedOnly, surplusRouteObjective: patch.routeObjective,
+        surplusMinDiscountPct: patch.minDiscountPct, surplusProviderPin: patch.providerPin,
+        surplusMaxTurnMicroUSD: patch.maxTurnMicroUSD, surplusPreferPermit2Upto: patch.preferPermit2Upto,
+      }));
+      if (msg) onAnnounce(msg);
+    } catch (err) { setError(errText(err)); }
   };
   const handleSaveKey = async () => {
     setSavingKey(true); setError(null);
-    try { const next = await parityIpc.setSurplusApiKey(apiKeyDraft.trim() || null); onCredentialsUpdated(next); setApiKeyDraft(""); onAnnounce(next.hasSurplusKey ? "Saved Surplus API key." : "Cleared Surplus API key."); }
+    try { const next = await cloakIpc.setSurplusApiKey(apiKeyDraft.trim() || null); onCredentialsUpdated(next); setApiKeyDraft(""); onAnnounce(next.hasSurplusKey ? "Saved Surplus API key." : "Cleared Surplus API key."); }
     catch (err) { setError(errText(err)); } finally { setSavingKey(false); }
   };
   const runPermit2 = async (approve: boolean) => {
     setPermit2Busy(true); setError(null);
     try {
-      const tx = approve ? await parityIpc.surplusPermit2Approve(50_000_000) : null;
-      setPermit2(await parityIpc.surplusPermit2Status());
+      const tx = approve ? await cloakIpc.surplusPermit2Approve(50_000_000) : null;
+      setPermit2(await cloakIpc.surplusPermit2Status());
       onAnnounce(tx ? `Approved Permit2 upto allowance (${tx.slice(0, 12)}…).` : "Checked Surplus Permit2 allowance.");
     } catch (err) { setError(errText(err)); } finally { setPermit2Busy(false); }
   };
   const handleProbe = async () => {
     setProbing(true); setError(null); setProbeResult(null);
-    try { const r = await parityIpc.probeSurplusRoute(state.chatModels.surplus || SURPLUS_DEFAULT_MODEL); setProbeResult(r); onAnnounce(r.summary); }
+    try { const r = await cloakIpc.probeSurplusRoute(state.chatModels.surplus || SURPLUS_DEFAULT_MODEL); setProbeResult(r); onAnnounce(r.summary); }
     catch (err) { setError(errText(err)); } finally { setProbing(false); }
   };
 
@@ -86,7 +98,7 @@ export function SurplusProviderSection({
       className="p-5 space-y-4">
       {uncertainPayment && (
         <AlertBanner tone="warn" role="alert" title="Surplus payment status uncertain"
-          actions={<button type="button" className="cloak-btn-secondary shrink-0" onClick={async () => { setError(null); try { onStateUpdated(await parityIpc.clearSurplusUncertainPayment(state)); onAnnounce("Cleared Surplus uncertain payment guard."); } catch (err) { setError(errText(err)); } }}>Clear alert</button>}>
+          actions={<button type="button" className="cloak-btn-secondary shrink-0" onClick={async () => { setError(null); try { onStateUpdated(await cloakIpc.updateSettings({ clearSurplusUncertainPayment: true })); onAnnounce("Cleared Surplus uncertain payment guard."); } catch (err) { setError(errText(err)); } }}>Clear alert</button>}>
           <p className="text-sec">A signed x402 payment up to {formatMicroUsd(uncertainPayment.amountMicroUsd)} did not confirm cleanly. Check your Surplus Base USDC balance before clearing to prevent accidental double spend.</p>
         </AlertBanner>
       )}
@@ -129,7 +141,7 @@ export function SurplusProviderSection({
 
       <Disclosure title="Routing policy, per-turn cap & Permit2 exact billing" open={showRouting} onToggle={() => {
         const next = !showRouting; setShowRouting(next);
-        if (next && !providers && canReachCloud) void parityIpc.listSurplusProviders().then(setProviders).catch((err) => setError(errText(err)));
+        if (next && !providers && canReachCloud) void cloakIpc.listSurplusProviders().then(setProviders).catch((err) => setError(errText(err)));
       }}>
         <div className="space-y-3.5 pt-2">
           <div className="space-y-1.5"><span className="block text-[12px] font-medium text-sec">Minimum privacy tier</span><SegmentedControl ariaLabel="Surplus minimum privacy tier" value={privacyLevel} options={PRIVACY_LEVELS} onChange={(v) => void updateSettings({ privacyLevel: v })} /></div>

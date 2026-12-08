@@ -46,7 +46,7 @@ function ShortcutRecorder({ shortcut, refusal }: { shortcut: string | null; refu
 
   const choose = async (next: string | null) => {
     setFailure(null);
-    try { await cloakIpc.setQuickBarShortcut(next); }
+    try { await cloakIpc.updateSettings({ quickBarShortcut: next }); }
     catch (err) { setFailure(String(err)); }
   };
 
@@ -185,7 +185,7 @@ export function GeneralView({
   const presetMeta = activePreset ? FIREWALL_PRESET_META[activePreset] : null;
 
   const updateLocalContext = async (opts: { useMemory?: boolean; useAiProfile?: boolean; syncHermes?: boolean; shareMachineInfo?: boolean }) => {
-    try { onStateUpdated(await cloakIpc.setLocalContextSettings(opts)); }
+    try { onStateUpdated(await cloakIpc.updateSettings({ localUseMemory: opts.useMemory, localUseAiProfile: opts.useAiProfile, localSyncHermesMemory: opts.syncHermes, localShareMachineInfo: opts.shareMachineInfo })); }
     catch (err) { onAnnounce(String(err)); }
   };
 
@@ -469,7 +469,7 @@ function OfflineVoiceRow({
   const toggleUseDownloaded = async (enabled: boolean) => {
     setError(null);
     try {
-      onStateUpdated(await cloakIpc.setLocalUseDownloadedVoice(enabled));
+      onStateUpdated(await cloakIpc.updateSettings({ localUseDownloadedVoice: enabled }));
       onAnnounce(enabled ? "Switched read-aloud to Supertonic 3 offline voice" : "Switched read-aloud back to built-in system voice");
     } catch (err) { setError(String(err)); }
   };
@@ -480,7 +480,7 @@ function OfflineVoiceRow({
       const snap = await cloakIpc.downloadOfflineVoice();
       setStatus(snap);
       if (snap.state === "installed") {
-        onStateUpdated(await cloakIpc.setLocalUseDownloadedVoice(true));
+        onStateUpdated(await cloakIpc.updateSettings({ localUseDownloadedVoice: true }));
         onAnnounce("Supertonic 3 offline voice downloaded and verified");
       }
     } catch (err) { setError(String(err)); await refresh(); }

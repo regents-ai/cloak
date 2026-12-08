@@ -88,7 +88,7 @@ function WalletTermsBody({
 /** Inline gate card blocking balances, wallets, and funding until local Wallet Terms are accepted. */
 export function WalletTermsGateCard({ onAccepted, onAnnounce }: { onAccepted: (next: AppStateSnapshot) => void; onAnnounce: (msg: string) => void }) {
   const accept = useAsyncAction(async () => {
-    onAccepted(await cloakIpc.acceptWalletTerms());
+    onAccepted(await cloakIpc.updateSettings({ acceptWalletTerms: true }));
     onAnnounce("Wallet terms saved locally");
   });
 

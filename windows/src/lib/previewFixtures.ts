@@ -3,12 +3,7 @@ import type * as T from "../types/cloak";
 
 const BASE_STATE: T.AppStateSnapshot = {
   securityProfile: "privateCloud", firewallLevel: "standard",
-  firewallSnapshot: {
-    securityProfile: "privateCloud", blockSecrets: true, tripwireHud: true, maskEntities: true,
-    neuralPiiFailurePolicyIsBlock: true, spendGuardEnabled: true, rewriteMode: "review",
-    tokenTor: true, nearTor: false, nearRequireSignature: true, cover: true,
-    clipboardSecretGuard: false, boundlessAttribution: false,
-  },
+  firewallSnapshot: { securityProfile: "privateCloud", blockSecrets: true, tripwireHud: true, maskEntities: true, neuralPiiFailurePolicyIsBlock: true, spendGuardEnabled: true, rewriteMode: "review", tokenTor: true, nearTor: false, nearRequireSignature: true, cover: true, clipboardSecretGuard: false, boundlessAttribution: false },
   firewallCustomHighlights: [], doorPort: 8742, door: { state: "open", port: 8742 }, doorPaused: false,
   defaultRoute: "local", defaultModel: "cloak-local", localServerUrl: null, doorModel: "cloak-local",
   smartAutoFailover: false, chatModels: {}, privateWords: "", localVoiceAutoSpeak: false,
@@ -19,68 +14,34 @@ const BASE_STATE: T.AppStateSnapshot = {
   projectProfiles: [], activeProjectId: null, nearShareTraces: false,
   localUseMemory: true, localSyncHermesMemory: false, localShareMachineInfo: false,
   walletTermsAccepted: false, walletTermsAcceptedAt: null,
-  spendSnapshot: {
-    spentTodayMicroUsd: 0, reservedMicroUsd: 0, spentThisMonthMicroUsd: 0,
-    reservedThisMonthMicroUsd: 0, corruptLedgerReason: null, quarantinedFile: null, recentReceipts: [],
-  },
-  spendPolicy: {
-    enabled: true, dailyLimitMicroUsd: 10_000_000, monthlyLimitMicroUsd: 100_000_000,
-    perCallLimitMicroUsd: 500_000, allowedNetworks: ["base", "tempo", "ethereum", "arc"],
-  },
-  platform: "windows", autoWithdrawBeforeExpiry: false,
-  surplusPrivacyLevel: "zero_retention", surplusRequireZdr: true, surplusTrustedOnly: true,
-  surplusRouteObjective: "price", surplusMinDiscountPct: null, surplusProviderPin: null,
+  spendSnapshot: { spentTodayMicroUsd: 0, reservedMicroUsd: 0, spentThisMonthMicroUsd: 0, reservedThisMonthMicroUsd: 0, corruptLedgerReason: null, quarantinedFile: null, recentReceipts: [] },
+  spendPolicy: { enabled: true, dailyLimitMicroUsd: 10_000_000, monthlyLimitMicroUsd: 100_000_000, perCallLimitMicroUsd: 500_000, allowedNetworks: ["base", "tempo", "ethereum", "arc"] },
+  platform: "windows", autoWithdrawBeforeExpiry: false, surplusPrivacyLevel: "zero_retention", surplusRequireZdr: true,
+  surplusTrustedOnly: true, surplusRouteObjective: "price", surplusMinDiscountPct: null, surplusProviderPin: null,
   surplusMaxTurnMicroUSD: 250_000, surplusPreferPermit2Upto: false, surplusUncertainPayment: null,
   veniceUncertainTopUp: null, localUseAiProfile: false, trayCreditGlance: null,
 };
-
 let state: T.AppStateSnapshot = structuredClone(BASE_STATE);
 let aiProfile: T.AiProfileData = { entries: [], enabledCategories: ["about_me", "how_i_work"] };
 
-const ARRAY_CMDS = new Set([
-  "detect_coding_tools", "list_connected_apps", "get_pinned_apps", "list_recent_activity", "discover_local_servers",
-  "list_rag_folders", "search_rag", "list_vault_wallets", "list_bridge_transfers", "started_commands", "get_cover_log",
-  "clear_cover_log", "get_offline_data", "read_session_log", "list_voice_notes", "ran_agent_chats",
-  "smart_private_suggestions", "list_private_inbox", "list_knowledge_snapshots", "list_unified_activity",
-  "list_permission_grants", "list_permission_audit",
-]);
-const NULL_CMDS = new Set([
-  "check_latest_crash", "reveal_wallet_private_key", "export_chat_receipt", "export_trust_receipt_bundle",
-  "verify_trust_receipt_file", "export_cloud_spend_report", "get_tray_credit_glance", "get_active_permission_prompt",
-]);
-const STATE_MUTATION_CMDS = new Set([
-  "get_app_state", "mark_welcomed", "mark_coding_agent_quickstart_completed", "set_response_effort",
-  "set_quick_bar_shortcut", "set_check_updates_automatically", "set_unfiltered_local", "set_door_port",
-  "clear_spend_receipts", "reset_spend_ledger", "set_door_model", "set_venice_all_tiers", "set_venice_pays",
-  "set_proof_freshness", "set_local_voice_auto_speak", "set_local_use_downloaded_voice", "set_chat_model",
-  "set_local_server", "set_local_context_settings", "set_auto_withdraw_before_expiry",
-  "clear_venice_uncertain_top_up", "clear_surplus_uncertain_payment", "update_surplus_settings",
-  "upsert_project_profile", "delete_project_profile", "set_active_project_profile", "accept_wallet_terms",
-]);
-
+const ARRAY_CMDS = new Set(["detect_coding_tools", "list_connected_apps", "get_pinned_apps", "list_recent_activity", "discover_local_servers", "list_rag_folders", "search_rag", "list_vault_wallets", "list_bridge_transfers", "started_commands", "get_cover_log", "clear_cover_log", "get_offline_data", "read_session_log", "list_voice_notes", "ran_agent_chats", "smart_private_suggestions", "list_private_inbox", "list_knowledge_snapshots", "list_unified_activity", "list_permission_grants", "list_permission_audit"]);
+const NULL_CMDS = new Set(["check_latest_crash", "reveal_wallet_private_key", "export_chat_receipt", "export_trust_receipt_bundle", "verify_trust_receipt_file", "export_cloud_spend_report", "get_active_permission_prompt"]);
+const STATE_MUTATION_CMDS = new Set(["get_app_state", "set_door_port", "clear_spend_receipts", "reset_spend_ledger", "set_chat_model", "set_local_server", "upsert_project_profile", "delete_project_profile", "set_active_project_profile"]);
 const PHASE3_STOPPED: T.Phase3RuntimeStatusDto = {
-  torState: "stopped", torBootstrapPercent: 0, torSummary: "Tor stopped (preview)", torSocksAddr: null,
-  torBinaryPath: null, coverTrafficLockedOn: true, coverTargetCount: 12,
+  torState: "stopped", torBootstrapPercent: 0, torSummary: "Tor stopped (preview)", torSocksAddr: null, torBinaryPath: null, coverTrafficLockedOn: true, coverTargetCount: 12,
   hypervPreflight: { ready: false, osSupported: true, osVersion: "Windows 11", vmComputeAvailable: false, computeCoreDllFound: false, guestKernelFound: false, guestInitrdFound: false, paymentDiskFound: false, torBinaryFound: false, niclessGuaranteed: true, remediationPowershell: null, summary: "Preview mode", checks: [] },
   vmState: "stopped", vmSummary: "Sealed VM stopped", zkapiReady: false, torStop: null, vmStop: null, vmLastCheck: null,
 };
-const REWORDING_MODEL: T.RewordingModelDto = {
-  id: "small-lead-gguf-grammar", name: "Rewriter", state: "notInstalled", totalBytes: 1_500_000_000,
-  downloadedBytes: 0, needsMemoryGb: 2, fits: true, blocked: null, canReword: false,
-};
-
+const REWORDING_MODEL: T.RewordingModelDto = { id: "small-lead-gguf-grammar", name: "Rewriter", state: "notInstalled", totalBytes: 1_500_000_000, downloadedBytes: 0, needsMemoryGb: 2, fits: true, blocked: null, canReword: false };
 const STATIC_RESPONSES: Record<string, unknown> = {
-  read_chats: { saving: true, chats: [] },
-  get_launch_at_login: false, set_launch_at_login: false,
+  read_chats: { saving: true, chats: [] }, get_launch_at_login: false, set_launch_at_login: false,
   shielded_wallet_dev_status: { available: false, enabled: false, reason: "Desktop app required" },
-  get_phase3_runtime_status: PHASE3_STOPPED, start_tor_daemon: PHASE3_STOPPED, stop_tor_daemon: PHASE3_STOPPED,
-  start_zkapi_vm: PHASE3_STOPPED, stop_zkapi_vm: PHASE3_STOPPED,
+  get_phase3_runtime_status: PHASE3_STOPPED, start_tor_daemon: PHASE3_STOPPED, stop_tor_daemon: PHASE3_STOPPED, start_zkapi_vm: PHASE3_STOPPED, stop_zkapi_vm: PHASE3_STOPPED,
   list_gguf_catalog: { gpuBackend: "cpu", modelsDir: "", llamaServerAvailable: false, llamaServerPath: null, memoryGb: 16, models: [], activeDownloads: [] } satisfies T.GgufCatalogSnapshotDto,
   get_managed_llama_status: { running: false, modelId: null, modelName: null, baseUrl: null, gpuBackend: "cpu", hasVisionMmproj: false, summary: "Stopped (preview)", stop: null } satisfies T.ManagedLlamaStatusDto,
   get_rewording_model: REWORDING_MODEL, download_rewording_model: REWORDING_MODEL,
   get_provider_credentials_status: { hasNearKey: false, hasVeniceKey: false, hasSurplusKey: false, nearSidecarAvailable: false, nearSidecarPath: null, senderSidecarAvailable: false, torSocksAvailable: false, torSocksAddr: null, activeLocalServerUrl: null } satisfies T.ProviderCredentialsStatusDto,
-  get_rag_index_size: { fileCount: 0, chunkCount: 0, bytes: 0 } satisfies T.RagIndexSize,
-  clear_rag_index: { fileCount: 0, chunkCount: 0, bytes: 0 } satisfies T.RagIndexSize,
+  get_rag_index_size: { fileCount: 0, chunkCount: 0, bytes: 0 } satisfies T.RagIndexSize, clear_rag_index: { fileCount: 0, chunkCount: 0, bytes: 0 } satisfies T.RagIndexSize,
   read_local_memory: { userMd: "", memoryMd: "", userLimit: 4000, memoryLimit: 8000, hasHermesMemories: false, memoriesDir: "", useMemory: true, syncHermes: false, shareMachineInfo: false } satisfies T.LocalMemorySnapshotDto,
   read_memory: { parts: [{ name: "Shell (preview)", bytes: 42_000_000 }], total: 42_000_000 } satisfies T.MemoryDto,
   get_neural_pii_status: { status: { state: "notDownloaded" }, totalBytes: 12_687_769, formattedSize: "12.1 MB", modelVersion: "1.7.2", isInstalledOnDisk: false, isLoaded: false, buildInfo: null } satisfies T.NeuralPiiStatusSnapshot,
@@ -94,9 +55,7 @@ const STATIC_RESPONSES: Record<string, unknown> = {
     profile: "privateCloud",
     hardware: { allowsNear: true, model: "deepseek-ai/DeepSeek-V3.1", nearTor: false, torRunning: false, helperInstalled: false, requireSignature: true, freshness: "tenMinutes", check: null, checkStop: null, sessions: [] },
     release: { version: "0.8.0", binarySha256: null, signature: { status: "unverified", detail: "Browser preview", signer: null, thumbprint: null }, updateKeyId: null, commands: [] },
-    expiry: { state: "noDeposit" },
-    expiryCare: { status: "unverified", scheduledCount: 0, expectedCount: 0, detail: "No active deposit", autoWithdrawBeforeExpiry: false, reminders: [] },
-    receipts: [],
+    expiry: { state: "noDeposit" }, expiryCare: { status: "unverified", scheduledCount: 0, expectedCount: 0, detail: "No active deposit", autoWithdrawBeforeExpiry: false, reminders: [] }, receipts: [],
   } satisfies T.TrustProofsSnapshotDto,
   list_arc_bridges: { cctpBurns: [], gatewayTransfers: [] } satisfies T.ArcBridges,
   list_near_traces: { shareTraces: false, tracesDir: "", exported: [] } satisfies T.NearTracesSnapshotDto,
@@ -106,18 +65,24 @@ const STATIC_RESPONSES: Record<string, unknown> = {
   verify_near_tee: { ok: false, model: "deepseek-ai/DeepSeek-V3.1", modelServers: 0, gpus: 0, modelKeyFingerprint: null, gatewayTlsSha256: null, tlsProtocol: null, tlsKeyExchange: null, hybridPqc: false, summary: "Desktop runtime required to run NEAR TEE attestation." } satisfies T.NearAttestationResultDto,
   test_venice_connection: { ok: false, modelCount: 0, sampleModels: [], viaTor: true, latencyMs: 0, summary: "Desktop runtime required to test Venice API key." } satisfies T.VeniceConnectionCheckDto,
   probe_surplus_route: { ok: false, model: "openai/gpt-4o-mini", latencyMs: 0, receipt: null, summary: "Desktop runtime required to probe Surplus route." } satisfies T.SurplusRouteProbeResult,
-  run_secret_firewall_demo: {
-    secretBlocked: true, bytesSent: 0, detectedSecretKinds: ["Stripe API Key"],
-    samplePiiInput: "Email alice@example.com about ProjectOrion",
-    maskedPiiOutput: "Email [EMAIL_1] about [TERM_1]",
-    restoredPiiOutput: "Email alice@example.com about ProjectOrion",
-    piiRoundtripExact: true, shieldedEntityCount: 2, summary: "Secret blocked (0 bytes sent) and 2 entities round-tripped.",
-  } satisfies T.SecretFirewallDemoResult,
+  run_secret_firewall_demo: { secretBlocked: true, bytesSent: 0, detectedSecretKinds: ["Stripe API Key"], samplePiiInput: "Email alice@example.com about ProjectOrion", maskedPiiOutput: "Email [EMAIL_1] about [TERM_1]", restoredPiiOutput: "Email alice@example.com about ProjectOrion", piiRoundtripExact: true, shieldedEntityCount: 2, summary: "Secret blocked (0 bytes sent) and 2 entities round-tripped." } satisfies T.SecretFirewallDemoResult,
   generate_diagnostic_report: { generatedAt: new Date().toISOString(), hasCrash: false, text: "Regents Cloak v0.8.0 preview diagnostic report (0 secrets)." } satisfies T.DiagnosticReportDto,
-  read_license_notices: "See Credits dialog in the desktop app.",
-  scrub_clipboard_secrets: { scrubbedCount: 1 },
+  read_license_notices: "See Credits dialog in the desktop app.", scrub_clipboard_secrets: { scrubbedCount: 1 },
   submit_cloak_feedback: { ok: true, id: "fb_preview000000000", riskLevel: "clean", attachmentCount: 0, secretsRedacted: false, message: "Preview mode feedback received." },
   scrub_feedback_secrets: { scrubbed: "", count: 0 },
+  list_mesh_peers: [],
+  get_local_models_enhanced: {
+    catalog: { gpuBackend: "cpu", modelsDir: "", llamaServerAvailable: false, llamaServerPath: null, memoryGb: 16, models: [], activeDownloads: [] },
+    recommendedModelIds: [], pinnedModelIds: [], userOverrides: { path: null, overrides: [], diagnostics: [] },
+    kvCache: { directory: "", mode: "ephemeral", entryCount: 0, usedBytes: 0, maxBytes: 2_147_483_648 },
+    memoryGovernor: { activeHeavy: null, activeHeavyModelId: null, activeHeavyBytes: 0, residentHeavySlots: [], memoryBudgetBytes: 12_000_000_000, activeAuxiliaries: [], activeAuxiliaryBytes: 0, totalEstimatedBytes: 0, heavyIdleTimeoutSecs: 900, pressureEvictions: 0 },
+  } satisfies T.LocalModelsEnhancedDto,
+  get_kv_cache_status: { directory: "", mode: "ephemeral", entryCount: 0, usedBytes: 0, maxBytes: 2_147_483_648 } satisfies T.EncryptedKvCacheStatusDto,
+  shred_kv_cache: { shreddedCount: 0, status: { directory: "", mode: "ephemeral", entryCount: 0, usedBytes: 0, maxBytes: 2_147_483_648 } } satisfies T.ShredKvCacheOutcomeDto,
+  set_kv_cache_persistent: { directory: "", mode: "sealed", entryCount: 0, usedBytes: 0, maxBytes: 2_147_483_648 } satisfies T.EncryptedKvCacheStatusDto,
+  check_local_model_updates: [], toggle_pin_local_model: [],
+  get_user_model_overrides: { path: null, overrides: [], diagnostics: [] } satisfies T.UserModelOverridesReportDto,
+  open_user_model_overrides: { path: null, overrides: [], diagnostics: [] } satisfies T.UserModelOverridesReportDto,
 };
 
 export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): TRes {
@@ -126,30 +91,20 @@ export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): T
     state = { ...state, securityProfile: profile, firewallSnapshot: { ...state.firewallSnapshot, securityProfile: profile } };
     return structuredClone(state) as TRes;
   }
-  if (cmd === "apply_firewall_preset" && args?.preset) {
-    state = { ...state, firewallLevel: args.preset as T.FirewallPreset };
+  if (cmd === "apply_firewall_preset" && args?.preset) { state = { ...state, firewallLevel: args.preset as T.FirewallPreset }; return structuredClone(state) as TRes; }
+  if (cmd === "update_firewall_rule" && args?.patch) { state = { ...state, firewallSnapshot: { ...state.firewallSnapshot, ...(args.patch as Partial<T.FirewallSettingsSnapshot>) } }; return structuredClone(state) as TRes; }
+  if (cmd === "update_spend_policy" && args?.patch) { state = { ...state, spendPolicy: { ...state.spendPolicy, ...(args.patch as Partial<T.SpendPolicyDto>) } }; return structuredClone(state) as TRes; }
+  if (cmd === "update_settings" && args?.patch) {
+    const { acceptWalletTerms, clearVeniceUncertainTopUp, clearSurplusUncertainPayment, smartPrivatePreset: _, ...rest } = args.patch as T.AppSettingsPatch;
+    state = {
+      ...state, ...(Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined)) as Partial<T.AppStateSnapshot>),
+      ...(acceptWalletTerms && { walletTermsAccepted: true, walletTermsAcceptedAt: new Date().toISOString() }),
+      ...(clearVeniceUncertainTopUp && { veniceUncertainTopUp: null }), ...(clearSurplusUncertainPayment && { surplusUncertainPayment: null }),
+    };
     return structuredClone(state) as TRes;
   }
-  if (cmd === "update_firewall_rule" && args?.patch) {
-    state = { ...state, firewallSnapshot: { ...state.firewallSnapshot, ...(args.patch as Partial<T.FirewallSettingsSnapshot>) } };
-    return structuredClone(state) as TRes;
-  }
-  if (cmd === "update_spend_policy" && args?.patch) {
-    state = { ...state, spendPolicy: { ...state.spendPolicy, ...(args.patch as Partial<T.SpendPolicyDto>) } };
-    return structuredClone(state) as TRes;
-  }
-  if (cmd === "set_free_memory" && args?.freeMemory) { state = { ...state, freeMemory: args.freeMemory as T.FreeMemory }; return structuredClone(state) as TRes; }
-  if (cmd === "set_door_paused" && typeof args?.paused === "boolean") { state = { ...state, doorPaused: args.paused }; return structuredClone(state) as TRes; }
   if (cmd === "set_default_route") {
     state = { ...state, defaultRoute: (args?.route as T.DoorRoute) ?? state.defaultRoute, smartAutoFailover: typeof args?.smartAutoFailover === "boolean" ? args.smartAutoFailover : state.smartAutoFailover };
-    return structuredClone(state) as TRes;
-  }
-  if (cmd === "set_response_effort" && args?.effort) { state = { ...state, responseEffort: args.effort as T.ResponseEffort }; return structuredClone(state) as TRes; }
-  if (cmd === "set_quick_bar_shortcut") { state = { ...state, quickBarShortcut: (args?.shortcut as string | null) ?? null }; return structuredClone(state) as TRes; }
-  if (cmd === "accept_wallet_terms") { state = { ...state, walletTermsAccepted: true, walletTermsAcceptedAt: new Date().toISOString() }; return structuredClone(state) as TRes; }
-  if (cmd === "update_surplus_settings" && args?.patch) {
-    const p = args.patch as T.SurplusSettingsPatchDto;
-    state = { ...state, surplusPrivacyLevel: p.privacyLevel ?? state.surplusPrivacyLevel, surplusRequireZdr: p.requireZdr ?? state.surplusRequireZdr, surplusTrustedOnly: p.trustedOnly ?? state.surplusTrustedOnly, surplusRouteObjective: p.routeObjective ?? state.surplusRouteObjective, surplusMinDiscountPct: p.minDiscountPct !== undefined ? p.minDiscountPct : state.surplusMinDiscountPct, surplusProviderPin: p.providerPin !== undefined ? p.providerPin : state.surplusProviderPin, surplusMaxTurnMicroUSD: p.maxTurnMicroUSD ?? state.surplusMaxTurnMicroUSD, surplusPreferPermit2Upto: p.preferPermit2Upto ?? state.surplusPreferPermit2Upto };
     return structuredClone(state) as TRes;
   }
   if (STATE_MUTATION_CMDS.has(cmd)) return structuredClone(state) as TRes;
@@ -157,21 +112,17 @@ export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): T
   if (cmd === "get_ai_profile") return structuredClone(aiProfile) as TRes;
   if (cmd === "toggle_ai_profile_category" && args?.category) {
     const cat = args.category as T.AiProfileCategory;
-    const on = Boolean(args.enabled);
-    aiProfile = { ...aiProfile, enabledCategories: on ? Array.from(new Set([...aiProfile.enabledCategories, cat])) : aiProfile.enabledCategories.filter((c) => c !== cat) };
+    aiProfile = { ...aiProfile, enabledCategories: args.enabled ? Array.from(new Set([...aiProfile.enabledCategories, cat])) : aiProfile.enabledCategories.filter((c) => c !== cat) };
     return structuredClone(aiProfile) as TRes;
   }
   if (cmd === "add_ai_profile_entry") {
-    const now = new Date().toISOString();
-    const entry: T.AiProfileEntry = { id: `preview-${Date.now()}`, category: (args?.category as T.AiProfileCategory) ?? "about_me", text: String(args?.text ?? ""), status: "approved", source: "manual", createdAt: now, updatedAt: now };
+    const now = new Date().toISOString(), entry: T.AiProfileEntry = { id: `preview-${Date.now()}`, category: (args?.category as T.AiProfileCategory) ?? "about_me", text: String(args?.text ?? ""), status: "approved", source: "manual", createdAt: now, updatedAt: now };
     aiProfile = { ...aiProfile, entries: [entry, ...aiProfile.entries] };
     return structuredClone(entry) as TRes;
   }
   if (cmd === "scrub_preview") {
-    const raw = String(args?.text ?? "");
-    const hasSecret = /sk-[A-Za-z0-9_-]{8,}/.test(raw);
-    const scrubbed = raw.replace(/sk-[A-Za-z0-9_-]{8,}/g, "[REDACTED_SECRET]");
-    return { scrubbed, secretCount: hasSecret ? 1 : 0, secretKinds: hasSecret ? ["OpenAI API Key"] : [], entityCount: 0 } satisfies T.ScrubPreviewResult as TRes;
+    const raw = String(args?.text ?? ""), hasSecret = /sk-[A-Za-z0-9_-]{8,}/.test(raw);
+    return { scrubbed: raw.replace(/sk-[A-Za-z0-9_-]{8,}/g, "[REDACTED_SECRET]"), secretCount: hasSecret ? 1 : 0, secretKinds: hasSecret ? ["OpenAI API Key"] : [], entityCount: 0 } satisfies T.ScrubPreviewResult as TRes;
   }
   if (cmd === "send_chat_turn") {
     const req = args?.request as T.ChatTurnRequest | undefined;
@@ -179,6 +130,5 @@ export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): T
   }
   if (ARRAY_CMDS.has(cmd)) return [] as unknown as TRes;
   if (NULL_CMDS.has(cmd)) return null as unknown as TRes;
-  if (cmd in STATIC_RESPONSES) return structuredClone(STATIC_RESPONSES[cmd]) as TRes;
-  return undefined as unknown as TRes;
+  return cmd in STATIC_RESPONSES ? (structuredClone(STATIC_RESPONSES[cmd]) as TRes) : (undefined as unknown as TRes);
 }

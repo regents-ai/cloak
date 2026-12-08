@@ -12,34 +12,32 @@ use std::time::Duration;
 use chrono::{SecondsFormat, Utc};
 use cloak_core::library_archive::{IntelligenceBundle, open_archive_bytes, save_archive, seal_intelligence_archive};
 use cloak_core::{
-    ActivityRangeFilter, AiProfileCategory, AiProfileData, AiProfileEntry, AiProfileStore,
-    CloudActivityEvent, CloudCostEstimate, CloudCreditGlance, CloudSpendAnalytics,
+    AiProfileCategory, AiProfileData, AiProfileEntry, AiProfileStore,
+    CloudActivityEvent, CloudCostEstimate, CloudCreditGlance,
     ContextPermissionScope, KnowledgeHistoryStore, KnowledgeSnapshotKind, KnowledgeSnapshotMeta,
     PermissionAuditEntry, PermissionCenter, PermissionCheckOutcome, PermissionDuration,
     PermissionGrant, PrivateInboxItem, PrivateInboxSource, PrivateInboxStatus, PrivateInboxStore,
     ProjectProfile, SecretFirewallDemoResult, SurplusCatalogModel, SurplusPermit2Status,
-    SurplusProviderCatalog, SurplusRouteProbeResult, VeniceAccountStatus, WalletKind,
-    WalletSigningKey, build_cloud_spend_analytics, compute_tray_credit_glance, estimate_cloud_cost,
-    format_cloud_activity_csv, format_cloud_activity_json, format_micro_usd,
+    SurplusProviderCatalog, SurplusRouteProbeResult, WalletKind,
+    WalletSigningKey, compute_tray_credit_glance, estimate_cloud_cost, format_micro_usd,
     is_refused_secret_file, run_secret_firewall_demo as core_run_secret_firewall_demo,
     safe_library_slug, storage,
 };
 use cloak_door::{
     BoxFuture, ContextBackend, ContextDraftRequest, ContextDraftResult, ContextMemorySnapshot,
     ContextPermissionDecision, ContextPermissionPrompt, ContextSearchHit, DoorFailure,
-    SurplusClient, VeniceClient, fresh_64_hex_identity,
+    SurplusClient, fresh_64_hex_identity,
 };
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow};
-use tauri_plugin_dialog::DialogExt;
+use tauri::{AppHandle, Manager, State};
 use tokio::sync::oneshot;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::contract::{
-    AppStateSnapshot, CloudActivityExportDto, DoorRoute, ProviderCredentialsStatusDto,
-    SurplusSettingsPatchDto, UnifiedActivityEntryDto,
+    CloudActivityExportDto, DoorRoute, ProviderCredentialsStatusDto, UnifiedActivityEntryDto,
 };
-use crate::{AppError, CloakRuntime, local_memory, lock_state, note_failure, sync_tray_and_emit};
+use crate::{AppError, CloakRuntime, local_memory, lock_state, note_failure, platform_io, sync_tray_and_emit};
 
 pub const EVENT_PERMISSION_PROMPT: &str = "cloak://permission-prompt";
 const PERMISSION_PROMPT_TIMEOUT_SECS: u64 = 25;
@@ -86,7 +84,6 @@ pub struct Parity070State {
     knowledge_history: KnowledgeHistoryStore,
     permissions: Mutex<PermissionCenter>,
     cloud_activity: Mutex<CloudActivityStore>,
-    venice_status_cache: Mutex<Option<VeniceAccountStatus>>,
     surplus_catalog_cache: Mutex<Vec<SurplusCatalogModel>>,
     hud_callback: Mutex<Option<PermissionHudCallback>>,
     prompt_gate: tokio::sync::Mutex<()>,
@@ -102,7 +99,6 @@ impl Parity070State {
             knowledge_history: KnowledgeHistoryStore::open(data_dir),
             permissions: Mutex::new(PermissionCenter::open(data_dir)),
             cloud_activity: Mutex::new(CloudActivityStore::open(data_dir)),
-            venice_status_cache: Mutex::new(None),
             surplus_catalog_cache: Mutex::new(Vec::new()),
             hud_callback: Mutex::new(None),
             prompt_gate: tokio::sync::Mutex::new(()),
@@ -114,16 +110,9 @@ impl Parity070State {
         let cb: PermissionHudCallback = Arc::new(move |prompt: Option<&ContextPermissionPrompt>| {
             if let Some(prompt) = prompt {
                 if let Some((win, created)) = crate::ensure_permission_window(&handle) {
-                    position_permission_window(&win);
+                    crate::position_hud_window(&win, 290.0);
                     let _ = win.show();
-                    let _ = handle.emit(EVENT_PERMISSION_PROMPT, prompt);
-                    if created {
-                        let (h, p) = (handle.clone(), prompt.clone());
-                        tauri::async_runtime::spawn(async move {
-                            tokio::time::sleep(Duration::from_millis(300)).await;
-                            let _ = h.emit(EVENT_PERMISSION_PROMPT, &p);
-                        });
-                    }
+                    crate::emit_with_retry(&handle, None, EVENT_PERMISSION_PROMPT, prompt.clone(), created, 300);
                 }
             } else if let Some(win) = handle.get_webview_window("permission") {
                 let _ = win.hide();
@@ -136,15 +125,8 @@ impl Parity070State {
     pub fn record_cloud_activity(&self, event: CloudActivityEvent) {
         if let Ok(mut store) = self.cloud_activity.lock() { store.record(event); }
     }
-    pub fn cached_venice_status(&self) -> Option<VeniceAccountStatus> {
-        self.venice_status_cache.lock().ok().and_then(|g| g.clone())
-    }
-    pub fn set_venice_status(&self, status: VeniceAccountStatus) {
-        if let Ok(mut g) = self.venice_status_cache.lock() { *g = Some(status); }
-    }
     pub fn compute_tray_glance(&self, deposit_expires: Option<u64>) -> Option<CloudCreditGlance> {
-        let venice = self.cached_venice_status();
-        compute_tray_credit_glance(deposit_expires, venice.as_ref(), Utc::now().timestamp().max(0) as u64)
+        compute_tray_credit_glance(deposit_expires, None, Utc::now().timestamp().max(0) as u64)
     }
     pub fn cached_surplus_model(&self, model_id: &str) -> Option<SurplusCatalogModel> {
         self.surplus_catalog_cache.lock().ok().and_then(|models| {
@@ -173,18 +155,11 @@ impl Parity070State {
             DoorRoute::Local => ("Local PC ($0.00)".to_string(), None, false),
             DoorRoute::Near => ("NEAR AI account".to_string(), None, false),
             DoorRoute::Venice => match cfg.venice_pays {
-                cloak_core::VenicePays::Key => if let Some(s) = self.cached_venice_status() {
-                    let note = match (s.diem_balance, s.usd_balance) {
-                        (Some(d), Some(u)) => Some(format!("Venice key: {d:.3} DIEM · ${u:.2} USD credits")),
-                        (Some(d), None) => Some(format!("Venice key: {d:.3} DIEM remaining")),
-                        (None, Some(u)) => Some(format!("Venice key: ${u:.2} USD credits")),
-                        (None, None) => None,
-                    };
-                    let low = !s.access_permitted || (s.diem_balance.unwrap_or(1.0) <= 0.01 && s.usd_balance.unwrap_or(1.0) <= 0.05);
-                    ("Venice API key (DIEM / USD)".to_string(), note, low)
-                } else {
-                    ("Venice API key".to_string(), (!has_venice_key).then(|| "No Venice key saved yet.".to_string()), !has_venice_key)
-                },
+                cloak_core::VenicePays::Key => (
+                    "Venice API key".to_string(),
+                    (!has_venice_key).then(|| "No Venice key saved yet.".to_string()),
+                    !has_venice_key,
+                ),
                 cloak_core::VenicePays::Wallet => ("Venice Base USDC wallet".to_string(), Some("Paid per turn on Base".to_string()), false),
             },
             DoorRoute::Tempo => ("Boundless Tempo USDC.e".to_string(), Some("Paid per turn from Tempo deposit".to_string()), false),
@@ -235,39 +210,20 @@ impl Parity070State {
                 None => (false, false, None),
             }
         };
-        if matched || !has_other {
-            self.set_permission_hud(None);
-        }
+        if matched || !has_other { self.set_permission_hud(None); }
         if let Some(tx) = responder { let _ = tx.send(decision); }
         Ok(())
     }
 
     pub fn deny_active_prompt(&self) {
-        let responder = self.active_prompt.lock().ok()
-            .and_then(|mut g| g.take())
-            .and_then(|p| p.responder);
+        let responder = self.active_prompt.lock().ok().and_then(|mut g| g.take()).and_then(|p| p.responder);
         if let Some(tx) = responder {
-            let _ = tx.send(ContextPermissionDecision {
-                allowed: false, duration: None, allowed_profile_categories: Vec::new(),
-            });
+            let _ = tx.send(ContextPermissionDecision { allowed: false, duration: None, allowed_profile_categories: Vec::new() });
         }
     }
 }
 
 camel_struct!(@plain struct MemorySnapshotPayload { user_md: String, memory_md: String });
-
-fn position_permission_window(window: &WebviewWindow) {
-    if let Ok(Some(monitor)) = window.current_monitor() {
-        let (work, scale) = (monitor.work_area(), monitor.scale_factor().max(1.0));
-        let (hud_w, margin) = ((440.0 * scale).round() as i32, (16.0 * scale).round() as i32);
-        let x = (work.position.x + work.size.width as i32 - hud_w - margin).max(work.position.x);
-        #[cfg(target_os = "windows")]
-        let y = (work.position.y + work.size.height as i32 - (290.0 * scale).round() as i32 - margin).max(work.position.y);
-        #[cfg(not(target_os = "windows"))]
-        let y = work.position.y + margin;
-        let _ = window.set_position(PhysicalPosition::new(x, y));
-    }
-}
 
 pub struct TauriContextBackend {
     parity: Arc<Parity070State>,
@@ -314,9 +270,7 @@ impl ContextBackend for TauriContextBackend {
                 *active = None;
                 cleared_ours = true;
             }
-            if cleared_ours {
-                parity.set_permission_hud(None);
-            }
+            if cleared_ours { parity.set_permission_hud(None); }
             match outcome {
                 Ok(Ok(decision)) => decision,
                 _ => ContextPermissionDecision { allowed: false, duration: None, allowed_profile_categories: Vec::new() },
@@ -344,9 +298,7 @@ impl ContextBackend for TauriContextBackend {
     }
     fn read_memory(&self) -> ContextMemorySnapshot {
         let cfg = self.door_state.config();
-        if !cfg.local_use_memory {
-            return ContextMemorySnapshot { user_md: String::new(), memory_md: String::new() };
-        }
+        if !cfg.local_use_memory { return ContextMemorySnapshot { user_md: String::new(), memory_md: String::new() }; }
         let (user_md, memory_md) = local_memory::read_memory_pair(&self.parity.data_dir, &cfg);
         ContextMemorySnapshot { user_md, memory_md }
     }
@@ -423,32 +375,6 @@ blocking_rt_cmd!(pub set_surplus_api_key(api_key: Option<String>) -> ProviderCre
     rt.provider_credentials_status()
 });
 
-#[tauri::command]
-pub async fn update_surplus_settings(
-    patch: SurplusSettingsPatchDto, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>,
-) -> Result<AppStateSnapshot, AppError> {
-    if let Some(Some(pct)) = patch.min_discount_pct && !(1..=99).contains(&pct) {
-        return Err(AppError::InvalidInput("Minimum discount must be between 1% and 99%.".to_string()));
-    }
-    if patch.max_turn_micro_usd == Some(0) {
-        return Err(AppError::InvalidInput("Per-turn cap must be greater than $0.00.".to_string()));
-    }
-    let updated = runtime.door_state.update_config(|cfg| {
-        if let Some(v) = patch.privacy_level { cfg.surplus_privacy_level = v; }
-        if let Some(v) = patch.require_zdr { cfg.surplus_require_zdr = v; }
-        if let Some(v) = patch.trusted_only { cfg.surplus_trusted_only = v; }
-        if let Some(v) = patch.route_objective { cfg.surplus_route_objective = v; }
-        if let Some(v) = patch.min_discount_pct { cfg.surplus_min_discount_pct = v; }
-        if let Some(v) = patch.provider_pin { cfg.surplus_provider_pin = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()); }
-        if let Some(v) = patch.max_turn_micro_usd { cfg.surplus_max_turn_micro_usd = v; }
-        if let Some(v) = patch.prefer_permit2_upto { cfg.surplus_prefer_permit2_upto = v; }
-    });
-    runtime.save_config_and_sync(&updated)?;
-    let snap = runtime.snapshot();
-    sync_tray_and_emit(&app, &snap);
-    Ok(snap)
-}
-
 async fn make_surplus_client(runtime: &CloakRuntime, tor_required_msg: &str) -> Result<(cloak_core::CloakConfig, SurplusClient), AppError> {
     let cfg = runtime.door_state.config();
     if let Some(refusal) = cfg.security_profile().route_refusal(cloak_core::DoorRoute::Surplus) {
@@ -462,14 +388,6 @@ async fn make_surplus_client(runtime: &CloakRuntime, tor_required_msg: &str) -> 
 }
 
 fn map_surplus_err(err: DoorFailure) -> AppError { note_failure("surplus", &err); AppError::Runtime(err.message) }
-
-tauri_rt_cmd!(pub list_surplus_models() -> Vec<SurplusCatalogModel>, |rt| {
-    let (_, client) = make_surplus_client(rt, "Start Cloak to load Surplus models over Tor.").await?;
-    let api_key = lock_state(&rt.credentials)?.surplus_api_key().map(str::to_string);
-    let (_, models) = client.fetch_catalog(api_key.as_deref()).await.map_err(map_surplus_err)?;
-    rt.parity.set_surplus_catalog(models.clone());
-    Ok(models)
-});
 
 tauri_rt_cmd!(pub list_surplus_providers() -> SurplusProviderCatalog, |rt| {
     let (_, client) = make_surplus_client(rt, "Start Cloak to load Surplus providers over Tor.").await?;
@@ -504,15 +422,9 @@ tauri_rt_cmd!(pub surplus_permit2_approve(amount_micro_usd: u64) -> String, |rt|
     crate::funds::ensure_token_wallet(&cfg, rt.vm_sender().is_some())?;
     cloak_core::validate_permit2_approval_cap(amount_micro_usd, cfg.surplus_uncertain_payment.is_some())
         .map_err(|err| AppError::InvalidInput(err.to_string()))?;
-    let mut key = lock_state(&rt.credentials)?.wallet_private_key_for_kind(WalletKind::Surplus).map(str::to_string)
-        .ok_or_else(|| AppError::InvalidInput("Create a Surplus wallet in Private Cloud first.".to_string()))?;
-    let sender = match rt.ensure_sender_client().await {
-        Ok(s) => s,
-        Err(err) => { crate::wipe_secret_string(&mut key); return Err(err); }
-    };
-    let res = sender.surplus_permit2_approve(&key, amount_micro_usd).await.map_err(map_surplus_err);
-    crate::wipe_secret_string(&mut key);
-    res
+    let key = Zeroizing::new(lock_state(&rt.credentials)?.wallet_private_key_for_kind(WalletKind::Surplus).map(str::to_string)
+        .ok_or_else(|| AppError::InvalidInput("Create a Surplus wallet in Private Cloud first.".to_string()))?);
+    rt.ensure_sender_client().await?.surplus_permit2_approve(&key, amount_micro_usd).await.map_err(map_surplus_err)
 });
 
 tauri_rt_cmd!(pub probe_surplus_route(model: Option<String>) -> SurplusRouteProbeResult, |rt| {
@@ -556,46 +468,6 @@ tauri_rt_cmd!(pub probe_surplus_route(model: Option<String>) -> SurplusRouteProb
     }
 });
 
-#[tauri::command]
-pub async fn clear_surplus_uncertain_payment(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<AppStateSnapshot, AppError> {
-    let updated = runtime.door_state.update_config(|cfg| cfg.surplus_uncertain_payment = None);
-    runtime.save_config_and_sync(&updated)?;
-    let snap = runtime.snapshot();
-    sync_tray_and_emit(&app, &snap);
-    Ok(snap)
-}
-
-// ---------------------------------------------------------------------------
-// Pillar 2 Commands: Venice DIEM, Cost Estimates, Funds Activity & Tray Glance
-// ---------------------------------------------------------------------------
-
-#[tauri::command]
-pub async fn get_venice_account_status(
-    refresh: Option<bool>, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>,
-) -> Result<VeniceAccountStatus, AppError> {
-    if !refresh.unwrap_or(true) && let Some(cached) = runtime.parity.cached_venice_status() { return Ok(cached); }
-    let cfg = runtime.door_state.config();
-    if let Some(refusal) = cfg.security_profile().route_refusal(cloak_core::DoorRoute::Venice) {
-        return Err(AppError::SecurityProfileBlocked(refusal));
-    }
-    let key = lock_state(&runtime.credentials)?.venice_api_key().map(str::to_string).ok_or_else(|| {
-        AppError::InvalidInput("Save a Venice API key first to check DIEM credits and rate limits.".to_string())
-    })?;
-    let via_tor = cfg.firewall_snapshot.token_tor;
-    if via_tor && runtime.vm_sender().is_none() { return Err(AppError::Runtime(crate::START_CLOAK_WORDS.to_string())); }
-    let client = VeniceClient::new(runtime.ensure_sender_client().await?, fresh_64_hex_identity(), via_tor);
-    let status = client.fetch_account_status(&key).await.map_err(|err| { note_failure("venice", &err); AppError::Runtime(err.message) })?;
-    runtime.parity.set_venice_status(status.clone());
-    sync_tray_and_emit(&app, &runtime.snapshot());
-    Ok(status)
-}
-
-tauri_rt_cmd!(pub estimate_cloud_turn_cost(route: DoorRoute, model: String, messages: Vec<String>) -> CloudCostEstimate, |rt| {
-    let cfg = rt.door_state.config();
-    let (has_v, has_s) = { let g = lock_state(&rt.credentials)?; (g.has_venice_key(), g.has_surplus_key()) };
-    Ok(rt.parity.estimate_turn_cost_internal(route, &model, &messages, &cfg, has_v, has_s))
-});
-
 fn merged_cloud_activity_events(runtime: &CloakRuntime) -> Vec<CloudActivityEvent> {
     let mut events = runtime.parity.cloud_activity.lock().map(|s| s.list()).unwrap_or_default();
     let app_names: HashMap<Uuid, String> = runtime.door_state.list_apps().into_iter().map(|a| (a.id, a.name)).collect();
@@ -605,30 +477,6 @@ fn merged_cloud_activity_events(runtime: &CloakRuntime) -> Vec<CloudActivityEven
     }
     events
 }
-
-tauri_rt_cmd!(pub get_cloud_spend_analytics(range: Option<ActivityRangeFilter>, provider_filter: Option<String>) -> CloudSpendAnalytics, |rt| {
-    Ok(build_cloud_spend_analytics(&merged_cloud_activity_events(rt), range.unwrap_or_default(), provider_filter.as_deref(), Utc::now()))
-});
-
-tauri_rt_cmd!(pub export_cloud_activity(format: String, range: Option<ActivityRangeFilter>, provider_filter: Option<String>) -> CloudActivityExportDto, |rt| {
-    let analytics = build_cloud_spend_analytics(&merged_cloud_activity_events(rt), range.unwrap_or_default(), provider_filter.as_deref(), Utc::now());
-    let stamp = Utc::now().format("%Y%m%d-%H%M%S");
-    match format.trim().to_ascii_lowercase().as_str() {
-        "csv" => Ok(CloudActivityExportDto {
-            filename: format!("cloak-cloud-activity-{stamp}.csv"), mime_type: "text/csv;charset=utf-8".to_string(),
-            content: format_cloud_activity_csv(&analytics.recent_events),
-        }),
-        "json" => Ok(CloudActivityExportDto {
-            filename: format!("cloak-cloud-activity-{stamp}.json"), mime_type: "application/json;charset=utf-8".to_string(),
-            content: format_cloud_activity_json(&analytics).map_err(|e| AppError::Storage(e.to_string()))?,
-        }),
-        _ => Err(AppError::InvalidInput("Export format must be 'csv' or 'json'.".to_string())),
-    }
-});
-
-tauri_rt_cmd!(pub get_tray_credit_glance() -> Option<CloudCreditGlance>, |rt| {
-    Ok(rt.parity.compute_tray_glance(rt.door_state.config().deposit_expires))
-});
 
 // ---------------------------------------------------------------------------
 // Pillar 3 Commands: Private Inbox, Portable AI Profile, Knowledge History,
@@ -642,16 +490,23 @@ tauri_rt_cmd!(pub add_private_inbox_item(title: Option<String>, content: String,
     rt.parity.lock_inbox()?.add_item(title, content, source, source_label).map_err(|e| AppError::InvalidInput(e.to_string()))
 });
 
-tauri_rt_cmd!(pub add_private_inbox_file(path: String) -> PrivateInboxItem, |rt| {
+fn read_capped_plain_file(path: &str, max_bytes: u64, type_err: &str, size_err: &str, check_secret: bool) -> Result<(PathBuf, String, Vec<u8>), AppError> {
     let file_path = PathBuf::from(path.trim());
-    let name = file_path.file_name().and_then(|s| s.to_str()).unwrap_or("Dropped file").to_string();
-    if is_refused_secret_file(&file_path) {
+    let name = file_path.file_name().and_then(|s| s.to_str()).unwrap_or("file").to_string();
+    if check_secret && is_refused_secret_file(&file_path) {
         return Err(AppError::SecurityProfileBlocked(format!("Refused sensitive file '{name}': Private Inbox never ingests .env or key material.")));
     }
     let meta = fs::symlink_metadata(&file_path).map_err(|_| AppError::InvalidInput("Could not read that file.".to_string()))?;
-    if !meta.file_type().is_file() { return Err(AppError::InvalidInput("Choose a plain file to drop into Private Inbox.".to_string())); }
-    if meta.len() > MAX_INBOX_FILE_BYTES { return Err(AppError::InvalidInput("Private Inbox files must be 25 MB or smaller.".to_string())); }
+    if !meta.file_type().is_file() { return Err(AppError::InvalidInput(type_err.to_string())); }
+    if meta.len() > max_bytes { return Err(AppError::InvalidInput(size_err.to_string())); }
     let bytes = fs::read(&file_path).map_err(|_| AppError::InvalidInput("Could not read file contents.".to_string()))?;
+    Ok((file_path, name, bytes))
+}
+
+tauri_rt_cmd!(pub add_private_inbox_file(path: String) -> PrivateInboxItem, |rt| {
+    let (file_path, name, bytes) = read_capped_plain_file(
+        &path, MAX_INBOX_FILE_BYTES, "Choose a plain file to drop into Private Inbox.", "Private Inbox files must be 25 MB or smaller.", true,
+    )?;
     let source = if file_path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
         PrivateInboxSource::Pdf
     } else { PrivateInboxSource::File };
@@ -715,10 +570,6 @@ tauri_rt_cmd!(pub approve_ai_profile_entry(id: Uuid) -> AiProfileEntry, |rt| {
     let _ = rt.parity.capture_profile_snapshot("Before approving profile candidate");
     rt.parity.lock_profile()?.approve_entry(id).map_err(|e| AppError::NotFound(e.to_string()))
 });
-tauri_rt_cmd!(pub update_ai_profile_entry(id: Uuid, category: AiProfileCategory, text: String) -> AiProfileEntry, |rt| {
-    let _ = rt.parity.capture_profile_snapshot("Before editing profile item");
-    rt.parity.lock_profile()?.update_entry(id, category, text).map_err(|e| AppError::InvalidInput(e.to_string()))
-});
 tauri_rt_cmd!(pub delete_ai_profile_entry(id: Uuid) -> (), |rt| {
     let _ = rt.parity.capture_profile_snapshot("Before deleting profile item");
     rt.parity.lock_profile()?.delete_entry(id).map_err(|e| AppError::NotFound(e.to_string()))
@@ -728,12 +579,9 @@ tauri_rt_cmd!(pub toggle_ai_profile_category(category: AiProfileCategory, enable
 });
 
 tauri_rt_cmd!(pub import_ai_profile_file(path: String) -> Vec<AiProfileEntry>, |rt| {
-    let file_path = PathBuf::from(path.trim());
-    let meta = fs::symlink_metadata(&file_path).map_err(|_| AppError::InvalidInput("Could not read that import file.".to_string()))?;
-    if !meta.file_type().is_file() { return Err(AppError::InvalidInput("Choose a ChatGPT/Claude JSON or Markdown file to import.".to_string())); }
-    if meta.len() > MAX_PROFILE_IMPORT_FILE_BYTES { return Err(AppError::InvalidInput("Profile import files cannot exceed 250 MB.".to_string())); }
-    let bytes = fs::read(&file_path).map_err(|_| AppError::InvalidInput("Could not read import bytes.".to_string()))?;
-    let label = file_path.file_name().and_then(|s| s.to_str()).unwrap_or("external-export").to_string();
+    let (_, label, bytes) = read_capped_plain_file(
+        &path, MAX_PROFILE_IMPORT_FILE_BYTES, "Choose a ChatGPT/Claude JSON or Markdown file to import.", "Profile import files cannot exceed 250 MB.", false,
+    )?;
     let _ = rt.parity.capture_profile_snapshot(&format!("Before importing {label}"));
     rt.parity.lock_profile()?.import_external_bytes(&bytes, &label).map_err(|e| AppError::InvalidInput(e.to_string()))
 });
@@ -1001,29 +849,23 @@ pub fn restore_intelligence_backup_from_path(
 pub async fn export_intelligence_backup_v2(
     app: AppHandle, password: String, include_inbox: bool, runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<IntelligenceBackupExportResultDto, AppError> {
+    let Some(path) = platform_io::save_file_path_dialog(app, "Export encrypted intelligence backup (v2)", "Cloak-Intelligence.cloaklibrary", "Cloak Intelligence Archive", "cloaklibrary").await?
+    else { return Ok(IntelligenceBackupExportResultDto::default()); };
     let rt = Arc::clone(&runtime);
-    tokio::task::spawn_blocking(move || {
-        let Some(dest) = app.dialog().file().set_title("Export encrypted intelligence backup (v2)")
-            .set_file_name("Cloak-Intelligence.cloaklibrary").add_filter("Cloak Intelligence Archive", &["cloaklibrary"])
-            .blocking_save_file() else { return Ok(IntelligenceBackupExportResultDto::default()); };
-        let path = dest.into_path().map_err(|e| AppError::InvalidInput(e.to_string()))?;
-        export_intelligence_backup_to_path(&rt, &path, &password, include_inbox)
-    }).await.map_err(|_| AppError::InvalidInput("Background export interrupted.".into()))?
+    tokio::task::spawn_blocking(move || export_intelligence_backup_to_path(&rt, &path, &password, include_inbox))
+        .await.map_err(|_| AppError::InvalidInput("Background export interrupted.".into()))?
 }
 
 #[tauri::command]
 pub async fn restore_intelligence_backup_v2(
     app: AppHandle, password: String, merge_profile: bool, runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<IntelligenceBackupRestoreResultDto, AppError> {
-    let (rt, app_for_emit) = (Arc::clone(&runtime), app.clone());
-    let res = tokio::task::spawn_blocking(move || {
-        let Some(src) = app.dialog().file().set_title("Restore encrypted intelligence backup (.cloaklibrary)")
-            .add_filter("Cloak Intelligence Archive", &["cloaklibrary"]).blocking_pick_file()
-        else { return Ok(IntelligenceBackupRestoreResultDto::default()); };
-        let path = src.into_path().map_err(|e| AppError::InvalidInput(e.to_string()))?;
-        restore_intelligence_backup_from_path(&rt, &path, &password, merge_profile)
-    }).await.map_err(|_| AppError::InvalidInput("Background restore interrupted.".into()))??;
-    if res.restored { sync_tray_and_emit(&app_for_emit, &runtime.snapshot()); }
+    let Some(path) = platform_io::pick_file_dialog(app.clone(), "Restore encrypted intelligence backup (.cloaklibrary)", "Cloak Intelligence Archive", "cloaklibrary").await?
+    else { return Ok(IntelligenceBackupRestoreResultDto::default()); };
+    let rt = Arc::clone(&runtime);
+    let res = tokio::task::spawn_blocking(move || restore_intelligence_backup_from_path(&rt, &path, &password, merge_profile))
+        .await.map_err(|_| AppError::InvalidInput("Background restore interrupted.".into()))??;
+    if res.restored { sync_tray_and_emit(&app, &runtime.snapshot()); }
     Ok(res)
 }
 
@@ -1094,14 +936,12 @@ mod tests {
         let server = cloak_door::DoorServer::bind(runtime.door_state.clone(), 0).await.unwrap();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
-        // Exhausted inference budget on the grant must fail closed (403) before renewal.
         let exhausted_resp = client.post(format!("{}/v1/context/drafts", server.base_url()))
             .header("Authorization", format!("Bearer {api_key}"))
             .json(&serde_json::json!({ "title": "Exhausted", "content": "Blocked once budget hits zero.", "destination": "inbox" }))
             .send().await.unwrap();
         assert_eq!(exhausted_resp.status(), 403);
 
-        // Renew active WriteDrafts grant (still with no approved output folder) so inbox drafts succeed.
         {
             let mut perms = runtime.parity.permissions.lock().unwrap();
             perms.grant_with_options(app_id, "Claude Code", ContextPermissionScope::WriteDrafts, PermissionDuration::OneHour, Vec::new(), None, Some(50_000), Utc::now()).unwrap();
@@ -1116,7 +956,6 @@ mod tests {
         assert_eq!(draft_json["destination"], "inbox");
         assert!(draft_json["inboxItemId"].is_string());
 
-        // Folder write MUST be rejected when `allowed_output_folder` is `None`.
         let denied_mcp = client.post(format!("{}/v1/context/mcp", server.base_url()))
             .header("Authorization", format!("Bearer {api_key}"))
             .json(&serde_json::json!({
@@ -1129,7 +968,6 @@ mod tests {
         let denied_json: serde_json::Value = denied_mcp.json().await.unwrap();
         assert!(denied_json["error"].is_object() || denied_json["result"]["isError"] == true, "expected folder write rejection: {denied_json}");
 
-        // Grant explicit approved output folder and verify collision-safe write succeeds.
         {
             let mut perms = runtime.parity.permissions.lock().unwrap();
             perms.grant_with_options(
@@ -1152,7 +990,6 @@ mod tests {
         assert!(written_path.ends_with("notes-2.md"), "{written_path}");
         assert!(Path::new(written_path).is_file());
 
-        // `read_memory` MUST return empty when `local_use_memory` is disabled.
         let mem_dir = local_memory::memories_dir(&runtime.data_dir);
         fs::create_dir_all(&mem_dir).unwrap();
         fs::write(mem_dir.join("USER.md"), "Secret user profile").unwrap();
@@ -1186,9 +1023,7 @@ mod tests {
         *state.hud_callback.lock().unwrap() = Some(Arc::new(move |p| {
             if p.is_none() { hides.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
         }));
-
-        let live_id = Uuid::new_v4();
-        let stale_id = Uuid::new_v4();
+        let (live_id, stale_id) = (Uuid::new_v4(), Uuid::new_v4());
         let (tx, mut rx) = oneshot::channel();
         *state.active_prompt.lock().unwrap() = Some(PendingPermissionPrompt {
             prompt: ContextPermissionPrompt {
@@ -1198,15 +1033,10 @@ mod tests {
             },
             responder: Some(tx),
         });
-
-        // Stale prompt_id must neither consume the active prompt nor hide the HUD.
         state.resolve_active_prompt(stale_id, ContextPermissionDecision { allowed: false, duration: None, allowed_profile_categories: Vec::new() }).unwrap();
         assert_eq!(hide_count.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert!(rx.try_recv().is_err());
-
-        // Closing the permission window resolves active prompt fail-closed as Deny.
         state.deny_active_prompt();
-        let decision = rx.try_recv().expect("deny decision delivered");
-        assert!(!decision.allowed);
+        assert!(!rx.try_recv().expect("deny decision delivered").allowed);
     }
 }

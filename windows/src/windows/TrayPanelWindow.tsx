@@ -115,7 +115,7 @@ export function TrayPanelWindow() {
   }, []);
 
   const openMain = (screen: TrayScreen) => { dismiss().then(() => cloakIpc.openMainWindow(screen)).catch((err) => setProblem(String(err))); };
-  const setPaused = (paused: boolean) => { setProblem(null); cloakIpc.setDoorPaused(paused).then(setState, (err) => setProblem(String(err))); };
+  const setPaused = (paused: boolean) => { setProblem(null); cloakIpc.updateSettings({ doorPaused: paused }).then(setState, (err) => setProblem(String(err))); };
 
   const startAgain = async (part: StopPart) => {
     setStartingAgain(true); setProblem(null);

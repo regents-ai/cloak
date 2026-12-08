@@ -40,6 +40,7 @@ pub fn configure_hidden_std(cmd: &mut std::process::Command) {
     cloak_core::configure_child_death_signal(cmd);
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn configure_hidden_tokio(cmd: &mut tokio::process::Command) {
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);

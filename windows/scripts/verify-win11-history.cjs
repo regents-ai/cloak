@@ -618,14 +618,11 @@ async function verifySettings({ getPage, restart, record }) {
   assert.ok(await answersOn(moved), "The gateway did not answer on its saved port after a restart.");
   record("The gateway moved to another port and answered there, with the old port closed. A port another app held and a port below 1024 were refused with the gateway left where it was, and the new port was still in use after restarting.");
 
-  await invoke("set_venice_all_tiers", { on: true });
-  await invoke("set_proof_freshness", { freshness: "oneHour" });
-  await invoke("set_free_memory", { freeMemory: "oneHour" });
-  await invoke("set_quick_bar_shortcut", { shortcut: "Ctrl+Shift+K" });
+  await invoke("update_settings", { patch: { veniceAllTiers: true, proofFreshness: "oneHour", freeMemory: "oneHour", quickBarShortcut: "Ctrl+Shift+K" } });
   const settings = state => [state.doorPort, state.veniceAllTiers, state.proofFreshness, state.doorModel,
     state.freeMemory, state.quickBarShortcut, state.quickBarRefusal];
   const defaults = [8742, false, "tenMinutes", "", "fifteenMinutes", "Alt+Space", null];
-  assert.deepEqual(settings(await invoke("set_door_model", { model: "cloak-qa/every-app" })),
+  assert.deepEqual(settings(await invoke("update_settings", { patch: { doorModel: "cloak-qa/every-app" } })),
     [moved, true, "oneHour", "cloak-qa/every-app", "oneHour", "Ctrl+Shift+K", null],
     "Changed settings were not reported.");
   const savedPick = before.chatModels.zkapi;

@@ -4,7 +4,6 @@
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::SystemTime;
 
 use chrono::Local;
@@ -12,10 +11,8 @@ use cloak_core::{
     CloakConfig, detect_system_memory_gib, make_owner_only_dir, user_home_dir,
     write_owner_only_atomically,
 };
-use tauri::{AppHandle, State};
-
 use crate::platform_io::open_folder_in_os;
-use crate::{AppError, CloakRuntime, sync_tray_and_emit};
+use crate::AppError;
 
 pub const USER_MEMORY_LIMIT: usize = 1_375;
 pub const MEMORY_LIMIT: usize = 2_200;
@@ -204,23 +201,6 @@ tauri_rt_cmd!(pub open_local_memory_folder() -> (), |rt| {
     make_owner_only_dir(&dir).map_err(|_| AppError::InvalidInput("Couldn't open the folder.".to_string()))?;
     open_folder_in_os(&dir)
 });
-
-#[tauri::command]
-pub async fn set_local_context_settings(
-    use_memory: Option<bool>, sync_hermes: Option<bool>, share_machine_info: Option<bool>,
-    use_ai_profile: Option<bool>, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>,
-) -> Result<crate::contract::AppStateSnapshot, AppError> {
-    let updated = runtime.door_state.update_config(|cfg| {
-        if let Some(v) = use_memory { cfg.local_use_memory = v; }
-        if let Some(v) = sync_hermes { cfg.local_sync_hermes_memory = v; }
-        if let Some(v) = share_machine_info { cfg.local_share_machine_info = v; }
-        if let Some(v) = use_ai_profile { cfg.local_use_ai_profile = v; }
-    });
-    runtime.save_config_and_sync(&updated)?;
-    let snapshot = runtime.snapshot();
-    sync_tray_and_emit(&app, &snapshot);
-    Ok(snapshot)
-}
 
 #[cfg(test)]
 mod tests {

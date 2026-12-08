@@ -333,8 +333,8 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
     assert.equal(typeof spendSummary.walletStablecoinMicroUsd, "number");
     assert.equal(typeof spendSummary.totalComputeMicroUsd, "number");
     assert.ok(Array.isArray(spendSummary.providerBreakdowns), "providerBreakdowns must be an array");
-    const trayGlance = await page.evaluate(() =>
-      window.__TAURI_INTERNALS__.invoke("get_tray_credit_glance")
+    const trayGlance = await page.evaluate(async () =>
+      (await window.__TAURI_INTERNALS__.invoke("get_app_state"))?.trayCreditGlance ?? null
     );
     assert.equal(typeof trayGlance?.kind, "string", `Unexpected tray credit glance: ${JSON.stringify(trayGlance)}`);
     assert.equal(typeof trayGlance?.headline, "string");

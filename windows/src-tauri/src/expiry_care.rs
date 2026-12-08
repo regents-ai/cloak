@@ -10,11 +10,9 @@ use cloak_core::CloakConfig;
 use cloak_door::{PayQuote, WithdrawalFeeEstimate, ZkApiState, ZkApiWallet};
 use serde::Serialize;
 use serde_json::json;
-use tauri::{AppHandle, State};
 use tokio::time::MissedTickBehavior;
 
-use crate::contract::AppStateSnapshot;
-use crate::{AppError, CloakRuntime, funds, session_log, sync_tray_and_emit};
+use crate::{CloakRuntime, funds, session_log};
 
 const DAY: u64 = 24 * 60 * 60;
 const AUTO_WITHDRAW_LEAD: u64 = 3 * DAY;
@@ -127,18 +125,6 @@ pub(crate) fn care_snapshot(runtime: &CloakRuntime, observed_expiry: Option<u64>
         status, scheduled_count, expected_count, detail,
         auto_withdraw_before_expiry: cfg.auto_withdraw_before_expiry, reminders: reminder_dtos, venice_key_expiry,
     }
-}
-
-#[tauri::command]
-pub async fn set_auto_withdraw_before_expiry(
-    on: bool, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>,
-) -> Result<AppStateSnapshot, AppError> {
-    let updated = runtime.door_state.update_config(|cfg| cfg.auto_withdraw_before_expiry = on);
-    runtime.save_config_and_sync(&updated)?;
-    runtime.expiry_nudge.notify_one();
-    let snapshot = runtime.snapshot();
-    sync_tray_and_emit(&app, &snapshot);
-    Ok(snapshot)
 }
 
 pub fn spawn_expiry_guard(runtime: Arc<CloakRuntime>) {
@@ -295,80 +281,18 @@ async fn show_attention(notice: &Notice) {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-const SCHEDULE_SCRIPT: &str = "\
-$ErrorActionPreference = 'Stop'; \
-try { \
-  [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
-  [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
-  $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('sh.regents.cloak'); \
-  $data = ConvertFrom-Json $env:CLOAK_NOTICES; \
-  $group = [string]$data.group; \
-  if ([string]::IsNullOrWhiteSpace($group)) { $group = 'expiry' }; \
-  foreach ($old in @($notifier.GetScheduledToastNotifications())) { \
-    if ($null -ne $old -and $old.Group -eq $group) { $notifier.RemoveFromSchedule($old) } \
-  }; \
-  $items = @(); \
-  if ($null -ne $data.reminders) { $items = @($data.reminders) }; \
-  if ($items.Count -eq 0) { \
-    'Cleared' \
-  } else { \
-    $setting = [string]$notifier.Setting; \
-    if ($setting -in @('DisabledForApplication','DisabledForUser','DisabledByGroupPolicy','DisabledByManifest')) { \
-      $setting \
-    } else { \
-      foreach ($r in $items) { \
-        $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
-        $xml.LoadXml('<toast><visual><binding template=''ToastGeneric''><text></text><text></text></binding></visual></toast>'); \
-        $texts = $xml.GetElementsByTagName('text'); \
-        $texts.Item(0).AppendChild($xml.CreateTextNode([string]$r.title)) | Out-Null; \
-        $texts.Item(1).AppendChild($xml.CreateTextNode([string]$r.body)) | Out-Null; \
-        $at = [DateTimeOffset]::FromUnixTimeSeconds([long]$r.at); \
-        $toast = [Windows.UI.Notifications.ScheduledToastNotification]::new($xml, $at); \
-        $toast.Tag = [string]$r.tag; \
-        $toast.Group = $group; \
-        $notifier.AddToSchedule($toast) \
-      }; \
-      $count = 0; \
-      foreach ($s in @($notifier.GetScheduledToastNotifications())) { \
-        if ($null -ne $s -and $s.Group -eq $group) { $count++ } \
-      }; \
-      'Scheduled:' + [string]$count \
-    } \
-  } \
-} catch { \
-  'Error: ' + $_.Exception.Message \
-}";
+const SCHEDULE_SCRIPT: &str = "$ErrorActionPreference='Stop';try{[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]|Out-Null;[Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime]|Out-Null;$n=[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('sh.regents.cloak');$d=ConvertFrom-Json $env:CLOAK_NOTICES;$g=[string]$d.group;if([string]::IsNullOrWhiteSpace($g)){$g='expiry'};foreach($o in @($n.GetScheduledToastNotifications())){if($null -ne $o -and $o.Group -eq $g){$n.RemoveFromSchedule($o)}};$items=@();if($null -ne $d.reminders){$items=@($d.reminders)};if($items.Count -eq 0){'Cleared'}else{$st=[string]$n.Setting;if($st -in @('DisabledForApplication','DisabledForUser','DisabledByGroupPolicy','DisabledByManifest')){$st}else{foreach($r in $items){$x=New-Object Windows.Data.Xml.Dom.XmlDocument;$x.LoadXml('<toast><visual><binding template=''ToastGeneric''><text></text><text></text></binding></visual></toast>');$t=$x.GetElementsByTagName('text');$t.Item(0).AppendChild($x.CreateTextNode([string]$r.title))|Out-Null;$t.Item(1).AppendChild($x.CreateTextNode([string]$r.body))|Out-Null;$toast=[Windows.UI.Notifications.ScheduledToastNotification]::new($x,[DateTimeOffset]::FromUnixTimeSeconds([long]$r.at));$toast.Tag=[string]$r.tag;$toast.Group=$g;$n.AddToSchedule($toast)};$c=0;foreach($s in @($n.GetScheduledToastNotifications())){if($null -ne $s -and $s.Group -eq $g){$c++}};'Scheduled:'+[string]$c}}}catch{'Error: '+$_.Exception.Message}";
 
 #[cfg_attr(not(windows), allow(dead_code))]
-const ATTENTION_SCRIPT: &str = "\
-$ErrorActionPreference = 'Stop'; \
-try { \
-  [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
-  [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
-  $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('sh.regents.cloak'); \
-  $data = ConvertFrom-Json $env:CLOAK_NOTICES; \
-  $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
-  $xml.LoadXml('<toast><visual><binding template=''ToastGeneric''><text></text><text></text></binding></visual></toast>'); \
-  $texts = $xml.GetElementsByTagName('text'); \
-  $texts.Item(0).AppendChild($xml.CreateTextNode([string]$data.title)) | Out-Null; \
-  $texts.Item(1).AppendChild($xml.CreateTextNode([string]$data.body)) | Out-Null; \
-  $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
-  $toast.Tag = 'autowithdraw'; \
-  $toast.Group = 'expiry'; \
-  $notifier.Show($toast); \
-  'Done' \
-} catch { \
-  'Error: ' + $_.Exception.Message \
-}";
+const ATTENTION_SCRIPT: &str = "$ErrorActionPreference='Stop';try{[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]|Out-Null;[Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime]|Out-Null;$n=[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('sh.regents.cloak');$d=ConvertFrom-Json $env:CLOAK_NOTICES;$x=New-Object Windows.Data.Xml.Dom.XmlDocument;$x.LoadXml('<toast><visual><binding template=''ToastGeneric''><text></text><text></text></binding></visual></toast>');$t=$x.GetElementsByTagName('text');$t.Item(0).AppendChild($x.CreateTextNode([string]$d.title))|Out-Null;$t.Item(1).AppendChild($x.CreateTextNode([string]$d.body))|Out-Null;$toast=[Windows.UI.Notifications.ToastNotification]::new($x);$toast.Tag='autowithdraw';$toast.Group='expiry';$n.Show($toast);'Done'}catch{'Error: '+$_.Exception.Message}";
 
 #[cfg_attr(not(windows), allow(dead_code))]
 fn parse_schedule_outcome(answer: &str, expected: usize) -> ScheduleOutcome {
-    let refused = |d: &str| ScheduleOutcome { status: ExpiryScheduleStatus::Refused, scheduled_count: 0, expected_count: expected, detail: d.to_string() };
     let failed = |c: usize, d: String| ScheduleOutcome { status: ExpiryScheduleStatus::Failed, scheduled_count: c, expected_count: expected, detail: d };
     if answer == "Cleared" && expected == 0 {
         return ScheduleOutcome { status: ExpiryScheduleStatus::Cleared, scheduled_count: 0, expected_count: 0, detail: "No upcoming zkAPI deposit expiry reminders are scheduled.".to_string() };
     }
-    if let Some(raw) = answer.strip_prefix("Scheduled:") && let Ok(count) = raw.trim().parse::<usize>() {
+    if let Some(count) = answer.strip_prefix("Scheduled:").and_then(|r| r.trim().parse::<usize>().ok()) {
         if expected > 0 && count >= expected {
             return ScheduleOutcome {
                 status: ExpiryScheduleStatus::Scheduled, scheduled_count: count, expected_count: expected,
@@ -377,26 +301,21 @@ fn parse_schedule_outcome(answer: &str, expected: usize) -> ScheduleOutcome {
         }
         return failed(count, format!("Windows kept {count} of {expected} expiry reminders. Check Windows notification settings and try Test Alert."));
     }
-    match answer {
-        "DisabledForApplication" => refused("Alerts from Cloak are off in Windows Settings."),
-        "DisabledForUser" => refused("Alerts are off for this Windows account."),
-        "DisabledByGroupPolicy" => refused("Your organization turned off alerts on this PC."),
-        "DisabledByManifest" => refused("Windows doesn't allow alerts from this copy of Cloak."),
-        other => match other.strip_prefix("Error: ") {
-            Some(reason) => failed(0, format!("Windows didn't schedule expiry reminders: {reason}")),
-            None => failed(0, "Windows gave no clear answer when scheduling expiry reminders.".to_string()),
-        },
+    if let Some(reason) = crate::platform_io::toast_refusal_reason(answer) {
+        return ScheduleOutcome { status: ExpiryScheduleStatus::Refused, scheduled_count: 0, expected_count: expected, detail: reason.to_string() };
     }
+    failed(0, answer.strip_prefix("Error: ").map_or_else(
+        || "Windows gave no clear answer when scheduling expiry reminders.".to_string(),
+        |r| format!("Windows didn't schedule expiry reminders: {r}"),
+    ))
 }
 
 #[cfg(windows)]
 async fn run_schedule_script(script: &'static str, input: &str, expected: usize) -> ScheduleOutcome {
-    match crate::trust_proofs::run_powershell(script, Some(("CLOAK_NOTICES", std::ffi::OsStr::new(input)))).await {
+    match crate::platform_io::run_powershell(script, Some(("CLOAK_NOTICES", std::ffi::OsStr::new(input)))).await {
         Ok(answer) => {
             let outcome = parse_schedule_outcome(&answer, expected);
-            if matches!(outcome.status, ExpiryScheduleStatus::Refused | ExpiryScheduleStatus::Failed) {
-                session_log::note("expiry", outcome.detail.as_str());
-            }
+            if matches!(outcome.status, ExpiryScheduleStatus::Refused | ExpiryScheduleStatus::Failed) { session_log::note("expiry", outcome.detail.as_str()); }
             outcome
         }
         Err(reason) => {
@@ -405,7 +324,6 @@ async fn run_schedule_script(script: &'static str, input: &str, expected: usize)
         }
     }
 }
-
 #[cfg(not(windows))]
 async fn run_schedule_script(_script: &'static str, _input: &str, expected: usize) -> ScheduleOutcome {
     if expected == 0 {
@@ -414,15 +332,13 @@ async fn run_schedule_script(_script: &'static str, _input: &str, expected: usiz
         ScheduleOutcome { status: ExpiryScheduleStatus::Unverified, scheduled_count: 0, expected_count: expected, detail: "Windows scheduled expiry alerts run on Windows.".to_string() }
     }
 }
-
 #[cfg(windows)]
 async fn run_notice_script(script: &'static str, input: &str) {
-    match crate::trust_proofs::run_powershell(script, Some(("CLOAK_NOTICES", std::ffi::OsStr::new(input)))).await {
+    match crate::platform_io::run_powershell(script, Some(("CLOAK_NOTICES", std::ffi::OsStr::new(input)))).await {
         Ok(answer) if answer == "Done" => {}
         Ok(answer) | Err(answer) => session_log::note("expiry", answer),
     }
 }
-
 #[cfg(not(windows))]
 async fn run_notice_script(_script: &'static str, _input: &str) {}
 

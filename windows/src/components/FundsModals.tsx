@@ -340,7 +340,7 @@ export function ZkApiFundsSection({
 
   const setAutoWithdraw = async (on: boolean) => {
     setDepositNote(null);
-    try { onStateUpdated(await cloakIpc.setAutoWithdrawBeforeExpiry(on)); }
+    try { onStateUpdated(await cloakIpc.updateSettings({ autoWithdrawBeforeExpiry: on })); }
     catch (err) { setDepositNote({ tone: "error", text: fundsErrorText(err) }); }
   };
 
@@ -818,7 +818,7 @@ export function VeniceTopUpModal({
     busyRef.current = true;
     setBusy(true);
     try {
-      const next = await cloakIpc.clearVeniceUncertainTopUp();
+      const next = await cloakIpc.updateSettings({ clearVeniceUncertainTopUp: true });
       if (!mountedRef.current) return;
       onStateUpdated?.(next);
       setSent(null);
@@ -856,7 +856,7 @@ export function VeniceTopUpModal({
       const next = await onRefresh();
       if (!mountedRef.current || !activeUncertain || next?.walletBaseUsdcMicro == null || next.walletCreditUsd === null) return;
       if (topUpSettled(activeUncertain, next.walletBaseUsdcMicro, next.walletCreditUsd)) {
-        const cleared = await cloakIpc.clearVeniceUncertainTopUp().catch(() => null);
+        const cleared = await cloakIpc.updateSettings({ clearVeniceUncertainTopUp: true }).catch(() => null);
         if (!mountedRef.current) return;
         if (cleared) onStateUpdated?.(cleared);
         setSent(null);

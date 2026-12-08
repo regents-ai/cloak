@@ -149,7 +149,7 @@ export function AppsFirewallView({
   const filterChips = supportsWsl2(state.platform)
     ? ([["all", `All (${tools.length})`], ["wired", `Wired (${wiredCount})`], ["wsl", `WSL2 (${wslCount})`]] as const)
     : ([["all", `All (${tools.length})`], ["wired", `Wired (${wiredCount})`]] as const);
-  const commitDoorModel = () => { const m = doorModelDraft.trim(); if (m !== state.doorModel) void cloakIpc.setDoorModel(m).then(() => { onAnnounce(`Default model: ${m || "Auto"}`); return onRefreshAll(); }); };
+  const commitDoorModel = () => { const m = doorModelDraft.trim(); if (m !== state.doorModel) void cloakIpc.updateSettings({ doorModel: m }).then(() => { onAnnounce(`Default model: ${m || "Auto"}`); return onRefreshAll(); }); };
   const commitPrivateWords = () => { if (privateWordsDraft !== state.privateWords) { void onUpdateRule({ privateWords: privateWordsDraft }); onAnnounce("Updated Private words"); } };
 
   return (

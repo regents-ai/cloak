@@ -6,8 +6,7 @@ import {
   type ContextPermissionDecision,
   type ContextPermissionPrompt,
 } from "../types/cloak";
-import { parityIpc } from "../lib/parityIpc";
-import { isTauriRuntime } from "../lib/ipc";
+import { cloakIpc, isTauriRuntime } from "../lib/ipc";
 
 const SAMPLE_PROMPT: ContextPermissionPrompt = {
   promptId: "preview-perm-1",
@@ -44,7 +43,7 @@ export function PermissionPromptHudWindow({
       if (!prompt || resolvedRef.current) return;
       resolvedRef.current = true;
       try {
-        await parityIpc.respondPermissionPrompt(prompt.promptId, decision);
+        await cloakIpc.respondPermissionPrompt(prompt.promptId, decision);
         if (isTauriRuntime()) {
           setPrompt(null);
         }
@@ -61,7 +60,7 @@ export function PermissionPromptHudWindow({
     let active = true;
     let unlisten: (() => void) | undefined;
     if (isTauriRuntime()) {
-      void parityIpc.getActivePermissionPrompt().then((current) => {
+      void cloakIpc.getActivePermissionPrompt().then((current) => {
         if (active && current) {
           resolvedRef.current = false;
           setPrompt(current);
@@ -69,7 +68,7 @@ export function PermissionPromptHudWindow({
         }
       });
     }
-    void parityIpc
+    void cloakIpc
       .onPermissionPrompt((incoming) => {
         if (!active) return;
         resolvedRef.current = false;

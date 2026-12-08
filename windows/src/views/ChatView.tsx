@@ -668,7 +668,7 @@ export function ChatView({
   };
   const applySuggestion = (s: SmartPrivateSuggestionDto) => {
     setSuggesting(false); history.setAgentOn(false); chooseRoute(s.route);
-    cloakIpc.setSmartPrivatePreset(s.preset).catch((err: unknown) => setError({ chat: chat.id, text: String(err) }));
+    cloakIpc.updateSettings({ smartPrivatePreset: s.preset }).catch((err: unknown) => setError({ chat: chat.id, text: String(err) }));
   };
   const startNewChat = () => { if (!history.busy) { history.newChat(); setModelFocus((n) => n + 1); } };
 

@@ -830,3 +830,16 @@ export interface PhoneCompanionStatusDto {
 export interface PhonePairingInviteDto {
   url: string; invite: string; lanOrigin: string | null; tailscaleOrigin: string | null; fingerprint: string; expiresAt: string;
 }
+export interface AppSettingsPatch {
+  doorPaused?: boolean; localVoiceAutoSpeak?: boolean; localUseDownloadedVoice?: boolean;
+  responseEffort?: ResponseEffort; freeMemory?: FreeMemory; unfilteredLocal?: boolean;
+  doorModel?: string; veniceAllTiers?: boolean; venicePays?: VenicePays;
+  proofFreshness?: ProofFreshness; welcomed?: boolean; completedCodingAgentQuickstart?: boolean;
+  quickBarShortcut?: string | null; checkUpdatesAutomatically?: boolean; smartPrivatePreset?: SmartPrivatePreset;
+  autoWithdrawBeforeExpiry?: boolean; localUseMemory?: boolean; localSyncHermesMemory?: boolean;
+  localShareMachineInfo?: boolean; localUseAiProfile?: boolean; acceptWalletTerms?: boolean;
+  clearVeniceUncertainTopUp?: boolean; clearSurplusUncertainPayment?: boolean;
+  surplusPrivacyLevel?: SurplusPrivacyLevel; surplusRequireZdr?: boolean; surplusTrustedOnly?: boolean;
+  surplusRouteObjective?: SurplusRouteObjective; surplusMinDiscountPct?: number | null;
+  surplusProviderPin?: string | null; surplusMaxTurnMicroUSD?: number; surplusPreferPermit2Upto?: boolean;
+}
