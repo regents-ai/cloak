@@ -17,6 +17,8 @@ type pendingCall[Req, Res any] struct {
 	request Req
 	sent    bool
 	done    chan Res
+	chunks  chan string
+	closed  chan struct{}
 }
 
 type callBroker[Req, Res any] struct {
@@ -50,6 +52,15 @@ func (b *callBroker[Req, Res]) next(shared []string) any {
 		}
 	}
 	return out
+}
+
+func (b *callBroker[Req, Res]) streamTarget(ticket string) (chan string, chan struct{}, bool) {
+	for _, call := range b.calls {
+		if call.ticket == ticket && call.sent && call.chunks != nil && call.closed != nil {
+			return call.chunks, call.closed, true
+		}
+	}
+	return nil, nil, false
 }
 
 func (b *callBroker[Req, Res]) finish(ticket string, res *Res) {

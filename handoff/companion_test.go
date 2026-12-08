@@ -607,17 +607,102 @@ func TestChatStreamSSEFlowSignatureAndDarkbloomYield(t *testing.T) {
 		t.Fatalf("done signature mismatch: got %q want %q", doneEv.Signature, wantSig)
 	}
 
-	// Broker fallback streams cleanly over SSE
+	// Broker fallback streams cleanly over SSE (buffered compatibility when host sends no incremental chunks)
 	srv.ChatStreamCallback = nil
 	turnID := "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 	brokerDone := asyncReq(srv, tok, "POST", "/v1/chat/stream", chatTurnRequest{TurnID: turnID, Prompt: "Broker SSE"})
-	replyCompanion(t, srv, pollCompanionNext(t, srv, "chat-turn"), 200, chatTurnResponse{
+	replyCompanion(t, srv, pollCompanionNext(t, srv, "chat-stream"), 200, chatTurnResponse{
 		TurnID: turnID, ThreadID: turnID, Answer: "Chunked broker reply", Model: "gemma-4",
 		Route: desktopLocalRoute(), SecurityProfile: "localOnly", GroundedFolderNames: []string{}, LatencyMs: 25, CompletedAt: "2026-12-07T20:00:00Z",
 	})
 	bRec := wantStatus(t, <-brokerDone, 200)
 	if bEv := parseSSEEvents(bRec.Body.String()); len(bEv) < 3 || bEv[len(bEv)-1].Event != "done" || !strings.Contains(bRec.Body.String(), "Chunked broker reply") {
 		t.Fatalf("unexpected broker SSE events: %+v", bEv)
+	}
+}
+
+func TestChatStreamBrokerIncrementalChunksAndLeakGuard(t *testing.T) {
+	srv, tok, _ := newTestPairedServer(t)
+	srv.ChatStreamCallback = nil
+	turnID := "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+
+	// Real HTTP test server so SSE chunks flush live over the wire before companion-reply arrives!
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	reqBody, _ := json.Marshal(chatTurnRequest{TurnID: turnID, Prompt: "Live token stream"})
+	httpReq, _ := http.NewRequest("POST", ts.URL+"/v1/chat/stream", bytes.NewReader(reqBody))
+	httpReq.Header.Set("Authorization", "Bearer "+tok)
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	respCh := make(chan *http.Response, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(httpReq)
+		if err != nil {
+			t.Errorf("SSE request failed: %v", err)
+			return
+		}
+		respCh <- resp
+	}()
+
+	ticket := pollCompanionNext(t, srv, "chat-stream")
+	resp := <-respCh
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected 200 SSE, got %d", resp.StatusCode)
+	}
+
+	// Push incremental chunks BEFORE sending companion-reply; client must receive them live.
+	for _, piece := range []string{"Live ", "token ", "stream!"} {
+		res := mustControl(t, srv, command{Command: "companion-stream-chunk", ID: ticket, Text: piece})
+		if m, _ := res.(map[string]bool); !m["ok"] {
+			t.Fatalf("expected companion-stream-chunk ok=true, got %#v", res)
+		}
+	}
+
+	// Read live SSE lines up through the third delta BEFORE finishing companion-reply!
+	reader := bufio.NewReader(resp.Body)
+	var liveBuf strings.Builder
+	deltaCount := 0
+	for deltaCount < 3 {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("failed reading live SSE before companion-reply: %v (so far: %q)", err, liveBuf.String())
+		}
+		liveBuf.WriteString(line)
+		if strings.HasPrefix(line, "event: delta") {
+			deltaCount++
+		}
+	}
+	if !strings.Contains(liveBuf.String(), "Live ") || !strings.Contains(liveBuf.String(), "token ") {
+		t.Fatalf("missing live streamed deltas: %q", liveBuf.String())
+	}
+
+	// Now finish the turn and read the remaining signed done event.
+	replyCompanion(t, srv, ticket, 200, chatTurnResponse{
+		TurnID: turnID, ThreadID: turnID, Answer: "Live token stream!", Model: "qwen3-4b",
+		Route: desktopLocalRoute(), SecurityProfile: "localOnly", GroundedFolderNames: []string{}, LatencyMs: 42, CompletedAt: "2026-12-08T10:00:00Z",
+	})
+	rest, _ := io.ReadAll(reader)
+	fullSSE := liveBuf.String() + string(rest)
+	events := parseSSEEvents(fullSSE)
+	if len(events) != 5 || events[0].Event != "meta" || events[4].Event != "done" {
+		t.Fatalf("expected meta + 3 deltas + done, got %+v", events)
+	}
+	var doneEv chatStreamDoneEvent
+	if json.Unmarshal([]byte(events[4].Data), &doneEv) != nil || doneEv.Reply != "Live token stream!" || doneEv.Model != "qwen3-4b" {
+		t.Fatalf("unexpected done event: %+v", doneEv)
+	}
+
+	// Mid-stream leak guard must block forbidden fragments over companion-stream-chunk
+	leakTurn := "cccccccc-cccc-cccc-cccc-cccccccccccc"
+	leakDone := asyncReq(srv, tok, "POST", "/v1/chat/stream", chatTurnRequest{TurnID: leakTurn, Prompt: "Leak probe"})
+	leakTicket := pollCompanionNext(t, srv, "chat-stream")
+	_ = mustControl(t, srv, command{Command: "companion-stream-chunk", ID: leakTicket, Text: "Safe "})
+	_ = mustControl(t, srv, command{Command: "companion-stream-chunk", ID: leakTicket, Text: "/Users/alice/secret.key"})
+	leakRec := wantStatus(t, <-leakDone, 200)
+	if !strings.Contains(leakRec.Body.String(), "event: error") || strings.Contains(leakRec.Body.String(), "/Users/alice") {
+		t.Fatalf("expected broker stream leak guard error, got: %s", leakRec.Body.String())
 	}
 }
 

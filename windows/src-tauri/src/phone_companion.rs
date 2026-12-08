@@ -295,6 +295,14 @@ impl PhoneCompanionRuntime {
 
     fn helper_command(&self, payload: Value) -> Result<Value, String> { self.exchange_with_helper(&payload) }
 
+    pub fn send_stream_chunk(&self, ticket: &str, text: &str) -> bool {
+        if text.is_empty() { return true; }
+        self.helper_command(json!({ "command": "companion-stream-chunk", "id": ticket, "text": text }))
+            .ok()
+            .and_then(|v| v.get("ok").and_then(Value::as_bool))
+            .unwrap_or(false)
+    }
+
     fn empty_status(
         &self, available: bool, device_name: String, detected_lan_origin: Option<String>,
         saved_tailscale_origin: Option<String>, fingerprint: String, problem: Option<String>,
@@ -364,7 +372,7 @@ async fn handle_companion_callback(runtime: &Arc<CloakRuntime>, req: &GoCompanio
         "chat-turn" | "chat-stream" => match req.chat_turn.as_ref() {
             Some(turn) => {
                 note_darkbloom_yield_for_mesh_turn(&req.operation, req.yield_darkbloom);
-                handle_remote_local_chat_turn(runtime, turn).await
+                handle_remote_local_chat_turn(runtime, &req.ticket, req.operation == "chat-stream", turn).await
             }
             None => (400, None),
         },
@@ -536,7 +544,12 @@ async fn handle_mesh_door_bridge(runtime: &Arc<CloakRuntime>, op: &str, payload:
     }
 }
 
-async fn handle_remote_local_chat_turn(runtime: &Arc<CloakRuntime>, turn: &GoChatTurnRequest) -> (u16, Option<Vec<u8>>) {
+async fn handle_remote_local_chat_turn(
+    runtime: &Arc<CloakRuntime>,
+    ticket: &str,
+    stream_deltas: bool,
+    turn: &GoChatTurnRequest,
+) -> (u16, Option<Vec<u8>>) {
     if !turn.shared_folder_ids.is_empty() {
         return (403, serde_json::to_vec(&json!({ "error": "Shared folder access is not enabled on this PC." })).ok());
     }
@@ -552,7 +565,12 @@ async fn handle_remote_local_chat_turn(runtime: &Arc<CloakRuntime>, turn: &GoCha
     })).collect();
     let local_context = local_memory::build_local_context_prefix(&runtime.data_dir, &cfg);
     let messages = local_chat_messages(local_context.as_deref(), None, &history, &turn.prompt, &[]);
-    let reply = dispatch_local_loopback(runtime, &cfg, &requested_model, &messages, 0, |_| {}).await;
+    let mut stream_open = stream_deltas;
+    let reply = dispatch_local_loopback(runtime, &cfg, &requested_model, &messages, 0, |delta| {
+        if stream_open && !delta.is_empty() && !runtime.phone_companion.send_stream_chunk(ticket, delta) {
+            stream_open = false;
+        }
+    }).await;
     if reply.failure.is_some() || reply.stopped {
         let safe_err = if contains_forbidden_leak(&reply.reply) {
             "Start a local model in Local Models on your PC, then try again.".to_string()

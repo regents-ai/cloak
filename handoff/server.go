@@ -269,6 +269,7 @@ type command struct {
 	SPKIPin           string               `json:"spkiPin,omitempty"`
 	Key               string               `json:"key,omitempty"`
 	ID                string               `json:"id,omitempty"`
+	Text              string               `json:"text,omitempty"`
 	Transfer          *transfer            `json:"transfer,omitempty"`
 	FolderID          string               `json:"folderID,omitempty"`
 	Shared            bool                 `json:"shared,omitempty"`
@@ -302,6 +303,27 @@ type status struct {
 }
 
 func (s *server) control(c command) (any, error) {
+	if c.Command == "companion-stream-chunk" {
+		s.mu.Lock()
+		chunks, closed, ok := s.companion.streamTarget(c.ID)
+		s.mu.Unlock()
+		if !ok {
+			return map[string]bool{"ok": false}, nil
+		}
+		if c.Text == "" {
+			return map[string]bool{"ok": true}, nil
+		}
+		timer := time.NewTimer(15 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-closed:
+			return map[string]bool{"ok": false}, nil
+		case chunks <- c.Text:
+			return map[string]bool{"ok": true}, nil
+		case <-timer.C:
+			return map[string]bool{"ok": false}, nil
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	db := s.store.data

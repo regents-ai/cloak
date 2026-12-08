@@ -1579,40 +1579,11 @@ func (s *server) serveChatStream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	} else {
-		res, err := s.dispatchBrokerCtx(turnCtx, 4, 75*time.Second, companionRequest{
-			Ticket: token(), Operation: "chat-turn", ChatTurn: &req, YieldDarkbloom: yielded,
-		})
-		if err != nil {
-			s.emitCancelOrErr(w, flusher, turnCtx, err)
+		streamedRoute, streamedModel, ok := s.serveBrokerChatStream(w, flusher, turnCtx, endStream, &req, yielded, &replyBuf)
+		if !ok {
 			return
 		}
-		if res.Code != 200 {
-			writeSSEErr(w, flusher, fmt.Sprintf("local model returned %d", res.Code))
-			return
-		}
-		clean, err := validateChatTurnResponse(res.Body, req.TurnID)
-		if err != nil {
-			writeSSEErr(w, flusher, "local model reply invalid")
-			return
-		}
-		var resp chatTurnResponse
-		_ = json.Unmarshal(clean, &resp)
-		if containsForbiddenLeak(resp.Answer) {
-			writeSSEErr(w, flusher, errStreamLeakBlocked.Error())
-			return
-		}
-		route, model = resp.Route, resp.Model
-		for runes, i := []rune(resp.Answer), 0; i < len(runes); i += 64 {
-			if turnCtx.Err() != nil {
-				s.emitCancelOrErr(w, flusher, turnCtx, nil)
-				return
-			}
-			chunk := string(runes[i:min(i+64, len(runes))])
-			replyBuf.WriteString(chunk)
-			if writeSSE(w, flusher, "delta", map[string]string{"text": chunk}) != nil {
-				return
-			}
-		}
+		route, model = streamedRoute, streamedModel
 	}
 
 	if turnCtx.Err() != nil {
@@ -1636,6 +1607,122 @@ func (s *server) serveChatStream(w http.ResponseWriter, r *http.Request) {
 	}
 	done.Signature = companionSignatureHex(deviceHash, unsigned)
 	_ = writeSSE(w, flusher, "done", done)
+}
+
+func (s *server) serveBrokerChatStream(
+	w http.ResponseWriter, flusher http.Flusher, turnCtx context.Context, endStream func(),
+	req *chatTurnRequest, yielded bool, replyBuf *strings.Builder,
+) (string, string, bool) {
+	s.mu.Lock()
+	if len(s.companion.calls) >= 4 {
+		s.mu.Unlock()
+		writeSSEErr(w, flusher, "desktop host is busy")
+		return "", "", false
+	}
+	epoch := s.companion.epoch
+	ticket := token()
+	call := &pendingCall[companionRequest, companionResponse]{
+		ticket:  ticket,
+		request: companionRequest{Ticket: ticket, Operation: "chat-stream", ChatTurn: req, YieldDarkbloom: yielded},
+		done:    make(chan companionResponse, 1),
+		chunks:  make(chan string, 256),
+		closed:  make(chan struct{}),
+	}
+	s.companion.calls = append(s.companion.calls, call)
+	wakeDesktop()
+	s.mu.Unlock()
+	defer func() {
+		close(call.closed)
+		s.mu.Lock()
+		s.companion.calls = slices.DeleteFunc(s.companion.calls, func(p *pendingCall[companionRequest, companionResponse]) bool { return p == call })
+		s.mu.Unlock()
+	}()
+
+	emitDelta := func(delta string) bool {
+		if delta == "" {
+			return true
+		}
+		if containsForbiddenLeak(delta) || containsForbiddenLeak(replyBuf.String()+delta) {
+			endStream()
+			writeSSEErr(w, flusher, errStreamLeakBlocked.Error())
+			return false
+		}
+		replyBuf.WriteString(delta)
+		return writeSSE(w, flusher, "delta", map[string]string{"text": delta}) == nil
+	}
+
+	const idleTimeout = 75 * time.Second
+	idleTimer := time.NewTimer(idleTimeout)
+	defer idleTimer.Stop()
+	maxTimer := time.NewTimer(10 * time.Minute)
+	defer maxTimer.Stop()
+
+	var res companionResponse
+	for {
+		select {
+		case delta := <-call.chunks:
+			if !idleTimer.Stop() {
+				select {
+				case <-idleTimer.C:
+				default:
+				}
+			}
+			idleTimer.Reset(idleTimeout)
+			if !emitDelta(delta) {
+				return "", "", false
+			}
+		case res = <-call.done:
+			for len(call.chunks) > 0 {
+				if !emitDelta(<-call.chunks) {
+					return "", "", false
+				}
+			}
+			s.mu.Lock()
+			current := s.companion.epoch == epoch
+			s.mu.Unlock()
+			if !current {
+				writeSSEErr(w, flusher, "companion session changed")
+				return "", "", false
+			}
+			if res.Code != 200 {
+				writeSSEErr(w, flusher, fmt.Sprintf("local model returned %d", res.Code))
+				return "", "", false
+			}
+			clean, err := validateChatTurnResponse(res.Body, req.TurnID)
+			if err != nil {
+				writeSSEErr(w, flusher, "local model reply invalid")
+				return "", "", false
+			}
+			var resp chatTurnResponse
+			_ = json.Unmarshal(clean, &resp)
+			if containsForbiddenLeak(resp.Answer) {
+				writeSSEErr(w, flusher, errStreamLeakBlocked.Error())
+				return "", "", false
+			}
+			// Backward compatibility: if the desktop host did not send incremental chunks, stream 64-rune slices.
+			if replyBuf.Len() == 0 && resp.Answer != "" {
+				for runes, i := []rune(resp.Answer), 0; i < len(runes); i += 64 {
+					if turnCtx.Err() != nil {
+						s.emitCancelOrErr(w, flusher, turnCtx, nil)
+						return "", "", false
+					}
+					if !emitDelta(string(runes[i:min(i+64, len(runes))])) {
+						return "", "", false
+					}
+				}
+			}
+			return resp.Route, resp.Model, true
+		case <-turnCtx.Done():
+			s.emitCancelOrErr(w, flusher, turnCtx, turnCtx.Err())
+			return "", "", false
+		case <-idleTimer.C:
+			writeSSEErr(w, flusher, "Cloak Desktop timed out")
+			return "", "", false
+		case <-maxTimer.C:
+			writeSSEErr(w, flusher, "Cloak Desktop timed out")
+			return "", "", false
+		}
+	}
 }
 
 func validLoopbackDoorURL(raw string) string {
