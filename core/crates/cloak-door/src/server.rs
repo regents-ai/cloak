@@ -1486,8 +1486,7 @@ mod tests {
         let lp = l.local_addr().unwrap().port();
         let lh = tokio::spawn(async move { let _ = axum::serve(l, local_app).await; });
 
-        let mut cfg = CloakConfig::default();
-        cfg.default_route = DoorRoute::Local;
+        let cfg = CloakConfig { default_route: DoorRoute::Local, ..CloakConfig::default() };
         let state = DoorState::new(cfg, SpendLedger::in_memory(), Arc::new(LoopbackUpstreamAdapter::new(Some(format!("http://127.0.0.1:{lp}"))).unwrap()));
         let key = state.create_app("Codex").one_time_api_key;
         let srv = DoorServer::bind(state.clone(), 0).await.unwrap();

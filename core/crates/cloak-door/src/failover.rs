@@ -64,6 +64,7 @@ impl ProviderHealth {
 /// Selects the ordered candidate route list for an `Auto` turn using the System One
 /// Decision Engine when a prompt is supplied, falling back seamlessly to deterministic
 /// preset ordering while strictly honoring `SecurityProfile`.
+#[allow(clippy::too_many_arguments)]
 pub async fn select_auto_routes(
     health: &ProviderHealth,
     decisions: &DecisionEngine,

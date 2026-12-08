@@ -133,7 +133,7 @@ fn apply_scalar_kv<R: Read + Seek>(m: &mut GgufMetadata, k: &str, vt: u32, r: &m
 }
 
 fn scalar_width(vt: u32) -> Option<u64> {
-    match vt { 0 | 1 | 7 => Some(1), 2 | 3 => Some(2), 4 | 5 | 6 => Some(4), 10 | 11 | 12 => Some(8), _ => None }
+    match vt { 0 | 1 | 7 => Some(1), 2 | 3 => Some(2), 4..=6 => Some(4), 10..=12 => Some(8), _ => None }
 }
 
 fn skip_value<R: Read + Seek>(r: &mut R, vt: u32, depth: u8) -> Result<(), GgufError> {

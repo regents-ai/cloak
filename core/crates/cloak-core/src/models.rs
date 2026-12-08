@@ -806,7 +806,7 @@ async fn download_parallel_ranges<F: FnMut(ModelDownloadProgress)>(
 
     let mut handles = Vec::with_capacity(ckpt.segments.len());
     for (i, seg) in ckpt.segments.iter().enumerate() {
-        if seg.completed >= seg.end - seg.start + 1 { continue; }
+        if seg.completed > seg.end - seg.start { continue; }
         let (url_s, part_p, fp, total, req_start, seg_end) = (
             url.to_string(), part_path.to_path_buf(), file.path.clone(), file.size, seg.start + seg.completed, seg.end,
         );
@@ -1567,13 +1567,13 @@ mod tests {
 
         let ok_base = spawn_range_server(payload.clone(), false).await;
         let dir = tempfile::tempdir().unwrap();
-        download_files_with_cancel(dir.path(), "par-ok", &[file.clone()], &ok_base, &[], 4096, None, |_| {}).await.unwrap();
+        download_files_with_cancel(dir.path(), "par-ok", std::slice::from_ref(&file), &ok_base, &[], 4096, None, |_| {}).await.unwrap();
         assert_eq!(fs::read(dir.path().join("par-ok/weights.gguf")).unwrap(), payload);
         assert!(!dir.path().join("par-ok/weights.gguf.part.json").exists());
 
         // Proxy stripping Range (returning HTTP 200 instead of 206) MUST fail closed.
         let bad_200 = spawn_range_server(payload.clone(), true).await;
-        let err = download_files_with_cancel(dir.path(), "par-200", &[file.clone()], &bad_200, &[], 4096, None, |_| {}).await.unwrap_err();
+        let err = download_files_with_cancel(dir.path(), "par-200", std::slice::from_ref(&file), &bad_200, &[], 4096, None, |_| {}).await.unwrap_err();
         assert!(matches!(err, ModelError::Download { .. }));
 
         // LocalOnly MUST hard-refuse HF blob-SHA update checks.
