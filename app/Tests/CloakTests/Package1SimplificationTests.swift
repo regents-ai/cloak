@@ -53,6 +53,12 @@ struct Package1SimplificationTests {
         #expect(LocalReasoningEffort(rawValue: "high") == .deep)
     }
 
+    @Test("Paused-update dialog titles match Local-only and Anon-only wording")
+    func pausedUpdateTitles() {
+        #expect(SecurityProfile.localOnly.updatesPausedTitle == "Updates paused in Local-only Mode")
+        #expect(SecurityProfile.anonCloud.updatesPausedTitle == "Updates paused in Anon-only mode")
+    }
+
     @Test("PreparedCloudRequest fingerprint invalidates on text, destination, or context changes and receipt stays immutable")
     func preparedCloudRequestFingerprintAndReceipt() {
         let convID = UUID()

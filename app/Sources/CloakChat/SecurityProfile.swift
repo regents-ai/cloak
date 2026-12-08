@@ -8,6 +8,14 @@ public enum SecurityProfile: String, CaseIterable, Identifiable, Codable, Sendab
         switch self { case .localOnly: "Local only"; case .anonCloud: "Anon only"; case .privateCloud: "All modes" }
     }
 
+    public var updatesPausedTitle: String {
+        switch self {
+        case .localOnly: "Updates paused in Local-only Mode"
+        case .anonCloud: "Updates paused in Anon-only mode"
+        case .privateCloud: "Updates paused"
+        }
+    }
+
     public var symbol: String {
         switch self { case .localOnly: "lock.laptopcomputer"; case .anonCloud: "theatermasks"; case .privateCloud: "network" }
     }

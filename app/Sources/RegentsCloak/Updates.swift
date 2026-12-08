@@ -14,6 +14,7 @@ extension Notification.Name {
 @MainActor
 final class Updates: NSObject {
     nonisolated static let changelogURL = URL(string: "https://github.com/regents-ai/cloak/releases")!
+    nonisolated static func pausedTitle(for profile: SecurityProfile) -> String { profile.updatesPausedTitle }
 
     private let statusPresenter = UpdateStatusPresenter()
     private lazy var userDriver = CloakUpdateUserDriver(hostBundle: .main, delegate: self, statusPresenter: statusPresenter)
@@ -77,9 +78,11 @@ final class Updates: NSObject {
         guard profileAllowsClearnetUpdates else {
             let profile = AppSettings.securityProfile(in: .standard)
             statusPresenter.show(
-                title: "Updates Paused in \(profile.title)",
+                title: Self.pausedTitle(for: profile),
                 message: "Sparkle update checks connect directly over clearnet HTTPS and are paused while \(profile.title) is active. Switch Security Profile to All modes to check for updates.",
-                notes: nil, changelogURL: Self.changelogURL, onDismiss: {})
+                notes: nil, changelogURL: Self.changelogURL,
+                openSettings: { AppDelegate.current?.showGeneralSettings(.preferences) },
+                onDismiss: {})
             return
         }
         startUpdaterIfNeeded()
@@ -166,11 +169,12 @@ private final class UpdateStatusPresenter: NSObject, NSWindowDelegate {
     private var window: ClosingWindow?
     private var onDismiss: (() -> Void)?
 
-    func show(title: String, message: String, notes: ReleaseNotes?, changelogURL: URL?, onDismiss: @escaping () -> Void) {
+    func show(title: String, message: String, notes: ReleaseNotes?, changelogURL: URL?, openSettings: (() -> Void)? = nil, onDismiss: @escaping () -> Void) {
         dismiss()
         self.onDismiss = onDismiss
         let view = UpdateStatusView(
             title: title, message: message, notes: notes, changelogURL: changelogURL,
+            openSettings: openSettings.map { action in { [weak self] in action(); self?.dismiss() } },
             openChangelog: { [weak self] url in NSWorkspace.shared.open(url); self?.dismiss() },
             close: { [weak self] in self?.dismiss() })
         let hosting = NSHostingController(rootView: view)
@@ -223,8 +227,10 @@ private struct UpdateStatusView: View {
     let message: String
     let notes: ReleaseNotes?
     let changelogURL: URL?
+    let openSettings: (() -> Void)?
     let openChangelog: (URL) -> Void
     let close: () -> Void
+    @State private var hoveringSettings = false
     @State private var hoveringLink = false
 
     var body: some View {
@@ -236,6 +242,22 @@ private struct UpdateStatusView: View {
                 Text(message).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
             if let notes { ReleaseNotesLines(notes: notes).font(.footnote) }
+            if let openSettings {
+                Button(action: openSettings) {
+                    Text("Settings").underline()
+                        .font(.footnote.weight(.medium)).foregroundStyle(Color(nsColor: .linkColor))
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    guard hovering != hoveringSettings else { return }
+                    hoveringSettings = hovering
+                    if hovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+                }
+                .onDisappear { if hoveringSettings { hoveringSettings = false; NSCursor.pop() } }
+                .help("Opens Cloak Settings Preferences.")
+                .accessibilityLabel("Settings")
+                .accessibilityHint("Opens Cloak Settings Preferences.")
+            }
             if let changelogURL {
                 Button { openChangelog(changelogURL) } label: {
                     HStack(spacing: 3) {
