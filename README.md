@@ -7,15 +7,20 @@
 [![Latest Release](https://img.shields.io/github/v/release/regents-ai/cloak?label=release)](https://github.com/regents-ai/cloak/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Regents Cloak** is a free, open-source (MIT) macOS menu bar app for private AI — run models offline on Apple Silicon (`vmlx-swift` MLX, `nanoattention`, and Metal `llama.cpp` + `libmtmd` vision), route Claude Code, Codex, Grok Build, OpenCode, Goose, and any OpenAI/Anthropic coding agent through a localhost secret-redaction gateway (`CloakDoor`, `127.0.0.1:8742`), or step up to hardware-attested TEE, Tor, and zkAPI cloud rails behind an enforceable 3-tier **Security Profile**.
+**Regents Cloak** is a free, open-source (MIT) desktop app for private local and cloud AI — native SwiftUI on **macOS** (Apple Silicon `vmlx-swift` MLX, `nanoattention`, and Metal `llama.cpp` + `libmtmd` vision) and shared-Rust **Tauri v2** desktop shells for **Windows 11** and **Linux** (`core/crates/{cloak-core,cloak-door,cloak-cli,cloak-ffi}`). Route Claude Code, Codex, Grok Build, OpenCode, Goose, Pi, Antigravity, and any OpenAI/Anthropic coding agent through a localhost secret-redaction gateway (`CloakDoor`, `127.0.0.1:8742`), or step up to hardware-attested TEE, Tor, and zkAPI cloud rails behind an enforceable 3-tier **Security Profile**.
 
 [Website](https://regents.sh/cloak) · [Pricing](https://regents.sh/pricing) · [Claude Code Quickstart](https://regents.sh/docs/cloak/claude-code) · [Reference Docs](https://regents.sh/docs/cloak/reference) · [Releases](https://github.com/regents-ai/cloak/releases) · [Changelog](CHANGELOG.md)
 
 ![Regents Cloak](docs/media/cloak-hero.jpg)
 
-> **Beta & audit status:** Signed, notarized `.dmg` builds (~26 MB base download with SHA-256-pinned on-demand runtime packs) are published on [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest). Regents Cloak is **beta software** and its privacy protections have not yet undergone an independent security audit — keep wallet balances small, back up or withdraw funds before wiping your Mac, and read [Wallet Security, Recovery & 30-Day zkAPI Limit](docs/wallet-security.md) ([web copy](https://regents.sh/docs/cloak/wallets)).
+> **Release & audit status (`0.9.3 Beta`, build `553`):**
+> - **macOS (`0.9.3-553` — live):** Signed, Apple-notarized, and stapled `.dmg` (~73 MB base download with 3 SHA-256-pinned on-demand runtime packs) published on [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), Sparkle auto-update (`appcast.xml` with LZMA deltas), and Homebrew.
+> - **Windows & Linux (`main` parity — prerelease track):** Shared Rust core + Tauri v2 shells (`windows/`), Windows Hyper-V `amd64` guest, and Linux `.deb`/`.rpm`/`.AppImage` (`glibc <= 2.39`, `bubblewrap`/Landlock, `systemd --user`) are merged and CI-verified on `main`; Windows/Linux `0.9.1 Beta` prereleases track separately from the macOS `Latest` feed (`windows-0.7.3-beta.1` currently published).
+> - **Security & beta notice:** Regents Cloak is **beta software** and has not yet undergone an independent third-party security audit. Formal verification (`formal/`) runs **19 Everystate TLA+ models (89 configs)** and **6 decisive OpenShell Z3 containment checks** during development/CI (not at runtime and not a substitute for an external audit). Keep wallet balances small, back up or withdraw funds before wiping your machine, and read [Wallet Security, Recovery & 30-Day zkAPI Limit](docs/wallet-security.md) ([web copy](https://regents.sh/docs/cloak/wallets)).
 
 ## Install
+
+### macOS (Apple Silicon, macOS 26+; macOS 27+ for optional Darkbloom Earn)
 
 **Homebrew (installs `Cloak.app` and puts `cloak` CLI on `PATH`):**
 
@@ -23,9 +28,17 @@
 brew install --cask regents-ai/tap/regents-cloak
 ```
 
-**Or download the DMG directly:** grab the latest signed `Regents-Cloak-*.dmg` (~26 MB) from [regents.sh/cloak/download/mac](https://regents.sh/cloak/download/mac) or [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), drag **Cloak** into `/Applications`, and open it. Heavy optional runtimes — the Apple Silicon MLX engine (`vmlx`, ~22 MB) and Sealed Linux MicroVM (`linux_vm`, ~134 MB) — download on demand only when needed and are verified against exact SHA-256 pins embedded in Cloak's Apple-notarized manifest.
+**Or download the DMG directly:** grab `Regents-Cloak-0.9.3-553.dmg` (~73 MB) from [regents.sh/cloak/download/mac](https://regents.sh/cloak/download/mac) or [GitHub Releases](https://github.com/regents-ai/cloak/releases/latest), drag **Cloak** into `/Applications`, and open it.
 
-Verify any download independently against `SHA256SUMS.txt` on GitHub Releases, [regents.sh/cloak/install#verify](https://regents.sh/cloak/install#verify), and **Settings → General → Status**:
+**Three SHA-256-pinned on-demand runtime packs** download only when needed and are verified against Cloak's Apple-notarized `manifest.json` (with automatic stale-pin `"Update required"` detection in Settings):
+
+| Runtime Pack | Archive | Size | Role |
+| --- | --- | :---: | --- |
+| **Apple Silicon MLX Engine (`vmlx`)** | `Cloak-Runtime-vmlx-*.tar.gz` | ~22 MB | Apple-notarized pure-Swift MLX + vision worker (`cloak-worker-vmlx`) |
+| **Sealed Linux MicroVM (`linux_vm`)** | `Cloak-Runtime-linux-vm-*.tar.gz` | ~134 MB | Ephemeral NIC-less arm64 Linux kernel + initramfs for Tor-routed zkAPI, Private Cloud over Tor, and Sealed Agent Box |
+| **Privacy Pools v2 Runtime (`anon_funds_ppv2`)** | `Cloak-Runtime-anon-funds-ppv2-*.tar.gz` | ~91 MB | Apple-notarized standalone arm64 `node` + `@0xbow/privacy-pools-v2-sdk` worker for Cloak Private Funds (never bundled inside `Cloak.app`; `PROD_EXCLUSION_OK` enforced) |
+
+Verify any macOS download independently against `SHA256SUMS.txt` / `checksums.json` on GitHub Releases, [regents.sh/cloak/install#verify](https://regents.sh/cloak/install#verify), and **Settings → General → Status**:
 
 ```sh
 shasum -a 256 ~/Downloads/Regents-Cloak-*.dmg
@@ -33,36 +46,44 @@ codesign -dvv --strict "/Applications/Cloak.app"
 spctl --assess --type execute -vv "/Applications/Cloak.app"
 ```
 
-Requires Apple Silicon and macOS 26 or later (macOS 27+ for optional Darkbloom Earn).
+*Signing & post-quantum status:* Published macOS releases are verified with **Apple Developer ID notarization** (`367G3Z7G3J`) and **Sparkle Ed25519 (`SUPublicEDKey`)**. Native CryptoKit **FIPS 204 `ML-DSA-65`** release co-signing (`app/pq-release-sign.swift`, `PostQuantumReleaseSignature.swift`) is implemented in the release pipeline and activates automatically once `pq_release_public_key` is provisioned in `app/release.json`.
+
+### Windows 11 & Linux
+
+Windows 11 (`NSIS`/`.msi` + Hyper-V `amd64` Sealed VM) and Linux (`x64` `.deb`/`.rpm`/`.AppImage`, `arm64` `.deb`/`.rpm`, `glibc <= 2.39`, Vulkan + CPU `llama-server`, `bubblewrap`/Landlock) share the Rust core (`core/`) and Tauri v2 shell (`windows/`). See [GitHub Releases](https://github.com/regents-ai/cloak/releases) for published prereleases and [docs/windows-plan.md](docs/windows-plan.md) for platform status.
 
 ## Cost & Payment Methods
 
-Regents Cloak is `$0` (MIT open source) for Local, which runs offline on your Mac with no account or subscription; the optional cloud modes pay providers directly (see [regents.sh/pricing](https://regents.sh/pricing)):
+Regents Cloak is `$0` (MIT open source) for Local, which runs offline on your machine with no account or subscription; optional cloud modes pay providers directly (see [regents.sh/pricing](https://regents.sh/pricing)):
 
 | Rail / Feature | Cost | Payment method |
 | --- | --- | --- |
 | **Regents Cloak app & Local** | **$0** (MIT open source) | No account, no subscription, no credit card; offline once weights download |
-| **NEAR AI (Hardware TEE)** | Pay-as-you-go to NEAR AI Cloud | Bring your own NEAR AI Cloud API key (`0 GB` download; 8 GB+ Mac) |
-| **Private Cloud · Venice AI (Private / TEE tiers)** | Pay-as-you-go to Venice AI | Base `USDC` via HTTP `x402`, Venice API key, or card / Stripe Link / Apple Pay top-up |
+| **NEAR AI (Hardware TEE)** | Pay-as-you-go to NEAR AI Cloud | Bring your own NEAR AI Cloud API key (`0 GB` download; 8 GB+ machine) |
+| **Private Cloud · Venice AI (Private / TEE)** | Pay-as-you-go to Venice AI | Base `USDC` via HTTP `x402`, Venice DIEM/USD API key, or card / Stripe Link / Apple Pay top-up |
 | **Private Cloud · Boundless + Tempo** | Pay-as-you-go to Boundless | Tempo `USDC.e` payment channels via HTTP 402 `MPP` (or Relay.link + CCTP V2 bridge) |
-| **Anon Inference** | Pay-as-you-go (actual token cost) | Reusable Ethereum Mainnet `ETH` deposit (`$5+` recommended; 30-day limit; fresh one-time ZK key per turn) |
+| **Private Cloud · Surplus Intelligence (`@AskSurplus`)** | Pay-as-you-go to Surplus | Surplus API key or keyless Base `USDC` via `x402` (`exact` or bounded Permit2 `upto`) with strict `:zdr` checks |
+| **Anon Inference (`zkAPI`)** | Pay-as-you-go (actual token cost) | Reusable Ethereum Mainnet `ETH` deposit (`$5+` recommended; 30-day limit; fresh one-time ZK key per turn) |
 | **Darkbloom Earn (macOS 27+)** | Earn on idle Apple Silicon (`0%` platform cut) | **My apps** (`$0`, no account) or optional **Earn** via `console.darkbloom.dev` |
 
-## Connections
+## Connections (3-Tier Security Profile)
 
-Choose your privacy posture in **Settings → General → Connections** — changes take effect immediately with no restart required across Chat, Connected Apps (`CloakDoor`), Funds, Tor/VM controls, CLI, AppleScript, and Darkbloom Earn:
+Choose your privacy posture in **Settings → General → Connections** — changes take effect immediately with no restart across Chat, Connected Apps (`CloakDoor`), Funds, Tor/VM controls, CLI, AppleScript, Widgets, and Darkbloom Earn:
 
 | Connections | Allowed | Hard-blocked |
 | --- | --- | --- |
-| **Local only** | **Local** chat (`vmlx-swift` / `nanoattention` / `llama.cpp` + `libmtmd` vision / loopback `127.0.0.1` servers), Local Access, Voice Notes, Projects, Connected Apps on **Local**, explicit model & offline dataset downloads, Darkbloom **My apps** | All cloud AI chat modes, cloud Connected Apps routes (`HTTP 403 security_profile_blocked`), cloud wallets & on-chain RPCs, Tor/VM startup, app-attribution headers, and account-linked Darkbloom **Earn** |
-| **Anon only** | Everything in **Local only** + **Anon Inference** (one-time ZK credentials) with **Tor**, **Cover Traffic**, and **Local Prompt Rewriting** locked **ON**; Connected Apps on **Local** and **Anon Inference** | Account-keyed NEAR AI, single-wallet linkable Venice & Boundless rails, direct non-Tor cloud traffic, skipping prompt rewriting, app-attribution headers (e.g. Boundless `User-Agent`), and account-linked Darkbloom **Earn** |
-| **All modes** *(default)* | All 4 Chat modes, all 5 Connected Apps routes (Local, NEAR AI, Venice, Boundless, Anon Inference), every wallet in **Funds**, Darkbloom **Earn**, and verified cloud integrations | Enforces per-thread mode locks, **Firewall** secret blocking & alert banner, fail-closed Neural PII & SpendLedger quarantine, Spend Guardrails, and fail-closed verification |
+| **Local only** | **Local** chat (`vmlx-swift` / `nanoattention` / `llama.cpp` + `libmtmd` vision / loopback `127.0.0.1` servers), Local Access, Home Base, Voice Notes, Projects, Connected Apps on **Local**, explicit model & offline dataset downloads, Darkbloom **My apps** | All cloud AI chat modes, cloud Connected Apps routes (`HTTP 403 security_profile_blocked`), cloud wallets & on-chain RPCs, optional Regents Account link, Tor/VM startup, app-attribution headers, and account-linked Darkbloom **Earn** |
+| **Anon only** | Everything in **Local only** + **Anon Inference** (one-time ZK credentials) with **Tor**, **Cover Traffic**, and **Local Prompt Rewriting** locked **ON**; Connected Apps on **Local** and **Anon Inference**; Tor-locked **Cloak Private Funds** | Account-keyed NEAR AI, single-wallet linkable Venice/Boundless/Surplus rails, optional Regents Account link, direct non-Tor cloud traffic, skipping prompt rewriting, app-attribution headers, and account-linked Darkbloom **Earn** |
+| **All modes** *(default)* | All Chat modes, all Connected Apps routes, every wallet in **Funds**, optional Regents Account QR link, Darkbloom **Earn**, and verified cloud integrations | Enforces per-thread mode locks, **Firewall** secret blocking & alert banner, fail-closed Neural PII & SpendLedger quarantine, Spend Guardrails, and fail-closed verification |
 
 ## How it works
 
-Regents Cloak lives in your menu bar and starts paused. **Local** (`⌘1`), **NEAR AI** (`⌘2`, with Tor off), **Venice** (with optional Direct HTTPS enabled — bypasses the microVM), Connected Apps on **Local**, and the **Quick Bar** (`⌥Space` / `⌘⇧K`) work immediately without starting the VM.
+Regents Cloak lives in your menu bar (or system tray on Windows/Linux) and starts paused. **Local** (`⌘1`), **NEAR AI** (`⌘2`, with Tor off), **Venice** / **Surplus** (with optional Direct HTTPS enabled), Connected Apps on **Local**, the **Quick Bar** (`⌥Space`), and the 2-ring **Radial Command Wheel** work immediately without starting the VM.
 
-When you press **Start** (or run `cloak start`), Cloak launches bundled Tor (`0.4.9.16`), a sandboxed local prompt rewriter (`Qwen 3.5 9B`), and an ephemeral, NIC-less Linux arm64 microVM (`Virtualization.framework`). Outbound traffic from the VM (Tor-routed Venice/Boundless via `vsock:8020`, zkAPI via `vsock:8021`, and built-in Pi agent via `vsock:8030`) can only exit through Tor over `vsock:9050`. Local models load on demand, expose live RAM readout with 1-click **Unload** in the menu bar, unload automatically under macOS memory pressure, and reuse verified HuggingFace / LM Studio / Ollama weights via zero-copy APFS `clonefile(2)`.
+When you press **Start** (or run `cloak start`), Cloak launches bundled Tor (`0.4.9.16`), a sandboxed local prompt rewriter (`Qwen 3.5 9B`), and an ephemeral, NIC-less Linux microVM (`Virtualization.framework` on macOS arm64; Hyper-V HCS `AF_HYPERV` on Windows `amd64`). Outbound traffic from the VM (Tor-routed Private Cloud via `vsock:8020`, zkAPI via `vsock:8021`, and built-in Pi agent via `vsock:8030`) can only exit through Tor over `vsock:9050`.
+
+- **Sealed VM RAM discipline (live-verified on Apple Silicon & Windows Hyper-V):** Boots with **`2048 MiB`** demand-paged RAM so Linux's 50%-RAM `tmpfs` ceiling (`1024 MiB`) cleanly accommodates extracting and copying the uncompressed initramfs (~285 MiB arm64) during `/init` `switch_root`, then reclaims unused pages via `VZVirtioTraditionalMemoryBalloonDevice` down to **`512 MiB`** immediately after startup verification and while idle (matched by `2048 MiB` overcommit boot / `512 MiB` idle / `256 MiB` min on Windows Hyper-V).
+- **Local RAM & disk discipline:** `MemoryGovernor` enforces `2m` default idle eviction, strict heavy-model mutual exclusion, `mmap` + `q8_0` KV cache, zero-copy APFS `clonefile(2)` weight reuse from HuggingFace / LM Studio / Ollama caches, and automatic unload under macOS memory pressure.
 
 <p>
   <img src="docs/media/cloak-startup.png" width="460" alt="Cloak 5-step verified startup checklist" />
@@ -70,13 +91,13 @@ When you press **Start** (or run `cloak start`), Cloak launches bundled Tor (`0.
 
 ## Modes
 
-Each conversation locks its mode on turn 1. The **Guarantees** pill at the bottom of Chat's sidebar sums up the chat's protections in two words, such as **Fully local** or **Tor active**; press it for the list of every protection active now.
+Each conversation locks its mode on turn 1. The **Guarantees** pill at the bottom of Chat's sidebar sums up the chat's active protections; press it for the full live list.
 
-| Mode | Where inference runs | What leaves your Mac | Payment / auth | What can still link requests |
+| Mode | Where inference runs | What leaves your machine | Payment / auth | What can still link requests |
 | --- | --- | --- | --- | --- |
-| **1. Local** (`⌘1`) | On your Mac (`vmlx-swift` MLX, `nanoattention` Zig+Metal, Metal `llama.cpp` + `libmtmd` vision, or loopback `127.0.0.1` servers) | Nothing during chat once weights are downloaded | Free · no account | Nothing leaves your Mac |
-| **2. NEAR AI** (`⌘2`) | [NEAR AI Cloud](https://cloud.near.ai) (Confidential TEE catalog: `Qwen 3.8 27B`, `GLM 5.3 Flash`, `DeepSeek V4.1 Flash`, `Qwen 3.6 35B A3B`, NEAR AI Red — Intel TDX + NVIDIA enclaves) | Shielded prompt as written, **E2EE v3** encrypted to the verified enclave + Ed25519 `provider_tee` / `gateway` response signatures (optional Tor & hybrid PQ TLS) | Your NEAR AI Cloud API key | Your NEAR API key identifies your NEAR account |
-| **3. Private Cloud** (`⌘3`) | [Venice AI](https://venice.ai) or [Boundless](https://boundless.network) + Tempo | Shielded, locally rephrased user text over per-conversation Tor circuits (or optional Direct HTTPS for Venice); Boundless `User-Agent: Cloak` attribution is off by default | Local Base `USDC` (`x402`) / Venice key, or Tempo `USDC.e` (`MPP`) — fund via crypto or Stripe Link / Apple Pay | A reused wallet address, channel, or API key can link chats |
+| **1. Local** (`⌘1`) | On-device (`vmlx-swift` MLX, `nanoattention` Zig+Metal, Metal/Vulkan/CUDA `llama.cpp` + `libmtmd` vision, or loopback `127.0.0.1` servers) | Nothing during chat once weights download | Free · no account | Nothing leaves your machine |
+| **2. NEAR AI** (`⌘2`) | [NEAR AI Cloud](https://cloud.near.ai) (Confidential TEE catalog — Intel TDX + NVIDIA GPU enclaves) | Shielded prompt as written, **E2EE v4** encrypted to the verified enclave + Ed25519 `provider_tee` / `gateway` response signatures + hybrid PQ TLS (`X25519MLKEM768`, optional strict `require_pq` & Tor) | Your NEAR AI Cloud API key | Your NEAR API key identifies your NEAR account |
+| **3. Private Cloud** (`⌘3`) | [Venice AI](https://venice.ai), [Boundless](https://boundless.network) + Tempo, or [Surplus Intelligence](https://surplusintelligence.ai) (`@AskSurplus`, `:zdr`) | Shielded, locally rephrased user text over per-conversation Tor circuits (or optional Direct HTTPS for Venice/Surplus); app attribution off by default | Local Base `USDC` (`x402` / Permit2 `upto`), Venice DIEM/USD key, Tempo `USDC.e` (`MPP`), or Surplus key | A reused wallet address, channel, or API key can link chats |
 | **4. Anon Inference** (`⌘4`) | [Open Anonymity](https://zkapi.openanonymity.ai) (`zkAPI`) over Tor | Shielded, locally rephrased user text over per-conversation Tor circuits | Fresh one-time ZK key per turn drawn from a reusable ETH deposit — no provider account or linked API key | Prompt content, thread history, and timing can still correlate requests |
 | **5. Darkbloom Earn** | On your Mac via [Darkbloom](https://darkbloom.dev) ([EigenLayer](https://eigenlayer.xyz)) | **My apps** stays on your Mac; **Earn** serves idle compute to Darkbloom | Earn payouts on idle Apple Silicon (`0%` platform cut, macOS 27+) | Linked `console.darkbloom.dev` provider account (**Earn** only) |
 
@@ -84,25 +105,20 @@ Each conversation locks its mode on turn 1. The **Guarantees** pill at the botto
 
 ## Features
 
-- **Fast local Apple Silicon inference, offline Photos Q&A & native tool calling** — pure-Swift MLX (`vmlx-swift` with `MLXVLM`, RAM-only paged KV prefix caching, and `Quick` / `Standard` / `Thorough` reasoning effort; built-in `Inkling 2 Mini`, `Qwen 3.5 4B (Fast + Vision)`, `Qwen 3.8 27B (Coding + Vision)`, and `Qwen 3.8 Flash Next` with native `$0` `CloakDoor` tool calling), Metal `llama.cpp b12858` + `libmtmd` vision (including Ora Computing's compact `2.6bpw` / `2.4bpw` Inkling 2 Mini GGUFs with 642 MB BF16 `mmproj` for native Photos Q&A on 16 GB+ Macs + optional 44 MB uncensored LoRA), and strictly loopback-only (`127.0.0.1`) auto-discovery for **Splash**, **TensorFold**, **mlx-serve**, **LM Studio**, **Ollama**, and **Darkbloom Local**
-- **Offline audio/video transcription & structured PDF reading (0 MB)** — drop `.m4a`/`.mp3`/`.wav`/`.mp4`/`.mov` files into Local chat for `[MM:SS]` local transcription via macOS `SpeechAnalyzer`, extract structured Markdown tables and page numbers from PDFs/scans via `RecognizeDocumentsRequest`, and ask questions about photos locally
-- **Projects** *(free in beta)* — keep each client or repository cleanly isolated with per-project approved Local folders, Firewall private words, preferred route, and Connected Apps model override, with 1-click switching in Chat's sidebar
-- **Connected Apps (`CloakDoor`) with Per-App Rules, Firewall & Spend Guardrails** — speaks both **OpenAI** (`/v1/chat/completions`, `/v1/models`) and **Anthropic** (`/v1/messages`, `/v1/messages/count_tokens`, `?beta=true`, buffered SSE streaming, tool calling, Claude model aliases) across all 5 routes (Local, NEAR AI, Venice, Boundless, Anon Inference) with 1-Click Connect, per-app **Rules…** (**Backup provider** never moves an app off **Local**), **What Cloak sent** receipts, fail-closed **Firewall**, and deterministic **Spend Guardrails** with corrupt-ledger quarantine
-- **Cloud Request Inspector & Linked Continuation** — inspect exact payloads, replacements, included context, and spending in **Review request** and immutable **What Cloak sent** receipts, and continue any local answer into a separate reviewed cloud chat via **Try a cloud model…**
-- **Hardware-attested enclaves (E2EE v3 + `provider_tee` signatures)** — native Rust verifier (`cloak-near`) checks Intel TDX quotes (`dcap-qvl`), pinned `app_compose` measurements, Intel Trust Authority NVIDIA GPU verdicts, hybrid post-quantum TLS (`X25519MLKEM768` + opt-in strict `require_pq`), **E2EE v3** per-field AEAD AAD encryption, and Ed25519 `/v1/signature/{id}` response signatures across NEAR's Confidential TEE model catalog
-- **Local prompt rephrasing + per-conversation Tor + live Cover Traffic** — sandboxed `Qwen 3.5 9B` paraphrases user prose before cloud turns (preserving code, paths, URLs, and identifiers and failing closed on error), isolated Tor circuits per thread, and host-side Cover Traffic that toggles live with zero restart
-- **Zero telemetry** — no analytics, no automatic crash reports, no Regents account, Sparkle system profiling disabled, and a user-reviewed, redacted **Diagnostic Report** in **Settings → General → Feedback**
-- **Native macOS shell & bundled `cloak` CLI** — ChaCha20-Poly1305 encrypted chats, pure-Swift Markdown + LaTeX math, Liquid Glass menu bar panel, global **Quick Bar shortcut**, Control Center & Desktop widgets, and the bundled CLI at `/Applications/Cloak.app/Contents/MacOS/cloak` (`cloak status`, `cloak start`, `cloak crypto-status --json`, `cloak verify-release`, etc.)
+- **10× Local AI, Cloak Mesh & Hardware-Tiered Catalog** — 8-way parallel model downloads, single-pass GGUF metadata badges, pinned models, AEAD-encrypted KV prefix cache, macOS 15 Metal BF16 stability guard, pure-Swift MLX (`vmlx-swift` + `MLXVLM`), `nanoattention` DFlash 2, Metal/CUDA/Vulkan `llama.cpp` + `libmtmd` vision, loopback `127.0.0.1` auto-discovery (**Splash**, **TensorFold**, **mlx-serve**, **LM Studio**, **Ollama**, **Darkbloom Local**), `Cloak Mesh` SSE streaming & multi-device pairing (`handoff/`), plus `SyzygyResearch/Majorana-1` (`1.72bpw`) tracked as an `.evaluationCandidate` in the catalog.
+- **Cloak Private Funds *(beta / dev-gated components)*** — Renamed from **Anon Funds** to **Cloak Private Funds**. Privacy Pools v2 (Base, Ethereum, Sepolia) ships behind a local Beta Terms gate + on-demand Apple-notarized `anon_funds_ppv2` Runtime Pack with an interactive Pool Explorer, live privacy advisor, incremental `.state2` checkpoints, bulk-only ASP firewall over fresh per-tx Tor circuits, and per-feed Chainlink oracle heartbeats (`1h` `ETH/USD`, `24h` `USDC/USD`). **Honest scope:** full RAILGUN flows, `cloak-wallet-testchain`, and experimental PQ-Frames / LeanPCS prototypes remain strictly dev-gated (`-DCLOAK_SHIELDED_WALLET_DEV`, `0` symbols in production `Cloak.app`), and Cloak Private Funds still awaits live funded Sepolia/Base dry runs, physical Ledger/Trezor USB verification, and an independent external security audit.
+- **Home Base, Personal Permission Center & Apple Intelligence** — Local **Private Inbox**, **Portable AI Profile** (with single-message quote verification & Review Queue), **Memory** (`USER.md`/`MEMORY.md` + Hermes sync) & **Projects** with Time Machine snapshots and encrypted v2 `.cloaklibrary` archives (interoperable macOS ↔ Windows/Linux), local `/v1/context/*` REST + Streamable HTTP MCP (`/v1/context/mcp`) governed by the floating Permission HUD (`write_drafts` + temporary inference spend caps), and opt-in on-device Apple `FoundationModels` on macOS 26+.
+- **Connected Apps (`CloakDoor`), Compete on Yukon & System One** — Localhost (`127.0.0.1:8742`) gateway speaking **OpenAI** (`/v1/chat/completions`, `/v1/responses`, `/v1/embeddings`, `/v1/models`), **Anthropic** (`/v1/messages`, `/v1/messages/count_tokens`), and **System One** (`/v1/decisions`, `/v1/systemone`) with 1-Click Connect (Claude Code, Codex, Grok Build, OpenCode, Goose, Pi, Antigravity Context MCP, and more), interactive live-policy **Test Secret Block**, fail-closed **Firewall** + `NewmeanPII`, corrupt-ledger-quarantining **Spend Guardrails**, and the fail-closed **Compete on Yukon** (`mlx.fast`) idle-Mac runner tile in Connected Apps.
+- **2-Ring Radial Command Wheel, Quick Bar & Direct Sentinel Feedback** — Direct destinations with 1-time arrival glow and HUD confirmation pills across all 16 radial wheel actions, global **Quick Bar** (`⌥Space`), direct redacted **Send** buttons for feedback/screenshots to Sentinel, and a user-reviewed redacted **Diagnostic Report** with zero automatic telemetry.
+- **Formal Verification & Trust Proofs (`formal/`)** — **19 Everystate TLA+ state-machine models (89 configs)** with safety invariants, temporal liveness, and planted-bug checks plus **6 decisive OpenShell Z3 containment checks** (`0` undecided), surfaced in **Trust & Proofs** and `cloak trust status` / `cloak trust verify`.
 
 ## Connected Apps (`CloakDoor`) & Claude Code Quickstart
 
-> Full step-by-step setup guide (1-Click Connect, key rotation/revocation, `ANTHROPIC_API_KEY` vs `ANTHROPIC_AUTH_TOKEN`, Claude model alias mapping across all 5 rails, limits, `curl` & Firewall tests, and `cloak` CLI): **[regents.sh/docs/cloak/claude-code](https://regents.sh/docs/cloak/claude-code)**.
+> Full step-by-step setup guide (1-Click Connect, key rotation/revocation, `ANTHROPIC_API_KEY` vs `ANTHROPIC_AUTH_TOKEN`, Claude model alias mapping, `curl` & Firewall tests, and `cloak` CLI): **[regents.sh/docs/cloak/claude-code](https://regents.sh/docs/cloak/claude-code)**.
 
 1. Keep `Cloak.app` running in your menu bar and open **Settings → Connected Apps**.
-2. Click **Connect** next to **Claude Code** under **Apps** (or click **Connect App… → Create Key** for a one-time `cloak-<64 hex>` key).
-3. Click **Rules…** next to an app to pick its route under **Run with** (Local, NEAR AI, Venice, Boundless or Anon Inference), its **Model override**, or its **Spending Limits**. **Backup provider** never moves an app off **Local**.
-
-Click **Pin** beside a connected app to show it in the Cloak menu. Turn its cloud switch off to keep new requests through Cloak on this Mac. Turn it on to use that app’s saved cloud rules. If the app has no cloud provider configured, choose one in the menu the first time. **Pause apps** stops requests from all connected apps.
+2. Click **Connect** next to **Claude Code** (or **Connect App… → Create Key** for a one-time `cloak-<64 hex>` key).
+3. Click **Rules…** next to an app to pick its route under **Run with**, its **Model override**, or its **Spending Limits**. **Backup provider** never moves an app off **Local**.
 
 **Claude Code (Anthropic Messages API):**
 
@@ -114,7 +130,7 @@ CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
 claude
 ```
 
-**OpenAI-compatible clients (`Codex`, `Grok Build`, `OpenCode`, `Goose`, `Hermes`, `Cline`, `Aider`, SDKs):**
+**OpenAI-compatible clients (`Codex`, `Grok Build`, `OpenCode`, `Goose`, `Pi`, `Hermes`, `Cline`, `Aider`, SDKs):**
 
 ```sh
 curl http://127.0.0.1:8742/v1/chat/completions \
@@ -126,39 +142,13 @@ curl http://127.0.0.1:8742/v1/chat/completions \
   }'
 ```
 
-**CloakDoor limits & model availability:** max request body **`8 MiB`** (`HTTP 413`), max **`4,096` messages**, buffered SSE streaming (`stream: true`), `GET /v1/models`, `POST /v1/messages`, `POST /v1/messages/count_tokens`, and `POST /v1/chat/completions` (`POST /v1/responses` returns `404`). Anthropic Claude models are served on **Boundless** and **Anon Inference**; on **Local**, **NEAR AI** and **Venice (Private/TEE)**, Claude aliases map automatically to the rail's active open-weight model.
+**CloakDoor endpoints & bounds:** max request body **`8 MiB`** (`HTTP 413`), max **`4,096` messages**, buffered SSE streaming (`stream: true`), `GET /v1/models`, `POST /v1/messages`, `POST /v1/messages/count_tokens`, `POST /v1/chat/completions`, `POST /v1/responses`, `POST /v1/embeddings`, `POST /v1/decisions`, `POST /v1/systemone`, and authenticated Local Context API (`/v1/context/*` & `/v1/context/mcp`).
 
-> **Privacy boundary:** the **Firewall** (**Settings → Connected Apps → Firewall**, `PrivacyShield` in code) runs pre-send secret blocking + reversible alias masking + opt-in on-device `NewmeanPII` neural PII (**Smart masking**, 12.1 MB, SHA-256 verified; skipped on **Local**; fail-closed `503 neural_pii_unavailable` by default on cloud routes unless **Use basic checks** is selected under **On failure**, which tags the HTTP response header `X-Cloak-Privacy-Mode: degraded-regex-only`). Local prompt rewriting paraphrases `role == "user"` prose on Tor cloud rails (`Venice`, `Boundless`, `zkAPI`) and is skipped on **Local** and **NEAR AI**. **Local Access** stays strictly in Local chat and is never exposed to `CloakDoor`.
-
-## Local Access & Offline Data
-
-Everything in **Settings → Local Models → Local Access** is off by default and wired **exclusively into Local chat** (cloud modes, `CloakDoor`, and the Pi agent have zero code path to it):
-
-- **Per-message file attachments** — click **Attach** or drag & drop PDFs (with structured Vision OCR), screenshots/images (native Photos Q&A on vision models + Apple Vision OCR), `.docx`/`.rtf`/`.odt` documents, audio/video files, Markdown, and code files
-- **Hermes-compatible memory & approved folders** — owner-only `USER.md`/`MEMORY.md` (optional `~/.hermes/memories/` sync) and read-only keyword search over approved folders (scoped to your active Project when one is selected; always skips dotfiles, `.env*`, and private keys)
-- **Opt-in macOS connectors** — read-only basic Mac info, Calendar (next 7 days), Reminders, and query-matched Contacts
-- **Progressive Offline Data** — **Settings → Local Models → Offline Data** downloads resumable Minimum → Maximum packs for Kiwix Library (`174 MB → 61 GB`), DevDocs (`15 MB → 240 MB`, 1-click linkable into Local), CourtListener (`540 KB → 58.3 GB`), PubMed Central S3 CLI, and [Tinfoil Kit](https://github.com/tudor-city-ventures/tinfoil-kit)
-
-## Darkbloom Earn
-
-On macOS 27+, **Settings → Darkbloom Earn** integrates [Darkbloom](https://darkbloom.dev) ([Eigen Labs](https://github.com/Layr-Labs/d-inference)) with a 3-way **Serving Mode** (**Off** / **My apps** / **Earn**):
-
-- Verifies Darkbloom's signed binary (`Team SLDQ2GJ6TL`) before talking to its loopback-only control API
-- Ranks Apple Silicon models that fit beside Cloak by live payout rate, displays a live RAM budget bar + Earn-to-Spend offset, and enforces **Auto-Pause** (pauses on battery, high thermal pressure, or **Quiet Hours**)
-- Respects your **Connections** setting (**Earn** is disabled under **Local only** and **Anon only**, while **My apps** remains available)
-
-## Demos
-
-- **[Local · Inkling 2 Mini (Fast)](https://regents.sh/images/cloak/demos/demo-local-inkling.mp4)** — offline Apple Silicon MLX streaming & attachments
-- **[NEAR AI + Trace Commons](https://regents.sh/images/cloak/demos/demo-near-traces.mp4)** — hardware TEE verification, E2EE v3, and local trace export
-- **[Private Cloud · Venice AI (Base USDC)](https://regents.sh/images/cloak/demos/demo-venice.mp4)** — Tor-routed Venice Private/TEE models & Base USDC `x402`
-- **[Private Cloud · Boundless + Tempo](https://regents.sh/images/cloak/demos/demo-boundless-tempo.mp4)** — Tempo `USDC.e` MPP payment channels & mid-chat switching
-- **[Anon Inference](https://regents.sh/images/cloak/demos/demo-zkapi.mp4)** — Ethereum Mainnet wallet, one-time ZK spend credentials, and deposit tiers
-- **[Darkbloom Earn](https://regents.sh/images/cloak/demos/demo-darkbloom.mp4)** — **Off** / **My apps** / **Earn** serving & live monitor telemetry
+> **Privacy boundary:** the **Firewall** (`PrivacyShield` in shared Rust `cloak-core`/`cloak-ffi`) runs pre-send secret blocking + reversible alias masking + opt-in on-device `NewmeanPII` neural PII (**Smart masking**, 12.1 MB, SHA-256 verified; skipped on **Local**; fail-closed `503 neural_pii_unavailable` by default on cloud routes unless **Use basic checks** is selected, which tags responses `X-Cloak-Privacy-Mode: degraded-regex-only`). Local prompt rewriting paraphrases `role == "user"` prose on Tor cloud rails and is skipped on **Local** and **NEAR AI**. **Local Access** stays strictly in Local chat unless explicitly granted via the Personal Permission Center.
 
 ## Build from source
 
-Requires Apple Silicon, macOS 26+, Xcode / Swift 6.2+, Rust, `uv`, and Docker (for the Linux arm64 guest image):
+**macOS** (Apple Silicon, macOS 26+, Xcode / Swift 6.2+, Rust, Go, `uv`, Docker for Linux guest, optional standalone arm64 `node` for Pack 3):
 
 ```sh
 uv run scripts/fetch_sources.py
@@ -166,15 +156,25 @@ llama-worker/install.sh
 vmlx-worker/install.sh
 guest/build.sh
 host/build.sh
+./scripts/build_cloak_ffi.sh release
 app/build.sh
 swift test --package-path app
+```
+
+**Shared Rust Core, Gates & Windows/Linux Tauri v2:**
+
+```sh
+cargo test --manifest-path core/Cargo.toml --workspace --all-targets
+python3 scripts/check_budgets.py
+python3 scripts/bench_memory.py --smoke
+./formal/check.sh --require-prover
 ```
 
 ## Docs & Feedback
 
 - **Claude Code & CloakDoor Quickstart:** [regents.sh/docs/cloak/claude-code](https://regents.sh/docs/cloak/claude-code)
+- **Privacy Pools v2 Guide:** [regents.sh/cloak/guides](https://regents.sh/cloak/guides)
 - **Pricing & Payment Methods:** [regents.sh/pricing](https://regents.sh/pricing)
 - **Wallet security & recovery (30-day zkAPI limit):** [docs/wallet-security.md](docs/wallet-security.md) · [regents.sh/docs/cloak/wallets](https://regents.sh/docs/cloak/wallets)
-- **Architecture & codebase map:** [docs/tech-stack.md](docs/tech-stack.md) · **Integrations:** [INTEGRATIONS.md](INTEGRATIONS.md) · **Runbook:** [docs/dev-runbook.md](docs/dev-runbook.md) · **Licenses:** [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
-- **Website & reference docs:** [regents.sh/cloak](https://regents.sh/cloak) · [regents.sh/docs/cloak/reference](https://regents.sh/docs/cloak/reference)
+- **Architecture & codebase map:** [docs/tech-stack.md](docs/tech-stack.md) · **Formal proofs:** [formal/README.md](formal/README.md) · **Windows/Linux parity:** [docs/windows-plan.md](docs/windows-plan.md) · **Integrations:** [INTEGRATIONS.md](INTEGRATIONS.md) · **Runbook:** [docs/dev-runbook.md](docs/dev-runbook.md) · **Licenses:** [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 - **Issues & feedback:** [GitHub Issues](https://github.com/regents-ai/cloak/issues) · [Patchbay](https://regents.sh/patchbay/cloak) · [@regents_sh](https://x.com/regents_sh) · [build@regents.sh](mailto:build@regents.sh)

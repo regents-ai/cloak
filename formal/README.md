@@ -6,12 +6,18 @@ and filesystem state machines, checked with
 [Everystate](https://github.com/mattzcarey/everystate) (`everystate@0.4.4`, MIT, native Rust, zero JVM),
 paired with OpenShell Z3 SMT policy containment checks (`openshell-prover`).
 
-> **Scope honesty (`spec A19`):** Bounded TLA+ model checking and Z3 SMT policy checks
+> **Scope honesty (`spec A19`, verified for `v0.9.3 Beta` — `2026-12-07`):** Bounded TLA+ model checking and Z3 SMT policy checks
 > verify the stated safety invariants and temporal liveness properties inside each
 > specification’s stated bounds and check recorded traces against those models. They are
-> verified in `formal/` during development/CI, not executed inside the desktop apps at
-> runtime, and do **not** prove the entire Swift/Rust/Linux implementation bug-free or
-> replace an independent security audit.
+> verified in `formal/` during development/CI (alongside `scripts/check_budgets.py`,
+> `scripts/bench_memory.py --smoke`, and `scripts/verify_prod_exclusion.py`), not executed
+> inside the desktop apps at runtime, and do **not** prove the entire Swift/Rust/Linux
+> implementation bug-free or replace an independent third-party security audit.
+> Cloak Private Funds (renamed from Anon Funds; Privacy Pools v2 delivered via on-demand
+> Apple-notarized Pack 3 `anon_funds_ppv2`) still awaits live funded Sepolia/Base dry runs,
+> physical USB Ledger/Trezor verification, and external audit; full RAILGUN flows and
+> PQ-Frames/LeanPCS prototypes remain dev-gated (`-DCLOAK_SHIELDED_WALLET_DEV`, `0` symbols
+> in production `Cloak.app`).
 
 ## State-Machine Models (`Everystate TLA+` — 89 configs across 19 models)
 

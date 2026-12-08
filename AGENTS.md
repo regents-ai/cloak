@@ -1,81 +1,64 @@
 # Regents Cloak: agent instructions
 
-Start Regent work with the workspace's regent-workflow skill
-(`/Users/sean/Documents/regent/.agents/skills/regent-workflow/SKILL.md`).
-For any Mac app work, load the skills from
-[macos-app-skills](https://github.com/fayazara/macos-app-skills) that the work
-touches, plus `write-swift` for all Swift. Sean requires them.
+`regents-ai/cloak` is a **public MIT-licensed** repository. Never commit secrets, personal filesystem paths (`/Users/...`), `.env*` contents, or unaudited claims.
 
-| Skill | Load for | Spec limits that win over the skill |
+## Skills & workflow
+
+Start Regent work with the workspace workflow skill when present. Load the relevant skills for the surface you touch:
+
+| Skill | Load for | Spec / repo limits that win over the skill |
 | --- | --- | --- |
-| `macos-patterns` | Every piece of app code: menu bar, activation policy, windows, launch at login | Start at login stays optional and keeps a deliberate pause (section 7) |
-| `macos-build` | Every compile check, through `xcodebuild` | Run builds one at a time, niced |
-| `macos-settings-ui` | The utility windows: settings, activity, balance, updates, recovery | Few words on screen; technical detail only on demand |
-| `macos-notch-ui` | The running or paused indicator on Macs with a notch, beside the menu-bar control | The menu-bar control stays the main interface; the indicator never shows prompts or amounts |
-| `macos-auto-update` | Updates, with Sparkle | UPD01 to UPD02 and NET09: an update check is maintenance traffic, never carries task content, and an update never silently resumes spending |
-| `macos-release` | Signed, notarized releases (stages 3 and 5) | MAC06 Developer ID; public release, signing keys and notarization remain Sean's |
+| `write-swift` | All Swift changes (`app/`, `host/`, `vmlx-worker/`, `nano-worker/`, `rewriter-kit/`) | Swift 6.2 strict concurrency; keep targets clean under `-Xswiftc -DDARKBLOOM` |
+| `macos-patterns` | Menu bar, activation policy, windows, launch at login, Keychain | Start at login stays optional and keeps a deliberate pause (`spec-v0.4.md` §7) |
+| `macos-build` | Compile checks through `swift build` / `xcodebuild` | Build one at a time, niced, through `/tmp/cloak-build.lock` |
+| `macos-settings-ui` | Settings, Activity, Funds, Updates, Recovery windows | Few words on screen; technical detail only on demand |
+| `macos-notch-ui` | Running/paused indicator beside the menu-bar control | Menu-bar control stays primary; indicator never shows prompts or amounts |
+| `macos-auto-update` | Sparkle 2 (`2.8.1`) feed & deltas | `UPD01–UPD02`, `NET09`: update checks are maintenance traffic, carry zero task content, and never silently resume spending |
+| `macos-release` | Signed, Apple-notarized macOS releases (`app/release.sh` + `app/publish.sh`) | Single signed macOS release owner (`v090-integration`); Developer ID signing & notarization require explicit founder go |
+| `tauri-v2`, `linux-desktop-patterns`, `linux-kvm-and-release` | Windows & Linux Tauri v2 shell (`windows/`), `core/`, Linux sandboxing & packaging | Follow `docs/windows-plan.md` contracts and `GLIBC <= 2.39` floor |
 
-Interface copy also follows `better-writing`, `better-accessibility` and
-`apple-design`.
+Interface copy also follows `better-writing`, `better-accessibility`, and `apple-design`.
 
-The contract is [docs/spec-v0.4.md](docs/spec-v0.4.md). Read sections 1, 4, 7,
-11 and 12 before any change. Progress lives in [docs/plan.md](docs/plan.md).
+## Current Architecture (`0.9.3 Beta`)
 
-## Rules
+- **macOS native app (`app/`, `host/`, `vmlx-worker/`, `llama-worker/`, `nano-worker/`, `rewriter-kit/`):** SwiftUI + AppKit menu-bar app, `Virtualization.framework` NIC-less Linux arm64 microVM (`2048 MiB` demand-paged boot RAM / `512 MiB` idle virtio-balloon floor), 3 sandboxed local inference workers, and slim `.dmg` + 3 SHA-256-pinned on-demand runtime packs (`vmlx`, `linux_vm`, Apple-notarized `anon_funds_ppv2`).
+- **Shared Rust core (`core/crates/{cloak-core,cloak-door,cloak-cli,cloak-ffi}`):** Single source of truth for `PrivacyShield`, `Firewall`, `MCPFirewall`, `Vault`, `RAG`, `SpendGuard`, `MemoryGovernor`, `SecurityProfile`, Anthropic/OpenAI/Responses/Decisions/Embeddings translation, `RegentsAccount`, Hyper-V/Firecracker VM helpers, and `libcloak_ffi.a` linked by macOS.
+- **Shielded Wallet & Cloak Private Funds (`wallet/`):** Sandboxed Rust `cloak-wallet` engine + isolated Node.js Privacy Pools v2 worker (`wallet/privacy-pools-worker/`, delivered strictly via on-demand Pack 3 `anon_funds_ppv2`, NEVER bundled in `Cloak.app`).
+- **Cloak Mesh & Handoff (`handoff/`):** Local Go `cloak-handoff` server for SSE streaming, multi-device pairing, paired iPhone screenshot search, and Tailscale persistence.
+- **Windows 11 & Linux Desktop (`windows/`):** Tauri v2 + React 19 + TypeScript shell over `core/`, with Windows Hyper-V `amd64` Sealed VM (`2048 MiB` overcommit boot / `512 MiB` idle / `256 MiB` min) and Linux `bubblewrap` + Landlock + `systemd --user` + D-Bus + `.deb`/`.rpm`/`.AppImage` packaging.
 
-- Follow the spec's stages in order: freeze the experiment, build the local
-  rewrite path, check feasibility, qualify the substitution, package, release.
-- The rewriter is one native llama.cpp worker on macOS (`llama-worker/`,
-  decision 8 in `docs/plan.md`), reached from the guest only
-  through one authenticated adapter that carries the daemon's chat request and
-  reply. The app asks it one thing besides: a draft's details, Cloak's own
-  request under Cloak's own grammar (decision 13), never in place of a
-  rewrite. Exactly one model, loader and configuration rewords: no model
-  picker, no switching by hardware, no second rewrite stage. Local
-  chats alone may be answered by another pinned model the person chooses
-  (decision 21), which never rewords and never stands in for the chosen one.
-- The daemon's instruction bytes, request fields, reply checks and limits stay
-  exactly as captured in `reference/rewriter-contract.md`, but for the input
-  limit and call deadline Sean set in decision 6 of `docs/plan.md`, which
-  that file records as Cloak's one departure. No prompt tuning,
-  placeholders, fine-tuning, pruning, expert streaming or speculative decoding
-  in a candidate.
-- Model files load only from local files matching `reference/models.json`;
-  never fetch from a model hub at runtime.
-- One implementation. No second engine, runtime abstraction or optional path
-  kept "just in case".
-- No fallback, ever (spec REF04). When a model, daemon, sandbox, route, cover
-  worker or payment prerequisite fails, affected work stops.
-- Hard cutover: no shims, aliases, compatibility branches or dual shapes.
-- A protection is proven only when its gate in `docs/plan.md` has recorded
-  evidence. Never write "protected", "private" or "equivalent" in copy, docs or
-  status output beyond what a passed gate shows (spec A19).
-- Reconstructed items stay labelled `reconstructed` in `reference/baseline.md`.
-  Sean ruled on 29 October that the reconstruction is the Regents reference;
-  nobody waits for or swaps in the unpublished original.
-- Development stand-ins (fixture payments, test funds, a small model for
-  building the worker) are labelled as such and never ship in a release
-  manifest.
-- The reference model runs only on rented or borrowed high-memory hardware,
-  and rented hardware sees approved synthetic fixtures only.
-- Real funding and wallet work is protected: it needs Sean's explicit go.
-- Checks are written for three things only: money, break-outs from the
-  sandbox or the guest, and proof before sending. Nothing else gets a
-  check, and each is written after the feature works (decision 15 in
-  `docs/plan.md`).
-- Python runs through `uv`. Never read `.env` files.
-- Delete nothing you did not make; stop only processes you started, by pid.
-- Keep memory and disk use low: check free RAM and disk before any large
-  download, VM image or model weights.
+## Mandatory Quality, Budget & Security Gates
 
-## Git and progress
+Run every applicable gate before pushing to `main`:
 
-This repository is private on GitHub at regents-ai/cloak. Agents commit their
-own work with a message saying what changed and why, add a CHANGELOG entry in
-the same commit, and push to main. Public release, signing keys and
-notarization remain Sean's.
+1. **LOC & Formal Budget Gate (`scripts/check_budgets.py`):** Must report `BUDGET_GATE_OK`. Hard ceilings: **`<= 225,097` total tracked LOC** (`-40%` vs `375,162`) and **`<= 194,410` non-test prod LOC** (currently `216,312` total / `175,889` prod), plus **19 TLA+ models / 89 configs** intact.
+2. **Memory & Sealed VM Floor Gate (`scripts/bench_memory.py --smoke`):** Must report **9/9 `[OK]`**. Permanently enforces:
+   - macOS Sealed VM boots at **`>= 2048 MiB`** (`Guest.defaultMemorySize = 2048 << 20`) with **`>= 512 MiB`** idle virtio-balloon floor (`Guest.idleBalloonTargetBytes = 512 << 20`) so Linux's 50%-RAM `tmpfs` cap (`1024 MiB`) never hits `ENOSPC` unpacking the ~285 MiB initrd during `/init` `switch_root`.
+   - Windows Hyper-V boots at **`2048 MiB`** (`AllowOvercommit: true`) with `512 MiB` idle / `256 MiB` min dynamic memory.
+   - `MemoryGovernor` 120s idle eviction + mutual exclusion, `mmap` + `q8_0` KV, lazy Tauri windows + 30s tray WebView hibernation, lazy `credits.json`, and ephemeral Privacy Pools worker reaping.
+3. **Formal Verification Gate (`./formal/check.sh --require-prover`):** All **19 Everystate TLA+ models (89 configs)** and **6 decisive OpenShell Z3 containment checks** (`0` undecided) must stay green (`EVERYSTATE_CLOAK_FORMAL_PASSED`).
+4. **Production Exclusion Gate (`scripts/verify_prod_exclusion.py`):** Run automatically inside `app/release.sh` (`PROD_EXCLUSION_OK`). Enforces `0` dev testchain (`cloak-wallet-testchain`), Node/Bun runtimes, JS SDK bundles, `.zkey`/`.wasm` proving artifacts, PQ-Frames, LeanPCS, or WHIR binaries inside production `Cloak.app`.
+5. **Chaos & Hostile-World Testing:** Exercise CloakDoor, wallet, and sandbox invariants with deterministic local chaos suites (`HostileChaosHarnessTests`, `ShieldedWalletChaosTests`, `regents defend` chaos recipes) strictly against isolated temp directories and loopback stand-ins — never live user profiles, Keychain items, or real funds.
+6. **FFI Sync Before `swift test`:** Whenever `core/` changes, rebuild `./scripts/build_cloak_ffi.sh debug` before `swift test --package-path app` (and `app/build.sh` rebuilds `release` automatically).
 
-Progress lives in [docs/plan.md](docs/plan.md); `bd` is not used.
+## Core Engineering & Honesty Rules
+
+- **4-state honesty (`spec A19`):** Keep **implemented != released != active != enforced** strictly distinct in code, UI copy, docs, and status output. Never write "protected", "private", "audited", or "equivalent" beyond what verified gates establish.
+- **No fallback, ever (`spec REF04`):** When a model, daemon, sandbox, Tor circuit, oracle, spend ledger, or payment prerequisite fails, affected work stops fail-closed.
+- **Rewriter contract:** The prompt rewriter (`llama-worker/`, `Qwen 3.5 9B`) follows `reference/rewriter-contract.md` and `docs/plan.md` decision 6; never swap models or add silent fallback paths. Model files load only from verified local pins in `reference/models.json`.
+- **Development stand-ins:** Fixture payments, test chains, and experimental dev prototypes stay gated behind dev flags (`-DCLOAK_SHIELDED_WALLET_DEV`) and never ship in a production manifest.
+- **Real funds & wallets:** Any real-money mainnet/L2 funding, transfer, or hardware wallet execution requires explicit founder go.
+- **Tooling & hygiene:** Run Python through `uv` (or `python3` for stdlib-only gate scripts). Never read `.env*` files. Delete nothing you did not make; stop only processes you started by PID (never kill the user's running production `Cloak.app`). Check free RAM and disk before large builds or downloads, and clean temporary build caches (`app/.build`, `core/target`, `wallet/target`) after verification while preserving `app/build/release-history/` DMGs and `host/.build/tor/`.
+
+## Git, CI & Release Coordination
+
+- **Worktrees:** Never edit the primary checkout directly when working in parallel; use dedicated git worktrees under `<workspace>/worktrees/cloak/`.
+- **Commits & Changelog:** Commit concise, scoped changes with a clear why, update `CHANGELOG.md` for user-visible changes, and push cleanly to `origin/main` once local gates pass.
+- **CI discipline (zero tight loops):** Never run `gh run watch` loops or tight polling scripts. Use sparse one-shot `gh run list` / `gh run view` checks (and note workflows use `concurrency: cancel-in-progress: true` per ref — avoid stomping an active release commit's CI).
+- **Release ownership:**
+  - **macOS signed/notarized releases** (`app/release.sh` -> `app/publish.sh`, `appcast.xml`, `regents-ai/homebrew-tap`) have a single active owner (`v090-integration`) and require explicit go-ahead. Enforce concise `app/release-notes.md` (1–3 bullets, ≤120 chars each, ≤360 chars total) and full 8/8 live post-release verification against the downloaded DMG.
+  - **Windows & Linux releases** publish as GitHub prereleases (`windows-<ver>-beta.N`, `linux-<ver>-beta.N` with `--prerelease --latest=false`) so GitHub's `releases/latest/download/appcast.xml` and `Regents-Cloak.dmg` remain pinned to macOS `Latest`.
+- **Progress & Specs:** Contract in [docs/spec-v0.4.md](docs/spec-v0.4.md); historical stage progress in [docs/plan.md](docs/plan.md); cross-platform parity in [docs/windows-plan.md](docs/windows-plan.md).
 
 ## Integration review
 

@@ -2,6 +2,10 @@
 
 All notable changes to Cloak are documented in this file.
 
+## Unreleased (Docs)
+
+- **Comprehensive `0.9.3 Beta` documentation & agentic-engineering docs refresh.** Updated `README.md`, `AGENTS.md`, `CLAUDE.md`, `docs/{dev-runbook,tech-stack,wallet-security,release,state-machines,windows-plan}.md`, `formal/{README,STATUS}.md`, `regents-ai/homebrew-tap/README.md`, and the `regents-ai/cloak` GitHub repository description to reflect `0.9.3-553` (~73 MB DMG + 3 SHA-256-pinned on-demand runtime packs incl. notarized `anon_funds_ppv2`), `2048 MiB` boot / `512 MiB` idle balloon Sealed VM floors, 19 TLA+ models / 89 configs + 6 Z3 checks, Cloak Private Funds status & Chainlink 1h/24h oracle heartbeats, Compete on Yukon, Majorana-1 catalog tracking, LOC/memory/prod-exclusion gates, and Windows/Linux Tauri v2 parity.
+
 ## v0.9.3 (Beta) — 2026-12-07
 
 - **Fixed Sealed Linux MicroVM boot OOM (`ENOSPC`) on macOS and Windows Hyper-V.** Restored `2048 MiB` demand-paged boot RAM (`Guest.defaultMemorySize = 2048 << 20` on macOS, `GUEST_MEMORY_MIB = 2048` with `AllowOvercommit: true` on Windows Hyper-V) so Linux's 50%-RAM `tmpfs` ceiling (`1024 MiB`) cleanly accommodates extracting and copying the `285.3 MiB` uncompressed initrd during `/init` `switch_root` (previously failing at `512 MiB` with `cloak-guest: cannot load vsock` / `ENOSPC`). Raised the macOS virtio-balloon idle floor from `256 MiB` to `512 MiB` (above the resident tmpfs rootfs) and wired automatic post-verification `guest.reclaimIdleMemory()` alongside permanent regression guards in `scripts/bench_memory.py` and `RamAndDiskHygieneTests`.

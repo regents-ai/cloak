@@ -1,61 +1,60 @@
 # Cloak Wallet Security, Recovery & 30-Day zkAPI Limit
 
-> **Beta software (`v0.2.0 Beta`):** Cloak is public beta software and has not yet undergone an independent security audit. Treat Cloak wallets as **small working balances only** (e.g., $5–$20), not long-term storage.
+> **Beta software (`v0.9.3 Beta`):** Cloak is public beta software and has not yet undergone an independent third-party security audit. Treat Cloak wallets as **small working balances only** (e.g., $5–$20), not long-term storage.
 
-Cloak never creates a Regents account and never holds custody of your keys or funds. Every crypto payment rail in Cloak generates a local key on your Mac, isolated per rail, and **never synced to iCloud**.
+Cloak never requires a Regents account and never holds custody of your keys or funds. Every crypto payment rail in Cloak generates a local key on your device, isolated per rail, and **never synced to iCloud** (or cloud backup).
 
 ## How Cloak stores each wallet
 
 | Mode & Rail | Asset & Chain | Where the key lives | Backup / Export |
 | --- | --- | --- | --- |
-| **Private Cloud · Venice** | `USDC` on **Base** | macOS Keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, never synced to iCloud) | **Export Private Key…** in Funds or **Settings → Cloud → Wallets** (Touch ID / Mac password) |
-| **Private Cloud · Boundless** | `USDC.e` on **Tempo** | Separate macOS Keychain item (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, isolated from Venice, never synced to iCloud) | **Export Private Key…** in Funds or **Settings → Cloud → Wallets** (Touch ID / Mac password — recovers wallet `USDC.e`; close active channels first) |
-| **Anon Inference** | `ETH` on **Ethereum Mainnet** | Local LUKS2-encrypted payment disk (`~/Library/Application Support/Regents Cloak/pay/disk.img`) sealed by a device-only macOS Keychain key (never synced to iCloud) | No standalone seed export — withdraw active deposits and use **Transfer…** to move ETH out to an external wallet |
-| **NEAR AI** | NEAR AI Cloud API key | macOS Keychain (device-only) | Managed in your [NEAR AI Cloud](https://cloud.near.ai) dashboard |
+| **Private Cloud · Venice** | `USDC` on **Base** | Device-only OS Keychain / DPAPI (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, zero iCloud sync) | **Export Private Key…** or encrypted `.cloakvault` backup (Touch ID / OS password) |
+| **Private Cloud · Boundless** | `USDC.e` on **Tempo** | Separate device-only Keychain / DPAPI item (isolated from Venice) | **Export Private Key…** or `.cloakvault` backup (close active MPP channels first) |
+| **Private Cloud · Surplus (`@AskSurplus`)** | `USDC` on **Base** (`x402` / bounded Permit2 `upto`) | Separate device-only Base wallet or Surplus API key | **Export Private Key…** / revoke Permit2 allowance before wiping |
+| **Arc Bridge Wallet** | `USDC` on **Arc** (Circle CCTP V2 / Relay.link) | Separate device-only Keychain / DPAPI item | **Export Private Key…** or `.cloakvault` backup |
+| **Anon Inference (`zkAPI`)** | `ETH` on **Ethereum Mainnet** | Local LUKS2-encrypted payment disk (`~/Library/Application Support/Regents Cloak/pay/disk.img`) sealed by a device-only Keychain key | No standalone seed export — withdraw active deposits and use **Transfer…** to move ETH out to an external wallet |
+| **Cloak Private Funds *(beta)*** | `ETH`, `USDC` (`ppUSDC`), `USDT` (`ppUSDT`) on **Base / Ethereum / Sepolia** (Privacy Pools v2) | Local 12-word BIP-39 phrase in macOS Keychain (or USB Ledger/Trezor signature derivation); local state encrypted on disk with CSW2 AEAD (`0600`, opaque HMAC filename); copied secrets auto-clear clipboard after 30s (`currentHostOnly`) | Write down your 12-word BIP-39 phrase offline; full RAILGUN flows & PQ prototypes remain dev-gated (`-DCLOAK_SHIELDED_WALLET_DEV`) |
+| **NEAR AI** | NEAR AI Cloud API key | Device-only OS Keychain / DPAPI | Managed in your [NEAR AI Cloud](https://cloud.near.ai) dashboard |
+
+> **Cloak Private Funds honesty & validation status (`v0.9.3 Beta`):** Privacy Pools v2 is available in macOS Settings behind a local Beta Terms gate and the on-demand Apple-notarized `anon_funds_ppv2` Runtime Pack (per-tx Tor circuits, bulk-only ASP firewall, per-feed Chainlink `1h ETH/USD` & `24h USDC/USD` heartbeats). Full RAILGUN flows, `cloak-wallet-testchain`, and experimental PQ-Frames / LeanPCS prototypes remain strictly dev-gated (`0` symbols in production `Cloak.app`). Live funded Sepolia/Base dry runs, physical USB Ledger/Trezor checks, and an independent third-party security audit are still pending — keep any beta test balances small.
+
+## Portable `.cloakvault` Recovery
+
+Cloak can export and import self-custodial EVM keys (`venice`, `tempo`, `arc`) as an owner-only (`0600`) `.cloakvault` file encrypted with **PBKDF2-HMAC-SHA512 (600,000 rounds)** + **ChaCha20-Poly1305** with versioned AAD (byte-for-byte interoperable between macOS, Windows, and Linux). `.cloakvault` files never include chats, prompts, API keys, or spend history.
 
 ## What happens if you do not have a backup (Failure modes)
 
 Because Regents never sees or backs up your keys, **loss of local key material is permanent and unrecoverable**:
 
-1. **Wiping macOS, erasing the disk, or losing/breaking your Mac**
-   - **Without a backup:** Any ETH left in your zkAPI wallet, any active zkAPI deposit, any Base `USDC` in your Venice wallet, and any Tempo `USDC.e` in your Boundless wallet or open MPP channel are **permanently lost**.
-   - **With a backup:** For Venice (Base) and Boundless (Tempo), importing your exported hex private key into any standard EVM wallet recovers the address's on-chain balance. For zkAPI, withdraw your active deposit and transfer ETH out *before* wiping or switching Macs.
+1. **Wiping your OS, erasing the disk, or losing/breaking your machine**
+   - **Without a backup:** Any ETH left in your zkAPI wallet, any active zkAPI deposit, any unbacked-up Cloak Private Funds notes/seed, any Base `USDC` in your Venice/Surplus wallet, and any Tempo `USDC.e` in your Boundless wallet or open MPP channel are **permanently lost**.
+   - **With a backup:** Importing your exported hex private key or `.cloakvault` recovers Venice/Boundless/Arc EVM balances, and your 12-word BIP-39 phrase recovers Cloak Private Funds keys. For zkAPI, withdraw your active deposit and transfer ETH out *before* wiping or switching machines.
 2. **Deleting Keychain items or `~/Library/Application Support/Regents Cloak/`**
    - Removing `Cloak.app` from `/Applications` and reinstalling or updating Cloak **keeps** your wallets and chats intact.
-   - Manually wiping Cloak's macOS Keychain entries or `~/Library/Application Support/Regents Cloak/` destroys the local keys and encrypted zkAPI payment disk — any remaining funds are **permanently lost** unless you exported the private key (Venice/Boundless wallet balances) or withdrew active deposits/channels first.
+   - Manually wiping Cloak's OS Keychain/DPAPI entries or Application Support folder destroys the local keys and encrypted zkAPI payment disk — any remaining funds are **permanently lost** unless backed up or withdrawn first.
 3. **Sending the wrong asset or wrong network**
-   - Each address accepts **one exact asset on one exact chain**:
-     - Venice: **Base `USDC` only**
-     - Boundless: **Tempo `USDC.e` only**
-     - zkAPI: **Ethereum Mainnet `ETH` only**
-   - Sending any other token or using the wrong chain (for example, sending Arbitrum ETH to the zkAPI address, or Base ETH instead of Base USDC to the Venice address) puts those funds outside Cloak's reach. For Venice and Boundless, you may be able to recover mis-sent EVM assets by exporting the private key into an external wallet; for zkAPI, there is no seed export, so mis-sent assets cannot be recovered.
+   - Each funding address expects **one exact asset on one exact chain** (e.g., Venice: Base `USDC`, Boundless: Tempo `USDC.e`, zkAPI: Ethereum Mainnet `ETH`). Mis-sent assets on zkAPI cannot be recovered because zkAPI has no seed export.
 4. **Unclosed Boundless MPP channels**
-   - When you chat in Boundless + Tempo mode, funds sit in a Tempo `USDC.e` payment channel until spent or refunded. Always click **Close** (instant cooperative refund) or **Withdraw** (unilateral 15-minute close) before switching Macs.
-5. **Irreversible on-chain transfers & top-ups**
-   - Ethereum Mainnet transfers/deposits, Base `USDC` x402 top-ups to Venice Credit, and Tempo `USDC.e` channel deposits are irreversible on-chain transactions. Double-check addresses, amounts, and gas fees before confirming.
+   - Always click **Close** (instant cooperative refund) or **Withdraw** (unilateral 15-minute close) before switching machines.
+5. **Irreversible on-chain transactions**
+   - Mainnet/Base transfers, deposits, `x402` top-ups, and MPP channel deposits are irreversible on-chain transactions. Double-check addresses, networks, and gas fees before confirming.
 
 ## The 30-day protocol limit on untouched zkAPI deposits
 
 In **Anon Inference** mode, funding is a **two-step** flow:
 
 1. **ETH Wallet:** ETH sits in your local Cloak wallet under your control until you deposit or transfer it out.
-2. **Deposit:** Moving ETH into your active zkAPI deposit locks that ETH in the Open Anonymity / zkAPI protocol vault for up to **30 days**. **One deposit funds many turns** — on every turn, Cloak proves deposit ownership in zero knowledge and mints a fresh one-time provider API key, then automatically settles actual token cost against your deposit balance. Only one deposit can be active at a time (to add more ETH, withdraw first and make a new deposit).
+2. **Deposit:** Moving ETH into your active zkAPI deposit locks that ETH in the Open Anonymity / zkAPI protocol vault for up to **30 days**. **One deposit funds many turns** — on every turn, Cloak proves deposit ownership in zero knowledge and mints a fresh one-time provider API key, then settles actual token cost against your deposit balance. Only one deposit can be active at a time.
 
 **Important protocol rule — 30-day expiry & withdrawal gas:**
-- Unused ETH in an active zkAPI deposit can be withdrawn back to your local ETH wallet **at any time within 30 days**. Keep a small ETH buffer in your local ETH wallet outside the deposit so you can cover Ethereum Mainnet withdrawal gas.
+- Unused ETH in an active zkAPI deposit can be withdrawn back to your local ETH wallet **at any time within 30 days**. Keep a small ETH buffer outside the deposit to cover Ethereum Mainnet withdrawal gas.
 - **After 30 days, an untouched zkAPI deposit expires at the protocol layer** and the zkAPI service operator can claim the remaining deposit, spent or not.
-- Cloak helps protect against accidental expiry in three ways:
-  - Displays your exact deposit expiry timestamp and warning badges in **Funds** and **Settings → Cloud → Wallets**
-  - Sends macOS notifications at **days 20, 25, and 28**
-  - Offers an **Auto-withdraw 3 days before expiry** toggle
-- **Important limitation:** Auto-withdraw and expiry reminders can only run while **your Mac is awake and Cloak is open and running**. If your Mac is powered off, asleep, wiped, or Cloak is paused past day 30, auto-withdraw will not fire and the untouched deposit can expire at the protocol layer.
+- Cloak helps protect against accidental expiry via expiry countdown badges, local OS notifications (**days 20, 25, and 28**, including `systemd --user` timers on Linux), and an **Auto-withdraw 3 days before expiry** toggle.
+- **Important limitation:** Auto-withdraw and expiry reminders can only fire while **your machine is awake and Cloak is running**. If your machine is off, asleep, wiped, or Cloak is paused past day 30, auto-withdraw will not run.
 
 ## Best practices for Beta
 
-- **Start small:** Fund `$5–$10` at a time (`$5` unlocks up to Tier 25 models in zkAPI; `$5` is the Venice x402 minimum top-up).
-- **Back up Venice & Boundless keys immediately** if you hold more than pocket change: open **Funds** or **Settings → Cloud → Wallets** and click **Export Private Key…** (store offline or in a password manager — never paste a private key into any chat).
-- **Withdraw before wiping or switching Macs:**
-  - **zkAPI:** Click **Withdraw** on any active deposit, wait for confirmation, then click **Transfer…** (`Max`) to sweep ETH to your external wallet.
-  - **Boundless:** Click **Close** (or **Withdraw**) on any active deposit, then sweep or export your Tempo key.
-  - **Venice:** Export your Base private key or spend down your Venice Credit.
-- **Check gas before small Mainnet deposits:** Ethereum Mainnet gas fees can represent a noticeable fraction of a small `$3–$5` zkAPI deposit — Cloak always shows the exact ETH fee and dollar total on the 30-second quote screen before you click **Confirm Deposit**.
+- **Start small:** Fund `$5–$10` at a time (`$5` unlocks up to Tier 25 models in zkAPI; `$5` is the Venice `x402` minimum top-up).
+- **Back up keys immediately:** Export your `.cloakvault` / private keys (and write down your 12-word Cloak Private Funds phrase offline) — never paste private keys or recovery phrases into any chat.
+- **Withdraw before wiping or switching machines:** Withdraw active zkAPI deposits and sweep ETH, close Boundless MPP channels, and sweep/back up Venice/Surplus/Arc/Private Funds keys.
+- **Check gas before small Mainnet deposits:** Always review the exact ETH fee and dollar total on the quote screen before confirming.

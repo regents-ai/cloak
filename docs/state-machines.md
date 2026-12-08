@@ -1,5 +1,8 @@
 # State machines
 
+> **Current Verification Status (`v0.9.3 Beta`, `2026-12-07`):**
+> Since the original November 2026 code audit recorded below, Cloak's critical money, key, privacy, isolation, and filesystem state machines have been formalized and continuously checked in [`formal/`](../formal/README.md) with **19 Everystate TLA+ models (89 configs)** and **6 decisive OpenShell Z3 containment checks** (`./formal/check.sh --require-prover`), alongside runtime memory/VM invariants enforced by `scripts/bench_memory.py --smoke` (`MemoryGovernor` 120s idle eviction + mutual exclusion; Sealed Linux MicroVM `2048 MiB` demand-paged boot RAM / `512 MiB` idle virtio-balloon floor in `host/Sources/CloakHost/Guest.swift` and `core/crates/cloak-core/src/hyperv_guest.rs`). See [`formal/STATUS.md`](../formal/STATUS.md) and [`docs/tech-stack.md`](tech-stack.md) for current `v0.9.3` architecture; the sections below preserve the original November 2026 line-by-line state-machine audit.
+
 Every place in Cloak where something moves through stages, what those stages
 are, and how the code holds them. Found in a read of every source file on
 8 November 2026. Where a stage used to be implied by loose flags, timers or

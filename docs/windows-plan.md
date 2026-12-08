@@ -1,7 +1,11 @@
-# Regents Cloak for Windows — 1:1 Architecture Plan & Phase-1 Contract
+# Regents Cloak for Windows & Linux — 1:1 Architecture Plan & Parity Status
 
-> **Target baseline:** 1:1 feature, security, and wire-format parity with **Regents Cloak `v0.6.3` (Beta)** on macOS.  
-> **Architecture:** Shared Rust core workspace under `core/` (`cloak-core`, `cloak-door`, `cloak-cli`) + native **Tauri v2** Windows 11 shell under `windows/`, directly reusing Cloak's cross-platform Rust/Go/C++ engines (`guest/near`, `guest/sender`, `guest/pay`, `guest/runner`, `llama-worker`, `NewmeanPII`, bundled `tor.exe`).
+> **Current Parity Status (`main` @ `0.9.3-553`, `2026-12-07`):**
+> - **Merged & CI-verified on `main` (`8d287edc` + `abbb5525`):** Shared Rust core (`core/crates/{cloak-core,cloak-door,cloak-cli,cloak-ffi}`), consolidated Windows/Linux Tauri v2 shell (`windows/`, `-42.34%` total repo LOC at `216,312 / <= 225,097`), Wave 2B 10× Local AI & Cloak Mesh, Home Base + v2 `.cloaklibrary` macOS ↔ Windows/Linux interop, Surplus Intelligence, Venice DIEM parity, Command Wheel, Direct Sentinel Feedback, `NewmeanPII`, offline Supertonic 3 voice, and `Majorana-1` catalog tracking.
+> - **Windows 11 Hyper-V & packaging (`windows-hyperv-boot.yml`):** `amd64` x86-64 guest build (`guest/build.sh amd64`), `2048 MiB` overcommit boot RAM (`GUEST_MEMORY_MIB = 2048`, `GUEST_MEMORY_IDLE_MIB = 512`, `GUEST_MEMORY_MIN_MIB = 256` — fixing `/init` `tmpfs` `ENOSPC` during `switch_root`), `NSIS`/`.msi` installers, and Windows 11 Hyper-V QA scripts.
+> - **Linux desktop parity & packaging (`linux-ci.yml`, `linux-release.yml`):** `x64` `.deb`/`.rpm`/`.AppImage` and `arm64` `.deb`/`.rpm` with Vulkan+CPU `llama-server` (`libllama-server-impl.so` staged & `--version` verified), `GLIBC <= 2.39` floor check on real Ubuntu 24.04, `bubblewrap` + Landlock containment, `systemd --user` expiry timers + Freedesktop D-Bus alerts, Linux Trust Proofs, and `/proc` + `coredumpctl` diagnostics.
+> - **Release convention:** Windows & Linux publish as GitHub prereleases (`windows-0.9.1-beta.1`, `linux-0.9.1-beta.1` with `--prerelease --latest=false`) so GitHub's `Latest` feed remains pinned to macOS (`0.9.3-553`). `windows-0.7.3-beta.1` is currently published; `0.9.1` prereleases are in live Hyper-V / Linux CI cutover.
+> - **Original Phase-1 baseline below:** Historical architecture contract originally targeted at `v0.6.3` (Beta) on macOS, preserved for IPC and parity-row traceability.
 
 ---
 
