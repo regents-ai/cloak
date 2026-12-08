@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 env:
-  BASE_APT_PKGS: build-essential cmake pkg-config libssl-dev libdbus-1-dev libxdo-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf bubblewrap fakeroot file rpm xvfb dbus-x11 gnome-keyring libsecret-tools libglib2.0-bin apparmor polkitd pkexec
+  BASE_APT_PKGS: build-essential cmake pkg-config libssl-dev libdbus-1-dev libxdo-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf bubblewrap fakeroot file rpm xvfb dbus-x11 gnome-keyring libsecret-tools libglib2.0-bin apparmor polkitd pkexec libvulkan1 desktop-file-utils xdg-utils squashfs-tools
 
 jobs:
   build-and-verify:
@@ -66,7 +66,11 @@ jobs:
           NO_STRIP: "true"
         run: |
           pnpm install --frozen-lockfile && pnpm build
-          pnpm tauri build --config src-tauri/tauri.linux.conf.json --config src-tauri/tauri.linux.release.conf.json --bundles ${{ matrix.bundles }} -- --locked
+          pnpm tauri build --config src-tauri/tauri.linux.conf.json --config src-tauri/tauri.linux.release.conf.json --bundles deb,rpm -- --locked
+          if [[ "${{ matrix.verify_appimage }}" == "true" ]]; then
+            LD_LIBRARY_PATH="${{ github.workspace }}/windows/src-tauri/target/cloud-binaries:${{ github.workspace }}/windows/src-tauri/target/llama-runtime${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" \
+              pnpm tauri build --verbose --config src-tauri/tauri.linux.conf.json --config src-tauri/tauri.linux.release.conf.json --bundles appimage -- --locked
+          fi
           find src-tauri/target/release/bundle -maxdepth 3 -type f -ls
       - name: Install .deb and run real-Linux runtime verification (glibc <= 2.39, D-Bus, keyring, AppArmor, kill -9)
         run: |
