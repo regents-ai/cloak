@@ -2,22 +2,17 @@ name: Linux CI
 
 on:
   push:
-    branches: [main, "linux/**", "feat/linux-*"]
+    branches: [main, "linux/**", "feat/linux-*", "refactor/linux-*"]
   pull_request:
-    paths:
-      - "core/**"
-      - "handoff/**"
-      - "windows/**"
-      - "guest/near/**"
-      - "guest/sender/**"
-      - "scripts/linux/**"
-      - "reference/**"
-      - ".github/workflows/linux-ci.yml"
+    paths: ["core/**", "handoff/**", "windows/**", "guest/near/**", "guest/sender/**", "scripts/linux/**", "reference/**", ".github/workflows/linux-ci.yml"]
   workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  BASE_APT_PKGS: build-essential cmake pkg-config libssl-dev libdbus-1-dev libxdo-dev libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf bubblewrap fakeroot file
 
 jobs:
   linux-phase1:
@@ -26,44 +21,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - arch: x64
-            runner: ubuntu-24.04
-            bundles: deb,rpm
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-            bundles: deb,rpm
+          - { arch: x64, runner: ubuntu-24.04, bundles: "deb,rpm" }
+          - { arch: arm64, runner: ubuntu-24.04-arm, bundles: "deb,rpm" }
     runs-on: ${{ matrix.runner }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@v4
       - name: Install Linux Tauri v2, WebKitGTK 4.1, and sandbox build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential \
-            cmake \
-            pkg-config \
-            libssl-dev \
-            libdbus-1-dev \
-            libxdo-dev \
-            libgtk-3-dev \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            bubblewrap \
-            rpm \
-            fakeroot \
-            file
-
-      - name: Install Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-
-      - name: Cache Rust builds
-        uses: Swatinem/rust-cache@v2
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $BASE_APT_PKGS rpm
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
+      - uses: Swatinem/rust-cache@v2
         with:
           key: linux-${{ matrix.arch }}
           workspaces: |
@@ -71,65 +38,36 @@ jobs:
             guest/near -> guest/near/target
             guest/sender -> guest/sender/target
             windows/src-tauri -> windows/src-tauri/target
-
-      - name: Test shared Rust core workspace (default + linux-keyring)
+      - name: Test & clippy shared Rust core workspace (default + linux-keyring)
         run: |
           cargo test --manifest-path core/Cargo.toml --workspace --all-targets
           cargo test --manifest-path core/Cargo.toml -p cloak-core --features linux-keyring
-
-      - name: Clippy check shared Rust core workspace (default + linux-keyring)
-        run: |
           cargo clippy --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings
           cargo clippy --manifest-path core/Cargo.toml -p cloak-core --features linux-keyring --all-targets -- -D warnings
-
-      - name: Test guest/near on Linux
-        working-directory: guest/near
-        run: cargo test
-
-      - name: Check and unit-test guest/sender on Linux
-        working-directory: guest/sender
+      - name: Test guest/near and guest/sender on Linux
         run: |
-          cargo check
-          cargo test --lib
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: windows/pnpm-lock.yaml
-
-      - name: Setup Go toolchain for cloak-handoff tests
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: handoff/go.mod
-          cache: false
-
+          cargo test --manifest-path guest/near/Cargo.toml
+          cargo check --manifest-path guest/sender/Cargo.toml
+          cargo test --manifest-path guest/sender/Cargo.toml --lib
+      - uses: pnpm/action-setup@v4
+        with: { version: 10 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm, cache-dependency-path: windows/pnpm-lock.yaml }
+      - uses: actions/setup-go@v5
+        with: { go-version-file: handoff/go.mod, cache: false }
       - name: Test cloak-handoff companion server on Linux
         working-directory: handoff
         run: go test ./...
-
       - name: Build Tauri frontend
         working-directory: windows
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm build
-
+        run: pnpm install --frozen-lockfile && pnpm build
       - name: Clippy & test Tauri Rust shell on Linux
         run: |
           cargo clippy --manifest-path windows/src-tauri/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path windows/src-tauri/Cargo.toml
-
       - name: Smoke-build Linux Tauri bundles (${{ matrix.bundles }})
         working-directory: windows
-        env:
-          APPIMAGE_EXTRACT_AND_RUN: "1"
-          NO_STRIP: "true"
+        env: { APPIMAGE_EXTRACT_AND_RUN: "1", NO_STRIP: "true" }
         run: |
           pnpm tauri build --config src-tauri/tauri.linux.conf.json --bundles ${{ matrix.bundles }}
           find src-tauri/target/release/bundle -maxdepth 3 -type f -ls
@@ -139,47 +77,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@v4
       - name: Install Linux Tauri v2, desktop runtime, keyring, AppArmor & Polkit dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential \
-            cmake \
-            pkg-config \
-            libssl-dev \
-            libdbus-1-dev \
-            libxdo-dev \
-            libgtk-3-dev \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            bubblewrap \
-            fakeroot \
-            file \
-            xvfb \
-            dbus-x11 \
-            gnome-keyring \
-            libsecret-tools \
-            libglib2.0-bin \
-            apparmor \
-            polkitd \
-            pkexec
-
-      - name: Install Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Setup Go toolchain for cloak-handoff sidecar
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: handoff/go.mod
-          cache: false
-
-      - name: Cache Rust builds
-        uses: Swatinem/rust-cache@v2
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $BASE_APT_PKGS xvfb dbus-x11 gnome-keyring libsecret-tools libglib2.0-bin apparmor polkitd pkexec
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v5
+        with: { go-version-file: handoff/go.mod, cache: false }
+      - uses: Swatinem/rust-cache@v2
         with:
           key: linux-installed-smoke-x64
           workspaces: |
@@ -187,54 +91,28 @@ jobs:
             guest/near -> guest/near/target
             guest/sender -> guest/sender/target
             windows/src-tauri -> windows/src-tauri/target
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: windows/pnpm-lock.yaml
-
+      - uses: pnpm/action-setup@v4
+        with: { version: 10 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm, cache-dependency-path: windows/pnpm-lock.yaml }
       - name: Stage pinned Linux CLI, sidecars, Tor Expert Bundle & llama.cpp CPU runtime
         run: |
           ./scripts/linux/stage-sidecars.sh --stage-llama --llama-backend cpu
           ls -la windows/src-tauri/binaries windows/src-tauri/target/cloud-binaries windows/src-tauri/target/llama-runtime
-
-      - name: Build Tauri frontend
+      - name: Build Tauri frontend & pinned Linux release .deb
         working-directory: windows
+        env: { NO_STRIP: "true" }
         run: |
-          pnpm install --frozen-lockfile
-          pnpm build
-
-      - name: Build pinned Linux release .deb
-        working-directory: windows
-        env:
-          NO_STRIP: "true"
-        run: |
-          pnpm tauri build \
-            --config src-tauri/tauri.linux.conf.json \
-            --config src-tauri/tauri.linux.release.conf.json \
-            --bundles deb
+          pnpm install --frozen-lockfile && pnpm build
+          pnpm tauri build --config src-tauri/tauri.linux.conf.json --config src-tauri/tauri.linux.release.conf.json --bundles deb
           find src-tauri/target/release/bundle -maxdepth 3 -type f -ls
-
-      - name: Install built .deb package (tests deb.depends + postinst AppArmor reload)
+      - name: Install .deb & run real installed-Linux desktop runtime verification
         run: |
           DEB_FILE="$(ls windows/src-tauri/target/release/bundle/deb/*.deb | head -n 1)"
-          echo "Installing ./${DEB_FILE}"
           sudo apt-get install -y "./${DEB_FILE}"
           dpkg -L regents-cloak
-
-      - name: Run real installed-Linux desktop runtime verification (.deb)
-        run: |
-          ./scripts/linux/verify-installed-linux.sh \
-            --report linux-installed-smoke-report.json
+          ./scripts/linux/verify-installed-linux.sh --report linux-installed-smoke-report.json
           cat linux-installed-smoke-report.json
-
       - name: Upload installed-Linux smoke verification report
         if: always()
         uses: actions/upload-artifact@v4
