@@ -144,9 +144,8 @@ if [ -f "app/build/runtime-packs-staging/anon_funds_ppv2/node" ]; then
 	ditto -c -k "$work/ppv2-notary" "$work/anon-funds-ppv2-notary.zip"
 	notarize "$work/anon-funds-ppv2-notary.zip"
 fi
-for pack in app/build/runtime-packs/Cloak-Runtime-*.tar.gz; do
-	[ -f "$pack" ] && cp "$pack" "$out/"
-done
+for pack in app/build/runtime-packs/Cloak-Runtime-*.tar.gz; do [ -f "$pack" ] && cp "$pack" "$out/"; done
+python3 -c 'import json,os,sys; m=json.load(open(sys.argv[1])); d=sys.argv[2]; req={"linux_vm","vmlx","anon_funds_ppv2"}; p={x["id"]:os.path.basename(x["archive_url"]) for x in m.get("runtime_packs",[])}; miss=sorted(req-set(p)); assert not miss, f"Missing runtime packs: {miss}"; [sys.exit(f"Missing pack archive: {p[k]}") for k in sorted(req) if not os.path.isfile(os.path.join(d,p[k]))]; print("RUNTIME_PACKS_OK:", ",".join(sorted(req)))' "$app/Contents/Resources/manifest.json" "$out"
 
 # A writable image first, mounted where Finder does not show it: the
 # window's layout names its picture by an alias that is only right when

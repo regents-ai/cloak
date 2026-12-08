@@ -240,10 +240,6 @@ private struct MenuPanelView: View {
     private var fieldFill: Color { reduceTransparency ? Color(nsColor: .controlBackgroundColor) : Color.primary.opacity(0.06) }
     private var fieldStroke: Color { contrast == .increased ? Color(nsColor: .labelColor).opacity(0.35) : Color.primary.opacity(0.10) }
     private var fieldShape: ConcentricRectangle { ConcentricRectangle(corners: .concentric(minimum: .fixed(10)), isUniform: true) }
-    private var statusPresentation: CloakMenuStatus.Presentation { CloakMenuStatus.resolve(actions.menuStatusSnapshot()) }
-    private var statusTone: Tone {
-        switch statusPresentation.tone { case .ready: .ready; case .active: .working; case .warning: .attention; case .error: .blocked }
-    }
     private var showConnectedAppsBar: Bool { !door.apps.isEmpty || door.hasSpendOrActivityToday || settings.doorPaused }
     private var showFundsShortcut: Bool { settings.securityProfile.allowsAnyCloud && (state.selectedMode != .llama || door.hasSpendOrActivityToday) }
 
@@ -341,11 +337,7 @@ private struct MenuPanelView: View {
 
     private var headerSection: some View {
         HStack(spacing: 10) {
-            HStack(spacing: 8) {
-                Text("Cloak").font(.headline)
-                if statusTone != .ready { StatusPill(statusPresentation.title, statusTone) }
-                else { Text(statusPresentation.title).font(.caption).foregroundStyle(.secondary) }
-            }
+            Text("Cloak").font(.headline).lineLimit(1).fixedSize(horizontal: true, vertical: false)
             Spacer(minLength: 8)
             Button { dismiss(); actions.showCommandWheel() } label: {
                 Image(systemName: "circle.grid.cross").font(.caption.weight(.medium))
@@ -353,10 +345,10 @@ private struct MenuPanelView: View {
             .buttonStyle(.glass).controlSize(.small).accessibilityLabel("Command Wheel")
             .tip("Open Cloak Command Wheel (⌥⇧Space or right-click menu bar icon).")
             if settings.doorPaused {
-                Button { settings.doorPaused = false } label: { Label("Resume apps", systemImage: "play.fill").font(.caption.weight(.medium)) }
+                Button { settings.doorPaused = false } label: { Label("Resume apps", systemImage: "play.fill").font(.caption.weight(.medium)).fixedSize() }
                     .buttonStyle(.glassProminent).controlSize(.small).tip("Resume Connected Apps requests through Cloak.")
             } else if showConnectedAppsBar {
-                Button { settings.doorPaused = true } label: { Label("Pause apps", systemImage: "pause.fill").font(.caption.weight(.medium)) }
+                Button { settings.doorPaused = true } label: { Label("Pause apps", systemImage: "pause.fill").font(.caption.weight(.medium)).fixedSize() }
                     .buttonStyle(.glass).controlSize(.small)
                     .tip("Stops new Connected Apps requests through Cloak and cancels queued requests.")
             }

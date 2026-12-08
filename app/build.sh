@@ -73,6 +73,12 @@ nano_worker=nano-worker/.build/release/cloak-worker-nano
 nano_engine=nano-worker/.build/release/nano
 nano_preset=nano-worker/.build/release/inkling-safe.json
 ls guest/build/Image guest/build/initrd.gz host/.build/tor/tor host/.build/tor/libevent-2.1.7.dylib "$worker" > /dev/null
+if [ -z "$dev" ] && [ "$pack_mode" = "slim" ] && [ "${CLOAK_ALLOW_PARTIAL_PACKS:-0}" != "1" ]; then
+	ppv2_node="${CLOAK_NODE_BIN:-$(command -v node || true)}"
+	[ -f "$vmlx_worker" ] && [ -f "$vmlx_bundle/Contents/Resources/default.metallib" ] || { echo "ERROR: slim release requires vMLX worker & default.metallib." >&2; exit 1; }
+	[ -n "$ppv2_node" ] && [ -f "$ppv2_node" ] && file -L "$ppv2_node" | grep -q 'arm64' && ! otool -L "$ppv2_node" | grep -qE '/opt/homebrew|/usr/local' || { echo "ERROR: slim release requires standalone arm64 node (CLOAK_NODE_BIN; got '${ppv2_node:-none}')." >&2; exit 1; }
+	[ -f "wallet/privacy-pools-worker/src/worker.mjs" ] && [ -d "wallet/privacy-pools-worker/node_modules" ] || { echo "ERROR: slim release requires wallet/privacy-pools-worker/node_modules." >&2; exit 1; }
+fi
 
 # The cd matters: rustup reads rust-toolchain.toml from the working folder.
 (cd guest/near && lockf /tmp/cloak-build.lock nice -n 10 cargo build --locked --release -j 2 --bin cloak-near)
@@ -305,6 +311,7 @@ if [ "$pack_mode" = "slim" ]; then
 			mv "$ppv2_tmp" "$ppv2_archive"
 		fi
 	fi
+	[ -n "$dev" ] || [ "${CLOAK_ALLOW_PARTIAL_PACKS:-0}" = "1" ] || { [ -f "$vm_archive" ] && [ -f "$vmlx_archive" ] && [ -f "$ppv2_archive" ]; } || { echo "ERROR: incomplete slim runtime packs (vm='$vm_archive' vmlx='$vmlx_archive' ppv2='$ppv2_archive')." >&2; exit 1; }
 
 	runtime_packs_manifest="$packs_out/packs.json"
 	python3 - "$runtime_packs_manifest" "$downloads_base" "$packs_stage" "$vmlx_archive" "$vm_archive" "$ppv2_archive" <<'PY'

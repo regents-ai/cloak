@@ -5,6 +5,8 @@ import CloakControl
 /// Routing all app destinations cleanly into the single Main Window, the small
 /// native Settings window (⌘,), and the optional single-conversation Pop-Out Chat.
 extension AppDelegate {
+    func showMainWindow() { mainWindow.show() }
+
     func showMain(sphere: CloakSphere, returnTo: CloakReturnLink? = nil) {
         mainSelection.navigate(to: sphere, returnTo: returnTo)
         mainWindow.show()

@@ -12,22 +12,17 @@ import SwiftUI
 struct SettingsView: View {
     enum GeneralSubTab: String, CaseIterable, Identifiable {
         case preferences, status, advanced, feedback
-
         var id: Self { self }
         var title: String {
             switch self {
-            case .preferences: "Preferences"
-            case .status: "Status & Proofs"
-            case .advanced: "Advanced"
-            case .feedback: "Feedback"
+            case .preferences: "Preferences"; case .status: "Status & Proofs"
+            case .advanced: "Advanced"; case .feedback: "Feedback"
             }
         }
         var symbol: String {
             switch self {
-            case .preferences: "gearshape"
-            case .status: "checkmark.shield"
-            case .advanced: "slider.horizontal.3"
-            case .feedback: "bubble.left.and.exclamationmark.bubble.right"
+            case .preferences: "gearshape"; case .status: "checkmark.shield"
+            case .advanced: "slider.horizontal.3"; case .feedback: "bubble.left.and.exclamationmark.bubble.right"
             }
         }
     }
@@ -91,25 +86,13 @@ struct SettingsView: View {
         var pendingInspectRequestID: UUID?
     }
 
-    let settings: AppSettings
-    let prompt: QuickPrompt
-    let supervisor: Supervisor
-    let door: Door
-    let updates: Updates
-    let near: NearMode
-    let payer: Payer
-    let download: ModelDownload
-    let showTour: () -> Void
-    let openFirewall: () -> Void
+    let settings: AppSettings; let prompt: QuickPrompt; let supervisor: Supervisor; let door: Door; let updates: Updates
+    let near: NearMode; let payer: Payer; let download: ModelDownload
+    let showTour: () -> Void; let openFirewall: () -> Void
     @Bindable var selection: Selection
 
     private static func makeWindow(rootView: SettingsView) -> NSWindow {
-        let window = ClosingWindow(
-            contentRect: .zero,
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
-        )
+        let window = ClosingWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "Settings"
         let content = NSHostingController(rootView: rootView)
         content.sceneBridgingOptions = [.toolbars]; content.sizingOptions = []
@@ -141,6 +124,16 @@ struct SettingsView: View {
             }
             .listStyle(.sidebar)
             .toolbar(removing: .sidebarToggle)
+            .toolbar {
+                ToolbarSpacer(.flexible)
+                ToolbarItem(placement: .automatic) {
+                    Button { AppDelegate.current.showMainWindow() } label: {
+                        Image(systemName: "bubble.left.and.bubble.right")
+                    }
+                    .tip("Open Cloak main window (Chat, Local, Cloud, Apps, Private, Work)")
+                    .accessibilityLabel("Open Cloak Main Window")
+                }
+            }
             .navigationSplitViewColumnWidth(min: 170, ideal: 185, max: 215)
         } detail: {
             AppKitPaneDeck(selection: selection.generalTab) { tab in
