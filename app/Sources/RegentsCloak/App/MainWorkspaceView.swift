@@ -1,6 +1,9 @@
 import AppKit
 import CloakChat
 import CloakControl
+#if DARKBLOOM
+import CloakDarkbloom
+#endif
 import CloakDoor
 import CloakSupervisor
 import Observation
@@ -15,6 +18,15 @@ enum ConnectedAppsTab: String, CaseIterable, Identifiable {
     var id: Self { self }
 }
 
+/// Tabs inside the Main Window's `Local Work` sphere (`Antseed` is intentionally disabled).
+enum LocalWorkTab: String, CaseIterable, Identifiable {
+    case darkbloom = "Darkbloom"
+    case antseed = "Antseed"
+    case taskmarket = "Taskmarket"
+
+    var id: Self { self }
+}
+
 /// Shared observable navigation state for Cloak's single Main Window + optional Pop-Out Conversation.
 @MainActor @Observable
 final class MainWindowSelection {
@@ -23,6 +35,12 @@ final class MainWindowSelection {
     var nav: CloakNavigationState
     var connectedAppsTab: ConnectedAppsTab = .apps {
         didSet { if connectedAppsTab != oldValue { Speed.untilDrawn("connected apps tab") } }
+    }
+    var localWorkTab: LocalWorkTab = .darkbloom {
+        didSet {
+            if localWorkTab == .antseed { localWorkTab = oldValue == .antseed ? .darkbloom : oldValue; return }
+            if localWorkTab != oldValue { Speed.untilDrawn("local work tab") }
+        }
     }
     var showingCreditsSheet = false
     var showingTrustProofsSheet = false
@@ -95,10 +113,35 @@ struct MainWorkspaceView: View {
     let showDetails: () -> Void
     let showAdvancedSettings: () -> Void
     let showTour: () -> Void
+    #if DARKBLOOM
+    let darkbloom: @MainActor () -> DarkbloomMode
+    #endif
     @Bindable var selection: MainWindowSelection
     @Bindable var localSelection: LocalWorkspaceView.Selection
     @Bindable var settingsSelection: SettingsView.Selection
 
+    #if DARKBLOOM
+    static func window(
+        settings: AppSettings, prompt: QuickPrompt, supervisor: Supervisor, door: Door, near: NearMode,
+        chat: Chat, download: ModelDownload, downloads: [ModelDownload], adapterDownloads: [String: ModelDownload],
+        indicator: MenuBarIndicator,
+        openDoor: @escaping () -> Void, showSettings: @escaping () -> Void, showDetails: @escaping () -> Void,
+        showAdvancedSettings: @escaping () -> Void, showTour: @escaping () -> Void,
+        darkbloom: @escaping @MainActor () -> DarkbloomMode,
+        selection: MainWindowSelection, localSelection: LocalWorkspaceView.Selection, settingsSelection: SettingsView.Selection
+    ) -> NSWindow {
+        makeWindow(
+            rootView: MainWorkspaceView(
+                settings: settings, prompt: prompt, supervisor: supervisor, door: door, near: near,
+                chat: chat, download: download, downloads: downloads, adapterDownloads: adapterDownloads,
+                indicator: indicator, openDoor: openDoor, showSettings: showSettings,
+                showDetails: showDetails, showAdvancedSettings: showAdvancedSettings, showTour: showTour,
+                darkbloom: darkbloom, selection: selection, localSelection: localSelection, settingsSelection: settingsSelection
+            ),
+            prompt: prompt, chat: chat, selection: selection
+        )
+    }
+    #else
     static func window(
         settings: AppSettings, prompt: QuickPrompt, supervisor: Supervisor, door: Door, near: NearMode,
         chat: Chat, download: ModelDownload, downloads: [ModelDownload], adapterDownloads: [String: ModelDownload],
@@ -106,6 +149,22 @@ struct MainWorkspaceView: View {
         openDoor: @escaping () -> Void, showSettings: @escaping () -> Void, showDetails: @escaping () -> Void,
         showAdvancedSettings: @escaping () -> Void, showTour: @escaping () -> Void,
         selection: MainWindowSelection, localSelection: LocalWorkspaceView.Selection, settingsSelection: SettingsView.Selection
+    ) -> NSWindow {
+        makeWindow(
+            rootView: MainWorkspaceView(
+                settings: settings, prompt: prompt, supervisor: supervisor, door: door, near: near,
+                chat: chat, download: download, downloads: downloads, adapterDownloads: adapterDownloads,
+                indicator: indicator, openDoor: openDoor, showSettings: showSettings,
+                showDetails: showDetails, showAdvancedSettings: showAdvancedSettings, showTour: showTour,
+                selection: selection, localSelection: localSelection, settingsSelection: settingsSelection
+            ),
+            prompt: prompt, chat: chat, selection: selection
+        )
+    }
+    #endif
+
+    private static func makeWindow(
+        rootView: MainWorkspaceView, prompt: QuickPrompt, chat: Chat, selection: MainWindowSelection
     ) -> NSWindow {
         let window = ClosingWindow(
             contentRect: .zero,
@@ -127,6 +186,7 @@ struct MainWorkspaceView: View {
                 case "3": selection.navigate(to: .cloudAndCredits); return true
                 case "4": selection.navigate(to: .connectedApps); return true
                 case "5": selection.navigate(to: .privateFunds); return true
+                case "6": selection.navigate(to: .localWork); return true
                 case "s":
                     if selection.sphere != .chat { selection.navigate(to: .chat) }
                     selection.toggleChatDrawer()
@@ -145,14 +205,7 @@ struct MainWorkspaceView: View {
             return ChatView.handleChatKeyEquivalent(event, chat: chat)
         }
 
-        let root = MainWorkspaceView(
-            settings: settings, prompt: prompt, supervisor: supervisor, door: door, near: near,
-            chat: chat, download: download, downloads: downloads, adapterDownloads: adapterDownloads,
-            indicator: indicator, openDoor: openDoor, showSettings: showSettings,
-            showDetails: showDetails, showAdvancedSettings: showAdvancedSettings, showTour: showTour,
-            selection: selection, localSelection: localSelection, settingsSelection: settingsSelection
-        ).environment(prompt)
-        let content = NSHostingController(rootView: root)
+        let content = NSHostingController(rootView: rootView.environment(prompt))
         content.sizingOptions = []
         window.contentViewController = content
         let minSize = NSSize(width: CloakWindowMinSize.mainWindowWidth, height: CloakWindowMinSize.mainWindowHeight)
@@ -182,6 +235,12 @@ struct MainWorkspaceView: View {
                     if sphere == .privateFunds {
                         ShieldedWallet.shared.setPaneVisible(visible && settings.anonFundsTermsAccepted)
                     }
+                    #if DARKBLOOM
+                    if sphere == .localWork {
+                        if visible && selection.localWorkTab == .darkbloom { darkbloom().open() }
+                        else { AppDelegate.current?.madeDarkbloomMode?.close() }
+                    }
+                    #endif
                 }) { sphere in
                     AnyView(sphereContent(for: sphere))
                 }
@@ -276,6 +335,18 @@ struct MainWorkspaceView: View {
             .contentMargins(.top, 8, for: .scrollContent)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .localWork:
+            #if DARKBLOOM
+            LocalWorkWorkspaceView(
+                settings: settings, supervisor: supervisor, selection: selection,
+                isVisible: selection.sphere == .localWork, darkbloom: darkbloom
+            )
+            #else
+            LocalWorkWorkspaceView(
+                settings: settings, supervisor: supervisor, selection: selection,
+                isVisible: selection.sphere == .localWork
+            )
+            #endif
         }
     }
 }

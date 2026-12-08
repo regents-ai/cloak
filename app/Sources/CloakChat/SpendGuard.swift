@@ -52,6 +52,7 @@ public enum SpendRejection: Error, Equatable, Sendable {
     case exceedsMonthlyLimit(requested: UInt64, remaining: UInt64, limit: UInt64)
     case duplicateInFlight(idempotencyKey: String), ledgerCorrupted(quarantinedPath: String?, reason: String)
     case clockRollback(observed: Date, highWaterMark: Date)
+    case persistenceFailed(reason: String)
 
     public var message: String {
         func usd(_ v: UInt64) -> String { ArcUSDC(microUnits: v).formattedUSD }
@@ -66,6 +67,7 @@ public enum SpendRejection: Error, Equatable, Sendable {
         case .duplicateInFlight: "Blocked duplicate payment retry while an identical authorization is already in flight."
         case .ledgerCorrupted(let q, let r): "Blocked by Cloak Spend Guardrails: spending ledger could not be verified (\(r)).\(q.map { " Unreadable ledger preserved at \($0)." } ?? "") Recover and reset Spend Guardrails in Connected Apps before resuming paid sends."
         case .clockRollback: "Blocked by Cloak Spend Guardrails: system clock moved backward before the ledger's last recorded timestamp. Restore accurate system time before resuming paid sends."
+        case .persistenceFailed(let r): "Blocked by Cloak Spend Guardrails: spending ledger could not be persisted (\(r)). Signing and dispatch halted fail-closed."
         }
     }
 }
@@ -157,7 +159,8 @@ public actor SpendLedger {
 
     private var receipts: [SpendReceipt] = [], dailyCommittedMicroUSD: [String: UInt64] = [:], dailyCommittedByAppMicroUSD: [String: UInt64] = [:]
     private var monthlyCommittedMicroUSD: [String: UInt64] = [:], monthlyCommittedByAppMicroUSD: [String: UInt64] = [:]
-    private var corruptState: CorruptLedgerState?, highWaterTimestamp: Date?
+    private var corruptState: CorruptLedgerState?, highWaterTimestamp: Date?, lastPersistenceError: String?
+    public func persistenceError() -> String? { lastPersistenceError }
     private let file: URL?, maxStoredReceipts: Int
     private static let maxTrackedDays = 14, maxTrackedMonths = 12, allowedClockSkewSeconds: TimeInterval = 300
 
@@ -215,6 +218,7 @@ public actor SpendLedger {
             case .released, .failed: break
             }
         }
+        if let err = lastPersistenceError { return .rejected(.persistenceFailed(reason: err)) }
         let hasPerAppCap = quote.appID != nil && (appDailyLimitMicroUSD != nil || appMonthlyLimitMicroUSD != nil || appPerCallLimitMicroUSD != nil)
         if policy.enabled || hasPerAppCap {
             if let c = corruptState { return .rejected(.ledgerCorrupted(quarantinedPath: c.quarantinedFile?.lastPathComponent, reason: c.reason)) }
@@ -250,8 +254,13 @@ public actor SpendLedger {
             recipient: quote.recipient, network: quote.fundingKind == .accountCredit ? nil : quote.network, chainID: quote.fundingKind == .accountCredit ? nil : quote.expectedChainID,
             asset: quote.asset, authorizedMaxMicroUSD: quote.maxMicroUSD, actualChargeMicroUSD: nil, networkFeeMicroUSD: nil, txHash: nil, status: .reserved,
             leavesThisMac: quote.leavesThisMac, fundingKind: quote.fundingKind, costSource: nil, diemCreditsMicroUSD: nil, usdCreditsMicroUSD: nil)
+        let prevReceipts = receipts, prevHWM = highWaterTimestamp
         if highWaterTimestamp == nil || effectiveNow > highWaterTimestamp! { highWaterTimestamp = effectiveNow }
-        receipts.insert(receipt, at: 0); trimAndPersist()
+        receipts.insert(receipt, at: 0)
+        do { try trimAndPersist() } catch {
+            receipts = prevReceipts; highWaterTimestamp = prevHWM
+            return .rejected(.persistenceFailed(reason: error.localizedDescription))
+        }
         return .approved(reservationID: receipt.id)
     }
 
@@ -262,13 +271,13 @@ public actor SpendLedger {
         guard let i = receipts.firstIndex(where: { $0.id == reservationID }), receipts[i].status == .reserved else { return }
         receipts[i].actualChargeMicroUSD = actualMicroUSD; receipts[i].networkFeeMicroUSD = networkFeeMicroUSD; receipts[i].txHash = txHash
         receipts[i].costSource = costSource; receipts[i].diemCreditsMicroUSD = diemCreditsMicroUSD; receipts[i].usdCreditsMicroUSD = usdCreditsMicroUSD; receipts[i].status = .settled
-        recordDailySpend(actualMicroUSD.saturatingAdd(networkFeeMicroUSD ?? 0), on: receipts[i].timestamp, appID: receipts[i].appID); trimAndPersist()
+        recordDailySpend(actualMicroUSD.saturatingAdd(networkFeeMicroUSD ?? 0), on: receipts[i].timestamp, appID: receipts[i].appID); persistMutation { try trimAndPersist() }
     }
 
     public func markAmbiguous(reservationID: UUID) {
         guard let i = receipts.firstIndex(where: { $0.id == reservationID }), receipts[i].status == .reserved else { return }
         receipts[i].status = .ambiguous; receipts[i].costSource = .unknown
-        recordDailySpend(receipts[i].authorizedMaxMicroUSD, on: receipts[i].timestamp, appID: receipts[i].appID); trimAndPersist()
+        recordDailySpend(receipts[i].authorizedMaxMicroUSD, on: receipts[i].timestamp, appID: receipts[i].appID); persistMutation { try trimAndPersist() }
     }
 
     public func recordDirectUsage(
@@ -287,12 +296,12 @@ public actor SpendLedger {
         if highWaterTimestamp == nil || effectiveNow > highWaterTimestamp! { highWaterTimestamp = effectiveNow }
         receipts.insert(receipt, at: 0)
         if let computeMicroUSD, computeMicroUSD > 0 { recordDailySpend(computeMicroUSD, on: effectiveNow, appID: nil) }
-        trimAndPersist()
+        persistMutation { try trimAndPersist() }
     }
 
     public func release(reservationID: UUID, failed: Bool = false) {
         guard let i = receipts.firstIndex(where: { $0.id == reservationID }), receipts[i].status == .reserved else { return }
-        receipts[i].status = failed ? .failed : .released; trimAndPersist()
+        receipts[i].status = failed ? .failed : .released; persistMutation { try trimAndPersist() }
     }
 
     public func snapshot(now: Date = .now) -> SpendSnapshot {
@@ -306,13 +315,13 @@ public actor SpendLedger {
     @discardableResult
     public func acknowledgeAndResetCorruptLedger(carryForwardSpentTodayMicroUSD: UInt64 = 0, now: Date = .now) -> URL? {
         let backup = corruptState?.quarantinedFile
-        corruptState = nil; receipts = []; dailyCommittedMicroUSD = [:]; dailyCommittedByAppMicroUSD = [:]
+        corruptState = nil; lastPersistenceError = nil; receipts = []; dailyCommittedMicroUSD = [:]; dailyCommittedByAppMicroUSD = [:]
         monthlyCommittedMicroUSD = [:]; monthlyCommittedByAppMicroUSD = [:]; highWaterTimestamp = now
         if carryForwardSpentTodayMicroUSD > 0 { recordDailySpend(carryForwardSpentTodayMicroUSD, on: now, appID: nil) }
-        persist(); return backup
+        persistMutation { try persist() }; return backup
     }
 
-    public func clearHistory() { guard corruptState == nil else { return }; receipts.removeAll { $0.status != .reserved }; persist() }
+    public func clearHistory() { guard corruptState == nil else { return }; receipts.removeAll { $0.status != .reserved }; persistMutation { try persist() } }
 
     private func totalsToday(at now: Date) -> (UInt64, UInt64) {
         let start = Calendar.current.startOfDay(for: now)
@@ -360,17 +369,22 @@ public actor SpendLedger {
         Self.pruneBuckets(&monthlyCommittedMicroUSD, appBuckets: &monthlyCommittedByAppMicroUSD, maxCount: Self.maxTrackedMonths)
     }
 
-    private func trimAndPersist() {
-        while receipts.count > maxStoredReceipts, let i = receipts.lastIndex(where: { $0.status != .reserved }) { receipts.remove(at: i) }
-        persist()
+    private func persistMutation(_ body: () throws -> Void) {
+        do { try body(); lastPersistenceError = nil } catch { lastPersistenceError = error.localizedDescription }
     }
 
-    private func persist() {
+    private func trimAndPersist() throws {
+        while receipts.count > maxStoredReceipts, let i = receipts.lastIndex(where: { $0.status != .reserved }) { receipts.remove(at: i) }
+        try persist()
+    }
+
+    private func persist() throws {
         guard corruptState == nil, let file else { return }
-        try? Places.makeOwnerOnly(file.deletingLastPathComponent())
+        try Places.makeOwnerOnly(file.deletingLastPathComponent())
         let payload = PersistedLedger(receipts: receipts, dailyCommittedMicroUSD: dailyCommittedMicroUSD, dailyCommittedByAppMicroUSD: dailyCommittedByAppMicroUSD,
                                       monthlyCommittedMicroUSD: monthlyCommittedMicroUSD, monthlyCommittedByAppMicroUSD: monthlyCommittedByAppMicroUSD, highWaterTimestamp: highWaterTimestamp)
-        if let data = try? JSONEncoder().encode(payload) { try? Places.writeOwnerOnlyAtomically(data, to: file) }
+        let data = try JSONEncoder().encode(payload)
+        try Places.writeOwnerOnlyAtomically(data, to: file)
     }
 
     private static func addPromoted(_ list: [SpendReceipt], to dict: [String: UInt64], key: (SpendReceipt) -> String?) -> [String: UInt64] {

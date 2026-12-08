@@ -1,18 +1,84 @@
+import CloakChat
 import CloakControl
+import CloakFFI
 import CloakSupervisor
 import Foundation
 import Testing
 
-@Suite("Window Navigation & Anti-Squish")
+@Suite("Window Navigation, Local Work & Fail-Closed Spend Persistence")
 struct WindowNavigationTests {
-    @Test("All 5 operational spheres have unique titles, symbols, and shortcut digits")
+    @Test("All 6 operational spheres have unique titles, symbols, and shortcut digits")
     func spheresAreUniqueAndOrdered() {
         let spheres = CloakSphere.allCases
-        #expect(spheres == [.chat, .local, .cloudAndCredits, .connectedApps, .privateFunds])
+        #expect(spheres == [.chat, .local, .cloudAndCredits, .connectedApps, .privateFunds, .localWork])
         #expect(Set(spheres.map(\.railLabel)).count == spheres.count)
         #expect(Set(spheres.map(\.fullTitle)).count == spheres.count)
         #expect(Set(spheres.map(\.symbol)).count == spheres.count)
-        #expect(spheres.map(\.shortcutDigit) == [1, 2, 3, 4, 5])
+        #expect(spheres.map(\.shortcutDigit) == [1, 2, 3, 4, 5, 6])
+        #expect(CloakSphere.localWork.railLabel == "Work")
+        #expect(CloakSphere.localWork.fullTitle == "Local Work")
+    }
+
+    @Test("SpendLedger fails closed and rolls back in-memory reservation when ledger path is unwriteable")
+    func spendLedgerFailsClosedOnPersistenceError() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cloak-spend-ro-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // Place a regular file as the parent path so init sees no ledger file, then atomic write fails deterministically.
+        let blockerFile = dir.appendingPathComponent("not-a-directory")
+        try Data("block".utf8).write(to: blockerFile)
+        let unwriteableFile = blockerFile.appendingPathComponent("spend-receipts.json")
+
+        let ledger = SpendLedger(file: unwriteableFile)
+        let quote = SpendQuote(
+            idempotencyKey: "persist-fail-1", service: "Taskmarket", provider: "taskmarket",
+            network: .base, expectedChainID: 8453, asset: "USDC", maxMicroUSD: 100_000, leavesThisMac: "test"
+        )
+        let decision = await ledger.authorize(quote, policy: SpendPolicy(enabled: true))
+        guard case .rejected(.persistenceFailed(let reason)) = decision else {
+            Issue.record("Expected .rejected(.persistenceFailed), got \(decision)")
+            return
+        }
+        #expect(!reason.isEmpty)
+        #expect(await ledger.allReceipts().isEmpty)
+        #expect(await ledger.snapshot().reservedMicroUSD == 0)
+
+        // Also verify a failed settle() persistence blocks subsequent authorizations fail-closed.
+        let liveDir = dir.appendingPathComponent("live-ro")
+        try FileManager.default.createDirectory(at: liveDir, withIntermediateDirectories: true)
+        let liveFile = liveDir.appendingPathComponent("spend-receipts.json")
+        let liveLedger = SpendLedger(file: liveFile)
+        let ok = await liveLedger.authorize(quote, policy: SpendPolicy(enabled: true))
+        guard case .approved(let resID) = ok else { Issue.record("Expected initial approval, got \(ok)"); return }
+        try FileManager.default.removeItem(at: liveFile)
+        try FileManager.default.createDirectory(at: liveFile, withIntermediateDirectories: true)
+        await liveLedger.settle(reservationID: resID, actualMicroUSD: 50_000)
+        #expect(await liveLedger.persistenceError() != nil)
+        let quote2 = SpendQuote(
+            idempotencyKey: "persist-fail-2", service: "Taskmarket", provider: "taskmarket",
+            network: .base, expectedChainID: 8453, asset: "USDC", maxMicroUSD: 100_000, leavesThisMac: "test"
+        )
+        let blocked = await liveLedger.authorize(quote2, policy: SpendPolicy(enabled: true))
+        guard case .rejected(.persistenceFailed) = blocked else {
+            Issue.record("Expected .rejected(.persistenceFailed) after failed settle persist, got \(blocked)")
+            return
+        }
+    }
+
+    @Test("CloakFFI taskmarket.snapshot round-trips with XMTP excluded and default gate closed")
+    func taskmarketSnapshotFFIRoundTrip() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cloak-tm-ffi-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        struct Req: Encodable { let dataDir: String }
+        struct Gate: Decodable { let allowed: Bool; let computePolicy: String }
+        struct Caps: Decodable { let xmtpEnabled: Bool; let stake: String; let paidBid: String }
+        struct Snap: Decodable { let networkGate: Gate; let capabilities: Caps }
+        let snap: Snap = try CloakFFI.invoke("taskmarket.snapshot", params: Req(dataDir: dir.path))
+        #expect(!snap.networkGate.allowed)
+        #expect(snap.networkGate.computePolicy == "localOnly")
+        #expect(!snap.capabilities.xmtpEnabled)
+        #expect(snap.capabilities.stake == "unsupported")
+        #expect(snap.capabilities.paidBid == "unsupported")
     }
 
     @Test("Window clamping prevents sidebars from squishing below legible floors")

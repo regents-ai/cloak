@@ -66,7 +66,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     lazy var mainWindow: AppWindow = {
         let window = AppWindow { [unowned self] in
-            MainWorkspaceView.window(
+            #if DARKBLOOM
+            return MainWorkspaceView.window(
+                settings: .standard, prompt: prompt, supervisor: supervisor, door: door, near: nearMode,
+                chat: conversations, download: download, downloads: downloads, adapterDownloads: adapterDownloads,
+                indicator: menuBarIndicator,
+                openDoor: { self.turnDoor() }, showSettings: { self.showSettings() }, showDetails: { self.showDetails() },
+                showAdvancedSettings: { self.showAdvancedPortSettings() }, showTour: { self.showTour() },
+                darkbloom: { @MainActor [unowned self] in self.darkbloomMode },
+                selection: mainSelection, localSelection: localWorkspaceSelection, settingsSelection: settingsSelection
+            )
+            #else
+            return MainWorkspaceView.window(
                 settings: .standard, prompt: prompt, supervisor: supervisor, door: door, near: nearMode,
                 chat: conversations, download: download, downloads: downloads, adapterDownloads: adapterDownloads,
                 indicator: menuBarIndicator,
@@ -74,6 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 showAdvancedSettings: { self.showAdvancedPortSettings() }, showTour: { self.showTour() },
                 selection: mainSelection, localSelection: localWorkspaceSelection, settingsSelection: settingsSelection
             )
+            #endif
         }
         window.onBecomeKey = { [weak self] in
             guard let self else { return }
@@ -81,11 +93,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if self.mainSelection.sphere == .privateFunds && AppSettings.standard.anonFundsTermsAccepted {
                 ShieldedWallet.shared.setPaneVisible(true)
             }
+            #if DARKBLOOM
+            if self.mainSelection.sphere == .localWork && self.mainSelection.localWorkTab == .darkbloom {
+                self.madeDarkbloomMode?.open()
+            }
+            #endif
         }
         window.onWillClose = { [weak self] in
             guard let self else { return }
             if !self.popoutChat.isVisible { self.madeChat?.voice.stopAll() }
             ShieldedWallet.shared.setPaneVisible(false)
+            #if DARKBLOOM
+            self.madeDarkbloomMode?.close()
+            #endif
         }
         return window
     }()
@@ -156,41 +176,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hour: Calendar.current.component(.hour, from: .now), idleSeconds: idleSeconds)
     }
 
-    func showDarkbloom() { showGeneralSettings(.darkbloom); publishWidgetSnapshot() }
+    func showDarkbloom() {
+        mainSelection.localWorkTab = .darkbloom
+        showMain(sphere: .localWork)
+        darkbloomMode.open()
+        publishWidgetSnapshot()
+    }
     #endif
 
     lazy var settings: AppWindow = {
-        let window = AppWindow { [unowned self, supervisor, prompt, door, updates, nearMode, download, settingsSelection] in
-            let chat = self.conversations
-            #if DARKBLOOM
-            return SettingsView.window(
+        AppWindow { [unowned self, supervisor, prompt, door, updates, nearMode, download, settingsSelection] in
+            SettingsView.window(
                 .standard, prompt: prompt, supervisor: supervisor, door: door, updates: updates,
-                near: nearMode, payer: chat.payer, download: download,
-                darkbloom: { @MainActor [unowned self] in self.darkbloomMode },
+                near: nearMode, payer: self.conversations.payer, download: download,
                 showTour: { self.showTour() }, openFirewall: { self.showFirewallRules() },
                 selection: settingsSelection)
-            #else
-            return SettingsView.window(
-                .standard, prompt: prompt, supervisor: supervisor, door: door, updates: updates,
-                near: nearMode, payer: chat.payer, download: download,
-                showTour: { self.showTour() }, openFirewall: { self.showFirewallRules() },
-                selection: settingsSelection)
-            #endif
         }
-        window.onWillClose = { [weak self] in
-            #if DARKBLOOM
-            self?.madeDarkbloomMode?.close()
-            #endif
-        }
-        window.onBecomeKey = { [weak self] in
-            guard let self else { return }
-            #if DARKBLOOM
-            if self.settingsSelection.generalTab == .darkbloom {
-                self.madeDarkbloomMode?.open()
-            }
-            #endif
-        }
-        return window
     }()
 
     lazy var prompt: QuickPrompt = makeQuickPrompt()

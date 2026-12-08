@@ -144,8 +144,8 @@ enum PerfBench {
         await record("main_sphere_apps_warm_ms", into: &results) { delegate.mainSelection.sphere = .connectedApps }
 
         #if DARKBLOOM
-        await record("settings_tab_darkbloom_cold_ms", into: &results) {
-            delegate.settingsSelection.generalTab = .darkbloom
+        await record("local_work_darkbloom_cold_ms", into: &results) {
+            delegate.showDarkbloom()
         }
         #endif
         await record("general_tab_status_cold_ms", into: &results) { delegate.settingsSelection.generalTab = .status }

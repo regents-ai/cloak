@@ -766,7 +766,7 @@ public final class Door {
         case .idempotentReplay: if let holdID { permissionCenter.releaseInferenceBudgetHold(holdID) }; throw Failure(409, "duplicate_request", "This payment authorization was already settled.")
         case .rejected(let r):
             if let holdID { permissionCenter.releaseInferenceBudgetHold(holdID) }
-            switch r { case .ledgerCorrupted: throw Failure(503, "spend_ledger_corrupted", r.message); case .clockRollback: throw Failure(503, "spend_clock_rollback", r.message); default: throw Failure(402, "budget_limit_exceeded", r.message) }
+            switch r { case .ledgerCorrupted: throw Failure(503, "spend_ledger_corrupted", r.message); case .clockRollback: throw Failure(503, "spend_clock_rollback", r.message); case .persistenceFailed: throw Failure(503, "spend_ledger_persistence_failed", r.message); default: throw Failure(402, "budget_limit_exceeded", r.message) }
         }
     }
 

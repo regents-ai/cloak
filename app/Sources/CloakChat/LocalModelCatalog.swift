@@ -197,12 +197,15 @@ public enum LocalModelCatalog {
     public static func recommended(for role: LocalModelRole, memoryGiB: Int, chipTier: LocalChipTier = .pro, chipGeneration: Int? = nil) -> TestedModelRecord? {
         _ = chipGeneration
         let c = records(for: role, memoryGiB: memoryGiB, chipTier: chipTier)
-        if let m = c.first(where: { $0.runsComfortably(memoryGiB: memoryGiB, chipTier: chipTier) }) ?? c.first(where: { $0.fits(memoryGiB: memoryGiB) }) { return m }
+        let verified = c.filter { $0.builtInModelName != nil }
+        if let m = verified.first(where: { $0.runsComfortably(memoryGiB: memoryGiB, chipTier: chipTier) }) ?? verified.first(where: { $0.fits(memoryGiB: memoryGiB) }) { return m }
+        let fast = records(for: .fastSmall, memoryGiB: memoryGiB, chipTier: chipTier).filter { $0.builtInModelName != nil }
         switch role {
-        case .everyday: return records(for: .fastSmall, memoryGiB: memoryGiB, chipTier: chipTier).first(where: { $0.fits(memoryGiB: memoryGiB) }) ?? c.first
+        case .everyday: return fast.first(where: { $0.fits(memoryGiB: memoryGiB) }) ?? c.first
         case .codingTools:
-            return records(for: .everyday, memoryGiB: memoryGiB, chipTier: chipTier).first(where: { $0.runsComfortably(memoryGiB: memoryGiB, chipTier: chipTier) })
-                ?? records(for: .fastSmall, memoryGiB: memoryGiB, chipTier: chipTier).first(where: { $0.fits(memoryGiB: memoryGiB) }) ?? c.first
+            let ev = records(for: .everyday, memoryGiB: memoryGiB, chipTier: chipTier).filter { $0.builtInModelName != nil }
+            return ev.first(where: { $0.runsComfortably(memoryGiB: memoryGiB, chipTier: chipTier) })
+                ?? fast.first(where: { $0.fits(memoryGiB: memoryGiB) }) ?? c.first
         case .fastSmall, .specialist: return c.first
         }
     }

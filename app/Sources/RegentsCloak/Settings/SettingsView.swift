@@ -1,9 +1,6 @@
 import AppKit
 import CloakChat
 import CloakControl
-#if DARKBLOOM
-import CloakDarkbloom
-#endif
 import CloakDoor
 import CloakSupervisor
 import SwiftUI
@@ -14,11 +11,7 @@ import SwiftUI
 /// live in Cloak's single Main Window.
 struct SettingsView: View {
     enum GeneralSubTab: String, CaseIterable, Identifiable {
-        case preferences, status, advanced
-        #if DARKBLOOM
-        case darkbloom
-        #endif
-        case feedback
+        case preferences, status, advanced, feedback
 
         var id: Self { self }
         var title: String {
@@ -26,9 +19,6 @@ struct SettingsView: View {
             case .preferences: "Preferences"
             case .status: "Status & Proofs"
             case .advanced: "Advanced"
-            #if DARKBLOOM
-            case .darkbloom: "Darkbloom Earn"
-            #endif
             case .feedback: "Feedback"
             }
         }
@@ -37,9 +27,6 @@ struct SettingsView: View {
             case .preferences: "gearshape"
             case .status: "checkmark.shield"
             case .advanced: "slider.horizontal.3"
-            #if DARKBLOOM
-            case .darkbloom: "bolt.fill"
-            #endif
             case .feedback: "bubble.left.and.exclamationmark.bubble.right"
             }
         }
@@ -114,9 +101,6 @@ struct SettingsView: View {
     let download: ModelDownload
     let showTour: () -> Void
     let openFirewall: () -> Void
-    #if DARKBLOOM
-    let darkbloom: @MainActor () -> DarkbloomMode
-    #endif
     @Bindable var selection: Selection
 
     private static func makeWindow(rootView: SettingsView) -> NSWindow {
@@ -138,20 +122,6 @@ struct SettingsView: View {
         return window
     }
 
-    #if DARKBLOOM
-    static func window(
-        _ settings: AppSettings, prompt: QuickPrompt, supervisor: Supervisor, door: Door, updates: Updates,
-        near: NearMode, payer: Payer, download: ModelDownload,
-        darkbloom: @escaping @MainActor () -> DarkbloomMode,
-        showTour: @escaping () -> Void, openFirewall: @escaping () -> Void, selection: Selection
-    ) -> NSWindow {
-        makeWindow(rootView: SettingsView(
-            settings: settings, prompt: prompt, supervisor: supervisor, door: door, updates: updates,
-            near: near, payer: payer, download: download, showTour: showTour, openFirewall: openFirewall,
-            darkbloom: darkbloom, selection: selection
-        ))
-    }
-    #else
     static func window(
         _ settings: AppSettings, prompt: QuickPrompt, supervisor: Supervisor, door: Door, updates: Updates,
         near: NearMode, payer: Payer, download: ModelDownload,
@@ -163,7 +133,6 @@ struct SettingsView: View {
             selection: selection
         ))
     }
-    #endif
 
     var body: some View {
         NavigationSplitView(columnVisibility: .constant(.all)) {
@@ -176,13 +145,7 @@ struct SettingsView: View {
             .toolbar(removing: .sidebarToggle)
             .navigationSplitViewColumnWidth(min: 170, ideal: 185, max: 215)
         } detail: {
-            AppKitPaneDeck(selection: selection.generalTab, onVisibilityChange: { tab, visible in
-                #if DARKBLOOM
-                if tab == .darkbloom {
-                    if visible { darkbloom().open() } else { AppDelegate.current?.madeDarkbloomMode?.close() }
-                }
-                #endif
-            }) { tab in
+            AppKitPaneDeck(selection: selection.generalTab) { tab in
                 AnyView(generalTabContent(tab))
             }
             .navigationTitle(selection.generalTab.title)
@@ -205,10 +168,6 @@ struct SettingsView: View {
                 DetailsView(supervisor: supervisor, download: download, near: near, door: door, payer: payer, settings: settings, showTour: showTour)
             case .advanced:
                 AdvancedPane(settings: settings, prompt: prompt, supervisor: supervisor, door: door, updates: updates)
-            #if DARKBLOOM
-            case .darkbloom:
-                DarkbloomView(mode: darkbloom(), settings: settings, embedded: true, isVisible: true)
-            #endif
             case .feedback:
                 FeedbackPane(supervisor: supervisor, near: near)
             }

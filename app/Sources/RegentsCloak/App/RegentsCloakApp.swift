@@ -31,6 +31,7 @@ struct RegentsCloakApp: App {
                     if ShieldedWalletView.isAvailable {
                         Button("Private Funds") { app.showShieldedWallet() }.keyboardShortcut("5", modifiers: [.command, .option])
                     }
+                    Button("Local Work") { app.showLocalWork() }.keyboardShortcut("6", modifiers: [.command, .option])
                     Divider()
                     Button("Toggle Chat Sidebar") {
                         if app.mainSelection.sphere != .chat { app.showMain(sphere: .chat) }

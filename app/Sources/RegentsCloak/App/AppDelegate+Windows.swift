@@ -130,6 +130,11 @@ extension AppDelegate {
         showMain(sphere: .local, returnTo: returnTo)
     }
 
+    func showLocalWork(tab: LocalWorkTab? = nil) {
+        if let tab, tab != .antseed { mainSelection.localWorkTab = tab }
+        showMain(sphere: .localWork)
+    }
+
     func showSettings() { settings.show() }
 
     func showCredits() {
