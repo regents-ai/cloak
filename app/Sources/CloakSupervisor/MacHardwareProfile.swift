@@ -40,7 +40,21 @@ public struct MacHardwareProfile: Sendable, Equatable {
     public var memoryGiB: Int { Int((Double(memoryBytes) / Double(1 << 30)).rounded()) }
     public var isM5OrNewer: Bool { (generation ?? 0) >= 5 }
     public var isM5OrM5Max: Bool { generation == 5 && (tier == .base || tier == .max) }
-    public var summaryBadge: String { "\(brandString) · \(memoryGiB) GB" }
+    public var summaryBadge: String { "\(brandString) · \(memoryGiB) GB RAM" }
+
+    public func summaryBadge(freeDiskBytes: UInt64?) -> String {
+        guard let freeDiskBytes else { return summaryBadge }
+        let freeGB = Int((Double(freeDiskBytes) / 1_000_000_000.0).rounded())
+        return "\(brandString) · \(memoryGiB) GB RAM · \(freeGB) GB Disk Free"
+    }
+
+    public static func availableDiskBytes(at url: URL = URL(fileURLWithPath: NSHomeDirectory())) -> UInt64? {
+        let target = FileManager.default.fileExists(atPath: url.path) ? url : URL(fileURLWithPath: NSHomeDirectory())
+        guard let vals = try? target.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]) else { return nil }
+        if let important = vals.volumeAvailableCapacityForImportantUsage, important >= 0 { return UInt64(important) }
+        if let avail = vals.volumeAvailableCapacity, avail >= 0 { return UInt64(avail) }
+        return nil
+    }
     public var canRunInkling2Small: Bool { memoryGiB >= 192 }
 
     public static let verifiedInkling2SmallQuants: [RecommendedSmallQuant] = [

@@ -18,6 +18,7 @@ struct LlamaPane: View {
     @State private var updatesByModel: [String: ModelUpdateInfo] = [:]
     @State private var checkingUpdates = false
     @State private var overridesReport: UserModelOverridesReport?
+    @State private var freeDiskBytes: UInt64? = MacHardwareProfile.availableDiskBytes(at: Launch.layout.support)
     @ScaledMetric(relativeTo: .body) private var roleSymbolWidth: CGFloat = 16
 
     private static func ranked(_ models: [ModelDownload]) -> [ModelDownload] {
@@ -170,7 +171,7 @@ struct LlamaPane: View {
                     Image(systemName: "cpu").foregroundStyle(.tint).accessibilityHidden(true)
                     Text("Recommended").font(.subheadline.weight(.semibold))
                     Spacer()
-                    Text(hardware.summaryBadge).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                    Text(hardware.summaryBadge(freeDiskBytes: freeDiskBytes)).font(.caption2.weight(.medium)).foregroundStyle(.secondary).monospacedDigit()
                         .padding(.horizontal, 7).padding(.vertical, 2).background(Color.primary.opacity(0.06), in: Capsule())
                 }
                 Text(LocalModelCatalog.hardwareGuidance(memoryGiB: hardware.memoryGiB, chipTier: chipTier, chipGeneration: hardware.generation))
@@ -404,7 +405,7 @@ struct LlamaPane: View {
         loadUserOverrides()
     }
 
-    private func refresh() { downloads.forEach { $0.refreshAsync() }; adapterDownloads.values.forEach { $0.refreshAsync() } }
+    private func refresh() { freeDiskBytes = MacHardwareProfile.availableDiskBytes(at: Launch.layout.support); downloads.forEach { $0.refreshAsync() }; adapterDownloads.values.forEach { $0.refreshAsync() } }
     private static func statusPill(_ status: TestedModelRecord.QualificationStatus) -> StatusPill {
         let tone: Tone = switch status { case .verifiedDefault, .verifiedAlternative: .ready; case .evaluationCandidate: .off; case .experimentalEngine: .attention }
         return StatusPill(status.badge, tone)

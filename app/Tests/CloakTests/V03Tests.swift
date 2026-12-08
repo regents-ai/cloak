@@ -234,6 +234,10 @@ struct V03Tests {
         for quant in MacHardwareProfile.verifiedInkling2SmallQuants { #expect(!quant.engine.contains("`")); #expect(!quant.highlight.contains("`")) }
         let m3Ultra192 = MacHardwareProfile(brandString: "Apple M3 Ultra", memoryBytes: 192 * (1 << 30))
         #expect(m3Ultra192.canRunInkling2Small); #expect(m3Ultra192.bestFittingInkling2SmallQuant?.id == "peasantsmith-iq2-xxs-mix")
+        let m4Max48 = MacHardwareProfile(brandString: "Apple M4 Max", memoryBytes: 48 * (1 << 30))
+        #expect(m4Max48.summaryBadge == "Apple M4 Max · 48 GB RAM")
+        #expect(m4Max48.summaryBadge(freeDiskBytes: 250_000_000_000) == "Apple M4 Max · 48 GB RAM · 250 GB Disk Free")
+        #expect(m4Max48.summaryBadge(freeDiskBytes: nil) == "Apple M4 Max · 48 GB RAM")
         #expect(LocalModelRanking.score(identifier: "Hygaard/Inkling-2-Small-oQ2e", isMLX: true).combined > LocalModelRanking.score(identifier: "OsaurusAI/Inkling-2-Mini-JANGH2", isMLX: true).combined)
     }
 
