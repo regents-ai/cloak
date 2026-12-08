@@ -44,7 +44,7 @@ final class AppSettings {
         case servingInUseMaxRAMGB, servingIdleComputePercent, servingIdleMaxRAMGB
         case servingIdleAfterMinutes, darkbloomLocalHandoff, projectProfiles
         case activeProjectProfileID, securityProfile, doorPaused, lastChatMode
-        case betterModelOfferClosed, notifyWhenReady, quickBarOffered
+        case betterModelOfferClosed, trioOnboardingClosed, notifyWhenReady, quickBarOffered
         case completedCodingAgentQuickstart, pinnedChats, lastChat, releaseNotesSeen
         case pinnedLocalModels, persistEncryptedKVCache, yukonRunnerConfig
     }
@@ -186,6 +186,7 @@ final class AppSettings {
     var lastChatMode: String? { get { optString(\.lastChatMode, .lastChatMode) } set { write(\.lastChatMode, .lastChatMode, newValue) } }
     var releaseNotesSeen: String? { get { optString(\.releaseNotesSeen, .releaseNotesSeen) } set { write(\.releaseNotesSeen, .releaseNotesSeen, newValue) } }
     var betterModelOfferClosed: Bool { get { bool(\.betterModelOfferClosed, .betterModelOfferClosed) } set { write(\.betterModelOfferClosed, .betterModelOfferClosed, newValue) } }
+    var trioOnboardingClosed: Bool { get { bool(\.trioOnboardingClosed, .trioOnboardingClosed) } set { write(\.trioOnboardingClosed, .trioOnboardingClosed, newValue) } }
     var notifyWhenReady: Bool { get { bool(\.notifyWhenReady, .notifyWhenReady, default: true) } set { write(\.notifyWhenReady, .notifyWhenReady, newValue) } }
     var quickBarOffered: Bool { get { bool(\.quickBarOffered, .quickBarOffered) } set { write(\.quickBarOffered, .quickBarOffered, newValue) } }
     var completedCodingAgentQuickstart: Bool {
@@ -576,7 +577,7 @@ final class AppSettings {
             case .servingIdleComputePercent: reset(key, \.servingIdleComputePercent); case .servingIdleMaxRAMGB: reset(key, \.servingIdleMaxRAMGB); case .servingIdleAfterMinutes: reset(key, \.servingIdleAfterMinutes)
             case .darkbloomLocalHandoff: reset(key, \.darkbloomLocalHandoff); case .activeProjectProfileID: reset(key, \.activeProjectProfileID); case .securityProfile: reset(key, \.securityProfile)
             case .doorPaused: reset(key, \.doorPaused); case .notifyWhenReady: reset(key, \.notifyWhenReady); case .persistEncryptedKVCache: reset(key, \.persistEncryptedKVCache); case .yukonRunnerConfig: reset(key, \.yukonRunnerConfig)
-            case .projectProfiles, .vModel, .depositExpires, .payProvider, .veniceModel, .venicePays, .surplusModel, .surplusPays, .walletTermsVersion, .walletTermsAcceptedAt, .anonFundsTermsVersion, .anonFundsTermsAcceptedAt, .lastChatMode, .betterModelOfferClosed, .quickBarOffered, .completedCodingAgentQuickstart, .pinnedChats, .pinnedLocalModels, .lastChat, .releaseNotesSeen: break
+            case .projectProfiles, .vModel, .depositExpires, .payProvider, .veniceModel, .venicePays, .surplusModel, .surplusPays, .walletTermsVersion, .walletTermsAcceptedAt, .anonFundsTermsVersion, .anonFundsTermsAcceptedAt, .lastChatMode, .betterModelOfferClosed, .trioOnboardingClosed, .quickBarOffered, .completedCodingAgentQuickstart, .pinnedChats, .pinnedLocalModels, .lastChat, .releaseNotesSeen: break
             }
         }
     }

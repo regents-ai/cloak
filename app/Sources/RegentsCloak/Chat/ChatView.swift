@@ -235,7 +235,7 @@ private struct ChatDetailPane: View {
                 initialTab: chat.requestedWalletTab, showDetails: showDetails, showNearSettings: showNearSettings)
         }
         .sheet(isPresented: Binding(get: { ownsChatSheets && chat.showingTour }, set: { if !$0 { chat.showingTour = false } })) {
-            TourView(chat: chat, showConnectedApps: showAgents)
+            TourView(chat: chat, showConnectedApps: showAgents, showPhonePairing: { showingPhone = true })
         }
         .sheet(isPresented: $showingPhone) { PhoneHandoffView(chat: chat) }
         .sheet(isPresented: $showingCodingAgentQuickstart) {
@@ -309,10 +309,7 @@ private struct ChatDetailPane: View {
             }
 
             if !isPopout {
-                Button { showingPhone = true } label: { Image(systemName: "iphone").font(.body) }
-                    .buttonStyle(.borderless)
-                    .tip("Connect an iPhone or review a chat handoff")
-                    .accessibilityLabel("iPhone handoff")
+                phonePairingHeaderButton
                 CodingAgentQuickstartButton(completed: chat.settings.completedCodingAgentQuickstart) { showingCodingAgentQuickstart = true }
             }
 
@@ -348,6 +345,36 @@ private struct ChatDetailPane: View {
         .padding(.vertical, 8)
         .frame(minHeight: 42)
         .background(.bar)
+    }
+
+    @ViewBuilder private var phonePairingHeaderButton: some View {
+        if let pairedName = chat.phone.state.name {
+            Button { showingPhone = true } label: {
+                Image(systemName: "iphone").font(.body).foregroundStyle(.green)
+            }
+            .buttonStyle(.borderless)
+            .tip("Paired with \(pairedName) · Review chat handoff or sync .cloakvault")
+            .accessibilityLabel("iPhone paired: \(pairedName)")
+        } else if chat.phone.state.pending != nil {
+            Button { showingPhone = true } label: {
+                Label("Approve iPhone", systemImage: "iphone.badge.exclamationmark")
+                    .font(.caption.weight(.medium))
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.orange)
+            .controlSize(.small)
+            .tip("An iPhone is waiting for your approval to pair with this Mac")
+            .accessibilityLabel("Approve pending iPhone pairing")
+        } else {
+            Button { showingPhone = true } label: {
+                Label("Pair iPhone", systemImage: "iphone")
+                    .font(.caption.weight(.medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .tip("Pair Regents Mobile on iPhone over Wi-Fi or Tailscale (optional)")
+            .accessibilityLabel("Pair iPhone")
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -406,7 +433,7 @@ private struct ChatDetailPane: View {
                     } else if kind == .near && !isPopout && nearTab == .insights {
                         NearGatewayInsightsView(chat: chat, showNearSettings: showNearSettings, openChat: { if let id = $0 { chat.selection = id }; nearTab = .chat }, openTraces: { nearTab = .traces })
                     } else {
-                        Turns(chat: chat, conversation: conversation, showAgents: showAgents, showNearSettings: showNearSettings, showLlamaSettings: showLlamaSettings)
+                        Turns(chat: chat, conversation: conversation, showAgents: showAgents, showNearSettings: showNearSettings, showLlamaSettings: showLlamaSettings, showPhonePairing: { showingPhone = true })
                         Divider()
                         Compose(chat: chat, showDetails: showDetails, showNearSettings: showNearSettings, showLlamaSettings: showLlamaSettings, showLocalAccessSettings: showLocalAccessSettings)
                     }

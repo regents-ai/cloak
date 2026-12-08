@@ -41,6 +41,7 @@ struct EmptyChat: View {
     let agent: Bool
     let showNearSettings: () -> Void
     let showLlamaSettings: () -> Void
+    var showPhonePairing: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -63,12 +64,21 @@ struct EmptyChat: View {
                 StarterChips(chat: chat, mode: mode)
             }
             if let better { BetterModelCard(chat: chat, download: better).transition(.opacity) }
+            if !chat.settings.trioOnboardingClosed, chat.phone.state.name == nil {
+                ConnectTrioCard(
+                    hasPendingPhone: chat.phone.state.pending != nil,
+                    onPairPhone: showPhonePairing,
+                    onConnectWeb: { AppDelegate.current?.showSettings(on: .general) },
+                    onDismiss: { chat.settings.trioOnboardingClosed = true }
+                ).transition(.opacity)
+            }
             if let notes = ReleaseNotes.current, chat.settings.releaseNotesSeen != notes.version {
                 ReleaseNotesCard(notes: notes) { chat.settings.releaseNotesSeen = notes.version }.transition(.opacity)
             }
         }
         .animation(reduceMotion ? nil : Motion.settle, value: needed == nil)
         .animation(reduceMotion ? nil : Motion.settle, value: better == nil)
+        .animation(reduceMotion ? nil : Motion.settle, value: chat.settings.trioOnboardingClosed)
         .animation(reduceMotion ? nil : Motion.settle, value: chat.settings.releaseNotesSeen)
     }
 
@@ -239,6 +249,42 @@ private struct BetterModelCard: View {
         }
         .animation(reduceMotion ? nil : Motion.settle, value: download.isUnderWay)
         .animation(reduceMotion ? nil : Motion.settle, value: installed)
+    }
+}
+
+private struct ConnectTrioCard: View {
+    let hasPendingPhone: Bool
+    let onPairPhone: () -> Void
+    let onConnectWeb: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "laptopcomputer.and.iphone")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityHidden(true)
+                    Text("Connect iPhone & regents.sh")
+                        .font(.headline)
+                    StatusPill("Optional", .off)
+                    Spacer(minLength: 8)
+                    CloseXButton(action: onDismiss)
+                }
+                Text("Pair Regents Mobile on iPhone and optionally link your regents.sh account to hand off local chats, stream this Mac’s models away from home, and co-sign with Face ID.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Button(hasPendingPhone ? "Approve iPhone…" : "Pair iPhone…", action: onPairPhone)
+                        .buttonStyle(.borderedProminent)
+                    Button("Connect regents.sh…", action: onConnectWeb)
+                        .buttonStyle(.bordered)
+                    Spacer(minLength: 0)
+                }
+            }
+        }
     }
 }
 

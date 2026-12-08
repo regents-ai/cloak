@@ -98,7 +98,7 @@ export function GeneralView({
   state, phase3Status, requestedTab, saveChatHistory, historyBusy, onStateUpdated, onPhase3StatusUpdated,
   onUpdateSettings, onUpdateRule, onChangeSaveChatHistory, onSelectProfile, onSelectPreset,
   onOpenAppsFirewall, onOpenQuickBar, onPreviewTripwire, onOpenTour, onRestoreDefaults, onAnnounce,
-  checkUpdates, onUpdatesChecked, trustProofsRequestSeq = 0,
+  checkUpdates, onUpdatesChecked, trustProofsRequestSeq = 0, phonePairRequestSeq = 0,
 }: {
   state: AppStateSnapshot; phase3Status: Phase3RuntimeStatusDto | null;
   requestedTab?: { tab: SettingsTab; seq: number } | null;
@@ -111,7 +111,7 @@ export function GeneralView({
   onSelectPreset: (preset: FirewallPreset) => Promise<void>; onOpenAppsFirewall: () => void;
   onOpenQuickBar: () => Promise<void>; onPreviewTripwire: () => Promise<void>; onOpenTour: () => void;
   onRestoreDefaults: () => Promise<void>; onAnnounce: (msg: string) => void; checkUpdates: boolean;
-  onUpdatesChecked: () => void; trustProofsRequestSeq?: number;
+  onUpdatesChecked: () => void; trustProofsRequestSeq?: number; phonePairRequestSeq?: number;
 }) {
   const [tab, setTab] = useState<SettingsTab>(requestedTab?.tab ?? "preferences");
   useEffect(() => { if (requestedTab) setTab(requestedTab.tab); }, [requestedTab]);
@@ -126,6 +126,7 @@ export function GeneralView({
 
   useEffect(() => { setPortDraft(String(state.doorPort)); setPortProblem(null); }, [state.doorPort]);
   useEffect(() => { if (trustProofsRequestSeq > 0) { setTab("status"); setModal("trust"); } }, [trustProofsRequestSeq]);
+  useEffect(() => { if (phonePairRequestSeq > 0) setTab("preferences"); }, [phonePairRequestSeq]);
   useEffect(() => { if (checkUpdates) setTab("preferences"); }, [checkUpdates]);
 
   useEffect(() => {
@@ -222,7 +223,7 @@ export function GeneralView({
           </section>
 
           <RegentsAccountCard securityProfile={state.securityProfile} onAnnounce={onAnnounce} />
-          <PhoneCompanionCard platform={state.platform} onAnnounce={onAnnounce} />
+          <PhoneCompanionCard platform={state.platform} onAnnounce={onAnnounce} openPairModalSeq={phonePairRequestSeq} />
 
           <section aria-labelledby="prefs-heading" className="cloak-card divide-y divide-hairline">
             <div className="space-y-2.5 p-4">

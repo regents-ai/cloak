@@ -10,6 +10,7 @@ import SwiftUI
 struct TourView: View {
     let chat: Chat
     let showConnectedApps: () -> Void
+    var showPhonePairing: () -> Void = {}
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -32,6 +33,13 @@ struct TourView: View {
                     showConnectedApps()
                 } label: {
                     Text("Connect apps")
+                        .frame(maxWidth: .infinity)
+                }
+                Button {
+                    dismiss()
+                    showPhonePairing()
+                } label: {
+                    Label("Pair iPhone & Web (Optional)", systemImage: "laptopcomputer.and.iphone")
                         .frame(maxWidth: .infinity)
                 }
             }

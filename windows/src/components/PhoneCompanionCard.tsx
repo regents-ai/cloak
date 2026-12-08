@@ -8,7 +8,7 @@ import { cloakIpc } from "../lib/ipc";
 import type { MeshPeerConfigDto, PhoneCompanionStatusDto, PhonePairingInviteDto } from "../types/cloak";
 import { type CloakPlatform, deviceNoun } from "../lib/platform";
 
-interface PhoneCompanionCardProps { platform: CloakPlatform; onAnnounce: (msg: string) => void }
+interface PhoneCompanionCardProps { platform: CloakPlatform; onAnnounce: (msg: string) => void; openPairModalSeq?: number }
 const EMPTY_MESH = { id: "", name: "", baseUrl: "", spkiSha256Pin: "", ed25519PubkeyHex: "", tailscaleHost: "" };
 const MESH_FIELDS: [keyof typeof EMPTY_MESH, string, string, string, boolean, boolean][] = [
   ["id", "Peer ID", "mesh-peer-id", "home-gpu-4090", true, true],
@@ -26,7 +26,7 @@ function formatCountdown(expiresAtIso: string, nowMs: number) {
   return { text: `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`, expired: s === 0 };
 }
 
-export function PhoneCompanionCard({ platform, onAnnounce }: PhoneCompanionCardProps) {
+export function PhoneCompanionCard({ platform, onAnnounce, openPairModalSeq = 0 }: PhoneCompanionCardProps) {
   const [status, setStatus] = useState<PhoneCompanionStatusDto | null>(null);
   const [pairModalOpen, setPairModalOpen] = useState(false);
   const [tailscaleInput, setTailscaleInput] = useState("");
@@ -64,6 +64,12 @@ export function PhoneCompanionCard({ platform, onAnnounce }: PhoneCompanionCardP
   }, []);
 
   useEffect(() => { void loadStatus(false); void loadMeshPeers(); }, [loadStatus, loadMeshPeers]);
+  useEffect(() => {
+    if (openPairModalSeq > 0) {
+      setModalError(null);
+      setPairModalOpen(true);
+    }
+  }, [openPairModalSeq]);
   useTauriEvent(cloakIpc.onPhoneCompanionUpdated, () => { void loadStatus(false); void loadMeshPeers(); });
 
   const pairedName = status?.pairedDeviceName ?? null;
@@ -315,7 +321,11 @@ export function PhoneCompanionCard({ platform, onAnnounce }: PhoneCompanionCardP
 
       <Modal open={pairModalOpen} title="Pair Regents Mobile (iPhone)" onClose={() => setPairModalOpen(false)} maxWidth="max-w-md">
         <div className="space-y-4">
-          <p className="text-[12.5px] leading-relaxed text-sec">Open the Universal QR Scanner in Regents Mobile on the same Wi-Fi network. Optionally add this {noun}&apos;s Tailscale HTTPS Serve address for automatic failover away from home.</p>
+          <ol className="list-decimal space-y-1 pl-4 text-[12.5px] leading-relaxed text-sec">
+            <li>Open <strong>Regents Mobile</strong> on your iPhone on the same Wi-Fi (or add a Tailscale HTTPS address below for remote access).</li>
+            <li>Click <strong>Create five-minute pairing QR</strong> below.</li>
+            <li>Tap <strong>Scan QR</strong> in Regents Mobile, then click <strong>Allow iPhone</strong> here.</li>
+          </ol>
           <FormRow label="Optional Tailscale HTTPS address" htmlFor="phone-tailscale-origin">
             <input id="phone-tailscale-origin" type="url" value={tailscaleInput} onChange={(e) => setTailscaleInput(e.target.value)} placeholder="https://my-pc.tailnet.ts.net:8443" className="w-full rounded-[7px] bg-subtle border border-strong px-3 py-1.5 text-[12.5px] font-mono-cloak" />
           </FormRow>

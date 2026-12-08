@@ -128,7 +128,7 @@ function MainShell() {
   const history = useChatHistory();
   const [theme, setTheme] = useState<"system" | "light" | "dark">("system"), [statusMessage, setStatusMessage] = useState(""), [loadError, setLoadError] = useState<string | null>(null);
   const [preview, setPreview] = useState<BrowserPreviewKind>(null), [tourOpen, setTourOpen] = useState(false), [bugReportOpen, setBugReportOpen] = useState(false);
-  const [checkUpdates, setCheckUpdates] = useState(false), [trustProofsRequestSeq, setTrustProofsRequestSeq] = useState(0);
+  const [checkUpdates, setCheckUpdates] = useState(false), [trustProofsRequestSeq, setTrustProofsRequestSeq] = useState(0), [phonePairRequestSeq, setPhonePairRequestSeq] = useState(0);
   const [chatRequest, setChatRequest] = useState<ChatOpenRequest | null>(null);
   const [appsTabRequest, setAppsTabRequest] = useState<{ tab: AppsViewTab; seq: number } | null>(null);
   const [localPageRequest, setLocalPageRequest] = useState<{ page: LocalPage; seq: number } | null>(null);
@@ -239,6 +239,10 @@ function MainShell() {
   const handleTripwireBrowserResolved = useCallback((d: TripwireDecision) => { setPreview(null); announce(`Tripwire decision: ${d}`); }, [announce]);
   const handlePermissionBrowserResolved = useCallback((d: ContextPermissionDecision) => { setPreview(null); announce(d.allowed ? `Permission allowed (${d.duration ?? "once"})` : "Permission denied"); }, [announce]);
   const openChat = (route: ShortcutRoute | null) => { setChatRequest({ kind: "new", route }); navigateTo("chat"); };
+  const openPhonePairing = useCallback(() => {
+    navigateTo("settings", { settingsTab: "preferences", returnTo: { sphere, label: sphereFullTitle(sphere) } });
+    setPhonePairRequestSeq((n) => n + 1);
+  }, [navigateTo, sphere]);
 
   const handleToggleSealedVm = async () => {
     const running = phase3Status?.vmState === "running";
@@ -410,6 +414,7 @@ function MainShell() {
                 checkUpdates={checkUpdates}
                 onUpdatesChecked={() => setCheckUpdates(false)}
                 trustProofsRequestSeq={trustProofsRequestSeq}
+                phonePairRequestSeq={phonePairRequestSeq}
               />
             )}
             {sphere === "apps" && (
@@ -468,6 +473,7 @@ function MainShell() {
                 onOpenLiveTraffic={() => navigateTo("apps", { appsTab: "activity", returnTo: { sphere: "chat", label: "Chat" } })}
                 onOpenLocalModels={() => navigateTo("local", { localPage: "models", returnTo: { sphere: "chat", label: "Chat" } })}
                 onOpenPrivateCloud={() => navigateTo("cloud", { cloudTab: "wallets", returnTo: { sphere: "chat", label: "Chat" } })}
+                onOpenPhonePairing={openPhonePairing}
                 onStartAgain={handleStartAgain}
                 onStartCloak={handleStartCloak}
                 onAnnounce={announce}
@@ -509,7 +515,7 @@ function MainShell() {
 
       <ClipboardGuardToast onAnnounce={announce} />
       <div role="status" aria-live="polite" className="fixed bottom-14 right-4 z-50 pointer-events-none">{statusMessage && <div className="rounded-[8px] bg-cta text-cta-text shadow-[var(--shadow-float)] px-3 py-1.5 text-[12px] font-medium">{statusMessage}</div>}</div>
-      {tourOpen && <Suspense fallback={null}><WelcomeTour state={state} tools={tools} localServers={localServers} boundless={Boolean(credentialsStatus?.senderSidecarAvailable)} onSelectProfile={handleSelectProfile} onOpenLocalChat={() => { setTourOpen(false); openChat("local"); }} onOpen={(dest) => { setTourOpen(false); navigateTo(dest); }} onOpenQuickBar={() => { setTourOpen(false); void handleOpenQuickBar(); }} onClose={() => setTourOpen(false)} /></Suspense>}
+      {tourOpen && <Suspense fallback={null}><WelcomeTour state={state} tools={tools} localServers={localServers} boundless={Boolean(credentialsStatus?.senderSidecarAvailable)} onSelectProfile={handleSelectProfile} onOpenLocalChat={() => { setTourOpen(false); openChat("local"); }} onOpen={(dest) => { setTourOpen(false); navigateTo(dest); }} onOpenPhonePairing={() => { setTourOpen(false); openPhonePairing(); }} onOpenQuickBar={() => { setTourOpen(false); void handleOpenQuickBar(); }} onClose={() => setTourOpen(false)} /></Suspense>}
       {(preview === "quickbar" || preview === "commandwheel") && (
         <div className={`fixed inset-0 z-50 flex items-center justify-center p-4 ${preview === "quickbar" ? "bg-black/35" : "bg-black/20"}`} onMouseDown={(e) => { if (e.target === e.currentTarget) setPreview(null); }}>
           <div className={preview === "quickbar" ? "h-[420px] w-[640px] max-w-full" : "h-[464px] w-[464px] max-w-full"}>

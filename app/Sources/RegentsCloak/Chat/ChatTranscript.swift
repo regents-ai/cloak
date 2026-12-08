@@ -12,6 +12,7 @@ struct Turns: View {
     let showAgents: () -> Void
     let showNearSettings: () -> Void
     let showLlamaSettings: () -> Void
+    var showPhonePairing: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var visibleTailCount = Turns.initialTailTurns
     @State private var windowedConversationID: UUID?
@@ -51,7 +52,7 @@ struct Turns: View {
                             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 1))
                     }
                     if conversation.turns.isEmpty, rewording == nil {
-                        EmptyChat(chat: chat, conversation: conversation, mode: mode, agent: agent, showNearSettings: showNearSettings, showLlamaSettings: showLlamaSettings)
+                        EmptyChat(chat: chat, conversation: conversation, mode: mode, agent: agent, showNearSettings: showNearSettings, showLlamaSettings: showLlamaSettings, showPhonePairing: showPhonePairing)
                     }
                     ForEach(displayedTurns) { turn in
                         if agent {

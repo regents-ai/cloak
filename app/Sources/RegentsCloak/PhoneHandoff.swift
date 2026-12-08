@@ -314,7 +314,12 @@ struct PhoneHandoffView: View {
                         Text("Allow \(pending) to connect as your Cloak companion?")
                         HStack { Button("Decline") { action { try await phone.perform(.init("revoke")) } }; Button("Allow iPhone") { action { try await phone.perform(.init("approve", id: id)) } } }
                     } else {
-                        Text("Scan once with Regents Mobile on the same Wi-Fi. Optionally add your Mac’s Tailscale HTTPS address for automatic failover away from home.").font(.callout).foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Connect Mac + iPhone + regents.sh").font(.headline)
+                            Text("1. Open Regents Mobile on your iPhone on the same Wi-Fi (or add your Mac’s Tailscale HTTPS address below for away-from-home access).").font(.callout).foregroundStyle(.secondary)
+                            Text("2. Click Create five-minute pairing QR below.").font(.callout).foregroundStyle(.secondary)
+                            Text("3. Tap Scan QR in Regents Mobile, then click Allow iPhone here.").font(.callout).foregroundStyle(.secondary)
+                        }
                         if let lan = phone.detectedLANOrigin { Label("LAN Bonjour ready · \(lan)", systemImage: "wifi").font(.caption).foregroundStyle(.secondary) }
                         TextField("Optional Tailscale HTTPS address (https://mac.tailnet.ts.net:8443)", text: $origin)
                         Button("Create five-minute pairing QR") { action { try await phone.invite(at: origin) } }.buttonStyle(.borderedProminent)
@@ -329,6 +334,12 @@ struct PhoneHandoffView: View {
                                 note = "Copied pairing link — paste in Regents Mobile."
                                 Task { try? await Task.sleep(for: .seconds(1.5)); copiedPairingLink = false }
                             } label: { Label(copiedPairingLink ? "Copied Link" : "Copy pairing link", systemImage: copiedPairingLink ? "checkmark" : "doc.on.doc") }
+                        }
+                        Divider().padding(.top, 4)
+                        HStack(spacing: 8) {
+                            Label("Also link regents.sh Web (optional)", systemImage: "globe").font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Regents Account…") { dismiss(); AppDelegate.current?.showSettings(on: .general) }.controlSize(.small)
                         }
                     }
                     if let problem = phone.problem { Text(problem).foregroundStyle(.red).textSelection(.enabled) }

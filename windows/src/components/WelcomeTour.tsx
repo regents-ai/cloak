@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Cable, CheckCircle2, Cloud, Command, Cpu, Laptop, ShieldCheck } from "lucide-react";
+import { Cable, CheckCircle2, Cloud, Command, Cpu, Laptop, ShieldCheck, Smartphone } from "lucide-react";
 import {
   SECURITY_PROFILE_META, type AppStateSnapshot, type DetectedCodingTool,
   type DiscoveredLocalServerDto, type GgufCatalogSnapshotDto, type SecurityProfile,
@@ -27,11 +27,11 @@ const Row = ({ icon, title, badge, detail, action, boxed = false }: {
 
 /** Two-step welcome tour matching `TourView.swift`, hosted in the shared `<Modal>` (`dialog#welcome-tour`). */
 export function WelcomeTour({
-  state, tools, localServers, boundless, onSelectProfile, onOpenLocalChat, onOpen, onOpenQuickBar, onClose,
+  state, tools, localServers, boundless, onSelectProfile, onOpenLocalChat, onOpen, onOpenPhonePairing, onOpenQuickBar, onClose,
 }: {
   state: AppStateSnapshot; tools: DetectedCodingTool[]; localServers: DiscoveredLocalServerDto[];
   boundless: boolean; onSelectProfile: (profile: SecurityProfile) => Promise<void>;
-  onOpenLocalChat: () => void; onOpen: (destination: TourDestination) => void; onOpenQuickBar: () => void; onClose: () => void;
+  onOpenLocalChat: () => void; onOpen: (destination: TourDestination) => void; onOpenPhonePairing?: () => void; onOpenQuickBar: () => void; onClose: () => void;
 }) {
   const [step, setStep] = useState(0);
   const [catalog, setCatalog] = useState<GgufCatalogSnapshotDto | null>(null);
@@ -70,6 +70,12 @@ export function WelcomeTour({
               detail={toolNames ? `Route ${toolNames} and other tools through Cloak with pre-send secret blocking, PII redaction, and spend caps across local ($0) or cloud models.`
                 : "Route Claude Code, OpenCode, Goose, and Grok Build through Cloak with secret blocking, PII redaction, and daily spend caps."}
               action={<button type="button" className="cloak-btn-secondary" onClick={() => onOpen("apps")}>Connect Apps…</button>} />
+            {onOpenPhonePairing && (
+              <Row boxed icon={<Smartphone aria-hidden="true" className="h-5 w-5 text-info" />} title="iPhone & regents.sh"
+                badge={<StatusPill tone="neutral">Optional · Trio</StatusPill>}
+                detail="Pair Regents Mobile on iPhone over Wi-Fi or Tailscale and optionally link regents.sh to stream desktop models, hand off chats, and co-sign with Face ID."
+                action={<button type="button" className="cloak-btn-secondary" onClick={onOpenPhonePairing}>Pair iPhone…</button>} />
+            )}
             <div className="space-y-3 rounded-[10px] p-3.5 bg-subtle border border-hairline">
               <div className="space-y-2">
                 <p className="text-[13px] font-semibold">Allowed connections</p>

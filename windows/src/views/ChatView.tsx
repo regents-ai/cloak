@@ -3,7 +3,7 @@ import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import {
   AudioWaveform, BookOpen, Brain, CheckCircle2, ChevronDown, CircleStop, Cloud, CodeXml, Cpu, Download,
   Eraser, Eye, Gauge, GitBranch, Hammer, Hash, Info, LoaderCircle, Lock, Mic, PanelLeft, Paperclip, PencilLine, Play,
-  Send, ShieldAlert, ShieldCheck, Sparkles, Square, Trash2, TriangleAlert, Undo2, Volume2, Waypoints, X, Zap,
+  Send, ShieldAlert, ShieldCheck, Smartphone, Sparkles, Square, Trash2, TriangleAlert, Undo2, Volume2, Waypoints, X, Zap,
 } from "lucide-react";
 import {
   DOOR_ROUTE_META, RESPONSE_EFFORT_META, SECURITY_PROFILE_META, enforcesPromptRewriting, firstStop, formatMicroUsd,
@@ -48,7 +48,7 @@ interface ChatViewProps {
   onRefreshLocalServers: () => Promise<DiscoveredLocalServerDto[]>; onUpdateRule: (patch: FirewallRulePatch) => Promise<void>;
   onUpdateSettings: (patch: AppSettingsPatch, msg?: string) => Promise<void>;
   onOpenGeneral: () => void; onOpenConnectedApps: () => void; onOpenLiveTraffic: () => void;
-  onOpenLocalModels: () => void; onOpenPrivateCloud: () => void;
+  onOpenLocalModels: () => void; onOpenPrivateCloud: () => void; onOpenPhonePairing?: () => void;
   drawerOpen?: boolean; onToggleDrawer?: () => void;
   onStartAgain: (part: StopPart) => Promise<void>; onStartCloak: (stop: AbortSignal) => Promise<void>;
   onAnnounce: (msg: string) => void; openRequest: ChatOpenRequest | null; onOpenRequestHandled: () => void;
@@ -234,7 +234,7 @@ const RewordNotice = ({ stop, onDismiss }: { stop: RewordStop; onDismiss: () => 
 export function ChatView({
   history, state, localServers, ragFolders, credentialsStatus, phase3Status, onRefreshState, onStateUpdated,
   onRefreshLocalServers, onUpdateRule, onUpdateSettings, onOpenGeneral, onOpenConnectedApps, onOpenLiveTraffic,
-  onOpenLocalModels, onOpenPrivateCloud, drawerOpen = true, onToggleDrawer, onStartAgain, onStartCloak, onAnnounce, openRequest, onOpenRequestHandled,
+  onOpenLocalModels, onOpenPrivateCloud, onOpenPhonePairing, drawerOpen = true, onToggleDrawer, onStartAgain, onStartCloak, onAnnounce, openRequest, onOpenRequestHandled,
 }: ChatViewProps) {
   const zkapiReady = Boolean(phase3Status?.zkapiReady), cloakRunning = phase3Status?.torState === "running" && phase3Status?.vmState === "running";
   const cloudStop = phase3Status ? firstStop(phase3Status) : null, tempoAvailable = Boolean(credentialsStatus?.senderSidecarAvailable);
@@ -440,6 +440,23 @@ export function ChatView({
   const closeDelete = useCallback(() => setDeleting(null), []), closeSent = useCallback(() => setSentFor(null), []), closeReview = useCallback(() => setReview(null), []), closeContinue = useCallback(() => setContinuing(null), []);
   const sentReply = sentFor === null ? undefined : messages.find((m) => m.sentRequest?.turnId === sentFor);
   const sentShown = sentReply?.sentRequest ?? (chat.pending?.turnId === sentFor ? chat.pending.sentRequest : undefined);
+  const [trioGuideDismissed, setTrioGuideDismissed] = useState<boolean>(() => {
+    try { return window.localStorage.getItem("sh.regents.cloak.trioGuideDismissed") === "true"; } catch { return false; }
+  });
+  const [phonePairedName, setPhonePairedName] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    void cloakIpc.getPhoneCompanionStatus(false).then((st) => { if (active) setPhonePairedName(st.pairedDeviceName ?? null); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+  useTauriEvent(cloakIpc.onPhoneCompanionUpdated, () => {
+    void cloakIpc.getPhoneCompanionStatus(false).then((st) => setPhonePairedName(st.pairedDeviceName ?? null)).catch(() => {});
+  });
+  const dismissTrioGuide = useCallback(() => {
+    setTrioGuideDismissed(true);
+    try { window.localStorage.setItem("sh.regents.cloak.trioGuideDismissed", "true"); } catch { /* ignore */ }
+  }, []);
+
   const listedChats = history.chats.filter((c) => !isEmptyChat(c));
   const cancelRewrite = (id: string | undefined) => { if (id) cloakIpc.cancelReword(id).catch((e) => fail(e)); };
   const deleteChat = async () => {
@@ -724,6 +741,12 @@ export function ChatView({
             <div className="flex shrink-0 items-center gap-2">
               {(threadUsage.totalTokens > 0 || threadUsage.costMicroUsd > 0) && <button type="button" onClick={onOpenPrivateCloud} title="Thread usage summary · Open Private Cloud & Cloud Spend Activity" className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-subtle px-2.5 py-1 text-[11px] font-medium tabular-nums text-sec cursor-pointer hover:bg-hover">{threadUsage.totalTokens > 0 && <span>{threadUsage.totalTokens.toLocaleString()} tok</span>}{threadUsage.costMicroUsd > 0 && <span className="text-ink">{formatMicroUsd(threadUsage.costMicroUsd)}</span>}</button>}
               {route === "near" && nearTraceTurns.length > 0 && <button type="button" disabled={traceBusy} onClick={() => void handleToggleChatTrace()} title={chatTraceExported ? "Remove this chat's exported trace from the Traces folder" : "Export this NEAR chat as a local trace file"} className="cloak-btn-secondary inline-flex items-center gap-1.5"><Download aria-hidden="true" className="h-3.5 w-3.5" />{chatTraceExported ? "Remove Trace" : "Export Trace"}</button>}
+              {onOpenPhonePairing && (
+                <button type="button" onClick={onOpenPhonePairing} title={phonePairedName ? `Paired with ${phonePairedName}` : "Pair Regents Mobile on iPhone (optional)"} className="cloak-btn-secondary inline-flex items-center gap-1.5">
+                  <Smartphone aria-hidden="true" className={`h-3.5 w-3.5 ${phonePairedName ? "text-ok" : ""}`} />
+                  <span>{phonePairedName ? "iPhone Paired" : "Pair iPhone"}</span>
+                </button>
+              )}
               <CodingAgentQuickstartButton completed={state.completedCodingAgentQuickstart} onClick={() => setModal("quickstart")} />
               <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={!chatStarted || history.busy} title="Delete this chat" onClick={() => setDeleting(chat.id)}><Trash2 aria-hidden="true" className="h-3.5 w-3.5" />Delete</button>
             </div>
@@ -758,6 +781,25 @@ export function ChatView({
                   <CloakTileLogo size={40} />
                   <div className="space-y-1 max-w-md"><h1 className="text-[17px] font-semibold tracking-tight">Private Chat · {DOOR_ROUTE_META[route].label}</h1><p className="text-[12.5px] text-sec">{route === "local" ? `Local on this ${deviceNoun(state.platform)}.` : `Privacy Shield checks every message on this ${deviceNoun(state.platform)} before it is sent.`}</p></div>
                   <div className="flex flex-wrap justify-center gap-2 max-w-lg">{starterPromptsFor(state.platform).map((item) => <button key={item.label} type="button" onClick={() => setPrompt(item.prompt)} className="cloak-btn-secondary text-[12px]">{item.label}</button>)}</div>
+                  {!trioGuideDismissed && !phonePairedName && onOpenPhonePairing && (
+                    <div className="w-full max-w-lg rounded-[10px] border border-hairline bg-subtle p-3.5 text-left space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Smartphone aria-hidden="true" className="h-4 w-4 text-info shrink-0" />
+                          <span className="text-[13px] font-semibold">Connect iPhone &amp; regents.sh</span>
+                          <StatusPill tone="neutral">Optional</StatusPill>
+                        </div>
+                        <DismissX onClick={dismissTrioGuide} />
+                      </div>
+                      <p className="text-[12px] leading-relaxed text-sec">
+                        Pair Regents Mobile on iPhone and optionally link your regents.sh web account to stream this {deviceNoun(state.platform)}&apos;s local models on the go, hand off chats, and approve actions with Face ID.
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button type="button" onClick={onOpenPhonePairing} className="cloak-btn-primary text-[12px]">Pair iPhone…</button>
+                        <button type="button" onClick={onOpenGeneral} className="cloak-btn-secondary text-[12px]">Connect regents.sh…</button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <>
