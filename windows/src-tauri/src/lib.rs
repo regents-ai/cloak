@@ -2794,6 +2794,11 @@ tauri_rt_cmd!(discover_local_servers() -> Vec<DiscoveredLocalServerDto>, |rt| {
             kind: s.kind, base_url: s.base_url,
             effort_models: s.models.iter().filter(|m| takes_response_effort(m)).cloned().collect(),
             models: s.models, active,
+            execution_locality: match s.execution_locality {
+                cloak_door::ExecutionLocality::VerifiedOnDevice => "verifiedOnDevice",
+                cloak_door::ExecutionLocality::ExternalLoopbackUnverified => "externalLoopbackUnverified",
+            }.to_string(),
+            locality_note: s.locality_note,
         }
     }).collect())
 });

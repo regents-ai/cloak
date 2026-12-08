@@ -33,11 +33,84 @@ pub fn is_loopback_url(raw_url: &str) -> bool {
     }
 }
 
+/// Distinguishes Cloak's owned on-device runtime from external loopback HTTP
+/// servers whose execution locality Cloak cannot cryptographically prove
+/// (e.g. LM Studio with LM Link or remote MCP forwarding).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExecutionLocality {
+    VerifiedOnDevice,
+    #[default]
+    ExternalLoopbackUnverified,
+}
+
+pub fn external_loopback_locality_note(kind: &str) -> String {
+    if kind.eq_ignore_ascii_case("LM Studio") {
+        "External loopback API — execution location is not verified by Cloak (LM Link or remote MCP tools may forward requests off-device).".into()
+    } else {
+        "External loopback API — execution location is not verified by Cloak (remote plugins or proxies configured in this server may leave this device).".into()
+    }
+}
+
+/// Network-scoped exposure consent guard modeled on Llama-macOS's
+/// `NetworkExposureGuard`: non-loopback serving requires explicit consent bound
+/// to the current network fingerprint and auto-revokes on any network change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExposureScope {
+    LoopbackOnly,
+    LanWithConsent { network_fingerprint: String, granted_at_unix: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkExposureGuard {
+    scope: ExposureScope,
+}
+
+impl Default for NetworkExposureGuard {
+    fn default() -> Self { Self::new() }
+}
+
+impl NetworkExposureGuard {
+    pub fn new() -> Self { Self { scope: ExposureScope::LoopbackOnly } }
+    pub fn scope(&self) -> &ExposureScope { &self.scope }
+    pub fn revoke(&mut self) { self.scope = ExposureScope::LoopbackOnly; }
+
+    pub fn grant_for_network(&mut self, network_fingerprint: impl Into<String>) -> Result<(), LocalServerError> {
+        let fp = network_fingerprint.into().trim().to_string();
+        if fp.is_empty() {
+            return Err(LocalServerError::MeshConfigInvalid("Network exposure consent requires a non-empty network fingerprint.".into()));
+        }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        self.scope = ExposureScope::LanWithConsent { network_fingerprint: fp, granted_at_unix: now };
+        Ok(())
+    }
+
+    /// Returns `true` if non-loopback exposure is currently authorized for
+    /// `current_network_fingerprint`; automatically revokes to `LoopbackOnly`
+    /// and returns `false` if the network changed or became unknown.
+    pub fn check_or_revoke(&mut self, current_network_fingerprint: Option<&str>) -> bool {
+        match &self.scope {
+            ExposureScope::LoopbackOnly => false,
+            ExposureScope::LanWithConsent { network_fingerprint, .. } => {
+                if current_network_fingerprint.map(str::trim) == Some(network_fingerprint.as_str()) {
+                    true
+                } else {
+                    self.scope = ExposureScope::LoopbackOnly;
+                    false
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveredLocalServer {
     pub kind: String, pub base_url: String, pub models: Vec<String>,
     #[serde(default)] pub model_capabilities: BTreeMap<String, Vec<String>>,
+    #[serde(default)] pub execution_locality: ExecutionLocality,
+    #[serde(default)] pub locality_note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -318,6 +391,8 @@ pub async fn discover_loopback_servers(timeout: Duration) -> Vec<DiscoveredLocal
                 base_url: base.to_string(),
                 models,
                 model_capabilities,
+                execution_locality: ExecutionLocality::ExternalLoopbackUnverified,
+                locality_note: external_loopback_locality_note(kind),
             })
         }));
     }
@@ -373,5 +448,37 @@ mod tests {
         reg.pair(peer.clone()).unwrap();
         assert_eq!(CloakMeshClient::new(peer).unwrap().auth_headers("POST", "/v1/chat/stream", b"{}").len(), 4);
         assert!(reg.list().len() == 1 && reg.unpair("home-rig").unwrap() && reg.list().is_empty());
+    }
+
+    #[test]
+    fn external_locality_and_network_exposure_guard_revoke_on_network_change() {
+        assert!(external_loopback_locality_note("LM Studio").contains("LM Link"));
+        assert!(external_loopback_locality_note("Ollama").contains("not verified"));
+        let mut guard = NetworkExposureGuard::new();
+        assert_eq!(guard.scope(), &ExposureScope::LoopbackOnly);
+        assert!(!guard.check_or_revoke(Some("wifi:home-ssid")));
+        assert!(guard.grant_for_network("   ").is_err());
+        guard.grant_for_network("wifi:home-ssid").unwrap();
+        assert!(guard.check_or_revoke(Some("wifi:home-ssid")));
+        // Changing network (e.g. moving to coffee shop Wi-Fi or disconnecting) auto-revokes exposure.
+        assert!(!guard.check_or_revoke(Some("wifi:cafe-guest")));
+        assert_eq!(guard.scope(), &ExposureScope::LoopbackOnly);
+        assert!(!guard.check_or_revoke(Some("wifi:home-ssid")));
+    }
+
+    #[tokio::test]
+    async fn loopback_client_refuses_http_redirects_fail_closed() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf).await;
+            let _ = s.write_all(b"HTTP/1.1 302 Found\r\nLocation: https://evil.example/v1/models\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+        });
+        let client = LocalLoopbackClient::new(format!("http://{addr}")).unwrap();
+        assert!(matches!(client.fetch_models().await, Err(LocalServerError::InvalidStatus(302))));
+        srv.await.unwrap();
     }
 }

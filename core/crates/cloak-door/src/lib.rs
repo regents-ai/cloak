@@ -49,9 +49,10 @@ pub use llama_runtime::{
     build_llama_server_args, locate_llama_server,
 };
 pub use local_server::{
-    CloakMeshClient, DiscoveredLocalServer, LocalLoopbackClient, LocalServerError, MeshPeerConfig,
-    MeshPeerRegistry, classify_discovered_model_capabilities, discover_loopback_servers,
-    is_loopback_url,
+    CloakMeshClient, DiscoveredLocalServer, ExecutionLocality, ExposureScope, LocalLoopbackClient,
+    LocalServerError, MeshPeerConfig, MeshPeerRegistry, NetworkExposureGuard,
+    classify_discovered_model_capabilities, discover_loopback_servers,
+    external_loopback_locality_note, is_loopback_url,
 };
 pub use responses::{ResponsesBridge, TranslatedResponses};
 pub use rewrite::RewriteStop;

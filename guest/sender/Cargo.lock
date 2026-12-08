@@ -1485,11 +1485,13 @@ dependencies = [
  "axum",
  "mpp",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tempo-alloy",
  "tokio",
  "vsock",
+ "webpki-root-certs",
 ]
 
 [[package]]

@@ -85,6 +85,13 @@ const OPS = {
       verifyOnChain: p.verifyOnChain ?? null,
       brokerHttp,
     }),
+  prove_and_encode_transact: (p) =>
+    adapter.proveAndEncodeTransact({
+      ...p,
+      volatileKeys: volatileSessionKeys,
+      signedFeeCommitment: p.signedFeeCommitment ?? null,
+      minUnderlyingOut: p.minUnderlyingOut ?? null,
+    }),
   prove_and_encode_transact_1x1: (p) =>
     adapter.proveAndEncodeTransact1x1({
       ...p,
@@ -104,6 +111,7 @@ const OPS = {
       brokerHttp,
     }),
   inspect_base_pp_router: (p) => adapter.inspectBasePPRouterReadOnly({ ...p, brokerHttp }),
+  get_latest_asp_root: (p) => adapter.getLatestAspRoot({ ...p, brokerHttp }),
   sync_bulk_asp: (p) =>
     adapter.syncBulkAspAndVerifyOnChain({ ...p, trackedLabels: p.trackedLabels ?? [], brokerHttp }),
   sync_merkle_trees: (p) => adapter.syncMerkleTrees({ ...p, brokerHttp }),

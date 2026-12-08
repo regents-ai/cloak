@@ -1,0 +1,636 @@
+diff --git a/crates/zkapi-clientd/src/indexer.rs b/crates/zkapi-clientd/src/indexer.rs
+--- a/crates/zkapi-clientd/src/indexer.rs
++++ b/crates/zkapi-clientd/src/indexer.rs
+@@ -1,95 +1,438 @@
++//! Uniform whole-tree indexer client (backported from upstream zkAPI uniform
++//! snapshot sync to eliminate per-note tree-path and zero-path
++//! note-selection disclosure).
++//!
++//! Every tree read fetches the same public `/v1/tree/snapshot` document with a
++//! fresh per-call HTTP client (no connection pool reuse, no TLS session
++//! resumption across calls, no redirects), bounds response size and latency,
++//! rebuilds and verifies the Poseidon Merkle tree locally off the async
++//! executor, anchors the verified root against the vault contract's on-chain
++//! `currentRoot()`, and derives paths/leaves strictly locally. No note ID is
++//! ever placed in a URL, query parameter, header, body, or error string, and
++//! failures never fall back to note-specific endpoints.
++
++use std::time::{Duration, Instant};
++
+ use serde::Deserialize;
++use serde_json::{json, Value};
++use zkapi_core::merkle::{verify_membership, MerkleTree};
+ use zkapi_types::Felt252;
+ 
++use crate::config::AuthConfig;
+ use crate::error::AuthError;
+ 
++#[cfg(not(test))]
++pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(30);
++#[cfg(test)]
++pub(crate) const CALL_TIMEOUT: Duration = Duration::from_millis(1_500);
++
++const RESPONSE_LIMIT: usize = 32 * 1024 * 1024;
++const RPC_RESPONSE_LIMIT: usize = 1 << 20;
++const INDEXER_MAX_LAG_BLOCKS: u64 = 4;
++/// Keccak256("currentRoot()")[..4]
++const CURRENT_ROOT_SELECTOR: &str = "0xfdab463d";
++
+ #[derive(Debug, Clone)]
++pub struct VaultAnchor {
++    pub rpc_url: String,
++    pub chain_id: u64,
++    pub contract_address: Felt252,
++}
++
++#[derive(Debug, Clone)]
+ pub struct IndexerClient {
+     base_url: String,
++    timeout: Duration,
++    vault_anchor: Option<VaultAnchor>,
++    require_vault_anchor: bool,
+ }
+ 
+ #[derive(Debug, Deserialize)]
+-struct TreeRootResponse {
++struct TreeSnapshotResponse {
+     root: Felt252,
++    next_note_id: u32,
++    leaves: Vec<Felt252>,
++    #[serde(default)]
++    block_number: Option<u64>,
++    #[serde(default)]
++    block_hash: Option<String>,
+ }
+ 
+-#[derive(Debug, Deserialize)]
+-struct TreePathResponse {
+-    siblings: Vec<Felt252>,
++struct TreeSnapshot {
++    tree: MerkleTree,
++    root: Felt252,
++    next_note_id: u32,
++    block_number: Option<u64>,
++    block_hash: Option<String>,
+ }
+ 
+-#[derive(Debug, Deserialize)]
+-struct NextNoteIdResponse {
+-    next_note_id: u32,
++impl TreeSnapshotResponse {
++    fn verify(self, deadline: Instant) -> Result<TreeSnapshot, AuthError> {
++        if self.leaves.len() != self.next_note_id as usize {
++            return Err(AuthError::Indexer(
++                "tree snapshot leaf count does not match next_note_id".into(),
++            ));
++        }
++        let block_hash = match self.block_hash {
++            Some(hash) => {
++                if !is_valid_bytes32_hex(&hash) {
++                    return Err(AuthError::Indexer(
++                        "tree snapshot block hash is not 32 hex bytes".into(),
++                    ));
++                }
++                Some(hash)
++            }
++            None => None,
++        };
++        let mut tree = MerkleTree::new();
++        for (index, leaf) in self.leaves.into_iter().enumerate() {
++            if Instant::now() >= deadline {
++                return Err(indexer_timeout());
++            }
++            tree.set_leaf(index as u32, leaf);
++        }
++        if Instant::now() >= deadline {
++            return Err(indexer_timeout());
++        }
++        let computed_root = tree.root();
++        if computed_root != self.root {
++            return Err(AuthError::Indexer(
++                "tree snapshot root verification failed".into(),
++            ));
++        }
++        Ok(TreeSnapshot {
++            tree,
++            root: computed_root,
++            next_note_id: self.next_note_id,
++            block_number: self.block_number,
++            block_hash,
++        })
++    }
+ }
+ 
++fn indexer_timeout() -> AuthError {
++    AuthError::Indexer("the indexer did not answer in time".into())
++}
++
++fn is_valid_bytes32_hex(text: &str) -> bool {
++    text.strip_prefix("0x")
++        .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
++}
++
++fn parse_rpc_u64(value: &Value) -> Result<u64, AuthError> {
++    let text = value
++        .as_str()
++        .and_then(|v| v.strip_prefix("0x"))
++        .ok_or_else(|| AuthError::Indexer("vault RPC returned invalid hex quantity".into()))?;
++    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
++        return Err(AuthError::Indexer(
++            "vault RPC returned malformed hex quantity".into(),
++        ));
++    }
++    u64::from_str_radix(text, 16)
++        .map_err(|_| AuthError::Indexer("vault RPC quantity overflow".into()))
++}
++
++fn vault_address_hex(contract: &Felt252) -> Result<String, AuthError> {
++    let bytes = contract.as_bytes();
++    if bytes[..12] != [0u8; 12] || bytes[12..] == [0u8; 20] {
++        return Err(AuthError::Indexer(
++            "vault contract address is not a valid non-zero 20-byte EVM address".into(),
++        ));
++    }
++    let mut out = String::with_capacity(42);
++    out.push_str("0x");
++    for b in &bytes[12..] {
++        use std::fmt::Write;
++        let _ = write!(&mut out, "{b:02x}");
++    }
++    Ok(out)
++}
++
+ impl IndexerClient {
+     pub fn new(base_url: impl Into<String>) -> Self {
++        Self::with_timeout(base_url, CALL_TIMEOUT)
++    }
++
++    pub fn with_timeout(base_url: impl Into<String>, timeout: Duration) -> Self {
+         Self {
+             base_url: base_url.into().trim_end_matches('/').to_string(),
++            timeout,
++            vault_anchor: None,
++            require_vault_anchor: false,
+         }
+     }
+ 
++    pub fn from_config(config: &AuthConfig) -> Self {
++        let require_vault_anchor = config.demo_rpc_url.is_some()
++            || config.require_oa_org_key_source
++            || !config.deployment_id.is_empty();
++        let vault_anchor = config.demo_rpc_url.as_ref().map(|rpc_url| VaultAnchor {
++            rpc_url: rpc_url.clone(),
++            chain_id: config.chain_id,
++            contract_address: config.contract_address,
++        });
++        Self {
++            base_url: config.indexer_url.trim_end_matches('/').to_string(),
++            timeout: CALL_TIMEOUT,
++            vault_anchor,
++            require_vault_anchor,
++        }
++    }
++
++    pub fn with_vault_anchor(mut self, anchor: VaultAnchor) -> Self {
++        self.vault_anchor = Some(anchor);
++        self.require_vault_anchor = true;
++        self
++    }
++
+     pub async fn root(&self) -> Result<Felt252, AuthError> {
+-        let url = format!("{}/v1/tree/root", self.base_url);
+-        let response = reqwest::Client::new()
+-            .get(&url)
+-            .send()
+-            .await
+-            .map_err(|err| AuthError::Indexer(err.to_string()))?;
+-        let response = response
+-            .error_for_status()
+-            .map_err(|err| AuthError::Indexer(err.to_string()))?;
+-        let payload: TreeRootResponse = response
+-            .json()
+-            .await
+-            .map_err(|err| AuthError::Indexer(err.to_string()))?;
+-        Ok(payload.root)
++        Ok(self.verified_snapshot().await?.root)
+     }
+ 
+     pub async fn next_note_id(&self) -> Result<u32, AuthError> {
+-        let url = format!("{}/v1/tree/next-note-id", self.base_url);
+-        let response = reqwest::Client::new()
+-            .get(&url)
+-            .send()
+-            .await
+-            .map_err(|err| AuthError::Indexer(err.to_string()))?;
+-        let response = response
+-            .error_for_status()
+-            .map_err(|err| AuthError::Indexer(err.to_string()))?;
+-        let payload: NextNoteIdResponse = response
+-            .json()
+-            .await
+-            .map_err(|err| AuthError::Indexer(err.to_string()))?;
+-        Ok(payload.next_note_id)
++        Ok(self.verified_snapshot().await?.next_note_id)
+     }
+ 
+-    pub async fn note_path(&self, note_id: u32) -> Result<Vec<Felt252>, AuthError> {
+-        self.path(format!("{}/v1/tree/notes/{note_id}/path", self.base_url))
+-            .await
++    pub async fn snapshot_summary(&self) -> Result<(Felt252, u32), AuthError> {
++        let snapshot = self.verified_snapshot().await?;
++        Ok((snapshot.root, snapshot.next_note_id))
+     }
+ 
+-    pub async fn zero_path(&self, note_id: u32) -> Result<Vec<Felt252>, AuthError> {
+-        self.path(format!(
+-            "{}/v1/tree/notes/{note_id}/zero-path",
+-            self.base_url
+-        ))
++    /// Derive `(root, siblings)` for `note_id` strictly locally from a single
++    /// uniform verified `/v1/tree/snapshot` response. Never discloses `note_id`.
++    pub async fn note_path_view(&self, note_id: u32) -> Result<(Felt252, Vec<Felt252>), AuthError> {
++        let snapshot = self.verified_snapshot().await?;
++        if note_id >= snapshot.next_note_id {
++            return Err(AuthError::Indexer(
++                "requested note index is inconsistent with the tree snapshot".into(),
++            ));
++        }
++        let leaf = snapshot.tree.get_leaf(note_id);
++        let siblings = snapshot.tree.get_siblings(note_id);
++        if !verify_membership(&snapshot.root, note_id, &leaf, &siblings) {
++            return Err(AuthError::Indexer(
++                "derived Merkle path failed local root verification".into(),
++            ));
++        }
++        Ok((snapshot.root, siblings.to_vec()))
++    }
++
++    /// Derive `(next_note_id, root, zero_path)` atomically from one uniform
++    /// verified `/v1/tree/snapshot` response.
++    pub async fn deposit_path_view(&self) -> Result<(u32, Felt252, Vec<Felt252>), AuthError> {
++        let snapshot = self.verified_snapshot().await?;
++        let next_note_id = snapshot.next_note_id;
++        let siblings = snapshot.tree.get_siblings(next_note_id);
++        if !verify_membership(&snapshot.root, next_note_id, &Felt252::ZERO, &siblings) {
++            return Err(AuthError::Indexer(
++                "derived deposit zero-path failed local root verification".into(),
++            ));
++        }
++        Ok((next_note_id, snapshot.root, siblings.to_vec()))
++    }
++
++    /// Kept for API compatibility; derives strictly locally from `/v1/tree/snapshot`.
++    pub async fn note_path(&self, note_id: u32) -> Result<Vec<Felt252>, AuthError> {
++        Ok(self.note_path_view(note_id).await?.1)
++    }
++
++    /// Kept for API compatibility; derives strictly locally from `/v1/tree/snapshot`.
++    pub async fn zero_path(&self, note_id: u32) -> Result<Vec<Felt252>, AuthError> {
++        let snapshot = self.verified_snapshot().await?;
++        if note_id < snapshot.next_note_id {
++            return Err(AuthError::Indexer(
++                "requested deposit slot is already occupied in the tree snapshot".into(),
++            ));
++        }
++        let siblings = snapshot.tree.get_siblings(note_id);
++        if !verify_membership(&snapshot.root, note_id, &Felt252::ZERO, &siblings) {
++            return Err(AuthError::Indexer(
++                "derived zero-path failed local root verification".into(),
++            ));
++        }
++        Ok(siblings.to_vec())
++    }
++
++    fn fresh_http(&self) -> Result<reqwest::Client, AuthError> {
++        reqwest::Client::builder()
++            .connect_timeout(self.timeout)
++            .timeout(self.timeout)
++            .redirect(reqwest::redirect::Policy::none())
++            .build()
++            .map_err(|_| AuthError::Indexer("cannot initialize uniform indexer HTTP client".into()))
++    }
++
++    async fn verified_snapshot(&self) -> Result<TreeSnapshot, AuthError> {
++        let deadline = Instant::now() + self.timeout;
++        let snapshot = tokio::time::timeout(self.timeout, async {
++            let payload: TreeSnapshotResponse = self
++                .get_bounded(format!("{}/v1/tree/snapshot", self.base_url))
++                .await?;
++            tokio::task::spawn_blocking(move || payload.verify(deadline))
++                .await
++                .map_err(|err| AuthError::Indexer(err.to_string()))?
++        })
+         .await
++        .map_err(|_| indexer_timeout())??;
++
++        if self.require_vault_anchor {
++            let anchor = self.vault_anchor.as_ref().ok_or_else(|| {
++                AuthError::Indexer(
++                    "tree snapshot cannot be anchored: deployment names no vault RPC".into(),
++                )
++            })?;
++            self.verify_root_on_chain(anchor, &snapshot).await?;
++        }
++        Ok(snapshot)
+     }
+ 
+-    async fn path(&self, url: String) -> Result<Vec<Felt252>, AuthError> {
+-        let response = reqwest::Client::new()
++    async fn verify_root_on_chain(
++        &self,
++        anchor: &VaultAnchor,
++        snapshot: &TreeSnapshot,
++    ) -> Result<(), AuthError> {
++        let vault = vault_address_hex(&anchor.contract_address)?;
++        let rpc_chain = parse_rpc_u64(&self.rpc_call(&anchor.rpc_url, "eth_chainId", json!([])).await?)?;
++        if rpc_chain != anchor.chain_id {
++            return Err(AuthError::Indexer(
++                "vault RPC chain_id does not match the configured deployment".into(),
++            ));
++        }
++        match (&snapshot.block_number, &snapshot.block_hash) {
++            (Some(number), Some(hash)) => {
++                let at_block = self
++                    .call_current_root(&anchor.rpc_url, &vault, json!({"blockHash": hash}))
++                    .await?;
++                if at_block != snapshot.root {
++                    return Err(AuthError::Indexer(
++                        "tree snapshot root does not match vault currentRoot() at snapshot block".into(),
++                    ));
++                }
++                let latest_num =
++                    parse_rpc_u64(&self.rpc_call(&anchor.rpc_url, "eth_blockNumber", json!([])).await?)?;
++                if number.saturating_add(INDEXER_MAX_LAG_BLOCKS) < latest_num {
++                    let at_latest = self
++                        .call_current_root(&anchor.rpc_url, &vault, json!("latest"))
++                        .await?;
++                    if at_latest != snapshot.root {
++                        return Err(AuthError::Indexer(
++                            "tree snapshot trails latest block and vault currentRoot() has moved".into(),
++                        ));
++                    }
++                }
++            }
++            (None, Some(hash)) => {
++                let at_block = self
++                    .call_current_root(&anchor.rpc_url, &vault, json!({"blockHash": hash}))
++                    .await?;
++                if at_block != snapshot.root {
++                    return Err(AuthError::Indexer(
++                        "tree snapshot root does not match vault currentRoot() at snapshot block".into(),
++                    ));
++                }
++            }
++            _ => {
++                let at_latest = self
++                    .call_current_root(&anchor.rpc_url, &vault, json!("latest"))
++                    .await?;
++                if at_latest != snapshot.root {
++                    return Err(AuthError::Indexer(
++                        "tree snapshot root does not match vault currentRoot()".into(),
++                    ));
++                }
++            }
++        }
++        Ok(())
++    }
++
++    async fn call_current_root(
++        &self,
++        rpc_url: &str,
++        vault: &str,
++        block_tag: Value,
++    ) -> Result<Felt252, AuthError> {
++        let result = self
++            .rpc_call(
++                rpc_url,
++                "eth_call",
++                json!([{"to": vault, "data": CURRENT_ROOT_SELECTOR}, block_tag]),
++            )
++            .await?;
++        let word = result
++            .as_str()
++            .filter(|s| is_valid_bytes32_hex(s))
++            .ok_or_else(|| AuthError::Indexer("vault currentRoot() returned malformed word".into()))?;
++        Felt252::from_hex_checked(word)
++            .map_err(|_| AuthError::Indexer("vault currentRoot() is outside BN254 scalar field".into()))
++    }
++
++    async fn rpc_call(&self, rpc_url: &str, method: &str, params: Value) -> Result<Value, AuthError> {
++        let response = self
++            .fresh_http()?
++            .post(rpc_url)
++            .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
++            .send()
++            .await
++            .map_err(|_| AuthError::Indexer("vault RPC unavailable while anchoring tree snapshot".into()))?;
++        let mut response = response
++            .error_for_status()
++            .map_err(|_| AuthError::Indexer("vault RPC returned error status".into()))?;
++        if response
++            .content_length()
++            .is_some_and(|len| len > RPC_RESPONSE_LIMIT as u64)
++        {
++            return Err(AuthError::Indexer("vault RPC response is too large".into()));
++        }
++        let mut body = Vec::new();
++        while let Some(chunk) = response
++            .chunk()
++            .await
++            .map_err(|_| AuthError::Indexer("failed reading vault RPC response".into()))?
++        {
++            if chunk.len() > RPC_RESPONSE_LIMIT - body.len() {
++                return Err(AuthError::Indexer("vault RPC response is too large".into()));
++            }
++            body.extend_from_slice(&chunk);
++        }
++        let payload: Value = serde_json::from_slice(&body)
++            .map_err(|_| AuthError::Indexer("vault RPC returned invalid JSON".into()))?;
++        if payload["jsonrpc"] != "2.0" || payload["id"] != 1 || payload.get("error").is_some() {
++            return Err(AuthError::Indexer("vault RPC call failed".into()));
++        }
++        payload
++            .get("result")
++            .cloned()
++            .ok_or_else(|| AuthError::Indexer("vault RPC response missing result".into()))
++    }
++
++    async fn get_bounded<T: serde::de::DeserializeOwned>(&self, url: String) -> Result<T, AuthError> {
++        let response = self
++            .fresh_http()?
+             .get(&url)
+             .send()
+             .await
+             .map_err(|err| AuthError::Indexer(err.to_string()))?;
+-        let response = response
++        let mut response = response
+             .error_for_status()
+             .map_err(|err| AuthError::Indexer(err.to_string()))?;
+-        let payload: TreePathResponse = response
+-            .json()
++        if response
++            .content_length()
++            .is_some_and(|length| length > RESPONSE_LIMIT as u64)
++        {
++            return Err(AuthError::Indexer("indexer response is too large".into()));
++        }
++        let mut body = Vec::new();
++        while let Some(chunk) = response
++            .chunk()
+             .await
+-            .map_err(|err| AuthError::Indexer(err.to_string()))?;
+-        Ok(payload.siblings)
++            .map_err(|err| AuthError::Indexer(err.to_string()))?
++        {
++            if chunk.len() > RESPONSE_LIMIT - body.len() {
++                return Err(AuthError::Indexer("indexer response is too large".into()));
++            }
++            body.extend_from_slice(&chunk);
++        }
++        serde_json::from_slice(&body).map_err(|err| AuthError::Indexer(err.to_string()))
+     }
+ }
+diff --git a/crates/zkapi-clientd/src/service.rs b/crates/zkapi-clientd/src/service.rs
+--- a/crates/zkapi-clientd/src/service.rs
++++ b/crates/zkapi-clientd/src/service.rs
+@@ -638,7 +638,7 @@
+             .map_err(|err| AuthError::Wallet(err.to_string()))?;
+         let prepared_withdrawal = load_prepared_withdrawal(&config.state_dir)?;
+         Ok(Arc::new(Self {
+-            indexer: IndexerClient::new(config.indexer_url.clone()),
++            indexer: IndexerClient::from_config(&config),
+             config,
+             wallet_mutex: Arc::new(Mutex::new(())),
+             direct_lease: tokio::sync::Mutex::new(None),
+@@ -735,8 +735,7 @@
+                 if record.complete { return record.plan.ok_or(AuthError::WithdrawalConflict); }
+                 // Clearance is idempotent for this reserved nullifier. Rebuild a
+                 // proof against the current Merkle root on every explicit retry.
+-                let root = indexer.root().await?;
+-                let siblings = indexer.note_path(state.note_id).await?;
++                let (root, siblings) = indexer.note_path_view(state.note_id).await?;
+                 let (public_inputs, proof) = wallet.withdrawal_mutual_close(destination, root, siblings.clone()).await?;
+                 let plan = WithdrawalPlan { mode: WithdrawalMode::Mutual, public_inputs, siblings, proof };
+                 crate::oa_withdrawal::validate_plan(&record, &plan)?;
+@@ -772,8 +771,7 @@
+     }
+ 
+     pub async fn oa_deposit_path(&self) -> Result<serde_json::Value, AuthError> {
+-        let note_id = self.indexer.next_note_id().await?;
+-        let siblings = self.indexer.zero_path(note_id).await?;
++        let (_, _, siblings) = self.indexer.deposit_path_view().await?;
+         Ok(serde_json::json!({"zero_path": siblings}))
+     }
+ 
+@@ -940,9 +938,7 @@
+ 
+             let runtime = current_thread_runtime()?;
+             runtime.block_on(async move {
+-                let next_note_id = indexer.next_note_id().await?;
+-                let active_root = indexer.root().await?;
+-                let zero_path = indexer.zero_path(next_note_id).await?;
++                let (next_note_id, active_root, zero_path) = indexer.deposit_path_view().await?;
+                 let (secret, commitment) = wallet.generate_deposit_params();
+ 
+                 Ok(DepositPlan {
+@@ -2095,7 +2091,7 @@
+             let note_id = state.note_id;
+             let runtime = current_thread_runtime()?;
+             let (active_root, siblings) = runtime.block_on(async move {
+-                Ok::<_, AuthError>((indexer.root().await?, indexer.note_path(note_id).await?))
++                indexer.note_path_view(note_id).await
+             })?;
+             let authorization = if config.billing_asset == "native_eth" {
+                 let quote = runtime.block_on(crate::oa_native::verified_quote(&config))?;
+@@ -2517,8 +2513,7 @@
+ 
+             runtime.block_on(async move {
+                 let note_id = wallet.state().ok_or(AuthError::NoActiveNote)?.note_id;
+-                let root = indexer.root().await?;
+-                let siblings = indexer.note_path(note_id).await?;
++                let (root, siblings) = indexer.note_path_view(note_id).await?;
+                 let plan_siblings = siblings.clone();
+                 let (public_inputs, proof) = match mode {
+                     WithdrawalMode::Mutual => {
+@@ -2688,7 +2683,7 @@
+     }
+ 
+     async fn fetch_indexer_snapshot(&self) -> IndexerSnapshot {
+-        match tokio::try_join!(self.indexer.root(), self.indexer.next_note_id()) {
++        match self.indexer.snapshot_summary().await {
+             Ok((root, next_note_id)) => IndexerSnapshot {
+                 available: true,
+                 root: Some(root),
+@@ -2996,8 +2991,7 @@
+         serde_json::to_string(&request).map_err(|err| AuthError::Serialization(err.to_string()))?;
+     let payload_hash = hash_payload(&payload);
+     let state = wallet.state().ok_or(AuthError::NoActiveNote)?;
+-    let active_root = indexer.root().await?;
+-    let merkle_siblings = indexer.note_path(state.note_id).await?;
++    let (active_root, merkle_siblings) = indexer.note_path_view(state.note_id).await?;
+     let registration_commitment = core_v2::registration_commitment(&state.secret_s);
+     let note_leaf = core_v2::note_leaf(
+         state.note_id,
+@@ -3548,15 +3542,10 @@
+     }
+ 
+     #[derive(Serialize)]
+-    struct TreePathResponse {
+-        note_id: u32,
+-        leaf: Felt252,
+-        siblings: Vec<Felt252>,
+-    }
+-
+-    #[derive(Serialize)]
+-    struct NextNoteIdResponse {
++    struct TreeSnapshotResponse {
++        root: Felt252,
+         next_note_id: u32,
++        leaves: Vec<Felt252>,
+     }
+ 
+     fn test_dir(name: &str) -> PathBuf {
+@@ -3589,34 +3578,19 @@
+     }
+ 
+     fn indexer_router(tree: Arc<RwLock<MerkleTree>>) -> Router {
+-        async fn root(State(state): State<IndexerState>) -> Json<TreeRootResponse> {
+-            Json(TreeRootResponse {
+-                root: state.tree.read().unwrap().root(),
+-            })
+-        }
+-
+-        async fn next_note_id(State(state): State<IndexerState>) -> Json<NextNoteIdResponse> {
+-            Json(NextNoteIdResponse {
+-                next_note_id: state.tree.read().unwrap().next_index(),
+-            })
+-        }
+-
+-        async fn path(
+-            State(state): State<IndexerState>,
+-            AxumPath(note_id): AxumPath<u32>,
+-        ) -> Json<TreePathResponse> {
+-            Json(TreePathResponse {
+-                note_id,
+-                leaf: state.tree.read().unwrap().get_leaf(note_id),
+-                siblings: state.tree.read().unwrap().get_siblings(note_id).to_vec(),
++        async fn snapshot(State(state): State<IndexerState>) -> Json<TreeSnapshotResponse> {
++            let tree = state.tree.read().unwrap();
++            let next_note_id = tree.next_index();
++            let leaves = (0..next_note_id).map(|id| tree.get_leaf(id)).collect();
++            Json(TreeSnapshotResponse {
++                root: tree.root(),
++                next_note_id,
++                leaves,
+             })
+         }
+ 
+         Router::new()
+-            .route("/v1/tree/root", get(root))
+-            .route("/v1/tree/next-note-id", get(next_note_id))
+-            .route("/v1/tree/notes/{note_id}/path", get(path))
+-            .route("/v1/tree/notes/{note_id}/zero-path", get(path))
++            .route("/v1/tree/snapshot", get(snapshot))
+             .with_state(IndexerState { tree })
+     }
+ 

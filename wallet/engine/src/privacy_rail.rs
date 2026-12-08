@@ -54,6 +54,8 @@ pub struct PrivacyRailDescriptor {
     pub railoxide_vector_parity: bool,
     pub requires_pinned_artifact_hashes: bool,
     pub fail_closed_on_incomplete_recovery: bool,
+    #[serde(default)]
+    pub production_hardened_eligible: bool,
     pub honest_scope_note: &'static str,
 }
 
@@ -71,7 +73,8 @@ pub fn registered_privacy_rails() -> Vec<PrivacyRailDescriptor> {
             railoxide_vector_parity: true,
             requires_pinned_artifact_hashes: true,
             fail_closed_on_incomplete_recovery: true,
-            honest_scope_note: "Classical Groth16 BN254 ZK pool + local Merkle POI over Tor.",
+            production_hardened_eligible: false,
+            honest_scope_note: "Classical Groth16 BN254 ZK pool + local Merkle POI over Tor (subject to Dec 2026 EF BN254 advisory; beta-only, recovery always available).",
         },
         PrivacyRailDescriptor {
             kind: PrivacyRailKind::PrivacyPoolsV2Sdk,
@@ -84,7 +87,8 @@ pub fn registered_privacy_rails() -> Vec<PrivacyRailDescriptor> {
             railoxide_vector_parity: false,
             requires_pinned_artifact_hashes: true,
             fail_closed_on_incomplete_recovery: true,
-            honest_scope_note: "Classical Groth16 BN254 ZK pool + bulk ASP screening + Seatbelt worker + 0o400 verified cache.",
+            production_hardened_eligible: false,
+            honest_scope_note: "Classical Groth16 BN254 ZK pool + bulk ASP screening + Seatbelt worker + 0o400 verified cache (subject to Dec 2026 EF BN254 advisory; beta-only, recovery always available).",
         },
         PrivacyRailDescriptor {
             kind: PrivacyRailKind::LeanSphincsFramesAccount,
@@ -97,6 +101,7 @@ pub fn registered_privacy_rails() -> Vec<PrivacyRailDescriptor> {
             railoxide_vector_parity: false,
             requires_pinned_artifact_hashes: true,
             fail_closed_on_incomplete_recovery: true,
+            production_hardened_eligible: false,
             honest_scope_note: "Experimental post-quantum account signing (disposable software-held devnet keys; no hardware PQ or PQ pool privacy claim).",
         },
     ];
@@ -112,6 +117,7 @@ pub fn registered_privacy_rails() -> Vec<PrivacyRailDescriptor> {
         railoxide_vector_parity: false,
         requires_pinned_artifact_hashes: true,
         fail_closed_on_incomplete_recovery: true,
+        production_hardened_eligible: false,
         honest_scope_note: "Non-ZK GF(2^192) prototype; real wallet notes are hard-blocked until ZK-WHIR v1.",
     });
     rails
@@ -141,6 +147,8 @@ mod tests {
             .expect("Privacy Pools v2 SDK must be registered");
         assert!(pp.is_zero_knowledge);
         assert!(!pp.post_quantum_proof);
+        assert!(!pp.production_hardened_eligible);
+        assert!(rails.iter().all(|r| !r.production_hardened_eligible));
         let pq = rails
             .iter()
             .find(|r| r.kind == PrivacyRailKind::LeanSphincsFramesAccount)

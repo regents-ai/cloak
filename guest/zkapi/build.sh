@@ -34,6 +34,7 @@ docker run --rm --cpus 2 --memory 4g -v "$tree:/src:ro" -v cloak-zkapi-clientd-b
 docker build --quiet --memory 1g -t cloak-zkapi-walletd-build guest/zkapi > /dev/null
 docker run --rm --cpus 2 --memory 4g -v "$repo/reference/src/zkapi-walletd:/walletd:ro" \
 	-v "$repo/reference/src/zkapi-walletd-protocol:/protocol:ro" -v "$tree/zkapi-clientd/internal/zkapi:/patches:ro" \
+	-v "$repo/guest/pay:/pay:ro" \
 	-v cloak-zkapi-walletd-build:/cache -v "$out:/out" -e CARGO_HOME=/cache/cargo -e CARGO_TARGET_DIR=/cache/target \
 	cloak-zkapi-walletd-build sh -euc '
 		rm -rf /cache/src
@@ -41,6 +42,7 @@ docker run --rm --cpus 2 --memory 4g -v "$repo/reference/src/zkapi-walletd:/wall
 		git -c safe.directory="*" -C /walletd archive HEAD | tar -x -C /cache/src
 		git -c safe.directory="*" -C /protocol archive HEAD | tar -x -C /cache/src/protocol
 		cd /cache/src && git apply --check /patches/companion.patch && git apply /patches/companion.patch
+		cd /cache/src && git apply --check /pay/companion-uniform-sync.patch && git apply /pay/companion-uniform-sync.patch
 		cd /cache/src/protocol && git apply --check /patches/protocol-transport.patch && git apply /patches/protocol-transport.patch
 		nice -n 10 cargo build --quiet --release --locked -j 2 --manifest-path /cache/src/Cargo.toml --bin zkapi
 		nice -n 10 cargo build --quiet --release --locked -j 2 --manifest-path /cache/src/protocol/rust/Cargo.toml -p zkapi-proof --example proof_bench

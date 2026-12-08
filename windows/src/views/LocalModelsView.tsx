@@ -374,9 +374,10 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
             {localServers.map((srv) => (
               <div key={`${srv.kind}-${srv.baseUrl}`} className={`rounded-[8px] border p-3.5 space-y-2.5 ${srv.active ? "bg-subtle border-strong" : "bg-card border-hairline"}`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2"><Server aria-hidden="true" className="h-4 w-4 shrink-0 text-sec" /><span className="text-[13.5px] font-semibold">{srv.kind}</span><StatusPill tone="green" icon={<CheckCircle2 aria-hidden="true" className="h-3 w-3" />}>{srv.active ? "Active" : "Live"}</StatusPill><code className="font-mono-cloak tabular-nums rounded-[5px] border border-hairline bg-subtle px-2 py-0.5 text-[11.5px] text-sec">{extractHostPort(srv.baseUrl)}</code></div>
+                  <div className="flex flex-wrap items-center gap-2"><Server aria-hidden="true" className="h-4 w-4 shrink-0 text-sec" /><span className="text-[13.5px] font-semibold">{srv.kind}</span><StatusPill tone="green" icon={<CheckCircle2 aria-hidden="true" className="h-3 w-3" />}>{srv.active ? "Active" : "Live"}</StatusPill>{srv.executionLocality !== "verifiedOnDevice" && <StatusPill tone="amber">External API · locality unverified</StatusPill>}<code className="font-mono-cloak tabular-nums rounded-[5px] border border-hairline bg-subtle px-2 py-0.5 text-[11.5px] text-sec">{extractHostPort(srv.baseUrl)}</code></div>
                   <span className="tabular-nums text-[11.5px] text-muted">{plural(srv.models.length, "model", "models")}</span>
                 </div>
+                {srv.localityNote && <p className="text-[11.5px] text-sec">{srv.localityNote}</p>}
                 {srv.models.length === 0 ? <p className="text-[12px] text-muted">This server has no models loaded yet.</p> : (
                   <div className="flex flex-wrap gap-2">
                     {srv.models.map((model) => {
