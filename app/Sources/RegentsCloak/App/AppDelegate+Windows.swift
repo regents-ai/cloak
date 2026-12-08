@@ -1,8 +1,15 @@
 import AppKit
 import CloakChat
+import CloakControl
 
-/// Showing the app's windows, panes and chats.
+/// Routing all app destinations cleanly into the single Main Window, the small
+/// native Settings window (⌘,), and the optional single-conversation Pop-Out Chat.
 extension AppDelegate {
+    func showMain(sphere: CloakSphere, returnTo: CloakReturnLink? = nil) {
+        mainSelection.navigate(to: sphere, returnTo: returnTo)
+        mainWindow.show()
+    }
+
     func openNewChat(mode: Chat.Kind?) {
         if let mode {
             let resolved: Chat.Kind = conversations.isModeAllowed(mode) ? mode : .llama
@@ -10,13 +17,43 @@ extension AppDelegate {
         } else {
             conversations.newConversation(choosingModel: true)
         }
-        showChat()
+        showMain(sphere: .chat)
+        menuBarIndicator.hasUnreadAnswer = false
         publishWidgetSnapshot()
     }
 
     func showChat() {
         menuBarIndicator.hasUnreadAnswer = false
-        chat.show()
+        if let popped = mainSelection.poppedOutConversationID, conversations.selection == popped, popoutChat.isVisible {
+            popoutChat.show()
+        } else {
+            showMain(sphere: .chat)
+        }
+    }
+
+    func popOutConversation(_ id: UUID) {
+        conversations.show(id)
+        mainSelection.nav.popOutConversation(id)
+        popoutChat.show()
+    }
+
+    func focusPoppedOutConversation() {
+        guard let id = mainSelection.poppedOutConversationID else { showChat(); return }
+        conversations.show(id)
+        popoutChat.show()
+    }
+
+    func dockPoppedOutConversation() {
+        let returning = mainSelection.nav.dockConversation()
+        popoutChat.close()
+        if let returning { conversations.show(returning) }
+        showMain(sphere: .chat)
+    }
+
+    func handleConversationDeleted(_ id: UUID) {
+        if mainSelection.nav.handleDeletedConversation(id) {
+            popoutChat.close()
+        }
     }
 
     var lastChat: (id: UUID, at: Date)? {
@@ -36,76 +73,130 @@ extension AppDelegate {
     func showTour() {
         conversations.showingWallet = false
         conversations.showingTour = true
-        chat.show()
+        showMain(sphere: .chat)
     }
 
     func showCloudAndFunds() {
         settingsSelection.cloudProvider = .wallets
-        settingsSelection.pane = .privateCloud
-        settings.show()
+        showMain(sphere: .cloudAndCredits)
+    }
+
+    func showCloudAndFunds(returnTo: CloakReturnLink?) {
+        settingsSelection.cloudProvider = .wallets
+        showMain(sphere: .cloudAndCredits, returnTo: returnTo)
     }
 
     func showFunds() { showCloudAndFunds() }
-    func showAgents() { showSettings(on: .connectedApps) }
-    func showFirewallRules() { ArrivalCueStore.shared.pulse(.firewallRules); showSettings(on: .connectedApps) }
-    func showAdvancedPortSettings() { ArrivalCueStore.shared.pulse(.advancedPort); showGeneralSettings(.advanced) }
+
+    func showAgents() {
+        mainSelection.connectedAppsTab = .apps
+        showMain(sphere: .connectedApps)
+    }
+
+    func showFirewallRules() {
+        ArrivalCueStore.shared.pulse(.firewallRules)
+        mainSelection.connectedAppsTab = .apps
+        showMain(sphere: .connectedApps)
+    }
+
+    func showPermissions() {
+        mainSelection.connectedAppsTab = .permissions
+        showMain(sphere: .connectedApps)
+    }
+
+    func showActivityDashboard() {
+        mainSelection.connectedAppsTab = .activity
+        showMain(sphere: .connectedApps)
+    }
+
+    func showAdvancedPortSettings() {
+        ArrivalCueStore.shared.pulse(.advancedPort)
+        showGeneralSettings(.advanced)
+    }
+
     func showDetails() { showGeneralSettings(.status) }
-    func showLocalWorkspace() { localWorkspace.show() }
-    func showLocalWorkspace(page: LocalWorkspaceView.Page) { localWorkspaceSelection.page = page; localWorkspace.show() }
-    func showPermissions() { localWorkspaceSelection.page = .permissions; localWorkspace.show() }
-    func showActivityDashboard() { localWorkspaceSelection.page = .activity; localWorkspace.show() }
+
+    func openLocalModels(returnTo: CloakReturnLink? = nil) {
+        localWorkspaceSelection.page = .models
+        showMain(sphere: .local, returnTo: returnTo)
+    }
+
+    func showLocalWorkspace() {
+        showMain(sphere: .local)
+    }
+
+    func showLocalWorkspace(page: LocalWorkspaceView.Page, returnTo: CloakReturnLink? = nil) {
+        localWorkspaceSelection.page = page
+        showMain(sphere: .local, returnTo: returnTo)
+    }
+
     func showSettings() { settings.show() }
-    func showCredits() { credits.show() }
+
+    func showCredits() {
+        mainWindow.show()
+        mainSelection.showingCreditsSheet = true
+    }
+
+    func showTrustProofs() {
+        mainWindow.show()
+        mainSelection.showingTrustProofsSheet = true
+    }
 
     func showShieldedWallet() {
         if AppSettings.standard.anonFundsTermsAccepted {
-            ShieldedWallet.shared.setStandaloneOpen(true)
+            ShieldedWallet.shared.setPaneVisible(true)
         }
-        shieldedWallet.show()
+        showMain(sphere: .privateFunds)
     }
 
     func showSettings(on pane: SettingsView.Pane) {
-        if pane == .general { settingsSelection.generalTab = .preferences }
-        else if pane == .llama { settingsSelection.localTab = .models }
-        settingsSelection.pane = pane
-        settings.show()
+        switch pane {
+        case .general:
+            settingsSelection.generalTab = .preferences
+            settings.show()
+        case .llama:
+            openLocalModels()
+        case .privateCloud:
+            showCloudAndFunds()
+        case .anonFunds:
+            showShieldedWallet()
+        case .connectedApps:
+            showAgents()
+        }
     }
 
     func inspectDoorRequest(_ id: UUID) {
         settingsSelection.pendingInspectRequestID = id
-        showSettings(on: .connectedApps)
+        showAgents()
     }
 
     func openLocalChatWithDraft(_ draft: String) {
         openNewChat(mode: .llama)
         conversations.compose(draft)
-        showChat()
+        showMain(sphere: .chat)
     }
 
     func showVoiceNotes() {
-        localWorkspaceSelection.page = .voiceNotes
-        localWorkspace.show()
+        showLocalWorkspace(page: .voiceNotes)
     }
 
     func showGeneralSettings(_ tab: SettingsView.GeneralSubTab) {
         settingsSelection.generalTab = tab
-        settingsSelection.pane = .general
         settings.show()
     }
 
     func showLocalModelsSettings(_ tab: SettingsView.LocalSubTab) {
         switch tab {
-        case .models: settingsSelection.localTab = .models; settingsSelection.pane = .llama; settings.show()
-        case .voiceNotes: localWorkspaceSelection.page = .voiceNotes; localWorkspace.show()
-        case .localAccess: localWorkspaceSelection.page = .localAccess; localWorkspace.show()
-        case .projects: localWorkspaceSelection.page = .memoryProjects; localWorkspace.show()
-        case .offlineData: localWorkspaceSelection.page = .datasets; localWorkspace.show()
+        case .models: openLocalModels()
+        case .voiceNotes: showLocalWorkspace(page: .voiceNotes)
+        case .localAccess: showLocalWorkspace(page: .localAccess)
+        case .projects: showLocalWorkspace(page: .memoryProjects)
+        case .offlineData: showLocalWorkspace(page: .datasets)
         }
     }
 
-    func showPrivateCloudSettings(_ provider: SettingsView.CloudProviderTab) {
+    func showPrivateCloudSettings(_ provider: SettingsView.CloudProviderTab, returnTo: CloakReturnLink? = nil) {
         settingsSelection.cloudProvider = provider
-        settingsSelection.pane = .privateCloud
-        settings.show()
+        showMain(sphere: .cloudAndCredits, returnTo: returnTo)
     }
 }

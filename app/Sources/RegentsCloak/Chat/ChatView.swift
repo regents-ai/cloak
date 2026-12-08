@@ -1,53 +1,112 @@
 import AppKit
+import CloakChat
 import CloakControl
 import CloakSupervisor
 import SwiftUI
 
 struct ChatView: View {
     @Bindable var chat: Chat
+    @Bindable var selection: MainWindowSelection
     let showDetails, showAgents, showNearSettings, showLlamaSettings, showLocalAccessSettings: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    static func window(
-        _ chat: Chat, prompt: QuickPrompt, showDetails: @escaping () -> Void, showAgents: @escaping () -> Void,
+    static func handleChatKeyEquivalent(_ event: NSEvent, chat: Chat) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == [.command, .shift], event.keyCode == 51 || event.keyCode == 117 { chat.deleteSelected(); return true }
+        if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "d" {
+            guard chat.isOpen, chat.selected != nil else { return false }
+            chat.voice.toggleDictation(currentDraft: { chat.draft }) { chat.draft = $0 }; return true
+        }
+        guard flags == .command, let key = event.charactersIgnoringModifiers else { return false }
+        switch key {
+        case "n" where chat.isOpen: chat.newConversation(choosingModel: true); return true
+        case "1": chat.selectMode(.llama); return true
+        case "2": chat.selectMode(.near); return true
+        case "3": chat.selectMode(.token); return true
+        case "4": chat.selectMode(.v); return true
+        case "/": chat.showingTour = true; return true
+        case "f": chat.searchFocus += 1; return true
+        default: return false
+        }
+    }
+
+    static func popoutWindow(
+        _ chat: Chat, selection: MainWindowSelection, prompt: QuickPrompt,
+        showDetails: @escaping () -> Void, showAgents: @escaping () -> Void,
         showNearSettings: @escaping () -> Void, showLlamaSettings: @escaping () -> Void, showLocalAccessSettings: @escaping () -> Void = {}
     ) -> NSWindow {
-        let window = ClosingWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-        window.title = "Chat"; window.titleVisibility = .hidden; window.closesOnEscape = false
+        let window = ClosingWindow(
+            contentRect: .zero,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Chat"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.closesOnEscape = false
         window.onKeyEquivalent = { event in
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if flags == [.command, .shift], event.keyCode == 51 || event.keyCode == 117 { chat.deleteSelected(); return true }
-            if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "d" {
-                guard chat.isOpen, chat.selected != nil else { return false }
-                chat.voice.toggleDictation(currentDraft: { chat.draft }) { chat.draft = $0 }; return true
+            if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "p" {
+                AppDelegate.current?.dockPoppedOutConversation()
+                return true
             }
-            guard flags == .command, let key = event.charactersIgnoringModifiers else { return false }
-            switch key {
-            case "n" where chat.isOpen: chat.newConversation(choosingModel: true); return true
-            case "1": chat.selectMode(.llama); return true
-            case "2": chat.selectMode(.near); return true
-            case "3": chat.selectMode(.token); return true
-            case "4": chat.selectMode(.v); return true
-            case "/": chat.showingTour = true; return true
-            case "f": chat.searchFocus += 1; return true
-            default: return false
-            }
+            return handleChatKeyEquivalent(event, chat: chat)
         }
-        let content = NSHostingController(rootView: ChatView(chat: chat, showDetails: showDetails, showAgents: showAgents, showNearSettings: showNearSettings, showLlamaSettings: showLlamaSettings, showLocalAccessSettings: showLocalAccessSettings).environment(prompt))
-        content.sceneBridgingOptions = [.toolbars]; content.sizingOptions = []
-        window.contentViewController = content; window.contentMinSize = NSSize(width: 640, height: 460)
-        window.setContentSize(NSSize(width: 980, height: 660)); window.setFrameAutosaveName("sh.regents.cloak.window.chat")
+        let root = PopoutConversationView(
+            chat: chat, selection: selection,
+            showDetails: showDetails, showAgents: showAgents,
+            showNearSettings: showNearSettings, showLlamaSettings: showLlamaSettings, showLocalAccessSettings: showLocalAccessSettings
+        ).environment(prompt)
+        let content = NSHostingController(rootView: root)
+        content.sizingOptions = []
+        window.contentViewController = content
+        let minSize = NSSize(width: CloakWindowMinSize.popoutChatWidth, height: CloakWindowMinSize.popoutChatHeight)
+        window.contentMinSize = minSize
+        window.minSize = minSize
+        window.setContentSize(NSSize(width: CloakWindowMinSize.popoutChatDefaultWidth, height: CloakWindowMinSize.popoutChatDefaultHeight))
+        window.setFrameAutosaveName("sh.regents.cloak.window.chat.popout.v1")
         return window
     }
 
     var body: some View {
-        NavigationSplitView {
-            Sidebar(chat: chat).navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 320)
-        } detail: {
-            Detail(chat: chat, showDetails: showDetails, showAgents: showAgents, showNearSettings: showNearSettings, showLlamaSettings: showLlamaSettings, showLocalAccessSettings: showLocalAccessSettings)
+        HStack(spacing: 0) {
+            if selection.chatDrawerOpen {
+                Sidebar(chat: chat, poppedOutConversationID: selection.poppedOutConversationID) { id in
+                    AppDelegate.current?.popOutConversation(id)
+                }
+                .frame(width: 232)
+                .frame(maxHeight: .infinity)
+                .background(.ultraThinMaterial)
+                .transition(.move(edge: .leading).combined(with: .opacity))
+                Divider()
+            }
+
+            if let popped = selection.poppedOutConversationID, popped == chat.selection {
+                ConversationPoppedOutCard(
+                    title: chat.conversations.first(where: { $0.id == popped })?.title ?? "Conversation",
+                    onFocus: { AppDelegate.current?.focusPoppedOutConversation() },
+                    onReturn: { AppDelegate.current?.dockPoppedOutConversation() },
+                    onToggleDrawer: { selection.toggleChatDrawer() }
+                )
+            } else {
+                ChatDetailPane(
+                    chat: chat,
+                    selection: selection,
+                    fixedConversationID: nil,
+                    isPopout: false,
+                    showDetails: showDetails,
+                    showAgents: showAgents,
+                    showNearSettings: showNearSettings,
+                    showLlamaSettings: showLlamaSettings,
+                    showLocalAccessSettings: showLocalAccessSettings
+                )
+            }
         }
-        .frame(minWidth: 640, minHeight: 460)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: selection.chatDrawerOpen)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task { await chat.open() }
-        .alert("Switch provider", isPresented: Binding(get: { chat.pendingProviderSwitch != nil }, set: { if !$0 { chat.cancelProviderSwitch() } }), presenting: chat.pendingProviderSwitch) { _ in
+        .alert("Switch provider", isPresented: Binding(get: { chat.pendingProviderSwitch != nil && selection.poppedOutConversationID != chat.selection }, set: { if !$0 { chat.cancelProviderSwitch() } }), presenting: chat.pendingProviderSwitch) { _ in
             Button("New Chat") { chat.confirmProviderSwitchNewThread() }
             Button("Send All") { chat.confirmProviderSwitchSendContext() }
             Button("Cancel", role: .cancel) { chat.cancelProviderSwitch() }
@@ -58,87 +117,237 @@ struct ChatView: View {
     }
 }
 
-private struct Detail: View {
+/// Focused single-conversation pop-out window: title, model/provider, folder scope, transcript, composer, and Return button.
+struct PopoutConversationView: View {
     @Bindable var chat: Chat
+    @Bindable var selection: MainWindowSelection
     let showDetails, showAgents, showNearSettings, showLlamaSettings, showLocalAccessSettings: () -> Void
-    @State private var showingPhone = false; @State private var showingCodingAgentQuickstart = false
-    @State private var deletingUnreadable: UUID?; @State private var nearTab: NearGatewayTab = .chat
+
+    var body: some View {
+        ChatDetailPane(
+            chat: chat,
+            selection: selection,
+            fixedConversationID: selection.poppedOutConversationID,
+            isPopout: true,
+            showDetails: showDetails,
+            showAgents: showAgents,
+            showNearSettings: showNearSettings,
+            showLlamaSettings: showLlamaSettings,
+            showLocalAccessSettings: showLocalAccessSettings
+        )
+        .frame(minWidth: CloakWindowMinSize.popoutChatWidth, minHeight: CloakWindowMinSize.popoutChatHeight)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task { await chat.open() }
+        .alert("Switch provider", isPresented: Binding(get: { chat.pendingProviderSwitch != nil && selection.poppedOutConversationID == chat.selection }, set: { if !$0 { chat.cancelProviderSwitch() } }), presenting: chat.pendingProviderSwitch) { _ in
+            Button("New Chat") { chat.confirmProviderSwitchNewThread() }
+            Button("Send All") { chat.confirmProviderSwitchSendContext() }
+            Button("Cancel", role: .cancel) { chat.cancelProviderSwitch() }
+        } message: { p in
+            let turns = p.priorTurnCount == 1 ? "1 earlier message" : "\(p.priorTurnCount) earlier messages"
+            Text("This chat has \(turns) from \(p.from.shortTitle). Send them to \(p.to.shortTitle) too, or start a new chat there with only this message.")
+        }
+    }
+}
+
+private struct ConversationPoppedOutCard: View {
+    let title: String
+    let onFocus: () -> Void
+    let onReturn: () -> Void
+    let onToggleDrawer: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button(action: onToggleDrawer) {
+                    Image(systemName: "sidebar.left").font(.body)
+                }
+                .buttonStyle(.borderless)
+                .tip("Toggle Conversation Sidebar (⌘⌥S)")
+                .accessibilityLabel("Toggle Conversation Sidebar")
+                Text(title).font(.headline).lineLimit(1)
+                Spacer()
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            Divider()
+            ContentUnavailableView {
+                Label("Open in Separate Window", systemImage: "rectangle.portrait.and.arrow.right")
+            } description: {
+                Text("“\(title)” is popped out so you can keep talking alongside other work. Your draft, attachments, and model stay in sync.")
+            } actions: {
+                HStack(spacing: 10) {
+                    Button("Focus Window", action: onFocus).buttonStyle(.borderedProminent)
+                    Button("Return to Main Window", action: onReturn)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+private struct ChatDetailPane: View {
+    @Bindable var chat: Chat
+    @Bindable var selection: MainWindowSelection
+    let fixedConversationID: UUID?
+    let isPopout: Bool
+    let showDetails, showAgents, showNearSettings, showLlamaSettings, showLocalAccessSettings: () -> Void
+
+    @State private var showingPhone = false
+    @State private var showingCodingAgentQuickstart = false
+    @State private var deletingUnreadable: UUID?
+    @State private var nearTab: NearGatewayTab = .chat
     @State private var retryingKeychain = false
 
-    private var kind: Chat.Kind { chat.selected.map(chat.kind(of:)) ?? .llama }
-    private var modeSettingsPane: SettingsView.Pane { kind == .llama ? .llama : .privateCloud }
+    private var activeConversation: Conversation? {
+        if let fixedConversationID { return chat.conversations.first { $0.id == fixedConversationID } }
+        return chat.selected
+    }
+
+    private var kind: Chat.Kind { activeConversation.map(chat.kind(of:)) ?? .llama }
+    private var ownsChatSheets: Bool { isPopout ? (selection.poppedOutConversationID == chat.selection) : (selection.poppedOutConversationID != chat.selection) }
 
     private func openModeSettings() {
+        let returnTo = CloakReturnLink(sphere: .chat, label: "Chat")
         switch kind {
-        case .llama: AppDelegate.current.showSettings(on: .llama)
-        case .near: AppDelegate.current.showPrivateCloudSettings(.near)
+        case .llama: AppDelegate.current?.openLocalModels(returnTo: returnTo)
+        case .near: AppDelegate.current?.showPrivateCloudSettings(.near, returnTo: returnTo)
         case .token:
-            if chat.usesVenice(for: chat.selected) { AppDelegate.current.showPrivateCloudSettings(.venice) }
-            else if chat.usesSurplus(for: chat.selected) { AppDelegate.current.showPrivateCloudSettings(.surplus) }
-            else { AppDelegate.current.showPrivateCloudSettings(.boundless) }
-        case .v: AppDelegate.current.showPrivateCloudSettings(.zkapi)
+            if chat.usesVenice(for: activeConversation) { AppDelegate.current?.showPrivateCloudSettings(.venice, returnTo: returnTo) }
+            else if chat.usesSurplus(for: activeConversation) { AppDelegate.current?.showPrivateCloudSettings(.surplus, returnTo: returnTo) }
+            else { AppDelegate.current?.showPrivateCloudSettings(.boundless, returnTo: returnTo) }
+        case .v: AppDelegate.current?.showPrivateCloudSettings(.zkapi, returnTo: returnTo)
         }
     }
 
     var body: some View {
-        content
-            .toolbar {
-                ToolbarItem(placement: .navigation) {
-                    TitlebarModePill(chat: chat, kind: kind, showLlamaSettings: showLlamaSettings, showNearSettings: showNearSettings)
-                }.preferredVisibilityPriority(high: true)
-                if chat.isModeAllowed(kind) {
-                    ToolbarItem(placement: .navigation) { ChatProviderModelPicker(chat: chat, kind: kind, showLlamaSettings: showLlamaSettings) }.preferredVisibilityPriority(high: true)
+        VStack(spacing: 0) {
+            headerBar
+            Divider()
+            content
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .sheet(isPresented: Binding(get: { ownsChatSheets && chat.showingWallet }, set: { if !$0 { chat.showingWallet = false } }), onDismiss: { chat.requestedWalletTab = nil }) {
+            WalletView(
+                wallet: chat.wallet, veniceMode: chat.veniceMode, surplusMode: chat.surplusMode, arcMode: chat.arcMode, payer: chat.payer, settings: chat.settings,
+                nearMode: chat.nearMode, download: chat.rewordingDownload, kind: kind, tokens: activeConversation?.tokens, conversations: chat.conversations,
+                spendReceipts: AppDelegate.current?.door.spendSnapshot.recentReceipts ?? [],
+                loadAllSpendReceipts: { await AppDelegate.current?.door.allSpendReceipts() ?? [] },
+                initialTab: chat.requestedWalletTab, showDetails: showDetails, showNearSettings: showNearSettings)
+        }
+        .sheet(isPresented: Binding(get: { ownsChatSheets && chat.showingTour }, set: { if !$0 { chat.showingTour = false } })) {
+            TourView(chat: chat, showConnectedApps: showAgents)
+        }
+        .sheet(isPresented: $showingPhone) { PhoneHandoffView(chat: chat) }
+        .sheet(isPresented: $showingCodingAgentQuickstart) {
+            CodingAgentQuickstartSheet(settings: chat.settings, showConnectedApps: showAgents, showLiveTraffic: { AppDelegate.current?.showActivityDashboard() })
+        }
+        .sheet(item: Binding(get: { ownsChatSheets ? chat.reviewingCloudRequest : nil }, set: { if $0 == nil { chat.reviewingCloudRequest = nil } })) { s in
+            CloudRequestReviewSheet(prepared: s.prepared, staleNotice: chat.cloudReviewStaleNotice, onRefresh: { chat.refreshCloudReview() }, onSend: { chat.sendReviewedCloudRequest() }, onCancel: { chat.reviewingCloudRequest = nil; chat.cloudReviewStaleNotice = nil })
+        }
+        .sheet(item: Binding(get: { ownsChatSheets ? chat.inspectingSentReceipt : nil }, set: { if $0 == nil { chat.inspectingSentReceipt = nil } })) { r in
+            SentCloudReceiptSheet(receipt: chat.sentCloudReceipts[r.turnID] ?? r, onClose: { chat.inspectingSentReceipt = nil })
+        }
+        .sheet(item: Binding(get: { ownsChatSheets ? chat.pendingCloudContinuation : nil }, set: { if $0 == nil { chat.pendingCloudContinuation = nil } })) { pending in
+            CloudContinuationSheet(chat: chat, pending: pending, showNearSettings: showNearSettings, onCancel: { chat.pendingCloudContinuation = nil })
+        }
+        .task(id: chat.supervisor.phase == .running) {
+            if chat.settings.payProvider == .boundless, chat.settings.securityProfile.allowsTokenInference, chat.settings.walletTermsAccepted { await chat.wallet.refresh() }
+        }
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: 8) {
+            if isPopout {
+                // Leave breathing room for macOS traffic lights when transparent full-size titlebar is active.
+                Spacer().frame(width: 66)
+                if let conv = activeConversation {
+                    Text(conv.turns.isEmpty ? "New Chat" : conv.title)
+                        .font(.callout.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
-                if kind != .llama && chat.settings.securityProfile.allowsAnyCloud {
-                    if let usage = chat.selected?.cloudUsageSummary {
-                        ToolbarItem {
-                            Button { chat.requestedWalletTab = .activity; chat.showingWallet = true } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: usage.unresolvedCount > 0 ? "exclamationmark.circle" : "chart.bar.xaxis").imageScale(.small).foregroundStyle(usage.unresolvedCount > 0 ? .orange : .secondary).accessibilityHidden(true)
-                                    Text(usage.compactLabel).font(.caption.weight(.medium)).monospacedDigit()
-                                }.padding(.horizontal, 5)
-                            }.tip(usage.detailTooltip).accessibilityLabel("Thread usage: \(usage.compactLabel)")
-                        }.preferredVisibilityPriority(high: false)
+                if let project = chat.settings.activeProjectProfile {
+                    HStack(spacing: 4) {
+                        Image(systemName: "folder").font(.caption2).accessibilityHidden(true)
+                        Text(project.name).font(.caption2.weight(.medium)).lineLimit(1)
                     }
-                    ToolbarItem { WalletButton(chat: chat, v: kind == .v) }.preferredVisibilityPriority(high: true)
-                    ToolbarSpacer(.fixed)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+                    .tip("Active project scope: \(project.name)")
                 }
-                ToolbarItem {
-                    Button { showingPhone = true } label: { Label("iPhone handoff", systemImage: "iphone") }.help("Connect an iPhone or review a chat handoff")
+            } else {
+                Button { selection.toggleChatDrawer() } label: {
+                    Image(systemName: "sidebar.left")
+                        .font(.body)
+                        .foregroundStyle(selection.chatDrawerOpen ? Color.accentColor : .secondary)
                 }
-                ToolbarItem {
-                    CodingAgentQuickstartButton(completed: chat.settings.completedCodingAgentQuickstart) { showingCodingAgentQuickstart = true }
-                }.preferredVisibilityPriority(high: true)
-                ToolbarItem {
-                    Button(action: openModeSettings) { Label("Settings", systemImage: "gearshape") }.tip("\(modeSettingsPane.title) Settings (⌘,)")
-                }.preferredVisibilityPriority(high: false)
+                .buttonStyle(.borderless)
+                .tip(selection.chatDrawerOpen ? "Hide Conversation Sidebar (⌘⌥S)" : "Show Conversation Sidebar (⌘⌥S)")
+                .accessibilityLabel(selection.chatDrawerOpen ? "Hide Conversation Sidebar" : "Show Conversation Sidebar")
             }
-            .sheet(isPresented: $chat.showingWallet, onDismiss: { chat.requestedWalletTab = nil }) {
-                WalletView(
-                    wallet: chat.wallet, veniceMode: chat.veniceMode, surplusMode: chat.surplusMode, arcMode: chat.arcMode, payer: chat.payer, settings: chat.settings,
-                    nearMode: chat.nearMode, download: chat.rewordingDownload, kind: kind, tokens: chat.selected?.tokens, conversations: chat.conversations,
-                    spendReceipts: AppDelegate.current?.door.spendSnapshot.recentReceipts ?? [],
-                    loadAllSpendReceipts: { await AppDelegate.current?.door.allSpendReceipts() ?? [] },
-                    initialTab: chat.requestedWalletTab, showDetails: showDetails, showNearSettings: showNearSettings)
+
+            TitlebarModePill(chat: chat, kind: kind, showLlamaSettings: showLlamaSettings, showNearSettings: showNearSettings)
+            if chat.isModeAllowed(kind) {
+                ChatProviderModelPicker(chat: chat, kind: kind, showLlamaSettings: showLlamaSettings)
             }
-            .sheet(isPresented: $chat.showingTour) { TourView(chat: chat, showConnectedApps: showAgents) }
-            .sheet(isPresented: $showingPhone) { PhoneHandoffView(chat: chat) }
-            .sheet(isPresented: $showingCodingAgentQuickstart) {
-                CodingAgentQuickstartSheet(settings: chat.settings, showConnectedApps: showAgents, showLiveTraffic: { AppDelegate.current?.showActivityDashboard() })
+
+            Spacer(minLength: 6)
+
+            if kind != .llama && chat.settings.securityProfile.allowsAnyCloud {
+                if !isPopout, let usage = activeConversation?.cloudUsageSummary {
+                    Button { chat.requestedWalletTab = .activity; chat.showingWallet = true } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: usage.unresolvedCount > 0 ? "exclamationmark.circle" : "chart.bar.xaxis").imageScale(.small).foregroundStyle(usage.unresolvedCount > 0 ? .orange : .secondary).accessibilityHidden(true)
+                            Text(usage.compactLabel).font(.caption.weight(.medium)).monospacedDigit()
+                        }.padding(.horizontal, 6).padding(.vertical, 3)
+                    }
+                    .buttonStyle(.borderless)
+                    .tip(usage.detailTooltip).accessibilityLabel("Thread usage: \(usage.compactLabel)")
+                }
+                WalletButton(chat: chat, v: kind == .v)
             }
-            .sheet(item: $chat.reviewingCloudRequest) { s in
-                CloudRequestReviewSheet(prepared: s.prepared, staleNotice: chat.cloudReviewStaleNotice, onRefresh: { chat.refreshCloudReview() }, onSend: { chat.sendReviewedCloudRequest() }, onCancel: { chat.reviewingCloudRequest = nil; chat.cloudReviewStaleNotice = nil })
+
+            if !isPopout {
+                Button { showingPhone = true } label: { Image(systemName: "iphone").font(.body) }
+                    .buttonStyle(.borderless)
+                    .tip("Connect an iPhone or review a chat handoff")
+                    .accessibilityLabel("iPhone handoff")
+                CodingAgentQuickstartButton(completed: chat.settings.completedCodingAgentQuickstart) { showingCodingAgentQuickstart = true }
             }
-            .sheet(item: $chat.inspectingSentReceipt) { r in
-                SentCloudReceiptSheet(receipt: chat.sentCloudReceipts[r.turnID] ?? r, onClose: { chat.inspectingSentReceipt = nil })
+
+            if isPopout {
+                Button { AppDelegate.current?.dockPoppedOutConversation() } label: {
+                    Label("Return", systemImage: "arrow.down.right.and.arrow.up.left")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tip("Return this conversation to the Main Window (⌘⇧P)")
+                .accessibilityLabel("Return to Main Window")
+            } else {
+                Button {
+                    if let id = activeConversation?.id { AppDelegate.current?.popOutConversation(id) }
+                } label: {
+                    Image(systemName: "rectangle.portrait.and.arrow.right").font(.body)
+                }
+                .buttonStyle(.borderless)
+                .disabled(!chat.isOpen || activeConversation == nil)
+                .tip("Open Conversation in New Window (⌘⇧P)")
+                .accessibilityLabel("Open Conversation in New Window")
+
+                Button(action: openModeSettings) {
+                    Image(systemName: "slider.horizontal.3").font(.body)
+                }
+                .buttonStyle(.borderless)
+                .tip(kind == .llama ? "Manage Local Models" : "Manage Cloud Models & Credits")
+                .accessibilityLabel("Model Settings")
             }
-            .sheet(item: $chat.pendingCloudContinuation) { pending in
-                CloudContinuationSheet(chat: chat, pending: pending, showNearSettings: showNearSettings, onCancel: { chat.pendingCloudContinuation = nil })
-            }
-            .task(id: chat.supervisor.phase == .running) {
-                if chat.settings.payProvider == .boundless, chat.settings.securityProfile.allowsTokenInference, chat.settings.walletTermsAccepted { await chat.wallet.refresh() }
-            }
-            .bugReportCornerButton()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(minHeight: 42)
+        .background(.bar)
     }
 
     @ViewBuilder private var content: some View {
@@ -173,7 +382,7 @@ private struct Detail: View {
                 }
             }
         case .open:
-            if let conversation = chat.selected {
+            if let conversation = activeConversation {
                 VStack(spacing: 0) {
                     if chat.ephemeralSession {
                         HStack(spacing: 8) {
@@ -191,10 +400,10 @@ private struct Detail: View {
                         .background(Color.orange.opacity(0.08))
                         Divider()
                     }
-                    if kind == .near { NearGatewayTabBar(selection: $nearTab, chat: chat, showNearSettings: showNearSettings); Divider() }
-                    if kind == .near && nearTab == .traces {
+                    if kind == .near && !isPopout { NearGatewayTabBar(selection: $nearTab, chat: chat, showNearSettings: showNearSettings); Divider() }
+                    if kind == .near && !isPopout && nearTab == .traces {
                         NearGatewayTracesView(chat: chat, showNearSettings: showNearSettings) { if let id = $0 { chat.selection = id }; nearTab = .chat }
-                    } else if kind == .near && nearTab == .insights {
+                    } else if kind == .near && !isPopout && nearTab == .insights {
                         NearGatewayInsightsView(chat: chat, showNearSettings: showNearSettings, openChat: { if let id = $0 { chat.selection = id }; nearTab = .chat }, openTraces: { nearTab = .traces })
                     } else {
                         Turns(chat: chat, conversation: conversation, showAgents: showAgents, showNearSettings: showNearSettings, showLlamaSettings: showLlamaSettings)
@@ -234,21 +443,16 @@ private struct WalletButton: View {
         case .far?, nil: nil
         }
         return Button { chat.showingWallet = true } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Image(systemName: "creditcard").overlay(alignment: .bottomTrailing) {
                     if let (tint, _) = warning {
                         Image(systemName: "exclamationmark.circle.fill").font(.system(size: badgeSize, weight: .bold)).foregroundStyle(tint).background(.background, in: .circle).offset(x: 3, y: 3)
                     }
                 }
-                Text("Funds")
-            }.padding(.horizontal, 6)
-        }.accessibilityLabel("Funds").tip(warning.map { "Funds. \($0.1)" } ?? "Manage Funds").accessibilityValue(warning?.1 ?? "").disabled(!chat.isOpen)
-    }
-}
-
-private extension ToolbarContent {
-    @ToolbarContentBuilder
-    func preferredVisibilityPriority(high: Bool) -> some ToolbarContent {
-        if #available(macOS 26.1, *) { self.visibilityPriority(high ? .high : .low) } else { self }
+                Text("Credits").font(.caption.weight(.medium))
+            }.padding(.horizontal, 6).padding(.vertical, 3)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("AI Credits").tip(warning.map { "AI Credits. \($0.1)" } ?? "Manage AI Credits").accessibilityValue(warning?.1 ?? "").disabled(!chat.isOpen)
     }
 }

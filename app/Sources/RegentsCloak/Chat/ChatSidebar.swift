@@ -4,6 +4,8 @@ import SwiftUI
 
 struct Sidebar: View {
     @Bindable var chat: Chat
+    var poppedOutConversationID: UUID? = nil
+    var onPopOutConversation: ((UUID) -> Void)? = nil
     @State private var deleting: Conversation?; @State private var deletingUnreadable: UUID?; @State private var hoveringNewChat = false
     @State private var query = ""; @FocusState private var searching: Bool
 
@@ -17,6 +19,23 @@ struct Sidebar: View {
         let pinned = pins.compactMap { id in shown.first { $0.id == id } }, rest = shown.filter { !pinSet.contains($0.id) }
 
         VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField("Search", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.callout)
+                    .focused($searching)
+                if !query.isEmpty {
+                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(.tertiary) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear search")
+                }
+            }
+            .padding(.horizontal, 9).padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.06)))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
+            .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 6)
+
             Button { chat.newConversation(choosingModel: true) } label: {
                 HStack(spacing: 7) {
                     Image(systemName: "square.and.pencil").font(.body.weight(.medium)).foregroundStyle(Color.accentColor).accessibilityHidden(true)
@@ -30,14 +49,32 @@ struct Sidebar: View {
             }
             .buttonStyle(.plain).textSelection(.disabled).disabled(!chat.isOpen).onHover { hoveringNewChat = $0 }
             .tip("Start a new chat (⌘N)").accessibilityLabel("New Chat").accessibilityAddTraits(isNewChatActive ? .isSelected : [])
-            .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 6)
+            .padding(.horizontal, 10).padding(.bottom, 6)
 
             ProjectSwitcherRow(chat: chat).padding(.horizontal, 10).padding(.bottom, 6)
 
             List(selection: $chat.selection) {
-                if !pinned.isEmpty { Section("Pinned") { ForEach(pinned) { SidebarConversationRow(chat: chat, conversation: $0, pinned: true, requestDelete: { deleting = $0 }) } } }
+                if !pinned.isEmpty {
+                    Section("Pinned") {
+                        ForEach(pinned) {
+                            SidebarConversationRow(
+                                chat: chat, conversation: $0, pinned: true,
+                                isPoppedOut: poppedOutConversationID == $0.id,
+                                onPopOut: onPopOutConversation,
+                                requestDelete: { deleting = $0 }
+                            )
+                        }
+                    }
+                }
                 Section {
-                    ForEach(rest) { SidebarConversationRow(chat: chat, conversation: $0, pinned: false, requestDelete: { deleting = $0 }) }
+                    ForEach(rest) {
+                        SidebarConversationRow(
+                            chat: chat, conversation: $0, pinned: false,
+                            isPoppedOut: poppedOutConversationID == $0.id,
+                            onPopOut: onPopOutConversation,
+                            requestDelete: { deleting = $0 }
+                        )
+                    }
                     if words.isEmpty {
                         ForEach(chat.unreadable, id: \.self) { id in
                             HStack {
@@ -50,12 +87,13 @@ struct Sidebar: View {
                     }
                 }
             }
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
             .overlay { if !words.isEmpty, shown.isEmpty { Text("No chats found").foregroundStyle(.secondary) } }
             .onDeleteCommand { if let sel = chat.selected, !sel.turns.isEmpty { deleting = sel } }
             Divider()
             ActiveGuaranteesView(chat: chat)
         }
-        .searchable(text: $query, placement: .sidebar, prompt: "Search").searchFocused($searching)
         .onChange(of: chat.searchFocus) { searching = true }
         .confirmationDialog("Delete chat", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { conv in
             Button("Delete", role: .destructive) { chat.delete(conv.id) }
@@ -73,7 +111,10 @@ struct Sidebar: View {
 }
 
 private struct SidebarConversationRow: View {
-    let chat: Chat; let conversation: Conversation; let pinned: Bool; let requestDelete: (Conversation) -> Void
+    let chat: Chat; let conversation: Conversation; let pinned: Bool
+    var isPoppedOut = false
+    var onPopOut: ((UUID) -> Void)? = nil
+    let requestDelete: (Conversation) -> Void
     @State private var hovering = false
 
     var body: some View {
@@ -85,6 +126,10 @@ private struct SidebarConversationRow: View {
                 Text(agent ? "New task" : "New chat").fontWeight(.medium).lineLimit(1); Spacer(minLength: 0)
             } else {
                 Text(conversation.title).lineLimit(1); Spacer(minLength: 0)
+                if isPoppedOut {
+                    Image(systemName: "rectangle.portrait.and.arrow.right").imageScale(.small).foregroundStyle(Color.accentColor)
+                        .accessibilityLabel("Open in separate window").tip("Open in separate window")
+                }
                 if hovering {
                     Button { chat.togglePin(conversation.id) } label: { Image(systemName: pinned ? "pin.slash" : "pin").imageScale(.small).foregroundStyle(.secondary).contentShape(.rect) }
                         .buttonStyle(.plain).tip(pinWord).accessibilityLabel(pinWord)
@@ -107,6 +152,10 @@ private struct SidebarConversationRow: View {
         .accessibilityActions { if !isEmpty { Button(pinWord) { chat.togglePin(conversation.id) } } }
         .sidebarHover(selected: chat.selection == conversation.id).onHover { hovering = $0 }.tag(conversation.id)
         .contextMenu {
+            if let onPopOut {
+                Button("Open in New Window") { onPopOut(conversation.id) }
+                Divider()
+            }
             if !isEmpty { Button(pinWord) { chat.togglePin(conversation.id) }; Divider() }
             if conversation.isNear, !unsaved, conversation.turns.contains(where: { $0.answer != nil }) {
                 if chat.nearMode.traces.isExported(conversation.id) { Button("Remove Exported Trace") { chat.nearMode.traces.remove(conversation.id) } }

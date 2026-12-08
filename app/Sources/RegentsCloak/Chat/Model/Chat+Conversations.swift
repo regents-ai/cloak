@@ -166,6 +166,7 @@ extension Chat {
         }
         unsaved.remove(id)
         problem = nil
+        AppDelegate.current?.handleConversationDeleted(id)
         if selection == id {
             if removedIndex < conversations.count, !conversations[removedIndex].turns.isEmpty {
                 selection = conversations[removedIndex].id

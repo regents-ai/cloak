@@ -365,16 +365,16 @@ private struct MenuPanelView: View {
                 }
             }
             MenuActionRow(title: "Open Chat", symbol: "bubble.left") { dismiss(); actions.showChat() }
-            MenuActionRow(title: "Connected Apps", symbol: "cable.connector") { dismiss(); actions.showConnectedApps() }
-            MenuActionRow(title: "Local AI & Data", symbol: "books.vertical") { dismiss(); actions.showLocalWorkspace() }
-            if ShieldedWalletView.isAvailable {
-                MenuActionRow(title: "Cloak Private Funds", symbol: "lock.shield") { dismiss(); actions.showShieldedWallet() }
-            }
+            MenuActionRow(title: "Local", symbol: "laptopcomputer") { dismiss(); actions.showLocalWorkspace() }
             if showFundsShortcut {
                 let balanceBadge = actions.fundsBadge()
-                MenuActionRow(title: "Funds", symbol: "creditcard", trailingText: balanceBadge, trailingTint: .green) {
+                MenuActionRow(title: "Cloud & Credits", symbol: "cloud", trailingText: balanceBadge, trailingTint: .green) {
                     dismiss(); actions.showFunds()
                 }
+            }
+            MenuActionRow(title: "Connected Apps", symbol: "cable.connector") { dismiss(); actions.showConnectedApps() }
+            if ShieldedWalletView.isAvailable {
+                MenuActionRow(title: "Private Funds", symbol: "lock.shield") { dismiss(); actions.showShieldedWallet() }
             }
             MenuActionRow(title: "Settings", symbol: "gearshape") { dismiss(); actions.showSettings() }
             if settings.securityProfile.allowsAnyCloud && state.selectedMode == .llama {

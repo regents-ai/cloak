@@ -13,7 +13,6 @@ extension AppDelegate {
     }
 
     func presentCommandWheel() { commandWheel.presentAtCursor(holdMode: false) }
-    func showTrustProofs() { trustProofsWindow.show() }
 
     private func currentCommandWheelSnapshot() -> CommandWheelSnapshot {
         let settings = AppSettings.standard

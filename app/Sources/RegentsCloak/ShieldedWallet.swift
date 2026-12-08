@@ -234,9 +234,12 @@ final class ShieldedWallet {
     }
     var liveDataSource: ShieldedWalletLiveDataSource { ShieldedWalletLiveDataSource(wallet: self) }
 
-    func setStandaloneOpen(_ isOpen: Bool) { standaloneOpen = isOpen; syncOpenState() }
-    func setSettingsPaneVisible(_ isVisible: Bool) { settingsPaneOpen = isVisible; syncOpenState() }
-    private func syncOpenState() { if standaloneOpen || settingsPaneOpen { open() } else { close() } }
+    func setPaneVisible(_ isVisible: Bool) {
+        settingsPaneOpen = isVisible
+        standaloneOpen = false
+        syncOpenState()
+    }
+    private func syncOpenState() { if settingsPaneOpen { open() } else { close() } }
     func securityProfileChanged() { endSession(); reopen() }
     func open() { guard !showing else { return }; showing = true; reopen() }
     func close() {

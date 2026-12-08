@@ -46,7 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             supervisor: supervisor, settings: .standard, folder: Launch.layout.conversations, wallet: Launch.layout.wallet,
             queue: Launch.payQueue, door: door, nearMode: nearMode, downloads: downloads, adapterDownloads: adapterDownloads)
         chat.onAnswerArrived = { [weak self] conversation in
-            guard let self, !self.chat.isVisibleAndKey else { return }
+            guard let self, !self.isChatWindowVisibleAndKey else { return }
             self.menuBarIndicator.hasUnreadAnswer = true
             if AppSettings.standard.notifyWhenReady {
                 Notifier.shared.post(id: "sh.regents.cloak.ready.answer", title: "Your answer is ready.", chat: conversation)
@@ -56,15 +56,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return chat
     }
 
-    lazy var chat: AppWindow = {
+    var isChatWindowVisibleAndKey: Bool {
+        popoutChat.isVisibleAndKey || (mainWindow.isVisibleAndKey && mainSelection.sphere == .chat)
+    }
+
+    let mainSelection = MainWindowSelection()
+    let localWorkspaceSelection = LocalWorkspaceView.Selection()
+    let settingsSelection = SettingsView.Selection()
+
+    lazy var mainWindow: AppWindow = {
         let window = AppWindow { [unowned self] in
-            ChatView.window(
-                conversations, prompt: prompt, showDetails: { self.showDetails() }, showAgents: { self.showAgents() },
-                showNearSettings: { self.showPrivateCloudSettings(.near) }, showLlamaSettings: { self.showLocalModelsSettings(.models) },
-                showLocalAccessSettings: { self.showLocalModelsSettings(.localAccess) })
+            MainWorkspaceView.window(
+                settings: .standard, prompt: prompt, supervisor: supervisor, door: door, near: nearMode,
+                chat: conversations, download: download, downloads: downloads, adapterDownloads: adapterDownloads,
+                indicator: menuBarIndicator,
+                openDoor: { self.turnDoor() }, showSettings: { self.showSettings() }, showDetails: { self.showDetails() },
+                showAdvancedSettings: { self.showAdvancedPortSettings() }, showTour: { self.showTour() },
+                selection: mainSelection, localSelection: localWorkspaceSelection, settingsSelection: settingsSelection
+            )
         }
-        window.onBecomeKey = { [weak self] in self?.menuBarIndicator.hasUnreadAnswer = false }
-        window.onWillClose = { [weak self] in self?.madeChat?.voice.stopAll() }
+        window.onBecomeKey = { [weak self] in
+            guard let self else { return }
+            if self.mainSelection.sphere == .chat { self.menuBarIndicator.hasUnreadAnswer = false }
+            if self.mainSelection.sphere == .privateFunds && AppSettings.standard.anonFundsTermsAccepted {
+                ShieldedWallet.shared.setPaneVisible(true)
+            }
+        }
+        window.onWillClose = { [weak self] in
+            guard let self else { return }
+            if !self.popoutChat.isVisible { self.madeChat?.voice.stopAll() }
+            ShieldedWallet.shared.setPaneVisible(false)
+        }
+        return window
+    }()
+
+    lazy var popoutChat: AppWindow = {
+        let window = AppWindow { [unowned self] in
+            ChatView.popoutWindow(
+                conversations, selection: mainSelection, prompt: prompt,
+                showDetails: { self.showDetails() }, showAgents: { self.showAgents() },
+                showNearSettings: { self.showPrivateCloudSettings(.near) },
+                showLlamaSettings: { self.openLocalModels(returnTo: CloakReturnLink(sphere: .chat, label: "Chat")) },
+                showLocalAccessSettings: { self.showLocalWorkspace(page: .localAccess) }
+            )
+        }
+        window.onBecomeKey = { [weak self] in
+            guard let self else { return }
+            self.menuBarIndicator.hasUnreadAnswer = false
+            if let id = self.mainSelection.poppedOutConversationID, self.madeChat?.selection != id {
+                self.conversations.show(id)
+            }
+        }
+        window.onWillClose = { [weak self] in
+            guard let self else { return }
+            self.madeChat?.voice.stopAll()
+            self.madeChat?.keepDraft()
+            self.mainSelection.poppedOutConversationID = nil
+        }
         return window
     }()
     let folderRAGWatcher = LocalFolderRAGWatcher()
@@ -111,77 +159,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func showDarkbloom() { showGeneralSettings(.darkbloom); publishWidgetSnapshot() }
     #endif
 
-    let settingsSelection = SettingsView.Selection()
     lazy var settings: AppWindow = {
-        let window = AppWindow { [unowned self, supervisor, prompt, door, updates, nearMode, download, downloads, adapterDownloads, settingsSelection] in
+        let window = AppWindow { [unowned self, supervisor, prompt, door, updates, nearMode, download, settingsSelection] in
             let chat = self.conversations
             #if DARKBLOOM
             return SettingsView.window(
-                .standard, prompt: prompt, supervisor: supervisor, door: door, updates: updates, near: nearMode,
-                wallet: chat.wallet, veniceMode: chat.veniceMode, surplusMode: chat.surplusMode, arcMode: chat.arcMode, payer: chat.payer,
-                download: download, downloads: downloads, adapterDownloads: adapterDownloads,
+                .standard, prompt: prompt, supervisor: supervisor, door: door, updates: updates,
+                near: nearMode, payer: chat.payer, download: download,
                 darkbloom: { @MainActor [unowned self] in self.darkbloomMode },
-                openDoor: { self.turnDoor() }, showChat: { self.showChat() }, showFunds: { self.showCloudAndFunds() }, showLibrary: { self.showLocalWorkspace() }, showTour: { self.showTour() },
+                showTour: { self.showTour() }, openFirewall: { self.showFirewallRules() },
                 selection: settingsSelection)
             #else
             return SettingsView.window(
-                .standard, prompt: prompt, supervisor: supervisor, door: door, updates: updates, near: nearMode,
-                wallet: chat.wallet, veniceMode: chat.veniceMode, surplusMode: chat.surplusMode, arcMode: chat.arcMode, payer: chat.payer,
-                download: download, downloads: downloads, adapterDownloads: adapterDownloads,
-                openDoor: { self.turnDoor() }, showChat: { self.showChat() }, showFunds: { self.showCloudAndFunds() }, showLibrary: { self.showLocalWorkspace() }, showTour: { self.showTour() },
+                .standard, prompt: prompt, supervisor: supervisor, door: door, updates: updates,
+                near: nearMode, payer: chat.payer, download: download,
+                showTour: { self.showTour() }, openFirewall: { self.showFirewallRules() },
                 selection: settingsSelection)
             #endif
         }
         window.onWillClose = { [weak self] in
-            ShieldedWallet.shared.setSettingsPaneVisible(false)
             #if DARKBLOOM
             self?.madeDarkbloomMode?.close()
             #endif
         }
         window.onBecomeKey = { [weak self] in
             guard let self else { return }
-            if self.settingsSelection.pane == .anonFunds && AppSettings.standard.anonFundsTermsAccepted {
-                ShieldedWallet.shared.setSettingsPaneVisible(true)
-            }
             #if DARKBLOOM
-            if self.settingsSelection.pane == .general && self.settingsSelection.generalTab == .darkbloom {
+            if self.settingsSelection.generalTab == .darkbloom {
                 self.madeDarkbloomMode?.open()
             }
             #endif
         }
         return window
-    }()
-    lazy var credits = AppWindow { CreditsView.window() }
-    lazy var trustProofsWindow = AppWindow { [unowned self] in
-        let chat = self.conversations
-        let window = ClosingWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 640), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "Trust & Proofs"
-        window.setFrameAutosaveName("sh.regents.cloak.window.trustProofs.v1")
-        let sheet = TrustProofsSheet(supervisor: self.supervisor, near: self.nearMode, door: self.door, payer: chat.payer, settings: .standard, chatReceipts: { [weak self] in self?.chatSentCloudReceipts ?? [] }, onClose: { [weak window] in window?.close() })
-        window.contentViewController = NSHostingController(rootView: sheet)
-        window.contentMinSize = NSSize(width: 640, height: 480)
-        window.setContentSize(NSSize(width: 720, height: 640))
-        return window
-    }
-    let localWorkspaceSelection = LocalWorkspaceView.Selection()
-    lazy var localWorkspace = AppWindow { [unowned self] in
-        let window = ClosingWindow(contentRect: NSRect(x: 0, y: 0, width: 940, height: 680), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "Library"
-        let content = NSHostingController(rootView: LocalWorkspaceView(chat: self.conversations, supervisor: self.supervisor, downloads: self.downloads, door: self.door, showChat: self.showChat, selection: self.localWorkspaceSelection))
-        content.sizingOptions = []
-        window.contentViewController = content; window.contentMinSize = NSSize(width: 820, height: 520)
-        window.setContentSize(NSSize(width: 940, height: 680)); window.setFrameAutosaveName("Local AI and Data")
-        return window
-    }
-    lazy var shieldedWallet: AppWindow = {
-        let controller = AppWindow {
-            let window = ClosingWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 680), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-            window.title = "Cloak Private Funds"; window.setFrameAutosaveName("Shielded Wallet")
-            window.contentViewController = NSHostingController(rootView: ShieldedWalletWindowHost())
-            return window
-        }
-        controller.onWillClose = { ShieldedWallet.shared.setStandaloneOpen(false) }
-        return controller
     }()
 
     lazy var prompt: QuickPrompt = makeQuickPrompt()

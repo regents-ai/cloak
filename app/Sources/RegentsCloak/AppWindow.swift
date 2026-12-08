@@ -1,8 +1,10 @@
 import AppKit
+import CloakControl
 import SwiftUI
 
-/// Lazy window wrapper that manages Dock visibility for a menu-bar app and
-/// releases closed SwiftUI hosting trees after 30s idle.
+/// Lazy window wrapper that manages Dock visibility for a menu-bar app,
+/// enforces hard minimum window sizes so sidebars never squish off-screen,
+/// and releases closed SwiftUI hosting trees after 30s idle.
 @MainActor
 final class AppWindow: NSObject, NSWindowDelegate {
     private let make: () -> NSWindow
@@ -14,7 +16,18 @@ final class AppWindow: NSObject, NSWindowDelegate {
 
     init(_ make: @escaping () -> NSWindow) { self.make = make }
 
+    var isVisible: Bool { window?.isVisible == true }
     var isVisibleAndKey: Bool { NSApp.isActive && window?.isVisible == true && window?.isKeyWindow == true }
+
+    func close() { window?.close() }
+
+    private static func enforcedMinSize(for window: NSWindow) -> NSSize {
+        let minFrameForContent = window.frameRect(forContentRect: NSRect(origin: .zero, size: window.contentMinSize)).size
+        return NSSize(
+            width: max(window.minSize.width, minFrameForContent.width),
+            height: max(window.minSize.height, minFrameForContent.height)
+        )
+    }
 
     func show() {
         releaseTask?.cancel(); releaseTask = nil
@@ -24,16 +37,22 @@ final class AppWindow: NSObject, NSWindowDelegate {
         if self.window == nil {
             window.isReleasedWhenClosed = false
             window.delegate = self
+            let minSize = Self.enforcedMinSize(for: window)
+            if minSize.width > 0 || minSize.height > 0 { window.minSize = minSize }
             let autosave = window.frameAutosaveName
             if autosave.isEmpty || !window.setFrameUsingName(autosave) {
+                var f = window.frame
+                let clamped = CloakWindowMinSize.clamp(width: f.size.width, height: f.size.height, minWidth: minSize.width, minHeight: minSize.height)
+                if f.size.width != clamped.width || f.size.height != clamped.height {
+                    f.size = NSSize(width: clamped.width, height: clamped.height)
+                    window.setFrame(f, display: false)
+                }
                 window.center()
             } else {
                 var f = window.frame
-                let minW = max(window.minSize.width, window.contentMinSize.width)
-                let minH = max(window.minSize.height, window.contentMinSize.height)
-                if f.size.width < minW || f.size.height < minH {
-                    f.size.width = max(f.size.width, minW)
-                    f.size.height = max(f.size.height, minH)
+                let clamped = CloakWindowMinSize.clamp(width: f.size.width, height: f.size.height, minWidth: minSize.width, minHeight: minSize.height)
+                if f.size.width != clamped.width || f.size.height != clamped.height {
+                    f.size = NSSize(width: clamped.width, height: clamped.height)
                     window.setFrame(f, display: false)
                 }
             }
@@ -52,6 +71,12 @@ final class AppWindow: NSObject, NSWindowDelegate {
                 }
             }
         }
+    }
+
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        let minSize = Self.enforcedMinSize(for: sender)
+        let clamped = CloakWindowMinSize.clamp(width: frameSize.width, height: frameSize.height, minWidth: minSize.width, minHeight: minSize.height)
+        return NSSize(width: clamped.width, height: clamped.height)
     }
 
     func windowDidBecomeKey(_ notification: Notification) { onBecomeKey?() }

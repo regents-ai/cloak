@@ -132,41 +132,41 @@ enum PerfBench {
         results["chat_stream_40steps_max_ms"] = maxTokenMs
         await settle()
 
-        NSApp.windows.first { $0.title == "Chat" }?.close(); await settle()
+        NSApp.windows.first { $0.title == "Cloak" }?.close(); await settle()
         await record("chat_reopen_ms", into: &results) { delegate.showChat() }
         await record("settings_first_open_ms", into: &results) { delegate.showSettings() }
 
-        await record("settings_pane_llama_cold_ms", into: &results) { delegate.settingsSelection.pane = .llama }
-        await record("settings_pane_cloud_cold_ms", into: &results) { delegate.settingsSelection.pane = .privateCloud }
-        await record("settings_pane_apps_cold_ms", into: &results) { delegate.settingsSelection.pane = .connectedApps }
+        await record("main_sphere_local_cold_ms", into: &results) { delegate.mainSelection.sphere = .local }
+        await record("main_sphere_cloud_cold_ms", into: &results) { delegate.mainSelection.sphere = .cloudAndCredits }
+        await record("main_sphere_apps_cold_ms", into: &results) { delegate.mainSelection.sphere = .connectedApps }
+        await record("main_sphere_chat_warm_ms", into: &results) { delegate.mainSelection.sphere = .chat }
+        await record("main_sphere_local_warm_ms", into: &results) { delegate.mainSelection.sphere = .local }
+        await record("main_sphere_apps_warm_ms", into: &results) { delegate.mainSelection.sphere = .connectedApps }
+
         #if DARKBLOOM
-        await record("settings_pane_darkbloom_cold_ms", into: &results) {
-            delegate.settingsSelection.pane = .general; delegate.settingsSelection.generalTab = .darkbloom
+        await record("settings_tab_darkbloom_cold_ms", into: &results) {
+            delegate.settingsSelection.generalTab = .darkbloom
         }
         #endif
-        await record("settings_pane_general_warm_ms", into: &results) { delegate.settingsSelection.pane = .general }
-        await record("settings_pane_llama_warm_ms", into: &results) { delegate.settingsSelection.pane = .llama }
-        await record("settings_pane_apps_warm_ms", into: &results) { delegate.settingsSelection.pane = .connectedApps }
-
-        delegate.settingsSelection.pane = .general; await settle()
         await record("general_tab_status_cold_ms", into: &results) { delegate.settingsSelection.generalTab = .status }
         await record("general_tab_advanced_cold_ms", into: &results) { delegate.settingsSelection.generalTab = .advanced }
         await record("general_tab_feedback_cold_ms", into: &results) { delegate.settingsSelection.generalTab = .feedback }
         await record("general_tab_preferences_warm_ms", into: &results) { delegate.settingsSelection.generalTab = .preferences }
         await record("general_tab_status_warm_ms", into: &results) { delegate.settingsSelection.generalTab = .status }
 
-        delegate.settingsSelection.pane = .llama; await settle()
-        await record("local_tab_voice_cold_ms", into: &results) { delegate.settingsSelection.localTab = .voiceNotes }
-        await record("local_tab_access_cold_ms", into: &results) { delegate.settingsSelection.localTab = .localAccess }
-        await record("local_tab_projects_cold_ms", into: &results) { delegate.settingsSelection.localTab = .projects }
-        await record("local_tab_offline_cold_ms", into: &results) { delegate.settingsSelection.localTab = .offlineData }
-        await record("local_tab_models_warm_ms", into: &results) { delegate.settingsSelection.localTab = .models }
+        delegate.mainSelection.sphere = .local; await settle()
+        await record("local_tab_files_cold_ms", into: &results) { delegate.localWorkspaceSelection.page = .library }
+        await record("local_tab_voice_cold_ms", into: &results) { delegate.localWorkspaceSelection.page = .voiceNotes }
+        await record("local_tab_access_cold_ms", into: &results) { delegate.localWorkspaceSelection.page = .localAccess }
+        await record("local_tab_projects_cold_ms", into: &results) { delegate.localWorkspaceSelection.page = .memoryProjects }
+        await record("local_tab_offline_cold_ms", into: &results) { delegate.localWorkspaceSelection.page = .datasets }
+        await record("local_tab_models_warm_ms", into: &results) { delegate.localWorkspaceSelection.page = .models }
 
         NSApp.windows.first { $0.title == "Settings" }?.close(); await settle()
         await record("settings_reopen_ms", into: &results) { delegate.showSettings() }
 
         await record("workspace_first_open_ms", into: &results) { delegate.showLocalWorkspace() }
-        NSApp.windows.first { $0.title == "Library" || $0.title == "Local AI & Data" }?.close(); await settle()
+        NSApp.windows.first { $0.title == "Cloak" }?.close(); await settle()
         await record("workspace_reopen_ms", into: &results) { delegate.showLocalWorkspace() }
 
         await record("quickbar_first_open_ms", into: &results) { delegate.toggleQuickBar() }

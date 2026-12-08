@@ -1,4 +1,5 @@
 import AppKit
+import CloakControl
 import SwiftUI
 
 @main
@@ -21,9 +22,29 @@ struct RegentsCloakApp: App {
                     Button(Chat.Kind.v.name) { app.openNewChat(mode: .v) }.keyboardShortcut("4")
                         .disabled(!AppSettings.standard.securityProfile.allowsZkAPI)
                 }
+                CommandMenu("Navigate") {
+                    Button("Chat") { app.showChat() }.keyboardShortcut("1", modifiers: [.command, .option])
+                    Button("Local") { app.showLocalWorkspace() }.keyboardShortcut("2", modifiers: [.command, .option])
+                    Button("Cloud & Credits") { app.showCloudAndFunds() }.keyboardShortcut("3", modifiers: [.command, .option])
+                        .disabled(!AppSettings.standard.securityProfile.allowsAnyCloud)
+                    Button("Connected Apps") { app.showAgents() }.keyboardShortcut("4", modifiers: [.command, .option])
+                    if ShieldedWalletView.isAvailable {
+                        Button("Private Funds") { app.showShieldedWallet() }.keyboardShortcut("5", modifiers: [.command, .option])
+                    }
+                    Divider()
+                    Button("Toggle Chat Sidebar") {
+                        if app.mainSelection.sphere != .chat { app.showMain(sphere: .chat) }
+                        app.mainSelection.toggleChatDrawer()
+                    }.keyboardShortcut("s", modifiers: [.command, .option])
+                    Button(app.mainSelection.poppedOutConversationID != nil ? "Return Conversation to Main Window" : "Open Conversation in New Window") {
+                        if app.mainSelection.poppedOutConversationID != nil {
+                            app.dockPoppedOutConversation()
+                        } else if let id = app.conversations.selection {
+                            app.popOutConversation(id)
+                        }
+                    }.keyboardShortcut("p", modifiers: [.command, .shift])
+                }
                 CommandMenu("Actions") {
-                    Button("Local AI & Data…") { app.showLocalWorkspace() }
-                    if ShieldedWalletView.isAvailable { Button("Cloak Private Funds…") { app.showShieldedWallet() } }
                     Button(app.supervisor.phase == .running ? "Pause Cloak" : "Start Cloak") {
                         app.handleWidgetCommand(app.supervisor.phase == .running ? .pause : .start)
                     }
@@ -33,7 +54,6 @@ struct RegentsCloakApp: App {
                         .disabled(!AppSettings.standard.securityProfile.allowsAnyCloud || AppSettings.standard.securityProfile.enforcesTorAndCover)
                     Divider()
                     Button("Floating Quick Bar") { app.toggleQuickBar() }
-                    Button("Cloud AI & Balances…") { app.showFunds() }.disabled(!AppSettings.standard.securityProfile.allowsAnyCloud)
                     Button("Welcome…") { app.showTour() }.keyboardShortcut("/")
                 }
             }

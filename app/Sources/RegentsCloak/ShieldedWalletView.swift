@@ -2,20 +2,10 @@ import CloakChat
 import CloakControl
 import SwiftUI
 
-struct ShieldedWalletWindowHost: View {
-    @Bindable var settings = AppSettings.standard
-    var body: some View {
-        ShieldedWalletView(
-            anonFundsTermsAccepted: Binding(get: { settings.anonFundsTermsAccepted }, set: { if $0 { settings.acceptAnonFundsTerms() } }),
-            anonFundsTermsAcceptedAt: settings.anonFundsTermsAcceptedAt,
-            onAcceptAnonFundsTerms: { settings.acceptAnonFundsTerms() })
-    }
-}
-
 struct ShieldedWalletView: View {
     static var isAvailable: Bool { true }
 
-    var embeddedInSettings = false
+    var embeddedInSettings = true
     var anonFundsTermsAccepted: Binding<Bool> = .constant(true)
     var anonFundsTermsAcceptedAt: Date? = nil
     var onAcceptAnonFundsTerms: (() -> Void)? = nil
@@ -28,8 +18,7 @@ struct ShieldedWalletView: View {
                     onAccept: {
                         anonFundsTermsAccepted.wrappedValue = true
                         onAcceptAnonFundsTerms?()
-                        if embeddedInSettings { ShieldedWallet.shared.setSettingsPaneVisible(true) }
-                        else { ShieldedWallet.shared.setStandaloneOpen(true) }
+                        ShieldedWallet.shared.setPaneVisible(true)
                     }
                 )
             } else {
@@ -37,15 +26,6 @@ struct ShieldedWalletView: View {
                     .id(ShieldedWallet.shared.visit)
             }
         }
-        .modifier(StandaloneWindowChromeModifier(embedded: embeddedInSettings))
-    }
-}
-
-private struct StandaloneWindowChromeModifier: ViewModifier {
-    let embedded: Bool
-    func body(content: Content) -> some View {
-        if embedded { content }
-        else { content.frame(minWidth: 620, idealWidth: 660, minHeight: 620, idealHeight: 700).bugReportCornerButton() }
     }
 }
 

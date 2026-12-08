@@ -249,7 +249,7 @@ extension AppDelegate {
             var wasUnderWay: Set<String> = []
             for await underWay in Observations({ Set(self.downloads.filter(\.isUnderWay).map(\.model.name)) }) {
                 for download in downloads where wasUnderWay.contains(download.model.name) && download.state == .installed {
-                    guard AppSettings.standard.notifyWhenReady, !chat.isVisibleAndKey else { continue }
+                    guard AppSettings.standard.notifyWhenReady, !isChatWindowVisibleAndKey else { continue }
                     Notifier.shared.post(id: "sh.regents.cloak.ready.\(download.model.name)", title: "\(download.model.label) is ready.")
                 }
                 wasUnderWay = underWay

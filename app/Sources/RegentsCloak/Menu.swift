@@ -238,15 +238,15 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         if AppDelegate.current.lastChat != nil { menu.addItem(Action("Continue Chat", symbol: "arrow.uturn.forward") { AppDelegate.current.continueLastChat() }) }
         menu.addItem(Action("Command Wheel (⌥⇧Space)", symbol: "circle.grid.cross", run: showCommandWheel))
         menu.addItem(Action("Open Chat", symbol: "bubble.left", run: showChat))
-        menu.addItem(Action("Library", symbol: "books.vertical", run: showLocalWorkspace))
-        if ShieldedWalletView.isAvailable { menu.addItem(Action("Cloak Private Funds", symbol: "lock.shield", run: showShieldedWallet)) }
+        menu.addItem(Action("Local", symbol: "laptopcomputer", run: showLocalWorkspace))
+        if settings.securityProfile.allowsAnyCloud, (door.hasSpendOrActivityToday || phase == .running) {
+            menu.addItem(Action("Cloud & Credits", symbol: "cloud", run: showFunds))
+        }
         menu.addItem(Action("Connected Apps", symbol: "cable.connector", run: showConnectedApps))
+        if ShieldedWalletView.isAvailable { menu.addItem(Action("Private Funds", symbol: "lock.shield", run: showShieldedWallet)) }
         menu.addItem(Action(settings.doorPaused ? "Resume Connected Apps" : "Pause Connected Apps", symbol: settings.doorPaused ? "play.circle" : "pause.circle") { [settings] in
             settings.doorPaused.toggle()
         })
-        if settings.securityProfile.allowsAnyCloud, (door.hasSpendOrActivityToday || phase == .running) {
-            menu.addItem(Action("Cloud & Funds", symbol: "creditcard", run: showFunds))
-        }
         #if DARKBLOOM
         if indicator.isDarkbloomServing { menu.addItem(Action("Darkbloom Earn…", symbol: "server.rack") { AppDelegate.current.showDarkbloom() }) }
         #endif

@@ -59,40 +59,79 @@ struct LlamaPane: View {
 
         Form {
             tasksSection(hardware: hardware, chipTier: chipTier, chatDownloads: chatDownloads, externalSelection: externalSelection, chosenBuiltIn: chosenBuiltIn)
-            if hardware.isM5OrNewer || hardware.canRunInkling2Small { smallQuantsSection(hardware: hardware, guidance: guidance) }
-            localServersSection(externalSelection: externalSelection)
+            let pinnedSet = Set(settings.pinnedLocalModels)
+            let installedModels = chatDownloads.filter { $0.state == .installed }
+            let availableModels = chatDownloads.filter { $0.state != .installed }
+
             Section {
-                let pinnedSet = Set(settings.pinnedLocalModels)
-                let pinnedModels = chatDownloads.filter { pinnedSet.contains($0.model.name) }
-                let unpinnedModels = chatDownloads.filter { !pinnedSet.contains($0.model.name) }
-                ForEach(pinnedModels, id: \.model.name) { download in
-                    ModelRow(download: download, chosen: externalSelection == nil && download.model.name == chosenBuiltIn, best: download.model.name == best, selectable: true, pinned: true, onTogglePin: { settings.togglePinnedLocalModel(download.model.name) }, ggufBadges: ggufBadges[download.model.name] ?? [], updateInfo: updatesByModel[download.model.name]) {
-                        settings.selectExternalLocal(nil); settings.answerModel = download.model.name
+                if installedModels.isEmpty {
+                    Text("No built-in models downloaded yet. Pick a recommended model above or install one below.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
+                    let pinnedInstalled = installedModels.filter { pinnedSet.contains($0.model.name) }
+                    let otherInstalled = installedModels.filter { !pinnedSet.contains($0.model.name) }
+                    ForEach(pinnedInstalled, id: \.model.name) { download in
+                        ModelRow(download: download, chosen: externalSelection == nil && download.model.name == chosenBuiltIn, best: download.model.name == best, selectable: true, pinned: true, onTogglePin: { settings.togglePinnedLocalModel(download.model.name) }, ggufBadges: ggufBadges[download.model.name] ?? [], updateInfo: updatesByModel[download.model.name]) {
+                            settings.selectExternalLocal(nil); settings.answerModel = download.model.name
+                        }
                     }
-                }
-                if !pinnedModels.isEmpty && !unpinnedModels.isEmpty { Divider().opacity(0.45) }
-                ForEach(unpinnedModels, id: \.model.name) { download in
-                    ModelRow(download: download, chosen: externalSelection == nil && download.model.name == chosenBuiltIn, best: download.model.name == best, selectable: true, pinned: false, onTogglePin: { settings.togglePinnedLocalModel(download.model.name) }, ggufBadges: ggufBadges[download.model.name] ?? [], updateInfo: updatesByModel[download.model.name]) {
-                        settings.selectExternalLocal(nil); settings.answerModel = download.model.name
+                    if !pinnedInstalled.isEmpty && !otherInstalled.isEmpty { Divider().opacity(0.45) }
+                    ForEach(otherInstalled, id: \.model.name) { download in
+                        ModelRow(download: download, chosen: externalSelection == nil && download.model.name == chosenBuiltIn, best: download.model.name == best, selectable: true, pinned: false, onTogglePin: { settings.togglePinnedLocalModel(download.model.name) }, ggufBadges: ggufBadges[download.model.name] ?? [], updateInfo: updatesByModel[download.model.name]) {
+                            settings.selectExternalLocal(nil); settings.answerModel = download.model.name
+                        }
                     }
                 }
             } header: {
-                HStack(spacing: 2) {
-                    Text("Built-in Models")
+                HStack(spacing: 6) {
+                    Text("Installed Models")
+                    if !installedModels.isEmpty {
+                        Text("\(installedModels.count)").font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(.secondary)
+                            .padding(.horizontal, 6).padding(.vertical, 1).background(Color.primary.opacity(0.06), in: Capsule())
+                    }
                     InfoButton("About Model", hint: bullets.joined(separator: " ")) { BulletNote("Local Models", bullets: bullets) }
                     Spacer()
                     if settings.securityProfile != .localOnly {
                         Button(checkingUpdates ? "Checking…" : "Check Updates") { checkModelUpdates() }.buttonStyle(.borderless).font(.caption).disabled(checkingUpdates)
                     }
                 }
-            } footer: {
-                HStack(spacing: 4) {
-                    Text("Open-source engines run every model on this Mac.")
-                    InfoButton("Engines") {
-                        LinkNote(text: "[vmlx-swift](https://github.com/osaurus-ai/vmlx-swift) (pinned 52fdb628 · RAM-only KV cache) · [nanoattention](https://github.com/justrach/nanoattention) (v0.3.4 · Zig + Metal · DFlash 2) · [llama.cpp](https://github.com/ggml-org/llama.cpp) (GGUF & prompt rewriter).")
+            }
+
+            if !availableModels.isEmpty {
+                Section {
+                    let pinnedAvailable = availableModels.filter { pinnedSet.contains($0.model.name) }
+                    let otherAvailable = availableModels.filter { !pinnedSet.contains($0.model.name) }
+                    ForEach(pinnedAvailable, id: \.model.name) { download in
+                        ModelRow(download: download, chosen: externalSelection == nil && download.model.name == chosenBuiltIn, best: download.model.name == best, selectable: true, pinned: true, onTogglePin: { settings.togglePinnedLocalModel(download.model.name) }, ggufBadges: ggufBadges[download.model.name] ?? [], updateInfo: updatesByModel[download.model.name]) {
+                            settings.selectExternalLocal(nil); settings.answerModel = download.model.name
+                        }
+                    }
+                    if !pinnedAvailable.isEmpty && !otherAvailable.isEmpty { Divider().opacity(0.45) }
+                    ForEach(otherAvailable, id: \.model.name) { download in
+                        ModelRow(download: download, chosen: externalSelection == nil && download.model.name == chosenBuiltIn, best: download.model.name == best, selectable: true, pinned: false, onTogglePin: { settings.togglePinnedLocalModel(download.model.name) }, ggufBadges: ggufBadges[download.model.name] ?? [], updateInfo: updatesByModel[download.model.name]) {
+                            settings.selectExternalLocal(nil); settings.answerModel = download.model.name
+                        }
+                    }
+                } header: {
+                    HStack(spacing: 6) {
+                        Text("Available to Install")
+                        Text("\(availableModels.count)").font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(.secondary)
+                            .padding(.horizontal, 6).padding(.vertical, 1).background(Color.primary.opacity(0.06), in: Capsule())
+                        Spacer()
+                        Text("Ranked for \(hardware.summaryBadge)").font(.caption2).foregroundStyle(.secondary)
+                    }
+                } footer: {
+                    HStack(spacing: 4) {
+                        Text("Open-source engines run every model on this Mac.")
+                        InfoButton("Engines") {
+                            LinkNote(text: "[vmlx-swift](https://github.com/osaurus-ai/vmlx-swift) (pinned 52fdb628 · RAM-only KV cache) · [nanoattention](https://github.com/justrach/nanoattention) (v0.3.4 · Zig + Metal · DFlash 2) · [llama.cpp](https://github.com/ggml-org/llama.cpp) (GGUF & prompt rewriter).")
+                        }
                     }
                 }
             }
+
+            if hardware.isM5OrNewer || hardware.canRunInkling2Small { smallQuantsSection(hardware: hardware, guidance: guidance) }
+            localServersSection(externalSelection: externalSelection)
 
             Section {
                 LabeledContent("Depth") {
@@ -166,8 +205,15 @@ struct LlamaPane: View {
                         if let matching, matching.fits {
                             if isSelected {
                                 Image(systemName: "checkmark").font(.callout.weight(.semibold)).foregroundStyle(.tint).accessibilityLabel("Selected")
-                            } else {
+                            } else if matching.state == .installed {
                                 Button("Use") { settings.selectExternalLocal(nil); settings.answerModel = matching.model.name }.controlSize(.small)
+                            } else if matching.isUnderWay {
+                                StatusPill("Downloading", .working)
+                            } else {
+                                Button("Install") {
+                                    settings.selectExternalLocal(nil); settings.answerModel = matching.model.name
+                                    matching.start()
+                                }.controlSize(.small).buttonStyle(.borderedProminent).disabled(matching.blocked != nil)
                             }
                         } else if let url = rec.repositoryURL {
                             Link(destination: url) { Label("Open on Hugging Face", systemImage: "arrow.up.right.square").labelStyle(.iconOnly) }.help("View \(rec.repo) on Hugging Face")
@@ -175,7 +221,7 @@ struct LlamaPane: View {
                     }.padding(.vertical, 1)
                 }
             }
-        } header: { Text("Tasks") } footer: { Text("Photos and Coding tools tags show only once Cloak has tested them end to end.") }
+        } header: { Text("Recommended for This Mac") } footer: { Text("Tailored to \(hardware.summaryBadge). Photos and Coding tools tags show only once Cloak has tested them end to end.") }
     }
 
     private func smallQuantsSection(hardware: MacHardwareProfile, guidance: MacHardwareProfile.ModelGuidance) -> some View {
