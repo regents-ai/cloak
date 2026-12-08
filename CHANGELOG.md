@@ -2,6 +2,12 @@
 
 All notable changes to Cloak are documented in this file.
 
+## v0.9.6 (Beta) — 2026-12-08
+
+- **Singularity Layer (`sgl-network-node`) peer Earn provider on Apple Silicon.** Added **Local Work → SGL** alongside Darkbloom Earn and Taskmarket, verifying official `sgl-darwin-arm64` releases via a 4-layer gate (regular non-writable file, Apple Developer ID `cc.x402compute.node.sgl` / Team `YQ5K7S5VPQ`, GitHub `.sha256`, and live `grid.x402compute.cc/grid/allowed-binaries`), wrapping every `sgl` invocation in a POSIX-canonicalized macOS Seatbelt sandbox that isolates Cloak vaults/data/documents, forcing `SGL_HEARTBEAT_TELEMETRY=0`, using browser device-auth with an external Solana wallet (zero Solana keys in Cloak), and enforcing app-lifetime supervision with graceful `off-grid` shutdown across Security Profile drops, shared QoS auto-pause, sleep, Local Chat RAM yield, menu bar, widgets, and iOS Companion remote controls.
+- **Taskmarket vault wallet, crash-recovery banner, requester studio, and window layout hardening.** Added dedicated vault-sealed Taskmarket wallet creation/import, x402 v2 EIP-3009 signing, interrupted-operation auto-recovery banner, requester Post Task / Review Submissions studio, adapter selector parity across macOS and Windows, and unbreakable minimum window size clamping preventing left-rail clipping.
+- **Local recommended model hardware badges and UI polish.** Added explicit RAM + live Disk Free hardware badges to Local Recommended models, fixed undownloaded recommended checkmarks, and refined Chat header/scroll, Settings overlay, Taskmarket controls, and Feedback layout.
+
 ## v0.9.5 (Beta) — 2026-12-08
 
 - **Local Work workspace (`⌘⌥6` / `Ctrl+Alt+6`) with Darkbloom Earn, disabled Antseed preview, and native Taskmarket integration.** Moved Darkbloom Earn out of General Settings into the new **Local Work** sphere alongside a non-clickable **Antseed** placeholder and a full native **Taskmarket** client backed by a shared Rust controller, fail-closed `SpendLedger` persistence, Direct HTTPS default with a 1-click **Disable Tor for Taskmarket (Faster)** banner, rich task cards & brief inspector, `PrivacyShield` pre-publication leak scan & prompt-injection fence, macOS Touch ID / Hold-to-Confirm financial approval gating, 1-click **Work in Isolated Cloak Chat**, read-and-propose CloakDoor MCP tools (`cloak_tm_*`), `cloak taskmarket` CLI commands, and local model/LoRA recommendations + Playbook P&L & JSONL export.

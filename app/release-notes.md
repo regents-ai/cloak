@@ -1,5 +1,5 @@
-Cloak 0.9.5 Beta for Mac
+Cloak 0.9.6 Beta for Mac
 
-- Added the Local Work section with Darkbloom Earn, disabled Antseed preview, and native Taskmarket.
-- Added the live OS network traffic sigil with leak detection and fixed Privacy Pools v2 refresh stalls.
-- Updated paused-update dialogs with a direct Settings button and added Phone + Desktop + Web pairing tips.
+- Added Singularity Layer (SGL Node) as a sandboxed Local Work peer earn provider with external Solana wallet linking.
+- Added Taskmarket vault wallet, recovery banner, requester studio, and unbreakable minimum window layouts.
+- Fixed local recommended model badges (RAM + live Disk Free), chat header scrolling, and feedback layout polish.
