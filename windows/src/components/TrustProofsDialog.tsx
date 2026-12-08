@@ -95,7 +95,7 @@ function HardwareCard({ hardware, profileTitle, note, checking, startingTor, onC
   );
 }
 
-function ReleaseCard({ release, onAnnounce }: { release: ReleaseTrust; onAnnounce?: (msg: string) => void }) {
+function ReleaseCard({ release, isLinux, onAnnounce }: { release: ReleaseTrust; isLinux: boolean; onAnnounce?: (msg: string) => void }) {
   const [showCommands, setShowCommands] = useState(false), pill = SIGNATURE_PILL[release.signature.status];
   return (
     <section className="cloak-card space-y-2.5 p-4">
@@ -110,7 +110,7 @@ function ReleaseCard({ release, onAnnounce }: { release: ReleaseTrust; onAnnounc
         <KvRow label="Compare Against"><OutsideLink href="https://github.com/regents-ai/cloak/releases" label="GitHub Releases" /><OutsideLink href="https://regents.sh/cloak" label="regents.sh/cloak" /></KvRow>
         {release.commands.length > 0 && (
           <Disclosure title="Commands" subtitle={plural(release.commands.length, "check", "checks")} open={showCommands} onToggle={() => setShowCommands((v) => !v)}>
-            <Muted>An app can&apos;t vouch for itself. Run these in PowerShell and compare the results with the release page.</Muted>
+            <Muted>An app can&apos;t vouch for itself. Run these in {isLinux ? "your terminal" : "PowerShell"} and compare the results with the release page.</Muted>
             <div className="space-y-2">{release.commands.map((cmd) => <div key={cmd.label} className="space-y-1"><p className="text-[11.5px] font-semibold text-sec">{cmd.label}</p><CopySnippet value={cmd.command} label={cmd.label} onCopied={onAnnounce} /></div>)}</div>
           </Disclosure>
         )}
@@ -152,7 +152,7 @@ function expiryState(expiry: ExpiryTrust, profileTitle: string): { pill: string;
   }
 }
 
-function ExpiryCard({ expiry, care, profileTitle, note, testing, onTest }: { expiry: ExpiryTrust; care: ExpiryCareDto; profileTitle: string; note: Note | null; testing: boolean; onTest: () => void }) {
+function ExpiryCard({ expiry, care, profileTitle, isLinux, note, testing, onTest }: { expiry: ExpiryTrust; care: ExpiryCareDto; profileTitle: string; isLinux: boolean; note: Note | null; testing: boolean; onTest: () => void }) {
   const state = expiryState(expiry, profileTitle), schedulePill = EXPIRY_SCHEDULE_PILL[care.status];
   const fmtAt = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   return (
@@ -171,7 +171,9 @@ function ExpiryCard({ expiry, care, profileTitle, note, testing, onTest }: { exp
           {care.veniceKeyExpiry.reminders.length > 0 && <ul className="space-y-1 pt-0.5">{care.veniceKeyExpiry.reminders.map((r) => <li key={`venice-${r.tag}`} className="flex flex-wrap items-center justify-between gap-2 text-[11px]"><span className="font-medium">{REMINDER_LABEL[r.tag]} · {r.title}</span><span className="tabular-nums text-sec">{fmtAt(r.fireAt)}</span></li>)}</ul>}
         </div>
       )}
-      <Muted>Cloak schedules Windows notifications 10, 5, 2, and 1 day before a zkAPI deposit expires (and 7 days and 24 hours before an expiring Venice API key) so Windows can deliver them even when Cloak is closed. Test Alert verifies that Windows allows alerts from Cloak.</Muted>
+      <Muted>{isLinux
+        ? "Cloak schedules native systemd user timers 10, 5, 2, and 1 day before a zkAPI deposit expires (and 7 days and 24 hours before an expiring Venice API key) so desktop notifications arrive even when Cloak is closed. Test Alert verifies that your desktop allows notifications from Cloak."
+        : "Cloak schedules Windows notifications 10, 5, 2, and 1 day before a zkAPI deposit expires (and 7 days and 24 hours before an expiring Venice API key) so Windows can deliver them even when Cloak is closed. Test Alert verifies that Windows allows alerts from Cloak."}</Muted>
       <NoteLine note={note} />
     </section>
   );
@@ -215,7 +217,8 @@ function ReceiptsCard({ receipts, note, exporting, verifying, onExport, onVerify
   );
 }
 
-export default function TrustProofsDialog({ onClose, onAnnounce }: { onClose: () => void; onAnnounce?: (msg: string) => void }) {
+export default function TrustProofsDialog({ platform, onClose, onAnnounce }: { platform?: string; onClose: () => void; onAnnounce?: (msg: string) => void }) {
+  const isLinux = platform === "linux";
   const [snapshot, setSnapshot] = useState<TrustProofsSnapshotDto | null>(null), [regentsAccount, setRegentsAccount] = useState<RegentsAccountStatusDto | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null), [busyKey, setBusyKey] = useState<string | null>(null);
   const [notes, setNotes] = useState<Partial<Record<"hw" | "exp" | "rcpt", Note | null>>>({}), mounted = useRef(true);
@@ -238,9 +241,9 @@ export default function TrustProofsDialog({ onClose, onAnnounce }: { onClose: ()
         <div className="space-y-3.5">
           <div className="flex justify-end"><StatusPill tone={snapshot.profile === "localOnly" ? "green" : "neutral"} icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>{profileTitle}</StatusPill></div>
           <HardwareCard hardware={snapshot.hardware} profileTitle={profileTitle} note={notes.hw ?? null} checking={busyKey === "check"} startingTor={busyKey === "tor"} onCheck={() => void runAction("check", "hw", async () => { await cloakIpc.verifyNearTee(snapshot.hardware.model); await refresh(); })} onStartTor={() => void runAction("tor", "hw", async () => { await cloakIpc.startTorDaemon(); await refresh(); })} />
-          <ReleaseCard release={snapshot.release} onAnnounce={onAnnounce} />
+          <ReleaseCard release={snapshot.release} isLinux={isLinux} onAnnounce={onAnnounce} />
           <FormalCard regentsAccount={regentsAccount} disconnectingAccount={busyKey === "disconnect"} onDisconnectAccount={() => void runAction("disconnect", null, async () => { try { const next = await cloakIpc.disconnectRegentsAccount(); if (mounted.current) { setRegentsAccount(next); onAnnounce?.("Disconnected Regents account"); } } catch { await refresh(); } })} />
-          <ExpiryCard expiry={snapshot.expiry} care={snapshot.expiryCare} profileTitle={profileTitle} note={notes.exp ?? null} testing={busyKey === "expiry"} onTest={() => void runAction("expiry", "exp", async () => { const res = await cloakIpc.sendExpiryTestAlert(); if (mounted.current) setNotes((p) => ({ ...p, exp: { tone: res.ok ? "green" : "amber", text: res.message } })); if (res.ok) await refresh(); })} />
+          <ExpiryCard expiry={snapshot.expiry} care={snapshot.expiryCare} profileTitle={profileTitle} isLinux={isLinux} note={notes.exp ?? null} testing={busyKey === "expiry"} onTest={() => void runAction("expiry", "exp", async () => { const res = await cloakIpc.sendExpiryTestAlert(); if (mounted.current) setNotes((p) => ({ ...p, exp: { tone: res.ok ? "green" : "amber", text: res.message } })); if (res.ok) await refresh(); })} />
           <ReceiptsCard receipts={snapshot.receipts} note={notes.rcpt ?? null} exporting={busyKey === "export"} verifying={busyKey === "verify"}
             onExport={() => void runAction("export", "rcpt", async () => { const saved = await cloakIpc.exportTrustReceiptBundle(); if (saved && mounted.current) { setNotes((p) => ({ ...p, rcpt: { tone: "green", text: `Saved ${saved.fileName} with ${plural(saved.entryCount, "receipt", "receipts")}, fingerprint ${saved.bundleSha256.slice(0, 12)}…` } })); onAnnounce?.(`Saved ${saved.fileName}`); } })}
             onVerify={() => void runAction("verify", "rcpt", async () => { const result = await cloakIpc.verifyTrustReceiptFile(); if (result && mounted.current) setNotes((p) => ({ ...p, rcpt: verifyNote(result) })); })} />

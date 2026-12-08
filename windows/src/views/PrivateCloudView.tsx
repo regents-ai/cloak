@@ -312,7 +312,7 @@ export function PrivateCloudView({
           {preflight && !preflight.ready && state.platform === "linux" ? (
             <div className="space-y-1.5"><p className="text-[11.5px] font-medium text-warn">Linux KVM sealed microVM requires unprivileged <code className="font-mono-cloak">/dev/kvm</code> access. Grant your user KVM access with:</p><CopySnippet value='sudo usermod -aG kvm "$USER"' label="Linux KVM group command" onCopied={onAnnounce} /></div>
           ) : preflight && !preflight.ready && preflight.remediationPowershell && (
-            <div className="space-y-1.5"><p className="text-[11.5px] font-medium text-warn">To turn on Hyper-V and Virtual Machine Platform, run this in PowerShell as administrator:</p><CopySnippet value={preflight.remediationPowershell} label="Hyper-V PowerShell command" onCopied={onAnnounce} /></div>
+            <div className="space-y-1.5"><p className="text-[11.5px] font-medium text-warn">{state.platform === "linux" ? "To enable KVM / Firecracker for the Sealed VM on Linux, run:" : "To turn on Hyper-V and Virtual Machine Platform, run this in PowerShell as administrator:"}</p><CopySnippet value={preflight.remediationPowershell} label={state.platform === "linux" ? "KVM setup command" : "Hyper-V PowerShell command"} onCopied={onAnnounce} /></div>
           )}
           {phase3Error && <p role="alert" className="text-[12px] text-err">{phase3Error}</p>}
         </SubtlePanel>

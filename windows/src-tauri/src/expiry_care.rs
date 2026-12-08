@@ -9,6 +9,7 @@ use chrono::{DateTime, Local, Utc};
 use cloak_core::CloakConfig;
 use cloak_door::{PayQuote, WithdrawalFeeEstimate, ZkApiState, ZkApiWallet};
 use serde::Serialize;
+#[cfg(any(not(target_os = "linux"), test))]
 use serde_json::json;
 use tokio::time::MissedTickBehavior;
 
@@ -274,10 +275,16 @@ fn venice_key_reminders(expiration: Option<u64>, now: u64) -> Vec<Reminder> {
 
 async fn schedule_reminders(reminders: &[Reminder]) -> ScheduleOutcome { schedule_reminders_in_group(ZKAPI_GROUP, reminders).await }
 async fn schedule_reminders_in_group(group: &'static str, reminders: &[Reminder]) -> ScheduleOutcome {
-    run_schedule_script(SCHEDULE_SCRIPT, &json!({ "group": group, "reminders": reminders }).to_string(), reminders.len()).await
+    #[cfg(target_os = "linux")]
+    { schedule_linux_reminders(group, reminders).await }
+    #[cfg(not(target_os = "linux"))]
+    { run_schedule_script(SCHEDULE_SCRIPT, &json!({ "group": group, "reminders": reminders }).to_string(), reminders.len()).await }
 }
 async fn show_attention(notice: &Notice) {
-    run_notice_script(ATTENTION_SCRIPT, &json!({ "title": ATTENTION_TITLE, "body": notice.words() }).to_string()).await;
+    #[cfg(target_os = "linux")]
+    { send_linux_notice(ATTENTION_TITLE, &notice.words()).await; }
+    #[cfg(not(target_os = "linux"))]
+    { run_notice_script(ATTENTION_SCRIPT, &json!({ "title": ATTENTION_TITLE, "body": notice.words() }).to_string()).await; }
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -324,12 +331,12 @@ async fn run_schedule_script(script: &'static str, input: &str, expected: usize)
         }
     }
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 async fn run_schedule_script(_script: &'static str, _input: &str, expected: usize) -> ScheduleOutcome {
     if expected == 0 {
         ScheduleOutcome { status: ExpiryScheduleStatus::Cleared, scheduled_count: 0, expected_count: 0, detail: "No upcoming zkAPI deposit expiry reminders are scheduled.".to_string() }
     } else {
-        ScheduleOutcome { status: ExpiryScheduleStatus::Unverified, scheduled_count: 0, expected_count: expected, detail: "Windows scheduled expiry alerts run on Windows.".to_string() }
+        ScheduleOutcome { status: ExpiryScheduleStatus::Unverified, scheduled_count: 0, expected_count: expected, detail: "Scheduled expiry alerts run natively on Windows and Linux.".to_string() }
     }
 }
 #[cfg(windows)]
@@ -339,8 +346,132 @@ async fn run_notice_script(script: &'static str, input: &str) {
         Ok(answer) | Err(answer) => session_log::note("expiry", answer),
     }
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 async fn run_notice_script(_script: &'static str, _input: &str) {}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn sanitize_systemd_token(raw: &str) -> String {
+    let out: String = raw.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(32).collect();
+    if out.is_empty() { "expiry".to_string() } else { out }
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn systemd_escape_arg(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\r' | '\n' | '\0' => out.push(' '),
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '%' => out.push_str("%%"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn render_linux_systemd_units(group: &str, r: &Reminder, notify_bin: &str) -> Option<(String, String, String)> {
+    let dt = DateTime::from_timestamp(i64::try_from(r.at).ok()?, 0)?;
+    let stem = format!("cloak-expiry-{}-{}", sanitize_systemd_token(group), sanitize_systemd_token(r.tag));
+    let service = format!(
+        "[Unit]\nDescription=Regents Cloak expiry reminder ({}/{})\n\n[Service]\nType=oneshot\nExecStart=\"{}\" --app-name=\"Regents Cloak\" --urgency=critical --icon=dialog-warning \"{}\" \"{}\"\n",
+        sanitize_systemd_token(group), sanitize_systemd_token(r.tag),
+        systemd_escape_arg(notify_bin), systemd_escape_arg(r.title), systemd_escape_arg(&r.body),
+    );
+    let timer = format!(
+        "[Unit]\nDescription=Regents Cloak expiry timer ({}/{})\n\n[Timer]\nOnCalendar={} UTC\nPersistent=true\nUnit={stem}.service\n\n[Install]\nWantedBy=timers.target\n",
+        sanitize_systemd_token(group), sanitize_systemd_token(r.tag), dt.format("%Y-%m-%d %H:%M:%S"),
+    );
+    Some((stem, service, timer))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_notify_send_path() -> Option<&'static str> {
+    ["/usr/bin/notify-send", "/bin/notify-send", "/usr/local/bin/notify-send"].into_iter().find(|p| std::path::Path::new(p).is_file())
+}
+
+#[cfg(target_os = "linux")]
+async fn run_systemctl_user(args: &[&str]) -> Result<std::process::Output, String> {
+    let mut cmd = tokio::process::Command::new("systemctl");
+    cmd.arg("--user").args(args);
+    crate::platform_io::run_bounded(cmd, Duration::from_secs(10)).await
+}
+
+#[cfg(target_os = "linux")]
+async fn schedule_linux_reminders(group: &'static str, reminders: &[Reminder]) -> ScheduleOutcome {
+    let expected = reminders.len();
+    let unit_dir = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty()).map(std::path::PathBuf::from)
+        .or_else(|| cloak_core::user_home_dir().map(|h| h.join(".config")))
+        .map(|c| c.join("systemd").join("user"));
+    let Some(unit_dir) = unit_dir else {
+        return ScheduleOutcome { status: ExpiryScheduleStatus::Unverified, scheduled_count: 0, expected_count: expected, detail: "Could not locate ~/.config/systemd/user for expiry timers.".into() };
+    };
+    let prefix = format!("cloak-expiry-{}-", sanitize_systemd_token(group));
+    if let Ok(entries) = std::fs::read_dir(&unit_dir) {
+        for path in entries.flatten().map(|e| e.path()) {
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue; };
+            if !name.starts_with(&prefix) { continue; }
+            if name.ends_with(".timer") { let _ = run_systemctl_user(&["disable", "--now", name]).await; }
+            if name.ends_with(".timer") || name.ends_with(".service") { let _ = std::fs::remove_file(&path); }
+        }
+    }
+    if expected == 0 {
+        let _ = run_systemctl_user(&["daemon-reload"]).await;
+        return ScheduleOutcome { status: ExpiryScheduleStatus::Cleared, scheduled_count: 0, expected_count: 0, detail: "No upcoming zkAPI deposit expiry reminders are scheduled.".into() };
+    }
+    let Some(notify_bin) = linux_notify_send_path() else {
+        return ScheduleOutcome { status: ExpiryScheduleStatus::Failed, scheduled_count: 0, expected_count: expected, detail: "Install libnotify (notify-send) so Linux can deliver scheduled expiry alerts.".into() };
+    };
+    if let Err(err) = cloak_core::make_owner_only_dir(&unit_dir) {
+        return ScheduleOutcome { status: ExpiryScheduleStatus::Failed, scheduled_count: 0, expected_count: expected, detail: format!("Couldn't create systemd user timer folder: {err}") };
+    }
+    let mut timer_names = Vec::with_capacity(expected);
+    for r in reminders {
+        let Some((stem, service, timer)) = render_linux_systemd_units(group, r, notify_bin) else { continue; };
+        if cloak_core::write_owner_only_atomically(&unit_dir.join(format!("{stem}.service")), service.as_bytes()).is_err()
+            || cloak_core::write_owner_only_atomically(&unit_dir.join(format!("{stem}.timer")), timer.as_bytes()).is_err()
+        {
+            return ScheduleOutcome { status: ExpiryScheduleStatus::Failed, scheduled_count: 0, expected_count: expected, detail: "Couldn't write systemd user timer files for expiry reminders.".into() };
+        }
+        timer_names.push(format!("{stem}.timer"));
+    }
+    match run_systemctl_user(&["daemon-reload"]).await {
+        Ok(out) if out.status.success() => {}
+        _ => return ScheduleOutcome { status: ExpiryScheduleStatus::Unverified, scheduled_count: 0, expected_count: expected, detail: "systemd user session is unavailable (headless or non-systemd session); expiry timers were written but not activated.".into() },
+    }
+    let mut scheduled = 0usize;
+    for name in &timer_names {
+        if run_systemctl_user(&["enable", "--now", name]).await.is_ok_and(|o| o.status.success()) { scheduled += 1; }
+    }
+    if scheduled >= expected {
+        ScheduleOutcome { status: ExpiryScheduleStatus::Scheduled, scheduled_count: scheduled, expected_count: expected, detail: format!("systemd verified {scheduled} of {expected} persistent expiry timers (delivered even when Cloak is closed).") }
+    } else {
+        ScheduleOutcome { status: ExpiryScheduleStatus::Failed, scheduled_count: scheduled, expected_count: expected, detail: format!("systemd activated {scheduled} of {expected} expiry timers. Check `systemctl --user list-timers` and try Test Alert.") }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn send_linux_notice(title: &str, body: &str) -> Result<(), String> {
+    if let Some(bin) = linux_notify_send_path() {
+        let mut cmd = tokio::process::Command::new(bin);
+        cmd.args(["--app-name=Regents Cloak", "--urgency=critical", "--icon=dialog-warning", title, body]);
+        if let Ok(out) = crate::platform_io::run_bounded(cmd, Duration::from_secs(10)).await && out.status.success() {
+            return Ok(());
+        }
+    }
+    let mut gdbus = tokio::process::Command::new("gdbus");
+    gdbus.args([
+        "call", "--session", "--dest", "org.freedesktop.Notifications",
+        "--object-path", "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.Notify",
+        "Regents Cloak", "0", "dialog-warning", title, body, "[]", "{}", "8000",
+    ]);
+    match crate::platform_io::run_bounded(gdbus, Duration::from_secs(10)).await {
+        Ok(out) if out.status.success() => Ok(()),
+        _ => Err("Install libnotify (notify-send) or ensure your desktop notification daemon is running.".into()),
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -482,5 +613,14 @@ mod tests {
         assert_eq!(guard.last_notice_key, Some((EXPIRY, 1, "0.0001".into())));
         guard.notify_once(EXPIRY, 4, "0.005", &Notice::NotPrepared).await;
         assert_eq!((guard.attempted, &guard.last_notice_key, withdrawal_due(&cfg, at, guard.attempted)), (None, &Some((EXPIRY, 4, "0.005".into())), Some(EXPIRY)));
+    }
+
+    #[test]
+    fn linux_systemd_timer_units_format_utc_and_escape_specials() {
+        let r = Reminder { tag: "10d", at: 1_800_000_000, title: "Deposit 100% \"urgent\"", body: "Line1\nLine2 \\path".into() };
+        let (stem, svc, timer) = render_linux_systemd_units("expiry/../bad", &r, "/usr/bin/notify-send").unwrap();
+        assert_eq!(stem, "cloak-expiry-expirybad-10d");
+        assert!(svc.contains("ExecStart=\"/usr/bin/notify-send\"") && svc.contains("100%% \\\"urgent\\\"") && svc.contains("Line1 Line2 \\\\path"));
+        assert!(timer.contains("OnCalendar=2027-01-15 08:00:00 UTC") && timer.contains("Persistent=true") && timer.contains("Unit=cloak-expiry-expirybad-10d.service"));
     }
 }

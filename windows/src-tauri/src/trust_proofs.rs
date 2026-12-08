@@ -401,18 +401,37 @@ fn minisign_key_id(pubkey: &str) -> Option<String> {
 fn base64_decode(text: &str) -> Option<Vec<u8>> { STANDARD_NO_PAD.decode(text.trim().trim_end_matches('=')).ok() }
 
 fn verification_commands(version: &str, exe: &Path) -> Vec<VerificationCommandDto> {
-    let app = powershell_literal(&exe.to_string_lossy());
-    let installer = format!("\"$HOME\\Downloads\\Regents Cloak_{version}_x64-setup.exe\"");
-    let fp = |p: &str| format!("Get-FileHash -Algorithm SHA256 -LiteralPath {p}");
-    let sig = |p: &str| format!("Get-AuthenticodeSignature -LiteralPath {p} | Format-List Status, SignerCertificate");
+    #[cfg(target_os = "linux")]
+    { linux_verification_commands(version, exe) }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let app = powershell_literal(&exe.to_string_lossy());
+        let installer = format!("\"$HOME\\Downloads\\Regents Cloak_{version}_x64-setup.exe\"");
+        let fp = |p: &str| format!("Get-FileHash -Algorithm SHA256 -LiteralPath {p}");
+        let sig = |p: &str| format!("Get-AuthenticodeSignature -LiteralPath {p} | Format-List Status, SignerCertificate");
+        vec![
+            VerificationCommandDto { label: "App fingerprint", command: fp(&app) },
+            VerificationCommandDto { label: "App signature", command: sig(&app) },
+            VerificationCommandDto { label: "Installer fingerprint", command: fp(&installer) },
+            VerificationCommandDto { label: "Installer signature", command: sig(&installer) },
+        ]
+    }
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn sh_single_quote(text: &str) -> String { format!("'{}'", text.replace('\'', "'\\''")) }
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn linux_verification_commands(version: &str, exe: &Path) -> Vec<VerificationCommandDto> {
+    let app = sh_single_quote(&exe.to_string_lossy());
     vec![
-        VerificationCommandDto { label: "App fingerprint", command: fp(&app) },
-        VerificationCommandDto { label: "App signature", command: sig(&app) },
-        VerificationCommandDto { label: "Installer fingerprint", command: fp(&installer) },
-        VerificationCommandDto { label: "Installer signature", command: sig(&installer) },
+        VerificationCommandDto { label: "App fingerprint", command: format!("sha256sum {app}") },
+        VerificationCommandDto { label: "Package integrity", command: "dpkg -V regents-cloak 2>/dev/null || rpm -V regents-cloak 2>/dev/null || echo 'Verify AppImage SHA-256 against GitHub Releases'".into() },
+        VerificationCommandDto { label: "Installer fingerprint", command: format!("sha256sum ~/Downloads/*cloak*{version}*") },
     ]
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn powershell_literal(text: &str) -> String {
     let mut quoted = String::with_capacity(text.len() + 2);
     quoted.push('\'');
@@ -441,8 +460,40 @@ async fn code_signature(exe: &Path) -> CodeSignatureDto {
         Err(reason) => CodeSignatureDto::unverified(reason),
     }
 }
-#[cfg(not(windows))]
-async fn code_signature(_exe: &Path) -> CodeSignatureDto { CodeSignatureDto::unverified("Signature checks run on Windows.".to_string()) }
+#[cfg(target_os = "linux")]
+async fn code_signature(exe: &Path) -> CodeSignatureDto {
+    let run = |bin: &'static str, args: &[&str]| {
+        let mut cmd = tokio::process::Command::new(bin);
+        cmd.args(args);
+        platform_io::run_bounded(cmd, std::time::Duration::from_secs(6))
+    };
+    let exe_str = exe.to_string_lossy();
+    if let Ok(owner) = run("dpkg", &["-S", &exe_str]).await && owner.status.success() {
+        let pkg = String::from_utf8_lossy(&owner.stdout).split(':').next().unwrap_or("regents-cloak").trim().to_string();
+        if let Ok(verify) = run("dpkg", &["-V", &pkg]).await {
+            let stdout = String::from_utf8_lossy(&verify.stdout);
+            return if verify.status.success() && stdout.trim().is_empty() {
+                CodeSignatureDto { status: SignatureStatus::Signed, detail: format!("dpkg verified installed files for {pkg}."), signer: Some(format!("Debian package ({pkg})")), thumbprint: None }
+            } else {
+                CodeSignatureDto { status: SignatureStatus::Altered, detail: format!("dpkg reported modified files for {pkg}."), signer: Some(format!("Debian package ({pkg})")), thumbprint: None }
+            };
+        }
+    }
+    if let Ok(owner) = run("rpm", &["-qf", &exe_str]).await && owner.status.success() {
+        let pkg = String::from_utf8_lossy(&owner.stdout).trim().to_string();
+        if let Ok(verify) = run("rpm", &["-V", &pkg]).await {
+            let stdout = String::from_utf8_lossy(&verify.stdout);
+            return if verify.status.success() && stdout.trim().is_empty() {
+                CodeSignatureDto { status: SignatureStatus::Signed, detail: format!("rpm verified installed files for {pkg}."), signer: Some(format!("RPM package ({pkg})")), thumbprint: None }
+            } else {
+                CodeSignatureDto { status: SignatureStatus::Altered, detail: format!("rpm reported modified files for {pkg}."), signer: Some(format!("RPM package ({pkg})")), thumbprint: None }
+            };
+        }
+    }
+    CodeSignatureDto::unverified("Verify the SHA-256 fingerprint above against GitHub Releases (AppImage or standalone binary).".into())
+}
+#[cfg(not(any(windows, target_os = "linux")))]
+async fn code_signature(_exe: &Path) -> CodeSignatureDto { CodeSignatureDto::unverified("Signature checks run on Windows and Linux.".to_string()) }
 
 #[derive(Deserialize)]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -485,8 +536,15 @@ async fn test_alert() -> ExpiryTestAlertResultDto {
         Err(message) => ExpiryTestAlertResultDto { ok: false, message },
     }
 }
-#[cfg(not(windows))]
-async fn test_alert() -> ExpiryTestAlertResultDto { ExpiryTestAlertResultDto { ok: false, message: "Test alerts run on Windows.".to_string() } }
+#[cfg(target_os = "linux")]
+async fn test_alert() -> ExpiryTestAlertResultDto {
+    match crate::expiry_care::send_linux_notice("Test alert", "Linux desktop notifications are working for Cloak.").await {
+        Ok(()) => ExpiryTestAlertResultDto { ok: true, message: "Linux desktop accepted the test alert.".into() },
+        Err(message) => ExpiryTestAlertResultDto { ok: false, message },
+    }
+}
+#[cfg(not(any(windows, target_os = "linux")))]
+async fn test_alert() -> ExpiryTestAlertResultDto { ExpiryTestAlertResultDto { ok: false, message: "Test alerts run on Windows and Linux.".to_string() } }
 
 async fn save_receipt_file(app: AppHandle, title: &'static str, file_name: String, bytes: Vec<u8>) -> Result<Option<String>, AppError> {
     platform_io::save_owner_only_dialog(app, title, file_name, "Receipt", "json", bytes, "Cloak couldn't save the receipt file.").await
@@ -936,6 +994,15 @@ mod tests {
     #[test]
     fn powershell_literals_expand_nothing() {
         assert_eq!(powershell_literal("C:\\Users\\O'Brien\u{2019}s $HOME\\Cloak.exe"), "'C:\\Users\\O''Brien\u{2019}\u{2019}s $HOME\\Cloak.exe'");
+    }
+
+    #[test]
+    fn linux_verification_commands_quote_safely_and_use_sha256sum() {
+        let cmds = linux_verification_commands("0.9.1", Path::new("/opt/O'Brien/regents-cloak"));
+        assert_eq!(cmds.len(), 3);
+        assert_eq!(cmds[0].command, "sha256sum '/opt/O'\\''Brien/regents-cloak'");
+        assert!(cmds[1].command.contains("dpkg -V") && cmds[1].command.contains("rpm -V"));
+        assert!(cmds[2].command.contains("0.9.1"));
     }
 
     #[test]

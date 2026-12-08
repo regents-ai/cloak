@@ -439,7 +439,7 @@ export function GeneralView({
       <LocalMemoryModal open={memoryOpen} onAnnounce={onAnnounce} onClose={() => setMemoryOpen(false)} />
       <KnowledgeHistoryModal open={historyOpen} onClose={() => setHistoryOpen(false)} onRestored={() => onAnnounce("Restored local knowledge snapshot.")} />
       <ProjectsModal open={projectsOpen} state={state} ragFolders={ragFolders} onStateUpdated={onStateUpdated} onAnnounce={onAnnounce} onClose={() => setProjectsOpen(false)} />
-      {trustProofsOpen && <Suspense fallback={<p role="status">Opening Trust &amp; Proofs…</p>}><TrustProofsDialog onClose={closeTrustProofs} onAnnounce={onAnnounce} /></Suspense>}
+      {trustProofsOpen && <Suspense fallback={<p role="status">Opening Trust &amp; Proofs…</p>}><TrustProofsDialog platform={state.platform} onClose={closeTrustProofs} onAnnounce={onAnnounce} /></Suspense>}
     </div>
   );
 }

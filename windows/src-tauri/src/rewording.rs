@@ -172,7 +172,19 @@ fn free_disk_bytes(dir: &Path) -> Option<u64> {
     // SAFETY: `wide` is NUL-terminated UTF-16 and `free` outlives the call.
     (unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) } != 0).then_some(free)
 }
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn free_disk_bytes(dir: &Path) -> Option<u64> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let target = if dir.exists() { dir } else { dir.parent().unwrap_or(Path::new("/")) };
+    let c_path = CString::new(target.as_os_str().as_bytes()).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: NUL-terminated path and zeroed `statvfs` struct.
+    if unsafe { libc::statvfs(c_path.as_ptr(), &raw mut st) } != 0 { return None; }
+    #[allow(clippy::unnecessary_cast)]
+    Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
+}
+#[cfg(not(any(windows, unix)))]
 fn free_disk_bytes(_dir: &Path) -> Option<u64> { None }
 
 tauri_rt_cmd!(pub get_rewording_model() -> RewordingModelDto, |rt| rt.rewording_model_dto());

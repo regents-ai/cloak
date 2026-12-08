@@ -496,7 +496,7 @@ export function AppsFirewallView({
       <ConfirmModal open={confirmingLedgerReset} title="Reset Ledger" confirmLabel="Reset & Resume" onClose={() => setConfirmingLedgerReset(false)}
         body={`Receipts and spending totals start again from $0.00, and paid cloud requests resume.${state.spendSnapshot.quarantinedFile ? ` The unreadable file stays on this PC as ${state.spendSnapshot.quarantinedFile}.` : ""}`}
         onConfirm={() => { setConfirmingLedgerReset(false); void runAppOp(cloakIpc.resetSpendLedger, "Spending ledger reset"); }} />
-      {connecting && <ConnectAppDialog port={state.doorPort} onCreated={async (n) => { await onRefreshAll(); onAnnounce(`Created a key for ${n}`); }} onAnnounce={onAnnounce} onClose={() => setConnecting(false)} />}
+      {connecting && <ConnectAppDialog port={state.doorPort} platform={state.platform} onCreated={async (n) => { await onRefreshAll(); onAnnounce(`Created a key for ${n}`); }} onAnnounce={onAnnounce} onClose={() => setConnecting(false)} />}
       {rulesApp && <AppRulesDialog key={rulesApp.id} app={rulesApp} state={state} onClose={() => setRulesAppId(null)} onSaved={async () => { await onRefreshAll(); onAnnounce(`Saved rules for ${rulesApp.name}`); }} />}
       <Modal open={Boolean(inspectingEntry)} title="What Cloak sent" subtitle="Kept in memory only. Secrets are never included." onClose={() => setInspectingEntry(null)}>
         {inspectingEntry && (
@@ -519,14 +519,17 @@ export function AppsFirewallView({
 type Setup = "claudeCode" | "openCode" | "goose" | "openAI";
 const SETUPS: Array<SegmentedOption<Setup>> = [{ value: "claudeCode", label: "Claude Code" }, { value: "openCode", label: "OpenCode" }, { value: "goose", label: "Goose" }, { value: "openAI", label: "OpenAI / Other" }];
 const QUICK_NAMES = ["Claude Code", "Antigravity", "ChatGPT", "Pi", "OpenCode", "Goose"];
-function setupGuide(setup: Setup, baseUrl: string, key: string): { title: string; text: string; note: string } {
-  if (setup === "claudeCode") return { title: "PowerShell", text: `$env:ANTHROPIC_BASE_URL = "${baseUrl}"\n$env:ANTHROPIC_API_KEY = "${key}"\n$env:CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"\nclaude`, note: "Starts Claude Code through Cloak, with its usage reports turned off." };
-  if (setup === "openCode") return { title: "opencode.json", text: JSON.stringify({ provider: { cloak: { npm: "@ai-sdk/openai-compatible", name: "Cloak", options: { baseURL: `${baseUrl}/v1`, apiKey: key } } } }, null, 2), note: "Add to opencode.json, or to %USERPROFILE%\\.config\\opencode\\opencode.json, then pick the Cloak provider in OpenCode." };
-  if (setup === "goose") return { title: "PowerShell", text: `$env:GOOSE_PROVIDER = "openai"\n$env:OPENAI_HOST = "${baseUrl}"\n$env:OPENAI_BASE_PATH = "v1/chat/completions"\n$env:OPENAI_API_KEY = "${key}"\ngoose session`, note: "Starts Goose through Cloak. You can also enter these values in goose configure." };
-  return { title: "PowerShell", text: `$env:OPENAI_BASE_URL = "${baseUrl}/v1"\n$env:OPENAI_API_KEY = "${key}"`, note: "Start the app from this window, or enter the same values in its settings. Works with Antigravity, ChatGPT, Pi, Grok Build, Hermes, Cline, Continue, Aider, Zed agents and OpenAI's libraries." };
+function setupGuide(setup: Setup, baseUrl: string, key: string, platform: string): { title: string; text: string; note: string } {
+  const unix = platform === "linux" || platform === "macos";
+  const env = (k: string, v: string) => (unix ? `export ${k}="${v}"` : `$env:${k} = "${v}"`);
+  const shellTitle = unix ? "Shell" : "PowerShell";
+  if (setup === "claudeCode") return { title: shellTitle, text: `${env("ANTHROPIC_BASE_URL", baseUrl)}\n${env("ANTHROPIC_API_KEY", key)}\n${env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")}\nclaude`, note: "Starts Claude Code through Cloak, with its usage reports turned off." };
+  if (setup === "openCode") return { title: "opencode.json", text: JSON.stringify({ provider: { cloak: { npm: "@ai-sdk/openai-compatible", name: "Cloak", options: { baseURL: `${baseUrl}/v1`, apiKey: key } } } }, null, 2), note: `Add to opencode.json, or to ${unix ? "~/.config/opencode/opencode.json" : "%USERPROFILE%\\.config\\opencode\\opencode.json"}, then pick the Cloak provider in OpenCode.` };
+  if (setup === "goose") return { title: shellTitle, text: `${env("GOOSE_PROVIDER", "openai")}\n${env("OPENAI_HOST", baseUrl)}\n${env("OPENAI_BASE_PATH", "v1/chat/completions")}\n${env("OPENAI_API_KEY", key)}\ngoose session`, note: "Starts Goose through Cloak. You can also enter these values in goose configure." };
+  return { title: shellTitle, text: `${env("OPENAI_BASE_URL", `${baseUrl}/v1`)}\n${env("OPENAI_API_KEY", key)}`, note: "Start the app from this window, or enter the same values in its settings. Works with Antigravity, ChatGPT, Pi, Grok Build, Hermes, Cline, Continue, Aider, Zed agents and OpenAI's libraries." };
 }
 
-function ConnectAppDialog({ port, onCreated, onAnnounce, onClose }: { port: number; onCreated: (n: string) => Promise<void>; onAnnounce: (m: string) => void; onClose: () => void }) {
+function ConnectAppDialog({ port, platform, onCreated, onAnnounce, onClose }: { port: number; platform: string; onCreated: (n: string) => Promise<void>; onAnnounce: (m: string) => void; onClose: () => void }) {
   const [name, setName] = useState(""), [creating, setCreating] = useState(false), [problem, setProblem] = useState<string | null>(null);
   const [created, setCreated] = useState<CreatedAppResponse | null>(null), [setup, setSetup] = useState<Setup>("claudeCode");
   const nameRef = useRef<HTMLInputElement | null>(null), baseUrl = `http://127.0.0.1:${port}`, trimmed = name.trim();
@@ -548,7 +551,7 @@ function ConnectAppDialog({ port, onCreated, onAnnounce, onClose }: { port: numb
             <SegmentedControl ariaLabel="Setup" options={SETUPS} value={setup} onChange={setSetup} />
             <div className="grid">
               {SETUPS.map((opt) => {
-                const g = setupGuide(opt.value, baseUrl, created.oneTimeApiKey);
+                const g = setupGuide(opt.value, baseUrl, created.oneTimeApiKey, platform);
                 return <div key={opt.value} className={`space-y-1.5 [grid-area:1/1] ${opt.value === setup ? "" : "invisible"}`}><span className="text-[12px] font-semibold block">{g.title}</span><CopySnippet value={g.text} label={`${opt.label} setup`} onCopied={onAnnounce} multiline /><p className="text-[11.5px] text-sec">{g.note}</p></div>;
               })}
             </div>

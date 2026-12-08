@@ -93,14 +93,15 @@ pub fn toast_refusal_reason(answer: &str) -> Option<&'static str> {
     })
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub async fn run_bounded(mut command: tokio::process::Command, limit: Duration) -> Result<Output, String> {
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let child = command.spawn().map_err(|_| "Windows PowerShell didn't start.".to_string())?;
+    let label = if cfg!(windows) { "Windows PowerShell" } else { "System command" };
+    let child = command.spawn().map_err(|_| format!("{label} didn't start."))?;
     match tokio::time::timeout(limit, child.wait_with_output()).await {
         Ok(Ok(output)) => Ok(output),
-        Ok(Err(_)) => Err("Windows PowerShell stopped answering.".to_string()),
-        Err(_) => Err(format!("Windows PowerShell didn't answer within {} seconds.", limit.as_secs())),
+        Ok(Err(_)) => Err(format!("{label} stopped answering.")),
+        Err(_) => Err(format!("{label} didn't answer within {} seconds.", limit.as_secs())),
     }
 }
 

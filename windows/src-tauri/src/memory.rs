@@ -52,7 +52,41 @@ fn process_list() -> Option<Vec<(u32, u32)>> {
         Some(processes)
     }
 }
-#[cfg(not(windows))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_proc_stat_ppid(stat: &str) -> Option<u32> {
+    let after_comm = stat.rsplit_once(')')?.1;
+    after_comm.split_whitespace().nth(1)?.parse().ok()
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_smaps_rollup_bytes(text: &str) -> Option<u64> {
+    let mut rss_kib = None;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("Pss:") {
+            if let Some(kib) = rest.split_whitespace().next().and_then(|v| v.parse::<u64>().ok()) {
+                return Some(kib.saturating_mul(1024));
+            }
+        } else if let Some(rest) = line.strip_prefix("Rss:").or_else(|| line.strip_prefix("VmRSS:")) {
+            rss_kib = rest.split_whitespace().next().and_then(|v| v.parse::<u64>().ok());
+        }
+    }
+    rss_kib.map(|k| k.saturating_mul(1024))
+}
+
+#[cfg(target_os = "linux")]
+fn process_list() -> Option<Vec<(u32, u32)>> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue; };
+        if let Ok(stat) = std::fs::read_to_string(entry.path().join("stat"))
+            && let Some(ppid) = parse_proc_stat_ppid(&stat)
+        {
+            out.push((pid, ppid));
+        }
+    }
+    Some(out)
+}
+#[cfg(not(any(windows, target_os = "linux")))]
 fn process_list() -> Option<Vec<(u32, u32)>> { None }
 
 #[cfg(windows)]
@@ -72,5 +106,31 @@ fn process_memory(pid: u32) -> Option<u64> {
         (read != 0).then_some(counters.PrivateWorkingSetSize as u64)
     }
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn process_memory(pid: u32) -> Option<u64> {
+    let base = std::path::PathBuf::from(format!("/proc/{pid}"));
+    if !base.exists() { return Some(0); }
+    for file in ["smaps_rollup", "status"] {
+        if let Ok(text) = std::fs::read_to_string(base.join(file))
+            && let Some(bytes) = parse_smaps_rollup_bytes(&text)
+        {
+            return Some(bytes);
+        }
+    }
+    None
+}
+#[cfg(not(any(windows, target_os = "linux")))]
 fn process_memory(_pid: u32) -> Option<u64> { None }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_proc_stat_and_smaps_rollup_parsers_handle_tricky_comms() {
+        assert_eq!(parse_proc_stat_ppid("4210 (WebKit (GPU) Process) S 1024 4210 1024 0"), Some(1024));
+        assert_eq!(parse_proc_stat_ppid("malformed"), None);
+        assert_eq!(parse_smaps_rollup_bytes("Rss:  20480 kB\nPss:  12345 kB\n"), Some(12345 * 1024));
+        assert_eq!(parse_smaps_rollup_bytes("Name:\tcloak\nVmRSS:\t   4096 kB\n"), Some(4096 * 1024));
+    }
+}

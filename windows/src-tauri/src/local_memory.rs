@@ -98,7 +98,65 @@ mod pc {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_os_release_pretty_name(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        if let Some(val) = line.strip_prefix("PRETTY_NAME=") {
+            let trimmed = val.trim().trim_matches('"').trim_matches('\'').trim();
+            if !trimmed.is_empty() { return Some(trimmed.to_string()); }
+        }
+    }
+    None
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_cpuinfo_model_name(raw: &str) -> Option<String> {
+    for prefix in ["model name", "Hardware", "Processor"] {
+        for line in raw.lines() {
+            if let Some((k, v)) = line.split_once(':') && k.trim() == prefix {
+                let val = v.trim();
+                if !val.is_empty() { return Some(val.to_string()); }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+mod pc {
+    use std::fs;
+    pub fn zone() -> Option<String> {
+        if let Ok(tz) = fs::read_to_string("/etc/timezone") {
+            let t = tz.trim();
+            if !t.is_empty() { return Some(t.to_string()); }
+        }
+        fs::read_link("/etc/localtime").ok()
+            .and_then(|p| p.to_string_lossy().split_once("zoneinfo/").map(|(_, z)| z.to_string()))
+    }
+    pub fn model() -> Option<String> {
+        let clean = |p: &str| fs::read_to_string(p).ok().map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("to be filled by o.e.m.") && !s.eq_ignore_ascii_case("default string"));
+        let parts: Vec<String> = ["/sys/class/dmi/id/sys_vendor", "/sys/class/dmi/id/product_name"].into_iter().filter_map(clean).collect();
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
+    pub fn chip() -> String {
+        fs::read_to_string("/proc/cpuinfo").ok().as_deref().and_then(super::parse_cpuinfo_model_name)
+            .unwrap_or_else(|| std::env::consts::ARCH.to_string())
+    }
+    pub fn system() -> String {
+        fs::read_to_string("/etc/os-release").ok().as_deref().and_then(super::parse_os_release_pretty_name)
+            .unwrap_or_else(|| "Linux".to_string())
+    }
+    pub fn free_disk_gb() -> Option<u64> {
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: NUL-terminated static path and zeroed `statvfs` struct.
+        if unsafe { libc::statvfs(c"/".as_ptr(), &raw mut st) } != 0 { return None; }
+        #[allow(clippy::unnecessary_cast)]
+        Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64) / 1_000_000_000)
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod pc {
     pub fn zone() -> Option<String> { None }
     pub fn model() -> Option<String> { None }
@@ -238,5 +296,11 @@ mod tests {
         assert_eq!(fs::read_to_string(&outside).unwrap(), "PRIVATE KEY");
         assert!(fs::symlink_metadata(hermes.join("USER.md")).unwrap().file_type().is_file());
         assert_eq!(fs::read_to_string(hermes.join("USER.md")).unwrap(), "Me");
+    }
+
+    #[test]
+    fn linux_os_release_and_cpuinfo_parsers_extract_clean_strings() {
+        assert_eq!(parse_os_release_pretty_name("NAME=\"Ubuntu\"\nPRETTY_NAME=\"Ubuntu 26.04 LTS\"\n").as_deref(), Some("Ubuntu 26.04 LTS"));
+        assert_eq!(parse_cpuinfo_model_name("processor\t: 0\nmodel name\t: AMD Ryzen 9 9950X\n").as_deref(), Some("AMD Ryzen 9 9950X"));
     }
 }

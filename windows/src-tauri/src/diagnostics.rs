@@ -18,10 +18,12 @@ const THIRD_PARTY_NOTICES: &str = include_str!("../../../THIRD_PARTY_NOTICES.md"
 camel_struct!(pub struct CrashNoticeDto { pub filename: String, pub modified_at: String, pub size_bytes: u64 });
 camel_struct!(pub struct DiagnosticReportDto { pub generated_at: String, pub has_crash: bool, pub text: String });
 
+#[cfg(not(target_os = "linux"))]
 fn crash_dumps_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("CrashDumps"))
 }
 
+#[cfg(not(target_os = "linux"))]
 fn find_latest_crash(dumps_dir: &Path) -> Option<CrashNoticeDto> {
     let cutoff = SystemTime::now().checked_sub(CRASH_LOOKBACK)?;
     let prefixes = ["regents cloak", "regents-cloak", "regentscloak", "cloak-", "llama", "tor.exe"];
@@ -44,9 +46,52 @@ fn find_latest_crash(dumps_dir: &Path) -> Option<CrashNoticeDto> {
     newest.map(|(_, dto)| dto)
 }
 
+fn latest_crash_for_platform() -> Option<CrashNoticeDto> {
+    #[cfg(target_os = "linux")]
+    { find_linux_latest_crash() }
+    #[cfg(not(target_os = "linux"))]
+    { crash_dumps_dir().and_then(|d| find_latest_crash(&d)) }
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_coredumpctl_json(raw: &str, cutoff_micros: u64) -> Option<CrashNoticeDto> {
+    let prefixes = ["regents-cloak", "cloak-", "llama-server", "tor"];
+    let rows: Vec<serde_json::Value> = serde_json::from_str(raw).ok()?;
+    let mut newest: Option<(u64, CrashNoticeDto)> = None;
+    for row in rows {
+        let exe = row.get("exe").and_then(|v| v.as_str()).unwrap_or_default();
+        let name = Path::new(exe).file_name().and_then(|n| n.to_str()).unwrap_or(exe);
+        let lower = name.to_ascii_lowercase();
+        if !prefixes.iter().any(|p| lower.starts_with(p)) { continue; }
+        let ts = row.get("time").and_then(|v| v.as_u64()).unwrap_or(0);
+        if ts < cutoff_micros { continue; }
+        let modified_at = DateTime::<Utc>::from_timestamp((ts / 1_000_000) as i64, 0)
+            .map(|d| d.to_rfc3339_opts(SecondsFormat::Secs, true)).unwrap_or_default();
+        let pid = row.get("pid").and_then(|v| v.as_u64()).unwrap_or(0);
+        let dto = CrashNoticeDto { filename: format!("coredump-{name}-{pid}"), modified_at, size_bytes: 0 };
+        if newest.as_ref().is_none_or(|(prev, _)| ts > *prev) { newest = Some((ts, dto)); }
+    }
+    newest.map(|(_, d)| d)
+}
+
+#[cfg(target_os = "linux")]
+fn find_linux_latest_crash() -> Option<CrashNoticeDto> {
+    let cutoff = SystemTime::now().checked_sub(CRASH_LOOKBACK)?
+        .duration_since(SystemTime::UNIX_EPOCH).ok()?.as_micros() as u64;
+    let mut cmd = std::process::Command::new("coredumpctl");
+    cmd.args(["list", "--no-pager", "--no-legend", "--json=short"]);
+    crate::platform_io::configure_hidden_std(&mut cmd);
+    if let Ok(out) = cmd.output() && out.status.success()
+        && let Some(hit) = parse_coredumpctl_json(&String::from_utf8_lossy(&out.stdout), cutoff)
+    {
+        return Some(hit);
+    }
+    None
+}
+
 #[tauri::command]
 pub async fn check_latest_crash() -> Result<Option<CrashNoticeDto>, AppError> {
-    tokio::task::spawn_blocking(|| crash_dumps_dir().and_then(|d| find_latest_crash(&d))).await.map_err(AppError::from)
+    tokio::task::spawn_blocking(latest_crash_for_platform).await.map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -57,7 +102,7 @@ pub async fn generate_diagnostic_report(app: AppHandle, runtime: State<'_, Arc<C
         runtime.snapshot(), runtime.managed_llama.status(), runtime.tor_manager.status(),
         runtime.hyperv_supervisor.status(), runtime.door_state.list_recent_activity(),
     );
-    let crash = tokio::task::spawn_blocking(|| crash_dumps_dir().and_then(|d| find_latest_crash(&d))).await?;
+    let crash = tokio::task::spawn_blocking(latest_crash_for_platform).await?;
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     let ram = detect_system_memory_gib().map_or_else(|| "Unknown".into(), |gb| format!("{gb} GB"));
     let door_word = match snap.door {
@@ -67,13 +112,14 @@ pub async fn generate_diagnostic_report(app: AppHandle, runtime: State<'_, Arc<C
         DoorStateDto::Refused { refusal: DoorRefusalDto::PortTaken { .. } } => "refused, another app holds the port",
         DoorStateDto::Refused { refusal: DoorRefusalDto::Address } => "refused",
     };
+    let os_label = if cfg!(windows) { "Windows" } else if cfg!(target_os = "linux") { "Linux" } else { "macOS" };
     let f = &snap.firewall_snapshot;
     let mut out = vec![
         "=== Regents Cloak Diagnostic Report ===".to_string(),
         format!("Generated: {now}"),
         "Telemetry: none (local user-initiated export)".to_string(),
         String::new(), "[System & App]".to_string(),
-        format!("Release: {version} (Windows)"),
+        format!("Release: {version} ({os_label})"),
         format!("OS: {} ({})", std::env::consts::OS, std::env::consts::ARCH),
         format!("Hardware: {cores} cores · {ram} · GPU backend: {}", detect_gpu_backend().label()),
         format!("Door: {door_word} on 127.0.0.1:{}", snap.door_port),
@@ -100,10 +146,23 @@ pub async fn generate_diagnostic_report(app: AppHandle, runtime: State<'_, Arc<C
         out.push("The crash dump itself stays on this PC.".to_string());
         true
     } else {
-        out.push("None found in the Windows crash dumps folder.".to_string());
+        out.push(if cfg!(windows) { "None found in the Windows crash dumps folder." } else { "None found in the system crash store." }.to_string());
         false
     };
     Ok(DiagnosticReportDto { generated_at: now, has_crash, text: out.join("\n") })
 }
 
 tauri_async_cmd!(pub read_license_notices() -> Result<String, AppError> => Ok(format!("# Regents Cloak License\n\n{}\n\n---\n\n{}", LICENSE_TEXT.trim(), THIRD_PARTY_NOTICES.trim())));
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coredumpctl_parser_matches_cloak_binaries_within_cutoff() {
+        let json = r#"[{"time":1700000000000000,"pid":10,"exe":"/usr/bin/bash"},{"time":1800000000000000,"pid":42,"exe":"/usr/bin/regents-cloak"}]"#;
+        let hit = parse_coredumpctl_json(json, 1_750_000_000_000_000).unwrap();
+        assert_eq!(hit.filename, "coredump-regents-cloak-42");
+        assert!(parse_coredumpctl_json(json, 1_900_000_000_000_000).is_none());
+    }
+}
