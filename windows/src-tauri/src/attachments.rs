@@ -1,17 +1,21 @@
-//! Reads files attached to a Local AI Chat message strictly on this PC:
-//! plain text/code, PDFs (plus scanned-page OCR), RTF/DOCX/ODT, images (+ OCR),
-//! and audio/video transcripts.
+//! Local-only Chat attachments (text, PDF + OCR, RTF/DOCX/ODT, images + OCR, audio/video
+//! transcription via Windows PowerShell WinRT/Speech) and offline workspace translation.
 
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
 
-use cloak_core::{extract_docx_text, extract_odt_text, extract_rtf_text, inspect_image_attachment, read_pdf_pages};
+use cloak_core::{ProcessJobObject, extract_docx_text, extract_odt_text, extract_rtf_text, inspect_image_attachment, read_pdf_pages};
+use cloak_door::LocalLoopbackClient;
+use serde_json::json;
+use tauri::State;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-use crate::AppError;
 use crate::contract::{ChatAttachment, ChatAttachmentKind};
-use crate::media_transcript;
-use crate::picture_text::{self, Unread};
+use crate::{AppError, CloakRuntime, extract_assistant_text, noted, session_log};
 
 const MAX_CHARACTERS: usize = 12_000;
 const MAX_TRANSCRIPT_CHARACTERS: usize = 48_000;
@@ -21,22 +25,124 @@ const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp"];
 const AUDIO_EXTENSIONS: &[&str] = &["m4a", "mp3", "wav", "flac", "aac", "ogg", "opus"];
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "m4v"];
 const NOT_YET_READ: &[&str] = &["heic", "heif", "tiff", "tif", "rtfd", "doc", "aiff", "aif", "caf"];
+const OCR_LIMIT: Duration = Duration::from_secs(240);
+const MOST_MEDIA_SECONDS: f64 = 4.0 * 3600.0;
+const MEDIA_OPENING: Duration = Duration::from_secs(120);
+
+#[cfg(windows)] fn powershell_path() -> Option<PathBuf> { crate::platform_io::system_powershell().ok() }
+#[cfg(not(windows))] fn powershell_path() -> Option<PathBuf> { None }
+
+fn ps_command(powershell: &Path, script: &'static str) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(powershell);
+    #[cfg(windows)] cmd.creation_flags(crate::platform_io::CREATE_NO_WINDOW);
+    cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script])
+        .kill_on_drop(true).stdout(Stdio::piped()).stderr(Stdio::null());
+    cmd
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Unread { NoReader, Failed(&'static str) }
+impl Unread {
+    fn words(&self) -> &'static str {
+        match self {
+            Self::NoReader => "Windows can't read text in pictures in your languages. Add a language in Windows language settings.",
+            Self::Failed(w) => w,
+        }
+    }
+}
+
+async fn read_picture_text(powershell: Option<&Path>, file: &[u8], pages: Option<&[usize]>) -> Result<Vec<String>, Unread> {
+    const START: &str = "Windows couldn't start its text reader.";
+    const STOPPED: &str = "Windows' text reader stopped.";
+    let mut cmd = ps_command(powershell.ok_or(Unread::Failed(START))?, include_str!("picture-text.ps1"));
+    cmd.stdin(Stdio::piped());
+    match pages {
+        Some(p) => { cmd.env("CLOAK_PDF_PAGES", p.iter().map(usize::to_string).collect::<Vec<_>>().join(",")); }
+        None => { cmd.env_remove("CLOAK_PDF_PAGES"); }
+    }
+    let mut child = cmd.spawn().map_err(|_| Unread::Failed(START))?;
+    let mut input = child.stdin.take().ok_or(Unread::Failed(STOPPED))?;
+    let run = async {
+        input.write_all(file).await.map_err(|_| Unread::Failed(STOPPED))?;
+        drop(input);
+        let out = child.wait_with_output().await.map_err(|_| Unread::Failed(STOPPED))?;
+        match out.status.code() { Some(0) => {} Some(2) => return Err(Unread::NoReader), _ => return Err(Unread::Failed(STOPPED)) }
+        let texts: Vec<String> = serde_json::from_slice(&out.stdout).map_err(|_| Unread::Failed(STOPPED))?;
+        if texts.len() != pages.map_or(1, <[usize]>::len) { return Err(Unread::Failed(STOPPED)); }
+        Ok(texts.into_iter().map(|t| t.trim().to_string()).collect())
+    };
+    tokio::time::timeout(OCR_LIMIT, run).await.map_err(|_| Unread::Failed("Windows' text reader took too long."))?
+}
+
+struct Transcript { seconds: f64, locale: String, phrases: Vec<(f64, String)> }
+
+#[derive(Debug, PartialEq, Eq)]
+enum Untranscribed { NoReader, Undecoded, Unmeasured, TooLong, Failed(&'static str) }
+impl Untranscribed {
+    fn words(&self) -> &'static str {
+        match self {
+            Self::NoReader => "Windows has no English speech recognition on this PC. Add it in Windows language settings.",
+            Self::Undecoded => "Windows couldn't read its sound.",
+            Self::Unmeasured => "Windows couldn't tell how long it is.",
+            Self::TooLong => "It's longer than 4 hours.",
+            Self::Failed(w) => w,
+        }
+    }
+    fn ended(code: Option<i32>) -> Self {
+        match code { Some(2) => Self::NoReader, Some(3) => Self::Undecoded, Some(4) => Self::Unmeasured, _ => Self::Failed("Windows Speech stopped.") }
+    }
+}
+
+async fn read_media_transcript(powershell: Option<&Path>, recording: &Path) -> Result<Transcript, Untranscribed> {
+    const START: &str = "Windows couldn't start its speech reader.";
+    const STOPPED: &str = "Windows Speech stopped.";
+    let ticks_to_secs = |t: &str| t.parse::<u64>().map(|v| v as f64 / 10_000_000.0).map_err(|_| Untranscribed::Failed(STOPPED));
+    let mut cmd = ps_command(powershell.ok_or(Untranscribed::Failed(START))?, include_str!("media-transcript.ps1"));
+    cmd.env("CLOAK_MEDIA_PATH", recording).stdin(Stdio::null());
+    let mut child = cmd.spawn().map_err(|_| Untranscribed::Failed(START))?;
+    let _ends_with_cloak = child.id().and_then(|pid| ProcessJobObject::attach_pid(pid).ok()).ok_or(Untranscribed::Failed(START))?;
+    let mut said = BufReader::new(child.stdout.take().ok_or(Untranscribed::Failed(STOPPED))?);
+    let slow = |_| Untranscribed::Failed("Windows Speech took too long.");
+    let mut first = String::new();
+    tokio::time::timeout(MEDIA_OPENING, async {
+        if said.read_line(&mut first).await.map_err(|_| Untranscribed::Failed(STOPPED))? == 0 {
+            let status = child.wait().await.map_err(|_| Untranscribed::Failed(STOPPED))?;
+            return Err(Untranscribed::ended(status.code()));
+        }
+        Ok(())
+    }).await.map_err(slow)??;
+    let (length, locale) = first.trim_end().split_once(' ').ok_or(Untranscribed::Failed(STOPPED))?;
+    let length = ticks_to_secs(length)?;
+    if length > MOST_MEDIA_SECONDS { return Err(Untranscribed::TooLong); }
+    let mut rest = String::new();
+    tokio::time::timeout(MEDIA_OPENING + Duration::from_secs_f64(length * 2.0), async {
+        said.read_to_string(&mut rest).await.map_err(|_| Untranscribed::Failed(STOPPED))?;
+        match child.wait().await.map_err(|_| Untranscribed::Failed(STOPPED))?.code() {
+            Some(0) => Ok(()), code => Err(Untranscribed::ended(code)),
+        }
+    }).await.map_err(slow)??;
+    let mut phrases = Vec::new();
+    for line in rest.lines() {
+        let (at, words) = line.split_once(' ').ok_or(Untranscribed::Failed(STOPPED))?;
+        let words = words.trim();
+        if !words.is_empty() { phrases.push((ticks_to_secs(at)?, words.to_string())); }
+    }
+    Ok(Transcript { seconds: length, locale: locale.to_string(), phrases })
+}
 
 #[tauri::command]
 pub async fn read_chat_attachment(path: String) -> Result<ChatAttachment, AppError> {
-    let powershell = picture_text::powershell();
+    let powershell = powershell_path();
     tokio::task::spawn_blocking(move || read(Path::new(&path), powershell.as_deref())).await?
 }
 
 fn read_pictures(powershell: Option<&Path>, bytes: &[u8], pages: Option<&[usize]>) -> Result<Vec<String>, Unread> {
-    tokio::runtime::Handle::current().block_on(picture_text::read(powershell, bytes, pages))
+    tokio::runtime::Handle::current().block_on(read_picture_text(powershell, bytes, pages))
 }
-fn note_unread(unread: &Unread) {
-    crate::session_log::note("attachments", format!("text in a picture went unread: {}", unread.words()));
-}
+fn note_unread(unread: &Unread) { session_log::note("attachments", format!("text in a picture went unread: {}", unread.words())); }
 fn clamp_text(raw: &str, most: usize) -> (String, bool) {
-    let trimmed = raw.strip_prefix('\u{feff}').unwrap_or(raw).trim();
-    (trimmed.chars().take(most).collect(), trimmed.chars().count() > most)
+    let t = raw.strip_prefix('\u{feff}').unwrap_or(raw).trim();
+    (t.chars().take(most).collect(), t.chars().count() > most)
 }
 fn length_words(seconds: f64) -> String {
     let total = seconds.max(0.0).round() as u64;
@@ -48,7 +154,6 @@ fn timestamp(seconds: f64, with_hours: bool) -> String {
     let (h, m, s) = (total / 3600, total % 3600 / 60, total % 60);
     if with_hours || h > 0 { format!("{h:02}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}") }
 }
-
 fn text_attachment(name: String, text: String, truncated: bool, kind: ChatAttachmentKind, detail: Option<String>) -> ChatAttachment {
     ChatAttachment { name, text, truncated, kind, detail, image_data_base64: None, image_mime_type: None }
 }
@@ -58,52 +163,40 @@ fn read(path: &Path, powershell: Option<&Path>) -> Result<ChatAttachment, AppErr
     let unreadable = || AppError::InvalidInput(format!("Couldn't read \"{name}\"."));
     let not_text = || AppError::InvalidInput(format!("\"{name}\" isn't a text file, PDF, document, photo or recording."));
     let empty_err = || AppError::InvalidInput(format!("\"{name}\" has no text."));
-
     let resolved = path.canonicalize().map_err(|_| unreadable())?;
     let ext = resolved.extension().or_else(|| path.extension()).map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if NOT_YET_READ.contains(&ext.as_str()) {
         return Err(AppError::InvalidInput(format!("Cloak can't read \"{name}\" on this PC yet. Attach a text file, PDF, document, photo or recording.")));
     }
     if resolved.is_dir() { return Err(not_text()); }
-
     let video = VIDEO_EXTENSIONS.contains(&ext.as_str());
     if video || AUDIO_EXTENSIONS.contains(&ext.as_str()) {
         if File::open(&resolved).and_then(|f| f.metadata()).map_err(|_| unreadable())?.len() > MAX_RECORDING_BYTES {
             return Err(AppError::InvalidInput(format!("Couldn't read \"{name}\" (over 500 MB).")));
         }
-        let heard = tokio::runtime::Handle::current().block_on(media_transcript::read(powershell, path))
+        let heard = tokio::runtime::Handle::current().block_on(read_media_transcript(powershell, path))
             .map_err(|why| AppError::InvalidInput(format!("Couldn't transcribe \"{name}\". {}", why.words())))?;
         if heard.phrases.is_empty() { return Err(AppError::InvalidInput(format!("Windows Speech found no words in \"{name}\"."))); }
-        let with_hours = heard.seconds >= 3600.0;
+        let (with_hours, length) = (heard.seconds >= 3600.0, length_words(heard.seconds));
         let lines: Vec<String> = heard.phrases.iter().map(|(at, w)| format!("[{}] {w}", timestamp(*at, with_hours))).collect();
-        let length = length_words(heard.seconds);
         let (kind, heading, scope, badge) = if video {
             (ChatAttachmentKind::Video, "Video audio-track transcript", "audio track transcription only", "Audio track")
         } else { (ChatAttachmentKind::Audio, "Audio transcript", "transcription only", "Transcript") };
-        let (text, truncated) = clamp_text(&format!(
-            "{heading}: {name} ({length}, {}, Windows Speech, {scope}; no translation or speaker labels)\n\n{}", heard.locale, lines.join("\n")
-        ), MAX_TRANSCRIPT_CHARACTERS);
+        let (text, truncated) = clamp_text(&format!("{heading}: {name} ({length}, {}, Windows Speech, {scope}; no translation or speaker labels)\n\n{}", heard.locale, lines.join("\n")), MAX_TRANSCRIPT_CHARACTERS);
         return Ok(text_attachment(name, text, truncated, kind, Some(format!("{length} · {badge}"))));
     }
-
     let mut bytes = Vec::new();
     File::open(&resolved).and_then(|f| f.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)).map_err(|_| unreadable())?;
     if bytes.len() as u64 > MAX_FILE_BYTES { return Err(AppError::InvalidInput(format!("Couldn't read \"{name}\" (over 25 MB)."))); }
-
     if IMAGE_EXTENSIONS.contains(&ext.as_str()) {
-        let (mime, (w, h), b64) = inspect_image_attachment(&ext, &bytes)
-            .map_err(|r| AppError::InvalidInput(format!("Couldn't read \"{name}\" ({r}).")))?;
+        let (mime, (w, h), b64) = inspect_image_attachment(&ext, &bytes).map_err(|r| AppError::InvalidInput(format!("Couldn't read \"{name}\" ({r}).")))?;
         let dims = format!("{w}×{h}");
         let seen = read_pictures(powershell, &bytes, None).inspect_err(note_unread).map(|t| t.concat()).unwrap_or_default();
         let (text, truncated) = if seen.is_empty() { (String::new(), false) }
             else { clamp_text(&format!("Image: {name} ({dims})\nExtracted content (on-device document OCR):\n{seen}"), MAX_CHARACTERS) };
         let badge = if text.is_empty() { "Photo" } else { "Text" };
-        return Ok(ChatAttachment {
-            name, text, truncated, kind: ChatAttachmentKind::Image,
-            detail: Some(format!("{dims} · {badge}")), image_data_base64: Some(b64), image_mime_type: Some(mime),
-        });
+        return Ok(ChatAttachment { name, text, truncated, kind: ChatAttachmentKind::Image, detail: Some(format!("{dims} · {badge}")), image_data_base64: Some(b64), image_mime_type: Some(mime) });
     }
-
     if ext == "pdf" {
         let pages = read_pdf_pages(&bytes, MAX_CHARACTERS).map_err(|r| AppError::InvalidInput(format!("Couldn't read \"{name}\" ({r}).")))?;
         let to_read = pages.to_read();
@@ -112,30 +205,28 @@ fn read(path: &Path, powershell: Option<&Path>) -> Result<ChatAttachment, AppErr
         };
         let (text, truncated) = clamp_text(&pages.join(seen.as_deref().unwrap_or_default(), MAX_CHARACTERS), MAX_CHARACTERS);
         if text.is_empty() {
-            return Err(match seen {
-                Err(u) => AppError::InvalidInput(format!("Couldn't read the pages in \"{name}\". {}", u.words())),
-                Ok(_) => empty_err(),
-            });
+            return Err(match seen { Err(u) => AppError::InvalidInput(format!("Couldn't read the pages in \"{name}\". {}", u.words())), Ok(_) => empty_err() });
         }
         let n = pages.total;
         return Ok(text_attachment(name, text, truncated, ChatAttachmentKind::Pdf, Some(format!("{n} {}", if n == 1 { "page" } else { "pages" }))));
     }
-
     if matches!(ext.as_str(), "rtf" | "docx" | "odt") {
-        let extracted = match ext.as_str() {
-            "rtf" => extract_rtf_text(&bytes), "docx" => extract_docx_text(&bytes), "odt" => extract_odt_text(&bytes), _ => unreachable!(),
-        }.map_err(|r| if r == "no text" { empty_err() } else { unreadable() })?;
+        let extracted = match ext.as_str() { "rtf" => extract_rtf_text(&bytes), "docx" => extract_docx_text(&bytes), _ => extract_odt_text(&bytes) }
+            .map_err(|r| if r == "no text" { empty_err() } else { unreadable() })?;
         let (text, truncated) = clamp_text(&extracted, MAX_CHARACTERS);
         if text.is_empty() { return Err(empty_err()); }
         return Ok(text_attachment(name, text, truncated, ChatAttachmentKind::Document, Some(ext.to_uppercase())));
     }
-
     let (text, truncated) = clamp_text(&decode(&bytes).ok_or_else(not_text)?, MAX_CHARACTERS);
     if text.is_empty() { return Err(empty_err()); }
     Ok(text_attachment(name, text, truncated, ChatAttachmentKind::Text, None))
 }
 
 fn decode(bytes: &[u8]) -> Option<String> {
+    let utf16 = |b: &[u8], unit: fn([u8; 2]) -> u16| (b.len() % 2 == 0).then(|| {
+        let units: Vec<u16> = b.chunks_exact(2).map(|p| unit([p[0], p[1]])).collect();
+        String::from_utf16(&units).ok()
+    }).flatten();
     match bytes {
         [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
         [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
@@ -144,10 +235,25 @@ fn decode(bytes: &[u8]) -> Option<String> {
     }
 }
 
-fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
-    if bytes.len() % 2 != 0 { return None; }
-    let units: Vec<u16> = bytes.chunks_exact(2).map(|p| unit([p[0], p[1]])).collect();
-    String::from_utf16(&units).ok()
+#[tauri::command]
+pub async fn translate_workspace_text(runtime: State<'_, Arc<CloakRuntime>>, text: String, from: String, to: String) -> Result<String, String> {
+    const LANGS: [&str; 6] = ["English", "French", "Spanish", "German", "Italian", "Portuguese"];
+    const UNTRANSLATED: &str = "The local model could not translate. Check Local Models and try again.";
+    if !LANGS.contains(&from.as_str()) || !LANGS.contains(&to.as_str()) || from == to { return Err("Choose two different supported languages.".into()); }
+    if text.trim().is_empty() || text.len() > 4096 { return Err("Enter text under 4 KB.".into()); }
+    let (mut revoked, status) = (runtime.workspace_runs.subscribe()?, runtime.managed_llama.status());
+    let endpoint = status.base_url.as_deref().filter(|_| status.running).ok_or("Start an installed instruction model in Local Models to translate offline.")?;
+    let client = LocalLoopbackClient::new(endpoint).map_err(noted("translation", UNTRANSLATED))?;
+    let body = serde_json::to_vec(&json!({
+        "model": status.model_name, "temperature": 0, "max_tokens": 1536,
+        "messages": [{"role": "system", "content": format!("Translate the user's text from {from} into {to}. Return only the translation.")}, {"role": "user", "content": text}]
+    })).map_err(noted("translation", "Cloak couldn't prepare this text. Try again."))?;
+    let bytes = tokio::select! {
+        _ = revoked.changed() => return Err("Workspace settings changed. Translate again.".into()),
+        reply = client.chat_completions(&body) => reply.map_err(noted("translation", UNTRANSLATED))?,
+    };
+    if *revoked.borrow() || runtime.managed_llama.status() != status { return Err("The local model or workspace settings changed. Translate again.".into()); }
+    extract_assistant_text(&bytes).filter(|s| !s.trim().is_empty()).ok_or_else(|| "The model returned an empty translation.".into())
 }
 
 #[cfg(all(test, unix))]
@@ -162,15 +268,13 @@ mod tests {
     const HOSTILE: &str = "'; Remove-Item -Recurse $HOME; \"$(Get-Date)\" & calc #";
     const HOSTILE_FOLDER: &str = "$(touch pwned); `whoami`";
 
-    fn stand_in(dir: &Path, program: &str) -> std::path::PathBuf {
+    fn stand_in(dir: &Path, program: &str) -> PathBuf {
         let stub = dir.join("powershell");
         std::fs::write(&stub, program).unwrap();
         std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
         stub
     }
-    fn command(script: &str) -> Vec<u8> {
-        ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script].iter().flat_map(|a| a.bytes().chain([0])).collect()
-    }
+    fn command(script: &str) -> Vec<u8> { ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script].iter().flat_map(|a| a.bytes().chain([0])).collect() }
     fn scanned_pdf() -> Vec<u8> {
         let objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>"];
         let (mut pdf, mut offs) = (b"%PDF-1.4\n".to_vec(), Vec::new());

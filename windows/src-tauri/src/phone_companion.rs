@@ -18,7 +18,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use chrono::{SecondsFormat, Utc};
 use cloak_core::{
     DoorRoute as CoreDoorRoute, ProcessJobObject, SecretStore, SecurityProfile, VaultEntry,
-    VaultEnvelope, VenicePays, WalletKind, WalletRecoveryVault, configure_child_death_signal,
+    VaultEnvelope, VenicePays, WalletKind, WalletRecoveryVault,
     format_micro_usd, is_valid_evm_address, write_owner_only_atomically,
 };
 use cloak_door::{LocalLoopbackClient, MeshPeerConfig, locate_handoff_sidecar};
@@ -213,9 +213,7 @@ impl PhoneCompanionRuntime {
             if let Some(parent) = store_path.parent() { let _ = fs::create_dir_all(parent); }
             let mut cmd = Command::new(&binary);
             cmd.arg(&store_path).arg(&device).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-            #[cfg(windows)]
-            { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
-            configure_child_death_signal(&mut cmd);
+            crate::platform_io::configure_hidden_std(&mut cmd);
             let mut child = cmd.spawn().map_err(|e| {
                 key.zeroize();
                 session_log::note("phone", format!("spawn cloak-handoff failed: {e}"));
@@ -709,12 +707,9 @@ fn sanitize_model_label(raw: &str) -> String {
 }
 
 fn device_display_name() -> String {
-    let default_name = if cfg!(windows) { "Cloak on Windows" } else if cfg!(target_os = "linux") { "Cloak on Linux" } else { "Cloak Desktop" };
-    std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).ok()
-        .or_else(|| fs::read_to_string("/etc/hostname").ok())
-        .map(|s| s.trim().replace(['\r', '\n'], ""))
-        .filter(|s| !s.is_empty() && s.len() <= 80 && !contains_forbidden_leak(s))
-        .unwrap_or_else(|| default_name.to_string())
+    let fallback = if cfg!(windows) { "Cloak on Windows" } else if cfg!(target_os = "linux") { "Cloak on Linux" } else { "Cloak Desktop" };
+    let name = crate::platform_io::host_device_name(fallback);
+    if contains_forbidden_leak(&name) { fallback.to_string() } else { name }
 }
 
 fn wallet_kind_wire_name(kind: WalletKind) -> &'static str {

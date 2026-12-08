@@ -28,10 +28,8 @@ pub struct VoiceNote {
 pub enum Source { LiveMic, ImportedAudio }
 
 fn database(root: &Path) -> Result<Connection> {
-    let db = Connection::open(root.join("voice-inbox.sqlite3")).map_err(noted("voice", NOTES_UNREADABLE))?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS voice_notes (id TEXT PRIMARY KEY, sealed BLOB NOT NULL)")
-        .map_err(noted("voice", NOTES_UNREADABLE))?;
-    Ok(db)
+    crate::platform_io::open_sqlite(&root.join("voice-inbox.sqlite3"), "CREATE TABLE IF NOT EXISTS voice_notes (id TEXT PRIMARY KEY, sealed BLOB NOT NULL)")
+        .map_err(noted("voice", NOTES_UNREADABLE))
 }
 
 fn read_note(root: &Path, id: Uuid, sealed: &[u8]) -> Result<VoiceNote> {
@@ -165,17 +163,6 @@ pub fn delete_voice_note(runtime: State<'_, Arc<CloakRuntime>>, id: Uuid) -> Res
     Ok(())
 }
 
-#[cfg(windows)]
-pub(crate) fn system_powershell() -> Result<std::path::PathBuf> {
-    #[link(name = "kernel32")]
-    unsafe extern "system" { fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32; }
-    use std::os::windows::ffi::OsStringExt;
-    let mut dir = vec![0u16; 32768];
-    let n = unsafe { GetSystemDirectoryW(dir.as_mut_ptr(), dir.len() as u32) } as usize;
-    if n == 0 || n >= dir.len() { return Err("Windows system tools are unavailable.".into()); }
-    Ok(std::path::PathBuf::from(std::ffi::OsString::from_wide(&dir[..n])).join("WindowsPowerShell/v1.0/powershell.exe"))
-}
-
 #[tauri::command]
 pub async fn transcribe_voice_wav(request: tauri::ipc::Request<'_>) -> Result<String> {
     use std::borrow::Cow;
@@ -193,10 +180,10 @@ pub async fn transcribe_voice_wav(request: tauri::ipc::Request<'_>) -> Result<St
     {
         use std::process::Stdio;
         use tokio::io::AsyncWriteExt;
-        let mut command = tokio::process::Command::new(system_powershell()?);
-        command.creation_flags(0x08000000);
+        let mut command = tokio::process::Command::new(crate::platform_io::system_powershell()?);
+        crate::platform_io::configure_hidden_tokio(&mut command);
         let mut child = command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", include_str!("voice-transcribe.ps1")])
-            .kill_on_drop(true).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
             .spawn().map_err(|_| "Windows Speech could not start.")?;
         let mut input = child.stdin.take().ok_or("Windows Speech did not accept audio.")?;
         let run = async {

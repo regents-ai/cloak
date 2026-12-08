@@ -14,7 +14,7 @@ use cloak_core::{
 };
 use tauri::{AppHandle, State};
 
-use crate::near_traces::open_folder_in_os;
+use crate::platform_io::open_folder_in_os;
 use crate::{AppError, CloakRuntime, sync_tray_and_emit};
 
 pub const USER_MEMORY_LIMIT: usize = 1_375;
@@ -67,7 +67,7 @@ fn has_hermes_files(hermes_dir: Option<&Path>) -> bool {
 
 #[cfg(windows)]
 mod pc {
-    use crate::win_registry::{Hive, read_text, wide};
+    use crate::platform_io::win_registry::{Hive, read_text, wide};
     fn described(key: &str, name: &str) -> Option<String> {
         read_text(Hive::LocalMachine, key, name).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
     }

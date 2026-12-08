@@ -11,6 +11,7 @@ use serde_json::Value;
 use tauri::{AppHandle, State};
 use uuid::Uuid;
 
+use crate::platform_io::open_folder_in_os;
 use crate::{AppError, CloakRuntime, sync_tray_and_emit};
 
 camel_struct!(@de pub struct NearTraceTurnInput { pub sent: String, pub answer: String });
@@ -129,13 +130,6 @@ tauri_rt_cmd!(pub open_near_traces_folder() -> (), |rt| {
     make_owner_only_dir(&dir).map_err(|_| AppError::InvalidInput("Couldn't open the Traces folder.".to_string()))?;
     open_folder_in_os(&dir)
 });
-
-pub fn open_folder_in_os(dir: &Path) -> Result<(), AppError> {
-    #[cfg(windows)] let status = std::process::Command::new("explorer.exe").arg(dir).spawn();
-    #[cfg(target_os = "macos")] let status = std::process::Command::new("open").arg(dir).spawn();
-    #[cfg(all(not(windows), not(target_os = "macos")))] let status = std::process::Command::new("xdg-open").arg(dir).spawn();
-    status.map(|_| ()).map_err(|_| AppError::InvalidInput("Couldn't open the folder.".to_string()))
-}
 
 #[cfg(test)]
 mod tests {

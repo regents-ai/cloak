@@ -134,9 +134,8 @@ pub async fn recipe_send(app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>, 
 }
 
 fn shelf(dir: &Path) -> Result<Connection, String> {
-    let db = Connection::open(dir.join("recipes.sqlite3")).map_err(noted("recipes", SHELF_UNREADABLE))?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS recipes(name TEXT PRIMARY KEY, document TEXT NOT NULL)").map_err(noted("recipes", SHELF_UNREADABLE))?;
-    Ok(db)
+    crate::platform_io::open_sqlite(&dir.join("recipes.sqlite3"), "CREATE TABLE IF NOT EXISTS recipes(name TEXT PRIMARY KEY, document TEXT NOT NULL)")
+        .map_err(noted("recipes", SHELF_UNREADABLE))
 }
 
 #[tauri::command]

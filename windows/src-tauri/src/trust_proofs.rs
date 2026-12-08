@@ -3,9 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::process::{Output, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
@@ -16,21 +14,17 @@ use cloak_core::{
     TrustBuildPosture as BuildPosture, TrustReceiptEntry as ReceiptEntry,
     TrustSignatureSummary as SignatureSummary, TrustUsageSummary, format_diem, format_micro_usd,
     read_capped, sha256_file_hex, sha256_hex, verify_receipt_bundle_bytes,
-    write_owner_only_atomically,
 };
 use cloak_door::{NearAttestationProof, VeniceCost, locate_near_sidecar};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
-use tauri_plugin_dialog::DialogExt;
 use tokio::sync::OnceCell;
 
 use crate::contract::{
     DoorRoute, NearSignatureDto, NearSignedDto, SecurityProfile, SentRequestDto, VenicePays,
 };
-use crate::{AppError, CloakRuntime, DEFAULT_NEAR_MODEL};
+use crate::{AppError, CloakRuntime, DEFAULT_NEAR_MODEL, platform_io};
 
-#[cfg_attr(not(windows), allow(dead_code))]
-const POWERSHELL_LIMIT: Duration = Duration::from_secs(20);
 const MAX_CRYPTO_SESSIONS: usize = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -359,17 +353,14 @@ fn selected_near_model(cfg: &CloakConfig) -> String {
         .unwrap_or_else(|| DEFAULT_NEAR_MODEL.to_string())
 }
 
-#[derive(Deserialize)] struct DepositView { wallet: WalletView }
-#[derive(Deserialize)] struct WalletView { note: Option<WalletNote> }
-#[derive(Deserialize)] struct WalletNote { expiry_ts: i64 }
-
 fn expiry_from_view(view: serde_json::Value) -> ExpiryDto {
     let unreadable = || ExpiryDto::Unreadable { reason: "Cloak couldn't read the deposit details.".to_string() };
-    match serde_json::from_value::<DepositView>(view) {
-        Ok(DepositView { wallet: WalletView { note: None } }) => ExpiryDto::NoDeposit,
-        Ok(DepositView { wallet: WalletView { note: Some(n) } }) =>
-            DateTime::from_timestamp(n.expiry_ts, 0).map_or_else(unreadable, |expires_at| ExpiryDto::Deposit { expires_at }),
-        Err(_) => unreadable(),
+    let Some(wallet) = view.get("wallet").and_then(|v| v.as_object()) else { return unreadable(); };
+    match wallet.get("note") {
+        None | Some(serde_json::Value::Null) => ExpiryDto::NoDeposit,
+        Some(note) => note.get("expiry_ts").and_then(|v| v.as_i64())
+            .and_then(|ts| DateTime::from_timestamp(ts, 0))
+            .map_or_else(unreadable, |expires_at| ExpiryDto::Deposit { expires_at }),
     }
 }
 
@@ -437,77 +428,21 @@ fn powershell_literal(text: &str) -> String {
 // Windows checks
 // ---------------------------------------------------------------------------
 
-#[cfg_attr(not(windows), allow(dead_code))]
-async fn run_bounded(mut command: tokio::process::Command, limit: Duration) -> Result<Output, String> {
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let child = command.spawn().map_err(|_| "Windows PowerShell didn't start.".to_string())?;
-    match tokio::time::timeout(limit, child.wait_with_output()).await {
-        Ok(Ok(output)) => Ok(output),
-        Ok(Err(_)) => Err("Windows PowerShell stopped answering.".to_string()),
-        Err(_) => Err(format!("Windows PowerShell didn't answer within {} seconds.", limit.as_secs())),
-    }
-}
+#[cfg(windows)]
+const AUTHENTICODE_SCRIPT: &str = "$ErrorActionPreference='Stop';$s=Get-AuthenticodeSignature -LiteralPath $env:CLOAK_VERIFY_TARGET;$sub=$null;$tp=$null;if($null -ne $s.SignerCertificate){$sub=[string]$s.SignerCertificate.Subject;$tp=[string]$s.SignerCertificate.Thumbprint};[PSCustomObject]@{status=[string]$s.Status;message=[string]$s.StatusMessage;subject=$sub;thumbprint=$tp}|ConvertTo-Json -Compress";
 
 #[cfg(windows)]
-pub(crate) async fn run_powershell(script: &'static str, input: Option<(&'static str, &std::ffi::OsStr)>) -> Result<String, String> {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut command = tokio::process::Command::new(crate::workspace_voice::system_powershell()?);
-    command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
-        .creation_flags(CREATE_NO_WINDOW);
-    if let Some((name, value)) = input { command.env(name, value); }
-    let output = run_bounded(command, POWERSHELL_LIMIT).await?;
-    if !output.status.success() { return Err("Windows PowerShell stopped before it finished.".to_string()); }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().trim_start_matches('\u{feff}').to_string())
-}
-
-#[cfg(windows)]
-const AUTHENTICODE_SCRIPT: &str = "\
-$ErrorActionPreference = 'Stop'; \
-$s = Get-AuthenticodeSignature -LiteralPath $env:CLOAK_VERIFY_TARGET; \
-$subject = $null; $thumbprint = $null; \
-if ($null -ne $s.SignerCertificate) { \
-  $subject = [string]$s.SignerCertificate.Subject; \
-  $thumbprint = [string]$s.SignerCertificate.Thumbprint \
-}; \
-[PSCustomObject]@{ \
-  status = [string]$s.Status; \
-  message = [string]$s.StatusMessage; \
-  subject = $subject; \
-  thumbprint = $thumbprint \
-} | ConvertTo-Json -Compress";
-
-#[cfg(windows)]
-const TOAST_SCRIPT: &str = "\
-$ErrorActionPreference = 'Stop'; \
-try { \
-  [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
-  [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
-  $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('sh.regents.cloak'); \
-  $setting = [string]$notifier.Setting; \
-  if ($setting -in @('DisabledForApplication','DisabledForUser','DisabledByGroupPolicy','DisabledByManifest')) { \
-    $setting \
-  } else { \
-    $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
-    $xml.LoadXml('<toast><visual><binding template=''ToastGeneric''><text>Test alert</text><text>Windows can show alerts from Cloak.</text></binding></visual></toast>'); \
-    $notifier.Show([Windows.UI.Notifications.ToastNotification]::new($xml)); \
-    'Accepted' \
-  } \
-} catch { \
-  'Error: ' + $_.Exception.Message \
-}";
+const TOAST_SCRIPT: &str = "$ErrorActionPreference='Stop';try{[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]|Out-Null;[Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime]|Out-Null;$n=[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('sh.regents.cloak');$st=[string]$n.Setting;if($st -in @('DisabledForApplication','DisabledForUser','DisabledByGroupPolicy','DisabledByManifest')){$st}else{$x=New-Object Windows.Data.Xml.Dom.XmlDocument;$x.LoadXml('<toast><visual><binding template=''ToastGeneric''><text>Test alert</text><text>Windows can show alerts from Cloak.</text></binding></visual></toast>');$n.Show([Windows.UI.Notifications.ToastNotification]::new($x));'Accepted'}}catch{'Error: '+$_.Exception.Message}";
 
 #[cfg(windows)]
 async fn code_signature(exe: &Path) -> CodeSignatureDto {
-    match run_powershell(AUTHENTICODE_SCRIPT, Some(("CLOAK_VERIFY_TARGET", exe.as_os_str()))).await {
+    match platform_io::run_powershell(AUTHENTICODE_SCRIPT, Some(("CLOAK_VERIFY_TARGET", exe.as_os_str()))).await {
         Ok(answer) => authenticode_signature(&answer),
         Err(reason) => CodeSignatureDto::unverified(reason),
     }
 }
-
 #[cfg(not(windows))]
-async fn code_signature(_exe: &Path) -> CodeSignatureDto {
-    CodeSignatureDto::unverified("Signature checks run on Windows.".to_string())
-}
+async fn code_signature(_exe: &Path) -> CodeSignatureDto { CodeSignatureDto::unverified("Signature checks run on Windows.".to_string()) }
 
 #[derive(Deserialize)]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -531,45 +466,30 @@ fn authenticode_signature(answer: &str) -> CodeSignatureDto {
 
 #[cfg_attr(not(windows), allow(dead_code))]
 fn toast_outcome(answer: &str) -> ExpiryTestAlertResultDto {
-    let refused = |m: &str| ExpiryTestAlertResultDto { ok: false, message: m.to_string() };
-    match answer {
-        "Accepted" => ExpiryTestAlertResultDto { ok: true, message: "Windows accepted the test alert.".to_string() },
-        "DisabledForApplication" => refused("Alerts from Cloak are off in Windows Settings."),
-        "DisabledForUser" => refused("Alerts are off for this Windows account."),
-        "DisabledByGroupPolicy" => refused("Your organization turned off alerts on this PC."),
-        "DisabledByManifest" => refused("Windows doesn't allow alerts from this copy of Cloak."),
-        other => match other.strip_prefix("Error: ") {
-            Some(reason) => refused(&format!("Windows didn't show the test alert: {reason}")),
-            None => refused("Windows gave no clear answer about the test alert."),
-        },
+    if answer == "Accepted" {
+        return ExpiryTestAlertResultDto { ok: true, message: "Windows accepted the test alert.".to_string() };
     }
+    let message = platform_io::toast_refusal_reason(answer).map(str::to_string).unwrap_or_else(|| {
+        answer.strip_prefix("Error: ").map_or_else(
+            || "Windows gave no clear answer about the test alert.".to_string(),
+            |r| format!("Windows didn't show the test alert: {r}"),
+        )
+    });
+    ExpiryTestAlertResultDto { ok: false, message }
 }
 
 #[cfg(windows)]
 async fn test_alert() -> ExpiryTestAlertResultDto {
-    match run_powershell(TOAST_SCRIPT, None).await {
+    match platform_io::run_powershell(TOAST_SCRIPT, None).await {
         Ok(answer) => toast_outcome(&answer),
         Err(message) => ExpiryTestAlertResultDto { ok: false, message },
     }
 }
-
 #[cfg(not(windows))]
-async fn test_alert() -> ExpiryTestAlertResultDto {
-    ExpiryTestAlertResultDto { ok: false, message: "Test alerts run on Windows.".to_string() }
-}
-
-// ---------------------------------------------------------------------------
-// Commands
-// ---------------------------------------------------------------------------
+async fn test_alert() -> ExpiryTestAlertResultDto { ExpiryTestAlertResultDto { ok: false, message: "Test alerts run on Windows.".to_string() } }
 
 async fn save_receipt_file(app: AppHandle, title: &'static str, file_name: String, bytes: Vec<u8>) -> Result<Option<String>, AppError> {
-    tokio::task::spawn_blocking(move || {
-        let Some(path) = app.dialog().file().set_title(title).set_file_name(file_name)
-            .add_filter("Receipt", &["json"]).blocking_save_file() else { return Ok(None); };
-        let path = path.into_path().map_err(|_| AppError::Storage("Cloak can't save to that place.".to_string()))?;
-        write_owner_only_atomically(&path, &bytes).map_err(|err| AppError::Storage(format!("Cloak couldn't save the file: {err}")))?;
-        Ok(Some(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
-    }).await.map_err(|_| AppError::Storage("Saving stopped before it finished.".to_string()))?
+    platform_io::save_owner_only_dialog(app, title, file_name, "Receipt", "json", bytes, "Cloak couldn't save the receipt file.").await
 }
 
 fn unwritable(_: serde_json::Error) -> AppError { AppError::Storage("Cloak couldn't write the receipt.".to_string()) }
@@ -631,10 +551,8 @@ pub async fn export_chat_receipt(
 
 #[tauri::command]
 pub async fn verify_trust_receipt_file(app: AppHandle) -> Result<Option<VerifyReceiptBundleResultDto>, AppError> {
+    let Some(path) = platform_io::pick_file_dialog(app, "Verify Receipt", "Receipt", "json").await? else { return Ok(None); };
     tokio::task::spawn_blocking(move || {
-        let Some(path) = app.dialog().file().set_title("Verify Receipt").add_filter("Receipt", &["json"]).blocking_pick_file()
-        else { return Ok(None); };
-        let path = path.into_path().map_err(|_| AppError::Storage("Cloak can't open files from that place.".to_string()))?;
         let (check, usage_summary) = check_receipt_file_with_usage(&path);
         Ok(Some(VerifyReceiptBundleResultDto {
             file_name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -1033,17 +951,5 @@ mod tests {
         assert_eq!(PassedCheck { proof: proof(1_796_500_740), via_tor: true }.details().map(|d| d.checked_at), Some(at("2026-12-05T19:59:00Z")));
         let far = PassedCheck { proof: proof(u64::MAX), via_tor: true };
         assert!(far.details().is_none() && far.attestation("m").is_none());
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn bounded_runs_end_at_the_limit() {
-        let started = std::time::Instant::now();
-        let mut sleep = tokio::process::Command::new("sleep");
-        sleep.arg("5");
-        assert!(run_bounded(sleep, Duration::from_millis(200)).await.is_err() && started.elapsed() < Duration::from_secs(2));
-        let mut echo = tokio::process::Command::new("echo");
-        echo.arg("hi");
-        assert_eq!(run_bounded(echo, Duration::from_secs(5)).await.unwrap().stdout, b"hi\n");
     }
 }

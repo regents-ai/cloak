@@ -15,13 +15,12 @@ use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use super::{CloakRuntime, noted, require_clearnet_allowed, session_log};
+use super::{CloakRuntime, noted, platform_io::open_sqlite, require_clearnet_allowed, session_log};
 
 const TOOLS_MISSING: &str = "The website tools are missing. Reinstall Cloak to use website import.";
 const TOOLS_UNOPENED: &str = "Cloak couldn't open the website tools. Restart Cloak, then try again.";
 const TOOLS_STOPPED: &str = "The website tools stopped before they finished. Try again.";
 const RESTART: &str = "Cloak needs to restart. Quit Cloak, then open it again.";
-const INTERRUPTED: &str = "Cloak was interrupted. Try again.";
 const SHELF_UNREADABLE: &str = "Cloak couldn't read your saved websites. Restart Cloak, then try again.";
 const UNSAVED: &str = "Cloak couldn't save this website. Try again.";
 
@@ -239,54 +238,33 @@ pub fn control_website_import(active: State<'_, ActiveImport>, id: String, actio
 }
 
 fn library(data_dir: &Path) -> Result<Connection, String> {
-    let db = Connection::open(data_dir.join("websites.sqlite3")).map_err(noted("websites", SHELF_UNREADABLE))?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS websites (id TEXT PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, page_count INTEGER NOT NULL, saved_at TEXT NOT NULL, pages TEXT NOT NULL)")
-        .map_err(noted("websites", SHELF_UNREADABLE))?;
-    Ok(db)
+    open_sqlite(&data_dir.join("websites.sqlite3"), "CREATE TABLE IF NOT EXISTS websites (id TEXT PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, page_count INTEGER NOT NULL, saved_at TEXT NOT NULL, pages TEXT NOT NULL)")
+        .map_err(noted("websites", SHELF_UNREADABLE))
 }
 
-async fn run_db<T: Send + 'static>(runtime: &CloakRuntime, f: impl FnOnce(&Path) -> Result<T, String> + Send + 'static) -> Result<T, String> {
-    let dir = runtime.data_dir.clone();
-    tokio::task::spawn_blocking(move || f(&dir)).await.map_err(noted("websites", INTERRUPTED))?
-}
+blocking_rt_cmd!(pub list_websites() -> Result<Vec<SavedWebsite>, String>, |rt| {
+    let db = library(&rt.data_dir)?;
+    let mut q = db.prepare("SELECT id,url,title,page_count,saved_at FROM websites ORDER BY saved_at DESC,id").map_err(noted("websites", SHELF_UNREADABLE))?;
+    q.query_map([], |r| Ok(SavedWebsite { id: r.get(0)?, url: r.get(1)?, title: r.get(2)?, page_count: r.get(3)?, saved_at: r.get(4)? }))
+        .map_err(noted("websites", SHELF_UNREADABLE))?.collect::<rusqlite::Result<Vec<_>>>().map_err(noted("websites", SHELF_UNREADABLE))
+});
 
-#[tauri::command]
-pub async fn list_websites(runtime: State<'_, Arc<CloakRuntime>>) -> Result<Vec<SavedWebsite>, String> {
-    run_db(&runtime, |dir| {
-        let db = library(dir)?;
-        let mut q = db.prepare("SELECT id,url,title,page_count,saved_at FROM websites ORDER BY saved_at DESC,id").map_err(noted("websites", SHELF_UNREADABLE))?;
-        q.query_map([], |r| Ok(SavedWebsite { id: r.get(0)?, url: r.get(1)?, title: r.get(2)?, page_count: r.get(3)?, saved_at: r.get(4)? }))
-            .map_err(noted("websites", SHELF_UNREADABLE))?.collect::<rusqlite::Result<Vec<_>>>().map_err(noted("websites", SHELF_UNREADABLE))
-    }).await
-}
+blocking_rt_cmd!(pub save_website(id: String, preview: Preview) -> Result<(), String>, |rt| {
+    let first = preview.pages.first().ok_or("There are no pages to save.")?;
+    let pages = serde_json::to_string(&preview.pages).map_err(noted("websites", UNSAVED))?;
+    library(&rt.data_dir)?.execute("INSERT INTO websites (id,url,title,page_count,saved_at,pages) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO NOTHING",
+        params![id, first.url, first.title, preview.pages.len(), Utc::now().to_rfc3339(), pages]).map(|_| ()).map_err(noted("websites", UNSAVED))
+});
 
-#[tauri::command]
-pub async fn save_website(runtime: State<'_, Arc<CloakRuntime>>, id: String, preview: Preview) -> Result<(), String> {
-    run_db(&runtime, move |dir| {
-        let first = preview.pages.first().ok_or("There are no pages to save.")?;
-        let pages = serde_json::to_string(&preview.pages).map_err(noted("websites", UNSAVED))?;
-        library(dir)?.execute(
-            "INSERT INTO websites (id,url,title,page_count,saved_at,pages) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO NOTHING",
-            params![id, first.url, first.title, preview.pages.len(), Utc::now().to_rfc3339(), pages],
-        ).map(|_| ()).map_err(noted("websites", UNSAVED))
-    }).await
-}
+blocking_rt_cmd!(pub read_website(id: String) -> Result<Vec<Page>, String>, |rt| {
+    let pages: String = library(&rt.data_dir)?.query_row("SELECT pages FROM websites WHERE id=?1", [id], |r| r.get(0)).map_err(noted("websites", SHELF_UNREADABLE))?;
+    serde_json::from_str(&pages).map_err(noted("websites", SHELF_UNREADABLE))
+});
 
-#[tauri::command]
-pub async fn read_website(runtime: State<'_, Arc<CloakRuntime>>, id: String) -> Result<Vec<Page>, String> {
-    run_db(&runtime, move |dir| {
-        let pages: String = library(dir)?.query_row("SELECT pages FROM websites WHERE id=?1", [id], |r| r.get(0)).map_err(noted("websites", SHELF_UNREADABLE))?;
-        serde_json::from_str(&pages).map_err(noted("websites", SHELF_UNREADABLE))
-    }).await
-}
-
-#[tauri::command]
-pub async fn remove_website(runtime: State<'_, Arc<CloakRuntime>>, id: String) -> Result<(), String> {
-    run_db(&runtime, move |dir| {
-        library(dir)?.execute("DELETE FROM websites WHERE id=?1", [id]).map(|_| ())
-            .map_err(noted("websites", "Cloak couldn't remove this website. Try again."))
-    }).await
-}
+blocking_rt_cmd!(pub remove_website(id: String) -> Result<(), String>, |rt| {
+    library(&rt.data_dir)?.execute("DELETE FROM websites WHERE id=?1", [id]).map(|_| ())
+        .map_err(noted("websites", "Cloak couldn't remove this website. Try again."))
+});
 
 #[cfg(test)]
 mod tests {

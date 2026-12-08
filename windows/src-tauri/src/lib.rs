@@ -1,164 +1,74 @@
 // Shared crate-level macros for IPC DTOs and Tauri v2 commands (in scope for all submodules).
 #[allow(unused_macros)]
 macro_rules! camel_struct {
-    ($(#[$m:meta])* $v:vis struct $n:ident { $($(#[$fm:meta])* $fv:vis $f:ident : $t:ty),* $(,)? }) => {
-        #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        $(#[$m])*
-        $v struct $n { $($(#[$fm])* $fv $f: $t,)* }
+    (@emit [$($d:path),+] $(#[$m:meta])* $v:vis struct $n:ident { $($(#[$fm:meta])* $fv:vis $f:ident : $t:ty),* $(,)? }) => {
+        #[derive($($d),+)] #[serde(rename_all = "camelCase")] $(#[$m])* $v struct $n { $($(#[$fm])* $fv $f: $t,)* }
     };
-    (@f $(#[$m:meta])* $v:vis struct $n:ident { $($(#[$fm:meta])* $fv:vis $f:ident : $t:ty),* $(,)? }) => {
-        #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        $(#[$m])*
-        $v struct $n { $($(#[$fm])* $fv $f: $t,)* }
-    };
-    (@plain $(#[$m:meta])* $v:vis struct $n:ident { $($(#[$fm:meta])* $fv:vis $f:ident : $t:ty),* $(,)? }) => {
-        #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        $(#[$m])*
-        $v struct $n { $($(#[$fm])* $fv $f: $t,)* }
-    };
-    (@ser $(#[$m:meta])* $v:vis struct $n:ident { $($(#[$fm:meta])* $fv:vis $f:ident : $t:ty),* $(,)? }) => {
-        #[derive(Debug, Clone, serde::Serialize)]
-        #[serde(rename_all = "camelCase")]
-        $(#[$m])*
-        $v struct $n { $($(#[$fm])* $fv $f: $t,)* }
-    };
-    (@ser_eq $(#[$m:meta])* $v:vis struct $n:ident { $($(#[$fm:meta])* $fv:vis $f:ident : $t:ty),* $(,)? }) => {
-        #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-        #[serde(rename_all = "camelCase")]
-        $(#[$m])*
-        $v struct $n { $($(#[$fm])* $fv $f: $t,)* }
-    };
-    (@de $(#[$m:meta])* $v:vis struct $n:ident { $($(#[$fm:meta])* $fv:vis $f:ident : $t:ty),* $(,)? }) => {
-        #[derive(Debug, Clone, serde::Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        $(#[$m])*
-        $v struct $n { $($(#[$fm])* $fv $f: $t,)* }
-    };
-    (@default $(#[$m:meta])* $v:vis struct $n:ident { $($(#[$fm:meta])* $fv:vis $f:ident : $t:ty),* $(,)? }) => {
-        #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        $(#[$m])*
-        $v struct $n { $($(#[$fm])* $fv $f: $t,)* }
-    };
+    (@f $($r:tt)*) => { camel_struct!(@emit [Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize] $($r)*); };
+    (@plain $($r:tt)*) => { camel_struct!(@emit [Debug, Clone, serde::Serialize, serde::Deserialize] $($r)*); };
+    (@ser $($r:tt)*) => { camel_struct!(@emit [Debug, Clone, serde::Serialize] $($r)*); };
+    (@ser_eq $($r:tt)*) => { camel_struct!(@emit [Debug, Clone, PartialEq, Eq, serde::Serialize] $($r)*); };
+    (@de $($r:tt)*) => { camel_struct!(@emit [Debug, Clone, serde::Deserialize] $($r)*); };
+    (@default $($r:tt)*) => { camel_struct!(@emit [Debug, Clone, Default, serde::Serialize, serde::Deserialize] $($r)*); };
+    ($($r:tt)*) => { camel_struct!(@emit [Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize] $($r)*); };
 }
-
 #[allow(unused_macros)]
 macro_rules! camel_enum {
-    ($(#[$m:meta])* $v:vis enum $n:ident { $($body:tt)* }) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        $(#[$m])*
-        $v enum $n { $($body)* }
-    };
-    (tagged $tag:literal $(#[$m:meta])* $v:vis enum $n:ident { $($body:tt)* }) => {
-        #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-        #[serde(tag = $tag, rename_all = "camelCase", rename_all_fields = "camelCase")]
-        $(#[$m])*
-        $v enum $n { $($body)* }
-    };
-    (tagged_copy $tag:literal $(#[$m:meta])* $v:vis enum $n:ident { $($body:tt)* }) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-        #[serde(tag = $tag, rename_all = "camelCase", rename_all_fields = "camelCase")]
-        $(#[$m])*
-        $v enum $n { $($body)* }
-    };
+    ($(#[$m:meta])* $v:vis enum $n:ident { $($body:tt)* }) => { #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)] #[serde(rename_all = "camelCase")] $(#[$m])* $v enum $n { $($body)* } };
+    (tagged $tag:literal $(#[$m:meta])* $v:vis enum $n:ident { $($body:tt)* }) => { #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)] #[serde(tag = $tag, rename_all = "camelCase", rename_all_fields = "camelCase")] $(#[$m])* $v enum $n { $($body)* } };
+    (tagged_copy $tag:literal $(#[$m:meta])* $v:vis enum $n:ident { $($body:tt)* }) => { #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)] #[serde(tag = $tag, rename_all = "camelCase", rename_all_fields = "camelCase")] $(#[$m])* $v enum $n { $($body)* } };
 }
-
 #[allow(unused_macros)]
 macro_rules! config_setter_cmd {
     ($fn_name:ident, $arg:ident : $ty:ty, |$cfg:ident| $body:expr) => {
-        #[tauri::command]
-        async fn $fn_name($arg: $ty, app: tauri::AppHandle, runtime: tauri::State<'_, std::sync::Arc<crate::CloakRuntime>>) -> Result<crate::contract::AppStateSnapshot, crate::AppError> {
-            crate::update_cfg_and_emit(&app, &runtime, |$cfg| $body)
-        }
+        #[tauri::command] async fn $fn_name($arg: $ty, app: tauri::AppHandle, runtime: tauri::State<'_, std::sync::Arc<crate::CloakRuntime>>) -> Result<crate::contract::AppStateSnapshot, crate::AppError> { crate::update_cfg_and_emit(&app, &runtime, |$cfg| $body) }
     };
     ($fn_name:ident, |$cfg:ident| $body:expr) => {
-        #[tauri::command]
-        async fn $fn_name(app: tauri::AppHandle, runtime: tauri::State<'_, std::sync::Arc<crate::CloakRuntime>>) -> Result<crate::contract::AppStateSnapshot, crate::AppError> {
-            crate::update_cfg_and_emit(&app, &runtime, |$cfg| $body)
-        }
+        #[tauri::command] async fn $fn_name(app: tauri::AppHandle, runtime: tauri::State<'_, std::sync::Arc<crate::CloakRuntime>>) -> Result<crate::contract::AppStateSnapshot, crate::AppError> { crate::update_cfg_and_emit(&app, &runtime, |$cfg| $body) }
     };
 }
-
 #[allow(unused_macros)]
 macro_rules! blocking_rt_cmd {
-    ($v:vis $fn_name:ident ($($arg:ident : $ty:ty),* $(,)?) -> $ret:ty, |$rt:ident| $body:expr) => {
-        #[tauri::command]
-        $v async fn $fn_name($($arg: $ty,)* runtime: tauri::State<'_, std::sync::Arc<crate::CloakRuntime>>) -> Result<$ret, crate::AppError> {
-            let $rt = std::sync::Arc::clone(&runtime);
-            tokio::task::spawn_blocking(move || $body).await?
+    ($v:vis $fn_name:ident ($($arg:ident : $ty:ty),* $(,)?) -> Result<$ret:ty, $err:ty>, |$rt:ident| $body:expr) => {
+        #[tauri::command] $v async fn $fn_name($($arg: $ty,)* runtime: tauri::State<'_, std::sync::Arc<crate::CloakRuntime>>) -> std::result::Result<$ret, $err> {
+            let $rt = std::sync::Arc::clone(&runtime); tokio::task::spawn_blocking(move || $body).await.map_err(|_| "Cloak was interrupted. Try again.".to_string())?
         }
     };
-    ($v:vis $fn_name:ident ($($arg:ident : $ty:ty),* $(,)?) -> Result<$ret:ty, $err:ty>, |$rt:ident| $body:expr) => {
-        #[tauri::command]
-        $v async fn $fn_name($($arg: $ty,)* runtime: tauri::State<'_, std::sync::Arc<crate::CloakRuntime>>) -> Result<$ret, $err> {
-            let $rt = std::sync::Arc::clone(&runtime);
-            tokio::task::spawn_blocking(move || $body).await.map_err(|_| "Cloak was interrupted. Try again.".to_string())?
+    ($v:vis $fn_name:ident ($($arg:ident : $ty:ty),* $(,)?) -> $ret:ty, |$rt:ident| $body:expr) => {
+        #[tauri::command] $v async fn $fn_name($($arg: $ty,)* runtime: tauri::State<'_, std::sync::Arc<crate::CloakRuntime>>) -> std::result::Result<$ret, crate::AppError> {
+            let $rt = std::sync::Arc::clone(&runtime); tokio::task::spawn_blocking(move || $body).await?
         }
     };
 }
-
 #[allow(unused_macros)]
 macro_rules! tauri_rt_cmd {
     ($v:vis $fn_name:ident ($($arg:ident : $ty:ty),* $(,)?) -> Result<$ret:ty, $err:ty>, |$rt:ident| $body:expr) => {
-        #[tauri::command]
-        $v async fn $fn_name($($arg: $ty,)* runtime: tauri::State<'_, std::sync::Arc<crate::CloakRuntime>>) -> Result<$ret, $err> {
-            let $rt = &*runtime;
-            $body
-        }
+        #[tauri::command] $v async fn $fn_name($($arg: $ty,)* runtime: tauri::State<'_, std::sync::Arc<crate::CloakRuntime>>) -> std::result::Result<$ret, $err> { let $rt = &*runtime; $body }
     };
     ($v:vis $fn_name:ident ($($arg:ident : $ty:ty),* $(,)?) -> $ret:ty, |$rt:ident| $body:expr) => {
-        #[tauri::command]
-        $v async fn $fn_name($($arg: $ty,)* runtime: tauri::State<'_, std::sync::Arc<crate::CloakRuntime>>) -> Result<$ret, crate::AppError> {
-            let $rt = &*runtime;
-            $body
-        }
+        #[tauri::command] $v async fn $fn_name($($arg: $ty,)* runtime: tauri::State<'_, std::sync::Arc<crate::CloakRuntime>>) -> std::result::Result<$ret, crate::AppError> { let $rt = &*runtime; $body }
     };
 }
-
 #[allow(unused_macros)]
 macro_rules! tauri_emit_cmd {
     ($v:vis $fn_name:ident ($($arg:ident : $ty:ty),* $(,)?) -> $ret:ty, |$app:ident, $rt:ident| $body:expr) => {
-        #[tauri::command]
-        $v async fn $fn_name($($arg: $ty,)* $app: tauri::AppHandle, runtime: tauri::State<'_, std::sync::Arc<crate::CloakRuntime>>) -> Result<$ret, crate::AppError> {
-            let $rt = &*runtime;
-            let res: Result<$ret, crate::AppError> = { $body };
-            let out = res?;
-            crate::emit_snapshot(&$app, $rt);
-            Ok(out)
+        #[tauri::command] $v async fn $fn_name($($arg: $ty,)* $app: tauri::AppHandle, runtime: tauri::State<'_, std::sync::Arc<crate::CloakRuntime>>) -> Result<$ret, crate::AppError> {
+            let $rt = &*runtime; let res: Result<$ret, crate::AppError> = { $body }; let out = res?; crate::emit_snapshot(&$app, $rt); Ok(out)
         }
     };
 }
-
 #[allow(unused_macros)]
-macro_rules! tauri_sync_cmd {
-    ($v:vis $fn_name:ident ($($arg:ident : $ty:ty),* $(,)?) $(-> $ret:ty)? => $body:expr) => {
-        #[tauri::command]
-        $v fn $fn_name($($arg: $ty),*) $(-> $ret)? { $body }
-    };
-}
-
+macro_rules! tauri_sync_cmd { ($v:vis $fn_name:ident ($($arg:ident : $ty:ty),* $(,)?) $(-> $ret:ty)? => $body:expr) => { #[tauri::command] $v fn $fn_name($($arg: $ty),*) $(-> $ret)? { $body } }; }
 #[allow(unused_macros)]
-macro_rules! tauri_async_cmd {
-    ($v:vis $fn_name:ident ($($arg:ident : $ty:ty),* $(,)?) $(-> $ret:ty)? => $body:expr) => {
-        #[tauri::command]
-        $v async fn $fn_name($($arg: $ty),*) $(-> $ret)? { $body }
-    };
-}
+macro_rules! tauri_async_cmd { ($v:vis $fn_name:ident ($($arg:ident : $ty:ty),* $(,)?) $(-> $ret:ty)? => $body:expr) => { #[tauri::command] $v async fn $fn_name($($arg: $ty),*) $(-> $ret)? { $body } }; }
 
 mod agent_tasks; mod attachments; mod chat_history; mod clipboard_guard; pub mod contract;
-mod control; mod cover_traffic; mod diagnostics; mod expiry_care; mod feedback; mod funds; mod guest_tor;
-mod library; mod library_agent; mod local_memory; mod login_item; mod media_transcript;
-mod memory; mod near_traces; mod offline_data; mod parity_070; mod phone_companion;
-mod picture_text; mod pins; mod read_aloud; mod recipes; mod regents_account; mod rewording;
-mod session_log; mod shielded_hw; mod shielded_phase3; mod shielded_wallet; mod supertonic;
-mod trust_proofs; mod wallet_vault; mod websites; mod workspace_agent; mod workspace_media;
-mod workspace_translation; mod workspace_voice;
-#[cfg(windows)]
-mod win_registry;
+mod control; mod cover_traffic; mod diagnostics; mod expiry_care; mod feedback; mod funds;
+mod library; mod local_memory; mod login_item; mod memory; mod near_traces;
+mod offline_data; mod parity_070; mod phone_companion; mod pins; mod platform_io;
+mod recipes; mod regents_account; mod rewording; mod session_log; mod shielded_hw;
+mod shielded_phase3; mod shielded_wallet; mod supertonic; mod trust_proofs;
+mod wallet_vault; mod websites; mod workspace_agent; mod workspace_media; mod workspace_voice;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -363,7 +273,7 @@ pub struct CloakRuntime {
     door_nudge: tokio::sync::Notify, persisted_apps: Mutex<Vec<ConnectedAppRecord>>,
     tool_app_links: Mutex<HashMap<String, Uuid>>, ui_activity: Mutex<Vec<ActivityEntryDto>>,
     active_tripwire: Mutex<Option<TripwirePromptEvent>>, workspace_runs: recipes::WorkspaceRuns,
-    agent_tasks: agent_tasks::AgentTasks, guest_tor: guest_tor::GuestTor,
+    agent_tasks: agent_tasks::AgentTasks, guest_tor: agent_tasks::GuestTor,
     chat_turns: Mutex<HashMap<Uuid, watch::Sender<bool>>>,
     chat_identities: Mutex<HashMap<String, (DoorRoute, String)>>,
     downloads: Mutex<HashMap<String, Option<oneshot::Sender<DownloadStop>>>>,
@@ -663,7 +573,7 @@ impl CloakRuntime {
             persisted_apps: Mutex::new(loaded_apps), tool_app_links: Mutex::new(HashMap::new()),
             ui_activity: Mutex::new(Vec::new()), active_tripwire: Mutex::new(None),
             workspace_runs: recipes::WorkspaceRuns::default(), agent_tasks: agent_tasks::AgentTasks::default(),
-            guest_tor: guest_tor::GuestTor::default(), chat_turns: Mutex::new(HashMap::new()),
+            guest_tor: agent_tasks::GuestTor::default(), chat_turns: Mutex::new(HashMap::new()),
             chat_identities: Mutex::new(HashMap::new()), downloads: Mutex::new(HashMap::new()),
             model_stop: Mutex::new(None), quick_bar_refusal: Mutex::new(None),
             update_found: Mutex::new(None), trust_state: trust_proofs::TrustState::default(),
@@ -4357,14 +4267,14 @@ pub fn run() {
             shielded_wallet::shielded_wallet_hardware_devices, shielded_wallet::shielded_wallet_hardware_derive,
             shielded_wallet::shielded_wallet_ephemeral_vaults, shielded_wallet::shielded_wallet_sweep_ephemeral,
             shielded_wallet::shielded_wallet_privacy_audit, shielded_wallet::shielded_wallet_lean_pcs_prove_whir,
-            workspace_translation::translate_workspace_text,
+            attachments::translate_workspace_text,
             workspace_media::choose_windows_media_pack, workspace_media::search_windows_media, workspace_media::open_windows_media,
-            read_aloud::synthesize_speech, read_aloud::get_offline_voice_status, read_aloud::download_offline_voice,
-            read_aloud::pause_offline_voice_download, read_aloud::cancel_offline_voice_download, read_aloud::remove_offline_voice,
+            supertonic::synthesize_speech, supertonic::get_offline_voice_status, supertonic::download_offline_voice,
+            supertonic::pause_offline_voice_download, supertonic::cancel_offline_voice_download, supertonic::remove_offline_voice,
             set_local_use_downloaded_voice, attachments::read_chat_attachment,
             recipes::recipe_list, recipes::recipe_save, recipes::recipe_review, recipes::recipe_send,
             agent_tasks::start_agent_task, agent_tasks::stop_agent_task, agent_tasks::ran_agent_chats,
-            library_agent::library_ask_local,
+            library::library_ask_local,
             library::library_search, library::library_renewal, library::library_open_passage, library::library_export, library::library_restore,
             list_rag_folders, add_rag_folder, remove_rag_folder, reindex_rag_folder, search_rag,
             get_provider_credentials_status, set_near_api_key, verify_near_tee, set_venice_api_key, test_venice_connection, list_provider_models,
