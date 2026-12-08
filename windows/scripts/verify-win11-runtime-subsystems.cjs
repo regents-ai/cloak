@@ -338,7 +338,7 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
     await page.getByRole("heading", { name: /Surplus Intelligence/i }).first().waitFor();
     // Zero-network verification of Venice DIEM / account credit / wallet spend separation & tray glance.
     const spendSummary = await page.evaluate(() =>
-      window.__TAURI_INTERNALS__.invoke("get_cloud_spend_summary", { timeframe: "month", providerFilter: "all" })
+      window.__TAURI_INTERNALS__.invoke("get_cloud_spend_summary", { timeframe: "30d", provider: "all" })
     );
     assert.equal(typeof spendSummary.diemCreditsMicroUsd, "number");
     assert.equal(typeof spendSummary.accountCreditsUsdMicroUsd, "number");
