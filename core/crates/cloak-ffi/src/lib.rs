@@ -422,8 +422,18 @@ mod tests {
         assert_eq!(prep["ok"], true);
         assert_eq!(prep["result"]["exactEffect"], "Pay this worker for this task");
         let op_id = prep["result"]["opId"].as_str().unwrap();
-        let appr = call("taskmarket.approve_op", json!({ "dataDir": tm_dir, "opId": op_id }));
-        assert_eq!(appr["ok"], true);
-        assert_eq!(appr["result"]["approvedByHuman"], true);
+        let appr = call("taskmarket.approve_op", json!({ "dataDir": tm_dir, "opId": op_id, "biometricVerified": true }));
+        assert_eq!((appr["ok"].clone(), appr["result"]["approvedByHuman"].clone(), appr["result"]["biometricVerified"].clone()), (json!(true), json!(true), json!(true)));
+        let raw_t = json!({ "id": "tm-1", "title": "Code Rust", "description": "Fix parser", "tags": ["rust", "coding"], "rewardMicroUsd": "2000000" });
+        let ws = call("taskmarket.create_isolated_workspace", json!({ "dataDir": tm_dir, "rawTask": raw_t }));
+        assert_eq!(ws["ok"], true);
+        let rec_m = call("taskmarket.recommend_model", json!({ "dataDir": tm_dir, "rawTask": raw_t, "hostRamGib": 36 }));
+        assert_eq!(rec_m["result"]["adapterId"], "qwen3.8-27b-super-adapter");
+        let ro = call("taskmarket.record_outcome", json!({ "dataDir": tm_dir, "taskId": "tm-1", "category": "coding", "tags": ["rust"], "modelId": "qwen38-27b-vmlx", "accepted": true, "rating": 92, "netRewardMicroUsd": 2000000, "computeSecs": 600, "winningNotes": "Solid Rust fix" }));
+        assert_eq!(ro["result"]["playbookCount"], 1);
+        let mp = call("taskmarket.match_playbook", json!({ "dataDir": tm_dir, "category": "coding", "tags": ["rust"] }));
+        assert_eq!(mp["result"]["matches"].as_array().unwrap().len(), 1);
+        let ex = call("taskmarket.export_lora_jsonl", json!({ "dataDir": tm_dir, "outputPath": tmp.path().join("out.jsonl") }));
+        assert_eq!(ex["result"]["exportedCount"], 1);
     }
 }

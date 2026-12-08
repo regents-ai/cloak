@@ -12,17 +12,19 @@ use cloak_core::{
     ContextPermissionScope, CoverTrafficPolicy, CrossRailBridgePolicy, DEFAULT_DOOR_PORT,
     DetectedCodingTool, DoorRoute, EncryptedCredentialStore, FirewallLevel, LocalFolderRagIndex,
     LocalToolDetector, MCPAuditEntry, MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine,
-    MCPFirewallPolicy, PermissionCenter, PermissionDuration, PlatformKind, PrivacyShieldPolicy,
-    PrivateInboxSource, PrivateInboxStore, ReceiptBundleCheck, RegentsAccountManager, ScrubEngine,
-    ScrubSecretHit, SecretStore, SecurityProfile, SpendLedger, SpendPolicy, autofit_context_tokens,
-    check_hyperv_preflight, check_model_updates, constant_time_eq, control, default_models_dir,
-    default_user_overrides_path, delete_model_preserving_shared_sidecars, detect_gpu_backend,
-    detect_system_memory_gib, download_model_files_from_base, find_curated_model,
-    formal_verification_catalog, generate_app_api_key, is_valid_evm_address, load_curated_catalog,
-    load_user_model_overrides, local_weight_search_roots, locate_tor_binary,
-    moe_offload_override_arg, parse_gguf_header_path, parse_usd_to_micro,
-    regents_account_trust_line, run_secret_firewall_demo, scan_installed_models, sha256_file_hex,
-    storage, verify_receipt_bundle_file, worker_sandbox_posture_summary,
+    MCPFirewallPolicy, OpKind, PermissionCenter, PermissionDuration, PlatformKind, PrepareOpRequest,
+    PrivacyShieldPolicy, PrivateInboxSource, PrivateInboxStore, ReceiptBundleCheck,
+    RegentsAccountManager, ScrubEngine, ScrubSecretHit, SecretStore, SecurityProfile, SpendLedger,
+    SpendPolicy, TaskCheckSpec, TaskFilter, TaskmarketAdapter, TaskmarketController,
+    autofit_context_tokens, check_hyperv_preflight, check_model_updates, constant_time_eq, control,
+    default_models_dir, default_user_overrides_path, delete_model_preserving_shared_sidecars,
+    detect_gpu_backend, detect_system_memory_gib, download_model_files_from_base,
+    find_curated_model, formal_verification_catalog, generate_app_api_key, is_valid_evm_address,
+    load_curated_catalog, load_user_model_overrides, local_weight_search_roots, locate_tor_binary,
+    moe_offload_override_arg, parse_gguf_header_path, parse_rich_task_detail, parse_rich_task_list,
+    parse_usd_to_micro, recommend_model_for_task, regents_account_trust_line,
+    run_secret_firewall_demo, scan_installed_models, sha256_file_hex, storage,
+    verify_receipt_bundle_file, worker_sandbox_posture_summary,
 };
 use cloak_door::{
     CloudRouteSettings, CompositeUpstreamAdapter, DoorServer, DoorState, LoopbackUpstreamAdapter,
@@ -99,6 +101,8 @@ enum Commands {
     Permissions { #[arg(long)] data_dir: Option<PathBuf>, #[command(subcommand)] action: PermissionsAction },
     /// Run zero-network local verification demos (such as Secret Firewall Demo 03).
     Demo { #[command(subcommand)] action: DemoAction },
+    /// Interact with Cloak's supervised Taskmarket engine (JSON-first for agents & power users).
+    Taskmarket { #[arg(long)] data_dir: Option<PathBuf>, #[command(subcommand)] action: TaskmarketAction },
 }
 
 #[derive(Debug, Args)]
@@ -264,6 +268,21 @@ enum PermissionsAction {
 #[derive(Debug, Subcommand)]
 enum DemoAction { Firewall { #[arg(long)] json: bool } }
 
+#[derive(Debug, Subcommand)]
+enum TaskmarketAction {
+    Snapshot { #[arg(long)] json: bool },
+    Browse { #[arg(long)] status: Option<String>, #[arg(long)] mode: Option<String>, #[arg(long)] tags: Option<String>, #[arg(long)] q: Option<String>, #[arg(long)] limit: Option<u32>, #[arg(long)] chain_id: Option<u64>, #[arg(long)] json: bool },
+    Inspect { task_id: String, #[arg(long)] json: bool },
+    Workspace { task_id: String, #[arg(long)] brief_file: Option<PathBuf>, #[arg(long)] json: bool },
+    Stage { #[arg(long)] task_id: String, #[arg(long)] file: PathBuf, #[arg(long)] name: Option<String>, #[arg(long, default_value = "application/octet-stream")] mime: String, #[arg(long, default_value = "deliverable")] role: String, #[arg(long)] checks_json: Option<String>, #[arg(long)] json: bool },
+    Propose { #[arg(long)] kind: String, #[arg(long)] task_id: Option<String>, #[arg(long)] worker_address: Option<String>, #[arg(long)] submission_id: Option<String>, #[arg(long)] artifact_id: Option<String>, #[arg(long, default_value = "{}")] body_json: String, #[arg(long, default_value_t = 0)] escrow_micro_usd: u64, #[arg(long, default_value_t = 0)] fee_ceiling_micro_usd: u64, #[arg(long)] json: bool },
+    Retry { op_id: String, #[arg(long)] json: bool },
+    Events { #[arg(long = "task-id")] task_ids: Vec<String>, #[arg(long)] json: bool },
+    Recommend { #[arg(long)] task_id: Option<String>, #[arg(long)] category: Option<String>, #[arg(long)] tags: Vec<String>, #[arg(long)] description: Option<String>, #[arg(long)] ram_gib: Option<u64>, #[arg(long)] json: bool },
+    Playbook { #[arg(long)] category: Option<String>, #[arg(long)] tags: Vec<String>, #[arg(long, default_value_t = 5)] limit: usize, #[arg(long)] json: bool },
+    ExportLora { output: PathBuf, #[arg(long)] json: bool },
+}
+
 struct CliErr(ExitCode, String);
 impl CliErr {
     fn fail(msg: impl Into<String>) -> Self { Self(ExitCode::FAILURE, msg.into()) }
@@ -345,6 +364,7 @@ fn main() -> ExitCode {
         Commands::Inbox { data_dir: d, action } => run_cli(|| run_inbox(d, action)),
         Commands::Permissions { data_dir: d, action } => run_cli(|| run_permissions(d, action)),
         Commands::Demo { action } => run_demo(action),
+        Commands::Taskmarket { data_dir: d, action } => run_cli(|| run_taskmarket(d, action)),
     }
 }
 
@@ -1335,6 +1355,66 @@ fn run_demo(action: DemoAction) -> ExitCode {
     if res.secret_blocked && res.pii_roundtrip_exact { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
+fn run_taskmarket(d: Option<PathBuf>, action: TaskmarketAction) -> CliRes {
+    let dir = data_dir(d);
+    let mut c = TaskmarketController::open(dir.clone()).ctx("cloak taskmarket")?;
+    let rt = || tokio::runtime::Builder::new_current_thread().enable_all().build().ctx("cloak taskmarket runtime");
+    let emit = |v: serde_json::Value| { println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()); Ok(ExitCode::SUCCESS) };
+    fn val<T: Serialize>(t: &T) -> Result<serde_json::Value, CliErr> { serde_json::to_value(t).ctx("serialize") }
+    match action {
+        TaskmarketAction::Snapshot { .. } => emit(val(&c.snapshot())?),
+        TaskmarketAction::Browse { status, mode, tags, q, limit, chain_id, .. } => {
+            let f = TaskFilter { chain_id, status, mode, limit, tags, q, ..Default::default() };
+            let raw = rt()?.block_on(c.build_direct_adapter().ctx("browse")?.list_tasks(&f, None)).ctx("browse")?;
+            let tasks = parse_rich_task_list(&raw, chrono::Utc::now());
+            emit(json!({ "count": tasks.len(), "tasks": tasks }))
+        }
+        TaskmarketAction::Inspect { task_id, .. } => {
+            let raw = rt()?.block_on(c.build_direct_adapter().ctx("inspect")?.get_task(&task_id, None)).ctx("inspect")?;
+            emit(val(&parse_rich_task_detail(&raw, chrono::Utc::now()))?)
+        }
+        TaskmarketAction::Workspace { task_id, brief_file, .. } => {
+            let raw: serde_json::Value = match brief_file {
+                Some(p) => serde_json::from_slice(&fs::read(&p).ctx("read brief")?).ctx("parse brief")?,
+                None => rt()?.block_on(c.build_direct_adapter().ctx("workspace")?.get_task(&task_id, None)).ctx("workspace")?,
+            };
+            emit(val(&c.create_isolated_workspace(&parse_rich_task_detail(&raw, chrono::Utc::now())).ctx("workspace")?)?)
+        }
+        TaskmarketAction::Stage { task_id, file, name, mime, role, checks_json, .. } => {
+            let fname = name.or_else(|| file.file_name().and_then(|n| n.to_str()).map(str::to_string)).unwrap_or_else(|| "artifact.bin".into());
+            let checks: Vec<TaskCheckSpec> = match checks_json { Some(s) => serde_json::from_str(&s).ctx("checks-json")?, None => Vec::new() };
+            emit(val(&c.stage_artifact(&task_id, &file, &fname, &mime, &role, &checks).ctx("stage")?)?)
+        }
+        TaskmarketAction::Propose { kind, task_id, worker_address, submission_id, artifact_id, body_json, escrow_micro_usd, fee_ceiling_micro_usd, .. } => {
+            let k: OpKind = serde_json::from_value(json!(kind)).map_err(|_| CliErr::invalid(format!("invalid --kind '{kind}'")))?;
+            let body: serde_json::Value = serde_json::from_str(&body_json).ctx("body-json")?;
+            emit(val(&c.prepare_op(PrepareOpRequest { kind: k, task_id, worker_address, submission_id, artifact_id, body, escrow_micro_usd, fee_ceiling_micro_usd }).ctx("propose")?)?)
+        }
+        TaskmarketAction::Retry { op_id, .. } => {
+            let adp = c.build_direct_adapter().ctx("retry")?;
+            emit(val(&rt()?.block_on(c.resume_operation(parse_uuid_arg(&op_id, "op ")?, &adp, None)).ctx("retry")?)?)
+        }
+        TaskmarketAction::Events { task_ids, .. } => {
+            let adp = c.build_direct_adapter().ctx("events")?;
+            let added = rt()?.block_on(c.poll_events(&adp, &task_ids, None)).ctx("events")?;
+            emit(json!({ "added": added, "totalEvents": c.event_feed.events.len() }))
+        }
+        TaskmarketAction::Recommend { task_id, category, tags, description, ram_gib, .. } => {
+            let raw = match task_id {
+                Some(tid) => rt()?.block_on(c.build_direct_adapter().ctx("recommend")?.get_task(&tid, None)).ctx("recommend")?,
+                None => json!({ "id": "local-query", "category": category, "tags": parse_csv_list(&tags), "description": description.unwrap_or_default() }),
+            };
+            let installed: Vec<String> = scan_installed_models(&default_models_dir(&dir), None).unwrap_or_default().into_iter().filter(|m| m.installed).map(|m| m.spec.id).collect();
+            emit(val(&recommend_model_for_task(&parse_rich_task_detail(&raw, chrono::Utc::now()), ram_gib.or_else(detect_system_memory_gib).unwrap_or(16), &installed))?)
+        }
+        TaskmarketAction::Playbook { category, tags, limit, .. } => emit(json!({
+            "playbookCount": c.playbook.len(), "leaderboard": c.model_leaderboard(),
+            "matches": category.as_deref().map(|cat| c.match_playbook_examples(cat, &parse_csv_list(&tags), limit)), "entries": c.playbook
+        })),
+        TaskmarketAction::ExportLora { output, .. } => emit(json!({ "outputPath": output, "exportedCount": c.export_lora_training_jsonl(&output).ctx("export-lora")? })),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1370,6 +1450,15 @@ mod tests {
             &["cloak", "permissions", "list", "--json"],
             &["cloak", "permissions", "grant", "--app-id", "00000000-0000-0000-0000-000000000001", "--app-name", "Claude Code", "--scope", "write_drafts", "--budget-usd", "0.50", "--json"],
             &["cloak", "demo", "firewall", "--json"],
+            &["cloak", "taskmarket", "snapshot", "--json"], &["cloak", "taskmarket", "browse", "--status", "open"],
+            &["cloak", "taskmarket", "inspect", "tm-1"], &["cloak", "taskmarket", "workspace", "tm-1"],
+            &["cloak", "taskmarket", "stage", "--task-id", "tm-1", "--file", "out.json"],
+            &["cloak", "taskmarket", "propose", "--kind", "claimTask", "--task-id", "tm-1"],
+            &["cloak", "taskmarket", "retry", "00000000-0000-0000-0000-000000000001"],
+            &["cloak", "taskmarket", "events", "--task-id", "tm-1"],
+            &["cloak", "taskmarket", "recommend", "--category", "security", "--tags", "solidity"],
+            &["cloak", "taskmarket", "playbook", "--category", "coding"],
+            &["cloak", "taskmarket", "export-lora", "train.jsonl"],
         ];
         for argv in cases { Cli::try_parse_from(*argv).unwrap_or_else(|e| panic!("failed {argv:?}: {e}")); }
     }
