@@ -28,7 +28,7 @@ private struct EmptyChatHeader: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity).padding(.top, 56).padding(.bottom, 12)
+        .frame(maxWidth: .infinity).padding(.top, 20).padding(.bottom, 10)
         .animation(reduceMotion ? nil : Motion.settle, value: landed)
         .onChange(of: tone) { old, new in landed = old == .working && new == .ready }
     }

@@ -203,8 +203,8 @@ struct LlamaPane: View {
                         }
                         Spacer(minLength: 6)
                         if let matching, matching.fits {
-                            if isSelected {
-                                Image(systemName: "checkmark").font(.callout.weight(.semibold)).foregroundStyle(.tint).accessibilityLabel("Selected")
+                            if isSelected && matching.state == .installed {
+                                Image(systemName: "checkmark").font(.callout.weight(.semibold)).foregroundStyle(.tint).accessibilityLabel("Installed and selected")
                             } else if matching.state == .installed {
                                 Button("Use") { settings.selectExternalLocal(nil); settings.answerModel = matching.model.name }.controlSize(.small)
                             } else if matching.isUnderWay {

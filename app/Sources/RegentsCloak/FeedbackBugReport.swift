@@ -96,7 +96,7 @@ struct FeedbackBugReportSheet: View {
     }
 
     var body: some View {
-        ActionSheetChrome(title: "Feedback & Bug Report", subtitle: "Cloak \(Self.release) · Nothing leaves your Mac without your action.", symbol: "ladybug.fill", symbolTint: .orange, width: 580, height: 600) {
+        ActionSheetChrome(title: "Feedback & Bug Report", subtitle: "Cloak \(Self.release) · Nothing leaves your Mac without your action.", symbol: "ladybug.fill", symbolTint: .orange, width: 650, height: 600) {
             Button { NSWorkspace.shared.open(Self.xURL) } label: {
                 HStack(spacing: 5) { XBrandIcon(size: 12); Text("@regents_sh").font(.caption.weight(.medium)) }
                     .padding(.horizontal, 9).padding(.vertical, 5).background(Color.primary.opacity(0.08), in: Capsule())
@@ -127,20 +127,20 @@ struct FeedbackBugReportSheet: View {
                     Text("Share feedback, describe a bug, or suggest an improvement…").font(.body).foregroundStyle(.tertiary).padding(.horizontal, 11).padding(.vertical, 10).allowsHitTesting(false)
                 }
             }
-            HStack(spacing: 8) {
-                Button { pickImages() } label: { Label("Attach Images…", systemImage: "photo.badge.plus") }.controlSize(.small)
-                Text("\(formatBytes(totalAttachmentBytes)) / 10 MB").font(.caption.monospacedDigit())
+            HStack(spacing: 6) {
+                Button { pickImages() } label: { Label("Attach…", systemImage: "photo.badge.plus").fixedSize() }.controlSize(.small)
+                Text("\(formatBytes(totalAttachmentBytes)) / 10 MB").font(.caption.monospacedDigit()).fixedSize()
                     .foregroundStyle(totalAttachmentBytes > FeedbackSubmitter.maxTotalImageBytes || attachments.count > FeedbackSubmitter.maxDirectImages ? .red : .secondary)
                 Spacer(minLength: 4)
                 Button {
                     Clipboard.copy(trimmedFeedback); markCopied("text", "Copied feedback text")
-                } label: { Label(copiedKey == "text" ? "Copied" : "Copy Text", systemImage: copiedKey == "text" ? "checkmark" : "doc.on.doc") }
+                } label: { Label(copiedKey == "text" ? "Copied" : "Copy Text", systemImage: copiedKey == "text" ? "checkmark" : "doc.on.doc").fixedSize() }
                     .controlSize(.small).disabled(trimmedFeedback.isEmpty)
-                Button("Save Package…") { saveFeedbackPackage() }.controlSize(.small).disabled(trimmedFeedback.isEmpty && attachments.isEmpty)
-                Button("Email…") { openFeedbackEmail() }.controlSize(.small)
+                Button("Save Package…") { saveFeedbackPackage() }.controlSize(.small).fixedSize().disabled(trimmedFeedback.isEmpty && attachments.isEmpty)
+                Button("Email…") { openFeedbackEmail() }.controlSize(.small).fixedSize()
                 Button { Task { await submitFeedback(forScreen: nil) } } label: {
                     if sendingTarget == "feedback" { HStack(spacing: 5) { ProgressView().controlSize(.mini); Text("Sending…") } }
-                    else { Label("Send", systemImage: "paperplane.fill") }
+                    else { Label("Send", systemImage: "paperplane.fill").fixedSize() }
                 }
                 .buttonStyle(.borderedProminent).controlSize(.small)
                 .disabled(isSendingAny || (trimmedFeedback.isEmpty && attachments.isEmpty)).accessibilityLabel("Send feedback to Regents")

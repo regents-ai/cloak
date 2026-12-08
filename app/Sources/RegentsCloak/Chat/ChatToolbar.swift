@@ -19,9 +19,9 @@ struct TitlebarModePill: View {
         Button { chat.showingModelPicker.toggle() } label: {
             HStack(spacing: 5) {
                 Image(systemName: kind.symbol).imageScale(.small).foregroundStyle(kind.tint).accessibilityHidden(true)
-                Text(primaryPlaceLabel).fontWeight(.medium)
+                Text(primaryPlaceLabel).fontWeight(.medium).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 Text("·").foregroundStyle(.tertiary).accessibilityHidden(true)
-                Text(modelLabel).foregroundStyle(contrast == .increased ? Color.primary : Color.secondary).lineLimit(1).truncationMode(.tail).minimumScaleFactor(0.8)
+                Text(modelLabel).foregroundStyle(contrast == .increased ? Color.primary : Color.secondary).lineLimit(1).truncationMode(.tail)
                 Image(systemName: "chevron.down").font(.system(size: chevronSize, weight: .semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
             }.padding(.horizontal, 4)
         }

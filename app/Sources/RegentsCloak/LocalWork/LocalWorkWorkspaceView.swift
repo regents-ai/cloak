@@ -424,10 +424,10 @@ struct TaskmarketView: View {
             if snap?.config.adapter == "bundledCli" {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
-                        TextField("Bundled CLI path (e.g. /usr/local/bin/taskmarket)", text: $cliPathText).textFieldStyle(.roundedBorder)
-                        TextField("CLI wallet dir (outside workspaces/)", text: $cliWalletDirText).textFieldStyle(.roundedBorder)
+                        TextField("Bundled CLI path", text: $cliPathText, prompt: Text("CLI path (e.g. /usr/local/bin/taskmarket)")).labelsHidden().textFieldStyle(.roundedBorder)
+                        TextField("CLI wallet dir", text: $cliWalletDirText, prompt: Text("Wallet dir (outside workspaces/)")).labelsHidden().textFieldStyle(.roundedBorder)
                         Button("Save CLI Paths") { Task { await patchConfig(bundledCliPath: nonEmpty(cliPathText), bundledCliWalletDir: nonEmpty(cliWalletDirText)) } }
-                            .buttonStyle(.bordered).controlSize(.small)
+                            .buttonStyle(.bordered).controlSize(.small).fixedSize()
                     }
                     Label("Isolation rule: bundledCliWalletDir must stay strictly outside workspaces/ so isolated worker sandboxes never see wallet files.", systemImage: "lock.shield")
                         .font(.caption2).foregroundStyle(cliWalletDirText.lowercased().contains("workspaces") ? .red : .secondary)
@@ -436,7 +436,7 @@ struct TaskmarketView: View {
             LabeledContent("Network Profile") {
                 Picker("Network", selection: Binding(get: { snap?.config.chainId ?? 84532 }, set: { v in Task { await patchConfig(chainId: v); await refreshWalletBalance() } })) {
                     ForEach(chains, id: \.0) { Text($0.1).tag($0.0) }
-                }.labelsHidden().frame(width: 240)
+                }.labelsHidden().frame(width: 268)
             }
             Toggle(isOn: Binding(
                 get: { snap?.config.requireTor ?? false },
@@ -957,7 +957,7 @@ struct TaskmarketView: View {
             LabeledContent("Tags (comma-separated)") { TextField("data-cleaning, json-extraction", text: $postTags).textFieldStyle(.roundedBorder) }
             HStack(spacing: 12) {
                 LabeledContent("Chain") {
-                    Picker("Chain", selection: $postChainID) { ForEach(chains, id: \.0) { Text($0.1).tag($0.0) } }.labelsHidden().frame(width: 220)
+                    Picker("Chain", selection: $postChainID) { ForEach(chains, id: \.0) { Text($0.1).tag($0.0) } }.labelsHidden().frame(width: 268)
                 }
                 LabeledContent("Mode") {
                     Picker("Mode", selection: $postMode) { Text("claim").tag("claim"); Text("bounty").tag("bounty") }.labelsHidden().frame(width: 96)

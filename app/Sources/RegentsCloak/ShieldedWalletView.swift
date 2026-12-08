@@ -154,7 +154,6 @@ private struct WalletForm: View {
     var body: some View {
         VStack(spacing: 0) {
             SettingsSubTabBar(tabs: WalletTab.allCases, selection: $selectedTab, title: \.rawValue)
-                .accessibilityLabel("Cloak Private Funds sections")
             switch selectedTab {
             case .overview: overviewForm
             case .privacyPools: ShieldedPrivacyPoolsTabView(wallet: wallet, opened: opened)

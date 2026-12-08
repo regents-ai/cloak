@@ -23,6 +23,7 @@ struct Turns: View {
         let effectiveTail = windowedConversationID == conversation.id ? visibleTailCount : Self.initialTailTurns
         let hiddenCount = max(0, conversation.turns.count - effectiveTail)
         let displayedTurns = hiddenCount > 0 ? Array(conversation.turns.suffix(effectiveTail)) : conversation.turns
+        let isEmpty = conversation.turns.isEmpty && rewording == nil
 
         ScrollViewReader { proxy in
             ScrollView {
@@ -51,8 +52,9 @@ struct Turns: View {
                             .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 1))
                     }
-                    if conversation.turns.isEmpty, rewording == nil {
+                    if isEmpty {
                         EmptyChat(chat: chat, conversation: conversation, mode: mode, agent: agent, showNearSettings: showNearSettings, showLlamaSettings: showLlamaSettings, showPhonePairing: showPhonePairing)
+                            .id("chat-top")
                     }
                     ForEach(displayedTurns) { turn in
                         if agent {
@@ -75,13 +77,15 @@ struct Turns: View {
                 .animation(reduceMotion ? nil : Motion.settle, value: chat.waitingQuestion?.conversation)
                 .animation(reduceMotion ? nil : Motion.settle, value: chat.quickBarOffer?.turn)
             }
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .defaultScrollAnchor(.bottom, for: .sizeChanges)
+            .defaultScrollAnchor(isEmpty ? .top : .bottom, for: .initialOffset)
+            .defaultScrollAnchor(isEmpty ? .top : .bottom, for: .sizeChanges)
             .onChange(of: conversation.id) { _, newID in
                 windowedConversationID = newID; visibleTailCount = Self.initialTailTurns
-                proxy.scrollTo("chat-bottom", anchor: .bottom)
+                proxy.scrollTo(conversation.turns.isEmpty ? "chat-top" : "chat-bottom", anchor: conversation.turns.isEmpty ? .top : .bottom)
             }
-            .onChange(of: conversation.turns.count) { _, _ in proxy.scrollTo("chat-bottom", anchor: .bottom) }
+            .onChange(of: conversation.turns.count) { _, count in
+                if count > 0 { proxy.scrollTo("chat-bottom", anchor: .bottom) }
+            }
         }
     }
 }

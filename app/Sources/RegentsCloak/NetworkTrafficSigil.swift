@@ -6,6 +6,7 @@ import SwiftUI
 /// Compact live network traffic sigil + dual-channel upload/download wave for top bars across Cloak.
 struct NetworkTrafficSigil: View {
     var monitor: NetworkTrafficMonitor = Launch.networkMonitor
+    var compact: Bool = false
     @State private var showingInspector = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var snap: NetworkTrafficMonitor.Snapshot { monitor.snapshot }
@@ -27,13 +28,31 @@ struct NetworkTrafficSigil: View {
     var body: some View {
         let info = badge, hasFlow = snap.uploadBps > 0 || snap.downloadBps > 0
         Button { showingInspector.toggle() } label: {
-            HStack(spacing: 6) {
-                HStack(spacing: 3) {
-                    Image(systemName: info.icon).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(info.color).accessibilityHidden(true)
-                    Text(info.label).font(.caption2.weight(.semibold)).foregroundStyle(snap.verdict.isAnomaly ? .red : .primary).lineLimit(1)
-                }
+            ViewThatFits(in: .horizontal) {
+                sigilPill(info: info, hasFlow: hasFlow, showWave: !compact, showRate: true)
+                sigilPill(info: info, hasFlow: hasFlow, showWave: false, showRate: true)
+                sigilPill(info: info, hasFlow: hasFlow, showWave: false, showRate: false)
+            }
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showingInspector, arrowEdge: .bottom) {
+            NetworkTrafficInspectorPopover(snapshot: snap, onOpenSecuritySettings: { showingInspector = false; AppDelegate.current?.showSettings(on: .general) })
+        }
+        .tip(snap.anomalyMessage ?? "Live OS network watcher · \(info.label) · ↑ \(Self.compactRate(snap.uploadBps)) · ↓ \(Self.compactRate(snap.downloadBps)). Click to inspect.")
+        .accessibilityLabel("Live network watcher: \(info.label), upload \(Self.compactRate(snap.uploadBps)), download \(Self.compactRate(snap.downloadBps))")
+    }
+
+    private func sigilPill(info: (icon: String, label: String, color: Color), hasFlow: Bool, showWave: Bool, showRate: Bool) -> some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 3) {
+                Image(systemName: info.icon).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(info.color).accessibilityHidden(true)
+                Text(info.label).font(.caption2.weight(.semibold)).foregroundStyle(snap.verdict.isAnomaly ? .red : .primary).lineLimit(1)
+            }
+            if showWave {
                 LiveDualWaveCanvas(txHistory: snap.txHistory, rxHistory: snap.rxHistory, isAnomaly: snap.verdict.isAnomaly, reduceMotion: reduceMotion)
                     .frame(width: 38, height: 15).accessibilityHidden(true)
+            }
+            if showRate {
                 if hasFlow {
                     HStack(spacing: 4) {
                         Text("↑\(Self.compactRate(snap.uploadBps))").foregroundStyle(snap.verdict.isAnomaly ? .red : Color.orange)
@@ -43,16 +62,11 @@ struct NetworkTrafficSigil: View {
                     Text("0 B/s").font(.system(size: 10, weight: .medium, design: .monospaced)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
                 }
             }
-            .padding(.horizontal, 8).padding(.vertical, 3.5)
-            .background(snap.verdict.isAnomaly ? Color.red.opacity(0.13) : Color.primary.opacity(0.055), in: Capsule())
-            .overlay(Capsule().strokeBorder(snap.verdict.isAnomaly ? Color.red.opacity(0.45) : Color.primary.opacity(0.1), lineWidth: 0.75))
         }
-        .buttonStyle(.plain)
-        .popover(isPresented: $showingInspector, arrowEdge: .bottom) {
-            NetworkTrafficInspectorPopover(snapshot: snap, onOpenSecuritySettings: { showingInspector = false; AppDelegate.current?.showSettings(on: .general) })
-        }
-        .tip(snap.anomalyMessage ?? "Live OS network watcher · \(info.label) · ↑ \(Self.compactRate(snap.uploadBps)) · ↓ \(Self.compactRate(snap.downloadBps)). Click to inspect.")
-        .accessibilityLabel("Live network watcher: \(info.label), upload \(Self.compactRate(snap.uploadBps)), download \(Self.compactRate(snap.downloadBps))")
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 8).padding(.vertical, 3.5)
+        .background(snap.verdict.isAnomaly ? Color.red.opacity(0.13) : Color.primary.opacity(0.055), in: Capsule())
+        .overlay(Capsule().strokeBorder(snap.verdict.isAnomaly ? Color.red.opacity(0.45) : Color.primary.opacity(0.1), lineWidth: 0.75))
     }
 
     static func compactRate(_ bps: UInt64) -> String {

@@ -286,13 +286,14 @@ private struct ChatDetailPane: View {
             }
 
             TitlebarModePill(chat: chat, kind: kind, showLlamaSettings: showLlamaSettings, showNearSettings: showNearSettings)
+                .layoutPriority(1)
             if chat.isModeAllowed(kind) {
                 ChatProviderModelPicker(chat: chat, kind: kind, showLlamaSettings: showLlamaSettings)
             }
 
-            Spacer(minLength: 6)
+            Spacer(minLength: 4)
 
-            NetworkTrafficSigil()
+            NetworkTrafficSigil(compact: isPopout)
 
             if kind != .llama && chat.settings.securityProfile.allowsAnyCloud {
                 if !isPopout, let usage = activeConversation?.cloudUsageSummary {
@@ -366,14 +367,24 @@ private struct ChatDetailPane: View {
             .tip("An iPhone is waiting for your approval to pair with this Mac")
             .accessibilityLabel("Approve pending iPhone pairing")
         } else {
-            Button { showingPhone = true } label: {
-                Label("Pair iPhone", systemImage: "iphone")
-                    .font(.caption.weight(.medium))
+            ViewThatFits(in: .horizontal) {
+                Button { showingPhone = true } label: {
+                    Label("Pair iPhone", systemImage: "iphone")
+                        .font(.caption.weight(.medium))
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tip("Pair Regents Mobile on iPhone over Wi-Fi or Tailscale (optional)")
+                .accessibilityLabel("Pair iPhone")
+
+                Button { showingPhone = true } label: {
+                    Image(systemName: "iphone").font(.body)
+                }
+                .buttonStyle(.borderless)
+                .tip("Pair Regents Mobile on iPhone over Wi-Fi or Tailscale (optional)")
+                .accessibilityLabel("Pair iPhone")
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .tip("Pair Regents Mobile on iPhone over Wi-Fi or Tailscale (optional)")
-            .accessibilityLabel("Pair iPhone")
         }
     }
 
