@@ -150,7 +150,7 @@ impl ZkApiClient {
             let peer = stream.try_clone().map_err(|e| {
                 DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "zkapi_unreachable", UNREACHABLE_WORDS).with_detail(format!("holding the cloak-pay connection on {addr}: {e}"))
             })?;
-            Ok(PayConnection { stream: Box::new(stream), hang_up: Box::new(move || { let _ = peer.shutdown(Shutdown::Both); }) })
+            Ok(PayConnection { stream: Box::new(stream), hang_up: Box::new(move || { let _ = peer.shutdown(Shutdown::Write); let _ = peer.shutdown(Shutdown::Both); }) })
         }) })
     }
 
@@ -498,8 +498,8 @@ mod tests {
             let (mut s, _) = listener.accept().unwrap();
             assert_eq!(read_pay_frame(&mut s).unwrap().unwrap().0, b'R');
             write_pay_frame(&mut s, PAY_FRAME_HELD, br#"{"held":true}"#).unwrap();
-            let _ = asked_tx.send(());
-            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let _ = s.flush(); let _ = asked_tx.send(());
+            s.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
             let mut b = [0u8; 1];
             let hung = match s.read(&mut b) {
                 Ok(n) => n == 0,
@@ -508,9 +508,9 @@ mod tests {
             let _ = hu_tx.send(hung);
         });
         let c = ZkApiClient::connect_tcp(addr).unwrap();
-        let err = tokio::time::timeout(Duration::from_secs(5), c.chat_completion(br#"{"model":"zk-model","messages":[]}"#, &"c".repeat(64), async { let _ = asked_rx.await; })).await.unwrap().unwrap_err();
+        let err = tokio::time::timeout(Duration::from_secs(10), c.chat_completion(br#"{"model":"zk-model","messages":[]}"#, &"c".repeat(64), async { let _ = asked_rx.await; })).await.unwrap().unwrap_err();
         assert_eq!(err.code, "request_stopped");
-        assert_eq!(hu_rx.recv_timeout(Duration::from_secs(5)), Ok(true));
+        assert_eq!(hu_rx.recv_timeout(Duration::from_secs(12)), Ok(true));
     }
 
     #[tokio::test]

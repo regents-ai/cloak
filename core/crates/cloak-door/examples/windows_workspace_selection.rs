@@ -1,4 +1,5 @@
 //! Run the real installed helper protocol and the production bundled model manager on an isolated runner.
+#[cfg(target_os = "linux")] mod session_log { pub fn note(_: &str, _: impl Into<String>) {} }
 #[path = "../../../../windows/src-tauri/src/workspace_agent.rs"]
 mod workspace_agent;
 use cloak_core::{find_curated_model, inspect_model_on_disk, models::verify_installed_model};
