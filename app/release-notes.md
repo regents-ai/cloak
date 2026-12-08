@@ -1,5 +1,5 @@
-Cloak 0.9.1 Beta for Mac
+Cloak 0.9.2 Beta for Mac
 
-- Cloak Private Funds (formerly Anon Funds) adds interactive Pool Explorer, live privacy checks, and incremental sync.
-- 8-way parallel model downloads, GGUF badges, pinned models, encrypted KV cache, System One, embeddings & Cloak Mesh.
-- Direct Command Wheel landings with arrival glow, live Firewall Test, Sentinel feedback buttons, and hardening fixes.
+- Added on-demand Privacy Pools v2 runtime pack, stale-pin update alerts, and Cloak Private Funds usability polish.
+- Fixed live Mainnet & Base Chainlink USDC/USD 24-hour oracle heartbeats so privacy audits and quotes stay live.
+- Added the fail-closed Compete on Yukon tile in Connected Apps, plus cross-platform Linux and Windows parity updates.
