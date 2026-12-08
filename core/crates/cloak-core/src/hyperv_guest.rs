@@ -23,11 +23,14 @@ pub const ALLOWLISTED_VSOCK_PORTS: [u32; 6] = [
     VSOCK_PORT_RUNNER, VSOCK_PORT_DOOR, VSOCK_PORT_TOR,
 ];
 
-pub const GUEST_MEMORY_MIB: u64 = 512;
+/// Sealed VM boot memory in MiB (`AllowOvercommit: true` demand-allocates host pages; `/init`
+/// temporarily holds both the expanded initramfs and its 50%-RAM tmpfs copy during `switch_root`).
+pub const GUEST_MEMORY_MIB: u64 = 2048;
+pub const GUEST_MEMORY_IDLE_MIB: u64 = 512;
 pub const GUEST_MEMORY_MIN_MIB: u64 = 256;
-pub const GUEST_MEMORY_MAX_MIB: u64 = 1024;
+pub const GUEST_MEMORY_MAX_MIB: u64 = 2048;
 /// Balloon inflation MiB when idle on Linux Firecracker (`512 -> 256 MiB`, matching macOS `Guest.reclaimIdleMemory`).
-pub const FIRECRACKER_IDLE_RECLAIM_MIB: u64 = GUEST_MEMORY_MIB - GUEST_MEMORY_MIN_MIB;
+pub const FIRECRACKER_IDLE_RECLAIM_MIB: u64 = GUEST_MEMORY_IDLE_MIB - GUEST_MEMORY_MIN_MIB;
 
 /// HCS v2 `ModifySettingRequest` payload for resizing Windows Hyper-V dynamic memory.
 pub fn build_hcs_memory_modify_json(target_mib: u64) -> Value {

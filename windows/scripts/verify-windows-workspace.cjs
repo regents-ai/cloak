@@ -170,6 +170,7 @@ async function qualifyRecipePolicy(page, record) {
   const review = () => button("Review outgoing message").click();
   async function openBrief() {
     await button("Library").click();
+    await page.getByRole("radio", { name: "Library", exact: true }).click();
     await ensureDisclosureOpen(page, /Backups, Recipes & Offline Readiness/i);
     const details = page.locator("details").filter({ hasText: "Draft a recipe with NEAR" });
     if (!(await details.evaluate((el) => el.open))) await page.getByText("Draft a recipe with NEAR", { exact: true }).click();
@@ -499,6 +500,7 @@ async function run(exe, proofDir) {
     try { await require("./verify-workspace-tools.cjs").runTools({page:page(),app:current.app,proofDir,record,chooseNative}); }
     catch (error) { toolsError = error; }
     await button("Library").click();
+    await page().getByRole("radio", { name: "Library", exact: true }).click();
     await chooseAgreements();
     await button("Ask local model").click();
     await page().getByRole("status").filter({hasText:"SmolLM2 uses Library text search. Showing matching passages."}).waitFor();
@@ -537,6 +539,7 @@ async function run(exe, proofDir) {
     await button("Start Qwen3 4B").click();
     await page().getByText("Serving",{exact:true}).waitFor({timeout:180000});
     await button("Library").click();
+    await page().getByRole("radio", { name: "Library", exact: true }).click();
     await chooseAgreements();
     await button("Ask local model").click();
     await page().getByRole("status").filter({hasText:"The local model selected these original passages."}).waitFor({timeout:150000});
