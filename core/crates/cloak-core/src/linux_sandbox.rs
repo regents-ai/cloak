@@ -10,10 +10,10 @@ use thiserror::Error;
 
 use crate::storage::configure_child_death_signal;
 
-/// Standard read-only system paths aligned with `formal/policies/cloak-guest-boundary.yaml`.
 pub const STANDARD_READ_ONLY_SYSTEM_PATHS: &[&str] = &[
     "/usr", "/lib", "/lib64", "/etc/ssl", "/etc/ca-certificates", "/etc/ld.so.cache", "/dev/urandom",
 ];
+const FORBIDDEN_RW_ROOTS: &[&str] = &["/etc", "/usr", "/lib", "/lib64", "/bin", "/sbin", "/boot", "/proc", "/sys"];
 
 #[derive(Debug, Error)]
 pub enum LinuxSandboxError {
@@ -33,19 +33,11 @@ pub enum LinuxSandboxError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum SandboxNetworkPolicy {
-    UnshareNet,
-    LoopbackOnly,
-}
+pub enum SandboxNetworkPolicy { UnshareNet, LoopbackOnly }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum LandlockEnforcement {
-    FullyEnforced,
-    PartiallyEnforced,
-    NotEnforced,
-    UnsupportedPlatform,
-}
+pub enum LandlockEnforcement { FullyEnforced, PartiallyEnforced, NotEnforced, UnsupportedPlatform }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,10 +52,7 @@ pub struct LinuxSandboxCapabilities {
 
 impl LinuxSandboxCapabilities {
     pub fn has_full_worker_sandbox(&self) -> bool {
-        self.supported_os
-            && self.landlock_abi.is_some()
-            && self.bwrap_path.is_some()
-            && self.unprivileged_userns_allowed != Some(false)
+        self.supported_os && self.landlock_abi.is_some() && self.bwrap_path.is_some() && self.unprivileged_userns_allowed != Some(false)
     }
 }
 
@@ -81,60 +70,34 @@ pub struct LinuxSandboxPolicy {
 }
 
 impl LinuxSandboxPolicy {
-    pub fn zero_egress_worker(
-        executable: impl Into<PathBuf>,
-        read_only_paths: Vec<PathBuf>,
-        scratch_dir: impl Into<PathBuf>,
-    ) -> Self {
+    pub fn zero_egress_worker(executable: impl Into<PathBuf>, read_only_paths: Vec<PathBuf>, scratch_dir: impl Into<PathBuf>) -> Self {
         Self {
-            executable_paths: vec![executable.into()],
-            read_only_paths,
-            read_write_paths: vec![scratch_dir.into()],
-            network: SandboxNetworkPolicy::UnshareNet,
-            require_landlock: true,
-            new_session: true,
-            die_with_parent: true,
-            include_system_runtime_ro: true,
+            executable_paths: vec![executable.into()], read_only_paths, read_write_paths: vec![scratch_dir.into()],
+            network: SandboxNetworkPolicy::UnshareNet, require_landlock: true, new_session: true,
+            die_with_parent: true, include_system_runtime_ro: true,
         }
     }
 
-    pub fn local_inference_worker(
-        runtime_dir: impl Into<PathBuf>,
-        model_dir: impl Into<PathBuf>,
-        scratch_dir: Option<PathBuf>,
-    ) -> Self {
+    pub fn local_inference_worker(runtime_dir: impl Into<PathBuf>, model_dir: impl Into<PathBuf>, scratch_dir: Option<PathBuf>) -> Self {
         Self {
-            executable_paths: vec![runtime_dir.into()],
-            read_only_paths: vec![model_dir.into()],
-            read_write_paths: scratch_dir.into_iter().collect(),
-            network: SandboxNetworkPolicy::LoopbackOnly,
-            require_landlock: false,
-            new_session: true,
-            die_with_parent: true,
-            include_system_runtime_ro: true,
+            executable_paths: vec![runtime_dir.into()], read_only_paths: vec![model_dir.into()],
+            read_write_paths: scratch_dir.into_iter().collect(), network: SandboxNetworkPolicy::LoopbackOnly,
+            require_landlock: false, new_session: true, die_with_parent: true, include_system_runtime_ro: true,
         }
     }
 
     pub fn validate(&self) -> Result<(), LinuxSandboxError> {
-        for p in self.executable_paths.iter().chain(&self.read_only_paths).chain(&self.read_write_paths) {
-            validate_policy_path(p, false)?;
-        }
-        for rw in &self.read_write_paths {
-            validate_policy_path(rw, true)?;
-        }
+        for p in self.executable_paths.iter().chain(&self.read_only_paths) { validate_policy_path(p, false)?; }
+        for rw in &self.read_write_paths { validate_policy_path(rw, true)?; }
         Ok(())
     }
 
     pub fn effective_read_only_paths(&self) -> Vec<PathBuf> {
-        let mut out = Vec::new();
-        if self.include_system_runtime_ro {
-            out.extend(STANDARD_READ_ONLY_SYSTEM_PATHS.iter().map(PathBuf::from));
-            out.push(PathBuf::from("/proc"));
-        }
+        let mut out: Vec<PathBuf> = if self.include_system_runtime_ro {
+            STANDARD_READ_ONLY_SYSTEM_PATHS.iter().copied().chain(std::iter::once("/proc")).map(PathBuf::from).collect()
+        } else { Vec::new() };
         for p in self.executable_paths.iter().chain(&self.read_only_paths) {
-            if !out.contains(p) {
-                out.push(p.clone());
-            }
+            if !out.contains(p) { out.push(p.clone()); }
         }
         out
     }
@@ -142,36 +105,25 @@ impl LinuxSandboxPolicy {
     pub fn effective_read_write_paths(&self) -> Vec<PathBuf> {
         let mut out = self.read_write_paths.clone();
         let dev_null = PathBuf::from("/dev/null");
-        if !out.contains(&dev_null) {
-            out.push(dev_null);
-        }
+        if !out.contains(&dev_null) { out.push(dev_null); }
         out
     }
 }
 
-fn is_linux_absolute_path(path: &Path) -> bool {
+fn validate_policy_path(path: &Path, is_rw: bool) -> Result<(), LinuxSandboxError> {
+    if path.as_os_str().is_empty() { return Err(LinuxSandboxError::InvalidPolicy("policy path must not be empty".into())); }
     #[cfg(unix)]
-    { path.is_absolute() }
+    let abs = path.is_absolute();
     #[cfg(not(unix))]
-    { path.to_str().is_some_and(|s| s.starts_with('/')) }
-}
-
-fn validate_policy_path(path: &Path, is_read_write: bool) -> Result<(), LinuxSandboxError> {
-    if path.as_os_str().is_empty() {
-        return Err(LinuxSandboxError::InvalidPolicy("policy path must not be empty".into()));
-    }
-    if !is_linux_absolute_path(path) {
-        return Err(LinuxSandboxError::InvalidPolicy(format!("policy path '{}' must be absolute", path.display())));
-    }
+    let abs = path.to_str().is_some_and(|s| s.starts_with('/'));
+    if !abs { return Err(LinuxSandboxError::InvalidPolicy(format!("policy path '{}' must be absolute", path.display()))); }
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(LinuxSandboxError::InvalidPolicy(format!("policy path '{}' must not contain '..' traversal", path.display())));
     }
-    if is_read_write {
+    if is_rw {
         let trimmed = path.to_string_lossy();
         let trimmed = trimmed.trim_end_matches('/');
-        if trimmed.is_empty()
-            || matches!(trimmed, "/etc" | "/usr" | "/lib" | "/lib64" | "/bin" | "/sbin" | "/boot" | "/proc" | "/sys")
-        {
+        if trimmed.is_empty() || FORBIDDEN_RW_ROOTS.contains(&trimmed) {
             return Err(LinuxSandboxError::InvalidPolicy(format!("refusing overly broad read-write sandbox path '{}'", path.display())));
         }
     }
@@ -184,15 +136,8 @@ pub fn locate_bwrap_binary() -> Option<PathBuf> {
         let p = PathBuf::from(explicit.trim());
         if p.is_file() { return Some(p); }
     }
-    for standard in ["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"] {
-        let p = PathBuf::from(standard);
-        if p.is_file() { return Some(p); }
-    }
-    std::env::var_os("PATH")
-        .into_iter()
-        .flat_map(|v| std::env::split_paths(&v).collect::<Vec<_>>())
-        .map(|d| d.join("bwrap"))
-        .find(|p| p.is_file())
+    ["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"].into_iter().map(PathBuf::from).find(|p| p.is_file())
+        .or_else(|| std::env::var_os("PATH").into_iter().flat_map(|v| std::env::split_paths(&v).collect::<Vec<_>>()).map(|d| d.join("bwrap")).find(|p| p.is_file()))
 }
 
 /// Probes the host's live Linux sandbox capabilities (Landlock ABI, `bwrap`, userns/AppArmor sysctls).
@@ -200,23 +145,18 @@ pub fn probe_linux_sandbox_capabilities() -> LinuxSandboxCapabilities {
     #[cfg(not(target_os = "linux"))]
     {
         LinuxSandboxCapabilities {
-            supported_os: false,
-            landlock_abi: None,
-            bwrap_path: None,
-            unprivileged_userns_allowed: None,
-            apparmor_restricts_userns: false,
-            summary: "Linux Landlock/bubblewrap sandbox is only active on Linux hosts.".into(),
+            supported_os: false, landlock_abi: None, bwrap_path: None, unprivileged_userns_allowed: None,
+            apparmor_restricts_userns: false, summary: "Linux Landlock/bubblewrap sandbox is only active on Linux hosts.".into(),
         }
     }
-
     #[cfg(target_os = "linux")]
     {
-        let landlock_abi = probe_landlock_abi();
+        let abi_raw = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<libc::c_void>(), 0usize, 1u32) };
+        let landlock_abi = (abi_raw > 0).then(|| u32::try_from(abi_raw).ok()).flatten();
         let bwrap = locate_bwrap_binary();
-        let unpriv_clone = read_sysctl_flag("/proc/sys/kernel/unprivileged_userns_clone");
-        let apparmor_restricts = read_sysctl_flag("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") == Some(true);
-        let unprivileged_userns_allowed = Some(unpriv_clone != Some(false) && !apparmor_restricts);
-
+        let flag = |p: &str| match std::fs::read_to_string(p).ok()?.trim() { "1" => Some(true), "0" => Some(false), _ => None };
+        let apparmor_restricts = flag("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") == Some(true);
+        let unprivileged_userns_allowed = Some(flag("/proc/sys/kernel/unprivileged_userns_clone") != Some(false) && !apparmor_restricts);
         let summary = match (landlock_abi, &bwrap, apparmor_restricts, unprivileged_userns_allowed) {
             (Some(abi), Some(_), false, Some(false)) => format!("Landlock ABI v{abi} active; kernel restricts unprivileged userns (bubblewrap --unshare-net unavailable)."),
             (Some(abi), Some(_), false, _) => format!("Landlock ABI v{abi} + bubblewrap (--unshare-net) available."),
@@ -226,101 +166,59 @@ pub fn probe_linux_sandbox_capabilities() -> LinuxSandboxCapabilities {
             (None, None, _, _) => "Neither Landlock LSM nor bubblewrap is available on this kernel/host.".into(),
         };
         LinuxSandboxCapabilities {
-            supported_os: true,
-            landlock_abi,
-            bwrap_path: bwrap.map(|p| p.to_string_lossy().into_owned()),
-            unprivileged_userns_allowed,
-            apparmor_restricts_userns: apparmor_restricts,
-            summary,
+            supported_os: true, landlock_abi, bwrap_path: bwrap.map(|p| p.to_string_lossy().into_owned()),
+            unprivileged_userns_allowed, apparmor_restricts_userns: apparmor_restricts, summary,
         }
     }
 }
 
-#[cfg(target_os = "linux")]
-fn probe_landlock_abi() -> Option<u32> {
-    let abi = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<libc::c_void>(), 0usize, 1u32) };
-    (abi > 0).then(|| u32::try_from(abi).ok()).flatten()
-}
-
-#[cfg(target_os = "linux")]
-fn read_sysctl_flag(path: &str) -> Option<bool> {
-    match std::fs::read_to_string(path).ok()?.trim() {
-        "1" => Some(true),
-        "0" => Some(false),
-        _ => None,
-    }
-}
-
-fn push_bind(args: &mut Vec<String>, flag: &str, path: &str) {
-    args.push(flag.into());
-    args.push(path.into());
-    args.push(path.into());
-}
-
 /// Builds hardened `bubblewrap` (`bwrap`) CLI arguments enforcing `policy` around `program`.
-pub fn build_bwrap_args(
-    policy: &LinuxSandboxPolicy,
-    program: &Path,
-    program_args: &[String],
-) -> Result<Vec<String>, LinuxSandboxError> {
+pub fn build_bwrap_args(policy: &LinuxSandboxPolicy, program: &Path, program_args: &[String]) -> Result<Vec<String>, LinuxSandboxError> {
     policy.validate()?;
-    if program.as_os_str().is_empty() {
-        return Err(LinuxSandboxError::InvalidPolicy("sandboxed program path must not be empty".into()));
-    }
+    if program.as_os_str().is_empty() { return Err(LinuxSandboxError::InvalidPolicy("sandboxed program path must not be empty".into())); }
     let mut args: Vec<String> = vec!["--unshare-ipc".into(), "--unshare-uts".into()];
     if policy.network == SandboxNetworkPolicy::UnshareNet { args.push("--unshare-net".into()); }
     if policy.die_with_parent { args.push("--die-with-parent".into()); }
     if policy.new_session { args.push("--new-session".into()); }
     args.extend(["--proc", "/proc", "--dev", "/dev"].into_iter().map(str::to_string));
-    if !policy.read_write_paths.iter().any(|p| p == Path::new("/tmp")) {
-        args.extend(["--tmpfs".into(), "/tmp".into()]);
-    }
+    if !policy.read_write_paths.iter().any(|p| p == Path::new("/tmp")) { args.extend(["--tmpfs".into(), "/tmp".into()]); }
+    let bind = |out: &mut Vec<String>, flag: &str, path: &str| out.extend([flag.into(), path.into(), path.into()]);
     if policy.include_system_runtime_ro {
-        for p in STANDARD_READ_ONLY_SYSTEM_PATHS.iter().copied().filter(|&p| p != "/dev/urandom") {
-            push_bind(&mut args, "--ro-bind-try", p);
-        }
+        for p in STANDARD_READ_ONLY_SYSTEM_PATHS.iter().copied().filter(|&p| p != "/dev/urandom") { bind(&mut args, "--ro-bind-try", p); }
     }
-    for ro in policy.executable_paths.iter().chain(&policy.read_only_paths) {
-        push_bind(&mut args, "--ro-bind", &ro.to_string_lossy());
-    }
-    for rw in &policy.read_write_paths {
-        push_bind(&mut args, "--bind", &rw.to_string_lossy());
-    }
+    for ro in policy.executable_paths.iter().chain(&policy.read_only_paths) { bind(&mut args, "--ro-bind", &ro.to_string_lossy()); }
+    for rw in &policy.read_write_paths { bind(&mut args, "--bind", &rw.to_string_lossy()); }
     args.push("--".into());
     args.push(program.to_string_lossy().into_owned());
     args.extend(program_args.iter().cloned());
     Ok(args)
 }
 
-pub fn wrap_command_with_bwrap(
-    policy: &LinuxSandboxPolicy,
-    program: &Path,
-    program_args: &[String],
-) -> Result<Command, LinuxSandboxError> {
-    let bwrap = locate_bwrap_binary().ok_or(LinuxSandboxError::BwrapNotFound)?;
-    let mut cmd = Command::new(bwrap);
+pub fn wrap_command_with_bwrap(policy: &LinuxSandboxPolicy, program: &Path, program_args: &[String]) -> Result<Command, LinuxSandboxError> {
+    let mut cmd = Command::new(locate_bwrap_binary().ok_or(LinuxSandboxError::BwrapNotFound)?);
     cmd.args(build_bwrap_args(policy, program, program_args)?);
     configure_child_death_signal(&mut cmd);
     Ok(cmd)
 }
 
+#[cfg(target_os = "linux")]
+fn build_landlock_ruleset(policy: &LinuxSandboxPolicy) -> Result<landlock::RulesetCreated, LinuxSandboxError> {
+    use landlock::{ABI, Access, AccessFs, Ruleset, RulesetAttr, RulesetCreatedAttr, path_beneath_rules};
+    let map_err = |e: landlock::RulesetError| LinuxSandboxError::LandlockFailed(e.to_string());
+    Ruleset::default()
+        .handle_access(AccessFs::from_all(ABI::V5)).map_err(map_err)?.create().map_err(map_err)?
+        .add_rules(path_beneath_rules(&policy.effective_read_only_paths(), AccessFs::from_read(ABI::V5))).map_err(map_err)?
+        .add_rules(path_beneath_rules(&policy.effective_read_write_paths(), AccessFs::from_all(ABI::V5))).map_err(map_err)
+}
+
 pub fn apply_landlock_to_current_process(policy: &LinuxSandboxPolicy) -> Result<LandlockEnforcement, LinuxSandboxError> {
     policy.validate()?;
     #[cfg(not(target_os = "linux"))]
-    {
-        if policy.require_landlock { Err(LinuxSandboxError::UnsupportedPlatform) } else { Ok(LandlockEnforcement::UnsupportedPlatform) }
-    }
+    { if policy.require_landlock { Err(LinuxSandboxError::UnsupportedPlatform) } else { Ok(LandlockEnforcement::UnsupportedPlatform) } }
     #[cfg(target_os = "linux")]
     {
-        use landlock::{ABI, Access, AccessFs, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus, path_beneath_rules};
-        let (access_all, access_ro) = (AccessFs::from_all(ABI::V5), AccessFs::from_read(ABI::V5));
-        let map_err = |e: landlock::RulesetError| LinuxSandboxError::LandlockFailed(e.to_string());
-        let status = Ruleset::default()
-            .handle_access(access_all).map_err(map_err)?
-            .create().map_err(map_err)?
-            .add_rules(path_beneath_rules(&policy.effective_read_only_paths(), access_ro)).map_err(map_err)?
-            .add_rules(path_beneath_rules(&policy.effective_read_write_paths(), access_all)).map_err(map_err)?
-            .restrict_self().map_err(map_err)?;
+        use landlock::RulesetStatus;
+        let status = build_landlock_ruleset(policy)?.restrict_self().map_err(|e| LinuxSandboxError::LandlockFailed(e.to_string()))?;
         match status.ruleset {
             RulesetStatus::FullyEnforced => Ok(LandlockEnforcement::FullyEnforced),
             RulesetStatus::PartiallyEnforced => Ok(LandlockEnforcement::PartiallyEnforced),
@@ -337,41 +235,17 @@ pub fn configure_command_landlock(cmd: &mut Command, policy: &LinuxSandboxPolicy
     {
         use std::os::unix::io::{AsRawFd, OwnedFd};
         use std::os::unix::process::CommandExt;
-        use landlock::{ABI, Access, AccessFs, Ruleset, RulesetAttr, RulesetCreatedAttr, path_beneath_rules};
-
-        // Pre-build the kernel Landlock ruleset fd in the parent process BEFORE fork()
-        // so the child's `pre_exec` closure performs strictly async-signal-safe syscalls
-        // with zero heap allocations, locks, or string formatting.
-        let (access_all, access_ro) = (AccessFs::from_all(ABI::V5), AccessFs::from_read(ABI::V5));
-        let map_err = |e: landlock::RulesetError| LinuxSandboxError::LandlockFailed(e.to_string());
-        let created = Ruleset::default()
-            .handle_access(access_all).map_err(map_err)?
-            .create().map_err(map_err)?
-            .add_rules(path_beneath_rules(&policy.effective_read_only_paths(), access_ro)).map_err(map_err)?
-            .add_rules(path_beneath_rules(&policy.effective_read_write_paths(), access_all)).map_err(map_err)?;
-        let ruleset_fd: Option<OwnedFd> = created.into();
+        // Pre-build kernel ruleset fd before fork() so `pre_exec` runs strictly async-signal-safe syscalls.
+        let ruleset_fd: Option<OwnedFd> = build_landlock_ruleset(policy)?.into();
         match ruleset_fd {
-            Some(fd) => {
-                // SAFETY: Closure executes only async-signal-safe libc syscalls (`prctl`,
-                // `SYS_landlock_restrict_self`) and `io::Error::last_os_error()` (no heap
-                // allocation). `fd` is `O_CLOEXEC` and closed automatically on `execve`.
-                unsafe {
-                    cmd.pre_exec(move || {
-                        if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
-                            return Err(io::Error::last_os_error());
-                        }
-                        if libc::syscall(libc::SYS_landlock_restrict_self, fd.as_raw_fd(), 0u32) != 0 {
-                            return Err(io::Error::last_os_error());
-                        }
-                        Ok(())
-                    });
-                }
-            }
-            None if policy.require_landlock => {
-                return Err(LinuxSandboxError::LandlockUnavailable(
-                    "kernel did not enforce the Landlock ruleset".into(),
-                ));
-            }
+            Some(fd) => unsafe {
+                cmd.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 { return Err(io::Error::last_os_error()); }
+                    if libc::syscall(libc::SYS_landlock_restrict_self, fd.as_raw_fd(), 0u32) != 0 { return Err(io::Error::last_os_error()); }
+                    Ok(())
+                });
+            },
+            None if policy.require_landlock => return Err(LinuxSandboxError::LandlockUnavailable("kernel did not enforce the Landlock ruleset".into())),
             None => {}
         }
     }
