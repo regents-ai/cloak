@@ -364,6 +364,7 @@ impl ContextBackend for TauriContextBackend {
     fn record_inference_spend(&self, app_id: Uuid, micro_usd: u64) {
         if let Ok(mut p) = self.parity.permissions.lock() { p.record_inference_spend(app_id, micro_usd, Utc::now()); }
     }
+    fn taskmarket_data_dir(&self) -> PathBuf { self.parity.data_dir.clone() }
 }
 
 // ---------------------------------------------------------------------------
@@ -996,6 +997,7 @@ mod tests {
         fs::write(mem_dir.join("MEMORY.md"), "Secret notes").unwrap();
         runtime.door_state.update_config(|c| c.local_use_memory = false);
         let backend = TauriContextBackend::new(Arc::clone(&runtime.parity), runtime.door_state.clone(), Arc::clone(&runtime.rag_index));
+        assert_eq!(backend.taskmarket_data_dir(), runtime.data_dir);
         let disabled_mem = backend.read_memory();
         assert!(disabled_mem.user_md.is_empty() && disabled_mem.memory_md.is_empty());
         runtime.door_state.update_config(|c| c.local_use_memory = true);

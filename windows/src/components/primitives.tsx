@@ -112,9 +112,9 @@ export function FormRow({ label, htmlFor, hint, error, actions, className = "", 
   );
 }
 
-export function ToggleRow({ title, description, checked, onChange, disabled = false, badge, bordered = false, children }: {
+export function ToggleRow({ title, description, checked, onChange, disabled = false, badge, bordered = false, testId, children }: {
   title: ReactNode; description?: ReactNode; checked: boolean; onChange: (next: boolean) => void;
-  disabled?: boolean; badge?: ReactNode; bordered?: boolean; children?: ReactNode;
+  disabled?: boolean; badge?: ReactNode; bordered?: boolean; testId?: string; children?: ReactNode;
 }) {
   const switchId = useId();
   return (
@@ -124,7 +124,7 @@ export function ToggleRow({ title, description, checked, onChange, disabled = fa
         {description && <p className="text-[12px] text-sec">{description}</p>}
         {children}
       </div>
-      <Switch id={switchId} checked={checked} onChange={onChange} disabled={disabled} label={typeof title === "string" ? title : "Toggle"} />
+      <Switch id={switchId} testId={testId} checked={checked} onChange={onChange} disabled={disabled} label={typeof title === "string" ? title : "Toggle"} />
     </div>
   );
 }

@@ -3166,12 +3166,57 @@ pub(crate) async fn run_taskmarket_action(rt: &CloakRuntime, action: &str, param
         }
         "browse_tasks" => {
             #[derive(serde::Deserialize, Default)] #[serde(rename_all = "camelCase")] struct P { #[serde(default)] filter: cloak_core::TaskFilter, caller_auth: Option<cloak_core::CallerAuth> }
-            let p: P = tm_parse(params)?; build_taskmarket_adapter(&c, &rt.data_dir)?.list_tasks(&p.filter, p.caller_auth.as_ref()).await.map_err(taskmarket_err)
+            let p: P = tm_parse(params)?;
+            let raw = build_taskmarket_adapter(&c, &rt.data_dir)?.list_tasks(&p.filter, p.caller_auth.as_ref()).await.map_err(taskmarket_err)?;
+            Ok(json!({ "raw": raw, "tasks": cloak_core::parse_rich_task_list(&raw, Utc::now()) }))
+        }
+        "get_task" => {
+            #[derive(serde::Deserialize)] #[serde(rename_all = "camelCase")] struct P { task_id: String, caller_auth: Option<cloak_core::CallerAuth> }
+            let p: P = tm_parse(params)?;
+            let raw = build_taskmarket_adapter(&c, &rt.data_dir)?.get_task(&p.task_id, p.caller_auth.as_ref()).await.map_err(taskmarket_err)?;
+            tm_val(cloak_core::parse_rich_task_detail(&raw, Utc::now()))
+        }
+        "wallet_balance" => {
+            #[derive(serde::Deserialize, Default)] #[serde(rename_all = "camelCase")] struct P { chain_id: Option<u64>, wallet_address: Option<String>, rpc_url: Option<String> }
+            let p: P = tm_parse(params)?;
+            let addr = p.wallet_address.or_else(|| c.config.wallet.wallet_address.clone()).ok_or_else(|| AppError::InvalidInput("walletAddress is required".into()))?;
+            tm_val(cloak_core::fetch_wallet_balance(p.chain_id.unwrap_or(c.config.chain_id), &addr, c.config.security_profile, c.config.tor_socks_port, c.config.require_tor, p.rpc_url.as_deref()).await.map_err(taskmarket_err)?)
+        }
+        "create_isolated_workspace" => {
+            #[derive(serde::Deserialize)] #[serde(rename_all = "camelCase")] struct P { task: Option<cloak_core::RichTaskDetail>, raw_task: Option<Value>, task_id: Option<String>, caller_auth: Option<cloak_core::CallerAuth> }
+            let p: P = tm_parse(params)?;
+            let detail = if let Some(t) = p.task { t }
+                else if let Some(r) = p.raw_task { cloak_core::parse_rich_task_detail(&r, Utc::now()) }
+                else if let Some(tid) = p.task_id { cloak_core::parse_rich_task_detail(&build_taskmarket_adapter(&c, &rt.data_dir)?.get_task(&tid, p.caller_auth.as_ref()).await.map_err(taskmarket_err)?, Utc::now()) }
+                else { return Err(AppError::InvalidInput("provide task, rawTask, or taskId".into())); };
+            tm_val(c.create_isolated_workspace(&detail).map_err(taskmarket_err)?)
+        }
+        "recommend_model" => {
+            #[derive(serde::Deserialize)] #[serde(rename_all = "camelCase")] struct P { task: Option<cloak_core::RichTaskDetail>, raw_task: Option<Value>, host_ram_gib: Option<u64>, installed_models: Option<Vec<String>> }
+            let p: P = tm_parse(params)?;
+            let detail = match (p.task, p.raw_task) { (Some(t), _) => t, (None, Some(r)) => cloak_core::parse_rich_task_detail(&r, Utc::now()), _ => return Err(AppError::InvalidInput("provide task or rawTask".into())) };
+            let inst = p.installed_models.unwrap_or_else(|| scan_installed_models(&default_models_dir(&rt.data_dir), None).unwrap_or_default().into_iter().filter(|m| m.installed).map(|m| m.spec.id).collect());
+            tm_val(cloak_core::recommend_model_for_task(&detail, p.host_ram_gib.or_else(detect_system_memory_gib).unwrap_or(16), &inst))
+        }
+        "record_outcome" => {
+            let entry = c.record_task_outcome(tm_parse(params)?).map_err(taskmarket_err)?;
+            Ok(json!({ "entry": entry, "leaderboard": c.model_leaderboard(), "playbookCount": c.playbook.len() }))
+        }
+        "match_playbook" => {
+            #[derive(serde::Deserialize)] #[serde(rename_all = "camelCase")] struct P { category: String, #[serde(default)] tags: Vec<String>, limit: Option<usize> }
+            let p: P = tm_parse(params)?;
+            Ok(json!({ "matches": c.match_playbook_examples(&p.category, &p.tags, p.limit.unwrap_or(5)), "leaderboard": c.model_leaderboard() }))
+        }
+        "export_lora_jsonl" => {
+            #[derive(serde::Deserialize, Default)] #[serde(rename_all = "camelCase")] struct P { output_path: Option<PathBuf> }
+            let p: P = tm_parse(params)?;
+            let out = p.output_path.unwrap_or_else(|| rt.data_dir.join("taskmarket").join("lora-training.jsonl"));
+            Ok(json!({ "outputPath": out, "exportedCount": c.export_lora_training_jsonl(&out).map_err(taskmarket_err)? }))
         }
         "prepare_op" => tm_val(c.prepare_op(tm_parse(params)?).map_err(taskmarket_err)?),
         "approve_op" => {
-            #[derive(serde::Deserialize)] #[serde(rename_all = "camelCase")] struct P { op_id: Uuid, artifact_id: Option<String> }
-            let p: P = tm_parse(params)?; tm_val(c.approve_op(p.op_id, p.artifact_id.as_deref()).map_err(taskmarket_err)?)
+            #[derive(serde::Deserialize)] #[serde(rename_all = "camelCase")] struct P { op_id: Uuid, artifact_id: Option<String>, #[serde(default)] biometric_verified: bool }
+            let p: P = tm_parse(params)?; tm_val(c.approve_op_with_biometric(p.op_id, p.artifact_id.as_deref(), p.biometric_verified).map_err(taskmarket_err)?)
         }
         "execute_op" => {
             #[derive(serde::Deserialize)] #[serde(rename_all = "camelCase")] struct P { op_id: Uuid, private_key_hex: Option<String>, caller_auth: Option<cloak_core::CallerAuth> }
@@ -5126,7 +5171,21 @@ mod tests {
         let op = run_taskmarket_action(&rt, "prepare_op", json!({ "kind": "acceptSubmission", "taskId": "task-42", "workerAddress": addr, "body": {}, "escrowMicroUsd": 250000, "feeCeilingMicroUsd": 10000 })).await.expect("prepare_op");
         assert_eq!(op["phase"], "prepared");
         assert_eq!(op["exactEffect"], cloak_core::ACCEPT_HONEST_EFFECT);
+        let appr = run_taskmarket_action(&rt, "approve_op", json!({ "opId": op["opId"], "biometricVerified": true })).await.expect("approve_op");
+        assert_eq!(appr["biometricVerified"], true);
+        let raw_task = json!({ "id": "tm-99", "title": "Solidity security audit", "description": "Audit vault", "tags": ["security", "solidity"], "rewardMicroUsd": 2000000 });
+        let rec = run_taskmarket_action(&rt, "recommend_model", json!({ "rawTask": raw_task, "hostRamGib": 32, "installedModels": ["inkling-mini-cyber-iq4"] })).await.expect("recommend");
+        assert_eq!(rec["modelId"], "inkling-mini-cyber-iq4");
+        let ws = run_taskmarket_action(&rt, "create_isolated_workspace", json!({ "rawTask": raw_task })).await.expect("workspace");
+        assert!(Path::new(ws["briefPath"].as_str().unwrap()).is_file());
+        let out = run_taskmarket_action(&rt, "record_outcome", json!({ "taskId": "tm-99", "category": "security", "tags": ["solidity"], "modelId": "inkling-mini-cyber-iq4", "accepted": true, "rating": 95, "netRewardMicroUsd": 2000000, "computeSecs": 600, "winningNotes": "Clean audit" })).await.expect("outcome");
+        assert_eq!(out["playbookCount"], 1);
+        let mp = run_taskmarket_action(&rt, "match_playbook", json!({ "category": "security", "tags": ["solidity"] })).await.expect("match");
+        assert_eq!(mp["matches"].as_array().unwrap().len(), 1);
+        let exp = run_taskmarket_action(&rt, "export_lora_jsonl", json!({})).await.expect("export");
+        assert_eq!(exp["exportedCount"], 1);
+        assert!(run_taskmarket_action(&rt, "wallet_balance", json!({ "walletAddress": addr })).await.is_err());
         let snap2 = run_taskmarket_action(&rt, "snapshot", json!({})).await.expect("snapshot");
-        assert_eq!(snap2["operations"].as_array().unwrap().len(), 1);
+        assert_eq!((snap2["operations"].as_array().unwrap().len(), snap2["playbookCount"].as_u64().unwrap()), (1, 1));
     }
 }

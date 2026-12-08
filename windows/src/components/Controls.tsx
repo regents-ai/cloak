@@ -35,9 +35,9 @@ export function SegmentedControl<T extends string>({ ariaLabel, options, value, 
 }
 
 /** Accessible toggle switch (`role="switch"`). */
-export function Switch({ checked, onChange, label, disabled = false, id }: { checked: boolean; onChange: (next: boolean) => void; label: string; disabled?: boolean; id?: string }) {
+export function Switch({ checked, onChange, label, disabled = false, id, testId }: { checked: boolean; onChange: (next: boolean) => void; label: string; disabled?: boolean; id?: string; testId?: string }) {
   return (
-    <button id={id} type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} onClick={() => !disabled && onChange(!checked)}
+    <button id={id} data-testid={testId} type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} onClick={() => !disabled && onChange(!checked)}
       className={`relative inline-flex h-[22px] w-[40px] shrink-0 items-center rounded-full transition-colors duration-150 ease-[var(--ease-out)] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${checked ? "bg-ok" : "bg-strong"}`}>
       <span aria-hidden="true" className={`inline-block h-[16px] w-[16px] rounded-full bg-white shadow-xs transition-transform duration-150 ease-[var(--ease-out)] cloak-reduce-no-transform ${checked ? "translate-x-[21px]" : "translate-x-[3px]"}`} />
     </button>

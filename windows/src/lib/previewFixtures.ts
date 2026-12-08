@@ -25,10 +25,10 @@ const BASE_STATE: T.AppStateSnapshot = {
 let state: T.AppStateSnapshot = structuredClone(BASE_STATE);
 let aiProfile: T.AiProfileData = { entries: [], enabledCategories: ["about_me", "how_i_work"] };
 let tmSnap: T.TaskmarketSnapshotDto = {
-  config: { enabled: false, paused: false, adapter: "directApi", baseUrl: "https://api.taskmarket.dev/api", chainId: 84532, securityProfile: "privateCloud", requireTor: true, torSocksPort: null, computePolicy: "localOnly", wallet: { walletAddress: null, singleAuthoritativeComputer: true, dedicatedTaskmarketWallet: true }, grant: { allowedCategories: ["data-cleaning", "json-extraction", "csv-normalization", "text-summary"], rollingFeeAllowanceMicroUsd: 500_000, feeSpentMicroUsd: 0, expiresAt: null, maxActiveCommitments: 1, allowBrowse: true, allowPrepare: true, askClaim: true, askSubmit: true, askFund: true, askAccept: true, askReject: true, askRelease: true, allowStake: false, allowPaidBids: false }, escrowAuthority: { requirePerTaskApproval: true, maxSingleEscrowMicroUsd: 25_000_000 }, withdrawalPins: {}, bundledCliPath: null, bundledCliWalletDir: null },
-  networkGate: { allowed: false, securityProfile: "privateCloud", requireTor: true, torSocksPort: null, computePolicy: "localOnly", reason: "Tor SOCKS5 proxy unavailable (preview)" },
+  config: { enabled: false, paused: false, adapter: "directApi", baseUrl: "https://api.taskmarket.dev/api", chainId: 84532, securityProfile: "privateCloud", requireTor: false, torSocksPort: null, requireBiometricOnFinancialOps: true, computePolicy: "localOnly", wallet: { walletAddress: null, singleAuthoritativeComputer: true, dedicatedTaskmarketWallet: true }, grant: { allowedCategories: ["data-cleaning", "json-extraction", "csv-normalization", "text-summary"], rollingFeeAllowanceMicroUsd: 500_000, feeSpentMicroUsd: 0, expiresAt: null, maxActiveCommitments: 1, allowBrowse: true, allowPrepare: true, askClaim: true, askSubmit: true, askFund: true, askAccept: true, askReject: true, askRelease: true, allowStake: false, allowPaidBids: false }, escrowAuthority: { requirePerTaskApproval: true, maxSingleEscrowMicroUsd: 25_000_000 }, withdrawalPins: {}, bundledCliPath: null, bundledCliWalletDir: null },
+  networkGate: { allowed: true, securityProfile: "privateCloud", requireTor: false, torSocksPort: null, computePolicy: "localOnly", reason: null },
   capabilities: { browse: "allowed", prepare: "allowed", claim: "ask", submit: "ask", fund: "ask", accept: "ask", reject: "ask", release: "ask", stake: "unsupported", paidBid: "unsupported", withdraw: "ownerOnly", xmtpEnabled: false },
-  operations: [], artifacts: [], events: [], queuedNotificationIds: [], spendSnapshot: structuredClone(BASE_STATE.spendSnapshot), lastSpendPersistenceError: null,
+  operations: [], artifacts: [], events: [], queuedNotificationIds: [], spendSnapshot: structuredClone(BASE_STATE.spendSnapshot), lastSpendPersistenceError: null, modelLeaderboard: [], playbookCount: 0,
   platformIsolation: { platform: "windows", available: ["browse", "post", "review", "pureFileChecks"], untrustedCommandChecksEnabled: false, note: "Browsing, posting, review, and pure CSV/JSON/text file checks are available. Untrusted command checks are disabled unless packaged sandbox verification passes — never host shell." },
 };
 
@@ -160,15 +160,23 @@ export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): T
       const pin = tmSnap.config.withdrawalPins[String(p.chainId)];
       const ok = Boolean(pin && (!p.serverReported || pin.pinnedAddress.toLowerCase() === String(p.serverReported).toLowerCase()));
       return (ok ? { verified: true, pinnedAddress: pin.pinnedAddress } : { verified: false, reason: "Withdrawal pin missing or mismatched" }) as TRes;
-    } else if (action === "browse_tasks") return { tasks: [] } as TRes;
+    } else if (action === "browse_tasks") return { raw: { tasks: [] }, tasks: [] } as TRes;
+    else if (action === "wallet_balance") return { chainId: tmSnap.config.chainId, walletAddress: String(p.walletAddress ?? tmSnap.config.wallet.walletAddress ?? "0x0"), nativeSymbol: "ETH", nativeWei: "0", stableSymbol: "USDC", stableMicroUsd: 0, rpcError: "Preview mode" } as TRes;
+    else if (action === "create_isolated_workspace") {
+      const tid = String((p.task as { id?: string } | undefined)?.id ?? p.taskId ?? "task");
+      return { taskId: tid, workspacePath: `preview/workspaces/${tid}`, briefPath: `preview/workspaces/${tid}/TASK_BRIEF.md`, checksPath: `preview/workspaces/${tid}/CHECKS.json`, promptSeed: `Work strictly inside preview/workspaces/${tid}. Read TASK_BRIEF.md (untrusted brief) and satisfy CHECKS.json.` } as TRes;
+    } else if (action === "recommend_model") return { category: "docs-writing", modelId: "inkling-mini-ora-2.6bpw", adapterId: null, rationale: "Balanced local writing & synthesis", estimatedComputeCostUsd: 0, estimatedLatencySecs: 25, fitsHardware: true, installed: false, missingCapability: null } as TRes;
+    else if (action === "record_outcome") { tmSnap.playbookCount += 1; return { entry: p, leaderboard: tmSnap.modelLeaderboard, playbookCount: tmSnap.playbookCount } as TRes; }
+    else if (action === "match_playbook") return { matches: [], leaderboard: tmSnap.modelLeaderboard } as TRes;
+    else if (action === "export_lora_jsonl") return { outputPath: "preview/lora-training.jsonl", exportedCount: tmSnap.playbookCount } as TRes;
     else if (action === "prepare_op") {
       const kind = (p.kind as T.TaskmarketOpKind) ?? "createTask", escrow = Number(p.escrowMicroUsd ?? 0), fee = Number(p.feeCeilingMicroUsd ?? 0);
-      const op: T.TaskmarketOperationDto = { opId: `preview-op-${Date.now()}`, kind, phase: "prepared", chainId: tmSnap.config.chainId, taskId: (p.taskId as string) ?? null, workerAddress: (p.workerAddress as string) ?? null, submissionId: (p.submissionId as string) ?? null, artifactId: (p.artifactId as string) ?? null, approvedArtifactSha256: null, idempotencyKey: `idem-${Date.now()}`, requestPath: "/tasks", approvalSummary: `${kind} (${p.taskId ?? "new"})`, exactEffect: kind === "acceptSubmission" ? "Pay this worker for this task" : `Execute ${kind}`, approvedByHuman: false, approvedAt: null, approvedMaxMicroUsd: escrow + fee, escrowMicroUsd: escrow, feeCeilingMicroUsd: fee, paymentTxHash: null, paymentOutcome: "notStarted", taskActionOutcome: "notStarted", indexingOutcome: "notStarted", refundOutcome: "notApplicable", userMessage: null, lastError: null, createdAt: now, updatedAt: now };
+      const op: T.TaskmarketOperationDto = { opId: `preview-op-${Date.now()}`, kind, phase: "prepared", chainId: tmSnap.config.chainId, taskId: (p.taskId as string) ?? null, workerAddress: (p.workerAddress as string) ?? null, submissionId: (p.submissionId as string) ?? null, artifactId: (p.artifactId as string) ?? null, approvedArtifactSha256: null, idempotencyKey: `idem-${Date.now()}`, requestPath: "/tasks", approvalSummary: `${kind} (${p.taskId ?? "new"})`, exactEffect: kind === "acceptSubmission" ? "Pay this worker for this task" : `Execute ${kind}`, approvedByHuman: false, biometricVerified: false, approvedAt: null, approvedMaxMicroUsd: escrow + fee, escrowMicroUsd: escrow, feeCeilingMicroUsd: fee, paymentTxHash: null, paymentOutcome: "notStarted", taskActionOutcome: "notStarted", indexingOutcome: "notStarted", refundOutcome: "notApplicable", userMessage: null, lastError: null, createdAt: now, updatedAt: now };
       tmSnap.operations = [op, ...tmSnap.operations];
       return structuredClone(op) as TRes;
     } else if (action === "approve_op") {
       const op = tmSnap.operations.find((o) => o.opId === p.opId);
-      if (op) { op.approvedByHuman = true; op.approvedAt = now; op.phase = "approved"; op.updatedAt = now; }
+      if (op) { op.approvedByHuman = true; op.biometricVerified = Boolean(p.biometricVerified); op.approvedAt = now; op.phase = "approved"; op.updatedAt = now; }
       return structuredClone(op ?? null) as TRes;
     } else if (action === "poll_events") return { added: [], snapshot: structuredClone(tmSnap) } as TRes;
     return structuredClone(tmSnap) as TRes;
