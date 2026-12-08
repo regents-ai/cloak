@@ -81,6 +81,34 @@ struct WindowNavigationTests {
         #expect(snap.capabilities.paidBid == "unsupported")
     }
 
+    @Test("CloakFFI taskmarket.create_wallet creates vault-sealed checksummed wallet with zero plaintext key")
+    func taskmarketCreateWalletVaultSealedZeroPlaintext() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cloak-tm-wallet-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        struct DirReq: Encodable { let dataDir: String }
+        struct ImportReq: Encodable { let dataDir, privateKeyHex: String }
+        struct WalletStatus: Decodable { let configured, keyStoredInVault, dedicatedTaskmarketWallet: Bool; let walletAddress: String?; let secretBacking: String }
+        struct Snap: Decodable { let walletStatus: WalletStatus }
+        let st: WalletStatus = try CloakFFI.invoke("taskmarket.create_wallet", params: DirReq(dataDir: dir.path))
+        let addr = try #require(st.walletAddress)
+        #expect(st.configured && st.keyStoredInVault && st.dedicatedTaskmarketWallet && !st.secretBacking.isEmpty)
+        #expect(addr.hasPrefix("0x") && addr.count == 42 && addr.dropFirst(2).allSatisfy(\.isHexDigit))
+        let snap: Snap = try CloakFFI.invoke("taskmarket.snapshot", params: DirReq(dataDir: dir.path))
+        #expect(snap.walletStatus.keyStoredInVault && snap.walletStatus.walletAddress == addr)
+        let sealURL = dir.appendingPathComponent("taskmarket/wallet.seal")
+        #expect(FileManager.default.fileExists(atPath: sealURL.path))
+        let knownKey = "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff"
+        let imp: WalletStatus = try CloakFFI.invoke("taskmarket.import_wallet", params: ImportReq(dataDir: dir.path, privateKeyHex: "0x" + knownKey))
+        let impAddr = try #require(imp.walletAddress)
+        #expect(imp.configured && imp.keyStoredInVault && impAddr.hasPrefix("0x") && impAddr.count == 42 && impAddr != impAddr.lowercased())
+        let tmDir = dir.appendingPathComponent("taskmarket")
+        for file in (try FileManager.default.contentsOfDirectory(at: tmDir, includingPropertiesForKeys: nil)) {
+            if let data = try? Data(contentsOf: file) {
+                #expect(!String(decoding: data, as: UTF8.self).lowercased().contains(knownKey))
+            }
+        }
+    }
+
     @Test("Window clamping prevents sidebars from squishing below legible floors")
     func windowMinSizeClampsSquishedFrames() {
         let squishedMain = CloakWindowMinSize.clamp(

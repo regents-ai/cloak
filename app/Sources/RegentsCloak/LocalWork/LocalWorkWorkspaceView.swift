@@ -7,7 +7,6 @@ import CloakDarkbloom
 import CloakFFI
 import CloakSupervisor
 import LocalAuthentication
-import Security
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -81,14 +80,31 @@ private struct LocalWorkTabBar: View {
 // MARK: - Taskmarket FFI DTOs
 
 private struct TMSnapshot: Codable, Sendable {
-    let config: TMConfig; let networkGate: TMGate; let capabilities: TMCaps
+    let config: TMConfig; let networkGate: TMGate; let capabilities: TMCaps; let walletStatus: TMWalletStatus?
     let operations: [TMOp]; let artifacts: [TMArtifact]; let events: [TMEvent]; let lastSpendPersistenceError: String?
     let modelLeaderboard: [TMModelTrack]; let playbookCount: Int
+}
+private struct TMWalletStatus: Codable, Sendable {
+    let configured, keyStoredInVault, dedicatedTaskmarketWallet: Bool
+    let walletAddress: String?; let secretBacking: String
 }
 private struct TMConfig: Codable, Sendable {
     let enabled, paused, requireTor, requireBiometricOnFinancialOps: Bool
     let adapter, baseUrl, securityProfile, computePolicy: String
     let chainId: UInt64; let torSocksPort: UInt16?; let wallet: TMWallet; let grant: TMGrant; let withdrawalPins: [String: TMPin]
+    let bundledCliPath, bundledCliWalletDir: String?
+}
+private struct TMSubmissionSummary: Codable, Identifiable, Sendable {
+    let submissionId, workerAddress, status, submittedAt: String?; let artifactCount: Int?
+    var id: String { submissionId ?? "\(workerAddress ?? "sub")-\(submittedAt ?? "")" }
+}
+private struct TMSubmissionsRes: Codable, Sendable { let taskId: String; let count: Int; let submissions: [TMSubmissionSummary] }
+private struct TMManifestArtifact: Codable, Identifiable, Sendable {
+    let key, fileName, mimeType, role, sha256: String?; let sizeBytes: UInt64?; let hasSha256: Bool
+    var id: String { key ?? fileName ?? sha256 ?? "art" }
+}
+private struct TMSubmissionManifest: Codable, Sendable {
+    let taskId, submissionId: String; let artifacts: [TMManifestArtifact]; let allArtifactsHaveSha256: Bool
 }
 private struct TMWallet: Codable, Sendable { let walletAddress: String?; let singleAuthoritativeComputer, dedicatedTaskmarketWallet: Bool }
 private struct TMGrant: Codable, Sendable { let allowedCategories: [String]; let rollingFeeAllowanceMicroUsd, feeSpentMicroUsd: UInt64; let expiresAt: String?; let maxActiveCommitments: Int }
@@ -207,10 +223,27 @@ struct TaskmarketView: View {
     @State private var browseRawById: [String: String] = [:]
     @State private var recommendations: [String: TMModelRec] = [:]
     @State private var inspectedTask: TMInspectState?
-    @State private var createTitle = ""
-    @State private var createCategory = "json-extraction"
-    @State private var createEscrowUSD = "1.00"
-    @State private var createFeeUSD = "0.05"
+    @State private var showImportWallet = false
+    @State private var importKeyHex = ""
+    @State private var cliPathText = ""
+    @State private var cliWalletDirText = ""
+    @State private var showPostTask = false
+    @State private var postDescription = ""
+    @State private var postRewardUSD = "1.00"
+    @State private var postFeeUSD = "0.05"
+    @State private var postDurationHours = "24"
+    @State private var postTags = "data-cleaning, json-extraction"
+    @State private var postChainID: UInt64 = 84532
+    @State private var postMode = "claim"
+    @State private var postTermsPreset = "standard"
+    @State private var showReviewSubmissions = false
+    @State private var reviewTaskID = ""
+    @State private var reviewSubmissions: [TMSubmissionSummary] = []
+    @State private var selectedSubmission: TMSubmissionSummary?
+    @State private var reviewedManifest: TMSubmissionManifest?
+    @State private var reviewEscrowUSD = "1.00"
+    @State private var reviewFeeUSD = "0.05"
+    @State private var reviewFeedback = ""
     @State private var actionKind = "claimTask"
     @State private var actionTaskID = ""
     @State private var actionWorker = ""
@@ -238,9 +271,13 @@ struct TaskmarketView: View {
     private var chains: [(UInt64, String)] { [(84532, "Base Sepolia (84532 · Test Default)"), (8453, "Base (8453)"), (4217, "Tempo (4217)")] }
     private var hostRamGiB: UInt64 { max(1, UInt64(ProcessInfo.processInfo.physicalMemory / (1024 * 1024 * 1024))) }
     private var installedModelIDs: [String] { (AppDelegate.current?.downloads ?? []).filter { $0.state == .installed }.map(\.model.name) }
+    private var interruptedOps: [TMOp] { (snap?.operations ?? []).filter { ["reconciling", "dispatched", "paymentSigned"].contains($0.phase) } }
+    private var vaultWalletSealed: Bool { snap?.walletStatus?.keyStoredInVault == true }
+    private var walletAddr: String? { snap?.walletStatus?.walletAddress ?? snap?.config.wallet.walletAddress }
 
     var body: some View {
         Form {
+            if !interruptedOps.isEmpty { recoveryBannerSection }
             headerAndGateSection
             grantsAndGuardrailsSection
             browseAndActionsSection
@@ -257,6 +294,42 @@ struct TaskmarketView: View {
         .onChange(of: supervisor.torSocket) { _, _ in Task { await syncProfileAndLoad() } }
         .sheet(item: $pendingApproval) { approvalSheet($0) }
         .sheet(item: $inspectedTask) { taskInspectorSheet($0) }
+        .sheet(isPresented: $showPostTask) { postTaskSheet }
+        .sheet(isPresented: $showReviewSubmissions) { reviewSubmissionsSheet }
+    }
+
+    private var recoveryBannerSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Interrupted Operation Auto-Recovery (\(interruptedOps.count))", systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout.weight(.semibold)).foregroundStyle(.orange)
+                ForEach(interruptedOps) { op in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Text(op.approvalSummary).font(.callout.weight(.medium))
+                            StatusPill(op.phase, .attention)
+                            Spacer()
+                            Text("Key \(op.idempotencyKey.prefix(12))…").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                        }
+                        Text(op.userMessage ?? "The payment may have completed. Cloak is checking this action before trying again.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            StatusPill("Payment: \(op.paymentOutcome)", trackTone(op.paymentOutcome))
+                            StatusPill("Task Action: \(op.taskActionOutcome)", trackTone(op.taskActionOutcome))
+                            StatusPill("Indexing: \(op.indexingOutcome)", trackTone(op.indexingOutcome))
+                            StatusPill("Refund: \(op.refundOutcome)", trackTone(op.refundOutcome))
+                            Spacer()
+                            Button("Resume Safely (Same Idempotency Key)") { Task { await retryOp(op.opId) } }
+                                .buttonStyle(.borderedProminent).tint(.orange).controlSize(.small)
+                        }
+                    }
+                    .padding(8).background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+            .padding(6).background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.orange.opacity(0.55), lineWidth: 1))
+            .accessibilityElement(children: .contain).accessibilityIdentifier("cloak.taskmarket.recoveryBanner")
+        }
     }
 
     private var headerAndGateSection: some View {
@@ -285,24 +358,52 @@ struct TaskmarketView: View {
                 .padding(8).background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
             }
 
-            // Live Taskmarket Wallet Balance strip
-            HStack(spacing: 8) {
-                if let bal = walletBalance {
-                    StatusPill("\(formatWei(bal.nativeWei)) \(bal.nativeSymbol)", .ready, symbol: "fuelpump")
-                    StatusPill("\(formatMicro(bal.stableMicroUsd)) \(bal.stableSymbol)", bal.stableMicroUsd > 0 ? .ready : .attention, symbol: "dollarsign.circle")
-                    if let err = bal.rpcError { Text(err).font(.caption2).foregroundStyle(.orange).lineLimit(1) }
-                } else {
-                    Text(snap?.config.wallet.walletAddress == nil ? "Create a dedicated wallet to inspect balances." : "Balance not fetched yet.")
-                        .font(.caption).foregroundStyle(.secondary)
+            // Dedicated Vault-Sealed Taskmarket Wallet Card & Live Balance Strip
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Label("Dedicated Taskmarket Wallet", systemImage: "wallet.bifold.fill").font(.subheadline.weight(.semibold))
+                    if vaultWalletSealed {
+                        StatusPill("Vault-Sealed (\(snap?.walletStatus?.secretBacking ?? "Vault"))", .ready, symbol: "lock.shield.fill")
+                    } else {
+                        StatusPill("No Vault Key", .attention, symbol: "lock.open")
+                    }
+                    Spacer()
+                    if !vaultWalletSealed {
+                        Button("Create Dedicated Wallet") { Task { await createDedicatedWallet() } }
+                            .buttonStyle(.borderedProminent).controlSize(.small)
+                            .accessibilityIdentifier("cloak.taskmarket.createWallet")
+                    }
                 }
-                Spacer()
-                Button("Refresh Balance") { Task { await refreshWalletBalance() } }
-                    .buttonStyle(.bordered).controlSize(.small).disabled(snap?.config.wallet.walletAddress == nil)
-                    .accessibilityIdentifier("cloak.taskmarket.refreshBalance")
-                Button("Fund Wallet") { AppDelegate.current?.showShieldedWallet() }
-                    .buttonStyle(.borderedProminent).controlSize(.small)
-                    .accessibilityIdentifier("cloak.taskmarket.fundWallet")
+                if vaultWalletSealed, let addr = walletAddr {
+                    HStack(spacing: 6) {
+                        Text(addr).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                        CopyButton(text: addr)
+                        Spacer()
+                        if let bal = walletBalance {
+                            StatusPill("\(formatWei(bal.nativeWei)) \(bal.nativeSymbol)", .ready, symbol: "fuelpump")
+                            StatusPill("\(formatMicro(bal.stableMicroUsd)) \(bal.stableSymbol)", bal.stableMicroUsd > 0 ? .ready : .attention, symbol: "dollarsign.circle")
+                        } else { Text("Balance not fetched").font(.caption).foregroundStyle(.secondary) }
+                        Button("Refresh") { Task { await refreshWalletBalance() } }
+                            .buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.refreshBalance")
+                        Button("Fund Wallet") { AppDelegate.current?.showShieldedWallet() }
+                            .buttonStyle(.borderedProminent).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.fundWallet")
+                    }
+                    if let err = walletBalance?.rpcError { Text(err).font(.caption2).foregroundStyle(.orange).lineLimit(1) }
+                } else {
+                    Text("Create a dedicated wallet sealed in Cloak's vault. Zero raw private keys are entered or exposed when executing paid actions.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    DisclosureGroup("Import Key into Vault…", isExpanded: $showImportWallet) {
+                        HStack(spacing: 8) {
+                            SecureField("0x… 64-hex private key (cleared immediately)", text: $importKeyHex).textFieldStyle(.roundedBorder)
+                            Button("Import & Seal") { Task { await importDedicatedWallet() } }
+                                .buttonStyle(.borderedProminent).controlSize(.small)
+                                .disabled(importKeyHex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }.padding(.top, 4)
+                    }.font(.caption)
+                }
             }
+            .padding(10).background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(vaultWalletSealed ? Color.green.opacity(0.3) : Color.orange.opacity(0.4), lineWidth: 1))
 
             if settings.securityProfile != .privateCloud {
                 Label("Blocked under \(settings.securityProfile.title) even over Tor: persistent wallet-linked Taskmarket traffic requires All modes (PrivateCloud).", systemImage: "hand.raised.fill")
@@ -317,8 +418,20 @@ struct TaskmarketView: View {
 
             LabeledContent("Adapter") {
                 Picker("Adapter", selection: Binding(get: { snap?.config.adapter ?? "directApi" }, set: { v in Task { await patchConfig(adapter: v) } })) {
-                    Text("Direct API (Baseline)").tag("directApi"); Text("Bundled CLI").tag("bundledCli")
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 240)
+                    Text("Direct API (Recommended)").tag("directApi"); Text("Bundled CLI").tag("bundledCli")
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 280).accessibilityIdentifier("cloak.taskmarket.adapterPicker")
+            }
+            if snap?.config.adapter == "bundledCli" {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        TextField("Bundled CLI path (e.g. /usr/local/bin/taskmarket)", text: $cliPathText).textFieldStyle(.roundedBorder)
+                        TextField("CLI wallet dir (outside workspaces/)", text: $cliWalletDirText).textFieldStyle(.roundedBorder)
+                        Button("Save CLI Paths") { Task { await patchConfig(bundledCliPath: nonEmpty(cliPathText), bundledCliWalletDir: nonEmpty(cliWalletDirText)) } }
+                            .buttonStyle(.bordered).controlSize(.small)
+                    }
+                    Label("Isolation rule: bundledCliWalletDir must stay strictly outside workspaces/ so isolated worker sandboxes never see wallet files.", systemImage: "lock.shield")
+                        .font(.caption2).foregroundStyle(cliWalletDirText.lowercased().contains("workspaces") ? .red : .secondary)
+                }
             }
             LabeledContent("Network Profile") {
                 Picker("Network", selection: Binding(get: { snap?.config.chainId ?? 84532 }, set: { v in Task { await patchConfig(chainId: v); await refreshWalletBalance() } })) {
@@ -347,18 +460,6 @@ struct TaskmarketView: View {
                     Button("Apply") { Task { await patchConfig(torSocksPort: UInt16(torPortText.trimmingCharacters(in: .whitespaces))) } }
                         .buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.torPortApply")
                     StatusPill(supervisor.torSocket != nil ? "Cloak Tor Up" : "Cloak Tor Off", supervisor.torSocket != nil ? .ready : .off)
-                }
-            }
-            LabeledContent("Dedicated Taskmarket Wallet") {
-                HStack(spacing: 6) {
-                    if let addr = snap?.config.wallet.walletAddress, !addr.isEmpty {
-                        Text(addr).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle).frame(maxWidth: 220, alignment: .trailing)
-                        CopyButton(text: addr)
-                    } else {
-                        Text("Single-computer wallet not created").font(.caption).foregroundStyle(.secondary)
-                        Button("Create Wallet") { Task { await createDedicatedWallet() } }
-                            .buttonStyle(.borderedProminent).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.createWallet")
-                    }
                 }
             }
         }
@@ -430,27 +531,18 @@ struct TaskmarketView: View {
                     Text("Claim").tag("claim"); Text("All Modes").tag("")
                 }.pickerStyle(.segmented).labelsHidden().frame(width: 150)
                 Spacer()
+                Button("Post a Task…") {
+                    postChainID = snap?.config.chainId ?? 84532; showPostTask = true
+                }.buttonStyle(.borderedProminent).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.postTaskButton")
+                Button("Review Submissions…") {
+                    openReviewSubmissions(taskID: reviewTaskID, rewardMicro: nil)
+                }.buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.reviewSubmissionsButton")
                 Button("Browse Tasks") { Task { await browsePublicTasks() } }
-                    .buttonStyle(.borderedProminent).controlSize(.small)
+                    .buttonStyle(.bordered).controlSize(.small)
                     .accessibilityIdentifier("cloak.taskmarket.browseButton")
             }
 
             ForEach(browseTasks) { t in richTaskCard(t) }
-
-            DisclosureGroup("Create Task (Requester)") {
-                VStack(alignment: .leading, spacing: 8) {
-                    TextField("Task title / instructions", text: $createTitle).textFieldStyle(.roundedBorder)
-                    HStack(spacing: 8) {
-                        TextField("Category", text: $createCategory).textFieldStyle(.roundedBorder)
-                        TextField("Escrow USD", text: $createEscrowUSD).textFieldStyle(.roundedBorder).frame(width: 90)
-                        TextField("Fee cap USD", text: $createFeeUSD).textFieldStyle(.roundedBorder).frame(width: 90)
-                        Button("Prepare Create") {
-                            let body = "{\"title\":\(jsonString(createTitle)),\"category\":\(jsonString(createCategory)),\"mode\":\"claim\"}"
-                            Task { await prepareOp(kind: "createTask", taskID: nil, worker: nil, artifactID: nil, bodyJSON: body, escrowMicro: parseMicro(createEscrowUSD), feeMicro: parseMicro(createFeeUSD)) }
-                        }.buttonStyle(.bordered).controlSize(.small).disabled(createTitle.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                }.padding(.vertical, 4)
-            }
 
             DisclosureGroup("Stage Local Deliverable & Leak / Narrow Checks (No Host Shell)") {
                 VStack(alignment: .leading, spacing: 8) {
@@ -486,7 +578,7 @@ struct TaskmarketView: View {
                     HStack(spacing: 8) {
                         Picker("Action", selection: $actionKind) {
                             Text("Claim Task").tag("claimTask"); Text("Submit Work").tag("submitWork"); Text("Accept Submission").tag("acceptSubmission")
-                            Text("Release Task").tag("releaseTask"); Text("Reject Delivery").tag("rejectDelivery")
+                            Text("Request Revision").tag("requestRevision"); Text("Release Task").tag("releaseTask"); Text("Reject Delivery").tag("rejectDelivery")
                         }.labelsHidden().frame(width: 160)
                         TextField("Task ID", text: $actionTaskID).textFieldStyle(.roundedBorder)
                         TextField("Worker 0x…", text: $actionWorker).textFieldStyle(.roundedBorder)
@@ -552,10 +644,12 @@ struct TaskmarketView: View {
                     .buttonStyle(.borderedProminent).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.task.\(t.id).workChat")
                 Button("Prepare Claim") {
                     actionKind = "claimTask"; actionTaskID = t.id
-                    Task { await prepareOp(kind: "claimTask", taskID: t.id, worker: snap?.config.wallet.walletAddress, artifactID: nil, bodyJSON: "{}", escrowMicro: 0, feeMicro: parseMicro(actionFeeUSD)) }
+                    Task { await prepareOp(kind: "claimTask", taskID: t.id, worker: walletAddr, artifactID: nil, bodyJSON: "{}", escrowMicro: 0, feeMicro: parseMicro(actionFeeUSD)) }
                 }
                 .buttonStyle(.bordered).controlSize(.small).disabled(!t.eligibility.eligible)
                 .accessibilityIdentifier("cloak.taskmarket.task.\(t.id).claim")
+                Button("Review Submissions") { openReviewSubmissions(taskID: t.id, rewardMicro: t.rewardMicroUsd) }
+                    .buttonStyle(.bordered).controlSize(.small)
                 if let url = URL(string: t.settlement.webUrl) {
                     Button("Open on taskmarket.dev") { NSWorkspace.shared.open(url) }.buttonStyle(.bordered).controlSize(.small)
                 }
@@ -650,16 +744,25 @@ struct TaskmarketView: View {
                             StatusPill("Indexing: \(op.indexingOutcome)", trackTone(op.indexingOutcome))
                             StatusPill("Refund: \(op.refundOutcome)", trackTone(op.refundOutcome))
                         }
-                        if op.phase == "reconciling" {
+                        if ["reconciling", "dispatched", "paymentSigned"].contains(op.phase) {
                             HStack(spacing: 8) {
                                 Label(op.userMessage ?? "The payment may have completed. Cloak is checking this action before trying again.", systemImage: "arrow.triangle.2.circlepath").font(.caption).foregroundStyle(.orange)
                                 Spacer()
-                                Button("Resume / Reconcile") { Task { await retryOp(op.opId) } }.buttonStyle(.borderedProminent).controlSize(.small)
+                                Button("Resume Safely (Same Idempotency Key)") { Task { await retryOp(op.opId) } }.buttonStyle(.borderedProminent).tint(.orange).controlSize(.small)
                             }
                         } else if op.phase == "prepared" {
-                            Button("Review & Approve…") { pendingApproval = op }.buttonStyle(.borderedProminent).controlSize(.small)
+                            HStack(spacing: 8) {
+                                Button("Review & Approve…") { pendingApproval = op }.buttonStyle(.borderedProminent).controlSize(.small)
+                                if let tid = op.taskId { Button("Review Submissions") { openReviewSubmissions(taskID: tid, rewardMicro: op.escrowMicroUsd > 0 ? op.escrowMicroUsd : nil) }.buttonStyle(.bordered).controlSize(.small) }
+                            }
                         } else if op.phase == "approved" {
-                            Button("Execute Signed Action") { Task { await executeOp(op.opId) } }.buttonStyle(.borderedProminent).controlSize(.small)
+                            HStack(spacing: 8) {
+                                Button("Execute Vault-Signed Action") { Task { await executeOp(op.opId) } }.buttonStyle(.borderedProminent).controlSize(.small).disabled(!vaultWalletSealed)
+                                if !vaultWalletSealed { Text("Create a vault wallet at top first.").font(.caption2).foregroundStyle(.orange) }
+                                if let tid = op.taskId { Button("Review Submissions") { openReviewSubmissions(taskID: tid, rewardMicro: op.escrowMicroUsd > 0 ? op.escrowMicroUsd : nil) }.buttonStyle(.bordered).controlSize(.small) }
+                            }
+                        } else if let tid = op.taskId {
+                            Button("Review Submissions") { openReviewSubmissions(taskID: tid, rewardMicro: op.escrowMicroUsd > 0 ? op.escrowMicroUsd : nil) }.buttonStyle(.bordered).controlSize(.small)
                         }
                         if let err = op.lastError { Text(err).font(.caption2).foregroundStyle(.red) }
                     }.padding(.vertical, 3)
@@ -813,9 +916,13 @@ struct TaskmarketView: View {
                 .buttonStyle(.borderedProminent).accessibilityIdentifier("cloak.taskmarket.inspector.workChat")
                 Button("Prepare Claim") {
                     actionKind = "claimTask"; actionTaskID = s.id; inspectedTask = nil
-                    Task { await prepareOp(kind: "claimTask", taskID: s.id, worker: snap?.config.wallet.walletAddress, artifactID: nil, bodyJSON: "{}", escrowMicro: 0, feeMicro: parseMicro(actionFeeUSD)) }
+                    Task { await prepareOp(kind: "claimTask", taskID: s.id, worker: walletAddr, artifactID: nil, bodyJSON: "{}", escrowMicro: 0, feeMicro: parseMicro(actionFeeUSD)) }
                 }
                 .buttonStyle(.bordered).disabled(!s.eligibility.eligible).accessibilityIdentifier("cloak.taskmarket.inspector.claim")
+                Button("Review Submissions") {
+                    inspectedTask = nil
+                    Task { try? await Task.sleep(for: .milliseconds(60)); openReviewSubmissions(taskID: s.id, rewardMicro: s.rewardMicroUsd) }
+                }.buttonStyle(.bordered)
                 Spacer()
                 Button("Copy Task JSON") { copyToPasteboard(state.rawJSON, label: "Copied full task JSON.") }
                     .buttonStyle(.bordered).accessibilityIdentifier("cloak.taskmarket.inspector.copyJson")
@@ -825,6 +932,165 @@ struct TaskmarketView: View {
             }
         }
         .padding(20).frame(minWidth: 640, minHeight: 540)
+    }
+
+    private var postTaskSheet: some View {
+        let rewardMicro = parseMicro(postRewardUSD), feeMicro = parseMicro(postFeeUSD)
+        let durSecs = UInt64(max(1.0, (Double(postDurationHours.trimmingCharacters(in: .whitespaces)) ?? 24) * 3600).rounded())
+        let tags = postTags.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Post a Taskmarket Task").font(.title3.weight(.semibold))
+                Spacer()
+                Button("Close") { showPostTask = false }.buttonStyle(.bordered).controlSize(.small)
+            }
+            Text("Description (live POST /tasks schema)").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            TextEditor(text: $postDescription).font(.callout).frame(minHeight: 96)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25)))
+            HStack(spacing: 10) {
+                LabeledContent("Reward (USDC)") { TextField("1.00", text: $postRewardUSD).textFieldStyle(.roundedBorder).frame(width: 90) }
+                LabeledContent("Fee Ceiling (USDC)") { TextField("0.05", text: $postFeeUSD).textFieldStyle(.roundedBorder).frame(width: 80) }
+                LabeledContent("Duration (hrs)") { TextField("24", text: $postDurationHours).textFieldStyle(.roundedBorder).frame(width: 70) }
+            }
+            LabeledContent("Tags (comma-separated)") { TextField("data-cleaning, json-extraction", text: $postTags).textFieldStyle(.roundedBorder) }
+            HStack(spacing: 12) {
+                LabeledContent("Chain") {
+                    Picker("Chain", selection: $postChainID) { ForEach(chains, id: \.0) { Text($0.1).tag($0.0) } }.labelsHidden().frame(width: 220)
+                }
+                LabeledContent("Mode") {
+                    Picker("Mode", selection: $postMode) { Text("claim").tag("claim"); Text("bounty").tag("bounty") }.labelsHidden().frame(width: 96)
+                }
+                LabeledContent("Terms Preset") {
+                    Picker("Terms", selection: $postTermsPreset) { Text("standard").tag("standard"); Text("strict").tag("strict") }.labelsHidden().frame(width: 105)
+                }
+            }
+            Text("Payload preview: reward \(rewardMicro) micro-USD · duration \(durSecs)s · \(tags.count) tag(s). Approval opens the native Touch ID + x402 v2 EIP-3009 payment sheet.")
+                .font(.caption).foregroundStyle(.secondary)
+            if !vaultWalletSealed {
+                Label("Create a dedicated vault wallet before executing payment.", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
+            }
+            Spacer()
+            HStack {
+                Button("Cancel") { showPostTask = false }.buttonStyle(.bordered)
+                Spacer()
+                Button("Prepare & Review Approval…") {
+                    struct Body: Encodable { let description, reward, mode, termsPreset: String; let duration, chainId: UInt64; let tags: [String] }
+                    let desc = postDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let payload = Body(description: desc, reward: String(rewardMicro), mode: postMode, termsPreset: postTermsPreset, duration: durSecs, chainId: postChainID, tags: tags.isEmpty ? ["general"] : tags)
+                    let bodyJSON = (try? String(data: JSONEncoder().encode(payload), encoding: .utf8)) ?? "{}"
+                    showPostTask = false
+                    Task {
+                        if snap?.config.chainId != postChainID { await patchConfig(chainId: postChainID) }
+                        try? await Task.sleep(for: .milliseconds(60))
+                        await prepareOp(kind: "createTask", taskID: nil, worker: nil, submissionID: nil, artifactID: nil, bodyJSON: bodyJSON, escrowMicro: rewardMicro, feeMicro: feeMicro)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(postDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || rewardMicro == 0)
+            }
+        }
+        .padding(20).frame(minWidth: 620, minHeight: 400)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("cloak.taskmarket.postTask")
+    }
+
+    private var reviewSubmissionsSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text("Review Submissions & Settle").font(.title3.weight(.semibold))
+                Spacer()
+                Button("Close") { showReviewSubmissions = false }.buttonStyle(.bordered).controlSize(.small)
+            }
+            HStack(spacing: 8) {
+                TextField("Task ID", text: $reviewTaskID).textFieldStyle(.roundedBorder)
+                Button("Load Submissions") { Task { await loadSubmissions() } }
+                    .buttonStyle(.borderedProminent).controlSize(.small).disabled(reviewTaskID.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            if reviewSubmissions.isEmpty {
+                Text("No submissions loaded yet. Enter a Task ID and click Load Submissions to inspect worker artifacts and settle.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(reviewSubmissions) { sub in
+                            let sel = selectedSubmission?.id == sub.id
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Submission \(sub.submissionId ?? "(unknown)") · \(sub.status ?? "submitted")").font(.callout.weight(.semibold))
+                                    Text("Worker: \(sub.workerAddress ?? "(unknown)") · \(sub.artifactCount ?? 0) artifact(s)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button(sel ? "Reload Manifest" : "Inspect Manifest") {
+                                    selectedSubmission = sub
+                                    if let sid = sub.submissionId { Task { await loadSubmissionManifest(taskID: reviewTaskID, submissionID: sid) } }
+                                }.buttonStyle(.bordered).controlSize(.small)
+                            }
+                            .padding(8).background(sel ? Color.accentColor.opacity(0.1) : Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+                        }
+                        if let sub = selectedSubmission {
+                            GroupBox("Submission Manifest & Settlement (\(sub.submissionId ?? ""))") {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    if let w = sub.workerAddress {
+                                        HStack(spacing: 6) {
+                                            Text("Worker: \(w)").font(.caption.monospaced()); CopyButton(text: w)
+                                        }
+                                    }
+                                    if let man = reviewedManifest, man.submissionId == sub.submissionId {
+                                        StatusPill(man.allArtifactsHaveSha256 ? "All Artifacts SHA-256 Verified" : "Unverified / Missing SHA-256", man.allArtifactsHaveSha256 ? .ready : .attention, symbol: "checkmark.shield")
+                                        ForEach(man.artifacts) { art in
+                                            HStack(spacing: 6) {
+                                                Text(art.fileName ?? art.key ?? "artifact").font(.caption.weight(.medium))
+                                                Text("\(art.sizeBytes ?? 0) B").font(.caption2).foregroundStyle(.secondary)
+                                                Text(art.sha256.map { "sha256 \($0.prefix(16))…" } ?? "no sha256").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                                Spacer()
+                                                StatusPill(art.hasSha256 ? "SHA-256 OK" : "Missing", art.hasSha256 ? .ready : .blocked)
+                                            }
+                                        }
+                                    } else {
+                                        Text("Click Inspect Manifest above to verify artifact names, sizes, and SHA-256 digests.").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Divider()
+                                    HStack(spacing: 8) {
+                                        TextField("Escrow USD", text: $reviewEscrowUSD).textFieldStyle(.roundedBorder).frame(width: 90)
+                                        TextField("Fee USD", text: $reviewFeeUSD).textFieldStyle(.roundedBorder).frame(width: 80)
+                                        TextField("Revision / rejection feedback (optional)", text: $reviewFeedback).textFieldStyle(.roundedBorder)
+                                    }
+                                    HStack(spacing: 8) {
+                                        let w = sub.workerAddress ?? "", sid = sub.submissionId ?? ""
+                                        Button("Accept & Pay Worker") {
+                                            let body = "{\"worker\":\(jsonString(w)),\"submissionId\":\(jsonString(sid))}"
+                                            showReviewSubmissions = false
+                                            Task {
+                                                try? await Task.sleep(for: .milliseconds(60))
+                                                await prepareOp(kind: "acceptSubmission", taskID: nonEmpty(reviewTaskID), worker: nonEmpty(w), submissionID: nonEmpty(sid), artifactID: nil, bodyJSON: body, escrowMicro: parseMicro(reviewEscrowUSD), feeMicro: parseMicro(reviewFeeUSD))
+                                            }
+                                        }.buttonStyle(.borderedProminent).disabled(w.isEmpty || sid.isEmpty)
+                                        Button("Request Revision") {
+                                            let body = "{\"worker\":\(jsonString(w)),\"submissionId\":\(jsonString(sid)),\"feedback\":\(jsonString(reviewFeedback))}"
+                                            showReviewSubmissions = false
+                                            Task {
+                                                try? await Task.sleep(for: .milliseconds(60))
+                                                await prepareOp(kind: "requestRevision", taskID: nonEmpty(reviewTaskID), worker: nonEmpty(w), submissionID: nonEmpty(sid), artifactID: nil, bodyJSON: body, escrowMicro: 0, feeMicro: parseMicro(reviewFeeUSD))
+                                            }
+                                        }.buttonStyle(.bordered).disabled(sid.isEmpty)
+                                        Button("Reject Delivery") {
+                                            let body = "{\"worker\":\(jsonString(w)),\"submissionId\":\(jsonString(sid)),\"reason\":\(jsonString(reviewFeedback))}"
+                                            showReviewSubmissions = false
+                                            Task {
+                                                try? await Task.sleep(for: .milliseconds(60))
+                                                await prepareOp(kind: "rejectDelivery", taskID: nonEmpty(reviewTaskID), worker: nonEmpty(w), submissionID: nonEmpty(sid), artifactID: nil, bodyJSON: body, escrowMicro: 0, feeMicro: parseMicro(reviewFeeUSD))
+                                            }
+                                        }.buttonStyle(.bordered).tint(.red).disabled(sid.isEmpty)
+                                    }
+                                }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer()
+        }
+        .padding(20).frame(minWidth: 660, minHeight: 460)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("cloak.taskmarket.reviewSubmissions")
     }
 
     private func approvalSheet(_ op: TMOp) -> some View {
@@ -839,8 +1105,13 @@ struct TaskmarketView: View {
             LabeledContent("Summary", value: op.approvalSummary)
             if let tid = op.taskId { LabeledContent("Task ID", value: tid) }
             if let w = op.workerAddress { LabeledContent("Worker", value: w) }
+            if let sid = op.submissionId { LabeledContent("Reviewed Submission ID", value: sid) }
             LabeledContent("Escrow Amount", value: formatMicro(op.escrowMicroUsd))
             LabeledContent("Fee Ceiling", value: formatMicro(op.feeCeilingMicroUsd))
+            if !vaultWalletSealed {
+                Label("No vault-sealed Taskmarket wallet yet. Click \"Create Dedicated Wallet\" at the top of Taskmarket before executing.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.orange)
+            }
             if needsBio {
                 Label("Touch ID or macOS password authentication will be requested before approving this financial action.", systemImage: "touchid")
                     .font(.caption).foregroundStyle(.blue)
@@ -867,11 +1138,11 @@ struct TaskmarketView: View {
                     .buttonStyle(.bordered).disabled(blockedByLeak || blockedByChecks)
                     .accessibilityIdentifier("cloak.taskmarket.approval.approveOnly")
                 Button("Approve & Execute") { Task { if await approveOp(op, executeAfter: true) { pendingApproval = nil } } }
-                    .buttonStyle(.borderedProminent).disabled(blockedByLeak || blockedByChecks)
+                    .buttonStyle(.borderedProminent).disabled(blockedByLeak || blockedByChecks || !vaultWalletSealed)
                     .accessibilityIdentifier("cloak.taskmarket.approval.approveExecute")
             }
         }
-        .padding(20).frame(minWidth: 500, minHeight: 320)
+        .padding(20).frame(minWidth: 520, minHeight: 340)
     }
 
     // MARK: FFI Actions
@@ -884,22 +1155,23 @@ struct TaskmarketView: View {
         } onSuccess: { s in
             snap = s
             if let p = s.config.torSocksPort { torPortText = String(p) }
+            cliPathText = s.config.bundledCliPath ?? ""
+            cliWalletDirText = s.config.bundledCliWalletDir ?? ""
             feeCapUSD = String(format: "%.2f", Double(s.config.grant.rollingFeeAllowanceMicroUsd) / 1_000_000)
-            if s.config.wallet.walletAddress == nil, let addr = try? await TaskmarketWalletKeychain.address() { await patchConfig(walletAddress: addr) }
-            if s.networkGate.allowed, s.config.wallet.walletAddress != nil { await refreshWalletBalance() }
+            if s.networkGate.allowed, (s.walletStatus?.walletAddress ?? s.config.wallet.walletAddress) != nil { await refreshWalletBalance() }
         }
     }
 
-    private func patchConfig(enabled: Bool? = nil, paused: Bool? = nil, adapter: String? = nil, chainId: UInt64? = nil, requireTor: Bool? = nil, torSocksPort: UInt16? = nil, requireBiometricOnFinancialOps: Bool? = nil, walletAddress: String? = nil) async {
+    private func patchConfig(enabled: Bool? = nil, paused: Bool? = nil, adapter: String? = nil, chainId: UInt64? = nil, requireTor: Bool? = nil, torSocksPort: UInt16? = nil, requireBiometricOnFinancialOps: Bool? = nil, walletAddress: String? = nil, bundledCliPath: String? = nil, bundledCliWalletDir: String? = nil) async {
         let dir = dataDir
         await runFFI {
-            struct P: Encodable { let dataDir: String; let enabled, paused, requireTor, requireBiometricOnFinancialOps: Bool?; let adapter, walletAddress: String?; let chainId: UInt64?; let torSocksPort: UInt16? }
-            return try CloakFFI.invoke("taskmarket.update_config", params: P(dataDir: dir, enabled: enabled, paused: paused, requireTor: requireTor, requireBiometricOnFinancialOps: requireBiometricOnFinancialOps, adapter: adapter, walletAddress: walletAddress, chainId: chainId, torSocksPort: torSocksPort)) as TMSnapshot
-        } onSuccess: { snap = $0 }
+            struct P: Encodable { let dataDir: String; let enabled, paused, requireTor, requireBiometricOnFinancialOps: Bool?; let adapter, walletAddress, bundledCliPath, bundledCliWalletDir: String?; let chainId: UInt64?; let torSocksPort: UInt16? }
+            return try CloakFFI.invoke("taskmarket.update_config", params: P(dataDir: dir, enabled: enabled, paused: paused, requireTor: requireTor, requireBiometricOnFinancialOps: requireBiometricOnFinancialOps, adapter: adapter, walletAddress: walletAddress, bundledCliPath: bundledCliPath, bundledCliWalletDir: bundledCliWalletDir, chainId: chainId, torSocksPort: torSocksPort)) as TMSnapshot
+        } onSuccess: { snap = $0; notice = "Saved Taskmarket configuration." }
     }
 
     private func refreshWalletBalance() async {
-        guard let addr = snap?.config.wallet.walletAddress, !addr.isEmpty else { return }
+        guard let addr = walletAddr, !addr.isEmpty else { return }
         let dir = dataDir, cid = snap?.config.chainId ?? 84532
         await runFFI {
             struct P: Encodable { let dataDir: String; let chainId: UInt64; let walletAddress: String }
@@ -921,16 +1193,55 @@ struct TaskmarketView: View {
     }
 
     private func createDedicatedWallet() async {
-        do {
-            var bytes = [UInt8](repeating: 0, count: 32)
-            guard SecRandomCopyBytes(kSecRandomDefault, 32, &bytes) == errSecSuccess else { errorText = "Failed to generate wallet entropy."; return }
-            let keyData = Data(bytes), hex = bytes.map { String(format: "%02x", $0) }.joined()
-            struct Req: Encodable { let privateKeyHex: String }; struct Res: Decodable { let address: String }
-            let res: Res = try CloakFFI.invoke("vault.derive_evm_address", params: Req(privateKeyHex: hex))
-            try await TaskmarketWalletKeychain.store(key: keyData, address: res.address)
-            await patchConfig(walletAddress: res.address); notice = "Created dedicated Taskmarket wallet \(res.address)."
-            await refreshWalletBalance()
-        } catch { errorText = error.localizedDescription }
+        let dir = dataDir
+        await runFFI {
+            let st: TMWalletStatus = try CloakFFI.invoke("taskmarket.create_wallet", params: TMDirReq(dataDir: dir))
+            return (st, try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir)) as TMSnapshot)
+        } onSuccess: { st, s in
+            snap = s; notice = "Created vault-sealed wallet \(st.walletAddress ?? "") (\(st.secretBacking))."
+            if s.networkGate.allowed { await refreshWalletBalance() }
+        }
+    }
+
+    private func importDedicatedWallet() async {
+        let key = importKeyHex.trimmingCharacters(in: .whitespacesAndNewlines), dir = dataDir
+        importKeyHex = ""
+        guard !key.isEmpty else { return }
+        await runFFI {
+            struct P: Encodable { let dataDir, privateKeyHex: String }
+            let st: TMWalletStatus = try CloakFFI.invoke("taskmarket.import_wallet", params: P(dataDir: dir, privateKeyHex: key))
+            return (st, try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir)) as TMSnapshot)
+        } onSuccess: { st, s in
+            snap = s; showImportWallet = false; notice = "Sealed imported wallet \(st.walletAddress ?? "") in vault (\(st.secretBacking))."
+            if s.networkGate.allowed { await refreshWalletBalance() }
+        }
+    }
+
+    private func openReviewSubmissions(taskID: String, rewardMicro: UInt64?) {
+        reviewTaskID = taskID; reviewSubmissions = []; selectedSubmission = nil; reviewedManifest = nil; reviewFeedback = ""
+        if let r = rewardMicro, r > 0 { reviewEscrowUSD = String(format: "%.2f", Double(r) / 1_000_000) }
+        showReviewSubmissions = true
+        if !taskID.trimmingCharacters(in: .whitespaces).isEmpty { Task { await loadSubmissions() } }
+    }
+
+    private func loadSubmissions() async {
+        let dir = dataDir, tid = reviewTaskID.trimmingCharacters(in: .whitespaces)
+        guard !tid.isEmpty else { return }
+        await runFFI {
+            struct P: Encodable { let dataDir, taskId: String }
+            return try CloakFFI.invoke("taskmarket.list_submissions", params: P(dataDir: dir, taskId: tid)) as TMSubmissionsRes
+        } onSuccess: { res in
+            reviewSubmissions = res.submissions; selectedSubmission = res.submissions.first; reviewedManifest = nil
+            if let sid = res.submissions.first?.submissionId { await loadSubmissionManifest(taskID: tid, submissionID: sid) }
+        }
+    }
+
+    private func loadSubmissionManifest(taskID: String, submissionID: String) async {
+        let dir = dataDir, tid = taskID.trimmingCharacters(in: .whitespaces)
+        await runFFI {
+            struct P: Encodable { let dataDir, taskId, submissionId: String }
+            return try CloakFFI.invoke("taskmarket.get_submission_manifest", params: P(dataDir: dir, taskId: tid, submissionId: submissionID)) as TMSubmissionManifest
+        } onSuccess: { reviewedManifest = $0 }
     }
 
     private func pinWithdrawal(chainID: UInt64) async {
@@ -1067,11 +1378,11 @@ struct TaskmarketView: View {
         }
     }
 
-    private func prepareOp(kind: String, taskID: String?, worker: String?, artifactID: String?, bodyJSON: String, escrowMicro: UInt64, feeMicro: UInt64) async {
+    private func prepareOp(kind: String, taskID: String?, worker: String?, submissionID: String? = nil, artifactID: String?, bodyJSON: String, escrowMicro: UInt64, feeMicro: UInt64) async {
         let dir = dataDir
         await runFFI {
-            struct P: Encodable { let dataDir, kind: String; let taskId, workerAddress, artifactId: String?; let body: CloakFFIRawValue; let escrowMicroUsd, feeCeilingMicroUsd: UInt64 }
-            let op: TMOp = try CloakFFI.invoke("taskmarket.prepare_op", params: P(dataDir: dir, kind: kind, taskId: taskID, workerAddress: worker, artifactId: artifactID, body: CloakFFIRawValue(bodyJSON), escrowMicroUsd: escrowMicro, feeCeilingMicroUsd: feeMicro))
+            struct P: Encodable { let dataDir, kind: String; let taskId, workerAddress, submissionId, artifactId: String?; let body: CloakFFIRawValue; let escrowMicroUsd, feeCeilingMicroUsd: UInt64 }
+            let op: TMOp = try CloakFFI.invoke("taskmarket.prepare_op", params: P(dataDir: dir, kind: kind, taskId: taskID, workerAddress: worker, submissionId: submissionID, artifactId: artifactID, body: CloakFFIRawValue(bodyJSON), escrowMicroUsd: escrowMicro, feeCeilingMicroUsd: feeMicro))
             return (op, try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir)) as TMSnapshot)
         } onSuccess: { snap = $1; pendingApproval = $0 }
     }
@@ -1102,15 +1413,16 @@ struct TaskmarketView: View {
     }
 
     private func executeOp(_ opID: String) async {
+        guard vaultWalletSealed else {
+            errorText = "No vault-sealed Taskmarket wallet yet. Click \"Create Dedicated Wallet\" at the top of Taskmarket first."
+            return
+        }
         let dir = dataDir
-        do {
-            let keyHex = try TaskmarketWalletKeychain.key().map { String(format: "%02x", $0) }.joined()
-            await runFFI {
-                struct P: Encodable { let dataDir, opId, privateKeyHex: String }
-                let _: TMOp = try CloakFFI.invoke("taskmarket.execute_op", params: P(dataDir: dir, opId: opID, privateKeyHex: keyHex))
-                return try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir)) as TMSnapshot
-            } onSuccess: { snap = $0; notice = "Executed action \(opID.prefix(8))." }
-        } catch { errorText = "Dedicated Taskmarket wallet key unavailable: \(error.localizedDescription)" }
+        await runFFI {
+            struct P: Encodable { let dataDir, opId: String }
+            let _: TMOp = try CloakFFI.invoke("taskmarket.execute_op", params: P(dataDir: dir, opId: opID))
+            return try CloakFFI.invoke("taskmarket.snapshot", params: TMDirReq(dataDir: dir)) as TMSnapshot
+        } onSuccess: { snap = $0; notice = "Executed action \(opID.prefix(8)) using vault-sealed wallet." }
     }
 
     private func retryOp(_ opID: String) async {
