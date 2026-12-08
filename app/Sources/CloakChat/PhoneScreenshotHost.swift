@@ -144,7 +144,21 @@ public struct PhoneScreenshotFolder: Identifiable, Sendable {
             do {
                 let reply: CloakRemoteChatTurnResponse
                 if request.operation == "chat-stream", let streamHandler = remoteChatStreamHandler {
-                    reply = try await streamHandler(turn, authorized, { _ in })
+                    let (deltas, yieldDelta) = AsyncStream.makeStream(of: String.self)
+                    let ticket = request.ticket, helperRef = helper
+                    let consumer = Task {
+                        struct Chunk: Encodable { let command = "companion-stream-chunk"; let id, text: String }
+                        struct Ack: Decodable { let ok: Bool }
+                        for await delta in deltas {
+                            guard !delta.isEmpty, !CloakCompanionRedactor.containsForbiddenLeak(delta) else { continue }
+                            if let raw = try? await helperRef.command(Chunk(id: ticket, text: delta), wake: {}),
+                               let ack = try? JSONDecoder().decode(Ack.self, from: raw), !ack.ok { break }
+                        }
+                    }
+                    defer { yieldDelta.finish() }
+                    reply = try await streamHandler(turn, authorized) { delta in yieldDelta.yield(delta) }
+                    yieldDelta.finish()
+                    await consumer.value
                 } else if let turnHandler = remoteChatTurnHandler {
                     reply = try await turnHandler(turn, authorized)
                 } else {
