@@ -41,7 +41,7 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
   const makePrompt = () => "Reference " + randomUUID() + ". Name one color in a single word.";
 
   async function checkSwitch(checked) {
-    await button("General").click();
+    await button("Settings").click();
     await getPage().getByRole("switch", { name: "Save chat history", checked })
       .and(getPage().locator(":enabled")).waitFor();
   }
@@ -139,13 +139,13 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     await button("Read aloud").click();
     await played(1);
     const autoRead = checked => getPage().getByRole("switch", { name: "Read replies aloud automatically", checked });
-    await button("General").click();
+    await button("Settings").click();
     await autoRead(false).click();
     await autoRead(true).waitFor();
     await newLocalChat();
     await send(makePrompt());
     await played(2);
-    await button("General").click();
+    await button("Settings").click();
     await autoRead(true).click();
     await autoRead(false).waitFor();
     proof.checks.push("Windows' own voice returned audible speech as a WAV file. Read aloud played a reply and finished, and with automatic reading on a new reply was played without a press.");
@@ -255,7 +255,8 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     const useBuiltIn = button("Use Built-in");
     assert.equal(await modelRunning(), false, "The local model was still running after the restart.");
     await chooseServer("http://127.0.0.1:" + await freePort());
-    await button("Local Models").click();
+    await button("Local").click();
+    await getPage().getByRole("radio", { name: "Models", exact: true }).click();
     await useBuiltIn.waitFor();
     const retried = makePrompt();
     await newLocalChat();
@@ -266,7 +267,8 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     assert.equal(await replies().count(), 0);
     assert.equal(stored().blobs.length, 3, "A failed turn should save its question and no reply.");
     await chooseServer(null);
-    await button("Local Models").click();
+    await button("Local").click();
+    await getPage().getByRole("radio", { name: "Models", exact: true }).click();
     await useBuiltIn.waitFor({ state: "hidden" });
     assert.equal(await modelRunning(), false, "The local model started before anything was asked.");
     await button("Chat").click();
@@ -280,7 +282,7 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     proof.checks.push("With a chosen local server that does not answer, a turn shows as not answered. With the built-in model chosen again and still stopped, asking again started it and answered in place, with the question shown once.");
 
     // A chat keeps the provider it started with, so the cloud turn needs an empty chat.
-    await button("General").click();
+    await button("Settings").click();
     const profiles = getPage().getByRole("radiogroup", { name: "Allowed connections" });
     const previousProfile = await profiles.getByRole("radio", { checked: true }).innerText();
     await profiles.getByRole("radio", { name: "Cloud allowed", exact: true }).click();
@@ -296,7 +298,7 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     assert.equal(await sentRecord().count(), 0, "A blocked turn offered a record of something sent.");
     assert.equal(stored().chats.length, 2, "A refused turn created a saved chat.");
     assert.equal(stored().blobs.length, 4, "A refused turn was saved to chat history.");
-    await button("General").click();
+    await button("Settings").click();
     await profiles.getByRole("radio", { name: previousProfile, exact: true }).click();
     await profiles.getByRole("radio", { name: previousProfile, checked: true }).waitFor();
     proof.checks.push("With saving on, the firewall blocked a synthetic private-key header before dispatch and saved neither message.");

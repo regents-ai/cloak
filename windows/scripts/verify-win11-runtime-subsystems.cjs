@@ -200,31 +200,15 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
     summary.shieldedDevStatus = shieldedDev;
     summary.screensWalked.push("Private Funds (Cloak Private Funds Beta Terms gate)");
 
-    // 2. General (Portable AI Profile, Version History modal, Developer preview absent).
+    // 2. Settings (Preferences, Supertonic 3 opt-in, Developer preview absent).
     await page.keyboard.press("Control+,");
-    await page.getByRole("heading", { name: "General", exact: true }).waitFor();
+    await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
     const generalText = await page.locator("main").innerText();
     assert.doesNotMatch(
       generalText,
       /Developer preview|CLOAK_SHIELDED_WALLET_DEV/,
-      "Developer preview toggle leaked into default prod General view"
+      "Developer preview toggle leaked into default prod Settings view"
     );
-    const aiProfileSwitch = page.getByRole("switch", { name: "Portable AI Profile", exact: true });
-    await aiProfileSwitch.waitFor();
-    const initialChecked = (await aiProfileSwitch.getAttribute("aria-checked")) === "true";
-    await aiProfileSwitch.click();
-    await page
-      .getByRole("switch", { name: "Portable AI Profile", exact: true, checked: !initialChecked })
-      .waitFor();
-    await aiProfileSwitch.click();
-    await page
-      .getByRole("switch", { name: "Portable AI Profile", exact: true, checked: initialChecked })
-      .waitFor();
-    await button("Version History…").click();
-    const historyDialog = page.getByRole("dialog");
-    await historyDialog.getByRole("heading", { name: "Knowledge Version History", exact: true }).waitFor();
-    await page.keyboard.press("Escape");
-    await historyDialog.waitFor({ state: "detached" });
     // Switch to Cloud allowed via the real UI radio so React state + Rust state stay in sync.
     await page.getByRole("radio", { name: "Cloud allowed", exact: true }).click();
     await page.getByRole("radio", { name: "Cloud allowed", exact: true, checked: true }).waitFor();
@@ -254,16 +238,36 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
     );
     await button("Download 398.7 MB").waitFor();
     summary.offlineVoiceStatus = offlineVoice;
-    summary.screensWalked.push("General (Portable AI Profile + Version History + Supertonic 3 opt-in + no dev preview)");
+    summary.screensWalked.push("Settings (Preferences + Supertonic 3 opt-in + no dev preview)");
 
-    // 3. Library | Private Inbox | AI Profile segmented control.
-    await button("Library").click();
-    const libraryTabs = page.getByRole("radiogroup", { name: "Library section", exact: true });
-    await libraryTabs.getByRole("radio", { name: "Private Inbox", exact: true }).click();
-    await libraryTabs.getByRole("radio", { name: "AI Profile", exact: true }).click();
+    // 3. Local (Models, Inbox & Profile [Private Inbox | AI Profile | Memory & Projects], Files).
+    await button("Local").click();
+    const localTabs = page.getByRole("radiogroup", { name: "Local section", exact: true });
+    await localTabs.getByRole("radio", { name: "Models", exact: true }).click();
+    await page.getByRole("heading", { name: "Built-in Models", exact: true }).waitFor();
+    await localTabs.getByRole("radio", { name: "Inbox & Profile", exact: true }).click();
+    await page.getByRole("radio", { name: "Private Inbox", exact: true }).click();
+    await page.getByRole("radio", { name: "AI Profile", exact: true }).click();
     await page.getByRole("heading", { name: /Portable AI Profile/i }).first().waitFor();
-    await libraryTabs.getByRole("radio", { name: "Library", exact: true }).click();
-    summary.screensWalked.push("Library (Library | Private Inbox | AI Profile)");
+    await page.getByRole("radio", { name: "Memory & Projects", exact: true }).click();
+    const aiProfileSwitch = page.getByRole("switch", { name: "Portable AI Profile", exact: true });
+    await aiProfileSwitch.waitFor();
+    const initialChecked = (await aiProfileSwitch.getAttribute("aria-checked")) === "true";
+    await aiProfileSwitch.click();
+    await page
+      .getByRole("switch", { name: "Portable AI Profile", exact: true, checked: !initialChecked })
+      .waitFor();
+    await aiProfileSwitch.click();
+    await page
+      .getByRole("switch", { name: "Portable AI Profile", exact: true, checked: initialChecked })
+      .waitFor();
+    await button("Version History…").click();
+    const historyDialog = page.getByRole("dialog");
+    await historyDialog.getByRole("heading", { name: "Knowledge Version History", exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await historyDialog.waitFor({ state: "detached" });
+    await localTabs.getByRole("radio", { name: "Files", exact: true }).click();
+    summary.screensWalked.push("Local (Models | Inbox & Profile [Private Inbox, AI Profile, Memory & Projects, Version History] | Files)");
 
     // 4. Chat + Surplus route + searchable Surplus model filter.
     await button("Chat").click();
@@ -280,13 +284,8 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
     await page.screenshot({ path: path.join(proofDir, "chat-surplus-071-win11.png") });
     summary.screensWalked.push("Chat (Surplus route + searchable model filter)");
 
-    // 5. Local Models.
-    await button("Local Models").click();
-    await page.getByRole("heading", { name: "Local Models", exact: true }).waitFor();
-    summary.screensWalked.push("Local Models");
-
-    // 6. Apps & Firewall (Secret Firewall Demo 0 bytes sent + Activity + Permissions).
-    await button("Apps & Firewall").click();
+    // 5. Connected Apps (Secret Firewall Demo 0 bytes sent + Live Activity + Permissions).
+    await button("Connected Apps").click();
     await button("Test Secret Block").click();
     const demoStatus = page
       .getByRole("region", { name: "Cloak Firewall", exact: true })
@@ -309,23 +308,25 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
     assert.equal(neuralPii.isLoaded, false, "NewmeanPII must not load silently");
     assert.ok(neuralPii.totalBytes > 10_000_000, `Unexpected NewmeanPII size: ${neuralPii.totalBytes}`);
     summary.neuralPiiStatus = neuralPii;
-    const appsTabs = page.getByRole("radiogroup", { name: "Apps and Firewall section", exact: true });
-    await appsTabs.getByRole("radio", { name: "Activity", exact: true }).click();
+    const appsTabs = page.getByRole("radiogroup", { name: "Connected Apps section", exact: true });
+    await appsTabs.getByRole("radio", { name: "Live Activity", exact: true }).click();
     await page.getByRole("heading", { name: "Unified Activity", exact: true }).waitFor();
     await appsTabs.getByRole("radio", { name: "Permissions", exact: true }).click();
     await page.getByText("Read Portable AI Profile", { exact: true }).first().waitFor();
-    await appsTabs.getByRole("radio", { name: "Apps & Firewall", exact: true }).click();
-    summary.screensWalked.push("Apps & Firewall (Secret Firewall Demo 0 bytes sent + Smart masking opt-in + Activity + Permissions)");
+    await appsTabs.getByRole("radio", { name: "Apps & Rules", exact: true }).click();
+    summary.screensWalked.push("Connected Apps (Secret Firewall Demo 0 bytes sent + Smart masking opt-in + Live Activity + Permissions)");
 
-    // 7. Cloud AI (Surplus Intelligence + Cloud Spend & Activity).
-    await button("Cloud AI").click();
-    await page.getByRole("heading", { name: /Surplus Intelligence/i }).first().waitFor();
+    // 6. Cloud & Credits (AI Credits + Cloud Spend & Activity + Surplus tab).
+    await button("Cloud & Credits").click();
     await page.getByRole("heading", { name: /Cloud Spend & Activity/i }).first().waitFor();
     const spendSection = page.locator("section[aria-labelledby='cloud-spend-activity-heading']");
     await spendSection
       .getByRole("radiogroup", { name: "Spend activity provider filter", exact: true })
       .getByRole("radio", { name: "Surplus", exact: true })
       .click();
+    const cloudTabs = page.getByRole("radiogroup", { name: "Cloud & Credits section", exact: true });
+    await cloudTabs.getByRole("radio", { name: "Surplus", exact: true }).click();
+    await page.getByRole("heading", { name: /Surplus Intelligence/i }).first().waitFor();
     // Zero-network verification of Venice DIEM / account credit / wallet spend separation & tray glance.
     const spendSummary = await page.evaluate(() =>
       window.__TAURI_INTERNALS__.invoke("get_cloud_spend_summary", { timeframe: "month", providerFilter: "all" })

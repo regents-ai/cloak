@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useState, type FormEvent, type ReactNode } f
 import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  Cable, ChevronRight, CircleArrowUp, Cloud, Compass, CreditCard, LoaderCircle,
+  Cable, ChevronRight, CircleArrowUp, Cloud, Compass, CreditCard, Laptop, LoaderCircle,
   Lock, MemoryStick, MessageSquare, Pause, Play, Settings, ShieldAlert, TriangleAlert,
 } from "lucide-react";
 import {
@@ -128,10 +128,11 @@ export function TrayPanelWindow() {
   const blockedEntry = activity.find((entry) => entry.status === "blocked");
   const tiles: Array<{ Icon: typeof MessageSquare; title: string; screen: TrayScreen; wide?: boolean; show?: boolean }> = [
     { Icon: MessageSquare, title: "Open Chat", screen: "chat" },
+    { Icon: Laptop, title: "Local", screen: "local" },
+    { Icon: CreditCard, title: "Cloud & Credits", screen: "cloud", show: cloudAllowed },
     { Icon: Cable, title: "Connected Apps", screen: "apps" },
-    { Icon: CreditCard, title: "Cloud AI", screen: "cloud", show: cloudAllowed },
     { Icon: Lock, title: "Private Funds", screen: "privateFunds" },
-    { Icon: Settings, title: "Settings", screen: "general", wide: cloudAllowed },
+    { Icon: Settings, title: "Settings", screen: "settings", wide: !cloudAllowed },
   ];
 
   return (

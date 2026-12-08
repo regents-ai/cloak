@@ -155,10 +155,10 @@ export function AppsFirewallView({
   return (
     <div className="mx-auto max-w-[860px] space-y-5 pb-8">
       <header className="space-y-3">
-        <h1 className="text-[22px] font-semibold tracking-tight">Apps &amp; Firewall</h1>
+        <h1 className="text-[22px] font-semibold tracking-tight">Connected Apps</h1>
         <div className="max-w-[440px]">
-          <SegmentedControl<AppsViewTab> ariaLabel="Apps and Firewall section" value={activeTab} onChange={setActiveTab}
-            options={[{ value: "apps", label: "Apps & Firewall" }, { value: "activity", label: "Activity" }, { value: "permissions", label: "Permissions" }]} />
+          <SegmentedControl<AppsViewTab> ariaLabel="Connected Apps section" value={activeTab} onChange={setActiveTab}
+            options={[{ value: "apps", label: "Apps & Rules" }, { value: "activity", label: "Live Activity" }, { value: "permissions", label: "Permissions" }]} />
         </div>
       </header>
       {activeTab === "activity" && <UnifiedActivityPanel />}
@@ -368,7 +368,7 @@ export function AppsFirewallView({
                   })}
                 </div>
               </div>
-              {state.securityProfile !== "localOnly" && <div className="flex items-center justify-between gap-3"><span className="text-[12px] font-medium">Funds</span><button type="button" onClick={onOpenFunds} className="cloak-btn-secondary">Private Cloud &amp; Wallets</button></div>}
+              {state.securityProfile !== "localOnly" && <div className="flex items-center justify-between gap-3"><span className="text-[12px] font-medium">Funds</span><button type="button" onClick={onOpenFunds} className="cloak-btn-secondary">Cloud &amp; Credits</button></div>}
               {state.spendSnapshot.recentReceipts.length > 0 && (
                 <div className="space-y-1.5 pt-1">
                   <div className="flex items-center justify-between gap-3"><p className="text-[12px] font-medium">Receipts</p><button type="button" onClick={() => void runAppOp(cloakIpc.clearSpendReceipts, "Receipts cleared")} className="cloak-btn-secondary">Clear Receipts</button></div>

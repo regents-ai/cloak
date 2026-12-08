@@ -69,7 +69,7 @@ export function CommandWheelWindow({
     const runners: Record<CommandWheelActionId, () => Promise<unknown>> = {
       quickBar: () => cloakIpc.toggleQuickBar(),
       newLocalChat: () => cloakIpc.openNewChat("local"),
-      newCloudChat: () => profile === "localOnly" ? cloakIpc.openMainWindow("general") : cloakIpc.openNewChat(profile === "anonCloud" ? "zkapi" : "near"),
+      newCloudChat: () => profile === "localOnly" ? cloakIpc.openMainWindow("settings") : cloakIpc.openNewChat(profile === "anonCloud" ? "zkapi" : "near"),
       voiceNote: () => cloakIpc.openMainWindow("voice"),
       profileLocalOnly: () => cloakIpc.setSecurityProfile("localOnly"),
       profileAnonOnly: () => cloakIpc.setSecurityProfile("anonCloud"),
@@ -81,8 +81,8 @@ export function CommandWheelWindow({
       trustProofs: () => cloakIpc.openMainWindow("trust-proofs"),
       connectedApps: () => cloakIpc.openMainWindow("apps"),
       cloudAndFunds: () => cloakIpc.openMainWindow("cloud"),
-      library: () => cloakIpc.openMainWindow("library"),
-      settings: () => cloakIpc.openMainWindow("general"),
+      library: () => cloakIpc.openMainWindow("local"),
+      settings: () => cloakIpc.openMainWindow("settings"),
     };
     try { await runners[actionId](); } catch { /* ignore transient IPC errors during hide */ }
   }, [dismiss, onBrowserAction]);

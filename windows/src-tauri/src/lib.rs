@@ -3290,7 +3290,9 @@ tauri_async_cmd!(open_chat_with_draft(app: AppHandle, text: String) -> Result<()
 });
 
 tauri_async_cmd!(open_main_window(app: AppHandle, screen: String) -> Result<(), AppError> => match screen.as_str() {
-    "chat" | "apps" | "activity" | "library" | "voice" | "cloud" | "general" | "trust-proofs" | "tour" | "updates" => { open_screen(&app, &screen); Ok(()) }
+    "chat" | "local" | "local-models" | "library" | "websites" | "voice" | "inbox" | "profile" | "projects" | "offline"
+    | "cloud" | "zkapi" | "apps" | "activity" | "permissions" | "privateFunds"
+    | "general" | "settings" | "status" | "advanced" | "feedback" | "trust-proofs" | "tour" | "updates" => { open_screen(&app, &screen); Ok(()) }
     other => Err(AppError::InvalidInput(format!("No screen named {other}."))),
 });
 
@@ -3523,7 +3525,7 @@ fn ensure_main_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> {
     cancel_window_hibernation(app, "main");
     if let Some(win) = app.get_webview_window("main") { return Some((win, false)); }
     let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-        .title("Regents Cloak").inner_size(1280.0, 720.0).min_inner_size(860.0, 580.0)
+        .title("Regents Cloak").inner_size(1280.0, 720.0).min_inner_size(860.0, 540.0)
         .resizable(true).center().decorations(true).visible(false).build().ok()?;
     apply_windows_mica(&win);
     Some((win, true))
@@ -3857,12 +3859,12 @@ fn tray_menu<M: Manager<tauri::Wry>>(manager: &M, c: &TrayContents) -> tauri::Re
     menu.append(&item("panel", "Show Cloak Panel")?)?;
     menu.append_items(&[
         &item("commandwheel", &format!("Command Wheel ({COMMAND_WHEEL_SHORTCUT})"))?,
-        &item("chat", "Open Chat")?, &item("quickbar", &qb)?, &item("library", "Library")?,
+        &item("chat", "Open Chat")?, &item("quickbar", &qb)?, &item("local", "Local")?,
         &item("apps", "Connected Apps")?, &item("toggle_pause", pause)?,
     ])?;
-    menu.append(&item("private_funds", "Cloak Private Funds")?)?;
-    if c.allows_cloud { menu.append(&item("funds", "Cloud AI")?)?; }
-    menu.append(&item("settings", "Models & Settings…")?)?;
+    menu.append(&item("private_funds", "Private Funds")?)?;
+    if c.allows_cloud { menu.append(&item("funds", "Cloud & Credits")?)?; }
+    menu.append(&item("settings", "Settings…")?)?;
     if c.allows_cloud {
         let tor = if c.tor_on { item("stop_tor", "Stop Tor")? } else { item("start_tor", "Start Tor")? };
         menu.append_items(&[&sep()?, &tor])?;
@@ -3905,8 +3907,8 @@ fn setup_tray(app: &tauri::App, runtime: &CloakRuntime, initial: &AppStateSnapsh
             #[cfg(target_os = "linux")]
             "panel" => toggle_tray_panel_centered(app),
             "commandwheel" => { let _ = toggle_command_wheel_window(app, false); }
-            "chat" => open_screen(app, "chat"), "library" => open_screen(app, "library"), "apps" => open_screen(app, "apps"),
-            "funds" => open_screen(app, "cloud"), "private_funds" => open_screen(app, "privateFunds"), "settings" => open_screen(app, "general"),
+            "chat" => open_screen(app, "chat"), "local" => open_screen(app, "local"), "library" => open_screen(app, "library"), "apps" => open_screen(app, "apps"),
+            "funds" => open_screen(app, "cloud"), "private_funds" => open_screen(app, "privateFunds"), "settings" => open_screen(app, "settings"),
             "tour" => open_screen(app, "tour"), "updates" => open_screen(app, "updates"),
             id @ ("start_tor" | "stop_tor") => {
                 let (app, start) = (app.clone(), id == "start_tor");

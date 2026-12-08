@@ -65,7 +65,7 @@ export function BridgeModal({
   return (
     <Modal open={open} title="Bridge" subtitle="Move funds between Arc USDC, Venice Base USDC, Boundless Tempo USDC.e, and zkAPI ETH." onClose={onClose} maxWidth="max-w-[620px]">
       {securityProfile !== "privateCloud" ? (
-        <AlertBanner tone="warn" role="status"><p>Bridging needs <strong>Allowed connections</strong> set to <strong>Cloud allowed</strong> in General.</p></AlertBanner>
+        <AlertBanner tone="warn" role="status"><p>Bridging needs <strong>Allowed connections</strong> set to <strong>Cloud allowed</strong> in Settings.</p></AlertBanner>
       ) : (
         <div className="space-y-4">
           <form onSubmit={(e) => { e.preventDefault(); void quoteAct.run(); }} className="space-y-3.5">

@@ -50,10 +50,10 @@ function transportMeta(mode: Exclude<TransportMode, "tor">, platform: CloakPlatf
   title?: string; body: string; cta: string; ctaTarget: "cloud" | "general"; Icon: typeof ShieldAlert;
 } {
   if (mode === "directDegraded") {
-    return { pillTone: "amber", pillLabel: "Direct · Degraded", bannerTone: "warn", role: "status", title: "Running without Tor (degraded metadata privacy)", body: "Allowlisted RPC, ASP, and POI endpoints can see your IP address while Tor is off.", cta: "Start Tor in Cloud AI", ctaTarget: "cloud", Icon: ShieldAlert };
+    return { pillTone: "amber", pillLabel: "Direct · Degraded", bannerTone: "warn", role: "status", title: "Running without Tor (degraded metadata privacy)", body: "Allowlisted RPC, ASP, and POI endpoints can see your IP address while Tor is off.", cta: "Start Tor in Cloud & Credits", ctaTarget: "cloud", Icon: ShieldAlert };
   }
   if (mode === "torRequiredUnavailable") {
-    return { pillTone: "red", pillLabel: "Tor required", bannerTone: "err", role: "alert", title: "Network blocked until Tor is running", body: "Your security profile requires Tor SOCKS5 routing before Cloak Private Funds can connect.", cta: "Open Cloud AI", ctaTarget: "cloud", Icon: AlertTriangle };
+    return { pillTone: "red", pillLabel: "Tor required", bannerTone: "err", role: "alert", title: "Network blocked until Tor is running", body: "Your security profile requires Tor SOCKS5 routing before Cloak Private Funds can connect.", cta: "Open Cloud & Credits", ctaTarget: "cloud", Icon: AlertTriangle };
   }
   return { pillTone: "neutral", pillLabel: "Offline · Local Only", bannerTone: "neutral", body: `Allowed connections is set to Local ${deviceNoun(platform)} only. Network actions are hard-blocked; saved balances stay readable offline.`, cta: "Allowed connections…", ctaTarget: "general", Icon: Lock };
 }

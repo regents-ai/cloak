@@ -8,7 +8,7 @@ const runProcess = require('node:util').promisify(execFile);
 async function runTools({page, app, proofDir, record, chooseNative, assets = __dirname}) {
   const result={checks:[],limitations:[],errors:[]};
   const button = name=>page.getByRole('button',{name,exact:true});
-  const tools = async ()=>{await button('Library').click();await page.getByRole('radio',{name:'Voice & Media',exact:true}).click();};
+  const tools = async ()=>{await button('Local').click();await page.getByRole('radio',{name:'Voice & Media',exact:true}).click();};
   async function expectResult(success, section, timeout) {
     const error=page.getByRole('region',{name:section,exact:true}).getByRole('alert');
     await success.or(error).first().waitFor({timeout});
@@ -67,7 +67,8 @@ async function runTools({page, app, proofDir, record, chooseNative, assets = __d
     return {heard,storedAsPlaintext:false};
   });
   await check('Installed model translated an English request into French on the managed loopback runtime',async()=>{
-    await button('Local Models').click();
+    await button('Local').click();
+    await page.getByRole('radio',{name:'Models',exact:true}).click();
     const name='SmolLM2 360M Instruct';
     const download=button('Download '+name), start=button('Start '+name);
     await page.getByText(name,{exact:true}).first().waitFor({timeout:35000});
@@ -96,7 +97,9 @@ async function runTools({page, app, proofDir, record, chooseNative, assets = __d
     return {model:'SmolLM2 360M Instruct',summarized};
   });
   await check('QVAC ranked a screenshot and a recording from an approved collection and reopened both original files',async()=>{
-    await button('Library').click();
+    await button('Local').click();
+    await page.getByRole('radio',{name:'Files',exact:true}).click();
+    await page.getByRole('radio',{name:'Files & Search',exact:true}).click();
     const issue=await fs.readFile(path.join(assets,'media-staging-error.json'),'utf8').catch(err=>{if(err.code==='ENOENT')return null;throw err;});
     assert.equal(issue,null,'Optional pack staging failed: '+(issue??''));
     const fixtures=path.join(assets,'workspace-media');

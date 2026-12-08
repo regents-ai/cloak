@@ -83,9 +83,10 @@ def verify(executable, output):
     def launch():
         nonlocal process, window
         process, window, _ = guest_check.launch_installed(desktop, executable)
-        if guest_check.skip_tour(window, "Library"):
+        if guest_check.skip_tour(window, "Local"):
             raise RuntimeError("The welcome tour opened again after its first launch")
-        button(window, "Library").invoke()
+        button(window, "Local").invoke()
+        method("Files")
         method("Websites")
 
     def enter_url(target_url):

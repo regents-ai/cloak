@@ -53,7 +53,7 @@ export function ProjectsModal({
             <div className="space-y-1.5">
               <p className="text-[12.5px] font-medium">Folders</p>
               <p className="text-[11.5px] text-sec">Local AI searches only these folders while this project is active.</p>
-              {!ragFolders.length ? <p className="text-[12px] text-muted">No indexed folders yet. Add folders in Library or Local Models.</p> : (
+              {!ragFolders.length ? <p className="text-[12px] text-muted">No indexed folders yet. Add folders in Local → Files or Local Access.</p> : (
                 <div className="flex flex-wrap gap-1.5">
                   {ragFolders.map((folder) => {
                     const on = draft.approvedFolders.includes(folder.path);

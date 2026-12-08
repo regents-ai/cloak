@@ -64,7 +64,7 @@ export function WelcomeTour({
                 : server ? `${server.kind} on this PC is ready for offline chat.`
                 : recommended ? `Download ${recommended.name} (${recommended.downloadGb} GB) once for offline chat with no account or crypto.`
                 : "Download a model once for offline chat with no account or crypto."}
-              action={<button type="button" className="cloak-btn-primary" onClick={ready ? onOpenLocalChat : () => onOpen("local")}>{ready ? "Open Local Chat" : "Local Models…"}</button>} />
+              action={<button type="button" className="cloak-btn-primary" onClick={ready ? onOpenLocalChat : () => onOpen("local")}>{ready ? "Open Local Chat" : "Local…"}</button>} />
             <Row boxed icon={<Cable aria-hidden="true" className="h-5 w-5 text-info" />} title="Coding Agents"
               badge={<StatusPill tone="neutral">127.0.0.1:{state.doorPort} · PII Redaction</StatusPill>}
               detail={toolNames ? `Route ${toolNames} and other tools through Cloak with pre-send secret blocking, PII redaction, and spend caps across local ($0) or cloud models.`
@@ -76,7 +76,7 @@ export function WelcomeTour({
                 <SegmentedControl<SecurityProfile> ariaLabel="Allowed connections" value={profile} onChange={(next) => void onSelectProfile(next)}
                   options={[{ value: "localOnly", label: "Local PC only" }, { value: "anonCloud", label: "zkAPI only" }, { value: "privateCloud", label: "Cloud allowed" }]} />
               </div>
-              <Row icon={<Cloud aria-hidden="true" className="h-4 w-4 text-sec" />} title="Private Cloud"
+              <Row icon={<Cloud aria-hidden="true" className="h-4 w-4 text-sec" />} title="Cloud & Credits"
                 badge={<StatusPill tone="neutral">{cloudAllowed ? (profile === "anonCloud" ? "zkAPI Only" : `${boundless ? 4 : 3} Providers`) : "Cloud Disabled"}</StatusPill>}
                 detail={cloudAllowed ? `Cloud models from ${providers}.` : `Turned off by ${SECURITY_PROFILE_META[profile].title}. Switch to zkAPI only or Cloud allowed.`}
                 action={<button type="button" className="cloak-btn-secondary" disabled={!cloudAllowed} onClick={() => onOpen("cloud")}>Set Up…</button>} />
@@ -86,8 +86,8 @@ export function WelcomeTour({
           <div className="space-y-4">
             <h2 className="text-[20px] font-semibold tracking-tight">Boundaries</h2>
             <div className="space-y-2.5">
-              <Row boxed icon={<Cpu aria-hidden="true" className="h-5 w-5 text-ok" />} title="This PC" detail="Built-in models, Library folders and Local Voice work offline on this PC." action={<button type="button" className="cloak-btn-secondary" onClick={() => onOpen("local")}>Local Models…</button>} />
-              <Row boxed icon={<ShieldCheck aria-hidden="true" className="h-5 w-5 text-info" />} title="Privacy Shield" detail={`Secret Tripwire blocks leaked API keys, private words are masked, and you can review exact cloud prompts before sending to ${providers}.`} action={<button type="button" className="cloak-btn-secondary" disabled={!cloudAllowed} onClick={() => onOpen("cloud")}>Private Cloud…</button>} />
+              <Row boxed icon={<Cpu aria-hidden="true" className="h-5 w-5 text-ok" />} title="This PC" detail="Built-in models, Local Files, and Local Voice work offline on this PC." action={<button type="button" className="cloak-btn-secondary" onClick={() => onOpen("local")}>Local…</button>} />
+              <Row boxed icon={<ShieldCheck aria-hidden="true" className="h-5 w-5 text-info" />} title="Privacy Shield" detail={`Secret Tripwire blocks leaked API keys, private words are masked, and you can review exact cloud prompts before sending to ${providers}.`} action={<button type="button" className="cloak-btn-secondary" disabled={!cloudAllowed} onClick={() => onOpen("cloud")}>Cloud &amp; Credits…</button>} />
               <Row boxed icon={<Command aria-hidden="true" className="h-5 w-5 text-sec" />} title="Quick Bar" detail={state.quickBarShortcut ? `Open Cloak over any app with ${state.quickBarShortcut}.` : "Open Cloak over any app."} action={<button type="button" className="cloak-btn-secondary" onClick={onOpenQuickBar}>Open Quick Bar</button>} />
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">

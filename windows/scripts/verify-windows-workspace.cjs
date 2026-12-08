@@ -169,15 +169,16 @@ async function qualifyRecipePolicy(page, record) {
   const brief = "Find annual renewal dates for example@example.test.";
   const review = () => button("Review outgoing message").click();
   async function openBrief() {
-    await button("Library").click();
-    await page.getByRole("radio", { name: "Library", exact: true }).click();
-    await ensureDisclosureOpen(page, /Backups, Recipes & Offline Readiness/i);
+    await button("Local").click();
+    await page.getByRole("radio", { name: "Files", exact: true }).click();
+    await page.getByRole("radio", { name: "Files & Search", exact: true }).click();
+    await ensureDisclosureOpen(page, /Recipes & Offline Readiness/i);
     const details = page.locator("details").filter({ hasText: "Draft a recipe with NEAR" });
     if (!(await details.evaluate((el) => el.open))) await page.getByText("Draft a recipe with NEAR", { exact: true }).click();
     await page.getByLabel("Recipe brief", { exact: true }).fill(brief);
   }
   for (const mode of ["Local PC only", "zkAPI only"]) {
-    await button("General").click();
+    await button("Settings").click();
     await page.getByRole("radio", {name:mode, exact:true}).click();
     await openBrief();
     await review();
@@ -185,13 +186,13 @@ async function qualifyRecipePolicy(page, record) {
     assert.equal(await button("Send reviewed message").count(),0);
   }
   record("Both restricted privacy modes blocked cloud recipe drafting before send");
-  await button("General").click();
+  await button("Settings").click();
   await page.getByRole("radio", {name:"Cloud allowed",exact:true}).click();
-  await button("Apps & Firewall").click();
+  await button("Connected Apps").click();
   await page.getByLabel("Default route for Connected Apps").selectOption("local");
   await openBrief(); await review();
   await page.getByText("Select NEAR as the default route to draft a recipe.",{exact:true}).waitFor();
-  await button("Apps & Firewall").click();
+  await button("Connected Apps").click();
   await page.getByLabel("Default route for Connected Apps").selectOption("near");
   await openBrief(); await review();
   const outgoing = page.getByRole("region",{name:"Outgoing recipe request"});
@@ -259,8 +260,8 @@ const MAC_070_RECEIPT_FIXTURE = `{
 
 async function verifyTrustProofsAndCli({ page, cloak, proofDir, record }) {
   await page().keyboard.press("Control+,");
-  await page().getByRole("heading", { name: "General", exact: true }).waitFor();
-  await ensureDisclosureOpen(page(), /Inspect & Advanced/i);
+  await page().getByRole("heading", { name: "Settings", exact: true }).waitFor();
+  await page().getByRole("radio", { name: "Status & Proofs", exact: true }).click();
   const aboutCard = page().locator("section").filter({ hasText: "Trust & Proofs" });
   await aboutCard.getByRole("button", { name: "Open…", exact: true }).click();
   const dialog = page().getByRole("dialog");
@@ -321,10 +322,20 @@ async function run(exe, proofDir) {
   const page = () => current.page;
   const button = name => page().getByRole("button", { name, exact: true });
   function record(check) { proof.checks.push(check); }
+  async function openFilesSearch() {
+    await button("Local").click();
+    await page().getByRole("radio", { name: "Files", exact: true }).click();
+    await page().getByRole("radio", { name: "Files & Search", exact: true }).click();
+    await page().getByRole("textbox", { name: "Search question", exact: true }).waitFor();
+  }
+  async function openBackupRestore() {
+    await button("Local").click();
+    await page().getByRole("radio", { name: "Offline Packs", exact: true }).click();
+    await page().getByRole("radio", { name: "Backup & Restore", exact: true }).click();
+  }
   async function launchLibrary() {
     current = await launchInstalled(exe);
-    await button("Library").click();
-    await page().getByRole("textbox", { name: "Search question", exact: true }).waitFor();
+    await openFilesSearch();
   }
   async function search(query) {
     await page().getByRole("textbox", { name: "Search question", exact: true }).fill(query);
@@ -394,7 +405,7 @@ async function run(exe, proofDir) {
     assert.match(report, /Quarry\.txt/i);
     record("Built-in renewal report found both notice periods and distinguished an invoice with no renewal clause");
     await fs.writeFile(path.join(proofDir, "renewal-report.txt"), report);
-    await ensureDisclosureOpen(page(), /Backups, Recipes & Offline Readiness/i);
+    await ensureDisclosureOpen(page(), /Recipes & Offline Readiness/i);
     await button("Check selected jobs").click();
     await page().getByRole("listitem").filter({hasText: /^Document search ready.*Opened the matching original passage/}).waitFor();
     await page().getByRole("listitem").filter({hasText: /^Renewal review ready.*3 sources.*Opened a cited clause/}).waitFor();
@@ -405,6 +416,7 @@ async function run(exe, proofDir) {
     assert.equal(await page().getByRole("listitem").filter({hasText: /^Renewal review/}).count(), 0);
 
     record("Offline readiness opened a real search result and renewal clause, reported a missing match, and skipped the unselected job");
+    await openBackupRestore();
     const exported = path.join(proofDir, "windows-export.cloaklibrary");
     await setPassphrase(qaPassphrase);
     const originalArchives = new Set((await fs.readdir(input.fixtureDir)).filter(name => name.endsWith(".cloaklibrary")));
@@ -438,6 +450,7 @@ async function run(exe, proofDir) {
     assert.equal((await registeredCollections()).length, beforeCancel.length + 1, "Exactly one collection was restored");
     const selection = page().locator("select option:checked").filter({hasText: /^Cloak Library /});
     await selection.waitFor({state: "attached"});
+    await openFilesSearch();
     await search("written notice");
     await page().getByRole("button", {name: /Elm\.txt/i}).click();
     await page().getByRole("region", {name: "Original passage"}).getByText(/41 days/i).waitFor();
@@ -499,8 +512,7 @@ async function run(exe, proofDir) {
     let toolsError;
     try { await require("./verify-workspace-tools.cjs").runTools({page:page(),app:current.app,proofDir,record,chooseNative}); }
     catch (error) { toolsError = error; }
-    await button("Library").click();
-    await page().getByRole("radio", { name: "Library", exact: true }).click();
+    await openFilesSearch();
     await chooseAgreements();
     await button("Ask local model").click();
     await page().getByRole("status").filter({hasText:"SmolLM2 uses Library text search. Showing matching passages."}).waitFor();
@@ -508,7 +520,8 @@ async function run(exe, proofDir) {
     record("The starter model showed ordinary Library text matches and identified how to enable model selection");
     const starterModel = "SmolLM2 360M Instruct";
     async function ensureLocalModel() {
-      await button("Local Models").click();
+      await button("Local").click();
+      await page().getByRole("radio", { name: "Models", exact: true }).click();
       const start = button("Start " + starterModel);
       const serving = page().getByText("Serving", {exact:true}).first();
       await start.or(serving).first().waitFor();
@@ -523,23 +536,23 @@ async function run(exe, proofDir) {
     assert.deepEqual(tours.map(Number), [1, ...Array(tours.length - 1).fill(0)], "The welcome tour must open on the first launch and on no later one");
     record("The welcome tour opened by itself on the first launch only, across " + tours.length + " launches");
     await page().keyboard.press("Control+,");
-    await page().getByRole("heading", { name: "General", exact: true }).waitFor();
+    await page().getByRole("heading", { name: "Settings", exact: true }).waitFor();
     await page().keyboard.press("Control+/");
     await page().locator("dialog#welcome-tour").getByRole("button", { name: "Skip", exact: true }).waitFor();
     await page().keyboard.press("Escape");
     await page().locator("dialog#welcome-tour").waitFor({ state: "detached" });
     await page().keyboard.press("Control+1");
     await page().locator("#chat-composer").waitFor();
-    record("Ctrl+, opened General, Ctrl+/ opened the welcome tour, Escape closed it and Ctrl+1 opened Chat");
-    await button("Local Models").click();
+    record("Ctrl+, opened Settings, Ctrl+/ opened the welcome tour, Escape closed it and Ctrl+1 opened Chat");
+    await button("Local").click();
+    await page().getByRole("radio", { name: "Models", exact: true }).click();
     await button("Stop Model").click();
     await button("Stop Model").waitFor({state:"hidden"});
     await button("Download Qwen3 4B").click();
     await button("Start Qwen3 4B").waitFor({timeout:480000});
     await button("Start Qwen3 4B").click();
     await page().getByText("Serving",{exact:true}).waitFor({timeout:180000});
-    await button("Library").click();
-    await page().getByRole("radio", { name: "Library", exact: true }).click();
+    await openFilesSearch();
     await chooseAgreements();
     await button("Ask local model").click();
     await page().getByRole("status").filter({hasText:"The local model selected these original passages."}).waitFor({timeout:150000});

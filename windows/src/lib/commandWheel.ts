@@ -95,7 +95,7 @@ export function buildCommandWheelSnapshot(input: { profile: SecurityProfile; loc
       north: [item("north", "quickBar", "Quick Bar"), item("north", "newLocalChat", "Local Chat"), item("north", "newCloudChat", "Cloud Chat", { isEnabled: cloudAllowed, disabledReason: cloudAllowed ? null : "Disabled in Local only" }), item("north", "voiceNote", "Voice Note")],
       east: [item("east", "profileLocalOnly", "Local Only", { isActive: profile === "localOnly" }), item("east", "profileAnonOnly", "Anon Only", { isActive: profile === "anonCloud" }), item("east", "profileAllModes", "All Modes", { isActive: profile === "privateCloud" }), item("east", "togglePauseApps", appsPaused ? "Resume Apps" : "Pause Apps", { isActive: appsPaused })],
       south: [item("south", "scrubClipboard", "Scrub Clipboard"), item("south", "testSecretBlock", "Test Secret Block"), item("south", "liveActivity", "Activity"), item("south", "trustProofs", "Trust & Proofs")],
-      west: [item("west", "connectedApps", "Connected Apps"), item("west", "cloudAndFunds", "Cloud AI"), item("west", "library", "Library"), item("west", "settings", "Settings")],
+      west: [item("west", "connectedApps", "Connected Apps"), item("west", "cloudAndFunds", "Cloud & Credits"), item("west", "library", "Local"), item("west", "settings", "Settings")],
     },
   };
 }

@@ -1,0 +1,80 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  LOCAL_PILLARS, OPERATIONAL_SPHERES, SETTINGS_SPHERE_META, SETTINGS_TABS,
+  allowedCloudTabsForProfile, pillarForLocalPage, resolveCloudTab, resolveScreenRoute, sphereFullTitle,
+} from "../src/lib/navigation.ts";
+import { shortcutFor } from "../src/lib/shortcuts.ts";
+
+test("operational rail spheres match macOS 4c61ebbf 5-sphere + bottom Settings layout", () => {
+  assert.deepEqual(
+    OPERATIONAL_SPHERES.map((s) => [s.id, s.railLabel, s.fullTitle]),
+    [
+      ["chat", "Chat", "Chat"],
+      ["local", "Local", "Local"],
+      ["cloud", "Cloud", "Cloud & Credits"],
+      ["apps", "Apps", "Connected Apps"],
+      ["privateFunds", "Private", "Private Funds"],
+    ],
+  );
+  assert.equal(SETTINGS_SPHERE_META.fullTitle, "Settings");
+  assert.equal(sphereFullTitle("cloud"), "Cloud & Credits");
+  assert.equal(sphereFullTitle("settings"), "Settings");
+  assert.deepEqual(
+    SETTINGS_TABS.map((t) => t.label),
+    ["Preferences", "Status & Proofs", "Advanced", "Feedback"],
+  );
+});
+
+test("Local pillars and sub-pages map cleanly without nested sidebars", () => {
+  assert.deepEqual(
+    LOCAL_PILLARS.map((p) => p.label),
+    ["Models", "Files", "Voice & Media", "Inbox & Profile", "Offline Packs"],
+  );
+  assert.equal(pillarForLocalPage("models"), "models");
+  assert.equal(pillarForLocalPage("library"), "files");
+  assert.equal(pillarForLocalPage("websites"), "files");
+  assert.equal(pillarForLocalPage("voice"), "voiceMedia");
+  assert.equal(pillarForLocalPage("inbox"), "inboxProfile");
+  assert.equal(pillarForLocalPage("aiProfile"), "inboxProfile");
+  assert.equal(pillarForLocalPage("memoryProjects"), "inboxProfile");
+  assert.equal(pillarForLocalPage("datasets"), "offlinePacks");
+  assert.equal(pillarForLocalPage("archive"), "offlinePacks");
+  assert.equal(pillarForLocalPage("localAccess"), "offlinePacks");
+  assert.equal(pillarForLocalPage("overview"), "offlinePacks");
+});
+
+test("Cloud & Credits tabs filter live by security profile", () => {
+  assert.deepEqual(allowedCloudTabsForProfile("localOnly"), []);
+  assert.deepEqual(allowedCloudTabsForProfile("anonCloud"), ["wallets", "zkapi"]);
+  assert.deepEqual(allowedCloudTabsForProfile("privateCloud"), ["wallets", "near", "boundless", "venice", "surplus", "zkapi"]);
+  assert.equal(resolveCloudTab("near", "anonCloud"), "wallets");
+  assert.equal(resolveCloudTab("zkapi", "anonCloud"), "zkapi");
+  assert.equal(resolveCloudTab("surplus", "privateCloud"), "surplus");
+});
+
+test("resolveScreenRoute maps both canonical and legacy tray/IPC routes", () => {
+  assert.deepEqual(resolveScreenRoute("general"), { sphere: "settings", settingsTab: "preferences" });
+  assert.deepEqual(resolveScreenRoute("settings"), { sphere: "settings", settingsTab: "preferences" });
+  assert.deepEqual(resolveScreenRoute("trust-proofs"), { sphere: "settings", settingsTab: "status", openTrustProofs: true });
+  assert.deepEqual(resolveScreenRoute("library"), { sphere: "local", localPage: "library" });
+  assert.deepEqual(resolveScreenRoute("local"), { sphere: "local", localPage: "models" });
+  assert.deepEqual(resolveScreenRoute("voice"), { sphere: "local", localPage: "voice" });
+  assert.deepEqual(resolveScreenRoute("activity"), { sphere: "apps", appsTab: "activity" });
+  assert.deepEqual(resolveScreenRoute("privateFunds"), { sphere: "privateFunds" });
+  assert.deepEqual(resolveScreenRoute("unknown-xyz"), null);
+});
+
+test("Ctrl+Alt+1..5 switch spheres, Ctrl+Alt+S toggles Chat drawer, and Ctrl+, opens Settings", () => {
+  const keyEvent = (over: Partial<KeyboardEvent>) =>
+    ({ ctrlKey: true, altKey: false, shiftKey: false, metaKey: false, repeat: false, isComposing: false, key: "", code: "", ...over }) as KeyboardEvent;
+
+  assert.deepEqual(shortcutFor(keyEvent({ key: "," })), { kind: "settings" });
+  assert.deepEqual(shortcutFor(keyEvent({ altKey: true, key: "1", code: "Digit1" })), { kind: "sphere", sphere: "chat" });
+  assert.deepEqual(shortcutFor(keyEvent({ altKey: true, key: "2", code: "Digit2" })), { kind: "sphere", sphere: "local" });
+  assert.deepEqual(shortcutFor(keyEvent({ altKey: true, key: "3", code: "Digit3" })), { kind: "sphere", sphere: "cloud" });
+  assert.deepEqual(shortcutFor(keyEvent({ altKey: true, key: "4", code: "Digit4" })), { kind: "sphere", sphere: "apps" });
+  assert.deepEqual(shortcutFor(keyEvent({ altKey: true, key: "5", code: "Digit5" })), { kind: "sphere", sphere: "privateFunds" });
+  assert.deepEqual(shortcutFor(keyEvent({ altKey: true, key: "s", code: "KeyS" })), { kind: "toggleChatDrawer" });
+  assert.deepEqual(shortcutFor(keyEvent({ key: "1", code: "Digit1" })), { kind: "newChat", route: "local" });
+});

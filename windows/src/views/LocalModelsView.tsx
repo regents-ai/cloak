@@ -43,10 +43,10 @@ const SettingRow = ({ title, subtitle, children }: { title: string; subtitle: st
   </div>
 );
 
-export function LocalModelsView({ state, localServers, ragFolders, onRefreshServers, onRefreshRag, onStateUpdated, onAnnounce }: {
-  state: AppStateSnapshot; localServers: DiscoveredLocalServerDto[]; ragFolders: RagFolderDto[];
-  onRefreshServers: () => Promise<DiscoveredLocalServerDto[]>; onRefreshRag: () => Promise<RagFolderDto[]>;
-  onStateUpdated: (next: AppStateSnapshot) => void; onAnnounce: (msg: string) => void;
+export function LocalModelsView({ state, localServers, onRefreshServers, onStateUpdated, onAnnounce, embedded = false }: {
+  state: AppStateSnapshot; localServers: DiscoveredLocalServerDto[];
+  onRefreshServers: () => Promise<DiscoveredLocalServerDto[]>;
+  onStateUpdated: (next: AppStateSnapshot) => void; onAnnounce: (msg: string) => void; embedded?: boolean;
 }) {
   const [scanning, setScanning] = useState(false), [serverError, setServerError] = useState<string | null>(null), [selectingKey, setSelectingKey] = useState<string | null>(null), [lastScannedAt, setLastScannedAt] = useState<string | null>(null);
   const [disc, setDisc] = useState({ more: false, candidates: false, advanced: false });
@@ -58,9 +58,6 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
   const [recommendedIds, setRecommendedIds] = useState<string[]>([]), [pinnedIds, setPinnedIds] = useState<string[]>([]);
   const [userOverrides, setUserOverrides] = useState<UserModelOverridesReportDto | null>(null), [kvCache, setKvCache] = useState<EncryptedKvCacheStatusDto | null>(null), [kvBusy, setKvBusy] = useState(false);
   const [updates, setUpdates] = useState<Record<string, ModelUpdateInfoDto>>({}), [checkingUpdates, setCheckingUpdates] = useState(false), [updateMsg, setUpdateMsg] = useState<string | null>(null);
-  const [addingFolder, setAddingFolder] = useState(false), [showManualFolderModal, setShowManualFolderModal] = useState(false), [manualFolderPath, setManualFolderPath] = useState(""), [ragError, setRagError] = useState<string | null>(null);
-  const [reindexingId, setReindexingId] = useState<string | null>(null), [ragSize, setRagSize] = useState<RagIndexSize | null>(null), [clearingIndex, setClearingIndex] = useState(false);
-  const [searchQuery, setSearchQuery] = useState(""), [searching, setSearching] = useState(false), [searchHits, setSearchHits] = useState<RagHitDto[] | null>(null);
 
   const refreshCatalogAndRuntime = useCallback(async () => {
     try {
@@ -72,15 +69,14 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
   const refreshRewording = useCallback(async () => { try { setRewording(await cloakIpc.getRewordingModel()); } catch (err) { setRewordingError(String(err)); } }, []);
   useEffect(() => {
     let active = true;
-    void Promise.all([onRefreshServers(), onRefreshRag(), refreshCatalogAndRuntime(), refreshRewording()])
+    void Promise.all([onRefreshServers(), refreshCatalogAndRuntime(), refreshRewording()])
       .then(() => { if (active) setLastScannedAt(new Date().toLocaleTimeString()); }).catch((err) => { if (active) setServerError(String(err)); });
     return () => { active = false; };
-  }, [onRefreshServers, onRefreshRag, refreshCatalogAndRuntime, refreshRewording]);
+  }, [onRefreshServers, refreshCatalogAndRuntime, refreshRewording]);
   useTauriEvent(cloakIpc.onModelDownloadProgress, (ev) => {
     setDownloadProgress((p) => ({ ...p, [ev.modelId]: ev }));
     if (ev.phase !== "downloading" && ev.phase !== "verifying") { void refreshRewording(); void refreshCatalogAndRuntime(); }
   });
-  useEffect(() => { void cloakIpc.getRagIndexSize().then(setRagSize, (err) => setRagError(String(err))); }, [ragFolders]);
 
   const allModels = (catalog?.models ?? []).filter((m) => m.installed || m.isUserOverride || m.filename.toLowerCase().endsWith(".gguf"));
   const pinnedSet = new Set(pinnedIds), recSet = new Set(recommendedIds);
@@ -148,12 +144,6 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
     setLlamaBusy(true); setCatalogError(null);
     try { setManagedLlama(await cloakIpc.stopManagedLlama()); await onRefreshServers(); onAnnounce("Stopped the local model"); }
     catch (err) { setCatalogError(String(err)); } finally { setLlamaBusy(false); }
-  };
-  const addFolderByPath = async (folderPath: string) => {
-    const trimmed = folderPath.trim(); if (!trimmed) return setRagError("Enter a valid folder path on this PC.");
-    setAddingFolder(true); setRagError(null);
-    try { const added = await cloakIpc.addRagFolder(trimmed); await onRefreshRag(); setManualFolderPath(""); setShowManualFolderModal(false); onAnnounce(`Indexed ${added.name} (${added.fileCount} files, ${added.chunkCount} passages)`); }
-    catch (err) { setRagError(String(err)); } finally { setAddingFolder(false); }
   };
 
   const renderUnfiltered = (model: GgufModelStatusDto, adapter: UnfilteredAdapterDto) => {
@@ -236,8 +226,8 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
   };
 
   return (
-    <div className="mx-auto max-w-[860px] space-y-5 pb-8">
-      <header className="space-y-1"><h1 className="text-[22px] font-semibold tracking-tight">Local Models</h1></header>
+    <div className={embedded ? "space-y-5" : "mx-auto max-w-[860px] space-y-5 pb-8"}>
+      {!embedded && <header className="space-y-1"><h1 className="text-[22px] font-semibold tracking-tight">Local Models</h1></header>}
       <SectionCard headingId="gguf-catalog-heading" title="Built-in Models" className="p-5 space-y-4" actions={<>
         <StatusPill tone="green" icon={<Cpu aria-hidden="true" className="h-3 w-3" />}>{catalog?.gpuBackend ?? "Detecting GPU…"}</StatusPill>
         {catalog?.memoryGb != null && <StatusPill tone="neutral" icon={<MemoryStick aria-hidden="true" className="h-3 w-3" />}>{catalog.memoryGb} GB RAM</StatusPill>}
@@ -401,6 +391,32 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
         )}
       </SectionCard>
 
+      <ConfirmModal open={cancelling !== null} title="Cancel download?" confirmLabel="Cancel Download" cancelLabel="Keep Downloading" danger body="What has downloaded so far is deleted from this PC." onClose={() => setCancelling(null)}
+        onConfirm={async () => { const m = cancelling; setCancelling(null); if (!m) return; try { if (await cloakIpc.cancelGgufDownload(m.id)) onAnnounce(`Cancelled ${m.name}`); } catch (err) { setCatalogError(String(err)); } }} />
+    </div>
+  );
+}
+
+/** Approved Local Folders (RAG) manager, hosted inside Local -> Offline Packs -> Local Access. */
+export function LocalFoldersSection({ platform, ragFolders, onRefreshRag, onAnnounce }: {
+  platform: AppStateSnapshot["platform"]; ragFolders: RagFolderDto[];
+  onRefreshRag: () => Promise<RagFolderDto[]>; onAnnounce: (msg: string) => void;
+}) {
+  const [addingFolder, setAddingFolder] = useState(false), [showManualFolderModal, setShowManualFolderModal] = useState(false), [manualFolderPath, setManualFolderPath] = useState(""), [ragError, setRagError] = useState<string | null>(null);
+  const [reindexingId, setReindexingId] = useState<string | null>(null), [ragSize, setRagSize] = useState<RagIndexSize | null>(null), [clearingIndex, setClearingIndex] = useState(false);
+  const [searchQuery, setSearchQuery] = useState(""), [searching, setSearching] = useState(false), [searchHits, setSearchHits] = useState<RagHitDto[] | null>(null);
+
+  useEffect(() => { void cloakIpc.getRagIndexSize().then(setRagSize, (err) => setRagError(String(err))); }, [ragFolders]);
+
+  const addFolderByPath = async (folderPath: string) => {
+    const trimmed = folderPath.trim(); if (!trimmed) return setRagError("Enter a valid folder path on this PC.");
+    setAddingFolder(true); setRagError(null);
+    try { const added = await cloakIpc.addRagFolder(trimmed); await onRefreshRag(); setManualFolderPath(""); setShowManualFolderModal(false); onAnnounce(`Indexed ${added.name} (${added.fileCount} files, ${added.chunkCount} passages)`); }
+    catch (err) { setRagError(String(err)); } finally { setAddingFolder(false); }
+  };
+
+  return (
+    <>
       <SectionCard headingId="rag-heading" title="Local Folders" className="p-5 space-y-4" actions={<>
         <button type="button" onClick={() => { setRagError(null); setShowManualFolderModal(true); }} className="cloak-btn-secondary">Enter path…</button>
         <button type="button" disabled={addingFolder} className="cloak-btn-primary inline-flex items-center gap-1.5" onClick={async () => {
@@ -470,12 +486,10 @@ export function LocalModelsView({ state, localServers, ragFolders, onRefreshServ
 
       <Modal open={showManualFolderModal} title="Add Folder" subtitle="Indexed on this PC. Skips .env files, private keys and .git." onClose={() => setShowManualFolderModal(false)}>
         <form onSubmit={(e) => { e.preventDefault(); void addFolderByPath(manualFolderPath); }} className="space-y-4">
-          <FormRow label="Folder path" htmlFor="manual-rag-path" error={ragError}><input id="manual-rag-path" type="text" data-autofocus value={manualFolderPath} onChange={(e) => setManualFolderPath(e.target.value)} placeholder={state.platform === "linux" ? "/home/you/Documents/ObsidianVault" : "C:\\Users\\you\\Documents\\ObsidianVault"} className="cloak-input font-mono-cloak w-full" /></FormRow>
+          <FormRow label="Folder path" htmlFor="manual-rag-path" error={ragError}><input id="manual-rag-path" type="text" data-autofocus value={manualFolderPath} onChange={(e) => setManualFolderPath(e.target.value)} placeholder={platform === "linux" ? "/home/you/Documents/ObsidianVault" : "C:\\Users\\you\\Documents\\ObsidianVault"} className="cloak-input font-mono-cloak w-full" /></FormRow>
           <ConfirmActionBar confirmLabel="Index Folder" busyLabel="Indexing…" busy={addingFolder} submitType="submit" onCancel={() => setShowManualFolderModal(false)} />
         </form>
       </Modal>
-      <ConfirmModal open={cancelling !== null} title="Cancel download?" confirmLabel="Cancel Download" cancelLabel="Keep Downloading" danger body="What has downloaded so far is deleted from this PC." onClose={() => setCancelling(null)}
-        onConfirm={async () => { const m = cancelling; setCancelling(null); if (!m) return; try { if (await cloakIpc.cancelGgufDownload(m.id)) onAnnounce(`Cancelled ${m.name}`); } catch (err) { setCatalogError(String(err)); } }} />
-    </div>
+    </>
   );
 }

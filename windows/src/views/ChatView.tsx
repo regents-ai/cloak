@@ -2,7 +2,7 @@ import { memo, useCallback, useDeferredValue, useEffect, useEffectEvent, useMemo
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import {
   AudioWaveform, BookOpen, Brain, CheckCircle2, ChevronDown, CircleStop, Cloud, CodeXml, Cpu, Download,
-  Eraser, Eye, Gauge, GitBranch, Hammer, Hash, Info, LoaderCircle, Lock, Mic, Paperclip, PencilLine, Play,
+  Eraser, Eye, Gauge, GitBranch, Hammer, Hash, Info, LoaderCircle, Lock, Mic, PanelLeft, Paperclip, PencilLine, Play,
   Send, ShieldAlert, ShieldCheck, Sparkles, Square, Trash2, TriangleAlert, Undo2, Volume2, Waypoints, X, Zap,
 } from "lucide-react";
 import {
@@ -49,6 +49,7 @@ interface ChatViewProps {
   onUpdateSettings: (patch: AppSettingsPatch, msg?: string) => Promise<void>;
   onOpenGeneral: () => void; onOpenConnectedApps: () => void; onOpenLiveTraffic: () => void;
   onOpenLocalModels: () => void; onOpenPrivateCloud: () => void;
+  drawerOpen?: boolean; onToggleDrawer?: () => void;
   onStartAgain: (part: StopPart) => Promise<void>; onStartCloak: (stop: AbortSignal) => Promise<void>;
   onAnnounce: (msg: string) => void; openRequest: ChatOpenRequest | null; onOpenRequestHandled: () => void;
 }
@@ -56,7 +57,7 @@ export type ChatOpenRequest = { kind: "new"; route: DoorRoute | null } | { kind:
 
 const WINDOW_STEP = 40;
 const CLOUD_DROP_NOTICE = "Attachments stay on this PC. Drop files in a Local AI chat, or paste a reviewed text excerpt here.";
-const ROUTE_OFF = "Off under Allowed connections in General.";
+const ROUTE_OFF = "Off under Allowed connections in Settings.";
 const STARTS_FRESH = "The agent won't remember the earlier tasks here.";
 const EFFORT_ICONS: Record<ResponseEffort, typeof Zap> = { low: Zap, medium: Gauge, high: Brain };
 const VISION_NAME_HINTS = ["vision", "-vl", "vl:", "llava", "gemma-3", "gemma3", "qwen3.5", "qwen3.8", "inkling"];
@@ -233,7 +234,7 @@ const RewordNotice = ({ stop, onDismiss }: { stop: RewordStop; onDismiss: () => 
 export function ChatView({
   history, state, localServers, ragFolders, credentialsStatus, phase3Status, onRefreshState, onStateUpdated,
   onRefreshLocalServers, onUpdateRule, onUpdateSettings, onOpenGeneral, onOpenConnectedApps, onOpenLiveTraffic,
-  onOpenLocalModels, onOpenPrivateCloud, onStartAgain, onStartCloak, onAnnounce, openRequest, onOpenRequestHandled,
+  onOpenLocalModels, onOpenPrivateCloud, drawerOpen = true, onToggleDrawer, onStartAgain, onStartCloak, onAnnounce, openRequest, onOpenRequestHandled,
 }: ChatViewProps) {
   const zkapiReady = Boolean(phase3Status?.zkapiReady), cloakRunning = phase3Status?.torState === "running" && phase3Status?.vmState === "running";
   const cloudStop = phase3Status ? firstStop(phase3Status) : null, tempoAvailable = Boolean(credentialsStatus?.senderSidecarAvailable);
@@ -284,7 +285,7 @@ export function ChatView({
   const fail = (err: unknown, id = chat.id) => setError({ chat: id, text: errText(err) });
   const syncTraces = (s: NearTracesSnapshotDto) => setExportedTraceIds(new Set(s.exported.map((f) => f.chatId.toLowerCase())));
   const rewordNeed = !rewordsHere || !rewordingModel || canReword ? null
-    : !rewordingModel.fits ? `${rewordingModel.blocked ?? "This PC can't run the model."} Rewording is on, so nothing goes as written. ${rewordLocked ? "Use Local AI to chat." : "Turn Rewrite wording off in Apps & Firewall, or use Local AI or NEAR."}`
+    : !rewordingModel.fits ? `${rewordingModel.blocked ?? "This PC can't run the model."} Rewording is on, so nothing goes as written. ${rewordLocked ? "Use Local AI to chat." : "Turn Rewrite wording off in Connected Apps, or use Local AI or NEAR."}`
     : rewordingModel.state === "downloading" || downloading.has(rewordingModel.id) ? "Downloading the Prompt Rewriter. You can send once it is on this PC."
     : rewordingModel.blocked !== null ? `${rewordingModel.blocked} Free up space to download the Prompt Rewriter.`
     : "Download the Prompt Rewriter to send. Rewording is on, so nothing goes as written.";
@@ -358,7 +359,7 @@ export function ChatView({
     if (route === "near") { const models = lists.near ?? NEAR_CATALOG; return { rows: cloudChoices("near", nearRows(models.filter((m) => !m.red))), red: cloudChoices("near", nearRows(models.filter((m) => m.red))), status: null, note: nearFailed ? "Couldn't refresh live NEAR catalog; showing verified default models." : null }; }
     if (route === "venice") { const rows = cloudChoices("venice", veniceRows(lists.venice ?? [], state.veniceAllTiers)); return { rows, red: [], status: rows.length ? null : "Venice models will appear when Cloak can reach Venice.", note: null }; }
     if (route === "surplus") { const all = lists.surplus ?? SURPLUS_CATALOG, q = surplusFilter.trim().toLowerCase(), rows = cloudChoices("surplus", surplusRows(q ? all.filter((m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)) : all)); return { rows, red: [], status: rows.length ? null : "No Surplus models match that search.", note: null }; }
-    if (route === "tempo") { const rows = cloudChoices("tempo", boundlessRows(lists.tempo ?? [])); return { rows, red: [], status: rows.length ? null : "Set up Boundless in Private Cloud to load its model list.", note: null }; }
+    if (route === "tempo") { const rows = cloudChoices("tempo", boundlessRows(lists.tempo ?? [])); return { rows, red: [], status: rows.length ? null : "Set up Boundless in Cloud & Credits to load its model list.", note: null }; }
     const rows = cloudChoices("zkapi", zkapiRows(lists.zkapi ?? []));
     return { rows, red: [], status: rows.length ? null : "Start Cloak to load zkAPI models.", note: null };
   }, [route, looking, managed, builtIns, downloading, localServers, lists, nearFailed, state.veniceAllTiers, surplusFilter]);
@@ -694,12 +695,26 @@ export function ChatView({
 
   return (
     <div className="flex h-full min-h-0 gap-4">
-      <ChatList chats={listedChats} openId={chat.id} newChatOpen={isEmptyChat(chat)} busy={history.busy} projects={state.projectProfiles} activeProjectId={state.activeProjectId} exportedTraceIds={exportedTraceIds}
-        onSelectProject={async (id) => { try { const n = await cloakIpc.setActiveProjectProfile(id); onStateUpdated(n); onAnnounce(`Active project: ${id ? n.projectProfiles.find((p) => p.id === id)?.name ?? "Project" : "All folders"}`); } catch (e) { fail(e); } }}
-        onManageProjects={() => setModal("projects")} onNewChat={startNewChat} onSelect={history.select} onDelete={setDeleting} />
+      {drawerOpen && (
+        <ChatList chats={listedChats} openId={chat.id} newChatOpen={isEmptyChat(chat)} busy={history.busy} projects={state.projectProfiles} activeProjectId={state.activeProjectId} exportedTraceIds={exportedTraceIds}
+          onSelectProject={async (id) => { try { const n = await cloakIpc.setActiveProjectProfile(id); onStateUpdated(n); onAnnounce(`Active project: ${id ? n.projectProfiles.find((p) => p.id === id)?.name ?? "Project" : "All folders"}`); } catch (e) { fail(e); } }}
+          onManageProjects={() => setModal("projects")} onNewChat={startNewChat} onSelect={history.select} onDelete={setDeleting} />
+      )}
       <div className="@container flex min-w-0 flex-1 flex-col gap-4">
         <header className="pb-1.5 border-b border-hairline">
-          <div className="flex items-start gap-3">
+          <div className="flex items-start gap-2.5">
+            {onToggleDrawer && (
+              <button
+                type="button"
+                aria-label={drawerOpen ? "Hide chats sidebar" : "Show chats sidebar"}
+                aria-expanded={drawerOpen}
+                title={`${drawerOpen ? "Hide" : "Show"} chats sidebar (Ctrl+Alt+S)`}
+                onClick={onToggleDrawer}
+                className={`mt-0.5 inline-flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-[7px] border cursor-pointer transition-colors ${drawerOpen ? "border-strong bg-active text-ink" : "border-hairline bg-card text-sec hover:bg-hover hover:text-ink"}`}
+              >
+                <PanelLeft aria-hidden="true" className="h-4 w-4" />
+              </button>
+            )}
             <div className="-mx-1 -mt-1 flex h-[42px] min-w-0 flex-1 items-start gap-1.5 overflow-x-auto overflow-y-hidden px-1 pt-1" role="group" aria-label="Chat execution route">
               {chatModes.map((m) => {
                 const selected = route === m.route, opensChat = chatStarted && !selected && !switchesHere(m.route);
@@ -863,12 +878,12 @@ export function ChatView({
               <ul className="space-y-2.5">{guarantees.map((item) => <li key={item.label} className="cloak-subtle p-2.5 space-y-0.5"><div className="flex items-center gap-1.5 text-[11px] font-medium text-muted"><CheckCircle2 aria-hidden="true" className={`h-3 w-3 shrink-0 ${item.ok ? "text-ok" : "text-warn"}`} /><span>{item.label}</span></div><p className="text-[12px] font-medium pl-4.5 break-words">{item.value}</p></li>)}</ul>
             </div>
             {state.securityProfile === "localOnly" ? (
-              <SubtlePanel className="p-2.5 space-y-2 text-[11.5px]"><p className="text-sec">Cloud routes are locked off by <strong>Local PC only</strong>.</p><button type="button" onClick={onOpenGeneral} className="cloak-btn-secondary w-full">Change in General</button></SubtlePanel>
+              <SubtlePanel className="p-2.5 space-y-2 text-[11.5px]"><p className="text-sec">Cloud routes are locked off by <strong>Local PC only</strong>.</p><button type="button" onClick={onOpenGeneral} className="cloak-btn-secondary w-full">Change in Settings</button></SubtlePanel>
             ) : !cloakRunning && (
               <SubtlePanel className="p-2.5 space-y-2 text-[11.5px]">
                 <p className="h-16 leading-4 line-clamp-4 text-sec">{cloudStop ? waitingWords(cloudStop.part, cloudStop.stop) : "Cloak isn't running. It starts when you send over Tor."}</p>
                 {cloudStop?.stop.startAgain ? <button type="button" disabled={startingAgain} onClick={() => { setStartingAgain(true); void onStartAgain(cloudStop.part).finally(() => setStartingAgain(false)); }} className="cloak-btn-secondary inline-flex w-full items-center justify-center gap-1.5"><Play aria-hidden="true" className="h-3 w-3" />{startingAgain ? "Starting…" : "Start Again"}</button>
-                  : <button type="button" onClick={onOpenPrivateCloud} className="cloak-btn-secondary w-full">Open Private Cloud</button>}
+                  : <button type="button" onClick={onOpenPrivateCloud} className="cloak-btn-secondary w-full">Open Cloud &amp; Credits</button>}
               </SubtlePanel>
             )}
           </aside>
