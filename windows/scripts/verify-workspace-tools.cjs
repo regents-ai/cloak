@@ -8,7 +8,7 @@ const runProcess = require('node:util').promisify(execFile);
 async function runTools({page, app, proofDir, record, chooseNative, assets = __dirname}) {
   const result={checks:[],limitations:[],errors:[]};
   const button = name=>page.getByRole('button',{name,exact:true});
-  const tools = ()=>button('Voice & media').click();
+  const tools = async ()=>{await button('Library').click();await page.getByRole('radio',{name:'Voice & Media',exact:true}).click();};
   async function expectResult(success, section, timeout) {
     const error=page.getByRole('region',{name:section,exact:true}).getByRole('alert');
     await success.or(error).first().waitFor({timeout});

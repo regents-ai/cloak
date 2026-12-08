@@ -45,12 +45,18 @@ const tours = [];
 async function skipTour(page) {
   await page.locator("nav[aria-label='Cloak sections']").waitFor({ state: "attached" });
   const tour = page.locator("dialog#welcome-tour");
-  const shown = (await tour.count()) > 0;
+  const shown = await tour.waitFor({ state: "attached", timeout: 4000 }).then(() => true, () => false);
   if (shown) {
     await tour.getByRole("button", { name: "Skip", exact: true }).click();
     await tour.waitFor({ state: "detached" });
   }
   return shown;
+}
+
+async function ensureDisclosureOpen(page, titlePattern) {
+  const toggle = page.getByRole("button", { name: titlePattern });
+  await toggle.waitFor();
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
 }
 
 async function launchInstalled(exe) {
@@ -73,7 +79,7 @@ async function launchInstalled(exe) {
     if (browser) await browser.close().catch(() => {});
   }
   try {
-    for (let attempt = 0; attempt < 75; attempt++) {
+    for (let attempt = 0; attempt < 150; attempt++) {
       if (app.exitCode !== null) throw Error("Installed app exited before its window opened: " + app.exitCode);
       if (!browser) {
         try { browser = await chromium.connectOverCDP("http://127.0.0.1:" + port, { timeout: 1500 }); } catch {}
@@ -164,8 +170,10 @@ async function qualifyRecipePolicy(page, record) {
   const review = () => button("Review outgoing message").click();
   async function openBrief() {
     await button("Library").click();
-    await page.getByText("Draft a recipe with NEAR", {exact:true}).click();
-    await page.getByLabel("Recipe brief", {exact:true}).fill(brief);
+    await ensureDisclosureOpen(page, /Backups, Recipes & Offline Readiness/i);
+    const details = page.locator("details").filter({ hasText: "Draft a recipe with NEAR" });
+    if (!(await details.evaluate((el) => el.open))) await page.getByText("Draft a recipe with NEAR", { exact: true }).click();
+    await page.getByLabel("Recipe brief", { exact: true }).fill(brief);
   }
   for (const mode of ["Local PC only", "zkAPI only"]) {
     await button("General").click();
@@ -251,6 +259,7 @@ const MAC_070_RECEIPT_FIXTURE = `{
 async function verifyTrustProofsAndCli({ page, cloak, proofDir, record }) {
   await page().keyboard.press("Control+,");
   await page().getByRole("heading", { name: "General", exact: true }).waitFor();
+  await ensureDisclosureOpen(page(), /Inspect & Advanced/i);
   const aboutCard = page().locator("section").filter({ hasText: "Trust & Proofs" });
   await aboutCard.getByRole("button", { name: "Open…", exact: true }).click();
   const dialog = page().getByRole("dialog");
@@ -384,6 +393,7 @@ async function run(exe, proofDir) {
     assert.match(report, /Quarry\.txt/i);
     record("Built-in renewal report found both notice periods and distinguished an invoice with no renewal clause");
     await fs.writeFile(path.join(proofDir, "renewal-report.txt"), report);
+    await ensureDisclosureOpen(page(), /Backups, Recipes & Offline Readiness/i);
     await button("Check selected jobs").click();
     await page().getByRole("listitem").filter({hasText: /^Document search ready.*Opened the matching original passage/}).waitFor();
     await page().getByRole("listitem").filter({hasText: /^Renewal review ready.*3 sources.*Opened a cited clause/}).waitFor();

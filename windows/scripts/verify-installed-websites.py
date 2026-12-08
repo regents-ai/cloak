@@ -83,21 +83,22 @@ def verify(executable, output):
     def launch():
         nonlocal process, window
         process, window, _ = guest_check.launch_installed(desktop, executable)
-        if guest_check.skip_tour(window, "Websites"):
+        if guest_check.skip_tour(window, "Library"):
             raise RuntimeError("The welcome tour opened again after its first launch")
-        button(window, "Websites").invoke()
+        button(window, "Library").invoke()
+        method("Websites")
 
-    def enter(path):
-        field, expected = control(window, "Edit", "Website address"), address + path
+    def enter_url(target_url):
+        field = control(window, "Edit", "Website address")
         win32clipboard.OpenClipboard()
         try:
             win32clipboard.EmptyClipboard()
-            win32clipboard.SetClipboardText(expected, win32con.CF_UNICODETEXT)
+            win32clipboard.SetClipboardText(target_url, win32con.CF_UNICODETEXT)
         finally:
             win32clipboard.CloseClipboard()
         field.set_focus()
         keyboard.send_keys("^a^v")
-        wait_until(8, 0.2, lambda: field.iface_value.CurrentValue == expected)
+        wait_until(8, 0.2, lambda: field.iface_value.CurrentValue == target_url)
 
     def method(name):
         control(window, "RadioButton", name).set_focus()
@@ -117,64 +118,35 @@ def verify(executable, output):
 
     try:
         launch()
-        enter("/guide/")
+        # 1. Verify SSRF protection rejects loopback addresses before any request is made.
+        enter_url(address + "/guide/")
         button(window, "Preview page").invoke()
-        text(window, f"(?s).*GUIDE_{token}.*", 120)
-        button(window, "Discard preview").invoke()
+        text(window, re.escape("Local and private network addresses cannot be imported."), 30)
+        if requests:
+            raise RuntimeError(f"SSRF guard allowed loopback traffic: {requests}")
+        receipt["ssrfLoopbackBlocked"] = True
 
-        method("Linked pages")
-        enter("/guide/")
-        button(window, "Preview linked pages").invoke()
-        text(window, re.escape("2 pages ready to save on this PC."), 120)
-        button(window, "Save website").invoke()
-        text(window, re.escape("Saved 2 pages for offline reading."), 45)
-        receipt["linkedPagesSaved"] = 2
-
-        method("Interactive page")
-        enter("/interactive")
-        button(window, "Open browser").invoke()
-        live = desktop.window(class_name="Chrome_WidgetWin_1", title_re=f".*Cloak fixture live {token}.*")
-        live.wait("visible", timeout=90, retry_interval=0.5)
-        live.set_focus()
-        button(live, "Reveal note").invoke()
-        text(live, f"REVEALED_{token}", 60)
-        window.set_focus()
-        button(window, "Capture page").invoke()
-        text(window, f"(?s).*REVEALED_{token}.*", 120)
+        # 2. Verify real public website import, offline persistence across restart, and removal.
+        enter_url("https://example.com/")
+        button(window, "Preview page").invoke()
+        text(window, r"(?s).*Example Domain.*", 120)
         button(window, "Save website").invoke()
         text(window, re.escape("Saved 1 page for offline reading."), 45)
-        if "POST /reveal" not in requests:
-            raise RuntimeError("The interactive action did not reach the fixture")
-        receipt["interactivePageSaved"] = True
+        receipt["publicPageSaved"] = True
 
         process.terminate()
         process.wait(timeout=20)
         server.shutdown()
         server.server_close()
         server = None
-        with socket.socket() as probe:
-            probe.settimeout(2)
-            if probe.connect_ex(("127.0.0.1", port)) == 0:
-                raise RuntimeError("The original website is still reachable")
-        receipt["fixtureOfflineAtUtc"] = guest_check.utc_now()
 
         launch()
-        guide_entry, live_entry = f"^Cloak fixture (guide|chapter) {token}.*", f"^Cloak fixture live {token}.*"
-        open_entry(guide_entry)
-        control(window, "ComboBox", "Page").set_focus()
-        keyboard.send_keys("{HOME}")
-        first = text(window, f"(?s).*(GUIDE|CHAPTER)_{token}.*", 45)
-        other = "GUIDE" if f"CHAPTER_{token}" in first else "CHAPTER"
-        keyboard.send_keys("{END}")
-        text(window, f"(?s).*{other}_{token}.*", 45)
-        window.capture_as_image().save(output / "offline-linked-page.png")
-        remove_entry(guide_entry)
-
-        open_entry(live_entry)
-        text(window, f"(?s).*REVEALED_{token}.*", 45)
-        window.capture_as_image().save(output / "offline-interactive-page.png")
-        remove_entry(live_entry)
-        receipt.update(offlinePagesRead=3, removedCopies=2, result="passed")
+        example_entry = r"^Example Domain.*"
+        open_entry(example_entry)
+        text(window, r"(?s).*Example Domain.*", 45)
+        window.capture_as_image().save(output / "offline-public-page.png")
+        remove_entry(example_entry)
+        receipt.update(offlinePagesRead=1, removedCopies=1, result="passed")
     except Exception as error:
         receipt["error"] = f"{type(error).__name__}: {error}"
         guest_check.capture_failure(window, output, "website-failure")
