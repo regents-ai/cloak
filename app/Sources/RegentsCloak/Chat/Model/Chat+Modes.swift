@@ -57,7 +57,7 @@ extension Chat {
             nearReady: profile.allowsNear && nearMode.hasKey == true && nearMode.keyVerification != .rejected,
             veniceReady: profile.allowsTokenInference && veniceFunded,
             surplusReady: profile.allowsTokenInference && surplusMode.isReadyForSending,
-            boundlessReady: profile.allowsTokenInference && wallet.presence.address != nil && !wallet.lacksFunds && wallet.look != nil,
+            boundlessReady: profile.allowsTokenInference && wallet.presence.address != nil && (!wallet.rootKeyRetired || wallet.depositUsable) && !wallet.lacksFunds && wallet.look != nil,
             zkapiReady: profile.allowsZkAPI && (payer.state == .ready || payer.state == .settling) && payer.band(at: .now) != .due)
     }
 

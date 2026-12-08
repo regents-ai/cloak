@@ -768,6 +768,21 @@ private struct Account: View {
             LabeledContent("Asset") { HStack(spacing: 4) { Text("USDC.e · Tempo"); BoundlessTempoButton() } }
             Only(words: Self.only)
             if let look = wallet.look {
+                if let cfg = look.accountConfig, cfg.rootKeyRetired {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("Original Tempo key retired (T14 configurable account)", systemImage: "exclamationmark.triangle.fill")
+                            .symbolRenderingMode(.multicolor).font(.caption.weight(.medium))
+                        Text("This address was upgraded on Tempo T14 (\(cfg.commitment.prefix(12))…). Direct single-key sends, bridges, and new channels are disabled; existing pre-upgrade channel deposits can still settle or close.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        if let owners = cfg.owners, !owners.isEmpty {
+                            let hdr = [cfg.version.map { "v\($0)" }, cfg.threshold.map { "threshold \($0)" }].compactMap { $0 }.joined(separator: " · ")
+                            Text("Active on-chain approvers\(hdr.isEmpty ? "" : " (\(hdr))"):").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                            ForEach(owners) { o in
+                                Text("\(o.owner) (weight \(o.weight))").font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            }
+                        }
+                    }.padding(.vertical, 2)
+                }
                 if look.providerUnreachable == true {
                     Label("Boundless API is unreachable over Tor. On-chain Tempo balance and emergency Withdraw are still available below.", systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor).font(.caption)
                 } else if !look.setup {
@@ -974,7 +989,7 @@ struct StopRow: View {
 extension RemoteStop {
     func title(viaTor: Bool) -> String {
         switch code {
-        case .noFunds: "Insufficient funds"; case .walletRefused: "Wallet declined"; case .modelUnavailable: "Model unavailable"
+        case .noFunds: "Insufficient funds"; case .walletRefused: "Wallet declined"; case .rootKeyRetired: "Tempo key retired"; case .modelUnavailable: "Model unavailable"
         case .torDown: viaTor ? "Tor connection failed" : "Connection failed"; case .torExitBlocked: viaTor ? "Tor exit blocked" : "Blocked by provider"
         case .answerRefused: "No answer"; case .failed: viaTor ? "Failed over Tor" : "Request failed"; case .unreachable: viaTor ? "Not running" : "Direct helper unavailable"
         }
@@ -983,6 +998,7 @@ extension RemoteStop {
         switch code {
         case .noFunds: "Add USDC.e on Tempo to the wallet, then try again."
         case .walletRefused: "The provider declined this wallet."
+        case .rootKeyRetired: "This Tempo address was upgraded to a T14 configurable account and its original key was retired. Manage it with its active weighted owners or create a new Tempo wallet."
         case .modelUnavailable: "This model can't be used now. Pick another in Funds."
         case .torDown: viaTor ? "Tor couldn't reach the network (slow or dropped Tor circuit). Try again for a fresh Tor exit." : "Couldn't reach the network over direct HTTPS. Check your internet connection and try again."
         case .torExitBlocked: viaTor ? "The provider's firewall blocked this Tor exit node. Try again to switch to a fresh Tor circuit." : "The provider's firewall rejected the request. Try again in a moment."

@@ -801,7 +801,7 @@ public final class Door {
                     let r = try await Remote.completeWithReceipt(ready.body, identity: ready.identity, key: parts.key, deposits: deposits, exchange: parts.exchange, attributeCloak: parts.boundlessAttribution())
                     completion = r.completion; tempoDelta = r.voucherDeltaMicroUSD
                 } catch {
-                    if [.noFunds, .walletRefused, .modelUnavailable, .torDown, .torExitBlocked, .unreachable].contains(error.code) { definitePreCharge = true }
+                    if [.noFunds, .walletRefused, .rootKeyRetired, .modelUnavailable, .torDown, .torExitBlocked, .unreachable].contains(error.code) { definitePreCharge = true }
                     logger.error("door send stopped: \(error.code.rawValue, privacy: .public) \(error.detail, privacy: .private)"); throw Failure(error)
                 }
             case .local:

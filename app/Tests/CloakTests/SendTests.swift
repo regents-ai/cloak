@@ -177,7 +177,7 @@ struct SendTests {
 
     @Test func eachStopComesBackWithItsCode() async throws {
         defer { remove() }
-        for code in ["no_funds", "wallet_refused", "model_unavailable", "tor_down", "failed"] {
+        for code in ["no_funds", "wallet_refused", "root_key_retired", "model_unavailable", "tor_down", "failed"] {
             let standIn = StandIn(answer: Data(#"{"stop":{"code":"\#(code)","detail":"made up"}}"#.utf8))
             let stop = await #expect(throws: RemoteStop.self) {
                 try await Remote.send(
@@ -309,6 +309,32 @@ struct SendTests {
 
         #expect(pieces == [.head(status: 200, headers: ["content-type": "text/event-stream"]), .body(Data("data: {}\n\n".utf8))])
         #expect(await closed.first { _ in true } == true)
+    }
+
+    @Test func tempoT14OwnerRotationReplacesApproversWithoutStaleState() async throws {
+        defer { remove() }
+        let v1 = StandIn(answer: Self.ok(
+            #"{"balance":"5000000","least":"1000000","setup":true,"models":[],"deposit":null,"accountConfig":{"commitment":"0xaaaa","rootKeyRetired":true,"version":1,"threshold":2,"owners":[{"owner":"0x00000000000000000000000000000000000000a1","weight":1},{"owner":"0x00000000000000000000000000000000000000b2","weight":1}]}}"#))
+        let look1 = try await Remote.look(address: "0x01", deposits: deposits, exchange: v1.exchange)
+        #expect(look1.accountConfig?.rootKeyRetired == true)
+        #expect(look1.accountConfig?.version == 1)
+        #expect(look1.accountConfig?.owners?.map(\.owner) == ["0x00000000000000000000000000000000000000a1", "0x00000000000000000000000000000000000000b2"])
+
+        // After an on-chain owner rotation (v1 -> v2 at the same address), look refreshes cleanly with zero stale approvers.
+        let v2 = StandIn(answer: Self.ok(
+            #"{"balance":"5000000","least":"1000000","setup":true,"models":[],"deposit":null,"accountConfig":{"commitment":"0xbbbb","rootKeyRetired":true,"version":2,"threshold":2,"owners":[{"owner":"0x00000000000000000000000000000000000000b2","weight":1},{"owner":"0x00000000000000000000000000000000000000c3","weight":2}]}}"#))
+        let look2 = try await Remote.look(address: "0x01", deposits: deposits, exchange: v2.exchange)
+        #expect(look2.accountConfig?.commitment == "0xbbbb")
+        #expect(look2.accountConfig?.version == 2)
+        #expect(look2.accountConfig?.owners?.map(\.owner) == ["0x00000000000000000000000000000000000000b2", "0x00000000000000000000000000000000000000c3"])
+
+        // When event logs are pruned/reorged and don't match live commitment, owners are omitted rather than stale.
+        let v3 = StandIn(answer: Self.ok(
+            #"{"balance":"5000000","least":"1000000","setup":true,"models":[],"deposit":null,"accountConfig":{"commitment":"0xcccc","rootKeyRetired":true}}"#))
+        let look3 = try await Remote.look(address: "0x01", deposits: deposits, exchange: v3.exchange)
+        #expect(look3.accountConfig?.rootKeyRetired == true)
+        #expect(look3.accountConfig?.commitment == "0xcccc")
+        #expect(look3.accountConfig?.owners == nil)
     }
 
     @Test func answersAreSealedWithTheirConversation() throws {

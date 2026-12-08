@@ -70,6 +70,7 @@ struct Failure: Error, Sendable, Equatable {
         switch stop.code {
         case .noFunds: self.init(402, "insufficient_funds", "The wallet has no funds for this request. Add USDC.e on Tempo in Chat, under Wallet.")
         case .walletRefused: self.init(402, "wallet_refused", "The provider turned the wallet away.")
+        case .rootKeyRetired: self.init(409, "root_key_retired", "This Tempo address was upgraded to a T14 configurable account and its original key was retired. Manage it with its active weighted owners or create a new Tempo wallet.")
         case .modelUnavailable: self.init(404, "model_not_found", "The provider can't use this model now. Pick another.")
         case .torDown: self.init(503, "tor_down", "Tor couldn't reach the provider (slow or blocked exit). Try again for a fresh Tor circuit.")
         case .torExitBlocked: self.init(503, "tor_exit_blocked", "The provider's firewall blocked this Tor exit node. Try again for a fresh Tor circuit.")

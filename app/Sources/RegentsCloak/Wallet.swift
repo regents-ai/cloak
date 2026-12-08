@@ -54,6 +54,8 @@ final class Wallet {
         return deposit.gone != true && deposit.left.units > 0
     }
 
+    var rootKeyRetired: Bool { look?.accountConfig?.rootKeyRetired == true }
+
     var lacksFunds: Bool {
         guard let look else { return false }
         return !depositUsable && look.balance < look.least

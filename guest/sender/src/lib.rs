@@ -10,12 +10,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use alloy::network::{EthereumWallet, ReceiptResponse};
-use alloy::primitives::{address, Address, Bytes, TxKind, B256, U256};
+use alloy::primitives::{address, keccak256, Address, Bytes, TxKind, B256, U256};
 use alloy::providers::{Provider, ProviderBuilder, RootProvider};
 use alloy::rpc::client::ClientBuilder;
+use alloy::rpc::types::Filter;
 use alloy::signers::local::PrivateKeySigner;
 use alloy::signers::{Signer, SignerSync};
-use alloy::sol_types::{Eip712Domain, SolStruct};
+use alloy::sol_types::{Eip712Domain, SolEvent, SolStruct};
 use mpp::client::channel_ops::{
     encode_precompile_request_close_call, encode_precompile_withdraw_call,
 };
@@ -76,6 +77,13 @@ const PERMIT2_ADDRESS: Address = address!("000000000022D473030F116dDEE9F6B43aC78
 const X402_UPTO_PERMIT2_PROXY: Address = address!("4020A4f3b7b90ccA423B9fabCc0CE57C6C240002");
 const SURPLUS_PERMIT2_MAX_APPROVAL_MICROS: u128 = 1_000_000_000_000;
 const BASE_PERMIT2_MIN_GAS_WEI: u128 = 10_000_000_000_000;
+/// Tempo T14 configurable-account precompile (`TIP-1107` / `TIP-1113`).
+pub const TEMPO_CONFIGURABLE_ACCOUNT_PRECOMPILE: Address =
+    address!("AACC000000000000000000000000000000000000");
+/// 4-byte selector for `error RootKeyRetired(address)` (`keccak256("RootKeyRetired(address)")[0..4]`).
+const ROOT_KEY_RETIRED_SELECTOR: &str = "5eb7b977";
+const TEMPO_CONFIG_LOG_WINDOW_BLOCKS: u64 = 250_000;
+const TEMPO_CONFIG_LOG_CHUNK_BLOCKS: u64 = 50_000;
 const TEMPO_RPC_URL: &str = "https://tempo.drpc.org";
 const TEMPO_RPC_FALLBACK: &str = "https://tempo-mainnet.drpc.org";
 const BASE_RPC_URL: &str = "https://base.drpc.org";
@@ -331,6 +339,69 @@ alloy::sol! {
     interface IPermit2 {
         function nonceBitmap(address owner, uint256 wordPos) external view returns (uint256);
     }
+    #[sol(rpc)]
+    interface IConfigurableAccount {
+        struct ConfigurableAccountOwner {
+            address owner;
+            uint8 weight;
+        }
+        function getConfigCommitment(address account) external view returns (bytes32 commitment);
+        event AccountUpgraded(
+            address indexed account,
+            bytes32 indexed commitment,
+            bytes32 salt,
+            uint8 threshold,
+            ConfigurableAccountOwner[] owners
+        );
+        event ConfigurableAccountConfigUpdated(
+            address indexed account,
+            bytes32 salt,
+            uint64 version,
+            uint8 threshold,
+            ConfigurableAccountOwner[] owners
+        );
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TempoAccountOwnerSnapshot {
+    pub owner: Address,
+    pub weight: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TempoAccountConfigSnapshot {
+    pub commitment: B256,
+    pub root_key_retired: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub threshold: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owners: Option<Vec<TempoAccountOwnerSnapshot>>,
+}
+
+/// Computes the exact `TIP-1107` configuration commitment stored in Tempo's account trie.
+pub fn compute_tempo_config_commitment(salt: B256, version: u64, threshold: u8, owners: &[(Address, u8)]) -> B256 {
+    let mut buf = Vec::with_capacity(33 + 32 + 8 + 2 + owners.len() * 21);
+    buf.extend_from_slice(b"tempo:configurable-account:config");
+    buf.extend_from_slice(salt.as_slice());
+    buf.extend_from_slice(&version.to_be_bytes());
+    buf.push(threshold);
+    buf.push(u8::try_from(owners.len()).unwrap_or(u8::MAX));
+    for &(owner, weight) in owners {
+        buf.extend_from_slice(owner.as_slice());
+        buf.push(weight);
+    }
+    keccak256(buf)
+}
+
+/// Recognizes Tempo T14 `RootKeyRetired(address)` errors across RPC text and 4-byte revert selectors.
+pub fn is_root_key_retired_error(detail: &str) -> bool {
+    let lower = detail.to_ascii_lowercase();
+    lower.contains("rootkeyretired") || lower.contains("root key retired") || lower.contains(ROOT_KEY_RETIRED_SELECTOR)
 }
 
 #[derive(Deserialize)]
@@ -407,14 +478,22 @@ pub struct Stop { code: Code, detail: String }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Code { NoFunds, WalletRefused, ModelUnavailable, TorDown, TorExitBlocked, Failed }
+pub enum Code { NoFunds, WalletRefused, RootKeyRetired, ModelUnavailable, TorDown, TorExitBlocked, Failed }
 
 impl Stop {
     pub(crate) fn new(code: Code, detail: impl Into<String>) -> Self { Self { code, detail: detail.into() } }
     pub(crate) fn failed(detail: impl Into<String>) -> Self { Self::new(Code::Failed, detail) }
     pub fn code(&self) -> Code { self.code }
     fn from_transport(err: &(dyn std::error::Error + 'static)) -> Self {
-        Self::new(if unreachable(err) { Code::TorDown } else { Code::Failed }, err.to_string())
+        let detail = err.to_string();
+        let code = if is_root_key_retired_error(&detail) {
+            Code::RootKeyRetired
+        } else if unreachable(err) {
+            Code::TorDown
+        } else {
+            Code::Failed
+        };
+        Self::new(code, detail)
     }
     fn venice(error: reqwest::Error) -> Self {
         let stripped = error.without_url();
@@ -440,13 +519,18 @@ impl From<alloy::contract::Error> for Stop { fn from(e: alloy::contract::Error) 
 
 impl From<MppError> for Stop {
     fn from(error: MppError) -> Self {
-        let code = match &error {
-            MppError::InsufficientBalance(_) | MppError::Tempo(TempoClientError::InsufficientBalance { .. }) => Code::NoFunds,
-            MppError::PaymentRequired { .. } | MppError::VerificationFailed(_) | MppError::PaymentActionRequired(_) => Code::WalletRefused,
-            _ if unreachable(&error) => Code::TorDown,
-            _ => Code::Failed,
+        let detail = error.to_string();
+        let code = if is_root_key_retired_error(&detail) {
+            Code::RootKeyRetired
+        } else {
+            match &error {
+                MppError::InsufficientBalance(_) | MppError::Tempo(TempoClientError::InsufficientBalance { .. }) => Code::NoFunds,
+                MppError::PaymentRequired { .. } | MppError::VerificationFailed(_) | MppError::PaymentActionRequired(_) => Code::WalletRefused,
+                _ if unreachable(&error) => Code::TorDown,
+                _ => Code::Failed,
+            }
         };
-        Self::new(code, error.to_string())
+        Self::new(code, detail)
     }
 }
 impl From<HttpError> for Stop {
@@ -510,6 +594,7 @@ pub fn serve<S: Read + Write + std::marker::Send + 'static>(
 fn code_name(code: Code) -> &'static str {
     match code {
         Code::NoFunds => "no_funds", Code::WalletRefused => "wallet_refused",
+        Code::RootKeyRetired => "root_key_retired",
         Code::ModelUnavailable => "model_unavailable", Code::TorDown => "tor_down",
         Code::TorExitBlocked => "tor_exit_blocked", Code::Failed => "failed",
     }
@@ -872,6 +957,90 @@ async fn balance_live(network: &Network, rpc: &RootProvider<TempoNetwork>, owner
     with_tempo_fallback(network, rpc, |r| { let r = r.clone(); async move { balance(&r, owner).await } }).await
 }
 
+async fn config_commitment(rpc: &RootProvider<TempoNetwork>, account: Address) -> B256 {
+    IConfigurableAccount::new(TEMPO_CONFIGURABLE_ACCOUNT_PRECOMPILE, rpc)
+        .getConfigCommitment(account)
+        .call()
+        .await
+        .unwrap_or(B256::ZERO)
+}
+
+async fn resolve_verified_config_event(
+    rpc: &RootProvider<TempoNetwork>, account: Address, live_commitment: B256,
+) -> Option<(u64, u8, Vec<TempoAccountOwnerSnapshot>)> {
+    let head = rpc.get_block_number().await.ok()?;
+    let floor = head.saturating_sub(TEMPO_CONFIG_LOG_WINDOW_BLOCKS);
+    let topic_account = B256::from(account.into_word());
+    let mut to = head;
+    loop {
+        let from = to.saturating_sub(TEMPO_CONFIG_LOG_CHUNK_BLOCKS.saturating_sub(1)).max(floor);
+        let filter = Filter::new()
+            .address(TEMPO_CONFIGURABLE_ACCOUNT_PRECOMPILE)
+            .event_signature(vec![
+                IConfigurableAccount::ConfigurableAccountConfigUpdated::SIGNATURE_HASH,
+                IConfigurableAccount::AccountUpgraded::SIGNATURE_HASH,
+            ])
+            .topic1(topic_account)
+            .from_block(from)
+            .to_block(to);
+        if let Ok(logs) = rpc.get_logs(&filter).await {
+            for log in logs.into_iter().rev() {
+                if let Ok(ev) = log.log_decode::<IConfigurableAccount::ConfigurableAccountConfigUpdated>() {
+                    let d = ev.inner.data;
+                    let pairs: Vec<(Address, u8)> = d.owners.iter().map(|o| (o.owner, o.weight)).collect();
+                    if compute_tempo_config_commitment(d.salt, d.version, d.threshold, &pairs) == live_commitment {
+                        let owners = pairs.into_iter().map(|(owner, weight)| TempoAccountOwnerSnapshot { owner, weight }).collect();
+                        return Some((d.version, d.threshold, owners));
+                    }
+                } else if let Ok(ev) = log.log_decode::<IConfigurableAccount::AccountUpgraded>() {
+                    let d = ev.inner.data;
+                    let pairs: Vec<(Address, u8)> = d.owners.iter().map(|o| (o.owner, o.weight)).collect();
+                    if d.commitment == live_commitment
+                        && compute_tempo_config_commitment(d.salt, 1, d.threshold, &pairs) == live_commitment
+                    {
+                        let owners = pairs.into_iter().map(|(owner, weight)| TempoAccountOwnerSnapshot { owner, weight }).collect();
+                        return Some((1, d.threshold, owners));
+                    }
+                }
+            }
+        }
+        if from <= floor { break; }
+        to = from.saturating_sub(1);
+    }
+    None
+}
+
+async fn account_config_on(rpc: &RootProvider<TempoNetwork>, account: Address) -> Option<TempoAccountConfigSnapshot> {
+    let commitment = config_commitment(rpc, account).await;
+    if commitment.is_zero() { return None; }
+    let verified = resolve_verified_config_event(rpc, account, commitment).await;
+    Some(TempoAccountConfigSnapshot {
+        commitment,
+        root_key_retired: true,
+        version: verified.as_ref().map(|v| v.0),
+        threshold: verified.as_ref().map(|v| v.1),
+        owners: verified.map(|v| v.2),
+    })
+}
+
+pub async fn inspect_tempo_account_config(network: &Network, account: Address) -> Result<Option<TempoAccountConfigSnapshot>, Stop> {
+    let rpc = network.rpc(&network.rpc_client(&fresh())?)?;
+    Ok(account_config_live(network, &rpc, account).await)
+}
+
+async fn account_config_live(network: &Network, rpc: &RootProvider<TempoNetwork>, account: Address) -> Option<TempoAccountConfigSnapshot> {
+    if let Some(cfg) = account_config_on(rpc, account).await { return Some(cfg); }
+    if network.rpc == TEMPO_RPC_URL {
+        let fb = Network { rpc: TEMPO_RPC_FALLBACK.into(), ..network.clone() };
+        if let Ok(client) = fb.rpc_client(&fresh()) {
+            if let Ok(retry_rpc) = fb.rpc(&client) {
+                return account_config_on(&retry_rpc, account).await;
+            }
+        }
+    }
+    None
+}
+
 async fn channel_state_live(network: &Network, rpc: &RootProvider<TempoNetwork>, channel_id: B256) -> Result<OnChainChannelState, Stop> {
     with_tempo_fallback(network, rpc, |r| {
         let r = r.clone();
@@ -906,7 +1075,8 @@ async fn wallet(network: &Network, address: Address, deposit: Option<Deposit>) -
         let ms: Models = serde_json::from_str(&text).map_err(|e| Stop::failed(format!("the provider's models: {e}")))?;
         Ok::<_, Stop>(ms.data.into_iter().filter_map(|m| Some(json!({ "id": m.id, "pricing": m.pricing? }))).collect::<Vec<_>>())
     };
-    let (bal_res, setup_res, models_res) = tokio::join!(balance_live(network, &rpc, address), setup, models);
+    let (bal_res, setup_res, models_res, account_config) =
+        tokio::join!(balance_live(network, &rpc, address), setup, models, account_config_live(network, &rpc, address));
     let balance = bal_res?;
     let (setup, models, provider_unreachable) = match (setup_res, models_res) {
         (Ok(s), Ok(m)) => (s, m, false),
@@ -925,6 +1095,7 @@ async fn wallet(network: &Network, address: Address, deposit: Option<Deposit>) -
     };
     let mut out = json!({ "balance": Amount(balance), "least": Amount(DEPOSIT), "setup": setup, "models": models, "deposit": deposit });
     if provider_unreachable { out["providerUnreachable"] = json!(true); }
+    if let Some(cfg) = account_config { out["accountConfig"] = json!(cfg); }
     Ok(out)
 }
 
@@ -935,8 +1106,18 @@ impl Send {
         }
         let pk = signer(self.key)?;
         let rpc = network.client(&fresh())?;
-        if !self.deposit.as_ref().is_some_and(Deposit::usable) && balance(&network.rpc(&rpc)?, pk.address()).await? < DEPOSIT {
-            return Err(Stop::new(Code::NoFunds, "the balance is below one deposit"));
+        if !self.deposit.as_ref().is_some_and(Deposit::usable) {
+            let tempo_rpc = network.rpc(&rpc)?;
+            if balance(&tempo_rpc, pk.address()).await? < DEPOSIT {
+                return Err(Stop::new(Code::NoFunds, "the balance is below one deposit"));
+            }
+            let commitment = config_commitment(&tempo_rpc, pk.address()).await;
+            if !commitment.is_zero() {
+                return Err(Stop::new(
+                    Code::RootKeyRetired,
+                    format!("Tempo address {:#x} was upgraded to a T14 configurable account ({commitment:#x}); original single key is retired", pk.address()),
+                ));
+            }
         }
         let client = network.boundless_client(&self.identity, self.attribute_cloak)?;
         let payer = network.session(pk, &client, &rpc, Arc::new(keep))?;
@@ -1036,6 +1217,13 @@ pub(crate) async fn submit_tempo_call(
     rpc: &RootProvider<TempoNetwork>, pk: &PrivateKeySigner, target: Address, input: Bytes, label: &str,
 ) -> Result<B256, Stop> {
     let from = pk.address();
+    let commitment = config_commitment(rpc, from).await;
+    if !commitment.is_zero() {
+        return Err(Stop::new(
+            Code::RootKeyRetired,
+            format!("{label}: Tempo address {from:#x} was upgraded to a T14 configurable account ({commitment:#x}); original single key is retired"),
+        ));
+    }
     let calls = vec![Call { to: TxKind::Call(target), value: U256::ZERO, input }];
     let nonce = rpc.get_transaction_count(from).pending().await?;
     let price = rpc.get_gas_price().await?;
@@ -1295,5 +1483,24 @@ mod tests {
         let large = U256::from_str_radix("123456789012345678901234567890", 10).unwrap();
         let (word, bit) = permit2_nonce_word_and_bit(large);
         assert_eq!((word << 8) | U256::from(bit), large);
+    }
+
+    #[test]
+    fn tempo_t14_commitment_matches_live_moderato_vector_and_detects_retired_root() {
+        // Real Tempo Moderato T14 AccountUpgraded event (block 47997682, account 0x065837405db9253a4d83ef67c5391e5d98d1b15f).
+        let salt: B256 = "0xe36f4aacb738983974e7d0d7d206bf5aa73fd91db604183f14f83db8338ef664".parse().unwrap();
+        let owners = [
+            (address!("025e16abf4ea0ef97b149cf6271a5f4e8c96db6f"), 1u8),
+            (address!("b3714873bc5ae8718620e4ecc9c449a580391343"), 1u8),
+            (address!("d467d07643b2552a6e5e4438ff30e1950d9b3fdb"), 2u8),
+        ];
+        let expected: B256 = "0xc3bd9b0d4519c7c08e49f21cff9d4f3ea08622ed7fc1d88571bc47592bc53ff8".parse().unwrap();
+        assert_eq!(compute_tempo_config_commitment(salt, 1, 2, &owners), expected);
+        assert_ne!(compute_tempo_config_commitment(salt, 2, 2, &owners), expected);
+
+        assert!(is_root_key_retired_error("execution reverted: RootKeyRetired(0x1234)"));
+        assert!(is_root_key_retired_error("server returned custom error 0x5eb7b9770000000000000000000000001111111111111111111111111111111111111111"));
+        assert!(is_root_key_retired_error("Tempo rejected transaction: root key retired"));
+        assert!(!is_root_key_retired_error("execution reverted: insufficient balance"));
     }
 }

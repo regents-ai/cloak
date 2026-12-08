@@ -36,6 +36,8 @@ const VENICE: &str = "venice.test";
 const BASE: &str = "base.test";
 /// The network's channel reserve, which the sender asks for a channel's state.
 const RESERVE: &str = "0x4d50500000000000000000000000000000000000";
+/// Tempo T14 configurable-account precompile (`TIP-1107` / `TIP-1113`).
+const CONFIGURABLE_ACCOUNT: &str = "0xaacc000000000000000000000000000000000000";
 
 /// One connection through the SOCKS stand-in.
 #[derive(Clone, Debug)]
@@ -86,6 +88,8 @@ struct Chain {
     seen: Seen,
     balance: u128,
     channel: Arc<Mutex<u128>>,
+    config_commitment: Arc<Mutex<String>>,
+    config_logs: Arc<Mutex<Vec<Value>>>,
 }
 
 /// The stand-ins and a sender to ask.
@@ -98,6 +102,8 @@ struct Stage {
     /// and no close asked for: none, as for a channel never opened, until a
     /// test sets it.
     channel: Arc<Mutex<u128>>,
+    config_commitment: Arc<Mutex<String>>,
+    config_logs: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Stage {
@@ -115,6 +121,8 @@ impl Stage {
             cut: Default::default(),
         };
         let channel = Arc::new(Mutex::new(0));
+        let config_commitment = Arc::new(Mutex::new(format!("0x{}", "00".repeat(32))));
+        let config_logs = Arc::new(Mutex::new(Vec::new()));
         let tor = stand_ins.block_on(async {
             let provider = Router::new()
                 .route(
@@ -140,6 +148,8 @@ impl Stage {
                 seen: seen.clone(),
                 balance,
                 channel: channel.clone(),
+                config_commitment: config_commitment.clone(),
+                config_logs: config_logs.clone(),
             });
             let rpc = listen(rpc).await;
             let venice_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -175,6 +185,8 @@ impl Stage {
             network,
             seen,
             channel,
+            config_commitment,
+            config_logs,
         }
     }
 
@@ -360,7 +372,12 @@ async fn rpc(State(chain): State<Chain>, Json(call): Json<Value>) -> Json<Value>
             let (settled, deposit, close) = (0, *chain.channel.lock().unwrap(), 0);
             json!(format!("0x{settled:064x}{deposit:064x}{close:064x}"))
         }
+        "eth_call" if to.eq_ignore_ascii_case(CONFIGURABLE_ACCOUNT) => {
+            json!(chain.config_commitment.lock().unwrap().clone())
+        }
         "eth_call" => json!(format!("0x{:064x}", chain.balance)),
+        "eth_blockNumber" => json!("0x100"),
+        "eth_getLogs" => json!(chain.config_logs.lock().unwrap().clone()),
         "eth_chainId" => json!("0x1079"),
         _ => {
             return Json(
@@ -1273,4 +1290,115 @@ fn surplus_requests_leave_for_surplus_api_alone_with_its_header_names() {
         );
     }
     stage.network = stood_in;
+}
+
+#[test]
+fn tempo_t14_owner_rotation_updates_approvers_without_stale_cache_and_blocks_retired_root_send() {
+    use alloy::primitives::{Address, B256};
+    use alloy::sol_types::SolEvent;
+    use cloak_sender::compute_tempo_config_commitment;
+
+    alloy::sol! {
+        struct TestOwner { address owner; uint8 weight; }
+        event ConfigurableAccountConfigUpdated(address indexed account, bytes32 salt, uint64 version, uint8 threshold, TestOwner[] owners);
+    }
+
+    let bubbles = completion(json!({ "role": "assistant", "content": "Bubbles." }), "stop");
+    let stage = Stage::new(200, bubbles.clone(), 5_000_000);
+    let acct: Address = "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a".parse().unwrap();
+    let owner_a: Address = "0x00000000000000000000000000000000000000a1".parse().unwrap();
+    let owner_b: Address = "0x00000000000000000000000000000000000000b2".parse().unwrap();
+    let owner_c: Address = "0x00000000000000000000000000000000000000c3".parse().unwrap();
+    let salt: B256 = "0x2222222222222222222222222222222222222222222222222222222222222222".parse().unwrap();
+    let topic_updated = format!("{:#x}", ConfigurableAccountConfigUpdated::SIGNATURE_HASH);
+    let topic_acct = format!("0x{:0>64}", format!("{acct:x}"));
+
+    let make_log = |version: u64, threshold: u8, owners: &[(Address, u8)], block: u64| {
+        let ev = ConfigurableAccountConfigUpdated {
+            account: acct,
+            salt,
+            version,
+            threshold,
+            owners: owners.iter().map(|&(owner, weight)| TestOwner { owner, weight }).collect(),
+        };
+        let enc = ev.encode_data();
+        json!({
+            "address": CONFIGURABLE_ACCOUNT,
+            "topics": [topic_updated, topic_acct],
+            "data": format!("0x{}", hex_bytes(&enc)),
+            "blockNumber": format!("0x{block:x}"),
+            "transactionHash": format!("0x{:064x}", block),
+            "transactionIndex": "0x0",
+            "blockHash": format!("0x{:064x}", block),
+            "logIndex": "0x0",
+            "removed": false
+        })
+    };
+
+    // 1. Ordinary single-key account: no accountConfig reported.
+    let (reply0, _) = stage.ask(json!({ "op": "wallet", "address": format!("{acct:#x}"), "deposit": Value::Null }));
+    assert!(reply0["ok"].get("accountConfig").is_none(), "{reply0}");
+
+    // 2. Account upgraded to T14 v1: owners [owner_a(1), owner_b(1)], threshold 2.
+    let v1_owners = [(owner_a, 1), (owner_b, 1)];
+    let comm_v1 = compute_tempo_config_commitment(salt, 1, 2, &v1_owners);
+    *stage.config_commitment.lock().unwrap() = format!("{comm_v1:#x}");
+    *stage.config_logs.lock().unwrap() = vec![make_log(1, 2, &v1_owners, 10)];
+
+    let (reply1, _) = stage.ask(json!({ "op": "wallet", "address": format!("{acct:#x}"), "deposit": Value::Null }));
+    let cfg1 = &reply1["ok"]["accountConfig"];
+    assert_eq!(cfg1["rootKeyRetired"], true);
+    assert_eq!(cfg1["commitment"], format!("{comm_v1:#x}"));
+    assert_eq!(cfg1["version"], 1);
+    assert_eq!(cfg1["threshold"], 2);
+    assert_eq!(cfg1["owners"].as_array().unwrap().len(), 2);
+    assert_eq!(cfg1["owners"][0]["owner"], format!("{owner_a:#x}"));
+    assert_eq!(cfg1["owners"][1]["owner"], format!("{owner_b:#x}"));
+
+    // New channel open from retired root fails fast with root_key_retired before hitting provider.
+    let (stopped, _) = stage.ask(send(&"ab".repeat(32), Value::Null));
+    assert_eq!(stopped["stop"]["code"], "root_key_retired", "{stopped}");
+    assert!(stage.seen.requests.lock().unwrap().is_empty());
+
+    // Pre-upgrade usable deposit can still settle off-chain vouchers per TIP-1113.
+    let (settled, _) = stage.ask(send(&"cd".repeat(32), usable()));
+    assert_eq!(settled, answered(&bubbles));
+
+    // 3. Owner rotation to v2 at same address: [owner_b(1), owner_c(2)] (owner_a removed).
+    let v2_owners = [(owner_b, 1), (owner_c, 2)];
+    let comm_v2 = compute_tempo_config_commitment(salt, 2, 2, &v2_owners);
+    *stage.config_commitment.lock().unwrap() = format!("{comm_v2:#x}");
+    stage.config_logs.lock().unwrap().push(make_log(2, 2, &v2_owners, 20));
+
+    let (reply2, _) = stage.ask(json!({ "op": "wallet", "address": format!("{acct:#x}"), "deposit": Value::Null }));
+    let cfg2 = &reply2["ok"]["accountConfig"];
+    assert_eq!(cfg2["commitment"], format!("{comm_v2:#x}"));
+    assert_eq!(cfg2["version"], 2);
+    assert_eq!(cfg2["owners"][0]["owner"], format!("{owner_b:#x}"));
+    assert_eq!(cfg2["owners"][1]["owner"], format!("{owner_c:#x}"));
+    assert_eq!(cfg2["owners"][1]["weight"], 2);
+
+    // 4. Commitment rotated on-chain to v3 without matching logs in RPC window -> never displays stale v2 owners.
+    let comm_v3 = compute_tempo_config_commitment(salt, 3, 1, &[(owner_c, 1)]);
+    *stage.config_commitment.lock().unwrap() = format!("{comm_v3:#x}");
+    let (reply3, _) = stage.ask(json!({ "op": "wallet", "address": format!("{acct:#x}"), "deposit": Value::Null }));
+    let cfg3 = &reply3["ok"]["accountConfig"];
+    assert_eq!(cfg3["rootKeyRetired"], true);
+    assert_eq!(cfg3["commitment"], format!("{comm_v3:#x}"));
+    assert!(cfg3.get("owners").is_none(), "stale v2 owners must never appear: {cfg3}");
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Live Tempo Moderato testnet check (run manually with `TEMPO_LIVE_TEST_ADDRESS=0x... cargo test -- --ignored --nocapture`).
+#[test]
+#[ignore]
+fn live_moderato_t14_wallet_probe() {
+    let address: alloy::primitives::Address = std::env::var("TEMPO_LIVE_TEST_ADDRESS").expect("set TEMPO_LIVE_TEST_ADDRESS").parse().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let net = Network { rpc: "https://rpc.moderato.tempo.xyz".into(), ..Network::direct() };
+    let cfg = rt.block_on(cloak_sender::inspect_tempo_account_config(&net, address)).unwrap();
+    println!("LIVE_MODERATO_CONFIG={}", json!(cfg));
 }

@@ -169,6 +169,7 @@ struct TitlebarModePill: View {
     private var boundlessRouteBadge: (text: String, tone: Tone)? {
         if chat.wallet.readStop != nil && chat.wallet.look == nil { return ("Check failed", .attention) }
         if let d = chat.wallet.look?.deposit, d.gone != true, d.left.units > 0 { return (d.left.text, .ready) }
+        if chat.wallet.rootKeyRetired { return ("Key retired", .attention) }
         if let b = chat.wallet.look?.balance, b.units > 0 { return (b.text, chat.wallet.lacksFunds ? .attention : .ready) }
         return chat.wallet.presence == .absent ? ("Add wallet", .off) : (chat.wallet.lacksFunds ? ("Not funded", .attention) : nil)
     }

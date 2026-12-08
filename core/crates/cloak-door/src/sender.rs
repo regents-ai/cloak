@@ -131,6 +131,10 @@ pub struct TempoWalletSnapshot {
     pub deposit_spent_micro_usd: u64,
     pub deposit_remaining_micro_usd: u64,
     pub deposit_gone: bool,
+    #[serde(default)]
+    pub root_key_retired: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_commitment: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -827,6 +831,7 @@ impl SenderSidecarClient {
         let total = dep.map(|d| parse_amount_u64(d.get("deposit"))).unwrap_or(0);
         let spent = dep.map(|d| parse_amount_u64(d.get("spent"))).unwrap_or(0);
         let gone = dep.and_then(|d| d.get("gone")).and_then(Value::as_bool).unwrap_or(false);
+        let cfg = ok.get("accountConfig").and_then(Value::as_object);
         Ok(TempoWalletSnapshot {
             balance_micro_usd: parse_amount_u64(ok.get("balance")),
             least_deposit_micro_usd: parse_amount_u64(ok.get("least")),
@@ -836,6 +841,8 @@ impl SenderSidecarClient {
             deposit_spent_micro_usd: spent,
             deposit_remaining_micro_usd: if gone { 0 } else { total.saturating_sub(spent) },
             deposit_gone: gone,
+            root_key_retired: cfg.and_then(|c| c.get("rootKeyRetired")).and_then(Value::as_bool).unwrap_or(false),
+            config_commitment: cfg.and_then(|c| c.get("commitment")).and_then(Value::as_str).map(str::to_string),
         })
     }
 
@@ -1188,6 +1195,7 @@ fn map_sender_stop(code: &str, detail: &str) -> DoorFailure {
     let (status, out_code, msg) = match code {
         "no_funds" => (StatusCode::PAYMENT_REQUIRED, "insufficient_funds", "The wallet doesn't have enough for this. Add funds, then try again."),
         "wallet_refused" => (StatusCode::UNAUTHORIZED, "wallet_refused", "The provider turned the wallet away. Try again."),
+        "root_key_retired" => (StatusCode::CONFLICT, "root_key_retired", "This Tempo address was upgraded to a T14 configurable account and its original key was retired. Manage it with its active weighted owners or create a new Tempo wallet."),
         "model_unavailable" => (StatusCode::NOT_FOUND, "model_unavailable", "The provider can't use this model now. Pick another."),
         "tor_down" => (StatusCode::SERVICE_UNAVAILABLE, "tor_down", "Cloak couldn't reach the provider (slow or dropped connection). Try again."),
         "tor_exit_blocked" => (StatusCode::SERVICE_UNAVAILABLE, "tor_exit_blocked", "The provider's firewall turned the request away. Try again in a moment."),
@@ -1563,5 +1571,23 @@ mod tests {
         assert_eq!((s.usdc_balance_micro_usd, s.allowance_micro_usd, s.has_gas_for_approval, s.upto_ready), (12_500_000, u64::MAX, true, true));
         let inf = parse_surplus_permit2_status_json(WALLET, &json!({"usdcBalance": "0", "ethBalanceWei": "0", "permit2Allowance": "115792089237316195423570985008687907853269984665640564039457584007913129639935"}));
         assert_eq!((inf.allowance_micro_usd, inf.upto_ready, inf.has_gas_for_approval), (u64::MAX, true, false));
+    }
+
+    #[tokio::test]
+    async fn tempo_t14_retired_root_snapshot_and_stop_mapping() {
+        let comm = "0xc3bd9b0d4519c7c08e49f21cff9d4f3ea08622ed7fc1d88571bc47592bc53ff8";
+        let addr = spawn_mock_sender_server(move |req, _| match req["op"].as_str().unwrap() {
+            "wallet" => json!({"ok": {
+                "balance": "2500000", "least": "1000000", "setup": true, "models": [], "deposit": Value::Null,
+                "accountConfig": {"commitment": comm, "rootKeyRetired": true, "version": 2, "threshold": 2, "owners": []}
+            }}),
+            _ => json!({"stop": {"code": "root_key_retired", "detail": "RootKeyRetired"}}),
+        });
+        let client = SenderSidecarClient::connect_tcp(addr).unwrap();
+        let snap = client.read_tempo_balance(WALLET, None).await.unwrap();
+        assert!(snap.root_key_retired);
+        assert_eq!(snap.config_commitment.as_deref(), Some(comm));
+        let err = map_sender_stop("root_key_retired", "RootKeyRetired");
+        assert_eq!((err.status, err.code), (StatusCode::CONFLICT, "root_key_retired"));
     }
 }

@@ -111,7 +111,7 @@ public typealias Exchange = @Sendable (_ request: @escaping @Sendable () throws 
 
 public struct RemoteStop: Error, Equatable, Sendable {
     public enum Code: String, Sendable, Decodable {
-        case noFunds = "no_funds", walletRefused = "wallet_refused", modelUnavailable = "model_unavailable"
+        case noFunds = "no_funds", walletRefused = "wallet_refused", rootKeyRetired = "root_key_retired", modelUnavailable = "model_unavailable"
         case torDown = "tor_down", torExitBlocked = "tor_exit_blocked", answerRefused = "answer_refused", failed, unreachable
     }
     public let code: Code, detail: String
@@ -155,7 +155,14 @@ public struct Look: Sendable, Equatable, Decodable {
         public let deposit: Amount, spent: Amount, closeRequestedAt: UInt64?, withdrawAt: UInt64?, gone: Bool?
         public var left: Amount { Amount(units: deposit.units.saturatingSub(spent.units)) }
     }
-    public let balance: Amount, least: Amount, setup: Bool, models: [Model], deposit: Deposit?, providerUnreachable: Bool?
+    public struct AccountConfig: Sendable, Equatable, Decodable {
+        public struct Owner: Sendable, Equatable, Decodable, Identifiable {
+            public let owner: String, weight: UInt8
+            public var id: String { owner.lowercased() }
+        }
+        public let commitment: String, rootKeyRetired: Bool, version: UInt64?, threshold: UInt8?, owners: [Owner]?
+    }
+    public let balance: Amount, least: Amount, setup: Bool, models: [Model], deposit: Deposit?, providerUnreachable: Bool?, accountConfig: AccountConfig?
 }
 
 public struct RemoteAnswer: Sendable, Equatable {

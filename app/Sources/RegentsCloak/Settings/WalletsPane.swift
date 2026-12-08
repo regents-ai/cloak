@@ -18,6 +18,7 @@ struct WalletsPane: View {
 
     private var boundlessStatus: OverviewStatus {
         if let d = wallet.look?.deposit, d.gone != true, d.left.units > 0 { return .amount("\(d.left.text) active") }
+        if wallet.rootKeyRetired { return .state("Key retired", .attention) }
         if let b = wallet.look?.balance { return .amount("\(b.text) Tempo") }
         return wallet.readStop != nil ? .state("Check failed", .attention) : Self.walletState(wallet.presence)
     }
