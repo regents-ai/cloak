@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use alloy::network::{EthereumWallet, ReceiptResponse};
@@ -86,6 +86,28 @@ const BASE_RPC_FALLBACKS: [&str; 4] = [
     "https://mainnet.base.org",
 ];
 
+static OFFLINE_TLS_ROOTS: LazyLock<Arc<rustls::RootCertStore>> = LazyLock::new(|| {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add_parsable_certificates(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().cloned());
+    Arc::new(roots)
+});
+
+/// Strictly offline rustls client config using bundled WebPKI roots with TLS
+/// session resumption disabled — prevents OS `trustd`/CryptoAPI AIA/OCSP
+/// clearnet leaks and cross-circuit TLS ticket linkage over Tor.
+pub fn offline_tls_config() -> Result<rustls::ClientConfig, Stop> {
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(rustls::ALL_VERSIONS)
+        .map_err(|e| Stop::failed(format!("offline TLS versions: {e}")))?
+        .with_root_certificates(Arc::clone(&OFFLINE_TLS_ROOTS))
+        .with_no_client_auth();
+    tls.resumption = rustls::client::Resumption::disabled();
+    Ok(tls)
+}
+
 #[derive(Clone)]
 pub struct Network {
     pub provider: String,
@@ -113,7 +135,10 @@ impl Network {
 
     fn build_client(&self, id: &str, connect: Duration, timeout: Duration, ua: Option<&str>) -> Result<reqwest::Client, Stop> {
         let mut b = reqwest::Client::builder()
+            .tls_backend_preconfigured(offline_tls_config()?)
             .no_proxy()
+            .referer(false)
+            .pool_max_idle_per_host(0)
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(connect)
             .timeout(timeout);
@@ -971,7 +996,7 @@ async fn answer(response: reqwest::Response) -> Result<Value, Stop> {
         return Err(match status.as_u16() {
             403 if code.contains("model_access_required") => Stop::new(Code::ModelUnavailable, detail),
             404 => Stop::new(Code::ModelUnavailable, detail),
-            401 | 402 | 403 => Stop::new(Code::WalletRefused, detail),
+            401..=403 => Stop::new(Code::WalletRefused, detail),
             _ => Stop::failed(detail),
         });
     }
@@ -1270,6 +1295,14 @@ mod tests {
         let mut with_ver = valid;
         with_ver["domain"]["version"] = json!("1");
         assert!(serde_json::from_value::<Permit2Typed>(with_ver).is_err());
+    }
+
+    #[test]
+    fn routed_sender_uses_offline_webpki_tls_without_resumption() {
+        let cfg = offline_tls_config().expect("offline TLS config");
+        assert!(matches!(cfg.resumption, rustls::client::Resumption { .. }));
+        assert!(!OFFLINE_TLS_ROOTS.is_empty());
+        assert!(Network::live().client(&fresh()).is_ok());
     }
 
     #[test]

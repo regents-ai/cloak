@@ -19,8 +19,10 @@ import {
   CryptoService,
   DEFAULT_CIRCUIT_MANIFEST,
   DEPLOYMENTS,
+  EMPTY_ADDRESS,
   ENTRYPOINT_DEPOSIT_ABI,
   EvmContextHashService,
+  EvmPayoutRoutingCodec,
   Groth16Prover,
   KeystoreManager,
   METADATA_STANDARD,
@@ -29,6 +31,8 @@ import {
   PoseidonHashService,
   ProofService,
   WitnessPreparationService,
+  assertDecodedPayoutRoutingMatchesQuote,
+  assertFeeCommitmentLive,
   bigintToHex,
 } from "@0xbow/privacy-pools-v2-sdk";
 import {
@@ -305,6 +309,7 @@ const NOTE_DATA_TUPLE = (name) => ({
 const DEPOSIT_VERIFIER_ABI = verifyProofAbi("uint256[4]");
 const RAGEQUIT_VERIFIER_ABI = verifyProofAbi("uint256[7]");
 const ASP_REGISTRY_ABI = fnAbi("latestASPRoot", [], [{ name: "", type: "uint256" }]);
+const IS_KNOWN_ROOT_ABI = fnAbi("isKnownRoot", [{ name: "_root", type: "uint256" }], [{ name: "isKnown_", type: "bool" }]);
 const POOL_VAULT_SPENT_ABI = fnAbi("spentNullifiers", [{ name: "", type: "uint256" }], [{ name: "", type: "bool" }]);
 const POOL_VAULT_RAGEQUIT_ABI = fnAbi("ragequit", [proofTuple("_proof", "uint256[7]")], [], "nonpayable");
 const POOL_VAULT_TRANSACT_ABI = fnAbi(
@@ -506,6 +511,14 @@ export async function syncBulkAspAndVerifyOnChain({
   };
 }
 
+export async function getLatestAspRoot({ rpcUrl, aspRegistry, opId, brokerHttp }) {
+  const rpc = new BrokerRpcInteractor(rpcUrl, brokerHttp, opId);
+  const onChainRootBigInt = BigInt(
+    await rpc.readContract({ address: aspRegistry, abi: ASP_REGISTRY_ABI, functionName: "latestASPRoot" }),
+  );
+  return { onChainRoot: onChainRootBigInt.toString() };
+}
+
 export async function syncMerkleTrees({
   aspBaseUrl,
   rpcUrl,
@@ -557,6 +570,12 @@ export async function syncMerkleTrees({
   const merkle = new MerkleService({ hashService: await getPoseidonService() });
   const stateRoot = stateLeavesHex.length > 0 ? BigInt(merkle.generateTree(stateLeavesHex).root).toString() : null;
   const keystoreRoot = keystoreLeavesHex.length > 0 ? BigInt(merkle.generateTree(keystoreLeavesHex).root).toString() : null;
+  const stateRootKnownOnChain = stateRoot !== null
+    ? Boolean(await rpc.readContract({ address: poolVault, abi: IS_KNOWN_ROOT_ABI, functionName: "isKnownRoot", args: [BigInt(stateRoot)] }))
+    : false;
+  const keystoreRootKnownOnChain = keystoreRoot !== null
+    ? Boolean(await rpc.readContract({ address: keystore, abi: IS_KNOWN_ROOT_ABI, functionName: "isKnownRoot", args: [BigInt(keystoreRoot)] }))
+    : false;
   return {
     stateLeavesHex,
     keystoreLeavesHex,
@@ -564,6 +583,8 @@ export async function syncMerkleTrees({
     keystoreLeafCount: keystoreLeavesHex.length,
     stateRoot,
     keystoreRoot,
+    stateRootKnownOnChain,
+    keystoreRootKnownOnChain,
   };
 }
 
@@ -812,6 +833,86 @@ export async function proveAndEncodeRagequit({
   };
 }
 
+export function restructureTransactPubSignals(proofResult, nInputs, mOutputs) {
+  const { publicSignals } = proofResult ?? {};
+  const expectedLen = nInputs + mOutputs + 6;
+  if (!Array.isArray(publicSignals) || publicSignals.length !== expectedLen) {
+    throw new Error(`Expected ${expectedLen} transact publicSignals for ${nInputs}x${mOutputs}, got ${publicSignals?.length ?? 0}`);
+  }
+  const nullifiers = publicSignals.slice(0, nInputs).map((s) => BigInt(s));
+  const outputCommitments = publicSignals.slice(nInputs, nInputs + mOutputs).map((s) => BigInt(s));
+  const base = nInputs + mOutputs;
+  return [
+    nullifiers,
+    outputCommitments,
+    [BigInt(publicSignals[base])],
+    [BigInt(publicSignals[base + 1])],
+    [BigInt(publicSignals[base + 2])],
+    [BigInt(publicSignals[base + 3])],
+    [BigInt(publicSignals[base + 4])],
+    [BigInt(publicSignals[base + 5])],
+  ];
+}
+
+export function resolveCanonicalTransactParams({
+  processorAddress,
+  transactParamsDataHex = "0x",
+  signedFeeCommitment = null,
+  tokenId,
+  payoutRecipient = null,
+  feeRecipient = null,
+  feeAmount = null,
+  extraGas = false,
+  isWithdraw = false,
+  nowMs = null,
+}) {
+  if (!processorAddress || typeof processorAddress !== "string") {
+    throw new Error("processorAddress is required for canonical transactParams");
+  }
+  const codec = new EvmPayoutRoutingCodec();
+  if (signedFeeCommitment) {
+    const expMs = Number(signedFeeCommitment.expiration);
+    if (!Number.isFinite(expMs)) throw new Error("Relayer feeCommitment missing valid expiration");
+    if (nowMs !== null && nowMs !== undefined) {
+      if (expMs <= Number(nowMs)) throw new Error(`Fee commitment expired at ${expMs}, current time ${nowMs}`);
+    } else {
+      assertFeeCommitmentLive(expMs);
+    }
+    const quotedAsset = signedFeeCommitment.asset;
+    if (!quotedAsset || String(quotedAsset).toLowerCase() !== String(tokenId).toLowerCase()) {
+      throw new Error(`feeCommitment.asset ${quotedAsset} does not match transact tokenId ${tokenId}`);
+    }
+    if (feeAmount !== null && feeAmount !== undefined && BigInt(signedFeeCommitment.feeAmount) !== BigInt(feeAmount)) {
+      throw new Error(`feeCommitment.feeAmount ${signedFeeCommitment.feeAmount} does not match expected feeAmount ${feeAmount}`);
+    }
+    const data = signedFeeCommitment.data;
+    if (typeof data !== "string" || !data.startsWith("0x") || data.length < 4) {
+      throw new Error("Relayer feeCommitment missing canonical encoded transactParams.data");
+    }
+    if (isWithdraw) {
+      if (!payoutRecipient) throw new Error("payoutRecipient is required to verify relayed withdrawal routing");
+      const decoded = codec.decode(data);
+      assertDecodedPayoutRoutingMatchesQuote(
+        decoded,
+        payoutRecipient,
+        BigInt(feeAmount ?? signedFeeCommitment.feeAmount),
+        { requested: Boolean(extraGas) },
+      );
+    }
+    return { processor: processorAddress, data };
+  }
+  if (isWithdraw && transactParamsDataHex === "0x" && payoutRecipient && feeRecipient) {
+    const data = codec.encode({
+      recipient: payoutRecipient,
+      feeRecipient,
+      feeAmount: BigInt(feeAmount ?? 0),
+      nativeGas: 0n,
+    });
+    return { processor: processorAddress, data };
+  }
+  return { processor: processorAddress, data: transactParamsDataHex };
+}
+
 export async function proveAndEncodeTransact1x1({
   circuitFiles,
   volatileKeys,
@@ -823,10 +924,14 @@ export async function proveAndEncodeTransact1x1({
   labelHex,
   inputNoteSecretHex,
   changeNoteSecretHex,
-  contextHex,
+  contextHex = "auto",
   processorAddress,
   transactParamsDataHex = "0x",
   signedFeeCommitment = null,
+  payoutRecipientAddress = null,
+  feeAmount = null,
+  extraGas = false,
+  isWithdraw = null,
   minUnderlyingOut = null,
   aspLeavesHex = null,
   stateLeavesHex = null,
@@ -905,32 +1010,13 @@ export async function proveAndEncodeTransact1x1({
   }
   const hasChange = BigInt(changeValueHex) > 0n || resolvedRecipientNotes.length === 0;
   const resolvedChangeNotes = hasChange ? [changeNote] : [];
+  const outputCount = resolvedChangeNotes.length + resolvedRecipientNotes.length;
+  if (outputCount !== 1 && outputCount !== 2) {
+    throw new Error(`Unsupported transact output count ${outputCount} (supported: 1 or 2)`);
+  }
+  const circuitName = `transact_1x${outputCount}`;
   const stateLeaf = hashService.hash([COMMITMENT_LEAF_TAG, inputNote.commitment, createdAtBlockHex]);
   const aspLeaf = ncs.computeLabelHash(labelHex);
-
-  const txWitness = await witnessSvc.buildTransactWitness({
-    inputNotes: [inputNote],
-    changeNotes: resolvedChangeNotes,
-    recipientNotes: resolvedRecipientNotes,
-    ownerAddress,
-    privateNullifyingKey: volatileKeys.privateNullifyingKey,
-    privateRevocableKey: volatileKeys.privateRevocableKey,
-    tokenId,
-    amountOut: amountOutHex,
-    tokenIdOut: tokenId,
-    context: contextHex,
-    stateLeaves: Array.isArray(stateLeavesHex) && stateLeavesHex.length > 0 ? stateLeavesHex : [stateLeaf],
-    keystoreLeaves: Array.isArray(keystoreLeavesHex) && keystoreLeavesHex.length > 0 ? keystoreLeavesHex : [keystoreLeaf],
-    aspLeaves: Array.isArray(aspLeavesHex) && aspLeavesHex.length > 0 ? aspLeavesHex : [aspLeaf],
-  });
-  const outputCount = resolvedChangeNotes.length + resolvedRecipientNotes.length;
-  const { proofResult: txProof, formatted, localVerified, proveMs } = await proveAndVerify({
-    circuitName: "transact_1x1",
-    circuitFiles,
-    prove: (ps) => ps.proveTransact(txWitness, 1, outputCount),
-    verify: (ps, pr) => ps.verifyTransact(pr, 1, outputCount),
-    label: "transact_1x1",
-  });
 
   const encryptNote = (noteSecret, value, viewingPubKey) => {
     const key = viewingPubKey ?? volatileKeys?.viewingPublicKey;
@@ -949,8 +1035,54 @@ export async function proveAndEncodeTransact1x1({
       ),
     ),
   ];
-  const vaultProofTuple = { pA: formatted.pA, pB: formatted.pB, pC: formatted.pC, pubSignals: [formatted.pubSignals] };
-  const transactParams = { processor: processorAddress, data: transactParamsDataHex };
+
+  const withdrawFlag = isWithdraw ?? (resolvedRecipientNotes.length === 0 && BigInt(amountOutHex) > 0n);
+  if (requireSyncedTrees && !signedFeeCommitment && transactParamsDataHex === "0x") {
+    throw new Error("Canonical signedFeeCommitment or encoded transactParams.data is required for live transact execution");
+  }
+  const transactParams = resolveCanonicalTransactParams({
+    processorAddress,
+    transactParamsDataHex,
+    signedFeeCommitment,
+    tokenId,
+    payoutRecipient: payoutRecipientAddress ?? recipientAddress,
+    feeAmount,
+    extraGas,
+    isWithdraw: withdrawFlag,
+  });
+  const canonicalContext = new EvmContextHashService().computeTransactContext(transactParams, noteData);
+  const callerContextExplicit = Boolean(contextHex && contextHex !== "auto");
+  if (requireSyncedTrees && callerContextExplicit && BigInt(contextHex) !== BigInt(canonicalContext)) {
+    throw new Error("Refused non-canonical transact contextHex; context must equal EvmContextHashService.computeTransactContext(transactParams, noteData)");
+  }
+  const resolvedContext = requireSyncedTrees || !callerContextExplicit ? canonicalContext : contextHex;
+  const resolvedTokenIdOut = BigInt(amountOutHex) === 0n ? EMPTY_ADDRESS : tokenId;
+
+  const txWitness = await witnessSvc.buildTransactWitness({
+    inputNotes: [inputNote],
+    changeNotes: resolvedChangeNotes,
+    recipientNotes: resolvedRecipientNotes,
+    ownerAddress,
+    privateNullifyingKey: volatileKeys.privateNullifyingKey,
+    privateRevocableKey: volatileKeys.privateRevocableKey,
+    tokenId,
+    amountOut: amountOutHex,
+    tokenIdOut: resolvedTokenIdOut,
+    context: resolvedContext,
+    stateLeaves: Array.isArray(stateLeavesHex) && stateLeavesHex.length > 0 ? stateLeavesHex : [stateLeaf],
+    keystoreLeaves: Array.isArray(keystoreLeavesHex) && keystoreLeavesHex.length > 0 ? keystoreLeavesHex : [keystoreLeaf],
+    aspLeaves: Array.isArray(aspLeavesHex) && aspLeavesHex.length > 0 ? aspLeavesHex : [aspLeaf],
+  });
+  const { proofResult: txProof, formatted, localVerified, proveMs } = await proveAndVerify({
+    circuitName,
+    circuitFiles,
+    prove: (ps) => ps.proveTransact(txWitness, 1, outputCount),
+    verify: (ps, pr) => ps.verifyTransact(pr, 1, outputCount),
+    label: circuitName,
+  });
+
+  const pubSignals2d = restructureTransactPubSignals(txProof, 1, outputCount);
+  const vaultProofTuple = { pA: formatted.pA, pB: formatted.pB, pC: formatted.pC, pubSignals: pubSignals2d };
   const transactCalldata = encodeFunctionData({
     abi: POOL_VAULT_TRANSACT_ABI,
     functionName: "transact",
@@ -981,7 +1113,11 @@ export async function proveAndEncodeTransact1x1({
   return {
     localVerified,
     proveMs,
+    circuitName,
+    canonicalContext,
+    transactParams,
     pubSignalsCount: txProof.publicSignals.length,
+    pubSignals2d: pubSignals2d.map((row) => row.map(String)),
     transactSelector: transactCalldata.slice(0, 10),
     transactCalldata,
     ppRouterWithdrawSelector: ppRouterWithdrawCalldata ? ppRouterWithdrawCalldata.slice(0, 10) : null,
@@ -994,6 +1130,8 @@ export async function proveAndEncodeTransact1x1({
     recipientCommitments: resolvedRecipientNotes.map((n) => BigInt(n.commitment).toString()),
   };
 }
+
+export const proveAndEncodeTransact = proveAndEncodeTransact1x1;
 
 export async function fetchLiveRelayerQuote({
   relayerBaseUrl,

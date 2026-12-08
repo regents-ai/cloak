@@ -1,4 +1,5 @@
 //! Live Arc Mainnet (chain ID 5042, Circle domain 26) and Circle CCTP V2 / Gateway execution.
+#![allow(clippy::too_many_arguments)]
 
 use alloy::network::EthereumWallet;
 use alloy::primitives::{address, Address, Bytes, FixedBytes, B256, U256};

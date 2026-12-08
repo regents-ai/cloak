@@ -21,27 +21,49 @@ public struct DiscoveredLocalModel: Identifiable, Equatable, Hashable, Sendable,
         }
     }
 
+    public enum ExecutionLocality: String, Codable, Sendable {
+        case verifiedOnDevice
+        case externalLoopbackUnverified
+    }
+
     public let server: ServerKind
     public let baseURL: URL
     public let modelID: String
     public let createdAt: Date?
     public let qualityScore, recencyScore: Int
     public let capabilities: [String]
+    public let executionLocality: ExecutionLocality
 
     public var id: String { "\(server.rawValue)::\(baseURL.absoluteString)::\(modelID)" }
     public var supportsEmbeddings: Bool { capabilities.contains("embeddings") }
     public var supportsDecisions: Bool { capabilities.contains("decision") }
+    public var localityDisclosure: String {
+        switch server {
+        case .lmStudio:
+            "External loopback API — execution location is not verified by Cloak (LM Link or remote MCP tools may forward requests off-device)."
+        default:
+            "External loopback API — execution location is not verified by Cloak (remote plugins or proxies configured in this server may leave this device)."
+        }
+    }
     public var displayName: String {
         (modelID.split(separator: "/").last.map(String.init) ?? modelID)
             .replacingOccurrences(of: ".gguf", with: "", options: .caseInsensitive)
             .replacingOccurrences(of: "_", with: " ")
     }
 
-    public init(server: ServerKind, baseURL: URL, modelID: String, createdAt: Date? = nil, capabilities: [String]? = nil) {
+    public init(
+        server: ServerKind,
+        baseURL: URL,
+        modelID: String,
+        createdAt: Date? = nil,
+        capabilities: [String]? = nil,
+        executionLocality: ExecutionLocality = .externalLoopbackUnverified
+    ) {
         self.server = server; self.baseURL = baseURL; self.modelID = modelID; self.createdAt = createdAt
         let rank = LocalModelRanking.score(identifier: modelID, createdAt: createdAt)
         qualityScore = rank.quality; recencyScore = rank.recency
         self.capabilities = capabilities ?? LocalServerDiscovery.inferCapabilities(for: modelID)
+        self.executionLocality = executionLocality
     }
 }
 

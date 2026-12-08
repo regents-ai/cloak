@@ -787,12 +787,14 @@ dependencies = [
  "http",
  "rand 0.8.8",
  "reqwest 0.12.28",
+ "rustls",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "url",
  "uuid",
+ "webpki-roots",
 ]
 
 [[package]]

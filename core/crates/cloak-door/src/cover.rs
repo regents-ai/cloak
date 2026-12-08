@@ -4,7 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -130,9 +130,34 @@ pub async fn fetch_cover_page(tor: SocketAddr, url: &str) -> CoverEntry {
     }
 }
 
+static COVER_OFFLINE_ROOTS: LazyLock<Arc<rustls::RootCertStore>> = LazyLock::new(|| {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    Arc::new(roots)
+});
+
+/// Strictly offline WebPKI TLS configuration with session resumption disabled
+/// so cover-traffic requests never invoke OS certificate AIA/OCSP clearnet
+/// verifiers or share TLS session tickets across Tor circuits.
+pub(crate) fn offline_cover_tls_config() -> rustls::ClientConfig {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(rustls::ALL_VERSIONS)
+        .expect("rustls protocol versions")
+        .with_root_certificates(Arc::clone(&COVER_OFFLINE_ROOTS))
+        .with_no_client_auth();
+    tls.resumption = rustls::client::Resumption::disabled();
+    tls
+}
+
 async fn fetch(tor: SocketAddr, url: &str) -> reqwest::Result<(u16, u64)> {
     let circuit = Uuid::new_v4().simple().to_string();
     let client = reqwest::Client::builder()
+        .use_preconfigured_tls(offline_cover_tls_config())
+        .no_proxy()
+        .referer(false)
+        .redirect(reqwest::redirect::Policy::none())
+        .pool_max_idle_per_host(0)
         .proxy(reqwest::Proxy::all(format!("socks5h://cover-{}:x@{tor}", &circuit[..12]))?)
         .user_agent("Mozilla/5.0")
         .read_timeout(Duration::from_secs(25))
@@ -143,4 +168,15 @@ async fn fetch(tor: SocketAddr, url: &str) -> reqwest::Result<(u16, u64)> {
     let mut bytes = 0u64;
     while let Some(chunk) = resp.chunk().await? { bytes += chunk.len() as u64; }
     Ok((status, bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cover_tls_uses_offline_webpki_roots() {
+        assert!(!COVER_OFFLINE_ROOTS.is_empty());
+        let _ = offline_cover_tls_config();
+    }
 }

@@ -75,11 +75,10 @@ docker run --rm --cpus 2 --memory 4g -v "$repo/guest/sender:/src:ro" -v "cloak-s
 # zkapi-walletd source with its pinned protocol submodule, patched with the
 # mainnet tree's companion.patch and protocol-transport.patch as the tree's
 # scripts/prepare-zkapi.sh patches them, then with
-# guest/pay/companion-start.patch. That one takes out the only network call
-# the companion makes before it listens, a fetch of the protocol server's
-# /health to see that it offers direct OpenRouter requests: the guest has no
-# network at boot, and a request in that mode fails at the server anyway if
-# the server stops offering it. Rust, in guest/zkapi/Dockerfile's image, with
+# guest/pay/companion-start.patch (skip boot-time /health check) and
+# guest/pay/companion-uniform-sync.patch (backport uniform /v1/tree/snapshot
+# sync + on-chain currentRoot() anchoring, removing /v1/tree/notes/{id}/path
+# note-selection disclosure). Rust, in guest/zkapi/Dockerfile's image, with
 # crates, copy and build in the trial's Docker volume between builds. The
 # trees are untrusted: they are seen read-only, the crates are fetched
 # first, which runs none of their code, and the build, which runs the tree's
@@ -93,7 +92,7 @@ docker run --rm --cpus 2 --memory 4g -v "$repo/reference/src/zkapi-walletd:/wall
 		mkdir -p /cache/src/protocol
 		git -c safe.directory="*" -C /walletd archive HEAD | tar -x -C /cache/src
 		git -c safe.directory="*" -C /protocol archive HEAD | tar -x -C /cache/src/protocol
-		cd /cache/src && git apply /patches/companion.patch && git apply /pay/companion-start.patch
+		cd /cache/src && git apply /patches/companion.patch && git apply /pay/companion-start.patch && git apply --check /pay/companion-uniform-sync.patch && git apply /pay/companion-uniform-sync.patch
 		cd /cache/src/protocol && git apply /patches/protocol-transport.patch
 		cargo fetch --quiet --locked --manifest-path /cache/src/Cargo.toml'
 docker run --rm --network none --cpus 2 --memory 4g -v "cloak-zkapi-walletd-build$suffix:/cache" -v "$out:/out" \

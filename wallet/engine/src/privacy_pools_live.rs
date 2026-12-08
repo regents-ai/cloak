@@ -40,7 +40,8 @@ use crate::{
     session::Report,
 };
 
-const CORE_CIRCUITS: &[&str] = &["deposit", "ragequit", "transact_1x1"];
+const CORE_CIRCUITS: &[&str] = &["deposit", "ragequit", "transact_1x1", "transact_1x2"];
+const BN254_FR_MODULUS_HEX: &str = "30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001";
 const PINATA_IPFS_GATEWAY: &str = "https://gateway.pinata.cloud/ipfs";
 const PP_DERIVATION_PURPOSE: &str = "This signature is used to deterministically derive application-specific secrets from your master seed. It is not a transaction and will not cost any gas.";
 const DEFAULT_QUOTE_TTL_SECS: i64 = 180;
@@ -466,6 +467,12 @@ impl PrivacyPoolsLiveSession {
             "poolVault": self.manifest.pool_vault, "keystore": self.manifest.keystore,
             "fromBlock": self.manifest.from_block, "toBlock": synced_block, "opId": op_id,
         })).await?;
+        if trees["stateRootKnownOnChain"] != Value::Bool(true) || trees["keystoreRootKnownOnChain"] != Value::Bool(true) {
+            return Err(Failure::rejected(
+                "Synced PoolVault or Keystore Merkle root is not recognized on-chain via isKnownRoot().",
+                "pp trees unknown_root",
+            ));
+        }
         self.cached_state_leaves = trees["stateLeavesHex"].as_array()
             .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
             .unwrap_or_default();
@@ -560,20 +567,28 @@ impl PrivacyPoolsLiveSession {
                         Failure::rejected("No single ASP-approved note covers this amount.", "pp insufficient_balance")
                     }
                 })?;
+                let provisional_outputs: u8 = if req.kind == PrivacyPoolsOpKind::PrivateTransfer && note.amount_raw > amount_raw { 2 } else { 1 };
                 self.ensure_worker_unlocked(signer).await?;
                 let q = self.call_worker("fetch_live_relayer_quote", json!({
                     "relayerBaseUrl": self.manifest.relayer_base_url, "chainId": self.manifest.chain_id,
                     "kind": if req.kind == PrivacyPoolsOpKind::RelayedWithdraw { "relayed_withdraw" } else { "private_transfer" },
                     "asset": pool_asset_addr, "amount": amount_raw.to_string(),
-                    "recipient": recipient_checked, "opId": op_id,
+                    "recipient": recipient_checked, "inputs": 1, "outputs": provisional_outputs, "opId": op_id,
                 })).await?;
                 let proc_addr = q["processor"].as_str().unwrap_or("").to_owned();
                 if !proc_addr.eq_ignore_ascii_case(self.manifest.privacy_pool_relay) {
                     return Err(Failure::rejected("Relayer returned an unpinned processor address.", "pp relayer processor_mismatch"));
                 }
+                if q["feeCommitment"]["asset"].as_str().is_none_or(|a| !a.eq_ignore_ascii_case(&pool_asset_addr)) {
+                    return Err(Failure::rejected("Relayer feeCommitment asset does not match selected pool asset.", "pp relayer asset_mismatch"));
+                }
                 let fee_u128 = q["feeAmount"].as_str().unwrap_or("0").parse::<u128>().unwrap_or(0);
                 if note.amount_raw < amount_raw.saturating_add(fee_u128) {
                     return Err(Failure::rejected("ASP-approved note balance is too small to cover amount plus relayer fee.", "pp insufficient_balance"));
+                }
+                let change_raw = note.amount_raw.saturating_sub(amount_raw.saturating_add(fee_u128));
+                if req.kind == PrivacyPoolsOpKind::PrivateTransfer && change_raw > 0 && self.verified_circuit_on_disk(tier, "transact_1x2").is_none() {
+                    return Err(Failure::rejected("Pre-warm Privacy Pools circuits first (missing transact_1x2 for private transfer with change).", "pp prepare prewarm_required"));
                 }
                 let exp_s = q["expirationMs"].as_i64().map(|ms| ms / 1000).unwrap_or(now + DEFAULT_QUOTE_TTL_SECS).min(now + DEFAULT_QUOTE_TTL_SECS);
                 let min_out = matches!(route, AssetRoute::YieldShareWrapped { .. }).then_some(amount_raw.saturating_sub(amount_raw / 100));
@@ -655,6 +670,9 @@ impl PrivacyPoolsLiveSession {
         let prep = self.prepared.remove(&req.op_id).ok_or_else(|| {
             Failure::rejected("Prepared Privacy Pools plan not found or already consumed.", "pp exec unprepared")
         })?;
+        if prep.plan.chain_id != self.manifest.chain_id {
+            return Err(Failure::rejected("Prepared plan chain does not match active Privacy Pools session.", "pp exec chain_mismatch"));
+        }
         if prep.plan.plan_sha256 != req.plan_sha256 {
             return Err(Failure::rejected("Plan hash mismatch; prepare a fresh quote.", "pp exec plan_mismatch"));
         }
@@ -783,10 +801,19 @@ impl PrivacyPoolsLiveSession {
                 (hash, "ragequit_public_exit_submitted".to_owned())
             }
             PrivacyPoolsOpKind::RelayedWithdraw | PrivacyPoolsOpKind::PrivateTransfer => {
-                let files = self.verified_circuit_on_disk(tier, "transact_1x1")
-                    .ok_or_else(|| Failure::rejected("Missing pre-warmed transact_1x1 circuit.", "pp exec missing_circuit"))?;
                 if self.cached_state_leaves.is_empty() || self.cached_keystore_leaves.is_empty() || self.cached_asp_leaves.is_empty() {
                     return Err(Failure::rejected("Run Privacy Pools Sync to fetch live state, keystore, and ASP Merkle trees before executing.", "pp exec sync_trees_required"));
+                }
+                let live_asp = self.call_worker("get_latest_asp_root", json!({
+                    "rpcUrl": self.rpc_url, "aspRegistry": self.manifest.asp_registry, "opId": exec_op_id,
+                })).await?;
+                if live_asp["onChainRoot"].as_str() != Some(prep.asp_root_at_prepare.as_str())
+                    || self.state.last_verified_asp_root != prep.asp_root_at_prepare
+                {
+                    return Err(Failure::rejected(
+                        "On-chain ASP root drifted after quote preparation; re-sync and prepare a fresh plan.",
+                        "pp exec asp_root_drift",
+                    ));
                 }
                 let note = prep.selected_note.clone().ok_or_else(|| Failure::rejected("No ASP-approved note selected.", "pp exec no_note"))?;
                 let secret_hex = self.state.note_secrets.get(&note.commitment).cloned()
@@ -796,7 +823,10 @@ impl PrivacyPoolsLiveSession {
                 let label_hex = parse_bn254_label_hex(&note.label)?;
                 let created_blk = self.state.note_created_blocks.get(&note.commitment).copied().unwrap_or(self.state.last_synced_block.max(1));
                 let is_private_transfer = prep.plan.kind == PrivacyPoolsOpKind::PrivateTransfer;
-                let (recipient_addr, recipient_secret, recipient_val_hex, amount_out_hex) = if is_private_transfer {
+                let circuit_name = if is_private_transfer && change_raw > 0 { "transact_1x2" } else { "transact_1x1" };
+                let files = self.verified_circuit_on_disk(tier, circuit_name)
+                    .ok_or_else(|| Failure::rejected(format!("Missing pre-warmed {circuit_name} circuit."), "pp exec missing_circuit"))?;
+                let (recipient_addr, recipient_secret, recipient_val_hex, amount_out_hex, payout_recipient) = if is_private_transfer {
                     let recip = prep.plan.recipient.as_deref()
                         .and_then(|r| hex_address(r.trim()))
                         .map(|a| a.to_checksum(None))
@@ -806,19 +836,28 @@ impl PrivacyPoolsLiveSession {
                         Some(random_bn254_scalar_hex()?),
                         Some(format!("0x{:x}", prep.amount_raw)),
                         format!("0x{:x}", prep.fee_raw),
+                        None,
                     )
                 } else {
-                    (None, None, None, format!("0x{:x}", prep.amount_raw.saturating_add(prep.fee_raw)))
+                    let payout = prep.plan.recipient.as_deref()
+                        .and_then(|r| hex_address(r.trim()))
+                        .map(|a| a.to_checksum(None))
+                        .ok_or_else(|| Failure::invalid_request("Valid payout recipient address is required for withdrawal.", "pp exec recipient"))?;
+                    (None, None, None, format!("0x{:x}", prep.amount_raw.saturating_add(prep.fee_raw)), Some(payout))
                 };
-                let tx_res = self.call_worker("prove_and_encode_transact_1x1", json!({
+                let tx_res = self.call_worker("prove_and_encode_transact", json!({
                     "circuitFiles": circuit_files_json(&files), "ownerAddress": owner_checksum,
                     "tokenId": note.pool_asset_address, "inputValueHex": format!("0x{:x}", note.amount_raw),
                     "changeValueHex": format!("0x{:x}", change_raw),
                     "amountOutHex": amount_out_hex,
                     "labelHex": label_hex, "inputNoteSecretHex": secret_hex, "changeNoteSecretHex": change_secret,
-                    "contextHex": format!("0x{}", &prep.plan.plan_sha256[..64]),
+                    "contextHex": "auto",
                     "processorAddress": prep.plan.processor_address,
                     "signedFeeCommitment": prep.signed_fee_commitment,
+                    "payoutRecipientAddress": payout_recipient,
+                    "feeAmount": prep.fee_raw.to_string(),
+                    "extraGas": false,
+                    "isWithdraw": !is_private_transfer,
                     "minUnderlyingOut": prep.min_underlying_out.map(|v| v.to_string()),
                     "aspLeavesHex": self.cached_asp_leaves,
                     "stateLeavesHex": self.cached_state_leaves,
@@ -831,7 +870,7 @@ impl PrivacyPoolsLiveSession {
                     "txHashHex": note.deposit_tx_hash.clone().unwrap_or_else(|| format!("0x{}", "11".repeat(32))),
                 })).await?;
                 if tx_res["localVerified"] != Value::Bool(true) {
-                    return Err(Failure::rejected("Transact 1x1 Groth16 proof failed verification.", "pp transact proof_failed"));
+                    return Err(Failure::rejected(format!("{circuit_name} Groth16 proof failed verification."), "pp transact proof_failed"));
                 }
                 let mut output_commitments = Vec::new();
                 let pending_change_note = if change_raw > 0 {
@@ -882,15 +921,23 @@ impl PrivacyPoolsLiveSession {
                 if !hash.starts_with("0x") || hash.len() != 66 {
                     return Err(Failure::network("pp relayer tx_hash"));
                 }
+                // Keep input & change notes InFlight until on-chain nullifier/receipt confirmation.
                 for n in &mut self.state.notes {
-                    if n.commitment == note.commitment { n.status = PrivacyPoolsNoteStatus::Spent; }
                     if output_commitments.contains(&n.commitment) {
-                        n.status = PrivacyPoolsNoteStatus::AspApprovedSpendable;
                         n.deposit_tx_hash = Some(hash.clone());
                     }
                 }
-                self.finalize_row(&row_key, "submitted", &hash)?;
-                (hash, "submitted".to_owned())
+                if let Some(r) = self.state.recovery_rows.get_mut(&row_key) {
+                    r.tx_hash = Some(hash.clone());
+                    if let Some(ref mut pending_out) = r.pending_output_note {
+                        pending_out.deposit_tx_hash = Some(hash.clone());
+                    }
+                }
+                self.vault_store.save(&self.state)?;
+                let _ = self.reconcile_rows_inner(Some(&exec_op_id)).await;
+                self.vault_store.save(&self.state)?;
+                let confirmed = self.state.recovery_rows.get(&row_key).is_some_and(|r| r.status == "confirmed_on_chain");
+                (hash, if confirmed { "confirmed_on_chain" } else { "in_flight_submitted" }.to_owned())
             }
         };
 
@@ -928,6 +975,31 @@ impl PrivacyPoolsLiveSession {
             })).await?;
             let spent = check["anySpent"] == Value::Bool(true);
             let is_rq = row.kind == PrivacyPoolsOpKind::RagequitPublicExit;
+            if !spent && let Some(txh) = row.tx_hash.as_deref() {
+                let rec_op = format!("reconcile-tx-{}", random_hex_tag());
+                match self.broker_tx_receipt(&rec_op, txh).await? {
+                    // Submitted tx is still pending in mempool: keep InFlight and preserve change note.
+                    None => continue,
+                    Some(r) if r["status"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("0x1")) => continue,
+                    Some(_) => {
+                        if let Some(entry) = self.state.recovery_rows.get_mut(&row_key) {
+                            entry.status = "reverted_on_chain".to_owned();
+                            entry.pending_output_note = None;
+                        }
+                        for n in &mut self.state.notes {
+                            if row.input_nullifiers.contains(&n.nullifier) {
+                                n.status = row.pre_flight_note_statuses.get(&n.nullifier).copied().unwrap_or(PrivacyPoolsNoteStatus::AspApprovedSpendable);
+                            }
+                        }
+                        if !row.output_commitments.is_empty() {
+                            self.state.notes.retain(|n| {
+                                !(row.output_commitments.contains(&n.commitment) && n.status == PrivacyPoolsNoteStatus::InFlight)
+                            });
+                        }
+                        continue;
+                    }
+                }
+            }
             if let Some(entry) = self.state.recovery_rows.get_mut(&row_key) {
                 entry.status = if spent { "confirmed_on_chain" } else { "not_spent_on_chain" }.to_owned();
                 entry.pending_output_note = None;
@@ -942,6 +1014,7 @@ impl PrivacyPoolsLiveSession {
                 }
                 if spent && row.output_commitments.contains(&n.commitment) {
                     n.status = PrivacyPoolsNoteStatus::AspApprovedSpendable;
+                    if n.deposit_tx_hash.is_none() { n.deposit_tx_hash = row.tx_hash.clone(); }
                 }
             }
             if spent {
@@ -949,6 +1022,7 @@ impl PrivacyPoolsLiveSession {
                     && !self.state.notes.iter().any(|n| n.commitment == change_note.commitment)
                 {
                     change_note.status = PrivacyPoolsNoteStatus::AspApprovedSpendable;
+                    if change_note.deposit_tx_hash.is_none() { change_note.deposit_tx_hash = row.tx_hash.clone(); }
                     self.state.notes.push(change_note);
                 }
             } else if !row.output_commitments.is_empty() {
@@ -1188,7 +1262,11 @@ fn parse_bn254_label_hex(raw: &str) -> Result<String, Failure> {
     let t = raw.trim();
     let parsed = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).map_or_else(|| U256::from_str_radix(t, 10), |h| U256::from_str_radix(h, 16))
         .map_err(|_| Failure::rejected("Invalid BN254 Poseidon note label.", "pp label parse"))?;
+    let modulus = U256::from_str_radix(BN254_FR_MODULUS_HEX, 16).expect("valid BN254 Fr modulus");
     if parsed.is_zero() { return Err(Failure::rejected("BN254 Poseidon note label cannot be zero.", "pp label zero")); }
+    if parsed >= modulus {
+        return Err(Failure::rejected("BN254 Poseidon note label exceeds scalar field modulus Fr.", "pp label noncanonical"));
+    }
     Ok(format!("0x{parsed:x}"))
 }
 
@@ -1206,11 +1284,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bn254_label_parses_full_254_bit_poseidon_values() {
-        let hex = parse_bn254_label_hex("21888242871839275222246405745257275088548364400416034343698204186575808495616").unwrap();
+    fn bn254_label_parses_full_254_bit_poseidon_values_and_rejects_noncanonical_fr() {
+        let max_valid = "21888242871839275222246405745257275088548364400416034343698204186575808495616"; // Fr - 1
+        let hex = parse_bn254_label_hex(max_valid).unwrap();
         assert_eq!(hex, "0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000000");
         assert_eq!(parse_bn254_label_hex(&hex).unwrap(), hex);
-        assert!(parse_bn254_label_hex("0").is_err() && parse_bn254_label_hex("not-a-number").is_err());
+        assert_eq!(parse_bn254_label_hex("0").unwrap_err().place, "pp label zero");
+        assert_eq!(parse_bn254_label_hex("not-a-number").unwrap_err().place, "pp label parse");
+        assert_eq!(
+            parse_bn254_label_hex("21888242871839275222246405745257275088548364400416034343698204186575808495617").unwrap_err().place,
+            "pp label noncanonical"
+        );
+        assert_eq!(parse_bn254_label_hex(&format!("0x{BN254_FR_MODULUS_HEX}")).unwrap_err().place, "pp label noncanonical");
+        assert_eq!(parse_bn254_label_hex("0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000002").unwrap_err().place, "pp label noncanonical");
     }
 
     #[test]
@@ -1219,6 +1305,66 @@ mod tests {
         assert_ne!(base, hash_plan("op1", 8453, &PrivacyPoolsOpKind::RelayedWithdraw, "0xProc", "USDC", 100, 5, 999, "root1", Some("0xBob"), Some("comm1"), false));
         assert_ne!(base, hash_plan("op1", 8453, &PrivacyPoolsOpKind::RelayedWithdraw, "0xProc", "USDC", 100, 5, 999, "root1", Some("0xAlice"), Some("comm2"), false));
         assert_ne!(base, hash_plan("op1", 8453, &PrivacyPoolsOpKind::RelayedWithdraw, "0xProc", "USDC", 100, 5, 999, "root1", Some("0xAlice"), Some("comm1"), true));
+    }
+
+    #[tokio::test]
+    async fn execute_rejects_wrong_chain_and_preserves_in_flight_change_across_restart() {
+        let dir = std::env::temp_dir().join(format!("pp-lifecycle-{}", random_hex_tag()));
+        let secret = [0x55u8; 32];
+        let mut sess = PrivacyPoolsLiveSession::open_if_supported(8453, "http://127.0.0.1:1".to_owned(), &dir, &secret).unwrap().unwrap();
+        let signer = PrivateKeySigner::random();
+        let rpc = QuorumRpc::new(&["http://127.0.0.1:1".parse().unwrap()]).unwrap();
+        let noop: Report = Arc::new(|_| {});
+
+        // Wrong chain in prepared plan MUST fail closed before proving/broadcast.
+        let bad_plan = PrivacyPoolsPreparedPlan {
+            op_id: "op-wrong-chain".into(), chain_id: 1, kind: PrivacyPoolsOpKind::RelayedWithdraw,
+            asset_symbol: "USDC".into(), route_label: "USDC".into(), amount_decimal: "1".into(),
+            recipient: Some("0x1111111111111111111111111111111111111111".into()),
+            processor_address: sess.manifest.privacy_pool_relay.to_owned(), fee_decimal: "0.01".into(),
+            fee_symbol: "USDC".into(), expires_at_unix: unix_now() + 300, plan_sha256: "a".repeat(64),
+            privacy_impact_summary: String::new(), tor_circuit_scope: "pp-test".into(), requires_ragequit_ack: false,
+        };
+        let route = sess.manifest.asset_routes[0].clone();
+        sess.prepared.insert("op-wrong-chain".into(), PreparedLiveOp {
+            plan: bad_plan, route, pool_asset_addr: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913".into(),
+            amount_raw: 1_000_000, fee_raw: 10_000, asp_root_at_prepare: "123".into(),
+            selected_note: None, signed_fee_commitment: None, max_underlying_in: None, min_underlying_out: None,
+        });
+        let err = sess.execute(&PrivacyPoolsExecuteRequest {
+            op_id: "op-wrong-chain".into(), plan_sha256: "a".repeat(64), owner_authenticated: true, explicit_ragequit_ack: false,
+        }, &signer, &rpc, &noop).await.unwrap_err();
+        assert_eq!(err.place, "pp exec chain_mismatch");
+
+        // Persist deposit + spend-with-change recovery row to CSW2, restart session, verify change note survives.
+        let change_note = PrivacyPoolsNoteRecord {
+            commitment: "77777777777777777777".into(), nullifier: "88888888888888888888".into(),
+            label: "123456789".into(), asset_symbol: "USDC".into(),
+            pool_asset_address: "0x4a5B11c3898367664D94B43bE1DcEA163BB1D094".into(),
+            amount_raw: 25_000_000, status: PrivacyPoolsNoteStatus::InFlight,
+            deposit_tx_hash: Some(format!("0x{}", "ab".repeat(32))), created_at_unix: unix_now(),
+        };
+        sess.state.notes.push(change_note.clone());
+        sess.state.note_secrets.insert(change_note.commitment.clone(), format!("0x{}", "cd".repeat(32)));
+        sess.state.recovery_rows.insert("spend-row".into(), PrivacyPoolsRecoveryRow {
+            op_id: "exec-spend-1".into(), kind: PrivacyPoolsOpKind::RelayedWithdraw, chain_id: 8453,
+            processor_address: sess.manifest.privacy_pool_relay.to_owned(), plan_sha256: "b".repeat(64),
+            asp_root: "root1".into(), input_nullifiers: vec!["5555555".into()],
+            output_commitments: vec![change_note.commitment.clone()], status: "in_flight".into(),
+            tx_hash: change_note.deposit_tx_hash.clone(), created_at_unix: unix_now(),
+            pre_flight_note_statuses: BTreeMap::from([("5555555".into(), PrivacyPoolsNoteStatus::AspApprovedSpendable)]),
+            pending_output_note: Some(change_note.clone()),
+        });
+        sess.vault_store.save(&sess.state).unwrap();
+        drop(sess);
+
+        let reopened = PrivacyPoolsLiveSession::open_if_supported(8453, "http://127.0.0.1:1".to_owned(), &dir, &secret).unwrap().unwrap();
+        assert_eq!(reopened.state.notes.len(), 1);
+        assert_eq!(reopened.state.notes[0].status, PrivacyPoolsNoteStatus::InFlight);
+        assert!(reopened.state.note_secrets.contains_key(&change_note.commitment));
+        assert_eq!(reopened.state.recovery_rows["spend-row"].status, "in_flight");
+        assert!(CORE_CIRCUITS.contains(&"transact_1x2"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

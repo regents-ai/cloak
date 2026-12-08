@@ -154,7 +154,10 @@ export interface SentRequest {
   secretsScrubbed: number; secretKinds: string[]; earlierMessages: number; noteFiles: string[];
   spendingMethod: string; spendingDetail: string;
 }
-export interface DiscoveredLocalServerDto { kind: string; baseUrl: string; models: string[]; effortModels: string[]; active: boolean; }
+export interface DiscoveredLocalServerDto {
+  kind: string; baseUrl: string; models: string[]; effortModels: string[]; active: boolean;
+  executionLocality?: "verifiedOnDevice" | "externalLoopbackUnverified"; localityNote?: string;
+}
 export const RESPONSE_EFFORT_META: Record<ResponseEffort, { title: string; detail: string }> = {
   low: { title: "Quick", detail: "Brief reasoning for quick everyday replies" },
   medium: { title: "Standard", detail: "Standard reasoning for everyday coding and writing" },

@@ -68,4 +68,29 @@ async fn all_11_request_classes_use_isolated_proxy_auth_and_fail_closed_on_tor_o
     let outage_resp = client.post("http://example.invalid/aggregate").body(r#"{"method":"eth_sendProofWrapper"}"#).send().await.unwrap();
     assert_eq!(outage_resp.status().as_u16(), 502);
     server.abort();
+    drop(_env);
+
+    // Unusable proxy URL must fail closed before client creation (no silent direct fallback).
+    assert!(!http::proxy_url_is_usable("socks5h://bücher.example:9050"));
+    assert!(!http::proxy_url_is_usable("http://bad{host}:9050"));
+
+    // Closed/refused Tor port must fail closed and NEVER reach a live direct target.
+    let direct_target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target_addr = direct_target.local_addr().unwrap();
+    let direct_hit = Arc::new(Mutex::new(false));
+    let hit_c = direct_hit.clone();
+    let target_task = tokio::spawn(async move {
+        if direct_target.accept().await.is_ok() {
+            *hit_c.lock().unwrap() = true;
+        }
+    });
+    let dead_port = {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let _dead_env = EnvGuard::with_proxy(dead_port);
+    let client = http::build_client("rpc", Duration::from_secs(2)).unwrap();
+    assert!(client.get(format!("http://{target_addr}/should-not-bypass")).send().await.is_err());
+    assert!(!*direct_hit.lock().unwrap(), "Tor outage must never fall back to direct connect");
+    target_task.abort();
 }

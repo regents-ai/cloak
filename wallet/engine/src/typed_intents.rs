@@ -201,6 +201,12 @@ pub struct Bn254AdvisoryReply {
     pub title: String,
     pub summary: String,
     pub guidance: String,
+    #[serde(default)]
+    pub soundness_vs_confidentiality_note: String,
+    #[serde(default)]
+    pub production_hardened_eligible: bool,
+    #[serde(default = "default_true")]
+    pub recovery_always_available: bool,
     pub migration_status: String,
     pub reference_url: String,
 }
@@ -209,11 +215,18 @@ pub fn bn254_advisory() -> Bn254AdvisoryReply {
     Bn254AdvisoryReply {
         schema_version: "cloak-wallet/v1".to_owned(),
         advisory_date: "2026-12-06".to_owned(),
-        affected_protocols: vec!["RAILGUN v2 (Groth16 BN254)".to_owned(), "Privacy Pools v2 (Groth16 BN254)".to_owned()],
-        title: "BN254 cryptography advisory".to_owned(),
-        summary: "On Dec 6, 2026, Ethereum Foundation researchers warned that the BN254 curve used by RAILGUN and Privacy Pools has lower-than-intended classical security. RAILGUN maintainers consider the protocol usable and Privacy Pools notes modest deposits remain low-risk with no known exploit.".to_owned(),
-        guidance: "Keep shielded balances modest while non-BN254 and post-quantum proving matures. Standard ETH/ERC-20, Base x402, and Tempo MPP rails are unaffected.".to_owned(),
-        migration_status: "LeanSPHINCS + EIP-8141 Frames and leanPCS/WHIR prototypes active on main; non-BN254 pool migration prioritized.".to_owned(),
+        affected_protocols: vec![
+            "RAILGUN v2 (Groth16 BN254)".to_owned(),
+            "Privacy Pools v2 (Groth16 BN254)".to_owned(),
+            "zkAPI (Groth16 BN254 · experimental single-party dev setup)".to_owned(),
+        ],
+        title: "BN254 cryptography release gate & advisory".to_owned(),
+        summary: "On Dec 6, 2026, the Ethereum Foundation advised treating BN254 as insecure against classical attackers and explicitly named RAILGUN and Privacy Pools; Cloak's pinned zkAPI rail also uses Groth16 over BN254 with a single-party development setup. New production funding claims and autonomous spending are gated on a reviewed non-BN254 protocol migration.".to_owned(),
+        guidance: "Treat BN254 rails as beta-only and keep balances modest while non-BN254 proving matures. Balance discovery, backups, reconciliation, and recovery remain unconditionally available. Standard ETH/ERC-20, Base x402, and Tempo MPP rails do not use BN254.".to_owned(),
+        soundness_vs_confidentiality_note: "Proof soundness and historical confidentiality are distinct properties: a curve-soundness threat concerns whether an invalid spend claim could pass verification, and does not by itself establish recovery of historical deposit-withdrawal links or private witnesses. Tor routing and artifact pinning remain necessary, but cannot repair the underlying cryptographic assumption.".to_owned(),
+        production_hardened_eligible: false,
+        recovery_always_available: true,
+        migration_status: "LeanSPHINCS + EIP-8141 Frames and leanPCS/WHIR prototypes active on main; non-BN254 verifier & circuit migration required before production-hardened eligibility.".to_owned(),
         reference_url: "https://blog.ethereum.org/2026/12/06/bn254-security-warning".to_owned(),
     }
 }
@@ -253,5 +266,10 @@ mod tests {
         let dry = prepare_typed_intent_dry_run(1, address!("0x1111111111111111111111111111111111111111"), &req).unwrap();
         assert_eq!((dry.schema_version.as_str(), dry.dry_run, dry.broadcast, dry.atomic_batch, dry.raw_tail_calls_blocked, dry.revoke_delegation_after_use, dry.calls.len(), dry.intent_sha256.len()),
             ("cloak-wallet/v1", true, false, true, true, true, 2, 64));
+        let adv = bn254_advisory();
+        assert!(!adv.production_hardened_eligible);
+        assert!(adv.recovery_always_available);
+        assert!(adv.affected_protocols.iter().any(|p| p.contains("zkAPI")));
+        assert!(adv.soundness_vs_confidentiality_note.contains("Proof soundness"));
     }
 }
