@@ -9,7 +9,7 @@ import {
   type TaskmarketIsolatedWorkspaceDto, type TaskmarketModelRecommendationDto, type TaskmarketOpKind,
   type TaskmarketOperationDto, type TaskmarketOutcomeTrack, type TaskmarketPlaybookEntryDto,
   type TaskmarketRichTaskDetailDto, type TaskmarketRichTaskSummaryDto, type TaskmarketSnapshotDto,
-  type TaskmarketWalletBalanceDto,
+  type TaskmarketSubmissionListDto, type TaskmarketSubmissionManifestDto, type TaskmarketWalletBalanceDto,
 } from "../types/cloak";
 import { Modal, StatusPill } from "../components/Controls";
 import { AlertBanner, SectionCard, SubtlePanel, ToggleRow } from "../components/primitives";
@@ -37,22 +37,25 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
   const [tab, setTab] = useState<LocalWorkTab>(requestedTab?.tab ?? "taskmarket");
   useEffect(() => { if (requestedTab) setTab(requestedTab.tab); }, [requestedTab]);
   const [snap, setSnap] = useState<TaskmarketSnapshotDto | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
-  const [walletInput, setWalletInput] = useState(""), [feeCapUsd, setFeeCapUsd] = useState("0.50"), [grantExpiry, setGrantExpiry] = useState("");
+  const [showImport, setShowImport] = useState(false), [importKey, setImportKey] = useState("");
+  const [cliPath, setCliPath] = useState(""), [cliWalletDir, setCliWalletDir] = useState("");
+  const [feeCapUsd, setFeeCapUsd] = useState("0.50"), [grantExpiry, setGrantExpiry] = useState("");
   const [pinAddr, setPinAddr] = useState(""), [pinStatus, setPinStatus] = useState<string | null>(null);
   const [balance, setBalance] = useState<TaskmarketWalletBalanceDto | null>(null), [balLoading, setBalLoading] = useState(false);
   const [browseQuery, setBrowseQuery] = useState(""), [tasks, setTasks] = useState<TaskmarketRichTaskSummaryDto[]>([]), [taskRecs, setTaskRecs] = useState<Record<string, TaskmarketModelRecommendationDto>>({});
   const [briefTask, setBriefTask] = useState<TaskmarketRichTaskDetailDto | null>(null), [briefRec, setBriefRec] = useState<TaskmarketModelRecommendationDto | null>(null), [briefMatches, setBriefMatches] = useState<TaskmarketPlaybookEntryDto[]>([]);
-  const [taskDesc, setTaskDesc] = useState(""), [escrowUsd, setEscrowUsd] = useState("0.25"), [feeCeilUsd, setFeeCeilUsd] = useState("0.05");
+  const [taskDesc, setTaskDesc] = useState(""), [escrowUsd, setEscrowUsd] = useState("0.25"), [feeCeilUsd, setFeeCeilUsd] = useState("0.05"), [postHours, setPostHours] = useState("24"), [postTags, setPostTags] = useState("data-cleaning, csv-normalization");
   const [artTaskId, setArtTaskId] = useState("task-1"), [artPath, setArtPath] = useState(""), [artMime, setArtMime] = useState("text/csv");
   const [artChecks, setArtChecks] = useState<Record<string, boolean>>({ nonEmptyText: true, csvNormalized: true, jsonValid: false, fileSizeBounds: true });
-  const [acceptTaskId, setAcceptTaskId] = useState(""), [acceptWorker, setAcceptWorker] = useState("");
-  const [reviewOp, setReviewOp] = useState<TaskmarketOperationDto | null>(null), [signerKey, setSignerKey] = useState("");
+  const [reviewTaskInput, setReviewTaskInput] = useState(""), [subTaskId, setSubTaskId] = useState<string | null>(null), [subEscrowMicro, setSubEscrowMicro] = useState(0);
+  const [subList, setSubList] = useState<TaskmarketSubmissionListDto | null>(null), [subManifest, setSubManifest] = useState<TaskmarketSubmissionManifestDto | null>(null), [reviewNote, setReviewNote] = useState("");
+  const [reviewOp, setReviewOp] = useState<TaskmarketOperationDto | null>(null);
   const [ownerVerified, setOwnerVerified] = useState(false), [confirmText, setConfirmText] = useState(""), [holdPct, setHoldPct] = useState(0);
   const holdTimerRef = useRef<number | null>(null);
   const [pb, setPb] = useState(INIT_PB), [lastExport, setLastExport] = useState<{ outputPath: string; exportedCount: number } | null>(null);
 
   const syncSnap = useCallback((s: TaskmarketSnapshotDto) => {
-    setSnap(s); setWalletInput(s.config.wallet.walletAddress ?? "");
+    setSnap(s); setCliPath(s.config.bundledCliPath ?? ""); setCliWalletDir(s.config.bundledCliWalletDir ?? "");
     setFeeCapUsd((s.config.grant.rollingFeeAllowanceMicroUsd / 1_000_000).toFixed(2)); setGrantExpiry(s.config.grant.expiresAt ?? "");
     const pin = s.config.withdrawalPins[String(s.config.chainId)];
     if (pin) setPinAddr(pin.pinnedAddress);
@@ -69,8 +72,9 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
   }, []);
   useEffect(() => { if (tab === "taskmarket") void refresh(); }, [tab, state.securityProfile, phase3Status?.torState, refresh]);
   useEffect(() => {
-    if (tab === "taskmarket" && snap?.networkGate.allowed && snap.config.wallet.walletAddress) void refreshBalance(snap.config.wallet.walletAddress, snap.config.chainId);
-  }, [tab, snap?.networkGate.allowed, snap?.config.wallet.walletAddress, snap?.config.chainId, refreshBalance]);
+    const addr = snap?.walletStatus?.walletAddress ?? snap?.config.wallet.walletAddress;
+    if (tab === "taskmarket" && snap?.networkGate.allowed && addr) void refreshBalance(addr, snap.config.chainId);
+  }, [tab, snap?.networkGate.allowed, snap?.walletStatus?.walletAddress, snap?.config.wallet.walletAddress, snap?.config.chainId, refreshBalance]);
   useEffect(() => { setOwnerVerified(false); setConfirmText(""); setHoldPct(0); }, [reviewOp?.opId]);
   useEffect(() => () => { if (holdTimerRef.current !== null) window.clearInterval(holdTimerRef.current); }, []);
 
@@ -131,6 +135,33 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
     }, 40);
   };
   const stopHoldConfirm = () => { if (holdTimerRef.current !== null) { window.clearInterval(holdTimerRef.current); holdTimerRef.current = null; } if (!ownerVerified) setHoldPct(0); };
+  const handleImportWallet = async () => {
+    const raw = importKey.trim();
+    if (!raw) return setError("Enter a private key hex string to import into the vault.");
+    setImportKey(""); setShowImport(false);
+    await act("import_wallet", { privateKeyHex: raw }, "Dedicated wallet imported & sealed in vault");
+  };
+  const inspectManifest = async (taskId: string, submissionId: string) => {
+    setBusy(true); setError(null);
+    try { setSubManifest(await cloakIpc.taskmarketAction<TaskmarketSubmissionManifestDto>("get_submission_manifest", { taskId, submissionId })); }
+    catch (e) { setError(errText(e)); } finally { setBusy(false); }
+  };
+  const openSubmissions = async (taskId: string, escrowMicro = 0) => {
+    const tid = taskId.trim();
+    if (!tid) return setError("Enter a task ID to review submissions.");
+    setSubTaskId(tid); setSubEscrowMicro(escrowMicro); setSubList(null); setSubManifest(null); setReviewNote(""); setBusy(true); setError(null);
+    try {
+      const list = await cloakIpc.taskmarketAction<TaskmarketSubmissionListDto>("list_submissions", { taskId: tid });
+      setSubList(list);
+      const firstId = list.submissions[0]?.submissionId;
+      if (firstId) setSubManifest(await cloakIpc.taskmarketAction<TaskmarketSubmissionManifestDto>("get_submission_manifest", { taskId: tid, submissionId: firstId }).catch(() => null));
+    } catch (e) { setError(errText(e)); } finally { setBusy(false); }
+  };
+  const handlePostTask = () => {
+    const rewardMicro = parseUsdToMicro(escrowUsd) ?? 0, durationSecs = Math.max(60, Math.round((Number(postHours) || 24) * 3600));
+    const tags = postTags.split(",").map((s) => s.trim()).filter(Boolean);
+    return prepareAndReview({ kind: "createTask", body: { description: taskDesc.trim() || "Structured local task", reward: String(rewardMicro), duration: durationSecs, tags: tags.length ? tags : ["general"], chainId: snap?.config.chainId ?? 84532, mode: "claim", termsPreset: "standard" }, escrowMicroUsd: rewardMicro, feeCeilingMicroUsd: parseUsdToMicro(feeCeilUsd) ?? 0 }, "Prepared task");
+  };
   const handleApproveExec = async (exec: boolean) => {
     if (!reviewOp) return;
     const verified = ownerVerified || confirmText.trim().toUpperCase() === "CONFIRM";
@@ -138,8 +169,8 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
     if (!approved) return;
     setReviewOp(approved);
     if (exec) {
-      const done = await act<TaskmarketOperationDto>("execute_op", { opId: approved.opId, privateKeyHex: signerKey.trim() || undefined }, "Operation dispatched");
-      setSignerKey(""); if (done) setReviewOp(done);
+      const done = await act<TaskmarketOperationDto>("execute_op", { opId: approved.opId }, "Operation dispatched via vault signer");
+      if (done) setReviewOp(done);
     }
   };
   const handleRecordOutcome = async () => {
@@ -153,7 +184,10 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
     if (res) setPb((p) => ({ ...p, taskId: "", notes: "" }));
   };
 
-  const cfg = snap?.config, gate = snap?.networkGate, caps = snap?.capabilities;
+  const cfg = snap?.config, gate = snap?.networkGate, caps = snap?.capabilities, ws = snap?.walletStatus;
+  const hasVaultKey = Boolean(ws?.keyStoredInVault);
+  const walletAddr = ws?.walletAddress ?? cfg?.wallet.walletAddress ?? null;
+  const interruptedOps = (snap?.operations ?? []).filter((o) => o.phase === "reconciling" || o.phase === "dispatched" || o.phase === "paymentSigned");
   const activePin = cfg ? cfg.withdrawalPins[String(cfg.chainId)] : undefined;
   const torRunning = phase3Status?.torState === "running" || Boolean(gate?.torSocksPort);
   const needsOwnerGate = Boolean(reviewOp && cfg?.requireBiometricOnFinancialOps && FINANCIAL_OPS.has(reviewOp.kind) && !reviewOp.approvedByHuman);
@@ -196,27 +230,60 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
           {error && <AlertBanner tone="err" title="Taskmarket notice">{error}</AlertBanner>}
           {snap?.lastSpendPersistenceError && <AlertBanner tone="err" title="Spend ledger persistence failed">{snap.lastSpendPersistenceError}</AlertBanner>}
 
+          {interruptedOps.length > 0 && (
+            <div data-testid="cloak-tm-recovery-banner" className="space-y-2 rounded-[10px] border border-warn/50 bg-warn/10 p-3 text-[12.5px]">
+              <div className="flex items-center gap-2 font-semibold text-warn"><AlertTriangle aria-hidden="true" className="h-4 w-4" />Interrupted Operation Recovery ({interruptedOps.length})</div>
+              {interruptedOps.map((op) => (
+                <div key={op.opId} className="space-y-1.5 rounded border border-hairline bg-card/80 p-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div><p className="font-semibold">{op.approvalSummary}</p><p className="text-[11.5px] text-sec">{op.userMessage || RECONCILE_MSG}</p></div>
+                    <button type="button" data-testid={`cloak-tm-resume-${op.opId}`} className="cloak-btn-primary py-1 text-[11.5px]" disabled={busy} onClick={() => void act("retry_op", { opId: op.opId }, "Resumed operation safely with same idempotency key")}>Resume Safely (Same Idempotency Key)</button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <StatusPill tone={OUTCOME_TONE[op.paymentOutcome]}>Payment: {op.paymentOutcome}</StatusPill><StatusPill tone={OUTCOME_TONE[op.taskActionOutcome]}>Task Action: {op.taskActionOutcome}</StatusPill>
+                    <StatusPill tone={OUTCOME_TONE[op.indexingOutcome]}>Indexing: {op.indexingOutcome}</StatusPill><StatusPill tone={OUTCOME_TONE[op.refundOutcome]}>Refund: {op.refundOutcome}</StatusPill>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           {cfg?.requireTor && (
-            <AlertBanner tone="warn" title="Tor routing is enabled for Taskmarket" actions={
-              <button type="button" data-testid="cloak-tm-disable-tor" className="cloak-btn-primary" disabled={busy}
-                onClick={() => void act("update_config", { requireTor: false }, "Tor disabled for Taskmarket (faster direct HTTPS)")}>Disable Tor for Taskmarket (Faster)</button>
-            }><p>Direct HTTPS is faster and avoids Tor latency. <strong>Cloud allowed</strong> remains required either way.</p></AlertBanner>
+            <AlertBanner tone="warn" title="Tor routing is enabled for Taskmarket" actions={<button type="button" data-testid="cloak-tm-disable-tor" className="cloak-btn-primary" disabled={busy} onClick={() => void act("update_config", { requireTor: false }, "Tor disabled for Taskmarket (faster direct HTTPS)")}>Disable Tor for Taskmarket (Faster)</button>}><p>Direct HTTPS is faster and avoids Tor latency. <strong>Cloud allowed</strong> remains required either way.</p></AlertBanner>
           )}
 
           {cfg && (
-            <SubtlePanel className="flex flex-wrap items-center justify-between gap-3">
-              <div data-testid="cloak-tm-balance-strip" className="flex flex-wrap items-center gap-3 text-[12.5px]">
-                <span className="inline-flex items-center gap-1.5 font-semibold"><Wallet aria-hidden="true" className="h-4 w-4 text-sec" />{CHAIN_NAME[cfg.chainId] ?? `Chain ${cfg.chainId}`}</span>
-                <span className="font-mono-cloak font-semibold">{balance ? `${fmtEth(balance.nativeWei)} ${balance.nativeSymbol}` : "— ETH"}</span>
-                <span className="font-mono-cloak font-semibold">{balance ? `${formatMicroUsd(balance.stableMicroUsd)} ${balance.stableSymbol}` : "— USDC"}</span>
-                {!cfg.wallet.walletAddress && <StatusPill tone="amber">Configure wallet below</StatusPill>}
-                {balance?.rpcError && <StatusPill tone="amber">{balance.rpcError.slice(0, 48)}</StatusPill>}
-              </div>
-              <div className="flex items-center gap-2">
-                <button type="button" data-testid="cloak-tm-refresh-balance" className="cloak-btn-secondary py-1 text-[12px]" disabled={balLoading || !cfg.wallet.walletAddress} onClick={() => void refreshBalance(cfg.wallet.walletAddress, cfg.chainId)}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${balLoading ? "animate-spin" : ""}`} /></button>
-                <button type="button" data-testid="cloak-tm-fund-wallet" className="cloak-btn-primary py-1 text-[12px]" onClick={onOpenFunds}>Fund Wallet</button>
-              </div>
-            </SubtlePanel>
+            <SectionCard title="Dedicated Taskmarket Vault Wallet" subtitle="Single-computer dedicated signer sealed in your OS vault — zero raw keys required on execute."
+              badge={hasVaultKey ? <StatusPill tone="green">Vault-Sealed{ws?.secretBacking ? ` · ${ws.secretBacking}` : ""}</StatusPill> : <StatusPill tone="amber">Wallet not configured</StatusPill>}>
+              {!hasVaultKey ? (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button type="button" data-testid="cloak-tm-create-wallet" className="cloak-btn-primary" disabled={busy} onClick={() => void act("create_wallet", {}, "Dedicated wallet created & sealed in vault")}>Create Dedicated Wallet</button>
+                    <button type="button" data-testid="cloak-tm-toggle-import" className="cloak-btn-secondary" disabled={busy} onClick={() => setShowImport((v) => !v)}>Import Key into Vault…</button>
+                  </div>
+                  {showImport && <div className="flex flex-wrap gap-2 pt-1"><input type="password" data-testid="cloak-tm-import-key" className="cloak-input flex-1 font-mono-cloak text-[12px]" placeholder="0x… private key (sealed immediately, never logged)" value={importKey} onChange={(e) => setImportKey(e.target.value)} /><button type="button" data-testid="cloak-tm-import-submit" className="cloak-btn-primary" disabled={busy || !importKey.trim()} onClick={() => void handleImportWallet()}>Seal in Vault</button></div>}
+                </div>
+              ) : (
+                <SubtlePanel className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <span className="font-mono-cloak text-[12px] break-all">{walletAddr}</span>
+                      <button type="button" data-testid="cloak-tm-copy-wallet" className="cloak-btn-secondary inline-flex items-center gap-1 py-0.5 text-[11px]" onClick={() => { if (walletAddr) { void navigator.clipboard.writeText(walletAddr); onAnnounce("Copied wallet address"); } }}><Copy className="h-3 w-3" />Copy</button>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button type="button" data-testid="cloak-tm-refresh-balance" className="cloak-btn-secondary py-1 text-[12px]" disabled={balLoading || !walletAddr} onClick={() => void refreshBalance(walletAddr, cfg.chainId)}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${balLoading ? "animate-spin" : ""}`} /></button>
+                      <button type="button" data-testid="cloak-tm-fund-wallet" className="cloak-btn-primary py-1 text-[12px]" onClick={onOpenFunds}>Fund Wallet</button>
+                    </div>
+                  </div>
+                  <div data-testid="cloak-tm-balance-strip" className="flex flex-wrap items-center gap-3 text-[12.5px]">
+                    <span className="inline-flex items-center gap-1.5 font-semibold"><Wallet aria-hidden="true" className="h-4 w-4 text-sec" />{CHAIN_NAME[cfg.chainId] ?? `Chain ${cfg.chainId}`}</span>
+                    <span className="font-mono-cloak font-semibold">{balance ? `${fmtEth(balance.nativeWei)} ${balance.nativeSymbol}` : "— ETH"}</span>
+                    <span className="font-mono-cloak font-semibold">{balance ? `${formatMicroUsd(balance.stableMicroUsd)} ${balance.stableSymbol}` : "— USDC"}</span>
+                    {balance?.rpcError && <StatusPill tone="amber">{balance.rpcError.slice(0, 48)}</StatusPill>}
+                  </div>
+                </SubtlePanel>
+              )}
+            </SectionCard>
           )}
 
           <SectionCard title="Security Profile, Tor Gate & Adapter" subtitle="Cloud allowed is required even over Tor because Taskmarket uses persistent wallet-linked external activity."
@@ -235,7 +302,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
             {cfg && (
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="space-y-1 text-[12px]"><span className="font-medium text-sec">Adapter</span>
-                  <select data-testid="cloak-tm-adapter" className="cloak-input w-full" value={cfg.adapter} disabled={busy} onChange={(e) => void act("update_config", { adapter: e.target.value }, "Adapter updated")}>
+                  <select data-testid="cloak-tm-adapter-select" className="cloak-input w-full" value={cfg.adapter} disabled={busy} onChange={(e) => void act("update_config", { adapter: e.target.value }, "Adapter updated")}>
                     <option value="directApi">Direct API (TM-01 HTTP)</option><option value="bundledCli">Bundled CLI (allowlisted subcommands only)</option>
                   </select>
                 </label>
@@ -244,18 +311,16 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                     {CHAINS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
                   </select>
                 </label>
-                <div className="space-y-1 text-[12px] sm:col-span-2">
-                  <div className="flex items-center justify-between gap-2"><span className="font-medium text-sec">Dedicated single-computer wallet address</span><StatusPill tone="neutral">Single-computer · Dedicated</StatusPill></div>
-                  <div className="flex flex-wrap gap-2">
-                    <input data-testid="cloak-tm-wallet-input" className="cloak-input flex-1 min-w-[200px] font-mono-cloak text-[12px]" placeholder="0x..." value={walletInput} onChange={(e) => setWalletInput(e.target.value)} />
-                    <button type="button" data-testid="cloak-tm-wallet-save" className="cloak-btn-secondary" disabled={busy} onClick={() => void act("update_config", { walletAddress: walletInput.trim() || null }, "Wallet address saved")}>Save</button>
-                    {cfg.wallet.walletAddress ? (
-                      <button type="button" data-testid="cloak-tm-wallet-copy" className="cloak-btn-secondary inline-flex items-center gap-1" onClick={() => { void navigator.clipboard.writeText(cfg.wallet.walletAddress!); onAnnounce("Copied Taskmarket wallet address"); }}><Copy aria-hidden="true" className="h-3.5 w-3.5" />Copy</button>
-                    ) : (
-                      <button type="button" data-testid="cloak-tm-wallet-create" className="cloak-btn-primary" disabled={busy} onClick={async () => { const r = await act<{ address: string; snapshot: TaskmarketSnapshotDto }>("create_wallet", {}, "Created dedicated Taskmarket wallet"); if (r?.snapshot) { syncSnap(r.snapshot); if (r.snapshot.networkGate.allowed) void refreshBalance(r.address, r.snapshot.config.chainId); } }}>Create Wallet</button>
-                    )}
-                  </div>
-                </div>
+                {cfg.adapter === "bundledCli" && (
+                  <SubtlePanel className="space-y-2 sm:col-span-2">
+                    <p className="text-[11.5px] text-sec"><strong>CLI Isolation:</strong> Bundled CLI executes only allowlisted subcommands and requires a wallet directory strictly isolated outside <span className="font-mono-cloak">taskmarket/workspaces</span>.</p>
+                    <div className="flex flex-wrap gap-2">
+                      <input data-testid="cloak-tm-cli-path" className="cloak-input flex-1 font-mono-cloak text-[12px]" placeholder="Bundled CLI binary path" value={cliPath} onChange={(e) => setCliPath(e.target.value)} />
+                      <input data-testid="cloak-tm-cli-wallet-dir" className="cloak-input flex-1 font-mono-cloak text-[12px]" placeholder="Isolated CLI wallet dir" value={cliWalletDir} onChange={(e) => setCliWalletDir(e.target.value)} />
+                      <button type="button" data-testid="cloak-tm-cli-save" className="cloak-btn-secondary" disabled={busy} onClick={() => void act("update_config", { bundledCliPath: cliPath.trim() || null, bundledCliWalletDir: cliWalletDir.trim() || null }, "Bundled CLI paths saved")}>Save</button>
+                    </div>
+                  </SubtlePanel>
+                )}
               </div>
             )}
           </SectionCard>
@@ -326,7 +391,8 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                       <button type="button" data-testid={`cloak-tm-work-chat-${t.id}`} className="cloak-btn-primary inline-flex items-center gap-1 py-1 text-[11.5px]" disabled={busy} onClick={() => void handleWorkInChat(t)}><MessageSquare className="h-3 w-3" />Work in Isolated Chat</button>
                       <a data-testid={`cloak-tm-open-web-${t.id}`} href={t.settlement.webUrl} target="_blank" rel="noreferrer" className="cloak-btn-secondary inline-flex items-center gap-1 py-1 text-[11.5px]">taskmarket.dev <ExternalLink className="h-3 w-3" /></a>
                       <button type="button" data-testid={`cloak-tm-copy-json-${t.id}`} className="cloak-btn-secondary inline-flex items-center gap-1 py-1 text-[11.5px]" onClick={() => { void navigator.clipboard.writeText(JSON.stringify(t, null, 2)); onAnnounce("Copied task JSON"); }}><Copy className="h-3 w-3" />Copy JSON</button>
-                      <button type="button" data-testid={`cloak-tm-claim-${t.id}`} className="cloak-btn-secondary py-1 text-[11.5px]" disabled={busy} onClick={() => void prepareAndReview({ kind: "claimTask", taskId: t.id, workerAddress: cfg?.wallet.walletAddress, body: { workerAddress: cfg?.wallet.walletAddress } })}>Claim</button>
+                      <button type="button" data-testid={`cloak-tm-claim-${t.id}`} className="cloak-btn-secondary py-1 text-[11.5px]" disabled={busy} onClick={() => void prepareAndReview({ kind: "claimTask", taskId: t.id, workerAddress: walletAddr, body: { workerAddress: walletAddr } })}>Claim</button>
+                      <button type="button" data-testid={`cloak-tm-submissions-${t.id}`} className="cloak-btn-secondary py-1 text-[11.5px]" disabled={busy} onClick={() => void openSubmissions(t.id, t.rewardMicroUsd)}>Review Submissions</button>
                     </div>
                   </SubtlePanel>
                 );
@@ -334,20 +400,25 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
             )}
           </SectionCard>
 
-          <SectionCard title="Create Task, Accept & Local Artifact Pipeline" subtitle="Pure CSV/JSON/text checks + PrivacyShield leak scan run locally before any approval or upload.">
+          <SectionCard title="Requester Studio & Local Artifact Pipeline" subtitle="Post live-schema tasks, verify submission SHA-256 manifests, and run local PrivacyShield leak scans.">
             <div className="grid gap-3 sm:grid-cols-2">
               <SubtlePanel className="space-y-2">
-                <p className="text-[12.5px] font-semibold">Create task / Accept submission</p>
-                <input data-testid="cloak-tm-create-desc" className="cloak-input w-full" placeholder="Task description" value={taskDesc} onChange={(e) => setTaskDesc(e.target.value)} />
-                <div className="flex gap-2">
-                  <input className="cloak-input w-24" placeholder="Escrow $" value={escrowUsd} onChange={(e) => setEscrowUsd(e.target.value)} />
-                  <input className="cloak-input w-24" placeholder="Fee $" value={feeCeilUsd} onChange={(e) => setFeeCeilUsd(e.target.value)} />
-                  <button type="button" data-testid="cloak-tm-prepare-create" className="cloak-btn-primary flex-1" disabled={busy} onClick={() => void prepareAndReview({ kind: "createTask", body: { description: taskDesc.trim() || "Structured local task" }, escrowMicroUsd: parseUsdToMicro(escrowUsd) ?? 0, feeCeilingMicroUsd: parseUsdToMicro(feeCeilUsd) ?? 0 }, "Prepared task")}>Prepare Task</button>
+                <div data-testid="cloak-tm-post-task" className="space-y-2">
+                  <div className="flex items-center justify-between gap-2"><p className="text-[12.5px] font-semibold">Post a Task (Requester)</p><StatusPill tone="neutral">claim · standard</StatusPill></div>
+                  <input data-testid="cloak-tm-create-desc" className="cloak-input w-full" placeholder="Task description & acceptance criteria" value={taskDesc} onChange={(e) => setTaskDesc(e.target.value)} />
+                  <div className="grid grid-cols-3 gap-2">
+                    <input data-testid="cloak-tm-post-reward" className="cloak-input" placeholder="Reward USDC" value={escrowUsd} onChange={(e) => setEscrowUsd(e.target.value)} />
+                    <input data-testid="cloak-tm-post-hours" className="cloak-input" placeholder="Duration (h)" value={postHours} onChange={(e) => setPostHours(e.target.value)} />
+                    <input className="cloak-input" placeholder="Fee cap $" value={feeCeilUsd} onChange={(e) => setFeeCeilUsd(e.target.value)} />
+                  </div>
+                  <div className="flex gap-2">
+                    <input data-testid="cloak-tm-post-tags" className="cloak-input flex-1 text-[12px]" placeholder="Tags (comma-separated)" value={postTags} onChange={(e) => setPostTags(e.target.value)} />
+                    <button type="button" data-testid="cloak-tm-prepare-create" className="cloak-btn-primary" disabled={busy} onClick={() => void handlePostTask()}>Post Task…</button>
+                  </div>
                 </div>
                 <div className="flex gap-2 border-t border-hairline pt-2">
-                  <input className="cloak-input w-24" placeholder="Task ID" value={acceptTaskId} onChange={(e) => setAcceptTaskId(e.target.value)} />
-                  <input className="cloak-input flex-1 font-mono-cloak text-[11.5px]" placeholder="Worker 0x…" value={acceptWorker} onChange={(e) => setAcceptWorker(e.target.value)} />
-                  <button type="button" data-testid="cloak-tm-prepare-accept" className="cloak-btn-secondary" disabled={busy || !acceptTaskId.trim()} onClick={() => void prepareAndReview({ kind: "acceptSubmission", taskId: acceptTaskId.trim(), workerAddress: acceptWorker.trim() || undefined, body: {}, escrowMicroUsd: parseUsdToMicro(escrowUsd) ?? 0, feeCeilingMicroUsd: parseUsdToMicro(feeCeilUsd) ?? 0 })}>Accept…</button>
+                  <input data-testid="cloak-tm-review-task-input" className="cloak-input flex-1 font-mono-cloak text-[11.5px]" placeholder="Task ID to review submissions" value={reviewTaskInput} onChange={(e) => setReviewTaskInput(e.target.value)} />
+                  <button type="button" data-testid="cloak-tm-open-review" className="cloak-btn-secondary" disabled={busy || !reviewTaskInput.trim()} onClick={() => void openSubmissions(reviewTaskInput, parseUsdToMicro(escrowUsd) ?? 0)}>Review Submissions</button>
                 </div>
               </SubtlePanel>
               <SubtlePanel className="space-y-2">
@@ -494,10 +565,29 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
             <div className="flex flex-wrap justify-end gap-2 pt-2">
               <a href={briefTask.settlement.webUrl} target="_blank" rel="noreferrer" className="cloak-btn-secondary inline-flex items-center gap-1">Open on taskmarket.dev <ExternalLink className="h-3.5 w-3.5" /></a>
               <button type="button" data-testid="cloak-tm-drawer-work-chat" className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={busy} onClick={() => void handleWorkInChat(briefTask)}><MessageSquare className="h-3.5 w-3.5" />Work in Isolated Local Chat</button>
-              <button type="button" className="cloak-btn-secondary" disabled={busy} onClick={() => { setBriefTask(null); void prepareAndReview({ kind: "claimTask", taskId: briefTask.id, workerAddress: cfg?.wallet.walletAddress, body: { workerAddress: cfg?.wallet.walletAddress } }); }}>Claim Task</button>
+              <button type="button" className="cloak-btn-secondary" disabled={busy} onClick={() => { setBriefTask(null); void prepareAndReview({ kind: "claimTask", taskId: briefTask.id, workerAddress: walletAddr, body: { workerAddress: walletAddr } }); }}>Claim Task</button>
             </div>
           </div>
         )}
+      </Modal>
+
+      <Modal variant="drawer" maxWidth="max-w-2xl" open={Boolean(subTaskId)} title={`Review Submissions · ${subTaskId ?? ""}`} subtitle="Verify worker artifact SHA-256 digests before releasing escrow or requesting revisions." onClose={() => setSubTaskId(null)}>
+        <div data-testid="cloak-tm-review-submissions" className="space-y-3 text-[12.5px]">
+          <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-sec">{subList ? `${subList.count} submission(s) fetched` : "Loading submissions…"}</span><button type="button" className="cloak-btn-secondary py-1 text-[11.5px]" disabled={busy || !subTaskId} onClick={() => subTaskId && void openSubmissions(subTaskId, subEscrowMicro)}><RefreshCw className="mr-1 inline h-3 w-3" />Refresh</button></div>
+          <input className="cloak-input w-full text-[12px]" placeholder="Optional revision feedback or rejection reason" value={reviewNote} onChange={(e) => setReviewNote(e.target.value)} />
+          {subList && subList.submissions.length === 0 && <p className="text-sec">No submissions found for this task yet.</p>}
+          {subList?.submissions.map((s, idx) => { const sid = s.submissionId ?? `sub-${idx}`; return (
+            <SubtlePanel key={sid} className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="font-mono-cloak text-[12px] font-semibold">{s.workerAddress ?? "Unknown worker"}</p><p className="text-[11px] text-sec">ID: {sid} · {s.status ?? "submitted"} · {s.artifactCount} artifact(s)</p></div>{s.submissionId && subTaskId && <button type="button" className="cloak-btn-secondary py-0.5 text-[11px]" disabled={busy} onClick={() => void inspectManifest(subTaskId, s.submissionId!)}>Inspect Manifest</button>}</div>
+              <div className="flex flex-wrap gap-1.5">
+                <button type="button" data-testid={`cloak-tm-accept-${sid}`} title="Pay this worker for this task" className="cloak-btn-primary py-1 text-[11.5px]" disabled={busy || !subTaskId} onClick={() => { setSubTaskId(null); void prepareAndReview({ kind: "acceptSubmission", taskId: subTaskId, workerAddress: s.workerAddress ?? undefined, submissionId: s.submissionId ?? undefined, body: { worker: s.workerAddress, submissionId: s.submissionId }, escrowMicroUsd: subEscrowMicro, feeCeilingMicroUsd: parseUsdToMicro(feeCeilUsd) ?? 0 }); }}>Accept &amp; Pay Worker</button>
+                <button type="button" data-testid={`cloak-tm-revision-${sid}`} className="cloak-btn-secondary py-1 text-[11.5px]" disabled={busy || !subTaskId} onClick={() => { setSubTaskId(null); void prepareAndReview({ kind: "requestRevision", taskId: subTaskId, workerAddress: s.workerAddress ?? undefined, submissionId: s.submissionId ?? undefined, body: { submissionId: s.submissionId, workerAddress: s.workerAddress, feedback: reviewNote.trim() || "Please revise deliverable per checks." }, escrowMicroUsd: 0, feeCeilingMicroUsd: 0 }); }}>Request Revision</button>
+                <button type="button" data-testid={`cloak-tm-reject-${sid}`} className="cloak-btn-secondary py-1 text-[11.5px]" disabled={busy || !subTaskId} onClick={() => { setSubTaskId(null); void prepareAndReview({ kind: "rejectDelivery", taskId: subTaskId, workerAddress: s.workerAddress ?? undefined, submissionId: s.submissionId ?? undefined, body: { submissionId: s.submissionId, workerAddress: s.workerAddress, reason: reviewNote.trim() || "Deliverable failed task checks." }, escrowMicroUsd: 0, feeCeilingMicroUsd: 0 }); }}>Reject Delivery</button>
+              </div>
+            </SubtlePanel>
+          ); })}
+          {subManifest && <SubtlePanel className="space-y-1.5"><div className="flex items-center justify-between gap-2"><span className="font-semibold">Artifact Manifest ({subManifest.submissionId})</span><StatusPill tone={subManifest.allArtifactsHaveSha256 ? "green" : "amber"}>{subManifest.allArtifactsHaveSha256 ? "All SHA-256 Verified" : "Unverified Digest"}</StatusPill></div>{subManifest.artifacts.map((a, i) => (<div key={a.key ?? i} className="flex flex-wrap items-center justify-between gap-2 rounded border border-hairline bg-card px-2 py-1 text-[11.5px]"><span>{a.fileName ?? a.key ?? "artifact"} {a.sizeBytes != null ? `(${a.sizeBytes} B)` : ""}</span><StatusPill tone={a.hasSha256 ? "green" : "amber"}>{a.sha256 ? `sha256:${a.sha256.slice(0, 12)}…` : "Missing SHA-256"}</StatusPill></div>))}</SubtlePanel>}
+        </div>
       </Modal>
 
       <Modal open={Boolean(reviewOp)} title="Concrete Action Approval" subtitle={reviewOp?.approvalSummary} onClose={() => !busy && setReviewOp(null)}>
@@ -521,13 +611,14 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                 </div>
               </SubtlePanel>
             )}
-            <label className="block space-y-1 text-[12px]"><span className="text-sec">Dedicated signer private key (optional if matching vault wallet)</span>
-              <input type="password" className="cloak-input w-full font-mono-cloak" placeholder="0x… (never stored in journal)" value={signerKey} onChange={(e) => setSignerKey(e.target.value)} />
-            </label>
+            <div className="flex items-center justify-between gap-2 text-[12px]">
+              <span className="text-sec">Signer: {hasVaultKey ? <span className="font-mono-cloak text-ink">{walletAddr}</span> : "No vault wallet configured"}</span>
+              <StatusPill tone={hasVaultKey ? "green" : "amber"}>{hasVaultKey ? "Vault-Sealed Signer" : "Create Wallet First"}</StatusPill>
+            </div>
             <div className="flex justify-end gap-2">
               <button type="button" className="cloak-btn-secondary" disabled={busy} onClick={() => setReviewOp(null)}>Close</button>
               {!reviewOp.approvedByHuman && <button type="button" data-testid="cloak-tm-approve-only" className="cloak-btn-secondary" disabled={busy || !ownerGateSatisfied} onClick={() => void handleApproveExec(false)}><ShieldCheck aria-hidden="true" className="mr-1 inline h-3.5 w-3.5" />Approve Only</button>}
-              <button type="button" data-testid="cloak-tm-approve-exec" className="cloak-btn-primary" disabled={busy || !ownerGateSatisfied} onClick={() => void handleApproveExec(true)}>{reviewOp.approvedByHuman ? "Execute Now" : "Approve & Execute"}</button>
+              <button type="button" data-testid="cloak-tm-approve-exec" className="cloak-btn-primary" disabled={busy || !ownerGateSatisfied || !hasVaultKey} onClick={() => void handleApproveExec(true)}>{reviewOp.approvedByHuman ? "Execute Now" : "Approve & Execute"}</button>
             </div>
           </div>
         )}

@@ -28,6 +28,7 @@ let tmSnap: T.TaskmarketSnapshotDto = {
   config: { enabled: false, paused: false, adapter: "directApi", baseUrl: "https://api.taskmarket.dev/api", chainId: 84532, securityProfile: "privateCloud", requireTor: false, torSocksPort: null, requireBiometricOnFinancialOps: true, computePolicy: "localOnly", wallet: { walletAddress: null, singleAuthoritativeComputer: true, dedicatedTaskmarketWallet: true }, grant: { allowedCategories: ["data-cleaning", "json-extraction", "csv-normalization", "text-summary"], rollingFeeAllowanceMicroUsd: 500_000, feeSpentMicroUsd: 0, expiresAt: null, maxActiveCommitments: 1, allowBrowse: true, allowPrepare: true, askClaim: true, askSubmit: true, askFund: true, askAccept: true, askReject: true, askRelease: true, allowStake: false, allowPaidBids: false }, escrowAuthority: { requirePerTaskApproval: true, maxSingleEscrowMicroUsd: 25_000_000 }, withdrawalPins: {}, bundledCliPath: null, bundledCliWalletDir: null },
   networkGate: { allowed: true, securityProfile: "privateCloud", requireTor: false, torSocksPort: null, computePolicy: "localOnly", reason: null },
   capabilities: { browse: "allowed", prepare: "allowed", claim: "ask", submit: "ask", fund: "ask", accept: "ask", reject: "ask", release: "ask", stake: "unsupported", paidBid: "unsupported", withdraw: "ownerOnly", xmtpEnabled: false },
+  walletStatus: { configured: false, walletAddress: null, keyStoredInVault: false, dedicatedTaskmarketWallet: true, secretBacking: "Preview Vault" },
   operations: [], artifacts: [], events: [], queuedNotificationIds: [], spendSnapshot: structuredClone(BASE_STATE.spendSnapshot), lastSpendPersistenceError: null, modelLeaderboard: [], playbookCount: 0,
   platformIsolation: { platform: "windows", available: ["browse", "post", "review", "pureFileChecks"], untrustedCommandChecksEnabled: false, note: "Browsing, posting, review, and pure CSV/JSON/text file checks are available. Untrusted command checks are disabled unless packaged sandbox verification passes — never host shell." },
 };
@@ -160,6 +161,16 @@ export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): T
       const pin = tmSnap.config.withdrawalPins[String(p.chainId)];
       const ok = Boolean(pin && (!p.serverReported || pin.pinnedAddress.toLowerCase() === String(p.serverReported).toLowerCase()));
       return (ok ? { verified: true, pinnedAddress: pin.pinnedAddress } : { verified: false, reason: "Withdrawal pin missing or mismatched" }) as TRes;
+    } else if (action === "create_wallet" || action === "import_wallet") {
+      const addr = "0x71C7656EC7ab88b098defB751B7401B5f6d8976F";
+      tmSnap.config.wallet.walletAddress = addr;
+      tmSnap.walletStatus = { configured: true, walletAddress: addr, keyStoredInVault: true, dedicatedTaskmarketWallet: true, secretBacking: "Preview Vault" };
+      return structuredClone(tmSnap.walletStatus) as TRes;
+    } else if (action === "list_submissions") {
+      const tid = String(p.taskId ?? "task-1");
+      return { taskId: tid, count: 1, submissions: [{ submissionId: "sub-preview-1", workerAddress: "0x90F8bf6A479f320ead074411a4B0e7944Ea8c9C1", status: "submitted", submittedAt: now, artifactCount: 1, artifacts: [] }] } satisfies T.TaskmarketSubmissionListDto as TRes;
+    } else if (action === "get_submission_manifest") {
+      return { taskId: String(p.taskId ?? "task-1"), submissionId: String(p.submissionId ?? "sub-preview-1"), artifacts: [{ key: "deliverables/result.csv", fileName: "result.csv", mimeType: "text/csv", sizeBytes: 1024, role: "deliverable", sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", hasSha256: true }], allArtifactsHaveSha256: true } satisfies T.TaskmarketSubmissionManifestDto as TRes;
     } else if (action === "browse_tasks") return { raw: { tasks: [] }, tasks: [] } as TRes;
     else if (action === "wallet_balance") return { chainId: tmSnap.config.chainId, walletAddress: String(p.walletAddress ?? tmSnap.config.wallet.walletAddress ?? "0x0"), nativeSymbol: "ETH", nativeWei: "0", stableSymbol: "USDC", stableMicroUsd: 0, rpcError: "Preview mode" } as TRes;
     else if (action === "create_isolated_workspace") {
@@ -177,6 +188,10 @@ export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): T
     } else if (action === "approve_op") {
       const op = tmSnap.operations.find((o) => o.opId === p.opId);
       if (op) { op.approvedByHuman = true; op.biometricVerified = Boolean(p.biometricVerified); op.approvedAt = now; op.phase = "approved"; op.updatedAt = now; }
+      return structuredClone(op ?? null) as TRes;
+    } else if (action === "execute_op" || action === "retry_op") {
+      const op = tmSnap.operations.find((o) => o.opId === p.opId);
+      if (op) { op.phase = "completed"; op.paymentOutcome = "confirmed"; op.taskActionOutcome = "confirmed"; op.indexingOutcome = "confirmed"; op.updatedAt = now; }
       return structuredClone(op ?? null) as TRes;
     } else if (action === "poll_events") return { added: [], snapshot: structuredClone(tmSnap) } as TRes;
     return structuredClone(tmSnap) as TRes;
