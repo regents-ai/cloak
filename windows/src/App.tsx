@@ -321,7 +321,7 @@ function MainShell() {
       <a href="#main-content" className="skip-link">Skip to main content</a>
       <aside aria-label="Primary navigation" className="flex w-[72px] shrink-0 flex-col items-center justify-between px-1.5 py-3 select-none bg-mica border-r border-hairline">
         <div className="flex w-full flex-col items-center gap-3">
-          <div className="flex flex-col items-center gap-0.5 pt-0.5" title={`Regents Cloak v0.9.2 · ${platformLabel(state.platform)}`}>
+          <div className="flex flex-col items-center gap-0.5 pt-0.5" title={`Regents Cloak v0.9.4 · ${platformLabel(state.platform)}`}>
             <CloakTileLogo size={26} />
           </div>
           <nav aria-label="Cloak sections" className="flex w-full flex-col gap-1">
@@ -526,7 +526,7 @@ function MainShell() {
         </div>
       )}
       <button type="button" onClick={() => setBugReportOpen(true)} aria-label="Feedback & Bug Report" title="Feedback & Bug Report" className="fixed right-4 bottom-4 z-40 inline-flex h-8 w-8 items-center justify-center rounded-full border border-strong bg-card/95 text-sec shadow-[var(--shadow-float)] backdrop-blur hover:bg-hover hover:text-ink transition-colors cursor-pointer"><Bug aria-hidden="true" className="h-4 w-4" /></button>
-      {bugReportOpen && <Suspense fallback={null}><FeedbackBugReportModal open={bugReportOpen} version="0.9.2" currentScreenLabel={sphereFullTitle(sphere)} onClose={() => setBugReportOpen(false)} onAnnounce={announce} /></Suspense>}
+      {bugReportOpen && <Suspense fallback={null}><FeedbackBugReportModal open={bugReportOpen} version="0.9.4" currentScreenLabel={sphereFullTitle(sphere)} onClose={() => setBugReportOpen(false)} onAnnounce={announce} /></Suspense>}
     </div>
   );
 }

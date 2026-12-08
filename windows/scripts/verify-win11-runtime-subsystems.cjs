@@ -188,12 +188,12 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
     assert.equal(
       shieldedDev.enabled,
       true,
-      `Expected Cloak Private Funds public-beta enabled=true in 0.9.2 prod build, got ${JSON.stringify(shieldedDev)}`
+      `Expected Cloak Private Funds public-beta enabled=true in 0.9.4 prod build, got ${JSON.stringify(shieldedDev)}`
     );
     const navPrivateFundsBtn = page
       .locator("nav[aria-label='Cloak sections']")
       .getByRole("button", { name: /^Private Funds$/i });
-    assert.equal(await navPrivateFundsBtn.count(), 1, "Private Funds missing from sidebar in 0.9.2 prod run");
+    assert.equal(await navPrivateFundsBtn.count(), 1, "Private Funds missing from sidebar in 0.9.4 prod run");
     await navPrivateFundsBtn.click();
     await page.getByRole("heading", { name: "Cloak Private Funds Beta Terms", exact: true }).waitFor();
     summary.prodPrivateFundsBetaGated = true;
@@ -394,7 +394,7 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
     assert.deepEqual(consoleErrors, [], `WebView2 console.error(s) during 0.7.1 walk: ${consoleErrors.join("; ")}`);
 
     record(
-      `Real WebView2 walked all 0.9.2 screens (${summary.screensWalked.length} views) with 0 console/page errors and verified Cloak Private Funds Beta Terms gate`
+      `Real WebView2 walked all 0.9.4 screens (${summary.screensWalked.length} views) with 0 console/page errors and verified Cloak Private Funds Beta Terms gate`
     );
     return summary;
   } finally {

@@ -284,9 +284,9 @@ export function GeneralView({
 
           <section aria-labelledby="about-heading" className="cloak-card">
             <h2 id="about-heading" className="px-4 pt-4 text-[14px] font-semibold">Verification &amp; About</h2>
-            <div className="flex items-center justify-between gap-4 px-4 py-3 text-[13px]"><span className="text-sec">Release</span><span className="font-mono-cloak tabular-nums">v0.9.2 · {platformLabel(state.platform)}</span></div>
+            <div className="flex items-center justify-between gap-4 px-4 py-3 text-[13px]"><span className="text-sec">Release</span><span className="font-mono-cloak tabular-nums">v0.9.4 · {platformLabel(state.platform)}</span></div>
             <div className="flex items-center justify-between gap-4 px-4 py-3 border-t border-hairline">
-              <div><p className="text-[13.5px] font-medium">Trust &amp; Proofs</p><p className="mt-0.5 text-[12px] text-sec">Proof of what Cloak runs and sends (TEE attestation, manifest pins, 19 TLA+ &amp; Z3 formal proofs).</p></div>
+              <div><p className="text-[13.5px] font-medium">Trust &amp; Proofs</p><p className="mt-0.5 text-[12px] text-sec">Proof of what Cloak runs and sends (TEE attestation, manifest pins, 23 TLA+ &amp; Z3 formal proofs).</p></div>
               <button type="button" className="cloak-btn-primary inline-flex shrink-0 items-center gap-1.5" onClick={() => setModal("trust")}><ShieldCheck aria-hidden="true" className="h-3.5 w-3.5" />Open…</button>
             </div>
             <div className="flex items-center justify-between gap-4 px-4 py-3 border-t border-hairline">

@@ -998,11 +998,11 @@ mod tests {
 
     #[test]
     fn linux_verification_commands_quote_safely_and_use_sha256sum() {
-        let cmds = linux_verification_commands("0.9.2", Path::new("/opt/O'Brien/regents-cloak"));
+        let cmds = linux_verification_commands("0.9.4", Path::new("/opt/O'Brien/regents-cloak"));
         assert_eq!(cmds.len(), 3);
         assert_eq!(cmds[0].command, "sha256sum '/opt/O'\\''Brien/regents-cloak'");
         assert!(cmds[1].command.contains("dpkg -V") && cmds[1].command.contains("rpm -V"));
-        assert!(cmds[2].command.contains("0.9.2"));
+        assert!(cmds[2].command.contains("0.9.4"));
     }
 
     #[test]
