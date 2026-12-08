@@ -292,8 +292,8 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
       .getByRole("status")
       .filter({ hasText: /0 bytes sent/i });
     await demoStatus.waitFor({ timeout: 15000 });
-    await demoStatus.getByText(/Masked wire:/i).waitFor();
-    await demoStatus.getByText(/Restored locally:/i).waitFor();
+    await demoStatus.getByText(/Masked:/i).waitFor();
+    await demoStatus.getByText(/Restored:/i).waitFor();
     await page.screenshot({ path: path.join(proofDir, "secret-firewall-demo-win11.png") });
     // Row 42: On-device Smart masking (NewmeanPII) must stay opt-in (zero silent download).
     const neuralPii = await page.evaluate(() =>
@@ -316,9 +316,18 @@ async function verifyWebView2AndProdGate({ getPage, getBrowser, proofDir, record
     await appsTabs.getByRole("radio", { name: "Apps & Rules", exact: true }).click();
     summary.screensWalked.push("Connected Apps (Secret Firewall Demo 0 bytes sent + Smart masking opt-in + Live Activity + Permissions)");
 
-    // 6. Cloud & Credits (AI Credits + Cloud Spend & Activity + Surplus tab).
+    // 6. Cloud & Credits (Wallet Terms gate -> AI Credits + Cloud Spend & Activity + Surplus tab).
     await button("Cloud & Credits").click();
-    await page.getByRole("heading", { name: /Cloud Spend & Activity/i }).first().waitFor();
+    const walletTermsHeading = page.getByRole("heading", { name: "Wallet Terms", exact: true });
+    const spendHeading = page.getByRole("heading", { name: /Cloud Spend & Activity/i }).first();
+    await walletTermsHeading.or(spendHeading).waitFor();
+    if (await walletTermsHeading.isVisible()) {
+      const checks = page.locator("section[aria-labelledby='wallet-terms-heading'] input[type='checkbox']");
+      await checks.nth(0).check();
+      await checks.nth(1).check();
+      await button("Sign & Continue").click();
+    }
+    await spendHeading.waitFor();
     const spendSection = page.locator("section[aria-labelledby='cloud-spend-activity-heading']");
     await spendSection
       .getByRole("radiogroup", { name: "Spend activity provider filter", exact: true })
