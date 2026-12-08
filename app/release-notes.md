@@ -1,5 +1,5 @@
-Cloak 0.9.3 Beta for Mac
+Cloak 0.9.4 Beta for Mac
 
-- Fixed a Sealed Linux MicroVM startup crash caused by 512 MiB boot RAM starving initramfs rootfs extraction.
-- Restored 2048 MiB demand-paged VM boot headroom with automatic 512 MiB post-boot and idle virtio-balloon reclaim.
-- Added permanent VM memory floor guards and aligned Windows/Linux 0.9.1 Beta Hyper-V and llama-server fixes.
+- Unified single main window with a 72pt Liquid Glass rail, Local Models hub, Chat pop-out, and slimmed Settings.
+- Hardened zkAPI uniform sync, offline WebPKI TLS over Tor, Privacy Pools v2 canonical spends, and Tempo T14 support.
+- Added live iOS Companion token streaming and expanded formal proofs to 23 Everystate TLA+ models (109 configs).
