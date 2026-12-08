@@ -1,5 +1,5 @@
-Cloak 0.9.0 Beta for Mac
+Cloak 0.9.1 Beta for Mac
 
-- Added 8-way parallel model downloads, single-pass GGUF badges, pinned models, and macOS 15 Metal BF16 stability.
-- Added System One /v1/decisions, local /v1/embeddings, encrypted KV prefix cache, and Cloak Mesh SSE streaming.
-- Hardened Privacy Pools v2, CloakDoor /v1/responses, Companion v3 signed approvals, and Windows/Linux sandboxing.
+- 8-way parallel downloads, GGUF badges, pinned models, encrypted KV cache, System One, embeddings, and Cloak Mesh SSE.
+- Direct Command Wheel landings with arrival glow, interactive Firewall Test, direct Sentinel feedback, and UX polish.
+- Hardened Privacy Pools v2, CloakDoor, Companion v3 & sandboxing, macOS 15 Metal BF16 fix, and diagnostics stall fixes.

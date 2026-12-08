@@ -2,6 +2,13 @@
 
 All notable changes to Cloak are documented in this file.
 
+## v0.9.1 (Beta) — 2026-12-07
+
+- **10× Local AI, Cloak Mesh & shared Rust FFI consolidation.** Added 8-way parallel model downloads, single-pass GGUF inspection badges, LRU/AutoFit/MoE engine tuning, pinned models, macOS 15 Metal BF16 stability guard, AEAD-encrypted KV prefix cache, System One `/v1/decisions` & `/v1/systemone`, local `/v1/embeddings`, OpenAI `/v1/responses` translation, Cloak Mesh SSE streaming with multi-device pairing and Tailscale persistence, and cross-platform macOS/Windows/Linux FFI and Tauri integration.
+- **Direct Command Wheel landings, interactive Firewall Test, and app-wide UX polish.** Wired direct destinations with one-time arrival glow and HUD confirmation pills for all 16 radial actions, cleaned up the Command Wheel center hub (removed `"Release to run"` and `"Flick outward · 1–4"` hint text on macOS and Windows), added a live interactive `FirewallTestSheet` evaluated against the active firewall policy, and completed a 61-file spinner, confirmation, and tooltip pass across Settings, Chat, Local AI & Data, Connected Apps, and Shielded Wallet.
+- **Direct Sentinel feedback & screenshot submission.** Added direct one-click **Send** controls for feedback, bug reports, and attached screenshots to Sentinel across macOS (`FeedbackSubmitter`) and Windows/Linux (`feedback.rs`) with automatic redaction.
+- **Privacy Pools v2 fund-safety, Door/FFI/Companion v3 hardening, diagnostics & stall fixes.** Hardened Privacy Pools v2 fund safety, failover invariants, Companion v3 signed approvals, and Linux `bubblewrap`/Landlock sandbox wiring; preserved diagnostic log timestamps while redacting compressed IPv6 and scratch paths and filtering test logs/dev crashes; enriched v0.9 hardware/firewall posture diagnostics; and eliminated UI and model-download main-thread stalls.
+
 ## v0.9.0 (Beta) — 2026-12-07
 
 - **Ungated Anon Funds & live Privacy Pools v2 (Base, Ethereum, Sepolia) in Settings.** Added the **Anon Funds** pane in macOS **Settings** (`Cloud AI` + `Anon Funds`) with a local beta Terms gate, bundled the sandboxed `cloak-wallet` engine and notices in production `Cloak.app` (keeping `cloak-wallet-testchain`, Node/Bun runtimes, and `.zkey`/`.wasm` artifacts excluded), wired all `ShieldedWallet` lifecycle hooks and Companion v3 status reporting, and raised Privacy Pools v2 deposit (`1.5M`) and ragequit (`1.0M`) gas limits to match live LeanIMT growth.
