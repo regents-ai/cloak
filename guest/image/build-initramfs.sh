@@ -12,15 +12,39 @@
 # links its own /bin and /lib into it.
 set -eu
 kernel=$(ls /lib/modules)
-arch=aarch64-linux-gnu
 root=$(mktemp -d)
 chmod 0755 $root
 
-# Debian's arm64 vmlinuz is already the uncompressed Image the Mac's boot
-# loader takes ("ARMd" at byte 56).
 image=/boot/vmlinuz-$kernel
-[ "$(dd if=$image bs=1 skip=56 count=4 2>/dev/null)" = ARMd ]
-cp $image /out/Image
+case "$(dpkg --print-architecture)" in
+arm64)
+    arch=aarch64-linux-gnu
+    node_arch=arm64
+    node_dir=/node
+    modules="vmw_vsock_virtio_transport virtio-rng virtio_blk dm-crypt xts aes-ce-cipher aes-ce-blk crc16 mbcache jbd2 crc32c_generic ext4"
+    # Apple Virtualization.framework loads Debian's uncompressed arm64 Image.
+    [ "$(dd if="$image" bs=1 skip=56 count=4 2>/dev/null)" = ARMd ]
+    cp "$image" /out/Image
+    ;;
+amd64)
+    arch=x86_64-linux-gnu
+    node_arch=x64
+    node_dir=/node-amd64
+    modules="hv_sock hv_storvsc sd_mod dm-crypt xts aesni_intel crc32c_generic ext4"
+    # LinuxKernelDirect loads the ELF inside the x86 boot image. The offsets
+    # are the Linux/x86 boot protocol's setup_sects and payload fields.
+    [ "$(dd if="$image" bs=1 skip=514 count=4 2>/dev/null)" = HdrS ]
+    sectors=$(od -An -tu1 -j497 -N1 "$image")
+    offset=$(od -An -tu4 -j584 -N4 "$image")
+    length=$(od -An -tu4 -j588 -N4 "$image")
+    # The bzImage payload ends in a four-byte uncompressed length.
+    dd if="$image" iflag=skip_bytes,count_bytes skip="$(( (sectors+1)*512 + offset ))" count="$((length-4))" status=none > "$root/kernel.zst"
+    zstd -qd "$root/kernel.zst" -o /out/Image -f
+    rm "$root/kernel.zst"
+    readelf -h /out/Image | grep -q 'Machine:.*X86-64'
+    ;;
+*) echo "unsupported guest architecture" >&2; exit 1 ;;
+esac
 
 mkdir -p $root/usr/bin $root/usr/sbin $root/usr/lib/$arch $root/usr/lib/modules $root/usr/lib/cloak \
 	$root/usr/local/bin $root/usr/local/lib/node_modules/@earendil-works \
@@ -31,10 +55,18 @@ ln -s usr/sbin $root/sbin
 ln -s usr/lib $root/lib
 
 cp /bin/busybox $root/usr/bin/busybox
-for module in vsock vmw_vsock_virtio_transport_common vmw_vsock_virtio_transport virtio-rng \
-	virtio_blk dm-mod dm-crypt xts aes-ce-cipher aes-ce-blk crc16 mbcache jbd2 crc32c_generic ext4; do
-	xz -dc $(find /lib/modules/$kernel -name "$module.ko.xz") > $root/usr/lib/modules/$module.ko
+# kmod resolves dependencies for the target kernel, including drivers built
+# into the kernel. Record the load order for early boot without copying kmod.
+for module in $modules; do
+    modprobe --set-version "$kernel" --show-depends "$module" >> "$root/module-deps"
 done
+awk '$1 == "insmod" && !seen[$2]++ {print $2}' "$root/module-deps" > "$root/module-files"
+while IFS= read -r path; do
+    name=$(basename "$path" .xz)
+    xz -dc "$path" > "$root/usr/lib/modules/$name"
+    echo "$name" >> "$root/usr/lib/cloak/modules"
+done < "$root/module-files"
+rm "$root/module-deps" "$root/module-files"
 install -m 0755 /out/cloak-adapter /out/cloak-port /out/cloak-rewrite-check /out/cloak-daemon /out/cloak-agent-check \
 	/out/cloak-runner /out/cloak-routing-probe /out/cloak-vsock-probe /out/cloak-sender /out/cloak-pay $root/usr/bin/
 install -m 0444 /out/cover.json $root/etc/cloak/cover.json
@@ -76,21 +108,22 @@ cp -a /etc/ssl /etc/ca-certificates $root/etc/
 mkdir -p $root/usr/share/ca-certificates
 cp -a /usr/share/ca-certificates/. $root/usr/share/ca-certificates/
 cp -a /wrapper $root/opt/cloak/wrapper
-tar -xJf /node/node-v24.22.2-linux-arm64.tar.xz -C /tmp
-install -m 0755 /tmp/node-v24.22.2-linux-arm64/bin/node $root/usr/local/bin/node
+node=node-v24.22.2-linux-$node_arch
+tar -xJf "$node_dir/$node.tar.xz" -C /tmp
+install -m 0755 /tmp/$node/bin/node $root/usr/local/bin/node
 mkdir -p $root/usr/local/share/doc/node
-cp /tmp/node-v24.22.2-linux-arm64/LICENSE $root/usr/local/share/doc/node/
+cp /tmp/$node/LICENSE $root/usr/local/share/doc/node/
 pi=$root/usr/local/lib/node_modules/@earendil-works/pi-coding-agent
 mkdir $pi
 tar -xzf /pi/earendil-works-pi-coding-agent-1.3.0.tgz -C $pi --strip-components 1 --no-same-owner
 ln -s ../lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js $root/usr/local/bin/pi
 
-# Everystate: statically-linked Linux arm64 TLA+ model checker & trace conformance
+# Everystate: statically-linked Linux TLA+ model checker & trace conformance
 # verifier (MIT, zero JVM) + its formal-verification skill, available read-only on
 # PATH inside Pi's bubblewrap sandbox for private offline protocol verification.
 mkdir -p /tmp/everystate $root/usr/local/share/doc/everystate $root/usr/local/share/cloak/skills
 tar -xzf /everystate/everystate-0.4.4.tgz -C /tmp/everystate --strip-components 1 --no-same-owner
-install -m 0755 /tmp/everystate/native/linux-arm64/everystate $root/usr/local/bin/everystate
+install -m 0755 /tmp/everystate/native/linux-$node_arch/everystate $root/usr/local/bin/everystate
 cp /tmp/everystate/LICENSE $root/usr/local/share/doc/everystate/LICENSE
 cp -a /tmp/everystate/skills/formal-verification $root/usr/local/share/cloak/skills/formal-verification
 
@@ -104,12 +137,19 @@ if [ -d /sol-pi/src/sol-pi ]; then
 	cp /sol-pi/LICENSE $root/usr/local/share/doc/sol-pi/LICENSE
 fi
 
+# amd64 executables name /lib64/ld-linux-x86-64.so.2 as their interpreter.
+if [ "$node_arch" = x64 ]; then
+    mkdir -p "$root/usr/lib64"
+    ln -s usr/lib64 "$root/lib64"
+fi
+
 # Shared libraries the dynamic programs need, from this image's glibc.
 for elf in /bin/bash /usr/bin/bwrap /usr/bin/curl $root/usr/local/bin/node /usr/lib/$arch/torsocks/libtorsocks.so $root/usr/bin/cloak-sender \
 	/usr/sbin/cryptsetup /usr/sbin/mke2fs $root/opt/zkapi/bin/zkapi-walletd; do
 	ldd $elf | awk '/=>/ { print $3 } /ld-linux/ { print $1 }'
 done | sort -u | while read -r library; do
 	case $library in
+	/lib64/ld-linux-*) cp -L "$library" "$root/usr/lib64/" ;;
 	/lib/ld-linux-*|/usr/lib/ld-linux-*) cp -L $library $root/usr/lib/ ;;
 	*) cp -L $library $root/usr/lib/$arch/ ;;
 	esac
@@ -155,7 +195,7 @@ chmod 1777 $root/tmp
 	# The payment disk's tools and the libraries only they load.
 	dpkg-query -W cryptsetup-bin libcryptsetup12 libdevmapper1.02.1 libjson-c5 libpopt0 libuuid1 libblkid1 libudev1 \
 		e2fsprogs libext2fs2t64
-	(cd /node && sha256sum node-v24.22.2-linux-arm64.tar.xz)
+	(cd "$node_dir" && sha256sum "$node.tar.xz")
 	(cd /pi && sha256sum earendil-works-pi-coding-agent-1.3.0.tgz)
 	(cd /everystate && sha256sum everystate-0.4.4.tgz)
 	(cd $root/usr/local/bin && sha256sum everystate)
