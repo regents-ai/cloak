@@ -52,3 +52,6 @@ socket2 = "0.6"
 cpio = "0.4"
 socket2 = "0.6"
 windows-sys = { workspace = true, features = ["Win32_System_Pipes"] }
+
+[dev-dependencies]
+axum.workspace = true

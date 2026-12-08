@@ -57,6 +57,7 @@ pub mod spend_guard;
 pub mod state;
 pub mod storage;
 pub mod surplus;
+pub mod taskmarket;
 pub mod tor;
 pub mod tor_relay;
 pub mod trust_bundle;
@@ -232,6 +233,24 @@ pub use surplus::{
     is_allowed_surplus_url, parse_decimal_uint256_be, permit2_signing_digest, recover_eth_signer,
     sign_eip3009_exact, sign_permit2_upto, surplus_chat_completions_path,
     validate_permit2_approval_cap,
+};
+pub use taskmarket::{
+    ACCEPT_HONEST_EFFECT, ActionKind, ActionPolicy, AdapterKind, AdmissionContext,
+    AdmissionDecision, BUNDLED_CLI_ALLOWLIST, BundledCliAdapter, CallerAuth, CheckReport,
+    CheckResult, CheckStatus, ComputePolicy, DeviceGrant, DeviceGrantPatch, DirectApiAdapter,
+    EscrowDecisionAuthority, EventFeedState, EventsPage, EvmSecp256k1Signer, FeeAllowance,
+    MarketEvent, NetworkGateStatus, OpKind, OpPhase, OutcomeTrack, PaymentChallenge,
+    PaymentSigner, PendingActionKind, PrepareOpRequest, ProjectAuthority,
+    RECONCILING_USER_MESSAGE, StagedArtifact, TASKMARKET_BASE_CHAIN_ID,
+    TASKMARKET_DEFAULT_BASE_URL, TASKMARKET_TEMPO_CHAIN_ID, TASKMARKET_TEST_CHAIN_ID,
+    TaskCheckSpec, TaskFilter, TaskmarketAdapter, TaskmarketCapabilities, TaskmarketConfig,
+    TaskmarketConfigPatch, TaskmarketController, TaskmarketError, TaskmarketGrant,
+    TaskmarketJournal, TaskmarketOperation, TaskmarketSnapshot, UploadUrlRequest,
+    UploadUrlResponse, VerificationLevel, WalletIdentity, WithdrawalPin, WorkerTaskContext,
+    WriteOutcome, build_isolated_http_client, build_isolated_tor_proxy_url,
+    build_presigned_put_headers, evaluate_admission, run_narrow_checks, stage_and_check_artifact,
+    validate_actor_payment_match, validate_network_gate, verify_approval_freshness,
+    verify_withdrawal_destination,
 };
 pub use tor::{
     CoverConfig, CoverTrafficPolicy, DEFAULT_BOOTSTRAP_TIMEOUT, TorBootstrapProgress, TorError,

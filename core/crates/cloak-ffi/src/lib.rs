@@ -389,5 +389,41 @@ mod tests {
             json!({ "profile": "localOnly", "modelsDir": tmp.path() }),
         );
         assert_eq!(upd["ok"], false);
+
+        // Taskmarket FFI actions roundtrip
+        let tm_dir = tmp.path().join("tm-ffi");
+        let snap = call("taskmarket.snapshot", json!({ "dataDir": tm_dir }));
+        assert_eq!(snap["ok"], true);
+        assert_eq!(snap["result"]["capabilities"]["xmtpEnabled"], false);
+        assert_eq!(snap["result"]["networkGate"]["allowed"], false);
+
+        let upd_cfg = call("taskmarket.update_config", json!({
+            "dataDir": tm_dir, "enabled": true, "securityProfile": "privateCloud",
+            "requireTor": false, "walletAddress": "0x000000000000000000000000000000000000dEaD"
+        }));
+        assert_eq!(upd_cfg["ok"], true);
+        assert_eq!(upd_cfg["result"]["networkGate"]["allowed"], true);
+
+        let pin = call("taskmarket.pin_withdrawal", json!({
+            "dataDir": tm_dir, "chainId": 84532, "address": "0x000000000000000000000000000000000000dEaD"
+        }));
+        assert_eq!(pin["ok"], true);
+        let ver = call("taskmarket.verify_withdrawal", json!({
+            "dataDir": tm_dir, "chainId": 84532, "serverReported": "0x000000000000000000000000000000000000dEaD"
+        }));
+        assert_eq!(ver["result"]["verified"], true);
+
+        let prep = call("taskmarket.prepare_op", json!({
+            "dataDir": tm_dir, "kind": "acceptSubmission", "taskId": "task-9",
+            "workerAddress": "0x000000000000000000000000000000000000dEaD",
+            "body": { "worker": "0x000000000000000000000000000000000000dEaD" },
+            "escrowMicroUsd": 100000, "feeCeilingMicroUsd": 5000
+        }));
+        assert_eq!(prep["ok"], true);
+        assert_eq!(prep["result"]["exactEffect"], "Pay this worker for this task");
+        let op_id = prep["result"]["opId"].as_str().unwrap();
+        let appr = call("taskmarket.approve_op", json!({ "dataDir": tm_dir, "opId": op_id }));
+        assert_eq!(appr["ok"], true);
+        assert_eq!(appr["result"]["approvedByHuman"], true);
     }
 }
