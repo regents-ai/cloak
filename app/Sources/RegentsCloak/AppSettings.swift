@@ -46,7 +46,7 @@ final class AppSettings {
         case activeProjectProfileID, securityProfile, doorPaused, lastChatMode
         case betterModelOfferClosed, notifyWhenReady, quickBarOffered
         case completedCodingAgentQuickstart, pinnedChats, lastChat, releaseNotesSeen
-        case pinnedLocalModels, persistEncryptedKVCache
+        case pinnedLocalModels, persistEncryptedKVCache, yukonRunnerConfig
     }
 
     nonisolated static let currentWalletTermsVersion = 1
@@ -522,6 +522,10 @@ final class AppSettings {
     // MARK: - Local Voice & Spend Guardrails
 
     var localVoiceAutoSpeak: Bool { get { bool(\.localVoiceAutoSpeak, .localVoiceAutoSpeak) } set { write(\.localVoiceAutoSpeak, .localVoiceAutoSpeak, newValue) } }
+    var yukonRunnerConfig: YukonRunnerConfig {
+        get { access(keyPath: \.yukonRunnerConfig); return defaults.data(forKey: Key.yukonRunnerConfig.rawValue).flatMap { try? JSONDecoder().decode(YukonRunnerConfig.self, from: $0) } ?? YukonRunnerConfig() }
+        set { withMutation(keyPath: \.yukonRunnerConfig) { if let d = try? JSONEncoder().encode(newValue) { defaults.set(d, forKey: Key.yukonRunnerConfig.rawValue) } } }
+    }
     var localUseDownloadedVoice: Bool { get { bool(\.localUseDownloadedVoice, .localUseDownloadedVoice) } set { write(\.localUseDownloadedVoice, .localUseDownloadedVoice, newValue) } }
     var spendGuardEnabled: Bool { get { bool(\.spendGuardEnabled, .spendGuardEnabled) } set { write(\.spendGuardEnabled, .spendGuardEnabled, newValue) } }
     var spendDailyLimitUSD: String { get { string(\.spendDailyLimitUSD, .spendDailyLimitUSD, default: "5.00") } set { write(\.spendDailyLimitUSD, .spendDailyLimitUSD, newValue) } }
@@ -571,7 +575,7 @@ final class AppSettings {
             case .servingQuietEndHour: reset(key, \.servingQuietEndHour); case .servingInUseComputePercent: reset(key, \.servingInUseComputePercent); case .servingInUseMaxRAMGB: reset(key, \.servingInUseMaxRAMGB)
             case .servingIdleComputePercent: reset(key, \.servingIdleComputePercent); case .servingIdleMaxRAMGB: reset(key, \.servingIdleMaxRAMGB); case .servingIdleAfterMinutes: reset(key, \.servingIdleAfterMinutes)
             case .darkbloomLocalHandoff: reset(key, \.darkbloomLocalHandoff); case .activeProjectProfileID: reset(key, \.activeProjectProfileID); case .securityProfile: reset(key, \.securityProfile)
-            case .doorPaused: reset(key, \.doorPaused); case .notifyWhenReady: reset(key, \.notifyWhenReady); case .persistEncryptedKVCache: reset(key, \.persistEncryptedKVCache)
+            case .doorPaused: reset(key, \.doorPaused); case .notifyWhenReady: reset(key, \.notifyWhenReady); case .persistEncryptedKVCache: reset(key, \.persistEncryptedKVCache); case .yukonRunnerConfig: reset(key, \.yukonRunnerConfig)
             case .projectProfiles, .vModel, .depositExpires, .payProvider, .veniceModel, .venicePays, .surplusModel, .surplusPays, .walletTermsVersion, .walletTermsAcceptedAt, .anonFundsTermsVersion, .anonFundsTermsAcceptedAt, .lastChatMode, .betterModelOfferClosed, .quickBarOffered, .completedCodingAgentQuickstart, .pinnedChats, .pinnedLocalModels, .lastChat, .releaseNotesSeen: break
             }
         }

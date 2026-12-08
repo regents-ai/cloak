@@ -40,6 +40,11 @@ struct AgentsView: View {
     @State private var toolTestResults: [String: Door.ConnectionCheck] = [:]
     @State private var lastWireOutcome: AgentAutoWirer.WireOutcome?
     @State private var wireError: String?
+    @State var showYukonOptions = false
+    @State var yukonSkillInstalled = false
+    @State var yukonInstallingSkill = false
+    @State var yukonTools = YukonToolStatus(yukonPath: nil, regentsPath: nil)
+    @State var yukonNote: String?
     @ScaledMetric(relativeTo: .callout) private var toolSymbolWidth: CGFloat = 18
 
     private var anyAppUsesNoVMRail: Bool {
@@ -67,6 +72,7 @@ struct AgentsView: View {
             Form {
                 appsSection(line: line, snapshot: snapshot, dailyLimit: dailyLimit)
                 firewallSection(snapshot: snapshot)
+                yukonRunnerSection(line: line)
                 activitySection
                 advancedConnectionSection(line: line)
             }
@@ -74,7 +80,7 @@ struct AgentsView: View {
             .onChange(of: ArrivalCueStore.shared.activeToken) { _, _ in handleFirewallArrival(proxy: proxy) }
         }
         .task {
-            await door.load(); await door.refreshSpendSnapshot(); await refreshDetectedTools()
+            await door.load(); await door.refreshSpendSnapshot(); await refreshDetectedTools(); await refreshYukonState()
             openPendingRequestIfNeeded()
             if case .refused = line { showAdvancedDetails = true }
         }
