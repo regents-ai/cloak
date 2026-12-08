@@ -455,7 +455,7 @@ struct TaskmarketView: View {
 
             LabeledContent("Loopback Tor SOCKS5 Port") {
                 HStack(spacing: 6) {
-                    TextField("e.g. 9050", text: $torPortText).textFieldStyle(.roundedBorder).frame(width: 100)
+                    TextField("Tor Port", text: $torPortText, prompt: Text("e.g. 9050")).labelsHidden().textFieldStyle(.roundedBorder).frame(width: 100)
                         .accessibilityIdentifier("cloak.taskmarket.torPortInput")
                     Button("Apply") { Task { await patchConfig(torSocksPort: UInt16(torPortText.trimmingCharacters(in: .whitespaces))) } }
                         .buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("cloak.taskmarket.torPortApply")
@@ -486,8 +486,10 @@ struct TaskmarketView: View {
 
             LabeledContent {
                 HStack(spacing: 6) {
-                    TextField("USD", text: $feeCapUSD).textFieldStyle(.roundedBorder).frame(width: 72)
-                    TextField("Hours", text: $grantExpiryHours).textFieldStyle(.roundedBorder).frame(width: 60)
+                    TextField("USD", text: $feeCapUSD, prompt: Text("0.50")).labelsHidden().textFieldStyle(.roundedBorder).frame(width: 68)
+                    Text("USD").font(.caption).foregroundStyle(.secondary).fixedSize()
+                    TextField("Hours", text: $grantExpiryHours, prompt: Text("24")).labelsHidden().textFieldStyle(.roundedBorder).frame(width: 52)
+                    Text("hrs").font(.caption).foregroundStyle(.secondary).fixedSize()
                     Button("Save Grant") { Task { await saveGrant() } }.buttonStyle(.bordered).controlSize(.small)
                 }
             } label: {
@@ -501,7 +503,7 @@ struct TaskmarketView: View {
             let cid = snap?.config.chainId ?? 84532
             LabeledContent("Withdrawal Pin (Chain \(cid))") {
                 HStack(spacing: 6) {
-                    TextField("0x… destination", text: $pinAddressText).textFieldStyle(.roundedBorder).frame(width: 190)
+                    TextField("Withdrawal Pin", text: $pinAddressText, prompt: Text("0x… destination")).labelsHidden().textFieldStyle(.roundedBorder).frame(width: 190)
                     Button("Pin") { Task { await pinWithdrawal(chainID: cid) } }.buttonStyle(.bordered).controlSize(.small)
                     Button("Verify") { Task { await verifyWithdrawal(chainID: cid) } }.buttonStyle(.bordered).controlSize(.small)
                 }

@@ -114,9 +114,7 @@ struct SettingsView: View {
         let content = NSHostingController(rootView: rootView)
         content.sceneBridgingOptions = [.toolbars]; content.sizingOptions = []
         window.contentViewController = content
-        let minSize = NSSize(width: CloakWindowMinSize.settingsWidth, height: CloakWindowMinSize.settingsHeight)
-        window.contentMinSize = minSize
-        window.minSize = minSize
+        window.enforceMinimumContentSize(NSSize(width: CloakWindowMinSize.settingsWidth, height: CloakWindowMinSize.settingsHeight))
         window.setContentSize(NSSize(width: CloakWindowMinSize.settingsDefaultWidth, height: CloakWindowMinSize.settingsDefaultHeight))
         window.setFrameAutosaveName("sh.regents.cloak.window.settings.v5")
         return window
@@ -153,8 +151,7 @@ struct SettingsView: View {
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         }
         .navigationSplitViewStyle(.balanced)
-        .frame(minWidth: CloakWindowMinSize.settingsWidth, minHeight: CloakWindowMinSize.settingsHeight)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .bugReportCornerButton()
     }
 

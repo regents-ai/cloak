@@ -22,11 +22,24 @@ final class AppWindow: NSObject, NSWindowDelegate {
     func close() { window?.close() }
 
     private static func enforcedMinSize(for window: NSWindow) -> NSSize {
+        let hardFrame = (window as? ClosingWindow)?.enforcedFrameMinSize ?? .zero
         let minFrameForContent = window.frameRect(forContentRect: NSRect(origin: .zero, size: window.contentMinSize)).size
         return NSSize(
-            width: max(window.minSize.width, minFrameForContent.width),
-            height: max(window.minSize.height, minFrameForContent.height)
+            width: max(hardFrame.width, max(window.minSize.width, minFrameForContent.width)),
+            height: max(hardFrame.height, max(window.minSize.height, minFrameForContent.height))
         )
+    }
+
+    private static func enforceFrameBounds(on window: NSWindow, centerIfUnrestored: Bool = false) {
+        let minSize = enforcedMinSize(for: window)
+        if (minSize.width > 0 || minSize.height > 0) && window.minSize != minSize { window.minSize = minSize }
+        var f = window.frame
+        let clamped = CloakWindowMinSize.clamp(width: f.size.width, height: f.size.height, minWidth: minSize.width, minHeight: minSize.height)
+        if f.size.width != clamped.width || f.size.height != clamped.height {
+            f.size = NSSize(width: clamped.width, height: clamped.height)
+            window.setFrame(f, display: false)
+        }
+        if centerIfUnrestored { window.center() }
     }
 
     func show() {
@@ -37,26 +50,12 @@ final class AppWindow: NSObject, NSWindowDelegate {
         if self.window == nil {
             window.isReleasedWhenClosed = false
             window.delegate = self
-            let minSize = Self.enforcedMinSize(for: window)
-            if minSize.width > 0 || minSize.height > 0 { window.minSize = minSize }
             let autosave = window.frameAutosaveName
-            if autosave.isEmpty || !window.setFrameUsingName(autosave) {
-                var f = window.frame
-                let clamped = CloakWindowMinSize.clamp(width: f.size.width, height: f.size.height, minWidth: minSize.width, minHeight: minSize.height)
-                if f.size.width != clamped.width || f.size.height != clamped.height {
-                    f.size = NSSize(width: clamped.width, height: clamped.height)
-                    window.setFrame(f, display: false)
-                }
-                window.center()
-            } else {
-                var f = window.frame
-                let clamped = CloakWindowMinSize.clamp(width: f.size.width, height: f.size.height, minWidth: minSize.width, minHeight: minSize.height)
-                if f.size.width != clamped.width || f.size.height != clamped.height {
-                    f.size = NSSize(width: clamped.width, height: clamped.height)
-                    window.setFrame(f, display: false)
-                }
-            }
+            let restored = !autosave.isEmpty && window.setFrameUsingName(autosave)
+            Self.enforceFrameBounds(on: window, centerIfUnrestored: !restored)
             self.window = window
+        } else {
+            Self.enforceFrameBounds(on: window)
         }
         let wasAccessory = NSApp.activationPolicy() != .regular
         if wasAccessory { NSApp.setActivationPolicy(.regular) }
@@ -77,6 +76,11 @@ final class AppWindow: NSObject, NSWindowDelegate {
         let minSize = Self.enforcedMinSize(for: sender)
         let clamped = CloakWindowMinSize.clamp(width: frameSize.width, height: frameSize.height, minWidth: minSize.width, minHeight: minSize.height)
         return NSSize(width: clamped.width, height: clamped.height)
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        Self.enforceFrameBounds(on: window)
     }
 
     func windowDidBecomeKey(_ notification: Notification) { onBecomeKey?() }
@@ -107,6 +111,100 @@ final class AppWindow: NSObject, NSWindowDelegate {
 final class ClosingWindow: NSWindow {
     var closesOnEscape = true
     var onKeyEquivalent: ((NSEvent) -> Bool)?
+
+    private var minWidthConstraint: NSLayoutConstraint?
+    private var minHeightConstraint: NSLayoutConstraint?
+    private(set) var enforcedContentMinSize: NSSize = .zero
+
+    /// Hard minimum window frame size immune to `NSHostingController` resetting `minSize` to `(0, 0)` on the runloop.
+    var enforcedFrameMinSize: NSSize {
+        guard enforcedContentMinSize.width > 0 || enforcedContentMinSize.height > 0 else { return .zero }
+        return frameRect(forContentRect: NSRect(origin: .zero, size: enforcedContentMinSize)).size
+    }
+
+    func enforceMinimumContentSize(_ size: NSSize) {
+        enforcedContentMinSize = NSSize(width: max(0, size.width), height: max(0, size.height))
+        applyEnforcedMinimums()
+        installContentViewMinConstraints()
+    }
+
+    override var contentViewController: NSViewController? {
+        didSet {
+            applyEnforcedMinimums()
+            installContentViewMinConstraints()
+        }
+    }
+
+    override var contentMinSize: NSSize {
+        get {
+            let s = super.contentMinSize
+            return NSSize(width: max(s.width, enforcedContentMinSize.width), height: max(s.height, enforcedContentMinSize.height))
+        }
+        set {
+            super.contentMinSize = NSSize(width: max(newValue.width, enforcedContentMinSize.width), height: max(newValue.height, enforcedContentMinSize.height))
+        }
+    }
+
+    override var minSize: NSSize {
+        get {
+            let s = super.minSize
+            let floor = enforcedFrameMinSize
+            return NSSize(width: max(s.width, floor.width), height: max(s.height, floor.height))
+        }
+        set {
+            let floor = enforcedFrameMinSize
+            super.minSize = NSSize(width: max(newValue.width, floor.width), height: max(newValue.height, floor.height))
+        }
+    }
+
+    override func setContentSize(_ size: NSSize) {
+        let clamped = CloakWindowMinSize.clamp(width: size.width, height: size.height, minWidth: enforcedContentMinSize.width, minHeight: enforcedContentMinSize.height)
+        super.setContentSize(NSSize(width: clamped.width, height: clamped.height))
+    }
+
+    override func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        super.setFrame(clampedFrame(frameRect), display: flag)
+    }
+
+    override func setFrame(_ frameRect: NSRect, display displayFlag: Bool, animate animateFlag: Bool) {
+        super.setFrame(clampedFrame(frameRect), display: displayFlag, animate: animateFlag)
+    }
+
+    private func clampedFrame(_ rect: NSRect) -> NSRect {
+        let floor = enforcedFrameMinSize
+        guard floor.width > 0 || floor.height > 0 else { return rect }
+        let clamped = CloakWindowMinSize.clamp(width: rect.size.width, height: rect.size.height, minWidth: floor.width, minHeight: floor.height)
+        var out = rect
+        out.size = NSSize(width: clamped.width, height: clamped.height)
+        return out
+    }
+
+    private func applyEnforcedMinimums() {
+        guard enforcedContentMinSize.width > 0 || enforcedContentMinSize.height > 0 else { return }
+        super.contentMinSize = NSSize(width: max(super.contentMinSize.width, enforcedContentMinSize.width), height: max(super.contentMinSize.height, enforcedContentMinSize.height))
+        let floor = enforcedFrameMinSize
+        super.minSize = NSSize(width: max(super.minSize.width, floor.width), height: max(super.minSize.height, floor.height))
+    }
+
+    private func installContentViewMinConstraints() {
+        minWidthConstraint?.isActive = false
+        minHeightConstraint?.isActive = false
+        minWidthConstraint = nil
+        minHeightConstraint = nil
+        guard let cv = contentView, enforcedContentMinSize.width > 0 || enforcedContentMinSize.height > 0 else { return }
+        if enforcedContentMinSize.width > 0 {
+            let c = cv.widthAnchor.constraint(greaterThanOrEqualToConstant: enforcedContentMinSize.width)
+            c.priority = .required
+            c.isActive = true
+            minWidthConstraint = c
+        }
+        if enforcedContentMinSize.height > 0 {
+            let c = cv.heightAnchor.constraint(greaterThanOrEqualToConstant: enforcedContentMinSize.height)
+            c.priority = .required
+            c.isActive = true
+            minHeightConstraint = c
+        }
+    }
 
     override func cancelOperation(_ sender: Any?) { if closesOnEscape { close() } }
 

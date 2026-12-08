@@ -1,4 +1,5 @@
 import AppKit
+import CloakControl
 import SwiftUI
 
 struct CreditsView: View {
@@ -8,8 +9,12 @@ struct CreditsView: View {
 
     static func window() -> NSWindow {
         let w = ClosingWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-        w.title = "Credits & Open Source"; w.contentViewController = NSHostingController(rootView: CreditsView(onClose: { [weak w] in w?.close() }))
-        w.contentMinSize = NSSize(width: 600, height: 520); w.setContentSize(NSSize(width: 680, height: 640))
+        w.title = "Credits & Open Source"
+        let content = NSHostingController(rootView: CreditsView(onClose: { [weak w] in w?.close() }))
+        content.sizingOptions = []
+        w.contentViewController = content
+        w.enforceMinimumContentSize(NSSize(width: CloakWindowMinSize.creditsWidth, height: CloakWindowMinSize.creditsHeight))
+        w.setContentSize(NSSize(width: CloakWindowMinSize.creditsDefaultWidth, height: CloakWindowMinSize.creditsDefaultHeight))
         w.setFrameAutosaveName("sh.regents.cloak.window.credits"); return w
     }
 

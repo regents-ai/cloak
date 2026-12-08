@@ -3675,7 +3675,10 @@ pub(crate) fn schedule_window_hibernation(app: &AppHandle, label: &'static str) 
 }
 fn ensure_main_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> {
     cancel_window_hibernation(app, "main");
-    if let Some(win) = app.get_webview_window("main") { return Some((win, false)); }
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_min_size(Some(tauri::LogicalSize::new(860.0, 540.0)));
+        return Some((win, false));
+    }
     let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("Regents Cloak").inner_size(1280.0, 720.0).min_inner_size(860.0, 540.0)
         .resizable(true).center().decorations(true).visible(false).build().ok()?;

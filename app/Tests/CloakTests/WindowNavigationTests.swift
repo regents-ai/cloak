@@ -142,6 +142,22 @@ struct WindowNavigationTests {
         )
         #expect(squishedPopout.width == 480)
         #expect(squishedPopout.height == 460)
+
+        let squishedCredits = CloakWindowMinSize.clamp(
+            width: 120, height: 200,
+            minWidth: CloakWindowMinSize.creditsWidth,
+            minHeight: CloakWindowMinSize.creditsHeight
+        )
+        #expect(squishedCredits.width == 600)
+        #expect(squishedCredits.height == 520)
+
+        let squishedDarkbloom = CloakWindowMinSize.clamp(
+            width: 140, height: 180,
+            minWidth: CloakWindowMinSize.darkbloomWidth,
+            minHeight: CloakWindowMinSize.darkbloomHeight
+        )
+        #expect(squishedDarkbloom.width == 520)
+        #expect(squishedDarkbloom.height == 560)
     }
 
     @Test("Navigation return link, collapsible chat drawer, and single-conversation pop-out transitions")

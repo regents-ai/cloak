@@ -8,9 +8,13 @@ import SwiftUI
 
 struct DarkbloomView: View {
     static func window(_ mode: DarkbloomMode) -> NSWindow {
-        let window = ClosingWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 620), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        let window = ClosingWindow(contentRect: NSRect(x: 0, y: 0, width: CloakWindowMinSize.darkbloomDefaultWidth, height: CloakWindowMinSize.darkbloomDefaultHeight), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "Darkbloom Earn"
-        window.contentViewController = NSHostingController(rootView: DarkbloomView(mode: mode))
+        let content = NSHostingController(rootView: DarkbloomView(mode: mode))
+        content.sizingOptions = []
+        window.contentViewController = content
+        window.enforceMinimumContentSize(NSSize(width: CloakWindowMinSize.darkbloomWidth, height: CloakWindowMinSize.darkbloomHeight))
+        window.setContentSize(NSSize(width: CloakWindowMinSize.darkbloomDefaultWidth, height: CloakWindowMinSize.darkbloomDefaultHeight))
         window.setFrameAutosaveName("sh.regents.cloak.window.serving")
         return window
     }

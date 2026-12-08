@@ -208,9 +208,7 @@ struct MainWorkspaceView: View {
         let content = NSHostingController(rootView: rootView.environment(prompt))
         content.sizingOptions = []
         window.contentViewController = content
-        let minSize = NSSize(width: CloakWindowMinSize.mainWindowWidth, height: CloakWindowMinSize.mainWindowHeight)
-        window.contentMinSize = minSize
-        window.minSize = minSize
+        window.enforceMinimumContentSize(NSSize(width: CloakWindowMinSize.mainWindowWidth, height: CloakWindowMinSize.mainWindowHeight))
         window.setContentSize(NSSize(width: CloakWindowMinSize.mainDefaultWidth, height: CloakWindowMinSize.mainDefaultHeight))
         window.setFrameAutosaveName("sh.regents.cloak.window.main.v1")
         return window
@@ -225,6 +223,7 @@ struct MainWorkspaceView: View {
                 indicator: indicator,
                 showSettings: showSettings
             )
+            .layoutPriority(1)
             Divider()
             VStack(spacing: 0) {
                 if let link = selection.returnLink {
@@ -247,9 +246,9 @@ struct MainWorkspaceView: View {
                 .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
             }
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            .clipped()
         }
-        .frame(minWidth: CloakWindowMinSize.mainWindowWidth, minHeight: CloakWindowMinSize.mainWindowHeight)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .sheet(isPresented: $selection.showingCreditsSheet) {
             CreditsView(onClose: { selection.showingCreditsSheet = false })
                 .frame(minWidth: 520, minHeight: 460)

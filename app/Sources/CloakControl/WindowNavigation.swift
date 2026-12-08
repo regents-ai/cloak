@@ -76,6 +76,16 @@ public enum CloakWindowMinSize {
     public static let popoutChatDefaultWidth: Double = 640
     public static let popoutChatDefaultHeight: Double = 620
 
+    public static let creditsWidth: Double = 600
+    public static let creditsHeight: Double = 520
+    public static let creditsDefaultWidth: Double = 680
+    public static let creditsDefaultHeight: Double = 640
+
+    public static let darkbloomWidth: Double = 520
+    public static let darkbloomHeight: Double = 560
+    public static let darkbloomDefaultWidth: Double = 520
+    public static let darkbloomDefaultHeight: Double = 620
+
     public static func clamp(width: Double, height: Double, minWidth: Double, minHeight: Double) -> (width: Double, height: Double) {
         (max(width, max(0, minWidth)), max(height, max(0, minHeight)))
     }

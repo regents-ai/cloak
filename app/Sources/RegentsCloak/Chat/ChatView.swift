@@ -61,9 +61,7 @@ struct ChatView: View {
         let content = NSHostingController(rootView: root)
         content.sizingOptions = []
         window.contentViewController = content
-        let minSize = NSSize(width: CloakWindowMinSize.popoutChatWidth, height: CloakWindowMinSize.popoutChatHeight)
-        window.contentMinSize = minSize
-        window.minSize = minSize
+        window.enforceMinimumContentSize(NSSize(width: CloakWindowMinSize.popoutChatWidth, height: CloakWindowMinSize.popoutChatHeight))
         window.setContentSize(NSSize(width: CloakWindowMinSize.popoutChatDefaultWidth, height: CloakWindowMinSize.popoutChatDefaultHeight))
         window.setFrameAutosaveName("sh.regents.cloak.window.chat.popout.v1")
         return window
