@@ -1,5 +1,7 @@
 import CloakControl
+import CloakFFI
 import CloakHost
+import Darwin
 import Foundation
 import Observation
 import os
@@ -42,6 +44,25 @@ public final class Supervisor {
     public let manifest: Manifest; public let runtimePacks: RuntimePackManager
     @ObservationIgnored public var door: ((Int32) -> Void)?
     public var allowStart: () -> Bool = { true }; public var allowDirectCloud: () -> Bool = { true }
+    public var persistEncryptedKVCache: () -> Bool = { false }
+
+    public nonisolated static func llamaMetalEnvironment(osMajorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion) -> [String: String] {
+        var env = ["GGML_METAL_NO_RESIDENCY": "1"]
+        if osMajorVersion > 0 && osMajorVersion < 26 { env["GGML_METAL_BF16_DISABLE"] = "1" }
+        return env
+    }
+
+    private nonisolated static func applyLlamaMetalEnvironment() {
+        for (k, v) in llamaMetalEnvironment() { setenv(k, v, 1) }
+    }
+
+    @discardableResult
+    public func shredEncryptedKVCache(force: Bool = false) -> Int {
+        guard force || !persistEncryptedKVCache() else { return 0 }
+        let n = (try? CloakFFI.shredKVCache()) ?? 0
+        if n > 0 { logger.notice("shredded \(n, privacy: .public) encrypted KV prefix cache entry/entries") }
+        return n
+    }
 
     private var localWorker = LocalWorker.none
     @ObservationIgnored private let layout: Layout; @ObservationIgnored private let hardware: Checks.Hardware
@@ -91,6 +112,7 @@ public final class Supervisor {
     public func unloadLocalModels() {
         endLocal(.interrupted)
         if let relay = stack.relay { Task { await relay.restNow() } }
+        shredEncryptedKVCache()
         logger.notice("unloaded resident local model worker(s) to free unified memory")
     }
 
@@ -260,6 +282,7 @@ public final class Supervisor {
                 switch model.engine {
                 case .llama:
                     try await Self.placePins([(.worker, layout.worker, 0o755)], missingMessage: "worker: not pinned in manifest", manifest: manifest, layout: layout)
+                    Self.applyLlamaMetalEnvironment()
                     executable = layout.worker; if let lora { args += ["--lora", layout.adapterFile(lora).path] }
                 case .vmlx:
                     try await runtimePacks.ensureInstalled(.vmlx)
@@ -345,41 +368,25 @@ public final class Supervisor {
 
     public var detail: String {
         var lines = [String]()
+        let localSuffix = localWorker == .none ? "" : ", but for the worker, which runs for Local chats"
         switch phase {
         case .running:
             lines.append("Running: tor is up, the worker is up or resting, the guest opened its payment disk for the Anon Inference payer, the startup check sent a rewrite through the guest, the daemon and the worker, and the sender is ready for Private Cloud.")
-            lines.append(cover == false ? "Cover traffic is off: toggles live on the host without restarting Cloak."
-                : "Cover traffic runs live on the host over Tor (about three fetches a minute, each on a fresh Tor circuit) and toggles without restarting Cloak.")
-        case .ready:
-            lines.append(localWorker == .none ? "Ready: the startup check passed and everything has stopped again."
-                : "Ready: the startup check passed and everything has stopped again, but for the worker, which runs for Local chats.")
-        case .paused:
-            lines.append(localWorker == .none ? "Paused: nothing is running, and nothing starts by itself."
-                : "Paused: only the worker is running, for Local chats, and nothing else starts by itself.")
-        case .preparing:
-            lines.append(startStep.map { "Starting: \($0.detail(cover: wantsCover()))" }
-                ?? "Starting: checking the parts, then starting tor, the worker and the guest, which opens its payment disk, runs the startup check and then starts the sender and the payer.")
+            lines.append(cover == false ? "Cover traffic is off: toggles live on the host without restarting Cloak." : "Cover traffic runs live on the host over Tor (about three fetches a minute, each on a fresh Tor circuit) and toggles without restarting Cloak.")
+        case .ready: lines.append("Ready: the startup check passed and everything has stopped again\(localSuffix).")
+        case .paused: lines.append(localWorker == .none ? "Paused: nothing is running, and nothing starts by itself." : "Paused: only the worker is running, for Local chats, and nothing else starts by itself.")
+        case .preparing: lines.append(startStep.map { "Starting: \($0.detail(cover: wantsCover()))" } ?? "Starting: checking the parts, then starting tor, the worker and the guest, which opens its payment disk, runs the startup check and then starts the sender and the payer.")
         case .stopping(.restart): lines.append("Restarting: stopping the guest, the worker and tor, in that order, then starting again.")
         case .stopping: lines.append("Stopping: the guest, the worker and tor, in that order.")
-        case .needsAttention(let r):
-            lines.append(localWorker == .none
-                ? "Needs attention (\(r.rawValue)): everything has stopped, and nothing is tried again until Start."
-                : "Needs attention (\(r.rawValue)): everything has stopped but the worker, which runs for Local chats, and nothing is tried again until Start.")
+        case .needsAttention(let r): lines.append("Needs attention (\(r.rawValue)): everything has stopped\(localWorker == .none ? ", and" : " but the worker, which runs for Local chats, and") nothing is tried again until Start.")
         }
-        if let problem { lines.append(problem) }
-        if let check { lines.append("Last check \(check.passed ? "passed" : "failed"): \(check.detail)") }
+        if let problem { lines.append(problem) }; if let check { lines.append("Last check \(check.passed ? "passed" : "failed"): \(check.detail)") }
         if let tor = stack.tor { lines.append("tor: process \(tor.processIdentifier)") }
-        if let worker = stack.worker { lines.append("worker: process \(worker.processIdentifier)") }
-        else if resting { lines.append("worker: resting; the model is out of memory until the next request") }
-        switch localWorker {
-        case .none: break
-        case .loading: lines.append("worker: loading the model for a Local chat")
-        case .up(let pid): lines.append("worker: process \(pid), for Local chats; it rests as a run's does")
-        }
+        if let w = stack.worker { lines.append("worker: process \(w.processIdentifier)") } else if resting { lines.append("worker: resting; the model is out of memory until the next request") }
+        if case .loading = localWorker { lines.append("worker: loading the model for a Local chat") }
+        else if case .up(let pid) = localWorker { lines.append("worker: process \(pid), for Local chats; it rests as a run's does") }
         if let lastMemory { lines.append(lastMemory.detail) }
-        lines.append("release \(manifest.release), build \(manifest.build)")
-        let model = manifest.rewordingModel
-        lines.append("model: \(model.name), \(model.label), in \(layout.model(model).path)")
+        let m = manifest.rewordingModel; lines += ["release \(manifest.release), build \(manifest.build)", "model: \(m.name), \(m.label), in \(layout.model(m).path)"]
         return lines.joined(separator: "\n")
     }
 
@@ -401,7 +408,8 @@ public final class Supervisor {
 
             startStep = .rewriter
             let start: @Sendable () async throws -> WorkerChannel = { [executable = layout.worker, args = ["--name", manifest.model, "--dir", layout.model(manifest.rewordingModel).path]] in
-                try await WorkerChannel.start(executable: executable, arguments: args)
+                Self.applyLlamaMetalEnvironment()
+                return try await WorkerChannel.start(executable: executable, arguments: args)
             }
             let worker: WorkerChannel
             do { worker = try await start() } catch { throw Self.cannotStart(error) }
@@ -492,9 +500,10 @@ public final class Supervisor {
             let s = self.stack; self.stack = Stack(); resting = false; cover = nil; for w in s.watches { w.cancel() }
             try? await s.guest?.stop(); s.verification?.close(); await s.relay?.finish(); await s.tor?.stop()
             if case .stopping(.quit) = phase {
+                shredEncryptedKVCache()
                 memoryPressureSource?.cancel(); memoryPressureSource = nil; await directSender.stop(); quitting?()
             } else {
-                if !allowStart() || !allowDirectCloud() { await directSender.stop() }
+                if !allowStart() || !allowDirectCloud() { shredEncryptedKVCache(force: !allowStart()); await directSender.stop() }
                 send(.stopped)
             }
         }

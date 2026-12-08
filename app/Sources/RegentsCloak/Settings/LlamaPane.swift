@@ -1,5 +1,7 @@
+import AppKit
 import CloakChat
 import CloakControl
+import CloakFFI
 import CloakSupervisor
 import SwiftUI
 
@@ -12,6 +14,10 @@ struct LlamaPane: View {
     @State private var scanningServers = false
     @State private var lastScannedAt: Date?
     @State private var showMoreModels = false
+    @State private var ggufBadges: [String: [String]] = [:]
+    @State private var updatesByModel: [String: ModelUpdateInfo] = [:]
+    @State private var checkingUpdates = false
+    @State private var overridesReport: UserModelOverridesReport?
     @ScaledMetric(relativeTo: .body) private var roleSymbolWidth: CGFloat = 16
 
     private static func ranked(_ models: [ModelDownload]) -> [ModelDownload] {
@@ -56,8 +62,17 @@ struct LlamaPane: View {
             if hardware.isM5OrNewer || hardware.canRunInkling2Small { smallQuantsSection(hardware: hardware, guidance: guidance) }
             localServersSection(externalSelection: externalSelection)
             Section {
-                ForEach(chatDownloads, id: \.model.name) { download in
-                    ModelRow(download: download, chosen: externalSelection == nil && download.model.name == chosenBuiltIn, best: download.model.name == best, selectable: true) {
+                let pinnedSet = Set(settings.pinnedLocalModels)
+                let pinnedModels = chatDownloads.filter { pinnedSet.contains($0.model.name) }
+                let unpinnedModels = chatDownloads.filter { !pinnedSet.contains($0.model.name) }
+                ForEach(pinnedModels, id: \.model.name) { download in
+                    ModelRow(download: download, chosen: externalSelection == nil && download.model.name == chosenBuiltIn, best: download.model.name == best, selectable: true, pinned: true, onTogglePin: { settings.togglePinnedLocalModel(download.model.name) }, ggufBadges: ggufBadges[download.model.name] ?? [], updateInfo: updatesByModel[download.model.name]) {
+                        settings.selectExternalLocal(nil); settings.answerModel = download.model.name
+                    }
+                }
+                if !pinnedModels.isEmpty && !unpinnedModels.isEmpty { Divider().opacity(0.45) }
+                ForEach(unpinnedModels, id: \.model.name) { download in
+                    ModelRow(download: download, chosen: externalSelection == nil && download.model.name == chosenBuiltIn, best: download.model.name == best, selectable: true, pinned: false, onTogglePin: { settings.togglePinnedLocalModel(download.model.name) }, ggufBadges: ggufBadges[download.model.name] ?? [], updateInfo: updatesByModel[download.model.name]) {
                         settings.selectExternalLocal(nil); settings.answerModel = download.model.name
                     }
                 }
@@ -65,6 +80,10 @@ struct LlamaPane: View {
                 HStack(spacing: 2) {
                     Text("Built-in Models")
                     InfoButton("About Model", hint: bullets.joined(separator: " ")) { BulletNote("Local Models", bullets: bullets) }
+                    Spacer()
+                    if settings.securityProfile != .localOnly {
+                        Button(checkingUpdates ? "Checking…" : "Check Updates") { checkModelUpdates() }.buttonStyle(.borderless).font(.caption).disabled(checkingUpdates)
+                    }
                 }
             } footer: {
                 HStack(spacing: 4) {
@@ -95,10 +114,11 @@ struct LlamaPane: View {
                     Text("Rewrites prompts on this Mac before Private Cloud, Anon Inference, Connected Apps and agents send them over Tor.")
                 }
             }
+            userOverridesSection
         }
-        .onAppear { refresh(); scanLocalServers() }
-        .onReturn { refresh(); scanLocalServers() }
-        .onChange(of: downloads.map(\.state), refresh)
+        .onAppear { refresh(); scanLocalServers(); inspectInstalledGGUFs(); loadUserOverrides(); if settings.securityProfile != .localOnly { checkModelUpdates() } }
+        .onReturn { refresh(); scanLocalServers(); inspectInstalledGGUFs(); loadUserOverrides() }
+        .onChange(of: downloads.map(\.state)) { refresh(); inspectInstalledGGUFs() }
     }
 
     private func tasksSection(
@@ -262,6 +282,80 @@ struct LlamaPane: View {
                 }
             }
         } header: { Text("Testing") } footer: { Text("Each model is tested for speed, memory and reliability before it joins Built-in Models.") }
+    }
+
+    private var userOverridesSection: some View {
+        Section {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Custom model overrides (`models.user.toml`)").font(.callout)
+                    Text("Configure custom local GGUFs, draft models, KV quant, or MoE ratios.").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Reload") { loadUserOverrides() }.controlSize(.small)
+                Button("Edit models.user.toml") { openUserOverridesFile() }.controlSize(.small)
+            }
+            if let rep = overridesReport, !rep.overrides.isEmpty {
+                Text("Loaded \(rep.overrides.count) custom override\(rep.overrides.count == 1 ? "" : "s"): \(rep.overrides.map(\.id).joined(separator: ", "))")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let diags = overridesReport?.diagnostics, !diags.isEmpty {
+                ForEach(Array(diags.prefix(6).enumerated()), id: \.offset) { _, d in
+                    Label("Line \(d.line) (\(d.key)): \(d.message)", systemImage: d.severity == "error" ? "exclamationmark.triangle.fill" : "info.circle")
+                        .font(.caption).foregroundStyle(d.severity == "error" ? .orange : .secondary)
+                }
+            }
+        } header: { Text("Advanced") }
+    }
+
+    private func inspectInstalledGGUFs() {
+        let targets: [(String, [String])] = downloads
+            .filter { !$0.rewords && $0.state == .installed }
+            .map { m in
+                let dir = Launch.layout.model(m.model)
+                return (m.model.name, m.model.files.filter { $0.path.lowercased().hasSuffix(".gguf") }.map { dir.appending(path: $0.path).path })
+            }
+        Task.detached(priority: .utility) {
+            var found: [String: [String]] = [:]
+            for (name, paths) in targets {
+                for p in paths {
+                    if let meta = try? CloakFFI.inspectGGUF(at: p) {
+                        for b in meta.displayBadges where !(found[name]?.contains(b) ?? false) { found[name, default: []].append(b) }
+                    }
+                }
+            }
+            let result = found
+            await MainActor.run { ggufBadges = result }
+        }
+    }
+
+    private func checkModelUpdates() {
+        guard settings.securityProfile != .localOnly, !checkingUpdates else { return }
+        let profile = settings.securityProfile.rawValue, modelsDir = Launch.layout.support.appending(path: "models").path
+        checkingUpdates = true
+        Task.detached(priority: .utility) {
+            let list = (try? CloakFFI.checkModelUpdates(profile: profile, modelsDir: modelsDir)) ?? []
+            var map: [String: ModelUpdateInfo] = [:]
+            for item in list where item.updateAvailable { map[item.modelId] = item }
+            let result = map
+            await MainActor.run { updatesByModel = result; checkingUpdates = false }
+        }
+    }
+
+    private func loadUserOverrides() {
+        overridesReport = try? CloakFFI.loadUserModelOverrides()
+    }
+
+    private func openUserOverridesFile() {
+        let rep = try? CloakFFI.loadUserModelOverrides()
+        let url = rep?.path.map { URL(filePath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: ".config/regents-cloak/models.user.toml")
+        if !FileManager.default.fileExists(atPath: url.path) {
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let template = "# Regents Cloak custom local model overrides\n# [models.my-custom-gguf]\n# display_name = \"My Custom Model\"\n# gguf_path = \"/path/to/model.gguf\"\n# ctx_size = 16384\n# cache_type_k = \"q8_0\"\n# cache_type_v = \"q8_0\"\n# pinned = true\n"
+            try? Data(template.utf8).write(to: url, options: .atomic)
+        }
+        NSWorkspace.shared.open(url)
+        loadUserOverrides()
     }
 
     private func refresh() { downloads.forEach { $0.refreshAsync() }; adapterDownloads.values.forEach { $0.refreshAsync() } }

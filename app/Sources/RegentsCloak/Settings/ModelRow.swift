@@ -1,6 +1,7 @@
 import AppKit
 import CloakChat
 import CloakControl
+import CloakFFI
 import CloakSupervisor
 import SwiftUI
 
@@ -9,6 +10,10 @@ struct ModelRow: View {
     let chosen: Bool
     let best: Bool
     var selectable = true
+    var pinned = false
+    var onTogglePin: (() -> Void)? = nil
+    var ggufBadges: [String] = []
+    var updateInfo: ModelUpdateInfo? = nil
     let choose: () -> Void
     @State private var removing = false
 
@@ -28,6 +33,14 @@ struct ModelRow: View {
                     }
                 } else if let state {
                     StatusPill(state.text, state.tone).padding(.trailing, 4)
+                }
+                if let update = updateInfo, update.updateAvailable, download.state == .installed {
+                    let delta = update.deltaBytes > 0 ? " (\(DownloadSection.text(Int(update.deltaBytes))))" : ""
+                    Button("Update\(delta)") { download.repair() }.buttonStyle(.bordered).controlSize(.mini).padding(.trailing, 4)
+                        .tip("Newer Hugging Face weights detected\(delta). Click to update.")
+                }
+                if let onTogglePin, selectable {
+                    SymbolButton(pinned ? "Unpin model" : "Pin favorite", symbol: pinned ? "pin.fill" : "pin", action: onTogglePin).overhanging()
                 }
                 Text(size).monospacedDigit().foregroundStyle(download.fits ? .secondary : .tertiary).padding(.trailing, 4)
                 if let repoURL = download.model.repositoryURL {
@@ -83,10 +96,11 @@ struct ModelRow: View {
                 }
             }
             if let subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
-            if let record, !record.capabilities.badges.isEmpty || !download.fits {
+            let extraBadges = ggufBadges.filter { !(record?.capabilities.badges.contains($0) ?? false) }
+            if (record != nil && !(record?.capabilities.badges.isEmpty ?? true)) || !extraBadges.isEmpty || !download.fits {
                 HStack(spacing: 4) {
-                    if !download.fits { StatusPill("Needs \(record.minMacRAMGiB) GB", .off) }
-                    ForEach(record.capabilities.badges, id: \.self) { pill in
+                    if !download.fits, let record { StatusPill("Needs \(record.minMacRAMGiB) GB", .off) }
+                    ForEach((record?.capabilities.badges ?? []) + extraBadges, id: \.self) { pill in
                         Text(pill).font(.caption2).foregroundStyle(.secondary).lineLimit(1).fixedSize()
                             .padding(.horizontal, 5).padding(.vertical, 1.5).background(Color.primary.opacity(0.06), in: Capsule())
                     }

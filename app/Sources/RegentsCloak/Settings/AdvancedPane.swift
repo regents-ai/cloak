@@ -82,6 +82,12 @@ struct AdvancedPane: View {
                 Row("Venice Anonymous", note: "Adds Venice's Anonymous models, run by third-party providers, next to its Private and secure-hardware models.") {
                     Switch("Venice Anonymous", isOn: $settings.veniceAllTiers).disabled(!settings.securityProfile.allowsTokenInference)
                 }
+                Row("Persist encrypted KV cache", note: "Keep AEAD-encrypted prompt prefix caches across restarts using Keychain. Off by default (ephemeral key shredded on quit and Emergency Lock).") {
+                    HStack(spacing: 8) {
+                        Button("Shred Now") { _ = supervisor.shredEncryptedKVCache(force: true) }.controlSize(.small)
+                        Switch("Persist encrypted KV cache", isOn: $settings.persistEncryptedKVCache)
+                    }
+                }
             }
             Section("Shortcut") {
                 Row("Quick Bar", note: "Opens the Quick Bar from any app to start a new chat.") {

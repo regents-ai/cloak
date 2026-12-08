@@ -307,6 +307,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 routeAllowed: { AppSettings.doorRouteRefusal(for: $0, in: .standard) },
                 localModels: localModels,
                 localComplete: localComplete,
+                localEmbeddings: { body in
+                    if let ext = AppSettings.externalLocalSelection(in: .standard) {
+                        return try await LocalServerDiscovery.embeddings(baseURL: ext.baseURL, modelID: ext.modelID, body: body)
+                    }
+                    let servers = await LocalServerDiscovery.discover(includeAuxiliary: true)
+                    guard let target = servers.first(where: \.supportsEmbeddings) ?? servers.first else {
+                        throw LocalServerDiscovery.DiscoveryError.unreachable("No local embedding server found on 127.0.0.1.")
+                    }
+                    return try await LocalServerDiscovery.embeddings(baseURL: target.baseURL, modelID: target.modelID, body: body)
+                },
+                decisionServerURL: { nil },
                 nearModels: {
                     let (route, preferredID, cached) = await MainActor.run { (resolveNearRoute(), AppSettings.standard.nearModel, nearMode.models) }
                     let live: [NearModel]? = if let route { try? await near.models(route: route) } else { nil }

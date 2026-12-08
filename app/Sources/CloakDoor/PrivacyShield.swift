@@ -7,15 +7,13 @@ import Synchronization
 public enum NeuralPIIFailurePolicy: String, Codable, Equatable, Sendable, CaseIterable { case block, allowDegradedRegexOnly = "allow_degraded_regex_only" }
 
 public struct PrivacyShieldPolicy: Codable, Equatable, Sendable {
-    public var blockSecrets, maskEntities, neuralPII: Bool
-    public var neuralPIIFailurePolicy: NeuralPIIFailurePolicy; public var privateTerms: [String]
+    public var blockSecrets, maskEntities, neuralPII: Bool; public var neuralPIIFailurePolicy: NeuralPIIFailurePolicy; public var privateTerms: [String]
     public static let disabled = PrivacyShieldPolicy(blockSecrets: false, maskEntities: false)
     public init(blockSecrets: Bool = true, maskEntities: Bool = true, neuralPII: Bool = false, neuralPIIFailurePolicy: NeuralPIIFailurePolicy = .block, privateTerms: [String] = []) {
         self.blockSecrets = blockSecrets; self.maskEntities = maskEntities; self.neuralPII = neuralPII; self.neuralPIIFailurePolicy = neuralPIIFailurePolicy; self.privateTerms = privateTerms
     }
     public var isActive: Bool { blockSecrets || maskEntities }
-    private struct ParseReq: Encodable { let raw: String }
-    public static func parsePrivateTerms(_ raw: String) -> [String] { (try? CloakFFI.invoke("privacy_shield.parse_private_terms", params: ParseReq(raw: raw))) ?? [] }
+    public static func parsePrivateTerms(_ raw: String) -> [String] { struct R: Encodable { let raw: String }; return (try? CloakFFI.invoke("privacy_shield.parse_private_terms", params: R(raw: raw))) ?? [] }
 }
 
 public struct SecretFinding: Codable, Equatable, Sendable { public let kind: String; public init(kind: String) { self.kind = kind } }
@@ -38,25 +36,18 @@ public struct RedactionMap: Sendable {
             (Self.utf8Contains(current, "/Users/") || Self.utf8Contains(current, "/home/"), Self.homePathRegex, "PATH", false, { !Self.isAliasToken($0) }),
             (Self.utf8ContainsByte(current, 0x40), Self.emailRegex, "EMAIL", true, { !Self.isAliasToken($0) }),
             (Self.utf8Contains(current, "0x") || Self.utf8Contains(current, "0X"), Self.ethAddressRegex, "ETH", true, { !Self.isAliasToken($0) }),
-            (Self.utf8ContainsASCIIInsensitive(current, ".eth"), Self.ensRegex, "ENS", true, { !Self.isAliasToken($0) }),
-            (Self.utf8HasDigitDotDigit(current), Self.ipv4Regex, "IP", true, { !Self.isAliasToken($0) && $0 != "127.0.0.1" && $0 != "0.0.0.0" && !$0.hasPrefix("127.") }),
+            (current.range(of: ".eth", options: [.caseInsensitive, .literal]) != nil, Self.ensRegex, "ENS", true, { !Self.isAliasToken($0) }),
+            (Self.utf8ContainsByte(current, 0x2E) && current.utf8.count >= 7, Self.ipv4Regex, "IP", true, { !Self.isAliasToken($0) && $0 != "127.0.0.1" && $0 != "0.0.0.0" && !$0.hasPrefix("127.") }),
         ]
-        for (shouldRun, regex, kind, ci, accept) in structured where shouldRun {
-            let (u, n) = Self.applyStaticReplacements(in: current, regex: regex) { accept($0) ? working.alias(for: $0, kind: kind, caseInsensitiveKey: ci) : nil }
-            current = u; total += n
+        for (ok, rx, kind, ci, accept) in structured where ok {
+            let (u, n) = Self.applyStaticReplacements(in: current, regex: rx) { accept($0) ? working.alias(for: $0, kind: kind, caseInsensitiveKey: ci) : nil }; current = u; total += n
         }
         if !privateTerms.isEmpty { let (u, n) = working.replacePrivateTermsCombined(in: current, privateTerms: privateTerms); current = u; total += n }
         if !working.reverse.isEmpty { let (u, n) = working.reapplyKnownAliases(in: current, includeStructured: false); current = u; total += n }
         if let neuralDetector {
-            do {
-                let detected = try neuralDetector(current)
-                if !detected.isEmpty { let (u, n) = working.replaceNeuralSpans(in: current, spans: detected); current = u; total += n }
-            } catch let error as NeuralDetectionError {
-                if failurePolicy == .block { throw error }; if degradedReason == nil { degradedReason = error.userMessage }
-            } catch {
-                let w = NeuralDetectionError.inferenceFailed(error.localizedDescription)
-                if failurePolicy == .block { throw w }; if degradedReason == nil { degradedReason = w.userMessage }
-            }
+            do { let det = try neuralDetector(current); if !det.isEmpty { let (u, n) = working.replaceNeuralSpans(in: current, spans: det); current = u; total += n } }
+            catch let err as NeuralDetectionError { if failurePolicy == .block { throw err }; degradedReason = degradedReason ?? err.userMessage }
+            catch { let w = NeuralDetectionError.inferenceFailed(error.localizedDescription); if failurePolicy == .block { throw w }; degradedReason = degradedReason ?? w.userMessage }
         }
         self = working; return (total == 0 && hadSmuggling) ? (text, 0) : (current, total)
     }
@@ -94,474 +85,310 @@ public struct RedactionMap: Sendable {
         } ?? (text, 0)
     }
 
-    func isAliasPrefix(_ candidate: String) -> Bool {
-        candidate.hasPrefix("[") && !reverse.isEmpty && candidate.count <= 28 && reverse.keys.contains { $0.hasPrefix(candidate) && candidate.count < $0.count }
-    }
-
-    // MARK: - Internal helpers
+    func isAliasPrefix(_ candidate: String) -> Bool { candidate.hasPrefix("[") && !reverse.isEmpty && candidate.count <= 28 && reverse.keys.contains { $0.hasPrefix(candidate) && candidate.count < $0.count } }
 
     private mutating func reserveExistingAliases(in text: String) {
         guard Self.utf8ContainsByte(text, 0x5B) else { return }
         let utf8 = text.utf8; var cursor = utf8.startIndex
         while cursor < utf8.endIndex, let open = utf8[cursor...].firstIndex(of: 0x5B) {
-            let afterOpen = utf8.index(after: open); var scan = afterOpen; var steps = 0
-            var underscore: String.UTF8View.Index?; var close: String.UTF8View.Index?; var valid = true
+            let afterOpen = utf8.index(after: open); var scan = afterOpen, steps = 0, u: String.UTF8View.Index?, c: String.UTF8View.Index?, valid = true
             while scan < utf8.endIndex && steps < 28 {
                 let b = utf8[scan]
-                if b == 0x5D { close = scan; break }
-                else if b == 0x5F { if underscore != nil { valid = false; break }; underscore = scan }
-                else if underscore == nil { if !(b >= 0x41 && b <= 0x5A) { valid = false; break } }
+                if b == 0x5D { c = scan; break }
+                else if b == 0x5F { if u != nil { valid = false; break }; u = scan }
+                else if u == nil { if !(b >= 0x41 && b <= 0x5A) { valid = false; break } }
                 else { if !(b >= 0x30 && b <= 0x39) { valid = false; break } }
                 scan = utf8.index(after: scan); steps += 1
             }
-            if valid, let u = underscore, let c = close {
+            if valid, let u, let c {
                 let kind = String(text[afterOpen..<u])
-                if !kind.isEmpty, let n = Int(text[utf8.index(after: u)..<c]), n > 0, reverse[String(text[open...c])] == nil, n > (counters[kind] ?? 0) {
-                    counters[kind] = n
-                }
+                if !kind.isEmpty, let n = Int(text[utf8.index(after: u)..<c]), n > 0, reverse[String(text[open...c])] == nil, n > (counters[kind] ?? 0) { counters[kind] = n }
                 cursor = utf8.index(after: c)
             } else { cursor = afterOpen }
         }
     }
 
     private mutating func alias(for original: String, kind: String, caseInsensitiveKey: Bool, canonicalOriginal: String? = nil) -> String {
-        let lookupKey = "\(kind):\(caseInsensitiveKey ? original.lowercased() : original)"
-        if let existing = forward[lookupKey] { return existing }
-        var next = (counters[kind] ?? 0) + 1
-        var token = "[\(kind)_\(next)]"
+        let key = "\(kind):\(caseInsensitiveKey ? original.lowercased() : original)"
+        if let existing = forward[key] { return existing }
+        var next = (counters[kind] ?? 0) + 1, token = "[\(kind)_\(next)]"
         while reverse[token] != nil { next += 1; token = "[\(kind)_\(next)]" }
-        counters[kind] = next; forward[lookupKey] = token; reverse[token] = canonicalOriginal ?? original
-        return token
+        counters[kind] = next; forward[key] = token; reverse[token] = canonicalOriginal ?? original; return token
     }
 
     private static func advanceAndOverlaps(_ range: NSRange, in sortedAliases: [NSRange], index: inout Int) -> Bool {
-        let start = range.location, end = range.location + range.length
-        while index < sortedAliases.count {
-            let a = sortedAliases[index]
-            if a.location + a.length <= start { index += 1 } else { return a.location < end }
-        }
+        let start = range.location, end = start + range.length
+        while index < sortedAliases.count { let a = sortedAliases[index]; if a.location + a.length <= start { index += 1 } else { return a.location < end } }
         return false
     }
 
     private mutating func replacePrivateTermsCombined(in text: String, privateTerms: [String]) -> (String, Int) {
-        var canonicalByLower: [String: String] = [:]; var cleaned: [String] = []
+        var canonical: [String: String] = [:], cleaned: [String] = []
         for raw in privateTerms {
-            let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard t.count >= 2 else { continue }
-            let low = t.lowercased()
-            if canonicalByLower[low] == nil { canonicalByLower[low] = t; cleaned.append(t) }
+            let t = raw.trimmingCharacters(in: .whitespacesAndNewlines); guard t.count >= 2 else { continue }
+            let low = t.lowercased(); if canonical[low] == nil { canonical[low] = t; cleaned.append(t) }
         }
         guard !cleaned.isEmpty else { return (text, 0) }
         cleaned.sort { $0.count > $1.count }
         guard let combined = Self.cachedCombinedRegex(terms: cleaned, caseInsensitive: true) else { return (text, 0) }
-        return Self.applyStaticReplacements(in: text, regex: combined) { val in
-            guard !Self.isAliasToken(val) else { return nil }
-            return alias(for: val, kind: "ENTITY", caseInsensitiveKey: true, canonicalOriginal: canonicalByLower[val.lowercased()] ?? val)
-        }
+        return Self.applyStaticReplacements(in: text, regex: combined) { Self.isAliasToken($0) ? nil : alias(for: $0, kind: "ENTITY", caseInsensitiveKey: true, canonicalOriginal: canonical[$0.lowercased()] ?? $0) }
     }
 
-    private static func isAliasToken(_ value: String) -> Bool {
-        guard value.hasPrefix("["), value.hasSuffix("]"), value.count >= 5, value.count <= 28 else { return false }
-        let range = NSRange(location: 0, length: (value as NSString).length)
-        return aliasRegex.firstMatch(in: value, options: [], range: range)?.range == range
+    private static func isAliasToken(_ v: String) -> Bool {
+        guard v.hasPrefix("["), v.hasSuffix("]"), v.count >= 5, v.count <= 28 else { return false }
+        let r = NSRange(location: 0, length: (v as NSString).length); return aliasRegex.firstMatch(in: v, options: [], range: r)?.range == r
     }
-
     private static let structuredAliasPrefixes = ["[PATH_", "[EMAIL_", "[ETH_", "[ENS_", "[IP_"]
 
     private func reapplyKnownAliases(in text: String, includeStructured: Bool) -> (String, Int) {
         guard !reverse.isEmpty else { return (text, 0) }
-        var pathTerms: [String] = []; var pathMap: [String: String] = [:]
-        var ciTerms: [String] = []; var ciMap: [String: String] = [:]
-        for (tok, orig) in reverse {
-            guard orig.count >= 2, !Self.isAliasToken(orig) else { continue }
+        var pTerms: [String] = [], pMap: [String: String] = [:], cTerms: [String] = [], cMap: [String: String] = [:]
+        for (tok, orig) in reverse where orig.count >= 2 && !Self.isAliasToken(orig) {
             if !includeStructured, Self.structuredAliasPrefixes.contains(where: { tok.hasPrefix($0) }) { continue }
-            if tok.hasPrefix("[PATH_") {
-                if pathMap[orig] == nil { pathMap[orig] = tok; pathTerms.append(orig) }
-            } else {
-                let k = orig.lowercased()
-                if ciMap[k] == nil { ciMap[k] = tok; ciTerms.append(orig) }
-            }
+            if tok.hasPrefix("[PATH_") { if pMap[orig] == nil { pMap[orig] = tok; pTerms.append(orig) } }
+            else { let k = orig.lowercased(); if cMap[k] == nil { cMap[k] = tok; cTerms.append(orig) } }
         }
-        var current = text; var total = 0
-        if !pathTerms.isEmpty, Self.utf8ContainsByte(current, 0x2F) {
-            pathTerms.sort { $0.count > $1.count }
-            if let r = Self.cachedCombinedRegex(terms: pathTerms, caseInsensitive: false) {
-                let (u, n) = Self.applyStaticReplacements(in: current, regex: r) { pathMap[$0] }
-                current = u; total += n
-            }
+        var current = text, total = 0
+        if !pTerms.isEmpty, Self.utf8ContainsByte(current, 0x2F), let r = Self.cachedCombinedRegex(terms: pTerms.sorted { $0.count > $1.count }, caseInsensitive: false) {
+            let (u, n) = Self.applyStaticReplacements(in: current, regex: r) { pMap[$0] }; current = u; total += n
         }
-        if !ciTerms.isEmpty {
-            ciTerms.sort { $0.count > $1.count }
-            if let r = Self.cachedCombinedRegex(terms: ciTerms, caseInsensitive: true) {
-                let (u, n) = Self.applyStaticReplacements(in: current, regex: r) { ciMap[$0.lowercased()] }
-                current = u; total += n
-            }
+        if !cTerms.isEmpty, let r = Self.cachedCombinedRegex(terms: cTerms.sorted { $0.count > $1.count }, caseInsensitive: true) {
+            let (u, n) = Self.applyStaticReplacements(in: current, regex: r) { cMap[$0.lowercased()] }; current = u; total += n
         }
         return (current, total)
     }
 
     private static func applyStaticReplacements(in text: String, regex: NSRegularExpression, lookup: (String) -> String?) -> (String, Int) {
-        let ns = text as NSString; let fullRange = NSRange(location: 0, length: ns.length)
-        let matches = regex.matches(in: text, options: [], range: fullRange)
+        let ns = text as NSString, full = NSRange(location: 0, length: ns.length), matches = regex.matches(in: text, options: [], range: full)
         guard !matches.isEmpty else { return (text, 0) }
-        let aliasRanges: [NSRange] = utf8ContainsByte(text, 0x5B) ? aliasRegex.matches(in: text, options: [], range: fullRange).map(\.range) : []
-        var output = ""; output.reserveCapacity(text.count); var cursor = 0; var aliasIdx = 0; var count = 0
-        for match in matches {
-            let range = match.range
-            guard range.location >= cursor, !advanceAndOverlaps(range, in: aliasRanges, index: &aliasIdx) else { continue }
-            guard let replacement = lookup(ns.substring(with: range)) else { continue }
-            if range.location > cursor { output += ns.substring(with: NSRange(location: cursor, length: range.location - cursor)) }
-            output += replacement; cursor = range.location + range.length; count += 1
+        let aliasRanges: [NSRange] = utf8ContainsByte(text, 0x5B) ? aliasRegex.matches(in: text, options: [], range: full).map(\.range) : []
+        var out = ""; out.reserveCapacity(text.count); var cursor = 0, aliasIdx = 0, count = 0
+        for m in matches {
+            let r = m.range; guard r.location >= cursor, !advanceAndOverlaps(r, in: aliasRanges, index: &aliasIdx), let rep = lookup(ns.substring(with: r)) else { continue }
+            if r.location > cursor { out += ns.substring(with: NSRange(location: cursor, length: r.location - cursor)) }
+            out += rep; cursor = r.location + r.length; count += 1
         }
         guard count > 0 else { return (text, 0) }
-        if cursor < ns.length { output += ns.substring(with: NSRange(location: cursor, length: ns.length - cursor)) }
-        return (output, count)
+        if cursor < ns.length { out += ns.substring(with: NSRange(location: cursor, length: ns.length - cursor)) }
+        return (out, count)
     }
 
     private struct CombinedCacheKey: Hashable { let terms: [String]; let caseInsensitive: Bool }
     private static let combinedRegexCache = Mutex<[CombinedCacheKey: NSRegularExpression]>([:])
-
     private static func cachedCombinedRegex(terms: [String], caseInsensitive: Bool) -> NSRegularExpression? {
         let key = CombinedCacheKey(terms: terms, caseInsensitive: caseInsensitive)
         if let hit = combinedRegexCache.withLock({ $0[key] }) { return hit }
-        let branches = terms.map { term -> String in
-            let esc = NSRegularExpression.escapedPattern(for: term)
-            let sw = term.first.map { $0.isLetter || $0.isNumber || $0 == "_" } ?? false
-            let ew = term.last.map { $0.isLetter || $0.isNumber || $0 == "_" } ?? false
+        let branches = terms.map { t -> String in
+            let esc = NSRegularExpression.escapedPattern(for: t)
+            let sw = t.first.map { $0.isLetter || $0.isNumber || $0 == "_" } ?? false, ew = t.last.map { $0.isLetter || $0.isNumber || $0 == "_" } ?? false
             return "\(sw ? "(?<![A-Za-z0-9_])" : "")\(esc)\(ew ? "(?![A-Za-z0-9_])" : "")"
         }
-        guard let compiled = try? NSRegularExpression(pattern: "(?:" + branches.joined(separator: "|") + ")", options: caseInsensitive ? [.caseInsensitive] : []) else { return nil }
-        combinedRegexCache.withLock { if $0.count >= 64 { $0.removeAll(keepingCapacity: true) }; $0[key] = compiled }
-        return compiled
+        guard let c = try? NSRegularExpression(pattern: "(?:" + branches.joined(separator: "|") + ")", options: caseInsensitive ? [.caseInsensitive] : []) else { return nil }
+        combinedRegexCache.withLock { if $0.count >= 64 { $0.removeAll(keepingCapacity: true) }; $0[key] = c }; return c
     }
 
     fileprivate static func utf8ContainsByte(_ text: String, _ byte: UInt8) -> Bool {
-        text.utf8.withContiguousStorageIfAvailable { buf in
-            guard let base = buf.baseAddress, !buf.isEmpty else { return false }
-            return Darwin.memchr(base, Int32(byte), buf.count) != nil
-        } ?? text.utf8.contains(byte)
+        text.utf8.withContiguousStorageIfAvailable { b in b.baseAddress.map { !b.isEmpty && Darwin.memchr($0, Int32(byte), b.count) != nil } ?? false } ?? text.utf8.contains(byte)
     }
-
     fileprivate static func utf8Contains(_ text: String, _ needle: StaticString) -> Bool {
-        let nLen = needle.utf8CodeUnitCount; guard nLen > 0 else { return true }
-        return text.utf8.withContiguousStorageIfAvailable { buf in
-            guard let base = buf.baseAddress, buf.count >= nLen else { return false }
-            return Darwin.memmem(base, buf.count, needle.utf8Start, nLen) != nil
-        } ?? text.contains(needle.description)
-    }
-
-    fileprivate static func utf8ContainsASCIIInsensitive(_ text: String, _ needle: StaticString) -> Bool {
-        text.range(of: needle.description, options: [.caseInsensitive, .literal]) != nil
-    }
-
-    fileprivate static func utf8HasDigitDotDigit(_ text: String) -> Bool {
-        utf8ContainsByte(text, 0x2E) && text.utf8.count >= 7
+        let n = needle.utf8CodeUnitCount; guard n > 0 else { return true }
+        return text.utf8.withContiguousStorageIfAvailable { b in b.baseAddress.map { b.count >= n && Darwin.memmem($0, b.count, needle.utf8Start, n) != nil } ?? false } ?? text.contains(needle.description)
     }
 
     private mutating func replaceNeuralSpans(in text: String, spans: [NeuralSpan]) -> (String, Int) {
-        let ns = text as NSString
-        let aliasRanges = Self.aliasRegex.matches(in: text, options: [], range: NSRange(location: 0, length: ns.length)).map(\.range)
+        let ns = text as NSString, aliasRanges = Self.aliasRegex.matches(in: text, options: [], range: NSRange(location: 0, length: ns.length)).map(\.range)
         let sorted = spans.sorted { $0.range.lowerBound != $1.range.lowerBound ? $0.range.lowerBound < $1.range.lowerBound : $0.range.upperBound > $1.range.upperBound }
-        var output = ""; output.reserveCapacity(text.count); var cursor = text.startIndex; var count = 0
-        for span in sorted {
-            guard span.range.lowerBound >= cursor, span.range.lowerBound >= text.startIndex, span.range.upperBound <= text.endIndex, span.range.lowerBound < span.range.upperBound else { continue }
-            var start = span.range.lowerBound, end = span.range.upperBound
-            while start < end && text[start].isWhitespace { start = text.index(after: start) }
-            while end > start && text[text.index(before: end)].isWhitespace { end = text.index(before: end) }
-            guard start < end, start >= cursor else { continue }
-            let nsRange = NSRange(start..<end, in: text)
-            guard !aliasRanges.contains(where: { NSIntersectionRange($0, nsRange).length > 0 }) else { continue }
-            let value = String(text[start..<end])
-            guard value.count >= 2, !Self.isAliasToken(value), !value.contains("["), !value.contains("]") else { continue }
-            if start > cursor { output += text[cursor..<start] }
-            output += alias(for: value, kind: span.kind, caseInsensitiveKey: true)
-            cursor = end; count += 1
+        var out = ""; out.reserveCapacity(text.count); var cursor = text.startIndex, count = 0
+        for sp in sorted where sp.range.lowerBound >= cursor && sp.range.lowerBound >= text.startIndex && sp.range.upperBound <= text.endIndex && sp.range.lowerBound < sp.range.upperBound {
+            var s = sp.range.lowerBound, e = sp.range.upperBound
+            while s < e && text[s].isWhitespace { s = text.index(after: s) }
+            while e > s && text[text.index(before: e)].isWhitespace { e = text.index(before: e) }
+            guard s < e, s >= cursor else { continue }
+            let nr = NSRange(s..<e, in: text); guard !aliasRanges.contains(where: { NSIntersectionRange($0, nr).length > 0 }) else { continue }
+            let val = String(text[s..<e]); guard val.count >= 2, !Self.isAliasToken(val), !val.contains("["), !val.contains("]") else { continue }
+            if s > cursor { out += text[cursor..<s] }; out += alias(for: val, kind: sp.kind, caseInsensitiveKey: true); cursor = e; count += 1
         }
-        guard count > 0 else { return (text, 0) }
-        if cursor < text.endIndex { output += text[cursor..<text.endIndex] }
-        return (output, count)
+        guard count > 0 else { return (text, 0) }; if cursor < text.endIndex { out += text[cursor..<text.endIndex] }; return (out, count)
     }
 
-    private static let aliasRegex = literalRegex(pattern: #"\[(?:ENTITY|EMAIL|ETH|ENS|PATH|IP|PERSON|ORG|PHONE|ADDRESS|ID|FIN|DOB|USER)_\d+\]"#)
-    private static let homePathRegex = literalRegex(pattern: #"(?<![A-Za-z0-9_])/(?:Users|home)/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._@%+-]+)*"#)
-    private static let emailRegex = literalRegex(pattern: #"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?![A-Za-z0-9_%+-]|\.[A-Za-z0-9-])"#)
-    private static let ethAddressRegex = literalRegex(pattern: #"(?<![0-9a-fA-F])0x[0-9a-fA-F]{40}(?![0-9a-fA-F])"#)
-    private static let ensRegex = literalRegex(pattern: #"(?<![A-Za-z0-9._@-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+eth(?![A-Za-z0-9._-])"#, options: [.caseInsensitive])
-    private static let ipv4Regex = literalRegex(pattern: #"(?<![0-9.])(?:(?:25[0-5]|2[0-4]\d|1?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|1?\d\d?)(?![0-9.])"#)
+    private static let aliasRegex = literalRegex(#"\[(?:ENTITY|EMAIL|ETH|ENS|PATH|IP|PERSON|ORG|PHONE|ADDRESS|ID|FIN|DOB|USER)_\d+\]"#)
+    private static let homePathRegex = literalRegex(#"(?<![A-Za-z0-9_])/(?:Users|home)/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._@%+-]+)*"#)
+    private static let emailRegex = literalRegex(#"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?![A-Za-z0-9_%+-]|\.[A-Za-z0-9-])"#)
+    private static let ethAddressRegex = literalRegex(#"(?<![0-9a-fA-F])0x[0-9a-fA-F]{40}(?![0-9a-fA-F])"#)
+    private static let ensRegex = literalRegex(#"(?<![A-Za-z0-9._@-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+eth(?![A-Za-z0-9._-])"#, options: [.caseInsensitive])
+    private static let ipv4Regex = literalRegex(#"(?<![0-9.])(?:(?:25[0-5]|2[0-4]\d|1?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|1?\d\d?)(?![0-9.])"#)
 }
 
 public struct StreamingUnscrubber: Sendable {
-    private let map: RedactionMap
-    private var pending = ""
+    private let map: RedactionMap; private var pending = ""
     public init(map: RedactionMap) { self.map = map }
-
     public mutating func push(_ chunk: String) -> String {
-        guard !chunk.isEmpty else { return "" }
-        pending += chunk
-        guard !map.isEmpty else { let out = pending; pending = ""; return out }
-        if let bracket = pending.lastIndex(of: "[") {
-            let tail = String(pending[bracket...])
-            if map.isAliasPrefix(tail) {
-                let prefix = String(pending[..<bracket]); pending = tail
-                return prefix.isEmpty ? "" : map.restore(prefix)
-            }
+        guard !chunk.isEmpty else { return "" }; pending += chunk
+        guard !map.isEmpty else { defer { pending = "" }; return pending }
+        if let b = pending.lastIndex(of: "["), map.isAliasPrefix(String(pending[b...])) {
+            let p = String(pending[..<b]); pending = String(pending[b...]); return p.isEmpty ? "" : map.restore(p)
         }
-        let out = map.restore(pending); pending = ""; return out
+        defer { pending = "" }; return map.restore(pending)
     }
-
-    public mutating func finish() -> String {
-        guard !pending.isEmpty else { return "" }
-        let out = map.restore(pending); pending = ""; return out
-    }
+    public mutating func finish() -> String { guard !pending.isEmpty else { return "" }; defer { pending = "" }; return map.restore(pending) }
 }
 
 /// Pre-send secret check and Reversible Alias Shield backed by `cloak-core::privacy_shield` via `CloakFFI`.
 public enum PrivacyShield {
-    private struct TextReq: Encodable { let text: String }
-    private struct TextRes: Decodable { let text: String }
+    private struct TextReq: Encodable { let text: String }; private struct TextRes: Decodable { let text: String }
     private struct BodyReq: Encodable { let bodyBase64: String }
-    private struct ScrubRes: Decodable { let text: String; let count: Int }
-    private struct ScrubJSONRes: Decodable { let bodyBase64: String; let count: Int }
+    private struct ScrubRes: Decodable { let text: String; let count: Int }; private struct ScrubJSONRes: Decodable { let bodyBase64: String; let count: Int }
 
     static func stripInvisibleSmugglingChars(_ text: String) -> String {
         guard text.utf8.contains(where: { $0 >= 0xC2 }) else { return text }
         return (try? CloakFFI.invoke("privacy_shield.strip_invisible", params: TextReq(text: text)) as TextRes)?.text ?? text
     }
-
-    public static func detectSecrets(in text: String) -> [SecretFinding] {
-        guard text.utf8.count >= 12 else { return [] }
-        return (try? CloakFFI.invoke("privacy_shield.detect_secrets", params: TextReq(text: text))) ?? []
-    }
-
-    public static func scanRequestJSONForSecrets(_ body: Data) -> [SecretFinding] {
-        guard body.count >= 12 else { return [] }
-        return (try? CloakFFI.invoke("privacy_shield.scan_request_json", params: BodyReq(bodyBase64: body.base64EncodedString()))) ?? []
-    }
-
+    public static func detectSecrets(in text: String) -> [SecretFinding] { text.utf8.count >= 12 ? ((try? CloakFFI.invoke("privacy_shield.detect_secrets", params: TextReq(text: text))) ?? []) : [] }
+    public static func scanRequestJSONForSecrets(_ body: Data) -> [SecretFinding] { body.count >= 12 ? ((try? CloakFFI.invoke("privacy_shield.scan_request_json", params: BodyReq(bodyBase64: body.base64EncodedString()))) ?? []) : [] }
     public static func scrubSecrets(in text: String) -> (scrubbed: String, count: Int) {
-        guard text.utf8.count >= 12,
-              let res: ScrubRes = try? CloakFFI.invoke("privacy_shield.scrub_secrets", params: TextReq(text: text)),
-              res.count > 0 else { return (text, 0) }
-        return (res.text, res.count)
+        guard text.utf8.count >= 12, let r: ScrubRes = try? CloakFFI.invoke("privacy_shield.scrub_secrets", params: TextReq(text: text)), r.count > 0 else { return (text, 0) }
+        return (r.text, r.count)
     }
-
     public static func scrubSecretsInRequestJSON(_ body: Data) -> (data: Data, scrubbedCount: Int)? {
-        guard let hit: ScrubJSONRes = try? CloakFFI.invoke("privacy_shield.scrub_request_json", params: BodyReq(bodyBase64: body.base64EncodedString())),
-              hit.count > 0, let decoded = Data(base64Encoded: hit.bodyBase64) else { return nil }
-        return (decoded, hit.count)
+        guard let h: ScrubJSONRes = try? CloakFFI.invoke("privacy_shield.scrub_request_json", params: BodyReq(bodyBase64: body.base64EncodedString())), h.count > 0, let d = Data(base64Encoded: h.bodyBase64) else { return nil }
+        return (d, h.count)
     }
 
-    public struct RequestProtection: Sendable, Equatable {
-        public let data: Data
-        public let maskedCount: Int
-        public let degradedNeuralReason: String?
+    public struct RequestProtection: Sendable, Equatable { public let data: Data, maskedCount: Int, degradedNeuralReason: String? }
+
+    static func protectRequestJSON(_ body: Data, map: inout RedactionMap, policy: PrivacyShieldPolicy, neuralDetector: NeuralSpanDetector? = nil) throws(Failure) -> (data: Data, maskedCount: Int) {
+        let r = try protectRequestJSONWithPolicy(body, map: &map, policy: policy, neuralDetector: neuralDetector); return (r.data, r.maskedCount)
     }
 
-    static func protectRequestJSON(
-        _ body: Data, map: inout RedactionMap, policy: PrivacyShieldPolicy, neuralDetector: NeuralSpanDetector? = nil
-    ) throws(Failure) -> (data: Data, maskedCount: Int) {
-        let r = try protectRequestJSONWithPolicy(body, map: &map, policy: policy, neuralDetector: neuralDetector)
-        return (r.data, r.maskedCount)
-    }
-
-    static func protectRequestJSONWithPolicy(
-        _ body: Data, map: inout RedactionMap, policy: PrivacyShieldPolicy, neuralDetector: NeuralSpanDetector? = nil
-    ) throws(Failure) -> RequestProtection {
+    static func protectRequestJSONWithPolicy(_ body: Data, map: inout RedactionMap, policy: PrivacyShieldPolicy, neuralDetector: NeuralSpanDetector? = nil) throws(Failure) -> RequestProtection {
         guard policy.isActive else { return RequestProtection(data: body, maskedCount: 0, degradedNeuralReason: nil) }
         guard var root = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
-            if policy.blockSecrets {
-                let hits = detectSecrets(in: String(decoding: body, as: UTF8.self))
-                if !hits.isEmpty { throw secretFailure(hits) }
-            }
+            if policy.blockSecrets { let hits = detectSecrets(in: String(decoding: body, as: UTF8.self)); if !hits.isEmpty { throw secretFailure(hits) } }
             throw Failure(400, "invalid_json", "Blocked before sending: the Firewall could not read this request safely.")
         }
-        if policy.blockSecrets {
-            let findings = scanRequestJSONForSecrets(body)
-            if !findings.isEmpty { throw secretFailure(findings) }
-        }
+        if policy.blockSecrets { let f = scanRequestJSONForSecrets(body); if !f.isEmpty { throw secretFailure(f) } }
         guard policy.maskEntities else {
-            let canonical = (try? JSONSerialization.data(withJSONObject: root, options: [.sortedKeys, .withoutEscapingSlashes])) ?? body
-            return RequestProtection(data: canonical, maskedCount: 0, degradedNeuralReason: nil)
+            return RequestProtection(data: (try? JSONSerialization.data(withJSONObject: root, options: [.sortedKeys, .withoutEscapingSlashes])) ?? body, maskedCount: 0, degradedNeuralReason: nil)
         }
-
-        var workingMap = map; var degradedReason: String?
-        let activeNeural = try probeNeural(policy: policy, detector: neuralDetector, degradedReason: &degradedReason)
-        var totalMasked = 0
+        var workingMap = map, degradedReason: String?; let activeNeural = try probeNeural(policy: policy, detector: neuralDetector, degradedReason: &degradedReason)
+        func strict(_ s: String) throws(NeuralDetectionError) -> (String, Int) {
+            try workingMap.maskStrict(s, privateTerms: policy.privateTerms, neuralDetector: activeNeural, failurePolicy: policy.neuralPIIFailurePolicy, degradedReason: &degradedReason)
+        }
+        func maskAny(_ v: Any) throws(NeuralDetectionError) -> (Any, Int) {
+            if let s = v as? String { return try strict(s) }
+            if var d = v as? [String: Any] { var n = 0; for (k, val) in d { let (u, r) = try maskAny(val); if r > 0 { d[k] = u; n += r } }; return (d, n) }
+            if var a = v as? [Any] { var n = 0; for i in a.indices { let (u, r) = try maskAny(a[i]); if r > 0 { a[i] = u; n += r } }; return (a, n) }
+            return (v, 0)
+        }
+        var total = 0
         do throws(NeuralDetectionError) {
-            if var messages = root["messages"] as? [[String: Any]] {
+            if var msgs = root["messages"] as? [[String: Any]] {
                 var n = 0
-                for i in messages.indices {
-                    n += try maskMessage(&messages[i], map: &workingMap, terms: policy.privateTerms, neural: activeNeural, policy: policy.neuralPIIFailurePolicy, degraded: &degradedReason)
+                for i in msgs.indices {
+                    if let t = msgs[i]["content"] as? String { let (m, r) = try strict(t); if r > 0 { msgs[i]["content"] = m; n += r } }
+                    else if var parts = msgs[i]["content"] as? [[String: Any]] {
+                        var ch = false
+                        for j in parts.indices where (parts[j]["type"] as? String) == "text" && parts[j]["text"] is String {
+                            let (m, r) = try strict(parts[j]["text"] as! String); if r > 0 { parts[j]["text"] = m; ch = true; n += r }
+                        }
+                        if ch { msgs[i]["content"] = parts }
+                    }
+                    if var calls = msgs[i]["tool_calls"] as? [[String: Any]] {
+                        var ch = false
+                        for j in calls.indices {
+                            guard var fn = calls[j]["function"] as? [String: Any], let a = fn["arguments"] as? String else { continue }
+                            let (m, r) = workingMap.mask(a, privateTerms: policy.privateTerms); if r > 0 { fn["arguments"] = m; calls[j]["function"] = fn; ch = true; n += r }
+                        }
+                        if ch { msgs[i]["tool_calls"] = calls }
+                    }
+                    if var fc = msgs[i]["function_call"] as? [String: Any], let a = fc["arguments"] as? String {
+                        let (m, r) = workingMap.mask(a, privateTerms: policy.privateTerms); if r > 0 { fc["arguments"] = m; msgs[i]["function_call"] = fc; n += r }
+                    }
+                    for k in ["reasoning_content", "reasoning", "name", "refusal"] where msgs[i][k] is String {
+                        let (m, r) = try strict(msgs[i][k] as! String); if r > 0 { msgs[i][k] = m; n += r }
+                    }
                 }
-                if n > 0 { root["messages"] = messages; totalMasked += n }
+                if n > 0 { root["messages"] = msgs; total += n }
             }
             if var tools = root["tools"] as? [[String: Any]] {
-                var n = 0; for i in tools.indices { n += maskToolDefinition(&tools[i], map: &workingMap, terms: policy.privateTerms) }
-                if n > 0 { root["tools"] = tools; totalMasked += n }
+                var n = 0; for i in tools.indices { n += maskToolOrFn(&tools[i], map: &workingMap, terms: policy.privateTerms) }
+                if n > 0 { root["tools"] = tools; total += n }
             }
             if var fns = root["functions"] as? [[String: Any]] {
-                var n = 0; for i in fns.indices { n += maskFunctionSpec(&fns[i], map: &workingMap, terms: policy.privateTerms) }
-                if n > 0 { root["functions"] = fns; totalMasked += n }
+                var n = 0; for i in fns.indices { n += maskToolOrFn(&fns[i], map: &workingMap, terms: policy.privateTerms) }
+                if n > 0 { root["functions"] = fns; total += n }
             }
-            for topKey in ["system", "instructions"] {
-                if let text = root[topKey] as? String {
-                    let (m, r) = try workingMap.maskStrict(text, privateTerms: policy.privateTerms, neuralDetector: activeNeural, failurePolicy: policy.neuralPIIFailurePolicy, degradedReason: &degradedReason)
-                    if r > 0 { root[topKey] = m; totalMasked += r }
-                } else if var parts = root[topKey] as? [[String: Any]] {
+            for k in ["system", "instructions"] {
+                if let t = root[k] as? String { let (m, r) = try strict(t); if r > 0 { root[k] = m; total += r } }
+                else if var parts = root[k] as? [[String: Any]] {
                     var ch = false
-                    for i in parts.indices where parts[i]["text"] is String {
-                        let (m, r) = try workingMap.maskStrict(parts[i]["text"] as! String, privateTerms: policy.privateTerms, neuralDetector: activeNeural, failurePolicy: policy.neuralPIIFailurePolicy, degradedReason: &degradedReason)
-                        if r > 0 { parts[i]["text"] = m; ch = true; totalMasked += r }
-                    }
-                    if ch { root[topKey] = parts }
+                    for i in parts.indices where parts[i]["text"] is String { let (m, r) = try strict(parts[i]["text"] as! String); if r > 0 { parts[i]["text"] = m; ch = true; total += r } }
+                    if ch { root[k] = parts }
                 }
             }
-            if var meta = root["metadata"] as? [String: Any] {
-                let n = try maskStringValuesRecursively(&meta, map: &workingMap, terms: policy.privateTerms, neural: activeNeural, policy: policy.neuralPIIFailurePolicy, degraded: &degradedReason)
-                if n > 0 { root["metadata"] = meta; totalMasked += n }
-            }
+            if let meta = root["metadata"] as? [String: Any] { let (u, n) = try maskAny(meta); if n > 0 { root["metadata"] = u; total += n } }
         } catch { throw neuralPIIFailure(error) }
-
         map = workingMap
         guard let encoded = try? JSONSerialization.data(withJSONObject: root, options: [.sortedKeys, .withoutEscapingSlashes]) else {
             throw Failure(500, "shield_encode_failed", "Blocked before sending: the Firewall could not rebuild the masked request.")
         }
-        return RequestProtection(data: encoded, maskedCount: totalMasked, degradedNeuralReason: degradedReason)
+        return RequestProtection(data: encoded, maskedCount: total, degradedNeuralReason: degradedReason)
     }
 
     private static func secretFailure(_ findings: [SecretFinding]) -> Failure {
         Failure(400, "secret_blocked", "Blocked before sending: detected \(findings.map(\.kind).joined(separator: ", ")) in outbound request. Remove the secret and retry.")
     }
-
     fileprivate static func probeNeural(policy: PrivacyShieldPolicy, detector: NeuralSpanDetector?, degradedReason: inout String?) throws(Failure) -> NeuralSpanDetector? {
         guard policy.neuralPII else { return nil }
-        guard let detector else {
-            let err = NeuralDetectionError.modelNotLoaded(status: "detector not attached")
-            if policy.neuralPIIFailurePolicy == .block { throw neuralPIIFailure(err) }
-            degradedReason = err.userMessage; return nil
-        }
+        func handle(_ e: NeuralDetectionError) throws(Failure) -> NeuralSpanDetector? { if policy.neuralPIIFailurePolicy == .block { throw neuralPIIFailure(e) }; degradedReason = e.userMessage; return nil }
+        guard let detector else { return try handle(.modelNotLoaded(status: "detector not attached")) }
         do { _ = try detector(""); return detector }
-        catch let err as NeuralDetectionError {
-            if policy.neuralPIIFailurePolicy == .block { throw neuralPIIFailure(err) }
-            degradedReason = err.userMessage; return nil
-        } catch {
-            let err = NeuralDetectionError.inferenceFailed(error.localizedDescription)
-            if policy.neuralPIIFailurePolicy == .block { throw neuralPIIFailure(err) }
-            degradedReason = err.userMessage; return nil
-        }
+        catch let e as NeuralDetectionError { return try handle(e) }
+        catch { return try handle(.inferenceFailed(error.localizedDescription)) }
     }
-
     private static func neuralPIIFailure(_ error: NeuralDetectionError) -> Failure {
         Failure(503, "neural_pii_unavailable", "Blocked before sending: \(error.userMessage) Try Smart masking again, or set On failure to Use basic checks, in Connected Apps → Firewall.")
     }
 
     public static func restoreCompletionJSON(_ completion: Data, map: RedactionMap) -> (data: Data, restoredCount: Int) {
-        guard !map.isEmpty, var root = try? JSONSerialization.jsonObject(with: completion) as? [String: Any],
-              var choices = root["choices"] as? [[String: Any]] else { return (completion, 0) }
+        guard !map.isEmpty, var root = try? JSONSerialization.jsonObject(with: completion) as? [String: Any], var choices = root["choices"] as? [[String: Any]] else { return (completion, 0) }
         var changed = 0
         for i in choices.indices {
-            guard var msg = choices[i]["message"] as? [String: Any] else { continue }; var msgChanged = false
-            if let text = msg["content"] as? String {
-                let r = map.restore(text); if r != text { msg["content"] = r; msgChanged = true; changed += 1 }
-            } else if var parts = msg["content"] as? [[String: Any]] {
-                var pc = false
-                for j in parts.indices where parts[j]["text"] is String {
-                    let t = parts[j]["text"] as! String, r = map.restore(t); if r != t { parts[j]["text"] = r; pc = true; changed += 1 }
-                }
-                if pc { msg["content"] = parts; msgChanged = true }
+            guard var msg = choices[i]["message"] as? [String: Any] else { continue }; var mc = false
+            if let t = msg["content"] as? String { let r = map.restore(t); if r != t { msg["content"] = r; mc = true; changed += 1 } }
+            else if var parts = msg["content"] as? [[String: Any]] {
+                var pc = false; for j in parts.indices where parts[j]["text"] is String { let t = parts[j]["text"] as! String, r = map.restore(t); if r != t { parts[j]["text"] = r; pc = true; changed += 1 } }
+                if pc { msg["content"] = parts; mc = true }
             }
-            for k in ["reasoning_content", "reasoning"] where msg[k] is String {
-                let t = msg[k] as! String, r = map.restore(t); if r != t { msg[k] = r; msgChanged = true; changed += 1 }
-            }
-            if msgChanged { choices[i]["message"] = msg }
+            for k in ["reasoning_content", "reasoning"] where msg[k] is String { let t = msg[k] as! String, r = map.restore(t); if r != t { msg[k] = r; mc = true; changed += 1 } }
+            if mc { choices[i]["message"] = msg }
         }
-        guard changed > 0 else { return (completion, 0) }
-        root["choices"] = choices
-        guard let encoded = try? JSONSerialization.data(withJSONObject: root, options: [.withoutEscapingSlashes]) else { return (completion, 0) }
-        return (encoded, changed)
+        guard changed > 0 else { return (completion, 0) }; root["choices"] = choices
+        return (try? JSONSerialization.data(withJSONObject: root, options: [.withoutEscapingSlashes])).map { ($0, changed) } ?? (completion, 0)
     }
 
-    private static func maskToolDefinition(_ tool: inout [String: Any], map: inout RedactionMap, terms: [String]) -> Int {
+    private static func maskToolOrFn(_ obj: inout [String: Any], map: inout RedactionMap, terms: [String]) -> Int {
         var n = 0
-        if let d = tool["description"] as? String { let (m, r) = map.mask(d, privateTerms: terms); if r > 0 { tool["description"] = m; n += r } }
-        if var fn = tool["function"] as? [String: Any] { let r = maskFunctionSpec(&fn, map: &map, terms: terms); if r > 0 { tool["function"] = fn; n += r } }
-        if var s = tool["input_schema"] as? [String: Any] { let r = maskSchemaDocFields(&s, map: &map, terms: terms); if r > 0 { tool["input_schema"] = s; n += r } }
-        return n
-    }
-
-    private static func maskFunctionSpec(_ fn: inout [String: Any], map: inout RedactionMap, terms: [String]) -> Int {
-        var n = 0
-        if let d = fn["description"] as? String { let (m, r) = map.mask(d, privateTerms: terms); if r > 0 { fn["description"] = m; n += r } }
-        if var p = fn["parameters"] as? [String: Any] { let r = maskSchemaDocFields(&p, map: &map, terms: terms); if r > 0 { fn["parameters"] = p; n += r } }
+        if let d = obj["description"] as? String { let (m, r) = map.mask(d, privateTerms: terms); if r > 0 { obj["description"] = m; n += r } }
+        if var fn = obj["function"] as? [String: Any] { let r = maskToolOrFn(&fn, map: &map, terms: terms); if r > 0 { obj["function"] = fn; n += r } }
+        for sk in ["input_schema", "parameters"] { if var s = obj[sk] as? [String: Any] { let r = maskSchemaDocFields(&s, map: &map, terms: terms); if r > 0 { obj[sk] = s; n += r } } }
         return n
     }
 
     private static func maskSchemaDocFields(_ schema: inout [String: Any], map: inout RedactionMap, terms: [String]) -> Int {
         var n = 0
-        for k in ["description", "title", "default"] where schema[k] is String {
-            let (m, r) = map.mask(schema[k] as! String, privateTerms: terms); if r > 0 { schema[k] = m; n += r }
-        }
+        for k in ["description", "title", "default"] where schema[k] is String { let (m, r) = map.mask(schema[k] as! String, privateTerms: terms); if r > 0 { schema[k] = m; n += r } }
         if var ex = schema["examples"] as? [Any] {
-            var ch = false
-            for i in ex.indices where ex[i] is String { let (m, r) = map.mask(ex[i] as! String, privateTerms: terms); if r > 0 { ex[i] = m; ch = true; n += r } }
-            if ch { schema["examples"] = ex }
+            var ch = false; for i in ex.indices where ex[i] is String { let (m, r) = map.mask(ex[i] as! String, privateTerms: terms); if r > 0 { ex[i] = m; ch = true; n += r } }; if ch { schema["examples"] = ex }
         }
-        for mapKey in ["properties", "$defs", "definitions"] {
-            if var sub = schema[mapKey] as? [String: Any] {
-                var ch = false
-                for (k, v) in sub { if var d = v as? [String: Any] { let r = maskSchemaDocFields(&d, map: &map, terms: terms); if r > 0 { sub[k] = d; ch = true; n += r } } }
-                if ch { schema[mapKey] = sub }
+        for mk in ["properties", "$defs", "definitions"] {
+            if var sub = schema[mk] as? [String: Any] {
+                var ch = false; for (k, v) in sub { if var d = v as? [String: Any] { let r = maskSchemaDocFields(&d, map: &map, terms: terms); if r > 0 { sub[k] = d; ch = true; n += r } } }; if ch { schema[mk] = sub }
             }
         }
-        for subKey in ["items", "additionalProperties"] { if var d = schema[subKey] as? [String: Any] { let r = maskSchemaDocFields(&d, map: &map, terms: terms); if r > 0 { schema[subKey] = d; n += r } } }
-        for listKey in ["anyOf", "oneOf", "allOf"] {
-            if var list = schema[listKey] as? [[String: Any]] {
-                var ch = false; for i in list.indices { let r = maskSchemaDocFields(&list[i], map: &map, terms: terms); if r > 0 { ch = true; n += r } }; if ch { schema[listKey] = list }
-            }
-        }
-        return n
-    }
-
-    private static func maskStringValuesRecursively(_ dict: inout [String: Any], map: inout RedactionMap, terms: [String], neural: NeuralSpanDetector?, policy: NeuralPIIFailurePolicy, degraded: inout String?) throws(NeuralDetectionError) -> Int {
-        var n = 0
-        for (k, v) in dict { let (u, r) = try maskAnyValueRecursively(v, map: &map, terms: terms, neural: neural, policy: policy, degraded: &degraded); if r > 0 { dict[k] = u; n += r } }
-        return n
-    }
-
-    private static func maskAnyValueRecursively(_ value: Any, map: inout RedactionMap, terms: [String], neural: NeuralSpanDetector?, policy: NeuralPIIFailurePolicy, degraded: inout String?) throws(NeuralDetectionError) -> (Any, Int) {
-        if let s = value as? String { return try map.maskStrict(s, privateTerms: terms, neuralDetector: neural, failurePolicy: policy, degradedReason: &degraded) }
-        if var sub = value as? [String: Any] { let r = try maskStringValuesRecursively(&sub, map: &map, terms: terms, neural: neural, policy: policy, degraded: &degraded); return (sub, r) }
-        if var arr = value as? [Any] {
-            var n = 0; for i in arr.indices { let (u, r) = try maskAnyValueRecursively(arr[i], map: &map, terms: terms, neural: neural, policy: policy, degraded: &degraded); if r > 0 { arr[i] = u; n += r } }
-            return (arr, n)
-        }
-        return (value, 0)
-    }
-
-    private static func maskMessage(_ message: inout [String: Any], map: inout RedactionMap, terms: [String], neural: NeuralSpanDetector?, policy: NeuralPIIFailurePolicy, degraded: inout String?) throws(NeuralDetectionError) -> Int {
-        var n = 0
-        if let text = message["content"] as? String {
-            let (m, r) = try map.maskStrict(text, privateTerms: terms, neuralDetector: neural, failurePolicy: policy, degradedReason: &degraded); if r > 0 { message["content"] = m; n += r }
-        } else if var parts = message["content"] as? [[String: Any]] {
-            var ch = false
-            for i in parts.indices where (parts[i]["type"] as? String) == "text" && parts[i]["text"] is String {
-                let (m, r) = try map.maskStrict(parts[i]["text"] as! String, privateTerms: terms, neuralDetector: neural, failurePolicy: policy, degradedReason: &degraded); if r > 0 { parts[i]["text"] = m; ch = true; n += r }
-            }
-            if ch { message["content"] = parts }
-        }
-        if var calls = message["tool_calls"] as? [[String: Any]] {
-            var ch = false
-            for i in calls.indices {
-                guard var fn = calls[i]["function"] as? [String: Any], let args = fn["arguments"] as? String else { continue }
-                let (m, r) = map.mask(args, privateTerms: terms); if r > 0 { fn["arguments"] = m; calls[i]["function"] = fn; ch = true; n += r }
-            }
-            if ch { message["tool_calls"] = calls }
-        }
-        if var fnCall = message["function_call"] as? [String: Any], let args = fnCall["arguments"] as? String {
-            let (m, r) = map.mask(args, privateTerms: terms); if r > 0 { fnCall["arguments"] = m; message["function_call"] = fnCall; n += r }
-        }
-        for k in ["reasoning_content", "reasoning", "name", "refusal"] where message[k] is String {
-            let (m, r) = try map.maskStrict(message[k] as! String, privateTerms: terms, neuralDetector: neural, failurePolicy: policy, degradedReason: &degraded); if r > 0 { message[k] = m; n += r }
+        for sk in ["items", "additionalProperties"] { if var d = schema[sk] as? [String: Any] { let r = maskSchemaDocFields(&d, map: &map, terms: terms); if r > 0 { schema[sk] = d; n += r } } }
+        for lk in ["anyOf", "oneOf", "allOf"] {
+            if var list = schema[lk] as? [[String: Any]] { var ch = false; for i in list.indices { let r = maskSchemaDocFields(&list[i], map: &map, terms: terms); if r > 0 { ch = true; n += r } }; if ch { schema[lk] = list } }
         }
         return n
     }
@@ -574,23 +401,21 @@ public enum ChatPrivacyProtector: Sendable {
         guard let targetIndex = conversation.turns.firstIndex(where: { $0.id == targetTurn }) else { return .ready(wire: conversation, maskedCount: 0) }
         if policy.blockSecrets {
             var seen: Set<String> = [], kinds: [String] = []
-            func scan(_ text: String) { for hit in PrivacyShield.detectSecrets(in: text) where seen.insert(hit.kind).inserted { kinds.append(hit.kind) } }
-            for idx in 0..<targetIndex { let t = conversation.turns[idx]; if let a = t.answer { scan(t.sent); scan(a) } }
+            func scan(_ t: String) { for h in PrivacyShield.detectSecrets(in: t) where seen.insert(h.kind).inserted { kinds.append(h.kind) } }
+            for i in 0..<targetIndex { let t = conversation.turns[i]; if let a = t.answer { scan(t.sent); scan(a) } }
             scan(conversation.turns[targetIndex].sent); if !kinds.isEmpty { return .blockedSecrets(kinds) }
         }
         guard policy.maskEntities else { return .ready(wire: conversation, maskedCount: 0) }
         var workingMap = map, degradedReason: String?, activeNeural: NeuralSpanDetector?
         do { activeNeural = try PrivacyShield.probeNeural(policy: policy, detector: neuralDetector, degradedReason: &degradedReason) }
-        catch let f {
-            return .blockedNeuralPII(f.message.replacingOccurrences(of: "Blocked before sending: ", with: "").replacingOccurrences(of: " Try Smart masking again, or set On failure to Use basic checks, in Connected Apps → Firewall.", with: ""))
-        }
+        catch let f { return .blockedNeuralPII(f.message.replacingOccurrences(of: "Blocked before sending: ", with: "").replacingOccurrences(of: " Try Smart masking again, or set On failure to Use basic checks, in Connected Apps → Firewall.", with: "")) }
         var wire = conversation, totalMasked = 0
         do throws(NeuralDetectionError) {
-            for idx in 0..<targetIndex {
-                let t = wire.turns[idx]; guard let a = t.answer else { continue }
+            for i in 0..<targetIndex {
+                let t = wire.turns[i]; guard let a = t.answer else { continue }
                 let (mu, uc) = try workingMap.maskStrict(t.sent, privateTerms: policy.privateTerms, neuralDetector: activeNeural, failurePolicy: policy.neuralPIIFailurePolicy, degradedReason: &degradedReason)
                 let (ma, ac) = try workingMap.maskStrict(a, privateTerms: policy.privateTerms, neuralDetector: activeNeural, failurePolicy: policy.neuralPIIFailurePolicy, degradedReason: &degradedReason)
-                totalMasked += uc + ac; var wt = Turn(id: t.id, original: mu, reworded: nil, answer: ma, thinking: nil, steps: t.steps, attachments: t.attachments); wt.tokens = t.tokens; wire.turns[idx] = wt
+                totalMasked += uc + ac; var wt = Turn(id: t.id, original: mu, reworded: nil, answer: ma, thinking: nil, steps: t.steps, attachments: t.attachments); wt.tokens = t.tokens; wire.turns[i] = wt
             }
             let target = wire.turns[targetIndex]
             let (mt, tc) = try workingMap.maskStrict(target.sent, privateTerms: policy.privateTerms, neuralDetector: activeNeural, failurePolicy: policy.neuralPIIFailurePolicy, degradedReason: &degradedReason)
@@ -606,6 +431,4 @@ public enum ChatPrivacyProtector: Sendable {
     }
 }
 
-private func literalRegex(pattern: StaticString, options: NSRegularExpression.Options = []) -> NSRegularExpression {
-    try! NSRegularExpression(pattern: pattern.description, options: options)
-}
+private func literalRegex(_ pattern: StaticString, options: NSRegularExpression.Options = []) -> NSRegularExpression { try! NSRegularExpression(pattern: pattern.description, options: options) }

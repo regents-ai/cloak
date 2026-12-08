@@ -68,20 +68,27 @@ struct TitlebarModePill: View {
     }
 
     private var localSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let pinnedSet = Set(chat.settings.pinnedLocalModels)
+        let pinnedDls = pickerDownloads.filter { pinnedSet.contains($0.model.name) }
+        let otherDls = pickerDownloads.filter { !pinnedSet.contains($0.model.name) }
+        return VStack(alignment: .leading, spacing: 4) {
             Text(Chat.Kind.llama.name).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 6)
-            ForEach(pickerDownloads, id: \.model.name) { dl in
-                let selected = kind == .llama && chat.settings.externalLocalSelection == nil && chat.answerDownload?.model.name == dl.model.name
-                let rec = LocalModelCatalog.builtInRecord(for: dl.model.name)
-                let note = ([rec?.highlightBadge, rec?.capabilities.images == true ? "Vision" : nil, rec?.capabilities.tools == true ? "Tools" : nil]).compactMap(\.self).joined(separator: " · ")
-                RoutePickerRow(symbol: "laptopcomputer", tint: Chat.Kind.llama.tint, title: dl.model.label, subtitle: note, selected: selected, state: dl.stateWord) {
-                    chat.settings.selectExternalLocal(nil); chat.settings.answerModel = dl.model.name
-                    if kind != .llama { chat.selectMode(.llama) }
-                    chat.showingModelPicker = false
-                    if dl.state != .installed { showLlamaSettings() }
-                }
-            }
+            ForEach(pinnedDls, id: \.model.name) { pickerRow(for: $0, pinned: true) }
+            if !pinnedDls.isEmpty && !otherDls.isEmpty { Divider().opacity(0.45).padding(.vertical, 2) }
+            ForEach(otherDls, id: \.model.name) { pickerRow(for: $0, pinned: false) }
             localServerChoices
+        }
+    }
+
+    private func pickerRow(for dl: ModelDownload, pinned: Bool) -> some View {
+        let selected = kind == .llama && chat.settings.externalLocalSelection == nil && chat.answerDownload?.model.name == dl.model.name
+        let rec = LocalModelCatalog.builtInRecord(for: dl.model.name)
+        let note = ([rec?.highlightBadge, rec?.capabilities.images == true ? "Vision" : nil, rec?.capabilities.tools == true ? "Tools" : nil]).compactMap(\.self).joined(separator: " · ")
+        return RoutePickerRow(symbol: pinned ? "pin.fill" : "laptopcomputer", tint: Chat.Kind.llama.tint, title: dl.model.label, subtitle: note, selected: selected, state: dl.stateWord) {
+            chat.settings.selectExternalLocal(nil); chat.settings.answerModel = dl.model.name
+            if kind != .llama { chat.selectMode(.llama) }
+            chat.showingModelPicker = false
+            if dl.state != .installed { showLlamaSettings() }
         }
     }
 

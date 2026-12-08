@@ -59,10 +59,15 @@ extension AppDelegate {
                 if AppSettings.standard.securityProfile.allowsNear && self.nearMode.hasKey == nil {
                     Task { try? await self.nearMode.find() }
                 }
+                let pinnedSet = Set(AppSettings.standard.pinnedLocalModels)
+                let installedOpts = chatDownloads.filter { $0.state == .installed }.map {
+                    QuickBarLocalModelOption(id: $0.model.name, label: $0.model.label, pinned: pinnedSet.contains($0.model.name))
+                }
                 return QuickBarCapabilities(
                     hasLocalModel: hasLocal, isDownloadingLocalModel: chatDownloads.contains { $0.isUnderWay },
                     recommendedLocalModelTitle: recTitle, privateCloudProvider: self.readyQuickBarCloudProvider(),
-                    appleFoundationReady: appleFMReady)
+                    appleFoundationReady: appleFMReady, localModels: installedOpts,
+                    selectedLocalModelID: AppSettings.standard.answerModel ?? installedOpts.first?.id)
             },
             startRecommendedDownload: { [unowned self] in self.recommendedChatDownload?.start() },
             openLocalModels: { [unowned self] in self.showLocalModelsSettings(.models) },

@@ -1,18 +1,22 @@
+import CloakFFI
 import Foundation
 
 public struct DiscoveredLocalModel: Identifiable, Equatable, Hashable, Sendable, Codable {
     public enum ServerKind: String, CaseIterable, Codable, Sendable {
-        case splash = "Splash"
-        case tensorFold = "TensorFold"
-        case mlxServe = "mlx-serve"
-        case lmStudio = "LM Studio"
-        case ollama = "Ollama"
-        case darkbloomLocal = "Darkbloom Local"
+        case splash = "Splash", tensorFold = "TensorFold", mlxServe = "mlx-serve"
+        case lmStudio = "LM Studio", ollama = "Ollama", darkbloomLocal = "Darkbloom Local"
 
         public var defaultPort: UInt16? {
             switch self {
             case .splash: 8000; case .tensorFold: 8080; case .mlxServe: 11234
             case .lmStudio: 1234; case .ollama: 11434; case .darkbloomLocal: nil
+            }
+        }
+        static func fromFFI(_ raw: String) -> ServerKind {
+            switch raw.lowercased() {
+            case "ollama": .ollama; case "lm studio": .lmStudio; case "splash": .splash
+            case "mlx-serve": .mlxServe; case "darkbloom local": .darkbloomLocal
+            default: .tensorFold
             }
         }
     }
@@ -22,18 +26,22 @@ public struct DiscoveredLocalModel: Identifiable, Equatable, Hashable, Sendable,
     public let modelID: String
     public let createdAt: Date?
     public let qualityScore, recencyScore: Int
+    public let capabilities: [String]
 
     public var id: String { "\(server.rawValue)::\(baseURL.absoluteString)::\(modelID)" }
+    public var supportsEmbeddings: Bool { capabilities.contains("embeddings") }
+    public var supportsDecisions: Bool { capabilities.contains("decision") }
     public var displayName: String {
         (modelID.split(separator: "/").last.map(String.init) ?? modelID)
             .replacingOccurrences(of: ".gguf", with: "", options: .caseInsensitive)
             .replacingOccurrences(of: "_", with: " ")
     }
 
-    public init(server: ServerKind, baseURL: URL, modelID: String, createdAt: Date? = nil) {
+    public init(server: ServerKind, baseURL: URL, modelID: String, createdAt: Date? = nil, capabilities: [String]? = nil) {
         self.server = server; self.baseURL = baseURL; self.modelID = modelID; self.createdAt = createdAt
         let rank = LocalModelRanking.score(identifier: modelID, createdAt: createdAt)
         qualityScore = rank.quality; recencyScore = rank.recency
+        self.capabilities = capabilities ?? LocalServerDiscovery.inferCapabilities(for: modelID)
     }
 }
 
@@ -44,37 +52,23 @@ public enum LocalModelRanking {
     }
 
     private static let recencyTiers: [(Int, [String])] = [
-        (99, ["inkling-2-small", "inkling 2 small", "inkling-small-2"]),
-        (98, ["inkling-2", "inkling 2", "inkling-mini"]),
-        (96, ["qwen3.8", "qwen 3.8", "qwen4"]),
-        (95, ["qwen3.6", "qwen 3.6"]),
-        (94, ["deepseek-v4", "deepseek v4"]),
-        (92, ["bonsai-2", "bonsai 2"]),
-        (90, ["gemma-4", "gemma 4"]),
-        (86, ["qwen3.5", "qwen 3.5"]),
-        (84, ["nemotron-3", "nemotron 3"]),
-        (76, ["qwen3", "qwen 3", "llama-4"]),
-        (64, ["deepseek-r1", "deepseek-v3", "llama-3.3"]),
+        (99, ["inkling-2-small", "inkling 2 small", "inkling-small-2"]), (98, ["inkling-2", "inkling 2", "inkling-mini"]),
+        (96, ["qwen3.8", "qwen 3.8", "qwen4"]), (95, ["qwen3.6", "qwen 3.6"]), (94, ["deepseek-v4", "deepseek v4"]),
+        (92, ["bonsai-2", "bonsai 2"]), (90, ["gemma-4", "gemma 4"]), (86, ["qwen3.5", "qwen 3.5"]),
+        (84, ["nemotron-3", "nemotron 3"]), (76, ["qwen3", "qwen 3", "llama-4"]), (64, ["deepseek-r1", "deepseek-v3", "llama-3.3"]),
     ]
-
     private static let qualityTiers: [(Int, [String])] = [
-        (98, ["inkling-2-small", "inkling 2 small", "594b"]),
-        (94, ["35b", "32b", "70b", "72b", "120b"]),
-        (90, ["27b", "26b", "inkling-2", "inkling 2", "inkling-mini"]),
-        (78, ["14b", "12b"]),
-        (72, ["9b", "8b", "7b"]),
-        (58, ["4b"]),
-        (42, ["2b", "1.7b", "1.5b", "1b"]),
+        (98, ["inkling-2-small", "inkling 2 small", "594b"]), (94, ["35b", "32b", "70b", "72b", "120b"]),
+        (90, ["27b", "26b", "inkling-2", "inkling 2", "inkling-mini"]), (78, ["14b", "12b"]),
+        (72, ["9b", "8b", "7b"]), (58, ["4b"]), (42, ["2b", "1.7b", "1.5b", "1b"]),
     ]
 
     public static func score(identifier: String, label: String = "", memoryBytes: UInt64 = 0, isMLX: Bool = false, createdAt: Date? = nil) -> Score {
         let text = "\(identifier) \(label)".lowercased()
         var recency = recencyTiers.first { $0.1.contains(where: text.contains) }?.0 ?? 40
         if let createdAt {
-            let cal = Calendar(identifier: .gregorian)
-            let year = cal.component(.year, from: createdAt), month = cal.component(.month, from: createdAt)
-            if year >= 2026 { recency = max(recency, min(99, 75 + month * 2)) }
-            else if year == 2025 { recency = max(recency, 60 + month) }
+            let cal = Calendar(identifier: .gregorian), y = cal.component(.year, from: createdAt), m = cal.component(.month, from: createdAt)
+            if y >= 2026 { recency = max(recency, min(99, 75 + m * 2)) } else if y == 2025 { recency = max(recency, 60 + m) }
         }
         var quality = qualityTiers.first { $0.1.contains(where: text.contains) }?.0 ?? 50
         if ["jangh2", "oq4", "oqe", "nvfp4", "full quality"].contains(where: text.contains) { quality = min(100, quality + 6) }
@@ -85,11 +79,9 @@ public enum LocalModelRanking {
     }
 
     public static func sorted(_ models: [DiscoveredLocalModel]) -> [DiscoveredLocalModel] {
-        models.sorted { lhs, rhs in
-            let lc = lhs.recencyScore * 10 + lhs.qualityScore, rc = rhs.recencyScore * 10 + rhs.qualityScore
-            if lc != rc { return lc > rc }
-            if lhs.qualityScore != rhs.qualityScore { return lhs.qualityScore > rhs.qualityScore }
-            return lhs.displayName.localizedStandardCompare(rhs.displayName) == .orderedAscending
+        models.sorted {
+            let lc = $0.recencyScore * 10 + $0.qualityScore, rc = $1.recencyScore * 10 + $1.qualityScore
+            return lc != rc ? lc > rc : ($0.qualityScore != $1.qualityScore ? $0.qualityScore > $1.qualityScore : $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending)
         }
     }
 }
@@ -112,95 +104,103 @@ public enum LocalServerDiscovery {
     }
 
     public static func isLoopback(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "http",
-              url.user == nil, url.password == nil,
-              let host = url.host()?.lowercased() else { return false }
-        return ["127.0.0.1", "localhost", "::1", "[::1]"].contains(host)
+        struct Req: Encodable { let url: String }; struct Res: Decodable { let loopback: Bool }
+        return (try? CloakFFI.invoke("local_server.is_loopback_url", params: Req(url: url.absoluteString)) as Res)?.loopback ?? false
+    }
+
+    static func inferCapabilities(for modelID: String) -> [String] {
+        let low = modelID.lowercased(); var caps: [String] = []
+        if low.contains("embed") || low.contains("bge-") || low.contains("nomic-embed") { caps.append("embeddings") }
+        if low.contains("decision") || low.contains("systemone") || low.contains("jev") { caps.append("decision") }
+        if !low.contains("embed") && !low.contains("rerank") { caps.append("chat") }
+        return caps
     }
 
     public static func discover(
         darkbloomLocalFile: URL? = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".darkbloom/local.json"),
-        timeout: TimeInterval = 1.2
+        timeout: TimeInterval = 1.2,
+        includeAuxiliary: Bool = false
     ) async -> [DiscoveredLocalModel] {
-        var targets: [(DiscoveredLocalModel.ServerKind, URL)] = [
-            (.splash, URL(string: "http://127.0.0.1:8000")!), (.tensorFold, URL(string: "http://127.0.0.1:8080")!),
-            (.mlxServe, URL(string: "http://127.0.0.1:11234")!), (.lmStudio, URL(string: "http://127.0.0.1:1234")!),
-            (.ollama, URL(string: "http://127.0.0.1:11434")!),
-        ]
-        if let db = readDarkbloomLocalBaseURL(from: darkbloomLocalFile), isLoopback(db) { targets.append((.darkbloomLocal, db)) }
-        let session = loopbackSession(timeout: timeout)
-        defer { session.invalidateAndCancel() }
-        let all = await withTaskGroup(of: [DiscoveredLocalModel].self) { group in
-            for (kind, baseURL) in targets { group.addTask { await probe(kind: kind, baseURL: baseURL, session: session) } }
-            var collected: [DiscoveredLocalModel] = []
-            for await batch in group { collected.append(contentsOf: batch) }
-            return collected
+        struct Req: Encodable { let timeoutMs: UInt64 }
+        struct FFIServer: Decodable { let kind, baseUrl: String; let models: [String]; let modelCapabilities: [String: [String]]? }
+        let ms = UInt64(max(100, min(5000, Int(timeout * 1000))))
+        let ffiServers: [FFIServer] = await Task.detached(priority: .utility) {
+            (try? CloakFFI.invoke("local_server.discover", params: Req(timeoutMs: ms))) ?? []
+        }.value
+        var collected: [DiscoveredLocalModel] = []
+        for s in ffiServers {
+            guard let url = URL(string: s.baseUrl), isLoopback(url) else { continue }
+            let kind = DiscoveredLocalModel.ServerKind.fromFFI(s.kind)
+            for id in s.models {
+                let caps = s.modelCapabilities?[id] ?? inferCapabilities(for: id)
+                if !includeAuxiliary && !caps.contains("chat") { continue }
+                collected.append(DiscoveredLocalModel(server: kind, baseURL: url, modelID: id, capabilities: caps))
+            }
         }
-        return LocalModelRanking.sorted(all)
+        var extra: [(DiscoveredLocalModel.ServerKind, URL)] = [(.mlxServe, URL(string: "http://127.0.0.1:11234")!)]
+        if let db = readDarkbloomLocalBaseURL(from: darkbloomLocalFile), isLoopback(db) { extra.append((.darkbloomLocal, db)) }
+        let session = loopbackSession(timeout: timeout); defer { session.invalidateAndCancel() }
+        for (kind, baseURL) in extra {
+            var req = URLRequest(url: baseURL.appending(path: "v1/models")); req.httpMethod = "GET"
+            if let (data, resp) = try? await session.data(for: req), (resp as? HTTPURLResponse)?.statusCode == 200 {
+                collected.append(contentsOf: parseModels(data: data, kind: kind, baseURL: baseURL, includeAuxiliary: includeAuxiliary))
+            }
+        }
+        return LocalModelRanking.sorted(collected)
     }
 
     public static func complete(baseURL: URL, modelID: String, body: Data, bearerToken: String? = nil, timeout: TimeInterval = 180) async throws -> Data {
-        guard isLoopback(baseURL) else { throw DiscoveryError.nonLoopbackRejected }
         var outbound = body
         if var root = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
             root["model"] = modelID; root["stream"] = false
             if let encoded = try? JSONSerialization.data(withJSONObject: root, options: [.withoutEscapingSlashes]) { outbound = encoded }
         }
-        var request = URLRequest(url: baseURL.appending(path: "v1/chat/completions"))
-        request.httpMethod = "POST"; request.timeoutInterval = timeout; request.httpBody = outbound
+        return try await postLoopback(baseURL: baseURL, path: "v1/chat/completions", body: outbound, bearerToken: bearerToken, timeout: timeout)
+    }
+
+    public static func embeddings(baseURL: URL, modelID: String? = nil, body: Data, bearerToken: String? = nil, timeout: TimeInterval = 60) async throws -> Data {
+        var outbound = body
+        if let modelID, !modelID.isEmpty, var root = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
+            if (root["model"] as? String)?.isEmpty ?? true { root["model"] = modelID }
+            if let encoded = try? JSONSerialization.data(withJSONObject: root, options: [.withoutEscapingSlashes]) { outbound = encoded }
+        }
+        return try await postLoopback(baseURL: baseURL, path: "v1/embeddings", body: outbound, bearerToken: bearerToken, timeout: timeout)
+    }
+
+    private static func postLoopback(baseURL: URL, path: String, body: Data, bearerToken: String?, timeout: TimeInterval) async throws -> Data {
+        guard isLoopback(baseURL) else { throw DiscoveryError.nonLoopbackRejected }
+        var request = URLRequest(url: baseURL.appending(path: path))
+        request.httpMethod = "POST"; request.timeoutInterval = timeout; request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let bearerToken, !bearerToken.isEmpty { request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization") }
-        let session = loopbackSession(timeout: timeout)
-        defer { session.invalidateAndCancel() }
-        let data: Data, response: URLResponse
+        let session = loopbackSession(timeout: timeout); defer { session.invalidateAndCancel() }
+        let (data, response): (Data, URLResponse)
         do { (data, response) = try await session.data(for: request) } catch { throw DiscoveryError.unreachable(error.localizedDescription) }
         guard let http = response as? HTTPURLResponse else { throw DiscoveryError.invalidResponse(0) }
         if (400...499).contains(http.statusCode) {
-            let detail = Self.extractErrorDetail(from: data) ?? "Local server returned HTTP \(http.statusCode)."
-            throw DiscoveryError.clientError(http.statusCode, detail)
+            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let detail = ((root?["error"] as? [String: Any])?["message"] as? String) ?? (root?["error"] as? String) ?? (root?["message"] as? String)
+                ?? String(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).prefix(400))
+            throw DiscoveryError.clientError(http.statusCode, detail.isEmpty ? "Local server returned HTTP \(http.statusCode)." : detail)
         }
         guard (200...299).contains(http.statusCode) else { throw DiscoveryError.invalidResponse(http.statusCode) }
         return data
     }
 
-    private static func extractErrorDetail(from data: Data) -> String? {
-        if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            if let err = root["error"] as? [String: Any], let msg = err["message"] as? String, !msg.isEmpty { return msg }
-            if let msg = root["error"] as? String, !msg.isEmpty { return msg }
-            if let msg = root["message"] as? String, !msg.isEmpty { return msg }
-        }
-        let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? nil : String(text.prefix(400))
-    }
-
-    public static func parseModels(data: Data, kind: DiscoveredLocalModel.ServerKind, baseURL: URL) -> [DiscoveredLocalModel] {
-        guard isLoopback(baseURL), let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let items = root["data"] as? [[String: Any]] else { return [] }
-        let result: [DiscoveredLocalModel] = items.compactMap { item in
+    public static func parseModels(data: Data, kind: DiscoveredLocalModel.ServerKind, baseURL: URL, includeAuxiliary: Bool = false) -> [DiscoveredLocalModel] {
+        guard isLoopback(baseURL), let items = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["data"] as? [[String: Any]] else { return [] }
+        return LocalModelRanking.sorted(items.compactMap { item in
             guard let id = item["id"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            let lower = id.lowercased()
-            guard !lower.contains("embed"), !lower.contains("rerank") else { return nil }
+            let caps = inferCapabilities(for: id)
+            if !includeAuxiliary && !caps.contains("chat") { return nil }
             let ts = (item["created"] as? Double) ?? (item["created"] as? Int).map(Double.init)
-            let created = ts.flatMap { $0 > 1_500_000_000 ? Date(timeIntervalSince1970: $0) : nil }
-            return DiscoveredLocalModel(server: kind, baseURL: baseURL, modelID: id, createdAt: created)
-        }
-        return LocalModelRanking.sorted(result)
+            return DiscoveredLocalModel(server: kind, baseURL: baseURL, modelID: id, createdAt: ts.flatMap { $0 > 1_500_000_000 ? Date(timeIntervalSince1970: $0) : nil }, capabilities: caps)
+        })
     }
 
-    private static func probe(kind: DiscoveredLocalModel.ServerKind, baseURL: URL, session: URLSession) async -> [DiscoveredLocalModel] {
-        guard isLoopback(baseURL) else { return [] }
-        var req = URLRequest(url: baseURL.appending(path: "v1/models")); req.httpMethod = "GET"
-        guard let (data, resp) = try? await session.data(for: req), (resp as? HTTPURLResponse)?.statusCode == 200 else { return [] }
-        return parseModels(data: data, kind: kind, baseURL: baseURL)
-    }
-
-    public static func readDarkbloomLocalBaseURL(
-        from file: URL? = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".darkbloom/local.json")
-    ) -> URL? {
-        guard let file, let data = try? Data(contentsOf: file),
-              let host = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["host"] as? String else { return nil }
-        let normalized = (host.hasPrefix("http://") || host.hasPrefix("https://")) ? host : "http://\(host)"
-        guard var url = URL(string: normalized) else { return nil }
+    public static func readDarkbloomLocalBaseURL(from file: URL? = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".darkbloom/local.json")) -> URL? {
+        guard let file, let data = try? Data(contentsOf: file), let host = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["host"] as? String else { return nil }
+        guard var url = URL(string: (host.hasPrefix("http://") || host.hasPrefix("https://")) ? host : "http://\(host)") else { return nil }
         if url.path == "/v1" { url.deleteLastPathComponent() }
         return url
     }

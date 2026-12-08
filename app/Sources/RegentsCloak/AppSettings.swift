@@ -46,6 +46,7 @@ final class AppSettings {
         case activeProjectProfileID, securityProfile, doorPaused, lastChatMode
         case betterModelOfferClosed, notifyWhenReady, quickBarOffered
         case completedCodingAgentQuickstart, pinnedChats, lastChat, releaseNotesSeen
+        case pinnedLocalModels, persistEncryptedKVCache
     }
 
     nonisolated static let currentWalletTermsVersion = 1
@@ -195,6 +196,20 @@ final class AppSettings {
     var pinnedChats: [UUID] {
         get { access(keyPath: \.pinnedChats); return (defaults.stringArray(forKey: Key.pinnedChats.rawValue) ?? []).compactMap(UUID.init(uuidString:)) }
         set { write(\.pinnedChats, .pinnedChats, newValue.map(\.uuidString)) }
+    }
+    var pinnedLocalModels: [String] {
+        get { access(keyPath: \.pinnedLocalModels); return defaults.stringArray(forKey: Key.pinnedLocalModels.rawValue) ?? [] }
+        set { write(\.pinnedLocalModels, .pinnedLocalModels, (Array(NSOrderedSet(array: newValue)) as? [String]) ?? newValue) }
+    }
+    func isLocalModelPinned(_ id: String) -> Bool { pinnedLocalModels.contains(id) }
+    func togglePinnedLocalModel(_ id: String) {
+        var list = pinnedLocalModels
+        if let idx = list.firstIndex(of: id) { list.remove(at: idx) } else { list.append(id) }
+        pinnedLocalModels = list
+    }
+    var persistEncryptedKVCache: Bool {
+        get { bool(\.persistEncryptedKVCache, .persistEncryptedKVCache, default: false) }
+        set { write(\.persistEncryptedKVCache, .persistEncryptedKVCache, newValue) }
     }
     var lastChat: (id: UUID, at: Date)? {
         get {
@@ -534,82 +549,30 @@ final class AppSettings {
     func restore() {
         for key in Key.allCases {
             switch key {
-            case .freeMemory: reset(key, \.freeMemory)
-            case .shortcut: reset(key, \.shortcut)
-            case .doorPort: reset(key, \.doorPort)
-            case .neverReword: reset(key, \.neverReword)
-            case .cover: reset(key, \.cover)
-            case .review: reset(key, \.review)
-            case .savedChats: reset(key, \.savedChats)
-            case .nearTor: reset(key, \.nearTor)
-            case .nearModel: reset(key, \.nearModel)
-            case .nearRequireSignature: reset(key, \.nearRequireSignature)
-            case .tokenTor: reset(key, \.tokenTor)
-            case .boundlessAttribution: reset(key, \.boundlessAttribution)
-            case .nearShareTraces: reset(key, \.nearShareTraces)
-            case .proofFreshness: reset(key, \.proofFreshness)
-            case .answerModel: reset(key, \.answerModel)
-            case .unfilteredLocal: reset(key, \.unfilteredLocal)
-            case .autoWithdrawBeforeExpiry: reset(key, \.autoWithdrawBeforeExpiry)
-            case .veniceAllTiers: reset(key, \.veniceAllTiers)
-            case .veniceStakingWatchAddress: reset(key, \.veniceStakingWatchAddress)
-            case .surplusPrivacyLevel: reset(key, \.surplusPrivacyLevel)
-            case .surplusRequireZDR: reset(key, \.surplusRequireZDR)
-            case .surplusTrustedOnly: reset(key, \.surplusTrustedOnly)
-            case .surplusRouteObjective: reset(key, \.surplusRouteObjective)
-            case .surplusMaxTurnMicroUSD: reset(key, \.surplusMaxTurnMicroUSD)
-            case .surplusPreferExactUsage: reset(key, \.surplusPreferExactUsage)
-            case .localShareMacInfo: reset(key, \.localShareMacInfo)
-            case .localUseMemory: reset(key, \.localUseMemory)
-            case .localSyncHermesMemory: reset(key, \.localSyncHermesMemory)
-            case .localUseAIProfile: reset(key, \.localUseAIProfile)
-            case .localSharedProfileCategories: reset(key, \.localSharedProfileCategories)
-            case .localUseAppleFoundationModels: reset(key, \.localUseAppleFoundationModels)
-            case .contextAPIPromptOnAccess: reset(key, \.contextAPIPromptOnAccess)
-            case .localApprovedFolders: reset(key, \.localApprovedFolders)
-            case .localUseCalendar: reset(key, \.localUseCalendar)
-            case .localUseReminders: reset(key, \.localUseReminders)
-            case .localUseContacts: reset(key, \.localUseContacts)
-            case .doorPayment: reset(key, \.doorPayment)
-            case .doorModel: reset(key, \.doorModel)
-            case .doorBlockSecrets: reset(key, \.doorBlockSecrets)
-            case .doorTripwireHUD: reset(key, \.doorTripwireHUD)
-            case .clipboardSecretGuard: reset(key, \.clipboardSecretGuard)
-            case .doorMaskEntities: reset(key, \.doorMaskEntities)
-            case .doorNeuralPII: reset(key, \.doorNeuralPII)
-            case .doorNeuralPIIFailurePolicy: reset(key, \.doorNeuralPIIFailurePolicy)
-            case .doorPrivateTerms: reset(key, \.doorPrivateTerms)
-            case .localVoiceAutoSpeak: reset(key, \.localVoiceAutoSpeak)
-            case .localUseDownloadedVoice: reset(key, \.localUseDownloadedVoice)
-            case .spendGuardEnabled: reset(key, \.spendGuardEnabled)
-            case .spendDailyLimitUSD: reset(key, \.spendDailyLimitUSD)
-            case .spendMonthlyLimitUSD: reset(key, \.spendMonthlyLimitUSD)
-            case .spendPerCallLimitUSD: reset(key, \.spendPerCallLimitUSD)
-            case .spendAllowedNetworks: reset(key, \.spendAllowedNetworks)
-            case .localReasoningEffort: reset(key, \.localReasoningEffort)
-            case .externalLocalServerURL, .externalLocalModelID, .externalLocalServerName: reset(key, \.externalLocalSelection)
-            case .smartPrivatePreset: reset(key, \.smartPrivatePreset)
-            case .smartAutoFailover: reset(key, \.smartAutoFailover)
-            case .servingPauseOnBattery: reset(key, \.servingPauseOnBattery)
-            case .servingPauseOnHighThermal: reset(key, \.servingPauseOnHighThermal)
-            case .servingQuietHoursEnabled: reset(key, \.servingQuietHoursEnabled)
-            case .servingQuietStartHour: reset(key, \.servingQuietStartHour)
-            case .servingQuietEndHour: reset(key, \.servingQuietEndHour)
-            case .servingInUseComputePercent: reset(key, \.servingInUseComputePercent)
-            case .servingInUseMaxRAMGB: reset(key, \.servingInUseMaxRAMGB)
-            case .servingIdleComputePercent: reset(key, \.servingIdleComputePercent)
-            case .servingIdleMaxRAMGB: reset(key, \.servingIdleMaxRAMGB)
-            case .servingIdleAfterMinutes: reset(key, \.servingIdleAfterMinutes)
-            case .darkbloomLocalHandoff: reset(key, \.darkbloomLocalHandoff)
-            case .activeProjectProfileID: reset(key, \.activeProjectProfileID)
-            case .securityProfile: reset(key, \.securityProfile)
-            case .doorPaused: reset(key, \.doorPaused)
-            case .notifyWhenReady: reset(key, \.notifyWhenReady)
-            case .projectProfiles, .vModel, .depositExpires, .payProvider, .veniceModel, .venicePays,
-                .surplusModel, .surplusPays, .walletTermsVersion, .walletTermsAcceptedAt,
-                .anonFundsTermsVersion, .anonFundsTermsAcceptedAt, .lastChatMode,
-                .betterModelOfferClosed, .quickBarOffered, .completedCodingAgentQuickstart,
-                .pinnedChats, .lastChat, .releaseNotesSeen: break
+            case .freeMemory: reset(key, \.freeMemory); case .shortcut: reset(key, \.shortcut); case .doorPort: reset(key, \.doorPort); case .neverReword: reset(key, \.neverReword)
+            case .cover: reset(key, \.cover); case .review: reset(key, \.review); case .savedChats: reset(key, \.savedChats); case .nearTor: reset(key, \.nearTor)
+            case .nearModel: reset(key, \.nearModel); case .nearRequireSignature: reset(key, \.nearRequireSignature); case .tokenTor: reset(key, \.tokenTor); case .boundlessAttribution: reset(key, \.boundlessAttribution)
+            case .nearShareTraces: reset(key, \.nearShareTraces); case .proofFreshness: reset(key, \.proofFreshness); case .answerModel: reset(key, \.answerModel); case .unfilteredLocal: reset(key, \.unfilteredLocal)
+            case .autoWithdrawBeforeExpiry: reset(key, \.autoWithdrawBeforeExpiry); case .veniceAllTiers: reset(key, \.veniceAllTiers); case .veniceStakingWatchAddress: reset(key, \.veniceStakingWatchAddress)
+            case .surplusPrivacyLevel: reset(key, \.surplusPrivacyLevel); case .surplusRequireZDR: reset(key, \.surplusRequireZDR); case .surplusTrustedOnly: reset(key, \.surplusTrustedOnly)
+            case .surplusRouteObjective: reset(key, \.surplusRouteObjective); case .surplusMaxTurnMicroUSD: reset(key, \.surplusMaxTurnMicroUSD); case .surplusPreferExactUsage: reset(key, \.surplusPreferExactUsage)
+            case .localShareMacInfo: reset(key, \.localShareMacInfo); case .localUseMemory: reset(key, \.localUseMemory); case .localSyncHermesMemory: reset(key, \.localSyncHermesMemory)
+            case .localUseAIProfile: reset(key, \.localUseAIProfile); case .localSharedProfileCategories: reset(key, \.localSharedProfileCategories); case .localUseAppleFoundationModels: reset(key, \.localUseAppleFoundationModels)
+            case .contextAPIPromptOnAccess: reset(key, \.contextAPIPromptOnAccess); case .localApprovedFolders: reset(key, \.localApprovedFolders); case .localUseCalendar: reset(key, \.localUseCalendar)
+            case .localUseReminders: reset(key, \.localUseReminders); case .localUseContacts: reset(key, \.localUseContacts); case .doorPayment: reset(key, \.doorPayment)
+            case .doorModel: reset(key, \.doorModel); case .doorBlockSecrets: reset(key, \.doorBlockSecrets); case .doorTripwireHUD: reset(key, \.doorTripwireHUD)
+            case .clipboardSecretGuard: reset(key, \.clipboardSecretGuard); case .doorMaskEntities: reset(key, \.doorMaskEntities); case .doorNeuralPII: reset(key, \.doorNeuralPII)
+            case .doorNeuralPIIFailurePolicy: reset(key, \.doorNeuralPIIFailurePolicy); case .doorPrivateTerms: reset(key, \.doorPrivateTerms); case .localVoiceAutoSpeak: reset(key, \.localVoiceAutoSpeak)
+            case .localUseDownloadedVoice: reset(key, \.localUseDownloadedVoice); case .spendGuardEnabled: reset(key, \.spendGuardEnabled); case .spendDailyLimitUSD: reset(key, \.spendDailyLimitUSD)
+            case .spendMonthlyLimitUSD: reset(key, \.spendMonthlyLimitUSD); case .spendPerCallLimitUSD: reset(key, \.spendPerCallLimitUSD); case .spendAllowedNetworks: reset(key, \.spendAllowedNetworks)
+            case .localReasoningEffort: reset(key, \.localReasoningEffort); case .externalLocalServerURL, .externalLocalModelID, .externalLocalServerName: reset(key, \.externalLocalSelection)
+            case .smartPrivatePreset: reset(key, \.smartPrivatePreset); case .smartAutoFailover: reset(key, \.smartAutoFailover); case .servingPauseOnBattery: reset(key, \.servingPauseOnBattery)
+            case .servingPauseOnHighThermal: reset(key, \.servingPauseOnHighThermal); case .servingQuietHoursEnabled: reset(key, \.servingQuietHoursEnabled); case .servingQuietStartHour: reset(key, \.servingQuietStartHour)
+            case .servingQuietEndHour: reset(key, \.servingQuietEndHour); case .servingInUseComputePercent: reset(key, \.servingInUseComputePercent); case .servingInUseMaxRAMGB: reset(key, \.servingInUseMaxRAMGB)
+            case .servingIdleComputePercent: reset(key, \.servingIdleComputePercent); case .servingIdleMaxRAMGB: reset(key, \.servingIdleMaxRAMGB); case .servingIdleAfterMinutes: reset(key, \.servingIdleAfterMinutes)
+            case .darkbloomLocalHandoff: reset(key, \.darkbloomLocalHandoff); case .activeProjectProfileID: reset(key, \.activeProjectProfileID); case .securityProfile: reset(key, \.securityProfile)
+            case .doorPaused: reset(key, \.doorPaused); case .notifyWhenReady: reset(key, \.notifyWhenReady); case .persistEncryptedKVCache: reset(key, \.persistEncryptedKVCache)
+            case .projectProfiles, .vModel, .depositExpires, .payProvider, .veniceModel, .venicePays, .surplusModel, .surplusPays, .walletTermsVersion, .walletTermsAcceptedAt, .anonFundsTermsVersion, .anonFundsTermsAcceptedAt, .lastChatMode, .betterModelOfferClosed, .quickBarOffered, .completedCodingAgentQuickstart, .pinnedChats, .pinnedLocalModels, .lastChat, .releaseNotesSeen: break
             }
         }
     }

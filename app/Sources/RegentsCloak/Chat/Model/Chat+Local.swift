@@ -125,7 +125,8 @@ extension Chat {
     func stopAnswer(in id: UUID) { answering[id]?.task.cancel() }
 
     func answerRemotePhoneTurn(
-        _ request: CloakRemoteChatTurnRequest, authorizedFolders: [PhoneScreenshotFolder]
+        _ request: CloakRemoteChatTurnRequest, authorizedFolders: [PhoneScreenshotFolder],
+        onPartial: (@Sendable (String) -> Void)? = nil
     ) async throws -> CloakRemoteChatTurnResponse {
         if let reason = llamaBlock { throw PhoneHandoff.Failure(reason.words) }
         let external = settings.externalLocalSelection, builtInModel = answerDownload?.model
@@ -153,7 +154,7 @@ extension Chat {
         } else if let model = builtInModel {
             answerText = try await supervisor.answer(
                 messages, with: model, lora: activeUnfilteredLora, reasoningEffort: reasoningEffort,
-                onStage: { _ in }, onPartial: { _ in }).text
+                onStage: { _ in }, onPartial: onPartial ?? { _ in }).text
         } else {
             throw PhoneHandoff.Failure("No local model is available on this Mac.")
         }

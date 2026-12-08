@@ -8,17 +8,27 @@ import SwiftUI
 
 enum QuickBarRoute: String, Equatable, Sendable { case local, privateCloud }
 
+struct QuickBarLocalModelOption: Equatable, Sendable, Identifiable {
+    let id, label: String; let pinned: Bool
+}
+
 struct QuickBarCapabilities: Equatable, Sendable {
     let hasLocalModel: Bool
     let isDownloadingLocalModel: Bool
     let recommendedLocalModelTitle: String
     let privateCloudProvider: String?
     let appleFoundationReady: Bool
+    let localModels: [QuickBarLocalModelOption]
+    let selectedLocalModelID: String?
 
-    init(hasLocalModel: Bool, isDownloadingLocalModel: Bool, recommendedLocalModelTitle: String, privateCloudProvider: String?, appleFoundationReady: Bool = false) {
+    init(
+        hasLocalModel: Bool, isDownloadingLocalModel: Bool, recommendedLocalModelTitle: String,
+        privateCloudProvider: String?, appleFoundationReady: Bool = false,
+        localModels: [QuickBarLocalModelOption] = [], selectedLocalModelID: String? = nil
+    ) {
         self.hasLocalModel = hasLocalModel; self.isDownloadingLocalModel = isDownloadingLocalModel
         self.recommendedLocalModelTitle = recommendedLocalModelTitle; self.privateCloudProvider = privateCloudProvider
-        self.appleFoundationReady = appleFoundationReady
+        self.appleFoundationReady = appleFoundationReady; self.localModels = localModels; self.selectedLocalModelID = selectedLocalModelID
     }
 
     static let localOnlyDefault = QuickBarCapabilities(hasLocalModel: false, isDownloadingLocalModel: false, recommendedLocalModelTitle: "Inkling 2 Mini", privateCloudProvider: nil, appleFoundationReady: false)
@@ -91,6 +101,7 @@ final class QuickPrompt {
             onSaveAnswerToInbox: { [weak self] in self?.saveAnswerToPrivateInbox() },
             onScrubClipboard: { [weak self] in self?.scrubClipboardDirectly() },
             onSelectRoute: { [weak self] in self?.selectRoute($0) },
+            onSelectLocalModel: { [weak self] id in self?.settings.selectExternalLocal(nil); self?.settings.answerModel = id; if let self { self.state.capabilities = self.capabilities() } },
             onDownloadLocalModel: { [weak self] in self?.triggerRecommendedLocalDownload() },
             onOpenLocalModels: { [weak self] in self?.dismiss(); self?.openLocalModels() },
             onApplyPreset: { [weak self] in self?.applyQuickAction($0) },
@@ -404,6 +415,7 @@ private struct QuickBarView: View {
     let onSubmitInline, onSubmitChat, onToggleClipboard, onToggleFolderSearch, onToggleAIProfile: () -> Void
     let onSaveToInbox, onSaveAnswerToInbox, onScrubClipboard: () -> Void
     let onSelectRoute: (QuickBarRoute) -> Void
+    let onSelectLocalModel: (String) -> Void
     let onDownloadLocalModel, onOpenLocalModels: () -> Void
     let onApplyPreset: (String) -> Void
     let onCopyAnswer, onStopAnswer: () -> Void
@@ -450,6 +462,17 @@ private struct QuickBarView: View {
                     QuickBarChip(title: "Scrub Secrets", symbol: "eraser.line.dashed", tint: .orange, active: !state.clipboardSecretKinds.isEmpty, action: onScrubClipboard)
                 }
                 Spacer(minLength: 4)
+                if state.route == .local && state.capabilities.localModels.count > 1 {
+                    let pinned = state.capabilities.localModels.filter(\.pinned), others = state.capabilities.localModels.filter { !$0.pinned }
+                    let activeLabel = state.capabilities.localModels.first { $0.id == state.capabilities.selectedLocalModelID }?.label ?? "Local Model"
+                    Menu {
+                        ForEach(pinned) { m in Button { onSelectLocalModel(m.id) } label: { Label(m.label, systemImage: m.id == state.capabilities.selectedLocalModelID ? "checkmark" : "pin.fill") } }
+                        if !pinned.isEmpty && !others.isEmpty { Divider() }
+                        ForEach(others) { m in Button { onSelectLocalModel(m.id) } label: { Label(m.label, systemImage: m.id == state.capabilities.selectedLocalModelID ? "checkmark" : "laptopcomputer") } }
+                    } label: {
+                        Label(activeLabel, systemImage: "cpu").font(.caption2.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
+                    }.menuStyle(.borderlessButton).fixedSize()
+                }
                 if let cloudProvider = state.capabilities.privateCloudProvider {
                     HStack(spacing: 2) {
                         QuickBarRoutePill(title: "Local", symbol: "laptopcomputer", selected: state.route == .local, tint: .green) { onSelectRoute(.local) }

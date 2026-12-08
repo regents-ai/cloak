@@ -31,6 +31,7 @@ public struct PhoneScreenshotFolder: Identifiable, Sendable {
         let controlApps: CloakControlAppsRequest?
         let controlEarn: CloakControlEarnRequest?
         let controlSecurityProfile: CloakControlSecurityProfileRequest?
+        let yieldDarkbloom: Bool?
     }
     private struct CompanionDelivery: Decodable { let epoch: String; let shared: [String]; let request: CompanionRequest? }
     private struct CompanionResponsePayload: Encodable { let code: Int; var body: Data? }
@@ -49,6 +50,11 @@ public struct PhoneScreenshotFolder: Identifiable, Sendable {
     private let folders: @MainActor () -> [PhoneScreenshotFolder]
     public var walletSummaryProvider: (@MainActor () async -> CloakCompanionWalletsSummary?)?
     public var remoteChatTurnHandler: (@MainActor (CloakRemoteChatTurnRequest, [PhoneScreenshotFolder]) async throws -> CloakRemoteChatTurnResponse)?
+    public var remoteChatStreamHandler: (@MainActor (CloakRemoteChatTurnRequest, [PhoneScreenshotFolder], @escaping @Sendable (String) -> Void) async throws -> CloakRemoteChatTurnResponse)?
+    public var meshModelsProvider: (@MainActor () async -> Data?)?
+    public var meshEmbeddingsHandler: (@MainActor (Data) async throws -> Data)?
+    public var meshDecisionsHandler: (@MainActor (Data, Bool) async throws -> Data)?
+    public var onMeshDarkbloomYield: (@MainActor (Bool) -> Void)?
     public var controlStatusProvider: (@MainActor () -> CloakCompanionControlStatus?)?
     public var controlAppsHandler: (@MainActor (Bool) -> CloakCompanionControlStatus?)?
     public var controlEarnHandler: (@MainActor (CloakControlEarnRequest) -> Result<CloakCompanionControlStatus, CloakControlRejection>)?
@@ -105,32 +111,70 @@ public struct PhoneScreenshotFolder: Identifiable, Sendable {
                     let response = (try? await handle(request, shared: delivery.shared)) ?? Response(code: 500)
                     _ = try await command(Reply(id: request.ticket, response: response)); notified = true
                 }
-                let compDelivery = try JSONDecoder().decode(CompanionDelivery.self, from: try await command(["command": "companion-next"]))
+                let compRaw = try await command(["command": "companion-next"])
+                let compDelivery = try JSONDecoder().decode(CompanionDelivery.self, from: compRaw)
                 if let compReq = compDelivery.request {
-                    let compResp = await handleCompanion(compReq, shared: compDelivery.shared)
+                    let rawPayload = Self.extractRawPayload(from: compRaw)
+                    let compResp = await handleCompanion(compReq, shared: compDelivery.shared, rawPayload: rawPayload)
                     _ = try await command(CompanionReply(id: compReq.ticket, companionResponse: compResp)); notified = true
                 }
             }
         } catch {}
     }
 
-    private func handleCompanion(_ request: CompanionRequest, shared: [String]) async -> CompanionResponsePayload {
+    private static func extractRawPayload(from delivery: Data) -> Data? {
+        guard let root = try? JSONSerialization.jsonObject(with: delivery) as? [String: Any],
+              let req = root["request"] as? [String: Any],
+              let payload = req["rawPayload"], !(payload is NSNull) else { return nil }
+        return try? JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
+    }
+
+    private func handleCompanion(_ request: CompanionRequest, shared: [String], rawPayload: Data?) async -> CompanionResponsePayload {
         switch request.operation {
         case "wallets-summary":
             guard let summary = await walletSummaryProvider?(),
                   let data = try? CloakCompanionRedactor.validatedSummaryData(summary) else { return CompanionResponsePayload(code: 503) }
             return CompanionResponsePayload(code: 200, body: data)
-        case "chat-turn":
-            guard let turn = request.chatTurn, let handler = remoteChatTurnHandler else { return CompanionResponsePayload(code: 503) }
+        case "chat-turn", "chat-stream":
+            guard let turn = request.chatTurn, (remoteChatStreamHandler != nil || remoteChatTurnHandler != nil) else { return CompanionResponsePayload(code: 503) }
             guard let authorized = CloakRemoteChatPolicy.authorizeFolders(
                 requestedIDs: turn.sharedFolderIDs ?? [], sharedIDs: shared, approvedFolders: folders())
             else { return CompanionResponsePayload(code: 403) }
-            do { return CompanionResponsePayload(code: 200, body: try JSONEncoder().encode(try await handler(turn, authorized))) }
-            catch {
+            onMeshDarkbloomYield?(true); defer { onMeshDarkbloomYield?(false) }
+            do {
+                let reply: CloakRemoteChatTurnResponse
+                if request.operation == "chat-stream", let streamHandler = remoteChatStreamHandler {
+                    reply = try await streamHandler(turn, authorized, { _ in })
+                } else if let turnHandler = remoteChatTurnHandler {
+                    reply = try await turnHandler(turn, authorized)
+                } else {
+                    reply = try await remoteChatStreamHandler!(turn, authorized, { _ in })
+                }
+                return CompanionResponsePayload(code: 200, body: try JSONEncoder().encode(reply))
+            } catch {
                 let msg = (error as? LocalizedError)?.errorDescription ?? "Cloak local model is unavailable."
                 let safeMsg = CloakCompanionRedactor.containsForbiddenLeak(msg) ? "Cloak local model is unavailable." : msg
                 return CompanionResponsePayload(code: 503, body: try? JSONSerialization.data(withJSONObject: ["error": safeMsg]))
             }
+        case "mesh-models":
+            guard let data = await meshModelsProvider?(), !CloakCompanionRedactor.containsForbiddenLeak(String(decoding: data, as: UTF8.self)) else {
+                return CompanionResponsePayload(code: 503)
+            }
+            return CompanionResponsePayload(code: 200, body: data)
+        case "mesh-embeddings":
+            guard let handler = meshEmbeddingsHandler, let body = rawPayload else { return CompanionResponsePayload(code: 503) }
+            onMeshDarkbloomYield?(true); defer { onMeshDarkbloomYield?(false) }
+            do {
+                let out = try await handler(body)
+                return CloakCompanionRedactor.containsForbiddenLeak(String(decoding: out, as: UTF8.self)) ? CompanionResponsePayload(code: 500) : CompanionResponsePayload(code: 200, body: out)
+            } catch { return CompanionResponsePayload(code: 503, body: try? JSONSerialization.data(withJSONObject: ["error": "Embeddings unavailable."])) }
+        case "mesh-decisions", "mesh-systemone":
+            guard let handler = meshDecisionsHandler, let body = rawPayload else { return CompanionResponsePayload(code: 503) }
+            onMeshDarkbloomYield?(true); defer { onMeshDarkbloomYield?(false) }
+            do {
+                let out = try await handler(body, request.operation == "mesh-systemone")
+                return CloakCompanionRedactor.containsForbiddenLeak(String(decoding: out, as: UTF8.self)) ? CompanionResponsePayload(code: 500) : CompanionResponsePayload(code: 200, body: out)
+            } catch { return CompanionResponsePayload(code: 503, body: try? JSONSerialization.data(withJSONObject: ["error": "Decision engine unavailable."])) }
         case "control-status":
             guard let status = controlStatusProvider?(),
                   let data = try? CloakCompanionRedactor.validatedControlStatusData(status) else { return CompanionResponsePayload(code: 503) }

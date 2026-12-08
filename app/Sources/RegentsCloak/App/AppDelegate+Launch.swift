@@ -72,6 +72,7 @@ extension AppDelegate {
         noticeFinishedDownloads()
         supervisor.allowStart = { AppSettings.standard.securityProfile.allowsAnyCloud }
         supervisor.allowDirectCloud = { AppSettings.standard.securityProfile == .privateCloud }
+        supervisor.persistEncryptedKVCache = { AppSettings.standard.persistEncryptedKVCache }
         supervisor.door = { [door] socket in door.accept(guest: socket) }
         Task { [door] in await door.refreshSpendSnapshot() }
         do {
@@ -198,6 +199,7 @@ extension AppDelegate {
                    supervisor.phase == .running || supervisor.phase.state == .preparing || supervisor.phase == .stopping(.restart) {
                     _ = supervisor.send(.pause)
                 }
+                if profile == .localOnly { supervisor.shredEncryptedKVCache(force: true) }
                 if !profile.allowsTokenInference {
                     self.madeChat?.veniceMode.clearSensitiveState()
                     self.madeChat?.surplusMode.clearSensitiveState()

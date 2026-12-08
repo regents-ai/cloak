@@ -32,7 +32,10 @@ public enum BridgeAsset: String, CaseIterable, Identifiable, Codable, Hashable, 
         return (try? CloakFFI.invoke("bridge.parse_atomic_amount", params: Req(asset: self, input: input)) as Res)?.atomic
     }
 
-    public func parseStablecoinMicros(_ input: String) -> UInt64? { isUSDStablecoin ? ArcUSDC.parseUSD(input)?.microUnits : nil }
+    public func parseStablecoinMicros(_ input: String) -> UInt64? {
+        struct Req: Encodable { let asset: BridgeAsset; let input: String }; struct Res: Decodable { let micros: UInt64? }
+        return (try? CloakFFI.invoke("bridge.parse_stablecoin_micros", params: Req(asset: self, input: input)) as Res)?.micros
+    }
     public static func from(chainID: UInt64) -> BridgeAsset? { allCases.first { $0.chainID == chainID } }
 }
 
@@ -116,14 +119,13 @@ public enum CrossRailBridgePolicy {
     }
 
     public static func privacyNotice(from origin: BridgeAsset, to destination: BridgeAsset) -> String {
-        if destination == .ethereumETH { return "Public on-chain bridge via Relay.link: links your \(origin.shortLabel) address to your Anon Inference funding address on-chain. Unlinkable privacy starts after you deposit ETH into Anon Inference." }
-        if origin == .ethereumETH { return "Public on-chain bridge via Relay.link: sends ETH from your Anon Inference funding wallet over Tor to a Relay deposit address and delivers \(destination.shortLabel). On-chain addresses are publicly linkable." }
-        return "Public on-chain bridge via Relay.link: connects your \(origin.shortLabel) and \(destination.shortLabel) addresses publicly on-chain. Private keys never leave this Mac and Cloak never signs arbitrary calldata."
+        struct Req: Encodable { let origin, destination: BridgeAsset }; struct Res: Decodable { let notice: String }
+        return (try? CloakFFI.invoke("bridge.privacy_notice", params: Req(origin: origin, destination: destination)) as Res)?.notice ?? ""
     }
 
     public static func circleAlternativeNote(from origin: BridgeAsset, to destination: BridgeAsset) -> String? {
-        ((origin == .arcUSDC && destination == .baseUSDC) || (origin == .baseUSDC && destination == .arcUSDC))
-            ? "Tip: For Arc ↔ Base USDC without a solver, Circle Gateway (~0.5s) and CCTP V2 are also available under Funds → Arc Bridge." : nil
+        struct Req: Encodable { let origin, destination: BridgeAsset }; struct Res: Decodable { let note: String? }
+        return (try? CloakFFI.invoke("bridge.circle_alternative_note", params: Req(origin: origin, destination: destination)) as Res)?.note
     }
 }
 
