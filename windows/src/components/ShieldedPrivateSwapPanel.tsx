@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ArrowLeftRight, Info, Loader2, RefreshCw } from "lucide-react";
 import { StatusPill } from "./Controls";
 import { AlertBanner, FormRow, MetricStrip, PresetChips, PrivacyHintsList, SectionCard, ShieldedQuoteReviewCard, useQuoteCountdown } from "./primitives";
@@ -32,7 +32,7 @@ export function ShieldedPrivateSwapPanel({
   const [quoteResp, setQuoteResp] = useState<PrivateSwapQuoteResponseDto | null>(null);
   const [receipt, setReceipt] = useState<PrivateSwapExecuteResponseDto | null>(null);
   const [confirmed, setConfirmed] = useState(false);
-  const idPrefix = useId();
+  const idPrefix = useId(), prevActiveRef = useRef(activeChainId);
 
   const quote = quoteResp?.quote ?? null, verification = quoteResp?.verification ?? null;
   const { nowUnix, secondsLeft } = useQuoteCountdown(quote?.expiresAtUnix);
@@ -58,8 +58,14 @@ export function ShieldedPrivateSwapPanel({
   const execAct = useAsyncAction(async () => {
     if (!quote || !verification?.approved || expired || !confirmed) return;
     const res = await shieldedWalletIpc.privateSwapExecute({ quoteId: quote.quoteId, exactQuoteSha256: quote.exactQuoteSha256, isolatedTorCircuitId: quote.isolatedTorCircuitId });
-    setReceipt(res); setConfirmed(false); onCompleted?.(); onAnnounce(`Private swap submitted (${res.status})`);
+    setQuoteResp(null); setReceipt(res); setConfirmed(false); onCompleted?.(); onAnnounce(`Private swap submitted (${res.status})`);
   });
+  const invalidateQuote = () => { setQuoteResp(null); setReceipt(null); setConfirmed(false); quoteAct.clearError(); execAct.clearError(); };
+  useEffect(() => {
+    if (prevActiveRef.current === activeChainId) return;
+    prevActiveRef.current = activeChainId;
+    if (sourceChains.some((c) => c.chainId === activeChainId)) { setSourceChainId(activeChainId); invalidateQuote(); }
+  }, [activeChainId, sourceChains]);
 
   const errorMsg = execAct.error ?? quoteAct.error, canCheck = Boolean(verification?.approved && !expired && canSend);
 
@@ -71,49 +77,49 @@ export function ShieldedPrivateSwapPanel({
         <form onSubmit={(e) => { e.preventDefault(); if (!quoteAct.busy) void quoteAct.run(); }} className="space-y-3.5">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <FormRow label="Source shielded pool" htmlFor={`${idPrefix}-src-chain`}>
-              <select id={`${idPrefix}-src-chain`} className="cloak-input w-full" value={sourceChainId} onChange={(e) => { setSourceChainId(Number(e.target.value) as ShieldedChainId); setQuoteResp(null); setReceipt(null); }}>
+              <select id={`${idPrefix}-src-chain`} className="cloak-input w-full" disabled={execAct.busy} value={sourceChainId} onChange={(e) => { setSourceChainId(Number(e.target.value) as ShieldedChainId); invalidateQuote(); }}>
                 {sourceChains.map((c) => <option key={c.chainId} value={c.chainId}>{c.name} (Native RAILGUN)</option>)}
               </select>
             </FormRow>
             <FormRow label="Destination chain" htmlFor={`${idPrefix}-dst-chain`}>
-              <select id={`${idPrefix}-dst-chain`} className="cloak-input w-full" value={destChainId} onChange={(e) => { setDestChainId(Number(e.target.value) as ShieldedChainId); setQuoteResp(null); setReceipt(null); }}>
+              <select id={`${idPrefix}-dst-chain`} className="cloak-input w-full" disabled={execAct.busy} value={destChainId} onChange={(e) => { setDestChainId(Number(e.target.value) as ShieldedChainId); invalidateQuote(); }}>
                 {destChains.map((c) => <option key={c.chainId} value={c.chainId}>{c.name} ({c.availableRails.map(railBadgeLabel).join(", ")})</option>)}
               </select>
             </FormRow>
             <FormRow label="Sell asset" htmlFor={`${idPrefix}-sell-token`}>
-              <select id={`${idPrefix}-sell-token`} className="cloak-input w-full" value={sellToken} onChange={(e) => { setSellToken(e.target.value); setQuoteResp(null); }}>
+              <select id={`${idPrefix}-sell-token`} className="cloak-input w-full" disabled={execAct.busy} value={sellToken} onChange={(e) => { setSellToken(e.target.value); invalidateQuote(); }}>
                 {sourceTokens.map((sym) => <option key={sym} value={sym}>{sym}</option>)}
               </select>
             </FormRow>
             <FormRow label="Receive asset" htmlFor={`${idPrefix}-buy-token`}>
-              <select id={`${idPrefix}-buy-token`} className="cloak-input w-full" value={buyToken} onChange={(e) => { setBuyToken(e.target.value); setQuoteResp(null); }}>
+              <select id={`${idPrefix}-buy-token`} className="cloak-input w-full" disabled={execAct.busy} value={buyToken} onChange={(e) => { setBuyToken(e.target.value); invalidateQuote(); }}>
                 {destTokens.map((sym) => <option key={sym} value={sym}>{sym}</option>)}
               </select>
             </FormRow>
             <FormRow label={`Amount to swap (${sellToken})`} htmlFor={`${idPrefix}-amount`}>
-              <input id={`${idPrefix}-amount`} type="text" inputMode="decimal" autoComplete="off" spellCheck={false} value={sellAmount} onChange={(e) => { setSellAmount(e.target.value); setQuoteResp(null); }} placeholder="100" className="cloak-input w-full font-mono-cloak tabular-nums" />
+              <input id={`${idPrefix}-amount`} type="text" inputMode="decimal" autoComplete="off" spellCheck={false} disabled={execAct.busy} value={sellAmount} onChange={(e) => { setSellAmount(e.target.value); invalidateQuote(); }} placeholder="100" className="cloak-input w-full font-mono-cloak tabular-nums" />
             </FormRow>
             <FormRow label="Preferred settlement rail" htmlFor={`${idPrefix}-rail`}>
-              <select id={`${idPrefix}-rail`} className="cloak-input w-full" value={preferredRail} onChange={(e) => { setPreferredRail(e.target.value as ShieldedBridgeRail | "auto"); setQuoteResp(null); }}>
+              <select id={`${idPrefix}-rail`} className="cloak-input w-full" disabled={execAct.busy} value={preferredRail} onChange={(e) => { setPreferredRail(e.target.value as ShieldedBridgeRail | "auto"); invalidateQuote(); }}>
                 {RAIL_OPTIONS.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
               </select>
             </FormRow>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <fieldset className="flex flex-wrap items-center gap-1.5">
+            <fieldset className="flex flex-wrap items-center gap-1.5" disabled={execAct.busy}>
               <legend className="sr-only">Maximum slippage tolerance</legend>
               <span className="text-[12px] font-medium mr-1 text-sec">Max slippage:</span>
-              <PresetChips options={SLIPPAGE_PRESETS_BPS} selected={maxSlippageBps} format={formatBpsPercent} onSelect={(bps) => { setMaxSlippageBps(bps); setQuoteResp(null); }} />
+              <PresetChips options={SLIPPAGE_PRESETS_BPS} selected={maxSlippageBps} format={formatBpsPercent} onSelect={(bps) => { setMaxSlippageBps(bps); invalidateQuote(); }} />
               <span className="text-[11px] text-muted">(hard cap 3.00%)</span>
             </fieldset>
             <div className="flex-1 min-w-[200px] max-w-[320px]">
               <label htmlFor={`${idPrefix}-recipient`} className="sr-only">Optional destination address (EIP-55 checked)</label>
-              <input id={`${idPrefix}-recipient`} type="text" autoComplete="off" spellCheck={false} value={recipient} onChange={(e) => { setRecipient(e.target.value); setQuoteResp(null); }} placeholder="Optional 0x recipient (defaults to shielded pool)" className="cloak-input w-full font-mono-cloak text-[12px]" />
+              <input id={`${idPrefix}-recipient`} type="text" autoComplete="off" spellCheck={false} disabled={execAct.busy} value={recipient} onChange={(e) => { setRecipient(e.target.value); invalidateQuote(); }} placeholder="Optional 0x recipient (defaults to shielded pool)" className="cloak-input w-full font-mono-cloak text-[12px]" />
             </div>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <p className="text-[11.5px] text-muted">Quoting never signs or broadcasts a transaction.</p>
-            <button type="submit" className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={!onlineAllowed || !sidecarVerified || quoteAct.busy || !sellAmount.trim()}>
+            <button type="submit" className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={!onlineAllowed || !sidecarVerified || quoteAct.busy || execAct.busy || !sellAmount.trim()}>
               {quoteAct.busy ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />}
               <span>{quoteAct.busy ? "Checking quote…" : "Review verified quote"}</span>
             </button>

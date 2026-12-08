@@ -210,7 +210,7 @@ struct ShieldedPrivacyPoolsTabView: View {
                     } else {
                         Text("Not synced").foregroundStyle(.secondary)
                     }
-                    if wallet.ppBusy && wallet.ppProgress == nil { ProgressView().controlSize(.small) }
+                    if wallet.ppBusyKind == .sync { ProgressView().controlSize(.small) }
                     Button("Sync ASP") { Task { await wallet.syncPrivacyPools() } }
                         .controlSize(.small).disabled(!wallet.online || wallet.ppBusy || !pp.workerAvailable || !opened.canSend)
                 }
@@ -411,6 +411,7 @@ private struct PrivacyPoolsOperationSheet: View {
     @State private var plan: PrivacyPoolsPreparedPlan?
     @State private var executed: PrivacyPoolsExecutedReply?
     @State private var errorMessage: String?
+    @State private var nowUnix = Int64(Date().timeIntervalSince1970)
 
     private var selectedRoute: PrivacyPoolsAssetRoute? {
         state.routes.first { $0.id == selectedRouteId } ?? state.routes.first
@@ -430,14 +431,24 @@ private struct PrivacyPoolsOperationSheet: View {
                     if let r = plan.recipient, !r.isEmpty { LabeledContent("Recipient") { ShieldedWalletAddress(address: r, sensitive: false) } }
                     LabeledContent("Estimated fee") { Text("\(plan.feeDecimal) \(plan.feeSymbol)").monospacedDigit().foregroundStyle(.secondary) }
                     LabeledContent("Tor scope") { Text(plan.torCircuitScope).font(.caption.monospaced()).foregroundStyle(.secondary) }
+                    let rem = max(0, plan.expiresAtUnix - nowUnix)
+                    LabeledContent("Expires") {
+                        Text(rem == 0 ? "Expired — go Back to re-quote" : (rem >= 60 ? "In \(rem / 60)m \(rem % 60)s" : "In \(rem)s"))
+                            .monospacedDigit().foregroundStyle(rem == 0 ? .red : .secondary)
+                    }
                     Text(plan.privacyImpactSummary).font(.caption).foregroundStyle(plan.requiresRagequitAck ? .orange : .secondary).fixedSize(horizontal: false, vertical: true)
                     if plan.requiresRagequitAck {
                         Toggle("I understand Ragequit publicly links this exit to my original deposit address.", isOn: $ragequitAck).toggleStyle(.checkbox).font(.callout)
                     }
                     if executing {
+                        let stepText: String = switch step {
+                        case .sending: "Broadcasting over fresh Tor circuit…"
+                        case .confirming: "Waiting for on-chain confirmation…"
+                        default: "Generating local Groth16 proof…"
+                        }
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
-                            Text(step == .sending ? "Broadcasting over fresh Tor circuit…" : "Generating local Groth16 proof…").font(.callout).foregroundStyle(.secondary)
+                            Text(stepText).font(.callout).foregroundStyle(.secondary)
                         }
                     }
                 } else {
@@ -483,7 +494,8 @@ private struct PrivacyPoolsOperationSheet: View {
             if let _ = executed {
                 Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             } else if let plan {
-                Button("Back") { self.plan = nil; errorMessage = nil }.disabled(executing)
+                let isExpired = nowUnix >= plan.expiresAtUnix
+                Button("Back") { self.plan = nil; ragequitAck = false; errorMessage = nil }.disabled(executing)
                 Spacer()
                 Button("Cancel") { dismiss() }.disabled(executing)
                 Button(kind == .ragequitPublicExit ? "Confirm Ragequit" : "Confirm & Send") {
@@ -491,7 +503,7 @@ private struct PrivacyPoolsOperationSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(kind == .ragequitPublicExit ? .red : .accentColor)
-                .disabled(!wallet.online || executing || (plan.requiresRagequitAck && !ragequitAck))
+                .disabled(!wallet.online || executing || isExpired || (plan.requiresRagequitAck && !ragequitAck))
             } else {
                 if preparing {
                     ProgressView().controlSize(.small)
@@ -507,8 +519,15 @@ private struct PrivacyPoolsOperationSheet: View {
             }
         }
         .interactiveDismissDisabled(executing || preparing)
-        .onChange(of: wallet.network) { if !executing { dismiss() } }
+        .onChange(of: wallet.network) { plan = nil; ragequitAck = false; if !executing { dismiss() } }
         .onChange(of: selectedRouteId) { errorMessage = nil }
+        .task(id: plan?.opId) {
+            guard plan != nil else { return }
+            while !Task.isCancelled {
+                nowUnix = Int64(Date().timeIntervalSince1970)
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
         .onAppear {
             if let presetSymbol, let match = state.routes.first(where: { $0.displaySymbol.caseInsensitiveCompare(presetSymbol) == .orderedSame }) {
                 selectedRouteId = match.id
@@ -530,8 +549,11 @@ private struct PrivacyPoolsOperationSheet: View {
             recipient: recipient.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : recipient.trimmingCharacters(in: .whitespacesAndNewlines),
             noteCommitment: kind == .ragequitPublicExit ? note?.commitment : nil,
             preferYieldRoute: selectedRoute?.isYieldWrapped ?? false)
-        do { plan = try await wallet.preparePrivacyPools(req) }
-        catch { errorMessage = ShieldedWallet.message(for: error) }
+        do {
+            let prepared = try await wallet.preparePrivacyPools(req)
+            guard wallet.network.chainId == state.chainId else { return }
+            nowUnix = Int64(Date().timeIntervalSince1970); plan = prepared
+        } catch { errorMessage = ShieldedWallet.message(for: error) }
     }
 
     private func runExecute(_ plan: PrivacyPoolsPreparedPlan) async {

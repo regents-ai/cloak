@@ -421,6 +421,7 @@ impl PrivacyPoolsLiveSession {
             })).await?;
             if res["matches"] != Value::Bool(true) {
                 self.state.verifier_codehash_verified = false;
+                let _ = self.vault_store.save(&self.state);
                 return Err(Failure::rejected("On-chain Privacy Pools verifier bytecode does not match Cloak's pinned ceremony hash.", "pp verifier codehash_mismatch"));
             }
         }
@@ -434,6 +435,7 @@ impl PrivacyPoolsLiveSession {
         })).await?;
         if rel["processorValid"] != Value::Bool(true) {
             self.state.relayer_processor_verified = false;
+            let _ = self.vault_store.save(&self.state);
             return Err(Failure::rejected("Relayer /v1/details contracts do not match the frozen manifest.", "pp relayer mismatch"));
         }
         self.state.relayer_processor_verified = true;
@@ -519,6 +521,19 @@ impl PrivacyPoolsLiveSession {
         }
         if !self.state.verifier_codehash_verified || self.state.last_verified_asp_root.is_empty() {
             return Err(Failure::rejected("Run Privacy Pools Sync to verify the ASP root and verifiers first.", "pp prepare sync_required"));
+        }
+        match req.kind {
+            PrivacyPoolsOpKind::RagequitPublicExit if self.cached_keystore_leaves.is_empty() => {
+                return Err(Failure::rejected("Run Privacy Pools Sync to reload keystore Merkle leaves before preparing Ragequit.", "pp prepare sync_required"));
+            }
+            PrivacyPoolsOpKind::RelayedWithdraw | PrivacyPoolsOpKind::PrivateTransfer
+                if self.cached_state_leaves.is_empty()
+                    || self.cached_keystore_leaves.is_empty()
+                    || self.cached_asp_leaves.is_empty() =>
+            {
+                return Err(Failure::rejected("Run Privacy Pools Sync to reload live state, keystore, and ASP Merkle trees before preparing.", "pp prepare sync_required"));
+            }
+            _ => {}
         }
 
         let (route, pool_asset_addr, decimals, min_raw, route_label) = self.select_route(&req.asset_symbol, req.prefer_yield_route)?;
@@ -667,21 +682,25 @@ impl PrivacyPoolsLiveSession {
         if self.state.consumed_plan_hashes.contains(&req.plan_sha256) {
             return Err(Failure::rejected("This Privacy Pools plan was already submitted.", "pp plan replay"));
         }
-        let prep = self.prepared.remove(&req.op_id).ok_or_else(|| {
-            Failure::rejected("Prepared Privacy Pools plan not found or already consumed.", "pp exec unprepared")
-        })?;
-        if prep.plan.chain_id != self.manifest.chain_id {
-            return Err(Failure::rejected("Prepared plan chain does not match active Privacy Pools session.", "pp exec chain_mismatch"));
+        {
+            let prep_ref = self.prepared.get(&req.op_id).ok_or_else(|| {
+                Failure::rejected("Prepared Privacy Pools plan not found or already consumed.", "pp exec unprepared")
+            })?;
+            if prep_ref.plan.chain_id != self.manifest.chain_id {
+                return Err(Failure::rejected("Prepared plan chain does not match active Privacy Pools session.", "pp exec chain_mismatch"));
+            }
+            if prep_ref.plan.plan_sha256 != req.plan_sha256 {
+                return Err(Failure::rejected("Plan hash mismatch; prepare a fresh quote.", "pp exec plan_mismatch"));
+            }
+            if unix_now() >= prep_ref.plan.expires_at_unix {
+                self.prepared.remove(&req.op_id);
+                return Err(Failure::rejected("Prepared plan expired; refresh quote before sending.", "pp exec expired"));
+            }
+            if prep_ref.plan.kind == PrivacyPoolsOpKind::RagequitPublicExit && !req.explicit_ragequit_ack {
+                return Err(Failure::rejected("Explicit acknowledgement of public deposit-to-exit linkability is required for Ragequit.", "pp ragequit ack_required"));
+            }
         }
-        if prep.plan.plan_sha256 != req.plan_sha256 {
-            return Err(Failure::rejected("Plan hash mismatch; prepare a fresh quote.", "pp exec plan_mismatch"));
-        }
-        if unix_now() >= prep.plan.expires_at_unix {
-            return Err(Failure::rejected("Prepared plan expired; refresh quote before sending.", "pp exec expired"));
-        }
-        if prep.plan.kind == PrivacyPoolsOpKind::RagequitPublicExit && !req.explicit_ragequit_ack {
-            return Err(Failure::rejected("Explicit acknowledgement of public deposit-to-exit linkability is required for Ragequit.", "pp ragequit ack_required"));
-        }
+        let prep = self.prepared.remove(&req.op_id).expect("validated prepared plan");
 
         self.ensure_worker_unlocked(signer).await?;
         let tier = CeremonyTier::for_chain_id(self.manifest.chain_id)?;
@@ -723,27 +742,30 @@ impl PrivacyPoolsLiveSession {
                 let commitment = dep["commitment"].as_str().unwrap_or_default().to_owned();
                 let nullifier = dep["nullifier"].as_str().unwrap_or_default().to_owned();
                 let label = dep["label"].as_str().unwrap_or_default().to_owned();
-                let pending_note = PrivacyPoolsNoteRecord {
-                    commitment: commitment.clone(), nullifier, label,
-                    asset_symbol: prep.plan.asset_symbol.clone(), pool_asset_address: prep.pool_asset_addr.clone(),
-                    amount_raw: prep.amount_raw, status: PrivacyPoolsNoteStatus::AspScreeningPending,
-                    deposit_tx_hash: None, created_at_unix: unix_now(),
-                };
-                self.state.note_secrets.insert(commitment.clone(), note_secret);
-                self.state.note_created_blocks.insert(commitment.clone(), self.state.last_synced_block.max(1));
-                let row_key = self.persist_preflight(&exec_op_id, &prep, vec![], vec![commitment], Some(pending_note.clone()))?;
-
                 report(Progress::Step { step: Step::Sending });
                 let mut nonce = self.broker_nonce(&exec_op_id, owner_addr).await?;
                 let (max_fee, prio_fee) = self.broker_fees(&exec_op_id).await?;
+                // Complete ERC-20 allowance approval BEFORE consuming plan_sha256 / committing preflight row
+                // so a reverted or timed-out approval never strands an unbroadcast deposit recovery row.
                 if let Some((erc20_addr, spender)) = erc20_approval_target(&prep.route, self.manifest.entrypoint) {
                     let allow = self.broker_erc20_allowance(&exec_op_id, erc20_addr, owner_addr, spender).await?;
                     let needed = prep.max_underlying_in.unwrap_or(prep.amount_raw);
                     if allow < U256::from(needed) {
+                        report(Progress::Step { step: Step::Confirming });
                         self.broker_approve_and_confirm(&exec_op_id, erc20_addr, spender, needed, nonce, max_fee, prio_fee, signer).await?;
                         nonce = nonce.saturating_add(1);
+                        report(Progress::Step { step: Step::Sending });
                     }
                 }
+                let pending_note = PrivacyPoolsNoteRecord {
+                    commitment: commitment.clone(), nullifier, label,
+                    asset_symbol: prep.plan.asset_symbol.clone(), pool_asset_address: prep.pool_asset_addr.clone(),
+                    amount_raw: prep.amount_raw, status: PrivacyPoolsNoteStatus::InFlight,
+                    deposit_tx_hash: None, created_at_unix: unix_now(),
+                };
+                self.state.note_secrets.insert(commitment.clone(), note_secret);
+                self.state.note_created_blocks.insert(commitment.clone(), self.state.last_synced_block.max(1));
+                let row_key = self.persist_preflight(&exec_op_id, &prep, vec![], vec![commitment.clone()], Some(pending_note.clone()))?;
                 let signed = build_and_sign_eip1559_tx(&BuildSignedTxRequest {
                     chain_id: self.manifest.chain_id, to: to_contract,
                     calldata_hex: dep["calldata"].as_str().unwrap_or("").to_owned(),
@@ -752,11 +774,26 @@ impl PrivacyPoolsLiveSession {
                     allow_mainnet_signing: true,
                 }, signer)?;
                 let hash = self.broadcast_raw_tx(&exec_op_id, &signed.raw_tx_hex).await?;
-                let mut saved_note = pending_note;
-                saved_note.deposit_tx_hash = Some(hash.clone());
-                self.state.notes.push(saved_note);
-                self.finalize_row(&row_key, "deposit_asp_screening_pending", &hash)?;
-                (hash, "asp_screening_pending".to_owned())
+                let mut in_flight_note = pending_note;
+                in_flight_note.deposit_tx_hash = Some(hash.clone());
+                if !self.state.notes.iter().any(|n| n.commitment == in_flight_note.commitment) {
+                    self.state.notes.push(in_flight_note.clone());
+                }
+                if let Some(r) = self.state.recovery_rows.get_mut(&row_key) {
+                    r.tx_hash = Some(hash.clone());
+                    r.pending_output_note = Some(in_flight_note);
+                }
+                self.vault_store.save(&self.state)?;
+                report(Progress::Step { step: Step::Confirming });
+                let _ = self.reconcile_rows_inner(Some(&exec_op_id)).await;
+                self.vault_store.save(&self.state)?;
+                let out_status = match self.state.recovery_rows.get(&row_key).map(|r| r.status.as_str()) {
+                    Some("deposit_asp_screening_pending") => "asp_screening_pending",
+                    Some("confirmed_on_chain") => "confirmed_on_chain",
+                    Some("deposit_reverted") => "deposit_reverted",
+                    _ => "in_flight_submitted",
+                };
+                (hash, out_status.to_owned())
             }
             PrivacyPoolsOpKind::RagequitPublicExit => {
                 let files = self.verified_circuit_on_disk(tier, "ragequit")
@@ -794,11 +831,17 @@ impl PrivacyPoolsLiveSession {
                     allow_mainnet_signing: true,
                 }, signer)?;
                 let hash = self.broadcast_raw_tx(&exec_op_id, &signed.raw_tx_hex).await?;
-                for n in &mut self.state.notes {
-                    if n.commitment == note.commitment { n.status = PrivacyPoolsNoteStatus::RagequitExited; }
+                // Keep note InFlight and row in_flight until on-chain nullifier/receipt confirmation
+                // so a reverted Ragequit can be reconciled back to its pre-flight status.
+                if let Some(r) = self.state.recovery_rows.get_mut(&row_key) {
+                    r.tx_hash = Some(hash.clone());
                 }
-                self.finalize_row(&row_key, "ragequit_submitted", &hash)?;
-                (hash, "ragequit_public_exit_submitted".to_owned())
+                self.vault_store.save(&self.state)?;
+                report(Progress::Step { step: Step::Confirming });
+                let _ = self.reconcile_rows_inner(Some(&exec_op_id)).await;
+                self.vault_store.save(&self.state)?;
+                let confirmed = self.state.recovery_rows.get(&row_key).is_some_and(|r| r.status == "confirmed_on_chain");
+                (hash, if confirmed { "ragequit_confirmed" } else { "ragequit_in_flight" }.to_owned())
             }
             PrivacyPoolsOpKind::RelayedWithdraw | PrivacyPoolsOpKind::PrivateTransfer => {
                 if self.cached_state_leaves.is_empty() || self.cached_keystore_leaves.is_empty() || self.cached_asp_leaves.is_empty() {
@@ -934,6 +977,7 @@ impl PrivacyPoolsLiveSession {
                     }
                 }
                 self.vault_store.save(&self.state)?;
+                report(Progress::Step { step: Step::Confirming });
                 let _ = self.reconcile_rows_inner(Some(&exec_op_id)).await;
                 self.vault_store.save(&self.state)?;
                 let confirmed = self.state.recovery_rows.get(&row_key).is_some_and(|r| r.status == "confirmed_on_chain");
@@ -975,6 +1019,11 @@ impl PrivacyPoolsLiveSession {
             })).await?;
             let spent = check["anySpent"] == Value::Bool(true);
             let is_rq = row.kind == PrivacyPoolsOpKind::RagequitPublicExit;
+            let default_restore_status = if is_rq {
+                PrivacyPoolsNoteStatus::AspScreeningPending
+            } else {
+                PrivacyPoolsNoteStatus::AspApprovedSpendable
+            };
             if !spent && let Some(txh) = row.tx_hash.as_deref() {
                 let rec_op = format!("reconcile-tx-{}", random_hex_tag());
                 match self.broker_tx_receipt(&rec_op, txh).await? {
@@ -988,7 +1037,7 @@ impl PrivacyPoolsLiveSession {
                         }
                         for n in &mut self.state.notes {
                             if row.input_nullifiers.contains(&n.nullifier) {
-                                n.status = row.pre_flight_note_statuses.get(&n.nullifier).copied().unwrap_or(PrivacyPoolsNoteStatus::AspApprovedSpendable);
+                                n.status = row.pre_flight_note_statuses.get(&n.nullifier).copied().unwrap_or(default_restore_status);
                             }
                         }
                         if !row.output_commitments.is_empty() {
@@ -1009,7 +1058,7 @@ impl PrivacyPoolsLiveSession {
                     n.status = if spent {
                         if is_rq { PrivacyPoolsNoteStatus::RagequitExited } else { PrivacyPoolsNoteStatus::Spent }
                     } else {
-                        row.pre_flight_note_statuses.get(&n.nullifier).copied().unwrap_or(PrivacyPoolsNoteStatus::AspApprovedSpendable)
+                        row.pre_flight_note_statuses.get(&n.nullifier).copied().unwrap_or(default_restore_status)
                     };
                 }
                 if spent && row.output_commitments.contains(&n.commitment) {
@@ -1036,14 +1085,39 @@ impl PrivacyPoolsLiveSession {
 
     async fn reconcile_deposit_row(&mut self, row_key: &str, row: &PrivacyPoolsRecoveryRow) -> Result<(), Failure> {
         let rec_op = format!("reconcile-dep-{}", random_hex_tag());
-        if let Some(txh) = row.tx_hash.as_deref() && let Some(receipt) = self.broker_tx_receipt(&rec_op, txh).await? {
+        if let Some(txh) = row.tx_hash.as_deref()
+            && let Some(receipt) = self.broker_tx_receipt(&rec_op, txh).await?
+        {
             if receipt["status"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("0x1")) {
-                if let Some(mut pending) = row.pending_output_note.clone() {
-                    pending.deposit_tx_hash = Some(txh.to_owned());
-                    if !self.state.notes.iter().any(|n| n.commitment == pending.commitment) { self.state.notes.push(pending); }
+                for n in &mut self.state.notes {
+                    if row.output_commitments.contains(&n.commitment) && n.status == PrivacyPoolsNoteStatus::InFlight {
+                        n.status = PrivacyPoolsNoteStatus::AspScreeningPending;
+                        n.deposit_tx_hash = Some(txh.to_owned());
+                    }
                 }
-                if let Some(e) = self.state.recovery_rows.get_mut(row_key) { e.status = "deposit_asp_screening_pending".to_owned(); e.pending_output_note = None; }
-            } else if let Some(e) = self.state.recovery_rows.get_mut(row_key) { e.status = "deposit_reverted".to_owned(); e.pending_output_note = None; }
+                if let Some(mut pending) = row.pending_output_note.clone() {
+                    pending.status = PrivacyPoolsNoteStatus::AspScreeningPending;
+                    pending.deposit_tx_hash = Some(txh.to_owned());
+                    if !self.state.notes.iter().any(|n| n.commitment == pending.commitment) {
+                        self.state.notes.push(pending);
+                    }
+                }
+                if let Some(e) = self.state.recovery_rows.get_mut(row_key) {
+                    e.status = "deposit_asp_screening_pending".to_owned();
+                    e.pending_output_note = None;
+                }
+            } else {
+                self.state.notes.retain(|n| {
+                    !(row.output_commitments.contains(&n.commitment) && n.status == PrivacyPoolsNoteStatus::InFlight)
+                });
+                for c in &row.output_commitments {
+                    if !self.state.notes.iter().any(|n| &n.commitment == c) { self.state.note_secrets.remove(c); }
+                }
+                if let Some(e) = self.state.recovery_rows.get_mut(row_key) {
+                    e.status = "deposit_reverted".to_owned();
+                    e.pending_output_note = None;
+                }
+            }
             return Ok(());
         }
         if let Some(mut pending) = row.pending_output_note.clone() {
@@ -1054,10 +1128,26 @@ impl PrivacyPoolsLiveSession {
             let in_state = comm_hex.as_deref().is_some_and(|ch| self.cached_state_leaves.iter().any(|l| l.eq_ignore_ascii_case(ch)))
                 || self.cached_state_leaves.iter().any(|l| l == &pending.commitment);
             if in_asp || in_state {
-                pending.status = if in_asp { PrivacyPoolsNoteStatus::AspApprovedSpendable } else { PrivacyPoolsNoteStatus::AspScreeningPending };
+                let target_status = if in_asp { PrivacyPoolsNoteStatus::AspApprovedSpendable } else { PrivacyPoolsNoteStatus::AspScreeningPending };
+                for n in &mut self.state.notes {
+                    if n.commitment == pending.commitment { n.status = target_status; }
+                }
+                pending.status = target_status;
                 if !self.state.notes.iter().any(|n| n.commitment == pending.commitment) { self.state.notes.push(pending); }
                 if let Some(e) = self.state.recovery_rows.get_mut(row_key) {
                     e.status = if in_asp { "confirmed_on_chain" } else { "deposit_asp_screening_pending" }.to_owned();
+                    e.pending_output_note = None;
+                }
+            } else if row.tx_hash.is_none() && unix_now().saturating_sub(row.created_at_unix) >= DEFAULT_QUOTE_TTL_SECS {
+                // Unbroadcast pre-flight deposit older than quote TTL and absent from synced trees: clean up.
+                self.state.notes.retain(|n| {
+                    !(row.output_commitments.contains(&n.commitment) && n.status == PrivacyPoolsNoteStatus::InFlight)
+                });
+                for c in &row.output_commitments {
+                    if !self.state.notes.iter().any(|n| &n.commitment == c) { self.state.note_secrets.remove(c); }
+                }
+                if let Some(e) = self.state.recovery_rows.get_mut(row_key) {
+                    e.status = "deposit_not_broadcast".to_owned();
                     e.pending_output_note = None;
                 }
             }
@@ -1078,11 +1168,6 @@ impl PrivacyPoolsLiveSession {
         for n in &mut self.state.notes { if nullifiers.contains(&n.nullifier) { n.status = PrivacyPoolsNoteStatus::InFlight; } }
         self.vault_store.save(&self.state)?;
         Ok(row_key)
-    }
-
-    fn finalize_row(&mut self, row_key: &str, status: &str, tx_hash: &str) -> Result<(), Failure> {
-        if let Some(r) = self.state.recovery_rows.get_mut(row_key) { r.status = status.to_owned(); r.tx_hash = Some(tx_hash.to_owned()); r.pending_output_note = None; }
-        self.vault_store.save(&self.state)
     }
 
     async fn broker_rpc(&mut self, op_id: &str, method: &str, params: Value) -> Result<Value, Failure> {
@@ -1178,7 +1263,7 @@ impl PrivacyPoolsLiveSession {
         let mut guard = self.worker_slot.lock().await;
         let worker = guard.worker.as_mut().ok_or_else(|| Failure::internal("pp worker absent"))?;
         let res = worker.call(op, params, &mut self.broker).await;
-        if let Err(ref f) = res && (f.place.starts_with("pp worker") || f.place.starts_with("pp ipc")) {
+        if let Err(ref f) = res && (f.place.starts_with("pp worker ") || f.place.starts_with("pp ipc")) {
             guard.evict();
         } else {
             guard.last_activity = Some(Instant::now());
@@ -1388,6 +1473,53 @@ mod tests {
         assert_eq!(sess.state.notes[0].commitment, pending.commitment);
         assert_eq!(sess.state.notes[0].status, PrivacyPoolsNoteStatus::AspApprovedSpendable);
         assert_eq!(sess.state.recovery_rows["dep-row"].status, "confirmed_on_chain");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn execute_keeps_prepared_plan_when_ragequit_ack_missing_and_cleans_stale_unbroadcast_deposit() {
+        let dir = std::env::temp_dir().join(format!("pp-ack-stale-{}", random_hex_tag()));
+        let mut sess = PrivacyPoolsLiveSession::open_if_supported(8453, "http://127.0.0.1:1".to_owned(), &dir, &[0x33u8; 32]).unwrap().unwrap();
+        let signer = PrivateKeySigner::random();
+        let rpc = QuorumRpc::new(&["http://127.0.0.1:1".parse().unwrap()]).unwrap();
+        let noop: Report = Arc::new(|_| {});
+
+        let rq_plan = PrivacyPoolsPreparedPlan {
+            op_id: "op-rq-1".into(), chain_id: 8453, kind: PrivacyPoolsOpKind::RagequitPublicExit,
+            asset_symbol: "USDC".into(), route_label: "USDC".into(), amount_decimal: "1".into(), recipient: None,
+            processor_address: sess.manifest.entrypoint.to_owned(), fee_decimal: "0".into(), fee_symbol: "ETH".into(),
+            expires_at_unix: unix_now() + 300, plan_sha256: "c".repeat(64), privacy_impact_summary: String::new(),
+            tor_circuit_scope: "pp-test".into(), requires_ragequit_ack: true,
+        };
+        sess.prepared.insert("op-rq-1".into(), PreparedLiveOp {
+            plan: rq_plan, route: sess.manifest.asset_routes[0].clone(), pool_asset_addr: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913".into(),
+            amount_raw: 1_000_000, fee_raw: 0, asp_root_at_prepare: "123".into(), selected_note: None, signed_fee_commitment: None,
+            max_underlying_in: None, min_underlying_out: None,
+        });
+        let err = sess.execute(&PrivacyPoolsExecuteRequest {
+            op_id: "op-rq-1".into(), plan_sha256: "c".repeat(64), owner_authenticated: true, explicit_ragequit_ack: false,
+        }, &signer, &rpc, &noop).await.unwrap_err();
+        assert_eq!(err.place, "pp ragequit ack_required");
+        assert!(sess.prepared.contains_key("op-rq-1"), "failed ack check must not destructively consume prepared plan");
+
+        // Stale unbroadcast deposit (> 15 min old, tx_hash = None, absent from trees) reconciles cleanly.
+        let orphan_note = PrivacyPoolsNoteRecord {
+            commitment: "44444444444444444444".into(), nullifier: "55555555555555555555".into(), label: "777777".into(),
+            asset_symbol: "USDC".into(), pool_asset_address: "0x4a5B11c3898367664D94B43bE1DcEA163BB1D094".into(),
+            amount_raw: 10_000_000, status: PrivacyPoolsNoteStatus::InFlight, deposit_tx_hash: None, created_at_unix: unix_now() - 1200,
+        };
+        sess.state.notes.push(orphan_note.clone());
+        sess.state.note_secrets.insert(orphan_note.commitment.clone(), format!("0x{}", "11".repeat(32)));
+        sess.state.recovery_rows.insert("stale-dep".into(), PrivacyPoolsRecoveryRow {
+            op_id: "exec-stale".into(), kind: PrivacyPoolsOpKind::Deposit, chain_id: 8453,
+            processor_address: sess.manifest.entrypoint.to_owned(), plan_sha256: "d".repeat(64), asp_root: "root".into(),
+            input_nullifiers: vec![], output_commitments: vec![orphan_note.commitment.clone()], status: "in_flight".into(),
+            tx_hash: None, created_at_unix: unix_now() - 1200, pre_flight_note_statuses: BTreeMap::new(), pending_output_note: Some(orphan_note),
+        });
+        sess.reconcile_rows_inner(None).await.unwrap();
+        assert_eq!(sess.state.recovery_rows["stale-dep"].status, "deposit_not_broadcast");
+        assert!(sess.state.notes.is_empty(), "unbroadcast deposit note should be purged");
+        assert!(sess.state.note_secrets.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -11,7 +11,7 @@ export function PoolExplorerSection({
   title: string; data: PoolStatsResponseDto | null; loading: boolean; canSelectAmount: boolean; onlineAllowed: boolean;
   onRefresh: () => void; onSyncNow?: () => void; onSelectAmount?: (amountDecimal: string, symbol: string) => void;
 }) {
-  const tokenStats: PoolTokenStatsDto[] = data?.tokenStats ?? [];
+  const tokenStats: PoolTokenStatsDto[] = data?.tokenStats ?? (data as { tokens?: PoolTokenStatsDto[] } | null)?.tokens ?? [];
   const [selectedSymbol, setSelectedSymbol] = useState<string>("");
   const [direction, setDirection] = useState<"deposits" | "exits">("deposits");
 

@@ -1,16 +1,16 @@
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle, ArrowDownLeft, ArrowUpRight, CheckCircle2, Clock, Copy, Download,
   Loader2, Lock, RefreshCw, Send, ShieldCheck, Wrench,
 } from "lucide-react";
 import { Modal, StatusPill } from "./Controls";
-import { AlertBanner, FormRow, MetricStrip, SectionCard, SubtlePanel, TechnicalErrorBanner } from "./primitives";
+import { AlertBanner, FormRow, MetricStrip, SectionCard, SubtlePanel, TechnicalErrorBanner, useQuoteCountdown } from "./primitives";
 import { PoolExplorerSection } from "./PoolExplorerSection";
 import type {
   PoolStatsResponseDto, PrivacyPoolsExecutedReplyDto, PrivacyPoolsLiveStateDto, PrivacyPoolsOpKind,
   PrivacyPoolsPreparedPlanDto, PrivacyPoolsRouteDto, ShieldedWalletNetwork, TransportMode,
 } from "../types/shieldedWallet";
-import { shortShieldedAddress } from "../lib/shieldedWallet";
+import { isQuoteExpired, shortShieldedAddress } from "../lib/shieldedWallet";
 import { shieldedWalletIpc } from "../lib/shieldedWalletIpc";
 import { errText } from "../lib/format";
 import { useTauriEvent } from "../lib/hooks";
@@ -53,21 +53,33 @@ export function PrivacyPoolsPanel({
   const [plan, setPlan] = useState<PrivacyPoolsPreparedPlanDto | null>(null);
   const [executed, setExecuted] = useState<PrivacyPoolsExecutedReplyDto | null>(null);
   const [modalErr, setModalErr] = useState<string | null>(null);
-  const idPrefix = useId();
+  const idPrefix = useId(), refreshSeqRef = useRef(0);
+  const { nowUnix, secondsLeft } = useQuoteCountdown(plan?.expiresAtUnix);
+  const planExpired = plan ? isQuoteExpired(plan.expiresAtUnix, nowUnix) : false;
 
   const refreshAll = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
     setLoading(true); setErrorMsg(null);
     try {
       const [st, ps] = await Promise.all([
         shieldedWalletIpc.privacyPoolsState(),
         shieldedWalletIpc.poolStats("privacy_pools_v2").catch(() => null),
       ]);
+      if (refreshSeqRef.current !== seq) return;
       setState(st);
       if (ps) setPoolStats(ps);
-    } catch (err) { setErrorMsg(errText(err)); } finally { setLoading(false); }
+    } catch (err) {
+      if (refreshSeqRef.current === seq) setErrorMsg(errText(err));
+    } finally {
+      if (refreshSeqRef.current === seq) setLoading(false);
+    }
   }, []);
 
-  useEffect(() => { void refreshAll(); }, [network, refreshAll]);
+  useEffect(() => {
+    setPlan(null); setExecuted(null); setRagequitAck(false); setModalErr(null);
+    setOpModal((prev) => (executing ? prev : null));
+    void refreshAll();
+  }, [network, refreshAll]);
   useTauriEvent(shieldedWalletIpc.onProgress, (evt) => {
     if (evt.kind === "artifact") setArtifactProg({ circuit: evt.circuit, done: evt.done, total: evt.total });
     if (evt.kind === "step") setStepLabel(evt.step);
@@ -122,7 +134,7 @@ export function PrivacyPoolsPanel({
   };
 
   const handleExecute = async () => {
-    if (!plan || executing) return;
+    if (!plan || executing || planExpired) return;
     if (plan.requiresRagequitAck && !ragequitAck) return setModalErr("Confirm the public Ragequit disclosure before continuing.");
     setModalErr(null); setExecuting(true); setStepLabel("proving");
     try {
@@ -280,7 +292,7 @@ export function PrivacyPoolsPanel({
         onSelectAmount={(amt, sym) => openOperation("deposit", { asset: sym, amount: amt })} />
 
       {opModal && (
-        <Modal open={true} onClose={() => { if (!executing) setOpModal(null); }} title={OP_LABELS[opModal.kind].title} subtitle={`${state?.chainName ?? network} · Per-tx Tor isolated`} maxWidth="max-w-lg">
+        <Modal open={true} onClose={() => { if (!executing && !preparing) setOpModal(null); }} title={OP_LABELS[opModal.kind].title} subtitle={`${state?.chainName ?? network} · Per-tx Tor isolated`} maxWidth="max-w-lg">
           {executed ? (
             <div className="space-y-4">
               <AlertBanner tone="ok" icon={<CheckCircle2 aria-hidden="true" className="h-4 w-4" />} title={`Submitted (${executed.status})`}>
@@ -300,6 +312,7 @@ export function PrivacyPoolsPanel({
                 {plan.recipient && <div className="flex justify-between gap-2 px-3 py-2"><dt className="text-sec">Recipient</dt><dd className="font-mono-cloak">{shortShieldedAddress(plan.recipient)}</dd></div>}
                 <div className="flex justify-between gap-2 px-3 py-2"><dt className="text-sec">Fee</dt><dd className="tabular-nums">{plan.feeDecimal} {plan.feeSymbol}</dd></div>
                 <div className="flex justify-between gap-2 px-3 py-2"><dt className="text-sec">Tor isolation</dt><dd className="font-mono-cloak">{plan.torCircuitScope}</dd></div>
+                <div className="flex justify-between gap-2 px-3 py-2"><dt className="text-sec">Expires</dt><dd className={`tabular-nums ${planExpired ? "text-err font-semibold" : "text-sec"}`}>{planExpired ? "Expired — go Back to re-quote" : `In ${secondsLeft}s`}</dd></div>
               </dl>
               <AlertBanner tone={plan.requiresRagequitAck ? "warn" : "info"}><p className="text-sec">{plan.privacyImpactSummary}</p></AlertBanner>
               {plan.requiresRagequitAck && (
@@ -312,8 +325,8 @@ export function PrivacyPoolsPanel({
               <div className="flex items-center justify-between gap-2 pt-1">
                 <div className="text-[12px] text-sec flex items-center gap-1.5">{executing && <><Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" /><span>{stepLabel ?? "Proving & broadcasting…"}</span></>}</div>
                 <div className="flex gap-2">
-                  <button type="button" className="cloak-btn-secondary" disabled={executing} onClick={() => { setPlan(null); setModalErr(null); }}>Back</button>
-                  <button type="button" className="cloak-btn-primary" disabled={executing || (plan.requiresRagequitAck && !ragequitAck)} onClick={() => void handleExecute()}>
+                  <button type="button" className="cloak-btn-secondary" disabled={executing} onClick={() => { setPlan(null); setRagequitAck(false); setModalErr(null); }}>Back</button>
+                  <button type="button" className="cloak-btn-primary" disabled={executing || planExpired || (plan.requiresRagequitAck && !ragequitAck)} onClick={() => void handleExecute()}>
                     {executing ? "Executing…" : OP_LABELS[plan.kind].verb}
                   </button>
                 </div>
@@ -345,7 +358,7 @@ export function PrivacyPoolsPanel({
               )}
               <TechnicalErrorBanner error={modalErr} />
               <div className="flex justify-end gap-2">
-                <button type="button" className="cloak-btn-secondary" onClick={() => setOpModal(null)}>Cancel</button>
+                <button type="button" className="cloak-btn-secondary" disabled={preparing} onClick={() => setOpModal(null)}>Cancel</button>
                 <button type="submit" className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={preparing}>
                   {preparing && <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />}
                   <span>{preparing ? "Preparing quote…" : "Review plan"}</span>

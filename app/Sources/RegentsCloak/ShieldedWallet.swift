@@ -101,6 +101,7 @@ final class ShieldedWallet {
     enum Phase { case closed, noWallet, needsTestChain, opening, ready(ShieldedWalletOpened), failed(String) }
     enum TorPosture: Equatable { case offline, bootstrapping, connected, directClearnet, failed(String) }
     enum Place { case sync, testFunds, testChain, recoveryPhrase, forget, artifacts, privacyPools }
+    enum PPBusyKind: Equatable { case prewarm, sync, reconcile }
     struct Problem { let place: Place; let message: String }
 
     private(set) var phase = Phase.closed
@@ -115,7 +116,8 @@ final class ShieldedWallet {
     private(set) var bn254Advisory: ShieldedBn254Advisory = .standard
     private(set) var privacyPoolsState: PrivacyPoolsLiveState?
     private(set) var privacyPoolsPoolSnapshot: PoolAnonymitySnapshot?
-    private(set) var ppBusy = false
+    private(set) var ppBusyKind: PPBusyKind?
+    var ppBusy: Bool { ppBusyKind != nil }
     private(set) var ppProgress: ShieldedArtifactProgress?
     private(set) var custodyMetadata: HardwareCustodyMetadata?
     @ObservationIgnored let phase3Ledger = ConsumedSwapQuoteLedger()
@@ -186,7 +188,7 @@ final class ShieldedWallet {
     }
     var configuredBroadcasterURL: String {
         get { access(keyPath: \.configuredBroadcasterURL); if network == .testChain, let l = testChainMetadata?.broadcasterURL { return l }; return UserDefaults.standard.string(forKey: Self.broadcasterURLKey) ?? "" }
-        set { setPref(newValue, Self.broadcasterURLKey, \.configuredBroadcasterURL); endSession() }
+        set { setPref(newValue, Self.broadcasterURLKey, \.configuredBroadcasterURL); endSession(); reopen() }
     }
     var configuredBroadcasterAddress: String {
         get { access(keyPath: \.configuredBroadcasterAddress); if network == .testChain, let l = testChainMetadata?.broadcasterAddress { return l }; return UserDefaults.standard.string(forKey: Self.broadcasterAddressKey) ?? "" }
@@ -194,7 +196,7 @@ final class ShieldedWallet {
     }
     var configuredFallbackBroadcastersText: String {
         get { prefStr(Self.fallbackBroadcastersKey, \.configuredFallbackBroadcastersText) }
-        set { setPref(newValue, Self.fallbackBroadcastersKey, \.configuredFallbackBroadcastersText); endSession() }
+        set { setPref(newValue, Self.fallbackBroadcastersKey, \.configuredFallbackBroadcastersText); endSession(); reopen() }
     }
     var configuredFallbackBroadcasters: [ShieldedBroadcasterFallback] {
         configuredFallbackBroadcastersText.components(separatedBy: .newlines).compactMap { raw in
@@ -211,7 +213,7 @@ final class ShieldedWallet {
     }
     var configured7702BuilderRPC: String {
         get { prefStr(Self.relayAdapt7702BuilderKey, \.configured7702BuilderRPC) }
-        set { setPref(newValue, Self.relayAdapt7702BuilderKey, \.configured7702BuilderRPC); endSession() }
+        set { setPref(newValue, Self.relayAdapt7702BuilderKey, \.configured7702BuilderRPC); endSession(); reopen() }
     }
 
     func updatePrivacyNodes(customRPCs: String, broadcasterURL: String?, broadcasterAddress: String?, fallbackBroadcasters: String, contract7702: String, builderRPC: String, requirePrewarmed: Bool? = nil) {
@@ -240,7 +242,7 @@ final class ShieldedWallet {
     func securityProfileChanged() { endSession(); reopen() }
     func open() { guard !showing else { return }; showing = true; reopen() }
     func close() {
-        showing = false; sessionGeneration += 1; syncs = 0; faucets = 0; prewarming = false; ppBusy = false
+        showing = false; sessionGeneration += 1; syncs = 0; faucets = 0; prewarming = false; ppBusyKind = nil; startingTestChain = false
         ShieldedWalletClipboard.shared.clearNowIfOwned(); stopEngine(); stopTor(); stopWatching()
         phase = .closed; resetSnapshots(); artifactProgress = nil; visit += 1
     }
@@ -285,6 +287,7 @@ final class ShieldedWallet {
 
     func sync() {
         guard online else { show(ShieldedWalletProblem.offline, at: .sync); return }
+        guard syncs == 0 else { return }
         let gen = sessionGeneration
         syncs += 1; problem = nil
         Task {
@@ -339,18 +342,31 @@ final class ShieldedWallet {
 
     func send(_ quote: ShieldedQuote, progress: @escaping (ShieldedWalletSendStep) -> Void) async throws -> [String] {
         guard online else { throw ShieldedWalletProblem.offline }
+        let gen = sessionGeneration
         let kind = quote.terms.action.kind
         if kind == .send || kind == .withdraw {
             try await authenticateOwner(reason: kind == .send ? "approve this private Cloak Private Funds send" : "approve this Cloak Private Funds withdrawal")
+            guard showing, sessionGeneration == gen else { throw CancellationError() }
         }
         let sent = try await engine().send(quote, progress: progress)
-        apply(sent.snapshot, justSaved: true); await refreshPhase2ReadModelsQuietly()
+        if showing, sessionGeneration == gen {
+            apply(sent.snapshot, justSaved: true); await refreshPhase2ReadModelsQuietly()
+        }
         return sent.transactions
     }
 
-    func loadPoolStats() async throws -> PoolAnonymitySnapshot { let s = try await engine().poolStats(); poolSnapshot = s; return s }
-    func loadNotesAndUTXOs() async throws -> ShieldedNotesSnapshot { let n = try await engine().notesAndUTXOs(); notesSnapshot = n; return n }
-    func loadActivityHistory() async throws -> ShieldedActivitySnapshot { let a = try await engine().activityHistory(); activitySnapshot = a; return a }
+    func loadPoolStats() async throws -> PoolAnonymitySnapshot {
+        let gen = sessionGeneration; let s = try await engine().poolStats()
+        if showing, sessionGeneration == gen { poolSnapshot = s }; return s
+    }
+    func loadNotesAndUTXOs() async throws -> ShieldedNotesSnapshot {
+        let gen = sessionGeneration; let n = try await engine().notesAndUTXOs()
+        if showing, sessionGeneration == gen { notesSnapshot = n }; return n
+    }
+    func loadActivityHistory() async throws -> ShieldedActivitySnapshot {
+        let gen = sessionGeneration; let a = try await engine().activityHistory()
+        if showing, sessionGeneration == gen { activitySnapshot = a }; return a
+    }
 
     func refreshPhase2ReadModelsQuietly() async {
         let gen = sessionGeneration
@@ -360,32 +376,52 @@ final class ShieldedWallet {
         if showing, sessionGeneration == gen, let a = try? await engine().activityHistory(), showing, sessionGeneration == gen { activitySnapshot = a }
     }
 
-    private func syncAfterMutation(reloadVaults: Bool = false) async {
-        do { apply(try await engine().sync(progress: { _ in }), justSaved: true) } catch { show(error, at: .sync) }
+    private func syncAfterMutation(generation gen: Int, reloadVaults: Bool = false) async {
+        guard showing, sessionGeneration == gen else { return }
+        do {
+            let snap = try await engine().sync(progress: { _ in })
+            guard showing, sessionGeneration == gen else { return }
+            apply(snap, justSaved: true)
+        } catch {
+            if showing, sessionGeneration == gen { show(error, at: .sync) }
+        }
+        guard showing, sessionGeneration == gen else { return }
         await refreshPhase2ReadModelsQuietly()
-        if reloadVaults { _ = try? await loadEphemeralVaults() }
+        if reloadVaults, showing, sessionGeneration == gen { _ = try? await loadEphemeralVaults() }
     }
 
     func loadSupportedChains() async throws -> SupportedChainsResponse { try await engine().supportedChains() }
     func requestPrivateSwapQuote(_ r: PrivateSwapQuoteRequest) async throws -> PrivateSwapQuote { guard online else { throw ShieldedWalletProblem.offline }; return try await engine().privateSwapQuote(r) }
     func executePrivateSwap(_ r: PrivateSwapExecuteRequest) async throws -> PrivateSwapExecuteResponse {
         guard online else { throw ShieldedWalletProblem.offline }
+        let gen = sessionGeneration
         try await authenticateOwner(reason: "confirm this private swap from Cloak Private Funds")
-        let res = try await engine().privateSwapExecute(r); await syncAfterMutation(); return res
+        guard showing, sessionGeneration == gen else { throw CancellationError() }
+        let res = try await engine().privateSwapExecute(r); await syncAfterMutation(generation: gen); return res
     }
     func requestPrivateAIFundingQuote(_ r: PrivateAIFundingQuoteRequest) async throws -> PrivateAIFundingQuote { guard online else { throw ShieldedWalletProblem.offline }; return try await engine().privateAIFundQuote(r) }
     func executePrivateAIFunding(_ r: PrivateAIFundingExecuteRequest) async throws -> PrivateAIFundingExecuteResponse {
         guard online else { throw ShieldedWalletProblem.offline }
+        let gen = sessionGeneration
         try await authenticateOwner(reason: "confirm 1-click Private AI funding from Cloak Private Funds")
-        let res = try await engine().privateAIFundExecute(r); await syncAfterMutation(reloadVaults: true); return res
+        guard showing, sessionGeneration == gen else { throw CancellationError() }
+        let res = try await engine().privateAIFundExecute(r); await syncAfterMutation(generation: gen, reloadVaults: true); return res
     }
-    func loadEphemeralVaults() async throws -> [EphemeralVaultStatus] { let r = try await engine().ephemeralVaults(); ephemeralVaults = r.vaults; return r.vaults }
+    func loadEphemeralVaults() async throws -> [EphemeralVaultStatus] {
+        let gen = sessionGeneration; let r = try await engine().ephemeralVaults()
+        if showing, sessionGeneration == gen { ephemeralVaults = r.vaults }; return r.vaults
+    }
     func sweepEphemeralVault(addressIndex: UInt32) async throws -> SweepEphemeralResponse {
         guard online else { throw ShieldedWalletProblem.offline }
+        let gen = sessionGeneration
         try await authenticateOwner(reason: "sweep leftover funds from one-time ephemeral vault #\(addressIndex) back into your shielded pool")
-        let res = try await engine().sweepEphemeral(addressIndex: addressIndex); await syncAfterMutation(reloadVaults: true); return res
+        guard showing, sessionGeneration == gen else { throw CancellationError() }
+        let res = try await engine().sweepEphemeral(addressIndex: addressIndex); await syncAfterMutation(generation: gen, reloadVaults: true); return res
     }
-    func runPrivacyAudit() async throws -> PrivacyAuditReport { let r = try await engine().privacyAudit(); latestAudit = r; return r }
+    func runPrivacyAudit() async throws -> PrivacyAuditReport {
+        let gen = sessionGeneration; let r = try await engine().privacyAudit()
+        if showing, sessionGeneration == gen { latestAudit = r }; return r
+    }
     func loadHardeningMetadataQuietly() async {
         let gen = sessionGeneration
         guard showing, case .ready(let opened) = phase else { return }
@@ -414,8 +450,8 @@ final class ShieldedWallet {
     func prewarmPrivacyPools() async {
         guard online else { show(ShieldedWalletProblem.offline, at: .privacyPools); return }
         guard !ppBusy else { return }
-        let gen = sessionGeneration; ppBusy = true; ppProgress = nil; problem = nil
-        defer { if self.sessionGeneration == gen { self.ppBusy = false; self.ppProgress = nil } }
+        let gen = sessionGeneration; ppBusyKind = .prewarm; ppProgress = nil; problem = nil
+        defer { if self.sessionGeneration == gen { self.ppBusyKind = nil; self.ppProgress = nil } }
         do {
             let pp = try await engine().privacyPoolsPrewarm { if self.sessionGeneration == gen { self.ppProgress = $0 } }
             if showing, sessionGeneration == gen { privacyPoolsState = pp }
@@ -426,8 +462,8 @@ final class ShieldedWallet {
     func syncPrivacyPools() async {
         guard online else { show(ShieldedWalletProblem.offline, at: .privacyPools); return }
         guard !ppBusy else { return }
-        let gen = sessionGeneration; ppBusy = true; problem = nil
-        defer { if self.sessionGeneration == gen { self.ppBusy = false } }
+        let gen = sessionGeneration; ppBusyKind = .sync; problem = nil
+        defer { if self.sessionGeneration == gen { self.ppBusyKind = nil } }
         do {
             let pp = try await engine().privacyPoolsSync()
             guard showing, sessionGeneration == gen else { return }
@@ -441,17 +477,19 @@ final class ShieldedWallet {
     }
     func executePrivacyPools(_ plan: PrivacyPoolsPreparedPlan, explicitRagequitAck: Bool = false, progress: @escaping (ShieldedWalletSendStep) -> Void = { _ in }) async throws -> PrivacyPoolsExecutedReply {
         guard online else { throw ShieldedWalletProblem.offline }
+        let gen = sessionGeneration
         try await authenticateOwner(reason: "authorize Privacy Pools v2 \(plan.kind.title.lowercased()) of \(plan.amountDecimal) \(plan.assetSymbol)")
+        guard showing, sessionGeneration == gen else { throw CancellationError() }
         let req = PrivacyPoolsExecuteRequest(opId: plan.opId, planSha256: plan.planSha256, ownerAuthenticated: true, explicitRagequitAck: explicitRagequitAck)
         let reply = try await engine().privacyPoolsExecute(req, progress: progress)
-        privacyPoolsState = reply.state
+        if showing, sessionGeneration == gen { privacyPoolsState = reply.state }
         return reply
     }
     func reconcilePrivacyPools(opId: String? = nil) async {
         guard online else { show(ShieldedWalletProblem.offline, at: .privacyPools); return }
         guard !ppBusy else { return }
-        let gen = sessionGeneration; ppBusy = true; problem = nil
-        defer { if self.sessionGeneration == gen { self.ppBusy = false } }
+        let gen = sessionGeneration; ppBusyKind = .reconcile; problem = nil
+        defer { if self.sessionGeneration == gen { self.ppBusyKind = nil } }
         do {
             let pp = try await engine().privacyPoolsReconcile(opId: opId)
             if showing, sessionGeneration == gen { privacyPoolsState = pp }
@@ -503,12 +541,13 @@ final class ShieldedWallet {
 
     func forget() {
         ShieldedWalletClipboard.shared.clearNowIfOwned(); stopEngine(); problem = nil
+        do { try ShieldedWalletVault.delete() } catch { show(error, at: .forget); return }
+        Task { await phase3Ledger.reset() }
         do {
             for f in try FileManager.default.contentsOfDirectory(at: preparedFolder(), includingPropertiesForKeys: nil) where f.pathExtension == "state" || f.pathExtension == "state2" {
                 try FileManager.default.removeItem(at: f)
             }
         } catch { show(ShieldedWalletProblem.cleanup, at: .forget); return }
-        do { try ShieldedWalletVault.delete() } catch { show(error, at: .forget); return }
         reopen()
     }
 
@@ -536,7 +575,7 @@ final class ShieldedWallet {
 
     func reopen() {
         guard showing else { return }
-        sessionGeneration += 1; syncs = 0; faucets = 0; prewarming = false; ppBusy = false; artifactProgress = nil; ppProgress = nil
+        sessionGeneration += 1; syncs = 0; faucets = 0; prewarming = false; ppBusyKind = nil; artifactProgress = nil; ppProgress = nil
         stopEngine(); resetSnapshots(); testChainMetadata = nil
         do {
             if network == .testChain {
@@ -563,7 +602,7 @@ final class ShieldedWallet {
     private func stopEngine() { session?.cancel(); session = nil; live?.end(); live = nil }
     private func stopTor() {
         torStartTask?.cancel(); torStartTask = nil; tor?.stop(); tor = nil
-        if !online { torPosture = .offline } else if transportDecision == .directClearnetOptIn { torPosture = .directClearnet }
+        torPosture = !online ? .offline : (transportDecision == .directClearnetOptIn ? .directClearnet : .offline)
     }
     private func ensureTor() async throws -> ShieldedWalletTor {
         if let existing = tor, existing.isRunning { torPosture = .connected; return existing }

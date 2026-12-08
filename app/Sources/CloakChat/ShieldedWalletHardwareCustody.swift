@@ -220,7 +220,10 @@ public enum ShieldedSecureEnclaveWrapper {
 
     public static func openWithSecureEnclave(_ envelope: ShieldedSecureEnclaveEnvelope) throws -> Data {
         guard envelope.wrappedWithSecureEnclave, let ct = Data(base64Encoded: envelope.ciphertextBase64) else { throw ShieldedWalletProblem.unreadable }
-        let priv = try loadOrCreateSecureEnclaveKey(tag: envelope.keyTag); var err: Unmanaged<CFError>?
+        guard let priv = loadExistingSecureEnclaveKey(tag: envelope.keyTag) else {
+            throw ShieldedWalletProblem(message: "Secure Enclave decryption key is missing or was invalidated on this Mac. Re-derive from your USB hardware device.")
+        }
+        var err: Unmanaged<CFError>?
         guard let dec = SecKeyCreateDecryptedData(priv, algorithm, ct as CFData, &err) as Data? else { throw ShieldedWalletProblem.authenticationCancelled }
         return dec
     }
@@ -229,10 +232,15 @@ public enum ShieldedSecureEnclaveWrapper {
         _ = SecItemDelete([kSecClass as String: kSecClassKey, kSecAttrApplicationTag as String: Data(tag.utf8), kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom] as CFDictionary)
     }
 
-    private static func loadOrCreateSecureEnclaveKey(tag: String) throws -> SecKey {
-        let tagData = Data(tag.utf8)
+    private static func loadExistingSecureEnclaveKey(tag: String) -> SecKey? {
         var existing: CFTypeRef?
-        if SecItemCopyMatching([kSecClass as String: kSecClassKey, kSecAttrApplicationTag as String: tagData, kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom, kSecReturnRef as String: true] as CFDictionary, &existing) == errSecSuccess, let existing { return existing as! SecKey }
+        guard SecItemCopyMatching([kSecClass as String: kSecClassKey, kSecAttrApplicationTag as String: Data(tag.utf8), kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom, kSecReturnRef as String: true] as CFDictionary, &existing) == errSecSuccess, let existing else { return nil }
+        return (existing as! SecKey)
+    }
+
+    private static func loadOrCreateSecureEnclaveKey(tag: String) throws -> SecKey {
+        if let existing = loadExistingSecureEnclaveKey(tag: tag) { return existing }
+        let tagData = Data(tag.utf8)
         var accessErr: Unmanaged<CFError>?, createErr: Unmanaged<CFError>?
         guard let access = SecAccessControlCreateWithFlags(kCFAllocatorDefault, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .or, .biometryCurrentSet, .devicePasscode], &accessErr) else { throw ShieldedWalletProblem.keychain }
         let attrs: [String: Any] = [

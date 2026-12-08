@@ -101,14 +101,18 @@ export function ShieldedWalletActionModal({
     try {
       const sent = await shieldedWalletIpc.send(review.handle.quoteId);
       setConfirmedHashes(sent.transactions); onCompleted(sent.snapshot); onAnnounce(`${copy.title} confirmed on-chain`);
-    } catch (err) { setFieldError({ field: "general", message: errText(err) }); } finally { setSending(false); setSendStep(null); }
+    } catch (err) {
+      const msg = errText(err);
+      if (!/cancel/i.test(msg)) setReview(null);
+      setFieldError({ field: "general", message: /cancel/i.test(msg) ? msg : `${msg} Review a fresh quote before retrying.` });
+    } finally { setSending(false); setSendStep(null); }
   };
 
   const ActionIcon = kind === "deposit" ? ArrowDownLeft : kind === "send" ? Send : ArrowUpRight;
   const destAddr = review ? (kind === "deposit" ? opened.privateAddress : "to" in review.handle.quote.action ? review.handle.quote.action.to : "") : "";
 
   return (
-    <Modal open={open} onClose={() => { if (!sending) onClose(); }} title={copy.title}
+    <Modal open={open} onClose={() => { if (!sending && !quoting) onClose(); }} title={copy.title}
       subtitle={network === "testChain" ? "Test chain · Test funds only" : network === "sepolia" ? "Sepolia testnet" : `${chainDisplayName(networkKeyToChainId(network))} mainnet`} maxWidth="max-w-lg">
       {confirmedHashes.length > 0 ? (
         <div className="space-y-4">
@@ -205,7 +209,7 @@ export function ShieldedWalletActionModal({
               {transportMode === "tor" ? "Tor SOCKS5" : transportMode === "directDegraded" ? "Direct · Degraded" : "Offline"}
             </StatusPill>
             <div className="flex items-center gap-2">
-              <button type="button" className="cloak-btn-secondary" onClick={onClose}>Cancel</button>
+              <button type="button" className="cloak-btn-secondary" disabled={quoting} onClick={onClose}>Cancel</button>
               <button type="submit" className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={quoting}>
                 {quoting && <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />}<span>{quoting ? "Quoting…" : "Review quote"}</span>
               </button>

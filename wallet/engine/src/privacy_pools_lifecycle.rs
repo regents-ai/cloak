@@ -206,6 +206,7 @@ pub struct SandboxedPrivacyPoolsBackend {
     manifest: PrivacyPoolsChainManifest,
     worker: Option<SandboxedPrivacyPoolsWorker>,
     worker_idled: bool,
+    worker_unlocked: bool,
     last_worker_activity: Option<std::time::Instant>,
     broker: PrivacyPoolsBroker,
     artifact_cache: VerifiedArtifactCache,
@@ -243,6 +244,7 @@ impl SandboxedPrivacyPoolsBackend {
             manifest,
             worker: Some(worker),
             worker_idled: false,
+            worker_unlocked: false,
             last_worker_activity: Some(std::time::Instant::now()),
             broker,
             artifact_cache,
@@ -301,6 +303,7 @@ impl SandboxedPrivacyPoolsBackend {
     pub fn simulate_worker_crash(&mut self) {
         self.worker = None;
         self.worker_idled = false;
+        self.worker_unlocked = false;
     }
 
     /// Reaps the sandboxed Node.js worker intentionally to reclaim V8 + snarkjs RAM (~200–350 MB)
@@ -311,6 +314,7 @@ impl SandboxedPrivacyPoolsBackend {
         }
         self.worker = None;
         self.worker_idled = true;
+        self.worker_unlocked = false;
         true
     }
 
@@ -341,8 +345,13 @@ impl SandboxedPrivacyPoolsBackend {
         )?;
         self.worker = Some(worker);
         self.worker_idled = false;
+        self.worker_unlocked = false;
         self.last_worker_activity = Some(std::time::Instant::now());
         Ok(())
+    }
+
+    pub fn is_worker_unlocked(&self) -> bool {
+        self.worker.is_some() && self.worker_unlocked
     }
 
     fn now_unix(&self) -> i64 {
@@ -365,7 +374,24 @@ impl SandboxedPrivacyPoolsBackend {
             )
         })?;
         let res = worker.call(op, params, &mut self.broker).await;
-        self.last_worker_activity = Some(std::time::Instant::now());
+        match &res {
+            Ok(_) => {
+                if op == "derive_account" {
+                    self.worker_unlocked = true;
+                } else if op == "lock_session" {
+                    self.worker_unlocked = false;
+                }
+                self.last_worker_activity = Some(std::time::Instant::now());
+            }
+            Err(f) if f.place.starts_with("pp worker ") || f.place.starts_with("pp ipc") => {
+                self.worker = None;
+                self.worker_idled = false;
+                self.worker_unlocked = false;
+            }
+            Err(_) => {
+                self.last_worker_activity = Some(std::time::Instant::now());
+            }
+        }
         res
     }
 

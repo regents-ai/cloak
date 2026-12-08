@@ -10,6 +10,7 @@ export const FALLBACK_SHIELDED_CHAINS: SupportedChainInfoDto[] = [
   { chainId: 137, name: "Polygon", nativeSymbol: "POL", isTestnet: false, hasNativeRailgunPool: true, availableRails: ["direct", "across"], supportedTokens: ["POL", "USDC"], enabled: true },
   { chainId: 8453, name: "Base", nativeSymbol: "ETH", isTestnet: false, hasNativeRailgunPool: false, availableRails: ["cow", "across", "cctp"], supportedTokens: ["ETH", "USDC"], enabled: true },
   { chainId: 5042, name: "Arc", nativeSymbol: "USDC", isTestnet: false, hasNativeRailgunPool: false, availableRails: ["cctp", "across"], supportedTokens: ["USDC"], enabled: true },
+  { chainId: 4217, name: "Tempo", nativeSymbol: "USDC.e", isTestnet: false, hasNativeRailgunPool: false, availableRails: ["across", "cctp"], supportedTokens: ["USDC.e"], enabled: true },
   { chainId: 11155111, name: "Sepolia", nativeSymbol: "ETH", isTestnet: true, hasNativeRailgunPool: true, availableRails: ["direct", "cow"], supportedTokens: ["ETH", "USDC"], enabled: true },
 ];
 
@@ -99,7 +100,7 @@ export function evaluatePrivacyHints(input: PrivacyHintInput): PrivacyHint[] {
   }
   if (input.kind === "withdraw") {
     const recent = input.recentActivity.some((e) => {
-      if (e.kind !== "deposit" || e.symbol.toUpperCase() !== sym) return false;
+      if ((e.kind !== "deposit" && e.kind !== "shield") || e.symbol.toUpperCase() !== sym) return false;
       const ts = Date.parse(e.timestamp), dep = toBigInt(e.amountUnits);
       if (!Number.isFinite(ts) || nowMs - ts > 86_400_000 || ts > nowMs + 60_000 || dep <= 0n) return false;
       const diff = dep > amount ? dep - amount : amount - dep;

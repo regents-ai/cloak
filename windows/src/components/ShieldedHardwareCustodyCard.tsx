@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Copy, Info, Loader2, RefreshCw, ShieldAlert, ShieldCheck, Usb } from "lucide-react";
 import { StatusPill } from "./Controls";
 import { AlertBanner, FormRow, SectionCard, SubtlePanel } from "./primitives";
@@ -22,16 +22,22 @@ export function ShieldedHardwareCustodyCard({ platform, hasWallet, sidecarVerifi
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showMinVersions, setShowMinVersions] = useState(false);
-  const idPrefix = useId();
+  const idPrefix = useId(), scanSeqRef = useRef(0);
 
   const refreshDevices = useCallback(async (idx: number) => {
+    const seq = ++scanSeqRef.current;
     setLoading(true); setErrorMsg(null);
     try {
       const resp = await shieldedWalletIpc.hardwareDevices(idx);
+      if (scanSeqRef.current !== seq) return;
       setData(resp);
       const firstAllowed = resp.devices.find((d) => d.versionAllowed);
       setSelectedDeviceId((prev) => prev && resp.devices.some((d) => d.deviceId === prev && d.versionAllowed) ? prev : (firstAllowed?.deviceId ?? ""));
-    } catch (err) { setErrorMsg(errText(err)); } finally { setLoading(false); }
+    } catch (err) {
+      if (scanSeqRef.current === seq) setErrorMsg(errText(err));
+    } finally {
+      if (scanSeqRef.current === seq) setLoading(false);
+    }
   }, []);
   useEffect(() => { void refreshDevices(accountIndex); }, [accountIndex, refreshDevices]);
 
@@ -71,7 +77,7 @@ export function ShieldedHardwareCustodyCard({ platform, hasWallet, sidecarVerifi
     <SectionCard headingId={`${idPrefix}-heading`} title="Hardware-Derived Custody (Ledger & Trezor)" icon={<Usb aria-hidden="true" className="h-4 w-4 shrink-0" />}
       badge={<StatusPill tone="green" icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>USB-only · Bluetooth blocked</StatusPill>}
       subtitle={<>Deterministically derive your RAILGUN <code className="font-mono-cloak">0zk</code> wallet from a one-time USB challenge signature, sealed inside {vaultName}.</>}
-      actions={<button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={loading} onClick={() => void refreshDevices(accountIndex)}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /><span>{loading ? "Scanning USB…" : "Scan USB"}</span></button>}
+      actions={<button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={loading || submitting} onClick={() => void refreshDevices(accountIndex)}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /><span>{loading ? "Scanning USB…" : "Scan USB"}</span></button>}
       className="p-5 space-y-4">
       <div role="note" className="flex items-start gap-2.5 rounded-[8px] px-3.5 py-3 text-[12.5px] cloak-tone-warn">
         <ShieldAlert aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-warn" />
@@ -151,7 +157,7 @@ export function ShieldedHardwareCustodyCard({ platform, hasWallet, sidecarVerifi
         <form onSubmit={(e) => void handleDerive(e)} className="space-y-3.5 pt-2 border-t border-hairline" noValidate>
           <div className="grid gap-3 sm:grid-cols-2">
             <FormRow label="Account index" htmlFor={`${idPrefix}-account`}>
-              <input id={`${idPrefix}-account`} type="number" min={0} max={99} value={accountIndex}
+              <input id={`${idPrefix}-account`} type="number" min={0} max={99} disabled={submitting} value={accountIndex}
                 onChange={(e) => { const n = Number.parseInt(e.target.value, 10); setAccountIndex(Number.isFinite(n) && n >= 0 ? Math.min(99, n) : 0); }} className="cloak-input w-full tabular-nums" />
             </FormRow>
             <div className="space-y-1">

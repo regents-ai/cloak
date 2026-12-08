@@ -92,16 +92,17 @@ export function ShieldedWalletView({
   const [artifactProg, setArtifactProg] = useState<{ circuit: string; done: number; total: number } | null>(null);
   const [loadingPhase2, setLoadingPhase2] = useState(false), [errorMsg, setErrorMsg] = useState<string | null>(null), [notesDrawerOpen, setNotesDrawerOpen] = useState(false);
   const [actionModal, setActionModal] = useState<{ kind: ShieldedActionKind; initialAmount?: string } | null>(null), [modal, setModal] = useState<ActiveModal>(null);
-  const [create, setCreate] = useState<{ active: boolean; phrase: string | null; confirmed: boolean }>({ active: false, phrase: null, confirmed: false });
+  const [create, setCreate] = useState<{ active: boolean; phrase: string | null; confirmed: boolean; busy: boolean }>({ active: false, phrase: null, confirmed: false, busy: false });
   const [imp, setImp] = useState<{ kind: "phrase" | "viewingKey"; secret: string; busy: boolean; error: string | null }>({ kind: "phrase", secret: "", busy: false, error: null });
   const [revealedPhrase, setRevealedPhrase] = useState<string | null>(null), [phraseBusy, setPhraseBusy] = useState(false);
   const [activityFilter, setActivityFilter] = useState<"all" | "deposit" | "send" | "withdraw">("all");
   const [exp, setExp] = useState<{ format: "csv" | "json"; unredacted: boolean; busy: boolean }>({ format: "csv", unredacted: false, busy: false });
-  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]), importInputId = useId(), importErrorId = useId();
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]), phase2SeqRef = useRef(0), importInputId = useId(), importErrorId = useId();
 
   const dev = deviceNoun(platform), vaultName = secretBackingName(platform), acctLabel = secretAccountLabel(platform);
 
   const refreshPhase2 = useCallback(async () => {
+    const seq = ++phase2SeqRef.current;
     setLoadingPhase2(true); setPhase2Error(null);
     try {
       const [poolR, notesR, actR, chainsR, stealthR, advR] = await Promise.allSettled([
@@ -109,6 +110,7 @@ export function ShieldedWalletView({
         shieldedWalletIpc.activityHistory(), shieldedWalletIpc.supportedChains(),
         shieldedWalletIpc.stealthAddress(), shieldedWalletIpc.bn254Advisory(),
       ]);
+      if (phase2SeqRef.current !== seq) return;
       const errs: string[] = [];
       setPhase2((p) => ({
         pool: poolR.status === "fulfilled" ? poolR.value : (errs.push(`Pool stats: ${errText(poolR.reason)}`), p.pool),
@@ -119,7 +121,7 @@ export function ShieldedWalletView({
       if (stealthR.status === "fulfilled" && stealthR.value?.stealthMetaAddressUri) setStealth(stealthR.value);
       if (advR.status === "fulfilled" && advR.value?.title) setAdvisory(advR.value);
       if (errs.length > 0) setPhase2Error(errs.join(" · "));
-    } finally { setLoadingPhase2(false); }
+    } finally { if (phase2SeqRef.current === seq) setLoadingPhase2(false); }
   }, []);
 
   const refreshStatus = useCallback(async () => {
@@ -144,7 +146,8 @@ export function ShieldedWalletView({
 
   const runSafe = async (fn: () => Promise<void>) => { setErrorMsg(null); try { await fn(); } catch (err) { setErrorMsg(errText(err)); } };
   const handleSelectNetwork = (network: ShieldedWalletNetwork) => void runSafe(async () => {
-    setRevealedPhrase(null); setStealth(null);
+    phase2SeqRef.current += 1;
+    setRevealedPhrase(null); setStealth(null); setSyncing(false); setSyncProgress(null); setPrewarming(false); setArtifactProg(null);
     let next = await shieldedWalletIpc.setNetwork(network); setStatus(next);
     if (next.hasWallet && next.sidecarVerified) {
       try { next = await shieldedWalletIpc.open(); } catch (e) { setErrorMsg(errText(e)); }
@@ -166,13 +169,19 @@ export function ShieldedWalletView({
     setPrewarming(false); setArtifactProg(null);
   };
   const handleStartCreate = async () => {
-    setCreate({ active: true, phrase: null, confirmed: false }); setErrorMsg(null);
-    try { setCreate({ active: true, phrase: await shieldedWalletIpc.newPhrase(), confirmed: false }); }
-    catch (err) { setErrorMsg(errText(err)); setCreate({ active: false, phrase: null, confirmed: false }); }
+    setCreate({ active: true, phrase: null, confirmed: false, busy: false }); setErrorMsg(null);
+    try { setCreate({ active: true, phrase: await shieldedWalletIpc.newPhrase(), confirmed: false, busy: false }); }
+    catch (err) { setErrorMsg(errText(err)); setCreate({ active: false, phrase: null, confirmed: false, busy: false }); }
   };
-  const handleFinishCreate = () => {
-    if (!create.phrase || !create.confirmed) return;
-    void runSafe(async () => { const next = await shieldedWalletIpc.create(create.phrase!); setCreate({ active: false, phrase: null, confirmed: false }); setStatus(next); if (next.isOpen) void refreshPhase2(); onAnnounce(`Wallet saved to ${vaultName}`); });
+  const handleFinishCreate = async () => {
+    if (!create.phrase || !create.confirmed || create.busy) return;
+    setCreate((p) => ({ ...p, busy: true }));
+    await runSafe(async () => {
+      const next = await shieldedWalletIpc.create(create.phrase!);
+      setCreate({ active: false, phrase: null, confirmed: false, busy: false });
+      setStatus(next); if (next.isOpen) void refreshPhase2(); onAnnounce(`Wallet saved to ${vaultName}`);
+    });
+    setCreate((p) => (p.active ? { ...p, busy: false } : p));
   };
   const handleImportSubmit = async (e: React.FormEvent) => {
     e.preventDefault(); if (imp.busy) return;
@@ -227,7 +236,7 @@ export function ShieldedWalletView({
   if (!status) return <div role="status" className="mx-auto flex max-w-[880px] items-center gap-2 py-12 text-[13px] text-sec"><Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /><span>Loading Cloak Private Funds…</span></div>;
 
   const chains = phase2.chains?.chains ?? FALLBACK_SHIELDED_CHAINS;
-  const selectableChains = chains.filter((c) => c.hasNativeRailgunPool || PPV2_CHAINS.has(c.chainId));
+  const selectableChains = chains.filter((c) => c.chainId !== 31337 && (c.hasNativeRailgunPool || PPV2_CHAINS.has(c.chainId)));
   const bridgeChains = chains.filter((c) => !c.hasNativeRailgunPool && !PPV2_CHAINS.has(c.chainId));
   const onlineAllowed = status.transportMode === "tor" || status.transportMode === "directDegraded", activeChainId = networkKeyToChainId(status.network);
   const tMeta = status.transportMode === "tor" ? null : transportMeta(status.transportMode, platform);
@@ -322,7 +331,7 @@ export function ShieldedWalletView({
                   <label className="inline-flex items-center gap-2 text-[13px] cursor-pointer"><input type="checkbox" checked={create.confirmed} onChange={(e) => setCreate((p) => ({ ...p, confirmed: e.target.checked }))} /><span>I wrote these 12 words down safely</span></label>
                   <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" onClick={() => void handleCopyWithAutoClear(create.phrase!, "Recovery phrase", true)}><Copy aria-hidden="true" className="h-3.5 w-3.5" /><span>Copy (clears in 30s)</span></button>
                 </div>
-                <ConfirmActionBar confirmLabel="Save to local vault" disabled={!create.confirmed} onCancel={() => setCreate({ active: false, phrase: null, confirmed: false })} onConfirm={handleFinishCreate} />
+                <ConfirmActionBar confirmLabel={create.busy ? "Saving…" : "Save to local vault"} disabled={!create.confirmed || create.busy} onCancel={() => { if (!create.busy) setCreate({ active: false, phrase: null, confirmed: false, busy: false }); }} onConfirm={() => void handleFinishCreate()} />
               </>
             ) : <div role="status" className="flex items-center gap-2 py-6 text-[13px] text-sec"><Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /><span>Generating recovery phrase inside isolated engine…</span></div>}
           </SectionCard>
