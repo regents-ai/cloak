@@ -706,6 +706,76 @@ func TestChatStreamBrokerIncrementalChunksAndLeakGuard(t *testing.T) {
 	}
 }
 
+func TestBrokerChatStreamReconcilesDroppedTailAndRejectsDivergence(t *testing.T) {
+	srv, tok, _ := newTestPairedServer(t)
+
+	// 1. Fake host drops the final chunk ("stream!") before sending the full companion-reply:
+	// helper must repair the missing tail so both streamed deltas and signed done carry the full answer.
+	tailTurn := "dddddddd-dddd-dddd-dddd-dddddddddddd"
+	tailDone := asyncReq(srv, tok, "POST", "/v1/chat/stream", chatTurnRequest{TurnID: tailTurn, Prompt: "Dropped tail"})
+	tailTicket := pollCompanionNext(t, srv, "chat-stream")
+	for _, piece := range []string{"Live ", "token "} {
+		_ = mustControl(t, srv, command{Command: "companion-stream-chunk", ID: tailTicket, Text: piece})
+	}
+	replyCompanion(t, srv, tailTicket, 200, chatTurnResponse{
+		TurnID: tailTurn, ThreadID: tailTurn, Answer: "Live token stream!", Model: "qwen3-4b",
+		Route: desktopLocalRoute(), SecurityProfile: "localOnly", GroundedFolderNames: []string{}, LatencyMs: 30, CompletedAt: "2026-12-08T10:00:00Z",
+	})
+	tailRec := wantStatus(t, <-tailDone, 200)
+	tailEvents := parseSSEEvents(tailRec.Body.String())
+	var streamed strings.Builder
+	var doneEv *chatStreamDoneEvent
+	for _, ev := range tailEvents {
+		switch ev.Event {
+		case "delta":
+			var d map[string]string
+			if json.Unmarshal([]byte(ev.Data), &d) == nil {
+				streamed.WriteString(d["text"])
+			}
+		case "done":
+			var d chatStreamDoneEvent
+			if json.Unmarshal([]byte(ev.Data), &d) == nil {
+				doneEv = &d
+			}
+		case "error":
+			t.Fatalf("unexpected error event on tail repair: %s", ev.Data)
+		}
+	}
+	if streamed.String() != "Live token stream!" || doneEv == nil || doneEv.Reply != "Live token stream!" {
+		t.Fatalf("expected full repaired answer, streamed=%q done=%+v", streamed.String(), doneEv)
+	}
+
+	// 2. Fake host drops a middle chunk or sends divergent chunks: helper must fail closed with error and NO done event.
+	for _, tc := range []struct {
+		id     string
+		chunks []string
+		answer string
+	}{
+		{"eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee", []string{"Live ", "stream!"}, "Live token stream!"},
+		{"ffffffff-ffff-ffff-ffff-ffffffffffff", []string{"Live token stream! extra"}, "Live token stream!"},
+	} {
+		doneCh := asyncReq(srv, tok, "POST", "/v1/chat/stream", chatTurnRequest{TurnID: tc.id, Prompt: "Divergent stream"})
+		ticket := pollCompanionNext(t, srv, "chat-stream")
+		for _, piece := range tc.chunks {
+			_ = mustControl(t, srv, command{Command: "companion-stream-chunk", ID: ticket, Text: piece})
+		}
+		replyCompanion(t, srv, ticket, 200, chatTurnResponse{
+			TurnID: tc.id, ThreadID: tc.id, Answer: tc.answer, Model: "qwen3-4b",
+			Route: desktopLocalRoute(), SecurityProfile: "localOnly", GroundedFolderNames: []string{}, LatencyMs: 30, CompletedAt: "2026-12-08T10:00:00Z",
+		})
+		rec := wantStatus(t, <-doneCh, 200)
+		evs := parseSSEEvents(rec.Body.String())
+		hasErr, hasDone := false, false
+		for _, ev := range evs {
+			hasErr = hasErr || ev.Event == "error"
+			hasDone = hasDone || ev.Event == "done"
+		}
+		if !hasErr || hasDone {
+			t.Fatalf("expected error without done for divergent stream %v vs %q, got %+v", tc.chunks, tc.answer, evs)
+		}
+	}
+}
+
 func TestChatStreamLeakGuardClientCancelAndEmergencyLock(t *testing.T) {
 	srv, tok, _ := newTestPairedServer(t)
 	for _, chunks := range [][]string{

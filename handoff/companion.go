@@ -1694,14 +1694,24 @@ func (s *server) serveBrokerChatStream(
 				return "", "", false
 			}
 			var resp chatTurnResponse
-			_ = json.Unmarshal(clean, &resp)
+			if err := json.Unmarshal(clean, &resp); err != nil {
+				writeSSEErr(w, flusher, "local model reply invalid")
+				return "", "", false
+			}
 			if containsForbiddenLeak(resp.Answer) {
 				writeSSEErr(w, flusher, errStreamLeakBlocked.Error())
 				return "", "", false
 			}
-			// Backward compatibility: if the desktop host did not send incremental chunks, stream 64-rune slices.
-			if replyBuf.Len() == 0 && resp.Answer != "" {
-				for runes, i := []rune(resp.Answer), 0; i < len(runes); i += 64 {
+			// Reconcile streamed chunks against the final answer before marking done:
+			// repair any missing suffix (including an empty stream) in 64-rune slices,
+			// and fail closed if streamed text diverges from the final answer.
+			streamed := replyBuf.String()
+			if !strings.HasPrefix(resp.Answer, streamed) {
+				writeSSEErr(w, flusher, "incomplete companion reply stream")
+				return "", "", false
+			}
+			if tail := resp.Answer[len(streamed):]; tail != "" {
+				for runes, i := []rune(tail), 0; i < len(runes); i += 64 {
 					if turnCtx.Err() != nil {
 						s.emitCancelOrErr(w, flusher, turnCtx, nil)
 						return "", "", false
