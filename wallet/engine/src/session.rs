@@ -1515,9 +1515,9 @@ impl Wallet {
         let eth_feed = feeds.eth_usd.ok_or_else(|| {
             Failure::rejected("No Chainlink ETH/USD oracle is configured for this chain.", "chainlink eth")
         })?;
-        let eth = broadcast::read_chainlink_round(&self.rpc, eth_feed, block_ts, feeds.max_age_secs, at).await?;
+        let eth = broadcast::read_chainlink_round(&self.rpc, eth_feed, block_ts, feeds.eth_max_age_secs, at).await?;
         let usdc = if let Some(usdc_feed) = feeds.usdc_usd {
-            broadcast::read_chainlink_round(&self.rpc, usdc_feed, block_ts, feeds.max_age_secs, at).await?
+            broadcast::read_chainlink_round(&self.rpc, usdc_feed, block_ts, feeds.usdc_max_age_secs, at).await?
         } else {
             broadcast::ChainlinkReading {
                 feed: eth_feed,
@@ -1539,12 +1539,13 @@ impl Wallet {
         usdc: &broadcast::ChainlinkReading,
     ) -> ChainlinkOracleReference {
         let reading = if feed_addr == usdc.feed { usdc } else { eth };
+        let heartbeat_seconds = self.network.oracle_feeds().max_age_for_feed(feed_addr) as i64;
         ChainlinkOracleReference {
             feed_address: feed_addr.to_checksum(None),
             pair_label,
             reference_rate_decimal: rate_str,
             updated_at_unix: reading.updated_at as i64,
-            heartbeat_seconds: self.network.oracle_feeds().max_age_secs as i64,
+            heartbeat_seconds,
             round_id: Some(reading.round_id.to_string()),
         }
     }

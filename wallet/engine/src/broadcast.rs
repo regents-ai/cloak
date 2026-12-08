@@ -29,8 +29,11 @@ pub const MAINNET_USDC_USD_FEED: Address = chains::MAINNET_USDC_USD_FEED;
 /// Sepolia Chainlink ETH/USD feed (USDC treated as 1 USD peg on Sepolia testnet when no feed exists).
 pub const SEPOLIA_ETH_USD_FEED: Address = chains::SEPOLIA_ETH_USD_FEED;
 
-/// Maximum allowed Chainlink oracle age (seconds) before failing closed.
-const MAINNET_MAX_ORACLE_AGE_SECS: u64 = 3_600;
+/// Maximum allowed Chainlink oracle age (seconds) before failing closed:
+/// ETH/USD keeps a tight 1h (+5m slack) ceiling; USDC/USD matches Chainlink's 24h (+5m slack)
+/// heartbeat on Ethereum, Arbitrum, Polygon, and Base so stablecoin feeds do not falsely trip.
+const MAINNET_ETH_MAX_ORACLE_AGE_SECS: u64 = 3_900;
+const MAINNET_USDC_MAX_ORACLE_AGE_SECS: u64 = 86_700;
 const TESTNET_MAX_ORACLE_AGE_SECS: u64 = 86_400;
 
 /// Maximum permitted broadcaster fee markup over Chainlink-computed fair gas cost (3.0x = 30,000 bps).
@@ -72,7 +75,8 @@ sol! {
 pub struct OracleFeeds {
     pub eth_usd: Option<Address>,
     pub usdc_usd: Option<Address>,
-    pub max_age_secs: u64,
+    pub eth_max_age_secs: u64,
+    pub usdc_max_age_secs: u64,
 }
 
 impl OracleFeeds {
@@ -81,16 +85,20 @@ impl OracleFeeds {
         test_eth_usd: Option<Address>,
         test_usdc_usd: Option<Address>,
     ) -> Self {
-        let (eth_usd, usdc_usd, max_age_secs) = match chain_id {
-            1 => (Some(chains::MAINNET_ETH_USD_FEED), Some(chains::MAINNET_USDC_USD_FEED), MAINNET_MAX_ORACLE_AGE_SECS),
-            42_161 => (Some(chains::ARBITRUM_ETH_USD_FEED), Some(chains::ARBITRUM_USDC_USD_FEED), MAINNET_MAX_ORACLE_AGE_SECS),
-            137 => (Some(chains::POLYGON_ETH_USD_FEED), Some(chains::POLYGON_USDC_USD_FEED), MAINNET_MAX_ORACLE_AGE_SECS),
-            8_453 => (Some(chains::BASE_ETH_USD_FEED), Some(chains::BASE_USDC_USD_FEED), MAINNET_MAX_ORACLE_AGE_SECS),
-            11_155_111 => (Some(chains::SEPOLIA_ETH_USD_FEED), None, TESTNET_MAX_ORACLE_AGE_SECS),
-            31_337 => (test_eth_usd, test_usdc_usd, TESTNET_MAX_ORACLE_AGE_SECS),
-            _ => (None, None, MAINNET_MAX_ORACLE_AGE_SECS),
+        let (eth_usd, usdc_usd, eth_max_age_secs, usdc_max_age_secs) = match chain_id {
+            1 => (Some(chains::MAINNET_ETH_USD_FEED), Some(chains::MAINNET_USDC_USD_FEED), MAINNET_ETH_MAX_ORACLE_AGE_SECS, MAINNET_USDC_MAX_ORACLE_AGE_SECS),
+            42_161 => (Some(chains::ARBITRUM_ETH_USD_FEED), Some(chains::ARBITRUM_USDC_USD_FEED), MAINNET_ETH_MAX_ORACLE_AGE_SECS, MAINNET_USDC_MAX_ORACLE_AGE_SECS),
+            137 => (Some(chains::POLYGON_ETH_USD_FEED), Some(chains::POLYGON_USDC_USD_FEED), MAINNET_ETH_MAX_ORACLE_AGE_SECS, MAINNET_USDC_MAX_ORACLE_AGE_SECS),
+            8_453 => (Some(chains::BASE_ETH_USD_FEED), Some(chains::BASE_USDC_USD_FEED), MAINNET_ETH_MAX_ORACLE_AGE_SECS, MAINNET_USDC_MAX_ORACLE_AGE_SECS),
+            11_155_111 => (Some(chains::SEPOLIA_ETH_USD_FEED), None, TESTNET_MAX_ORACLE_AGE_SECS, TESTNET_MAX_ORACLE_AGE_SECS),
+            31_337 => (test_eth_usd, test_usdc_usd, TESTNET_MAX_ORACLE_AGE_SECS, TESTNET_MAX_ORACLE_AGE_SECS),
+            _ => (None, None, MAINNET_ETH_MAX_ORACLE_AGE_SECS, MAINNET_USDC_MAX_ORACLE_AGE_SECS),
         };
-        Self { eth_usd, usdc_usd, max_age_secs }
+        Self { eth_usd, usdc_usd, eth_max_age_secs, usdc_max_age_secs }
+    }
+
+    pub fn max_age_for_feed(&self, feed: Address) -> u64 {
+        if self.usdc_usd == Some(feed) { self.usdc_max_age_secs } else { self.eth_max_age_secs }
     }
 }
 
@@ -102,6 +110,16 @@ pub struct ChainlinkReading {
     pub decimals: u8,
     pub updated_at: u64,
     pub round_id: u128,
+}
+
+pub fn validate_chainlink_freshness(updated_at: u64, block_timestamp: u64, max_age_secs: u64) -> Result<(), Failure> {
+    if updated_at == 0 || block_timestamp.saturating_sub(updated_at) > max_age_secs {
+        return Err(Failure::rejected("The on-chain price oracle data is stale.", "chainlink stale"));
+    }
+    if updated_at > block_timestamp.saturating_add(120) {
+        return Err(Failure::rejected("The on-chain price oracle timestamp is in the future.", "chainlink skew"));
+    }
+    Ok(())
 }
 
 /// Reads a Chainlink `AggregatorV3Interface` price feed (across quorum RPCs when >= 2
@@ -127,12 +145,7 @@ pub async fn read_chainlink_round(
         return Err(Failure::rejected("The on-chain price oracle round is incomplete.", "chainlink round"));
     }
     let updated_at: u64 = round.updatedAt.try_into().unwrap_or(0);
-    if updated_at == 0 || block_timestamp.saturating_sub(updated_at) > max_age_secs {
-        return Err(Failure::rejected("The on-chain price oracle data is stale.", "chainlink stale"));
-    }
-    if updated_at > block_timestamp.saturating_add(120) {
-        return Err(Failure::rejected("The on-chain price oracle timestamp is in the future.", "chainlink skew"));
-    }
+    validate_chainlink_freshness(updated_at, block_timestamp, max_age_secs)?;
     Ok(ChainlinkReading {
         feed,
         answer: round.answer.into_raw(),
@@ -183,9 +196,9 @@ pub async fn check_broadcaster_fee_sanity(
         let eth_feed = feeds.eth_usd.ok_or_else(|| {
             Failure::rejected("No on-chain Chainlink oracle is configured to verify broadcaster fees.", "chainlink missing")
         })?;
-        let (eth_price, eth_dec) = read_chainlink_price(rpc, eth_feed, block_ts, feeds.max_age_secs, block).await?;
+        let (eth_price, eth_dec) = read_chainlink_price(rpc, eth_feed, block_ts, feeds.eth_max_age_secs, block).await?;
         let (usdc_price, usdc_dec) = match feeds.usdc_usd {
-            Some(usdc_feed) => read_chainlink_price(rpc, usdc_feed, block_ts, feeds.max_age_secs, block).await?,
+            Some(usdc_feed) => read_chainlink_price(rpc, usdc_feed, block_ts, feeds.usdc_max_age_secs, block).await?,
             None => (U256::from(100_000_000u64), 8u8),
         };
         let num = gas_ceiling_wei
@@ -900,5 +913,26 @@ mod tests {
         assert_eq!(verify_secondary_receipt(&run_one("200 OK", format!(r#"{{"jsonrpc":"2.0","id":1,"result":{{"blockHash":"{bh:#x}"}}}}"#)).await, tx_hash, Some(bh)).await.unwrap_err().place, "dual_receipt missing_status");
         assert_eq!(verify_secondary_receipt(&run_one("200 OK", format!(r#"{{"jsonrpc":"2.0","id":1,"result":{{"status":"0x1","blockHash":"{other:#x}"}}}}"#)).await, tx_hash, Some(bh)).await.unwrap_err().place, "dual_receipt block_hash_mismatch");
         verify_secondary_receipt(&run_one("200 OK", format!(r#"{{"jsonrpc":"2.0","id":1,"result":{{"status":"0x1","blockHash":"{bh:#x}"}}}}"#)).await, tx_hash, Some(bh)).await.unwrap();
+    }
+
+    #[test]
+    fn per_feed_oracle_heartbeats_reject_stale_eth_and_accept_24h_usdc() {
+        let now = 1_796_700_000u64;
+        for chain_id in [1u64, 42_161, 137, 8_453] {
+            let feeds = OracleFeeds::for_chain(chain_id, None, None);
+            assert_eq!(feeds.eth_max_age_secs, 3_900);
+            assert_eq!(feeds.usdc_max_age_secs, 86_700);
+            assert_eq!(feeds.max_age_for_feed(feeds.eth_usd.unwrap()), 3_900);
+            assert_eq!(feeds.max_age_for_feed(feeds.usdc_usd.unwrap()), 86_700);
+            // Stale ETH/USD (4,951s or 3,901s) MUST still fail closed.
+            assert_eq!(validate_chainlink_freshness(now - 3_901, now, feeds.eth_max_age_secs).unwrap_err().place, "chainlink stale");
+            assert_eq!(validate_chainlink_freshness(now - 4_951, now, feeds.eth_max_age_secs).unwrap_err().place, "chainlink stale");
+            // Live Mainnet (4,951s) and Base (48,168s) USDC/USD readings pass under 24h + 5m slack.
+            assert!(validate_chainlink_freshness(now - 4_951, now, feeds.usdc_max_age_secs).is_ok());
+            assert!(validate_chainlink_freshness(now - 48_168, now, feeds.usdc_max_age_secs).is_ok());
+            // Stale USDC/USD (> 86,700s) and future skew (> +120s) still fail closed.
+            assert_eq!(validate_chainlink_freshness(now - 86_701, now, feeds.usdc_max_age_secs).unwrap_err().place, "chainlink stale");
+            assert_eq!(validate_chainlink_freshness(now + 121, now, feeds.usdc_max_age_secs).unwrap_err().place, "chainlink skew");
+        }
     }
 }
