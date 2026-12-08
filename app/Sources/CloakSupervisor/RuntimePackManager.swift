@@ -15,6 +15,8 @@ public final class RuntimePackManager {
     public let manifest: Manifest; public let layout: Layout
     public private(set) var states: [Manifest.RuntimePackID: PackState] = [:]
     @ObservationIgnored private var inflight: [Manifest.RuntimePackID: Task<Void, any Error>] = [:]
+    @ObservationIgnored private var inflightTokens: [Manifest.RuntimePackID: UUID] = [:]
+    @ObservationIgnored private var priorStates: [Manifest.RuntimePackID: PackState] = [:]
     @ObservationIgnored private let session: URLSession
     @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "runtime-packs")
 
@@ -33,7 +35,13 @@ public final class RuntimePackManager {
         for pack in manifest.runtimePacks { let st = state(for: pack.id); if st.isBusy { return (pack, st) } }
         return nil
     }
-    public func refresh() { for pack in manifest.runtimePacks where !(states[pack.id]?.isBusy == true) { states[pack.id] = computeLocalState(for: pack.id) } }
+    public func refresh() {
+        for pack in manifest.runtimePacks where !(states[pack.id]?.isBusy == true) {
+            let local = computeLocalState(for: pack.id)
+            if case .stalePin = states[pack.id], case .installed = local { continue }
+            states[pack.id] = local
+        }
+    }
 
     public func refreshAsync() { Task { [weak self] in await self?.refreshVerified() } }
 
@@ -68,12 +76,16 @@ public final class RuntimePackManager {
     }
 
     public func cancel(_ id: Manifest.RuntimePackID) {
-        inflight[id]?.cancel(); inflight[id] = nil
-        try? FileManager.default.removeItem(at: partialArchiveURL(for: id)); states[id] = computeLocalState(for: id)
+        inflight[id]?.cancel(); inflight[id] = nil; inflightTokens[id] = nil
+        try? FileManager.default.removeItem(at: partialArchiveURL(for: id))
+        let prior = priorStates.removeValue(forKey: id)
+        let local = computeLocalState(for: id)
+        if case .stalePin = prior, case .installed = local { states[id] = prior; refreshAsync() }
+        else { states[id] = local }
     }
 
     public func remove(_ id: Manifest.RuntimePackID) {
-        cancel(id); guard let pack = manifest.pack(id) else { return }
+        priorStates[id] = nil; cancel(id); guard let pack = manifest.pack(id) else { return }
         let pins = pack.parts.compactMap { manifest.pin(for: $0) }
         guard !pins.allSatisfy({ layout.isBundled($0) }) else { return }
         if id == .privacyPoolsV2 {
@@ -123,8 +135,15 @@ public final class RuntimePackManager {
     private func partialArchiveURL(for id: Manifest.RuntimePackID) -> URL { layout.runtimes.appending(path: ".\(id.rawValue).tar.gz.part") }
 
     private func launchInstallTask(for id: Manifest.RuntimePackID) -> Task<Void, any Error> {
+        let token = UUID(); let prior = states[id]
+        priorStates[id] = prior; inflightTokens[id] = token
         let task = Task<Void, any Error> { [weak self] in
-            guard let self else { return }; defer { self.inflight[id] = nil }
+            guard let self else { return }
+            defer {
+                if self.inflightTokens[id] == token {
+                    self.inflight[id] = nil; self.inflightTokens[id] = nil; self.priorStates[id] = nil
+                }
+            }
             guard let pack = self.manifest.pack(id) else { throw Failure(.partMissing, "\(id.rawValue): missing pack descriptor") }
             let pins = pack.parts.compactMap { self.manifest.pin(for: $0) }
             guard pins.count == pack.parts.count else { throw Failure(.partMissing, "\(id.rawValue): manifest missing one or more part pins") }
@@ -133,18 +152,32 @@ public final class RuntimePackManager {
             self.logger.notice("downloading runtime pack \(id.rawValue, privacy: .public) (\(pack.archiveSize) bytes)")
             do {
                 try await Self.downloadAndVerifyArchive(pack: pack, partURL: partURL, session: self.session) { [weak self] done, total in
-                    Task { @MainActor in guard let self, self.inflight[id] != nil else { return }; self.states[id] = .downloading(bytesDone: done, totalBytes: total) }
+                    Task { @MainActor in
+                        guard let self, self.inflightTokens[id] == token, case .downloading = self.states[id] else { return }
+                        self.states[id] = .downloading(bytesDone: done, totalBytes: total)
+                    }
                 }
-                try Task.checkCancellation(); self.states[id] = .extracting
+                try Task.checkCancellation()
+                guard self.inflightTokens[id] == token else { throw CancellationError() }
+                self.states[id] = .extracting
                 let installedBytes = try await Self.extractAndInstall(pack: pack, pins: pins, archiveURL: partURL, layout: self.layout)
+                try Task.checkCancellation()
+                guard self.inflightTokens[id] == token else { throw CancellationError() }
                 try? FileManager.default.removeItem(at: partURL); self.states[id] = .installed(bytesOnDisk: installedBytes)
                 self.logger.notice("installed verified runtime pack \(id.rawValue, privacy: .public) (\(installedBytes) bytes)")
             } catch is CancellationError {
-                self.states[id] = self.computeLocalState(for: id); throw CancellationError()
+                if self.inflightTokens[id] == token {
+                    let local = self.computeLocalState(for: id)
+                    if case .stalePin = prior, case .installed = local { self.states[id] = prior; self.refreshAsync() }
+                    else { self.states[id] = local }
+                }
+                throw CancellationError()
             } catch let failure as Failure {
-                self.states[id] = .failed(failure.detail); self.logger.error("runtime pack \(id.rawValue, privacy: .public) failed: \(failure.detail, privacy: .public)"); throw failure
+                if self.inflightTokens[id] == token { self.states[id] = .failed(failure.detail) }
+                self.logger.error("runtime pack \(id.rawValue, privacy: .public) failed: \(failure.detail, privacy: .public)"); throw failure
             } catch {
-                let msg = error.localizedDescription; self.states[id] = .failed(msg)
+                let msg = error.localizedDescription
+                if self.inflightTokens[id] == token { self.states[id] = .failed(msg) }
                 self.logger.error("runtime pack \(id.rawValue, privacy: .public) failed: \(msg, privacy: .public)")
                 throw Failure(.partMissing, "\(id.rawValue): \(msg)")
             }

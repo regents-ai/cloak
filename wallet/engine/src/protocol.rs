@@ -21,6 +21,7 @@ pub enum Op {
     Phrase,
     Open,
     Sync,
+    #[serde(alias = "prewarmArtifacts", alias = "prewarm_artifacts")]
     Prewarm,
     Quote,
     Send,

@@ -63,6 +63,7 @@ struct ShieldedPrivateSwapView: View {
     @State private var consumedHashesSnapshot: Set<String> = []
     @State private var isLoadingQuote = false; @State private var isSubmitting = false; @State private var isAuthenticating = false
     @State private var errorMessage: String?; @State private var submittedResponse: PrivateSwapExecuteResponse?
+    @State private var quoteSeq = 0
 
     private static let slippagePresets: [(label: String, bps: Int)] = [("0.3%", 30), ("0.5%", 50), ("1.0%", 100)]
 
@@ -102,7 +103,7 @@ struct ShieldedPrivateSwapView: View {
     @ViewBuilder private func content(nowUnix: Int64) -> some View {
         Form {
             if let networkHeader { networkHeader }
-            if !chains.isEmpty { Section("Source shielded pool") { ShieldedChainPickerStrip(chains: chains.filter(\.hasNativeRailgunPool), selectedChainId: $sourceChainId) } }
+            if !chains.isEmpty { Section("Source shielded pool") { ShieldedChainPickerStrip(chains: chains.filter(\.hasNativeRailgunPool), selectedChainId: $sourceChainId).disabled(isSubmitting) } }
             else if let chainsError {
                 Section("Source shielded pool") {
                     ShieldedWalletProblemText(message: chainsError)
@@ -110,12 +111,12 @@ struct ShieldedPrivateSwapView: View {
                 }
             }
             Section {
-                Picker("Destination", selection: $destinationChainId) { ForEach(availableDestinationChains) { Text($0.displayName).tag($0) } }
-                Picker("Sell", selection: $sellTokenSymbol) { Text("USDC").tag("USDC"); Text("ETH").tag("ETH") }
-                TextField("Amount", text: $sellAmount, prompt: Text("100")).monospacedDigit().textFieldStyle(.roundedBorder)
-                Picker("Receive", selection: $buyTokenSymbol) { Text("ETH").tag("ETH"); Text("USDC").tag("USDC") }
-                Picker("Venue rail", selection: $preferredRail) { ForEach(ShieldedBridgeRail.allCases) { Text($0.title).tag($0) } }
-                Picker("Max slippage", selection: $maxSlippageBps) { ForEach(Self.slippagePresets, id: \.bps) { Text($0.label).tag($0.bps) } }.pickerStyle(.segmented)
+                Picker("Destination", selection: $destinationChainId) { ForEach(availableDestinationChains) { Text($0.displayName).tag($0) } }.disabled(isSubmitting)
+                Picker("Sell", selection: $sellTokenSymbol) { Text("USDC").tag("USDC"); Text("ETH").tag("ETH") }.disabled(isSubmitting)
+                TextField("Amount", text: $sellAmount, prompt: Text("100")).monospacedDigit().textFieldStyle(.roundedBorder).disabled(isSubmitting)
+                Picker("Receive", selection: $buyTokenSymbol) { Text("ETH").tag("ETH"); Text("USDC").tag("USDC") }.disabled(isSubmitting)
+                Picker("Venue rail", selection: $preferredRail) { ForEach(ShieldedBridgeRail.allCases) { Text($0.title).tag($0) } }.disabled(isSubmitting)
+                Picker("Max slippage", selection: $maxSlippageBps) { ForEach(Self.slippagePresets, id: \.bps) { Text($0.label).tag($0.bps) } }.pickerStyle(.segmented).disabled(isSubmitting)
                 HStack {
                     Spacer(); if isLoadingQuote { ProgressView().controlSize(.small) }
                     Button(activeQuote == nil ? "Get quote" : "Refresh quote", action: fetchQuote)
@@ -179,17 +180,22 @@ struct ShieldedPrivateSwapView: View {
         }
     }
 
-    private func invalidateQuote() { activeQuote = nil; activeRequest = nil; errorMessage = nil }
+    private func invalidateQuote() { quoteSeq += 1; activeQuote = nil; activeRequest = nil; errorMessage = nil }
 
     private func fetchQuote() {
+        quoteSeq += 1; let seq = quoteSeq
         errorMessage = nil; submittedResponse = nil; let req = currentRequest; isLoadingQuote = true
         Task {
             let iv = ShieldedPhase3Telemetry.signposter.beginInterval("PrivateSwapQuote")
-            defer { ShieldedPhase3Telemetry.signposter.endInterval("PrivateSwapQuote", iv); isLoadingQuote = false }
+            defer { ShieldedPhase3Telemetry.signposter.endInterval("PrivateSwapQuote", iv); if quoteSeq == seq { isLoadingQuote = false } }
             do {
                 let q = try await dataSource.requestPrivateSwapQuote(req)
+                guard quoteSeq == seq else { return }
                 consumedHashesSnapshot = await ledger.snapshotConsumedHashes(); activeRequest = req; activeQuote = q
-            } catch { errorMessage = ShieldedWallet.message(for: error) ?? error.localizedDescription }
+            } catch {
+                guard quoteSeq == seq else { return }
+                errorMessage = ShieldedWallet.message(for: error) ?? error.localizedDescription
+            }
         }
     }
 
@@ -206,6 +212,7 @@ struct ShieldedPrivateSwapView: View {
             do {
                 let res = try await dataSource.executePrivateSwap(PrivateSwapExecuteRequest(quoteId: quote.quoteId, exactQuoteSha256: sha, isolatedTorCircuitId: quote.isolatedTorCircuitId))
                 _ = await ledger.consumeQuoteHash(sha); consumedHashesSnapshot = await ledger.snapshotConsumedHashes()
+                activeQuote = nil; activeRequest = nil
                 submittedResponse = res; onSubmitted?(res)
             } catch let p as ShieldedWalletProblem where p.message == ShieldedWalletProblem.authenticationCancelled.message { return }
             catch { errorMessage = ShieldedWallet.message(for: error) ?? error.localizedDescription }
@@ -225,6 +232,7 @@ struct ShieldedFundPrivateAIView: View {
     @State private var consumedHashesSnapshot: Set<String> = []; @State private var usedEphemeralsSnapshot: Set<String> = []
     @State private var isLoadingQuote = false; @State private var isSubmitting = false; @State private var isAuthenticating = false
     @State private var errorMessage: String?; @State private var fundedResponse: PrivateAIFundingExecuteResponse?
+    @State private var quoteSeq = 0
 
     init(
         dataSource: any ShieldedWalletPhase3DataSource, securityProfile: SecurityProfile = .privateCloud,
@@ -263,7 +271,7 @@ struct ShieldedFundPrivateAIView: View {
                             selectedTarget = t; amountText = t.presetSourceAmounts[1]; destinationDepositAddress = ""; invalidateQuote()
                         }
                     }
-                }
+                }.disabled(isSubmitting)
             } header: { Text("Destination") } footer: { Text("Uses a fresh one-time address so funding is not linked to your public wallet.") }
 
             Section {
@@ -276,12 +284,12 @@ struct ShieldedFundPrivateAIView: View {
                         }
                     }
                     Spacer()
-                }
-                TextField("Amount", text: $amountText, prompt: Text(selectedTarget.presetSourceAmounts.first ?? "25")).monospacedDigit().textFieldStyle(.roundedBorder).onChange(of: amountText) { invalidateQuote() }
+                }.disabled(isSubmitting)
+                TextField("Amount", text: $amountText, prompt: Text(selectedTarget.presetSourceAmounts.first ?? "25")).monospacedDigit().textFieldStyle(.roundedBorder).disabled(isSubmitting).onChange(of: amountText) { invalidateQuote() }
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Provider deposit address (optional · 2-hop auto-activate)").font(.caption).foregroundStyle(.secondary)
                     TextField("Provider deposit address", text: $destinationDepositAddress, prompt: Text("0x… EIP-55 (leave empty for ephemeral-only)"))
-                        .labelsHidden().font(.system(.callout, design: .monospaced)).textFieldStyle(.roundedBorder).onChange(of: destinationDepositAddress) { invalidateQuote() }
+                        .labelsHidden().font(.system(.callout, design: .monospaced)).textFieldStyle(.roundedBorder).disabled(isSubmitting).onChange(of: destinationDepositAddress) { invalidateQuote() }
                 }
                 HStack {
                     Spacer(); if isLoadingQuote { ProgressView().controlSize(.small) }
@@ -368,18 +376,23 @@ struct ShieldedFundPrivateAIView: View {
         }.padding(.vertical, 2)
     }
 
-    private func invalidateQuote() { activeQuote = nil; activeRequest = nil; errorMessage = nil }
+    private func invalidateQuote() { quoteSeq += 1; activeQuote = nil; activeRequest = nil; errorMessage = nil }
 
     private func fetchFundingQuote() {
+        quoteSeq += 1; let seq = quoteSeq
         errorMessage = nil; fundedResponse = nil; let req = currentRequest; isLoadingQuote = true
         Task {
             let iv = ShieldedPhase3Telemetry.signposter.beginInterval("PrivateAIFundQuote")
-            defer { ShieldedPhase3Telemetry.signposter.endInterval("PrivateAIFundQuote", iv); isLoadingQuote = false }
+            defer { ShieldedPhase3Telemetry.signposter.endInterval("PrivateAIFundQuote", iv); if quoteSeq == seq { isLoadingQuote = false } }
             do {
                 let q = try await dataSource.requestPrivateAIFundingQuote(req)
+                guard quoteSeq == seq else { return }
                 consumedHashesSnapshot = await ledger.snapshotConsumedHashes(); usedEphemeralsSnapshot = await ledger.snapshotUsedEphemeralAddresses()
                 activeRequest = req; activeQuote = q
-            } catch { errorMessage = ShieldedWallet.message(for: error) ?? error.localizedDescription }
+            } catch {
+                guard quoteSeq == seq else { return }
+                errorMessage = ShieldedWallet.message(for: error) ?? error.localizedDescription
+            }
         }
     }
 
@@ -400,6 +413,7 @@ struct ShieldedFundPrivateAIView: View {
                 _ = await ledger.consumeQuoteHash(sha)
                 if let eph = preCheck.normalizedEphemeralAddress { _ = await ledger.recordUsedEphemeralAddress(eph) }
                 consumedHashesSnapshot = await ledger.snapshotConsumedHashes(); usedEphemeralsSnapshot = await ledger.snapshotUsedEphemeralAddresses()
+                activeQuote = nil; activeRequest = nil
                 fundedResponse = res; onFunded?(res)
             } catch let p as ShieldedWalletProblem where p.message == ShieldedWalletProblem.authenticationCancelled.message { return }
             catch { errorMessage = ShieldedWallet.message(for: error) ?? error.localizedDescription }

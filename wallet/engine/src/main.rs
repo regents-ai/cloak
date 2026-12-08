@@ -4,7 +4,10 @@
 use std::{
     io::{self, BufRead, Write},
     process::ExitCode,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use cloak_wallet::{
@@ -22,39 +25,57 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let mut session = Session::default();
-    let report: Report = Arc::new(|progress| emit(&Line::Progress(&progress)));
+    let stdout_closed = Arc::new(AtomicBool::new(false));
+    let report_closed = Arc::clone(&stdout_closed);
+    let report: Report = Arc::new(move |progress| {
+        if !report_closed.load(Ordering::Relaxed) && !emit(&Line::Progress(&progress)) {
+            report_closed.store(true, Ordering::Relaxed);
+        }
+    });
     let mut input = io::stdin().lock();
     // Room for an `open` line without growing, which would leave a copy of the secret behind.
     let mut line = String::with_capacity(4096);
+    let mut exit = ExitCode::SUCCESS;
     loop {
+        if stdout_closed.load(Ordering::Relaxed) {
+            exit = ExitCode::FAILURE;
+            break;
+        }
         line.zeroize();
         match input.read_line(&mut line) {
             Ok(0) => break,
             Ok(_) => {}
             Err(_) => {
                 eprintln!("cloak-wallet: standard input could not be read");
-                return ExitCode::FAILURE;
+                exit = ExitCode::FAILURE;
+                break;
             }
         }
         let result = runtime.block_on(session.handle(&line, &report));
-        match result {
+        let ok = match result {
             Ok(reply) => emit(&Line::Ok(&reply)),
             Err(failure) => {
                 eprintln!("cloak-wallet: {:?} at {}", failure.code, failure.place);
                 emit(&Line::Error {
                     code: failure.code,
                     message: &failure.message,
-                });
+                })
             }
+        };
+        if !ok {
+            stdout_closed.store(true, Ordering::Relaxed);
+            exit = ExitCode::FAILURE;
+            break;
         }
     }
     line.zeroize();
-    ExitCode::SUCCESS
+    drop(session);
+    exit
 }
 
-/// Writes one whole line to standard output, from any thread. When the app has closed it, the
-/// app is gone and so is this process, as if it had been killed.
-fn emit(line: &Line) {
+/// Writes one whole line to standard output, from any thread. Returns `false` if stdout closed
+/// so the caller exits cleanly through `Drop` (zeroizing keys and reaping sandboxed workers).
+fn emit(line: &Line) -> bool {
     // Room for a phrase reply without growing, which would leave a copy of the phrase behind.
     let mut bytes = Zeroizing::new(Vec::with_capacity(4096));
     serde_json::to_writer(&mut *bytes, line).expect("protocol lines always serialize");
@@ -66,6 +87,7 @@ fn emit(line: &Line) {
         .is_err()
     {
         eprintln!("cloak-wallet: standard output is closed");
-        std::process::exit(1);
+        return false;
     }
+    true
 }

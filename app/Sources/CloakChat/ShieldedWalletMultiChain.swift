@@ -328,6 +328,7 @@ public actor ConsumedSwapQuoteLedger {
     }
     public func snapshotConsumedHashes() -> Set<String> { consumedHashes }
     public func snapshotUsedEphemeralAddresses() -> Set<String> { usedEphemeralAddresses }
+    public func reset() { consumedHashes.removeAll(); usedEphemeralAddresses.removeAll(); highWaterUnix = 0 }
 
     public func verifyAndConsumeSwap(
         quote: PrivateSwapQuote, against request: PrivateSwapQuoteRequest, securityProfile: SecurityProfile = .privateCloud,

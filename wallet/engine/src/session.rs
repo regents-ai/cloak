@@ -98,6 +98,8 @@ impl Session {
         match op {
             Op::Phrase => phrase(),
             Op::Open => {
+                // Drop any prior Wallet first so fixed loopback artifact ports are released before rebind.
+                self.wallet = None;
                 let (wallet, opened) = Wallet::open(parse::<OpenRequest>(line)?).await?;
                 self.wallet = Some(wallet);
                 Ok(Reply::Opened(opened))
@@ -576,6 +578,7 @@ impl Wallet {
         if let Some(ref key) = options.retry_recovery_key {
             self.ensure_retry_not_already_spent(key).await?;
         }
+        crate::privacy_rail::ensure_recovery_complete(self.meta.recovery_complete)?;
         self.check_funds(&chosen, owner, fee_output.as_ref()).await?;
 
         let used = match &chosen {
@@ -677,6 +680,7 @@ impl Wallet {
             self.validate_broadcast_options(&chosen, &options)?;
 
         self.rpc.check_chain(self.network.chain_id()).await?;
+        crate::privacy_rail::ensure_recovery_complete(self.meta.recovery_complete)?;
         self.check_funds(&chosen, owner, fee_output.as_ref()).await?;
         if terms != self.protocol_fee_and_arrives(&chosen).await? {
             return Err(out_of_date());
@@ -931,6 +935,12 @@ impl Wallet {
                 let spends = self.spends(*token, *amount, to, None, Some((contract, adapt_params))).await?;
                 let proved = self.railgun.prove(&spends, &mut rand::rng()).await?;
                 let (tree, primary_nullifiers) = extract_nullifiers(&proved.proved_operations);
+                if let Some(prev_nfs) = &retry_prev_nullifiers
+                    && let Err(err) = broadcast::require_shared_nullifier(prev_nfs, &primary_nullifiers)
+                {
+                    self.railgun.discard(&proved.proved_operations).await;
+                    return Err(err);
+                }
                 let calldata = proved
                     .tx_data
                     .input
@@ -1310,6 +1320,15 @@ impl Wallet {
         } else if let Some(mut saved) = self.state.load()? {
             self.meta.apply_metadata(&mut saved);
             self.state.save(&saved)?;
+        } else {
+            // Fresh unsynced wallet: still persist recovery rows, consumed quotes, and ephemeral vaults
+            // so pre-broadcast state is never silently lost on crash before the first sync finishes.
+            let initial = Snapshot {
+                block: self.railgun.synced_block(),
+                private: Vec::new(),
+                public: Vec::new(),
+            };
+            self.save_state(&initial)?;
         }
         Ok(())
     }
@@ -1843,6 +1862,7 @@ impl Wallet {
         report: &Report,
     ) -> Result<PrivateSwapExecuteResponse, Failure> {
         self.sender()?;
+        crate::privacy_rail::ensure_recovery_complete(self.meta.recovery_complete)?;
         let quote = self.pending_swap_quotes.get(&req.quote_id).cloned().ok_or_else(|| {
             Failure::rejected(
                 "That swap quote is missing or already consumed. Request a fresh quote.",
@@ -2077,6 +2097,7 @@ impl Wallet {
         req: &PrivateAIFundingExecuteRequest,
         report: &Report,
     ) -> Result<PrivateAIFundingExecuteResponse, Failure> {
+        crate::privacy_rail::ensure_recovery_complete(self.meta.recovery_complete)?;
         let main_eoa = self.sender()?.address();
         let quote = self.pending_ai_fund_quotes.get(&req.quote_id).cloned().ok_or_else(|| {
             Failure::rejected("That Private AI funding quote is missing or already consumed.", "ai missing")
@@ -2209,6 +2230,7 @@ impl Wallet {
             counterparty,
             mode,
         );
+        self.persist_metadata_if_saved()?;
         let _ = self.refresh(&quiet()).await;
 
         Ok(PrivateAIFundingExecuteResponse {
@@ -2351,6 +2373,7 @@ impl Wallet {
             format!("Sweep ephemeral #{address_index} ({ephem_checksum}) -> shielded pool"),
             BroadcastMode::SelfEoa,
         );
+        self.persist_metadata_if_saved()?;
         let _ = self.refresh(&quiet()).await;
 
         Ok(SweepEphemeralResponse {

@@ -422,7 +422,7 @@ impl ShieldedAction {
 camel_struct!(pub struct ShieldedOpenedDto {
     #[serde(rename = "walletID", alias = "walletId")] pub wallet_id: String,
     pub private_address: String, pub public_address: Option<String>, pub can_send: bool, pub snapshot: Option<Value>,
-    #[serde(default)] pub synced_checkpoint_block: Option<u64>,
+    #[serde(default, alias = "syncedBlock", alias = "synced_block")] pub synced_checkpoint_block: Option<u64>,
     #[serde(default)] pub poi_posture: Option<String>,
     #[serde(default)] pub artifacts: Option<Value>,
 });
@@ -504,14 +504,16 @@ fn normalize_pool_stats(p: &Value, network: ShieldedWalletNetwork) -> Value {
     let total = v_u64(p, &["totalShieldedEvents", "total_shielded_events"]).unwrap_or_else(|| {
         buckets.iter().map(|b| b["depositCount"].as_u64().unwrap_or(0).saturating_add(b["withdrawCount"].as_u64().unwrap_or(0))).sum()
     });
+    let token_stats = v_get(p, &["tokenStats", "token_stats", "tokens"]).cloned();
+    let has_tokens = token_stats.as_ref().and_then(Value::as_array).is_some_and(|a| !a.is_empty());
     json!({
-        "status": if buckets.is_empty() && p.get("tokenStats").and_then(Value::as_array).is_none_or(Vec::is_empty) { "empty" } else { "available" },
+        "status": if buckets.is_empty() && !has_tokens { "empty" } else { "available" },
         "reason": null,
         "network": network.network_name(), "asOfBlock": v_u64(p, &["asOfBlock", "as_of_block"]),
         "updatedAt": updated_at, "isStale": is_stale, "staleReason": v_str(p, &["staleReason", "stale_reason"]),
         "buckets": buckets, "totalShieldedEvents": total, "disclaimer": v_str(p, &["disclaimer"]).unwrap_or_else(|| POOL_DISCLAIMER.into()),
         "protocol": v_str(p, &["protocol"]),
-        "tokenStats": v_get(p, &["tokenStats", "token_stats"]).cloned(),
+        "tokenStats": token_stats,
         "aspApprovedLeafCount": v_u64(p, &["aspApprovedLeafCount", "asp_approved_leaf_count"]),
     })
 }
@@ -563,7 +565,13 @@ fn normalize_notes(p: &Value) -> Value {
 
 fn normalize_activity(p: &Value) -> Value {
     let entries: Vec<Value> = p.get("entries").and_then(Value::as_array).into_iter().flatten().filter_map(|e| {
-        let (id, kind, status) = (v_str(e, &["id"])?, v_str(e, &["kind"])?, v_str(e, &["status"])?);
+        let (id, raw_kind, status) = (v_str(e, &["id"])?, v_str(e, &["kind"])?, v_str(e, &["status"])?);
+        let kind = match raw_kind.as_str() {
+            "shield" => "deposit".to_owned(),
+            "privateTransfer" | "private_transfer" => "send".to_owned(),
+            "unshield" => "withdraw".to_owned(),
+            _ => raw_kind,
+        };
         let (symbol, decimals) = resolve_sym_dec(e);
         let amount_units = v_str(e, &["amountUnits", "amount_units"]).unwrap_or_else(|| decimal_to_units(&v_str(e, &["amountDecimal", "amount_decimal"]).unwrap_or_else(|| "0".into()), decimals));
         let fee_units = v_str(e, &["feeUnits", "fee_units"]).or_else(|| v_str(e, &["feeDecimal", "fee_decimal"]).map(|d| decimal_to_units(&d, decimals)));
@@ -791,7 +799,7 @@ impl ShieldedEngineClient {
         Ok(self.transport.request(raw, on_progress)?)
     }
     pub fn prewarm_artifacts(&mut self, on_progress: Option<&ProgressSink>) -> Result<Value, AppError> {
-        self.call_with_progress("prewarmArtifacts", json!({}), on_progress)
+        self.call_with_progress("prewarm", json!({}), on_progress)
     }
     pub fn stealth_address(&mut self) -> Result<Option<Value>, AppError> {
         self.call_method(&["stealthAddress", "stealth_address"], &json!({}), None, "The wallet returned an unreadable stealth address.")
@@ -1027,8 +1035,19 @@ impl ShieldedWalletManager {
         let guard = self.session.lock().await;
         let (is_open, opened, snapshot, saved_at) = match guard.as_ref() {
             Some(live) => {
-                let saved_at = fs::metadata(&live.state_file_v2).or_else(|_| fs::metadata(&live.state_file)).ok()
-                    .and_then(|m| m.modified().ok()).map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339());
+                let saved_at = fs::metadata(&live.state_file_v2)
+                    .or_else(|_| fs::metadata(&live.state_file))
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .or_else(|| {
+                        live.state_file_v2.parent().and_then(|dir| fs::read_dir(dir).ok()).and_then(|rd| {
+                            rd.flatten()
+                                .filter(|e| matches!(e.path().extension().and_then(|s| s.to_str()), Some("state2" | "state")))
+                                .filter_map(|e| e.metadata().ok()?.modified().ok())
+                                .max()
+                        })
+                    })
+                    .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339());
                 (true, Some(live.opened.clone()), live.snapshot.clone(), saved_at)
             }
             None => (false, None, None, None),
@@ -1807,5 +1826,30 @@ mod tests {
         assert_eq!(norm["protocol"].as_str(), Some("privacy_pools_v2"));
         assert_eq!(norm["aspApprovedLeafCount"].as_u64(), Some(4_200));
         assert_eq!(norm["tokenStats"].as_array().map(Vec::len), Some(1));
+
+        // Verify engine wire parity aliases: syncedBlock, tokens -> tokenStats, shield/privateTransfer/unshield activity kinds.
+        let opened: ShieldedOpenedDto = serde_json::from_value(json!({
+            "walletID": "w1", "privateAddress": "0zk1abc", "canSend": true, "syncedBlock": 12345u64
+        })).unwrap();
+        assert_eq!(opened.synced_checkpoint_block, Some(12345));
+
+        let engine_pool = json!({
+            "asOfBlock": 100u64, "buckets": [],
+            "tokens": [{"tokenSymbol": "USDC", "poolBalanceDecimal": "10", "deposits24h": 1, "deposits30d": 1, "exits24h": 0, "exits30d": 0, "totalDeposits": 1, "totalExits": 0, "trees": [], "sizeRanges": [], "exactAmounts": []}]
+        });
+        let norm_engine_pool = normalize_pool_stats(&engine_pool, ShieldedChainId::Ethereum);
+        assert_eq!(norm_engine_pool["status"].as_str(), Some("available"));
+        assert_eq!(norm_engine_pool["tokenStats"].as_array().map(Vec::len), Some(1));
+
+        let act = normalize_activity(&json!({
+            "entries": [
+                {"id": "1", "kind": "shield", "status": "confirmed", "symbol": "ETH", "amountUnits": "1"},
+                {"id": "2", "kind": "privateTransfer", "status": "confirmed", "symbol": "ETH", "amountUnits": "1"},
+                {"id": "3", "kind": "unshield", "status": "confirmed", "symbol": "ETH", "amountUnits": "1"},
+                {"id": "4", "kind": "privateAiFund", "status": "confirmed", "symbol": "ETH", "amountUnits": "1"}
+            ]
+        }));
+        let kinds: Vec<&str> = act["entries"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds, vec!["deposit", "send", "withdraw", "privateAiFund"]);
     }
 }

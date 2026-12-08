@@ -141,8 +141,9 @@ export function ShieldedVaultAuditPanel({ ownPrivateAddress, onlineAllowed, canS
                 {[15, 16, 17, 18].map((n) => <option key={n} value={n}>n={n} (2^{n})</option>)}
               </select>
               <button type="button" disabled={whirRunning} onClick={async () => {
-                setWhirRunning(true);
+                setWhirRunning(true); setErrorMsg(null);
                 try { setWhirResp(await shieldedWalletIpc.leanPcsProveWhir({ numVariables: whirVars, syntheticSeedTag: 42, witnessClassification: "synthetic_test_fixture" })); }
+                catch (err) { setErrorMsg(errText(err)); }
                 finally { setWhirRunning(false); }
               }} className="rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium bg-cta text-cta-text cursor-pointer">{whirRunning ? "Proving…" : "Run WHIR Proof"}</button>
             </div>

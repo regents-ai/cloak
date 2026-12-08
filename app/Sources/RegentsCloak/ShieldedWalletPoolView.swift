@@ -821,14 +821,24 @@ struct ShieldedWalletPhase2Panel: View {
     }
 
     private func load(_ tab: Tab) async {
+        let targetChain = chainId
         let iv = ShieldedPhase2Telemetry.signposter.beginInterval("LoadPhase2Tab"); defer { ShieldedPhase2Telemetry.signposter.endInterval("LoadPhase2Tab", iv) }
         loadingTab = tab; errorByTab[tab] = nil; defer { if loadingTab == tab { loadingTab = nil } }
         do {
             switch tab {
-            case .pool: poolSnapshot = try await dataSource.loadPoolStats(chainId: chainId)
-            case .notes: notesSnapshot = try await dataSource.loadNotesAndUTXOs(chainId: chainId)
-            case .activity: activitySnapshot = try await dataSource.loadActivityHistory(chainId: chainId)
+            case .pool:
+                let s = try await dataSource.loadPoolStats(chainId: targetChain)
+                guard chainId == targetChain else { return }; poolSnapshot = s
+            case .notes:
+                let n = try await dataSource.loadNotesAndUTXOs(chainId: targetChain)
+                guard chainId == targetChain else { return }; notesSnapshot = n
+            case .activity:
+                let a = try await dataSource.loadActivityHistory(chainId: targetChain)
+                guard chainId == targetChain else { return }; activitySnapshot = a
             }
-        } catch { errorByTab[tab] = ShieldedWallet.message(for: error) ?? error.localizedDescription }
+        } catch {
+            guard chainId == targetChain else { return }
+            errorByTab[tab] = ShieldedWallet.message(for: error) ?? error.localizedDescription
+        }
     }
 }

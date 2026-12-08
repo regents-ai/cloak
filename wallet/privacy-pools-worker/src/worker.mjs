@@ -139,6 +139,7 @@ rl.on("line", (rawLine) => {
   try {
     msg = JSON.parse(line);
   } catch {
+    writeMessage({ type: "reply", id: null, error: { code: "invalid-json", message: "Malformed worker IPC JSON" } });
     return;
   }
 

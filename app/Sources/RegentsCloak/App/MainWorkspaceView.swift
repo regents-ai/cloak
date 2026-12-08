@@ -269,8 +269,7 @@ struct MainWorkspaceView: View {
             ShieldedWalletView(
                 embeddedInSettings: true,
                 anonFundsTermsAccepted: Binding(get: { settings.anonFundsTermsAccepted }, set: { if $0 { settings.acceptAnonFundsTerms() } }),
-                anonFundsTermsAcceptedAt: settings.anonFundsTermsAcceptedAt,
-                onAcceptAnonFundsTerms: { settings.acceptAnonFundsTerms() }
+                anonFundsTermsAcceptedAt: settings.anonFundsTermsAcceptedAt
             )
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)

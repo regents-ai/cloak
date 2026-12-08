@@ -10,6 +10,7 @@ import {
 } from "@0xbow/privacy-pools-v2-sdk";
 import { encodeAbiParameters } from "viem";
 import {
+  proveAndEncodeDeposit,
   proveAndEncodeTransact,
   resolveCanonicalTransactParams,
   restructureTransactPubSignals,
@@ -192,5 +193,22 @@ test("proveAndEncodeTransact refuses 1-leaf stubs and non-canonical contextHex w
       requireSyncedTrees: true,
     }),
     /Synced stateLeavesHex is required/,
+  );
+});
+
+test("proveAndEncodeDeposit fails closed when volatile keys are locked/absent", async () => {
+  await assert.rejects(
+    () => proveAndEncodeDeposit({
+      circuitFiles: {},
+      volatileKeys: null,
+      ownerAddress: RECIPIENT,
+      tokenId: TOKEN,
+      valueHex: "0x1000",
+      noteSecretHex: "0x11",
+      depositSecretHex: "0x22",
+      entrypointAddress: PROCESSOR,
+      chainId: 8453,
+    }),
+    /worker session is locked/i,
   );
 });

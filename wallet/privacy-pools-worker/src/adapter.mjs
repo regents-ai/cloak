@@ -685,6 +685,9 @@ export async function proveAndEncodeDeposit({
   let derivedMeta = null;
 
   if (ownerAddress && noteSecretHex && depositSecretHex) {
+    if (!volatileKeys?.privateNullifyingKey || !volatileKeys?.viewingPublicKey) {
+      throw new Error("Privacy Pools worker session is locked; derive/unlock keys before deposit proving");
+    }
     const hashService = await getPoseidonService();
     const cryptoService = new CryptoService();
     const ncs = new NoteComputationService({ hashService, cryptoService });
@@ -694,15 +697,11 @@ export async function proveAndEncodeDeposit({
     const precommitment = ncs.computePrecommitment(noteAddressHash, tokenId, value);
     const label = ncs.computeLabel(precommitment, depositSecretHex);
     const commitment = ncs.computeFullCommitment({ noteAddressHash, tokenId, value, label });
-    const nullifier = volatileKeys?.privateNullifyingKey
-      ? ncs.computeNullifier(volatileKeys.privateNullifyingKey, commitment)
-      : null;
-    if (volatileKeys?.viewingPublicKey) {
-      resolvedNoteData = ncs.generateNoteData(
-        { noteSecret: noteSecretHex, value, tokenId, label },
-        volatileKeys.viewingPublicKey,
-      );
-    }
+    const nullifier = ncs.computeNullifier(volatileKeys.privateNullifyingKey, commitment);
+    resolvedNoteData = ncs.generateNoteData(
+      { noteSecret: noteSecretHex, value, tokenId, label },
+      volatileKeys.viewingPublicKey,
+    );
     const context = new EvmContextHashService().computeDepositContext(resolvedNoteData);
     resolvedWitness = { noteAddressHash, tokenId, value, context, depositSecret: depositSecretHex };
     if (aspPublicKey) {

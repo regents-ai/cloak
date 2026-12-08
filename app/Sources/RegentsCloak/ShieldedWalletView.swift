@@ -575,9 +575,9 @@ private struct AddWallet: View {
             }.padding(20)
         } footer: {
             if adding { ProgressView().controlSize(.small) }
-            Spacer(); Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            Spacer(); Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(adding)
             Button("Add", action: add).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(secret.isEmpty || adding)
-        }.onChange(of: kind) { secret = ""; problem = nil }
+        }.interactiveDismissDisabled(adding).onChange(of: kind) { secret = ""; problem = nil }
     }
     private func add() {
         let entry: ShieldedWalletSecret = kind == .phrase ? .phrase(secret.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")) : .viewingKey(secret.trimmingCharacters(in: .whitespacesAndNewlines))

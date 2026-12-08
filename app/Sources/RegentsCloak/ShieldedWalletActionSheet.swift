@@ -31,7 +31,7 @@ struct ShieldedWalletActionSheet: View {
         }
         .frame(minWidth: 520, idealWidth: 560, minHeight: 480, idealHeight: kind == .deposit ? 520 : 640)
         .interactiveDismissDisabled(sends > 0 || quotes > 0)
-        .onChange(of: wallet.network) { if sends == 0 { dismiss() } }
+        .onChange(of: wallet.network) { review = nil; problem = nil; if sends == 0 { dismiss() } }
         .onChange(of: tokenID) {
             problem = nil
             if let s = tokens.first(where: { $0.id == tokenID }) {
@@ -118,7 +118,7 @@ struct ShieldedWalletActionSheet: View {
                 HStack {
                     if quotes > 0 { ProgressView().controlSize(.small) }
                     Spacer()
-                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(quotes > 0)
                     Button("Review") { requestQuote(for: selected) }.keyboardShortcut(.defaultAction).disabled(!wallet.online || quotes > 0 || selected == nil)
                 }
             }.padding(20)
@@ -283,7 +283,11 @@ struct ShieldedWalletActionSheet: View {
         problem = nil; sends += 1
         Task {
             defer { sends -= 1; if sends == 0 { step = nil } }
-            do { transactions += try await wallet.send(review.quote) { step = $0 } } catch { show(error) }
+            do { transactions += try await wallet.send(review.quote) { step = $0 } }
+            catch {
+                if error is ShieldedWalletFailure { self.review = nil }
+                show(error)
+            }
         }
     }
 

@@ -157,7 +157,7 @@ struct ShieldedWalletHardwareSheet: View {
                 Text("Verifying signature & deriving 0zk wallet…").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(isDeriving)
             let missingAddr = deviceAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let missingSig = signatureHex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let deriveDisabledReason: String? = isDeriving ? "Deriving wallet…"
@@ -168,15 +168,17 @@ struct ShieldedWalletHardwareSheet: View {
             Button("Verify & Derive 0zk Wallet", action: deriveAndSave).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                 .disabled(deriveDisabledReason != nil)
                 .tip(deriveDisabledReason ?? "Verify the USB hardware signature and derive your local 0zk wallet.")
-        }.task { await refreshDevices() }
+        }.interactiveDismissDisabled(isDeriving).task { await refreshDevices() }
     }
 
     private func refreshDevices() async {
-        isScanning = true; defer { isScanning = false; lastScannedAt = .now }
+        errorMessage = nil; isScanning = true; defer { isScanning = false; lastScannedAt = .now }
         let hostDevices = ShieldedMacUSBHardwareScanner.scanUSBDevices()
         do {
             let engineResp = try await wallet.queryHardwareDevices(accountIndex: accountIndex)
-            policyResponse = engineResp; usbDevices = engineResp.devices + hostDevices
+            policyResponse = engineResp
+            var seen: Set<String> = []
+            usbDevices = (engineResp.devices + hostDevices).filter { seen.insert($0.deviceId).inserted }
         } catch {
             usbDevices = hostDevices
             errorMessage = "Engine device query failed: \(ShieldedWallet.message(for: error) ?? error.localizedDescription)"
