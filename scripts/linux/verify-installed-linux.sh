@@ -45,6 +45,8 @@ for rel in binaries/tor binaries/cloak-near binaries/cloak-sender llama-runtime/
 done
 TOR_VER="$(LD_LIBRARY_PATH="${RESOURCE_ROOT}/binaries${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" "${RESOURCE_ROOT}/binaries/tor" --version | head -n 1)"
 log "Bundled Tor (${RESOURCE_ROOT}): ${TOR_VER}"
+LLAMA_VER="$(LD_LIBRARY_PATH="${RESOURCE_ROOT}/llama-runtime${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" "${RESOURCE_ROOT}/llama-runtime/llama-server" --version 2>&1 | head -n 1)"
+log "Bundled llama-server (${RESOURCE_ROOT}): ${LLAMA_VER}"
 
 APPARMOR_PROFILE_LOADED="unknown"
 if command -v aa-status >/dev/null 2>&1 && sudo -n aa-status >/dev/null 2>&1; then

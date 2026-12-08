@@ -25,10 +25,6 @@ ASSETS: dict[tuple[str, str], tuple[str, str]] = {
 CUDART_ASSETS: dict[tuple[str, str], tuple[str, str]] = {
     ("x64", "cuda-12.8"): (f"cudart-llama-{TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz", "8b5f8a33ff1987573b5aff6645aa4fab05e407322e9cc8cd8acf671c600e9a88"),
 }
-KEEP_PREFIXES = (
-    "llama-server", "libllama.so", "libggml.so", "libggml-base.so", "libggml-cpu",
-    "libggml-cuda.so", "libggml-hip.so", "libggml-rpc.so", "libmtmd.so", "libcudart.so", "libcublas", "LICENSE",
-)
 
 
 def stage(output: Path, arch: str, backend: str, include_cudart: bool) -> None:
@@ -41,10 +37,11 @@ def stage(output: Path, arch: str, backend: str, include_cudart: bool) -> None:
 
     def pick(isolate_vulkan: bool):
         def _select(_name: str, base: str) -> Path | None:
-            is_vk = base.startswith("libggml-vulkan.so")
-            if is_vk:
+            if base.startswith("libggml-vulkan.so"):
                 return vulkan_dir if isolate_vulkan else output
-            return output if any(base == p or base.startswith(p) for p in KEEP_PREFIXES) else None
+            if base in ("llama-server", "LICENSE") or base.endswith(".so") or ".so." in base:
+                return output
+            return None
         return _select
 
     with TemporaryDirectory() as tmp:
