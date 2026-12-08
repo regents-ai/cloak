@@ -15,7 +15,7 @@ use cloak_core::{
     MCPFirewallPolicy, OpKind, PermissionCenter, PermissionDuration, PlatformKind, PrepareOpRequest,
     PrivacyShieldPolicy, PrivateInboxSource, PrivateInboxStore, ReceiptBundleCheck,
     RegentsAccountManager, ScrubEngine, ScrubSecretHit, SecretStore, SecurityProfile, SpendLedger,
-    SpendPolicy, TaskCheckSpec, TaskFilter, TaskmarketAdapter, TaskmarketController,
+    SpendPolicy, TaskCheckSpec, TaskFilter, TaskmarketController,
     autofit_context_tokens, check_hyperv_preflight, check_model_updates, constant_time_eq, control,
     default_models_dir, default_user_overrides_path, delete_model_preserving_shared_sidecars,
     detect_gpu_backend, detect_system_memory_gib, download_model_files_from_base,
@@ -281,6 +281,14 @@ enum TaskmarketAction {
     Recommend { #[arg(long)] task_id: Option<String>, #[arg(long)] category: Option<String>, #[arg(long)] tags: Vec<String>, #[arg(long)] description: Option<String>, #[arg(long)] ram_gib: Option<u64>, #[arg(long)] json: bool },
     Playbook { #[arg(long)] category: Option<String>, #[arg(long)] tags: Vec<String>, #[arg(long, default_value_t = 5)] limit: usize, #[arg(long)] json: bool },
     ExportLora { output: PathBuf, #[arg(long)] json: bool },
+    Wallet { #[command(subcommand)] action: TaskmarketWalletAction },
+    Submissions { task_id: String, #[arg(long)] manifest: Option<String>, #[arg(long)] json: bool },
+}
+
+#[derive(Debug, Subcommand)]
+enum TaskmarketWalletAction {
+    Status { #[arg(long)] json: bool },
+    Create { #[arg(long)] json: bool },
 }
 
 struct CliErr(ExitCode, String);
@@ -1365,18 +1373,18 @@ fn run_taskmarket(d: Option<PathBuf>, action: TaskmarketAction) -> CliRes {
         TaskmarketAction::Snapshot { .. } => emit(val(&c.snapshot())?),
         TaskmarketAction::Browse { status, mode, tags, q, limit, chain_id, .. } => {
             let f = TaskFilter { chain_id, status, mode, limit, tags, q, ..Default::default() };
-            let raw = rt()?.block_on(c.build_direct_adapter().ctx("browse")?.list_tasks(&f, None)).ctx("browse")?;
+            let raw = rt()?.block_on(c.build_adapter(0).ctx("browse")?.list_tasks(&f, None)).ctx("browse")?;
             let tasks = parse_rich_task_list(&raw, chrono::Utc::now());
             emit(json!({ "count": tasks.len(), "tasks": tasks }))
         }
         TaskmarketAction::Inspect { task_id, .. } => {
-            let raw = rt()?.block_on(c.build_direct_adapter().ctx("inspect")?.get_task(&task_id, None)).ctx("inspect")?;
+            let raw = rt()?.block_on(c.build_adapter(0).ctx("inspect")?.get_task(&task_id, None)).ctx("inspect")?;
             emit(val(&parse_rich_task_detail(&raw, chrono::Utc::now()))?)
         }
         TaskmarketAction::Workspace { task_id, brief_file, .. } => {
             let raw: serde_json::Value = match brief_file {
                 Some(p) => serde_json::from_slice(&fs::read(&p).ctx("read brief")?).ctx("parse brief")?,
-                None => rt()?.block_on(c.build_direct_adapter().ctx("workspace")?.get_task(&task_id, None)).ctx("workspace")?,
+                None => rt()?.block_on(c.build_adapter(0).ctx("workspace")?.get_task(&task_id, None)).ctx("workspace")?,
             };
             emit(val(&c.create_isolated_workspace(&parse_rich_task_detail(&raw, chrono::Utc::now())).ctx("workspace")?)?)
         }
@@ -1391,17 +1399,18 @@ fn run_taskmarket(d: Option<PathBuf>, action: TaskmarketAction) -> CliRes {
             emit(val(&c.prepare_op(PrepareOpRequest { kind: k, task_id, worker_address, submission_id, artifact_id, body, escrow_micro_usd, fee_ceiling_micro_usd }).ctx("propose")?)?)
         }
         TaskmarketAction::Retry { op_id, .. } => {
-            let adp = c.build_direct_adapter().ctx("retry")?;
-            emit(val(&rt()?.block_on(c.resume_operation(parse_uuid_arg(&op_id, "op ")?, &adp, None)).ctx("retry")?)?)
+            let id = parse_uuid_arg(&op_id, "op ")?;
+            let adp = c.build_adapter(c.journal.get(id).map(|o| o.approved_max_micro_usd).unwrap_or(0)).ctx("retry")?;
+            emit(val(&rt()?.block_on(c.resume_operation(id, adp.as_ref(), None)).ctx("retry")?)?)
         }
         TaskmarketAction::Events { task_ids, .. } => {
-            let adp = c.build_direct_adapter().ctx("events")?;
-            let added = rt()?.block_on(c.poll_events(&adp, &task_ids, None)).ctx("events")?;
+            let adp = c.build_adapter(0).ctx("events")?;
+            let added = rt()?.block_on(c.poll_events(adp.as_ref(), &task_ids, None)).ctx("events")?;
             emit(json!({ "added": added, "totalEvents": c.event_feed.events.len() }))
         }
         TaskmarketAction::Recommend { task_id, category, tags, description, ram_gib, .. } => {
             let raw = match task_id {
-                Some(tid) => rt()?.block_on(c.build_direct_adapter().ctx("recommend")?.get_task(&tid, None)).ctx("recommend")?,
+                Some(tid) => rt()?.block_on(c.build_adapter(0).ctx("recommend")?.get_task(&tid, None)).ctx("recommend")?,
                 None => json!({ "id": "local-query", "category": category, "tags": parse_csv_list(&tags), "description": description.unwrap_or_default() }),
             };
             let installed: Vec<String> = scan_installed_models(&default_models_dir(&dir), None).unwrap_or_default().into_iter().filter(|m| m.installed).map(|m| m.spec.id).collect();
@@ -1412,6 +1421,17 @@ fn run_taskmarket(d: Option<PathBuf>, action: TaskmarketAction) -> CliRes {
             "matches": category.as_deref().map(|cat| c.match_playbook_examples(cat, &parse_csv_list(&tags), limit)), "entries": c.playbook
         })),
         TaskmarketAction::ExportLora { output, .. } => emit(json!({ "outputPath": output, "exportedCount": c.export_lora_training_jsonl(&output).ctx("export-lora")? })),
+        TaskmarketAction::Wallet { action } => match action {
+            TaskmarketWalletAction::Status { .. } => emit(val(&c.wallet_status())?),
+            TaskmarketWalletAction::Create { .. } => emit(val(&c.create_dedicated_wallet().ctx("wallet create")?)?),
+        },
+        TaskmarketAction::Submissions { task_id, manifest, .. } => {
+            let out = match manifest {
+                Some(sid) => rt()?.block_on(c.inspect_submission_manifest(&task_id, &sid, None)).ctx("manifest")?,
+                None => rt()?.block_on(c.list_submissions_and_verify(&task_id, None)).ctx("submissions")?,
+            };
+            emit(out)
+        }
     }
 }
 
@@ -1459,6 +1479,8 @@ mod tests {
             &["cloak", "taskmarket", "recommend", "--category", "security", "--tags", "solidity"],
             &["cloak", "taskmarket", "playbook", "--category", "coding"],
             &["cloak", "taskmarket", "export-lora", "train.jsonl"],
+            &["cloak", "taskmarket", "wallet", "status"], &["cloak", "taskmarket", "wallet", "create"],
+            &["cloak", "taskmarket", "submissions", "tm-1"], &["cloak", "taskmarket", "submissions", "tm-1", "--manifest", "sub-1"],
         ];
         for argv in cases { Cli::try_parse_from(*argv).unwrap_or_else(|e| panic!("failed {argv:?}: {e}")); }
     }

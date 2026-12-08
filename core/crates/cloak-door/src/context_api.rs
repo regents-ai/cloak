@@ -9,7 +9,7 @@ use chrono::Utc;
 use cloak_core::{
     AiProfileCategory, AiProfileEntry, CheckStatus, ContextPermissionScope, OpKind,
     PermissionCheckOutcome, PermissionDuration, PrepareOpRequest, PrivacyShield, ProjectProfile,
-    TaskCheckSpec, TaskFilter, TaskmarketAdapter, TaskmarketController, detect_system_memory_gib,
+    TaskCheckSpec, TaskFilter, TaskmarketController, detect_system_memory_gib,
     parse_rich_task_detail, parse_rich_task_list, recommend_model_for_task, storage,
 };
 use serde::{Deserialize, Serialize};
@@ -185,7 +185,7 @@ pub fn capabilities_json() -> Value {
         },
         "grantableScopes": ["read_library_files", "read_ai_profile", "read_memory", "read_projects", "write_drafts"],
         "hardBlockedScopes": ["read_financial_info", "external_publication"],
-        "mcpTools": ["cloak_get_profile", "cloak_search_library", "cloak_get_memory", "cloak_get_projects", "cloak_write_draft", "cloak_tm_list_tasks", "cloak_tm_get_task", "cloak_tm_stage_and_check", "cloak_tm_propose_action"]
+        "mcpTools": ["cloak_get_profile", "cloak_search_library", "cloak_get_memory", "cloak_get_projects", "cloak_write_draft", "cloak_tm_list_tasks", "cloak_tm_get_task", "cloak_tm_list_submissions", "cloak_tm_stage_and_check", "cloak_tm_propose_action"]
     })
 }
 
@@ -220,6 +220,7 @@ pub async fn handle_mcp_jsonrpc(backend: &Arc<dyn ContextBackend>, app_id: Uuid,
             {"name": "cloak_write_draft", "description": "Write a new non-overwriting Markdown draft into Private Inbox or an approved output Library folder (secrets are blocked).", "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "content": {"type": "string"}, "destination": {"type": "string", "enum": ["inbox", "folder"]}, "folderPath": {"type": "string"}}, "required": ["title", "content"]}},
             {"name": "cloak_tm_list_tasks", "description": "Read-only: list live Taskmarket tasks with economics, eligibility, and prompt-injection safety.", "inputSchema": {"type": "object", "properties": {"status": {"type": "string"}, "mode": {"type": "string"}, "tags": {"type": "string"}, "q": {"type": "string"}, "limit": {"type": "integer"}, "chainId": {"type": "integer"}}}},
             {"name": "cloak_tm_get_task", "description": "Read-only: inspect a Taskmarket task, get local model recommendation & playbook hints, and optionally create an isolated workspace.", "inputSchema": {"type": "object", "properties": {"taskId": {"type": "string"}, "createWorkspace": {"type": "boolean"}}, "required": ["taskId"]}},
+            {"name": "cloak_tm_list_submissions", "description": "Read-only: list submissions and artifact metadata for a Taskmarket task.", "inputSchema": {"type": "object", "properties": {"taskId": {"type": "string"}}, "required": ["taskId"]}},
             {"name": "cloak_tm_stage_and_check", "description": "Local-only: stage a deliverable artifact, run narrow structured checks + PrivacyShield leak scan, and return exact failing checks for self-repair.", "inputSchema": {"type": "object", "properties": {"taskId": {"type": "string"}, "sourcePath": {"type": "string"}, "fileName": {"type": "string"}, "mimeType": {"type": "string"}, "role": {"type": "string"}, "checks": {"type": "array"}}, "required": ["taskId", "sourcePath"]}},
             {"name": "cloak_tm_propose_action", "description": "Propose-only: prepare an unapproved Taskmarket operation awaiting human + biometric approval in Cloak GUI. Never executes or accesses wallet keys.", "inputSchema": {"type": "object", "properties": {"kind": {"type": "string"}, "taskId": {"type": "string"}, "workerAddress": {"type": "string"}, "submissionId": {"type": "string"}, "artifactId": {"type": "string"}, "body": {"type": "object"}, "escrowMicroUsd": {"type": "integer"}, "feeCeilingMicroUsd": {"type": "integer"}}, "required": ["kind"]}},
         ]})),
@@ -254,7 +255,7 @@ pub async fn handle_mcp_jsonrpc(backend: &Arc<dyn ContextBackend>, app_id: Uuid,
                         Err(e) => Err(e),
                     }
                 }
-                "cloak_tm_list_tasks" | "cloak_tm_get_task" | "cloak_tm_stage_and_check" | "cloak_tm_propose_action" => {
+                "cloak_tm_list_tasks" | "cloak_tm_get_task" | "cloak_tm_list_submissions" | "cloak_tm_stage_and_check" | "cloak_tm_propose_action" => {
                     handle_tm_mcp_tool(&backend.taskmarket_data_dir(), name, &args).await
                 }
                 _ => return rpc_err(id, -32601, format!("Unknown tool '{name}'"), None),
@@ -278,18 +279,19 @@ async fn handle_tm_mcp_tool(data_dir: &std::path::Path, name: &str, args: &Value
     match name {
         "cloak_tm_list_tasks" => {
             let filter: TaskFilter = serde_json::from_value(args.clone()).unwrap_or_default();
-            let raw = c.build_direct_adapter().map_err(tm_door_err)?.list_tasks(&filter, None).await.map_err(tm_door_err)?;
+            let raw = c.build_adapter(0).map_err(tm_door_err)?.list_tasks(&filter, None).await.map_err(tm_door_err)?;
             let tasks = parse_rich_task_list(&raw, Utc::now());
             Ok(json!({ "count": tasks.len(), "tasks": tasks }))
         }
         "cloak_tm_get_task" => {
-            let raw = c.build_direct_adapter().map_err(tm_door_err)?.get_task(tm_req_str(args, "taskId")?, None).await.map_err(tm_door_err)?;
+            let raw = c.build_adapter(0).map_err(tm_door_err)?.get_task(tm_req_str(args, "taskId")?, None).await.map_err(tm_door_err)?;
             let detail = parse_rich_task_detail(&raw, Utc::now());
             let workspace = if args.get("createWorkspace").and_then(Value::as_bool).unwrap_or(false) { Some(c.create_isolated_workspace(&detail).map_err(tm_door_err)?) } else { None };
             let rec = recommend_model_for_task(&detail, detect_system_memory_gib().unwrap_or(16), &[]);
             let examples = c.match_playbook_examples(detail.summary.category.as_deref().unwrap_or(""), &detail.summary.tags, 3);
             Ok(json!({ "task": detail, "workspace": workspace, "recommendation": rec, "playbookExamples": examples }))
         }
+        "cloak_tm_list_submissions" => c.list_submissions_and_verify(tm_req_str(args, "taskId")?, None).await.map_err(tm_door_err),
         "cloak_tm_stage_and_check" => {
             let (tid, src) = (tm_req_str(args, "taskId")?, tm_req_str(args, "sourcePath")?);
             let low = src.to_ascii_lowercase();
@@ -339,7 +341,7 @@ mod tests {
         let b: Arc<dyn ContextBackend> = Arc::new(DummyBackend(tmp.path().to_path_buf()));
         let list = call_mcp(&b, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await;
         let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-        for n in ["cloak_tm_list_tasks", "cloak_tm_get_task", "cloak_tm_stage_and_check", "cloak_tm_propose_action"] { assert!(names.contains(&n)); }
+        for n in ["cloak_tm_list_tasks", "cloak_tm_get_task", "cloak_tm_list_submissions", "cloak_tm_stage_and_check", "cloak_tm_propose_action"] { assert!(names.contains(&n)); }
         assert!(call_mcp(&b, json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cloak_tm_list_tasks","arguments":{}}})).await.get("error").is_some());
         let leak = tmp.path().join("bad.json");
         std::fs::write(&leak, format!("{{\"k\":\"{}_{}\"}}", "sk_live", "0123456789abcdefghijklmno")).unwrap();

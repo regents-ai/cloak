@@ -38,6 +38,8 @@ pub const HEADER_IDEMPOTENCY_KEY: &str = "X-Taskmarket-Idempotency-Key";
 pub const HEADER_PAYMENT_SIGNATURE: &str = "PAYMENT-SIGNATURE";
 pub const HEADER_CALLER_ADDRESS: &str = "X-Taskmarket-Caller-Address";
 pub const HEADER_CALLER_SIGNATURE: &str = "X-Taskmarket-Caller-Signature";
+const WALLET_SEAL_FILE: &str = "wallet.seal";
+const WALLET_SEAL_AAD: &[u8] = b"cloak-taskmarket-wallet-v1";
 
 pub const RECONCILING_USER_MESSAGE: &str =
     "The payment may have completed. Cloak is checking this action before trying again.";
@@ -192,6 +194,12 @@ impl TaskmarketGrant {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct WalletIdentity { pub wallet_address: Option<String>, pub single_authoritative_computer: bool, pub dedicated_taskmarket_wallet: bool }
 impl Default for WalletIdentity { fn default() -> Self { Self { wallet_address: None, single_authoritative_computer: true, dedicated_taskmarket_wallet: true } } }
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub struct TaskmarketWalletStatus {
+    pub configured: bool, pub wallet_address: Option<String>, pub key_stored_in_vault: bool,
+    pub dedicated_taskmarket_wallet: bool, pub secret_backing: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct FeeAllowance { pub rolling_limit_micro_usd: u64, pub spent_micro_usd: u64, pub expires_at: Option<DateTime<Utc>> }
@@ -362,18 +370,32 @@ fn write_json<T: Serialize + ?Sized>(path: &Path, val: &T) -> Result<(), Taskmar
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
-pub enum OpKind { CreateTask, ClaimTask, SubmitWork, AcceptSubmission, ReleaseTask, RejectDelivery, SetWithdrawalAddress, Withdraw }
+pub enum OpKind { CreateTask, ClaimTask, SubmitWork, AcceptSubmission, ReleaseTask, RejectDelivery, RequestRevision, CancelTask, SetWithdrawalAddress, Withdraw }
 impl OpKind {
     pub const fn action_kind(self) -> ActionKind {
         match self {
             Self::CreateTask => ActionKind::Fund, Self::ClaimTask => ActionKind::Claim, Self::SubmitWork => ActionKind::Submit,
-            Self::AcceptSubmission => ActionKind::Accept, Self::ReleaseTask => ActionKind::Release,
-            Self::RejectDelivery => ActionKind::Reject, Self::SetWithdrawalAddress | Self::Withdraw => ActionKind::Withdraw,
+            Self::AcceptSubmission => ActionKind::Accept, Self::ReleaseTask | Self::CancelTask => ActionKind::Release,
+            Self::RejectDelivery | Self::RequestRevision => ActionKind::Reject, Self::SetWithdrawalAddress | Self::Withdraw => ActionKind::Withdraw,
         }
     }
     pub const fn is_financial(self) -> bool {
         matches!(self, Self::CreateTask | Self::SubmitWork | Self::AcceptSubmission | Self::SetWithdrawalAddress | Self::Withdraw)
     }
+}
+
+/// Builds a live `POST /tasks` request payload (`required: ['description', 'reward', 'duration', 'tags']`).
+pub fn build_create_task_body(
+    description: &str, reward_micro_usd: u64, duration_secs: u64, tags: &[String],
+    chain_id: u64, mode: Option<&str>, terms_preset: Option<&str>,
+) -> Value {
+    let mut obj = serde_json::Map::from_iter([
+        ("description".into(), json!(description)), ("reward".into(), json!(reward_micro_usd.to_string())),
+        ("duration".into(), json!(duration_secs)), ("tags".into(), json!(tags)), ("chainId".into(), json!(chain_id)),
+    ]);
+    if let Some(m) = mode.filter(|s| !s.trim().is_empty()) { obj.insert("mode".into(), json!(m)); }
+    if let Some(t) = terms_preset.filter(|s| !s.trim().is_empty()) { obj.insert("termsPreset".into(), json!(t)); }
+    Value::Object(obj)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
@@ -596,8 +618,12 @@ pub struct CallerAuth { pub address: String, pub signature: String }
 pub struct PaymentChallenge {
     pub raw_header: Option<String>, pub amount_micro_usd: u64, pub recipient: Option<String>,
     pub chain_id: Option<u64>, pub asset: Option<String>, pub raw_body: Value,
+    #[serde(default)] pub network: Option<String>, #[serde(default)] pub token_name: Option<String>,
+    #[serde(default)] pub token_version: Option<String>, #[serde(default)] pub max_timeout_secs: Option<u64>,
+    #[serde(default)] pub accepted: Option<Value>,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(tag = "outcome", rename_all = "camelCase")]
 pub enum WriteOutcome { Completed { status: u16, body: Value }, PaymentRequired { challenge: PaymentChallenge } }
 
@@ -622,12 +648,55 @@ pub struct EventsPage { pub events: Vec<MarketEvent>, pub next_cursor: Option<St
 pub trait PaymentSigner: Send + Sync {
     fn payer_address(&self) -> &str;
     fn sign_payment(&self, challenge: &PaymentChallenge, idempotency_key: &str) -> Result<String, TaskmarketError>;
+    fn sign_personal_message(&self, _message: &str) -> Result<Option<String>, TaskmarketError> { Ok(None) }
+}
+
+fn default_usdc_contract(chain_id: u64) -> &'static str {
+    match chain_id {
+        TASKMARKET_BASE_CHAIN_ID => "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        TASKMARKET_TEMPO_CHAIN_ID => "0x20C000000000000000000000b9537d11c60E8b50",
+        _ => "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+    }
+}
+
+fn parse_network_chain_id(net: &str) -> Option<u64> {
+    let n = net.trim().to_ascii_lowercase();
+    if let Some(rest) = n.strip_prefix("eip155:") { return rest.parse().ok(); }
+    match n.as_str() { "base-sepolia" => Some(TASKMARKET_TEST_CHAIN_ID), "base" | "base-mainnet" => Some(TASKMARKET_BASE_CHAIN_ID), "tempo" => Some(TASKMARKET_TEMPO_CHAIN_ID), _ => None }
+}
+
+fn addr_word(addr: &str) -> Result<[u8; 32], TaskmarketError> {
+    let raw = hex::decode(addr.trim().trim_start_matches("0x").trim_start_matches("0X"))
+        .map_err(|e| TaskmarketError::InvalidState(format!("invalid EVM address '{addr}': {e}")))?;
+    if raw.len() != 20 { return Err(TaskmarketError::InvalidState(format!("invalid EVM address length for '{addr}'"))); }
+    let mut w = [0u8; 32]; w[12..32].copy_from_slice(&raw); Ok(w)
+}
+
+fn u64_word(v: u64) -> [u8; 32] { let mut w = [0u8; 32]; w[24..32].copy_from_slice(&v.to_be_bytes()); w }
+fn keccak_words(words: &[[u8; 32]]) -> [u8; 32] { let mut b = Vec::with_capacity(words.len() * 32); for w in words { b.extend_from_slice(w); } keccak256(&b) }
+
+/// Computes EIP-712 `TransferWithAuthorization` (EIP-3009) signing digest for x402 v2 payments.
+#[allow(clippy::too_many_arguments)]
+pub fn eip3009_transfer_digest(
+    token_name: &str, token_version: &str, chain_id: u64, verifying_contract: &str,
+    from: &str, to: &str, value: u64, valid_after: u64, valid_before: u64, nonce: [u8; 32],
+) -> Result<[u8; 32], TaskmarketError> {
+    let domain_sep = keccak_words(&[
+        keccak256(b"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+        keccak256(token_name.as_bytes()), keccak256(token_version.as_bytes()), u64_word(chain_id), addr_word(verifying_contract)?,
+    ]);
+    let struct_hash = keccak_words(&[
+        keccak256(b"TransferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)"),
+        addr_word(from)?, addr_word(to)?, u64_word(value), u64_word(valid_after), u64_word(valid_before), nonce,
+    ]);
+    let mut pre = [0u8; 66]; pre[0] = 0x19; pre[1] = 0x01; pre[2..34].copy_from_slice(&domain_sep); pre[34..66].copy_from_slice(&struct_hash);
+    Ok(keccak256(&pre))
 }
 
 pub struct EvmSecp256k1Signer { address: String, private_key_hex: Zeroizing<String> }
 impl EvmSecp256k1Signer {
     fn decode_key(key_hex: &str) -> Result<SigningKey, TaskmarketError> {
-        let raw = Zeroizing::new(hex::decode(key_hex.trim().trim_start_matches("0x")).map_err(|e| TaskmarketError::Adapter(format!("bad hex: {e}")))?);
+        let raw = Zeroizing::new(hex::decode(key_hex.trim().trim_start_matches("0x").trim_start_matches("0X")).map_err(|e| TaskmarketError::Adapter(format!("bad hex: {e}")))?);
         SigningKey::from_slice(&raw).map_err(|e| TaskmarketError::Adapter(format!("bad secp256k1 key: {e}")))
     }
     pub fn from_private_key_hex(private_key_hex: String) -> Result<Self, TaskmarketError> {
@@ -635,14 +704,14 @@ impl EvmSecp256k1Signer {
         let address = derive_eip55_address(&Self::decode_key(&key_z)?);
         Ok(Self { address, private_key_hex: key_z })
     }
-    pub fn sign_message(&self, message: &str) -> Result<String, TaskmarketError> {
+    fn sign_digest(&self, digest: &[u8; 32]) -> Result<String, TaskmarketError> {
         let sk = Self::decode_key(&self.private_key_hex)?;
-        let digest = keccak256(format!("\x19Ethereum Signed Message:\n{}{}", message.len(), message).as_bytes());
-        let (sig, rec) = sk.sign_prehash_recoverable(&digest).map_err(|e| TaskmarketError::Adapter(format!("sign: {e}")))?;
-        let mut out = [0u8; 65];
-        out[..64].copy_from_slice(&sig.to_bytes());
-        out[64] = rec.to_byte() + 27;
+        let (sig, rec) = sk.sign_prehash_recoverable(digest).map_err(|e| TaskmarketError::Adapter(format!("sign: {e}")))?;
+        let mut out = [0u8; 65]; out[..64].copy_from_slice(&sig.to_bytes()); out[64] = rec.to_byte() + 27;
         Ok(format!("0x{}", hex::encode(out)))
+    }
+    pub fn sign_message(&self, message: &str) -> Result<String, TaskmarketError> {
+        self.sign_digest(&keccak256(format!("\x19Ethereum Signed Message:\n{}{}", message.len(), message).as_bytes()))
     }
     pub fn caller_auth(&self, purpose: &str) -> Result<CallerAuth, TaskmarketError> {
         Ok(CallerAuth { address: self.address.clone(), signature: self.sign_message(purpose)? })
@@ -651,10 +720,33 @@ impl EvmSecp256k1Signer {
 
 impl PaymentSigner for EvmSecp256k1Signer {
     fn payer_address(&self) -> &str { &self.address }
+    fn sign_personal_message(&self, message: &str) -> Result<Option<String>, TaskmarketError> { self.sign_message(message).map(Some) }
     fn sign_payment(&self, c: &PaymentChallenge, idem: &str) -> Result<String, TaskmarketError> {
         let cid = c.chain_id.unwrap_or(TASKMARKET_TEST_CHAIN_ID);
-        let sig = self.sign_message(&format!("taskmarket:pay:{}:{cid}:{}:{idem}", self.address, c.amount_micro_usd))?;
-        let env = json!({ "payer": self.address, "chainId": cid, "amountMicroUsd": c.amount_micro_usd, "recipient": c.recipient, "idempotencyKey": idem, "signature": sig });
+        let to = c.recipient.as_deref().map(str::trim).filter(|a| is_valid_evm_address(a))
+            .ok_or_else(|| TaskmarketError::InvalidState("402 challenge missing valid payTo/recipient EVM address".into()))?;
+        let token_name = c.token_name.as_deref().unwrap_or(if cid == TASKMARKET_BASE_CHAIN_ID { "USD Coin" } else { "USDC" });
+        let token_version = c.token_version.as_deref().unwrap_or("2");
+        let contract = c.asset.as_deref().filter(|a| is_valid_evm_address(a)).unwrap_or_else(|| default_usdc_contract(cid));
+        let now = Utc::now().timestamp().max(0) as u64;
+        let timeout = c.max_timeout_secs.unwrap_or(300).clamp(60, 3600);
+        let (valid_after, valid_before) = (now.saturating_sub(600), now.saturating_add(timeout));
+        let nonce = keccak256(idem.as_bytes());
+        let nonce_hex = format!("0x{}", hex::encode(nonce));
+        let digest = eip3009_transfer_digest(token_name, token_version, cid, contract, &self.address, to, c.amount_micro_usd, valid_after, valid_before, nonce)?;
+        let sig = self.sign_digest(&digest)?;
+        let network = c.network.clone().unwrap_or_else(|| format!("eip155:{cid}"));
+        let accepted = c.accepted.clone().unwrap_or_else(|| json!({
+            "scheme": "exact", "network": network, "amount": c.amount_micro_usd.to_string(),
+            "asset": contract, "payTo": to, "maxTimeoutSeconds": timeout, "extra": { "name": token_name, "version": token_version }
+        }));
+        let env = json!({
+            "x402Version": 2, "accepted": accepted,
+            "payload": { "signature": sig, "authorization": {
+                "from": self.address, "to": to, "value": c.amount_micro_usd.to_string(),
+                "validAfter": valid_after.to_string(), "validBefore": valid_before.to_string(), "nonce": nonce_hex
+            } }
+        });
         Ok(base64::engine::general_purpose::STANDARD.encode(env.to_string().as_bytes()))
     }
 }
@@ -706,18 +798,30 @@ impl DirectApiAdapter {
         if !st.is_success() { return Err(TaskmarketError::Http(format!("GET {path} -> HTTP {}: {body}", st.as_u16()))); }
         Ok(body)
     }
+    fn decode_b64_json(raw: &str) -> Option<Value> {
+        use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+        let t = raw.trim();
+        let bytes = STANDARD.decode(t).or_else(|_| STANDARD_NO_PAD.decode(t)).or_else(|_| URL_SAFE.decode(t)).or_else(|_| URL_SAFE_NO_PAD.decode(t)).ok();
+        bytes.and_then(|b| serde_json::from_slice(&b).ok()).or_else(|| serde_json::from_str(t).ok())
+    }
     fn parse_402(headers: &HeaderMap, body: Value) -> PaymentChallenge {
         let raw_header = headers.get("payment-required").or_else(|| headers.get("www-authenticate")).and_then(|v| v.to_str().ok()).map(str::to_string);
-        let first_acc = body.get("accepts").and_then(Value::as_array).and_then(|a| a.first());
-        let amount_micro_usd = body.get("amountMicroUsd").and_then(Value::as_u64)
-            .or_else(|| body.get("maxAmountRequired").and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok())))
-            .or_else(|| first_acc?.get("maxAmountRequired")?.as_str()?.parse().ok()).unwrap_or(0);
-        let recipient = body.get("recipient").or_else(|| body.get("payTo")).and_then(Value::as_str)
-            .or_else(|| first_acc?.get("payTo")?.as_str()).map(str::to_string);
-        let chain_id = body.get("chainId").and_then(Value::as_u64)
-            .or_else(|| first_acc?.get("network")?.as_str()?.strip_prefix("eip155:")?.parse().ok());
-        let asset = body.get("asset").and_then(Value::as_str).map(str::to_string);
-        PaymentChallenge { raw_header, amount_micro_usd, recipient, chain_id, asset, raw_body: body }
+        let hdr_val = raw_header.as_deref().and_then(Self::decode_b64_json);
+        let acc = hdr_val.as_ref().and_then(|v| v.get("accepts").and_then(Value::as_array).and_then(|a| a.first()))
+            .or_else(|| body.get("accepts").and_then(Value::as_array).and_then(|a| a.first()));
+        let pick_str = |ks: &[&str]| acc.and_then(|a| j_str(a, ks)).or_else(|| hdr_val.as_ref().and_then(|v| j_str(v, ks))).or_else(|| j_str(&body, ks));
+        let pick_u64 = |ks: &[&str]| acc.and_then(|a| j_u64(a, ks)).or_else(|| hdr_val.as_ref().and_then(|v| j_u64(v, ks))).or_else(|| j_u64(&body, ks));
+        let amount_micro_usd = pick_u64(&["amount", "maxAmountRequired", "amountMicroUsd"]).unwrap_or(0);
+        let recipient = pick_str(&["payTo", "recipient"]);
+        let network = pick_str(&["network"]);
+        let chain_id = pick_u64(&["chainId"]).or_else(|| network.as_deref().and_then(parse_network_chain_id));
+        let asset = pick_str(&["asset"]);
+        let max_timeout_secs = pick_u64(&["maxTimeoutSeconds"]);
+        let extra = acc.and_then(|a| a.get("extra")).or_else(|| hdr_val.as_ref().and_then(|v| v.get("extra"))).or_else(|| body.get("extra"));
+        let token_name = extra.and_then(|e| j_str(e, &["name"])).or_else(|| Some(if chain_id == Some(TASKMARKET_BASE_CHAIN_ID) { "USD Coin" } else { "USDC" }.into()));
+        let token_version = extra.and_then(|e| j_str(e, &["version"])).or_else(|| Some("2".into()));
+        let accepted = acc.cloned();
+        PaymentChallenge { raw_header, amount_micro_usd, recipient, chain_id, asset, raw_body: body, network, token_name, token_version, max_timeout_secs, accepted }
     }
 }
 
@@ -857,8 +961,8 @@ impl TaskmarketAdapter for BundledCliAdapter {
     fn post_paid_write<'a>(&'a self, path: &'a str, idem: &'a str, body: &'a str, _: Option<&'a str>, _: Option<&'a CallerAuth>) -> BoxFuture<'a, Result<WriteOutcome, TaskmarketError>> {
         Box::pin(async move {
             let sub = if path.ends_with("/claim") { "claim" } else if path.contains("/submissions") { "submit" }
-                else if path.ends_with("/accept") { "accept" } else if path.ends_with("/release") { "release" }
-                else if path.ends_with("/reject-delivery") { "reject" } else if path.contains("/withdraw") { "withdraw" }
+                else if path.ends_with("/accept") { "accept" } else if path.ends_with("/release") || path.ends_with("/cancel") { "release" }
+                else if path.ends_with("/reject-delivery") || path.ends_with("/request-revision") { "reject" } else if path.contains("/withdraw") { "withdraw" }
                 else { return Err(TaskmarketError::AuthorizationDenied(format!("unsupported CLI write path '{path}'"))); };
             let out = self.run_subcommand(sub, &["--body-json".into(), body.into()], Some(idem), 0).await?;
             Ok(WriteOutcome::Completed { status: 200, body: out })
@@ -1131,11 +1235,12 @@ pub async fn fetch_wallet_balance(
     let addr = wallet_address.trim();
     if !is_valid_evm_address(addr) { return Err(TaskmarketError::InvalidState(format!("invalid EVM address '{addr}'"))); }
     let client = build_isolated_http_client(profile, tor_socks_port, require_tor)?;
-    let (def_rpc, native_sym, stable_sym, token) = match chain_id {
-        TASKMARKET_BASE_CHAIN_ID => ("https://mainnet.base.org", "ETH", "USDC", "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"),
-        TASKMARKET_TEMPO_CHAIN_ID => ("https://tempo.drpc.org", "ETH", "USDC.e", "0x20C000000000000000000000b9537d11c60E8b50"),
-        _ => ("https://sepolia.base.org", "ETH", "USDC", "0x036CbD53842c5426634e7929541eC2318f3dCF7e"),
+    let (def_rpc, native_sym, stable_sym) = match chain_id {
+        TASKMARKET_BASE_CHAIN_ID => ("https://mainnet.base.org", "ETH", "USDC"),
+        TASKMARKET_TEMPO_CHAIN_ID => ("https://tempo.drpc.org", "ETH", "USDC.e"),
+        _ => ("https://sepolia.base.org", "ETH", "USDC"),
     };
+    let token = default_usdc_contract(chain_id);
     let mut out = WalletBalanceSummary { chain_id, wallet_address: addr.into(), native_symbol: native_sym.into(), native_wei: "0".into(), stable_symbol: stable_sym.into(), stable_micro_usd: 0, rpc_error: None };
     let call_data = format!("0x70a08231{:0>64}", addr.trim_start_matches("0x").to_ascii_lowercase());
     let batch = json!([
@@ -1263,6 +1368,7 @@ pub struct TaskmarketCapabilities {
 #[derive(Debug, Clone, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct TaskmarketSnapshot {
     pub config: TaskmarketConfig, pub network_gate: NetworkGateStatus, pub capabilities: TaskmarketCapabilities,
+    #[serde(default)] pub wallet_status: TaskmarketWalletStatus,
     pub operations: Vec<TaskmarketOperation>, pub artifacts: Vec<StagedArtifact>, pub events: Vec<MarketEvent>,
     pub queued_notification_ids: Vec<String>, pub spend_snapshot: SpendSnapshot,
     pub last_spend_persistence_error: Option<String>,
@@ -1333,8 +1439,77 @@ impl TaskmarketController {
         verify_withdrawal_destination(&self.config.withdrawal_pins, chain_id, server_reported)
     }
 
+    fn wallet_seal_path(&self) -> PathBuf { self.dir.join(WALLET_SEAL_FILE) }
+
+    fn seal_wallet_key(&mut self, key_hex: Zeroizing<String>) -> Result<TaskmarketWalletStatus, TaskmarketError> {
+        let signer = EvmSecp256k1Signer::from_private_key_hex(key_hex.to_string())?;
+        let clean = Zeroizing::new(key_hex.trim().trim_start_matches("0x").trim_start_matches("0X").to_ascii_lowercase());
+        let sealed = storage::SecretStore::new(&self.dir).protect(clean.as_bytes(), WALLET_SEAL_AAD).map_err(|e| TaskmarketError::JournalPersistenceFailed(format!("seal wallet: {e}")))?;
+        storage::write_owner_only_atomically(&self.wallet_seal_path(), &sealed).map_err(|e| TaskmarketError::JournalPersistenceFailed(format!("write wallet seal: {e}")))?;
+        self.config.wallet.wallet_address = Some(signer.payer_address().to_string());
+        self.config.wallet.dedicated_taskmarket_wallet = true;
+        self.save_config()?;
+        Ok(self.wallet_status())
+    }
+    pub fn create_dedicated_wallet(&mut self) -> Result<TaskmarketWalletStatus, TaskmarketError> {
+        let raw = Zeroizing::new(SigningKey::random(&mut rand::rngs::OsRng).to_bytes());
+        self.seal_wallet_key(Zeroizing::new(hex::encode(*raw)))
+    }
+    pub fn import_dedicated_wallet(&mut self, private_key_hex: String) -> Result<TaskmarketWalletStatus, TaskmarketError> { self.seal_wallet_key(Zeroizing::new(private_key_hex)) }
+    pub fn load_vault_signer(&self) -> Result<Option<EvmSecp256k1Signer>, TaskmarketError> {
+        let p = self.wallet_seal_path();
+        if !p.exists() { return Ok(None); }
+        let ct = std::fs::read(&p).map_err(|e| TaskmarketError::JournalPersistenceFailed(format!("read wallet seal: {e}")))?;
+        let pt = Zeroizing::new(storage::SecretStore::new(&self.dir).unprotect(&ct, WALLET_SEAL_AAD).map_err(|e| TaskmarketError::JournalPersistenceFailed(format!("unseal wallet: {e}")))?);
+        let key_hex = Zeroizing::new(String::from_utf8(pt.to_vec()).map_err(|e| TaskmarketError::InvalidState(format!("invalid wallet key utf8: {e}")))?);
+        EvmSecp256k1Signer::from_private_key_hex(key_hex.to_string()).map(Some)
+    }
+    pub fn wallet_status(&self) -> TaskmarketWalletStatus {
+        let addr = self.config.wallet.wallet_address.clone().filter(|a| is_valid_evm_address(a));
+        TaskmarketWalletStatus {
+            configured: addr.is_some(), wallet_address: addr, key_stored_in_vault: self.wallet_seal_path().is_file(),
+            dedicated_taskmarket_wallet: self.config.wallet.dedicated_taskmarket_wallet,
+            secret_backing: storage::SecretStore::new(&self.dir).backing().label().to_string(),
+        }
+    }
     pub fn build_direct_adapter(&self) -> Result<DirectApiAdapter, TaskmarketError> {
         DirectApiAdapter::new(self.config.base_url.clone(), self.config.security_profile, self.config.tor_socks_port, self.config.require_tor)
+    }
+    pub fn build_adapter(&self, max_debit_ceiling: u64) -> Result<Box<dyn TaskmarketAdapter>, TaskmarketError> {
+        match self.config.adapter {
+            AdapterKind::DirectApi => Ok(Box::new(self.build_direct_adapter()?)),
+            AdapterKind::BundledCli => {
+                let cli_path = self.config.bundled_cli_path.clone().ok_or_else(|| TaskmarketError::InvalidState("bundledCliPath is required for BundledCli adapter".into()))?;
+                let wallet_dir = self.config.bundled_cli_wallet_dir.clone().ok_or_else(|| TaskmarketError::InvalidState("bundledCliWalletDir is required for BundledCli adapter".into()))?;
+                BundledCliAdapter::validate_isolated_wallet_dir(&wallet_dir, &self.dir.join("workspaces"))?;
+                validate_network_gate(self.config.security_profile, self.config.tor_socks_port, self.config.require_tor)?;
+                Ok(Box::new(BundledCliAdapter { cli_path, wallet_dir, base_url: self.config.base_url.clone(), max_debit_ceiling_micro_usd: max_debit_ceiling, security_profile: self.config.security_profile, tor_socks_port: self.config.tor_socks_port, require_tor: self.config.require_tor }))
+            }
+        }
+    }
+    fn resolve_caller_auth(&self, provided: Option<&CallerAuth>, purpose: &str) -> Option<CallerAuth> {
+        provided.cloned().or_else(|| self.load_vault_signer().ok().flatten().and_then(|s| s.caller_auth(purpose).ok()))
+    }
+    pub async fn list_submissions_and_verify(&self, task_id: &str, auth: Option<&CallerAuth>) -> Result<Value, TaskmarketError> {
+        let eff = self.resolve_caller_auth(auth, &format!("taskmarket:list-submissions:{task_id}"));
+        let raw = self.build_adapter(0)?.list_submissions(task_id, eff.as_ref()).await?;
+        let arr = raw.as_array().or_else(|| j_val(&raw, &["submissions", "data", "items"]).and_then(Value::as_array)).cloned().unwrap_or_default();
+        let summaries: Vec<Value> = arr.iter().map(|s| {
+            let arts = j_val(s, &["artifacts", "files"]).and_then(Value::as_array).cloned().unwrap_or_default();
+            json!({ "submissionId": j_str(s, &["submissionId", "id"]), "workerAddress": j_str(s, &["workerAddress", "worker"]), "status": j_str(s, &["status"]), "submittedAt": j_str(s, &["submittedAt", "createdAt"]), "artifactCount": arts.len(), "artifacts": arts })
+        }).collect();
+        Ok(json!({ "taskId": task_id, "count": summaries.len(), "submissions": summaries, "raw": raw }))
+    }
+    pub async fn inspect_submission_manifest(&self, task_id: &str, submission_id: &str, auth: Option<&CallerAuth>) -> Result<Value, TaskmarketError> {
+        let eff = self.resolve_caller_auth(auth, &format!("taskmarket:manifest:{task_id}:{submission_id}"));
+        let raw = self.build_adapter(0)?.get_submission_manifest(task_id, submission_id, eff.as_ref()).await?;
+        let arts = j_val(&raw, &["artifacts", "files"]).or_else(|| raw.get("manifest").and_then(|m| j_val(m, &["artifacts", "files"]))).and_then(Value::as_array).cloned().unwrap_or_default();
+        let entries: Vec<Value> = arts.iter().map(|a| {
+            let sha = j_str(a, &["sha256", "sha256Hex", "hash"]);
+            json!({ "key": j_str(a, &["key", "objectKey"]), "fileName": j_str(a, &["fileName", "name"]), "mimeType": j_str(a, &["mimeType"]), "sizeBytes": j_u64(a, &["sizeBytes", "size"]), "role": j_str(a, &["role"]), "sha256": sha, "hasSha256": sha.is_some() })
+        }).collect();
+        let all_verified = !entries.is_empty() && entries.iter().all(|e| e["hasSha256"].as_bool() == Some(true));
+        Ok(json!({ "taskId": task_id, "submissionId": submission_id, "artifacts": entries, "allArtifactsHaveSha256": all_verified, "raw": raw }))
     }
 
     pub fn stage_artifact(&mut self, tid: &str, src: &Path, name: &str, mime: &str, role: &str, checks: &[TaskCheckSpec]) -> Result<StagedArtifact, TaskmarketError> {
@@ -1356,6 +1531,8 @@ impl TaskmarketController {
             OpKind::AcceptSubmission => { let t = tid()?; (format!("/tasks/{t}/accept"), format!("Accept task {t} for {}", req.worker_address.as_deref().unwrap_or("(worker)")), ACCEPT_HONEST_EFFECT.into()) }
             OpKind::ReleaseTask => { let t = tid()?; (format!("/tasks/{t}/release"), format!("Release task {t}"), format!("Release claim on task {t}")) }
             OpKind::RejectDelivery => { let t = tid()?; (format!("/tasks/{t}/reject-delivery"), format!("Reject delivery for task {t}"), format!("Reject submitted delivery on task {t}")) }
+            OpKind::RequestRevision => { let t = tid()?; (format!("/tasks/{t}/request-revision"), format!("Request revision for task {t}"), format!("Request revision on task {t}")) }
+            OpKind::CancelTask => { let t = tid()?; (format!("/tasks/{t}/cancel"), format!("Cancel task {t}"), format!("Cancel task {t}")) }
             OpKind::SetWithdrawalAddress => ("/wallet/set-withdrawal-address".into(), "Set withdrawal address (owner only)".into(), "Update server withdrawal destination".into()),
             OpKind::Withdraw => ("/wallet/withdraw".into(), "Withdraw balance to pinned address (owner only)".into(), "Withdraw funds to locally pinned destination".into()),
         };
@@ -1488,9 +1665,30 @@ impl TaskmarketController {
         if matches!(op.kind, OpKind::ClaimTask | OpKind::SubmitWork) && let Some(ref w) = op.worker_address {
             validate_actor_payment_match(w, signer.payer_address())?;
         }
+        let effective_auth = match auth {
+            Some(a) => Some(a.clone()),
+            None => signer.sign_personal_message(&format!("taskmarket:auth:{}:{:?}:{}", signer.payer_address(), op.kind, op.idempotency_key))?
+                .map(|signature| CallerAuth { address: signer.payer_address().into(), signature }),
+        };
+        let auth_ref = effective_auth.as_ref();
+        if matches!(op.kind, OpKind::ClaimTask | OpKind::SubmitWork | OpKind::RequestRevision) {
+            let mut v: Value = serde_json::from_str(&op.request_body_json).unwrap_or_else(|_| json!({}));
+            if let Some(o) = v.as_object_mut() {
+                let needs_sig = o.get("signature").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty());
+                if needs_sig && let Some(sig) = signer.sign_personal_message(&format!("taskmarket:{:?}:{}:{}", op.kind, op.task_id.as_deref().unwrap_or(""), signer.payer_address()))? {
+                    o.insert("signature".into(), json!(sig));
+                    if matches!(op.kind, OpKind::ClaimTask | OpKind::SubmitWork) && !o.contains_key("workerAddress") {
+                        o.insert("workerAddress".into(), json!(signer.payer_address()));
+                    }
+                    op.request_body_json = serde_json::to_string(&v).unwrap_or(op.request_body_json);
+                    op.updated_at = Utc::now();
+                    self.journal.upsert_and_persist(op.clone())?;
+                }
+            }
+        }
         if let Some(ref tid) = op.task_id {
             self.config.project_authority.allows_existing_task(tid)?;
-            if let Ok(snap) = adapter.get_task(tid, auth).await { self.event_feed.task_snapshots.insert(tid.clone(), snap); }
+            if let Ok(snap) = adapter.get_task(tid, auth_ref).await { self.event_feed.task_snapshots.insert(tid.clone(), snap); }
         }
         if op.kind == OpKind::SubmitWork && let Some(aid) = op.artifact_id.clone() {
             let approved_sha = op.approved_artifact_sha256.clone().ok_or_else(|| TaskmarketError::ApprovalRequired("missing artifact hash".into()))?;
@@ -1499,7 +1697,7 @@ impl TaskmarketController {
             if art.uploaded_key.is_none() {
                 let tid = op.task_id.as_deref().ok_or_else(|| TaskmarketError::InvalidState("missing taskId".into()))?;
                 let req = UploadUrlRequest {
-                    worker_address: signer.payer_address().into(), signature: auth.map(|c| c.signature.clone()).unwrap_or_default(),
+                    worker_address: signer.payer_address().into(), signature: auth_ref.map(|c| c.signature.clone()).unwrap_or_default(),
                     file_name: art.file_name.clone(), mime_type: art.mime_type.clone(), size_bytes: art.size_bytes,
                     role: art.role.clone(), expires_at: (Utc::now() + chrono::Duration::minutes(15)).to_rfc3339(),
                 };
@@ -1518,7 +1716,7 @@ impl TaskmarketController {
             }
         }
 
-        match adapter.post_paid_write(&op.request_path, &op.idempotency_key, &op.request_body_json, None, auth).await {
+        match adapter.post_paid_write(&op.request_path, &op.idempotency_key, &op.request_body_json, None, auth_ref).await {
             Ok(WriteOutcome::Completed { body, .. }) => { self.mark_completed(&mut op, body, None)?; Ok(op) }
             Ok(WriteOutcome::PaymentRequired { challenge }) => {
                 if let Some(cid) = challenge.chain_id && cid != op.chain_id {
@@ -1557,7 +1755,7 @@ impl TaskmarketController {
                 op.phase = OpPhase::Dispatched; op.task_action_outcome = OutcomeTrack::Pending; op.updated_at = Utc::now();
                 self.journal.upsert_and_persist(op.clone())?;
 
-                match adapter.post_paid_write(&op.request_path, &op.idempotency_key, &op.request_body_json, Some(&sig), auth).await {
+                match adapter.post_paid_write(&op.request_path, &op.idempotency_key, &op.request_body_json, Some(&sig), auth_ref).await {
                     Ok(WriteOutcome::Completed { body, .. }) => {
                         let tx = body.get("txHash").or_else(|| body.get("paymentTxHash")).and_then(Value::as_str).map(str::to_string);
                         let _ = self.spend_ledger.reconcile_reservation(res_id, Some(challenge.amount_micro_usd), None, tx.clone(), false);
@@ -1652,6 +1850,7 @@ impl TaskmarketController {
                 stake: g.policy_for(ActionKind::Stake), paid_bid: g.policy_for(ActionKind::PaidBid),
                 withdraw: g.policy_for(ActionKind::Withdraw), xmtp_enabled: false,
             },
+            wallet_status: self.wallet_status(),
             operations: self.journal.operations().to_vec(), artifacts: self.artifacts.values().cloned().collect(),
             events: self.event_feed.events.clone(), queued_notification_ids: self.event_feed.queued_notification_ids.clone(),
             spend_snapshot: self.spend_ledger.snapshot(Utc::now()),
@@ -1670,17 +1869,33 @@ mod tests {
     use axum::response::IntoResponse;
     use axum::routing::{get, post, put};
     use axum::{Json, Router};
-    use crate::credentials::generate_secp256k1_evm_keypair;
+    use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
+    use crate::credentials::{generate_secp256k1_evm_keypair, to_eip55_checksum};
+    use crate::spend_guard::SpendReceiptStatus;
 
+    const MOCK_PAY_TO: &str = "0x000000000000000000000000000000000000dEaD";
     type UploadedBlob = (Vec<u8>, Vec<(String, String)>);
     #[derive(Default)]
     struct MockState {
-        tasks: BTreeMap<String, Value>, idempotent: BTreeMap<String, Value>,
-        blobs: BTreeMap<String, UploadedBlob>, events: Vec<MarketEvent>,
-        drop_next_paid: bool, paid_calls: usize, idem_seen: Vec<String>, origin: String,
+        tasks: BTreeMap<String, Value>, submissions: BTreeMap<String, Vec<Value>>, idempotent: BTreeMap<String, Value>,
+        blobs: BTreeMap<String, UploadedBlob>, events: Vec<MarketEvent>, drop_next_paid: bool, paid_calls: usize,
+        idem_seen: Vec<String>, bodies_seen: Vec<String>, last_payment_sig: Option<String>,
+        last_claim_body: Option<Value>, last_auth_addr: Option<String>,
+        override_402: Option<(u64, u64)>, origin: String,
     }
 
     fn hdr(h: &AxHeaders, k: &str) -> Option<String> { h.get(k).and_then(|v| v.to_str().ok()).map(str::to_string) }
+    fn x402_resp(amount: u64, chain_id: u64) -> axum::response::Response {
+        let pay_req = json!({
+            "x402Version": 2, "accepts": [{
+                "scheme": "exact", "network": format!("eip155:{chain_id}"), "amount": amount.to_string(),
+                "asset": default_usdc_contract(chain_id), "payTo": MOCK_PAY_TO, "maxTimeoutSeconds": 300,
+                "extra": { "name": if chain_id == TASKMARKET_BASE_CHAIN_ID { "USD Coin" } else { "USDC" }, "version": "2" }
+            }]
+        });
+        let b64 = base64::engine::general_purpose::STANDARD.encode(pay_req.to_string().as_bytes());
+        (StatusCode::PAYMENT_REQUIRED, [("PAYMENT-REQUIRED", b64)], Json(json!({ "error": "payment_required" }))).into_response()
+    }
 
     async fn spawn_mock() -> (String, Arc<Mutex<MockState>>) {
         let st = Arc::new(Mutex::new(MockState::default()));
@@ -1692,6 +1907,8 @@ mod tests {
             .route("/api/tasks", post(h_create).get(h_list))
             .route("/api/tasks/{id}", get(h_get))
             .route("/api/tasks/{id}/claim", post(h_claim))
+            .route("/api/tasks/{id}/submissions", get(h_list_subs))
+            .route("/api/tasks/{id}/submissions/{sid}/manifest", get(h_manifest))
             .route("/api/tasks/{id}/submissions/request-upload-url", post(h_up_url))
             .route("/presigned/{key}", put(h_put_blob))
             .route("/api/tasks/{id}/submissions/from-keys", post(h_submit))
@@ -1711,14 +1928,26 @@ mod tests {
             Some(t) => (StatusCode::OK, Json(t)), None => (StatusCode::NOT_FOUND, Json(json!({ "error": "not_found" }))),
         }
     }
-    async fn h_create(State(st): State<Arc<Mutex<MockState>>>, headers: AxHeaders, Json(body): Json<Value>) -> axum::response::Response {
+    async fn h_list_subs(State(st): State<Arc<Mutex<MockState>>>, AxPath(id): AxPath<String>) -> Json<Value> {
+        Json(json!({ "submissions": st.lock().unwrap().submissions.get(&id).cloned().unwrap_or_default() }))
+    }
+    async fn h_manifest(State(st): State<Arc<Mutex<MockState>>>, AxPath((id, sid)): AxPath<(String, String)>) -> impl IntoResponse {
+        let s = st.lock().unwrap();
+        let found = s.submissions.get(&id).and_then(|v| v.iter().find(|x| x["submissionId"].as_str() == Some(sid.as_str())).cloned());
+        match found { Some(sub) => (StatusCode::OK, Json(json!({ "submissionId": sid, "artifacts": sub["artifacts"] }))), None => (StatusCode::NOT_FOUND, Json(json!({ "error": "not_found" }))) }
+    }
+    async fn h_create(State(st): State<Arc<Mutex<MockState>>>, headers: AxHeaders, body_txt: String) -> axum::response::Response {
+        let body: Value = serde_json::from_str(&body_txt).unwrap_or(Value::Null);
         let idem = hdr(&headers, HEADER_IDEMPOTENCY_KEY).unwrap_or_default();
         let mut s = st.lock().unwrap();
         s.idem_seen.push(idem.clone());
+        s.bodies_seen.push(body_txt);
         if let Some(prev) = s.idempotent.get(&idem).cloned() { return (StatusCode::OK, Json(prev)).into_response(); }
-        if hdr(&headers, HEADER_PAYMENT_SIGNATURE).is_none() {
-            return (StatusCode::PAYMENT_REQUIRED, Json(json!({ "amountMicroUsd": 250_000, "chainId": 84532, "asset": "USDC", "recipient": "0x000000000000000000000000000000000000dEaD" }))).into_response();
-        }
+        let Some(pay_sig) = hdr(&headers, HEADER_PAYMENT_SIGNATURE) else {
+            let (amt, cid) = s.override_402.unwrap_or((250_000, 84532));
+            return x402_resp(amt, cid);
+        };
+        s.last_payment_sig = Some(pay_sig);
         s.paid_calls += 1;
         let tid = format!("task-{}", s.tasks.len() + 1);
         let task = json!({ "id": tid, "taskId": tid, "status": "open", "description": body["description"], "txHash": "0xcreate1", "chargedMicroUsd": 250_000 });
@@ -1730,8 +1959,10 @@ mod tests {
         if should_drop { panic!("simulated dropped response after server committed payment"); }
         (StatusCode::OK, Json(task)).into_response()
     }
-    async fn h_claim(State(st): State<Arc<Mutex<MockState>>>, AxPath(id): AxPath<String>, Json(body): Json<Value>) -> impl IntoResponse {
+    async fn h_claim(State(st): State<Arc<Mutex<MockState>>>, AxPath(id): AxPath<String>, headers: AxHeaders, Json(body): Json<Value>) -> impl IntoResponse {
         let mut s = st.lock().unwrap();
+        s.last_claim_body = Some(body.clone());
+        s.last_auth_addr = hdr(&headers, HEADER_CALLER_ADDRESS);
         if let Some(t) = s.tasks.get_mut(&id) { t["status"] = json!("claimed"); t["worker"] = body["workerAddress"].clone(); return (StatusCode::OK, Json(t.clone())); }
         (StatusCode::NOT_FOUND, Json(json!({ "error": "not_found" })))
     }
@@ -1747,29 +1978,30 @@ mod tests {
         st.lock().unwrap().blobs.insert(key, (body.to_vec(), hs));
         StatusCode::OK
     }
-    async fn h_submit(State(st): State<Arc<Mutex<MockState>>>, AxPath(id): AxPath<String>, headers: AxHeaders, Json(body): Json<Value>) -> impl IntoResponse {
+    async fn h_submit(State(st): State<Arc<Mutex<MockState>>>, AxPath(id): AxPath<String>, headers: AxHeaders, Json(body): Json<Value>) -> axum::response::Response {
         let idem = hdr(&headers, HEADER_IDEMPOTENCY_KEY).unwrap_or_default();
         let mut s = st.lock().unwrap();
-        if let Some(prev) = s.idempotent.get(&idem).cloned() { return (StatusCode::OK, Json(prev)); }
-        if hdr(&headers, HEADER_PAYMENT_SIGNATURE).is_none() { return (StatusCode::PAYMENT_REQUIRED, Json(json!({ "amountMicroUsd": 10_000, "chainId": 84532, "asset": "USDC" }))); }
+        if let Some(prev) = s.idempotent.get(&idem).cloned() { return (StatusCode::OK, Json(prev)).into_response(); }
+        if hdr(&headers, HEADER_PAYMENT_SIGNATURE).is_none() { return x402_resp(10_000, 84532); }
         s.paid_calls += 1;
-        let resp = json!({ "taskId": id, "submissionId": "sub-1", "status": "submitted", "artifacts": body["artifacts"], "txHash": "0xsub1" });
+        let resp = json!({ "taskId": id, "submissionId": "sub-1", "workerAddress": body["workerAddress"], "status": "submitted", "artifacts": body["artifacts"], "txHash": "0xsub1" });
         if let Some(t) = s.tasks.get_mut(&id) { t["status"] = json!("submitted"); }
+        s.submissions.entry(id.clone()).or_default().push(resp.clone());
         s.idempotent.insert(idem, resp.clone());
         s.events.push(MarketEvent { id: format!("ev-s-{id}"), kind: "task.submitted".into(), task_id: Some(id), address: None, chain_id: Some(84532), created_at: None, payload: json!({}) });
-        (StatusCode::OK, Json(resp))
+        (StatusCode::OK, Json(resp)).into_response()
     }
-    async fn h_accept(State(st): State<Arc<Mutex<MockState>>>, AxPath(id): AxPath<String>, headers: AxHeaders, Json(body): Json<Value>) -> impl IntoResponse {
+    async fn h_accept(State(st): State<Arc<Mutex<MockState>>>, AxPath(id): AxPath<String>, headers: AxHeaders, Json(body): Json<Value>) -> axum::response::Response {
         let idem = hdr(&headers, HEADER_IDEMPOTENCY_KEY).unwrap_or_default();
         let mut s = st.lock().unwrap();
-        if let Some(prev) = s.idempotent.get(&idem).cloned() { return (StatusCode::OK, Json(prev)); }
-        if hdr(&headers, HEADER_PAYMENT_SIGNATURE).is_none() { return (StatusCode::PAYMENT_REQUIRED, Json(json!({ "amountMicroUsd": 200_000, "chainId": 84532, "asset": "USDC" }))); }
+        if let Some(prev) = s.idempotent.get(&idem).cloned() { return (StatusCode::OK, Json(prev)).into_response(); }
+        if hdr(&headers, HEADER_PAYMENT_SIGNATURE).is_none() { return x402_resp(200_000, 84532); }
         s.paid_calls += 1;
         let resp = json!({ "taskId": id, "status": "settled", "worker": body["worker"], "txHash": "0xacc1" });
         if let Some(t) = s.tasks.get_mut(&id) { t["status"] = json!("settled"); }
         s.idempotent.insert(idem, resp.clone());
         s.events.push(MarketEvent { id: format!("ev-a-{id}"), kind: "task.settled".into(), task_id: Some(id), address: None, chain_id: Some(84532), created_at: None, payload: json!({}) });
-        (StatusCode::ACCEPTED, Json(resp))
+        (StatusCode::ACCEPTED, Json(resp)).into_response()
     }
     async fn h_events(State(st): State<Arc<Mutex<MockState>>>, uri: Uri) -> Json<Value> {
         let q: BTreeMap<String, String> = uri.query().unwrap_or("").split('&').filter_map(|p| p.split_once('=').map(|(k, v)| (k.into(), v.into()))).collect();
@@ -1790,48 +2022,67 @@ mod tests {
         c
     }
 
+    fn verify_x402_eip3009_signer(pay_sig_b64: &str, expected_from: &str, expected_value: u64) {
+        let raw = base64::engine::general_purpose::STANDARD.decode(pay_sig_b64).unwrap();
+        let env: Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(env["x402Version"], 2);
+        let auth = &env["payload"]["authorization"];
+        let acc = &env["accepted"];
+        let nonce_b = hex::decode(auth["nonce"].as_str().unwrap().trim_start_matches("0x")).unwrap();
+        let mut nonce = [0u8; 32]; nonce.copy_from_slice(&nonce_b);
+        let digest = eip3009_transfer_digest(
+            acc["extra"]["name"].as_str().unwrap(), acc["extra"]["version"].as_str().unwrap(),
+            parse_network_chain_id(acc["network"].as_str().unwrap()).unwrap(), acc["asset"].as_str().unwrap(),
+            auth["from"].as_str().unwrap(), auth["to"].as_str().unwrap(),
+            auth["value"].as_str().unwrap().parse().unwrap(),
+            auth["validAfter"].as_str().unwrap().parse().unwrap(), auth["validBefore"].as_str().unwrap().parse().unwrap(), nonce,
+        ).unwrap();
+        assert_eq!(auth["value"].as_str().unwrap(), expected_value.to_string());
+        let sig_bytes = hex::decode(env["payload"]["signature"].as_str().unwrap().trim_start_matches("0x")).unwrap();
+        let sig = Signature::from_slice(&sig_bytes[..64]).unwrap();
+        let rec_id = RecoveryId::try_from(sig_bytes[64] - 27).unwrap();
+        let vk = VerifyingKey::recover_from_prehash(&digest, &sig, rec_id).unwrap();
+        let recovered = to_eip55_checksum(&keccak256(&vk.to_encoded_point(false).as_bytes()[1..])[12..32]);
+        assert_eq!(recovered, expected_from);
+    }
+
     #[tokio::test]
     async fn full_two_wallet_requester_and_worker_lifecycle() {
         let (base, mock) = spawn_mock().await;
         let ((r_addr, r_key), (w_addr, w_key)) = (generate_secp256k1_evm_keypair(), generate_secp256k1_evm_keypair());
-        let (r_sig, w_sig) = (EvmSecp256k1Signer::from_private_key_hex(r_key.to_string()).unwrap(), EvmSecp256k1Signer::from_private_key_hex(w_key.to_string()).unwrap());
+        let (r_sig, w_sig) = (EvmSecp256k1Signer::from_private_key_hex(r_key).unwrap(), EvmSecp256k1Signer::from_private_key_hex(w_key).unwrap());
         let tmp = tempfile::tempdir().unwrap();
         let (mut req, mut wrk) = (mk_ctrl(&tmp.path().join("r"), &base, &r_addr), mk_ctrl(&tmp.path().join("w"), &base, &w_addr));
-        let (r_adp, w_adp, pol) = (req.build_direct_adapter().unwrap(), wrk.build_direct_adapter().unwrap(), SpendPolicy::enabled_defaults());
+        let (r_adp, w_adp, pol) = (req.build_adapter(300_000).unwrap(), wrk.build_adapter(100_000).unwrap(), SpendPolicy::enabled_defaults());
 
-        let c_op = req.prepare_op(PrepareOpRequest {
-            kind: OpKind::CreateTask, task_id: None, worker_address: None, submission_id: None, artifact_id: None,
-            body: json!({ "chainId": 84532, "description": "Normalize CSV", "reward": "250000" }), escrow_micro_usd: 250_000, fee_ceiling_micro_usd: 20_000,
-        }).unwrap();
+        let c_body = build_create_task_body("Normalize CSV", 250_000, 3600, &["csv-normalization".into()], 84532, Some("bounty"), Some("standard"));
+        let c_op = req.prepare_op(PrepareOpRequest { kind: OpKind::CreateTask, task_id: None, worker_address: None, submission_id: None, artifact_id: None, body: c_body, escrow_micro_usd: 250_000, fee_ceiling_micro_usd: 20_000 }).unwrap();
         req.approve_op_with_biometric(c_op.op_id, None, true).unwrap();
-        let created = req.execute_op(c_op.op_id, &r_adp, &r_sig, None, &pol).await.unwrap();
+        let created = req.execute_op(c_op.op_id, r_adp.as_ref(), &r_sig, None, &pol).await.unwrap();
         let tid = created.task_id.unwrap();
+        verify_x402_eip3009_signer(mock.lock().unwrap().last_payment_sig.as_deref().unwrap(), &r_addr, 250_000);
 
-        let cl_op = wrk.prepare_op(PrepareOpRequest {
-            kind: OpKind::ClaimTask, task_id: Some(tid.clone()), worker_address: Some(w_addr.clone()), submission_id: None, artifact_id: None,
-            body: json!({ "workerAddress": w_addr, "signature": w_sig.sign_message("claim").unwrap() }), escrow_micro_usd: 0, fee_ceiling_micro_usd: 10_000,
-        }).unwrap();
+        let cl_op = wrk.prepare_op(PrepareOpRequest { kind: OpKind::ClaimTask, task_id: Some(tid.clone()), worker_address: Some(w_addr.clone()), submission_id: None, artifact_id: None, body: json!({}), escrow_micro_usd: 0, fee_ceiling_micro_usd: 10_000 }).unwrap();
         wrk.approve_op(cl_op.op_id, None).unwrap();
-        assert_eq!(wrk.execute_op(cl_op.op_id, &w_adp, &w_sig, None, &pol).await.unwrap().phase, OpPhase::Completed);
+        assert_eq!(wrk.execute_op(cl_op.op_id, w_adp.as_ref(), &w_sig, None, &pol).await.unwrap().phase, OpPhase::Completed);
+        {
+            let g = mock.lock().unwrap();
+            assert!(g.last_claim_body.as_ref().unwrap()["signature"].as_str().unwrap().starts_with("0x"));
+            assert_eq!(g.last_auth_addr.as_deref(), Some(w_addr.as_str()));
+        }
 
-        let ws = tmp.path().join("worker-ws");
-        std::fs::create_dir_all(&ws).unwrap();
+        let ws = tmp.path().join("worker-ws"); std::fs::create_dir_all(&ws).unwrap();
         let _ctx = WorkerTaskContext { task_id: tid.clone(), instructions: "Normalize".into(), input_files: vec![], workspace_dir: ws.clone(), approved_tools: vec!["csv".into()], max_output_bytes: 65_536, timeout_secs: 30 };
-        let csv = ws.join("result.csv");
-        std::fs::write(&csv, "id,name\n1,alpha\n2,beta\n").unwrap();
+        let csv = ws.join("result.csv"); std::fs::write(&csv, "id,name\n1,alpha\n2,beta\n").unwrap();
         let staged = wrk.stage_artifact(&tid, &csv, "result.csv", "text/csv", "deliverable", &[
             TaskCheckSpec::CsvNormalized { expected_headers: vec!["id".into(), "name".into()], min_rows: Some(2), max_rows: Some(10) },
             TaskCheckSpec::FileSizeBounds { min_bytes: 5, max_bytes: 1024 }, TaskCheckSpec::NonEmptyText,
         ]).unwrap();
         assert!(staged.check_report.passed && staged.leak_scan.passed);
 
-        let sub_op = wrk.prepare_op(PrepareOpRequest {
-            kind: OpKind::SubmitWork, task_id: Some(tid.clone()), worker_address: Some(w_addr.clone()), submission_id: None,
-            artifact_id: Some(staged.artifact_id.clone()), body: json!({ "workerAddress": w_addr, "signature": w_sig.sign_message("submit").unwrap() }),
-            escrow_micro_usd: 0, fee_ceiling_micro_usd: 50_000,
-        }).unwrap();
+        let sub_op = wrk.prepare_op(PrepareOpRequest { kind: OpKind::SubmitWork, task_id: Some(tid.clone()), worker_address: Some(w_addr.clone()), submission_id: None, artifact_id: Some(staged.artifact_id.clone()), body: json!({}), escrow_micro_usd: 0, fee_ceiling_micro_usd: 50_000 }).unwrap();
         wrk.approve_op_with_biometric(sub_op.op_id, Some(&staged.artifact_id), true).unwrap();
-        assert_eq!(wrk.execute_op(sub_op.op_id, &w_adp, &w_sig, None, &pol).await.unwrap().phase, OpPhase::Completed);
+        assert_eq!(wrk.execute_op(sub_op.op_id, w_adp.as_ref(), &w_sig, None, &pol).await.unwrap().phase, OpPhase::Completed);
         {
             let g = mock.lock().unwrap();
             let (blob, hs) = g.blobs.values().next().unwrap();
@@ -1839,18 +2090,19 @@ mod tests {
             for (k, _) in hs { assert!(!k.starts_with("x-taskmarket-") && !k.starts_with("x-legal-") && !k.contains("payment"), "leaked {k}"); }
         }
 
-        let acc_op = req.prepare_op(PrepareOpRequest {
-            kind: OpKind::AcceptSubmission, task_id: Some(tid.clone()), worker_address: Some(w_addr.clone()),
-            submission_id: Some("sub-1".into()), artifact_id: None, body: json!({ "worker": w_addr, "submissionId": "sub-1" }),
-            escrow_micro_usd: 200_000, fee_ceiling_micro_usd: 10_000,
-        }).unwrap();
+        let subs = req.list_submissions_and_verify(&tid, None).await.unwrap();
+        assert_eq!((subs["count"].as_u64(), subs["submissions"][0]["submissionId"].as_str()), (Some(1), Some("sub-1")));
+        let man = req.inspect_submission_manifest(&tid, "sub-1", None).await.unwrap();
+        assert_eq!((man["allArtifactsHaveSha256"].as_bool(), man["artifacts"][0]["sha256"].as_str()), (Some(true), Some(staged.frozen_sha256.as_str())));
+
+        let acc_op = req.prepare_op(PrepareOpRequest { kind: OpKind::AcceptSubmission, task_id: Some(tid.clone()), worker_address: Some(w_addr.clone()), submission_id: Some("sub-1".into()), artifact_id: None, body: json!({ "worker": w_addr, "submissionId": "sub-1" }), escrow_micro_usd: 200_000, fee_ceiling_micro_usd: 10_000 }).unwrap();
         assert_eq!(acc_op.exact_effect, ACCEPT_HONEST_EFFECT);
         req.approve_op_with_biometric(acc_op.op_id, None, true).unwrap();
-        assert_eq!(req.execute_op(acc_op.op_id, &r_adp, &r_sig, None, &pol).await.unwrap().phase, OpPhase::Completed);
+        assert_eq!(req.execute_op(acc_op.op_id, r_adp.as_ref(), &r_sig, None, &pol).await.unwrap().phase, OpPhase::Completed);
 
-        let (re, we) = (req.poll_events(&r_adp, std::slice::from_ref(&tid), None).await.unwrap(), wrk.poll_events(&w_adp, std::slice::from_ref(&tid), None).await.unwrap());
+        let (re, we) = (req.poll_events(r_adp.as_ref(), std::slice::from_ref(&tid), None).await.unwrap(), wrk.poll_events(w_adp.as_ref(), std::slice::from_ref(&tid), None).await.unwrap());
         assert!(re.iter().any(|e| e.kind == "task.settled") && we.iter().any(|e| e.kind == "task.settled"));
-        assert!(req.poll_events(&r_adp, std::slice::from_ref(&tid), None).await.unwrap().is_empty());
+        assert!(req.poll_events(r_adp.as_ref(), std::slice::from_ref(&tid), None).await.unwrap().is_empty());
         assert_eq!(req.event_feed.task_snapshots[&tid]["status"], "settled");
     }
 
@@ -1859,25 +2111,20 @@ mod tests {
         let (base, mock) = spawn_mock().await;
         mock.lock().unwrap().drop_next_paid = true;
         let (addr, key) = generate_secp256k1_evm_keypair();
-        let sig = EvmSecp256k1Signer::from_private_key_hex(key.to_string()).unwrap();
+        let sig = EvmSecp256k1Signer::from_private_key_hex(key).unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let data = tmp.path().join("restart");
         let pol = SpendPolicy::enabled_defaults();
 
         let (op_id, idem) = {
             let mut c = mk_ctrl(&data, &base, &addr);
-            let adp = c.build_direct_adapter().unwrap();
-            let op = c.prepare_op(PrepareOpRequest {
-                kind: OpKind::CreateTask, task_id: None, worker_address: None, submission_id: None, artifact_id: None,
-                body: json!({ "chainId": 84532, "description": "Crash test", "reward": "250000" }), escrow_micro_usd: 250_000, fee_ceiling_micro_usd: 10_000,
-            }).unwrap();
+            let adp = c.build_adapter(260_000).unwrap();
+            let op = c.prepare_op(PrepareOpRequest { kind: OpKind::CreateTask, task_id: None, worker_address: None, submission_id: None, artifact_id: None, body: json!({ "chainId": 84532, "description": "Crash test", "reward": "250000" }), escrow_micro_usd: 250_000, fee_ceiling_micro_usd: 10_000 }).unwrap();
             c.approve_op_with_biometric(op.op_id, None, true).unwrap();
-            let after = c.execute_op(op.op_id, &adp, &sig, None, &pol).await.unwrap();
+            let after = c.execute_op(op.op_id, adp.as_ref(), &sig, None, &pol).await.unwrap();
             assert_eq!((after.phase, after.user_message.as_deref()), (OpPhase::Reconciling, Some(RECONCILING_USER_MESSAGE)));
-            // Also simulate crash while persisted phase was still Dispatched
-            let mut raw_op = after;
-            raw_op.phase = OpPhase::Dispatched;
-            raw_op.user_message = None;
+            assert!(c.spend_ledger.snapshot(Utc::now()).recent_receipts.iter().any(|r| r.status == SpendReceiptStatus::Ambiguous));
+            let mut raw_op = after; raw_op.phase = OpPhase::Dispatched; raw_op.user_message = None;
             c.journal.upsert_and_persist(raw_op).unwrap();
             (op.op_id, op.idempotency_key)
         };
@@ -1885,13 +2132,70 @@ mod tests {
         let mut reloaded = TaskmarketController::open(data).unwrap();
         let p = reloaded.journal.get(op_id).unwrap();
         assert_eq!((p.phase, p.idempotency_key.as_str(), p.user_message.as_deref()), (OpPhase::Reconciling, idem.as_str(), Some(RECONCILING_USER_MESSAGE)));
-        let adp = reloaded.build_direct_adapter().unwrap();
-        assert_eq!(reloaded.resume_operation(op_id, &adp, None).await.unwrap().phase, OpPhase::Completed);
-        assert_eq!(reloaded.resume_operation(op_id, &adp, None).await.unwrap().phase, OpPhase::Completed);
-        assert_eq!(mock.lock().unwrap().paid_calls, 1);
-        assert!(mock.lock().unwrap().idem_seen.iter().all(|k| k == &idem));
+        assert!(reloaded.spend_ledger.snapshot(Utc::now()).recent_receipts.iter().any(|r| r.status == SpendReceiptStatus::Ambiguous));
+        let adp = reloaded.build_adapter(260_000).unwrap();
+        assert_eq!(reloaded.resume_operation(op_id, adp.as_ref(), None).await.unwrap().phase, OpPhase::Completed);
+        assert_eq!(reloaded.resume_operation(op_id, adp.as_ref(), None).await.unwrap().phase, OpPhase::Completed);
+        let g = mock.lock().unwrap();
+        assert_eq!(g.paid_calls, 1);
+        assert!(g.idem_seen.iter().all(|k| k == &idem) && g.bodies_seen.windows(2).all(|w| w[0] == w[1]));
         let snap = reloaded.spend_ledger.snapshot(Utc::now());
         assert_eq!((snap.spent_today_micro_usd, snap.reserved_micro_usd), (250_000, 0));
+    }
+
+    #[tokio::test]
+    async fn vault_wallet_adapter_selector_and_failure_injections() {
+        let (base, mock) = spawn_mock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut c = TaskmarketController::open(tmp.path().join("vault")).unwrap();
+        assert!(!c.wallet_status().configured && !c.wallet_status().key_stored_in_vault && c.load_vault_signer().unwrap().is_none());
+        let st1 = c.create_dedicated_wallet().unwrap();
+        assert!(st1.configured && st1.key_stored_in_vault && st1.dedicated_taskmarket_wallet && !st1.secret_backing.is_empty());
+        assert_eq!(c.load_vault_signer().unwrap().unwrap().payer_address(), st1.wallet_address.as_deref().unwrap());
+        let (imp_addr, imp_key) = generate_secp256k1_evm_keypair();
+        let st2 = c.import_dedicated_wallet(imp_key.clone()).unwrap();
+        assert_eq!(st2.wallet_address.as_deref(), Some(imp_addr.as_str()));
+        let seal_bytes = std::fs::read(c.wallet_seal_path()).unwrap();
+        let clean_key = imp_key.trim_start_matches("0x").to_ascii_lowercase();
+        assert!(!String::from_utf8_lossy(&seal_bytes).to_ascii_lowercase().contains(&clean_key));
+        assert!(!serde_json::to_string(&c.snapshot()).unwrap().to_ascii_lowercase().contains(&clean_key));
+        let signer = c.load_vault_signer().unwrap().unwrap();
+        assert_eq!(signer.payer_address(), imp_addr);
+
+        c.update_config(TaskmarketConfigPatch {
+            enabled: Some(true), base_url: Some(base.clone()), chain_id: Some(84532), security_profile: Some(SecurityProfile::PrivateCloud),
+            require_tor: Some(false), adapter: Some(AdapterKind::BundledCli), bundled_cli_path: Some(Some(PathBuf::from("/usr/bin/true"))),
+            bundled_cli_wallet_dir: Some(Some(c.dir.join("workspaces").join("leak"))), ..Default::default()
+        }).unwrap();
+        assert!(matches!(c.build_adapter(0), Err(TaskmarketError::AuthorizationDenied(_))));
+        c.update_config(TaskmarketConfigPatch { bundled_cli_wallet_dir: Some(Some(tmp.path().join("isolated-cli-w"))), ..Default::default() }).unwrap();
+        assert!(c.build_adapter(0).is_ok());
+
+        c.update_config(TaskmarketConfigPatch { adapter: Some(AdapterKind::DirectApi), ..Default::default() }).unwrap();
+        let (adp, pol) = (c.build_adapter(300_000).unwrap(), SpendPolicy::enabled_defaults());
+        // 402 price escalation & chainId mismatch -> SpendGuardRejected before signing
+        for (amt, cid) in [(999_999u64, 84532u64), (100_000u64, 8453u64)] {
+            mock.lock().unwrap().override_402 = Some((amt, cid));
+            let op = c.prepare_op(PrepareOpRequest { kind: OpKind::CreateTask, task_id: None, worker_address: None, submission_id: None, artifact_id: None, body: json!({"description":"esc"}), escrow_micro_usd: 100_000, fee_ceiling_micro_usd: 5_000 }).unwrap();
+            c.approve_op_with_biometric(op.op_id, None, true).unwrap();
+            assert!(matches!(c.execute_op(op.op_id, adp.as_ref(), &signer, None, &pol).await, Err(TaskmarketError::SpendGuardRejected(_))));
+        }
+        assert_eq!(mock.lock().unwrap().paid_calls, 0);
+
+        // Artifact tampering after approval -> ArtifactModified fail-closed before upload
+        let src = tmp.path().join("good.json"); std::fs::write(&src, br#"{"ok":true}"#).unwrap();
+        let art = c.stage_artifact("t-tamper", &src, "good.json", "application/json", "deliverable", &[TaskCheckSpec::JsonValid]).unwrap();
+        let sub = c.prepare_op(PrepareOpRequest { kind: OpKind::SubmitWork, task_id: Some("t-tamper".into()), worker_address: Some(imp_addr.clone()), submission_id: None, artifact_id: Some(art.artifact_id.clone()), body: json!({}), escrow_micro_usd: 0, fee_ceiling_micro_usd: 20_000 }).unwrap();
+        c.approve_op_with_biometric(sub.op_id, Some(&art.artifact_id), true).unwrap();
+        std::fs::write(&art.staged_path, br#"{"ok":false,"tampered":true}"#).unwrap();
+        assert!(matches!(c.execute_op(sub.op_id, adp.as_ref(), &signer, None, &pol).await, Err(TaskmarketError::ArtifactModified { .. })));
+        assert!(mock.lock().unwrap().blobs.is_empty());
+
+        // Withdrawal pin mismatch fail-closed
+        let (other_addr, _) = generate_secp256k1_evm_keypair();
+        c.pin_withdrawal(84532, imp_addr.clone()).unwrap();
+        assert!(c.verify_withdrawal(84532, Some(&imp_addr)).is_ok());
+        assert!(matches!(c.verify_withdrawal(84532, Some(&other_addr)), Err(TaskmarketError::WithdrawalPinMismatch { .. })));
     }
 
     #[tokio::test]
