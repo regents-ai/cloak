@@ -431,7 +431,11 @@ var (
 	allowedShieldedStatuses = map[string]bool{"ready": true, "locked": true, "not_configured": true, "disabled": true}
 	allowedTorPostures      = map[string]bool{"offline": true, "bootstrapping": true, "connected": true, "direct": true}
 	allowedSecurityProfiles = map[string]bool{"localOnly": true, "anonCloud": true, "privateCloud": true}
-	allowedApprovalKinds    = map[string]bool{"arc_bridge": true, "shielded_withdrawal": true, "spend_cap_override": true, "wallet_transfer": true}
+	allowedApprovalKinds    = map[string]bool{
+		"arc_bridge": true, "shielded_withdrawal": true, "spend_cap_override": true, "wallet_transfer": true,
+		"railgun_shielded": true, "privacy_pools_v2": true, "zkapi_credential": true, "pq_frame_tx": true,
+	}
+	allowedASPStatuses = map[string]bool{"": true, "verified": true, "pending": true, "not_applicable": true}
 	allowedVaultWalletKinds = map[string]bool{"venice": true, "surplus": true, "tempo": true, "arc": true}
 	allowedLocalChatRoutes  = map[string]bool{
 		"cloak_mac_local":     true,
@@ -481,41 +485,83 @@ func validateWalletSummary(w *walletSummary) ([]byte, error) {
 
 // --- Remote Face ID Co-Sign Approval Queue ---
 
+type approvalPrivacyMetadata struct {
+	ProtocolBadge       *string `json:"protocolBadge,omitempty"`
+	ASPStatus           *string `json:"aspStatus,omitempty"`
+	ASPRoot             *string `json:"aspRoot,omitempty"`
+	ProofCommitment     *string `json:"proofCommitment,omitempty"`
+	RelayerFeeFormatted *string `json:"relayerFeeFormatted,omitempty"`
+	PQScheme            *string `json:"pqScheme,omitempty"`
+	FrameNonce          *uint64 `json:"frameNonce,omitempty"`
+	TorRouted           *bool   `json:"torRouted,omitempty"`
+	SpendGuardrailCap   *string `json:"spendGuardrailCap,omitempty"`
+	FormalModelRef      *string `json:"formalModelRef,omitempty"`
+}
+
+func validateOptionalPrivacyMetadata(kind string, meta *approvalPrivacyMetadata) error {
+	if meta == nil {
+		return nil
+	}
+	for _, field := range []*string{
+		meta.ProtocolBadge, meta.ASPStatus, meta.ASPRoot, meta.ProofCommitment,
+		meta.RelayerFeeFormatted, meta.PQScheme, meta.SpendGuardrailCap, meta.FormalModelRef,
+	} {
+		if field != nil && len(strings.TrimSpace(*field)) > 128 {
+			return errors.New("privacy metadata field exceeds length limit")
+		}
+	}
+	if meta.ASPStatus != nil {
+		status := strings.ToLower(strings.TrimSpace(*meta.ASPStatus))
+		if !allowedASPStatuses[status] {
+			return errors.New("invalid ASP status")
+		}
+		if kind == "privacy_pools_v2" && status == "pending" {
+			return errors.New("privacy pools v2 approval blocked: ASP association set is pending")
+		}
+	}
+	if kind == "pq_frame_tx" && meta.TorRouted != nil && !*meta.TorRouted {
+		return errors.New("post-quantum frame clearnet bypass blocked")
+	}
+	return nil
+}
+
 type approvalCreateInput struct {
-	ID                 string  `json:"id"`
-	Kind               string  `json:"kind"`
-	Title              string  `json:"title"`
-	Summary            string  `json:"summary"`
-	AmountMicroUSD     uint64  `json:"amountMicroUSD"`
-	FormattedAmount    string  `json:"formattedAmount"`
-	SourceRail         string  `json:"sourceRail"`
-	DestinationRail    string  `json:"destinationRail"`
-	DestinationAddress *string `json:"destinationAddress,omitempty"`
-	Reason             string  `json:"reason"`
-	TTLSeconds         int     `json:"ttlSeconds,omitempty"`
+	ID                 string                   `json:"id"`
+	Kind               string                   `json:"kind"`
+	Title              string                   `json:"title"`
+	Summary            string                   `json:"summary"`
+	AmountMicroUSD     uint64                   `json:"amountMicroUSD"`
+	FormattedAmount    string                   `json:"formattedAmount"`
+	SourceRail         string                   `json:"sourceRail"`
+	DestinationRail    string                   `json:"destinationRail"`
+	DestinationAddress *string                  `json:"destinationAddress,omitempty"`
+	Reason             string                   `json:"reason"`
+	TTLSeconds         int                      `json:"ttlSeconds,omitempty"`
+	PrivacyMetadata    *approvalPrivacyMetadata `json:"privacyMetadata,omitempty"`
 }
 
 type approvalRecord struct {
-	ID                 string  `json:"id"`
-	Kind               string  `json:"kind"`
-	Title              string  `json:"title"`
-	Summary            string  `json:"summary"`
-	AmountMicroUSD     uint64  `json:"amountMicroUSD"`
-	FormattedAmount    string  `json:"formattedAmount"`
-	SourceRail         string  `json:"sourceRail"`
-	DestinationRail    string  `json:"destinationRail"`
-	DestinationAddress *string `json:"destinationAddress"`
-	Reason             string  `json:"reason"`
-	DeviceName         string  `json:"deviceName"`
-	Status             string  `json:"status"`
-	CreatedAt          string  `json:"createdAt"`
-	ExpiresAt          string  `json:"expiresAt"`
-	ChallengeNonce     string  `json:"challengeNonce"`
-	DecidedAt          *string `json:"decidedAt,omitempty"`
-	DecidedByDevice    *string `json:"decidedByDevice,omitempty"`
-	BiometricVerified  bool    `json:"biometricVerified,omitempty"`
-	Signature          *string `json:"signature,omitempty"`
-	Note               *string `json:"note,omitempty"`
+	ID                 string                   `json:"id"`
+	Kind               string                   `json:"kind"`
+	Title              string                   `json:"title"`
+	Summary            string                   `json:"summary"`
+	AmountMicroUSD     uint64                   `json:"amountMicroUSD"`
+	FormattedAmount    string                   `json:"formattedAmount"`
+	SourceRail         string                   `json:"sourceRail"`
+	DestinationRail    string                   `json:"destinationRail"`
+	DestinationAddress *string                  `json:"destinationAddress"`
+	Reason             string                   `json:"reason"`
+	DeviceName         string                   `json:"deviceName"`
+	Status             string                   `json:"status"`
+	CreatedAt          string                   `json:"createdAt"`
+	ExpiresAt          string                   `json:"expiresAt"`
+	ChallengeNonce     string                   `json:"challengeNonce"`
+	PrivacyMetadata    *approvalPrivacyMetadata `json:"privacyMetadata,omitempty"`
+	DecidedAt          *string                  `json:"decidedAt,omitempty"`
+	DecidedByDevice    *string                  `json:"decidedByDevice,omitempty"`
+	BiometricVerified  bool                     `json:"biometricVerified,omitempty"`
+	Signature          *string                  `json:"signature,omitempty"`
+	Note               *string                  `json:"note,omitempty"`
 }
 
 type approvalDecisionRequest struct {
@@ -578,6 +624,9 @@ func (s *server) createApprovalLocked(in *approvalCreateInput) (*approvalRecord,
 	case !validOptionalAddress(in.DestinationAddress):
 		return nil, errors.New("invalid destination address")
 	}
+	if err := validateOptionalPrivacyMetadata(in.Kind, in.PrivacyMetadata); err != nil {
+		return nil, err
+	}
 	ttl := in.TTLSeconds
 	if ttl == 0 {
 		ttl = 300
@@ -598,6 +647,7 @@ func (s *server) createApprovalLocked(in *approvalCreateInput) (*approvalRecord,
 		DestinationAddress: in.DestinationAddress, Reason: strings.TrimSpace(in.Reason),
 		DeviceName: s.desktop, Status: "pending", CreatedAt: now.Format(time.RFC3339),
 		ExpiresAt: now.Add(time.Duration(ttl) * time.Second).Format(time.RFC3339), ChallengeNonce: token(),
+		PrivacyMetadata: in.PrivacyMetadata,
 	}
 	if _, err := marshalRedacted(rec, "approval failed redaction check"); err != nil {
 		return nil, err

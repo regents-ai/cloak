@@ -1,4 +1,5 @@
 import Foundation
+import Majorana1Metal
 import MLX
 import MLXHuggingFace
 import MLXLLM
@@ -10,10 +11,9 @@ import os
 
 // cloak-worker-vmlx --name <model> --dir <model directory>
 //
-// Sandboxed pure-Swift vMLX worker (osaurus-ai/vmlx-swift, MIT) for fast Local
-// Chat models such as OsaurusAI/Inkling-2-Mini-JANGH2 (10.2 GB, 60+ tok/s, fits
-// 16 GB+ Apple silicon Macs). Speaks the exact same RewriterKit.Frames stdin /
-// stdout protocol as cloak-rewriter-llama.
+// Sandboxed pure-Swift vMLX worker (osaurus-ai/vmlx-swift, MIT) + Majorana1Metal
+// (`inkling_packed_v1`, 1.716 bpw trellis runtime) for fast Local Chat models.
+// Speaks the exact same RewriterKit.Frames stdin / stdout protocol as cloak-rewriter-llama.
 
 @main
 struct CloakVmlxWorkerMain {
@@ -37,6 +37,28 @@ struct CloakVmlxWorkerMain {
             Memory.cacheLimit = 128 * 1024 * 1024
         }
 
+        let tokenizerLoader = CloakTokenizerLoader(inner: #huggingFaceTokenizerLoader())
+
+        // Fast-path: SyzygyResearch/Majorana-1 (`inkling_packed_v1` 1.716 bpw trellis bundle)
+        if MajoranaWorker.isPackedBundle(at: directory) {
+            let memMode: MajoranaMemoryMode = physRAM < (12 << 30) ? .flashSplitOuter : .allInRAM
+            do {
+                let tokenizer = try await tokenizerLoader.load(from: directory)
+                let model = try MajoranaModel(weightsDirectory: directory, mode: .hybridQ8, memoryMode: memMode)
+                let worker = MajoranaWorker(pin: pin, model: model, tokenizer: tokenizer)
+                log.info(
+                    "loaded majorana1 \(name, privacy: .public) in \(String(format: "%.2f", model.loadSeconds), privacy: .public)s (memoryMode=\(memMode.rawValue, privacy: .public)); active \(Memory.activeMemory) bytes, peak \(Memory.peakMemory) bytes"
+                )
+                await WorkerBootstrap.runLoop(
+                    receive: { try worker.receive($0) },
+                    finish: { await worker.finish() }
+                )
+                return
+            } catch {
+                stop("cannot load majorana1 \(name): \(error)")
+            }
+        }
+
         let (isVisionBundle, requiresVLMFactory, hasVisionProcessor): (Bool, Bool, Bool) = {
             let configURL = directory.appending(path: "config.json")
             guard let data = try? Data(contentsOf: configURL),
@@ -50,7 +72,6 @@ struct CloakVmlxWorkerMain {
             return (hasVision, qwen4Exp, hasProcessor)
         }()
 
-        let tokenizerLoader = CloakTokenizerLoader(inner: #huggingFaceTokenizerLoader())
         let container: ModelContainer
         let supportsImages: Bool
         do {

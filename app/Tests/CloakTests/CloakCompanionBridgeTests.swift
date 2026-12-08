@@ -245,6 +245,21 @@ struct CloakCompanionBridgeTests {
         } else {
             Issue.record("Overflowing daily spend must fail closed to Face ID co-sign")
         }
+
+        // All Pillar 3 private-money rails MUST always require biometric co-sign (never auto-approve)
+        for kind in [CloakRemoteApprovalKind.railgunShielded, .privacyPoolsV2, .zkapiCredential, .pqFrameTx] {
+            #expect(kind.isPrivateMoneyRail)
+            if case .requireRemoteFaceID = policy.evaluate(kind: kind, amountMicroUSD: 1_000, spentTodayMicroUSD: 0, isPhonePaired: true) {
+                // expected
+            } else {
+                Issue.record("\(kind.rawValue) must always require Face ID co-sign when paired")
+            }
+            if case .requireLocalConfirmation = policy.evaluate(kind: kind, amountMicroUSD: 1_000, spentTodayMicroUSD: 0, isPhonePaired: false) {
+                // expected
+            } else {
+                Issue.record("\(kind.rawValue) must require local confirmation when unpaired")
+            }
+        }
     }
 
     // MARK: - .cloakvault Guardian Envelope Integrity

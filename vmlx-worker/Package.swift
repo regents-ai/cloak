@@ -19,9 +19,17 @@ let package = Package(
         ),
     ],
     targets: [
+        .target(
+            name: "Majorana1Metal",
+            dependencies: [
+                .product(name: "MLX", package: "vmlx-swift"),
+            ],
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
         .executableTarget(
             name: "cloak-worker-vmlx",
             dependencies: [
+                "Majorana1Metal",
                 .product(name: "RewriterKit", package: "rewriter-kit"),
                 .product(name: "MLX", package: "vmlx-swift"),
                 .product(name: "MLXLLM", package: "vmlx-swift"),

@@ -889,3 +889,94 @@ func TestTailscaleOriginResolutionAndPersistenceRoundTrip(t *testing.T) {
 	}
 	wantStatus(t, doReq(srv2, devTok, "GET", "/v1/device", nil), 200)
 }
+
+func TestPillar3PrivateMoneyApprovalsAndFailClosedGuards(t *testing.T) {
+	srv, tok, _ := newTestPairedServer(t)
+
+	strPtr := func(s string) *string { return &s }
+	u64Ptr := func(v uint64) *uint64 { return &v }
+	boolPtr := func(v bool) *bool { return &v }
+
+	// 1. All 4 Pillar 3 Private Money kinds succeed when valid
+	validCases := []approvalCreateInput{
+		{
+			ID: "11111111-1111-1111-1111-111111111101", Kind: "railgun_shielded",
+			Title: "RAILGUN Shielded Transfer", Summary: "Unshield 25.00 USDC via relayer",
+			AmountMicroUSD: 25_000_000, FormattedAmount: "$25.00 USDC",
+			SourceRail: "railgun", DestinationRail: "base", Reason: "RAILGUN shielded operation requires biometric co-sign.",
+			PrivacyMetadata: &approvalPrivacyMetadata{
+				ProtocolBadge: strPtr("RAILGUN v3"), ProofCommitment: strPtr("0xabc1234567890def"),
+				RelayerFeeFormatted: strPtr("$0.12 USDC"), TorRouted: boolPtr(true), SpendGuardrailCap: strPtr("$50.00 / day"),
+			},
+		},
+		{
+			ID: "11111111-1111-1111-1111-111111111102", Kind: "privacy_pools_v2",
+			Title: "Privacy Pools v2 Withdraw", Summary: "Base ppUSDC -> x402 handoff",
+			AmountMicroUSD: 15_000_000, FormattedAmount: "$15.00 ppUSDC",
+			SourceRail: "privacy_pools_v2", DestinationRail: "x402", Reason: "ASP-verified withdrawal requires Face ID.",
+			PrivacyMetadata: &approvalPrivacyMetadata{
+				ProtocolBadge: strPtr("Privacy Pools v2 · Base"), ASPStatus: strPtr("verified"),
+				ASPRoot: strPtr("0x99887766554433221100aabbccddeeff"), TorRouted: boolPtr(true),
+				FormalModelRef: strPtr("PrivacyPoolsV2Lifecycle.tla"),
+			},
+		},
+		{
+			ID: "11111111-1111-1111-1111-111111111103", Kind: "zkapi_credential",
+			Title: "Mint zkAPI Anon Credential", Summary: "One-time blinded inference credit over Tor",
+			AmountMicroUSD: 5_000_000, FormattedAmount: "$5.00 ETH",
+			SourceRail: "zkapi", DestinationRail: "tor_anon", Reason: "Anonymous credential issuance requires Face ID.",
+			PrivacyMetadata: &approvalPrivacyMetadata{
+				ProtocolBadge: strPtr("zkAPI Blinded"), ProofCommitment: strPtr("0xfeedface00112233"),
+				TorRouted: boolPtr(true),
+			},
+		},
+		{
+			ID: "11111111-1111-1111-1111-111111111104", Kind: "pq_frame_tx",
+			Title: "Post-Quantum Frame Tx", Summary: "Authorize EIP-8141 LeanSPHINCS frame",
+			AmountMicroUSD: 10_000_000, FormattedAmount: "$10.00 USDC",
+			SourceRail: "pq_frames", DestinationRail: "base", Reason: "Post-quantum frame requires biometric co-sign.",
+			PrivacyMetadata: &approvalPrivacyMetadata{
+				ProtocolBadge: strPtr("EIP-8141 · LeanSPHINCS-128s"), PQScheme: strPtr("LeanSPHINCS-128s"),
+				FrameNonce: u64Ptr(7), TorRouted: boolPtr(true), FormalModelRef: strPtr("PqFramesAccountLifecycle.tla"),
+			},
+		},
+	}
+
+	for i := range validCases {
+		in := validCases[i]
+		rec := mustControl(t, srv, command{Command: "approval-create", Approval: &in}).(*approvalRecord)
+		if rec.Kind != in.Kind || rec.PrivacyMetadata == nil {
+			t.Fatalf("expected %s approval with privacyMetadata, got %+v", in.Kind, rec)
+		}
+	}
+
+	// Verify /v1/approvals/pending exposes privacyMetadata cleanly
+	rec := wantStatus(t, doReq(srv, tok, "GET", "/v1/approvals/pending", nil), 200)
+	if !strings.Contains(rec.Body.String(), `"railgun_shielded"`) ||
+		!strings.Contains(rec.Body.String(), `"privacy_pools_v2"`) ||
+		!strings.Contains(rec.Body.String(), `"zkapi_credential"`) ||
+		!strings.Contains(rec.Body.String(), `"pq_frame_tx"`) ||
+		!strings.Contains(rec.Body.String(), `"LeanSPHINCS-128s"`) {
+		t.Fatalf("expected Pillar 3 approvals in pending response, got %s", rec.Body.String())
+	}
+
+	// 2. Fail-closed: Privacy Pools v2 with pending ASP root MUST be rejected
+	if _, err := srv.control(command{Command: "approval-create", Approval: &approvalCreateInput{
+		ID: "11111111-1111-1111-1111-111111111198", Kind: "privacy_pools_v2",
+		Title: "Unsafe Pending ASP", Summary: "Blocked withdrawal", AmountMicroUSD: 1_000_000,
+		FormattedAmount: "$1.00", SourceRail: "privacy_pools_v2", DestinationRail: "x402",
+		Reason: "Test ASP guard", PrivacyMetadata: &approvalPrivacyMetadata{ASPStatus: strPtr("pending")},
+	}}); err == nil {
+		t.Fatal("expected privacy_pools_v2 with pending ASP status to fail closed")
+	}
+
+	// 3. Fail-closed: PQ Frame with torRouted=false (clearnet bypass) MUST be rejected
+	if _, err := srv.control(command{Command: "approval-create", Approval: &approvalCreateInput{
+		ID: "11111111-1111-1111-1111-111111111199", Kind: "pq_frame_tx",
+		Title: "Unsafe Clearnet PQ Frame", Summary: "Blocked frame", AmountMicroUSD: 1_000_000,
+		FormattedAmount: "$1.00", SourceRail: "pq_frames", DestinationRail: "base",
+		Reason: "Test clearnet guard", PrivacyMetadata: &approvalPrivacyMetadata{TorRouted: boolPtr(false)},
+	}}); err == nil {
+		t.Fatal("expected pq_frame_tx with torRouted=false to fail closed")
+	}
+}

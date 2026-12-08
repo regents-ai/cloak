@@ -46,11 +46,24 @@ const TAILSCALE_ORIGIN_FILE: &str = "phone-handoff-tailscale.txt";
 const MAX_LINE_BYTES: usize = 24 * 1024 * 1024;
 
 // Public IPC DTOs
+camel_struct!(pub struct PhoneApprovalPrivacyMetadataDto {
+    #[serde(default)] pub protocol_badge: Option<String>,
+    #[serde(default)] pub asp_status: Option<String>,
+    #[serde(default)] pub asp_root: Option<String>,
+    #[serde(default)] pub proof_commitment: Option<String>,
+    #[serde(default)] pub relayer_fee_formatted: Option<String>,
+    #[serde(default)] pub pq_scheme: Option<String>,
+    #[serde(default)] pub frame_nonce: Option<u64>,
+    #[serde(default)] pub tor_routed: Option<bool>,
+    #[serde(default)] pub spend_guardrail_cap: Option<String>,
+    #[serde(default)] pub formal_model_ref: Option<String>,
+});
 camel_struct!(pub struct PhoneRemoteApprovalDto {
     pub id: String, pub kind: String, pub title: String, pub summary: String,
     #[serde(alias = "amountMicroUSD")] pub amount_micro_usd: u64,
     pub formatted_amount: String, pub source_rail: String, pub destination_rail: String,
     pub reason: String, pub status: String, pub created_at: String, pub expires_at: String,
+    #[serde(default)] pub privacy_metadata: Option<PhoneApprovalPrivacyMetadataDto>,
 });
 camel_struct!(pub struct PhoneTransferDto {
     pub id: String, pub thread_id: String, pub title: String, pub message_count: usize, pub preview: String,

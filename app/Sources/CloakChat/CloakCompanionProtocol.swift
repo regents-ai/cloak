@@ -313,17 +313,53 @@ public enum CloakCompanionRedactor {
 
 public enum CloakRemoteApprovalKind: String, Codable, CaseIterable, Sendable {
     case arcBridge = "arc_bridge", shieldedWithdrawal = "shielded_withdrawal", spendCapOverride = "spend_cap_override", walletTransfer = "wallet_transfer"
+    case railgunShielded = "railgun_shielded", privacyPoolsV2 = "privacy_pools_v2", zkapiCredential = "zkapi_credential", pqFrameTx = "pq_frame_tx"
+
+    public var isPrivateMoneyRail: Bool {
+        switch self {
+        case .shieldedWithdrawal, .railgunShielded, .privacyPoolsV2, .zkapiCredential, .pqFrameTx: true
+        case .arcBridge, .spendCapOverride, .walletTransfer: false
+        }
+    }
 }
 
 public enum CloakRemoteApprovalStatus: String, Codable, CaseIterable, Sendable { case pending, approved, rejected, expired, cancelled }
 
+public struct CloakApprovalPrivacyMetadata: Codable, Equatable, Sendable {
+    public let protocolBadge: String?
+    public let aspStatus: String?
+    public let aspRoot: String?
+    public let proofCommitment: String?
+    public let relayerFeeFormatted: String?
+    public let pqScheme: String?
+    public let frameNonce: UInt64?
+    public let torRouted: Bool?
+    public let spendGuardrailCap: String?
+    public let formalModelRef: String?
+
+    public init(
+        protocolBadge: String? = nil, aspStatus: String? = nil, aspRoot: String? = nil,
+        proofCommitment: String? = nil, relayerFeeFormatted: String? = nil, pqScheme: String? = nil,
+        frameNonce: UInt64? = nil, torRouted: Bool? = nil, spendGuardrailCap: String? = nil,
+        formalModelRef: String? = nil
+    ) {
+        self.protocolBadge = protocolBadge; self.aspStatus = aspStatus; self.aspRoot = aspRoot
+        self.proofCommitment = proofCommitment; self.relayerFeeFormatted = relayerFeeFormatted
+        self.pqScheme = pqScheme; self.frameNonce = frameNonce; self.torRouted = torRouted
+        self.spendGuardrailCap = spendGuardrailCap; self.formalModelRef = formalModelRef
+    }
+}
+
 public struct CloakRemoteApprovalCreateInput: Codable, Equatable, Sendable {
     public let id: UUID, kind: CloakRemoteApprovalKind, title: String, summary: String, amountMicroUSD: UInt64
     public let formattedAmount: String, sourceRail: String, destinationRail: String, destinationAddress: String?, reason: String, ttlSeconds: Int
+    public let privacyMetadata: CloakApprovalPrivacyMetadata?
     public init(id: UUID = UUID(), kind: CloakRemoteApprovalKind, title: String, summary: String, amountMicroUSD: UInt64, formattedAmount: String,
-                sourceRail: String, destinationRail: String, destinationAddress: String? = nil, reason: String, ttlSeconds: Int = 300) {
+                sourceRail: String, destinationRail: String, destinationAddress: String? = nil, reason: String, ttlSeconds: Int = 300,
+                privacyMetadata: CloakApprovalPrivacyMetadata? = nil) {
         self.id = id; self.kind = kind; self.title = title; self.summary = summary; self.amountMicroUSD = amountMicroUSD; self.formattedAmount = formattedAmount
         self.sourceRail = sourceRail; self.destinationRail = destinationRail; self.destinationAddress = destinationAddress; self.reason = reason; self.ttlSeconds = ttlSeconds
+        self.privacyMetadata = privacyMetadata
     }
 }
 
@@ -331,6 +367,7 @@ public struct CloakRemoteApprovalRequest: Codable, Identifiable, Equatable, Send
     public let id: UUID, kind: CloakRemoteApprovalKind, title: String, summary: String, amountMicroUSD: UInt64
     public let formattedAmount: String, sourceRail: String, destinationRail: String, destinationAddress: String?
     public let reason: String, deviceName: String, status: CloakRemoteApprovalStatus, createdAt: String, expiresAt: String, challengeNonce: String
+    public let privacyMetadata: CloakApprovalPrivacyMetadata?
     public let decidedAt: String?, decidedByDevice: String?, biometricVerified: Bool?, signature: String?, note: String?
 }
 
@@ -344,6 +381,10 @@ public struct CloakRemoteApprovalPolicy: Equatable, Sendable {
     public func evaluate(kind: CloakRemoteApprovalKind, amountMicroUSD: UInt64, spentTodayMicroUSD: UInt64, isPhonePaired: Bool) -> Decision {
         let reason: String? = switch kind {
         case .shieldedWithdrawal: "Shielded wallet withdrawals require biometric co-sign."
+        case .railgunShielded: "RAILGUN shielded operations require explicit biometric co-sign."
+        case .privacyPoolsV2: "Privacy Pools v2 (Base ppUSDC -> x402) withdrawals require ASP-verified biometric co-sign."
+        case .zkapiCredential: "One-time zkAPI anonymous credential issuance requires explicit biometric co-sign."
+        case .pqFrameTx: "Post-quantum LeanSPHINCS / EIP-8141 Frame transactions require biometric co-sign."
         case .arcBridge where amountMicroUSD >= largeArcBridgeThresholdMicroUSD: "Large Arc cross-rail bridge exceeds \(UnifiedBalanceSummary.formatUSD(largeArcBridgeThresholdMicroUSD)) threshold."
         case .spendCapOverride: "Spend exceeds daily auto-approve cap (\(UnifiedBalanceSummary.formatUSD(dailyAutoApproveCapMicroUSD)))."
         case .arcBridge, .walletTransfer: {
