@@ -131,32 +131,36 @@ def run_smoke_checks() -> list[CheckResult]:
         )
     )
 
-    # 5. Sealed VM right-sized + balloon/dynamic memory on macOS & Windows.
+    # 5. Sealed VM boot headroom (>=2048 MiB for initramfs switch_root) + idle balloon/dynamic memory on macOS & Windows.
     guest_swift = read_text("host/Sources/CloakHost/Guest.swift")
-    mac_vm_ok = "VZVirtioTraditionalMemoryBalloonDeviceConfiguration" in guest_swift and (
-        "512" in guest_swift
+    mac_vm_ok = (
+        "VZVirtioTraditionalMemoryBalloonDeviceConfiguration" in guest_swift
+        and "defaultMemorySize: UInt64 = 2048 << 20" in guest_swift
+        and "idleBalloonTargetBytes: UInt64 = 512 << 20" in guest_swift
     )
     checks.append(
         CheckResult(
             "macos_vm_balloon_512mib",
             mac_vm_ok,
-            "512 MiB VM + VZVirtioTraditionalMemoryBalloonDeviceConfiguration"
+            "2048 MiB demand-paged boot + 512 MiB idle VZVirtioTraditionalMemoryBalloonDeviceConfiguration"
             if mac_vm_ok
-            else "missing macOS VM balloon or 512 MiB sizing",
+            else "macOS VM must boot >=2048 MiB (initramfs tmpfs safety) with 512 MiB idle balloon",
         )
     )
 
     hyperv_rs = read_text("core/crates/cloak-core/src/hyperv_guest.rs")
-    win_vm_ok = "GUEST_MEMORY_MIB: u64 = 512" in hyperv_rs or (
-        "512" in hyperv_rs and "256" in hyperv_rs
+    win_vm_ok = (
+        "GUEST_MEMORY_MIB: u64 = 2048" in hyperv_rs
+        and "GUEST_MEMORY_IDLE_MIB: u64 = 512" in hyperv_rs
+        and "GUEST_MEMORY_MIN_MIB: u64 = 256" in hyperv_rs
     )
     checks.append(
         CheckResult(
             "windows_vm_dynamic_memory",
             win_vm_ok,
-            "Hyper-V dynamic memory (256/512/1024 MiB) configured"
+            "Hyper-V dynamic memory (2048 MiB overcommit boot / 512 MiB idle / 256 MiB min) configured"
             if win_vm_ok
-            else "Hyper-V still static 2048 MiB",
+            else "Hyper-V must boot at 2048 MiB with 512 MiB idle and 256 MiB min dynamic memory",
         )
     )
 

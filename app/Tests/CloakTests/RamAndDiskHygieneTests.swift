@@ -1,3 +1,4 @@
+import CloakHost
 @testable import CloakSupervisor
 import CryptoKit
 import Foundation
@@ -99,5 +100,13 @@ struct RamAndDiskHygieneTests {
         )
         #expect(!imported)
         #expect(!FileManager.default.fileExists(atPath: dest.appending(path: "model.gguf").path))
+    }
+
+    @Test("Sealed Linux guest VM reserves >= 2048 MiB boot RAM for initramfs switch_root and >= 512 MiB idle balloon floor")
+    @MainActor
+    func sealedGuestMemoryFloorsPreventInitramfsEnospc() {
+        #expect(Guest.defaultMemorySize >= 2048 << 20)
+        #expect(Guest.idleBalloonTargetBytes >= 512 << 20)
+        #expect(Guest.idleBalloonTargetBytes < Guest.defaultMemorySize)
     }
 }

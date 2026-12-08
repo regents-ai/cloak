@@ -1,13 +1,13 @@
 import Foundation
 import Virtualization
 
-/// Isolated Linux guest VM (2 vCPU, 512 MiB w/ 256 MiB idle virtio-balloon, no network device, vsock ports only).
+/// Isolated Linux guest VM (2 vCPU, 2048 MiB demand-paged boot RAM w/ 512 MiB idle virtio-balloon, no network device, vsock ports only).
 @MainActor
 public final class Guest: NSObject {
     public enum End: Sendable, Equatable { case poweredOff, failed(String) }
     public static let doorPort: UInt32 = 8742
-    public static let defaultMemorySize: UInt64 = 512 << 20
-    public static let idleBalloonTargetBytes: UInt64 = 256 << 20
+    public static let defaultMemorySize: UInt64 = 2048 << 20
+    public static let idleBalloonTargetBytes: UInt64 = 512 << 20
     private static let bootPrefix = "cloak-"
 
     public struct PaymentDisk: Sendable {
@@ -50,7 +50,7 @@ public final class Guest: NSObject {
 
     public func reclaimIdleMemory(targetBytes: UInt64 = Guest.idleBalloonTargetBytes) {
         guard let balloon = machine?.memoryBalloonDevices.first as? VZVirtioTraditionalMemoryBalloonDevice else { return }
-        balloon.targetVirtualMachineMemorySize = min(max(targetBytes, 192 << 20), configuration.memorySize)
+        balloon.targetVirtualMachineMemorySize = min(max(targetBytes, 512 << 20), configuration.memorySize)
     }
 
     public func restoreFullMemory() {

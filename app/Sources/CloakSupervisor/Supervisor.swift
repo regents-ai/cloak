@@ -435,6 +435,7 @@ public final class Supervisor {
             do { detail = try await verification.passed() }
             catch let failure as Failure { check = .init(passed: false, at: .now, detail: failure.detail); throw failure }
             check = .init(passed: true, at: .now, detail: detail)
+            guest.reclaimIdleMemory()
             stack.watches.append(Task {
                 let end = await verification.end(); guard !Task.isCancelled else { return }
                 fail(Failure(.guestFailed, "the guest ended (\(end.map { "\($0)" } ?? "its console closed"))"))
