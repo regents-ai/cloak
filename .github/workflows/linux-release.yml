@@ -104,7 +104,7 @@ jobs:
             cp windows/src-tauri/target/release/bundle/appimage/*.AppImage release-out/
           fi
           cp "linux-release-${{ matrix.arch }}-report.json" release-out/
-          (cd release-out && sha256sum *.deb *.rpm $(ls *.AppImage 2>/dev/null || true) > "SHA256SUMS-linux-${{ matrix.arch }}.txt")
+          (cd release-out && shopt -s nullglob && sha256sum *.deb *.rpm *.AppImage > "SHA256SUMS-linux-${{ matrix.arch }}.txt")
           ls -lh release-out/
           cat "release-out/SHA256SUMS-linux-${{ matrix.arch }}.txt"
       - uses: actions/upload-artifact@v4
