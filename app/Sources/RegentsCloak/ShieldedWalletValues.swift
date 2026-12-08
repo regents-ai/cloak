@@ -31,13 +31,24 @@ struct ShieldedAmount {
         return ShieldedAmount(units: ShieldedUnits(kept + (more ? 1 : 0)), decimals: 6, symbol: symbol).formatted
     }
     var entry: String { number(places: decimals, grouped: false) }
+    var posixEntry: String { number(places: decimals, grouped: false, decimalSep: ".") }
 
     static func parse(_ text: String, decimals: Int) -> Entry {
         let grouping = Locale.current.groupingSeparator ?? ","
         var cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if grouping != decimalSeparator { cleaned = cleaned.replacingOccurrences(of: grouping, with: "") }
+        var decSep = decimalSeparator
+        if decSep != ".", !cleaned.contains(decSep), cleaned.contains(".") {
+            let dotParts = cleaned.components(separatedBy: ".")
+            let isStrictGrouping = dotParts.count >= 2 && (1...3).contains(dotParts[0].count) && dotParts[0] != "0" && dotParts.dropFirst().allSatisfy { $0.count == 3 }
+            if !isStrictGrouping { decSep = "." }
+        }
+        if grouping != decSep, !grouping.isEmpty, cleaned.contains(grouping) {
+            let gParts = cleaned.components(separatedBy: decSep)[0].components(separatedBy: grouping)
+            let isStrictGrouping = gParts.count >= 2 && (1...3).contains(gParts[0].count) && gParts[0] != "0" && gParts.dropFirst().allSatisfy { $0.count == 3 }
+            if isStrictGrouping { cleaned = cleaned.replacingOccurrences(of: grouping, with: "") }
+        }
         guard !cleaned.isEmpty, cleaned.count <= 78 else { return .invalid }
-        let parts = cleaned.components(separatedBy: decimalSeparator)
+        let parts = cleaned.components(separatedBy: decSep)
         guard parts.count <= 2, let whole = parts.first else { return .invalid }
         let frac = parts.count == 2 ? parts[1] : ""
         guard !(whole.isEmpty && frac.isEmpty), (whole + frac).utf8.allSatisfy({ (48...57).contains($0) }) else { return .invalid }
@@ -46,13 +57,13 @@ struct ShieldedAmount {
         return .amount(ShieldedUnits(v))
     }
 
-    private func number(places: Int, grouped: Bool) -> String {
+    private func number(places: Int, grouped: Bool, decimalSep: String? = nil) -> String {
         let digits = String(units.value), padded = String(repeating: "0", count: max(0, decimals + 1 - digits.count)) + digits
         let whole = String(padded.dropLast(decimals))
         var frac = padded.suffix(decimals).prefix(places)
         while frac.last == "0" { frac.removeLast() }
         let shown = grouped ? Self.group(whole) : whole
-        return frac.isEmpty ? shown : shown + Self.decimalSeparator + String(frac)
+        return frac.isEmpty ? shown : shown + (decimalSep ?? Self.decimalSeparator) + String(frac)
     }
     private static var decimalSeparator: String { Locale.current.decimalSeparator ?? "." }
     private static func group(_ digits: String) -> String {

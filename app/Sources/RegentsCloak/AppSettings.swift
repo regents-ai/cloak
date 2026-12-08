@@ -126,7 +126,7 @@ final class AppSettings {
         get { read(\.securityProfile, Self.securityProfile(in:)) }
         set {
             write(\.securityProfile, .securityProfile, newValue.rawValue)
-            ShieldedWallet.shared.endSession()
+            ShieldedWallet.shared.securityProfileChanged()
             switch newValue {
             case .localOnly:
                 doorPayment = .local; boundlessAttribution = false

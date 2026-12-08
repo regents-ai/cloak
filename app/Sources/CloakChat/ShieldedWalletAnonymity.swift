@@ -375,8 +375,8 @@ public enum ShieldedPoolAdvisor {
             }
             if let amt = entered, let ts = tokenStats, ts.poolBalance > 0 {
                 let pct = NSDecimalNumber(decimal: amt / ts.poolBalance * 100).doubleValue
-                let pctText = pct < 0.01 ? "less than 0.01%" : String(format: "%.2f%%", pct)
-                rows.append(.init(id: "tvl-share", level: pct >= 10 ? .caution : .good, text: "The pool holds \(ShieldedDecimalParser.formattedDisplay(ts.poolBalanceDecimal, maxFractionDigits: 2)) \(ts.tokenSymbol). This deposit is \(pctText) of it."))
+                let pctText = (!pct.isFinite || pct > 100) ? ">100%" : (pct < 0.01 ? "less than 0.01%" : String(format: "%.2f%%", pct))
+                rows.append(.init(id: "tvl-share", level: (!pct.isFinite || pct >= 10) ? .caution : .good, text: "The pool holds \(ShieldedDecimalParser.formattedDisplay(ts.poolBalanceDecimal, maxFractionDigits: 2)) \(ts.tokenSymbol). This deposit is \(pctText) of it."))
             }
         } else {
             if isRagequit {
@@ -502,7 +502,16 @@ public enum ShieldedDecimalParser {
     }
 
     public static func parsePositiveAmount(_ raw: String) -> Decimal? {
-        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: "")
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let lastComma = cleaned.lastIndex(of: ","), let lastDot = cleaned.lastIndex(of: ".") {
+            cleaned = lastComma > lastDot
+                ? cleaned.replacingOccurrences(of: ".", with: "").replacingOccurrences(of: ",", with: ".")
+                : cleaned.replacingOccurrences(of: ",", with: "")
+        } else if cleaned.contains(",") {
+            let parts = cleaned.split(separator: ",", omittingEmptySubsequences: false)
+            let isGrouping = parts.count >= 2 && (1...3).contains(parts[0].count) && parts[0] != "0" && parts.dropFirst().allSatisfy { $0.count == 3 }
+            cleaned = isGrouping ? cleaned.replacingOccurrences(of: ",", with: "") : (parts.count == 2 ? cleaned.replacingOccurrences(of: ",", with: ".") : cleaned)
+        }
         guard !cleaned.isEmpty, cleaned.count <= 64, !cleaned.hasPrefix("-"), let v = parsePOSIX(cleaned), v > 0 else { return nil }
         return v
     }

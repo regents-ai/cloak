@@ -33,7 +33,7 @@ struct ShieldedPrivacyAuditSheet: View {
                             detail: r.tamperedArtifactPaths.isEmpty ? "\(r.artifactsVerifiedCount)/\(r.artifactsTotalPinned) pinned .br files actively re-hashed with 0 mismatches" : "TAMPERED: \(r.tamperedArtifactPaths.joined(separator: ", "))",
                             passed: r.tamperedArtifactPaths.isEmpty)
                         AuditCheckRow(title: "Chainlink On-Chain Oracles", detail: oracleDetail(r), passed: r.chainlinkLive)
-                        AuditCheckRow(title: "Proof of Innocence", detail: r.poiPosture == "local-merkle-poi" ? "Range-synced local Merkle POI (zero per-note blinded queries)" : "Local test chain (no external POI)", passed: true)
+                        AuditCheckRow(title: "Proof of Innocence", detail: r.poiPosture == "local-merkle-poi" ? "Range-synced local Merkle POI (zero per-note blinded queries)" : (r.poiPosture == "privacy-pools-asp-only" ? "Privacy Pools v2 bulk ASP (root verified on-chain)" : "Local test chain (no external POI)"), passed: true)
                     }
                     Section("Private Swaps & Ephemeral AI Vaults") {
                         AuditCheckRow(title: "Ephemeral Address Uniqueness & EOA Disjointness",

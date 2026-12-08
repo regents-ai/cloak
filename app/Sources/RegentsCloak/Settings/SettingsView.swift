@@ -136,7 +136,7 @@ struct SettingsView: View {
         var title: String {
             switch self {
             case .general: "General"; case .llama: "Local Models"
-            case .privateCloud: "Cloud AI"; case .anonFunds: "Anon Funds"; case .connectedApps: "Connected Apps"
+            case .privateCloud: "Cloud AI"; case .anonFunds: "Cloak Private Funds"; case .connectedApps: "Connected Apps"
             }
         }
         var pageTitle: String { title }
@@ -167,14 +167,15 @@ struct SettingsView: View {
             .navigationSplitViewColumnWidth(min: 175, ideal: 195, max: 230)
         } detail: {
             AppKitPaneDeck(selection: shown, onVisibilityChange: { pane, visible in
+                if pane == .anonFunds {
+                    ShieldedWallet.shared.setSettingsPaneVisible(visible && settings.anonFundsTermsAccepted)
+                }
                 #if DARKBLOOM
                 if pane == .general && selection.generalTab == .darkbloom {
                     if visible { darkbloom().open() } else { AppDelegate.current?.madeDarkbloomMode?.close() }
                 } else if !visible && pane == .general {
                     AppDelegate.current?.madeDarkbloomMode?.close()
                 }
-                #else
-                _ = (pane, visible)
                 #endif
             }) { pane in AnyView(paneContent(for: pane)) }
             .navigationTitle(shown.pageTitle)

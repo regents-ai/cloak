@@ -12,7 +12,7 @@ struct ShieldedAnonFundsTermsGateView: View {
     @State private var acceptedProtocols = false
 
     private static let riskBullets: [LocalizedStringKey] = [
-        "**Beta software — permanent loss of funds is possible:** Anon Funds (RAILGUN, Privacy Pools v2, stealth addresses, and private swaps) is experimental open-source software offered \"as is\" with zero warranties. Bugs, failed proofs, relayer errors, or lost recovery phrases can permanently lock or destroy funds.",
+        "**Beta software — permanent loss of funds is possible:** Cloak Private Funds (RAILGUN, Privacy Pools v2, stealth addresses, and private swaps) is experimental open-source software offered \"as is\" with zero warranties. Bugs, failed proofs, relayer errors, or lost recovery phrases can permanently lock or destroy funds.",
         "**Unaudited smart contracts & third-party protocols:** Cloak connects to independent smart contracts, ASP services, relayers, and DEX/bridge routers outside Regents Labs' control. Regents Labs has not audited these contracts and cannot reverse, rescue, or insure transactions.",
         "**BN254 cryptography advisory (keep balances modest):** On December 6, 2026, the Ethereum Foundation highlighted accelerated research into BN254 discrete-log attacks. Keep shielded deposits modest while Cloak migrates toward post-quantum proving.",
         "**Self-custody on this Mac only:** Your recovery phrase, Keychain secrets, and encrypted vault state stay exclusively on this Mac and never sync to iCloud. Back up your 12-word phrase before wiping or replacing this Mac.",
@@ -24,7 +24,7 @@ struct ShieldedAnonFundsTermsGateView: View {
         if readOnly {
             return acceptedAt.map { "Signed locally on this Mac on \($0.formatted(date: .abbreviated, time: .shortened))." } ?? "Signed locally on this Mac."
         }
-        return "Review and sign locally before using Anon Funds."
+        return "Review and sign locally before using Cloak Private Funds."
     }
 
     var body: some View {
@@ -80,7 +80,7 @@ struct ShieldedAnonFundsTermsGateView: View {
             Image(systemName: "exclamationmark.shield").font(.title2).foregroundStyle(.orange).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
-                    Text("Anon Funds Beta Terms").font(.headline)
+                    Text("Cloak Private Funds Beta Terms").font(.headline)
                     ShieldedWalletPill(words: "Beta", color: .orange)
                 }
                 Text(subtitle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -102,7 +102,7 @@ struct ShieldedAnonFundsTermsGateView: View {
 
     @ViewBuilder private var toggles: some View {
         Toggle(isOn: $acceptedBetaLoss) {
-            Text("I understand Anon Funds is beta software and permanent loss of funds is possible.").font(.callout).fixedSize(horizontal: false, vertical: true)
+            Text("I understand Cloak Private Funds is beta software and permanent loss of funds is possible.").font(.callout).fixedSize(horizontal: false, vertical: true)
         }.toggleStyle(.checkbox)
         Toggle(isOn: $acceptedProtocols) {
             Text("I accept self-custody on this Mac only, modest BN254 deposit limits, ASP screening rules, and third-party protocol risks.").font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -126,16 +126,7 @@ struct ShieldedPrivacyPoolsTabView: View {
 
     var body: some View {
         Form {
-            Section {
-                Picker(selection: $wallet.network) {
-                    ForEach(ShieldedWalletNetwork.userVisibleCases) { Text($0.title).tag($0) }
-                } label: {
-                    HStack(spacing: 8) {
-                        Text("Network")
-                        if wallet.network == .testChain { ShieldedWalletPill.testFunds }
-                    }
-                }
-            }
+            ShieldedNetworkSection(wallet: wallet)
 
             if let pp = wallet.privacyPoolsState, !pp.supportedOnChain {
                 Section("Privacy Pools v2") {
@@ -155,7 +146,12 @@ struct ShieldedPrivacyPoolsTabView: View {
                 if !pp.inFlightOps.isEmpty { recoverySection(pp) }
             } else {
                 Section("Privacy Pools v2") {
-                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Loading Privacy Pools state…").foregroundStyle(.secondary) }
+                    if let p = wallet.problem, p.place == .privacyPools {
+                        ShieldedWalletProblemText(message: p.message)
+                        Button("Try again") { Task { await wallet.refreshPrivacyPoolsState() } }.controlSize(.small)
+                    } else {
+                        HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Loading Privacy Pools state…").foregroundStyle(.secondary) }
+                    }
                 }
             }
         }
@@ -206,7 +202,12 @@ struct ShieldedPrivacyPoolsTabView: View {
                 }
             }
             LabeledContent("Per-tx Tor circuit") {
-                Text(pp.perTxTorIsolated ? "Fresh isolated circuit per operation" : "Direct clearnet (Tor off)").foregroundStyle(.secondary)
+                let circuitLabel: String = switch wallet.transportDecision {
+                case .torRequired: "Fresh isolated circuit per operation"
+                case .directClearnetOptIn: "Direct clearnet (Tor off)"
+                case .offline: "Offline (Local only)"
+                }
+                Text(circuitLabel).foregroundStyle(wallet.transportDecision == .directClearnetOptIn ? .orange : .secondary)
             }
             if opened.canSend {
                 let canAct = wallet.online && pp.workerAvailable && pp.artifactsReady && pp.verifierCodehashVerified && !pp.lastVerifiedAspRoot.isEmpty
@@ -232,9 +233,13 @@ struct ShieldedPrivacyPoolsTabView: View {
                         .buttonStyle(.bordered).disabled(!canAct || !hasRagequit)
                         .tip(prereqReason ?? (!hasRagequit ? "No eligible note available for public Ragequit exit." : "Emergency public exit back to your original deposit address."))
                 }.padding(.top, 4)
+                if let prereqReason, wallet.online, pp.workerAvailable {
+                    Text(prereqReason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             } else {
                 Text("View-only wallet cannot derive Privacy Pools keys or sign operations.").font(.caption).foregroundStyle(.secondary)
             }
+            ShieldedWalletOfflineNote(wallet: wallet).font(.caption).foregroundStyle(.secondary)
             if let p = wallet.problem, p.place == .privacyPools { ShieldedWalletProblemText(message: p.message) }
         } header: {
             Text("Privacy Pools v2 · \(wallet.network.title)")
@@ -397,9 +402,8 @@ private struct PrivacyPoolsOperationSheet: View {
                                 .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    let activeSym = kind == .ragequitPublicExit
-                        ? (presetNote?.assetSymbol ?? state.notes.first(where: { $0.ragequitEligible })?.assetSymbol ?? "ETH")
-                        : (selectedRoute?.displaySymbol ?? "ETH")
+                    let rqNote = presetNote ?? state.notes.first(where: { $0.ragequitEligible })
+                    let activeSym = kind == .ragequitPublicExit ? (rqNote?.assetSymbol ?? "ETH") : (selectedRoute?.displaySymbol ?? "ETH")
                     let ownDeps: [Decimal] = state.notes
                         .filter { $0.assetSymbol.caseInsensitiveCompare(activeSym) == .orderedSame && $0.status != .spent && $0.status != .ragequitExited }
                         .compactMap { ShieldedDecimalParser.parsePositiveAmount($0.amountDecimal) }
@@ -409,11 +413,11 @@ private struct PrivacyPoolsOperationSheet: View {
                         usesRelayerOrBroadcaster: kind != .ragequitPublicExit && kind != .deposit,
                         isRagequit: kind == .ragequitPublicExit,
                         tokenSymbol: activeSym,
-                        amountDecimal: kind == .ragequitPublicExit ? (presetNote?.amountDecimal ?? amountText) : amountText,
+                        amountDecimal: kind == .ragequitPublicExit ? (rqNote?.amountDecimal ?? amountText) : amountText,
                         availableBalanceDecimal: availBal,
                         poolSnapshot: wallet.privacyPoolsPoolSnapshot ?? state.poolStats,
                         ownDepositAmounts: ownDeps,
-                        viaTor: state.perTxTorIsolated || wallet.phase2TransportPosture.viaTor,
+                        viaTor: wallet.phase2TransportPosture.viaTor,
                         aspLeafCount: state.aspLeafCount)
                     ShieldedPrivacyChecksCard(report: report, onSelectAmount: kind == .ragequitPublicExit ? nil : { amountText = $0 })
                 }
@@ -431,7 +435,7 @@ private struct PrivacyPoolsOperationSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(kind == .ragequitPublicExit ? .red : .accentColor)
-                .disabled(executing || (plan.requiresRagequitAck && !ragequitAck))
+                .disabled(!wallet.online || executing || (plan.requiresRagequitAck && !ragequitAck))
             } else {
                 if preparing {
                     ProgressView().controlSize(.small)
@@ -441,9 +445,14 @@ private struct PrivacyPoolsOperationSheet: View {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(preparing)
                 Button(preparing ? "Quoting…" : "Review quote") { Task { await runPrepare() } }
                     .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                    .disabled(preparing || (kind != .ragequitPublicExit && amountText.trimmingCharacters(in: .whitespaces).isEmpty))
+                    .disabled(!wallet.online || preparing
+                        || (kind != .ragequitPublicExit && amountText.trimmingCharacters(in: .whitespaces).isEmpty)
+                        || ((kind == .relayedWithdraw || kind == .privateTransfer) && recipient.trimmingCharacters(in: .whitespaces).isEmpty))
             }
         }
+        .interactiveDismissDisabled(executing || preparing)
+        .onChange(of: wallet.network) { if !executing { dismiss() } }
+        .onChange(of: selectedRouteId) { errorMessage = nil }
         .onAppear {
             if let presetSymbol, let match = state.routes.first(where: { $0.displaySymbol.caseInsensitiveCompare(presetSymbol) == .orderedSame }) {
                 selectedRouteId = match.id

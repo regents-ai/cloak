@@ -318,7 +318,7 @@ impl PrivacyPoolsLiveSession {
         let worker_hint = if worker_available {
             "Sandboxed Privacy Pools v2 worker ready (zero direct network access).".to_owned()
         } else {
-            "Install the Privacy Pools v2 runtime pack in Anon Funds to enable local proving and sync.".to_owned()
+            "Install the Privacy Pools v2 runtime pack in Cloak Private Funds to enable local proving and sync.".to_owned()
         };
         let mut spendable_raw: BTreeMap<String, (u128, u8)> = BTreeMap::new();
         let mut pending_raw: BTreeMap<String, (u128, u8)> = BTreeMap::new();
@@ -467,6 +467,11 @@ impl PrivacyPoolsLiveSession {
         for note in &mut self.state.notes {
             if note.status == PrivacyPoolsNoteStatus::AspScreeningPending && approved.contains(&note.label) {
                 note.status = PrivacyPoolsNoteStatus::AspApprovedSpendable;
+                for row in self.state.recovery_rows.values_mut() {
+                    if row.status == "deposit_asp_screening_pending" && row.output_commitments.contains(&note.commitment) {
+                        row.status = "confirmed_on_chain".to_owned();
+                    }
+                }
             }
         }
         self.state.last_synced_block = synced_block;
@@ -1088,7 +1093,11 @@ impl PrivacyPoolsLiveSession {
         let mut guard = self.worker_slot.lock().await;
         let worker = guard.worker.as_mut().ok_or_else(|| Failure::internal("pp worker absent"))?;
         let res = worker.call(op, params, &mut self.broker).await;
-        guard.last_activity = Some(Instant::now());
+        if let Err(ref f) = res && (f.place.starts_with("pp worker") || f.place.starts_with("pp ipc")) {
+            guard.evict();
+        } else {
+            guard.last_activity = Some(Instant::now());
+        }
         res
     }
 

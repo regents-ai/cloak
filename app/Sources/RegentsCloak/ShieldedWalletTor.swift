@@ -51,6 +51,11 @@ final class ShieldedWalletTor: Sendable {
                     var buffer = Data(), listening = false, bootstrapped = false
                     let listenMarker = "Opened Socks listener connection (ready) on \(socketPath)"
                     while Date.now < deadline {
+                        let remMs = max(1, min(1000, Int32(deadline.timeIntervalSinceNow * 1000)))
+                        var pfd = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN | POLLHUP | POLLERR), revents: 0)
+                        let pr = Darwin.poll(&pfd, 1, remMs)
+                        if pr == 0 { continue }
+                        if pr < 0 { if errno == EINTR { continue }; break }
                         let chunk = handle.availableData
                         if chunk.isEmpty { break }
                         buffer.append(chunk)
@@ -63,7 +68,7 @@ final class ShieldedWalletTor: Sendable {
                         if listening && bootstrapped { break }
                     }
                     continuation.resume(returning: listening && bootstrapped)
-                    while !handle.availableData.isEmpty {}
+                    if listening && bootstrapped { while !handle.availableData.isEmpty {} }
                 }.start()
             }
         } onCancel: { kill(pid, SIGTERM) }
@@ -71,6 +76,7 @@ final class ShieldedWalletTor: Sendable {
         guard ready else {
             if process.isRunning { process.terminate(); process.waitUntilExit() }
             try? FileManager.default.removeItem(at: socketFolder)
+            if Task.isCancelled { throw CancellationError() }
             throw ShieldedWalletProblem.torBootstrapFailed
         }
         return ShieldedWalletTor(socketPath: socketPath, socketFolder: socketFolder, process: process)

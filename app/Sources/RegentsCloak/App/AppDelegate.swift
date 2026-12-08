@@ -132,10 +132,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 selection: settingsSelection)
             #endif
         }
-        #if DARKBLOOM
-        window.onWillClose = { [weak self] in self?.madeDarkbloomMode?.close() }
-        window.onBecomeKey = { [weak self] in guard let self, self.settingsSelection.pane == .general, self.settingsSelection.generalTab == .darkbloom else { return }; self.madeDarkbloomMode?.open() }
-        #endif
+        window.onWillClose = { [weak self] in
+            ShieldedWallet.shared.setSettingsPaneVisible(false)
+            #if DARKBLOOM
+            self?.madeDarkbloomMode?.close()
+            #endif
+        }
+        window.onBecomeKey = { [weak self] in
+            guard let self else { return }
+            if self.settingsSelection.pane == .anonFunds && AppSettings.standard.anonFundsTermsAccepted {
+                ShieldedWallet.shared.setSettingsPaneVisible(true)
+            }
+            #if DARKBLOOM
+            if self.settingsSelection.pane == .general && self.settingsSelection.generalTab == .darkbloom {
+                self.madeDarkbloomMode?.open()
+            }
+            #endif
+        }
         return window
     }()
     lazy var credits = AppWindow { CreditsView.window() }
@@ -163,11 +176,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var shieldedWallet: AppWindow = {
         let controller = AppWindow {
             let window = ClosingWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 680), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-            window.title = "Anon Funds"; window.setFrameAutosaveName("Shielded Wallet")
+            window.title = "Cloak Private Funds"; window.setFrameAutosaveName("Shielded Wallet")
             window.contentViewController = NSHostingController(rootView: ShieldedWalletWindowHost())
             return window
         }
-        controller.onWillClose = { ShieldedWallet.shared.close() }
+        controller.onWillClose = { ShieldedWallet.shared.setStandaloneOpen(false) }
         return controller
     }()
 

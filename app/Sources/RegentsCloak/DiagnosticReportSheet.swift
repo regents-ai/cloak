@@ -115,7 +115,7 @@ struct DiagnosticReportSheet: View {
                 "Chip: \(hardware.summaryBadge) (M5+: \(hardware.isM5OrNewer), Inkling-2-Small ready: \(hardware.canRunInkling2Small))",
                 "Security Profile: \(settings.securityProfile.title)",
                 "Firewall: secrets=\(settings.doorBlockSecrets), mask=\(settings.doorMaskEntities), neural=\(settings.doorNeuralPII) [\(neuralState), onError=\(settings.doorNeuralPIIFailurePolicy.rawValue)]",
-                "Anon Funds: phase=\(swPhase), tor=\(swTor), network=\(sw.network.title), termsSigned=\(settings.anonFundsTermsAccepted), helperBundled=\(walletBundled)",
+                "Cloak Private Funds: phase=\(swPhase), tor=\(swTor), network=\(sw.network.title), termsSigned=\(settings.anonFundsTermsAccepted), helperBundled=\(walletBundled)",
                 "Connected Apps (CloakDoor): \(doorSummary)",
                 "Memory & Packs: rss=\(rssMB) MiB, loadedModel=\(loadedModel), linux_vm=\(vmPack), vmlx=\(vmlxPack), provisioningProfile=\(profileEmbedded)",
                 "Local Model Guidance: \(hardware.localModelGuidance.headline)",

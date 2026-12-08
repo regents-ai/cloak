@@ -1264,7 +1264,7 @@ impl Wallet {
         self.sync_to(target, report).await?;
         self.prune_confirmed_recovery_rows().await;
         let block = self.railgun.synced_block();
-        let snapshot = self.snapshot(block).await?;
+        let snapshot = self.snapshot(block, target).await?;
         self.last_snapshot = Some(snapshot.clone());
         self.save_state(&snapshot)?;
         Ok(snapshot)
@@ -2833,6 +2833,11 @@ impl Wallet {
     }
 
     async fn sync_to(&mut self, target: u64, report: &Report) -> Result<(), Failure> {
+        if !self.network.has_railgun_pool() {
+            self.railgun.sync_history_to(target).await?;
+            report(Progress::Sync { block: target, target });
+            return Ok(());
+        }
         let mut cursor = self.railgun.synced_block();
         let deployment_block = self.network.config().deployment_block;
         let step = sync_step_blocks(&self.network);
@@ -2845,12 +2850,18 @@ impl Wallet {
         while cursor < target {
             let next = next_sync_cursor(cursor, deployment_block, step, target);
             let display_block = cursor.max(deployment_block.saturating_sub(1)).min(target);
-            beating(
+            if let Err(err) = beating(
                 self.railgun.sync_history_to(next),
                 report,
                 Progress::Sync { block: display_block, target },
             )
-            .await?;
+            .await
+            {
+                if self.railgun.synced_block() > last_saved_block {
+                    self.save_checkpoint_progress();
+                }
+                return Err(err);
+            }
             let actual_synced = self.railgun.synced_block();
             cursor = actual_synced.max(next);
             report(Progress::Sync { block: cursor, target });
@@ -2869,8 +2880,8 @@ impl Wallet {
         beating(self.railgun.refresh_proofs(), report, Progress::Sync { block: synced_block, target }).await
     }
 
-    async fn snapshot(&mut self, block: u64) -> Result<Snapshot, Failure> {
-        let at = BlockId::number(block);
+    async fn snapshot(&mut self, block: u64, read_block: u64) -> Result<Snapshot, Failure> {
+        let at = BlockId::number(read_block.max(block));
         let usdc = self.network.usdc();
         let usdc_details = self.usdc_token(at).await?;
         let mut held = self.private_balances().await;

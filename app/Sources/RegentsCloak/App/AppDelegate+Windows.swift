@@ -59,7 +59,7 @@ extension AppDelegate {
 
     func showShieldedWallet() {
         if AppSettings.standard.anonFundsTermsAccepted {
-            ShieldedWallet.shared.open()
+            ShieldedWallet.shared.setStandaloneOpen(true)
         }
         shieldedWallet.show()
     }

@@ -56,7 +56,7 @@ extension AppDelegate {
             CommandActionHUD.shared.show(symbol: "lock.laptopcomputer", tint: .green, title: "Local Only", detail: "Zero network traffic — offline Mac models only.")
         case .profileAnonOnly:
             settings.securityProfile = .anonCloud; publishWidgetSnapshot()
-            CommandActionHUD.shared.show(symbol: "theatermasks", tint: .purple, title: "Anon Only", detail: "Tor locked on — Anon Inference & Anon Funds only.")
+            CommandActionHUD.shared.show(symbol: "theatermasks", tint: .purple, title: "Anon Only", detail: "Tor locked on — Anon Inference & Cloak Private Funds only.")
         case .profileAllModes:
             settings.securityProfile = .privateCloud; publishWidgetSnapshot()
             CommandActionHUD.shared.show(symbol: "globe", tint: .accentColor, title: "All Modes", detail: "Local, NEAR AI, Boundless, Venice, Surplus & Anon Inference enabled.")

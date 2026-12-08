@@ -27,7 +27,10 @@ struct ShieldedWalletPoolView: View {
         self.ownDepositAmounts = ownDepositAmounts; self.onRefresh = onRefresh; self.onSelectBucketAmount = onSelectBucketAmount
     }
 
-    var body: some View { TimelineView(.everyMinute) { content(nowUnix: Int64($0.date.timeIntervalSince1970)) } }
+    var body: some View {
+        TimelineView(.everyMinute) { content(nowUnix: Int64($0.date.timeIntervalSince1970)) }
+            .onChange(of: snapshot?.chainId) { selectedTree = nil; inspectedExactId = nil }
+    }
 
     @ViewBuilder private func content(nowUnix: Int64) -> some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -217,8 +220,8 @@ private struct PoolDistributionChart: View {
         var vals: [Double] = []
         for r in visibleRanges { vals.append(log10(r.minValue)); vals.append(log10(r.maxValue)) }
         for e in visibleExacts { vals.append(log10(e.doubleValue)) }
-        guard let lo = vals.min(), let hi = vals.max(), hi > lo else { return (-3, 3) }
-        return (floor(lo), max(floor(lo) + 1, ceil(hi)))
+        guard let lo = vals.min(), let hi = vals.max() else { return (-3, 3) }
+        return hi > lo ? (floor(lo), max(floor(lo) + 1, ceil(hi))) : (floor(lo) - 1, floor(lo) + 1)
     }
 
     private var maxY: Int {
@@ -236,8 +239,11 @@ private struct PoolDistributionChart: View {
                 Spacer()
                 if inspectedId != nil { Button("Reset") { inspectedId = nil }.font(.caption).buttonStyle(.plain).foregroundStyle(Color.accentColor) }
             }
+            if visibleRanges.isEmpty && visibleExacts.isEmpty {
+                Text("No \(showExits ? "exits" : "deposits") match the current filter.").font(.caption).foregroundStyle(.secondary).padding(.vertical, 12)
+            } else {
             GeometryReader { geo in
-                let w = geo.size.width, h = geo.size.height - 18
+                let w = max(1, geo.size.width), h = max(1, geo.size.height - 18)
                 ZStack(alignment: .bottomLeading) {
                     // Subtle gridlines
                     ForEach([0.25, 0.5, 0.75, 1.0], id: \.self) { frac in
@@ -283,14 +289,15 @@ private struct PoolDistributionChart: View {
                             .help("\(ShieldedDecimalParser.formattedDisplay(e.amountDecimal)) \(tokenStats.tokenSymbol): \(c) \(showExits ? "exits" : "deposits")")
                     }
                     // Log10 X-axis ticks
-                    let minP = Int(dom.minLog), maxP = Int(dom.maxLog)
-                    ForEach(minP...maxP, id: \.self) { p in
+                    let minP = Int(dom.minLog), maxP = Int(dom.maxLog), stepP = max(1, (maxP - minP + 7) / 8)
+                    ForEach(Array(stride(from: minP, through: maxP, by: stepP)), id: \.self) { p in
                         let x = CGFloat((Double(p) - dom.minLog) / span) * w
                         Text(formatTick(pow(10.0, Double(p)))).font(.system(size: 9)).monospacedDigit().foregroundStyle(.secondary)
-                            .position(x: min(max(18, x), w - 18), y: h + 10)
+                            .position(x: min(max(18, x), max(18, w - 18)), y: h + 10)
                     }
                 }
-            }.frame(height: 154)
+            }.frame(height: 154).clipped()
+            }
 
             if let sel = inspected {
                 let matchingRange = visibleRanges.first { sel.doubleValue >= $0.minValue && sel.doubleValue <= $0.maxValue }
@@ -329,8 +336,11 @@ private struct PoolDistributionChart: View {
     }
 
     private func formatTick(_ v: Double) -> String {
+        if !v.isFinite || v <= 0 { return "0" }
+        if v >= 1e15 { return String(format: "%.0e", v) }
         if v >= 1000 { return Int(v.rounded()).formatted() }
         if v >= 1 { return String(format: "%.0f", v) }
+        if v < 1e-6 { return String(format: "%.0e", v) }
         return ShieldedDecimalParser.formattedDisplay(String(format: "%.6f", v))
     }
 }
@@ -496,7 +506,10 @@ struct ShieldedWalletNotesView: View {
         self.snapshot = snapshot; self.isLoading = isLoading; self.errorMessage = errorMessage; self.onRefresh = onRefresh
     }
 
-    var body: some View { TimelineView(.everyMinute) { content(nowUnix: Int64($0.date.timeIntervalSince1970)) } }
+    var body: some View {
+        TimelineView(.everyMinute) { content(nowUnix: Int64($0.date.timeIntervalSince1970)) }
+            .onChange(of: snapshot?.chainId) { visibleSpendableCount = Self.pageSize; visibleLockedCount = Self.pageSize; visibleSpentCount = Self.pageSize }
+    }
 
     @ViewBuilder private func content(nowUnix: Int64) -> some View {
         VStack(alignment: .leading, spacing: 14) {

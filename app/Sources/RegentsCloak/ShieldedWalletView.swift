@@ -28,13 +28,13 @@ struct ShieldedWalletView: View {
                     onAccept: {
                         anonFundsTermsAccepted.wrappedValue = true
                         onAcceptAnonFundsTerms?()
-                        ShieldedWallet.shared.open()
+                        if embeddedInSettings { ShieldedWallet.shared.setSettingsPaneVisible(true) }
+                        else { ShieldedWallet.shared.setStandaloneOpen(true) }
                     }
                 )
             } else {
                 WalletScreens(wallet: .shared, termsAcceptedAt: anonFundsTermsAcceptedAt)
                     .id(ShieldedWallet.shared.visit)
-                    .onAppear { if embeddedInSettings { ShieldedWallet.shared.open() } }
             }
         }
         .modifier(StandaloneWindowChromeModifier(embedded: embeddedInSettings))
@@ -49,9 +49,12 @@ private struct StandaloneWindowChromeModifier: ViewModifier {
     }
 }
 
+private enum WalletTab: String, CaseIterable, Identifiable { case overview = "Overview", privacyPools = "Privacy Pools", poolAndNotes = "Pool & Notes", swap = "Swap", fundAI = "Fund AI"; var id: Self { self } }
+
 private struct WalletScreens: View {
     let wallet: ShieldedWallet
     var termsAcceptedAt: Date? = nil
+    @State private var selectedTab: WalletTab = .overview
     @State private var creating = false; @State private var adding = false; @State private var connectingHardware = false
 
     var body: some View {
@@ -65,7 +68,7 @@ private struct WalletScreens: View {
             CreateWallet(wallet: wallet) { creating = false }
         case .noWallet:
             Form {
-                NetworkSection(wallet: wallet)
+                ShieldedNetworkSection(wallet: wallet)
                 Section {
                     VStack(spacing: 16) {
                         Image(systemName: "lock.shield").font(.system(size: 34)).foregroundStyle(.tint)
@@ -82,7 +85,7 @@ private struct WalletScreens: View {
                 .sheet(isPresented: $connectingHardware) { ShieldedWalletHardwareSheet(wallet: wallet) }
         case .needsTestChain:
             Form {
-                NetworkSection(wallet: wallet)
+                ShieldedNetworkSection(wallet: wallet)
                 Section {
                     HStack {
                         Text("Run a chain on this Mac with test funds."); Spacer()
@@ -93,10 +96,10 @@ private struct WalletScreens: View {
                 } footer: { ShieldedWalletOfflineNote(wallet: wallet) }
             }.formStyle(.grouped)
         case .ready(let opened):
-            WalletForm(wallet: wallet, opened: opened, termsAcceptedAt: termsAcceptedAt)
+            WalletForm(wallet: wallet, opened: opened, termsAcceptedAt: termsAcceptedAt, selectedTab: $selectedTab)
         case .failed(let message):
             Form {
-                NetworkSection(wallet: wallet)
+                ShieldedNetworkSection(wallet: wallet)
                 Section {
                     ShieldedWalletProblemText(message: message)
                     HStack {
@@ -111,7 +114,7 @@ private struct WalletScreens: View {
     }
 }
 
-private struct NetworkSection: View {
+struct ShieldedNetworkSection: View {
     @Bindable var wallet: ShieldedWallet
     var body: some View {
         Section {
@@ -145,11 +148,11 @@ private struct TorPosturePill: View {
 }
 
 private struct WalletForm: View {
-    private enum WalletTab: String, CaseIterable, Identifiable { case overview = "Overview", privacyPools = "Privacy Pools", poolAndNotes = "Pool & Notes", swap = "Swap", fundAI = "Fund AI"; var id: Self { self } }
     private struct SheetLaunch: Identifiable { let id = UUID(); let kind: ShieldedWalletAction.Kind; let tokenSymbol, amount: String? }
 
     @Bindable var wallet: ShieldedWallet; let opened: ShieldedWalletOpened; var termsAcceptedAt: Date? = nil
-    @State private var selectedTab: WalletTab = .overview; @State private var sheetLaunch: SheetLaunch?; @State private var phrase: String?
+    @Binding var selectedTab: WalletTab
+    @State private var sheetLaunch: SheetLaunch?; @State private var phrase: String?
     @State private var showingNodes = false; @State private var showingAudit = false; @State private var showingEphemeralVaults = false; @State private var showingTerms = false
     @State private var advisoryExpanded = false; @State private var loadingPhrase = false; @State private var ephemeralVaultsError: String?
 
@@ -166,27 +169,29 @@ private struct WalletForm: View {
                         }.buttonStyle(.plain).accessibilityAddTraits(sel ? [.isSelected] : [])
                     }
                 }.padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 8)
-            }.accessibilityLabel("Shielded Wallet sections")
+            }.accessibilityLabel("Cloak Private Funds sections")
             Divider()
             switch selectedTab {
             case .overview: overviewForm
             case .privacyPools: ShieldedPrivacyPoolsTabView(wallet: wallet, opened: opened)
             case .poolAndNotes:
                 Form {
-                    NetworkSection(wallet: wallet)
+                    ShieldedNetworkSection(wallet: wallet)
                     Section {
                         ShieldedWalletPhase2Panel(dataSource: wallet.liveDataSource, chainId: wallet.network.chainId,
-                            onSelectBucketAmount: opened.canSend ? { sheetLaunch = SheetLaunch(kind: .deposit, tokenSymbol: $0, amount: $1) } : nil)
+                            onSelectBucketAmount: opened.canSend ? (wallet.network.hasRailgunPool ? { sheetLaunch = SheetLaunch(kind: .deposit, tokenSymbol: $0, amount: $1) } : { _, _ in selectedTab = .privacyPools }) : nil)
                     }
                 }.formStyle(.grouped)
             case .swap:
-                if opened.canSend {
+                if !wallet.network.hasRailgunPool { baseRailgunUnavailableForm(feature: "Private swaps") }
+                else if opened.canSend {
                     ShieldedPrivateSwapView(dataSource: wallet.liveDataSource, securityProfile: wallet.securityProfile, ledger: wallet.phase3Ledger,
                         poolSnapshot: wallet.poolSnapshot, recentActivity: wallet.activitySnapshot?.entries ?? [], spendableNotes: wallet.notesSnapshot?.spendableNotes ?? [],
                         transport: wallet.phase2TransportPosture, initialSourceChainId: wallet.network.shieldedChainId, onAuthenticateOwner: { _ in true })
                 } else { viewOnlyUnavailableForm(feature: "Private swaps") }
             case .fundAI:
-                if opened.canSend {
+                if !wallet.network.hasRailgunPool { baseRailgunUnavailableForm(feature: "Private AI funding") }
+                else if opened.canSend {
                     VStack(spacing: 0) {
                         ShieldedFundPrivateAIView(dataSource: wallet.liveDataSource, securityProfile: wallet.securityProfile, ledger: wallet.phase3Ledger,
                             knownPublicEOAs: Set([opened.publicAddress].compactMap { $0 }), sourceChainId: wallet.network.shieldedChainId,
@@ -235,7 +240,7 @@ private struct WalletForm: View {
 
     private var overviewForm: some View {
         Form {
-            NetworkSection(wallet: wallet)
+            ShieldedNetworkSection(wallet: wallet)
             Section {
                 ShieldedVaultHeroCard(
                     wallet: wallet, opened: opened,
@@ -268,7 +273,7 @@ private struct WalletForm: View {
                 if let addr = opened.publicAddress { LabeledContent("Public address") { ShieldedWalletAddress(address: addr) } }
             }
             Section {
-                if termsAcceptedAt != nil { Button("Anon Funds Beta Terms…") { showingTerms = true } }
+                if termsAcceptedAt != nil { Button("Cloak Private Funds Beta Terms…") { showingTerms = true } }
                 if opened.canSend {
                     HStack(spacing: 8) {
                         Button(loadingPhrase ? "Waiting for Touch ID…" : "Recovery phrase") {
@@ -287,10 +292,27 @@ private struct WalletForm: View {
 
     private func viewOnlyUnavailableForm(feature: String) -> some View {
         Form {
+            ShieldedNetworkSection(wallet: wallet)
             Section {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("View-only wallet", systemImage: "eye").font(.headline)
                     Text("\(feature) require spending keys. Add a wallet with a recovery phrase to sign transactions.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }.padding(.vertical, 6)
+            }
+        }.formStyle(.grouped)
+    }
+
+    private func baseRailgunUnavailableForm(feature: String) -> some View {
+        Form {
+            ShieldedNetworkSection(wallet: wallet)
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("\(feature) use RAILGUN", systemImage: "arrow.triangle.branch").font(.headline)
+                    Text("RAILGUN has no native pool on Base. Use Privacy Pools v2 on Base, or switch to Ethereum, Arbitrum, or Polygon.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 10) {
+                        Button("Open Privacy Pools v2") { selectedTab = .privacyPools }.buttonStyle(.borderedProminent)
+                        Button("Switch to Ethereum") { wallet.network = .ethereum }
+                    }
                 }.padding(.vertical, 6)
             }
         }.formStyle(.grouped)
@@ -327,23 +349,25 @@ private struct PrivacyAndNodesSection: View {
         Section {
             LabeledContent("Proof of Innocence") {
                 HStack(spacing: 6) {
-                    Text(opened.poiPosture == "local-merkle-poi" ? "Local Merkle POI" : ((opened.poiPosture == "test-chain-no-poi" || opened.poiPosture == "disabled-testchain") ? "Test chain (no POI)" : opened.poiPosture)).foregroundStyle(.secondary)
+                    Text(opened.poiPosture == "local-merkle-poi" ? "Local Merkle POI" : (opened.poiPosture == "privacy-pools-asp-only" ? "Privacy Pools v2 ASP" : ((opened.poiPosture == "test-chain-no-poi" || opened.poiPosture == "disabled-testchain") ? "Test chain (no POI)" : opened.poiPosture))).foregroundStyle(.secondary)
                     InfoButton("Proof of Innocence", note: "Kohaku syncs PPOI Merkle leaves by range (zero blinded-commitment queries). Spend proofs are submitted over an isolated Tor circuit.")
                 }
             }
-            LabeledContent("Circuit artifacts") {
-                HStack(spacing: 8) {
-                    if wallet.prewarming {
-                        ProgressView().controlSize(.small)
-                        Text(wallet.artifactProgress.map { "\($0.circuit) (\($0.done)/\($0.total))" } ?? "Pre-warming…").font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                    } else if status.ready { Text("Ready").foregroundStyle(.secondary) }
-                    else {
-                        Text("\(status.cachedCircuits.count)/\(status.cachedCircuits.count + status.missingCircuits.count) cached").monospacedDigit().foregroundStyle(.secondary)
-                        Button("Pre-warm") { wallet.prewarmArtifacts() }.controlSize(.small).disabled(!wallet.online)
+            if wallet.network.hasRailgunPool {
+                LabeledContent("Circuit artifacts") {
+                    HStack(spacing: 8) {
+                        if wallet.prewarming {
+                            ProgressView().controlSize(.small)
+                            Text(wallet.artifactProgress.map { "\($0.circuit) (\($0.done)/\($0.total))" } ?? "Pre-warming…").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                        } else if status.ready { Text("Ready").foregroundStyle(.secondary) }
+                        else {
+                            Text("\(status.cachedCircuits.count)/\(status.cachedCircuits.count + status.missingCircuits.count) cached").monospacedDigit().foregroundStyle(.secondary)
+                            Button("Pre-warm") { wallet.prewarmArtifacts() }.controlSize(.small).disabled(!wallet.online)
+                        }
                     }
                 }
+                ProblemText(wallet: wallet, place: .artifacts)
             }
-            ProblemText(wallet: wallet, place: .artifacts)
             LabeledContent("RPC quorum") {
                 HStack(spacing: 8) {
                     Text(opened.rpcQuorumCount >= 2 ? "\(opened.rpcQuorumCount) RPCs" : "Single RPC").monospacedDigit().foregroundStyle(.secondary)
@@ -360,7 +384,7 @@ private struct PrivacyAndNodesSection: View {
 private struct PrivacyNodesSheet: View {
     @Bindable var wallet: ShieldedWallet; @Environment(\.dismiss) private var dismiss
     @State private var rpcsText = ""; @State private var broadcasterURL = ""; @State private var broadcasterAddress = ""
-    @State private var fallbackBroadcastersText = ""; @State private var contract7702 = ""; @State private var builderRPC = ""
+    @State private var fallbackBroadcastersText = ""; @State private var contract7702 = ""; @State private var builderRPC = ""; @State private var requirePrewarmed = false
     var body: some View {
         FundActionSheet(title: "Privacy & Node Endpoints", primaryTitle: "Save", width: 540, onCancel: { dismiss() }) {
             wallet.updatePrivacyNodes(
@@ -369,12 +393,13 @@ private struct PrivacyNodesSheet: View {
                 broadcasterAddress: wallet.network != .testChain ? broadcasterAddress.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
                 fallbackBroadcasters: fallbackBroadcastersText,
                 contract7702: contract7702.trimmingCharacters(in: .whitespacesAndNewlines),
-                builderRPC: builderRPC.trimmingCharacters(in: .whitespacesAndNewlines))
+                builderRPC: builderRPC.trimmingCharacters(in: .whitespacesAndNewlines),
+                requirePrewarmed: requirePrewarmed)
             dismiss()
         } content: {
             Section {
                 TextEditor(text: $rpcsText).font(.system(.caption, design: .monospaced)).frame(height: 76)
-                Toggle("Require pre-warmed circuits before proving", isOn: $wallet.requirePrewarmedArtifacts)
+                Toggle("Require pre-warmed circuits before proving", isOn: $requirePrewarmed)
             } header: { Text("\(wallet.network.title) HTTPS RPCs (one per line)") } footer: { Text("Configure 2 or more independent HTTPS RPCs to require quorum agreement on critical chain reads. Leave empty to use the default endpoint.") }
             Section {
                 TextField("Broadcaster HTTPS URL", text: $broadcasterURL, prompt: Text("https://…"))
@@ -392,7 +417,7 @@ private struct PrivacyNodesSheet: View {
         .frame(minHeight: 560)
         .onAppear {
             rpcsText = wallet.customRPCsText; broadcasterURL = wallet.configuredBroadcasterURL; broadcasterAddress = wallet.configuredBroadcasterAddress
-            fallbackBroadcastersText = wallet.configuredFallbackBroadcastersText; contract7702 = wallet.configured7702Contract; builderRPC = wallet.configured7702BuilderRPC
+            fallbackBroadcastersText = wallet.configuredFallbackBroadcastersText; contract7702 = wallet.configured7702Contract; builderRPC = wallet.configured7702BuilderRPC; requirePrewarmed = wallet.requirePrewarmedArtifacts
         }
     }
 }

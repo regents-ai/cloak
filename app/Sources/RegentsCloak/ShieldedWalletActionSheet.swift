@@ -30,10 +30,22 @@ struct ShieldedWalletActionSheet: View {
             if !transactions.isEmpty { done } else if let review { reviewing(review) } else { form }
         }
         .frame(minWidth: 520, idealWidth: 560, minHeight: 480, idealHeight: kind == .deposit ? 520 : 640)
-        .interactiveDismissDisabled(sends > 0)
+        .interactiveDismissDisabled(sends > 0 || quotes > 0)
+        .onChange(of: wallet.network) { if sends == 0 { dismiss() } }
+        .onChange(of: tokenID) {
+            problem = nil
+            if let s = tokens.first(where: { $0.id == tokenID }) {
+                let isEth = s.symbol.uppercased() == "ETH" || s.symbol.uppercased() == "WETH"
+                broadcasterFee = isEth ? "0.0005" : "0.20"; broadcasterMaxCap = isEth ? "0.001" : "0.25"
+            }
+        }
+        .onChange(of: broadcastMode) { problem = nil }
         .onAppear {
             tokenID = initialTokenSymbol.flatMap { sym in tokens.first { $0.symbol.caseInsensitiveCompare(sym) == .orderedSame }?.id } ?? tokens.first?.id
             if let initialAmount, !initialAmount.isEmpty { amount = initialAmount }
+            if let s = tokens.first(where: { $0.id == tokenID }), s.symbol.uppercased() == "ETH" || s.symbol.uppercased() == "WETH" {
+                broadcasterFee = "0.0005"; broadcasterMaxCap = "0.001"
+            }
             broadcastMode = (kind != .deposit && !wallet.configuredBroadcasterURL.isEmpty && !wallet.configuredBroadcasterAddress.isEmpty) ? .publicBroadcaster : .selfEoa
         }
         .task { if wallet.poolSnapshot == nil { await wallet.refreshPhase2ReadModelsQuietly() } }
@@ -80,7 +92,7 @@ struct ShieldedWalletActionSheet: View {
                         isPrivacyPoolsV2: false, isDeposit: kind == .deposit, isPrivateTransfer: kind == .send,
                         usesRelayerOrBroadcaster: broadcastMode != .selfEoa, isRagequit: false,
                         tokenSymbol: selected.symbol, amountDecimal: amount,
-                        availableBalanceDecimal: selected.shieldedAmount(selected.balance).entry,
+                        availableBalanceDecimal: selected.shieldedAmount(selected.balance).posixEntry,
                         poolSnapshot: wallet.poolSnapshot, ownDepositAmounts: ownDeps,
                         viaTor: wallet.phase2TransportPosture.viaTor)
                     Section("Privacy checks") {
@@ -96,7 +108,7 @@ struct ShieldedWalletActionSheet: View {
                     if quotes > 0 { ProgressView().controlSize(.small) }
                     Spacer()
                     Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                    Button("Review") { requestQuote(for: selected) }.keyboardShortcut(.defaultAction).disabled(!wallet.online || quotes > 0)
+                    Button("Review") { requestQuote(for: selected) }.keyboardShortcut(.defaultAction).disabled(!wallet.online || quotes > 0 || selected == nil)
                 }
             }.padding(20)
         }
