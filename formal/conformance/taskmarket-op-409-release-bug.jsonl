@@ -1,0 +1,6 @@
+{"state":{"opPhase":"prepared","ledgerState":"none","remoteIntent":"none","indexingOutcome":"notStarted","fundedCount":0,"reentryViolation":false,"prematureReleaseBug":false,"falseIndexedBug":false}}
+{"action":"ApproveOp","state":{"opPhase":"approved"}}
+{"action":"RequestChallenge","state":{"opPhase":"challengeRequested"}}
+{"action":"ReserveAndSign","state":{"opPhase":"paymentSigned","ledgerState":"reserved"}}
+{"action":"DispatchPaid","state":{"opPhase":"dispatched","remoteIntent":"broadcast","fundedCount":1}}
+{"action":"Respond409Or503InFlight","state":{"opPhase":"failed","ledgerState":"failed","prematureReleaseBug":true}}

@@ -2,6 +2,10 @@
 
 All notable changes to Cloak are documented in this file.
 
+## Unreleased
+
+- **Moved Singularity Layer (`sgl-network-node`) out of Local Work to its own branch/worktree (`feat/sgl-network-node-macos`).** Removed the SGL tab and integration hooks from desktop builds so Local Work focuses on Darkbloom Earn, Antseed (Soon), and Taskmarket; the full SGL Node implementation remains preserved on `feat/sgl-network-node-macos` if re-enabled later.
+
 ## v0.9.6 (Beta) — 2026-12-08
 
 - **Singularity Layer (`sgl-network-node`) peer Earn provider on Apple Silicon.** Added **Local Work → SGL** alongside Darkbloom Earn and Taskmarket, verifying official `sgl-darwin-arm64` releases via a 4-layer gate (regular non-writable file, Apple Developer ID `cc.x402compute.node.sgl` / Team `YQ5K7S5VPQ`, GitHub `.sha256`, and live `grid.x402compute.cc/grid/allowed-binaries`), wrapping every `sgl` invocation in a POSIX-canonicalized macOS Seatbelt sandbox that isolates Cloak vaults/data/documents, forcing `SGL_HEARTBEAT_TELEMETRY=0`, using browser device-auth with an external Solana wallet (zero Solana keys in Cloak), and enforcing app-lifetime supervision with graceful `off-grid` shutdown across Security Profile drops, shared QoS auto-pause, sleep, Local Chat RAM yield, menu bar, widgets, and iOS Companion remote controls.

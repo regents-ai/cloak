@@ -19,7 +19,7 @@ paired with OpenShell Z3 SMT policy containment checks (`openshell-prover`).
 > PQ-Frames/LeanPCS prototypes remain dev-gated (`-DCLOAK_SHIELDED_WALLET_DEV`, `0` symbols
 > in production `Cloak.app`).
 
-## State-Machine Models (`Everystate TLA+` — 89 configs across 19 models)
+## State-Machine Models (`Everystate TLA+` — 128 configs across 27 models)
 
 | Model | Code mapped | Invariants & liveness checked | Planted-bug configs |
 | --- | --- | --- | --- |
@@ -42,6 +42,10 @@ paired with OpenShell Z3 SMT policy containment checks (`openshell-prover`).
 | `RegentsAccountLink.tla` | `core/crates/cloak-core/src/regents_account.rs`, `CloakChat/RegentsAccount.swift`, `windows/src-tauri/src/regents_account.rs` | `NoNetworkInRestrictedProfiles`, `NoReplayOrExpiredApproval`, `DisconnectClearsLocalToken`, `StrictCustodyIsolation`; liveness `PendingChallengeEventuallyResolves` | `RegentsAccountUnsafeProfileLeak`, `RegentsAccountUnsafeReplay`, `RegentsAccountUnsafeDisconnect`, `RegentsAccountUnsafeCustodyLeak` |
 | `PqFramesAccountLifecycle.tla` | `wallet/engine/src/{pq_frames,lean_sphincs,frames_account}.rs`, `CloakChat/ShieldedWalletPqFrames.swift` | `NoSigningWithMismatchedProfileOrVersion`, `FullIntentApprovalCoversAllFrames`, `NoFalseSuccessOnPartialFrameRevert`, `NoDoubleSubmitOrSilentIntentMutation`, `NoClearnetBrokerBypass`; liveness `PendingFramesOpEventuallyReconciles` | `PqFramesUnsafeProfileVersion`, `PqFramesUnsafeIntentApproval`, `PqFramesUnsafePartialRevert`, `PqFramesUnsafeDoubleSubmit`, `PqFramesUnsafeClearnetBypass` |
 | `ShieldedWalletLeanPcs.tla` | `wallet/lean-interop/src/{spec_profile,derivation,clear_sign,prover,verifier,aggregator,daisugi_rlp}.rs`, `wallet/engine/src/{lean_pcs,privacy_rail}.rs` | `NoUnboundOrMutatedReviewApproval`, `NoUnverifiedAggregateTrustedAsFinal`, `NoSpecOrHidingModeViolation`, `NoWitnessOrClearnetLeakAcrossInventory`, `NoStatefulKeyReuseOrIncompleteRecoverySpend`; liveness `LeanPcsSubmissionEventuallyResolves` | `ShieldedWalletLeanPcsUnsafeUnboundReview`, `ShieldedWalletLeanPcsUnsafeTrustAck`, `ShieldedWalletLeanPcsUnsafeNonZkRealWitness`, `ShieldedWalletLeanPcsUnsafeClearnetMidFlight`, `ShieldedWalletLeanPcsUnsafeStatefulKeyReuse` |
+| `TaskmarketOpPaymentIntent.tla` | `core/crates/cloak-core/src/{taskmarket,spend_guard}.rs` | `NoDoubleCharge`, `NoPrematureSpendRelease`, `NoTerminalReentry`, `NoFalseIndexedOn202`; liveness `EveryPendingOpReconciles` | `TaskmarketOpUnsafeReentry`, `TaskmarketOpUnsafe409Release`, `TaskmarketOpUnsafe202Indexed`, `TaskmarketOpUnsafeReconcileTrap` (`exit=13`) |
+| `TaskmarketArtifactUpload.tla` | `core/crates/cloak-core/src/taskmarket.rs` | `ApprovedBytesMatchSubmitted`, `NonEmptySubmitBodyAcrossOps`, `NoSilentBinaryClean`, `NoExpiredR2Submit` | `TaskmarketArtifactUnsafeEmptyBody`, `TaskmarketArtifactUnsafeBinaryClean`, `TaskmarketArtifactUnsafeExpiredR2`, `TaskmarketArtifactUnsafeHashDrift` |
+| `TaskmarketEventCursor.tla` | `core/crates/cloak-core/src/taskmarket.rs` | `ChainWalletScopedCursor`, `NoLostEventsOnCrash`, `BoundedEventAndNotificationState` | `TaskmarketEventUnsafeCrossChain`, `TaskmarketEventUnsafeEarlyAdvance`, `TaskmarketEventUnsafeUnbounded` |
+| `TaskmarketSupervisionGate.tla` | `core/crates/cloak-core/src/taskmarket.rs`, `cloak-ffi/src/dispatch.rs`, `windows/src-tauri/src/lib.rs`, `LocalWorkWorkspaceView.swift`, `LocalWorkView.tsx` | `ProfileFailClosedAcrossAllOps`, `PausedBlocksNewCommitmentsOnly`, `WithdrawalPinServerVerifiedBeforeSign`, `NoOverwriteExistingSealedWallet` | `TaskmarketGateUnsafeResumeBypass`, `TaskmarketGateUnsafePausedBypass`, `TaskmarketGateUnsafeSelfVerifyPin`, `TaskmarketGateUnsafeWalletOverwrite` |
 
 See [`formal/STATUS.md`](STATUS.md), [`formal/TRUST.md`](TRUST.md), and [`formal/CLAIMS.json`](CLAIMS.json) for the four-layer evidence breakdown, Trusted Computing Base assumptions, and machine-readable claim manifest.
 

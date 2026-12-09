@@ -1,0 +1,6 @@
+{"state":{"isBinary":false,"scanState":"none","bytesMutated":false,"approved":false,"r2State":"none","opNumber":0,"bodyHasKey":false,"submitted":false,"hashDriftViolation":false,"emptyBodyViolation":false,"silentBinaryCleanBug":false,"expiredR2Violation":false}}
+{"action":"StageTextClean","state":{"isBinary":false,"scanState":"clean"}}
+{"action":"ApproveForOp","state":{"approved":true,"opNumber":1,"bodyHasKey":false}}
+{"action":"UploadToR2","state":{"r2State":"valid","bodyHasKey":true}}
+{"action":"ApproveForOp","state":{"approved":true,"opNumber":2,"bodyHasKey":false}}
+{"action":"ReuseUploadedKeyForNewOp","state":{"bodyHasKey":true,"submitted":true,"emptyBodyViolation":false}}

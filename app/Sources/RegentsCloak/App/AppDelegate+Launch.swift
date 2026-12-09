@@ -180,7 +180,7 @@ extension AppDelegate {
             connectedAppsPaused: door.isPaused,
             localModelMissing: activeLocalMissing,
             modelDownloading: download.isUnderWay || (madeChat?.downloads.contains(where: \.isUnderWay) ?? false),
-            servingActive: menuBarIndicator.isAnyServing)
+            servingActive: menuBarIndicator.isDarkbloomServing)
     }
 
     private func startLaunchObservers() {
@@ -233,13 +233,12 @@ extension AppDelegate {
                     dm.setServingMode(.localOnly)
                 }
                 #endif
-                self.madeSGLNodeMode?.enforceSecurityProfile(allowsNetworkServing: profile.allowsNetworkServing)
                 if profile == .localOnly { self.madeChat?.phone.stop() }
                 self.madeChat?.phone.syncBonjour(settings: .standard)
             }
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self, supervisor] _ in
-            MainActor.assumeIsolated { self?.madeChat?.voice.stopAll(); self?.madeSGLNodeMode?.stop(); _ = supervisor.send(.sleep) }
+            MainActor.assumeIsolated { self?.madeChat?.voice.stopAll(); _ = supervisor.send(.sleep) }
         }
         NotificationCenter.default.addObserver(forName: NSWindow.willMiniaturizeNotification, object: nil, queue: .main) { notification in
             guard let window = notification.object as? ClosingWindow else { return }
@@ -280,18 +279,14 @@ extension AppDelegate {
         ShieldedWallet.shared.stopForQuit()
         madeChat?.keepDraft()
         #if DARKBLOOM
-        darkbloomQoSMonitor.stop(darkbloom: madeDarkbloomMode, sgl: madeSGLNodeMode)
-        #else
-        darkbloomQoSMonitor.stop(sgl: madeSGLNodeMode)
+        darkbloomQoSMonitor.stop(mode: madeDarkbloomMode)
         #endif
-        let sglForQuit = madeSGLNodeMode
         near.stop()
         madeChat?.phone.stop()
         let pendingDoor = doorTurn
-        supervisor.quit { [server, door, logger, sglForQuit] in
+        supervisor.quit { [server, door, logger] in
             server?.close()
             Task {
-                await sglForQuit?.stopForQuit()
                 await pendingDoor?.value
                 await door.close()
                 logger.notice("quit")

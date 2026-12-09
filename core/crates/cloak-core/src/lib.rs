@@ -62,6 +62,7 @@ pub mod storage;
 pub mod surplus;
 pub mod task_grant;
 pub mod taskmarket;
+pub(crate) mod taskmarket_tempo;
 pub mod tor;
 pub mod tor_relay;
 pub mod trust_bundle;
@@ -268,22 +269,35 @@ pub use taskmarket::{
     BundledCliAdapter, CallerAuth, CheckReport, CheckResult, CheckStatus, ComputePolicy,
     DeviceGrant, DeviceGrantPatch, DirectApiAdapter, EligibilityAssessment,
     EscrowDecisionAuthority, EventFeedState, EventsPage, EvmSecp256k1Signer, FeeAllowance,
-    IsolatedWorkspace, MarketEvent, ModelRecommendation, ModelTrackRecord, NetworkGateStatus,
-    OpKind, OpPhase, OutcomeTrack, PaymentChallenge, PaymentSigner, PendingActionKind,
-    PrepareOpRequest, ProjectAuthority, RECONCILING_USER_MESSAGE, RecordOutcomeRequest,
-    RichTaskDetail, RichTaskSummary, SettlementTermsSummary, StagedArtifact,
-    TASKMARKET_BASE_CHAIN_ID, TASKMARKET_DEFAULT_BASE_URL, TASKMARKET_TEMPO_CHAIN_ID,
-    TASKMARKET_TEST_CHAIN_ID, TaskCheckSpec, TaskFilter, TaskPlaybookEntry, TaskmarketAdapter,
-    TaskmarketCapabilities, TaskmarketConfig, TaskmarketConfigPatch, TaskmarketController,
-    TaskmarketError, TaskmarketGrant, TaskmarketJournal, TaskmarketOperation, TaskmarketSnapshot,
-    TaskmarketWalletStatus, UploadUrlRequest, UploadUrlResponse, VerificationLevel,
+    HEADER_CALLER_ADDRESS, HEADER_CALLER_SIGNATURE, HEADER_IDEMPOTENCY_KEY, HEADER_LEGAL_RECEIPT,
+    HEADER_PAYMENT_RECEIPT, HEADER_PAYMENT_RESPONSE, HEADER_PAYMENT_SIGNATURE, IntentStatusRecord,
+    IsolatedWorkspace, LegalBundleInfo, LegalChallenge, LegalPolicyLink, LegalStatusSummary,
+    ManifestResponse, MarketEvent, ModelRecommendation, ModelTrackRecord, NetworkGateStatus,
+    OpKind, OpPhase, OutcomeTrack, PaymentChallenge, PaymentRail, PaymentSigner, PendingActionKind,
+    PrepareOpRequest, ProjectAuthority, RECONCILING_USER_MESSAGE, RECORDING_PENDING_USER_MESSAGE,
+    RecordOutcomeRequest, RichTaskDetail, RichTaskSummary, ScopedEventCursor,
+    SettlementTermsSummary, SignedPaymentCredential, StagedArtifact, TASKMARKET_BASE_CHAIN_ID,
+    TASKMARKET_BASE_SEPOLIA_USDC, TASKMARKET_BASE_USDC, TASKMARKET_DEFAULT_BASE_URL,
+    TASKMARKET_NETWORKS, TASKMARKET_PROD_BASE_URL, TASKMARKET_TEMPO_CHAIN_ID,
+    TASKMARKET_TEMPO_OUSD, TASKMARKET_TEMPO_TEST_CHAIN_ID, TASKMARKET_TEST_CHAIN_ID,
+    TASKMARKET_TESTNET_BASE_URL, TaskCheckSpec, TaskFilter, TaskPlaybookEntry, TaskmarketAdapter,
+    TaskmarketApiError, TaskmarketCapabilities, TaskmarketConfig, TaskmarketConfigPatch,
+    TaskmarketController, TaskmarketError, TaskmarketGrant, TaskmarketJournal,
+    TaskmarketNetworkSpec, TaskmarketOperation, TaskmarketSnapshot, TaskmarketWalletStatus,
+    UploadUrlRequest, UploadUrlResponse, VALID_ARTIFACT_ROLES, VerificationLevel,
     WalletBalanceSummary, WalletIdentity, WithdrawalPin, WorkerTaskContext, WriteOutcome,
     assess_eligibility, build_create_task_body, build_isolated_http_client,
-    build_isolated_tor_proxy_url, build_presigned_put_headers, create_isolated_workspace_in,
-    eip3009_transfer_digest, evaluate_admission, fetch_wallet_balance, parse_rich_task_detail, parse_rich_task_list,
-    parse_rich_task_summary, recommend_model_for_task, run_narrow_checks, scan_artifact_for_leaks,
-    scan_brief_for_prompt_injection, stage_and_check_artifact, validate_actor_payment_match,
-    validate_network_gate, verify_approval_freshness, verify_withdrawal_destination,
+    build_isolated_tor_proxy_url, build_presigned_put_headers, canonical_base_url_for_chain,
+    canonical_read_auth_message, canonical_set_withdrawal_v2_message,
+    canonical_submit_from_keys_message, canonical_upload_sign_message,
+    create_isolated_workspace_in, default_payment_token_contract, eip3009_transfer_digest,
+    evaluate_admission, fetch_wallet_balance, fetch_wallet_balance_with_unix,
+    is_canonical_taskmarket_url, keccak256_0x_bytes, network_spec_for_chain,
+    normalize_artifact_role, parse_rich_task_detail, parse_rich_task_list, parse_rich_task_summary,
+    recommend_model_for_task, run_narrow_checks, scan_artifact_for_leaks,
+    scan_brief_for_prompt_injection, sha256_hex_bytes, stage_and_check_artifact,
+    validate_actor_payment_match, validate_network_gate, validate_network_gate_with_unix,
+    verify_approval_freshness, verify_withdrawal_destination,
 };
 pub use tor::{
     CoverConfig, CoverTrafficPolicy, DEFAULT_BOOTSTRAP_TIMEOUT, TorBootstrapProgress, TorError,

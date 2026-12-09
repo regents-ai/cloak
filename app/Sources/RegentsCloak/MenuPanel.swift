@@ -321,12 +321,6 @@ private struct MenuPanelView: View {
                 }
             }
             #endif
-            if indicator.isSGLServing {
-                Divider().opacity(0.45)
-                MenuActionRow(title: "SGL Node", symbol: "cpu.fill", symbolTint: .green, pill: ("Earning", .ready)) {
-                    dismiss(); AppDelegate.current.showLocalWork(tab: .sgl)
-                }
-            }
 
             Divider().opacity(0.45)
             footerRow

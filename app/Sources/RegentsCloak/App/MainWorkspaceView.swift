@@ -1,7 +1,9 @@
 import AppKit
 import CloakChat
 import CloakControl
+#if DARKBLOOM
 import CloakDarkbloom
+#endif
 import CloakDoor
 import CloakSupervisor
 import Observation
@@ -19,7 +21,6 @@ enum ConnectedAppsTab: String, CaseIterable, Identifiable {
 /// Tabs inside the Main Window's `Local Work` sphere (`Antseed` is intentionally disabled).
 enum LocalWorkTab: String, CaseIterable, Identifiable {
     case darkbloom = "Darkbloom"
-    case sgl = "SGL"
     case antseed = "Antseed"
     case taskmarket = "Taskmarket"
 
@@ -115,7 +116,6 @@ struct MainWorkspaceView: View {
     #if DARKBLOOM
     let darkbloom: @MainActor () -> DarkbloomMode
     #endif
-    let sgl: @MainActor () -> SGLNodeMode
     @Bindable var selection: MainWindowSelection
     @Bindable var localSelection: LocalWorkspaceView.Selection
     @Bindable var settingsSelection: SettingsView.Selection
@@ -128,7 +128,6 @@ struct MainWorkspaceView: View {
         openDoor: @escaping () -> Void, showSettings: @escaping () -> Void, showDetails: @escaping () -> Void,
         showAdvancedSettings: @escaping () -> Void, showTour: @escaping () -> Void,
         darkbloom: @escaping @MainActor () -> DarkbloomMode,
-        sgl: @escaping @MainActor () -> SGLNodeMode,
         selection: MainWindowSelection, localSelection: LocalWorkspaceView.Selection, settingsSelection: SettingsView.Selection
     ) -> NSWindow {
         makeWindow(
@@ -137,7 +136,7 @@ struct MainWorkspaceView: View {
                 chat: chat, download: download, downloads: downloads, adapterDownloads: adapterDownloads,
                 indicator: indicator, openDoor: openDoor, showSettings: showSettings,
                 showDetails: showDetails, showAdvancedSettings: showAdvancedSettings, showTour: showTour,
-                darkbloom: darkbloom, sgl: sgl, selection: selection, localSelection: localSelection, settingsSelection: settingsSelection
+                darkbloom: darkbloom, selection: selection, localSelection: localSelection, settingsSelection: settingsSelection
             ),
             prompt: prompt, chat: chat, selection: selection
         )
@@ -149,7 +148,6 @@ struct MainWorkspaceView: View {
         indicator: MenuBarIndicator,
         openDoor: @escaping () -> Void, showSettings: @escaping () -> Void, showDetails: @escaping () -> Void,
         showAdvancedSettings: @escaping () -> Void, showTour: @escaping () -> Void,
-        sgl: @escaping @MainActor () -> SGLNodeMode,
         selection: MainWindowSelection, localSelection: LocalWorkspaceView.Selection, settingsSelection: SettingsView.Selection
     ) -> NSWindow {
         makeWindow(
@@ -158,7 +156,7 @@ struct MainWorkspaceView: View {
                 chat: chat, download: download, downloads: downloads, adapterDownloads: adapterDownloads,
                 indicator: indicator, openDoor: openDoor, showSettings: showSettings,
                 showDetails: showDetails, showAdvancedSettings: showAdvancedSettings, showTour: showTour,
-                sgl: sgl, selection: selection, localSelection: localSelection, settingsSelection: settingsSelection
+                selection: selection, localSelection: localSelection, settingsSelection: settingsSelection
             ),
             prompt: prompt, chat: chat, selection: selection
         )
@@ -236,14 +234,12 @@ struct MainWorkspaceView: View {
                     if sphere == .privateFunds {
                         ShieldedWallet.shared.setPaneVisible(visible && settings.anonFundsTermsAccepted)
                     }
+                    #if DARKBLOOM
                     if sphere == .localWork {
-                        #if DARKBLOOM
                         if visible && selection.localWorkTab == .darkbloom { darkbloom().open() }
                         else { AppDelegate.current?.madeDarkbloomMode?.close() }
-                        #endif
-                        if visible && selection.localWorkTab == .sgl { sgl().open() }
-                        else { AppDelegate.current?.madeSGLNodeMode?.close() }
                     }
+                    #endif
                 }) { sphere in
                     AnyView(sphereContent(for: sphere))
                 }
@@ -342,12 +338,12 @@ struct MainWorkspaceView: View {
             #if DARKBLOOM
             LocalWorkWorkspaceView(
                 settings: settings, supervisor: supervisor, selection: selection,
-                isVisible: selection.sphere == .localWork, darkbloom: darkbloom, sgl: sgl
+                isVisible: selection.sphere == .localWork, darkbloom: darkbloom
             )
             #else
             LocalWorkWorkspaceView(
                 settings: settings, supervisor: supervisor, selection: selection,
-                isVisible: selection.sphere == .localWork, sgl: sgl
+                isVisible: selection.sphere == .localWork
             )
             #endif
         }

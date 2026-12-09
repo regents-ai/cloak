@@ -3062,13 +3062,26 @@ fn taskmarket_snapshot_json(c: &cloak_core::TaskmarketController) -> Result<Valu
 pub(crate) async fn run_taskmarket_action(rt: &CloakRuntime, action: &str, params: Value) -> Result<Value, AppError> {
     let mut c = cloak_core::TaskmarketController::open(rt.data_dir.clone()).map_err(taskmarket_err)?;
     let cfg = rt.door_state.config();
-    let (profile, tor_port) = (cfg.security_profile(), rt.tor_manager.socks_addr().map(|a| a.port()));
-    c.config.security_profile = profile; c.config.tor_socks_port = tor_port;
+    let profile = cfg.security_profile();
+    let tor_port = rt.tor_manager.socks_addr().map(|a| a.port());
+    let tor_unix = rt.tor_manager.unix_socks_path().map(|p| p.to_string_lossy().into_owned());
+    let runtime_changed = c.config.security_profile != profile
+        || c.config.tor_socks_port != tor_port
+        || c.config.tor_socks_unix_path != tor_unix;
+    c.config.security_profile = profile;
+    c.config.tor_socks_port = tor_port;
+    c.config.tor_socks_unix_path = tor_unix.clone();
+    // Bug 30: persist runtime security_profile & Tor settings so cloak-door MCP sees live posture.
+    if runtime_changed {
+        let _ = c.save_config();
+    }
     match action {
         "snapshot" => taskmarket_snapshot_json(&c),
         "update_config" => {
             let mut p: cloak_core::TaskmarketConfigPatch = tm_parse(params)?;
-            p.security_profile = Some(profile); p.tor_socks_port = Some(tor_port);
+            p.security_profile = Some(profile);
+            p.tor_socks_port = Some(tor_port);
+            p.tor_socks_unix_path = Some(tor_unix);
             c.update_config(p).map_err(taskmarket_err)?; taskmarket_snapshot_json(&c)
         }
         "update_grant" => { c.update_grant(tm_parse(params)?).map_err(taskmarket_err)?; taskmarket_snapshot_json(&c) }
@@ -3076,10 +3089,7 @@ pub(crate) async fn run_taskmarket_action(rt: &CloakRuntime, action: &str, param
             #[derive(serde::Deserialize)] #[serde(rename_all = "camelCase")] struct P { chain_id: u64, address: String }
             let p: P = tm_parse(params)?; tm_val(c.pin_withdrawal(p.chain_id, p.address).map_err(taskmarket_err)?)
         }
-        "create_wallet" => {
-            let status = if c.wallet_status().key_stored_in_vault { c.wallet_status() } else { c.create_dedicated_wallet().map_err(taskmarket_err)? };
-            tm_val(status)
-        }
+        "create_wallet" => tm_val(c.create_dedicated_wallet().map_err(taskmarket_err)?),
         "import_wallet" => {
             #[derive(serde::Deserialize)] #[serde(rename_all = "camelCase")] struct P { private_key_hex: String }
             let p: P = tm_parse(params)?; tm_val(c.import_dedicated_wallet(p.private_key_hex).map_err(taskmarket_err)?)
@@ -3087,19 +3097,28 @@ pub(crate) async fn run_taskmarket_action(rt: &CloakRuntime, action: &str, param
         "verify_withdrawal" => {
             #[derive(serde::Deserialize)] #[serde(rename_all = "camelCase")] struct P { chain_id: u64, server_reported: Option<String>, caller_auth: Option<cloak_core::CallerAuth> }
             let p: P = tm_parse(params)?;
-            let rep = match p.server_reported { Some(a) => Some(a), None => c.build_adapter(0).map_err(taskmarket_err)?.get_withdrawal_address(p.chain_id, p.caller_auth.as_ref()).await.map_err(taskmarket_err)? };
-            Ok(match c.verify_withdrawal(p.chain_id, rep.as_deref()) { Ok(pinned) => json!({ "verified": true, "pinnedAddress": pinned }), Err(e) => json!({ "verified": false, "reason": e.to_string() }) })
+            let res = match p.server_reported {
+                Some(a) => c.verify_withdrawal(p.chain_id, Some(a.as_str())),
+                None => {
+                    let adp = c.build_adapter(0).map_err(taskmarket_err)?;
+                    c.verify_withdrawal_from_server(p.chain_id, adp.as_ref(), p.caller_auth.as_ref()).await
+                }
+            };
+            Ok(match res { Ok(pinned) => json!({ "verified": true, "pinnedAddress": pinned }), Err(e) => json!({ "verified": false, "reason": e.to_string() }) })
         }
         "browse_tasks" => {
             #[derive(serde::Deserialize, Default)] #[serde(rename_all = "camelCase")] struct P { #[serde(default)] filter: cloak_core::TaskFilter, caller_auth: Option<cloak_core::CallerAuth> }
-            let p: P = tm_parse(params)?;
-            let raw = c.build_adapter(0).map_err(taskmarket_err)?.list_tasks(&p.filter, p.caller_auth.as_ref()).await.map_err(taskmarket_err)?;
+            let mut p: P = tm_parse(params)?;
+            if p.filter.chain_id.is_none() { p.filter.chain_id = Some(c.config.chain_id); }
+            let eff_auth = c.resolve_read_auth(p.caller_auth.as_ref());
+            let raw = c.build_adapter(0).map_err(taskmarket_err)?.list_tasks(&p.filter, eff_auth.as_ref()).await.map_err(taskmarket_err)?;
             Ok(json!({ "raw": raw, "tasks": cloak_core::parse_rich_task_list(&raw, Utc::now()) }))
         }
         "get_task" => {
             #[derive(serde::Deserialize)] #[serde(rename_all = "camelCase")] struct P { task_id: String, caller_auth: Option<cloak_core::CallerAuth> }
             let p: P = tm_parse(params)?;
-            let raw = c.build_adapter(0).map_err(taskmarket_err)?.get_task(&p.task_id, p.caller_auth.as_ref()).await.map_err(taskmarket_err)?;
+            let eff_auth = c.resolve_read_auth(p.caller_auth.as_ref());
+            let raw = c.build_adapter(0).map_err(taskmarket_err)?.get_task(&p.task_id, eff_auth.as_ref()).await.map_err(taskmarket_err)?;
             tm_val(cloak_core::parse_rich_task_detail(&raw, Utc::now()))
         }
         "list_submissions" => {
@@ -3114,14 +3133,23 @@ pub(crate) async fn run_taskmarket_action(rt: &CloakRuntime, action: &str, param
             #[derive(serde::Deserialize, Default)] #[serde(rename_all = "camelCase")] struct P { chain_id: Option<u64>, wallet_address: Option<String>, rpc_url: Option<String> }
             let p: P = tm_parse(params)?;
             let addr = p.wallet_address.or_else(|| c.config.wallet.wallet_address.clone()).ok_or_else(|| AppError::InvalidInput("walletAddress is required".into()))?;
-            tm_val(cloak_core::fetch_wallet_balance(p.chain_id.unwrap_or(c.config.chain_id), &addr, c.config.security_profile, c.config.tor_socks_port, c.config.require_tor, p.rpc_url.as_deref()).await.map_err(taskmarket_err)?)
+            tm_val(cloak_core::fetch_wallet_balance_with_unix(
+                p.chain_id.unwrap_or(c.config.chain_id),
+                &addr,
+                c.config.security_profile,
+                c.config.tor_socks_port,
+                c.config.tor_socks_unix_path.as_deref(),
+                c.config.require_tor,
+                p.rpc_url.as_deref(),
+            ).await.map_err(taskmarket_err)?)
         }
         "create_isolated_workspace" => {
             #[derive(serde::Deserialize)] #[serde(rename_all = "camelCase")] struct P { task: Option<cloak_core::RichTaskDetail>, raw_task: Option<Value>, task_id: Option<String>, caller_auth: Option<cloak_core::CallerAuth> }
             let p: P = tm_parse(params)?;
+            let eff_auth = c.resolve_read_auth(p.caller_auth.as_ref());
             let detail = if let Some(t) = p.task { t }
                 else if let Some(r) = p.raw_task { cloak_core::parse_rich_task_detail(&r, Utc::now()) }
-                else if let Some(tid) = p.task_id { cloak_core::parse_rich_task_detail(&c.build_adapter(0).map_err(taskmarket_err)?.get_task(&tid, p.caller_auth.as_ref()).await.map_err(taskmarket_err)?, Utc::now()) }
+                else if let Some(tid) = p.task_id { cloak_core::parse_rich_task_detail(&c.build_adapter(0).map_err(taskmarket_err)?.get_task(&tid, eff_auth.as_ref()).await.map_err(taskmarket_err)?, Utc::now()) }
                 else { return Err(AppError::InvalidInput("provide task, rawTask, or taskId".into())); };
             tm_val(c.create_isolated_workspace(&detail).map_err(taskmarket_err)?)
         }
@@ -3159,10 +3187,9 @@ pub(crate) async fn run_taskmarket_action(rt: &CloakRuntime, action: &str, param
                 Some(raw) => { let key = Zeroizing::new(raw); cloak_core::EvmSecp256k1Signer::from_private_key_hex(key.to_string()).map_err(taskmarket_err)? }
                 None => c.load_vault_signer().map_err(taskmarket_err)?.ok_or_else(|| AppError::InvalidInput("No Taskmarket wallet configured in vault; create or import one first.".into()))?,
             };
-            let auth = match p.caller_auth { Some(a) => Some(a), None => Some(signer.caller_auth(&format!("taskmarket:execute:{}", p.op_id)).map_err(taskmarket_err)?) };
             let ceiling = c.journal.get(p.op_id).map(|o| o.approved_max_micro_usd).unwrap_or(0);
             let adp = c.build_adapter(ceiling).map_err(taskmarket_err)?;
-            tm_val(c.execute_op(p.op_id, adp.as_ref(), &signer, auth.as_ref(), &cfg.spend_policy).await.map_err(taskmarket_err)?)
+            tm_val(c.execute_op(p.op_id, adp.as_ref(), &signer, p.caller_auth.as_ref(), &cfg.spend_policy).await.map_err(taskmarket_err)?)
         }
         "retry_op" => {
             #[derive(serde::Deserialize)] #[serde(rename_all = "camelCase")] struct P { op_id: Uuid, caller_auth: Option<cloak_core::CallerAuth> }
@@ -3171,9 +3198,47 @@ pub(crate) async fn run_taskmarket_action(rt: &CloakRuntime, action: &str, param
             let adp = c.build_adapter(ceiling).map_err(taskmarket_err)?;
             tm_val(c.resume_operation(p.op_id, adp.as_ref(), p.caller_auth.as_ref()).await.map_err(taskmarket_err)?)
         }
+        "cancel_op" => {
+            #[derive(serde::Deserialize)] #[serde(rename_all = "camelCase")] struct P { op_id: Uuid }
+            let p: P = tm_parse(params)?; tm_val(c.cancel_op(p.op_id).map_err(taskmarket_err)?)
+        }
+        "legal_status" => {
+            let adp = c.build_adapter(0).map_err(taskmarket_err)?;
+            tm_val(c.get_legal_status(adp.as_ref()).await.map_err(taskmarket_err)?)
+        }
+        "legal_challenge" => {
+            let adp = c.build_adapter(0).map_err(taskmarket_err)?;
+            tm_val(c.request_legal_challenge(adp.as_ref()).await.map_err(taskmarket_err)?)
+        }
+        "legal_accept" => {
+            #[derive(serde::Deserialize)] #[serde(rename_all = "camelCase")] struct P { #[serde(default)] confirmed_by_human: bool }
+            let p: P = tm_parse(params)?; let adp = c.build_adapter(0).map_err(taskmarket_err)?;
+            tm_val(c.accept_legal_bundle(adp.as_ref(), p.confirmed_by_human).await.map_err(taskmarket_err)?)
+        }
+        "action_queue" => {
+            #[derive(serde::Deserialize, Default)] #[serde(rename_all = "camelCase")] struct P { limit: Option<u32>, cursor: Option<String>, caller_auth: Option<cloak_core::CallerAuth> }
+            let p: P = tm_parse(params)?; let adp = c.build_adapter(0).map_err(taskmarket_err)?;
+            c.get_action_queue(adp.as_ref(), p.limit.unwrap_or(20), p.cursor.as_deref(), p.caller_auth.as_ref()).await.map_err(taskmarket_err)
+        }
+        "ack_notifications" => {
+            #[derive(serde::Deserialize, Default)] #[serde(rename_all = "camelCase")] struct P { #[serde(default)] ids: Vec<String> }
+            let p: P = tm_parse(params)?; let cleared = c.acknowledge_notifications(&p.ids).map_err(taskmarket_err)?;
+            Ok(json!({ "cleared": cleared, "snapshot": taskmarket_snapshot_json(&c)? }))
+        }
+        "terms_bounds" => {
+            #[derive(serde::Deserialize, Default)] #[serde(rename_all = "camelCase")] struct P { chain_id: Option<u64> }
+            let p: P = tm_parse(params)?; let adp = c.build_adapter(0).map_err(taskmarket_err)?;
+            adp.terms_bounds(p.chain_id.or(Some(c.config.chain_id))).await.map_err(taskmarket_err)
+        }
+        "reset_corrupt_spend_ledger" => {
+            #[derive(serde::Deserialize, Default)] #[serde(rename_all = "camelCase")] struct P { #[serde(default)] carry_forward_spent_today_micro_usd: u64 }
+            let p: P = tm_parse(params)?;
+            c.acknowledge_and_reset_corrupt_spend_ledger(p.carry_forward_spent_today_micro_usd).map_err(taskmarket_err)?;
+            taskmarket_snapshot_json(&c)
+        }
         "stage_and_check_artifact" => {
-            #[derive(serde::Deserialize)] #[serde(rename_all = "camelCase")] struct P { task_id: String, source_path: PathBuf, file_name: String, mime_type: String, role: String, #[serde(default)] checks: Vec<cloak_core::TaskCheckSpec> }
-            let p: P = tm_parse(params)?; tm_val(c.stage_artifact(&p.task_id, &p.source_path, &p.file_name, &p.mime_type, &p.role, &p.checks).map_err(taskmarket_err)?)
+            #[derive(serde::Deserialize)] #[serde(rename_all = "camelCase")] struct P { task_id: String, source_path: PathBuf, file_name: String, mime_type: String, role: Option<String>, #[serde(default)] checks: Vec<cloak_core::TaskCheckSpec> }
+            let p: P = tm_parse(params)?; tm_val(c.stage_artifact(&p.task_id, &p.source_path, &p.file_name, &p.mime_type, p.role.as_deref().unwrap_or("final"), &p.checks).map_err(taskmarket_err)?)
         }
         "poll_events" => {
             #[derive(serde::Deserialize, Default)] #[serde(rename_all = "camelCase")] struct P { #[serde(default)] tracked_task_ids: Vec<String>, caller_auth: Option<cloak_core::CallerAuth> }

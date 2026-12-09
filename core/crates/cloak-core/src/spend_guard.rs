@@ -54,6 +54,15 @@ impl PaymentNetworkId {
         match self { Self::Ethereum => 1, Self::Base => 8453, Self::Tempo => 4217, Self::Arc => 5042 }
     }
 
+    pub const fn accepts_chain_id(self, chain_id: u64) -> bool {
+        match self {
+            Self::Ethereum => chain_id == 1,
+            Self::Base => matches!(chain_id, 8453 | 84532),
+            Self::Tempo => matches!(chain_id, 4217 | 42431),
+            Self::Arc => chain_id == 5042,
+        }
+    }
+
     pub const fn stable_asset(self) -> &'static str {
         match self { Self::Tempo => "USDC.e", Self::Ethereum | Self::Base | Self::Arc => "USDC" }
     }
@@ -499,7 +508,7 @@ impl SpendLedger {
         if quote.funding_kind == SpendFundingKind::WalletPayment {
             let Some(network) = quote.network else { return SpendDecision::Rejected(SpendRejection::NetworkNotAllowed(PaymentNetworkId::Base)); };
             let (expected, actual) = (network.chain_id(), quote.expected_chain_id.unwrap_or(0));
-            if actual != expected { return SpendDecision::Rejected(SpendRejection::WrongChain { expected, actual, network }); }
+            if !network.accepts_chain_id(actual) { return SpendDecision::Rejected(SpendRejection::WrongChain { expected, actual, network }); }
         }
         if let Some(existing) = self.receipts.iter().find(|r| r.idempotency_key == quote.idempotency_key) {
             match existing.status {

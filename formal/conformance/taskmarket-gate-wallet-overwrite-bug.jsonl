@@ -1,0 +1,3 @@
+{"state":{"profile":"localOnly","requireTor":false,"torReady":false,"paused":false,"walletSealed":false,"localPinSet":false,"serverPinVerified":false,"profileLeakBug":false,"pausedCommitBug":false,"unverifiedWithdrawBug":false,"walletOverwriteBug":false}}
+{"action":"CreateWallet","state":{"walletSealed":true,"walletOverwriteBug":false}}
+{"action":"CreateWallet","state":{"walletSealed":true,"walletOverwriteBug":true}}
