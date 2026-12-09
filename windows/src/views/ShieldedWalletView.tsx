@@ -5,7 +5,7 @@ import {
   ShieldCheck, Sparkles, Trash2, Vault,
 } from "lucide-react";
 import { Disclosure, HoldToConfirmButton, Modal, SegmentedControl, StatusPill } from "../components/Controls";
-import { AlertBanner, ConfirmActionBar, FormRow, SectionCard, SubtlePanel, TechnicalErrorBanner } from "../components/primitives";
+import { AlertBanner, ConfirmActionBar, FormRow, SectionCard, ShowMoreFooter, SubtlePanel, TechnicalErrorBanner } from "../components/primitives";
 import { AnonFundsTermsGateCard, AnonFundsTermsModal } from "../components/TermsGate";
 import type { AppStateSnapshot } from "../types/cloak";
 import type {
@@ -16,7 +16,7 @@ import type {
 import { FALLBACK_SHIELDED_CHAINS, chainIdToNetworkKey, formatShieldedUnits, networkKeyToChainId, railBadgeLabel, shortShieldedAddress } from "../lib/shieldedWallet";
 import { shieldedWalletIpc } from "../lib/shieldedWalletIpc";
 import { deviceNoun, secretAccountLabel, secretBackingName, type CloakPlatform } from "../lib/platform";
-import { errText } from "../lib/format";
+import { errText, formatDateTime, formatInt } from "../lib/format";
 import { useAsyncAction, useTauriEvent } from "../lib/hooks";
 
 const loadSwaps = () => import("../components/ShieldedPrivateSwapPanel");
@@ -42,15 +42,15 @@ const ACTIVITY_FILTERS = [["all", "All"], ["deposit", "Shielded"], ["send", "Pri
 const ENTRY_STATUS: Record<string, string> = { poi_standby: "POI standby", confirmed: "Confirmed", pending: "Pending", failed: "Failed" };
 const RAIL_OPTIONS = [{ value: "evm" as const, label: "EVM Shielded" }, { value: "zcash" as const, label: "Zcash (ZEC)" }];
 const TRANSPORT_META: Record<Exclude<TransportMode, "tor">, { pillTone: "amber" | "red" | "neutral"; pillLabel: string; bannerTone: "warn" | "err" | "neutral"; role?: "alert" | "status"; title?: string; body: (dev: string) => string; cta: string; ctaTarget: "cloud" | "general"; Icon: typeof ShieldAlert }> = {
-  directDegraded: { pillTone: "amber", pillLabel: "Direct · Degraded", bannerTone: "warn", role: "status", title: "Running without Tor (degraded metadata privacy)", body: () => "Allowlisted RPC, ASP, and POI endpoints can see your IP address while Tor is off.", cta: "Start Tor in Cloud & Credits", ctaTarget: "cloud", Icon: ShieldAlert },
-  torRequiredUnavailable: { pillTone: "red", pillLabel: "Tor required", bannerTone: "err", role: "alert", title: "Network blocked until Tor is running", body: () => "Your security profile requires Tor SOCKS5 routing before Cloak Private Funds can connect.", cta: "Open Cloud & Credits", ctaTarget: "cloud", Icon: AlertTriangle },
+  directDegraded: { pillTone: "amber", pillLabel: "Direct · Degraded", bannerTone: "warn", role: "status", title: "Running without Tor (degraded metadata privacy)", body: () => "Allowlisted RPC, ASP, and POI endpoints can see your IP address while Tor is off.", cta: "Start Tor in Cloud AI", ctaTarget: "cloud", Icon: ShieldAlert },
+  torRequiredUnavailable: { pillTone: "red", pillLabel: "Tor required", bannerTone: "err", role: "alert", title: "Network blocked until Tor is running", body: () => "Your security profile requires Tor SOCKS5 routing before Cloak Private Funds can connect.", cta: "Open Cloud AI", ctaTarget: "cloud", Icon: AlertTriangle },
   offline: { pillTone: "neutral", pillLabel: "Offline · Local Only", bannerTone: "neutral", body: (dev) => `Allowed connections is set to Local ${dev} only. Network actions are hard-blocked; saved balances stay readable offline.`, cta: "Allowed connections…", ctaTarget: "general", Icon: Lock },
 };
 
 const PhraseBlock = ({ phrase, copyLabel, onCopy, left, extra }: { phrase: string; copyLabel: string; onCopy: () => void; left?: ReactNode; extra?: ReactNode }) => (
   <div className="space-y-3">
     <ol aria-label="Recovery phrase words" className="grid grid-cols-2 sm:grid-cols-3 gap-2 rounded-[8px] bg-subtle border border-hairline p-3">
-      {phrase.split(" ").map((w, i) => <li key={`${i}-${w}`} className="flex items-center gap-2 rounded-[6px] bg-card border border-hairline px-2.5 py-1.5"><span className="w-5 text-right text-[11px] tabular-nums text-muted">{i + 1}</span><span className="font-mono-cloak text-[12.5px] font-medium">{w}</span></li>)}
+      {phrase.trim().split(/\s+/).filter(Boolean).map((w, i) => <li key={`${i}-${w}`} className="flex items-center gap-2 rounded-[6px] bg-card border border-hairline px-2.5 py-1.5"><span className="w-5 text-right text-[11px] tabular-nums text-muted">{i + 1}</span><span className="font-mono-cloak text-[12.5px] font-medium">{w}</span></li>)}
     </ol>
     <div className="flex flex-wrap items-center justify-between gap-2">{left}<div className="flex flex-wrap items-center gap-2"><button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" onClick={onCopy}><Copy aria-hidden="true" className="h-3.5 w-3.5" /><span>{copyLabel}</span></button>{extra}</div></div>
   </div>
@@ -112,8 +112,8 @@ export function ShieldedWalletView({
   const [errorMsg, setErrorMsg] = useState<string | null>(null), [notesOpen, setNotesOpen] = useState(false), [modal, setModal] = useState<ActiveModal>(null);
   const [actionModal, setActionModal] = useState<{ kind: ShieldedActionKind; initialAmount?: string } | null>(null);
   const [create, setCreate] = useState<{ active: boolean; phrase: string | null; confirmed: boolean }>({ active: false, phrase: null, confirmed: false });
-  const [revealedPhrase, setRevealedPhrase] = useState<string | null>(null), [activityFilter, setActivityFilter] = useState<"all" | "deposit" | "send" | "withdraw">("all");
-  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]), phase2SeqRef = useRef(0);
+  const [revealedPhrase, setRevealedPhrase] = useState<string | null>(null), [activityFilter, setActivityFilter] = useState<"all" | "deposit" | "send" | "withdraw">("all"), [activityLimit, setActivityLimit] = useState(50);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]), phase2SeqRef = useRef(0), syncSeqRef = useRef(0);
   const dev = deviceNoun(platform), vaultName = secretBackingName(platform), acctLabel = secretAccountLabel(platform);
 
   const refreshPhase2 = useCallback(async () => {
@@ -153,14 +153,23 @@ export function ShieldedWalletView({
   const phraseAct = useAsyncAction(async () => { setRevealedPhrase(await shieldedWalletIpc.revealPhrase()); }, setErrorMsg);
 
   const handleSelectNet = (net: ShieldedWalletNetwork) => void runSafe(async () => {
-    phase2SeqRef.current += 1; setRevealedPhrase(null); setStealth(null); setSyncing(false); setSyncProg(null); setArtifactProg(null);
+    phase2SeqRef.current += 1; syncSeqRef.current += 1; setRevealedPhrase(null); setStealth(null); setSyncing(false); setSyncProg(null); setArtifactProg(null);
     await openAndSync(await shieldedWalletIpc.setNetwork(net), true);
     onAnnounce(`Cloak Private Funds network switched to ${net}`);
   });
   const handleSync = async () => {
-    if (syncing) return; setSyncing(true); setSyncProg(null);
-    await runSafe(async () => { setStatus(await shieldedWalletIpc.sync()); await refreshPhase2(); setSyncSeq((n) => n + 1); onAnnounce("Cloak Private Funds synced"); });
-    setSyncing(false); setSyncProg(null);
+    if (syncing) return;
+    const seq = ++syncSeqRef.current;
+    setSyncing(true); setSyncProg(null);
+    try {
+      await runSafe(async () => {
+        const next = await shieldedWalletIpc.sync();
+        if (syncSeqRef.current !== seq) return;
+        setStatus(next); await refreshPhase2(); setSyncSeq((n) => n + 1); onAnnounce("Cloak Private Funds synced");
+      });
+    } finally {
+      if (syncSeqRef.current === seq) { setSyncing(false); setSyncProg(null); }
+    }
   };
   const copySecret = (v: string, l: string, sens: boolean) => void shieldedWalletIpc.copySecret(v, sens).then((s) => onAnnounce(`${l} copied (auto-clears in ${s}s)`), (e) => onAnnounce(errText(e)));
   const onTabKey = (i: number, e: React.KeyboardEvent) => {
@@ -170,6 +179,7 @@ export function ShieldedWalletView({
 
   const lockedNotes = useMemo(() => (phase2.notes?.notes ?? []).filter((n) => n.lockState !== "spendable").length, [phase2.notes]);
   const filteredActivity = useMemo(() => { const all = phase2.activity?.entries ?? []; return activityFilter === "all" ? all : all.filter((e) => e.kind === activityFilter); }, [phase2.activity, activityFilter]);
+  useEffect(() => { setActivityLimit(50); }, [activityFilter]);
   const railSwitcher = <SegmentedControl<"evm" | "zcash"> ariaLabel="Private Funds rail" value={fundsRail} onChange={setFundsRail} options={RAIL_OPTIONS} />;
 
   if (!termsAccepted) return (
@@ -216,7 +226,7 @@ export function ShieldedWalletView({
           <button type="button" className="cloak-btn-secondary text-[12px]" onClick={() => setModal("terms")}>Beta Terms…</button>
           {tMeta && TransportIcon && <StatusPill tone={tMeta.pillTone} icon={<TransportIcon aria-hidden="true" className="h-3 w-3" />}>{tMeta.pillLabel}</StatusPill>}
           {status.hasWallet && (syncing
-            ? <button type="button" className="cloak-btn-secondary" onClick={async () => { await shieldedWalletIpc.close().catch(() => {}); setSyncing(false); setSyncProg(null); onAnnounce("Paused sync (checkpoint preserved)"); void refreshStatus(); }}>Pause sync</button>
+            ? <button type="button" className="cloak-btn-secondary" onClick={async () => { syncSeqRef.current += 1; await shieldedWalletIpc.close().catch(() => {}); setSyncing(false); setSyncProg(null); onAnnounce("Paused sync (checkpoint preserved)"); void refreshStatus(); }}>Pause sync</button>
             : <button type="button" className="cloak-btn-primary inline-flex items-center gap-1.5" disabled={!onlineAllowed || !status.sidecarVerified} onClick={() => void handleSync()}><RefreshCw aria-hidden="true" className="h-3.5 w-3.5" /><span>{hasPaused ? "Resume" : "Sync"}</span></button>)}
         </div>
       </header>
@@ -227,10 +237,10 @@ export function ShieldedWalletView({
       <section className="cloak-card p-4 space-y-3" aria-label="Multi-chain network switcher">
         <div>
           <p className="text-[13px] font-semibold">Network &amp; Multi-Chain Rails</p>
-          <p className="text-[12px] tabular-nums text-sec">{syncing && syncProg ? `Syncing block ${syncProg.block.toLocaleString()} of ${syncProg.target.toLocaleString()}…` : syncing ? "Syncing shielded Merkle tree…" : status.snapshot ? `Block ${status.snapshot.block.toLocaleString()}${status.savedAt ? ` · Saved ${new Date(status.savedAt).toLocaleTimeString()}` : ""}` : hasPaused ? `Paused at block ${cpBlock!.toLocaleString()} — click Resume to continue` : "Not synced yet"}</p>
+          <p className="text-[12px] tabular-nums text-sec">{syncing && syncProg ? `Syncing block ${formatInt(syncProg.block)} of ${formatInt(syncProg.target)}…` : syncing ? "Syncing shielded Merkle tree…" : status.snapshot ? `Block ${formatInt(status.snapshot.block)}${status.savedAt ? ` · Saved ${formatDateTime(status.savedAt)}` : ""}` : hasPaused ? `Paused at block ${formatInt(cpBlock!)} — click Resume to continue` : "Not synced yet"}</p>
         </div>
         <div role="radiogroup" aria-label="Cloak Private Funds chain" className="flex flex-wrap items-center gap-1.5">
-          {selectableChains.map((c) => { const netKey = chainIdToNetworkKey(c.chainId), sel = status.network === netKey, ppv2 = PPV2_CHAINS.has(c.chainId); return <button key={c.chainId} type="button" role="radio" aria-checked={sel} onClick={() => handleSelectNet(netKey)} className={`inline-flex items-center gap-1.5 rounded-[7px] px-2.5 py-1.5 text-[12px] font-medium cursor-pointer transition-colors duration-150 ${sel ? "bg-cta text-cta-text" : "bg-subtle border border-hairline text-ink"}`}><span>{c.name}</span><span className={`rounded px-1 py-0.5 text-[10px] font-semibold ${sel ? "bg-white/20 text-cta-text" : ppv2 && !c.hasNativeRailgunPool ? "bg-info-bg text-info" : "bg-ok-bg text-ok"}`}>{c.hasNativeRailgunPool && ppv2 ? "RAILGUN · PPv2" : c.hasNativeRailgunPool ? "RAILGUN" : "Privacy Pools v2"}</span></button>; })}
+          {selectableChains.map((c) => { const netKey = chainIdToNetworkKey(c.chainId), sel = status.network === netKey, ppv2 = PPV2_CHAINS.has(c.chainId); return <button key={c.chainId} type="button" role="radio" aria-checked={sel} onClick={() => handleSelectNet(netKey)} className={`inline-flex items-center gap-1.5 rounded-[7px] px-2.5 py-1.5 text-[12px] font-medium cursor-pointer transition-colors duration-150 ${sel ? "bg-cta text-cta-text" : "bg-subtle border border-hairline text-ink"}`}><span>{c.name}</span><span className={`rounded px-1 py-0.5 text-[10px] font-semibold ${sel ? "bg-cta-text/15 border border-cta-text/25 text-cta-text" : ppv2 && !c.hasNativeRailgunPool ? "bg-info-bg text-info" : "bg-ok-bg text-ok"}`}>{c.hasNativeRailgunPool && ppv2 ? "RAILGUN · PPv2" : c.hasNativeRailgunPool ? "RAILGUN" : "Privacy Pools v2"}</span></button>; })}
           <button type="button" role="radio" aria-checked={status.network === "testChain"} onClick={() => handleSelectNet("testChain")} className={`inline-flex items-center gap-1 rounded-[7px] px-2.5 py-1.5 text-[12px] font-medium cursor-pointer transition-colors duration-150 ${status.network === "testChain" ? "bg-cta text-cta-text" : "bg-subtle border border-hairline text-sec"}`}><span>Test chain</span></button>
         </div>
         {bridgeChains.length > 0 && <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-sec"><span>Bridge &amp; Private AI destinations:</span>{bridgeChains.map((c) => { const tags = c.availableRails.filter((r) => r !== "direct").slice(0, 2).map(railBadgeLabel); return <span key={c.chainId} className="inline-flex items-center gap-1 rounded-[6px] bg-subtle border border-hairline px-2 py-0.5 text-[11px]"><strong className="text-ink">{c.name}</strong>{tags.length > 0 && <span>({tags.join(" · ")})</span>}</span>; })}</div>}
@@ -270,10 +280,10 @@ export function ShieldedWalletView({
           <>
             <SectionCard title="Private balance" subtitle="Spendable shielded balance vs. funds awaiting Private Proof of Innocence" className="p-5 space-y-4"
               badge={status.opened && !status.opened.canSend ? <StatusPill tone="neutral">View only</StatusPill> : undefined}
-              actions={<button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" onClick={() => setNotesOpen(true)}><Layers aria-hidden="true" className="h-3.5 w-3.5" /><span>UTXOs &amp; Locked Notes</span>{lockedNotes > 0 && <span className="rounded-full bg-warn-bg px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums text-warn">{lockedNotes} locked</span>}</button>}>
+              actions={<button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" onClick={() => setNotesOpen(true)}><Layers aria-hidden="true" className="h-3.5 w-3.5" /><span>UTXOs &amp; Locked Notes</span>{lockedNotes > 0 && <span className="rounded-full bg-warn-bg px-1.5 py-0.5 text-[10.5px] font-semibold tabular-nums text-warn">{formatInt(lockedNotes)} locked</span>}</button>}>
               {status.snapshot?.private.length ? (
-                <div className="grid gap-3 sm:grid-cols-2">{status.snapshot.private.map((b, i) => <div key={b.token} className={`rounded-[8px] border border-hairline p-3.5 space-y-1.5 ${i === 0 ? "bg-subtle" : "bg-card"}`}><p className="text-[11.5px] font-medium text-sec">{b.symbol} · Spendable</p><p className="text-[20px] font-semibold tracking-tight tabular-nums">{formatShieldedUnits(b.available, b.decimals, b.symbol)}</p>{b.pending !== "0" && <div className="flex flex-wrap items-center gap-2 pt-1 text-[12px]"><StatusPill tone="amber" icon={<Clock aria-hidden="true" className="h-3 w-3" />}>POI pending</StatusPill><span className="tabular-nums text-sec">+{formatShieldedUnits(b.pending, b.decimals, b.symbol)}</span></div>}</div>)}</div>
-              ) : <SubtlePanel className="flex flex-wrap items-center justify-between gap-3 p-3.5"><p className="text-[13px] text-sec">{hasPaused ? `Sync paused at block ${cpBlock!.toLocaleString()}. Resume to reveal private balances.` : "Sync to reveal private balances on this network."}</p>{!syncing && <button type="button" className="cloak-btn-primary inline-flex items-center gap-1.5 shrink-0" disabled={!onlineAllowed || !status.sidecarVerified} onClick={() => void handleSync()}><RefreshCw aria-hidden="true" className="h-3.5 w-3.5" /><span>{hasPaused ? "Resume sync" : "Sync now"}</span></button>}</SubtlePanel>}
+                <div className="grid gap-3 sm:grid-cols-2">{status.snapshot.private.map((b, i) => <div key={b.token} className={`min-w-0 rounded-[8px] border border-hairline p-3.5 space-y-1.5 ${i === 0 ? "bg-subtle" : "bg-card"}`}><p className="text-[11.5px] font-medium text-sec [overflow-wrap:anywhere]">{b.symbol} · Spendable</p><p className="text-[20px] font-semibold tracking-tight tabular-nums [overflow-wrap:anywhere]">{formatShieldedUnits(b.available, b.decimals, b.symbol)}</p>{b.pending !== "0" && <div className="flex flex-wrap items-center gap-2 pt-1 text-[12px]"><StatusPill tone="amber" icon={<Clock aria-hidden="true" className="h-3 w-3" />}>POI pending</StatusPill><span className="tabular-nums text-sec [overflow-wrap:anywhere]">+{formatShieldedUnits(b.pending, b.decimals, b.symbol)}</span></div>}</div>)}</div>
+              ) : <SubtlePanel className="flex flex-wrap items-center justify-between gap-3 p-3.5"><p className="text-[13px] text-sec">{hasPaused ? `Sync paused at block ${formatInt(cpBlock!)}. Resume to reveal private balances.` : "Sync to reveal private balances on this network."}</p>{!syncing && <button type="button" className="cloak-btn-primary inline-flex items-center gap-1.5 shrink-0" disabled={!onlineAllowed || !status.sidecarVerified} onClick={() => void handleSync()}><RefreshCw aria-hidden="true" className="h-3.5 w-3.5" /><span>{hasPaused ? "Resume sync" : "Sync now"}</span></button>}</SubtlePanel>}
               {status.opened?.canSend && (
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   {([["deposit", "Shield", ArrowDownLeft, isSynced], ["send", "Private send", Send, false], ["withdraw", "Unshield", ArrowUpRight, false]] as const).map(([kind, label, Icon, primary]) => <button key={kind} type="button" className={`${primary ? "cloak-btn-primary" : "cloak-btn-secondary"} inline-flex items-center gap-1.5`} disabled={!onlineAllowed} onClick={() => setActionModal({ kind })}><Icon aria-hidden="true" className="h-3.5 w-3.5" /><span>{label}</span></button>)}
@@ -283,10 +293,10 @@ export function ShieldedWalletView({
             </SectionCard>
 
             <div role="tablist" aria-label="Cloak Private Funds sections" className="flex max-w-full overflow-x-auto items-center gap-1 rounded-[8px] bg-subtle border border-hairline p-1">
-              {SUB_TABS.map((t, i) => { const Icon = t.icon, active = subTab === t.id; return <button key={t.id} ref={(el) => { tabRefs.current[i] = el; }} type="button" role="tab" id={`shielded-tab-${t.id}`} aria-selected={active} aria-controls={`shielded-panel-${t.id}`} tabIndex={active ? 0 : -1} onKeyDown={(e) => onTabKey(i, e)} onClick={() => setSubTab(t.id)} className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer transition-colors duration-150 ${active ? "bg-cta text-cta-text" : "bg-transparent text-sec"}`}><Icon aria-hidden="true" className="h-3.5 w-3.5" /><span>{t.label}</span></button>; })}
+              {SUB_TABS.map((t, i) => { const Icon = t.icon, active = subTab === t.id; return <button key={t.id} ref={(el) => { tabRefs.current[i] = el; }} type="button" role="tab" id={`shielded-tab-${t.id}`} aria-selected={active} aria-controls={`shielded-panel-${t.id}`} tabIndex={active ? 0 : -1} onKeyDown={(e) => onTabKey(i, e)} onClick={() => setSubTab(t.id)} className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer ${active ? "bg-cta text-cta-text shadow-[0_1px_2px_rgba(0,0,0,0.14)]" : "bg-transparent text-sec hover:bg-hover hover:text-ink"}`}><Icon aria-hidden="true" className="h-3.5 w-3.5" /><span>{t.label}</span></button>; })}
             </div>
 
-            <div role="tabpanel" id={`shielded-panel-${subTab}`} aria-labelledby={`shielded-tab-${subTab}`} className="space-y-4">
+            <div key={subTab} role="tabpanel" id={`shielded-panel-${subTab}`} aria-labelledby={`shielded-tab-${subTab}`} className="cloak-tab-panel space-y-4">
               {subTab === "overview" && <>
                 {status.opened?.canSend && status.snapshot?.public.length ? <SectionCard title="Public funding balances"><div className="flex flex-wrap gap-3">{status.snapshot.public.map((p) => <div key={p.token ?? "ETH"} className="rounded-[7px] bg-subtle border border-hairline px-3 py-2 text-[13px] font-medium tabular-nums">{formatShieldedUnits(p.amount, p.decimals, p.symbol)}</div>)}</div></SectionCard> : null}
                 {addressItems.length > 0 && (
@@ -314,12 +324,15 @@ export function ShieldedWalletView({
                   actions={<button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={!phase2.activity?.entries.length} onClick={() => setModal("export")}><Download aria-hidden="true" className="h-3.5 w-3.5" /><span>Export…</span></button>}>
                   <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter activity">{ACTIVITY_FILTERS.map(([f, l]) => <button key={f} type="button" aria-pressed={activityFilter === f} onClick={() => setActivityFilter(f)} className={`rounded-[5px] px-2.5 py-1 text-[12px] font-medium cursor-pointer transition-colors duration-150 ${activityFilter === f ? "bg-cta text-cta-text" : "bg-hover text-sec"}`}>{l}</button>)}</div>
                   {phase2.activity?.status === "unavailable" ? <SubtlePanel className="text-[12.5px] text-sec">{phase2.activity.reason}</SubtlePanel> : !filteredActivity.length ? <p className="py-4 text-[13px] text-sec">No activity entries match this filter.</p> : (
-                    <ul className="divide-y divide-hairline">{filteredActivity.map((e) => { const tone = e.status === "confirmed" ? "green" : e.status === "failed" ? "red" : "amber", Icon = e.kind === "deposit" ? ArrowDownLeft : e.kind === "send" ? Send : ArrowUpRight; return (
-                      <li key={e.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
-                        <div className="flex items-start gap-2.5 min-w-0"><span className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] bg-subtle border border-hairline"><Icon aria-hidden="true" className="h-3.5 w-3.5" /></span><div className="min-w-0"><p className="text-[13px] font-semibold">{e.kind === "deposit" ? "Shield" : e.kind === "withdraw" ? "Unshield" : "Private send"}</p><p className="text-[11.5px] tabular-nums text-sec">{new Date(e.timestamp).toLocaleString()}{e.blockNumber !== null ? ` · Block ${e.blockNumber.toLocaleString()}` : ""}{e.txHash ? ` · ${shortShieldedAddress(e.txHash)}` : ""}</p></div></div>
-                        <div className="flex items-center gap-3">{e.status === "confirmed" ? <span className="text-[11.5px] text-sec">Confirmed</span> : <StatusPill tone={tone} icon={<Clock aria-hidden="true" className="h-3 w-3" />}>{ENTRY_STATUS[e.status] ?? e.status}</StatusPill>}<span className="text-[13.5px] font-semibold tabular-nums">{formatShieldedUnits(e.amountUnits, e.decimals, e.symbol)}</span></div>
-                      </li>
-                    ); })}</ul>
+                    <>
+                      <ul className="divide-y divide-hairline">{filteredActivity.slice(0, activityLimit).map((e) => { const tone = e.status === "confirmed" ? "green" : e.status === "failed" ? "red" : "amber", Icon = e.kind === "deposit" ? ArrowDownLeft : e.kind === "send" ? Send : ArrowUpRight; return (
+                        <li key={e.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                          <div className="flex items-start gap-2.5 min-w-0 flex-1"><span className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] bg-subtle border border-hairline"><Icon aria-hidden="true" className="h-3.5 w-3.5" /></span><div className="min-w-0"><p className="text-[13px] font-semibold">{e.kind === "deposit" ? "Shield" : e.kind === "withdraw" ? "Unshield" : "Private send"}</p><p className="text-[11.5px] tabular-nums text-sec [overflow-wrap:anywhere]">{formatDateTime(e.timestamp)}{e.blockNumber !== null ? ` · Block ${formatInt(e.blockNumber)}` : ""}{e.txHash ? ` · ${shortShieldedAddress(e.txHash)}` : ""}</p></div></div>
+                          <div className="flex shrink-0 items-center gap-3">{e.status === "confirmed" ? <span className="text-[11.5px] text-sec">Confirmed</span> : <StatusPill tone={tone} icon={<Clock aria-hidden="true" className="h-3 w-3" />}>{ENTRY_STATUS[e.status] ?? e.status}</StatusPill>}<span className="shrink-0 text-[13.5px] font-semibold tabular-nums">{formatShieldedUnits(e.amountUnits, e.decimals, e.symbol)}</span></div>
+                        </li>
+                      ); })}</ul>
+                      <ShowMoreFooter shown={activityLimit} total={filteredActivity.length} onMore={() => setActivityLimit((n) => n + 50)} />
+                    </>
                   )}
                 </SectionCard>
               )}

@@ -222,7 +222,7 @@ private struct GrantPermissionSheet: View {
                     allowedOutputFolder: selectedOutputFolder.isEmpty ? nil : selectedOutputFolder,
                     inferenceBudgetMicroUSD: selectedInferenceBudgetMicroUSD, purpose: purpose, duration: duration)
                 dismiss()
-            }.buttonStyle(.borderedProminent).disabled(grantDisabledReason != nil).tip(grantDisabledReason ?? "Grant these scoped permissions.")
+            }.buttonStyle(.cloakProminent).disabled(grantDisabledReason != nil).tip(grantDisabledReason ?? "Grant these scoped permissions.")
         }
         .onAppear { selectedAppID = door.apps.first?.id }
     }

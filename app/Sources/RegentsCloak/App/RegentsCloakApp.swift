@@ -9,8 +9,25 @@ struct RegentsCloakApp: App {
     var body: some Scene {
         Settings { EmptyView() }
             .commands {
+                TextEditingCommands()
                 CommandGroup(after: .appInfo) { Button("Credits & Open Source…") { app.showCredits() } }
                 CommandGroup(replacing: .appSettings) { Button("Settings…") { app.showSettings() }.keyboardShortcut(",") }
+                CommandGroup(replacing: .saveItem) {
+                    Button("Close") { AppWindow.closeKeySheetOrWindow() }.keyboardShortcut("w")
+                }
+                CommandGroup(after: .textEditing) {
+                    Button("Find…") {
+                        if app.mainSelection.sphere == .chat, let chat = app.madeChat { chat.searchFocus += 1 }
+                        else {
+                            let item = NSMenuItem(); item.tag = NSTextFinder.Action.showFindInterface.rawValue
+                            NSApp.sendAction(#selector(NSTextView.performFindPanelAction(_:)), to: nil, from: item)
+                        }
+                    }.keyboardShortcut("f")
+                }
+                CommandGroup(after: .windowSize) {
+                    Button("Minimize") { NSApp.keyWindow?.miniaturize(nil) }.keyboardShortcut("m")
+                    Button("Zoom") { NSApp.keyWindow?.performZoom(nil) }
+                }
                 CommandGroup(replacing: .newItem) {
                     Button("New Private Chat") { app.openNewChat(mode: nil) }.keyboardShortcut("n")
                     Divider()
@@ -25,7 +42,7 @@ struct RegentsCloakApp: App {
                 CommandMenu("Navigate") {
                     Button("Chat") { app.showChat() }.keyboardShortcut("1", modifiers: [.command, .option])
                     Button("Local") { app.showLocalWorkspace() }.keyboardShortcut("2", modifiers: [.command, .option])
-                    Button("Cloud & Credits") { app.showCloudAndFunds() }.keyboardShortcut("3", modifiers: [.command, .option])
+                    Button("Cloud AI") { app.showCloudAndFunds() }.keyboardShortcut("3", modifiers: [.command, .option])
                         .disabled(!AppSettings.standard.securityProfile.allowsAnyCloud)
                     Button("Connected Apps") { app.showAgents() }.keyboardShortcut("4", modifiers: [.command, .option])
                     if ShieldedWalletView.isAvailable {
@@ -33,6 +50,12 @@ struct RegentsCloakApp: App {
                     }
                     Button("Local Work") { app.showLocalWork() }.keyboardShortcut("6", modifiers: [.command, .option])
                     Divider()
+                    Button("Back") {
+                        if app.mainSelection.followReturnLink() != nil { return }
+                        if app.mainSelection.sphere == .cloudAndCredits, app.settingsSelection.cloudProvider != .wallets {
+                            app.settingsSelection.cloudProvider = .wallets
+                        }
+                    }.keyboardShortcut("[")
                     Button("Toggle Chat Sidebar") {
                         if app.mainSelection.sphere != .chat { app.showMain(sphere: .chat) }
                         app.mainSelection.toggleChatDrawer()

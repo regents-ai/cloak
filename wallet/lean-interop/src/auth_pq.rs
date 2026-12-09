@@ -14,8 +14,16 @@ use zeroize::Zeroizing;
 use crate::{
     InteropError,
     derivation::{DerivationProfile, Erc8499Root, StatefulReservationLedger},
-    traits::{AuthArtifact, AuthScheme, AuthorizationProvider},
+    traits::{AuthArtifact, AuthScheme, AuthorizationProvider, VerificationEvidence},
 };
+#[cfg(feature = "leanvm-native")]
+use crate::{
+    spec_profile::HidingMode,
+    traits::{EvidenceLevel, HidingAttestation},
+};
+
+pub const LEAN_SPHINCS_BACKEND_ID: &str = "leanEthereum/leanVM::lean_sphincs";
+pub const LEAN_SPHINCS_BACKEND_REV: &str = "5e77be1c5fc2d4dbade2092993260b10bae593ae";
 
 #[cfg(feature = "leanvm-native")]
 pub const LEAN_SPHINCS_PK_BYTES: usize = lean_sphincs::PUB_KEY_SIZE; // 32
@@ -30,6 +38,7 @@ pub const LEAN_SPHINCS_SIG_BYTES: usize = 32 + 32 * 32 + 32 * 8;
 /// Stateless `leanSPHINCS` authorization provider backed by upstream `leanEthereum/leanVM`.
 pub struct LeanSphincsProvider {
     profile: DerivationProfile,
+    #[cfg_attr(not(feature = "leanvm-native"), allow(dead_code))]
     sk_seed: Zeroizing<[u8; 32]>,
     public_key: [u8; LEAN_SPHINCS_PK_BYTES],
     warm_used: bool,
@@ -124,17 +133,15 @@ impl AuthorizationProvider for LeanSphincsProvider {
             .to_vec();
 
         #[cfg(not(feature = "leanvm-native"))]
-        let sig = {
-            let mut out = vec![0u8; LEAN_SPHINCS_SIG_BYTES];
-            let mut h = Sha256::new();
-            h.update(b"cloak-fallback-leansphincs:");
-            h.update(self.sk_seed.as_slice());
-            h.update(canonical_signing_hash);
-            let d: [u8; 32] = h.finalize().into();
-            out[..32].copy_from_slice(&d);
-            out
-        };
+        {
+            let _ = (canonical_signing_hash, start, warm);
+            return Err(InteropError::NativeVerifierUnavailable(
+                "leanvm-native feature is required for leanSPHINCS signing (non-native fallback removed)"
+                    .to_string(),
+            ));
+        }
 
+        #[cfg(feature = "leanvm-native")]
         Ok(AuthArtifact {
             scheme: self.scheme(),
             param_set: self.profile.algorithm_param_set.clone(),
@@ -159,28 +166,54 @@ impl AuthorizationProvider for LeanSphincsProvider {
 
 /// Verifies a `leanSPHINCS` signature using upstream `leanEthereum/leanVM` with strict
 /// exact-length checks (rejecting truncated/short or padded inputs per `liboqs` findings).
+/// Fails closed with `InteropError::NativeVerifierUnavailable` when `leanvm-native` is disabled.
 pub fn verify_leansphincs_signature(
     canonical_signing_hash: &[u8; 32],
     public_key_bytes: &[u8],
     signature_bytes: &[u8],
 ) -> Result<(), InteropError> {
-    if public_key_bytes.len() != LEAN_SPHINCS_PK_BYTES {
-        return Err(InteropError::InvalidSignature(format!(
-            "public key length {} != {}",
-            public_key_bytes.len(),
-            LEAN_SPHINCS_PK_BYTES
-        )));
-    }
-    if signature_bytes.len() != LEAN_SPHINCS_SIG_BYTES {
-        return Err(InteropError::InvalidSignature(format!(
-            "signature length {} != {} (short/malformed input rejected)",
-            signature_bytes.len(),
-            LEAN_SPHINCS_SIG_BYTES
-        )));
+    verify_leansphincs_signature_with_evidence(
+        "unscoped",
+        canonical_signing_hash,
+        public_key_bytes,
+        signature_bytes,
+    )
+    .map(|_| ())
+}
+
+/// Verifies a `leanSPHINCS` signature and returns a typed `VerificationEvidence` at
+/// `EvidenceLevel::SignatureVerified`.
+pub fn verify_leansphincs_signature_with_evidence(
+    spec_digest_hex: &str,
+    canonical_signing_hash: &[u8; 32],
+    public_key_bytes: &[u8],
+    signature_bytes: &[u8],
+) -> Result<VerificationEvidence, InteropError> {
+    #[cfg(not(feature = "leanvm-native"))]
+    {
+        let _ = (spec_digest_hex, canonical_signing_hash, public_key_bytes, signature_bytes);
+        return Err(InteropError::NativeVerifierUnavailable(
+            "leanvm-native feature is required for leanSPHINCS verification (fail-closed)"
+                .to_string(),
+        ));
     }
 
     #[cfg(feature = "leanvm-native")]
     {
+        if public_key_bytes.len() != LEAN_SPHINCS_PK_BYTES {
+            return Err(InteropError::InvalidSignature(format!(
+                "public key length {} != {}",
+                public_key_bytes.len(),
+                LEAN_SPHINCS_PK_BYTES
+            )));
+        }
+        if signature_bytes.len() != LEAN_SPHINCS_SIG_BYTES {
+            return Err(InteropError::InvalidSignature(format!(
+                "signature length {} != {} (short/malformed input rejected)",
+                signature_bytes.len(),
+                LEAN_SPHINCS_SIG_BYTES
+            )));
+        }
         let pk_arr: &[u8; lean_sphincs::PUB_KEY_SIZE] = public_key_bytes.try_into().unwrap();
         let sig_arr: &[u8; lean_sphincs::SIG_SIZE] = signature_bytes.try_into().unwrap();
         let pk = lean_sphincs::LeanSphincsPublicKey::from_bytes(pk_arr);
@@ -190,13 +223,18 @@ pub fn verify_leansphincs_signature(
                 "upstream leanVM lean_sphincs::verify returned false".to_string(),
             ));
         }
-        Ok(())
-    }
-
-    #[cfg(not(feature = "leanvm-native"))]
-    {
-        let _ = canonical_signing_hash;
-        Ok(())
+        Ok(VerificationEvidence::new(
+            EvidenceLevel::SignatureVerified,
+            spec_digest_hex,
+            format!("0x{}", hex::encode(canonical_signing_hash)),
+            HidingAttestation::new(
+                HidingMode::SignatureAggregationOnly,
+                LEAN_SPHINCS_BACKEND_ID,
+                LEAN_SPHINCS_BACKEND_REV,
+                None,
+            ),
+            "Upstream leanVM lean_sphincs::verify succeeded over canonical signing hash",
+        ))
     }
 }
 
@@ -271,6 +309,7 @@ mod tests {
 
     const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
+    #[cfg(feature = "leanvm-native")]
     #[test]
     fn upstream_leanvm_leansphincs_signs_verifies_and_rejects_short_or_mutated_inputs() {
         let root = Erc8499Root::from_bip39(TEST_MNEMONIC, "").unwrap();
@@ -313,6 +352,40 @@ mod tests {
                 .verify_signature(&msg, &cold.public_key_bytes, &cold.signature_bytes[..64])
                 .is_err()
         );
+    }
+
+    #[cfg(not(feature = "leanvm-native"))]
+    #[test]
+    fn without_leanvm_native_signing_and_verification_fail_closed() {
+        let root = Erc8499Root::from_bip39(TEST_MNEMONIC, "").unwrap();
+        let (mut signer, _) = LeanSphincsProvider::from_erc8499(
+            &root,
+            0,
+            DerivationProfile::erc8499_leansphincs_primary(),
+        )
+        .unwrap();
+        assert!(!signer.uses_upstream_leanvm());
+        let msg = [0x42u8; 32];
+        assert!(matches!(
+            signer.authorize_canonical_hash(&msg),
+            Err(InteropError::NativeVerifierUnavailable(_))
+        ));
+        assert!(matches!(
+            signer.verify_signature(
+                &msg,
+                &[0x11u8; LEAN_SPHINCS_PK_BYTES],
+                &[0x22u8; LEAN_SPHINCS_SIG_BYTES]
+            ),
+            Err(InteropError::NativeVerifierUnavailable(_))
+        ));
+        assert!(matches!(
+            verify_leansphincs_signature(
+                &msg,
+                &[0x11u8; LEAN_SPHINCS_PK_BYTES],
+                &[0x22u8; LEAN_SPHINCS_SIG_BYTES]
+            ),
+            Err(InteropError::NativeVerifierUnavailable(_))
+        ));
     }
 
     #[test]

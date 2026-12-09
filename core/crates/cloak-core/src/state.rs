@@ -288,6 +288,10 @@ pub struct VeniceTopUpGuard {
     pub amount_micro_usd: u64,
     pub started_at_unix: u64,
     pub expires_at_unix: u64,
+    #[serde(default)]
+    pub before_usdc_micro_usd: Option<u64>,
+    #[serde(default)]
+    pub before_credit_micro_usd: Option<u64>,
 }
 
 /// Persisted core Cloak configuration stored in an owner-only JSON file.

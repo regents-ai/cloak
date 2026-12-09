@@ -28,7 +28,7 @@ extension AgentsView {
                         Button("Reveal Backup") { NSWorkspace.shared.activateFileViewerSelecting([backup]) }.controlSize(.small)
                     }
                     Button("Reset Ledger & Resume") { Task { await door.recoverCorruptSpendLedger() } }
-                        .controlSize(.small).buttonStyle(.borderedProminent)
+                        .controlSize(.small).buttonStyle(.cloakProminent)
                 }
             }
 
@@ -57,7 +57,7 @@ extension AgentsView {
                     HStack(spacing: 8) {
                         Label("Add the \(neural.formattedSize) name detector to catch unfamiliar names of people and companies.", systemImage: "cpu").font(.caption).foregroundStyle(.secondary)
                         Spacer()
-                        Button("Download") { settings.doorNeuralPII = true; neural.downloadAndLoad() }.controlSize(.mini)
+                        Button("Download") { settings.doorNeuralPII = true; neural.downloadAndLoad(allowsClearnetDownload: settings.securityProfile == .privateCloud) }.controlSize(.mini)
                     }
                 }
             }.padding(.vertical, 2)
@@ -262,7 +262,7 @@ extension AgentsView {
             LabeledContent {
                 Toggle("Smart masking", isOn: Binding(get: { settings.doorNeuralPII }, set: { enabled in
                     settings.doorNeuralPII = enabled
-                    if enabled { if neural.isInstalledOnDisk { neural.refreshInstallState(loadIfPresent: true) } else { neural.downloadAndLoad() } }
+                    if enabled { if neural.isInstalledOnDisk { neural.refreshInstallState(loadIfPresent: true) } else { neural.downloadAndLoad(allowsClearnetDownload: settings.securityProfile == .privateCloud) } }
                     else { neural.unloadModel() }
                 })).toggleStyle(.switch).labelsHidden()
             } label: {
@@ -282,7 +282,7 @@ extension AgentsView {
                 switch neural.status {
                 case .notDownloaded:
                     StatusPill("Not downloaded", .off); Spacer()
-                    Button("Download \(neural.formattedSize)") { settings.doorNeuralPII = true; neural.downloadAndLoad() }.controlSize(.small)
+                    Button("Download \(neural.formattedSize)") { settings.doorNeuralPII = true; neural.downloadAndLoad(allowsClearnetDownload: settings.securityProfile == .privateCloud) }.controlSize(.small)
                 case .installed:
                     StatusPill("Off", .off); Spacer()
                     Button("Remove", role: .destructive) { settings.doorNeuralPII = false; neural.removeModel() }.controlSize(.small)
@@ -294,7 +294,7 @@ extension AgentsView {
                 case .failed(let message):
                     StatusPill("Failed", .attention)
                     Text(message).font(.caption).foregroundStyle(.secondary).lineLimit(2); Spacer()
-                    Button("Try Again") { settings.doorNeuralPII = true; neural.downloadAndLoad() }.controlSize(.small)
+                    Button("Try Again") { settings.doorNeuralPII = true; neural.downloadAndLoad(allowsClearnetDownload: settings.securityProfile == .privateCloud) }.controlSize(.small)
                 }
             }
             if settings.doorNeuralPII {

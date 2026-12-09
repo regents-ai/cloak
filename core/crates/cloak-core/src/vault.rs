@@ -124,10 +124,12 @@ pub enum WalletKind {
     Tempo,
     Arc,
     Surplus,
+    OpenGradient,
+    Taskmarket,
 }
 
 impl WalletKind {
-    pub const ALL: [Self; 4] = [Self::Venice, Self::Tempo, Self::Arc, Self::Surplus];
+    pub const ALL: [Self; 6] = [Self::Venice, Self::Tempo, Self::Arc, Self::Surplus, Self::OpenGradient, Self::Taskmarket];
 
     pub const fn title(self) -> &'static str {
         match self {
@@ -135,6 +137,8 @@ impl WalletKind {
             Self::Tempo => "Boundless Tempo Wallet",
             Self::Arc => "Arc Mainnet Wallet",
             Self::Surplus => "Surplus Base Wallet",
+            Self::OpenGradient => "OpenGradient Base Wallet",
+            Self::Taskmarket => "Taskmarket Wallet",
         }
     }
 
@@ -144,14 +148,23 @@ impl WalletKind {
             Self::Tempo => "Tempo (chainID 4217 · USDC.e)",
             Self::Arc => "Arc Mainnet (chainID 5042 · USDC)",
             Self::Surplus => "Base (chainID 8453 · USDC · Isolated)",
+            Self::OpenGradient => "Base (chainID 8453 · $OPG · Isolated)",
+            Self::Taskmarket => "Base / Tempo (USDC / OUSD)",
         }
     }
 
     pub const fn chain_id(self) -> u64 {
         match self {
-            Self::Venice | Self::Surplus => 8453,
+            Self::Venice | Self::Surplus | Self::OpenGradient | Self::Taskmarket => 8453,
             Self::Tempo => 4217,
             Self::Arc => 5042,
+        }
+    }
+
+    pub const fn accepts_chain_id(self, cid: u64) -> bool {
+        match self {
+            Self::Taskmarket => matches!(cid, 8453 | 84532 | 4217 | 42431),
+            _ => cid == self.chain_id(),
         }
     }
 }
@@ -236,8 +249,10 @@ fn validate_entries(entries: &[VaultEntry]) -> Result<(), VaultError> {
     let mut seen = HashSet::new();
     for e in entries {
         let title = e.kind.title();
-        if !seen.insert(e.kind) { return Err(VaultError::InvalidEntry(format!("Duplicate {title} entry in backup."))); }
-        if e.chain_id != e.kind.chain_id() { return Err(VaultError::InvalidEntry(format!("{title} chain ID mismatch."))); }
+        if !seen.insert((e.kind, e.address.to_ascii_lowercase())) {
+            return Err(VaultError::InvalidEntry(format!("Duplicate {title} entry for {} in backup.", e.address)));
+        }
+        if !e.kind.accepts_chain_id(e.chain_id) { return Err(VaultError::InvalidEntry(format!("{title} chain ID mismatch."))); }
         if !is_valid_evm_address(&e.address) { return Err(VaultError::InvalidEntry(format!("{title} has an invalid EVM address."))); }
         let mut bytes = e.key_bytes().filter(|b| b.iter().any(|&x| x != 0))
             .ok_or_else(|| VaultError::InvalidEntry(format!("{title} key must be a non-zero 32-byte key.")))?;
@@ -330,5 +345,17 @@ mod tests {
         assert!(matches!(WalletRecoveryVault::seal(&mismatched, "long-enough-passphrase", 100_000, now), Err(VaultError::InvalidEntry(m)) if m.contains("does not match address")));
         let oor = [VaultEntry::new(WalletKind::Arc, "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf", "0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141")];
         assert!(matches!(WalletRecoveryVault::seal(&oor, "long-enough-passphrase", 100_000, now), Err(VaultError::InvalidEntry(m)) if m.contains("secp256k1 scalar range")));
+        // WL7 + A3: allow multiple distinct wallets of same kind AND Taskmarket wallet across chains
+        let mut tm = entry_for_key(WalletKind::Taskmarket, "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc");
+        tm.chain_id = 84532;
+        let mut multi = vec![
+            entry_for_key(WalletKind::Venice, "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+            entry_for_key(WalletKind::Venice, "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+            tm,
+        ];
+        let sealed = WalletRecoveryVault::seal(&multi, "long-enough-passphrase", 100_000, now).unwrap();
+        assert_eq!(WalletRecoveryVault::open(&sealed, "long-enough-passphrase").unwrap().entries.len(), 3);
+        multi.push(multi[0].clone());
+        assert!(matches!(WalletRecoveryVault::seal(&multi, "long-enough-passphrase", 100_000, now), Err(VaultError::InvalidEntry(m)) if m.contains("Duplicate")));
     }
 }

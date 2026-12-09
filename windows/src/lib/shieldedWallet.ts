@@ -1,4 +1,5 @@
 // Pure domain helpers for Shielded Wallet: BigInt unit math, Privacy Hints, redacted CSV/JSON export, Phase 3B/4C helpers.
+import { formatCount, formatCountdown, graphemes } from "./format.ts";
 import type {
   PoolBucketDto, PrivacyAuditReportDto, ShieldedActionKind, ShieldedActivityEntryDto,
   ShieldedBridgeRail, ShieldedChainId, ShieldedNoteDto, ShieldedWalletNetwork, SupportedChainInfoDto, TransportMode,
@@ -16,9 +17,9 @@ const CHAINS: ReadonlyArray<[ShieldedChainId, ShieldedWalletNetwork, string, str
 ];
 export const FALLBACK_SHIELDED_CHAINS: SupportedChainInfoDto[] = CHAINS.slice(0, 7).map(([chainId, , name, nativeSymbol, isTestnet, hasNativeRailgunPool, availableRails, supportedTokens]) => ({ chainId, name, nativeSymbol, isTestnet, hasNativeRailgunPool, availableRails, supportedTokens, enabled: true }));
 const CHAIN_BY_ID = new Map(CHAINS.map((c) => [c[0], c] as const)), CHAIN_BY_NET = new Map(CHAINS.map((c) => [c[1], c[0]] as const));
-export const chainIdToNetworkKey = (id: ShieldedChainId): ShieldedWalletNetwork => CHAIN_BY_ID.get(id)![1];
-export const networkKeyToChainId = (net: ShieldedWalletNetwork): ShieldedChainId => CHAIN_BY_NET.get(net)!;
-export const chainDisplayName = (id: ShieldedChainId): string => CHAIN_BY_ID.get(id)![2];
+export const chainIdToNetworkKey = (id: ShieldedChainId): ShieldedWalletNetwork => CHAIN_BY_ID.get(id)?.[1] ?? "ethereum";
+export const networkKeyToChainId = (net: ShieldedWalletNetwork): ShieldedChainId => CHAIN_BY_NET.get(net) ?? 1;
+export const chainDisplayName = (id: ShieldedChainId): string => CHAIN_BY_ID.get(id)?.[2] ?? `Chain ${id}`;
 
 export function summarizeTechnicalError(raw: string): { summary: string; detail: string | null } {
   const cleaned = raw.trim().replace(/^Error:\s*/i, "");
@@ -48,15 +49,23 @@ export function formatShieldedCeiling(unitsStr: string, decimals: number, symbol
   return formatShieldedUnits((v / cut + (v % cut > 0n ? 1n : 0n)).toString(), 6, symbol, 6);
 }
 export function parseShieldedAmount(text: string, decimals: number): ParsedAmountResult {
-  const parts = text.trim().replace(/,/g, "").split("."), [whole = "", fraction = ""] = parts;
+  const trimmed = text.trim();
+  let normalized = trimmed;
+  if (trimmed.includes(",")) {
+    // Reject decimal commas (e.g. European "1,5") and single-comma ambiguous values ("1,500") so they can never cause a 10x/1000x send.
+    const unambiguousUsGrouped = /^\d{1,3}(,\d{3})+\.\d+$/.test(trimmed) || /^\d{1,3}(,\d{3}){2,}$/.test(trimmed);
+    if (!unambiguousUsGrouped) return { ok: false, reason: "invalid" };
+    normalized = trimmed.replace(/,/g, "");
+  }
+  const parts = normalized.split("."), [whole = "", fraction = ""] = parts;
   if ((!whole && !fraction) || parts.length > 2 || !/^\d*$/.test(whole) || !/^\d*$/.test(fraction)) return { ok: false, reason: "invalid" };
   if (fraction.length > decimals) return { ok: false, reason: "tooPrecise" };
   const value = BigInt(`${whole || "0"}${fraction.padEnd(decimals, "0")}`);
   return value > 0n ? { ok: true, units: value.toString() } : { ok: false, reason: "zero" };
 }
 export function shortShieldedAddress(value: string): string {
-  const prefix = value.match(/^(st:[a-z0-9-]+:0x)/i)?.[1] ?? (value.startsWith("0zk") ? "0zk" : value.startsWith("0x") ? "0x" : ""), rest = value.slice(prefix.length);
-  return rest.length <= 8 ? value : `${prefix}${rest.slice(0, 4)}..${rest.slice(-4)}`;
+  const prefix = value.match(/^(st:[a-z0-9-]+:0x)/i)?.[1] ?? (value.startsWith("0zk") ? "0zk" : value.startsWith("0x") ? "0x" : ""), rest = graphemes(value.slice(prefix.length));
+  return rest.length <= 8 ? value : `${prefix}${rest.slice(0, 4).join("")}..${rest.slice(-4).join("")}`;
 }
 
 export interface PrivacyHint { id: string; severity: "caution" | "info"; category: "transport" | "amount" | "timing" | "split"; title: string; detail: string; }
@@ -140,9 +149,9 @@ export const evaluatePrivacyAuditChecks = (r: PrivacyAuditReportDto): PrivacyAud
   return [
     auditRow("state-encryption", "Encrypted local state & opaque filename", stateOk, `v2 encryption: ${r.stateFileEncryptedV2 ? "yes" : "no"} · permissions: ${r.statePermissionsOctal} · opaque filename: ${r.opaqueStateFilename ? "yes" : "no"}`),
     auditRow("pinned-artifacts", "Pinned ZK prover artifacts", artOk, uncached ? `0/${r.artifactsTotalPinned} cached · pre-warm in Overview before proving` : `${r.artifactsVerifiedCount}/${r.artifactsTotalPinned} verified · ${r.tamperedArtifactPaths.length} tampered`, artOk ? "passed" : uncached ? "pending" : "attention"),
-    auditRow("rpc-quorum", "Multi-provider RPC quorum", r.rpcQuorumAgreed && r.rpcQuorumCount > 0, `${r.rpcQuorumCount} providers · ${r.rpcQuorumAgreed ? "consensus agreed" : "consensus mismatch"}`),
-    auditRow("chainlink-oracle", "Chainlink reference oracle", r.chainlinkLive, r.chainlinkLive ? `Live${r.ethUsdPrice ? ` · ETH $${r.ethUsdPrice}` : ""}${r.usdcUsdPrice ? ` · USDC $${r.usdcUsdPrice}` : ""}${r.oracleAgeSeconds !== null ? ` · ${r.oracleAgeSeconds}s old` : ""}` : "Oracle unavailable or stale"),
+    auditRow("rpc-quorum", "Multi-provider RPC quorum", r.rpcQuorumAgreed && r.rpcQuorumCount > 0, `${formatCount(r.rpcQuorumCount, "provider", "providers")} · ${r.rpcQuorumAgreed ? "consensus agreed" : "consensus mismatch"}`),
+    auditRow("chainlink-oracle", "Chainlink reference oracle", r.chainlinkLive, r.chainlinkLive ? `Live${r.ethUsdPrice ? ` · ETH $${r.ethUsdPrice}` : ""}${r.usdcUsdPrice ? ` · USDC $${r.usdcUsdPrice}` : ""}${r.oracleAgeSeconds !== null ? ` · ${formatCountdown(r.oracleAgeSeconds)} old` : ""}` : "Oracle unavailable or stale"),
     auditRow("poi-tls", "PoI posture & TLS session isolation", r.tlsResumptionDisabled && r.poiPosture.trim().length > 0, `PoI: ${r.poiPosture} · TLS resumption disabled: ${r.tlsResumptionDisabled ? "yes" : "no"}`),
-    auditRow("ephemeral-isolation", "Ephemeral vault & main EOA separation", r.ephemeralReuseCount === 0 && r.mainEoaCollisionCount === 0, `${r.ephemeralVaultCount} vaults · ${r.ephemeralReuseCount} reused · ${r.mainEoaCollisionCount} EOA collisions · ${r.consumedQuoteCount} single-use quotes`),
+    auditRow("ephemeral-isolation", "Ephemeral vault & main EOA separation", r.ephemeralReuseCount === 0 && r.mainEoaCollisionCount === 0, `${formatCount(r.ephemeralVaultCount, "vault", "vaults")} · ${r.ephemeralReuseCount} reused · ${r.mainEoaCollisionCount} EOA collisions · ${formatCount(r.consumedQuoteCount, "single-use quote", "single-use quotes")}`),
   ];
 };

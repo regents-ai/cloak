@@ -37,7 +37,8 @@ impl Unread {
     }
 }
 async fn read_picture_text(powershell: Option<&Path>, file: &[u8], pages: Option<&[usize]>) -> Result<Vec<String>, Unread> {
-    const START: &str = "Windows couldn't start its text reader.";
+    #[cfg(windows)] const START: &str = "Windows couldn't start its text reader.";
+    #[cfg(not(windows))] const START: &str = "On-device image OCR isn't available on this OS yet.";
     const STOPPED: &str = "Windows' text reader stopped.";
     let mut cmd = ps_command(powershell.ok_or(Unread::Failed(START))?, include_str!("picture-text.ps1"));
     cmd.stdin(Stdio::piped());
@@ -69,7 +70,8 @@ impl Untranscribed {
     fn ended(code: Option<i32>) -> Self { match code { Some(2) => Self::NoReader, Some(3) => Self::Undecoded, Some(4) => Self::Unmeasured, _ => Self::Failed("Windows Speech stopped.") } }
 }
 async fn read_media_transcript(powershell: Option<&Path>, recording: &Path) -> Result<Transcript, Untranscribed> {
-    const START: &str = "Windows couldn't start its speech reader.";
+    #[cfg(windows)] const START: &str = "Windows couldn't start its speech reader.";
+    #[cfg(not(windows))] const START: &str = "On-device audio/video transcription isn't available on this OS yet.";
     const STOPPED: &str = "Windows Speech stopped.";
     let ticks = |t: &str| t.parse::<u64>().map(|v| v as f64 / 10_000_000.0).map_err(|_| Untranscribed::Failed(STOPPED));
     let mut cmd = ps_command(powershell.ok_or(Untranscribed::Failed(START))?, include_str!("media-transcript.ps1"));
@@ -131,7 +133,7 @@ fn read(path: &Path, powershell: Option<&Path>) -> Result<ChatAttachment, AppErr
     if video || AUDIO_EXTENSIONS.contains(&ext.as_str()) {
         if File::open(&resolved).and_then(|f| f.metadata()).map_err(|_| unreadable())?.len() > MAX_RECORDING_BYTES { return Err(AppError::InvalidInput(format!("Couldn't read \"{name}\" (over 500 MB)."))); }
         let heard = tokio::runtime::Handle::current().block_on(read_media_transcript(powershell, path)).map_err(|w| AppError::InvalidInput(format!("Couldn't transcribe \"{name}\". {}", w.words())))?;
-        if heard.phrases.is_empty() { return Err(AppError::InvalidInput(format!("Windows Speech found no words in \"{name}\"."))); }
+        if heard.phrases.is_empty() { return Err(AppError::InvalidInput(format!("No speech was found in \"{name}\"."))); }
         let (with_hours, length) = (heard.seconds >= 3600.0, length_words(heard.seconds));
         let lines: Vec<String> = heard.phrases.iter().map(|(at, w)| format!("[{}] {w}", timestamp(*at, with_hours))).collect();
         let (kind, heading, scope, badge) = if video { (ChatAttachmentKind::Video, "Video audio-track transcript", "audio track transcription only", "Audio track") } else { (ChatAttachmentKind::Audio, "Audio transcript", "transcription only", "Transcript") };

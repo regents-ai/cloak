@@ -18,7 +18,7 @@ struct InfoButton<Mark: View, Note: View>: View {
         Button { showing = true } label: {
             mark.padding(.horizontal, 6).frame(minWidth: 28, minHeight: 28).contentShape(.rect)
         }
-        .buttonStyle(.borderless).foregroundStyle(.secondary).hover(Capsule())
+        .buttonStyle(.tactile(Capsule(), pressScale: 0.94)).foregroundStyle(.secondary)
         .accessibilityLabel(title).accessibilityHint(hint ?? "")
         .onHover { inside in
             opening?.cancel()

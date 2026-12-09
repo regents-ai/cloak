@@ -87,7 +87,7 @@ struct ModeSetupCard: View {
         Card {
             Text(requirement.headline).font(.headline)
             Text(requirement.detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Button(requirement.buttonTitle) { requirement.open(funds: openFunds, nearSettings: openNearSettings, localModels: openLocalModels) }.buttonStyle(.borderedProminent)
+            Button(requirement.buttonTitle) { requirement.open(funds: openFunds, nearSettings: openNearSettings, localModels: openLocalModels) }.buttonStyle(.cloakProminent)
         }.padding(.top, 8)
     }
 }

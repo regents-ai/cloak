@@ -45,12 +45,14 @@ export async function recordVoice(onAudio: (wav: Uint8Array) => void, onEnd: (er
 export interface DictationHandlers { onStart?: () => void; draft: () => string; onDraft: (text: string, done: boolean) => void; onNoSpeech: () => void; onError: (message: string) => void; }
 export function useDictation(handlers: DictationHandlers) {
   const [dictating, setDictating] = useState(false), [transcribing, setTranscribing] = useState(false);
-  const stopRef = useRef<((keep: boolean) => void) | null>(null), session = useRef(0), reading = useRef<Promise<void> | null>(null), latest = useRef(handlers);
+  const stopRef = useRef<((keep: boolean) => void) | null>(null), txRef = useRef(false), session = useRef(0), reading = useRef<Promise<void> | null>(null), latest = useRef(handlers);
   useLayoutEffect(() => { latest.current = handlers; });
-  const cancel = useCallback(() => { session.current += 1; stopRef.current?.(false); stopRef.current = null; setDictating(false); setTranscribing(false); }, []);
+  const setTx = (v: boolean) => { txRef.current = v; setTranscribing(v); };
+  const cancel = useCallback(() => { session.current += 1; stopRef.current?.(false); stopRef.current = null; setDictating(false); setTx(false); }, []);
 
   const toggle = useCallback(async () => {
-    if (stopRef.current) { stopRef.current(true); stopRef.current = null; setDictating(false); return; }
+    if (txRef.current) return;
+    if (stopRef.current) { setTx(true); stopRef.current(true); stopRef.current = null; setDictating(false); return; }
     const mine = ++session.current, cur = () => session.current === mine;
     const reads = <T,>(w: Promise<T>) => { const end = () => { reading.current = null; }; reading.current = w.then(end, end); return w; };
     let prefix = latest.current.draft(), emitted = prefix, heard = "", skip = 0;
@@ -64,12 +66,12 @@ export function useDictation(handlers: DictationHandlers) {
       const stop = await recordVoice(
         async (wav) => {
           if (!cur()) return;
-          stopRef.current = null; setDictating(false); setTranscribing(true); await reading.current;
+          stopRef.current = null; setDictating(false); setTx(true); await reading.current;
           if (!cur()) return;
           try { const t = await reads(cloakIpc.transcribeVoiceWav(wav)); if (cur()) { if (t.trim()) show(t, true); else latest.current.onNoSpeech(); } }
-          catch (err) { if (cur()) latest.current.onError(String(err)); } finally { if (cur()) setTranscribing(false); }
+          catch (err) { if (cur()) latest.current.onError(String(err)); } finally { if (cur()) setTx(false); }
         },
-        (err) => { if (!cur()) return; session.current += 1; stopRef.current = null; setDictating(false); if (err) latest.current.onError(err); },
+        (err) => { if (!cur()) return; session.current += 1; stopRef.current = null; setDictating(false); setTx(false); if (err) latest.current.onError(err); },
         (rec) => { if (cur() && !reading.current) void reads(rec.arrayBuffer().then(encodeAudioBytesToWav).then((w) => cloakIpc.transcribeVoiceWav(w)).then((t) => { if (cur() && t.trim()) show(t, false); }).catch(() => {})); },
       );
       if (!cur()) { stop(false); return; }

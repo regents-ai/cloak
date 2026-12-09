@@ -50,6 +50,8 @@ pub mod memory_governor;
 pub mod model_matrix;
 pub mod models;
 pub mod neural_pii;
+pub mod opengradient;
+pub mod orbio;
 pub mod permissions;
 pub mod prime;
 pub mod privacy_shield;
@@ -234,6 +236,23 @@ pub use neural_pii::{
     DEVELOPER_ALLOW_LIST, NeuralDetectionError, NeuralPiiManager, NeuralPiiStatus,
     NeuralPiiStatusSnapshot, NeuralSpan, NeuralSpanDetector, TRACKED_LABELS, alias_kind,
 };
+pub use orbio::{
+    AMBIGUOUS_CHARGE_NOTICE, DEFAULT_ORBIO_CLIENT_ID, DEFAULT_ORBIO_SCOPES,
+    ORBIO_ALLOWED_REDIRECT_URIS, ORBIO_ANTHROPIC_BASE, ORBIO_API_ORIGIN, ORBIO_API_V1_BASE,
+    ORBIO_INCOGNITO_PACKAGE_VERSION, ORBIO_INCOGNITO_TARBALL_SHA512, ORBIO_ISSUER,
+    ORBIO_LOOPBACK_CALLBACK_PORT, ORBIO_LOOPBACK_REDIRECT_URI, ORBIO_MAC_DEV_REDIRECT_URI,
+    ORBIO_MAC_REDIRECT_URI, ORBIO_SCOPE_INFRA, ORBIO_SCOPE_SOCIAL, ORBIO_SCOPE_TOOLS,
+    OrbioAccountKeyInfo, OrbioConnectionState, OrbioConnectionStatus, OrbioError,
+    OrbioEvidenceScope, OrbioGatewayModel, OrbioInfraCallRequest, OrbioInfraCallResult,
+    OrbioInfraToolSpec, OrbioPendingOAuth, OrbioPrivateModel, OrbioPrivateTextRequest,
+    OrbioPrivateTextResult, OrbioProgressStage, OrbioServingProvider, OrbioSuiteStatus,
+    OrbioToolCallRequest, OrbioToolCallResult, OrbioToolSpec, OrbioVerificationOutcome,
+    OrbioVerificationReceipt,
+    broker::{OrbioBrokerClass, OrbioBrokerTraceEntry, OrbioNetworkBroker, WorkerHttpRequest, WorkerHttpResponse},
+    oauth::OrbioOAuthManager,
+    policy::{trust_scope_for, validate_incognito_openai_compat_request, verify_worker_evidence_payload},
+    service::OrbioService,
+};
 pub use prime::{
     PRIME_ALLOWED_HEADERS, PRIME_API_BASE, PRIME_API_ORIGIN, PRIME_DEFAULT_CONTEXT_WINDOW,
     PRIME_DEFAULT_MAX_OUTPUT_TOKENS, PRIME_LOCAL_SPEND_CAP_DISCLAIMER, PrimeCatalogModel,
@@ -347,7 +366,16 @@ pub use surplus::{
     encode_permit2_payment_signature_header, filter_surplus_request_headers,
     is_allowed_surplus_url, parse_decimal_uint256_be, permit2_signing_digest, recover_eth_signer,
     sign_eip3009_exact, sign_permit2_upto, surplus_chat_completions_path,
-    validate_permit2_approval_cap,
+    validate_permit2_approval_cap, permit2_witness_transfer_digest, sign_base_permit2_digest,
+};
+pub use opengradient::{
+    OG_AMBIGUOUS_CHARGE_NOTICE, OG_BASE_CHAIN_ID, OG_BASE_MAINNET_RPC, OG_BASE_NETWORK,
+    OG_BASE_OPG_ADDRESS, OG_CLI_AUTH_URL, OG_DEFAULT_DEVELOPER_RELAY_URL,
+    OG_REGISTRY_CHAIN_ID, OG_REGISTRY_RPC_URL, OG_TEE_REGISTRY_ADDRESS, OG_UPSTREAM_DISCLOSURE,
+    OpenGradientAuthKind, OpenGradientChatResult, OpenGradientError, OpenGradientMode,
+    OpenGradientModelInfo, OpenGradientOpgWalletStatus, OpenGradientProofReceipt,
+    OpenGradientSettlementMode, OpenGradientSuiteStatus, OpenGradientTeeSummary,
+    service::{OpenGradientService, OpenGradientSettings},
 };
 pub use taskmarket::{
     ACCEPT_HONEST_EFFECT, ActionKind, ActionPolicy, AdapterKind, AdmissionContext,

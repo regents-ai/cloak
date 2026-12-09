@@ -33,7 +33,7 @@ extension AppDelegate {
         door.setPaused(AppSettings.standard.doorPaused)
         menu = StatusMenu(
             supervisor: supervisor, download: download, settings: .standard, door: door, indicator: menuBarIndicator,
-            showChat: showChat, showConnectedApps: showAgents, showLocalWorkspace: showLocalWorkspace,
+            showChat: showChat, showLocalWork: { [unowned self] in self.showLocalWork() }, showConnectedApps: showAgents, showLocalWorkspace: showLocalWorkspace,
             showShieldedWallet: showShieldedWallet, inspectDoorRequest: inspectDoorRequest, showFunds: showCloudAndFunds,
             showTour: showTour, showDetails: showDetails, showSettings: showSettings,
             showCommandWheel: { [unowned self] in self.presentCommandWheel() },
@@ -259,7 +259,10 @@ extension AppDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
-            if url.scheme == "cloak", url.host == "credits" { showCredits() }
+            if (url.scheme == "cloak" || url.scheme == "cloak-dev"), url.host == "oauth", url.path == "/orbio/callback" {
+                orbioMode.handleOAuthCallback(url: url)
+                showPrivateCloudSettings(.orbio)
+            } else if url.scheme == "cloak", url.host == "credits" { showCredits() }
             else if let command = WidgetBridge.command(from: url) { handleWidgetCommand(command) }
         }
     }

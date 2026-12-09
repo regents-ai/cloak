@@ -91,7 +91,7 @@ struct AddApp: View {
                 HStack(spacing: 6) {
                     ForEach(Self.quickNames, id: \.self) { label in
                         Button(label) { name = label; preset = ClientPreset.inferred(from: label) }
-                            .buttonStyle(.bordered).controlSize(.small)
+                            .buttonStyle(.cloakPush).controlSize(.small)
                     }
                 }
                 if let stop { Text(stop).foregroundStyle(.secondary) }

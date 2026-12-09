@@ -59,9 +59,9 @@ macro_rules! rt_cmds {
 }
 
 mod agent_tasks; mod attachments; mod chat_history; mod clipboard_guard; pub mod contract;
-mod control; mod cover_traffic; mod diagnostics; mod expiry_care; mod feedback; mod funds;
+mod control; mod cover_traffic; mod diagnostics; mod expiry_care; mod feedback; mod funds; mod opengradient;
 mod library; mod local_memory; mod login_item; mod memory; mod near_traces; mod net_telemetry;
-mod offline_data; mod parity_070; mod phone_companion; mod pins; mod platform_io;
+mod offline_data; mod orbio; mod parity_070; mod phone_companion; mod pins; mod platform_io;
 mod recipes; mod regents_account; mod rewording; mod session_log; mod shielded_hw;
 mod shielded_phase3; mod shielded_wallet; mod supertonic; mod trust_proofs;
 mod wallet_vault; mod websites; mod workspace_agent; mod workspace_media; mod workspace_voice;
@@ -221,6 +221,7 @@ pub struct CloakRuntime {
     door_server: tokio::sync::Mutex<Option<DoorServer>>, door_nudge: tokio::sync::Notify,
     persisted_apps: Mutex<Vec<ConnectedAppRecord>>, tool_app_links: Mutex<HashMap<String, Uuid>>,
     ui_activity: Mutex<Vec<ActivityEntryDto>>, active_tripwire: Mutex<Option<TripwirePromptEvent>>,
+    active_tripwire_reply: Mutex<Option<(String, oneshot::Sender<TripwireDecision>)>>,
     workspace_runs: recipes::WorkspaceRuns, agent_tasks: agent_tasks::AgentTasks, guest_tor: agent_tasks::GuestTor,
     chat_turns: Mutex<HashMap<Uuid, watch::Sender<bool>>>, chat_identities: Mutex<HashMap<String, (DoorRoute, String)>>,
     downloads: Mutex<HashMap<String, Option<oneshot::Sender<DownloadStop>>>>, model_stop: Mutex<Option<ModelStopDto>>,
@@ -344,10 +345,16 @@ impl CloakRuntime {
         let mut config = CloakConfig::load_or_default(&config_path);
         enforce_core_profile_invariants(&mut config);
         let local_upstream = Arc::new(LoopbackUpstreamAdapter::new(config.local_server_url.clone().filter(|u| is_loopback_url(u))).expect("validated loopback local_server_url"));
+        let creds_path = data_dir.join("credentials.enc");
         let credentials = Arc::new(Mutex::new(
-            [data_dir.join("credentials.enc"), data_dir.join("credentials.recovery.enc"), data_dir.join(format!("credentials.recovery.{}.enc", Uuid::new_v4()))]
-                .into_iter().find_map(|p| EncryptedCredentialStore::open(&p, SecretStore::new(&data_dir)).inspect_err(|e| session_log::note("app", format!("could not open the saved keys: {e}"))).ok())
-                .unwrap_or_else(|| EncryptedCredentialStore::open(std::env::temp_dir().join(format!("cloak-credentials-{}.enc", Uuid::new_v4())), SecretStore::new(&data_dir)).expect("initialize fallback credential store")),
+            match EncryptedCredentialStore::open(&creds_path, SecretStore::new(&data_dir)) {
+                Ok(store) => store,
+                Err(e) => {
+                    let reason = e.to_string();
+                    session_log::note("app", format!("could not unlock saved credentials at {}: {reason} — staying fail-closed so no wallets are lost", creds_path.display()));
+                    EncryptedCredentialStore::open_locked(&creds_path, SecretStore::new(&data_dir), reason)
+                }
+            }
         ));
         let (tempo_gate, surplus_gate, venice_top_up_gate) = (Arc::new(tokio::sync::Mutex::new(())), Arc::new(tokio::sync::Mutex::new(())), Arc::new(tokio::sync::Mutex::new(())));
         let (cloud_settings, helper) = (Arc::new(Mutex::new(CloudRouteSettings::from_config(&config))), Helper::default());
@@ -358,6 +365,7 @@ impl CloakRuntime {
             CompositeUpstreamAdapter::new(Arc::clone(&local_upstream), Arc::clone(&credentials), cloud_settings)
                 .with_near_client(Arc::new(|| Box::pin(near_client()))).with_cloak_tor(Arc::new(move || door_tor.socks_addr()))
                 .with_helper_sender(Arc::new(move || Box::pin(start_helper(Arc::clone(&door_helper), helper_dir.clone()))))
+                .with_data_dir(data_dir.clone())
                 .with_tempo_deposit_path(Some(data_dir.join("wallet").join("tempo-deposit.json")))
                 .with_tempo_gate(Arc::clone(&tempo_gate)).with_surplus_gate(Arc::clone(&surplus_gate)),
         );
@@ -390,7 +398,7 @@ impl CloakRuntime {
             cached_bridge_quotes: Default::default(), bridge_fee_cache: Default::default(), cctp_attestations: Default::default(),
             managed_llama: Arc::new(ManagedLlamaRuntime::new()), tor_manager, helper, zkapi_client: Default::default(), door: Mutex::new(DoorStateDto::Closed),
             door_server: Default::default(), door_nudge: Default::default(), persisted_apps: Mutex::new(loaded_apps), tool_app_links: Default::default(),
-            ui_activity: Default::default(), active_tripwire: Default::default(), workspace_runs: Default::default(), agent_tasks: Default::default(),
+            ui_activity: Default::default(), active_tripwire: Default::default(), active_tripwire_reply: Default::default(), workspace_runs: Default::default(), agent_tasks: Default::default(),
             guest_tor: Default::default(), chat_turns: Default::default(), chat_identities: Default::default(), downloads: Default::default(),
             model_stop: Default::default(), quick_bar_refusal: Default::default(), update_found: Default::default(), trust_state: Default::default(),
             expiry_nudge: Default::default(), parity, neural_pii, memory_governor, expiry_schedule: Default::default(), tempo_gate, surplus_gate,
@@ -499,7 +507,9 @@ impl CloakRuntime {
         let ok = |r: DoorRoute| profile.allows_route(r) && match r {
             DoorRoute::Local => true, DoorRoute::Near => !sw.near_tor, DoorRoute::PrimeInference => !cfg.prime_tor,
             DoorRoute::Venice | DoorRoute::Surplus | DoorRoute::OpenRouter | DoorRoute::Engy
-            | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes => !sw.token_tor,
+            | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes
+            | DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway
+            | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified => !sw.token_tor,
             DoorRoute::Tempo | DoorRoute::Zkapi => false,
         };
         !profile.allows_any_cloud() || ok(cfg.default_route) || self.door_state.list_apps().iter().any(|a| {
@@ -591,12 +601,19 @@ impl CloakRuntime {
     }
 
     pub fn provider_credentials_status(&self) -> Result<ProviderCredentialsStatusDto, AppError> {
-        let (has_near_key, has_venice_key, has_surplus_key, configured_providers, provider_key_meta) = {
+        let (has_near_key, has_venice_key, has_surplus_key, mut configured_providers, provider_key_meta, has_og_wallet) = {
             let g = lock_state(&self.credentials)?;
             let ids = g.configured_provider_ids();
             let meta = ids.iter().filter_map(|pid| g.provider_key_meta(pid).map(|m| (pid.clone(), m.clone()))).collect();
-            (g.has_near_key(), g.has_venice_key(), g.has_surplus_key(), ids, meta)
+            (g.has_near_key(), g.has_venice_key(), g.has_surplus_key(), ids, meta, g.wallet_address_for_kind(WalletKind::OpenGradient).is_some())
         };
+        let og_st = opengradient::opengradient_service(self).suite_status(self.door_state.config().security_profile(), None);
+        if !matches!(og_st.auth_kind, cloak_core::opengradient::OpenGradientAuthKind::None) && !configured_providers.iter().any(|p| p == "opengradient_private") {
+            configured_providers.push("opengradient_private".into());
+        }
+        if has_og_wallet && !configured_providers.iter().any(|p| p == "opengradient_verified") {
+            configured_providers.push("opengradient_verified".into());
+        }
         let (near_path, tor_addr, cfg) = (locate_near_sidecar(), self.tor_manager.socks_addr(), self.door_state.config());
         let sender_sidecar_available = if cfg.firewall_snapshot.token_tor { self.hyperv_supervisor.preflight().ready_to_boot } else { locate_sender_sidecar().is_some() };
         Ok(ProviderCredentialsStatusDto {
@@ -1346,10 +1363,10 @@ async fn reveal_ledger_backup(app: AppHandle, runtime: State<'_, Arc<CloakRuntim
     app.opener().reveal_item_in_dir(&backup).map_err(|_| AppError::Runtime("Couldn't show the backup in File Explorer. Try again.".into()))
 }
 
-fn validate_label_name(raw: &str, kind: &str) -> Result<String, AppError> {
+fn validate_label_name(raw: &str, kind: &str, max_len: usize) -> Result<String, AppError> {
     let name = raw.trim();
     if name.is_empty() { return Err(AppError::InvalidInput(format!("{kind} name cannot be empty."))); }
-    if name.chars().count() > 80 { return Err(AppError::InvalidInput(format!("{kind} name must be 80 characters or fewer."))); }
+    if name.chars().count() > max_len { return Err(AppError::InvalidInput(format!("{kind} name must be {max_len} characters or fewer."))); }
     Ok(name.into())
 }
 fn saved_project_id(cfg: &CloakConfig, raw: &str) -> Result<Uuid, AppError> {
@@ -1362,7 +1379,7 @@ rt_cmds! { emit
     clear_spend_receipts() -> AppStateSnapshot, |app, rt| { rt.door_state.clear_spend_receipts(); let _ = app.emit(EVENT_ACTIVITY_CHANGED, ()); Ok(rt.snapshot()) };
     reset_spend_ledger() -> AppStateSnapshot, |_app, rt| { rt.door_state.recover_corrupt_spend_ledger(0); Ok(rt.snapshot()) };
     upsert_project_profile(input: ProjectProfileInputDto) -> AppStateSnapshot, |_app, rt| {
-        let name = validate_label_name(&input.name, "Project")?;
+        let name = validate_label_name(&input.name, "Project", 80)?;
         let id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) { Some(r) => Uuid::parse_str(r).map_err(|_| AppError::InvalidInput(PROJECT_GONE.into()))?, None => Uuid::new_v4() };
         let now = Utc::now();
         rt.update_and_save_cfg(|cfg| {
@@ -1402,7 +1419,7 @@ rt_cmds! { emit
     unwire_coding_tool(tool_id: String) -> bool, |_app, rt| { let r = Arc::clone(rt); tokio::task::spawn_blocking(move || r.unwire_coding_tool_internal(&tool_id)).await? };
     wire_hermes_privacy(options: Option<cloak_core::HermesWireOptions>) -> cloak_core::HermesWireOutcome, |_app, rt| { let r = Arc::clone(rt); tokio::task::spawn_blocking(move || r.wire_hermes_privacy_internal(options.unwrap_or_default())).await? };
     unwire_hermes_privacy(profile_name: Option<String>) -> bool, |_app, rt| { let r = Arc::clone(rt); tokio::task::spawn_blocking(move || r.unwire_hermes_privacy_internal(profile_name)).await? };
-    create_connected_app(name: String) -> CreatedAppResponse, |_app, rt| rt.create_connected_app_internal(validate_label_name(&name, "App")?);
+    create_connected_app(name: String) -> CreatedAppResponse, |_app, rt| rt.create_connected_app_internal(validate_label_name(&name, "App", 100)?);
     remove_connected_app(app_id: String) -> bool, |_app, rt| rt.remove_connected_app_internal(parse_app_id(&app_id)?);
     set_app_pinned(app_id: String, pinned: bool) -> (), |_app, rt| rt.update_app_policy(parse_app_id(&app_id)?, |p| p.pinned_to_menu_bar = pinned);
     set_app_paused(app_id: String, paused: bool) -> (), |_app, rt| rt.update_app_policy(parse_app_id(&app_id)?, |p| p.is_paused = paused);
@@ -1630,9 +1647,9 @@ impl CloudTurnCtx<'_> {
     fn announce(&self) { self.sent_flag.store(true, Ordering::SeqCst); let _ = self.app.emit(EVENT_CHAT_OUTGOING, self.sent_request); }
     fn stopped(&self, rail: &str, g: Vec<String>) -> CloudReply { CloudReply::stopped(rail, self.sent_flag.load(Ordering::SeqCst), g) }
     fn not_sent(&self, msg: &str, g: Vec<String>, summary: &str) -> CloudReply { CloudReply::failed(ChatTurnFailure::NotSent, msg.into(), g, summary.into()) }
-    async fn sender(&self, rail: &str, g: Vec<String>) -> Result<Arc<SenderSidecarClient>, CloudReply> {
-        if self.cfg.firewall_snapshot.token_tor && self.runtime.vm_sender().is_none() { return Err(self.not_sent(START_CLOAK_WORDS, g, "Cloak isn't running")); }
-        self.runtime.ensure_sender_client().await.map_err(|_| self.not_sent(&format!("{rail} couldn't start on this PC. Restart Cloak, then try again."), g, &format!("{rail} couldn't start")))
+    async fn sender(&self, rail: &str, g: Vec<String>) -> Result<Arc<SenderSidecarClient>, Box<CloudReply>> {
+        if self.cfg.firewall_snapshot.token_tor && self.runtime.vm_sender().is_none() { return Err(Box::new(self.not_sent(START_CLOAK_WORDS, g, "Cloak isn't running"))); }
+        self.runtime.ensure_sender_client().await.map_err(|_| Box::new(self.not_sent(&format!("{rail} couldn't start on this PC. Restart Cloak, then try again."), g, &format!("{rail} couldn't start"))))
     }
     fn finish_json(&self, rail: &str, raw: Vec<u8>, g: Vec<String>, sig: Option<NearSignatureDto>, att: Option<String>, with_tokens: bool) -> CloudReply {
         let tokens = with_tokens.then(|| completion_tokens(&raw)).flatten();
@@ -1691,7 +1708,7 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
             match pays {
                 VenicePays::Key => {
                     let Some(key) = lock_state(&rt.credentials)?.venice_api_key().map(str::to_string) else { return Ok(ctx.not_sent(VENICE_KEY_WORDS, g, "No Venice key")); };
-                    let sender = match ctx.sender("Venice", g.clone()).await { Ok(s) => s, Err(r) => return Ok(r) };
+                    let sender = match ctx.sender("Venice", g.clone()).await { Ok(s) => s, Err(r) => return Ok(*r) };
                     match unless_stopped(ctx.stopped, async { ctx.announce(); VeniceClient::new(sender, identity, fw.token_tor).stream_chat_completions(&key, model, ctx.body, &mut show).await }).await {
                         None => ctx.stopped("Direct Venice", g),
                         Some(Ok(raw)) => answered(raw, g),
@@ -1706,7 +1723,7 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
                     funds::ensure_token_wallet(cfg, rt.vm_sender().is_some())?;
                     let wallet = { let grd = lock_state(&rt.credentials)?; grd.wallet_address_for_kind(WalletKind::Venice).zip(grd.wallet_private_key_for_kind(WalletKind::Venice)).map(|(a, k)| (a.to_string(), Zeroizing::new(k.to_string()))) };
                     let Some((address, key)) = wallet else { return Ok(ctx.not_sent(VENICE_WALLET_WORDS, g, "No Venice wallet")); };
-                    let sender = match ctx.sender("Venice", g.clone()).await { Ok(s) => s, Err(r) => return Ok(r) };
+                    let sender = match ctx.sender("Venice", g.clone()).await { Ok(s) => s, Err(r) => return Ok(*r) };
                     let client = VeniceClient::new(Arc::clone(&sender), identity, fw.token_tor);
                     match unless_stopped(ctx.stopped, async { let sign_in = sender.venice_sign_in(&key, &address, &client.chat_url()).await?; ctx.announce(); client.stream_wallet_chat_completions(&sign_in, model, ctx.body, &mut show).await }).await {
                         None => ctx.stopped("Direct Venice", g),
@@ -1725,7 +1742,7 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
             let Some(key) = lock_state(&rt.credentials)?.wallet_private_key_for_kind(WalletKind::Tempo).map(|k| Zeroizing::new(k.to_string())) else {
                 return Ok(ctx.not_sent("Set up your Boundless Tempo wallet.\n\nCreate a local Tempo wallet in **Private Cloud** and add USDC.e to pay per request through Boundless over Tor.", g, "Boundless Tempo wallet required"));
             };
-            let sender = match ctx.sender("Boundless", g.clone()).await { Ok(s) => s, Err(r) => return Ok(r) };
+            let sender = match ctx.sender("Boundless", g.clone()).await { Ok(s) => s, Err(r) => return Ok(*r) };
             let _tempo_lock = rt.tempo_gate.lock().await;
             let (deposit, path, identity) = (rt.load_tempo_deposit(), rt.tempo_deposit_path(), rt.chat_identity(&ctx.request.chat_id, DoorRoute::Tempo)?);
             ctx.announce();
@@ -1745,12 +1762,19 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
                 let grd = lock_state(&rt.credentials)?;
                 (grd.surplus_api_key().map(str::to_string), grd.wallet_address_for_kind(WalletKind::Surplus).zip(grd.wallet_private_key_for_kind(WalletKind::Surplus)).map(|(a, k)| (a.to_string(), cloak_core::WalletSigningKey::new(k.to_string()))))
             };
-            if cfg.surplus_uncertain_payment.is_some() { return Ok(ctx.not_sent(UNCERTAIN, g, "Surplus uncertain payment guard active")); }
+            let now_unix = Utc::now().timestamp().max(0) as u64;
+            if let Some(ref g_entry) = cfg.surplus_uncertain_payment {
+                if now_unix >= g_entry.expires_at_unix { let _ = rt.update_and_save_cfg(|c| c.surplus_uncertain_payment = None); }
+                else { return Ok(ctx.not_sent(UNCERTAIN, g, "Surplus uncertain payment guard active")); }
+            }
             if api_key.is_none() && signing_wallet.is_none() && !(fw.token_tor && rt.vm_sender().is_none()) { return Ok(ctx.not_sent(cloak_door::SURPLUS_WALLET_WORDS, g, "No Surplus wallet or key")); }
-            let sender = match ctx.sender("Surplus", g.clone()).await { Ok(s) => s, Err(r) => return Ok(r) };
+            let sender = match ctx.sender("Surplus", g.clone()).await { Ok(s) => s, Err(r) => return Ok(*r) };
             let _surplus_lock = rt.surplus_gate.lock().await;
             let live = rt.door_state.config();
-            if live.surplus_uncertain_payment.is_some() { return Ok(ctx.not_sent(UNCERTAIN, g, "Surplus uncertain payment guard active")); }
+            if let Some(ref g_entry) = live.surplus_uncertain_payment {
+                if Utc::now().timestamp().max(0) as u64 >= g_entry.expires_at_unix { let _ = rt.update_and_save_cfg(|c| c.surplus_uncertain_payment = None); }
+                else { return Ok(ctx.not_sent(UNCERTAIN, g, "Surplus uncertain payment guard active")); }
+            }
             let client = cloak_door::SurplusClient::new(sender, rt.chat_identity(&ctx.request.chat_id, DoorRoute::Surplus)?, fw.token_tor);
             let signed_guard = Arc::new(AtomicBool::new(false));
             let sg_cb = Arc::clone(&signed_guard);
@@ -1788,15 +1812,110 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
                 Err(err) => { note_failure("zkapi", &err); CloudReply::failed(ChatTurnFailure::MayHaveSent, format!("zkAPI stopped before it answered. {}\n\nCheck that Tor is connected and your zkAPI deposit is funded in **Private Cloud**.", err.message), g, "zkAPI didn't answer".into()) }
             }
         }
-        route @ (DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes) => {
+        DoorRoute::OrbioIncognito => {
+            let via_tor = fw.token_tor;
+            let tor_proxy = rt.tor_manager.socks_addr().map(|a| format!("socks5h://{a}"));
+            let svc = crate::orbio::shared_orbio(rt.data_dir.clone(), tor_proxy);
+            let mut g = ctx.chips(&[transport_chip(via_tor), "Orbio Incognito · Attested Private Text", "keyCustodyAppraised: false"]);
+            let parsed = match cloak_door::providers::parse_incognito_door_request(ctx.body) {
+                Ok(v) => v,
+                Err(err) => return Ok(ctx.not_sent(&err.message, g, "Unsupported by Orbio Incognito")),
+            };
+            let (provider, incognito_model, prompt, max_tokens) = parsed;
+            let op_id = Uuid::new_v4();
+            let req = cloak_core::orbio::OrbioPrivateTextRequest {
+                provider,
+                model: incognito_model,
+                prompt,
+                max_tokens,
+                via_tor,
+                estimated_cost_micro_usd: None,
+                operation_id: Some(op_id),
+                grant_id: None,
+                caller: cloak_core::GrantCaller::NativeChat,
+            };
+            ctx.announce();
+            let svc_cancel = Arc::clone(&svc);
+            let mut stopped_rx = ctx.stopped.clone();
+            let cancel_watcher = tokio::spawn(async move {
+                if stopped_rx.wait_for(|s| *s).await.is_ok() {
+                    svc_cancel.cancel_operation(op_id);
+                }
+            });
+            let res = svc.run_private_text_with_sink(cfg.security_profile(), &req, &cfg.spend_policy, &rt.door_state, |_| {}).await;
+            cancel_watcher.abort();
+            if *ctx.stopped.borrow() && res.is_err() {
+                ctx.stopped("Orbio Incognito", g)
+            } else {
+                match res {
+                    Ok(res) => {
+                        g.push(format!("Serving provider: {}", res.provider.display_name()));
+                        g.push("Evidence verified for this response".into());
+                        let tokens = match (res.receipt.prompt_tokens, res.receipt.completion_tokens) {
+                            (Some(i), Some(o)) => Some(Tokens { input: i, output: o }),
+                            _ => None,
+                        };
+                        CloudReply {
+                            tokens,
+                            ..CloudReply::completed("Orbio Incognito", model, Some(res.text), None, None, g)
+                        }
+                    }
+                    Err(err) => {
+                        let pre_dispatch = matches!(
+                            err,
+                            cloak_core::orbio::OrbioError::ProfileBlocked(_)
+                                | cloak_core::orbio::OrbioError::CapabilityUnsupported(_)
+                                | cloak_core::orbio::OrbioError::NotConnected
+                                | cloak_core::orbio::OrbioError::ScopeRequired(_)
+                                | cloak_core::orbio::OrbioError::ConsentRequired(_)
+                                | cloak_core::orbio::OrbioError::RefreshUncertain(_)
+                                | cloak_core::orbio::OrbioError::WorkerUnavailable(_)
+                                | cloak_core::orbio::OrbioError::BrokerBlocked(_)
+                                | cloak_core::orbio::OrbioError::TorNotQualified(_)
+                                | cloak_core::orbio::OrbioError::TrustPolicyOutdated(_)
+                                | cloak_core::orbio::OrbioError::BudgetRejected(_)
+                        );
+                        let f = if pre_dispatch { ChatTurnFailure::NotSent } else { ChatTurnFailure::MayHaveSent };
+                        let msg = if pre_dispatch {
+                            err.to_string()
+                        } else {
+                            format!("{} ({err})", cloak_core::orbio::AMBIGUOUS_CHARGE_NOTICE)
+                        };
+                        CloudReply::failed(f, msg, g, "Orbio Incognito didn't verify".into())
+                    }
+                }
+            }
+        }
+        route @ (DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes | DoorRoute::OrbioGateway) => {
             let (pid, via_tor) = (route.as_str(), if route == DoorRoute::PrimeInference { cfg.prime_tor } else { fw.token_tor });
             let mut base = vec![transport_chip(via_tor)];
             if route == DoorRoute::Chutes { base.push("Standard HTTPS (not client-encrypted)"); }
+            if route == DoorRoute::OrbioGateway { base.push("Standard Cloud Gateway (not Incognito attested)"); }
             if route == DoorRoute::AkashMl { base.push("Transient · 30d error-log exception"); }
             let g = ctx.chips(&base);
-            let key = lock_state(&rt.credentials)?.provider_api_key(pid).map(str::to_string);
+            let key: Option<String> = if route == DoorRoute::OrbioGateway {
+                let tor_proxy = rt.tor_manager.socks_addr().map(|a| format!("socks5h://{a}"));
+                let svc = crate::orbio::shared_orbio(rt.data_dir.clone(), tor_proxy);
+                match svc.oauth().access_token(cfg.security_profile(), via_tor, Utc::now()).await {
+                    Ok(tok) => Some((*tok).clone()),
+                    Err(cloak_core::OrbioError::TorNotQualified(msg)) => {
+                        return Ok(ctx.not_sent(&msg, g, "Tor isn't running"));
+                    }
+                    Err(_) => lock_state(&rt.credentials)?.provider_api_key(pid).map(str::to_string),
+                }
+            } else {
+                lock_state(&rt.credentials)?.provider_api_key(pid).map(str::to_string)
+            };
             match key {
-                None => ctx.not_sent(&format!("Add your {} API key in Private Cloud.", route.display_name()), g, &format!("No {} key", route.display_name())),
+                None => ctx.not_sent(
+                    &if route == DoorRoute::OrbioGateway {
+                        "Connect your Orbio account in Private Cloud → Orbio.".to_string()
+                    } else {
+                        format!("Add your {} API key in Private Cloud.", route.display_name())
+                    },
+                    g,
+                    &format!("No {} key", route.display_name()),
+                ),
                 Some(_) if via_tor && rt.vm_sender().is_none() => ctx.not_sent(START_CLOAK_WORDS, g, "Cloak isn't running"),
                 Some(key) => match compat_transport(rt, via_tor, rt.chat_identity(&ctx.request.chat_id, route)?).await {
                     Err(_) => ctx.not_sent(&format!("{} couldn't start on this PC. Restart Cloak, then try again.", route.display_name()), g, &format!("{} couldn't start", route.display_name())),
@@ -1828,6 +1947,50 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
                 },
             }
         }
+        route @ (DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified) => {
+            let via_tor = fw.token_tor;
+            let base = if route == DoorRoute::OpenGradientPrivate {
+                vec![transport_chip(via_tor), "Confidential OHTTP (HPKE)", "RSA-PSS Verified Locally"]
+            } else {
+                vec![transport_chip(via_tor), "Pinned TEE TLS · Base $OPG x402", "RSA-PSS Verified Locally"]
+            };
+            let g = ctx.chips(&base);
+            if via_tor && rt.tor_manager.socks_addr().is_none() {
+                return Ok(ctx.not_sent("Tor isn't running. Start Tor in Cloud AI or disable Tor routing.", g, "Tor isn't running"));
+            }
+            let body_val: Value = serde_json::from_slice(ctx.body).unwrap_or_else(|_| json!({}));
+            let svc = opengradient::opengradient_service(rt);
+            let res = if route == DoorRoute::OpenGradientPrivate {
+                unless_stopped(ctx.stopped, async {
+                    ctx.announce();
+                    svc.run_private_ohttp(cfg.security_profile(), &body_val, via_tor, &cfg.spend_policy, Some(&rt.door_state)).await
+                }).await
+            } else {
+                let Some((addr, key)) = opengradient::opengradient_wallet(rt)? else {
+                    return Ok(ctx.not_sent("Create and fund an OpenGradient Base $OPG wallet in Cloud AI → OpenGradient first.", g, "No OpenGradient wallet"));
+                };
+                unless_stopped(ctx.stopped, async {
+                    ctx.announce();
+                    svc.run_verified_x402(cfg.security_profile(), &body_val, &key, &addr, None, via_tor, &cfg.spend_policy, Some(&rt.door_state)).await
+                }).await
+            };
+            match res {
+                None => ctx.stopped(route.display_name(), g),
+                Some(Ok(ok)) => {
+                    let ans = if !ok.text.is_empty() { ok.text } else { ok.body.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or("").to_string() };
+                    if !ans.is_empty() { let _ = on_reply.send(ans.clone()); }
+                    let tokens = ok.body.get("usage").and_then(|u| Some(Tokens { input: u.get("prompt_tokens")?.as_u64()?, output: u.get("completion_tokens")?.as_u64()? }));
+                    CloudReply { tokens, ..CloudReply::completed(route.display_name(), model, Some(ans).filter(|t| !t.trim().is_empty()), None, None, g) }
+                }
+                Some(Err(err)) => {
+                    let pre_dispatch = err.is_definite_pre_dispatch();
+                    let df = cloak_door::providers::map_opengradient_error(err);
+                    note_failure(route.as_str(), &df);
+                    let f = if pre_dispatch { ChatTurnFailure::NotSent } else { ChatTurnFailure::MayHaveSent };
+                    CloudReply::failed(f, format!("{} stopped before it answered. {}", route.display_name(), df.message), g, format!("{} didn't answer", route.display_name()))
+                }
+            }
+        }
         DoorRoute::Local => unreachable!(),
     })
 }
@@ -1850,6 +2013,10 @@ fn record_cloud_usage_receipt(rt: &CloakRuntime, turn_id: &str, route: DoorRoute
         DoorRoute::DeepInfra => (FK::AccountCredit, CS::Unknown, nz, "DeepInfra"),
         DoorRoute::AkashMl => (FK::AccountCredit, CS::Unknown, nz, "AkashML"),
         DoorRoute::Chutes => (FK::AccountCredit, CS::Unknown, nz, "Chutes (SN64)"),
+        DoorRoute::OrbioIncognito => (FK::AccountCredit, CS::Unknown, nz, "Orbio Incognito (Attested)"),
+        DoorRoute::OrbioGateway => (FK::AccountCredit, CS::Unknown, nz, "Orbio Gateway"),
+        DoorRoute::OpenGradientPrivate => (FK::AccountCredit, CS::Unknown, nz, "OpenGradient Private (OHTTP)"),
+        DoorRoute::OpenGradientVerified => (FK::WalletPayment, CS::Unknown, nz, "OpenGradient Verified (Base $OPG)"),
         DoorRoute::Local => (FK::AccountCredit, CS::Unknown, Some(0), "Local PC"),
     };
     let note = cloud.surplus_receipt.as_ref().and_then(|r| r.provider.as_ref()).map(|p| format!("Served by {p}"));
@@ -1869,27 +2036,49 @@ fn record_cloud_usage_receipt(rt: &CloakRuntime, turn_id: &str, route: DoorRoute
 }
 
 async fn answer_chat_turn(
-    request: ChatTurnRequest, on_reply: &Channel<String>, stopped: watch::Receiver<bool>, app: &AppHandle, runtime: &Arc<CloakRuntime>,
+    mut request: ChatTurnRequest, on_reply: &Channel<String>, stopped: watch::Receiver<bool>, app: &AppHandle, runtime: &Arc<CloakRuntime>,
 ) -> Result<ChatTurnResponse, AppError> {
     let cfg = runtime.door_state.config();
-    let turn = prepare_turn(&request, &cfg, runtime).await?;
-    let citations = (!turn.rag_hits.is_empty()).then(|| turn.rag_hits.iter().map(RagCitationDto::from).collect::<Vec<_>>());
+    let mut turn = prepare_turn(&request, &cfg, runtime).await?;
+    let mut citations = (!turn.rag_hits.is_empty()).then(|| turn.rag_hits.iter().map(RagCitationDto::from).collect::<Vec<_>>());
     let (fw, now, turn_id) = (&cfg.firewall_snapshot, Utc::now().to_rfc3339(), request.turn_id.to_string());
 
     if blocks_before_send(&request, fw.block_secrets, turn.scrub.secret_count) {
-        let reason = secret_block_reason(&turn.scrub);
-        let scrub = turn.scrub;
-        let summary = match scrub.secret_count { 1 => format!("Blocked 1 secret before {}", request.route.display_name()), n => format!("Blocked {n} secrets before {}", request.route.display_name()) };
-        runtime.record_ui_activity(make_chat_activity(&turn_id, &now, request.route, &request.model, "blocked", scrub.secret_count as u32, scrub.entity_count as u32, scrub.secret_kinds.clone(), 0, summary, "Blocked before sending".into(), None, format!("Found {}. Nothing was sent.", scrub.secret_kinds.join(", "))));
-        if fw.tripwire_hud {
-            let _ = present_tripwire_hud(app, runtime, TripwirePromptEvent { id: turn_id.clone(), app_name: "Cloak Chat".into(), destination: request.route.display_name().into(), secret_kinds: scrub.secret_kinds.clone(), can_reroute_local: true, timeout_seconds: 8 });
+        let decision = if fw.tripwire_hud {
+            let (tx, rx) = oneshot::channel();
+            if let Ok(mut slot) = lock_state(&runtime.active_tripwire_reply) { *slot = Some((turn_id.clone(), tx)); }
+            if present_tripwire_hud(app, runtime, TripwirePromptEvent { id: turn_id.clone(), app_name: "Cloak Chat".into(), destination: request.route.display_name().into(), secret_kinds: turn.scrub.secret_kinds.clone(), can_reroute_local: true, timeout_seconds: 8 }).is_ok() {
+                match tokio::time::timeout(Duration::from_secs(9), rx).await { Ok(Ok(d)) => d, _ => TripwireDecision::Block }
+            } else { TripwireDecision::Block }
+        } else { TripwireDecision::Block };
+        if let Ok(mut slot) = lock_state(&runtime.active_tripwire_reply) && slot.as_ref().is_some_and(|(id, _)| id == &turn_id) { slot.take(); }
+        if let Ok((Some(_), has_newer)) = take_matching_tripwire(&runtime.active_tripwire, &turn_id) && !has_newer { hide_and_hibernate(app, "tripwire", None); }
+        match decision {
+            TripwireDecision::ScrubAndSend => {
+                drop(turn);
+                request.allow_scrub_and_send = true;
+                turn = prepare_turn(&request, &cfg, runtime).await?;
+            }
+            TripwireDecision::RerouteLocal => {
+                drop(turn);
+                request.route = DoorRoute::Local;
+                request.model = cfg.default_model.clone();
+                turn = prepare_turn(&request, &cfg, runtime).await?;
+                citations = (!turn.rag_hits.is_empty()).then(|| turn.rag_hits.iter().map(RagCitationDto::from).collect::<Vec<_>>());
+            }
+            TripwireDecision::Block => {
+                let reason = secret_block_reason(&turn.scrub);
+                let scrub = turn.scrub;
+                let summary = match scrub.secret_count { 1 => format!("Blocked 1 secret before {}", request.route.display_name()), n => format!("Blocked {n} secrets before {}", request.route.display_name()) };
+                runtime.record_ui_activity(make_chat_activity(&turn_id, &now, request.route, &request.model, "blocked", scrub.secret_count as u32, scrub.entity_count as u32, scrub.secret_kinds.clone(), 0, summary, "Blocked before sending".into(), None, format!("Found {}. Nothing was sent.", scrub.secret_kinds.join(", "))));
+                emit_snapshot(app, runtime);
+                return Ok(ChatTurnResponse {
+                    id: turn_id, route: request.route, model: request.model, reply: reason.clone(), blocked: true, block_reason: Some(reason),
+                    secrets_detected: scrub.secret_count as u32, secret_kinds: scrub.secret_kinds, entities_masked: scrub.entity_count as u32,
+                    guarantees: vec!["Nothing sent".into(), "Secret never saved".into()], timestamp: now, citations, ..Default::default()
+                });
+            }
         }
-        emit_snapshot(app, runtime);
-        return Ok(ChatTurnResponse {
-            id: turn_id, route: request.route, model: request.model, reply: reason.clone(), blocked: true, block_reason: Some(reason),
-            secrets_detected: scrub.secret_count as u32, secret_kinds: scrub.secret_kinds, entities_masked: scrub.entity_count as u32,
-            guarantees: vec!["Nothing sent".into(), "Secret never saved".into()], timestamp: now, citations, ..Default::default()
-        });
     }
 
     if request.route == DoorRoute::Local {
@@ -2108,15 +2297,15 @@ rt_cmds! { blocking
     search_rag(query: String, limit: Option<usize>) -> Vec<RagHitDto>, |rt| rt.search_rag_scoped(&query, limit.unwrap_or(6).clamp(1, 50), None);
     set_near_api_key(api_key: Option<String>) -> ProviderCredentialsStatusDto, |rt| { rt.workspace_runs.invalidate(); lock_state(&rt.credentials)?.set_near_api_key(api_key).map_err(|e| AppError::Storage(e.to_string()))?; rt.provider_credentials_status() };
     create_local_wallet(kind: String, label: String) -> VaultWalletDto, |rt| {
+        funds::ensure_wallet_terms(&rt.door_state.config())?;
         if kind.eq_ignore_ascii_case("zkapi") { return Err(AppError::InvalidInput("zkAPI uses a sealed LUKS2 payment disk inside the Phase-3 Hyper-V microVM rather than a host .cloakvault wallet. Create a Tempo, Venice, Surplus, or Arc wallet here.".into())); }
         let k: WalletKind = serde_json::from_value(Value::String(kind)).map_err(|_| AppError::InvalidInput("Unknown wallet kind.".into()))?;
-        lock_state(&rt.credentials)?.create_wallet(k, label).map_err(|e| AppError::Vault(e.to_string()))
-    };
-    export_cloakvault(passphrase: String, destination_path: String) -> VaultExportResultDto, |rt| {
-        let p = destination_path.trim(); if p.is_empty() { return Err(AppError::InvalidInput("Choose where to save the backup.".into())); }
-        lock_state(&rt.credentials)?.export_cloakvault(&passphrase, Path::new(p)).map_err(|e| AppError::Vault(e.to_string()))
+        let clean_label = label.trim();
+        if clean_label.chars().count() > 80 { return Err(AppError::InvalidInput("Wallet label must be 80 characters or fewer.".into())); }
+        lock_state(&rt.credentials)?.create_wallet(k, clean_label).map_err(|e| AppError::Vault(e.to_string()))
     };
     import_cloakvault(source_path: String, passphrase: String) -> VaultImportResultDto, |rt| {
+        funds::ensure_wallet_terms(&rt.door_state.config())?;
         let p = source_path.trim(); if p.is_empty() { return Err(AppError::InvalidInput(NO_BACKUP_FILE.into())); }
         lock_state(&rt.credentials)?.import_cloakvault(Path::new(p), &passphrase).map_err(|e| AppError::Vault(e.to_string()))
     };
@@ -2195,6 +2384,18 @@ rt_cmds! { blocking
     get_phase3_runtime_status() -> Phase3RuntimeStatusDto, |rt| Ok(rt.phase3_runtime_status());
 }
 
+#[tauri::command]
+async fn export_cloakvault(passphrase: String, destination_path: String, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<VaultExportResultDto, AppError> {
+    funds::ensure_wallet_terms(&runtime.door_state.config())?;
+    let p = destination_path.trim().to_string();
+    if p.is_empty() { return Err(AppError::InvalidInput("Choose where to save the backup.".into())); }
+    if !funds::confirm_owner_for(&app, "Confirm it's you to export your Cloak wallet backup.").await? {
+        return Err(AppError::Vault("Backup cancelled — owner confirmation was not completed.".into()));
+    }
+    let rt = Arc::clone(&runtime);
+    tokio::task::spawn_blocking(move || lock_state(&rt.credentials)?.export_cloakvault(&passphrase, Path::new(&p)).map_err(|e| AppError::Vault(e.to_string()))).await?
+}
+
 tauri_async_cmd!(inspect_cloakvault(source_path: String, passphrase: String) -> Result<VaultInspectResultDto, AppError> => {
     let p = source_path.trim().to_string();
     if p.is_empty() { return Err(AppError::InvalidInput(NO_BACKUP_FILE.into())); }
@@ -2269,13 +2470,42 @@ rt_cmds! { async
                 Ok(raw)
             }
             DoorRoute::Zkapi => rt.current_zkapi_client().ok_or_else(|| AppError::Runtime("zkAPI lists its models once Tor and the Sealed VM are running.".into()))?.list_models().await,
-            route @ (DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes) => {
+            DoorRoute::OrbioIncognito => {
+                let tor_proxy = rt.tor_manager.socks_addr().map(|a| format!("socks5h://{a}"));
+                let svc = crate::orbio::shared_orbio(rt.data_dir.clone(), tor_proxy);
+                let models = svc
+                    .list_private_models(cfg.security_profile(), fw.token_tor)
+                    .await
+                    .map_err(|e| AppError::Runtime(e.to_string()))?;
+                let data: Vec<Value> = models
+                    .into_iter()
+                    .map(|m| json!({
+                        "id": cloak_core::orbio::qualified_incognito_model_id(m.provider, &m.id),
+                        "object": "model",
+                        "owned_by": format!("orbio-incognito:{}", m.provider.as_str()),
+                        "name": m.name,
+                    }))
+                    .collect();
+                Ok(serde_json::to_vec(&json!({ "object": "list", "data": data })).unwrap_or_default())
+            }
+            route @ (DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes | DoorRoute::OrbioGateway) => {
                 let via_tor = if route == DoorRoute::PrimeInference { cfg.prime_tor } else { fw.token_tor };
                 if via_tor && rt.vm_sender().is_none() { return Err(AppError::Runtime(format!("Start Cloak to load {} models over Tor.", route.display_name()))); }
-                let api_key = lock_state(&rt.credentials)?.provider_api_key(route.as_str()).map(str::to_string);
+                let api_key: Option<String> = if route == DoorRoute::OrbioGateway {
+                    let tor_proxy = rt.tor_manager.socks_addr().map(|a| format!("socks5h://{a}"));
+                    let svc = crate::orbio::shared_orbio(rt.data_dir.clone(), tor_proxy);
+                    match svc.oauth().access_token(cfg.security_profile(), via_tor, Utc::now()).await {
+                        Ok(tok) => Some((*tok).clone()),
+                        Err(cloak_core::OrbioError::TorNotQualified(msg)) => return Err(AppError::Runtime(msg)),
+                        Err(_) => lock_state(&rt.credentials)?.provider_api_key(route.as_str()).map(str::to_string),
+                    }
+                } else {
+                    lock_state(&rt.credentials)?.provider_api_key(route.as_str()).map(str::to_string)
+                };
                 let tr = compat_transport(rt, via_tor, fresh_64_hex_identity()).await?;
                 cloak_door::compat_list_models(route, &CloudRouteSettings::from_config(&cfg), api_key.as_deref(), tr).await
             }
+            DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified => Ok(cloak_door::providers::opengradient_models_openai_json()),
         }.map_err(|e| { note_failure("model", &e); AppError::Runtime(e.message) })?;
         serde_json::from_slice(&listed).map_err(|_| { session_log::note("model", "the provider's model list is not JSON"); AppError::Runtime("Cloak couldn't read the provider's model list. Try again.".into()) })
     };
@@ -2561,7 +2791,7 @@ enum TaskmarketCmd {
 pub(crate) async fn run_taskmarket_action(rt: &CloakRuntime, action: &str, params: Value) -> Result<Value, AppError> {
     let mut c = cloak_core::TaskmarketController::open(rt.data_dir.clone())?;
     let cfg = rt.door_state.config();
-    let (profile, tor_port, tor_unix) = (cfg.security_profile(), rt.tor_manager.socks_addr().map(|a| a.port()), rt.tor_manager.unix_socks_path().map(|p| p.to_string_lossy().into_owned()));
+    let (profile, tor_port, tor_unix) = (cfg.security_profile(), rt.tor_manager.socks_addr().map(|a| a.port()), rt.tor_manager.status().unix_socks_path);
     if c.config.security_profile != profile || c.config.tor_socks_port != tor_port || c.config.tor_socks_unix_path != tor_unix {
         c.config.security_profile = profile; c.config.tor_socks_port = tor_port; c.config.tor_socks_unix_path = tor_unix.clone();
         let _ = c.save_config();
@@ -2803,8 +3033,14 @@ fn record_tripwire_activity(rt: &CloakRuntime, prompt: TripwirePromptEvent, deci
     });
 }
 tauri_emit_cmd!(resolve_tripwire_decision(prompt_id: String, decision: TripwireDecision) -> (), |app, rt| {
+    let delivered_live = {
+        let mut slot = lock_state(&rt.active_tripwire_reply)?;
+        if slot.as_ref().is_some_and(|(id, _)| prompt_id.is_empty() || id == &prompt_id) {
+            slot.take().is_some_and(|(_, tx)| tx.send(decision).is_ok())
+        } else { false }
+    };
     let (active, has_newer) = take_matching_tripwire(&rt.active_tripwire, &prompt_id)?;
-    if let Some(prompt) = active { record_tripwire_activity(rt, prompt, decision, "Your choice was recorded. Secrets are never saved."); }
+    if !delivered_live && let Some(prompt) = active { record_tripwire_activity(rt, prompt, decision, "Your choice was recorded. Secrets are never saved."); }
     if !has_newer { hide_and_hibernate(&app, "tripwire", None); }
     Ok(())
 });
@@ -2974,7 +3210,7 @@ fn ensure_utility_window(app: &AppHandle, label: &str) -> Option<(WebviewWindow,
 }
 pub(crate) fn ensure_permission_window(app: &AppHandle) -> Option<(WebviewWindow, bool)> { ensure_utility_window(app, "permission") }
 
-#[derive(Default)] struct CommandWheelOpenedAt(Mutex<Option<Instant>>);
+#[derive(Default)] struct CommandWheelOpenedAt(Mutex<Option<(Instant, bool)>>);
 #[derive(Default)] struct TrayPanelHidden(Mutex<Option<Instant>>);
 camel_struct!(@ser struct CommandWheelOpenedPayload { hold_mode: bool });
 fn command_wheel_shortcut() -> Option<Shortcut> { COMMAND_WHEEL_SHORTCUT.parse::<Shortcut>().ok() }
@@ -3001,7 +3237,7 @@ fn toggle_command_wheel_window(app: &AppHandle, hold_mode: bool) -> Result<(), A
     }
     let (win, created) = ensure_utility_window(app, "commandwheel").ok_or(AppError::Window)?;
     if !app.cursor_position().is_ok_and(|c| clamp_window_to_monitor(&win, c, false)) { let _ = win.center(); }
-    if let Ok(mut opened) = app.state::<CommandWheelOpenedAt>().0.lock() { *opened = Some(Instant::now()); }
+    if let Ok(mut opened) = app.state::<CommandWheelOpenedAt>().0.lock() { *opened = Some((Instant::now(), hold_mode)); }
     win.show()?; let _ = win.set_focus();
     emit_with_retry(app, Some("commandwheel"), EVENT_COMMAND_WHEEL_OPENED, CommandWheelOpenedPayload { hold_mode }, created, 250);
     Ok(())
@@ -3274,7 +3510,10 @@ pub fn run() {
             if command_wheel_shortcut().is_some_and(|w| w == *shortcut) {
                 match event.state() {
                     ShortcutState::Pressed => { let _ = toggle_command_wheel_window(app, true); }
-                    ShortcutState::Released => if app.get_webview_window("commandwheel").is_some_and(|w| w.is_visible().unwrap_or(false)) { let _ = app.emit_to("commandwheel", EVENT_COMMAND_WHEEL_RELEASED, ()); },
+                    ShortcutState::Released => {
+                        if let Ok(mut opened) = app.state::<CommandWheelOpenedAt>().0.lock() && let Some((_, hold)) = opened.as_mut() { *hold = false; }
+                        if app.get_webview_window("commandwheel").is_some_and(|w| w.is_visible().unwrap_or(false)) { let _ = app.emit_to("commandwheel", EVENT_COMMAND_WHEEL_RELEASED, ()); }
+                    }
                 }
             } else if event.state() == ShortcutState::Pressed { let _ = toggle_quickbar_window(app); }
         }).build())
@@ -3293,8 +3532,11 @@ pub fn run() {
                         memory::trim_process_memory();
                     }
                     "permission" => if let Some(rt) = app.try_state::<Arc<CloakRuntime>>() { rt.parity.deny_active_prompt(); },
-                    "tripwire" => if let Some(rt) = app.try_state::<Arc<CloakRuntime>>() && let Ok((Some(prompt), _)) = take_matching_tripwire(&rt.active_tripwire, "") {
-                        record_tripwire_activity(&rt, prompt, TripwireDecision::Block, "Window closed — blocked fail-closed. Secrets are never saved.");
+                    "tripwire" => if let Some(rt) = app.try_state::<Arc<CloakRuntime>>() {
+                        let delivered_live = lock_state(&rt.active_tripwire_reply).ok().and_then(|mut s| s.take()).is_some_and(|(_, tx)| tx.send(TripwireDecision::Block).is_ok());
+                        if let Ok((Some(prompt), _)) = take_matching_tripwire(&rt.active_tripwire, "") && !delivered_live {
+                            record_tripwire_activity(&rt, prompt, TripwireDecision::Block, "Window closed — blocked fail-closed. Secrets are never saved.");
+                        }
                     },
                     _ => {}
                 }
@@ -3305,10 +3547,11 @@ pub fn run() {
                 if let Ok(mut hid) = window.state::<TrayPanelHidden>().0.lock() { *hid = Some(Instant::now()); }
                 hide_and_hibernate(window.app_handle(), "traypanel", None);
             }
-            WindowEvent::Focused(false) if window.label() == "commandwheel" => {
-                if !window.state::<CommandWheelOpenedAt>().0.lock().is_ok_and(|at| at.is_some_and(|t| t.elapsed() < COMMAND_WHEEL_FOCUS_GUARD)) {
-                    hide_and_hibernate(window.app_handle(), "commandwheel", Some(EVENT_COMMAND_WHEEL_HIDDEN));
-                }
+            WindowEvent::Focused(false)
+                if window.label() == "commandwheel"
+                    && !window.state::<CommandWheelOpenedAt>().0.lock().is_ok_and(|at| at.is_some_and(|(t, hold)| hold || t.elapsed() < COMMAND_WHEEL_FOCUS_GUARD)) =>
+            {
+                hide_and_hibernate(window.app_handle(), "commandwheel", Some(EVENT_COMMAND_WHEEL_HIDDEN));
             }
             _ => {}
         })
@@ -3425,7 +3668,7 @@ pub fn run() {
             parity_070::get_active_permission_prompt, parity_070::respond_permission_prompt, parity_070::preview_permission_hud, parity_070::export_intelligence_backup_v2, parity_070::restore_intelligence_backup_v2,
             regents_account::get_regents_account_state, regents_account::start_regents_device_link, regents_account::poll_regents_device_link, regents_account::cancel_regents_device_link, regents_account::open_regents_device_link_browser, regents_account::refresh_regents_account, regents_account::disconnect_regents_account,
             phone_companion::get_phone_companion_status, phone_companion::create_phone_pairing_invite, phone_companion::approve_phone_pairing, phone_companion::revoke_phone_pairing, phone_companion::stage_phone_guardian_vault, phone_companion::clear_phone_guardian_vault, phone_companion::cancel_phone_approval, phone_companion::ack_phone_transfer,
-            phone_companion::list_mesh_peers, phone_companion::pair_mesh_peer, phone_companion::unpair_mesh_peer, taskmarket_action,
+            phone_companion::list_mesh_peers, phone_companion::pair_mesh_peer, phone_companion::unpair_mesh_peer, taskmarket_action, orbio::orbio_action, opengradient::opengradient_action,
         ])
         .build(tauri::generate_context!()).expect("error while building Regents Cloak")
         .run(|app, event| { if let tauri::RunEvent::Exit = event { shutdown_app_resources(app, true); } });

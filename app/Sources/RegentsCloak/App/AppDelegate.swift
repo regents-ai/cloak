@@ -203,7 +203,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     var menu: StatusMenu?
+    lazy var orbioMode = OrbioMode()
     lazy var updates = Updates()
+    lazy var openGradientMode = OpenGradientMode()
     lazy var door: Door = makeDoor()
     var doorTurn: Task<Void, Never>?
     var server: ControlServer?
@@ -480,6 +482,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     case .surplus: "\(tokenTor ? "Tor" : "Direct HTTPS") · Surplus Intelligence"
                     case .tempo: "\(tokenTor ? "Tor" : "Direct HTTPS") · Boundless (Tempo USDC.e)\(AppSettings.boundlessAttribution(in: d) ? " · User-Agent: Cloak" : "")"
                     case .zkapi: "Tor · fresh circuit · unlinkable zkAPI"
+                    case .orbioIncognito:
+                        "\(tokenTor ? "Tor" : "Direct HTTPS") (brokered zero-network worker) · Orbio Incognito attested private text"
+                    case .orbioGateway:
+                        "\(tokenTor ? "Tor" : "Direct HTTPS") · Orbio Standard Gateway (not Incognito attested)"
+                    case .openGradientPrivate:
+                        "\(tokenTor ? "Tor" : "Direct HTTPS") · Confidential OHTTP (OpenGradient TEE, local RSA-PSS verified)"
+                    case .openGradientVerified:
+                        "\(tokenTor ? "Tor" : "Direct HTTPS") · Pinned TLS + Base $OPG x402 (OpenGradient TEE)"
                     case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes:
                         "Direct HTTPS · \(route.providerName)"
                     }
@@ -487,7 +497,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 boundlessAttribution: { AppSettings.boundlessAttribution(in: .standard) },
                 neuralDetector: NeuralPIIManager.shared.detector,
                 autoFailoverRoutes: { primary in
-                    guard AppSettings.smartAutoFailover(in: .standard), primary.isCloud else { return [] }
+                    guard AppSettings.smartAutoFailover(in: .standard), primary.isCloud, primary != .orbioIncognito else { return [] }
                     let preset = UserDefaults.standard.string(forKey: AppSettings.Key.smartPrivatePreset.rawValue).flatMap { SmartPrivatePreset(rawValue: $0) } ?? .coding
                     let plan = SmartPrivateRouter.plan(preset: preset, availability: .init(nearReady: true, veniceReady: true, surplusReady: true, boundlessReady: true, zkapiReady: true), profile: AppSettings.securityProfile(in: .standard), health: SmartRouterHealthTracker.shared.snapshot())
                     return plan.orderedRails.compactMap { rail -> Door.MacRoute? in
@@ -537,7 +547,145 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? { nil }
     }
 
+    private nonisolated static func mapOrbioFFIError(_ err: CloakFFIError) -> CloakDoor.Failure {
+        switch err.code {
+        case "capability_unsupported": return CloakDoor.Failure(422, "capability_unsupported", err.message)
+        case "orbio_profile_blocked": return CloakDoor.Failure(403, "orbio_profile_blocked", err.message)
+        case "orbio_not_connected", "orbio_scope_required", "orbio_refresh_uncertain": return CloakDoor.Failure(401, err.code, err.message)
+        case "orbio_budget_rejected": return CloakDoor.Failure(402, "orbio_budget_rejected", err.message)
+        case "orbio_tor_not_qualified", "orbio_worker_unavailable", "orbio_trust_policy_outdated", "orbio_broker_blocked":
+            return CloakDoor.Failure(503, err.code, err.message)
+        default: return CloakDoor.Failure(502, err.code, err.message)
+        }
+    }
+
+    private nonisolated static func mapOpenGradientFFIError(_ err: CloakFFIError) -> CloakDoor.Failure {
+        switch err.code {
+        case "opengradient_profile_blocked": return CloakDoor.Failure(403, err.code, err.message)
+        case "opengradient_not_configured", "opengradient_refresh_uncertain": return CloakDoor.Failure(401, err.code, err.message)
+        case "opengradient_budget_rejected", "opengradient_payment_pending", "opengradient_wallet_missing":
+            return CloakDoor.Failure(402, err.code, err.message)
+        case "opengradient_unsupported": return CloakDoor.Failure(422, err.code, err.message)
+        case "opengradient_tor_not_qualified", "opengradient_disallowed_url": return CloakDoor.Failure(503, err.code, err.message)
+        default: return CloakDoor.Failure(502, err.code, err.message)
+        }
+    }
+
     private nonisolated static func compatDoorHTTP(route: Door.MacRoute, suffix: String, method: String, body: Data?) async throws -> Data {
+        if route == .orbioIncognito {
+            let (dataDir, profile, viaTor, torProxy): (String, String, Bool, String?) = await MainActor.run {
+                let wantTor = AppSettings.standard.tokenTor
+                let proxy = wantTor ? Launch.supervisor.torSocket.map { ($0.hasPrefix("/") || $0.hasPrefix("socks") || $0.hasPrefix("unix://")) ? $0 : "socks5h://\($0)" } : nil
+                return (Launch.layout.support.path, AppSettings.standard.securityProfile.rawValue, wantTor, proxy)
+            }
+            do {
+                if method == "GET" && suffix == "/models" {
+                    struct Req: Encodable { let dataDir, profile: String; let viaTor: Bool; let torSocksProxy: String? }
+                    let models: [OrbioPrivateModelDTO] = try CloakFFI.invoke("orbio.list_private_models", params: Req(dataDir: dataDir, profile: profile, viaTor: viaTor, torSocksProxy: torProxy))
+                    let list: [String: Any] = ["object": "list", "data": models.map { m -> [String: Any] in
+                        let qualified = m.id.lowercased().hasPrefix("\(m.provider)/") ? m.id : "\(m.provider)/\(m.id)"
+                        return ["id": qualified, "object": "model", "owned_by": "orbio-incognito:\(m.provider)"]
+                    }]
+                    return try JSONSerialization.data(withJSONObject: list)
+                }
+                guard let body, let jsonObj = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+                    throw CloakDoor.Failure(400, "invalid_request", "Orbio Incognito requires a valid JSON body.")
+                }
+                struct ValBodyReq: Encodable { let body: AnyCodableValue }
+                struct ValBodyRes: Decodable { let valid: Bool; let prompt: String; let maxTokens: UInt32? }
+                let decodedBody = try JSONDecoder().decode(AnyCodableValue.self, from: body)
+                let checked: ValBodyRes = try CloakFFI.invoke("orbio.validate_incognito_request", params: ValBodyReq(body: decodedBody))
+                let rawModel = (jsonObj["model"] as? String) ?? "phala/deepseek/deepseek-v3.2"
+                let parts = rawModel.split(separator: "/", maxSplits: 1).map(String.init)
+                let (prov, modelID): (String, String) = {
+                    if parts.count == 2 && ["phala", "near", "orbio-private"].contains(parts[0]) {
+                        return parts[1].contains("/") ? (parts[0], parts[1]) : (parts[0], rawModel)
+                    }
+                    if rawModel.lowercased().hasPrefix("orbio/") { return ("orbio-private", rawModel) }
+                    return ("phala", rawModel)
+                }()
+                struct InnerReq: Encodable { let provider, model, prompt: String; let maxTokens: UInt32?; let viaTor: Bool }
+                struct RunReq: Encodable { let dataDir, profile: String; let request: InnerReq; let torSocksProxy: String?; let skipInnerSpendLedger: Bool }
+                let res: OrbioPrivateTextResultDTO = try CloakFFI.invoke("orbio.run_private_text", params: RunReq(dataDir: dataDir, profile: profile, request: InnerReq(provider: prov, model: modelID, prompt: checked.prompt, maxTokens: checked.maxTokens, viaTor: viaTor), torSocksProxy: torProxy, skipInnerSpendLedger: true))
+                let qualifiedResModel = res.model.lowercased().hasPrefix("\(res.provider)/") ? res.model : "\(res.provider)/\(res.model)"
+                let reply: [String: Any] = [
+                    "id": "orbio-incognito-\(res.operationId)", "object": "chat.completion", "created": Int(Date().timeIntervalSince1970),
+                    "model": qualifiedResModel,
+                    "choices": [["index": 0, "message": ["role": "assistant", "content": res.text], "finish_reason": "stop"]],
+                    "usage": ["prompt_tokens": res.receipt.promptTokens ?? 0, "completion_tokens": res.receipt.completionTokens ?? 0, "total_tokens": (res.receipt.promptTokens ?? 0) + (res.receipt.completionTokens ?? 0)],
+                ]
+                return try JSONSerialization.data(withJSONObject: reply)
+            } catch let ffiErr as CloakFFIError {
+                throw Self.mapOrbioFFIError(ffiErr)
+            }
+        }
+        if route == .orbioGateway {
+            let (dataDir, profile, viaTor, torProxy): (String, String, Bool, String?) = await MainActor.run {
+                let wantTor = AppSettings.standard.tokenTor
+                let proxy = wantTor ? Launch.supervisor.torSocket.map { ($0.hasPrefix("/") || $0.hasPrefix("socks") || $0.hasPrefix("unix://")) ? $0 : "socks5h://\($0)" } : nil
+                return (Launch.layout.support.path, AppSettings.standard.securityProfile.rawValue, wantTor, proxy)
+            }
+            do {
+                struct Req: Encodable { let dataDir, profile, method, suffix: String; let bodyBase64: String?; let viaTor: Bool; let torSocksProxy: String? }
+                struct Res: Decodable { let bodyBase64: String }
+                let res: Res = try CloakFFI.invoke(
+                    "orbio.gateway_http",
+                    params: Req(dataDir: dataDir, profile: profile, method: method, suffix: suffix, bodyBase64: body?.base64EncodedString(), viaTor: viaTor, torSocksProxy: torProxy)
+                )
+                guard let decoded = Data(base64Encoded: res.bodyBase64) else {
+                    throw CloakDoor.Failure(502, "orbio_gateway_invalid_encoding", "Orbio Gateway returned invalid response encoding.")
+                }
+                return decoded
+            } catch let ffiErr as CloakFFIError {
+                throw Self.mapOrbioFFIError(ffiErr)
+            }
+        }
+        if route == .openGradientPrivate || route == .openGradientVerified {
+            let (dataDir, profile, viaTor, torProxy): (String, String, Bool, String?) = await MainActor.run {
+                let wantTor = AppSettings.standard.tokenTor
+                let proxy = wantTor ? Launch.supervisor.torSocket.map { ($0.hasPrefix("/") || $0.hasPrefix("socks") || $0.hasPrefix("unix://")) ? $0 : "socks5h://\($0)" } : nil
+                return (Launch.layout.support.path, AppSettings.standard.securityProfile.rawValue, wantTor, proxy)
+            }
+            do {
+                if suffix == "/models" {
+                    struct Req: Encodable { let dataDir: String }
+                    let models: [OpenGradientModelInfoDTO] = try CloakFFI.invoke("opengradient.list_models", params: Req(dataDir: dataDir))
+                    let list: [String: Any] = ["object": "list", "data": models.map { ["id": $0.id, "object": "model", "owned_by": "opengradient:\($0.upstreamProvider)"] }]
+                    return try JSONSerialization.data(withJSONObject: list)
+                }
+                guard let body, let decoded = try? JSONSerialization.jsonObject(with: body) else {
+                    throw CloakDoor.Failure(400, "invalid_request", "OpenGradient request body must be JSON.")
+                }
+                // Door.swift already holds the authoritative SpendLedger reservation; skip duplicate inner booking.
+                var payload: [String: Any] = [
+                    "dataDir": dataDir,
+                    "profile": profile,
+                    "viaTor": viaTor,
+                    "skipInnerSpendLedger": true,
+                    "body": decoded,
+                ]
+                if let torProxy { payload["torSocksProxy"] = torProxy }
+                let op: String
+                if route == .openGradientVerified {
+                    guard let addr = try await OpenGradientWalletKeychain.address(), let key = try? OpenGradientWalletKeychain.key() else {
+                        throw CloakDoor.Failure(402, "opengradient_wallet_missing", "Create an isolated OpenGradient Base wallet in Cloud AI → OpenGradient first.")
+                    }
+                    payload["walletAddress"] = addr
+                    payload["privateKeyHex"] = key.map { String(format: "%02x", $0) }.joined()
+                    op = "opengradient.run_verified_chat"
+                } else {
+                    op = "opengradient.run_private_chat"
+                }
+                let rawParams = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
+                let resData = try CloakFFI.invokeRawJSONData(op, rawParamsJSON: rawParams)
+                if let root = try? JSONSerialization.jsonObject(with: resData) as? [String: Any], let inner = root["body"] {
+                    return try JSONSerialization.data(withJSONObject: inner)
+                }
+                return resData
+            } catch let ffiErr as CloakFFIError {
+                throw Self.mapOpenGradientFFIError(ffiErr)
+            }
+        }
         struct ValReq: Encodable { let providerId, url: String }; struct ValRes: Decodable { let allowed: Bool; let reason: String? }
         let spec: (id: String, base: String, kc: ProviderKeychain)? = switch route {
         case .primeInference: ("prime_inference", "https://api.pinference.ai/api/v1", .prime)

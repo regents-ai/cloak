@@ -51,7 +51,7 @@ struct KnowledgeHistorySheet: View {
             if snapshots.isEmpty {
                 ContentUnavailableView { Label("No Snapshots", systemImage: "clock.arrow.circlepath") } description: {
                     Text("Cloak saves automatic snapshots before changes to your AI Profile, Memory, and Projects. Save a checkpoint anytime to mark a known state.")
-                } actions: { Button("Save Checkpoint", action: saveCheckpoint).buttonStyle(.borderedProminent) }
+                } actions: { Button("Save Checkpoint", action: saveCheckpoint).buttonStyle(.cloakProminent) }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 HSplitView {
@@ -85,7 +85,7 @@ struct KnowledgeHistorySheet: View {
                             Text(snap.createdAt.formatted(date: .complete, time: .standard)).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button("Restore Snapshot") { restore(snap) }.buttonStyle(.borderedProminent)
+                        Button("Restore Snapshot") { restore(snap) }.buttonStyle(.cloakProminent)
                     }
                     Text("Restoring saves a fresh checkpoint of your current state first, so you can undo any rollback.").font(.caption).foregroundStyle(.secondary)
                     Divider()

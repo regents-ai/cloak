@@ -1,0 +1,51 @@
+name: Formal Lean 4 (CloakPPv2)
+
+on:
+  pull_request:
+    paths:
+      - "formal/lean/**"
+      - "formal/check.py"
+      - "formal/check.sh"
+      - ".github/workflows/formal-lean.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "formal/lean/**"
+      - "formal/check.py"
+      - "formal/check.sh"
+      - ".github/workflows/formal-lean.yml"
+  workflow_dispatch:
+
+jobs:
+  lean4-cloak-ppv2:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install elan and pinned Lean 4 toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat formal/lean/lean-toolchain)"
+
+      - name: Build CloakPPv2 and audit theorem axioms (0 sorry, axioms <= {propext, Quot.sound})
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd formal/lean && lake build && lake env lean CloakPPv2/AxiomsCheck.lean)
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path("formal").resolve()))
+          import check
+          failures = []
+          check.check_lean_theorems(require_lean=True, failures=failures)
+          if failures:
+              for f in failures:
+                  print(f"FAIL: {f}", file=sys.stderr)
+              raise SystemExit(1)
+          print("LEAN4_CI_GATE_PASSED")
+          PY

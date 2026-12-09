@@ -70,14 +70,14 @@ struct VoiceNotesView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
                     if voice.isListening {
-                        Button(action: stopAndSaveRecording) { Label("Stop & Save", systemImage: "stop.circle.fill") }.buttonStyle(.borderedProminent).tint(.red)
+                        Button(action: stopAndSaveRecording) { Label("Stop & Save", systemImage: "stop.circle.fill") }.buttonStyle(.cloakProminent).tint(.red)
                         VoiceLevelBars(level: voice.level)
                         if let started = recordingStartedAt {
                             Text(timerInterval: started...Date.distantFuture, countsDown: false).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                         }
                     } else {
                         Button(action: startLiveRecording) { Label("Record", systemImage: "mic.fill") }
-                            .buttonStyle(.borderedProminent).disabled(isImportingAudio)
+                            .buttonStyle(.cloakProminent).disabled(isImportingAudio)
                             .arrivalPulse(.voiceNoteRecord, cornerRadius: 8)
                         Button(action: importAudioFile) { Label(isImportingAudio ? "Transcribing…" : "Import Recording…", systemImage: "waveform.badge.plus") }.disabled(isImportingAudio)
                     }

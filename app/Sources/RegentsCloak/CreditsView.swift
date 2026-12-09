@@ -70,7 +70,7 @@ struct CreditsView: View {
                 Link("@regents_sh", destination: URL(string: "https://x.com/regents_sh")!).font(.callout)
                 Link("Feedback", destination: URL(string: "https://regents.sh/patchbay/cloak")!).font(.callout)
                 Spacer()
-                Button("Done") { if let onClose { onClose() } else { dismiss() } }.keyboardShortcut(.cancelAction).buttonStyle(.borderedProminent)
+                Button("Done") { if let onClose { onClose() } else { dismiss() } }.keyboardShortcut(.cancelAction).buttonStyle(.cloakProminent)
             }.padding(.horizontal, 20).padding(.vertical, 12)
         }.frame(minWidth: 600, minHeight: 520).textSelection(.enabled).sheet(isPresented: $showingNotices) { LicenseNoticesSheet() }
     }

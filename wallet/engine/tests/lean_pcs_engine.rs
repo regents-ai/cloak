@@ -4,7 +4,10 @@
 
 mod support;
 
-use cloak_lean_interop::{aggregator::build_mock_aggregate_proof_hex, spec_profile::SpecFingerprint};
+use cloak_lean_interop::{
+    aggregator::{build_mock_aggregate_proof_hex, build_whir_aggregate_proof_hex},
+    spec_profile::SpecFingerprint,
+};
 use cloak_wallet::{
     keys,
     lean_pcs::{
@@ -39,10 +42,16 @@ async fn spawn_mock_aggregator(mode: &'static str, chain_id: u64) -> String {
                 "ack-only" => (profile_id.into(), spec_digest.into(), Value::Null, json!([])),
                 "corrupt" => (profile_id.into(), spec_digest.into(), json!(format!("0x{}", hex::encode([0xbbu8; 64]))), json!([deps_hash])),
                 "wrong-spec" => ("drifted-profile-000".into(), format!("0x{}", hex::encode([0x12u8; 32])), Value::Null, json!([])),
+                "header-only-fake" => (
+                    profile_id.into(),
+                    spec_digest.into(),
+                    Value::String(build_mock_aggregate_proof_hex(&spec, &[deps_hash.into()], b"fake-header-agg")),
+                    json!([deps_hash]),
+                ),
                 _ => (
                     profile_id.into(),
                     spec_digest.into(),
-                    Value::String(build_mock_aggregate_proof_hex(&spec, &[deps_hash.into()], b"engine-test-agg")),
+                    Value::String(build_whir_aggregate_proof_hex(&spec, &[deps_hash.into()], b"engine-test-agg")),
                     json!([deps_hash]),
                 ),
             };
@@ -79,15 +88,19 @@ async fn engine_lean_pcs_status_prototype_guard_and_chaos_aggregator_modes() {
     assert_eq!(daisugi.interoperating_execution_clients, 1);
 
     let synth = handle_prove_prototype(31_337, true, &LeanPcsProveRequest { synthetic_seed_tag: 12, witness_classification: "synthetic_test_fixture".into() }).unwrap();
-    assert!(!synth.is_zero_knowledge && synth.verified_locally);
+    assert!(!synth.is_zero_knowledge && synth.verified_locally && synth.evidence_level == "synthetic_fixture");
     assert!(matches!(handle_prove_prototype(31_337, true, &LeanPcsProveRequest { synthetic_seed_tag: 12, witness_classification: "real_wallet_note".into() }).unwrap_err().code, Code::NonZkPrototypeGuard));
     assert!(matches!(handle_prove_prototype(31_337, false, &LeanPcsProveRequest { synthetic_seed_tag: 12, witness_classification: "synthetic_test_fixture".into() }).unwrap_err().code, Code::IncompleteRecovery));
 
     let ok_agg = handle_build_envelope(&k, 31_337, true, &env_req("leanpcs-draft-pr15", Some(9), spawn_mock_aggregator("honest", 31_337).await)).await.unwrap();
-    assert_eq!(ok_agg.lifecycle_stage, "returned_aggregate_verified");
+    assert_eq!(ok_agg.lifecycle_stage, "returned_metadata_opening_verified");
+    assert_eq!(ok_agg.evidence_level, "pcs_opening_verified");
 
     let ack_only = handle_build_envelope(&k, 31_337, true, &env_req("daisugi-devnet-0", None, spawn_mock_aggregator("ack-only", 31_337).await)).await.unwrap();
     assert_eq!(ack_only.lifecycle_stage, "submitted_to_aggregator");
+    assert_eq!(ack_only.evidence_level, "signature_verified");
+
+    assert!(matches!(handle_build_envelope(&k, 31_337, true, &env_req("leanpcs-draft-pr15", Some(9), spawn_mock_aggregator("header-only-fake", 31_337).await)).await.unwrap_err().code, Code::Rejected));
 
     assert!(matches!(handle_build_envelope(&k, 31_337, true, &env_req("leanpcs-draft-pr15", Some(9), spawn_mock_aggregator("corrupt", 31_337).await)).await.unwrap_err().code, Code::Rejected));
     assert!(matches!(handle_build_envelope(&k, 31_337, true, &env_req("leanpcs-draft-pr15", Some(9), spawn_mock_aggregator("wrong-spec", 31_337).await)).await.unwrap_err().code, Code::SpecMismatch));

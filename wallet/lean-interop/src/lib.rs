@@ -20,6 +20,11 @@ pub mod spec_profile;
 pub mod traits;
 pub mod verifier;
 
+pub use traits::{
+    EvidenceLevel, HidingAttestation, HidingAttestationReport, ProofClass, VerificationEvidence,
+    VerificationEvidenceReport, VerifiedProperties,
+};
+
 #[cfg(feature = "leanvm-native")]
 pub use lean_sphincs;
 
@@ -95,6 +100,11 @@ pub enum InteropError {
     ReviewMutationDetected(String),
     WitnessEgressBlocked(String),
     InvalidSignature(String),
+    NativeVerifierUnavailable(String),
+    InsufficientEvidence {
+        required: EvidenceLevel,
+        actual: EvidenceLevel,
+    },
     AggregateVerificationFailed(String),
     LifecycleTransitionInvalid(String),
     TransportError(String),
@@ -125,6 +135,15 @@ impl fmt::Display for InteropError {
             Self::ReviewMutationDetected(m) => write!(f, "review-to-sign mutation detected: {m}"),
             Self::WitnessEgressBlocked(m) => write!(f, "witness egress blocked: {m}"),
             Self::InvalidSignature(m) => write!(f, "invalid signature: {m}"),
+            Self::NativeVerifierUnavailable(m) => {
+                write!(f, "native cryptographic verifier unavailable: {m}")
+            }
+            Self::InsufficientEvidence { required, actual } => write!(
+                f,
+                "insufficient verification evidence: required {}, got {}",
+                required.as_str(),
+                actual.as_str()
+            ),
             Self::AggregateVerificationFailed(m) => {
                 write!(f, "aggregate proof verification failed: {m}")
             }

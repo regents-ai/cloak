@@ -139,56 +139,37 @@ struct LocalDataRecipeSheet: View {
 
     private func pickSourceFiles() {
         let panel = NSOpenPanel()
-        panel.title = "Select Documents for Data Recipe"
+        panel.title = "Select Documents for Data Recipe"; panel.canChooseFiles = true; panel.canChooseDirectories = false; panel.allowsMultipleSelection = true
         panel.message = "Choose PDF, DOCX, ODT, RTF, Markdown, CSV, JSON, JSONL, or TXT files (.env and key files are automatically refused)."
-        panel.canChooseFiles = true; panel.canChooseDirectories = false; panel.allowsMultipleSelection = true
-        if panel.runModal() == .OK {
-            for url in panel.urls where !sourceFiles.contains(url) { sourceFiles.append(url) }
-        }
+        if panel.runModal() == .OK { for url in panel.urls where !sourceFiles.contains(url) { sourceFiles.append(url) } }
     }
 
     private func runBuild(saveToDisk: Bool) {
         let targetPath: String?
         if saveToDisk {
-            let save = NSSavePanel()
-            save.nameFieldStringValue = "cloak-\(format.wireValue)-dataset.jsonl"
+            let save = NSSavePanel(); save.nameFieldStringValue = "cloak-\(format.wireValue)-dataset.jsonl"
             guard save.runModal() == .OK, let url = save.url else { return }
             targetPath = url.path
-        } else {
-            targetPath = nil
-        }
+        } else { targetPath = nil }
         building = true; errorText = nil
         let convs = initialConversations.map { c in
-            RecipeConversationInputDTO(
-                id: c.id.uuidString, title: c.title, systemPrompt: nil,
-                turns: c.turns.map { RecipeTurnInputDTO(user: $0.original, assistant: $0.answer, thinking: $0.thinking) }
-            )
+            RecipeConversationInputDTO(id: c.id.uuidString, title: c.title, systemPrompt: nil, turns: c.turns.map { RecipeTurnInputDTO(user: $0.original, assistant: $0.answer, thinking: $0.thinking) })
         } + importedAgentConvs
-        let files = sourceFiles.map(\.path)
-        let fmt = format.wireValue, playbooks = includePlaybooks, secrets = scrubSecrets, pii = maskPII, thinking = includeThinking
+        let files = sourceFiles.map(\.path), fmt = format.wireValue, playbooks = includePlaybooks, secrets = scrubSecrets, pii = maskPII, thinking = includeThinking
         let words = PrivacyShieldPolicy.parsePrivateTerms(settings.doorPrivateTerms)
-        let ram = UInt64(max(MacHardwareProfile.current.memoryGiB, 8)) * 1_073_741_824
-        let dataDir = Launch.layout.support.path
+        let ram = UInt64(max(MacHardwareProfile.current.memoryGiB, 8)) * 1_073_741_824, dataDir = Launch.layout.support.path
         Task { @MainActor in
             defer { building = false }
             do {
                 report = try await Task.detached(priority: .userInitiated) {
-                    try CloakFFI.buildLocalDataRecipe(
-                        format: fmt, conversations: convs, sourceFiles: files, dataDir: dataDir,
-                        includeTaskmarketPlaybooks: playbooks, scrubSecrets: secrets, maskPII: pii,
-                        privateWords: words, includeThinking: thinking, hostRamBytes: ram, outputPath: targetPath
-                    )
+                    try CloakFFI.buildLocalDataRecipe(format: fmt, conversations: convs, sourceFiles: files, dataDir: dataDir, includeTaskmarketPlaybooks: playbooks, scrubSecrets: secrets, maskPII: pii, privateWords: words, includeThinking: thinking, hostRamBytes: ram, outputPath: targetPath)
                 }.value
-            } catch {
-                errorText = error.localizedDescription
-            }
+            } catch { errorText = error.localizedDescription }
         }
     }
 
     private func importAgentSessions() {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let words = PrivacyShieldPolicy.parsePrivateTerms(settings.doorPrivateTerms)
-        let sec = scrubSecrets, pii = maskPII
+        let home = FileManager.default.homeDirectoryForCurrentUser.path, words = PrivacyShieldPolicy.parsePrivateTerms(settings.doorPrivateTerms), sec = scrubSecrets, pii = maskPII
         Task.detached(priority: .userInitiated) {
             let rep = try? CloakFFI.importExternalAgentSessions(homeDir: home, scrubSecrets: sec, maskPII: pii, privateWords: words)
             await MainActor.run {

@@ -74,7 +74,7 @@ struct UnifiedBalanceCard: View {
                             if primaryActionBusy { ProgressView().controlSize(.mini) }
                             Text(primaryActionBusy ? "Refreshing…" : primaryActionTitle)
                         }
-                    }.buttonStyle(.borderedProminent).controlSize(.small).disabled(primaryActionBusy)
+                    }.buttonStyle(.cloakProminent).controlSize(.small).disabled(primaryActionBusy)
                     if let arrivalTarget { btn.arrivalPulse(arrivalTarget, cornerRadius: 7) } else { btn }
                 }
             }

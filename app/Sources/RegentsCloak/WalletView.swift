@@ -334,7 +334,7 @@ struct WalletPresenceGate<Held: View>: View {
         case .absent, .creating:
             Section {
                 Text(absentDescription).foregroundStyle(.secondary)
-                if canCreate { HStack { Spacer(); Button(createButtonLabel, action: create).buttonStyle(.borderedProminent).disabled(presence == .creating) } }
+                if canCreate { HStack { Spacer(); Button(createButtonLabel, action: create).buttonStyle(.cloakProminent).disabled(presence == .creating) } }
             } header: { if let absentHeader { Text(absentHeader) } }
         case .held(let address): held(address)
         }
@@ -443,7 +443,7 @@ struct StartRow: View {
                 Text(needsRewriter ? (download.isUnderWay ? "Downloading the local rewriter…" : "Download the local rewriter to start.") : words(phase, fix: fix)).foregroundStyle(.secondary)
                 Spacer()
                 if needsRewriter {
-                    Button(download.isUnderWay ? "Downloading…" : "Download Model…", action: showDetails).buttonStyle(.borderedProminent)
+                    Button(download.isUnderWay ? "Downloading…" : "Download Model…", action: showDetails).buttonStyle(.cloakProminent)
                 } else {
                     switch phase {
                     case .needsAttention:
@@ -521,7 +521,7 @@ struct VeniceFundsSections: View {
                     ExportPrivateKeyButton(title: "Venice Wallet", address: address, loadKey: { try VeniceWalletKeychain.key() })
                     Spacer(minLength: 0)
                     if CardOnRamp.isConfigured {
-                        Button { onRampTarget = .baseUSDC(address: address) } label: { Label("Add Funds", systemImage: "creditcard") }.buttonStyle(.borderedProminent)
+                        Button { onRampTarget = .baseUSDC(address: address) } label: { Label("Add Funds", systemImage: "creditcard") }.buttonStyle(.cloakProminent)
                     }
                 }
             } header: { Text("Venice Wallet") } footer: {
@@ -542,7 +542,7 @@ struct VeniceFundsSections: View {
                 LabeledContent("Add Credit") {
                     HStack(spacing: 6) {
                         ForEach(["5", "10", "20"], id: \.self) { p in
-                            Button("$\(p)") { topUpText = p; topUpError = nil }.controlSize(.small).buttonStyle(.bordered).tint(topUpText == p ? .accentColor : nil)
+                            Button("$\(p)") { topUpText = p; topUpError = nil }.controlSize(.small).buttonStyle(.cloakPush).tint(topUpText == p ? .accentColor : nil)
                         }
                         Text("$").foregroundStyle(.secondary)
                         TextField("Amount", text: $topUpText, prompt: Text("5")).labelsHidden().font(.body.monospacedDigit())
@@ -631,7 +631,7 @@ struct VeniceFundsSections: View {
                             do { try await venice.saveKey(trimmed); apiKeyInput = "" } catch { keyError = "Couldn't save key to Keychain." }
                             keyBusy = false
                         }
-                    }.buttonStyle(.borderedProminent).disabled(keyBusy || apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }.buttonStyle(.cloakProminent).disabled(keyBusy || apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             if let keyError { Text(keyError).font(.caption).foregroundStyle(.red) }
@@ -801,7 +801,7 @@ private struct Account: View {
             HStack(spacing: 8) {
                 ExportPrivateKeyButton(title: "Boundless Wallet", address: address, loadKey: { try WalletKeychain.key() })
                 Spacer(minLength: 0)
-                if CardOnRamp.isConfigured { Button { onRampTarget = .tempoUSDCe(address: address) } label: { Label("Add Funds", systemImage: "creditcard") }.buttonStyle(.borderedProminent) }
+                if CardOnRamp.isConfigured { Button { onRampTarget = .tempoUSDCe(address: address) } label: { Label("Add Funds", systemImage: "creditcard") }.buttonStyle(.cloakProminent) }
             }
         } header: { Text("Wallet") } footer: {
             Text("Beta: keep working balances small. Private-key backup recovers wallet USDC.e only — close or withdraw any active channel before wiping or switching Macs (keys never sync to iCloud). [Wallet security & recovery](https://regents.sh/docs/cloak/wallets).").foregroundStyle(.secondary)
@@ -851,7 +851,7 @@ struct ExportPrivateKeyButton: View {
                     Button {
                         if let hex = revealedHex { ConcealedClipboard.copy(hex, clearAfter: 60); copied = true }
                     } label: { Label(copied ? "Copied (clears in 60s)" : "Copy Private Key", systemImage: copied ? "checkmark" : "doc.on.doc") }
-                        .buttonStyle(.borderedProminent).controlSize(.small)
+                        .buttonStyle(.cloakProminent).controlSize(.small)
                     Spacer()
                     Button("Hide") { revealedHex = nil; copied = false }.controlSize(.small)
                 }

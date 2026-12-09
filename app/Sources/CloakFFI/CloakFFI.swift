@@ -700,27 +700,15 @@ public extension CloakFFI {
         return (out.jsonUtf8, out.secretsRedacted)
     }
     static func listLocalSkills(homeDir: String, dataDir: String? = nil) throws -> [SkillCatalogEntryDTO] {
-        struct R: Encodable { let homeDir: String; let dataDir: String? }
-        return try invoke("local_ai.list_skills", params: R(homeDir: homeDir, dataDir: dataDir))
+        struct R: Encodable { let homeDir: String; let dataDir: String? }; return try invoke("local_ai.list_skills", params: R(homeDir: homeDir, dataDir: dataDir))
     }
-    static func resolveLocalGrounding(
-        homeDir: String, dataDir: String, projectFolders: [String], threadUserMessages: [String],
-        contextWindowTokens: UInt32, includeAgentsMd: Bool = true
-    ) throws -> LocalGroundingResultDTO {
+    static func resolveLocalGrounding(homeDir: String, dataDir: String, projectFolders: [String], threadUserMessages: [String], contextWindowTokens: UInt32, includeAgentsMd: Bool = true) throws -> LocalGroundingResultDTO {
         struct R: Encodable { let homeDir, dataDir: String; let projectFolders, threadUserMessages: [String]; let contextWindowTokens: UInt32; let includeAgentsMd: Bool }
-        return try invoke("local_ai.resolve_grounding", params: R(
-            homeDir: homeDir, dataDir: dataDir, projectFolders: projectFolders,
-            threadUserMessages: threadUserMessages, contextWindowTokens: contextWindowTokens, includeAgentsMd: includeAgentsMd
-        ))
+        return try invoke("local_ai.resolve_grounding", params: R(homeDir: homeDir, dataDir: dataDir, projectFolders: projectFolders, threadUserMessages: threadUserMessages, contextWindowTokens: contextWindowTokens, includeAgentsMd: includeAgentsMd))
     }
-    static func estimateLocalContextBudget(
-        systemText: String, compactedSummary: String?, recentTurns: [CompactionTurnInputDTO],
-        draftPrompt: String?, contextWindow: UInt32
-    ) throws -> ContextBudgetReportDTO {
+    static func estimateLocalContextBudget(systemText: String, compactedSummary: String?, recentTurns: [CompactionTurnInputDTO], draftPrompt: String?, contextWindow: UInt32) throws -> ContextBudgetReportDTO {
         struct R: Encodable { let systemText: String; let compactedSummary: String?; let recentTurns: [CompactionTurnInputDTO]; let draftPrompt: String?; let contextWindow: UInt32 }
-        return try invoke("local_ai.context_budget", params: R(
-            systemText: systemText, compactedSummary: compactedSummary, recentTurns: recentTurns, draftPrompt: draftPrompt, contextWindow: contextWindow
-        ))
+        return try invoke("local_ai.context_budget", params: R(systemText: systemText, compactedSummary: compactedSummary, recentTurns: recentTurns, draftPrompt: draftPrompt, contextWindow: contextWindow))
     }
     static func buildCompactionPrompt(turns: [CompactionTurnInputDTO], priorSummary: String?) throws -> String {
         struct R: Encodable { let turns: [CompactionTurnInputDTO]; let priorSummary: String? }; struct O: Decodable { let prompt: String }
@@ -731,105 +719,64 @@ public extension CloakFFI {
         return try (invoke("local_ai.fallback_compact", params: R(turns: turns, priorSummary: priorSummary, maxChars: maxChars)) as O).summary
     }
     static func healLocalToolCalls(completionJSON: String, declaredTools: [String], scanSecrets: Bool = true) throws -> ToolHealOutcomeDTO {
-        struct R: Encodable { let completionJson: String; let declaredTools: [String]; let scanSecrets: Bool }
-        return try invoke("local_ai.heal_tool_calls", params: R(completionJson: completionJSON, declaredTools: declaredTools, scanSecrets: scanSecrets))
+        struct R: Encodable { let completionJson: String; let declaredTools: [String]; let scanSecrets: Bool }; return try invoke("local_ai.heal_tool_calls", params: R(completionJson: completionJSON, declaredTools: declaredTools, scanSecrets: scanSecrets))
     }
     static func stripLeakedToolMarkup(_ text: String) throws -> (cleaned: String, strippedCount: Int) {
-        struct R: Encodable { let text: String }; struct O: Decodable { let cleaned: String; let strippedCount: Int }
-        let out: O = try invoke("local_ai.strip_tool_markup", params: R(text: text))
-        return (out.cleaned, out.strippedCount)
+        struct R: Encodable { let text: String }; struct O: Decodable { let cleaned: String; let strippedCount: Int }; let out: O = try invoke("local_ai.strip_tool_markup", params: R(text: text)); return (out.cleaned, out.strippedCount)
     }
     static func pruneLeanLocalRequest(requestJSON: String, extraAllowed: [String] = []) throws -> LeanLocalPruneOutcomeDTO {
-        struct R: Encodable { let requestJson: String; let extraAllowed: [String] }
-        return try invoke("local_ai.prune_lean_local", params: R(requestJson: requestJSON, extraAllowed: extraAllowed))
+        struct R: Encodable { let requestJson: String; let extraAllowed: [String] }; return try invoke("local_ai.prune_lean_local", params: R(requestJson: requestJSON, extraAllowed: extraAllowed))
     }
-    static func buildLocalDataRecipe(
-        format: String, conversations: [RecipeConversationInputDTO], sourceFiles: [String], dataDir: String?,
-        includeTaskmarketPlaybooks: Bool, scrubSecrets: Bool, maskPII: Bool, privateWords: [String],
-        includeThinking: Bool, hostRamBytes: UInt64, outputPath: String?
-    ) throws -> DataRecipeBuildReportDTO {
-        struct R: Encodable {
-            let format: String; let conversations: [RecipeConversationInputDTO]; let sourceFiles: [String]; let dataDir: String?
-            let includeTaskmarketPlaybooks, scrubSecrets, maskPii: Bool; let privateWords: [String]
-            let includeThinking: Bool; let hostRamBytes: UInt64; let outputPath: String?
-        }
-        return try invoke("local_ai.build_data_recipe", params: R(
-            format: format, conversations: conversations, sourceFiles: sourceFiles, dataDir: dataDir,
-            includeTaskmarketPlaybooks: includeTaskmarketPlaybooks, scrubSecrets: scrubSecrets, maskPii: maskPII,
-            privateWords: privateWords, includeThinking: includeThinking, hostRamBytes: hostRamBytes, outputPath: outputPath
-        ))
+    static func buildLocalDataRecipe(format: String, conversations: [RecipeConversationInputDTO], sourceFiles: [String], dataDir: String?, includeTaskmarketPlaybooks: Bool, scrubSecrets: Bool, maskPII: Bool, privateWords: [String], includeThinking: Bool, hostRamBytes: UInt64, outputPath: String?) throws -> DataRecipeBuildReportDTO {
+        struct R: Encodable { let format: String; let conversations: [RecipeConversationInputDTO]; let sourceFiles: [String]; let dataDir: String?; let includeTaskmarketPlaybooks, scrubSecrets, maskPii: Bool; let privateWords: [String]; let includeThinking: Bool; let hostRamBytes: UInt64; let outputPath: String? }
+        return try invoke("local_ai.build_data_recipe", params: R(format: format, conversations: conversations, sourceFiles: sourceFiles, dataDir: dataDir, includeTaskmarketPlaybooks: includeTaskmarketPlaybooks, scrubSecrets: scrubSecrets, maskPii: maskPII, privateWords: privateWords, includeThinking: includeThinking, hostRamBytes: hostRamBytes, outputPath: outputPath))
     }
     static func rankGGUFPareto(candidates: [HfGgufCandidateDTO], hostRamBytes: UInt64, hostFreeDiskBytes: UInt64?) throws -> [QuantParetoRankDTO] {
-        struct R: Encodable { let candidates: [HfGgufCandidateDTO]; let hostRamBytes: UInt64; let hostFreeDiskBytes: UInt64? }
-        return try invoke("local_ai.rank_gguf_pareto", params: R(candidates: candidates, hostRamBytes: hostRamBytes, hostFreeDiskBytes: hostFreeDiskBytes))
+        struct R: Encodable { let candidates: [HfGgufCandidateDTO]; let hostRamBytes: UInt64; let hostFreeDiskBytes: UInt64? }; return try invoke("local_ai.rank_gguf_pareto", params: R(candidates: candidates, hostRamBytes: hostRamBytes, hostFreeDiskBytes: hostFreeDiskBytes))
     }
-    static func estimateAppleSiliconLoraPlan(
-        modelWeightBytes: UInt64, contextLength: UInt32, hostRamBytes: UInt64,
-        residentChatBytes: UInt64 = 0, loraRank: UInt32 = 16, batchSize: UInt32 = 1, quantBits: UInt8 = 4
-    ) throws -> AppleSiliconLoraPlanDTO {
+    static func estimateAppleSiliconLoraPlan(modelWeightBytes: UInt64, contextLength: UInt32, hostRamBytes: UInt64, residentChatBytes: UInt64 = 0, loraRank: UInt32 = 16, batchSize: UInt32 = 1, quantBits: UInt8 = 4) throws -> AppleSiliconLoraPlanDTO {
         struct R: Encodable { let modelWeightBytes: UInt64; let contextLength: UInt32; let hostRamBytes, residentChatBytes: UInt64; let loraRank, batchSize: UInt32; let quantBits: UInt8 }
-        return try invoke("local_ai.estimate_lora_plan", params: R(
-            modelWeightBytes: modelWeightBytes, contextLength: contextLength, hostRamBytes: hostRamBytes,
-            residentChatBytes: residentChatBytes, loraRank: loraRank, batchSize: batchSize, quantBits: quantBits
-        ))
+        return try invoke("local_ai.estimate_lora_plan", params: R(modelWeightBytes: modelWeightBytes, contextLength: contextLength, hostRamBytes: hostRamBytes, residentChatBytes: residentChatBytes, loraRank: loraRank, batchSize: batchSize, quantBits: quantBits))
     }
-    static func resolveModelMatrix(
-        dataDir: String? = nil, platform: String? = nil, ramGiB: UInt32? = nil, vramGiB: UInt32? = nil,
-        backend: String? = nil, chipTier: UInt8 = 0, freeDiskGiB: UInt32? = nil
-    ) throws -> MachineMatrixResolutionDTO {
+    static func resolveModelMatrix(dataDir: String? = nil, platform: String? = nil, ramGiB: UInt32? = nil, vramGiB: UInt32? = nil, backend: String? = nil, chipTier: UInt8 = 0, freeDiskGiB: UInt32? = nil) throws -> MachineMatrixResolutionDTO {
         struct R: Encodable { let dataDir, platform, backend: String?; let ramGib, vramGib, freeDiskGib: UInt32?; let chipTier: UInt8 }
-        return try invoke("local_ai.resolve_model_matrix", params: R(
-            dataDir: dataDir, platform: platform, backend: backend, ramGib: ramGiB, vramGib: vramGiB, freeDiskGib: freeDiskGiB, chipTier: chipTier
-        ))
+        return try invoke("local_ai.resolve_model_matrix", params: R(dataDir: dataDir, platform: platform, backend: backend, ramGib: ramGiB, vramGib: vramGiB, freeDiskGib: freeDiskGiB, chipTier: chipTier))
     }
     static func applyThinkingBudget(requestJSON: String, budgetTokens: UInt32?) throws -> (dataUtf8: String, applied: Bool) {
-        struct R: Encodable { let requestJson: String; let budgetTokens: UInt32? }; struct O: Decodable { let dataUtf8: String; let applied: Bool }
-        let o: O = try invoke("local_ai.apply_thinking_budget", params: R(requestJson: requestJSON, budgetTokens: budgetTokens))
-        return (o.dataUtf8, o.applied)
+        struct R: Encodable { let requestJson: String; let budgetTokens: UInt32? }; struct O: Decodable { let dataUtf8: String; let applied: Bool }; let o: O = try invoke("local_ai.apply_thinking_budget", params: R(requestJson: requestJSON, budgetTokens: budgetTokens)); return (o.dataUtf8, o.applied)
     }
     static func cutThoughtContinuation(partial: String) throws -> String {
-        struct R: Encodable { let partial: String }; struct O: Decodable { let continuation: String }
-        return try (invoke("local_ai.cut_thought_continuation", params: R(partial: partial)) as O).continuation
+        struct R: Encodable { let partial: String }; struct O: Decodable { let continuation: String }; return try (invoke("local_ai.cut_thought_continuation", params: R(partial: partial)) as O).continuation
     }
     static func guardRepetitionLoop(_ text: String) throws -> RepetitionGuardResultDTO {
         struct R: Encodable { let text: String }; return try invoke("local_ai.guard_repetition_loop", params: R(text: text))
     }
     static func guardCompletionLoops(completionJSON: String) throws -> (dataUtf8: String, trimmedTokens: Int) {
-        struct R: Encodable { let completionJson: String }; struct O: Decodable { let dataUtf8: String; let trimmedTokens: Int }
-        let o: O = try invoke("local_ai.guard_completion_loops", params: R(completionJson: completionJSON))
-        return (o.dataUtf8, o.trimmedTokens)
+        struct R: Encodable { let completionJson: String }; struct O: Decodable { let dataUtf8: String; let trimmedTokens: Int }; let o: O = try invoke("local_ai.guard_completion_loops", params: R(completionJson: completionJSON)); return (o.dataUtf8, o.trimmedTokens)
     }
     static func scanAdoptableWeights(homeDir: String, dataDir: String? = nil, hostRamBytes: UInt64) throws -> [AdoptableWeightCandidateDTO] {
-        struct R: Encodable { let homeDir: String; let dataDir: String?; let hostRamBytes: UInt64 }
-        return try invoke("local_ai.scan_adoptable_weights", params: R(homeDir: homeDir, dataDir: dataDir, hostRamBytes: hostRamBytes))
+        struct R: Encodable { let homeDir: String; let dataDir: String?; let hostRamBytes: UInt64 }; return try invoke("local_ai.scan_adoptable_weights", params: R(homeDir: homeDir, dataDir: dataDir, hostRamBytes: hostRamBytes))
     }
     static func adoptWeightZeroCopy(sourcePath: String, dataDir: String? = nil, hostRamBytes: UInt64, freeDiskBytes: UInt64? = nil) throws -> ModelArtifactDTO {
-        struct R: Encodable { let sourcePath: String; let dataDir: String?; let hostRamBytes: UInt64; let freeDiskBytes: UInt64? }
-        return try invoke("local_ai.adopt_weight_zero_copy", params: R(sourcePath: sourcePath, dataDir: dataDir, hostRamBytes: hostRamBytes, freeDiskBytes: freeDiskBytes))
+        struct R: Encodable { let sourcePath: String; let dataDir: String?; let hostRamBytes: UInt64; let freeDiskBytes: UInt64? }; return try invoke("local_ai.adopt_weight_zero_copy", params: R(sourcePath: sourcePath, dataDir: dataDir, hostRamBytes: hostRamBytes, freeDiskBytes: freeDiskBytes))
     }
     static func importExternalAgentSessions(homeDir: String, sources: [String] = [], scrubSecrets: Bool = true, maskPII: Bool = true, privateWords: [String] = [], maxSessions: Int = 15) throws -> AgentSessionImportReportDTO {
-        struct R: Encodable { let homeDir: String; let sources: [String]; let scrubSecrets, maskPii: Bool; let privateWords: [String]; let maxSessions: Int }
-        return try invoke("local_ai.import_agent_sessions", params: R(homeDir: homeDir, sources: sources, scrubSecrets: scrubSecrets, maskPii: maskPII, privateWords: privateWords, maxSessions: maxSessions))
+        struct R: Encodable { let homeDir: String; let sources: [String]; let scrubSecrets, maskPii: Bool; let privateWords: [String]; let maxSessions: Int }; return try invoke("local_ai.import_agent_sessions", params: R(homeDir: homeDir, sources: sources, scrubSecrets: scrubSecrets, maskPii: maskPII, privateWords: privateWords, maxSessions: maxSessions))
     }
     static func parseLoraMetricLine(_ line: String, totalIters: UInt32, step1StartedMs: UInt64?, nowMs: UInt64) throws -> LoraMetricsPointDTO? {
-        struct R: Encodable { let line: String; let totalIters: UInt32; let step1StartedMs: UInt64?; let nowMs: UInt64 }
-        return try invoke("local_ai.lora_parse_metric", params: R(line: line, totalIters: totalIters, step1StartedMs: step1StartedMs, nowMs: nowMs))
+        struct R: Encodable { let line: String; let totalIters: UInt32; let step1StartedMs: UInt64?; let nowMs: UInt64 }; return try invoke("local_ai.lora_parse_metric", params: R(line: line, totalIters: totalIters, step1StartedMs: step1StartedMs, nowMs: nowMs))
     }
     static func evaluateLoraPromotion(basePassPct: Double, adapterPassPct: Double, baseTps: Double, adapterTps: Double) throws -> LoraPromotionDecisionDTO {
-        struct R: Encodable { let basePassPct, adapterPassPct, baseTps, adapterTps: Double }
-        return try invoke("local_ai.lora_evaluate_promotion", params: R(basePassPct: basePassPct, adapterPassPct: adapterPassPct, baseTps: baseTps, adapterTps: adapterTps))
+        struct R: Encodable { let basePassPct, adapterPassPct, baseTps, adapterTps: Double }; return try invoke("local_ai.lora_evaluate_promotion", params: R(basePassPct: basePassPct, adapterPassPct: adapterPassPct, baseTps: baseTps, adapterTps: adapterTps))
     }
     static func qualifySpeculativeLoopback(baseURL: String, targetModel: String, draftModel: String) throws -> SpeculativeQualificationReportDTO {
-        struct R: Encodable { let baseUrl, targetModel, draftModel: String }
-        return try invoke("local_ai.speculative_qualify", params: R(baseUrl: baseURL, targetModel: targetModel, draftModel: draftModel))
+        struct R: Encodable { let baseUrl, targetModel, draftModel: String }; return try invoke("local_ai.speculative_qualify", params: R(baseUrl: baseURL, targetModel: targetModel, draftModel: draftModel))
     }
     static func localAIMcpToolDefsJSON() throws -> Data { try invokeRawJSONData("local_ai.mcp_tool_defs") }
     static func localAIMcpDispatch(dataDir: String?, homeDir: String?, name: String, argumentsJSON: Data, profile: String) throws -> Data {
         var obj: [String: Any] = ["name": name, "profile": profile]
-        if let dataDir { obj["dataDir"] = dataDir }
-        if let homeDir { obj["homeDir"] = homeDir }
+        if let dataDir { obj["dataDir"] = dataDir }; if let homeDir { obj["homeDir"] = homeDir }
         if let argsObj = try? JSONSerialization.jsonObject(with: argumentsJSON) { obj["arguments"] = argsObj }
-        let raw = try JSONSerialization.data(withJSONObject: obj)
-        return try invokeRawJSONData("local_ai.mcp_dispatch", rawParamsJSON: String(data: raw, encoding: .utf8) ?? "{}")
+        return try invokeRawJSONData("local_ai.mcp_dispatch", rawParamsJSON: String(data: try JSONSerialization.data(withJSONObject: obj), encoding: .utf8) ?? "{}")
     }
 }

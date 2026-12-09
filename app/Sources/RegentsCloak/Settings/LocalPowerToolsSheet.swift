@@ -196,22 +196,15 @@ struct LocalPowerToolsSheet: View {
 
     private func scanAdoptables() {
         busy = true; errorText = nil; let h = homeDir, d = dataDir, r = ramBytes
-        Task.detached(priority: .userInitiated) {
-            let list = (try? CloakFFI.scanAdoptableWeights(homeDir: h, dataDir: d, hostRamBytes: r)) ?? []
-            await MainActor.run { adoptables = list; busy = false }
-        }
+        Task.detached(priority: .userInitiated) { let list = (try? CloakFFI.scanAdoptableWeights(homeDir: h, dataDir: d, hostRamBytes: r)) ?? []; await MainActor.run { adoptables = list; busy = false } }
     }
-
     private func adopt(_ item: AdoptableWeightCandidateDTO) {
         busy = true; errorText = nil; let d = dataDir, r = ramBytes, fd = freeDiskBytes
         Task.detached(priority: .userInitiated) {
-            do {
-                let art = try CloakFFI.adoptWeightZeroCopy(sourcePath: item.path, dataDir: d, hostRamBytes: r, freeDiskBytes: fd)
-                await MainActor.run { statusText = "Adopted \(art.displayName) (0 bytes duplicated)."; busy = false; onAdopted(); scanAdoptables() }
-            } catch { await MainActor.run { errorText = error.localizedDescription; busy = false } }
+            do { let art = try CloakFFI.adoptWeightZeroCopy(sourcePath: item.path, dataDir: d, hostRamBytes: r, freeDiskBytes: fd); await MainActor.run { statusText = "Adopted \(art.displayName) (0 bytes duplicated)."; busy = false; onAdopted(); scanAdoptables() } }
+            catch { await MainActor.run { errorText = error.localizedDescription; busy = false } }
         }
     }
-
     private func startLoraRun() {
         let outDir = URL(fileURLWithPath: dataDir).appending(path: "adapters/\(UUID().uuidString.prefix(8))").path
         let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
@@ -223,52 +216,32 @@ struct LocalPowerToolsSheet: View {
             guard let chunk = String(data: fh.availableData, encoding: .utf8), !chunk.isEmpty else { return }
             let now = UInt64(Date().timeIntervalSince1970 * 1000)
             for line in chunk.split(separator: "\n") {
-                let s1 = step1Ms.withLock { $0 }
-                if let pt = try? CloakFFI.parseLoraMetricLine(String(line), totalIters: total, step1StartedMs: s1, nowMs: now) {
+                if let pt = try? CloakFFI.parseLoraMetricLine(String(line), totalIters: total, step1StartedMs: step1Ms.withLock { $0 }, nowMs: now) {
                     if pt.iter == 1 { step1Ms.withLock { if $0 == nil { $0 = now } } }
                     Task { @MainActor in loraMetrics.append(pt) }
                 }
             }
         }
-        p.terminationHandler = { proc in
-            pipe.fileHandleForReading.readabilityHandler = nil
-            Task { @MainActor in loraRunning = false; statusText = proc.terminationStatus == 0 ? "LoRA finished: \(outDir)" : "LoRA exited (\(proc.terminationStatus))." }
-        }
+        p.terminationHandler = { proc in pipe.fileHandleForReading.readabilityHandler = nil; Task { @MainActor in loraRunning = false; statusText = proc.terminationStatus == 0 ? "LoRA finished: \(outDir)" : "LoRA exited (\(proc.terminationStatus))." } }
         do { try p.run() } catch { loraRunning = false; errorText = error.localizedDescription }
     }
-
     private func runSpecQualify(_ target: DiscoveredLocalModel) {
         busy = true; errorText = nil; let base = target.baseURL.absoluteString, m = target.modelID, d = draftModelID
         Task.detached(priority: .userInitiated) {
-            do {
-                let rep = try CloakFFI.qualifySpeculativeLoopback(baseURL: base, targetModel: m, draftModel: d)
-                await MainActor.run { specReport = rep; busy = false }
-            } catch { await MainActor.run { errorText = error.localizedDescription; busy = false } }
+            do { let rep = try CloakFFI.qualifySpeculativeLoopback(baseURL: base, targetModel: m, draftModel: d); await MainActor.run { specReport = rep; busy = false } }
+            catch { await MainActor.run { errorText = error.localizedDescription; busy = false } }
         }
     }
-
     private func callRoutinesMCP(_ args: [String: Any]) -> Data? {
         guard let raw = try? JSONSerialization.data(withJSONObject: args) else { return nil }
         return try? CloakFFI.localAIMcpDispatch(dataDir: dataDir, homeDir: homeDir, name: "cloak_routines_manage", argumentsJSON: raw, profile: settings.securityProfile.rawValue)
     }
-
-    private func loadRoutines() {
-        if let d = callRoutinesMCP(["action": "list"]), let list = try? JSONDecoder().decode([LocalRoutineSpecDTO].self, from: d) { routines = list }
-    }
-
+    private func loadRoutines() { if let d = callRoutinesMCP(["action": "list"]), let list = try? JSONDecoder().decode([LocalRoutineSpecDTO].self, from: d) { routines = list } }
     private func addRoutine() {
         let r: [String: Any] = ["id": UUID().uuidString, "title": newRoutineTitle, "scheduleCron": newRoutineCron, "prompt": newRoutinePrompt, "allowWebResearch": newRoutineWeb, "enabled": true]
-        _ = callRoutinesMCP(["action": "upsert", "routine": r])
-        newRoutineTitle = ""; newRoutinePrompt = ""; loadRoutines()
+        _ = callRoutinesMCP(["action": "upsert", "routine": r]); newRoutineTitle = ""; newRoutinePrompt = ""; loadRoutines()
     }
-
     private func removeRoutine(_ id: String) { _ = callRoutinesMCP(["action": "remove", "id": id]); loadRoutines() }
-    private func previewRoutine(_ id: String) {
-        if let d = callRoutinesMCP(["action": "plan", "id": id]), let p = try? JSONDecoder().decode(RoutineExecutionPlanDTO.self, from: d) { lastPlan = p }
-    }
-
-    private func pickFolder(_ done: (String) -> Void) {
-        let p = NSOpenPanel(); p.canChooseFiles = false; p.canChooseDirectories = true
-        if p.runModal() == .OK, let u = p.url { done(u.path) }
-    }
+    private func previewRoutine(_ id: String) { if let d = callRoutinesMCP(["action": "plan", "id": id]), let p = try? JSONDecoder().decode(RoutineExecutionPlanDTO.self, from: d) { lastPlan = p } }
+    private func pickFolder(_ done: (String) -> Void) { let p = NSOpenPanel(); p.canChooseFiles = false; p.canChooseDirectories = true; if p.runModal() == .OK, let u = p.url { done(u.path) } }
 }

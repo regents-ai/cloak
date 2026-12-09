@@ -483,7 +483,7 @@ mod tests {
     fn provider_registry_prime_catalog_openrouter_and_grants_ffi_roundtrip() {
         let defs = call("providers.list_definitions", json!({}));
         assert_eq!(defs["ok"], true);
-        assert_eq!(defs["result"].as_array().unwrap().len(), 12);
+        assert_eq!(defs["result"].as_array().unwrap().len(), 16);
         let prime_m = call("providers.privacy_matrix", json!({ "providerId": "prime_inference" }));
         assert!(prime_m["result"]["localSpendCapDisclaimer"].as_str().unwrap().contains("enforced locally"));
         let bad_url = call("providers.validate_url", json!({ "providerId": "prime_inference", "url": "https://evil.example/api/v1/models" }));
@@ -629,5 +629,106 @@ mod tests {
         assert_eq!(val_res["result"]["label"], "VPS");
         let rev = call("agents.hermes_remote_mcp_revoke", json!({ "dataDir": tmp.path() }));
         assert_eq!(rev["result"]["revoked"], 1);
+    }
+
+    #[test]
+    fn orbio_suite_ffi_roundtrip_and_profile_guards() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().to_path_buf();
+        let st = call("orbio.status", json!({ "dataDir": data_dir, "profile": "privateCloud" }));
+        assert_eq!(st["ok"], true);
+        assert_eq!(st["result"]["connection"]["state"], "disconnected");
+        assert_eq!(st["result"]["connection"]["clientId"], "orbio_app_5lT7ZcfV-CrUUIpb8hw2-w");
+
+        let blocked = call("orbio.start_oauth", json!({
+            "dataDir": data_dir, "profile": "localOnly", "redirectUri": "cloak://oauth/orbio/callback"
+        }));
+        assert_eq!(blocked["ok"], false);
+        assert_eq!(blocked["error"]["code"], "security_profile_blocked");
+
+        let started = call("orbio.start_oauth", json!({
+            "dataDir": data_dir, "profile": "privateCloud", "redirectUri": "cloak://oauth/orbio/callback",
+            "extraScopes": ["tools", "infra"]
+        }));
+        assert_eq!(started["ok"], true);
+        let auth_url = started["result"]["authUrl"].as_str().unwrap();
+        assert!(auth_url.contains("client_id=orbio_app_5lT7ZcfV-CrUUIpb8hw2-w"));
+        assert!(auth_url.contains("code_challenge_method=S256"));
+
+        let bad_inc = call("orbio.validate_incognito_request", json!({
+            "body": { "stream": true, "messages": [{ "role": "user", "content": "hello" }] }
+        }));
+        assert_eq!(bad_inc["ok"], false);
+        assert_eq!(bad_inc["error"]["code"], "capability_unsupported");
+
+        let good_inc = call("orbio.validate_incognito_request", json!({
+            "body": { "messages": [{ "role": "user", "content": "Analyze this text" }], "max_tokens": 512 }
+        }));
+        assert_eq!(good_inc["ok"], true);
+        assert_eq!(good_inc["result"]["prompt"], "Analyze this text");
+    }
+
+    #[test]
+    fn opengradient_dual_track_ffi_roundtrip_and_profile_guards() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = call("opengradient.status", json!({ "dataDir": dir.path(), "profile": "localOnly" }));
+        assert_eq!(blocked["ok"], true);
+        assert_eq!(blocked["result"]["allowedInCurrentProfile"], false);
+        let ok = call("opengradient.status", json!({ "dataDir": dir.path(), "profile": "privateCloud" }));
+        assert_eq!(ok["ok"], true);
+        assert_eq!(ok["result"]["allowedInCurrentProfile"], true);
+        assert_eq!(ok["result"]["settlementMode"], "private");
+        let models = call("opengradient.list_models", json!({ "dataDir": dir.path() }));
+        assert!(models["result"].as_array().unwrap().len() >= 8);
+        let bad_pin = call("opengradient.set_pcr_pin", json!({ "dataDir": dir.path(), "pcrHash": "not-hex" }));
+        assert_eq!(bad_pin["ok"], false);
+        let good_pin = call("opengradient.set_pcr_pin", json!({ "dataDir": dir.path(), "pcrHash": "0x1111111111111111111111111111111111111111111111111111111111111111" }));
+        assert_eq!(good_pin["ok"], true);
+
+        let blocked_auth = call("opengradient.start_cli_auth", json!({ "dataDir": dir.path(), "profile": "localOnly", "callbackPort": 0 }));
+        assert_eq!(blocked_auth["ok"], false);
+        assert_eq!(blocked_auth["error"]["code"], "profile_blocked");
+
+        let started = call("opengradient.start_cli_auth", json!({ "dataDir": dir.path(), "profile": "privateCloud", "callbackPort": 0 }));
+        assert_eq!(started["ok"], true, "start_cli_auth failed: {started}");
+        let port = started["result"]["callbackPort"].as_u64().unwrap() as u16;
+        assert!(port > 0);
+        assert!(started["result"]["authUrl"].as_str().unwrap().contains(&port.to_string()));
+
+        // M3 regression: missing profile fails closed to LocalOnly
+        let default_blocked = call("opengradient.status", json!({ "dataDir": dir.path() }));
+        assert_eq!(default_blocked["result"]["allowedInCurrentProfile"], false);
+
+        // Simulate cross-origin attack (must be rejected with 403) + legit browser CORS preflight + POST callback.
+        use std::io::{Read, Write};
+        let mut resp = [0u8; 512];
+        let mut evil = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        evil.write_all(b"POST /callback HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example\r\nContent-Length: 2\r\n\r\n{}").unwrap();
+        let n = evil.read(&mut resp).unwrap();
+        assert!(String::from_utf8_lossy(&resp[..n]).starts_with("HTTP/1.1 403"));
+
+        let mut opt = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        opt.write_all(b"OPTIONS /callback HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://chat.opengradient.ai\r\n\r\n").unwrap();
+        let n = opt.read(&mut resp).unwrap();
+        let opt_s = String::from_utf8_lossy(&resp[..n]);
+        assert!(opt_s.starts_with("HTTP/1.1 204") && opt_s.contains("Access-Control-Allow-Origin: https://chat.opengradient.ai"));
+
+        let bad_sb = call("opengradient.ingest_cli_auth", json!({
+            "dataDir": dir.path(),
+            "type": "opengradient-cli-auth",
+            "access_token": "tok_bad",
+            "config": { "supabase_url": "https://attacker.evil" }
+        }));
+        assert_eq!(bad_sb["ok"], false);
+
+        let body = json!({ "type": "opengradient-cli-auth", "access_token": "tok_test_123", "user": { "email": "alice@example.com" } }).to_string();
+        let mut post = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(post, "POST /callback HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://chat.opengradient.ai\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
+        let n = post.read(&mut resp).unwrap();
+        assert!(String::from_utf8_lossy(&resp[..n]).starts_with("HTTP/1.1 200"));
+
+        let after = call("opengradient.status", json!({ "dataDir": dir.path(), "profile": "privateCloud" }));
+        assert_eq!(after["result"]["authKind"], "chatSession");
+        assert_eq!(after["result"]["accountEmail"], "alice@example.com");
     }
 }

@@ -15,7 +15,7 @@ struct PrivateCloudDisabledPane: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) { Text("Cloud").font(.headline); StatusPill("Off", .off) }
                         Text("\(profile.title) turns off every cloud provider and wallet.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        Button("Open Connections…", action: showGeneral).buttonStyle(.borderedProminent).controlSize(.small)
+                        Button("Open Connections…", action: showGeneral).buttonStyle(.cloakProminent).controlSize(.small)
                     }
                 }.padding(.vertical, 4)
             }
@@ -39,6 +39,7 @@ struct PrivateCloudPane: View {
     @State private var confirmingDisableTraces = false
     @State private var showProviderAdvanced = false
     @State private var copiedTracesPath = false
+    @State private var pendingExternalURL: URL?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var allowedProviders: [SettingsView.CloudProviderTab] {
@@ -80,6 +81,8 @@ struct PrivateCloudPane: View {
                         case .deepInfra: compatSections(providerID: "deepinfra", keychain: .deepinfra, note: "Direct OpenAI-compatible serving host with no gateway intermediary.")
                         case .akashMl: compatSections(providerID: "akashml", keychain: .akashml, note: "Direct AkashML host. Transient inputs with up to 30-day error-log exception; verification status: none.")
                         case .chutes: compatSections(providerID: "chutes", keychain: .chutes, note: "Standard HTTPS — selecting a TEE model here does NOT enable client-side encryption. Attested ML-KEM-768 E2EE fails closed with zero fallback to HTTPS.")
+                        case .orbio: OrbioPane(orbio: AppDelegate.current.orbioMode, settings: settings, supervisor: supervisor)
+                        case .openGradient: OpenGradientPane(og: AppDelegate.current.openGradientMode, settings: settings)
                         case .zkapi:
                             PrivateCloudBrandHeader(spec: .zkapi, showFunds: showFunds)
                             if !settings.walletTermsAccepted { Section { walletTermsPrompt } }
@@ -113,6 +116,12 @@ struct PrivateCloudPane: View {
             Button("Remove Traces", role: .destructive) { traces.setEnabled(false, deleteFiles: true) }
             Button("Cancel", role: .cancel) {}
         } message: { Text("The copies in Cloak's Traces folder are deleted. Traces already sent stay with Trace Commons until you withdraw them there.") }
+        .sheet(item: Binding<CompatExternalURL?>(
+            get: { pendingExternalURL.map(CompatExternalURL.init) },
+            set: { pendingExternalURL = $0?.url }
+        )) { item in
+            ExternalBrowserConfirmSheet(url: item.url, onConfirm: { NSWorkspace.shared.open(item.url) }, onClose: { pendingExternalURL = nil })
+        }
     }
 
     @ViewBuilder private func tokenRail<Content: View>(_ spec: IntegrationCardSpec, ready: Bool, @ViewBuilder content: () -> Content) -> some View {
@@ -218,7 +227,7 @@ struct PrivateCloudPane: View {
             Image(systemName: "doc.text").foregroundStyle(.secondary).accessibilityHidden(true)
             Text("Accept the Beta Wallet Terms to pay from a wallet.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
-            Button("Review Terms…", action: showFunds).buttonStyle(.borderedProminent).controlSize(.small)
+            Button("Review Terms…", action: showFunds).buttonStyle(.cloakProminent).controlSize(.small)
         }.padding(.vertical, 2)
     }
 
@@ -233,13 +242,42 @@ struct PrivateCloudPane: View {
         case .venice: if settings.walletTermsAccepted && tokenReady { Task { await veniceMode.refresh() } }
         case .zkapi: if settings.walletTermsAccepted && running { payer.follow() }
         case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes: break
+        case .orbio: AppDelegate.current.orbioMode.refreshStatus()
+        case .openGradient: AppDelegate.current.openGradientMode.refreshAll()
         }
     }
 
     @ViewBuilder private func compatSections(providerID: String, keychain: ProviderKeychain, note: String) -> some View {
+        Section {
+            HStack(spacing: 10) {
+                CloudProviderLogo(provider: activeProvider, size: 20)
+                    .frame(width: 32, height: 32)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(activeProvider.title).font(.headline)
+                    if let host = activeProvider.websiteURL?.host() { Text(host).font(.caption).foregroundStyle(.secondary) }
+                }
+                Spacer()
+                if let url = activeProvider.websiteURL {
+                    Button { pendingExternalURL = url } label: {
+                        HStack(spacing: 4) {
+                            Text(url.host() ?? "Website").font(.caption)
+                            Image(systemName: "arrow.up.right").font(.caption2.weight(.semibold))
+                        }
+                    }
+                    .buttonStyle(.bordered).controlSize(.small)
+                    .accessibilityLabel("Open \(activeProvider.title) website")
+                }
+            }
+        }
         Section { PrivacyFactMatrixView(providerID: providerID) }
         Section { CompatKeyRow(keychain: keychain, providerLabel: activeProvider.title) } footer: { Text(note) }
     }
+}
+
+private struct CompatExternalURL: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
 }
 
 private struct CompatKeyRow: View {

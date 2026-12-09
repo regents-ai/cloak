@@ -248,7 +248,7 @@ public struct RegentsAccountClient: Sendable {
                                         deviceSigningPubKeyB64Url: signingPubB64, deviceBoxPubKeyB64Url: boxPubB64, pkceVerifier: verifier, signingPrivateKeyRaw: signingKey.rawRepresentation)
     }
 
-    public func pollDeviceLink(profile: SecurityProfile, pending: PendingRegentsDeviceLink) async throws(RegentsAccountError) -> RegentsDeviceLinkPollStatus {
+    public func pollDeviceLink(profile: SecurityProfile, pending: PendingRegentsDeviceLink, currentProfile: (@Sendable () -> SecurityProfile)? = nil) async throws(RegentsAccountError) -> RegentsDeviceLinkPollStatus {
         try Self.assertAllowed(in: profile)
         if nowUnix() >= pending.expiresAtUnix { throw .challengeExpired }
         let sigB64: String
@@ -261,6 +261,7 @@ public struct RegentsAccountClient: Sendable {
 
         let pollBody = try encodeJSON(PollBody(linkId: pending.linkId, pkceVerifier: pending.pkceVerifier, deviceSignatureB64Url: sigB64), error: "could not encode poll request")
         let resp = try await sendRequest(path: "api/v1/cloak/device-link/poll", method: "POST", bodyData: pollBody)
+        try Self.assertAllowed(in: currentProfile?() ?? profile)
         if resp.statusCode == 410 { return .expired }
         let wire: PollReply = try decodeJSON(resp.body, error: "malformed poll reply")
         switch wire.status {

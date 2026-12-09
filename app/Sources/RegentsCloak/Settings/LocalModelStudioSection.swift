@@ -360,78 +360,60 @@ struct LocalModelStudioSection: View {
         return StatusPill(verdict.label, tone)
     }
 
+    private func runStudioTask<T: Sendable>(
+        busyKey: String? = nil, provisioning: Bool = false, clearMessages: Bool = true,
+        work: @escaping @Sendable () throws -> T, onSuccess: @escaping @MainActor (T) -> Void
+    ) {
+        if let busyKey { busyAction = busyKey }
+        if clearMessages { errorText = nil; statusText = nil }
+        if provisioning { Launch.networkMonitor.beginProvisioning() }
+        Task.detached(priority: .userInitiated) {
+            defer { if provisioning { Task { @MainActor in Launch.networkMonitor.endProvisioning() } } }
+            do {
+                let value = try work()
+                await MainActor.run { if busyKey != nil { busyAction = nil }; onSuccess(value) }
+            } catch {
+                await MainActor.run { if busyKey != nil { busyAction = nil }; errorText = error.localizedDescription }
+            }
+        }
+    }
+
     private func loadPinnedStore() {
         let dir = dataDirPath
-        Task.detached(priority: .utility) {
-            let store = try? CloakFFI.listPinnedArtifacts(dataDir: dir)
-            await MainActor.run { pinnedStore = store }
-        }
+        Task.detached(priority: .utility) { let s = try? CloakFFI.listPinnedArtifacts(dataDir: dir); await MainActor.run { pinnedStore = s } }
     }
 
     private func pickAndInspectLocalGGUF() {
         let panel = NSOpenPanel()
-        panel.title = "Import Local GGUF Model"
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
+        panel.title = "Import Local GGUF Model"; panel.allowsMultipleSelection = false; panel.canChooseDirectories = false
         if let ggufType = UTType(filenameExtension: "gguf") { panel.allowedContentTypes = [ggufType] }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        busyAction = "local"; errorText = nil; statusText = nil
         let ram = hardwareRamBytes, free = freeDiskBytes, dir = dataDirPath
-        Task.detached(priority: .userInitiated) {
-            do {
-                let artifact = try CloakFFI.inspectLocalGGUF(at: url.path, hostRamBytes: ram, hostFreeDiskBytes: free)
-                let store = try CloakFFI.pinArtifact(artifact, dataDir: dir)
-                await MainActor.run {
-                    pinnedStore = store; busyAction = nil
-                    statusText = "Pinned \(artifact.displayName) side-by-side (local file verified offline)."
-                }
-            } catch {
-                await MainActor.run { errorText = error.localizedDescription; busyAction = nil }
-            }
-        }
+        runStudioTask(busyKey: "local") {
+            let art = try CloakFFI.inspectLocalGGUF(at: url.path, hostRamBytes: ram, hostFreeDiskBytes: free)
+            return (art, try CloakFFI.pinArtifact(art, dataDir: dir))
+        } onSuccess: { art, store in pinnedStore = store; statusText = "Pinned \(art.displayName) side-by-side (local file verified offline)." }
     }
 
     private func inspectHFRepo(preferredFile: String? = nil) {
         let ref = repoInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !ref.isEmpty, onlineAllowed else { return }
-        busyAction = "inspect"; errorText = nil; statusText = nil
-        let profile = settings.securityProfile.rawValue, offline = settings.offlineSessionEnforced
-        let ram = hardwareRamBytes, free = freeDiskBytes
-        Launch.networkMonitor.beginProvisioning()
-        Task.detached(priority: .userInitiated) {
-            defer { Task { @MainActor in Launch.networkMonitor.endProvisioning() } }
-            do {
-                let res = try CloakFFI.inspectHFRepo(
-                    repoRef: ref, preferredFile: preferredFile, securityProfile: profile,
-                    offlineSessionEnforced: offline, hostRamBytes: ram, hostFreeDiskBytes: free
-                )
-                let ranked = (try? CloakFFI.rankGGUFPareto(candidates: res.candidates, hostRamBytes: ram, hostFreeDiskBytes: free)) ?? []
-                await MainActor.run {
-                    inspection = res; paretoRanks = ranked; selectedCandidateID = res.selectedCandidateId; busyAction = nil
-                }
-            } catch {
-                await MainActor.run { errorText = error.localizedDescription; busyAction = nil }
-            }
-        }
+        let profile = settings.securityProfile.rawValue, offline = settings.offlineSessionEnforced, ram = hardwareRamBytes, free = freeDiskBytes
+        runStudioTask(busyKey: "inspect", provisioning: true) {
+            let res = try CloakFFI.inspectHFRepo(repoRef: ref, preferredFile: preferredFile, securityProfile: profile, offlineSessionEnforced: offline, hostRamBytes: ram, hostFreeDiskBytes: free)
+            let ranked = (try? CloakFFI.rankGGUFPareto(candidates: res.candidates, hostRamBytes: ram, hostFreeDiskBytes: free)) ?? []
+            return (res, ranked)
+        } onSuccess: { res, ranked in inspection = res; paretoRanks = ranked; selectedCandidateID = res.selectedCandidateId }
     }
 
     private func searchHF() {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, onlineAllowed else { return }
-        busyAction = "search"; errorText = nil
         let profile = settings.securityProfile.rawValue, offline = settings.offlineSessionEnforced, isMLX = studioFormat == .mlx
-        Launch.networkMonitor.beginProvisioning()
-        Task.detached(priority: .userInitiated) {
-            defer { Task { @MainActor in Launch.networkMonitor.endProvisioning() } }
-            do {
-                let res = isMLX
-                    ? try CloakFFI.searchHFMLX(query: q, limit: 8, securityProfile: profile, offlineSessionEnforced: offline)
-                    : try CloakFFI.searchHFGGUF(query: q, limit: 8, securityProfile: profile, offlineSessionEnforced: offline)
-                await MainActor.run { searchResults = res; busyAction = nil }
-            } catch {
-                await MainActor.run { errorText = error.localizedDescription; busyAction = nil }
-            }
-        }
+        runStudioTask(busyKey: "search", provisioning: true, clearMessages: false) {
+            isMLX ? try CloakFFI.searchHFMLX(query: q, limit: 8, securityProfile: profile, offlineSessionEnforced: offline)
+                  : try CloakFFI.searchHFGGUF(query: q, limit: 8, securityProfile: profile, offlineSessionEnforced: offline)
+        } onSuccess: { searchResults = $0 }
     }
 
     @ViewBuilder
@@ -482,37 +464,23 @@ struct LocalModelStudioSection: View {
 
     private func pickAndInspectLocalMLX() {
         let panel = NSOpenPanel()
-        panel.title = "Import Local Apple Silicon MLX Snapshot Folder"
-        panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.allowsMultipleSelection = false
+        panel.title = "Import Local Apple Silicon MLX Snapshot Folder"; panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        busyAction = "local"; errorText = nil; statusText = nil
         let ram = hardwareRamBytes, free = freeDiskBytes, dir = dataDirPath
-        Task.detached(priority: .userInitiated) {
-            do {
-                let artifact = try CloakFFI.inspectLocalMLX(dir: url.path, hostRamBytes: ram, hostFreeDiskBytes: free)
-                let store = try CloakFFI.pinArtifact(artifact, dataDir: dir)
-                await MainActor.run { pinnedStore = store; busyAction = nil; statusText = "Pinned MLX snapshot \(artifact.displayName) side-by-side (verified offline)." }
-            } catch {
-                await MainActor.run { errorText = error.localizedDescription; busyAction = nil }
-            }
-        }
+        runStudioTask(busyKey: "local") {
+            let art = try CloakFFI.inspectLocalMLX(dir: url.path, hostRamBytes: ram, hostFreeDiskBytes: free)
+            return (art, try CloakFFI.pinArtifact(art, dataDir: dir))
+        } onSuccess: { art, store in pinnedStore = store; statusText = "Pinned MLX snapshot \(art.displayName) side-by-side (verified offline)." }
     }
 
     private func inspectHFMLXRepo() {
         let ref = repoInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !ref.isEmpty, onlineAllowed else { return }
-        busyAction = "inspect"; errorText = nil; statusText = nil; inspection = nil
+        inspection = nil
         let profile = settings.securityProfile.rawValue, offline = settings.offlineSessionEnforced, ram = hardwareRamBytes, free = freeDiskBytes
-        Launch.networkMonitor.beginProvisioning()
-        Task.detached(priority: .userInitiated) {
-            defer { Task { @MainActor in Launch.networkMonitor.endProvisioning() } }
-            do {
-                let res = try CloakFFI.inspectHFMLXRepo(repoRef: ref, securityProfile: profile, offlineSessionEnforced: offline, hostRamBytes: ram, hostFreeDiskBytes: free)
-                await MainActor.run { mlxInspection = res; busyAction = nil }
-            } catch {
-                await MainActor.run { errorText = error.localizedDescription; busyAction = nil }
-            }
-        }
+        runStudioTask(busyKey: "inspect", provisioning: true) {
+            try CloakFFI.inspectHFMLXRepo(repoRef: ref, securityProfile: profile, offlineSessionEnforced: offline, hostRamBytes: ram, hostFreeDiskBytes: free)
+        } onSuccess: { mlxInspection = $0 }
     }
 
     private func runExtendedBench(_ art: ModelArtifactDTO, profile: ExecutionProfileDTO) {
@@ -524,14 +492,9 @@ struct LocalModelStudioSection: View {
                 let res = try CloakFFI.runExtendedEval(baseURL: baseURL, modelID: modelID, artifactID: art.artifactId, profile: profile, hardwareSummary: hw, dataDir: dir)
                 let store = try CloakFFI.listPinnedArtifacts(dataDir: dir)
                 let passed = res.run.checks.filter { $0.outcome == "passed" }.count
-                let tpsText = res.decodeTokPerSecMedian.map { String(format: " · median %.1f tok/s", $0) } ?? ""
-                await MainActor.run {
-                    pinnedStore = store; smokeRunningID = nil
-                    statusText = "Extended bench complete: \(passed)/\(res.run.checks.count) checks passed (\(res.samplesCollected) warm samples\(tpsText))."
-                }
-            } catch {
-                await MainActor.run { errorText = error.localizedDescription; smokeRunningID = nil }
-            }
+                let tps = res.decodeTokPerSecMedian.map { String(format: " · median %.1f tok/s", $0) } ?? ""
+                await MainActor.run { pinnedStore = store; smokeRunningID = nil; statusText = "Extended bench complete: \(passed)/\(res.run.checks.count) checks passed (\(res.samplesCollected) warm samples\(tps))." }
+            } catch { await MainActor.run { errorText = error.localizedDescription; smokeRunningID = nil } }
         }
     }
 
@@ -540,50 +503,33 @@ struct LocalModelStudioSection: View {
         let second = discovered.dropFirst().first ?? first
         let baseArt = pinnedStore?.artifacts.first(where: { $0.artifactId == pinnedStore?.activeArtifactId }) ?? pinnedStore?.artifacts.first
         let candArt = pinnedStore?.artifacts.first(where: { $0.artifactId != baseArt?.artifactId }) ?? baseArt
-        busyAction = "compare"; errorText = nil
         let prompt = comparePrompt
-        Task.detached(priority: .userInitiated) {
-            do {
-                let rep = try CloakFFI.compareProfiles(
-                    prompt: prompt,
-                    baselineLabel: baseArt?.displayName ?? first.displayName, baselineArtifactID: baseArt?.artifactId ?? first.modelID,
-                    baselineBaseURL: first.baseURL.absoluteString, baselineModelID: first.modelID, baselineFingerprint: "baseline",
-                    candidateLabel: candArt?.displayName ?? second.displayName, candidateArtifactID: candArt?.artifactId ?? second.modelID,
-                    candidateBaseURL: second.baseURL.absoluteString, candidateModelID: second.modelID, candidateFingerprint: "candidate"
-                )
-                await MainActor.run { compareReport = rep; busyAction = nil }
-            } catch {
-                await MainActor.run { errorText = error.localizedDescription; busyAction = nil }
-            }
-        }
+        runStudioTask(busyKey: "compare", clearMessages: false) {
+            try CloakFFI.compareProfiles(
+                prompt: prompt, baselineLabel: baseArt?.displayName ?? first.displayName, baselineArtifactID: baseArt?.artifactId ?? first.modelID,
+                baselineBaseURL: first.baseURL.absoluteString, baselineModelID: first.modelID, baselineFingerprint: "baseline",
+                candidateLabel: candArt?.displayName ?? second.displayName, candidateArtifactID: candArt?.artifactId ?? second.modelID,
+                candidateBaseURL: second.baseURL.absoluteString, candidateModelID: second.modelID, candidateFingerprint: "candidate"
+            )
+        } onSuccess: { compareReport = $0 }
     }
 
     private func runOfflineReadinessCheck() {
         let active = pinnedStore?.artifacts.first(where: { $0.artifactId == pinnedStore?.activeArtifactId }) ?? pinnedStore?.artifacts.first(where: \.filesVerified)
-        let hasModel = active?.filesVerified == true
         readinessReport = try? CloakFFI.checkOfflineReadiness(
-            workflowName: "Offline Local Chat & Connected Apps",
-            securityProfile: settings.securityProfile.rawValue,
-            offlineSessionEnforced: settings.offlineSessionEnforced,
-            hasVerifiedLocalModel: hasModel,
-            activeModelLabel: active?.displayName,
-            localEngineAvailable: true,
-            ragFolderCount: settings.localContextOptions.approvedFolders.count,
-            requiresRagFolders: false,
-            offlineDatasetCount: OfflineDataManager.shared.downloadedLevel.values.filter { $0 > 0 }.count,
-            requiresOfflineDataset: false
+            workflowName: "Offline Local Chat & Connected Apps", securityProfile: settings.securityProfile.rawValue,
+            offlineSessionEnforced: settings.offlineSessionEnforced, hasVerifiedLocalModel: active?.filesVerified == true,
+            activeModelLabel: active?.displayName, localEngineAvailable: true, ragFolderCount: settings.localContextOptions.approvedFolders.count,
+            requiresRagFolders: false, offlineDatasetCount: OfflineDataManager.shared.downloadedLevel.values.filter { $0 > 0 }.count, requiresOfflineDataset: false
         )
     }
 
     private func copyRecipeToClipboard(_ art: ModelArtifactDTO) {
         do {
             let json = try CloakFFI.exportModelRecipeJSON(artifactID: art.artifactId, sourceDeviceLabel: MacHardwareProfile.current.summaryBadge, dataDir: dataDirPath)
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(json, forType: .string)
+            NSPasteboard.general.clearContents(); NSPasteboard.general.setString(json, forType: .string)
             statusText = "Copied secret-free portable recipe for \(art.displayName) (import on any other Cloak Mac/PC)."
-        } catch {
-            errorText = error.localizedDescription
-        }
+        } catch { errorText = error.localizedDescription }
     }
 
     private func importRecipeJSON() {
@@ -591,22 +537,14 @@ struct LocalModelStudioSection: View {
         guard !raw.isEmpty else { return }
         do {
             pinnedStore = try CloakFFI.importModelRecipeJSON(raw, dataDir: dataDirPath)
-            showImportRecipe = false; recipeDraft = ""
-            statusText = "Imported portable model recipe side-by-side."
-        } catch {
-            errorText = error.localizedDescription
-        }
+            showImportRecipe = false; recipeDraft = ""; statusText = "Imported portable model recipe side-by-side."
+        } catch { errorText = error.localizedDescription }
     }
 
     private func pinArtifactOnly(_ artifact: ModelArtifactDTO) {
         let dir = dataDirPath
-        Task.detached(priority: .userInitiated) {
-            do {
-                let store = try CloakFFI.pinArtifact(artifact, dataDir: dir)
-                await MainActor.run { pinnedStore = store; statusText = "Pinned \(artifact.displayName) side-by-side." }
-            } catch {
-                await MainActor.run { errorText = error.localizedDescription }
-            }
+        runStudioTask(clearMessages: false) { try CloakFFI.pinArtifact(artifact, dataDir: dir) } onSuccess: {
+            pinnedStore = $0; statusText = "Pinned \(artifact.displayName) side-by-side."
         }
     }
 
@@ -625,58 +563,35 @@ struct LocalModelStudioSection: View {
                     let snap = try CloakFFI.pollCustomModelDownload(taskID: started.taskId)
                     await MainActor.run { downloadProgress = snap }
                     if snap.status == "completed" {
-                        let installed = artifact.markedInstalled(
-                            localDir: URL(filePath: mdir).appending(path: artifact.artifactId).path,
-                            installedAt: ISO8601DateFormatter().string(from: .now)
-                        )
+                        let installed = artifact.markedInstalled(localDir: URL(filePath: mdir).appending(path: artifact.artifactId).path, installedAt: ISO8601DateFormatter().string(from: .now))
                         let store = try CloakFFI.pinArtifact(installed, dataDir: ddir)
-                        await MainActor.run {
-                            pinnedStore = store; downloadTaskID = nil; downloadProgress = nil
-                            statusText = "Installed & verified \(artifact.displayName) side-by-side."
-                        }
+                        await MainActor.run { pinnedStore = store; downloadTaskID = nil; downloadProgress = nil; statusText = "Installed & verified \(artifact.displayName) side-by-side." }
                         break
                     } else if snap.status == "cancelled" || snap.status == "failed" {
-                        await MainActor.run {
-                            downloadTaskID = nil; downloadProgress = nil
-                            errorText = snap.error ?? (snap.status == "cancelled" ? "Download cancelled." : "Download failed.")
-                        }
+                        await MainActor.run { downloadTaskID = nil; downloadProgress = nil; errorText = snap.error ?? (snap.status == "cancelled" ? "Download cancelled." : "Download failed.") }
                         break
                     }
                 }
-            } catch {
-                await MainActor.run { downloadTaskID = nil; downloadProgress = nil; errorText = error.localizedDescription }
-            }
+            } catch { await MainActor.run { downloadTaskID = nil; downloadProgress = nil; errorText = error.localizedDescription } }
         }
     }
 
-    private func cancelActiveDownload() {
-        guard let tid = downloadTaskID else { return }
-        _ = try? CloakFFI.cancelCustomModelDownload(taskID: tid)
-    }
+    private func cancelActiveDownload() { if let tid = downloadTaskID { _ = try? CloakFFI.cancelCustomModelDownload(taskID: tid) } }
 
     private func setActivePin(_ id: String) {
         let dir = dataDirPath
-        Task.detached(priority: .userInitiated) {
-            if let store = try? CloakFFI.setActivePinnedArtifact(id: id, dataDir: dir) {
-                await MainActor.run { pinnedStore = store; statusText = "Updated active pinned model for Connected Apps." }
-            }
+        runStudioTask(clearMessages: false) { try CloakFFI.setActivePinnedArtifact(id: id, dataDir: dir) } onSuccess: {
+            pinnedStore = $0; statusText = "Updated active pinned model for Connected Apps."
         }
     }
 
     private func removePin(_ id: String) {
         let dir = dataDirPath
-        Task.detached(priority: .userInitiated) {
-            if let store = try? CloakFFI.removePinnedArtifact(id: id, dataDir: dir) {
-                await MainActor.run { pinnedStore = store }
-            }
-        }
+        runStudioTask(clearMessages: false) { try CloakFFI.removePinnedArtifact(id: id, dataDir: dir) } onSuccess: { pinnedStore = $0 }
     }
 
     private func runSmokeCheck(_ art: ModelArtifactDTO) {
-        guard let target = discovered.first else {
-            errorText = "Start a local model server first to run Quick Smoke Check."
-            return
-        }
+        guard let target = discovered.first else { errorText = "Start a local model server first to run Quick Smoke Check."; return }
         smokeRunningID = art.artifactId; errorText = nil; statusText = nil
         let baseURL = target.baseURL.absoluteString, modelID = target.modelID, hw = MacHardwareProfile.current.summaryBadge, dir = dataDirPath
         Task.detached(priority: .userInitiated) {
@@ -684,19 +599,12 @@ struct LocalModelStudioSection: View {
                 let res = try CloakFFI.smokeCheckLoopback(baseURL: baseURL, modelID: modelID, artifactID: art.artifactId, hardwareSummary: hw, runJSONFixture: true, dataDir: dir)
                 let store = try CloakFFI.listPinnedArtifacts(dataDir: dir)
                 let passed = res.run.checks.filter { $0.outcome == "passed" }.count
-                await MainActor.run {
-                    pinnedStore = store; smokeRunningID = nil
-                    statusText = "Smoke check complete: \(passed)/\(res.run.checks.count) checks passed under current profile."
-                }
-            } catch {
-                await MainActor.run { errorText = error.localizedDescription; smokeRunningID = nil }
-            }
+                await MainActor.run { pinnedStore = store; smokeRunningID = nil; statusText = "Smoke check complete: \(passed)/\(res.run.checks.count) checks passed under current profile." }
+            } catch { await MainActor.run { errorText = error.localizedDescription; smokeRunningID = nil } }
         }
     }
 
-    private func formatBytes(_ bytes: UInt64) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))), countStyle: .file)
-    }
+    private func formatBytes(_ bytes: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))), countStyle: .file) }
 
     @ViewBuilder
     private func appleSiliconLoraPlanDisclosure(weightBytes: UInt64, contextLen: UInt32) -> some View {

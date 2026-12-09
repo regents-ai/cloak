@@ -71,4 +71,43 @@ struct HardeningV090Tests {
         let d2 = WordDiff(original: "hello alice world", reworded: "hello [EMAIL_1] world")
         #expect(d1 == d2 && !d1.removed.isEmpty && !d1.added.isEmpty)
     }
+
+    @Test("M1: LocalMemoryStore preserves existing Hermes memory and never excludes from Time Machine")
+    func hermesMemoryNonDestructiveAndIncludedInBackup() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: "cloak-m1-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? fm.removeItem(at: root) }
+        let memDir = root.appending(path: "mem", directoryHint: .isDirectory)
+        let hermesDir = root.appending(path: "hermes", directoryHint: .isDirectory)
+        try fm.createDirectory(at: hermesDir, withIntermediateDirectories: true)
+        let existingHermesUser = "# Hermes Profile\n" + String(repeating: "h", count: 2_500)
+        try existingHermesUser.write(to: hermesDir.appending(path: "USER.md"), atomically: true, encoding: .utf8)
+        let store = LocalMemoryStore(folder: memDir, hermesFolder: hermesDir)
+        try store.save(.init(user: "Cloak preference line", memory: "Cloak note"), syncHermes: true)
+        let mergedUser = try String(contentsOf: hermesDir.appending(path: "USER.md"), encoding: .utf8)
+        #expect(mergedUser.contains(existingHermesUser))
+        #expect(mergedUser.contains("Cloak preference line"))
+        // Saving empty Cloak memory must never wipe Hermes memory.
+        try store.save(.init(user: "", memory: ""), syncHermes: true)
+        let afterEmpty = try String(contentsOf: hermesDir.appending(path: "USER.md"), encoding: .utf8)
+        #expect(afterEmpty == mergedUser)
+        // Neither Hermes nor Cloak memory files may be excluded from Time Machine.
+        let hermesExcluded = try hermesDir.appending(path: "USER.md").resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup
+        let cloakExcluded = try memDir.appending(path: "USER.md").resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup
+        #expect(hermesExcluded != true)
+        #expect(cloakExcluded != true)
+    }
+
+    @Test("A1/A4 via CloakFFI: PrivacyShield scrubs full PEM body and multiline/numbered/comma seed phrases")
+    func privacyShieldScrubsPemBodyAndMultilineSeeds() {
+        let pem = "Intro\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwSECRETBODY\n-----END PRIVATE KEY-----\nOutro"
+        let (scrubbedPem, pemCount) = PrivacyShield.scrubSecrets(in: pem)
+        #expect(pemCount >= 1)
+        #expect(!scrubbedPem.contains("SECRETBODY"))
+        #expect(scrubbedPem.contains("Intro") && scrubbedPem.contains("Outro"))
+        let seed = "mnemonic:\n1. abandon\n2. ability\n3. able\n4. about\n5. above\n6. absent\n7. absorb\n8. abstract\n9. absurd\n10. abuse\n11. access\n12. accident"
+        let (scrubbedSeed, seedCount) = PrivacyShield.scrubSecrets(in: seed)
+        #expect(seedCount >= 1)
+        #expect(!scrubbedSeed.contains("abandon") && !scrubbedSeed.contains("accident"))
+    }
 }

@@ -284,7 +284,7 @@ pub async fn handle_mcp_jsonrpc_scoped(
                     }
                 }
                 "cloak_tm_list_tasks" | "cloak_tm_get_task" | "cloak_tm_list_submissions" | "cloak_tm_stage_and_check" | "cloak_tm_propose_action" => {
-                    handle_tm_mcp_tool(&backend.taskmarket_data_dir(), name, &args).await
+                    handle_tm_mcp_tool(backend, app_id, app_name, name, &args).await
                 }
                 "cloak_models_matrix" | "cloak_models_adopt_scan" | "cloak_sessions_import_scrub"
                 | "cloak_kv_cache_inspect" | "cloak_lora_plan_or_propose"
@@ -364,8 +364,15 @@ fn is_sensitive_staging_path(data_dir: &std::path::Path, candidate: &std::path::
         || fname.ends_with(".seal")
 }
 
-async fn handle_tm_mcp_tool(data_dir: &std::path::Path, name: &str, args: &Value) -> Result<Value, DoorFailure> {
-    let mut c = TaskmarketController::open(data_dir.to_path_buf()).map_err(tm_door_err)?;
+async fn handle_tm_mcp_tool(
+    backend: &Arc<dyn ContextBackend>,
+    app_id: Uuid,
+    app_name: &str,
+    name: &str,
+    args: &Value,
+) -> Result<Value, DoorFailure> {
+    let data_dir = backend.taskmarket_data_dir();
+    let mut c = TaskmarketController::open(data_dir.clone()).map_err(tm_door_err)?;
     if !c.config.enabled {
         return Err(DoorFailure::new(
             StatusCode::FORBIDDEN,
@@ -396,8 +403,16 @@ async fn handle_tm_mcp_tool(data_dir: &std::path::Path, name: &str, args: &Value
         "cloak_tm_list_submissions" => c.list_submissions_and_verify(tm_req_str(args, "taskId")?, None).await.map_err(tm_door_err),
         "cloak_tm_stage_and_check" => {
             let (tid, src) = (tm_req_str(args, "taskId")?, tm_req_str(args, "sourcePath")?);
+            let _grant = authorize_scope_grant(
+                backend,
+                app_id,
+                app_name,
+                ContextPermissionScope::ReadLibraryFiles,
+                &format!("MCP tool cloak_tm_stage_and_check ({tid}: {src})"),
+            )
+            .await?;
             let path = PathBuf::from(src);
-            if is_sensitive_staging_path(data_dir, &path) {
+            if is_sensitive_staging_path(&data_dir, &path) {
                 return Err(DoorFailure::new(StatusCode::FORBIDDEN, "permission_forbidden", "Refusing to stage sensitive credential, key, or Taskmarket internal paths."));
             }
             let fname = args.get("fileName").and_then(Value::as_str).map(str::to_string).or_else(|| path.file_name().and_then(|n| n.to_str()).map(str::to_string)).unwrap_or_else(|| "artifact.bin".into());
@@ -427,9 +442,30 @@ async fn handle_tm_mcp_tool(data_dir: &std::path::Path, name: &str, args: &Value
 mod tests {
     use super::*;
     use axum::body::to_bytes;
-    struct DummyBackend(PathBuf);
+    struct DummyBackend { data_dir: PathBuf, allow_library_read: bool }
     impl ContextBackend for DummyBackend {
-        fn check_permission(&self, _: Uuid, _: &str, _: ContextPermissionScope) -> PermissionCheckOutcome { PermissionCheckOutcome::NeedsPrompt }
+        fn check_permission(&self, _: Uuid, _: &str, scope: ContextPermissionScope) -> PermissionCheckOutcome {
+            if self.allow_library_read && scope == ContextPermissionScope::ReadLibraryFiles {
+                PermissionCheckOutcome::Allowed {
+                    grant: cloak_core::PermissionGrant {
+                        id: Uuid::nil(),
+                        app_id: Uuid::nil(),
+                        app_name: "test-agent".into(),
+                        scope: ContextPermissionScope::ReadLibraryFiles,
+                        duration: PermissionDuration::UntilRevoked,
+                        granted_at: Utc::now(),
+                        expires_at: None,
+                        remaining_uses: None,
+                        allowed_profile_categories: vec![],
+                        allowed_output_folder: None,
+                        inference_budget_micro_usd: None,
+                        inference_spent_micro_usd: 0,
+                    },
+                }
+            } else {
+                PermissionCheckOutcome::NeedsPrompt
+            }
+        }
         fn prompt_user<'a>(&'a self, _: Uuid, _: &'a str, _: ContextPermissionScope, _: &'a str) -> BoxFuture<'a, ContextPermissionDecision> { Box::pin(async { ContextPermissionDecision { allowed: false, duration: None, allowed_profile_categories: vec![] } }) }
         fn record_grant_and_consume(&self, _: Uuid, _: &str, _: ContextPermissionScope, _: &ContextPermissionDecision) -> Result<Vec<AiProfileCategory>, String> { Ok(vec![]) }
         fn record_denial(&self, _: Uuid, _: &str, _: ContextPermissionScope, _: &str) {}
@@ -437,7 +473,7 @@ mod tests {
         fn read_memory(&self) -> ContextMemorySnapshot { ContextMemorySnapshot { user_md: String::new(), memory_md: String::new() } }
         fn read_projects(&self) -> Vec<ProjectProfile> { vec![] }
         fn search_library(&self, _: &str, _: usize) -> Vec<ContextSearchHit> { vec![] }
-        fn taskmarket_data_dir(&self) -> PathBuf { self.0.clone() }
+        fn taskmarket_data_dir(&self) -> PathBuf { self.data_dir.clone() }
     }
     async fn call_mcp(b: &Arc<dyn ContextBackend>, body: Value) -> Value {
         let resp = handle_mcp_jsonrpc(b, Uuid::nil(), "test-agent", body.to_string().as_bytes()).await;
@@ -446,12 +482,13 @@ mod tests {
     #[tokio::test]
     async fn mcp_taskmarket_tools_are_read_and_propose_only_with_leak_scan() {
         let tmp = tempfile::tempdir().unwrap();
-        let b: Arc<dyn ContextBackend> = Arc::new(DummyBackend(tmp.path().to_path_buf()));
-        let list = call_mcp(&b, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await;
+        let denied_backend: Arc<dyn ContextBackend> = Arc::new(DummyBackend { data_dir: tmp.path().to_path_buf(), allow_library_read: false });
+        let b: Arc<dyn ContextBackend> = Arc::new(DummyBackend { data_dir: tmp.path().to_path_buf(), allow_library_read: true });
+        let list = call_mcp(&denied_backend, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await;
         let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
         for n in ["cloak_tm_list_tasks", "cloak_tm_get_task", "cloak_tm_list_submissions", "cloak_tm_stage_and_check", "cloak_tm_propose_action"] { assert!(names.contains(&n)); }
         // Disabled by default -> MCP tools fail closed!
-        let disabled = call_mcp(&b, json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cloak_tm_propose_action","arguments":{"kind":"claimTask","taskId":"t1","body":{}}}})).await;
+        let disabled = call_mcp(&denied_backend, json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cloak_tm_propose_action","arguments":{"kind":"claimTask","taskId":"t1","body":{}}}})).await;
         assert_eq!(disabled["error"]["data"]["code"], json!("taskmarket_disabled"));
 
         // Enable Taskmarket (still LocalOnly)
@@ -462,7 +499,13 @@ mod tests {
         }
         assert!(call_mcp(&b, json!({"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"cloak_tm_list_tasks","arguments":{}}})).await.get("error").is_some());
 
-        // Sensitive paths (wallet.seal, .env, symlink to wallet.seal) MUST be blocked!
+        // WL3: Unapproved caller MUST be denied on cloak_tm_stage_and_check before reading/staging any host file!
+        let unauth_file = tmp.path().join("notes.txt");
+        std::fs::write(&unauth_file, "hello").unwrap();
+        let unauth = call_mcp(&denied_backend, json!({"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"cloak_tm_stage_and_check","arguments":{"taskId":"t1","sourcePath":unauth_file}}})).await;
+        assert_eq!(unauth["error"]["data"]["code"], json!("permission_denied"));
+
+        // Sensitive paths (wallet.seal, .env, symlink to wallet.seal) MUST still be blocked even when granted!
         let seal_path = tmp.path().join("taskmarket").join("wallet.seal");
         assert!(call_mcp(&b, json!({"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"cloak_tm_stage_and_check","arguments":{"taskId":"t1","sourcePath":seal_path}}})).await.get("error").is_some());
         let env_path = tmp.path().join(".env");

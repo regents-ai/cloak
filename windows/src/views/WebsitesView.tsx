@@ -3,10 +3,10 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { ArrowLeft, BookOpen, ChevronRight, Globe, LoaderCircle } from "lucide-react";
 import { AnswerText } from "../components/AnswerText";
 import { SegmentedControl } from "../components/Controls";
-import { FormRow, SectionCard } from "../components/primitives";
+import { FormRow, SectionCard, ShowMoreFooter } from "../components/primitives";
 import { cloakIpc, isTauriRuntime, plural } from "../lib/ipc";
 import { rpc } from "../lib/rpc";
-import { errText } from "../lib/format";
+import { errText, formatDateTime, formatInt } from "../lib/format";
 import { useAsyncAction } from "../lib/hooks";
 import { startAnswerModel } from "../lib/answerModel";
 
@@ -59,7 +59,7 @@ function Reader({ pages, localModel }: { pages: Page[]; localModel?: string }) {
       <article className="cloak-card grid gap-1 p-[clamp(18px,4vw,36px)]" aria-label="Page contents">
         <h2 ref={heading} tabIndex={-1} className="text-[21px] font-semibold [overflow-wrap:anywhere]">{page.title || page.url}</h2>
         <p className="text-[13px] text-sec [overflow-wrap:anywhere]">{page.url}</p>
-        {linked.length > 0 && <nav aria-label="Linked captured pages" className="mt-2 flex flex-wrap gap-1.5">{linked.map((i) => <button key={i} type="button" className="cloak-btn-secondary text-[11.5px]" onClick={() => { select(i); requestAnimationFrame(() => heading.current?.focus()); }}>{pages[i].title || pages[i].url}</button>)}</nav>}
+        {linked.length > 0 && <nav aria-label="Linked captured pages" className="mt-2 flex flex-wrap gap-1.5">{linked.map((i) => { const label = pages[i].title || pages[i].url; return <button key={i} type="button" title={label} className="cloak-btn-secondary max-w-full truncate text-[11.5px]" onClick={() => { select(i); requestAnimationFrame(() => heading.current?.focus()); }}>{label}</button>; })}</nav>}
         <div className="mt-3.5 text-[15px] leading-[1.65]"><AnswerText text={page.text} /></div>
       </article>
       {localModel !== undefined && <PageQuestion key={safeIndex} model={localModel} page={page} />}
@@ -69,7 +69,7 @@ function Reader({ pages, localModel }: { pages: Page[]; localModel?: string }) {
 
 export default function WebsitesView({ localModel }: { localModel: string }) {
   const [entries, setEntries] = useState<Entry[]>([]), [loading, setLoading] = useState(true), [url, setUrl] = useState(""), [mode, setMode] = useState<Mode>("page"), [phase, setPhase] = useState<Phase>("idle");
-  const [draft, setDraft] = useState<{ id: string; preview: Preview } | null>(null), [open, setOpen] = useState<{ entry: Entry; pages: Page[] } | null>(null), [removing, setRemoving] = useState(false), [notice, setNotice] = useState("");
+  const [draft, setDraft] = useState<{ id: string; preview: Preview } | null>(null), [open, setOpen] = useState<{ entry: Entry; pages: Page[] } | null>(null), [removing, setRemoving] = useState(false), [notice, setNotice] = useState(""), [entryLimit, setEntryLimit] = useState(50);
   const job = useRef<Job | null>(null), mounted = useRef(false), title = useRef<HTMLHeadingElement>(null), field = useRef<HTMLInputElement>(null), native = isTauriRuntime(), op = useAsyncAction(async (fn: () => Promise<void>) => fn());
 
   useEffect(() => {
@@ -102,7 +102,7 @@ export default function WebsitesView({ localModel }: { localModel: string }) {
   return (
     <div className="mx-auto grid max-w-[55rem] gap-5">
       {(draft || open) && <button className="inline-flex items-center gap-2 justify-self-start text-[13px] text-sec cursor-pointer hover:text-ink" onClick={back} disabled={op.busy}><ArrowLeft size={16} aria-hidden="true" /> Websites</button>}
-      <header><h1 ref={title} tabIndex={-1} className="text-[25px] font-semibold tracking-tight">{draft ? "Import preview" : open ? "Saved website" : "Websites"}</h1><p className="mt-1 text-[13px] leading-[1.55] text-sec">{draft ? `${pageCount(draft.preview.pages.length)} ready to save on this PC.` : open ? `Saved ${new Date(open.entry.savedAt).toLocaleDateString()} · ${pageCount(open.pages.length)}` : "Import a readable copy to open offline or ask Local AI about it."}</p></header>
+      <header><h1 ref={title} tabIndex={-1} className="text-[25px] font-semibold tracking-tight">{draft ? "Import preview" : open ? "Saved website" : "Websites"}</h1><p className="mt-1 text-[13px] leading-[1.55] text-sec">{draft ? `${pageCount(draft.preview.pages.length)} ready to save on this PC.` : open ? `Saved ${formatDateTime(open.entry.savedAt, { dateStyle: "medium" })} · ${pageCount(open.pages.length)}` : "Import a readable copy to open offline or ask Local AI about it."}</p></header>
       {op.error && <p className="text-[13px] text-err" role="alert">{op.error}</p>}
       {notice && <p role="status" className="text-[13px] text-ok">{notice}</p>}
       {!native && <p role="status" className="text-[13px] text-sec">Open the Cloak desktop app to import and read websites.</p>}
@@ -111,7 +111,7 @@ export default function WebsitesView({ localModel }: { localModel: string }) {
           <button className="cloak-btn-primary" disabled={op.busy} onClick={() => void op.run(async () => { await rpc("save_website", { id: draft.id, preview: draft.preview }); setEntries(await rpc<Entry[]>("list_websites")); setDraft(null); setUrl(""); setNotice(`Saved ${pageCount(draft.preview.pages.length)} for offline reading.`); requestAnimationFrame(() => field.current?.focus()); })}>{op.busy ? "Saving…" : "Save website"}</button>
           <button className="cloak-btn-secondary" onClick={back} disabled={op.busy}>Discard preview</button>
         </div>
-        {draft.preview.warnings.length > 0 && <details><summary>Import notes ({draft.preview.warnings.length})</summary><ul>{draft.preview.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></details>}
+        {draft.preview.warnings.length > 0 && <details><summary>Import notes ({formatInt(draft.preview.warnings.length)})</summary><ul className="space-y-1 pt-1 [overflow-wrap:anywhere]">{draft.preview.warnings.map((w, i) => <li key={i} className="[overflow-wrap:anywhere]">{w}</li>)}</ul></details>}
         <Reader pages={draft.preview.pages} />
       </>) : open ? (<>
         <Reader pages={open.pages} localModel={localModel} />
@@ -129,15 +129,21 @@ export default function WebsitesView({ localModel }: { localModel: string }) {
         <section aria-labelledby="web-saved-title">
           <h2 id="web-saved-title" className="mb-2.5 text-[17px] font-semibold">Saved websites</h2>
           {loading ? <p role="status" className="text-[13px] text-sec">Opening your library…</p> : !entries.length ? <p className="flex items-center gap-2 py-3 text-[13px] text-sec"><BookOpen size={19} aria-hidden="true" />No saved websites yet.</p> : (
-            <ul className="divide-y divide-hairline">{entries.map((e) => (
-              <li key={e.id}>
-                <button onClick={() => void op.run(async () => { setNotice(""); setOpen({ entry: e, pages: await rpc<Page[]>("read_website", { id: e.id }) }); })} disabled={phase !== "idle" || op.busy} className="flex w-full items-center gap-3 rounded-[5px] px-1.5 py-3 text-left cursor-pointer hover:bg-hover">
-                  <Globe aria-hidden="true" size={18} />
-                  <span className="min-w-0 flex-1"><strong className="block truncate text-[14px] font-medium">{e.title || e.url}</strong><small className="block truncate text-[13px] text-sec">{e.url} · {pageCount(e.pageCount)} · {new Date(e.savedAt).toLocaleDateString()}</small></span>
-                  <ChevronRight aria-hidden="true" size={16} />
-                </button>
-              </li>
-            ))}</ul>
+            <>
+              <ul className="divide-y divide-hairline">{entries.slice(0, entryLimit).map((e) => {
+                const displayTitle = e.title || e.url;
+                return (
+                  <li key={e.id}>
+                    <button onClick={() => void op.run(async () => { setNotice(""); setOpen({ entry: e, pages: await rpc<Page[]>("read_website", { id: e.id }) }); })} disabled={phase !== "idle" || op.busy} className="flex w-full items-center gap-3 rounded-[5px] px-1.5 py-3 text-left cursor-pointer hover:bg-hover">
+                      <Globe aria-hidden="true" size={18} className="shrink-0" />
+                      <span className="min-w-0 flex-1"><strong className="block truncate text-[14px] font-medium" title={displayTitle}>{displayTitle}</strong><small className="block truncate text-[13px] text-sec" title={e.url}>{e.url} · {pageCount(e.pageCount)} · {formatDateTime(e.savedAt, { dateStyle: "medium" })}</small></span>
+                      <ChevronRight aria-hidden="true" size={16} className="shrink-0" />
+                    </button>
+                  </li>
+                );
+              })}</ul>
+              <ShowMoreFooter shown={Math.min(entryLimit, entries.length)} total={entries.length} onMore={() => setEntryLimit((n) => n + 50)} />
+            </>
           )}
         </section>
       </>)}

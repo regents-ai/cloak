@@ -18,7 +18,7 @@ struct SettingsMenuRow<Selection: Hashable, Options: View>: View {
                     Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4).contentShape(.rect)
             }
-            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).contentShape(.rect)
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).hover(RoundedRectangle(cornerRadius: 6, style: .continuous), outset: 4).contentShape(.rect)
             .accessibilityLabel(title).accessibilityValue(value).accessibilityHint(note ?? "").disabled(!enabled)
             if let note { InfoButton("About \(title)", note: note) }
         }

@@ -48,6 +48,12 @@ pub const UNREACHABLE: &str = "https://127.0.0.1:1";
 pub const TEST_PHRASE: &str = "test test test test test test test test test test test junk";
 pub const SEPOLIA_PUBLIC_RPC: &str = "https://ethereum-sepolia-rpc.publicnode.com";
 pub const BASE_PUBLIC_RPC: &str = "https://base-rpc.publicnode.com";
+
+pub fn base_fork_rpc_url() -> String {
+    std::env::var("CLOAK_BASE_FORK_RPC_URL")
+        .or_else(|_| std::env::var("REGENT_BASE_RPC_URL"))
+        .unwrap_or_else(|_| "https://base.gateway.tenderly.co".to_owned())
+}
 pub const PP_PURPOSE: &str = "This signature is used to deterministically derive application-specific secrets from your master seed. It is not a transaction and will not cost any gas.";
 pub const ALL_PP_ROLES: [BrokerRole; 4] = [
     BrokerRole::PpRpc,

@@ -4,12 +4,13 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import type * as T from "../types/cloak";
 import type { ChatLink, ChatMessage, SavedChats } from "./chatHistory";
 import type { CloudRoute } from "./models";
+import { formatCount } from "./format";
 import { isTauriRuntime, onEvent, onSignal, rpc } from "./rpc";
 
 export { isTauriRuntime };
 export { SURPLUS_DEFAULT_MODEL } from "./models";
 export type TrayScreen = "chat" | "local" | "local-models" | "library" | "websites" | "voice" | "inbox" | "profile" | "projects" | "offline" | "cloud" | "zkapi" | "apps" | "activity" | "permissions" | "privateFunds" | "local-work" | "darkbloom" | "taskmarket" | "general" | "settings" | "status" | "advanced" | "feedback" | "trust-proofs" | "tour" | "updates";
-export const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+export const plural = (count: number, one: string, many: string) => formatCount(count, one, many);
 const RECORDING_EXT = ["m4a", "mp3", "wav", "flac", "aac", "ogg", "opus", "mp4", "mov", "m4v"];
 export const isRecording = (path: string) => RECORDING_EXT.includes(path.split(".").pop()?.toLowerCase() ?? "");
 const firstPicked = (v: string | string[] | null) => (typeof v === "string" ? v : Array.isArray(v) ? (v[0] ?? null) : null);
@@ -103,7 +104,7 @@ export const cloakIpc = {
     deleteProjectProfile: r1<string, T.AppStateSnapshot>("projectId"), setActiveProjectProfile: r1<string | null, T.AppStateSnapshot>("projectId"),
     removeNearTrace: r1<string, T.NearTracesSnapshotDto>("chatId"), scrubFeedbackSecrets: r1<string, { scrubbed: string; count: number }>("text"),
     revealWalletPrivateKey: r1<string, { walletId: string; address: string; privateKeyHex: string } | null>("walletId"), quoteZkapiDeposit: r1<number, T.ZkApiQuote>("microUsd"),
-    getVeniceOnchainHoldings: r1<string, T.VeniceOnChainHoldingsDto>("address"), topUpVeniceCredit: r1<number, { outcome: "added"; credited: number; balance: number } | { outcome: "stopped"; message: string; uncertain: boolean }>("amountMicroUsd"),
+    getVeniceOnchainHoldings: r1<string, T.VeniceOnChainHoldingsDto>("address"),
     closeBoundlessChannel: r1<string, void>("model"), circleGatewayDeposit: r1<number, { depositTxHash: string; amount: string }>("amountMicroUsd"),
     circleGatewayStatus: r1<string, { transferId: string; status: string; mintTxHash: string | null }>("transferId"), checkCctpBurn: r1<string, { status: string; ready: boolean; alreadyMinted?: boolean }>("burnTxHash"), clearCctpBurn: r1<string, void>("burnTxHash"),
     approvePhonePairing: r1<string, T.PhoneCompanionStatusDto>("requestId"), stagePhoneGuardianVault: r1<string, T.PhoneCompanionStatusDto>("passphrase"),
@@ -164,6 +165,7 @@ export const cloakIpc = {
   exportNearTrace: (chatId: string, model: string, createdMs: number, turns: T.NearTraceTurnInput[]): Promise<T.NearTracesSnapshotDto> => rpc("export_near_trace", { chatId, model, createdMs, turns }),
   copyPrivateKey: (privateKeyHex: string): Promise<void> => (isTauriRuntime() ? invoke("copy_private_key", { privateKeyHex }) : navigator.clipboard.writeText(privateKeyHex)),
   getZkapiWalletStatus: (retry = false): Promise<T.ZkApiWalletStatusDto> => rpc("get_zkapi_wallet_status", { retry }),
+  topUpVeniceCredit: (amountMicroUsd: number, beforeUsdcMicroUsd?: number | null, beforeCreditMicroUsd?: number | null): Promise<{ outcome: "added"; credited: number; balance: number } | { outcome: "stopped"; message: string; uncertain: boolean }> => rpc("top_up_venice_credit", { amountMicroUsd, beforeUsdcMicroUsd: beforeUsdcMicroUsd ?? null, beforeCreditMicroUsd: beforeCreditMicroUsd ?? null }),
   exportCloudSpendReport: (format: "csv" | "json", timeframe: string, provider: string): Promise<{ fileName: string; entryCount: number; format: "csv" | "json" } | null> => rpc("export_cloud_spend_report", { format, timeframe, provider }),
   circleGatewayTransfer: (recipient: string, amountMicroUsd: number, maxFeeMicroUsd: number): Promise<{ transferId: string | null; attestation: string | null; totalFeeUSDC: string | null; mintTxHash: string | null; amount: string }> => rpc("circle_gateway_transfer", { recipient, amountMicroUsd, maxFeeMicroUsd }),
   circleCctpMint: (burnTxHash: string, gasWallet?: "venice" | "surplus" | "arc"): Promise<{ mintTxHash: string; alreadyMinted?: boolean | null }> => rpc("circle_cctp_mint", { burnTxHash, gasWallet: gasWallet ?? null }),
@@ -188,4 +190,6 @@ export const cloakIpc = {
   getHermesRemoteMcpStatus: (): Promise<T.HermesRemoteMcpStatusDto> => rpc("get_hermes_remote_mcp_status"),
   createHermesRemoteMcpLease: (opts: { label?: string; ttlMinutes?: number; allowMemory?: boolean; allowWriteDraft?: boolean }): Promise<T.HermesRemoteMcpCreateOutcomeDto> => rpc("create_hermes_remote_mcp_lease", opts),
   revokeHermesRemoteMcpLease: (leaseId?: string | null): Promise<number> => rpc("revoke_hermes_remote_mcp_lease", { leaseId: leaseId ?? null }),
+  orbioAction: <TRes = unknown>(action: string, params: Record<string, unknown> = {}): Promise<TRes> => rpc("orbio_action", { action, params }),
+  opengradientAction: <TRes = unknown>(action: string, params: Record<string, unknown> = {}): Promise<TRes> => rpc("opengradient_action", { action, params }),
 };

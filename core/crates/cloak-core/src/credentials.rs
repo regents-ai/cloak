@@ -13,7 +13,7 @@ use tiny_keccak::{Hasher, Keccak};
 use uuid::Uuid;
 use zeroize::Zeroize;
 
-use crate::storage::{self, SecretStore, StorageError};
+use crate::storage::{self, SecretBacking, SecretBackingStatus, SecretStore, StorageError};
 use crate::vault::{VaultEntry, VaultError, WalletKind, WalletRecoveryVault};
 
 const CREDENTIALS_ENTROPY: &[u8] = b"regents-cloak-credentials-v1";
@@ -158,12 +158,14 @@ pub struct EncryptedCredentialStore {
     path: PathBuf,
     secret_store: SecretStore,
     payload: PersistedCredentials,
+    locked_reason: Option<String>,
 }
 
 impl fmt::Debug for EncryptedCredentialStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EncryptedCredentialStore")
             .field("path", &self.path)
+            .field("locked", &self.locked_reason.is_some())
             .field("has_near_key", &self.has_near_key())
             .field("has_venice_key", &self.has_venice_key())
             .field("has_surplus_key", &self.has_surplus_key())
@@ -193,10 +195,40 @@ impl EncryptedCredentialStore {
         } else {
             PersistedCredentials::default()
         };
-        Ok(Self { path, secret_store, payload })
+        Ok(Self { path, secret_store, payload, locked_reason: None })
+    }
+
+    /// Opens a fail-closed read-only placeholder when an existing `credentials.enc` could not be unlocked.
+    /// Preserves the on-disk file untouched and rejects all mutations so newly funded wallets can never be lost in a throwaway store.
+    pub fn open_locked(path: impl Into<PathBuf>, secret_store: SecretStore, reason: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            secret_store,
+            payload: PersistedCredentials::default(),
+            locked_reason: Some(reason.into()),
+        }
+    }
+
+    pub fn is_locked(&self) -> bool { self.locked_reason.is_some() }
+    pub fn locked_reason(&self) -> Option<&str> { self.locked_reason.as_deref() }
+
+    fn ensure_unlocked(&self) -> Result<(), CredentialError> {
+        if let Some(reason) = &self.locked_reason {
+            return Err(CredentialError::CorruptedStore(format!(
+                "Saved credentials at {} could not be unlocked ({reason}). Cloak refuses to create new wallets or overwrite saved keys until the vault is unlocked or recovered.",
+                self.path.display()
+            )));
+        }
+        Ok(())
     }
 
     pub fn path(&self) -> &Path { &self.path }
+    pub fn secret_backing(&self) -> SecretBacking {
+        SecretStore::file_backing(&self.path).unwrap_or_else(|| self.secret_store.backing())
+    }
+    pub fn secret_backing_status(&self) -> SecretBackingStatus {
+        SecretBackingStatus::from_backing(self.secret_backing())
+    }
     pub fn has_near_key(&self) -> bool { self.near_api_key().is_some() }
     pub fn has_venice_key(&self) -> bool { self.venice_api_key().is_some() }
     pub fn has_surplus_key(&self) -> bool { self.surplus_api_key().is_some() }
@@ -205,16 +237,19 @@ impl EncryptedCredentialStore {
     pub fn surplus_api_key(&self) -> Option<&str> { trimmed_key(&self.payload.surplus_api_key) }
 
     pub fn set_near_api_key(&mut self, key: Option<String>) -> Result<(), CredentialError> {
+        self.ensure_unlocked()?;
         replace_key(&mut self.payload.near_api_key, key);
         self.persist()
     }
 
     pub fn set_venice_api_key(&mut self, key: Option<String>) -> Result<(), CredentialError> {
+        self.ensure_unlocked()?;
         replace_key(&mut self.payload.venice_api_key, key);
         self.persist()
     }
 
     pub fn set_surplus_api_key(&mut self, key: Option<String>) -> Result<(), CredentialError> {
+        self.ensure_unlocked()?;
         replace_key(&mut self.payload.surplus_api_key, key);
         self.persist()
     }
@@ -232,6 +267,7 @@ impl EncryptedCredentialStore {
     pub fn has_provider_key(&self, provider_id: &str) -> bool { self.provider_api_key(provider_id).is_some() }
 
     pub fn set_provider_api_key(&mut self, provider_id: &str, key: Option<String>) -> Result<(), CredentialError> {
+        self.ensure_unlocked()?;
         let id = crate::provider_registry::ProviderId::parse(provider_id);
         match id.as_str() {
             "near" => return self.set_near_api_key(key),
@@ -254,6 +290,7 @@ impl EncryptedCredentialStore {
     }
 
     pub fn set_provider_key_meta(&mut self, provider_id: &str, meta: Option<ProviderKeyMetadata>) -> Result<(), CredentialError> {
+        self.ensure_unlocked()?;
         let norm = crate::provider_registry::ProviderId::parse(provider_id).as_str().to_string();
         match meta {
             Some(m) => { self.payload.provider_key_meta.insert(norm, m); }
@@ -272,6 +309,7 @@ impl EncryptedCredentialStore {
     }
 
     pub fn create_wallet(&mut self, kind: WalletKind, label: impl Into<String>) -> Result<VaultWalletSummary, CredentialError> {
+        self.ensure_unlocked()?;
         let (address, private_key_hex) = generate_secp256k1_evm_keypair();
         let clean = label.into().trim().to_string();
         let wallet = StoredWallet {
@@ -313,12 +351,19 @@ impl EncryptedCredentialStore {
     }
 
     pub fn export_cloakvault_with_rounds(&self, passphrase: &str, destination: &Path, rounds: u32) -> Result<VaultExportSummary, CredentialError> {
-        let entries: Vec<VaultEntry> = self
+        self.ensure_unlocked()?;
+        let mut entries: Vec<VaultEntry> = self
             .payload
             .wallets
             .iter()
             .map(|w| VaultEntry::new(w.kind, w.address.clone(), w.private_key_hex.clone()))
             .collect();
+        if let Some(dir) = self.path.parent()
+            && let Ok(Some(tm)) = crate::taskmarket::TaskmarketController::export_wallet_entry_in(dir)
+            && !entries.iter().any(|e| e.kind == WalletKind::Taskmarket && e.address.eq_ignore_ascii_case(&tm.address))
+        {
+            entries.push(tm);
+        }
         let sealed = WalletRecoveryVault::seal(&entries, passphrase, rounds, Utc::now())?;
         WalletRecoveryVault::write(&sealed, destination)?;
         let count = entries.len();
@@ -347,6 +392,7 @@ impl EncryptedCredentialStore {
     }
 
     pub fn import_cloakvault(&mut self, source: &Path, passphrase: &str) -> Result<VaultImportSummary, CredentialError> {
+        self.ensure_unlocked()?;
         let payload = WalletRecoveryVault::open(&fs::read(source)?, passphrase)?;
         let mut existing: HashSet<(WalletKind, String)> = self
             .payload
@@ -356,6 +402,9 @@ impl EncryptedCredentialStore {
             .collect();
         let (mut imported_count, mut skipped_duplicates) = (0usize, 0usize);
         for entry in &payload.entries {
+            if entry.kind == WalletKind::Taskmarket && let Some(dir) = self.path.parent() {
+                let _ = crate::taskmarket::TaskmarketController::import_wallet_entry_in(dir, entry);
+            }
             if !existing.insert((entry.kind, entry.address.to_lowercase())) {
                 skipped_duplicates += 1;
                 continue;
@@ -377,6 +426,7 @@ impl EncryptedCredentialStore {
     }
 
     fn persist(&self) -> Result<(), CredentialError> {
+        self.ensure_unlocked()?;
         let mut plain = serde_json::to_vec(&self.payload).map_err(|e| CredentialError::CorruptedStore(e.to_string()))?;
         let sealed = self.secret_store.protect(&plain, CREDENTIALS_ENTROPY);
         plain.zeroize();
@@ -449,8 +499,11 @@ mod tests {
         store.set_venice_api_key(Some(venice_secret.into())).unwrap();
 
         let w_tempo = store.create_wallet(WalletKind::Tempo, "Primary Tempo").unwrap();
+        let w_tempo2 = store.create_wallet(WalletKind::Tempo, "Second Tempo").unwrap();
         let w_venice = store.create_wallet(WalletKind::Venice, "Base USDC").unwrap();
-        assert!(is_valid_evm_address(&w_tempo.address) && is_valid_evm_address(&w_venice.address) && w_tempo.address != w_venice.address);
+        assert!(is_valid_evm_address(&w_tempo.address) && is_valid_evm_address(&w_venice.address) && w_tempo.address != w_venice.address && w_tempo.address != w_tempo2.address);
+        let mut tm = crate::taskmarket::TaskmarketController::open(dir.path().to_path_buf()).unwrap();
+        let tm_status = tm.create_dedicated_wallet().unwrap();
 
         let dbg = format!("{store:?}");
         let disk = String::from_utf8_lossy(&fs::read(&cred_path).unwrap()).into_owned();
@@ -460,20 +513,38 @@ mod tests {
         assert!(!serde_json::to_string(&store.list_wallets()).unwrap().contains("privateKey"));
 
         let reopened = EncryptedCredentialStore::open(&cred_path, SecretStore::new(dir.path())).unwrap();
-        assert_eq!((reopened.near_api_key(), reopened.venice_api_key(), reopened.list_wallets().len()), (Some(near_secret), Some(venice_secret), 2));
+        assert_eq!((reopened.near_api_key(), reopened.venice_api_key(), reopened.list_wallets().len()), (Some(near_secret), Some(venice_secret), 3));
 
         let vault_file = dir.path().join("recovery.cloakvault");
         let pass = "vault-recovery-passphrase-2026";
-        assert_eq!(reopened.export_cloakvault_with_rounds(pass, &vault_file, 100_000).unwrap().entry_count, 2);
+        assert_eq!(reopened.export_cloakvault_with_rounds(pass, &vault_file, 100_000).unwrap().entry_count, 4);
         assert!(vault_file.exists());
         let inspected = EncryptedCredentialStore::inspect_cloakvault(&vault_file, pass).unwrap();
-        assert_eq!((inspected.version, inspected.entries.len()), (1, 2));
+        assert_eq!((inspected.version, inspected.entries.len()), (1, 4));
+        assert!(inspected.entries.iter().any(|e| e.kind == WalletKind::Taskmarket && Some(e.address.as_str()) == tm_status.wallet_address.as_deref()));
 
         let dir2 = tempfile::tempdir().unwrap();
         let mut store2 = EncryptedCredentialStore::open(dir2.path().join("credentials.enc"), SecretStore::new(dir2.path())).unwrap();
         let first = store2.import_cloakvault(&vault_file, pass).unwrap();
-        assert_eq!((first.imported_count, first.skipped_duplicates), (2, 0));
+        assert_eq!((first.imported_count, first.skipped_duplicates), (4, 0));
+        let restored_tm = crate::taskmarket::TaskmarketController::open(dir2.path().to_path_buf()).unwrap().wallet_status();
+        assert_eq!(restored_tm.wallet_address, tm_status.wallet_address);
         let second = store2.import_cloakvault(&vault_file, pass).unwrap();
-        assert_eq!((second.imported_count, second.skipped_duplicates, second.wallets.len()), (0, 2, 2));
+        assert_eq!((second.imported_count, second.skipped_duplicates, second.wallets.len()), (0, 4, 4));
+    }
+
+    #[test]
+    fn locked_store_fails_closed_and_preserves_existing_credentials_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let cred_path = dir.path().join("credentials.enc");
+        fs::write(&cred_path, b"corrupt-or-unreadable-vault-bytes").unwrap();
+        let mut locked = EncryptedCredentialStore::open_locked(&cred_path, SecretStore::new(dir.path()), "keyring locked");
+        assert!(locked.is_locked());
+        assert_eq!(locked.locked_reason(), Some("keyring locked"));
+        assert!(locked.create_wallet(WalletKind::Tempo, "Blocked").is_err());
+        assert!(locked.set_near_api_key(Some("near-key".into())).is_err());
+        assert!(locked.set_provider_api_key("venice", Some("venice-key".into())).is_err());
+        assert!(locked.export_cloakvault_with_rounds("pw", &dir.path().join("out.cloakvault"), 100_000).is_err());
+        assert_eq!(fs::read(&cred_path).unwrap(), b"corrupt-or-unreadable-vault-bytes");
     }
 }

@@ -40,7 +40,7 @@ struct ActionSheetChrome<HeaderTrailing: View, Content: View, Footer: View>: Vie
             }.padding(.horizontal, 18).padding(.vertical, 14)
             Divider(); content(); Divider()
             HStack(spacing: 10) { footer() }.padding(.horizontal, 18).padding(.vertical, 12)
-        }.frame(width: width, height: height).frame(maxHeight: maxHeight)
+        }.frame(width: width, height: height).frame(maxHeight: maxHeight).buttonStyle(.cloakPush)
     }
 }
 
@@ -63,7 +63,7 @@ struct FundActionSheet<Content: View, FooterLeading: View>: View {
             if busy { ProgressView().controlSize(.small) }
             footerLeading(); Spacer(minLength: 0)
             Button(cancelTitle, action: onCancel).keyboardShortcut(.cancelAction)
-            Button(primaryTitle, action: onPrimary).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(primaryDisabled || busy)
+            Button(primaryTitle, action: onPrimary).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).disabled(primaryDisabled || busy)
         }
     }
 }
@@ -71,6 +71,67 @@ struct FundActionSheet<Content: View, FooterLeading: View>: View {
 extension FundActionSheet where FooterLeading == EmptyView {
     init(title: String, subtitle: String? = nil, primaryTitle: String, primaryDisabled: Bool = false, busy: Bool = false, width: CGFloat = 460, cancelTitle: String = "Cancel", onCancel: @escaping () -> Void, onPrimary: @escaping () -> Void, @ViewBuilder content: @escaping () -> Content) {
         self.init(title: title, subtitle: subtitle, primaryTitle: primaryTitle, primaryDisabled: primaryDisabled, busy: busy, width: width, cancelTitle: cancelTitle, onCancel: onCancel, onPrimary: onPrimary, footerLeading: { EmptyView() }, content: content)
+    }
+}
+
+/// Confirmation sheet before opening an external URL in the user's default browser.
+/// Dismisses on top-right X, Escape, or Command-W; confirms on bottom-right Yes (or Return).
+struct ExternalBrowserConfirmSheet: View {
+    let url: URL
+    let onConfirm: () -> Void
+    let onClose: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "arrow.up.right.square")
+                    .font(.title2)
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Open \(url.absoluteString) in your default web browser?")
+                        .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                    Text("Your browser will connect directly outside Cloak.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(Color.primary.opacity(0.08), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+                .accessibilityIdentifier("cloak.externalLink.close")
+                .keyboardShortcut(.cancelAction)
+            }
+            HStack {
+                // Hidden Cmd+W close binding so Command-W always dismisses this modal cleanly.
+                Button("") { onClose() }
+                    .keyboardShortcut("w", modifiers: .command)
+                    .frame(width: 0, height: 0)
+                    .opacity(0)
+                    .accessibilityHidden(true)
+                Spacer()
+                Button("Yes") {
+                    onConfirm()
+                    onClose()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("cloak.externalLink.yes")
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+        .onExitCommand { onClose() }
+        .onReceive(NotificationCenter.default.publisher(for: .cloakDismissActiveSheet)) { _ in onClose() }
     }
 }
 
@@ -88,7 +149,8 @@ struct InlineNoticeBanner<Trailing: View>: View {
             }
             Spacer(minLength: 4); trailing()
             if let onDismiss {
-                Button(action: onDismiss) { Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly).foregroundStyle(.secondary) }.buttonStyle(.plain)
+                Button(action: onDismiss) { Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly).foregroundStyle(.secondary).frame(width: 20, height: 20) }
+                    .buttonStyle(.tactile(Circle(), pressScale: 0.92, hoverOpacity: 0.10))
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 9).frame(maxWidth: .infinity, alignment: .leading)
@@ -162,10 +224,10 @@ struct CopyableAddressRow: View {
             Spacer(minLength: 4)
             if let onCopy {
                 Button {
-                    onCopy(); copied = true
-                    Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
-                } label: { Label(copied ? "Copied" : copyTitle, systemImage: copied ? "checkmark" : "doc.on.doc").labelStyle(.iconOnly).frame(width: 22, height: 22) }
-                    .buttonStyle(.borderless).hover(Circle()).tip(copied ? "Copied" : copyTitle)
+                    onCopy(); withAnimation(Motion.quick) { copied = true }
+                    Task { try? await Task.sleep(for: .seconds(1.5)); withAnimation(Motion.quick) { copied = false } }
+                } label: { Label(copied ? "Copied" : copyTitle, systemImage: copied ? "checkmark" : "doc.on.doc").labelStyle(.iconOnly).contentTransition(.symbolEffect(.replace)).frame(width: 22, height: 22) }
+                    .buttonStyle(.tactile(Circle(), pressScale: 0.92)).tip(copied ? "Copied" : copyTitle)
             } else { CopyButton(copyTitle, side: 22, text: value) }
         }
     }
@@ -246,6 +308,7 @@ struct MetricHairlineStrip: View {
 struct CopyActionButton: View {
     let title: String; var copiedTitle = "Copied"; let copy: () -> Void
     @State private var copied = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     init(_ title: String = "Copy", copiedTitle: String = "Copied", text: String) {
         self.title = title; self.copiedTitle = copiedTitle; self.copy = { Clipboard.copy(text) }
     }
@@ -254,9 +317,9 @@ struct CopyActionButton: View {
     }
     var body: some View {
         Button {
-            copy(); copied = true
-            Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
-        } label: { Label(copied ? copiedTitle : title, systemImage: copied ? "checkmark" : "doc.on.doc") }
+            copy(); withAnimation(reduceMotion ? nil : Motion.quick) { copied = true }
+            Task { try? await Task.sleep(for: .seconds(1.5)); withAnimation(reduceMotion ? nil : Motion.quick) { copied = false } }
+        } label: { Label(copied ? copiedTitle : title, systemImage: copied ? "checkmark" : "doc.on.doc").contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace)) }
     }
 }
 
@@ -296,7 +359,7 @@ struct DisclosureHeader<Trailing: View>: View {
                 Spacer(minLength: 0); trailing()
             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
         }
-        .buttonStyle(.plain).hover(RoundedRectangle(cornerRadius: 6), outset: 4)
+        .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.99, hoverOpacity: 0.08, outset: 4))
         .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
     }
 }

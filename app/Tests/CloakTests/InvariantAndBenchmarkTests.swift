@@ -155,9 +155,10 @@ struct InvariantAndBenchmarkTests {
             }
             let snap = await ledger.snapshot(); #expect(snap.spentTodayMicroUSD + snap.reservedMicroUSD <= dailyCap)
         }
-        let crashFile = dir.appending(path: "crash-ledger.json"); let beforeCrash = SpendLedger(file: crashFile)
-        let resDecision = await beforeCrash.authorize(SpendQuote(idempotencyKey: "in-flight-crash", service: "CrashTest", provider: "venice", network: .base, expectedChainID: PaymentNetwork.base.chainID, asset: "USDC", maxMicroUSD: 200_000, leavesThisMac: "Masked"), policy: policy)
+        let crashFile = dir.appending(path: "crash-ledger.json"); var beforeCrash: SpendLedger? = SpendLedger(file: crashFile)
+        let resDecision = await beforeCrash!.authorize(SpendQuote(idempotencyKey: "in-flight-crash", service: "CrashTest", provider: "venice", network: .base, expectedChainID: PaymentNetwork.base.chainID, asset: "USDC", maxMicroUSD: 200_000, leavesThisMac: "Masked"), policy: policy)
         guard case .approved = resDecision else { Issue.record("Expected crash test reservation to approve"); return }
+        beforeCrash = nil
         let afterSnap = await SpendLedger(file: crashFile).snapshot()
         #expect(afterSnap.reservedMicroUSD == 0); #expect(afterSnap.spentTodayMicroUSD == 200_000); #expect(afterSnap.recentReceipts.first?.status == .ambiguous)
     }

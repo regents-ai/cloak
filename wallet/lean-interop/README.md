@@ -17,8 +17,10 @@
    - Enforces zero raw witness or unsalted `witness_hash` egress onto wire payloads.
 4. **Honest Non-ZK Prototype vs. Future ZK-WHIR Separation (`prover.rs`):**
    - `PrototypeKeccakMerkleProver` executes real depth-32 Keccak-256 Merkle membership proving over synthetic test data and **fails closed** if given a real wallet note under `NonZkPrototypeGf192`.
-5. **5-Stage EIP-8288 Aggregation Lifecycle & Untrusted Aggregator Client (`aggregator.rs`, `verifier.rs`):**
-   - `LocalAuthAndProofVerified` → `SubmittedToAggregator` → `ReturnedAggregateVerified` → `IncludedInBlock` → `FinalizedUnderChainPolicy`.
+5. **Orthogonal, Unforgeable `VerificationEvidence` & Aggregation Lifecycle (`traits.rs`, `aggregator.rs`, `verifier.rs`):**
+   - `VerificationEvidence` and `HidingAttestation` have private fields and implement `Serialize` only (never `Deserialize`); untrusted JSON uses separate `VerificationEvidenceReport` / `HidingAttestationReport` DTOs.
+   - Verification facts (`SyntheticFixture`, `StructurallyValid`, `SignatureVerified`, `PcsOpeningVerified`, `ApplicationRelationVerified`, `AggregateVerified`, `Included`, `Finalized`) are tracked as an orthogonal `VerifiedProperties` set with no scalar rank ordering (`Included`/`Finalized` or `PcsOpeningVerified` never imply `ApplicationRelationVerified` or `AggregateVerified`).
+   - `LWHIR1` metadata-bound WHIR opening tests verify strictly at `EvidenceLevel::PcsOpeningVerified` (`ReturnedMetadataOpeningVerified`), reserving `AggregateVerified` for future real recursive aggregate-proof verifiers.
 6. **Reproducible Upstream Benchmark CLI (`cloak-lean-bench`) & Byte-Exact Daisugi RLP (`daisugi_rlp.rs`):**
    - Exports both `ethereum/csp-benchmarks` (Ethproofs) and `leanEthereum/leanBench` JSON schemas with cold/warm runs, peak RSS, CPU ISA metadata, and explicit `hiding_mode`.
    - Implements Nethermind `af50ed19` (`daisugi-devnet-0`) EIP-8141 (`0x06`) FrameTx + EIP-8250 `nonce_keys` + EIP-8288 `MempoolWrapper` RLP encoding, verified live against `https://rpc.daisugi-devnet-0.ethpandaops.io`.
@@ -29,7 +31,7 @@ Raw `csp-benchmarks` + `leanBench` JSON outputs are committed under [`benchmarks
 
 ### Real Upstream `leanPCS` WHIR `pcs_claim` (`db77697f`, `n = 15`, `NonZkPrototypeGf192`, synthetic only)
 
-| Hardware / OS | `commit` | `open` | `verify` | Wire `PCS_claim` | Peak RSS |
+| Hardware / OS | `commit` | `open` | `verify` | `PCS_claim` Wire Bytes *(not full opening proof)* | Peak RSS |
 | --- | --- | --- | --- | --- | --- |
 | Apple Silicon 16c (`aarch64` `neon`) | `1.219 ms` | `3.334 ms` | `1.014 ms` | `442 B` | `9.93 MB` |
 | macOS CI 3c (`aarch64` `neon`) | `6.047 ms` | `20.296 ms` | `3.113 ms` | `442 B` | `9.27 MB` |

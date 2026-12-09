@@ -23,8 +23,9 @@ struct TitlebarModePill: View {
                 Text("·").foregroundStyle(.tertiary).accessibilityHidden(true)
                 Text(modelLabel).foregroundStyle(contrast == .increased ? Color.primary : Color.secondary).lineLimit(1).truncationMode(.tail)
                 Image(systemName: "chevron.down").font(.system(size: chevronSize, weight: .semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
-            }.padding(.horizontal, 4)
+            }.padding(.horizontal, 8).padding(.vertical, 4)
         }
+        .buttonStyle(.tactile(cornerRadius: 8, pressScale: 0.97, hoverOpacity: 0.08))
         .arrivalPulse(kind == .llama ? .localChatComposer : .cloudChatComposer, cornerRadius: 8)
         .popover(isPresented: $chat.showingModelPicker, arrowEdge: .bottom) {
             ScrollView {
@@ -245,8 +246,7 @@ struct RoutePickerRow: View {
                 if selected { Image(systemName: "checkmark").font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor).padding(.top, 2).accessibilityHidden(true) }
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
-            .background(selected ? Color.accentColor.opacity(0.10) : (hovering ? Color.primary.opacity(0.06) : .clear), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : []).onHover { hovering = $0 }
+            .background(selected ? Color.accentColor.opacity(0.11) : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }.buttonStyle(.tactile(cornerRadius: 8, pressScale: 0.985, hoverOpacity: 0.07, suppressHover: selected)).accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

@@ -289,7 +289,7 @@ async fn handle_broadcaster_conn(
                 "aggregate-corrupt" => (profile_id.to_string(), spec_digest.to_string(), serde_json::json!(format!("0x{}", hex::encode([0xeeu8; 64]))), serde_json::json!([deps_hash])),
                 "aggregate-wrong-spec" => ("wrong-spec-drift-9999".to_string(), format!("0x{}", hex::encode([0x99u8; 32])), serde_json::Value::Null, serde_json::json!([])),
                 _ => {
-                    let agg = cloak_lean_interop::aggregator::build_mock_aggregate_proof_hex(&spec, &[deps_hash.to_string()], b"testchain-honest-aggregate");
+                    let agg = cloak_lean_interop::aggregator::build_whir_aggregate_proof_hex(&spec, &[deps_hash.to_string()], b"testchain-honest-aggregate");
                     (profile_id.to_string(), spec_digest.to_string(), serde_json::Value::String(agg), serde_json::json!([deps_hash]))
                 }
             };

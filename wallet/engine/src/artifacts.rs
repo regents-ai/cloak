@@ -215,8 +215,14 @@ impl ArtifactStore {
         let pin = find_pin(rel_path).ok_or_else(|| {
             Failure::invalid_request("That proving file is not in the pinned manifest.", "artifact")
         })?;
-        if let Some(cached) = self.read_verified(pin.path)? {
-            return Ok(cached);
+        match self.read_verified(pin.path) {
+            Ok(Some(cached)) => return Ok(cached),
+            Ok(None) => {}
+            Err(_) => {
+                // Self-heal corrupted or truncated cached artifact by removing it and refetching verified bytes.
+                let path = self.root.join(pin.path);
+                let _ = fs::remove_file(&path);
+            }
         }
         let dl_err = |place| Failure::new(Code::Network, "The proving files could not be downloaded.", place);
         let client = http::build_client("artifacts", Duration::from_secs(120))?;

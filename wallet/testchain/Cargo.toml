@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 alloy = { workspace = true, features = ["std", "network", "providers", "rpc-types"] }
-cloak-lean-interop = { path = "../lean-interop", features = ["daisugi-profile", "leanpcs-proto"] }
+cloak-lean-interop = { path = "../lean-interop", features = ["daisugi-profile", "leanpcs-proto", "leanpcs-whir"] }
 cloak-wallet = { path = "../engine" }
 kohaku-fork-kit = { workspace = true }
 rand = { workspace = true }

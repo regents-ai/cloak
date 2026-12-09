@@ -131,21 +131,21 @@ private struct ClipboardGuardToastView: View {
                 Button(action: dismiss) {
                     Label("Close", systemImage: "xmark").labelStyle(.iconOnly)
                         .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                        .frame(width: closeSide, height: closeSide).contentShape(Circle())
+                        .frame(width: closeSide, height: closeSide)
                 }
-                .buttonStyle(.plain).tip("Close")
+                .buttonStyle(.tactile(Circle(), pressScale: 0.90, hoverOpacity: 0.10)).tip("Close")
             }
             HStack(spacing: 7) {
                 Button(action: scrub) {
                     Label("Scrub Clipboard", systemImage: "eraser.line.dashed")
                         .font(.caption.weight(.semibold)).foregroundStyle(.white)
                         .padding(.horizontal, 10).padding(.vertical, 4).background(Color.orange.opacity(0.90), in: Capsule())
-                }.buttonStyle(.plain)
+                }.buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.12))
                 Button(action: clear) {
                     Label("Clear", systemImage: "trash")
                         .font(.caption.weight(.medium)).foregroundStyle(.primary)
                         .padding(.horizontal, 9).padding(.vertical, 4).background(Color.primary.opacity(0.10), in: Capsule())
-                }.buttonStyle(.plain)
+                }.buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08))
                 Spacer(minLength: 0)
             }
         }

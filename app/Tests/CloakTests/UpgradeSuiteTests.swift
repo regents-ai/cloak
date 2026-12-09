@@ -6,7 +6,6 @@ import CloakSupervisor
 import CryptoKit
 import Foundation
 import Testing
-
 @Suite
 @MainActor
 struct UpgradeSuiteTests {
@@ -18,7 +17,6 @@ struct UpgradeSuiteTests {
         let parsed = LocalServerDiscovery.parseModels(data: payload, kind: .mlxServe, baseURL: URL(string: "http://127.0.0.1:11234")!)
         #expect(parsed.count == 4); #expect(parsed.map(\.modelID) == ["thinkymachines/Inkling-2-Mini-JANGH2", "mlx-community/Qwen3.6-35B-A3B-4bit", "qwen/qwen3-4b-instruct", "meta/llama-3.3-8b-instruct"])
     }
-
     @Test func smartPrivateRouterSelectsBestReadyRailWithoutSilentFallback() {
         let allReady = PrivateCloudAvailability(nearReady: true, veniceReady: true, boundlessReady: true, zkapiReady: true)
         #expect(SmartPrivateRouter.resolve(preset: .fast, availability: allReady).rail == .near)
@@ -32,7 +30,6 @@ struct UpgradeSuiteTests {
         let unfundedFast = SmartPrivateRouter.resolve(preset: .fast, availability: PrivateCloudAvailability())
         #expect(unfundedFast.ready == false); #expect(unfundedFast.rail == .venice); #expect(unfundedFast.summary.contains("Add funds"))
     }
-
     @Test func servingQoSEvaluatesThermalBatteryQuietHoursAndEarnToSpend() {
         let p = ServingQoSPolicy.default
         #expect(ServingQoS.evaluate(policy: p, condition: .init(onBattery: false, thermal: .fair, hour: 14)) == .allow)
@@ -50,7 +47,6 @@ struct UpgradeSuiteTests {
         #expect(ServingNetworkDescriptor.catalog.map(\.id) == ["darkbloom", "antseed", "gonka"])
         #expect(ServingNetworkDescriptor.catalog.first?.status == .active); #expect(ServingNetworkDescriptor.catalog.dropFirst().allSatisfy { $0.status == .evaluating })
     }
-
     @Test func servingQoSBoundarySchedulingHasZeroTimersUnderDefaultPolicy() {
         var utc = Calendar(identifier: .gregorian); utc.timeZone = TimeZone(secondsFromGMT: 0)!
         let now = utc.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 21, minute: 30, second: 0))!
@@ -68,7 +64,6 @@ struct UpgradeSuiteTests {
         #expect(ServingQoS.nextScheduledEvaluationDelay(policy: capped, condition: ServingHostCondition(onBattery: false, thermal: .nominal, hour: 14, idleSeconds: 310, selectedModelMemoryGB: 24.0), now: now, calendar: utc) == 30.0)
         #expect(ServingQoS.nextScheduledEvaluationDelay(policy: capped, condition: ServingHostCondition(onBattery: true, thermal: .nominal, hour: 14, idleSeconds: 120, selectedModelMemoryGB: 24.0), now: now, calendar: utc) == nil)
     }
-
     @Test func servingResourceLimitsEnforceInUseVsIdleRAMAndCLIFlags() {
         #expect(ServingQoS.maxConfigurableRAMGB(totalRAMGB: 16) == 12); #expect(ServingQoS.maxConfigurableRAMGB(totalRAMGB: 32) == 28); #expect(ServingQoS.maxConfigurableRAMGB(totalRAMGB: 48) == 44)
         #expect(ServingQoS.defaultIdleMaxRAMGB(totalRAMGB: 48) == 40); #expect(ServingQoS.defaultInUseMaxRAMGB(totalRAMGB: 48) == 16)
@@ -82,7 +77,6 @@ struct UpgradeSuiteTests {
         #expect(Darkbloom.startArguments(model: "m1", alsoServe: true, allowWhileInUse: false, meFirstIdleMinutes: 10, availableFlags: allFlags) == ["start", "--me-first", "--me-first-idle", "10", "--route", "this-mac", "--bind", "127.0.0.1", "--model", "m1"])
         #expect(Darkbloom.startArguments(model: "m1", alsoServe: true, allowWhileInUse: true, meFirstIdleMinutes: 5, availableFlags: allFlags) == ["start", "--local-endpoint", "--no-me-first", "--route", "this-mac", "--bind", "127.0.0.1", "--model", "m1"])
     }
-
     @Test func doorLocalRouteServesZeroCostCompletionsWithPrivacyShieldAndNoRemoteSpend() async throws {
         let folder = try Self.tempDir("cloak-door-local"); defer { try? FileManager.default.removeItem(at: folder) }
         final class Recorder: @unchecked Sendable { var localBodies: [String] = [], rewordCalls = 0, payCalls = 0 }
@@ -102,7 +96,6 @@ struct UpgradeSuiteTests {
         #expect(recorder.localBodies[0].contains("[ENTITY_1]")); #expect(!recorder.localBodies[0].contains("Mira Vale"))
         #expect(ok.body.contains("Reviewed Mira Vale locally.")); #expect(door.spendSnapshot.spentTodayMicroUSD == 0)
     }
-
     @Test func projectProfileIsolatesFoldersMergesPrivateTermsAndOverridesDoorModel() throws {
         let profile = ProjectProfile(name: "Acme Client Audit", approvedFolders: ["/Users/dev/acme-repo", "/Users/dev/acme-repo", ""], privateTerms: "Acme Corp, cedar-relay\nalice.eth", route: .local, doorModelOverride: "inkling-2-mini-jangh2", localNotes: "Client audit rules: check ERC-20 overflow paths only.")
         #expect(profile.approvedFolders == ["/Users/dev/acme-repo"]); #expect(profile.parsedPrivateTerms == ["Acme Corp", "cedar-relay", "alice.eth"])
@@ -115,14 +108,12 @@ struct UpgradeSuiteTests {
         #expect(ProjectProfileResolver.effectiveDoorModel(active: nil, globalModel: "qwen/qwen3-coder") == "qwen/qwen3-coder")
         #expect(try JSONDecoder().decode([ProjectProfile].self, from: JSONEncoder().encode([profile])) == [profile])
     }
-
     @Test func securityProfileEnforcesThreeTierCapabilitiesAndRefusalMessages() throws {
         #expect(!SecurityProfile.localOnly.allowsAnyCloud); #expect(!SecurityProfile.localOnly.allowsNear); #expect(!SecurityProfile.localOnly.allowsTokenInference); #expect(!SecurityProfile.localOnly.allowsZkAPI); #expect(!SecurityProfile.localOnly.allowsNetworkServing); #expect(!SecurityProfile.localOnly.allowsCloudIntegrations); #expect(!SecurityProfile.localOnly.enforcesTorAndCover)
         #expect(SecurityProfile.anonCloud.allowsAnyCloud); #expect(SecurityProfile.anonCloud.allowsZkAPI); #expect(!SecurityProfile.anonCloud.allowsNear); #expect(!SecurityProfile.anonCloud.allowsTokenInference); #expect(!SecurityProfile.anonCloud.allowsNetworkServing); #expect(!SecurityProfile.anonCloud.allowsCloudIntegrations); #expect(SecurityProfile.anonCloud.enforcesTorAndCover); #expect(SecurityProfile.anonCloud.enforcesPromptRewriting)
         #expect(SecurityProfile.privateCloud.allowsAnyCloud); #expect(SecurityProfile.privateCloud.allowsNear); #expect(SecurityProfile.privateCloud.allowsTokenInference); #expect(SecurityProfile.privateCloud.allowsZkAPI); #expect(SecurityProfile.privateCloud.allowsNetworkServing); #expect(SecurityProfile.privateCloud.allowsCloudIntegrations); #expect(!SecurityProfile.privateCloud.enforcesTorAndCover); #expect(!SecurityProfile.privateCloud.enforcesPromptRewriting)
         #expect(try JSONDecoder().decode([SecurityProfile].self, from: JSONEncoder().encode(SecurityProfile.allCases)) == SecurityProfile.allCases)
     }
-
     @Test func doorEnforcesSecurityProfileFailClosedWithHTTP403() async throws {
         let folder = try Self.tempDir("cloak-door-profile"); defer { try? FileManager.default.removeItem(at: folder) }
         final class Recorder: @unchecked Sendable { var rewordCalls = 0, nearCalls = 0, veniceCalls = 0 }
@@ -134,7 +125,6 @@ struct UpgradeSuiteTests {
         #expect(resp.status == 403); #expect(resp.body.contains("security_profile_blocked")); #expect(resp.body.contains("Local only"))
         #expect(recorder.rewordCalls == 0); #expect(recorder.nearCalls == 0); #expect(recorder.veniceCalls == 0)
     }
-
     @Test func doorNearRouteServesAnthropicMessagesWithPrivacyShieldAndNoRewrite() async throws {
         let folder = try Self.tempDir("cloak-door-near"); defer { try? FileManager.default.removeItem(at: folder) }
         final class Recorder: @unchecked Sendable { var nearBodies: [String] = [], rewordCalls = 0 }
@@ -153,7 +143,6 @@ struct UpgradeSuiteTests {
         let nearReceipt = try #require(door.spendSnapshot.recentReceipts.first)
         #expect(nearReceipt.effectiveFundingKind == .accountCredit); #expect(nearReceipt.network == nil); #expect(nearReceipt.provider == "near"); #expect(nearReceipt.asset == "NEAR credits")
     }
-
     @Test func doorVeniceRouteServesCompletionsWithPrivacyShieldRewriterAndBaseUSDCLedger() async throws {
         let folder = try Self.tempDir("cloak-door-venice"); defer { try? FileManager.default.removeItem(at: folder) }
         final class Recorder: @unchecked Sendable { var veniceBodies: [String] = [], identities: [String] = [], rewordCalls = 0 }
@@ -169,7 +158,6 @@ struct UpgradeSuiteTests {
         #expect(recorder.veniceBodies[0].contains("qwen3-coder-480b")); #expect(recorder.veniceBodies[0].contains("Paraphrased:")); #expect(recorder.veniceBodies[0].contains("[ENTITY_1]")); #expect(!recorder.veniceBodies[0].contains("Helios Corp")); #expect(recorder.veniceBodies[0].contains(#""max_tokens":"#))
         #expect(resp.body.contains("Venice handled Helios Corp.")); #expect(door.spendSnapshot.spentTodayMicroUSD == 7_000); #expect(door.spendSnapshot.recentReceipts.first?.network == .base); #expect(door.spendSnapshot.recentReceipts.first?.asset == "USDC")
     }
-
     @Test func doorSpendGuardEnforcesProtocolCapsUncappedUsageAndNeverReleasesOnParseFailure() async throws {
         let folder = try Self.tempDir("cloak-door-spend-audit"); defer { try? FileManager.default.removeItem(at: folder) }
         final class StateBox: @unchecked Sendable { var veniceCalls = 0; var replyBody = "" }
@@ -177,7 +165,6 @@ struct UpgradeSuiteTests {
         let door = Self.makeDoor(in: folder, macRoute: { .venice }, veniceModels: { Data(#"{"object":"list","data":[{"id":"expensive-model","pricing":{"input":10.0,"output":30.0}},{"id":"high-cap-model","oaRequestLimitMicroUsd":1000000,"pricing":{"input":1.0,"output":2.0}}]}"#.utf8) }, veniceComplete: { _, _ in state.veniceCalls += 1; return Data(state.replyBody.utf8) }, spendLedger: SpendLedger(file: folder.appending(path: "spend.json")), spendPolicy: { SpendPolicy(enabled: true, dailyLimitMicroUSD: 1_000_000, perCallLimitMicroUSD: 100_000) }, requestMaxMicroUSD: { _ in 50_000 })
         await door.open(); try #require(door.state == .open); defer { Task { await door.close() } }
         let pass = try #require(await door.add("Budget Client"))
-
         let tooBig = try await Self.httpPost(port: door.port, path: "/v1/chat/completions", auth: "Bearer \(pass)", body: #"{"model":"expensive-model","max_tokens":10000,"messages":[{"role":"user","content":"Write a book"}]}"#)
         #expect(tooBig.status == 402); #expect(tooBig.body.contains("budget_limit_exceeded")); #expect(state.veniceCalls == 0)
         let protoCapBlocked = try await Self.httpPost(port: door.port, path: "/v1/chat/completions", auth: "Bearer \(pass)", body: #"{"model":"high-cap-model","max_tokens":100,"messages":[{"role":"user","content":"Hi"}]}"#)
@@ -189,7 +176,6 @@ struct UpgradeSuiteTests {
         let badParse = try await Self.httpPost(port: door.port, path: "/v1/chat/completions", auth: "Bearer \(pass)", body: #"{"model":"expensive-model","max_tokens":2000,"messages":[{"role":"user","content":"Trigger bad parse"}]}"#)
         #expect(badParse.status == 502); #expect(state.veniceCalls == 2); #expect(door.spendSnapshot.recentReceipts.first?.status == .ambiguous); #expect(door.spendSnapshot.spentTodayMicroUSD > 350_000)
     }
-
     @Test func diagnosticReportRedactsBeforeTruncationAndEnforcesLiveTimeout() {
         let processed = DiagnosticReport.redactAndTruncateLogLines(["\(String(repeating: "x", count: 232)) alice.secret@private-domain.example trailing info"], maxLines: 10, maxLineLength: 240)
         #expect(processed.count == 1); #expect(!processed[0].contains("alice")); #expect(!processed[0].contains("private-domain")); #expect(processed[0].contains("<redacted-email>") || processed[0].hasSuffix("…"))
@@ -198,18 +184,15 @@ struct UpgradeSuiteTests {
         let elapsed = start.duration(to: .now)
         #expect(result.timedOut == true); #expect(elapsed < .seconds(2), "Expected timeout abort well under 2s, took \(elapsed)")
     }
-
     @Test func privacyShieldScans128KBNoisyPayloadQuickly() {
         let payload = String(repeating: String(repeating: "const configValue = computeMetric(alpha, beta, gamma); ", count: 4) + "\n", count: 600)
         let start = ContinuousClock.now; let findings = PrivacyShield.detectSecrets(in: payload); let elapsed = start.duration(to: .now)
         #expect(findings.isEmpty); #expect(elapsed < .milliseconds(50), "Expected fast bounded scan on 128 KB payload, took \(elapsed)")
     }
-
     private static func tempDir(_ prefix: String) throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appending(path: "\(prefix)-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true); return folder
     }
-
     private static func makeDoor(
         in folder: URL, reword: @escaping @Sendable ([String]) async throws(RewriteStop) -> [String] = { texts throws(RewriteStop) in texts },
         queue: PayQueue = PayQueue { _, _ in throw POSIXError(.EIO) }, macRoute: (@Sendable () -> Door.MacRoute)? = nil,
@@ -225,7 +208,6 @@ struct UpgradeSuiteTests {
         let key = SymmetricKey(size: .bits256)
         return Door(file: folder.appending(path: "apps"), wallet: folder.appending(path: "wallet"), parts: Door.Parts(reword: reword, queue: queue, exchange: { _, _ in throw POSIXError(.EIO) }, wallet: { nil }, key: { Data() }, sealing: { key }, macRoute: macRoute, routeAllowed: routeAllowed, localModels: localModels, localComplete: localComplete, nearModels: nearModels, nearComplete: nearComplete, veniceModels: veniceModels, veniceComplete: veniceComplete, preferredVeniceModel: preferredVeniceModel, spendLedger: spendLedger, spendPolicy: spendPolicy, requestMaxMicroUSD: requestMaxMicroUSD, privacyPolicy: privacyPolicy), port: { 0 })
     }
-
     private static func httpPost(port: UInt16, path: String, auth: String, useAnthropicHeader: Bool = false, body: String) async throws -> (status: Int, body: String) {
         var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port)\(path)")!)
         req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")

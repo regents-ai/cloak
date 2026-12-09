@@ -43,7 +43,7 @@ struct DetailsView: View {
                             case .repair?:
                                 HStack(spacing: 6) {
                                     Button(Fix.showModel.title, action: Fix.showModel)
-                                    Button(Fix.repair.title) { download.repair() }.buttonStyle(.borderedProminent)
+                                    Button(Fix.repair.title) { download.repair() }.buttonStyle(.cloakProminent)
                                 }
                             case .showModel?: Button(Fix.showModel.title, action: Fix.showModel)
                             case .download?, nil: EmptyView()
@@ -78,7 +78,7 @@ struct DetailsView: View {
                 LabeledContent("Last check") { lastCheck(status.check) }
                 LabeledContent("Trust & Proofs") {
                     Button { showingTrustProofs = true } label: { Label("Open…", systemImage: "checkmark.shield") }
-                        .buttonStyle(.borderedProminent).controlSize(.small)
+                        .buttonStyle(.cloakProminent).controlSize(.small)
                 }
                 LabeledContent("Diagnostics") { Button("Create Report…") { showingDiagnostics = true }.controlSize(.small) }
                 LabeledContent("Welcome") { Button("Open…", action: showTour).controlSize(.small) }
@@ -176,7 +176,7 @@ struct DetailsView: View {
                 .tip(vmRunning ? "Stop Cloak before removing the Linux sandbox runtime." : "Remove downloaded runtime pack from disk.")
         case .stalePin:
             Button("Update \(ByteCountFormatter.string(fromByteCount: Int64(pack.archiveSize), countStyle: .file))") { supervisor.runtimePacks.startDownload(pack.id) }
-                .buttonStyle(.borderedProminent).controlSize(.small)
+                .buttonStyle(.cloakProminent).controlSize(.small)
         case .notInstalled, .failed:
             Button("Download \(ByteCountFormatter.string(fromByteCount: Int64(pack.archiveSize), countStyle: .file))") { supervisor.runtimePacks.startDownload(pack.id) }.controlSize(.small)
         case .downloading, .extracting:

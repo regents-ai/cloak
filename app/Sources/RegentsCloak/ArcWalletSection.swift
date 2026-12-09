@@ -174,7 +174,7 @@ struct ArcFundsSections: View {
                     if bridgeProtocol == .gateway {
                         Task { let q = await arc.estimateGatewayBridge(recipient: dest, amount: p); if arc.stop == nil { confirmingAction = .bridgeGateway(recipient: dest, amount: p, estimate: q) } }
                     } else { confirmingAction = .bridgeCCTP(recipient: dest, amount: p) }
-                }.buttonStyle(.borderedProminent).controlSize(.small).disabled(arc.working || !ArcClient.isValidEVMAddress(bridgeRecipient) || (ArcUSDC.parseUSD(bridgeAmountText)?.microUnits ?? 0) == 0)
+                }.buttonStyle(.cloakProminent).controlSize(.small).disabled(arc.working || !ArcClient.isValidEVMAddress(bridgeRecipient) || (ArcUSDC.parseUSD(bridgeAmountText)?.microUnits ?? 0) == 0)
                     .tip(bridgeDisabledTip ?? "Bridge USDC from Arc Mainnet to Base.")
             }
             if let c = arc.journalCorruption {
@@ -182,7 +182,7 @@ struct ArcFundsSections: View {
                     InlineNoticeBanner("Cloak couldn't read your saved Arc bridge journal (\(c.reason)). " + (c.quarantinedFile.map { "The unreadable file was kept as \($0.lastPathComponent). " } ?? "") + "New CCTP burns stay blocked until you reset the journal.", title: "Arc Bridge Journal Quarantined", tone: .attention)
                     HStack(spacing: 8) {
                         if let b = c.quarantinedFile { Button("Reveal Backup") { NSWorkspace.shared.activateFileViewerSelecting([b]) }.controlSize(.small) }
-                        Button("Reset Journal & Resume") { arc.acknowledgeAndResetCorruptJournal() }.controlSize(.small).buttonStyle(.borderedProminent)
+                        Button("Reset Journal & Resume") { arc.acknowledgeAndResetCorruptJournal() }.controlSize(.small).buttonStyle(.cloakProminent)
                     }
                 }
             }
@@ -206,7 +206,7 @@ struct ArcFundsSections: View {
                                 Button(arc.activeAction == .pollingAttestation ? "Checking IRIS…" : "Check IRIS v2 Attestation") { Task { await arc.pollCCTPAttestation(for: rec.burnTxHash) } }.controlSize(.small).disabled(arc.working)
                                 if att?.isReady == true {
                                     Button(arc.activeAction == .mintingCCTP ? "Minting…" : "Complete Base Mint") { Task { await arc.completeCCTPMint(for: rec.burnTxHash, gasWallet: mintGasWallet) } }
-                                        .buttonStyle(.borderedProminent).controlSize(.small).disabled(arc.working)
+                                        .buttonStyle(.cloakProminent).controlSize(.small).disabled(arc.working)
                                 }
                             }
                         }.padding(8).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))

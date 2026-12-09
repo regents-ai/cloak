@@ -1,8 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { ShieldCheck } from "lucide-react";
-import { cloakIpc, isTauriRuntime, pickFolderDialog } from "../lib/ipc";
+import { cloakIpc, isTauriRuntime, pickFolderDialog, plural } from "../lib/ipc";
 import { rpc } from "../lib/rpc";
-import { errText } from "../lib/format";
+import { errText, formatInt } from "../lib/format";
 import { useAsyncAction } from "../lib/hooks";
 import { deviceNoun } from "../lib/platform";
 import { LOCAL_PILLARS, pillarForLocalPage, type LocalPage, type LocalPillar } from "../lib/navigation";
@@ -39,7 +39,7 @@ function RecipeDraftSection({ onSaved }: { onSaved: (recipe: Recipe) => Promise<
       {draft && (
         <section aria-label="Review recipe" className="space-y-2">
           <FormRow label="Recipe title" htmlFor="recipe-title"><input id="recipe-title" className="cloak-input w-full" value={draft.title} maxLength={80} onChange={(e) => setDraft({ ...draft, title: e.target.value })} /></FormRow>
-          <FormRow label="Search phrases, one per line" htmlFor="recipe-phrases"><textarea id="recipe-phrases" className="cloak-input w-full" value={draft.phrases.join("\n")} onChange={(e) => setDraft({ ...draft, phrases: e.target.value.split("\n") })} /></FormRow>
+          <FormRow label="Search phrases, one per line" htmlFor="recipe-phrases" hint="Up to 12 lines, max 100 chars each"><textarea id="recipe-phrases" className="cloak-input w-full" value={draft.phrases.join("\n")} onChange={(e) => setDraft({ ...draft, phrases: e.target.value.split("\n") })} /></FormRow>
           <button type="button" className="cloak-btn-primary" disabled={act.busy} onClick={() => void act.run(async () => { await rpc("recipe_save", { recipe: draft }); await onSaved(draft); setDraft(null); setMessage("Recipe saved on this PC."); })}>Save recipe</button>
         </section>
       )}
@@ -59,7 +59,7 @@ function MemoryProjectsSection({ state, folders, onStateUpdated, onUpdateSetting
   const activeProject = state.projectProfiles.find((p) => p.id === state.activeProjectId) ?? null;
   const rows = [
     { id: null as string | null, name: "All folders (Default)", sub: "Uses your global approved folders and Firewall private words." },
-    ...state.projectProfiles.map((p) => ({ id: p.id, name: p.name, sub: [p.approvedFolders.length ? `${p.approvedFolders.length} folder${p.approvedFolders.length === 1 ? "" : "s"}` : "All folders", p.privateTerms && "Extra private words", p.localNotes && "Local notes"].filter(Boolean).join(" · ") })),
+    ...state.projectProfiles.map((p) => ({ id: p.id, name: p.name, sub: [p.approvedFolders.length ? plural(p.approvedFolders.length, "folder", "folders") : "All folders", p.privateTerms && "Extra private words", p.localNotes && "Local notes"].filter(Boolean).join(" · ") })),
   ];
   return (
     <div className="space-y-4">
@@ -70,7 +70,7 @@ function MemoryProjectsSection({ state, folders, onStateUpdated, onUpdateSetting
           <div className="flex items-center justify-between gap-2"><h3 className="text-[13px] font-semibold">Projects</h3><button type="button" className="cloak-btn-secondary" onClick={() => setModal("projects")}>Manage Projects…</button></div>
           <div className="cloak-subtle divide-y divide-hairline">{rows.map((r) => (
             <button key={r.id ?? "all"} type="button" disabled={act.busy} onClick={() => void act.run(async () => { const next = await cloakIpc.setActiveProjectProfile(r.id); onStateUpdated(next); onAnnounce(`Active project: ${r.id ? next.projectProfiles.find((p) => p.id === r.id)?.name ?? "Project" : "All folders"}`); })} className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left cursor-pointer hover:bg-hover">
-              <div className="min-w-0"><p className="text-[13px] font-medium truncate">{r.name}</p><p className="text-[11.5px] text-sec truncate">{r.sub}</p></div>
+              <div className="min-w-0"><p className="text-[13px] font-medium truncate" title={r.name}>{r.name}</p><p className="text-[11.5px] text-sec truncate" title={r.sub}>{r.sub}</p></div>
               {state.activeProjectId === r.id && <StatusPill tone="green">Active</StatusPill>}
             </button>
           ))}</div>
@@ -81,9 +81,9 @@ function MemoryProjectsSection({ state, folders, onStateUpdated, onUpdateSetting
         <ToggleRow bordered title="Portable AI Profile" description="Includes approved categories from your Portable AI Profile in Local AI turns (never sent to cloud providers)." checked={state.localUseAiProfile ?? true} onChange={(v) => void onUpdateSettings({ localUseAiProfile: v })} />
         <ToggleRow bordered title="Sync with ~/.hermes" description={`Mirrors USER.md and MEMORY.md with ~/.hermes/memories on this ${deviceNoun(state.platform)}.`} checked={state.localSyncHermesMemory} onChange={(v) => void onUpdateSettings({ localSyncHermesMemory: v })} />
       </SectionCard>
-      <SectionCard headingId="recent-snapshots-heading" title="Recent Snapshots" className="p-5 space-y-2.5" actions={<button type="button" className="cloak-btn-secondary" onClick={() => setModal("history")}>Browse All ({snapshots.length})…</button>}>
+      <SectionCard headingId="recent-snapshots-heading" title="Recent Snapshots" className="p-5 space-y-2.5" actions={<button type="button" className="cloak-btn-secondary" onClick={() => setModal("history")}>Browse All ({formatInt(snapshots.length)})…</button>}>
         {!snapshots.length ? <p className="text-[12.5px] text-sec">Snapshots appear here automatically whenever you edit Memory, Projects, or your AI Profile.</p> : (
-          <div className="cloak-subtle divide-y divide-hairline">{snapshots.slice(0, 3).map((s) => <div key={s.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5"><div className="min-w-0"><p className="text-[13px] font-medium truncate">{s.label}</p><p className="font-mono-cloak text-[11px] text-muted">{formatRelativeTime(s.createdAt)} · {s.kind}</p></div><button type="button" className="cloak-btn-secondary shrink-0" onClick={() => setModal("history")}>Restore…</button></div>)}</div>
+          <div className="cloak-subtle divide-y divide-hairline">{snapshots.slice(0, 3).map((s) => <div key={s.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5"><div className="min-w-0"><p className="text-[13px] font-medium truncate" title={s.label}>{s.label}</p><p className="font-mono-cloak text-[11px] text-muted">{formatRelativeTime(s.createdAt)} · {s.kind}</p></div><button type="button" className="cloak-btn-secondary shrink-0" onClick={() => setModal("history")}>Restore…</button></div>)}</div>
         )}
       </SectionCard>
       <Suspense fallback={null}>
@@ -117,8 +117,8 @@ export default function LocalWorkspaceView({
   useEffect(() => { setReport([]); setHits([]); setOriginal(null); setJobResults([]); }, [folderId]);
 
   const clearRes = () => { setOriginal(null); setHits([]); setReport([]); }, notify = (m: string) => { setStatus(m); onAnnounce(m); };
-  const sourceBtn = (name: string, p: Passage) => <button type="button" className="cloak-btn-secondary" disabled={op.busy} onClick={() => void op.run(async () => { setOriginal(null); setOriginal({ name, citation: p.citation, text: await rpc<string>("library_open_passage", { folderId, path: name, ...p }) }); })}>{name} · {p.citation}</button>;
-  const FolderSelect = ({ empty }: { empty: string }) => <FormRow label="Collection"><select className="cloak-input" value={folderId} disabled={op.busy || !folders.length || !native} onChange={(e) => { select(e.target.value); setStatus(""); }}>{!folders.length && <option value="">{empty}</option>}{folders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}</select></FormRow>;
+  const sourceBtn = (name: string, p: Passage) => <button type="button" className="cloak-btn-secondary max-w-full text-left [overflow-wrap:anywhere]" disabled={op.busy} onClick={() => void op.run(async () => { setOriginal(null); setOriginal({ name, citation: p.citation, text: await rpc<string>("library_open_passage", { folderId, path: name, ...p }) }); })}>{name} · {p.citation}</button>;
+  const FolderSelect = ({ empty }: { empty: string }) => <FormRow label="Collection"><select className="cloak-input w-full max-w-full min-w-0" value={folderId} disabled={op.busy || !folders.length || !native} onChange={(e) => { select(e.target.value); setStatus(""); }}>{!folders.length && <option value="">{empty}</option>}{folders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}</select></FormRow>;
   const activeProject = state.projectProfiles.find((p) => p.id === state.activeProjectId) ?? null;
 
   return (
@@ -129,7 +129,7 @@ export default function LocalWorkspaceView({
           {page === "library" && <button type="button" className="cloak-btn-secondary" disabled={op.busy || !native} onClick={() => void op.run(async () => { const p = await pickFolderDialog(); if (!p) return; const a = await cloakIpc.addRagFolder(p); await refreshFolders(); select(a.id); setStatus(`Added ${a.name}.`); })}>Add folder</button>}
         </div>
         <div className="max-w-[760px]"><SegmentedControl<LocalPillar> ariaLabel="Local section" value={activePillar} onChange={(next) => { const t = LOCAL_PILLARS.find((p) => p.id === next); if (t && next !== activePillar) setPage(t.defaultPage); }} options={LOCAL_PILLARS.map((p) => ({ value: p.id, label: p.label }))} /></div>
-        {pillarMeta.subPages.length > 1 && <div role="radiogroup" aria-label={`${pillarMeta.label} pages`} className="flex flex-wrap items-center gap-1.5">{pillarMeta.subPages.map((sub) => <button key={sub.id} type="button" role="radio" aria-checked={page === sub.id} onClick={() => setPage(sub.id)} className={`rounded-full px-3 py-1 text-[12px] font-medium cursor-pointer transition-colors ${page === sub.id ? "bg-active border border-strong text-ink" : "bg-subtle border border-hairline text-sec hover:bg-hover hover:text-ink"}`}>{sub.label}</button>)}</div>}
+        {pillarMeta.subPages.length > 1 && <div role="radiogroup" aria-label={`${pillarMeta.label} pages`} className="flex flex-wrap items-center gap-1.5">{pillarMeta.subPages.map((sub) => <button key={sub.id} type="button" role="radio" aria-checked={page === sub.id} onClick={() => setPage(sub.id)} className={`rounded-full px-3 py-1 text-[12px] font-medium cursor-pointer ${page === sub.id ? "bg-active border border-strong text-ink shadow-[0_1px_2px_rgba(0,0,0,0.08)]" : "bg-subtle border border-hairline text-sec hover:bg-hover hover:border-strong hover:text-ink"}`}>{sub.label}</button>)}</div>}
       </header>
 
       <Suspense fallback={null}>
@@ -174,11 +174,11 @@ export default function LocalWorkspaceView({
             <div className="flex flex-wrap gap-2">
               <button type="button" className="cloak-btn-primary" disabled={!native || op.busy || v2.passphrase.length < 12} onClick={() => void op.run(async () => {
                 const r = await rpc<{ saved: boolean; profileItems: number; projects: number; recipes: number; inboxItems: number }>("export_intelligence_backup_v2", { password: v2.passphrase, includeInbox: v2.includeInbox });
-                if (r.saved) { const m = `Saved v2 intelligence backup (${r.profileItems} profile, ${r.projects} projects, ${r.recipes} recipes, ${r.inboxItems} inbox).`; setV2((p) => ({ ...p, passphrase: "", summary: m })); notify(m); }
+                if (r.saved) { const m = `Saved v2 intelligence backup (${formatInt(r.profileItems)} profile, ${plural(r.projects, "project", "projects")}, ${plural(r.recipes, "recipe", "recipes")}, ${formatInt(r.inboxItems)} inbox).`; setV2((p) => ({ ...p, passphrase: "", summary: m })); notify(m); }
               })}>Export intelligence backup…</button>
               <button type="button" className="cloak-btn-secondary" disabled={!native || op.busy || !v2.passphrase} onClick={() => void op.run(async () => {
                 const r = await rpc<{ restored: boolean; archiveVersion: number; profileItemsRestored: number; memoryRestored: boolean; projectsRestored: number; recipesRestored: number; inboxItemsRestored: number }>("restore_intelligence_backup_v2", { password: v2.passphrase, mergeProfile: v2.mergeProfile });
-                if (r.restored) { const m = `Restored v${r.archiveVersion} backup (${r.profileItemsRestored} profile, ${r.memoryRestored ? "memory, " : ""}${r.projectsRestored} projects, ${r.recipesRestored} recipes, ${r.inboxItemsRestored} inbox).`; setV2((p) => ({ ...p, passphrase: "", summary: m })); notify(m); }
+                if (r.restored) { const m = `Restored v${r.archiveVersion} backup (${formatInt(r.profileItemsRestored)} profile, ${r.memoryRestored ? "memory, " : ""}${plural(r.projectsRestored, "project", "projects")}, ${plural(r.recipesRestored, "recipe", "recipes")}, ${formatInt(r.inboxItemsRestored)} inbox).`; setV2((p) => ({ ...p, passphrase: "", summary: m })); notify(m); }
               })}>Restore intelligence backup…</button>
             </div>
             {v2.summary && <p className="text-[12.5px] text-sec">{v2.summary}</p>}
@@ -192,7 +192,7 @@ export default function LocalWorkspaceView({
         <div className="space-y-4">
           <SectionCard headingId="local-overview-model" title="Local chat model" className="p-5 space-y-2.5" actions={<button type="button" className="cloak-btn-secondary" onClick={() => setPage("models")}>Manage models…</button>}><KvList rows={[{ label: "Selected model", value: state.defaultModel || "None" }, { label: "Local server", value: state.localServerUrl, mono: true, show: Boolean(state.localServerUrl) }]} /></SectionCard>
           <SectionCard headingId="local-overview-intel" title="Personal intelligence" className="p-5 space-y-3">
-            <MetricStrip cols="grid-cols-1 sm:grid-cols-3" items={[{ label: "Saved projects", value: state.projectProfiles.length }, { label: "Active project", value: activeProject ? activeProject.name : "All folders" }, { label: "Approved folders", value: folders.length }]} />
+            <MetricStrip cols="grid-cols-1 sm:grid-cols-3" items={[{ label: "Saved projects", value: formatInt(state.projectProfiles.length) }, { label: "Active project", value: activeProject ? activeProject.name : "All folders" }, { label: "Approved folders", value: formatInt(folders.length) }]} />
             <div className="flex flex-wrap gap-2">{([["Private Inbox", () => setPage("inbox")], ["AI Profile", () => setPage("aiProfile")], ["Memory & Projects", () => setPage("memoryProjects")], ["Permissions", () => onOpenAppsTab("permissions")], ["Live Activity", () => onOpenAppsTab("activity")]] as const).map(([l, fn]) => <button key={l} type="button" className="cloak-btn-secondary" onClick={fn}>{l}</button>)}</div>
           </SectionCard>
           <SectionCard headingId="local-overview-docs" title="Documents & privacy" className="p-5 space-y-3">
@@ -207,18 +207,18 @@ export default function LocalWorkspaceView({
           {!native && <p className="text-[12.5px] text-sec">Open the Cloak desktop app to work with local folders.</p>}
           <section className="cloak-card space-y-3 p-5">
             <FolderSelect empty="Add a folder to begin" />
-            {recipes.length > 0 && <FormRow label="Recipe"><select className="cloak-input" disabled={op.busy} value={recipeName} onChange={(e) => { setRecipeName(e.target.value); setReport([]); setJobResults([]); }}><option value="">Renewal review</option>{recipes.map((r) => <option key={r.title}>{r.title}</option>)}</select></FormRow>}
-            <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); void op.run(async () => { clearRes(); const m = await rpc<RagHitDto[]>("library_search", { folderId, question }); setHits(m); setStatus(m.length ? `${m.length} matching passages.` : "No matching passages in this collection."); }); }}>
-              <FormRow label="Search question"><input className="cloak-input w-full" value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Search this collection" /></FormRow>
+            {recipes.length > 0 && <FormRow label="Recipe"><select className="cloak-input w-full max-w-full min-w-0" disabled={op.busy} value={recipeName} onChange={(e) => { setRecipeName(e.target.value); setReport([]); setJobResults([]); }}><option value="">Renewal review</option>{recipes.map((r) => <option key={r.title}>{r.title}</option>)}</select></FormRow>}
+            <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); void op.run(async () => { clearRes(); const m = await rpc<RagHitDto[]>("library_search", { folderId, question }); setHits(m); setStatus(m.length ? `${plural(m.length, "matching passage", "matching passages")}.` : "No matching passages in this collection."); }); }}>
+              <FormRow label="Search question"><input className="cloak-input w-full" maxLength={2000} value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Search this collection" /></FormRow>
               <div className="flex flex-wrap gap-2">
                 <button type="submit" className="cloak-btn-primary" disabled={!native || op.busy || !folderId || !question.trim()}>Search</button>
                 <button type="button" className="cloak-btn-secondary" disabled={!native || op.busy || !folderId || !question.trim()} onClick={() => void op.run(async () => { clearRes(); const a = await rpc<LibraryAnswer>("library_ask_local", { folderId, question }); setHits(a.passages); setStatus(a.method === "textSearch" ? `SmolLM2 uses Library text search. ${a.passages.length ? "Showing matching passages." : "No matching passages."} For model-selected passages, start Qwen3 4B in Local → Models.` : a.passages.length ? "The local model selected these original passages." : "No supporting passage was found."); })}>Ask local model</button>
-                <button type="button" className="cloak-btn-secondary" disabled={!native || op.busy || !folderId} onClick={() => void op.run(async () => { clearRes(); const rows = await rpc<ReportRow[]>("library_renewal", { folderId, recipeName: recipeName || null }); setReport(rows); setStatus(rows.length ? `Reviewed ${rows.length} source files.` : "No indexed source files in this collection."); })}>{recipeName ? "Run recipe" : "Renewal report"}</button>
+                <button type="button" className="cloak-btn-secondary" disabled={!native || op.busy || !folderId} onClick={() => void op.run(async () => { clearRes(); const rows = await rpc<ReportRow[]>("library_renewal", { folderId, recipeName: recipeName || null }); setReport(rows); setStatus(rows.length ? `Reviewed ${plural(rows.length, "source file", "source files")}.` : "No indexed source files in this collection."); })}>{recipeName ? "Run recipe" : "Renewal report"}</button>
               </div>
             </form>
             {hits.map((h, i) => <article className="space-y-2" key={i}>{sourceBtn(h.relativePath, { citation: h.citation, text: h.snippet })}<p className="whitespace-pre-wrap break-words text-sm">{h.snippet}</p></article>)}
-            {report.map(({ document, hadText }) => <article className="space-y-2" key={document.relativePath}><h3 className="font-semibold">{document.relativePath}</h3>{!document.passages.length && <p>{hadText ? "No matching clause found in indexed passages. Review the original." : "No readable passages. Review the original."}</p>}{document.passages.map((p, i) => <div className="space-y-2" key={i}>{sourceBtn(document.relativePath, p)}<p className="whitespace-pre-wrap break-words text-sm">{p.text}</p></div>)}</article>)}
-            {original && <section aria-label="Original passage" className="space-y-2 rounded border border-hairline p-4"><h3 className="font-semibold">Original passage</h3><p>{original.name} · {original.citation}</p><blockquote className="whitespace-pre-wrap break-words">{original.text}</blockquote><button type="button" className="cloak-btn-secondary" onClick={() => setOriginal(null)}>Close passage</button></section>}
+            {report.map(({ document, hadText }) => <article className="space-y-2" key={document.relativePath}><h3 className="font-semibold [overflow-wrap:anywhere]">{document.relativePath}</h3>{!document.passages.length && <p>{hadText ? "No matching clause found in indexed passages. Review the original." : "No readable passages. Review the original."}</p>}{document.passages.map((p, i) => <div className="space-y-2" key={i}>{sourceBtn(document.relativePath, p)}<p className="whitespace-pre-wrap break-words text-sm">{p.text}</p></div>)}</article>)}
+            {original && <section aria-label="Original passage" className="space-y-2 rounded border border-hairline p-4"><h3 className="font-semibold">Original passage</h3><p className="[overflow-wrap:anywhere]">{original.name} · {original.citation}</p><blockquote className="whitespace-pre-wrap break-words">{original.text}</blockquote><button type="button" className="cloak-btn-secondary" onClick={() => setOriginal(null)}>Close passage</button></section>}
           </section>
           <Disclosure title="Recipes & Offline Readiness" subtitle="Offline checks, recipe drafting & encrypted archives" open={showTools} onToggle={() => setShowTools((v) => !v)}>
             <SectionCard title="Offline readiness" subtitle="Run these checks on the selected collection before disconnecting." className="p-5 space-y-3">
@@ -229,7 +229,7 @@ export default function LocalWorkspaceView({
                   setJobResults([]);
                   const runJob = async (name: string, fn: () => Promise<string>) => { try { const out = await fn(); setJobResults((p) => [...p, `${name} ready · ${out}`]); } catch (e) { setJobResults((p) => [...p, `${name} needs attention · ${errText(e)}`]); } };
                   if (checks.search) await runJob("Document search", async () => { if (!question.trim()) throw new Error("Enter a search question that should match a source."); const m = (await rpc<RagHitDto[]>("library_search", { folderId, question }))[0]; if (!m) throw new Error("No source matched the question."); await rpc("library_open_passage", { folderId, path: m.relativePath, citation: m.citation, text: m.snippet }); return "Opened the matching original passage."; });
-                  if (checks.renewal) await runJob(recipeName || "Renewal review", async () => { const rows = await rpc<ReportRow[]>("library_renewal", { folderId, recipeName: recipeName || null }); if (!rows.some((r) => r.hadText)) throw new Error("Add a readable source to run the renewal review."); const row = rows.find((r) => r.document.passages.length); if (row) await rpc("library_open_passage", { folderId, path: row.document.relativePath, ...row.document.passages[0] }); return `Read ${rows.length} sources. ${row ? "Opened a cited clause." : "No renewal clause found."}`; });
+                  if (checks.renewal) await runJob(recipeName || "Renewal review", async () => { const rows = await rpc<ReportRow[]>("library_renewal", { folderId, recipeName: recipeName || null }); if (!rows.some((r) => r.hadText)) throw new Error("Add a readable source to run the renewal review."); const row = rows.find((r) => r.document.passages.length); if (row) await rpc("library_open_passage", { folderId, path: row.document.relativePath, ...row.document.passages[0] }); return `Read ${plural(rows.length, "source", "sources")}. ${row ? "Opened a cited clause." : "No renewal clause found."}`; });
                 })}>Check selected jobs</button>
                 <button type="button" className="cloak-btn-secondary" onClick={() => setPage("archive")}>Backup &amp; Restore…</button>
               </div>

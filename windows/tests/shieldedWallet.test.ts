@@ -50,6 +50,18 @@ test("BigInt formatting, ceiling, and decimal parsing avoid floating-point drift
     ok: true,
     units: "100250000",
   });
+  assert.deepEqual(parseShieldedAmount("1,250.5", 6), {
+    ok: true,
+    units: "1250500000",
+  });
+  assert.deepEqual(parseShieldedAmount("1,000,000", 6), {
+    ok: true,
+    units: "1000000000000",
+  });
+  // WL13: European decimal commas and single-comma ambiguous values must fail closed (never 10x/1000x sends)
+  for (const badComma of ["1,5", "0,25", "12,34", "1,500", "1.234,56", "1,5.2"]) {
+    assert.deepEqual(parseShieldedAmount(badComma, 6), { ok: false, reason: "invalid" }, `badComma=${badComma}`);
+  }
   assert.deepEqual(parseShieldedAmount("0.1234567", 6), {
     ok: false,
     reason: "tooPrecise",

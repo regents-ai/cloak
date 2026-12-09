@@ -73,7 +73,7 @@ struct AgentsView: View {
             return switch route {
             case .local: true
             case .near: !settings.nearTor
-            case .venice, .surplus: !settings.tokenTor
+            case .venice, .surplus, .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified: !settings.tokenTor
             case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes: true
             case .tempo, .zkapi: false
             }
@@ -248,7 +248,7 @@ struct AgentsView: View {
                             .tip("Checks the connection and the Firewall without spending anything.")
                         Button("Disconnect") { disconnectTool(tool) }.controlSize(.small).disabled(isBusy || isTesting)
                     } else {
-                        Button("Connect") { connectTool(tool) }.buttonStyle(.borderedProminent).controlSize(.small).disabled(isBusy)
+                        Button("Connect") { connectTool(tool) }.buttonStyle(.cloakProminent).controlSize(.small).disabled(isBusy)
                     }
                 }
                 if let testResult {

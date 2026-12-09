@@ -3,11 +3,11 @@ import { Bug, Camera, Check, ExternalLink, ImagePlus, Mail, Send, ShieldAlert, T
 import { Modal } from "./Controls";
 import { AlertBanner, CopyButton, SubtlePanel } from "./primitives";
 import { buildPatchbayAgentPrompt, SUPPORT_URLS } from "./Feedback";
-import { errText, formatBytes } from "../lib/format";
+import { errText, formatBytes, formatInt } from "../lib/format";
 import { useAsyncAction } from "../lib/hooks";
-import { cloakIpc } from "../lib/ipc";
+import { cloakIpc, plural } from "../lib/ipc";
 
-const MAX_IMAGES = 4, MAX_IMAGE_BYTES = 4 * 1024 * 1024, MAX_TOTAL_BYTES = 10 * 1024 * 1024, ALLOWED_MIME = new Set(["image/png", "image/jpeg", "image/webp"]);
+const MAX_IMAGES = 4, MAX_IMAGE_BYTES = 4 * 1024 * 1024, MAX_TOTAL_BYTES = 10 * 1024 * 1024, MAX_MESSAGE_CHARS = 8000, ALLOWED_MIME = new Set(["image/png", "image/jpeg", "image/webp"]);
 const openExt = (url: string) => { window.open(url, "_blank", "noopener,noreferrer"); };
 interface AttachedImage { id: string; name: string; size: number; dataUrl: string; isCurrentScreen?: boolean }
 const blobToDataUrl = (blob: Blob) => new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => (typeof r.result === "string" ? res(r.result) : rej(new Error("Could not encode image."))); r.onerror = () => rej(new Error("Could not read image.")); r.readAsDataURL(blob); });
@@ -35,9 +35,13 @@ export default function FeedbackBugReportModal({ open, version, currentScreenLab
     const canvas = document.createElement("canvas"), [w, h] = [Math.min(window.innerWidth || 960, 1280), Math.min(window.innerHeight || 640, 800)];
     canvas.width = w; canvas.height = h; const ctx = canvas.getContext("2d");
     if (ctx) {
-      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--bg-canvas").trim() || "#14161a"; ctx.fillRect(0, 0, w, h);
+      const cs = getComputedStyle(document.documentElement);
+      const bg = cs.getPropertyValue("--bg-canvas").trim() || "#14161a";
+      const fgPrimary = cs.getPropertyValue("--text-primary").trim() || "#e5e7eb";
+      const fgSecondary = cs.getPropertyValue("--text-secondary").trim() || "#9ca3af";
+      ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
       const heading = document.querySelector("main h1")?.textContent?.trim();
-      for (const [y, color, font, line] of [[46, "#e5e7eb", "600 18px system-ui, -apple-system, sans-serif", `Regents Cloak v${version} · ${currentScreenLabel}`], [72, "#9ca3af", "13px system-ui, -apple-system, sans-serif", `Captured locally (${w}×${h}) · ${new Date().toISOString()}`], ...(heading ? [[102, "#9ca3af", "13px system-ui, -apple-system, sans-serif", `Active view: ${heading}`]] : [])] as Array<[number, string, string, string]>) { ctx.fillStyle = color; ctx.font = font; ctx.fillText(line, 28, y); }
+      for (const [y, color, font, line] of [[46, fgPrimary, "600 18px system-ui, -apple-system, sans-serif", `Regents Cloak v${version} · ${currentScreenLabel}`], [72, fgSecondary, "13px system-ui, -apple-system, sans-serif", `Captured locally (${w}×${h}) · ${new Date().toISOString()}`], ...(heading ? [[102, fgSecondary, "13px system-ui, -apple-system, sans-serif", `Active view: ${heading}`]] : [])] as Array<[number, string, string, string]>) { ctx.fillStyle = color; ctx.font = font; ctx.fillText(line, 28, y); }
     }
     const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/png")); if (!blob) throw new Error("Could not encode screen PNG.");
     return { id: `screen-${Date.now()}`, name: `cloak-${version}-screen.png`, size: blob.size, dataUrl: await blobToDataUrl(blob), isCurrentScreen: true };
@@ -58,7 +62,7 @@ export default function FeedbackBugReportModal({ open, version, currentScreenLab
     if (!screenOnly || trimmed) { setText(""); setAttachments([]); }
     onAnnounce(screenOnly ? `Screen image sent (${res.id}).` : `Feedback sent (${res.id}).`);
   }, (msg) => { setSecretBlock(msg.toLowerCase().includes("detected possible secrets")); setError(msg); });
-  const scrub = () => void cloakIpc.scrubFeedbackSecrets(text).then((r) => { setText(r.scrubbed); setSecretBlock(false); setError(null); onAnnounce(r.count > 0 ? `Scrubbed ${r.count} secret(s). Review and press Send.` : "No secrets found."); }, (e) => setError(errText(e) || "Could not scrub secrets automatically; please remove them manually."));
+  const scrub = () => void cloakIpc.scrubFeedbackSecrets(text).then((r) => { setText(r.scrubbed); setSecretBlock(false); setError(null); onAnnounce(r.count > 0 ? `Scrubbed ${plural(r.count, "secret", "secrets")}. Review and press Send.` : "No secrets found."); }, (e) => setError(errText(e) || "Could not scrub secrets automatically; please remove them manually."));
   const busyAny = submitAct.busy || captureAct.busy;
 
   return (
@@ -70,7 +74,8 @@ export default function FeedbackBugReportModal({ open, version, currentScreenLab
         </div>
         <SubtlePanel className="rounded-[10px] p-3.5 space-y-2.5">
           <div className="flex items-center justify-between gap-2"><h3 className="text-[13px] font-semibold text-ink">Feedback</h3><span className={`text-[11px] tabular-nums ${totalBytes > MAX_TOTAL_BYTES ? "text-err" : "text-muted"}`}>{formatBytes(totalBytes)} / 10 MB ({attachments.length}/{MAX_IMAGES})</span></div>
-          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} placeholder="Share feedback, describe a bug, or suggest an improvement…" aria-label="Feedback details" className="w-full rounded-[8px] border border-hairline bg-canvas px-3 py-2 text-[12.5px] text-ink placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-cta/40" />
+          <textarea value={text} maxLength={MAX_MESSAGE_CHARS} onChange={(e) => setText(e.target.value)} rows={4} placeholder="Share feedback, describe a bug, or suggest an improvement…" aria-label="Feedback details" className="w-full rounded-[8px] border border-hairline bg-canvas px-3 py-2 text-[12.5px] text-ink placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-cta/40" />
+          <p className="text-right text-[11px] tabular-nums text-muted">{formatInt(Math.max(0, MAX_MESSAGE_CHARS - text.length))} characters remaining</p>
           <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" multiple className="hidden" onChange={(e) => void handleFiles(e.target.files)} />
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5 text-[12px]" onClick={() => fileRef.current?.click()}><ImagePlus aria-hidden="true" className="h-3.5 w-3.5" />Attach Images…</button>
@@ -85,10 +90,10 @@ export default function FeedbackBugReportModal({ open, version, currentScreenLab
               <li key={i.id} className="flex items-center justify-between gap-2 rounded-[7px] border border-hairline bg-canvas px-2.5 py-1.5 text-[12px]">
                 <div className="flex items-center gap-2 min-w-0">
                   <img src={i.dataUrl} alt={i.name} className="h-7 w-10 rounded object-cover border border-hairline shrink-0" />
-                  <span className="truncate font-medium text-ink">{i.name}</span>
+                  <span className="truncate font-medium text-ink" title={i.name}>{i.name}</span>
                   <span className="text-[11px] tabular-nums text-muted shrink-0">{formatBytes(i.size)}</span>
                 </div>
-                <button type="button" aria-label={`Remove ${i.name}`} onClick={() => { setAttachments((p) => p.filter((x) => x.id !== i.id)); setError(null); }} className="inline-flex h-6 w-6 items-center justify-center rounded hover:bg-hover text-muted hover:text-ink cursor-pointer">
+                <button type="button" aria-label={`Remove ${i.name}`} onClick={() => { setAttachments((p) => p.filter((x) => x.id !== i.id)); setError(null); }} className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded hover:bg-hover text-muted hover:text-ink cursor-pointer">
                   <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
                 </button>
               </li>

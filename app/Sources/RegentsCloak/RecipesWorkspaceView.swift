@@ -130,7 +130,7 @@ struct RecipesWorkspaceView: View {
             folderPicker
             Text("Read the selected folder on this Mac and show matching passages with clickable original sources.").font(.callout).foregroundStyle(.secondary)
             HStack(spacing: 8) {
-                Button("Run on this Mac", action: runRecipe).buttonStyle(.borderedProminent).disabled(working || !folders.contains(folder))
+                Button("Run on this Mac", action: runRecipe).buttonStyle(.cloakProminent).disabled(working || !folders.contains(folder))
                 if let sources, !sources.isEmpty {
                     Button("Save Report…") { saveReport(sources) }.disabled(working)
                     Button("Compare with Local Model") { compare(sources: sources) }.disabled(working || !isLocalModelReady)
@@ -187,7 +187,7 @@ struct RecipesWorkspaceView: View {
             HStack(spacing: 6) {
                 Text("Sample briefs:").font(.caption).foregroundStyle(.secondary)
                 ForEach(RenewalRecipe.sampleBriefs, id: \.label) { sample in
-                    Button(sample.label) { brief = sample.brief }.buttonStyle(.bordered).controlSize(.small)
+                    Button(sample.label) { brief = sample.brief }.buttonStyle(.cloakPush).controlSize(.small)
                 }
             }
             TextField("For example, find evergreen clauses and notice requirements", text: $brief, axis: .vertical)
@@ -197,7 +197,7 @@ struct RecipesWorkspaceView: View {
             }
             if let reason = chat.recipeCloudRefusal { Text(reason).font(.caption).foregroundStyle(.secondary) }
             HStack(spacing: 8) {
-                Button("Review Request to NEAR…", action: reviewDraft).buttonStyle(.borderedProminent).disabled(working || blankBrief || chat.recipeCloudRefusal != nil)
+                Button("Review Request to NEAR…", action: reviewDraft).buttonStyle(.cloakProminent).disabled(working || blankBrief || chat.recipeCloudRefusal != nil)
                 Button("Draft Locally", action: draftLocally).disabled(working || blankBrief || !isLocalModelReady)
                     .tip(blankBrief ? "Enter a brief above first." : (!isLocalModelReady ? "Download a Cloak local model or enable Apple Intelligence first." : "Draft search phrases locally on this Mac."))
                 Button(showingDraftEditor ? "Hide Editor" : "Write Manually") {
@@ -216,7 +216,7 @@ struct RecipesWorkspaceView: View {
                         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
                     HStack(spacing: 8) {
                         Button(editingRecipeID == nil ? "Save Recipe" : "Update Recipe", action: saveEditedDraft)
-                            .buttonStyle(.borderedProminent).disabled(draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || parsedDraftPhrases.isEmpty)
+                            .buttonStyle(.cloakProminent).disabled(draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || parsedDraftPhrases.isEmpty)
                         Button("Clear") { editingRecipeID = nil; draftTitle = ""; draftPhrasesText = ""; showingDraftEditor = false }
                     }
                 }.padding(12).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
@@ -245,7 +245,7 @@ struct RecipesWorkspaceView: View {
                 Picker("Recipe to check", selection: $pickedID) { ForEach(recipes) { Text($0.title).tag($0.id) } }.disabled(working)
             }
             HStack(spacing: 8) {
-                Button("Test Selected Jobs", action: checkOffline).buttonStyle(.borderedProminent).disabled(working || selectedJobs.isEmpty)
+                Button("Test Selected Jobs", action: checkOffline).buttonStyle(.cloakProminent).disabled(working || selectedJobs.isEmpty)
                 if selectedJobs.contains(.voice) {
                     Button("Prepare English Transcription…") {
                         begin { try await WorkspaceOfflineTasks.prepareTranscription(); status = "English transcription prepared. Test the sample before disconnecting."; statusTone = .ready }
@@ -264,7 +264,7 @@ struct RecipesWorkspaceView: View {
                 Button("Translate Offline") {
                     let input = english
                     begin { let text = try await WorkspaceOfflineTasks.translate(input); try Task.checkCancellation(); french = text }
-                }.buttonStyle(.borderedProminent).disabled(working || english.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }.buttonStyle(.cloakProminent).disabled(working || english.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button {
                     installing = TranslationSession.Configuration(source: WorkspaceOfflineTasks.english, target: WorkspaceOfflineTasks.french)
                 } label: {

@@ -34,7 +34,7 @@ struct Turns: View {
                             Spacer()
                             Button { windowedConversationID = conversation.id; visibleTailCount = effectiveTail + Self.loadEarlierBatch } label: {
                                 Label("Show earlier messages (\(hiddenCount))", systemImage: "arrow.up.circle").font(.caption.weight(.medium))
-                            }.buttonStyle(.bordered).controlSize(.small)
+                            }.buttonStyle(.cloakPush).controlSize(.small)
                             Spacer()
                         }.padding(.bottom, 4)
                     }
@@ -231,7 +231,7 @@ private struct TurnCard: View {
                         .font(.caption2.weight(.medium)).foregroundStyle(hasReplacements ? Color.green : .secondary)
                         .padding(.horizontal, 7).padding(.vertical, 2)
                         .background(hasReplacements ? Color.green.opacity(0.12) : Color.primary.opacity(0.06), in: Capsule())
-                }.buttonStyle(.plain).tip(hasReplacements ? "Inspect what Cloak sent to \(receipt.destination), included context, and local alias map." : "Inspect destination, outgoing text, included context, and spending for this request.")
+                }.buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08)).tip(hasReplacements ? "Inspect what Cloak sent to \(receipt.destination), included context, and local alias map." : "Inspect destination, outgoing text, included context, and spending for this request.")
                 if receipt.restoredPlaceholderCount > 0 {
                     StatusPill("Names restored", .ready, symbol: "arrow.uturn.backward.circle")
                         .tip("Cloak restored \(receipt.restoredPlaceholderCount) recognized \(receipt.restoredPlaceholderCount == 1 ? "placeholder" : "placeholders") locally in this reply.")

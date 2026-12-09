@@ -36,7 +36,7 @@ struct ModelRow: View {
                 }
                 if let update = updateInfo, update.updateAvailable, download.state == .installed {
                     let delta = update.deltaBytes > 0 ? " (\(DownloadSection.text(Int(update.deltaBytes))))" : ""
-                    Button("Update\(delta)") { download.repair() }.buttonStyle(.bordered).controlSize(.mini).padding(.trailing, 4)
+                    Button("Update\(delta)") { download.repair() }.buttonStyle(.cloakPush).controlSize(.mini).padding(.trailing, 4)
                         .tip("Newer Hugging Face weights detected\(delta). Click to update.")
                 }
                 if let onTogglePin, selectable {

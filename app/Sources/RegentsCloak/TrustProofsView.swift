@@ -58,7 +58,7 @@ struct TrustProofsSheet: View {
         } footer: {
             Text("On this Mac").font(.caption).foregroundStyle(.secondary)
             Spacer(minLength: 0)
-            Button("Done", action: onClose).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            Button("Done", action: onClose).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
         }
         .textSelection(.enabled)
         .task {
@@ -303,7 +303,7 @@ struct TrustProofsSheet: View {
                         }
                     }.controlSize(.small).disabled(alertBusy).tip("Sends a local macOS Notification Center test alert.")
                 case .notDetermined:
-                    Button(alertBusy ? "Requesting…" : "Enable Alerts") { Task { await requestAlerts(expiry: expiry) } }.buttonStyle(.borderedProminent).controlSize(.small).disabled(alertBusy)
+                    Button(alertBusy ? "Requesting…" : "Enable Alerts") { Task { await requestAlerts(expiry: expiry) } }.buttonStyle(.cloakProminent).controlSize(.small).disabled(alertBusy)
                 case .denied:
                     Button("System Settings…") { ExpiryNotificationPermission.openSystemNotificationSettings() }.controlSize(.small)
                 case .unavailable:
@@ -353,7 +353,7 @@ struct TrustProofsSheet: View {
                 }
                 Spacer(minLength: 8)
                 Button("Verify File…") { Task { await verifyExportedFile() } }.controlSize(.small)
-                Button("Export…") { Task { await exportBundle(receipts: receipts) } }.buttonStyle(.borderedProminent).controlSize(.small)
+                Button("Export…") { Task { await exportBundle(receipts: receipts) } }.buttonStyle(.cloakProminent).controlSize(.small)
             }
             ForEach(receipts.prefix(5)) { receipt in
                 HStack(spacing: 8) {

@@ -45,7 +45,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private let settings: AppSettings
     private let door: Door
     private let indicator: MenuBarIndicator
-    private let showChat, showConnectedApps, showLocalWorkspace, showShieldedWallet, showFunds, showTour, showDetails, showSettings, showCommandWheel, checkForUpdates: () -> Void
+    private let showChat, showLocalWork, showConnectedApps, showLocalWorkspace, showShieldedWallet, showFunds, showTour, showDetails, showSettings, showCommandWheel, checkForUpdates: () -> Void
     private let menuStatusSnapshot: () -> CloakMenuStatus.Snapshot
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
@@ -64,7 +64,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     init(
         supervisor: Supervisor, download: ModelDownload, settings: AppSettings, door: Door, indicator: MenuBarIndicator,
-        showChat: @escaping () -> Void, showConnectedApps: @escaping () -> Void, showLocalWorkspace: @escaping () -> Void,
+        showChat: @escaping () -> Void, showLocalWork: @escaping () -> Void, showConnectedApps: @escaping () -> Void, showLocalWorkspace: @escaping () -> Void,
         showShieldedWallet: @escaping () -> Void, inspectDoorRequest: @escaping (UUID) -> Void, showFunds: @escaping () -> Void,
         showTour: @escaping () -> Void, showDetails: @escaping () -> Void, showSettings: @escaping () -> Void,
         showCommandWheel: @escaping () -> Void = {},
@@ -74,7 +74,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menuStatusSnapshot: @escaping () -> CloakMenuStatus.Snapshot
     ) {
         self.supervisor = supervisor; self.download = download; self.settings = settings; self.door = door; self.indicator = indicator
-        self.showChat = showChat; self.showConnectedApps = showConnectedApps; self.showLocalWorkspace = showLocalWorkspace
+        self.showChat = showChat; self.showLocalWork = showLocalWork; self.showConnectedApps = showConnectedApps; self.showLocalWorkspace = showLocalWorkspace
         self.showShieldedWallet = showShieldedWallet; self.showFunds = showFunds; self.showTour = showTour
         self.showDetails = showDetails; self.showSettings = showSettings; self.showCommandWheel = showCommandWheel; self.checkForUpdates = checkForUpdates
         self.menuStatusSnapshot = menuStatusSnapshot
@@ -99,7 +99,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         if #available(macOS 27.0, *) {
             #if DARKBLOOM
             let actions = MenuPanelController.Actions(
-                showChat: showChat, showConnectedApps: showConnectedApps, showLocalWorkspace: showLocalWorkspace,
+                showChat: showChat, showLocalWork: showLocalWork, showConnectedApps: showConnectedApps, showLocalWorkspace: showLocalWorkspace,
                 showShieldedWallet: showShieldedWallet, inspectDoorRequest: inspectDoorRequest, showFunds: showFunds,
                 showTour: showTour, showDetails: showDetails, showSettings: showSettings, showCommandWheel: showCommandWheel, checkForUpdates: checkForUpdates,
                 submitPrompt: submitPrompt, tryCloudModel: tryCloudModel, selectMode: selectMode, activeMode: activeMode,
@@ -109,7 +109,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             )
             #else
             let actions = MenuPanelController.Actions(
-                showChat: showChat, showConnectedApps: showConnectedApps, showLocalWorkspace: showLocalWorkspace,
+                showChat: showChat, showLocalWork: showLocalWork, showConnectedApps: showConnectedApps, showLocalWorkspace: showLocalWorkspace,
                 showShieldedWallet: showShieldedWallet, inspectDoorRequest: inspectDoorRequest, showFunds: showFunds,
                 showTour: showTour, showDetails: showDetails, showSettings: showSettings, showCommandWheel: showCommandWheel, checkForUpdates: checkForUpdates,
                 submitPrompt: submitPrompt, tryCloudModel: tryCloudModel, selectMode: selectMode, activeMode: activeMode,
@@ -240,8 +240,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(Action("Open Chat", symbol: "bubble.left", run: showChat))
         menu.addItem(Action("Local", symbol: "laptopcomputer", run: showLocalWorkspace))
         if settings.securityProfile.allowsAnyCloud, (door.hasSpendOrActivityToday || phase == .running) {
-            menu.addItem(Action("Cloud & Credits", symbol: "cloud", run: showFunds))
+            menu.addItem(Action("Cloud AI", symbol: "cloud", run: showFunds))
         }
+        menu.addItem(Action("Work", symbol: "briefcase", run: showLocalWork))
         menu.addItem(Action("Connected Apps", symbol: "cable.connector", run: showConnectedApps))
         if ShieldedWalletView.isAvailable { menu.addItem(Action("Private Funds", symbol: "lock.shield", run: showShieldedWallet)) }
         menu.addItem(Action(settings.doorPaused ? "Resume Connected Apps" : "Pause Connected Apps", symbol: settings.doorPaused ? "play.circle" : "pause.circle") { [settings] in
@@ -264,7 +265,6 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             }
         }
         menu.addItem(.separator())
-        menu.addItem(Action(SkillPilotLink.title, symbol: "arrow.up.right.square") { NSWorkspace.shared.open(SkillPilotLink.destination) })
         menu.addItem(Action("Welcome…", symbol: "sparkles", run: showTour))
         menu.addItem(Action("Check for Updates…", symbol: "arrow.down.circle", run: checkForUpdates))
         menu.addItem(Action("Quit", symbol: "power", key: "q") { NSApp.terminate(nil) })

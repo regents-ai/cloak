@@ -1,265 +1,72 @@
-use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, Instant};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use thiserror::Error;
-use crate::security_profile::SecurityProfile;
+use std::collections::{HashMap, HashSet}; use std::ffi::OsStr; use std::fs::{self, File, OpenOptions}; use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Component, Path, PathBuf}; use std::sync::Arc; use std::sync::atomic::{AtomicBool, AtomicU64, Ordering}; use std::time::{Duration, Instant};
+use serde::{Deserialize, Serialize}; use sha2::{Digest, Sha256}; use thiserror::Error; use crate::security_profile::SecurityProfile;
 use crate::storage::{ make_owner_only_dir, set_owner_only_file_permissions, user_home_dir, write_owner_only_atomically };
-
-const EMBEDDED_MODELS_JSON: &str = include_str!("../../../../reference/models.json");
-const WINDOWS_MODELS_JSON: &str = include_str!("../../../../reference/windows-models.json");
+const EMBEDDED_MODELS_JSON: &str = include_str!("../../../../reference/models.json"); const WINDOWS_MODELS_JSON: &str = include_str!("../../../../reference/windows-models.json");
 pub const TESTED_LOCAL_MODELS_JSON: &str = include_str!("../../../../reference/tested-local-models.json");
-pub const OFFLINE_DATASETS_JSON: &str = include_str!("../../../../reference/offline-datasets.json");
-pub const DEFAULT_HUGGINGFACE_BASE_URL: &str = "https://huggingface.co";
-pub const PARALLEL_DOWNLOAD_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
-pub const PARALLEL_DOWNLOAD_STREAMS: usize = 8;
-
-#[derive(Debug, Error)]
-pub enum ModelError {
-    #[error("Cloak's model list couldn't be read. Reinstall Cloak.")]
-    Manifest(String),
-    #[error("That model isn't in Cloak's list.")]
-    NotFound(String),
-    #[error("That model name isn't allowed.")]
-    UnsafePath(String),
-    #[error("The download stopped. Check your connection, then try again.")]
-    Download { path: String, detail: String },
-    #[error("The downloaded file didn't match. Delete the model and download it again.")]
-    ChecksumMismatch { path: String, expected: String, actual: String },
-    #[error("Model file '{0}' failed verification. Delete the model and download it again.")]
-    ModifiedModel(String),
-    #[error("Network model update checks are blocked by SecurityProfile: {0}")]
-    ProfileBlocked(String),
-    #[error("Model download was cancelled.")]
-    Cancelled,
-    #[error("Cloak couldn't read or save the model. Check free space, then try again.")]
-    Io(#[from] io::Error),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ModelRole { Everyday, FastSmall, CodingTools, MoreModels }
-
+pub const OFFLINE_DATASETS_JSON: &str = include_str!("../../../../reference/offline-datasets.json"); pub const DEFAULT_HUGGINGFACE_BASE_URL: &str = "https://huggingface.co";
+pub const PARALLEL_DOWNLOAD_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024; pub const PARALLEL_DOWNLOAD_STREAMS: usize = 8;
+#[derive(Debug, Error)] pub enum ModelError { #[error("Cloak's model list couldn't be read. Reinstall Cloak.")] Manifest(String), #[error("That model isn't in Cloak's list.")]
+    NotFound(String), #[error("That model name isn't allowed.")] UnsafePath(String), #[error("The download stopped. Check your connection, then try again.")]
+    Download { path: String, detail: String }, #[error("The downloaded file didn't match. Delete the model and download it again.")]
+    ChecksumMismatch { path: String, expected: String, actual: String }, #[error("Model file '{0}' failed verification. Delete the model and download it again.")]
+    ModifiedModel(String), #[error("Network model update checks are blocked by SecurityProfile: {0}")] ProfileBlocked(String), #[error("Model download was cancelled.")] Cancelled,
+    #[error("Cloak couldn't read or save the model. Check free space, then try again.")] Io(#[from] io::Error), }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum ModelRole { Everyday, FastSmall, CodingTools, MoreModels }
 impl ModelRole {
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::Everyday => "Everyday",
-            Self::FastSmall => "Fast & small",
-            Self::CodingTools => "Coding & tools",
-            Self::MoreModels => "More models",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum GpuBackend { Cuda, Vulkan, Rocm, Metal, CpuAvx2, CpuArm64 }
-
+    pub const fn title(self) -> &'static str { match self { Self::Everyday => "Everyday", Self::FastSmall => "Fast & small", Self::CodingTools => "Coding & tools",
+            Self::MoreModels => "More models", } } }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum GpuBackend { Cuda, Vulkan, Rocm, Metal, CpuAvx2, CpuArm64 }
 impl GpuBackend {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Cuda => "CUDA",
-            Self::Vulkan => "Vulkan",
-            Self::Rocm => "ROCm",
-            Self::Metal => "Metal",
-            Self::CpuAvx2 => "CPU",
-            Self::CpuArm64 => "CPU (ARM64)",
-        }
-    }
-    pub const fn is_gpu_accelerated(self) -> bool { !matches!(self, Self::CpuAvx2 | Self::CpuArm64) }
-}
-
+    pub const fn label(self) -> &'static str { match self { Self::Cuda => "CUDA", Self::Vulkan => "Vulkan", Self::Rocm => "ROCm", Self::Metal => "Metal", Self::CpuAvx2 => "CPU",
+            Self::CpuArm64 => "CPU (ARM64)", } }
+    pub const fn is_gpu_accelerated(self) -> bool { !matches!(self, Self::CpuAvx2 | Self::CpuArm64) } }
 pub const fn default_cpu_backend() -> GpuBackend {
-    #[cfg(target_arch = "aarch64")]
-    { GpuBackend::CpuArm64 }
-    #[cfg(not(target_arch = "aarch64"))]
-    { GpuBackend::CpuAvx2 }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ModelFileSpec {
-    pub path: String,
-    pub remote_path: String,
-    pub source_repo: String,
-    pub source_revision: String,
-    pub size: u64,
-    pub sha256: String,
-}
-
+    #[cfg(target_arch = "aarch64")] { GpuBackend::CpuArm64 }
+    #[cfg(not(target_arch = "aarch64"))] { GpuBackend::CpuAvx2 } }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct ModelFileSpec { pub path: String, pub remote_path: String,
+    pub source_repo: String, pub source_revision: String, pub size: u64, pub sha256: String, }
 impl ModelFileSpec {
-    pub fn download_url(&self, base_url: &str) -> String {
-        format!(
-            "{}/{}/resolve/{}/{}",
-            base_url.trim_end_matches('/'),
-            self.source_repo,
-            self.source_revision,
-            self.remote_path
-        )
+    pub fn download_url(&self, base_url: &str) -> String { format!("{}/{}/resolve/{}/{}", base_url.trim_end_matches('/'), self.source_repo, self.source_revision, self.remote_path)
     }
-    pub fn is_mmproj(&self) -> bool {
-        let lower = self.path.to_ascii_lowercase();
-        lower.contains("mmproj") && lower.ends_with(".gguf")
-    }
-    pub fn is_weights_gguf(&self) -> bool {
-        let lower = self.path.to_ascii_lowercase();
-        lower.ends_with(".gguf") && !lower.contains("mmproj") && !lower.contains("lora") && !lower.contains("draft")
-    }
-    pub fn is_draft_gguf(&self) -> bool {
-        let lower = self.path.to_ascii_lowercase();
-        lower.ends_with(".gguf") && lower.contains("draft")
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DrafterSpec {
-    pub id: String,
-    pub path: String,
-    pub repo: String,
-    pub revision: String,
-    pub size: u64,
-    pub sha256: String,
-    #[serde(default)]
-    pub spec_type: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CatalogModelSpec {
-    pub id: String,
-    pub manifest_name: String,
-    pub display_name: String,
-    pub role: ModelRole,
-    pub role_title: String,
-    pub summary: String,
-    pub repo: String,
-    pub revision: String,
-    pub license: String,
-    pub engine: String,
-    pub is_gguf: bool,
-    pub has_mmproj: bool,
-    pub total_bytes: u64,
-    pub memory_gib: f64,
-    pub context_tokens: u32,
-    pub files: Vec<ModelFileSpec>,
-    pub unfiltered_lora: Option<AdapterSpec>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_engine_build: Option<u32>,
-    #[serde(default)]
-    pub drafters: Vec<DrafterSpec>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AdapterSpec { pub id: String, pub repo: String, pub file: ModelFileSpec }
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+    pub fn is_mmproj(&self) -> bool { let lower = self.path.to_ascii_lowercase(); lower.contains("mmproj") && lower.ends_with(".gguf") }
+    pub fn is_weights_gguf(&self) -> bool { let lower = self.path.to_ascii_lowercase();
+        lower.ends_with(".gguf") && !lower.contains("mmproj") && !lower.contains("lora") && !lower.contains("draft") }
+    pub fn is_draft_gguf(&self) -> bool { let lower = self.path.to_ascii_lowercase(); lower.ends_with(".gguf") && lower.contains("draft") } }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct DrafterSpec { pub id: String, pub path: String, pub repo: String,
+    pub revision: String, pub size: u64, pub sha256: String, #[serde(default)] pub spec_type: Option<String>, }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct CatalogModelSpec { pub id: String, pub manifest_name: String,
+    pub display_name: String, pub role: ModelRole, pub role_title: String, pub summary: String, pub repo: String, pub revision: String, pub license: String, pub engine: String,
+    pub is_gguf: bool, pub has_mmproj: bool, pub total_bytes: u64, pub memory_gib: f64, pub context_tokens: u32, pub files: Vec<ModelFileSpec>,
+    pub unfiltered_lora: Option<AdapterSpec>, #[serde(default, skip_serializing_if = "Option::is_none")] pub min_engine_build: Option<u32>, #[serde(default)]
+    pub drafters: Vec<DrafterSpec>, }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct AdapterSpec { pub id: String, pub repo: String, pub file: ModelFileSpec }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct AdapterStatus { pub spec: AdapterSpec, pub installed: bool, pub downloaded_bytes: u64 }
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InstalledModelStatus {
-    pub spec: CatalogModelSpec,
-    pub installed: bool,
-    pub installed_bytes: u64,
-    pub partial_bytes: u64,
-    pub weights_path: Option<PathBuf>,
-    pub mmproj_path: Option<PathBuf>,
-    pub unfiltered: Option<AdapterStatus>,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct InstalledModelStatus { pub spec: CatalogModelSpec, pub installed: bool,
+    pub installed_bytes: u64, pub partial_bytes: u64, pub weights_path: Option<PathBuf>, pub mmproj_path: Option<PathBuf>, pub unfiltered: Option<AdapterStatus>, }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct ModelDownloadProgress { pub model_id: String, pub file_path: String,
+    pub file_index: usize, pub total_files: usize, pub file_bytes_downloaded: u64, pub file_total_bytes: u64, pub overall_bytes_downloaded: u64, pub overall_total_bytes: u64,
+    pub reused: bool, }
+#[derive(Debug, Deserialize)] struct RawManifest { models: Vec<RawManifestModel> }
+#[derive(Debug, Deserialize)] struct RawManifestModel { name: String, #[serde(default)] role: String, repo: String, revision: String, #[serde(default)] license: Option<String>,
+    #[serde(default)] engine: Option<String>, #[serde(default)] total_bytes: u64, #[serde(default)] answers: Option<RawAnswers>, #[serde(default)] files: Vec<RawManifestFile>,
+    #[serde(default)] unfiltered_lora: Option<String>, #[serde(default)] min_engine_build: Option<u32>, #[serde(default)] drafters: Vec<DrafterSpec>,
+    #[serde(default)] chat_template_context: serde_json::Map<String, serde_json::Value>, #[serde(default)] grammar: Option<RawGrammar>, }
+#[derive(Debug, Deserialize)] struct RawGrammar { file: String, sha256: String }
+#[derive(Debug, Deserialize)] struct RawAnswers { #[serde(default)] label: Option<String>, #[serde(default)] memory_gib: Option<f64>, #[serde(default)] context_tokens: Option<u32>,
 }
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ModelDownloadProgress {
-    pub model_id: String,
-    pub file_path: String,
-    pub file_index: usize,
-    pub total_files: usize,
-    pub file_bytes_downloaded: u64,
-    pub file_total_bytes: u64,
-    pub overall_bytes_downloaded: u64,
-    pub overall_total_bytes: u64,
-    pub reused: bool,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawManifest { models: Vec<RawManifestModel> }
-
-#[derive(Debug, Deserialize)]
-struct RawManifestModel {
-    name: String,
-    #[serde(default)] role: String,
-    repo: String,
-    revision: String,
-    #[serde(default)] license: Option<String>,
-    #[serde(default)] engine: Option<String>,
-    #[serde(default)] total_bytes: u64,
-    #[serde(default)] answers: Option<RawAnswers>,
-    #[serde(default)] files: Vec<RawManifestFile>,
-    #[serde(default)] unfiltered_lora: Option<String>,
-    #[serde(default)] min_engine_build: Option<u32>,
-    #[serde(default)] drafters: Vec<DrafterSpec>,
-    #[serde(default)] chat_template_context: serde_json::Map<String, serde_json::Value>,
-    #[serde(default)] grammar: Option<RawGrammar>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawGrammar { file: String, sha256: String }
-
-#[derive(Debug, Deserialize)]
-struct RawAnswers {
-    #[serde(default)] label: Option<String>,
-    #[serde(default)] memory_gib: Option<f64>,
-    #[serde(default)] context_tokens: Option<u32>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawManifestFile {
-    path: String,
-    #[serde(default)] remote_path: Option<String>,
-    #[serde(default)] size: u64,
-    #[serde(default)] sha256: String,
-    #[serde(default)] from: Option<String>,
-}
-
-struct CuratedMapping {
-    id: &'static str,
-    manifest_name: &'static str,
-    display_name: &'static str,
-    role: ModelRole,
-    summary: &'static str,
-    default_memory_gib: f64,
-    default_context: u32,
-}
-
-const fn curated(
-    id: &'static str,
-    manifest_name: &'static str,
-    display_name: &'static str,
-    role: ModelRole,
-    summary: &'static str,
-    default_memory_gib: f64,
-    default_context: u32,
-) -> CuratedMapping {
-    CuratedMapping { id, manifest_name, display_name, role, summary, default_memory_gib, default_context }
-}
-
-const CURATED_WINDOWS_CATALOG: &[CuratedMapping] = &[
+#[derive(Debug, Deserialize)] struct RawManifestFile { path: String, #[serde(default)] remote_path: Option<String>, #[serde(default)] size: u64, #[serde(default)] sha256: String,
+    #[serde(default)] from: Option<String>, } struct CuratedMapping { id: &'static str, manifest_name: &'static str, display_name: &'static str, role: ModelRole,
+    summary: &'static str, default_memory_gib: f64, default_context: u32, }
+const fn curated(id: &'static str, manifest_name: &'static str, display_name: &'static str, role: ModelRole, summary: &'static str, default_memory_gib: f64, default_context: u32,
+) -> CuratedMapping { CuratedMapping { id, manifest_name, display_name, role, summary, default_memory_gib, default_context } } const CURATED_WINDOWS_CATALOG: &[CuratedMapping] = &[
     curated("inkling-2-mini-2.6", "inkling-mini-ora-2.6bpw", "Inkling 2 Mini (Compact + Vision · Ora 2.6bpw)", ModelRole::Everyday,
         "9.1 GB mixed-sensitivity GGUF + BF16 vision projector for everyday chat & local docs (16 GB+ RAM).", 9.5, 19_456),
     curated("inkling-2-mini-2.4", "inkling-mini-ora-2.4bpw", "Inkling 2 Mini (Ultra-Compact + Vision · Ora 2.4bpw)", ModelRole::Everyday,
         "8.4 GB ultra-compact vision GGUF + BF16 projector keeping maximum RAM headroom on 16 GB PCs.", 8.9, 19_456),
     curated("smollm2-360m-instruct", "smollm2-360m-instruct", "SmolLM2 360M Instruct", ModelRole::FastSmall,
-        "A small model for short offline chats. Choose Qwen3 4B for Library questions.", 1.0, 4_096),
-    curated("qwen3-4b", "qwen3-4b", "Qwen3 4B", ModelRole::FastSmall,
+        "A small model for short offline chats. Choose Qwen3 4B for Library questions.", 1.0, 4_096), curated("qwen3-4b", "qwen3-4b", "Qwen3 4B", ModelRole::FastSmall,
         "Ask questions about your Library or chat offline after downloading the model.", 4.0, 4_096),
     curated("qwen35-4b", "qwen35-4b-vmlx", "Qwen 3.5 4B (Fast + Vision)", ModelRole::FastSmall,
         "Compact 3.1 GB multimodal model for quick replies, summaries, and tight-memory systems (8 GB+ RAM).", 4.2, 32_768),
@@ -268,1212 +75,447 @@ const CURATED_WINDOWS_CATALOG: &[CuratedMapping] = &[
     curated("inkling-mini-cyber-iq4", "inkling-mini-cyber-iq4", "Inkling 2 Mini Cyber (Security + Vision · IQ4_NL)", ModelRole::MoreModels,
         "Opt-in cybersecurity & CVE triage GGUF specialist + F16 mmproj vision projector (24 GB+ VRAM / 32 GB RAM).", 19.0, 19_456),
     curated("inkling-mini-cyber-q6k", "inkling-mini-cyber-q6k", "Inkling 2 Mini Cyber (High Precision · Q6_K)", ModelRole::MoreModels,
-        "Higher-precision Q6_K cybersecurity GGUF specialist + F16 mmproj vision projector (32 GB+ VRAM / 36 GB+ RAM).", 26.0, 19_456),
-];
-
-pub fn load_curated_catalog(override_path: Option<&Path>) -> Result<Vec<CatalogModelSpec>, ModelError> {
-    let raw_str = match override_path {
-        Some(path) if path.is_file() => fs::read_to_string(path)?,
-        _ => EMBEDDED_MODELS_JSON.to_string(),
-    };
-    parse_curated_catalog_json(&raw_str)
-}
-
-pub fn parse_curated_catalog_json(json_str: &str) -> Result<Vec<CatalogModelSpec>, ModelError> {
-    let mut manifest: RawManifest =
-        serde_json::from_str(json_str).map_err(|e| ModelError::Manifest(e.to_string()))?;
-    let windows: RawManifest =
-        serde_json::from_str(WINDOWS_MODELS_JSON).map_err(|e| ModelError::Manifest(e.to_string()))?;
-    manifest.models.extend(windows.models);
-    let by_name: HashMap<&str, &RawManifestModel> =
-        manifest.models.iter().map(|m| (m.name.as_str(), m)).collect();
-    CURATED_WINDOWS_CATALOG.iter()
-        .map(|curated| {
-            let entry = by_name.get(curated.manifest_name).ok_or_else(|| {
-                ModelError::Manifest(format!("missing curated manifest entry '{}'", curated.manifest_name))
-            })?;
-            let files = resolve_manifest_files(entry, &by_name)?;
-            let is_gguf = files.iter().any(ModelFileSpec::is_weights_gguf);
+        "Higher-precision Q6_K cybersecurity GGUF specialist + F16 mmproj vision projector (32 GB+ VRAM / 36 GB+ RAM).", 26.0, 19_456),];
+pub fn load_curated_catalog(override_path: Option<&Path>) -> Result<Vec<CatalogModelSpec>, ModelError> { let raw_str = match override_path {
+        Some(path) if path.is_file() => fs::read_to_string(path)?, _ => EMBEDDED_MODELS_JSON.to_string(), }; parse_curated_catalog_json(&raw_str) }
+pub fn parse_curated_catalog_json(json_str: &str) -> Result<Vec<CatalogModelSpec>, ModelError> { let mut manifest: RawManifest =
+        serde_json::from_str(json_str).map_err(|e| ModelError::Manifest(e.to_string()))?; let windows: RawManifest =
+        serde_json::from_str(WINDOWS_MODELS_JSON).map_err(|e| ModelError::Manifest(e.to_string()))?; manifest.models.extend(windows.models);
+    let by_name: HashMap<&str, &RawManifestModel> = manifest.models.iter().map(|m| (m.name.as_str(), m)).collect(); CURATED_WINDOWS_CATALOG.iter().map(|curated| {
+            let entry = by_name.get(curated.manifest_name).ok_or_else(|| { ModelError::Manifest(format!("missing curated manifest entry '{}'", curated.manifest_name)) })?;
+            let files = resolve_manifest_files(entry, &by_name)?; let is_gguf = files.iter().any(ModelFileSpec::is_weights_gguf);
             let has_mmproj = files.iter().any(ModelFileSpec::is_mmproj);
-            let total_bytes = if entry.total_bytes > 0 { entry.total_bytes } else { files.iter().map(|f| f.size).sum() };
-            let answers = entry.answers.as_ref();
-            let unfiltered_lora = entry.unfiltered_lora.as_deref().map(|name| resolve_adapter(name, &by_name)).transpose()?;
-            Ok(CatalogModelSpec {
-                id: curated.id.into(),
-                manifest_name: entry.name.clone(),
-                display_name: answers.and_then(|a| a.label.clone()).unwrap_or_else(|| curated.display_name.into()),
-                role: curated.role,
-                role_title: curated.role.title().into(),
-                summary: if curated.summary.is_empty() { entry.role.clone() } else { curated.summary.into() },
-                repo: entry.repo.clone(),
-                revision: entry.revision.clone(),
-                license: entry.license.clone().unwrap_or_else(|| "apache-2.0".into()),
-                engine: entry.engine.clone().unwrap_or_else(|| if is_gguf { "llama.cpp" } else { "mlx" }.into()),
-                is_gguf,
-                has_mmproj,
-                total_bytes,
+            let total_bytes = if entry.total_bytes > 0 { entry.total_bytes } else { files.iter().map(|f| f.size).sum() }; let answers = entry.answers.as_ref();
+            let unfiltered_lora = entry.unfiltered_lora.as_deref().map(|name| resolve_adapter(name, &by_name)).transpose()?; Ok(CatalogModelSpec { id: curated.id.into(),
+                manifest_name: entry.name.clone(), display_name: answers.and_then(|a| a.label.clone()).unwrap_or_else(|| curated.display_name.into()), role: curated.role,
+                role_title: curated.role.title().into(), summary: if curated.summary.is_empty() { entry.role.clone() } else { curated.summary.into() }, repo: entry.repo.clone(),
+                revision: entry.revision.clone(), license: entry.license.clone().unwrap_or_else(|| "apache-2.0".into()),
+                engine: entry.engine.clone().unwrap_or_else(|| if is_gguf { "llama.cpp" } else { "mlx" }.into()), is_gguf, has_mmproj, total_bytes,
                 memory_gib: answers.and_then(|a| a.memory_gib).unwrap_or(curated.default_memory_gib),
-                context_tokens: answers.and_then(|a| a.context_tokens).unwrap_or(curated.default_context),
-                files,
-                unfiltered_lora,
-                min_engine_build: entry.min_engine_build,
-                drafters: entry.drafters.clone(),
-            })
-        }).collect()
-}
-
+                context_tokens: answers.and_then(|a| a.context_tokens).unwrap_or(curated.default_context), files, unfiltered_lora, min_engine_build: entry.min_engine_build,
+                drafters: entry.drafters.clone(), }) }).collect() }
 fn resolve_adapter(name: &str, by_name: &HashMap<&str, &RawManifestModel>) -> Result<AdapterSpec, ModelError> {
-    let entry = by_name.get(name).ok_or_else(|| ModelError::Manifest(format!("unknown adapter '{name}'")))?;
-    let file = resolve_manifest_files(entry, by_name)?.into_iter().next()
-        .ok_or_else(|| ModelError::Manifest(format!("adapter '{name}' has no file")))?;
-    Ok(AdapterSpec { id: entry.name.clone(), repo: entry.repo.clone(), file })
-}
-
-pub fn find_curated_model(id_or_manifest_name: &str, override_path: Option<&Path>) -> Result<CatalogModelSpec, ModelError> {
-    let needle = id_or_manifest_name.trim();
-    load_curated_catalog(override_path)?
-        .into_iter().find(|m| m.id == needle || m.manifest_name == needle).ok_or_else(|| ModelError::NotFound(needle.into()))
-}
-
-fn resolve_manifest_files(
-    entry: &RawManifestModel,
-    by_name: &HashMap<&str, &RawManifestModel>,
-) -> Result<Vec<ModelFileSpec>, ModelError> {
-    entry.files.iter()
-        .map(|f| {
-            validate_relative_model_path(&f.path)?;
-            let src = match f.from.as_deref() {
-                Some(from_name) => *by_name.get(from_name).ok_or_else(|| {
-                    ModelError::Manifest(format!("file '{}' references unknown source model '{from_name}'", f.path))
-                })?,
-                None => entry,
-            };
-            Ok(ModelFileSpec {
-                path: f.path.clone(),
-                remote_path: f.remote_path.clone().unwrap_or_else(|| f.path.clone()),
-                source_repo: src.repo.clone(),
-                source_revision: src.revision.clone(),
-                size: f.size,
-                sha256: f.sha256.to_ascii_lowercase(),
-            })
-        }).collect()
-}
-
-pub fn is_safe_model_id(model_id: &str) -> bool {
-    !model_id.is_empty()
-        && model_id.len() <= 96
-        && !model_id.starts_with('.')
-        && !model_id.contains("..") && model_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-}
-
-fn validate_relative_model_path(rel: &str) -> Result<(), ModelError> {
-    let path = Path::new(rel);
-    if rel.trim().is_empty()
-        || rel.starts_with(['/', '\\'])
-        || rel.contains('\\')
-        || path.is_absolute() || !path.components().all(|c| matches!(c, Component::Normal(_)))
-    { return Err(ModelError::UnsafePath(rel.into())); }
-    Ok(())
-}
-
+    let entry = by_name.get(name).ok_or_else(|| ModelError::Manifest(format!("unknown adapter '{name}'")))?; let file = resolve_manifest_files(entry, by_name)?.into_iter().next()
+        .ok_or_else(|| ModelError::Manifest(format!("adapter '{name}' has no file")))?; Ok(AdapterSpec { id: entry.name.clone(), repo: entry.repo.clone(), file }) }
+pub fn find_curated_model(id_or_manifest_name: &str, override_path: Option<&Path>) -> Result<CatalogModelSpec, ModelError> { let needle = id_or_manifest_name.trim();
+    load_curated_catalog(override_path)?.into_iter().find(|m| m.id == needle || m.manifest_name == needle).ok_or_else(|| ModelError::NotFound(needle.into())) }
+fn resolve_manifest_files(entry: &RawManifestModel, by_name: &HashMap<&str, &RawManifestModel>,) -> Result<Vec<ModelFileSpec>, ModelError> { entry.files.iter().map(|f| {
+            validate_relative_model_path(&f.path)?; let src = match f.from.as_deref() { Some(from_name) => *by_name.get(from_name).ok_or_else(|| {
+                    ModelError::Manifest(format!("file '{}' references unknown source model '{from_name}'", f.path)) })?, None => entry, }; Ok(ModelFileSpec { path: f.path.clone(),
+                remote_path: f.remote_path.clone().unwrap_or_else(|| f.path.clone()), source_repo: src.repo.clone(), source_revision: src.revision.clone(), size: f.size,
+                sha256: f.sha256.to_ascii_lowercase(), }) }).collect() }
+pub fn is_safe_model_id(model_id: &str) -> bool { !model_id.is_empty() && model_id.len() <= 96 && !model_id.starts_with('.')
+        && !model_id.contains("..") && model_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) }
+fn validate_relative_model_path(rel: &str) -> Result<(), ModelError> { let path = Path::new(rel); if rel.trim().is_empty() || rel.starts_with(['/', '\\']) || rel.contains('\\')
+        || path.is_absolute() || !path.components().all(|c| matches!(c, Component::Normal(_))) { return Err(ModelError::UnsafePath(rel.into())); } Ok(()) }
 pub fn default_models_dir(data_dir: &Path) -> PathBuf { data_dir.join("models") }
-
 pub fn scan_installed_models(models_dir: &Path, override_manifest: Option<&Path>) -> Result<Vec<InstalledModelStatus>, ModelError> {
-    Ok(load_curated_catalog(override_manifest)?.into_iter().map(|spec| inspect_model_on_disk(models_dir, spec)).collect())
-}
-
-pub fn installed_model_dir(models_dir: &Path, spec: &CatalogModelSpec) -> PathBuf {
-    let primary = models_dir.join(&spec.id);
-    let fallback = models_dir.join(&spec.manifest_name);
-    if !primary.is_dir() && fallback.is_dir() { fallback } else { primary }
-}
-
-fn verify_all_files(dir: &Path, files: &[ModelFileSpec]) -> Result<(), ModelError> {
-    for file in files {
-        if !verify_file_sha256(&dir.join(&file.path), &file.sha256, file.size)? {
-            return Err(ModelError::ModifiedModel(file.path.clone()));
-        }
-    }
-    Ok(())
-}
-
-pub fn verify_installed_model(models_dir: &Path, spec: &CatalogModelSpec) -> Result<(), ModelError> {
-    verify_all_files(&installed_model_dir(models_dir, spec), &spec.files)
-}
-
+    Ok(load_curated_catalog(override_manifest)?.into_iter().map(|spec| inspect_model_on_disk(models_dir, spec)).collect()) }
+pub fn installed_model_dir(models_dir: &Path, spec: &CatalogModelSpec) -> PathBuf { let primary = models_dir.join(&spec.id); let fallback = models_dir.join(&spec.manifest_name);
+    if !primary.is_dir() && fallback.is_dir() { fallback } else { primary } }
+fn verify_all_files(dir: &Path, files: &[ModelFileSpec]) -> Result<(), ModelError> { for file in files { if !verify_file_sha256(&dir.join(&file.path), &file.sha256, file.size)? {
+            return Err(ModelError::ModifiedModel(file.path.clone())); } } Ok(()) }
+pub fn verify_installed_model(models_dir: &Path, spec: &CatalogModelSpec) -> Result<(), ModelError> { verify_all_files(&installed_model_dir(models_dir, spec), &spec.files) }
 fn adapter_path(models_dir: &Path, spec: &AdapterSpec) -> PathBuf { models_dir.join(&spec.id).join(&spec.file.path) }
-
-pub fn inspect_adapter_on_disk(models_dir: &Path, spec: AdapterSpec) -> AdapterStatus {
-    let path = adapter_path(models_dir, &spec);
-    let partial = fs::metadata(part_file_path(&path)).map_or(0, |m| m.len());
-    let whole = fs::metadata(&path).ok().filter(|m| m.is_file()).map_or(0, |m| m.len());
-    AdapterStatus { installed: whole == spec.file.size, downloaded_bytes: whole.saturating_add(partial), spec }
-}
-
-pub fn verify_adapter(models_dir: &Path, spec: &AdapterSpec) -> Result<PathBuf, ModelError> {
-    let path = adapter_path(models_dir, spec);
-    if verify_file_sha256(&path, &spec.file.sha256, spec.file.size)? {
-        Ok(path)
-    } else { Err(ModelError::ModifiedModel(spec.file.path.clone())) }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RewordingModelSpec {
-    pub name: String,
-    pub label: String,
-    pub total_bytes: u64,
-    pub cloak_memory_gib: u64,
-    pub context_tokens: u32,
-    pub files: Vec<ModelFileSpec>,
-    pub chat_template_kwargs: String,
-    weights: String,
-    grammar: (String, String),
-}
-
+pub fn inspect_adapter_on_disk(models_dir: &Path, spec: AdapterSpec) -> AdapterStatus { let path = adapter_path(models_dir, &spec);
+    let partial = fs::metadata(part_file_path(&path)).map_or(0, |m| m.len()); let whole = fs::metadata(&path).ok().filter(|m| m.is_file()).map_or(0, |m| m.len());
+    AdapterStatus { installed: whole == spec.file.size, downloaded_bytes: whole.saturating_add(partial), spec } }
+pub fn verify_adapter(models_dir: &Path, spec: &AdapterSpec) -> Result<PathBuf, ModelError> { let path = adapter_path(models_dir, spec);
+    if verify_file_sha256(&path, &spec.file.sha256, spec.file.size)? { Ok(path) } else { Err(ModelError::ModifiedModel(spec.file.path.clone())) } }
+#[derive(Debug, Clone, PartialEq, Serialize)] #[serde(rename_all = "camelCase")] pub struct RewordingModelSpec { pub name: String, pub label: String, pub total_bytes: u64,
+    pub cloak_memory_gib: u64, pub context_tokens: u32, pub files: Vec<ModelFileSpec>, pub chat_template_kwargs: String, weights: String, grammar: (String, String), }
 impl RewordingModelSpec {
     pub fn dir(&self, models_dir: &Path) -> PathBuf { models_dir.join(&self.name) }
-    pub fn pins_grammar(&self, file: &str, grammar: &str) -> bool {
-        self.grammar.0 == file && hex::encode(Sha256::digest(grammar.as_bytes())) == self.grammar.1
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RewordingModelStatus { pub installed: bool, pub downloaded_bytes: u64 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum RewordingTier { Standard, Compact }
-
+    pub fn pins_grammar(&self, file: &str, grammar: &str) -> bool { self.grammar.0 == file && hex::encode(Sha256::digest(grammar.as_bytes())) == self.grammar.1 } }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct RewordingModelStatus { pub installed: bool, pub downloaded_bytes: u64 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum RewordingTier { Standard, Compact }
 impl RewordingTier {
-    pub const fn recommended(system_ram_gib: Option<u64>, prefer_compact: bool) -> Self {
-        match (prefer_compact, system_ram_gib) {
-            (true, _) => Self::Compact,
-            (false, Some(ram)) if ram <= 16 => Self::Compact,
-            _ => Self::Standard,
-        }
-    }
-}
-
+    pub const fn recommended(system_ram_gib: Option<u64>, prefer_compact: bool) -> Self { match (prefer_compact, system_ram_gib) { (true, _) => Self::Compact,
+            (false, Some(ram)) if ram <= 16 => Self::Compact, _ => Self::Standard, } } }
 pub fn rewording_model_for_tier(tier: RewordingTier) -> Result<RewordingModelSpec, ModelError> {
-    #[derive(Deserialize)]
-    struct Release { model: String, cloak_memory_gib: u64 }
-    let release: Release = serde_json::from_str(include_str!("../../../../app/release.json"))
-        .map_err(|e| ModelError::Manifest(e.to_string()))?;
-    let (target_name, fallback_label, fallback_ctx, memory_gib) = match tier {
+    #[derive(Deserialize)] struct Release { model: String, cloak_memory_gib: u64 } let release: Release = serde_json::from_str(include_str!("../../../../app/release.json"))
+        .map_err(|e| ModelError::Manifest(e.to_string()))?; let (target_name, fallback_label, fallback_ctx, memory_gib) = match tier {
         RewordingTier::Standard => (release.model.as_str(), None, None, release.cloak_memory_gib),
-        RewordingTier::Compact => ("standin-gguf-grammar", Some("Qwen 3.5 Compact Rewriter (2B Q4)".into()), Some(8192u32), 4u64),
-    };
-    let manifest: RawManifest =
-        serde_json::from_str(EMBEDDED_MODELS_JSON).map_err(|e| ModelError::Manifest(e.to_string()))?;
-    let by_name: HashMap<&str, &RawManifestModel> =
-        manifest.models.iter().map(|m| (m.name.as_str(), m)).collect();
-    let incomplete = || ModelError::Manifest(format!("rewording model '{target_name}' is incomplete"));
-    let entry = by_name.get(target_name).ok_or_else(|| ModelError::NotFound(target_name.into()))?;
-    let grammar = entry.grammar.as_ref().ok_or_else(incomplete)?;
-    let answers = entry.answers.as_ref();
-    let label = answers.and_then(|a| a.label.clone()).or(fallback_label).ok_or_else(incomplete)?;
-    let context_tokens = answers.and_then(|a| a.context_tokens).or(fallback_ctx).ok_or_else(incomplete)?;
-    let files = resolve_manifest_files(entry, &by_name)?;
-    let weights = files.iter().find(|f| f.is_weights_gguf()).ok_or_else(incomplete)?.path.clone();
-    Ok(RewordingModelSpec {
-        name: entry.name.clone(),
-        label,
-        total_bytes: files.iter().map(|f| f.size).sum(),
-        cloak_memory_gib: memory_gib,
-        context_tokens,
-        chat_template_kwargs: serde_json::Value::Object(entry.chat_template_context.clone()).to_string(),
-        weights,
-        grammar: (grammar.file.clone(), grammar.sha256.to_ascii_lowercase()),
-        files,
-    })
-}
-
+        RewordingTier::Compact => ("standin-gguf-grammar", Some("Qwen 3.5 Compact Rewriter (2B Q4)".into()), Some(8192u32), 4u64), }; let manifest: RawManifest =
+        serde_json::from_str(EMBEDDED_MODELS_JSON).map_err(|e| ModelError::Manifest(e.to_string()))?; let by_name: HashMap<&str, &RawManifestModel> =
+        manifest.models.iter().map(|m| (m.name.as_str(), m)).collect(); let incomplete = || ModelError::Manifest(format!("rewording model '{target_name}' is incomplete"));
+    let entry = by_name.get(target_name).ok_or_else(|| ModelError::NotFound(target_name.into()))?; let grammar = entry.grammar.as_ref().ok_or_else(incomplete)?;
+    let answers = entry.answers.as_ref(); let label = answers.and_then(|a| a.label.clone()).or(fallback_label).ok_or_else(incomplete)?;
+    let context_tokens = answers.and_then(|a| a.context_tokens).or(fallback_ctx).ok_or_else(incomplete)?; let files = resolve_manifest_files(entry, &by_name)?;
+    let weights = files.iter().find(|f| f.is_weights_gguf()).ok_or_else(incomplete)?.path.clone(); Ok(RewordingModelSpec { name: entry.name.clone(), label,
+        total_bytes: files.iter().map(|f| f.size).sum(), cloak_memory_gib: memory_gib, context_tokens,
+        chat_template_kwargs: serde_json::Value::Object(entry.chat_template_context.clone()).to_string(), weights,
+        grammar: (grammar.file.clone(), grammar.sha256.to_ascii_lowercase()), files, }) }
 pub fn rewording_model() -> Result<RewordingModelSpec, ModelError> { rewording_model_for_tier(RewordingTier::Standard) }
-
-pub fn partial_downloaded_bytes(part_path: &Path, max_size: u64) -> u64 {
-    let ckpt_path = checkpoint_file_path(part_path);
-    if let Ok(bytes) = fs::read(&ckpt_path)
-        && let Ok(ckpt) = serde_json::from_slice::<ParallelCheckpoint>(&bytes)
-    {
-        return ckpt.segments.iter().map(|s| s.completed).sum::<u64>().min(max_size);
-    }
-    fs::metadata(part_path).map_or(0, |m| m.len().min(max_size))
-}
-
-pub fn inspect_rewording_model(models_dir: &Path, spec: &RewordingModelSpec) -> RewordingModelStatus {
-    let dir = spec.dir(models_dir);
-    let mut status = RewordingModelStatus { installed: true, downloaded_bytes: 0 };
-    for file in &spec.files {
-        let path = dir.join(&file.path);
-        let done = if fs::metadata(&path).ok().filter(|m| m.is_file()).is_some_and(|m| m.len() == file.size) {
-            file.size
-        } else { status.installed = false; partial_downloaded_bytes(&part_file_path(&path), file.size) };
-        status.downloaded_bytes = status.downloaded_bytes.saturating_add(done);
-    }
-    status
-}
-
-pub fn verify_rewording_model(models_dir: &Path, spec: &RewordingModelSpec) -> Result<PathBuf, ModelError> {
-    let dir = spec.dir(models_dir);
-    verify_all_files(&dir, &spec.files)?;
-    Ok(dir.join(&spec.weights))
-}
-
+pub fn partial_downloaded_bytes(part_path: &Path, max_size: u64) -> u64 { let ckpt_path = checkpoint_file_path(part_path); if let Ok(bytes) = fs::read(&ckpt_path)
+        && let Ok(ckpt) = serde_json::from_slice::<ParallelCheckpoint>(&bytes) { return ckpt.segments.iter().map(|s| s.completed).sum::<u64>().min(max_size); }
+    fs::metadata(part_path).map_or(0, |m| m.len().min(max_size)) }
+pub fn inspect_rewording_model(models_dir: &Path, spec: &RewordingModelSpec) -> RewordingModelStatus { let dir = spec.dir(models_dir);
+    let mut status = RewordingModelStatus { installed: true, downloaded_bytes: 0 }; for file in &spec.files { let path = dir.join(&file.path);
+        let done = if fs::metadata(&path).ok().filter(|m| m.is_file()).is_some_and(|m| m.len() == file.size) { file.size
+        } else { status.installed = false; partial_downloaded_bytes(&part_file_path(&path), file.size) }; status.downloaded_bytes = status.downloaded_bytes.saturating_add(done); }
+    status }
+pub fn verify_rewording_model(models_dir: &Path, spec: &RewordingModelSpec) -> Result<PathBuf, ModelError> { let dir = spec.dir(models_dir); verify_all_files(&dir, &spec.files)?;
+    Ok(dir.join(&spec.weights)) }
 pub fn inspect_model_on_disk(models_dir: &Path, spec: CatalogModelSpec) -> InstalledModelStatus {
-    let unfiltered = spec.unfiltered_lora.clone().map(|a| inspect_adapter_on_disk(models_dir, a));
-    let model_dir = installed_model_dir(models_dir, &spec);
-    let (mut installed_bytes, mut partial_bytes) = (0u64, 0u64);
-    let mut all_present = !spec.files.is_empty();
-    let (mut weights_path, mut mmproj_path) = (None, None);
-    for file in &spec.files {
-        let candidate = model_dir.join(&file.path);
-        let part = part_file_path(&candidate);
-        if part.is_file() { partial_bytes = partial_bytes.saturating_add(partial_downloaded_bytes(&part, file.size.max(u64::MAX / 2))); }
-        match fs::metadata(&candidate) {
-            Ok(meta) if meta.is_file() => {
-                installed_bytes = installed_bytes.saturating_add(meta.len());
-                if file.size > 0 && meta.len() != file.size { all_present = false; }
-                if file.is_weights_gguf() && weights_path.is_none() {
-                    weights_path = Some(candidate);
-                } else if file.is_mmproj() && mmproj_path.is_none() { mmproj_path = Some(candidate); }
-            }
-            _ => all_present = false,
-        }
-    }
-    InstalledModelStatus {
-        spec,
-        installed: all_present,
-        installed_bytes,
-        partial_bytes,
-        weights_path: all_present.then_some(weights_path).flatten(),
-        mmproj_path: all_present.then_some(mmproj_path).flatten(),
-        unfiltered,
-    }
-}
-
-pub async fn download_model_files<F: FnMut(ModelDownloadProgress)>(
-    models_dir: &Path,
-    spec: &CatalogModelSpec,
-    progress_cb: F,
-) -> Result<InstalledModelStatus, ModelError> {
-    download_model_files_from_base(models_dir, spec, DEFAULT_HUGGINGFACE_BASE_URL, &local_weight_search_roots(models_dir), progress_cb).await
-}
-
-pub async fn download_model_files_from_base<F: FnMut(ModelDownloadProgress)>(
-    models_dir: &Path,
-    spec: &CatalogModelSpec,
-    base_url: &str,
-    reuse_roots: &[PathBuf],
-    progress_cb: F,
-) -> Result<InstalledModelStatus, ModelError> {
-    download_files_from_base(models_dir, &spec.id, &spec.files, base_url, reuse_roots, progress_cb).await?;
-    Ok(inspect_model_on_disk(models_dir, spec.clone()))
-}
-
-pub async fn download_files<F: FnMut(ModelDownloadProgress)>(
-    models_dir: &Path,
-    id: &str,
-    files: &[ModelFileSpec],
-    progress_cb: F,
-) -> Result<(), ModelError> {
-    download_files_from_base(models_dir, id, files, DEFAULT_HUGGINGFACE_BASE_URL, &local_weight_search_roots(models_dir), progress_cb).await
-}
-
+    let unfiltered = spec.unfiltered_lora.clone().map(|a| inspect_adapter_on_disk(models_dir, a)); let model_dir = installed_model_dir(models_dir, &spec);
+    let (mut installed_bytes, mut partial_bytes) = (0u64, 0u64); let mut all_present = !spec.files.is_empty(); let (mut weights_path, mut mmproj_path) = (None, None);
+    for file in &spec.files { let candidate = model_dir.join(&file.path); let part = part_file_path(&candidate);
+        if part.is_file() { partial_bytes = partial_bytes.saturating_add(partial_downloaded_bytes(&part, file.size.max(u64::MAX / 2))); } match fs::metadata(&candidate) {
+            Ok(meta) if meta.is_file() => { installed_bytes = installed_bytes.saturating_add(meta.len()); if file.size > 0 && meta.len() != file.size { all_present = false; }
+                if file.is_weights_gguf() && weights_path.is_none() { weights_path = Some(candidate);
+                } else if file.is_mmproj() && mmproj_path.is_none() { mmproj_path = Some(candidate); } } _ => all_present = false, } } InstalledModelStatus { spec,
+        installed: all_present, installed_bytes, partial_bytes, weights_path: all_present.then_some(weights_path).flatten(),
+        mmproj_path: all_present.then_some(mmproj_path).flatten(), unfiltered, } }
+pub async fn download_model_files<F: FnMut(ModelDownloadProgress)>(models_dir: &Path, spec: &CatalogModelSpec, progress_cb: F,) -> Result<InstalledModelStatus, ModelError> {
+    download_model_files_from_base(models_dir, spec, DEFAULT_HUGGINGFACE_BASE_URL, &local_weight_search_roots(models_dir), progress_cb).await }
+pub async fn download_model_files_from_base<F: FnMut(ModelDownloadProgress)>(models_dir: &Path, spec: &CatalogModelSpec, base_url: &str, reuse_roots: &[PathBuf], progress_cb: F,
+) -> Result<InstalledModelStatus, ModelError> { download_files_from_base(models_dir, &spec.id, &spec.files, base_url, reuse_roots, progress_cb).await?;
+    Ok(inspect_model_on_disk(models_dir, spec.clone())) }
+pub async fn download_files<F: FnMut(ModelDownloadProgress)>(models_dir: &Path, id: &str, files: &[ModelFileSpec], progress_cb: F,) -> Result<(), ModelError> {
+    download_files_from_base(models_dir, id, files, DEFAULT_HUGGINGFACE_BASE_URL, &local_weight_search_roots(models_dir), progress_cb).await }
 /// Downloads pinned model files using up to 8 parallel HTTP Range streams when a file meets
 /// `parallel_threshold` (default 32 MiB) and the server confirms `Accept-Ranges: bytes`.
-#[allow(clippy::too_many_arguments)]
-pub async fn download_files_with_cancel<F: FnMut(ModelDownloadProgress)>(
-    models_dir: &Path,
-    id: &str,
-    files: &[ModelFileSpec],
-    base_url: &str,
-    reuse_roots: &[PathBuf],
-    parallel_threshold: u64,
-    cancel: Option<Arc<AtomicBool>>,
-    mut progress_cb: F,
-) -> Result<(), ModelError> {
-    if !is_safe_model_id(id) { return Err(ModelError::UnsafePath(id.into())); }
-    let target_dir = models_dir.join(id);
-    make_owner_only_dir(&target_dir)?;
+#[allow(clippy::too_many_arguments)] pub async fn download_files_with_cancel<F: FnMut(ModelDownloadProgress)>(models_dir: &Path, id: &str, files: &[ModelFileSpec], base_url: &str,
+    reuse_roots: &[PathBuf], parallel_threshold: u64, cancel: Option<Arc<AtomicBool>>, mut progress_cb: F,) -> Result<(), ModelError> {
+    if !is_safe_model_id(id) { return Err(ModelError::UnsafePath(id.into())); } let target_dir = models_dir.join(id); make_owner_only_dir(&target_dir)?;
     let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(30)).no_proxy().user_agent("curl/8.7.1").build()
-        .map_err(|e| ModelError::Download { path: id.into(), detail: e.to_string() })?;
-    let total_files = files.len();
-    let overall_total_bytes: u64 = files.iter().map(|f| f.size).sum();
-    let mut completed_bytes: u64 = 0;
-    for (idx, file) in files.iter().enumerate() {
-        if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) { return Err(ModelError::Cancelled); }
-        validate_relative_model_path(&file.path)?;
-        let dest = target_dir.join(&file.path);
-        if let Some(parent) = dest.parent() { make_owner_only_dir(parent)?; }
+        .map_err(|e| ModelError::Download { path: id.into(), detail: e.to_string() })?; let total_files = files.len();
+    let overall_total_bytes: u64 = files.iter().map(|f| f.size).sum(); let mut completed_bytes: u64 = 0; for (idx, file) in files.iter().enumerate() {
+        if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) { return Err(ModelError::Cancelled); } validate_relative_model_path(&file.path)?;
+        let dest = target_dir.join(&file.path); if let Some(parent) = dest.parent() { make_owner_only_dir(parent)?; }
         let in_place = dest.is_file() && verify_file_sha256(&dest, &file.sha256, file.size).unwrap_or(false);
-        let reused = !in_place && reuse_local_copy(file, &dest, reuse_roots).await;
-        let part_path = part_file_path(&dest);
-        let ckpt_path = checkpoint_file_path(&part_path);
-        if in_place || reused {
-            if reused { let _ = fs::remove_file(&part_path); let _ = fs::remove_file(&ckpt_path); }
-            completed_bytes = completed_bytes.saturating_add(file.size);
-            progress_cb(ModelDownloadProgress {
-                model_id: id.into(), file_path: file.path.clone(), file_index: idx, total_files,
-                file_bytes_downloaded: file.size, file_total_bytes: file.size,
-                overall_bytes_downloaded: completed_bytes, overall_total_bytes, reused,
-            });
-            continue;
-        }
-        let url = file.download_url(base_url);
-        let legacy_part = part_path.is_file() && !ckpt_path.is_file();
-        let downloaded = if !legacy_part && file.size >= parallel_threshold && head_supports_ranges(&client, &url, file.size).await {
-            download_parallel_ranges(
-                &url, &part_path, &ckpt_path, file, id, idx, total_files,
-                completed_bytes, overall_total_bytes, cancel.clone(), &mut progress_cb,
-            ).await?
-        } else {
-            stream_verified_file(
-                &client, &url, &part_path, file, id, idx, total_files,
-                completed_bytes, overall_total_bytes, cancel.as_deref(), &mut progress_cb,
-            ).await?
-        };
+        let reused = !in_place && reuse_local_copy(file, &dest, reuse_roots).await; let part_path = part_file_path(&dest); let ckpt_path = checkpoint_file_path(&part_path);
+        if in_place || reused { if reused { let _ = fs::remove_file(&part_path); let _ = fs::remove_file(&ckpt_path); } completed_bytes = completed_bytes.saturating_add(file.size);
+            progress_cb(ModelDownloadProgress { model_id: id.into(), file_path: file.path.clone(), file_index: idx, total_files,
+                file_bytes_downloaded: file.size, file_total_bytes: file.size, overall_bytes_downloaded: completed_bytes, overall_total_bytes, reused, }); continue; }
+        let url = file.download_url(base_url); let legacy_part = part_path.is_file() && !ckpt_path.is_file();
+        let downloaded = if !legacy_part && file.size >= parallel_threshold && head_supports_ranges(&client, &url, file.size).await { download_parallel_ranges(
+                &url, &part_path, &ckpt_path, file, id, idx, total_files, completed_bytes, overall_total_bytes, cancel.clone(), &mut progress_cb,).await? } else {
+            stream_verified_file(&client, &url, &part_path, file, id, idx, total_files, completed_bytes, overall_total_bytes, cancel.as_deref(), &mut progress_cb,).await? };
         set_owner_only_file_permissions(&part_path)?;
-        #[cfg(windows)]
-        if dest.exists() { let _ = fs::remove_file(&dest); }
-        fs::rename(&part_path, &dest)?;
-        let _ = fs::remove_file(&ckpt_path);
-        completed_bytes = completed_bytes.saturating_add(downloaded);
-    }
-    Ok(())
-}
-
-async fn download_files_from_base<F: FnMut(ModelDownloadProgress)>(
-    models_dir: &Path,
-    id: &str,
-    files: &[ModelFileSpec],
-    base_url: &str,
-    reuse_roots: &[PathBuf],
-    progress_cb: F,
-) -> Result<(), ModelError> {
-    download_files_with_cancel(
-        models_dir, id, files, base_url, reuse_roots, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, None, progress_cb,
-    ).await
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SegmentCheckpoint { start: u64, end: u64, completed: u64 }
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ParallelCheckpoint { total_bytes: u64, sha256: String, segments: Vec<SegmentCheckpoint> }
-
-fn checkpoint_file_path(part_path: &Path) -> PathBuf {
-    let mut name = part_path.as_os_str().to_os_string();
-    name.push(".json");
-    PathBuf::from(name)
-}
-
-async fn head_supports_ranges(client: &reqwest::Client, url: &str, expected_size: u64) -> bool {
-    let Ok(r) = client.head(url).send().await else { return false };
-    r.status().is_success()
-        && r.headers().get(reqwest::header::ACCEPT_RANGES).and_then(|v| v.to_str().ok()).is_some_and(|v| v.eq_ignore_ascii_case("bytes"))
-        && r.headers().get(reqwest::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()) == Some(expected_size)
-}
-
-fn parse_content_range(header: &str) -> Option<(u64, u64, u64)> {
-    let (range, total) = header.trim().strip_prefix("bytes ")?.split_once('/')?;
-    let (s, e) = range.split_once('-')?;
-    Some((s.parse().ok()?, e.parse().ok()?, total.parse().ok()?))
-}
-
+        #[cfg(windows)] if dest.exists() { let _ = fs::remove_file(&dest); } fs::rename(&part_path, &dest)?; let _ = fs::remove_file(&ckpt_path);
+        completed_bytes = completed_bytes.saturating_add(downloaded); } Ok(()) }
+async fn download_files_from_base<F: FnMut(ModelDownloadProgress)>(models_dir: &Path, id: &str, files: &[ModelFileSpec], base_url: &str, reuse_roots: &[PathBuf], progress_cb: F,
+) -> Result<(), ModelError> { download_files_with_cancel(models_dir, id, files, base_url, reuse_roots, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, None, progress_cb,).await }
+#[derive(Debug, Clone, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] struct SegmentCheckpoint { start: u64, end: u64, completed: u64 }
+#[derive(Debug, Clone, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] struct ParallelCheckpoint { total_bytes: u64, sha256: String, segments: Vec<SegmentCheckpoint> }
+fn checkpoint_file_path(part_path: &Path) -> PathBuf { let mut name = part_path.as_os_str().to_os_string(); name.push(".json"); PathBuf::from(name) }
+async fn head_supports_ranges(client: &reqwest::Client, url: &str, expected_size: u64) -> bool { let Ok(r) = client.head(url).send().await else { return false };
+    r.status().is_success() && r.headers().get(reqwest::header::ACCEPT_RANGES).and_then(|v| v.to_str().ok()).is_some_and(|v| v.eq_ignore_ascii_case("bytes"))
+        && r.headers().get(reqwest::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()) == Some(expected_size) }
+fn parse_content_range(header: &str) -> Option<(u64, u64, u64)> { let (range, total) = header.trim().strip_prefix("bytes ")?.split_once('/')?; let (s, e) = range.split_once('-')?;
+    Some((s.parse().ok()?, e.parse().ok()?, total.parse().ok()?)) }
 fn load_or_init_checkpoint(part_path: &Path, ckpt_path: &Path, file: &ModelFileSpec) -> io::Result<ParallelCheckpoint> {
     if part_path.is_file() && fs::metadata(part_path).is_ok_and(|m| m.len() == file.size)
         && let Ok(existing) = fs::read(ckpt_path).ok().and_then(|b| serde_json::from_slice::<ParallelCheckpoint>(&b).ok()).ok_or(())
-        && existing.total_bytes == file.size && existing.sha256.eq_ignore_ascii_case(&file.sha256) && !existing.segments.is_empty()
-    { return Ok(existing); }
-    File::create(part_path)?.set_len(file.size)?;
-    let n = PARALLEL_DOWNLOAD_STREAMS.min(file.size.max(1) as usize).max(1);
-    let step = file.size.div_ceil(n as u64);
-    let (mut segments, mut pos) = (Vec::with_capacity(n), 0u64);
-    while pos < file.size {
-        let end = (pos.saturating_add(step) - 1).min(file.size - 1);
-        segments.push(SegmentCheckpoint { start: pos, end, completed: 0 });
-        pos = end.saturating_add(1);
-    }
+        && existing.total_bytes == file.size && existing.sha256.eq_ignore_ascii_case(&file.sha256) && !existing.segments.is_empty() { return Ok(existing); }
+    File::create(part_path)?.set_len(file.size)?; let n = PARALLEL_DOWNLOAD_STREAMS.min(file.size.max(1) as usize).max(1); let step = file.size.div_ceil(n as u64);
+    let (mut segments, mut pos) = (Vec::with_capacity(n), 0u64); while pos < file.size { let end = (pos.saturating_add(step) - 1).min(file.size - 1);
+        segments.push(SegmentCheckpoint { start: pos, end, completed: 0 }); pos = end.saturating_add(1); }
     let ckpt = ParallelCheckpoint { total_bytes: file.size, sha256: file.sha256.to_ascii_lowercase(), segments };
-    write_owner_only_atomically(ckpt_path, &serde_json::to_vec(&ckpt).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?)?;
-    Ok(ckpt)
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn download_parallel_ranges<F: FnMut(ModelDownloadProgress)>(
-    url: &str, part_path: &Path, ckpt_path: &Path, file: &ModelFileSpec, model_id: &str,
-    file_index: usize, total_files: usize, completed_before: u64, overall_total_bytes: u64,
-    cancel: Option<Arc<AtomicBool>>, progress_cb: &mut F,
-) -> Result<u64, ModelError> {
-    let ckpt = load_or_init_checkpoint(part_path, ckpt_path, file)?;
+    write_owner_only_atomically(ckpt_path, &serde_json::to_vec(&ckpt).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?)?; Ok(ckpt) }
+#[allow(clippy::too_many_arguments)] async fn download_parallel_ranges<F: FnMut(ModelDownloadProgress)>(
+    url: &str, part_path: &Path, ckpt_path: &Path, file: &ModelFileSpec, model_id: &str, file_index: usize, total_files: usize, completed_before: u64, overall_total_bytes: u64,
+    cancel: Option<Arc<AtomicBool>>, progress_cb: &mut F,) -> Result<u64, ModelError> { let ckpt = load_or_init_checkpoint(part_path, ckpt_path, file)?;
     let total_counter = Arc::new(AtomicU64::new(ckpt.segments.iter().map(|s| s.completed).sum()));
     let seg_progress: Vec<Arc<AtomicU64>> = ckpt.segments.iter().map(|s| Arc::new(AtomicU64::new(s.completed))).collect();
-    let emit = |cb: &mut F, done: u64| cb(ModelDownloadProgress {
-        model_id: model_id.into(), file_path: file.path.clone(), file_index, total_files,
-        file_bytes_downloaded: done, file_total_bytes: file.size,
-        overall_bytes_downloaded: completed_before.saturating_add(done),
-        overall_total_bytes: overall_total_bytes.max(completed_before.saturating_add(done)), reused: false,
-    });
-    let mut handles = Vec::with_capacity(ckpt.segments.len());
-    for (i, seg) in ckpt.segments.iter().enumerate() {
-        if seg.completed > seg.end - seg.start { continue; }
-        let (url_s, part_p, fp, total, req_start, seg_end) = (
-            url.to_string(), part_path.to_path_buf(), file.path.clone(), file.size, seg.start + seg.completed, seg.end,
-        );
-        let (sa, ga, cf) = (Arc::clone(&seg_progress[i]), Arc::clone(&total_counter), cancel.clone());
-        handles.push(tokio::spawn(async move {
-            let dl_err = |d: String| ModelError::Download { path: fp.clone(), detail: d };
-            let client = reqwest::Client::builder().pool_max_idle_per_host(1).no_proxy()
+    let emit = |cb: &mut F, done: u64| cb(ModelDownloadProgress { model_id: model_id.into(), file_path: file.path.clone(), file_index, total_files,
+        file_bytes_downloaded: done, file_total_bytes: file.size, overall_bytes_downloaded: completed_before.saturating_add(done),
+        overall_total_bytes: overall_total_bytes.max(completed_before.saturating_add(done)), reused: false, }); let mut handles = Vec::with_capacity(ckpt.segments.len());
+    for (i, seg) in ckpt.segments.iter().enumerate() { if seg.completed > seg.end - seg.start { continue; } let (url_s, part_p, fp, total, req_start, seg_end) = (
+            url.to_string(), part_path.to_path_buf(), file.path.clone(), file.size, seg.start + seg.completed, seg.end,);
+        let (sa, ga, cf) = (Arc::clone(&seg_progress[i]), Arc::clone(&total_counter), cancel.clone()); handles.push(tokio::spawn(async move {
+            let dl_err = |d: String| ModelError::Download { path: fp.clone(), detail: d }; let client = reqwest::Client::builder().pool_max_idle_per_host(1).no_proxy()
                 .connect_timeout(Duration::from_secs(30)).user_agent("curl/8.7.1").build().map_err(|e| dl_err(e.to_string()))?;
-            let mut resp = client.get(&url_s).header(reqwest::header::RANGE, format!("bytes={req_start}-{seg_end}"))
-                .send().await.map_err(|e| dl_err(e.to_string()))?;
-            if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
-                return Err(dl_err(format!("expected HTTP 206 for {req_start}-{seg_end}, got {}", resp.status())));
-            }
+            let mut resp = client.get(&url_s).header(reqwest::header::RANGE, format!("bytes={req_start}-{seg_end}")).send().await.map_err(|e| dl_err(e.to_string()))?;
+            if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT { return Err(dl_err(format!("expected HTTP 206 for {req_start}-{seg_end}, got {}", resp.status()))); }
             if resp.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).and_then(parse_content_range) != Some((req_start, seg_end, total)) {
-                return Err(dl_err(format!("mismatched Content-Range for {req_start}-{seg_end}/{total}")));
-            }
-            let mut out = OpenOptions::new().write(true).open(&part_p)?;
-            out.seek(SeekFrom::Start(req_start))?;
-            let (mut written, expected_rem) = (0u64, seg_end - req_start + 1);
+                return Err(dl_err(format!("mismatched Content-Range for {req_start}-{seg_end}/{total}"))); } let mut out = OpenOptions::new().write(true).open(&part_p)?;
+            out.seek(SeekFrom::Start(req_start))?; let (mut written, expected_rem) = (0u64, seg_end - req_start + 1);
             while let Some(chunk) = resp.chunk().await.map_err(|e| dl_err(e.to_string()))? {
                 if cf.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) { out.flush()?; return Err(ModelError::Cancelled); }
-                if written.saturating_add(chunk.len() as u64) > expected_rem { return Err(dl_err("segment overflow".into())); }
-                out.write_all(&chunk)?;
-                let n = chunk.len() as u64;
-                written += n;
-                sa.fetch_add(n, Ordering::Relaxed);
-                ga.fetch_add(n, Ordering::Relaxed);
-            }
-            out.flush()?;
-            if written != expected_rem { return Err(dl_err(format!("truncated segment: {written}/{expected_rem}"))); }
-            Ok::<(), ModelError>(())
-        }));
-    }
+                if written.saturating_add(chunk.len() as u64) > expected_rem { return Err(dl_err("segment overflow".into())); } out.write_all(&chunk)?; let n = chunk.len() as u64;
+                written += n; sa.fetch_add(n, Ordering::Relaxed); ga.fetch_add(n, Ordering::Relaxed); } out.flush()?;
+            if written != expected_rem { return Err(dl_err(format!("truncated segment: {written}/{expected_rem}"))); } Ok::<(), ModelError>(()) })); }
     struct AbortOnDrop(Vec<tokio::task::JoinHandle<Result<(), ModelError>>>);
-    impl Drop for AbortOnDrop { fn drop(&mut self) { for h in &self.0 { h.abort(); } } }
-    let mut handles_guard = AbortOnDrop(handles);
-    let mut last_ckpt = Instant::now();
-    let save_ckpt = |base: &ParallelCheckpoint, counters: &[Arc<AtomicU64>]| {
-        let updated = ParallelCheckpoint {
-            total_bytes: base.total_bytes, sha256: base.sha256.clone(),
-            segments: base.segments.iter().zip(counters).map(|(s, c)| SegmentCheckpoint { start: s.start, end: s.end, completed: c.load(Ordering::Relaxed) }).collect(),
-        };
-        if let Ok(b) = serde_json::to_vec(&updated) { let _ = write_owner_only_atomically(ckpt_path, &b); }
-    };
-    while handles_guard.0.iter().any(|h| !h.is_finished()) {
-        if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
-            for h in &handles_guard.0 { h.abort(); }
-            save_ckpt(&ckpt, &seg_progress);
-            return Err(ModelError::Cancelled);
-        }
-        emit(progress_cb, total_counter.load(Ordering::Relaxed).min(file.size));
-        if last_ckpt.elapsed() >= Duration::from_secs(2) { save_ckpt(&ckpt, &seg_progress); last_ckpt = Instant::now(); }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let mut first_err = None;
-    for h in std::mem::take(&mut handles_guard.0) {
-        match h.await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => { first_err.get_or_insert(e); }
-            Err(e) => { first_err.get_or_insert(ModelError::Download { path: file.path.clone(), detail: e.to_string() }); }
-        }
-    }
-    save_ckpt(&ckpt, &seg_progress);
-    if let Some(err) = first_err { return Err(err); }
-    emit(progress_cb, total_counter.load(Ordering::Relaxed));
-    OpenOptions::new().read(true).write(true).open(part_path)?.sync_all()?;
-    let (actual, expected) = (sha256_file_hex_inner(part_path)?, file.sha256.trim().to_ascii_lowercase());
-    if expected.len() != 64 || actual != expected {
-        let _ = fs::remove_file(part_path);
-        let _ = fs::remove_file(ckpt_path);
-        return Err(ModelError::ChecksumMismatch { path: file.path.clone(), expected, actual });
-    }
-    Ok(file.size)
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn stream_verified_file<F: FnMut(ModelDownloadProgress)>(
-    client: &reqwest::Client,
-    url: &str,
-    part_path: &Path,
-    file: &ModelFileSpec,
-    model_id: &str,
-    file_index: usize,
-    total_files: usize,
-    completed_before: u64,
-    overall_total_bytes: u64,
-    cancel: Option<&AtomicBool>,
-    progress_cb: &mut F,
-) -> Result<u64, ModelError> {
-    let progress = |downloaded: u64| ModelDownloadProgress {
-        model_id: model_id.into(), file_path: file.path.clone(), file_index, total_files,
-        file_bytes_downloaded: downloaded, file_total_bytes: file.size.max(downloaded),
-        overall_bytes_downloaded: completed_before.saturating_add(downloaded),
-        overall_total_bytes: overall_total_bytes.max(completed_before.saturating_add(downloaded)),
-        reused: false,
-    };
-    let mut hasher = Sha256::new();
-    let mut downloaded = hash_partial_file(part_path, file.size, &mut hasher)?;
-    if downloaded > 0 { progress_cb(progress(downloaded)); }
-    if file.size == 0 || downloaded < file.size {
-        let mut req = client.get(url);
-        if downloaded > 0 {
-            req = req.header(reqwest::header::RANGE, format!("bytes={downloaded}-"));
-        }
-        let mut resp = req.send().await.map_err(|e| ModelError::Download { path: file.path.clone(), detail: e.to_string() })?;
-        if !resp.status().is_success() {
-            return Err(ModelError::Download { path: file.path.clone(), detail: format!("HTTP {}", resp.status()) });
-        }
-        let mut out = if downloaded > 0 && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
-            fs::OpenOptions::new().append(true).open(part_path)?
-        } else {
-            hasher = Sha256::new();
-            downloaded = 0;
-            File::create(part_path)?
-        };
+    impl Drop for AbortOnDrop { fn drop(&mut self) { for h in &self.0 { h.abort(); } } } let mut handles_guard = AbortOnDrop(handles); let mut last_ckpt = Instant::now();
+    let save_ckpt = |base: &ParallelCheckpoint, counters: &[Arc<AtomicU64>]| { let updated = ParallelCheckpoint { total_bytes: base.total_bytes, sha256: base.sha256.clone(),
+            segments: base.segments.iter().zip(counters).map(|(s, c)| SegmentCheckpoint { start: s.start, end: s.end, completed: c.load(Ordering::Relaxed) }).collect(), };
+        if let Ok(b) = serde_json::to_vec(&updated) { let _ = write_owner_only_atomically(ckpt_path, &b); } }; while handles_guard.0.iter().any(|h| !h.is_finished()) {
+        if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) { for h in &handles_guard.0 { h.abort(); } save_ckpt(&ckpt, &seg_progress); return Err(ModelError::Cancelled);
+        } emit(progress_cb, total_counter.load(Ordering::Relaxed).min(file.size));
+        if last_ckpt.elapsed() >= Duration::from_secs(2) { save_ckpt(&ckpt, &seg_progress); last_ckpt = Instant::now(); } tokio::time::sleep(Duration::from_millis(50)).await; }
+    let mut first_err = None; for h in std::mem::take(&mut handles_guard.0) { match h.await { Ok(Ok(())) => {} Ok(Err(e)) => { first_err.get_or_insert(e); }
+            Err(e) => { first_err.get_or_insert(ModelError::Download { path: file.path.clone(), detail: e.to_string() }); } } } save_ckpt(&ckpt, &seg_progress);
+    if let Some(err) = first_err { return Err(err); } emit(progress_cb, total_counter.load(Ordering::Relaxed));
+    OpenOptions::new().read(true).write(true).open(part_path)?.sync_all()?; let (actual, expected) = (sha256_file_hex_inner(part_path)?, file.sha256.trim().to_ascii_lowercase());
+    if expected.len() != 64 || actual != expected { let _ = fs::remove_file(part_path); let _ = fs::remove_file(ckpt_path);
+        return Err(ModelError::ChecksumMismatch { path: file.path.clone(), expected, actual }); } Ok(file.size) }
+#[allow(clippy::too_many_arguments)] async fn stream_verified_file<F: FnMut(ModelDownloadProgress)>(client: &reqwest::Client, url: &str, part_path: &Path, file: &ModelFileSpec,
+    model_id: &str, file_index: usize, total_files: usize, completed_before: u64, overall_total_bytes: u64, cancel: Option<&AtomicBool>, progress_cb: &mut F,
+) -> Result<u64, ModelError> { let progress = |downloaded: u64| ModelDownloadProgress { model_id: model_id.into(), file_path: file.path.clone(), file_index, total_files,
+        file_bytes_downloaded: downloaded, file_total_bytes: file.size.max(downloaded), overall_bytes_downloaded: completed_before.saturating_add(downloaded),
+        overall_total_bytes: overall_total_bytes.max(completed_before.saturating_add(downloaded)), reused: false, }; let mut hasher = Sha256::new();
+    let mut downloaded = hash_partial_file(part_path, file.size, &mut hasher)?; if downloaded > 0 { progress_cb(progress(downloaded)); }
+    if file.size == 0 || downloaded < file.size { let mut req = client.get(url); if downloaded > 0 { req = req.header(reqwest::header::RANGE, format!("bytes={downloaded}-")); }
+        let mut resp = req.send().await.map_err(|e| ModelError::Download { path: file.path.clone(), detail: e.to_string() })?; if !resp.status().is_success() {
+            return Err(ModelError::Download { path: file.path.clone(), detail: format!("HTTP {}", resp.status()) }); }
+        let mut out = if downloaded > 0 && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT { fs::OpenOptions::new().append(true).open(part_path)? } else {
+            hasher = Sha256::new(); downloaded = 0; File::create(part_path)? };
         while let Some(chunk) = resp.chunk().await.map_err(|e| ModelError::Download { path: file.path.clone(), detail: e.to_string() })? {
-            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) { out.flush()?; return Err(ModelError::Cancelled); }
-            out.write_all(&chunk)?;
-            hasher.update(&chunk);
-            downloaded = downloaded.saturating_add(chunk.len() as u64);
-            progress_cb(progress(downloaded));
-        }
-        out.flush()?;
-        out.sync_all()?;
-    }
-    let digest_hex = hex::encode(hasher.finalize());
-    let expected = file.sha256.trim().to_ascii_lowercase();
-    if expected.len() != 64 || digest_hex != expected {
-        let _ = fs::remove_file(part_path);
-        return Err(ModelError::ChecksumMismatch { path: file.path.clone(), expected, actual: digest_hex });
-    }
-    if file.size > 0 && downloaded != file.size {
-        let _ = fs::remove_file(part_path);
-        return Err(ModelError::Download {
-            path: file.path.clone(),
-            detail: format!("downloaded byte count mismatch: expected {}, got {downloaded}", file.size),
-        });
-    }
-    Ok(downloaded)
-}
-
-fn hash_partial_file(part_path: &Path, expected_size: u64, hasher: &mut Sha256) -> io::Result<u64> {
-    let Ok(mut part) = File::open(part_path) else { return Ok(0) };
-    let len = part.metadata()?.len();
-    if expected_size == 0 || len > expected_size { return Ok(0); }
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = part.read(&mut buf)?;
-        if n == 0 { break; }
-        hasher.update(&buf[..n]);
-    }
-    Ok(len)
-}
-
-pub fn local_weight_search_roots(models_dir: &Path) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Some(h) = user_home_dir() {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) { out.flush()?; return Err(ModelError::Cancelled); } out.write_all(&chunk)?; hasher.update(&chunk);
+            downloaded = downloaded.saturating_add(chunk.len() as u64); progress_cb(progress(downloaded)); } out.flush()?; out.sync_all()?; }
+    let digest_hex = hex::encode(hasher.finalize()); let expected = file.sha256.trim().to_ascii_lowercase(); if expected.len() != 64 || digest_hex != expected {
+        let _ = fs::remove_file(part_path); return Err(ModelError::ChecksumMismatch { path: file.path.clone(), expected, actual: digest_hex }); }
+    if file.size > 0 && downloaded != file.size { let _ = fs::remove_file(part_path); return Err(ModelError::Download { path: file.path.clone(),
+            detail: format!("downloaded byte count mismatch: expected {}, got {downloaded}", file.size), }); } Ok(downloaded) }
+fn hash_partial_file(part_path: &Path, expected_size: u64, hasher: &mut Sha256) -> io::Result<u64> { let Ok(mut part) = File::open(part_path) else { return Ok(0) };
+    let len = part.metadata()?.len(); if expected_size == 0 || len > expected_size { return Ok(0); } let mut buf = vec![0u8; 1 << 20]; loop { let n = part.read(&mut buf)?;
+        if n == 0 { break; } hasher.update(&buf[..n]); } Ok(len) }
+pub fn local_weight_search_roots(models_dir: &Path) -> Vec<PathBuf> { let mut roots = Vec::new(); if let Some(h) = user_home_dir() {
         roots.extend([h.join(".cache/huggingface/hub"), h.join(".lmstudio/models"), h.join(".ollama/models/blobs")]);
-        #[cfg(target_os = "macos")]
-        roots.push(h.join("Library/Caches/llama.cpp"));
-        #[cfg(target_os = "linux")]
-        {
-            if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
-                roots.push(PathBuf::from(xdg).join("llama.cpp"));
-            }
-            roots.push(h.join(".cache/llama.cpp"));
-        }
-    }
-    #[cfg(windows)]
-    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
-        roots.push(PathBuf::from(local).join("llama.cpp"));
-    }
-    roots.push(models_dir.to_path_buf());
-    roots
-}
-
-const REUSE_WALK_LIMIT: usize = 4_000;
-
-async fn reuse_local_copy(file: &ModelFileSpec, dest: &Path, roots: &[PathBuf]) -> bool {
-    let (file, dest, roots) = (file.clone(), dest.to_path_buf(), roots.to_vec());
-    tokio::task::spawn_blocking(move || copy_verified_local_file(&file, &dest, &roots)).await.unwrap_or(false)
-}
-
+        #[cfg(target_os = "macos")] roots.push(h.join("Library/Caches/llama.cpp"));
+        #[cfg(target_os = "linux")] { if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) { roots.push(PathBuf::from(xdg).join("llama.cpp")); }
+            roots.push(h.join(".cache/llama.cpp")); } }
+    #[cfg(windows)] if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) { roots.push(PathBuf::from(local).join("llama.cpp")); }
+    roots.push(models_dir.to_path_buf()); roots } const REUSE_WALK_LIMIT: usize = 4_000;
+async fn reuse_local_copy(file: &ModelFileSpec, dest: &Path, roots: &[PathBuf]) -> bool { let (file, dest, roots) = (file.clone(), dest.to_path_buf(), roots.to_vec());
+    tokio::task::spawn_blocking(move || copy_verified_local_file(&file, &dest, &roots)).await.unwrap_or(false) }
 /// Public synchronous helper reusing a verified local cached weight file via zero-copy `hard_link`
 /// (falling back to `fs::copy` across filesystems).
-pub fn reuse_cached_model_file(file: &ModelFileSpec, dest: &Path, roots: &[PathBuf]) -> bool {
-    copy_verified_local_file(file, dest, roots)
-}
-
-fn copy_verified_local_file(file: &ModelFileSpec, dest: &Path, roots: &[PathBuf]) -> bool {
-    if file.size == 0 { return false; }
-    let (Some(parent), Some(name)) = (dest.parent(), dest.file_name()) else { return false };
-    let _ = make_owner_only_dir(parent);
-    for candidate in find_reuse_candidates(file, roots, dest) {
-        if !verify_file_sha256(&candidate, &file.sha256, file.size).unwrap_or(false) { continue; }
+pub fn reuse_cached_model_file(file: &ModelFileSpec, dest: &Path, roots: &[PathBuf]) -> bool { copy_verified_local_file(file, dest, roots) }
+fn copy_verified_local_file(file: &ModelFileSpec, dest: &Path, roots: &[PathBuf]) -> bool { if file.size == 0 { return false; }
+    let (Some(parent), Some(name)) = (dest.parent(), dest.file_name()) else { return false }; let _ = make_owner_only_dir(parent);
+    for candidate in find_reuse_candidates(file, roots, dest) { if !verify_file_sha256(&candidate, &file.sha256, file.size).unwrap_or(false) { continue; }
         let temp = parent.join(format!(".{}.{}.clone", name.to_string_lossy(), uuid::Uuid::new_v4()));
         // Prefer zero-copy same-FS hard_link (single hash pass), falling back to verified fs::copy.
-        if fs::hard_link(&candidate, &temp).is_ok() {
-            if fs::rename(&temp, dest).is_ok() { return true; }
-            let _ = fs::remove_file(&temp);
-        }
-        if fs::copy(&candidate, &temp).is_ok()
-            && set_owner_only_file_permissions(&temp).is_ok()
-            && verify_file_sha256(&temp, &file.sha256, file.size).unwrap_or(false) && fs::rename(&temp, dest).is_ok()
-        { return true; }
-        let _ = fs::remove_file(&temp);
-    }
-    false
-}
-
-fn find_reuse_candidates(file: &ModelFileSpec, roots: &[PathBuf], dest: &Path) -> Vec<PathBuf> {
-    let hash_name = file.sha256.trim().to_ascii_lowercase();
-    let blob_name = format!("sha256-{hash_name}");
-    let own_name = Path::new(&file.path).file_name();
-    let is_candidate = |p: &Path| {
-        p != dest && fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file() && m.len() == file.size)
-    };
-    let mut found = Vec::new();
-    for root in roots {
-        for direct in [root.join(&blob_name), root.join(&hash_name)] {
-            if is_candidate(&direct) && !found.contains(&direct) { found.push(direct); }
-        }
-        let (mut visited, mut pending) = (0usize, vec![root.clone()]);
-        'walk: while let Some(dir) = pending.pop() {
-            let Ok(entries) = fs::read_dir(&dir) else { continue };
-            for entry in entries.flatten() {
-                visited += 1;
-                if visited > REUSE_WALK_LIMIT { break 'walk; }
-                let path = entry.path();
-                let Ok(kind) = entry.file_type() else { continue };
-                if kind.is_dir() {
-                    pending.push(path);
-                } else if kind.is_file() && is_candidate(&path) && !found.contains(&path) {
-                    let name = path.file_name();
-                    if name == Some(OsStr::new(&blob_name)) || name == Some(OsStr::new(&hash_name)) || name == own_name {
-                        found.insert(0, path);
-                    } else { found.push(path); }
-                }
-            }
-        }
-    }
-    found
-}
-
-fn part_file_path(dest: &Path) -> PathBuf {
-    let mut name = dest.as_os_str().to_os_string();
-    name.push(".part");
-    PathBuf::from(name)
-}
-
-fn sha256_file_hex_inner(path: &Path) -> io::Result<String> {
-    let mut file = File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 { break; }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hex::encode(hasher.finalize()))
-}
-
-fn verify_file_sha256(path: &Path, expected_hex: &str, expected_size: u64) -> io::Result<bool> {
-    let meta = fs::metadata(path)?;
-    let expected = expected_hex.trim().to_ascii_lowercase();
-    if !meta.is_file() || (expected_size > 0 && meta.len() != expected_size) || expected.len() != 64 { return Ok(false); }
-    Ok(sha256_file_hex_inner(path)? == expected)
-}
-
-pub fn delete_model_files(models_dir: &Path, model_id: &str) -> Result<bool, ModelError> {
-    if !is_safe_model_id(model_id) { return Err(ModelError::UnsafePath(model_id.into())); }
-    let dir = models_dir.join(model_id);
-    if !dir.exists() { return Ok(false); }
-    fs::remove_dir_all(&dir)?;
-    Ok(true)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+        if fs::hard_link(&candidate, &temp).is_ok() { if fs::rename(&temp, dest).is_ok() { return true; } let _ = fs::remove_file(&temp); }
+        if fs::copy(&candidate, &temp).is_ok() && set_owner_only_file_permissions(&temp).is_ok()
+            && verify_file_sha256(&temp, &file.sha256, file.size).unwrap_or(false) && fs::rename(&temp, dest).is_ok() { return true; } let _ = fs::remove_file(&temp); } false }
+fn find_reuse_candidates(file: &ModelFileSpec, roots: &[PathBuf], dest: &Path) -> Vec<PathBuf> { let hash_name = file.sha256.trim().to_ascii_lowercase();
+    let blob_name = format!("sha256-{hash_name}"); let own_name = Path::new(&file.path).file_name(); let is_candidate = |p: &Path| {
+        p != dest && fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file() && m.len() == file.size) }; let mut found = Vec::new(); for root in roots {
+        for direct in [root.join(&blob_name), root.join(&hash_name)] { if is_candidate(&direct) && !found.contains(&direct) { found.push(direct); } }
+        let (mut visited, mut pending) = (0usize, vec![root.clone()]); 'walk: while let Some(dir) = pending.pop() { let Ok(entries) = fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() { visited += 1; if visited > REUSE_WALK_LIMIT { break 'walk; } let path = entry.path();
+                let Ok(kind) = entry.file_type() else { continue }; if kind.is_dir() { pending.push(path);
+                } else if kind.is_file() && is_candidate(&path) && !found.contains(&path) { let name = path.file_name();
+                    if name == Some(OsStr::new(&blob_name)) || name == Some(OsStr::new(&hash_name)) || name == own_name { found.insert(0, path); } else { found.push(path); } } } }
+    } found }
+fn part_file_path(dest: &Path) -> PathBuf { let mut name = dest.as_os_str().to_os_string(); name.push(".part"); PathBuf::from(name) }
+fn sha256_file_hex_inner(path: &Path) -> io::Result<String> { let mut file = File::open(path)?; let mut hasher = Sha256::new(); let mut buf = [0u8; 64 * 1024]; loop {
+        let n = file.read(&mut buf)?; if n == 0 { break; } hasher.update(&buf[..n]); } Ok(hex::encode(hasher.finalize())) }
+fn verify_file_sha256(path: &Path, expected_hex: &str, expected_size: u64) -> io::Result<bool> { let meta = fs::metadata(path)?;
+    let expected = expected_hex.trim().to_ascii_lowercase(); if !meta.is_file() || (expected_size > 0 && meta.len() != expected_size) || expected.len() != 64 { return Ok(false); }
+    Ok(sha256_file_hex_inner(path)? == expected) }
+pub fn delete_model_files(models_dir: &Path, model_id: &str) -> Result<bool, ModelError> { if !is_safe_model_id(model_id) { return Err(ModelError::UnsafePath(model_id.into())); }
+    let dir = models_dir.join(model_id); if !dir.exists() { return Ok(false); } fs::remove_dir_all(&dir)?; Ok(true) }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct DeleteModelOutcome { pub removed_files: Vec<String>, pub preserved_sidecars: Vec<String>, pub removed_dir: bool }
-
-pub fn delete_model_preserving_shared_sidecars(
-    models_dir: &Path, model_id: &str, catalog: &[CatalogModelSpec],
-) -> Result<DeleteModelOutcome, ModelError> {
+pub fn delete_model_preserving_shared_sidecars(models_dir: &Path, model_id: &str, catalog: &[CatalogModelSpec],) -> Result<DeleteModelOutcome, ModelError> {
     if !is_safe_model_id(model_id) { return Err(ModelError::UnsafePath(model_id.into())); }
     let target_spec = catalog.iter().find(|m| m.id == model_id || m.manifest_name == model_id);
-    let target_dir = target_spec.map(|s| installed_model_dir(models_dir, s)).unwrap_or_else(|| models_dir.join(model_id));
-    if !target_dir.exists() {
-        return Ok(DeleteModelOutcome { removed_files: Vec::new(), preserved_sidecars: Vec::new(), removed_dir: false });
-    }
-    let (mut shared_shas, mut shared_names) = (HashSet::new(), HashSet::new());
-    for other in catalog.iter().filter(|o| o.id != model_id && o.manifest_name != model_id) {
-        let odir = installed_model_dir(models_dir, other);
-        if !odir.is_dir() { continue; }
-        for f in other.files.iter().filter(|f| (f.is_mmproj() || f.is_draft_gguf()) && odir.join(&f.path).is_file()) {
-            shared_shas.insert(f.sha256.to_ascii_lowercase());
-            shared_names.insert(f.path.clone());
-        }
-        for d in &other.drafters { shared_shas.insert(d.sha256.to_ascii_lowercase()); shared_names.insert(d.path.clone()); }
-    }
-    let (mut removed_files, mut preserved_sidecars) = (Vec::new(), Vec::new());
-    for entry in fs::read_dir(&target_dir)? {
-        let entry = entry?;
-        let (path, rel) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
-        if path.is_dir() { fs::remove_dir_all(&path)?; removed_files.push(rel); continue; }
-        let low = rel.to_ascii_lowercase();
-        let is_sidecar = low.ends_with(".gguf") && (low.contains("mmproj") || low.contains("draft"));
+    let target_dir = target_spec.map(|s| installed_model_dir(models_dir, s)).unwrap_or_else(|| models_dir.join(model_id)); if !target_dir.exists() {
+        return Ok(DeleteModelOutcome { removed_files: Vec::new(), preserved_sidecars: Vec::new(), removed_dir: false }); }
+    let (mut shared_shas, mut shared_names) = (HashSet::new(), HashSet::new()); for other in catalog.iter().filter(|o| o.id != model_id && o.manifest_name != model_id) {
+        let odir = installed_model_dir(models_dir, other); if !odir.is_dir() { continue; }
+        for f in other.files.iter().filter(|f| (f.is_mmproj() || f.is_draft_gguf()) && odir.join(&f.path).is_file()) { shared_shas.insert(f.sha256.to_ascii_lowercase());
+            shared_names.insert(f.path.clone()); } for d in &other.drafters { shared_shas.insert(d.sha256.to_ascii_lowercase()); shared_names.insert(d.path.clone()); } }
+    let (mut removed_files, mut preserved_sidecars) = (Vec::new(), Vec::new()); for entry in fs::read_dir(&target_dir)? { let entry = entry?;
+        let (path, rel) = (entry.path(), entry.file_name().to_string_lossy().into_owned()); if path.is_dir() { fs::remove_dir_all(&path)?; removed_files.push(rel); continue; }
+        let low = rel.to_ascii_lowercase(); let is_sidecar = low.ends_with(".gguf") && (low.contains("mmproj") || low.contains("draft"));
         let keep = is_sidecar && (shared_names.contains(&rel) || target_spec.is_some_and(|s| {
             s.files.iter().any(|f| f.path == rel && shared_shas.contains(&f.sha256.to_ascii_lowercase()))
-                || s.drafters.iter().any(|d| d.path == rel && shared_shas.contains(&d.sha256.to_ascii_lowercase()))
-        }));
-        if keep { preserved_sidecars.push(rel); } else { fs::remove_file(&path)?; removed_files.push(rel); }
-    }
-    let removed_dir = preserved_sidecars.is_empty() && fs::remove_dir_all(&target_dir).is_ok();
-    Ok(DeleteModelOutcome { removed_files, preserved_sidecars, removed_dir })
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ModelUpdateInfo {
-    pub model_id: String, pub repo: String, pub file_path: String,
-    pub installed_sha256: String, pub upstream_sha256: String, pub update_available: bool, pub delta_bytes: u64,
-}
-
-pub async fn check_model_updates(
-    profile: SecurityProfile, installed: &[InstalledModelStatus], base_url: &str,
-) -> Result<Vec<ModelUpdateInfo>, ModelError> {
-    if profile == SecurityProfile::LocalOnly {
-        return Err(ModelError::ProfileBlocked("LocalOnly profile forbids HF model update checks.".into()));
-    }
+                || s.drafters.iter().any(|d| d.path == rel && shared_shas.contains(&d.sha256.to_ascii_lowercase())) }));
+        if keep { preserved_sidecars.push(rel); } else { fs::remove_file(&path)?; removed_files.push(rel); } }
+    let removed_dir = preserved_sidecars.is_empty() && fs::remove_dir_all(&target_dir).is_ok(); Ok(DeleteModelOutcome { removed_files, preserved_sidecars, removed_dir }) }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct ModelUpdateInfo {
+    pub model_id: String, pub repo: String, pub file_path: String, pub installed_sha256: String, pub upstream_sha256: String, pub update_available: bool, pub delta_bytes: u64, }
+pub async fn check_model_updates(profile: SecurityProfile, installed: &[InstalledModelStatus], base_url: &str,) -> Result<Vec<ModelUpdateInfo>, ModelError> {
+    if profile == SecurityProfile::LocalOnly { return Err(ModelError::ProfileBlocked("LocalOnly profile forbids HF model update checks.".into())); }
     let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(30))
         .user_agent("regents-cloak/0.10").build().map_err(|e| ModelError::Download { path: "updates".into(), detail: e.to_string() })?;
     #[derive(Deserialize)] struct HfResp { #[serde(default)] siblings: Vec<HfSib> }
     #[derive(Deserialize)] struct HfSib { rfilename: String, #[serde(default)] size: Option<u64>, #[serde(default)] lfs: Option<HfLfs> }
-    #[derive(Deserialize)] struct HfLfs { sha256: String, #[serde(default)] size: Option<u64> }
-    let (mut cache, mut updates) = (HashMap::<String, Vec<HfSib>>::new(), Vec::new());
-    for st in installed.iter().filter(|m| m.installed) {
-        for file in &st.spec.files {
-            if !cache.contains_key(&file.source_repo) {
+    #[derive(Deserialize)] struct HfLfs { sha256: String, #[serde(default)] size: Option<u64> } let (mut cache, mut updates) = (HashMap::<String, Vec<HfSib>>::new(), Vec::new());
+    for st in installed.iter().filter(|m| m.installed) { for file in &st.spec.files { if !cache.contains_key(&file.source_repo) {
                 let url = format!("{}/api/models/{}?blobs=true", base_url.trim_end_matches('/'), file.source_repo);
                 let resp = client.get(&url).send().await.map_err(|e| ModelError::Download { path: file.source_repo.clone(), detail: e.to_string() })?;
                 if !resp.status().is_success() { return Err(ModelError::Download { path: file.source_repo.clone(), detail: format!("HTTP {}", resp.status()) }); }
                 let parsed: HfResp = resp.json().await.map_err(|e| ModelError::Download { path: file.source_repo.clone(), detail: e.to_string() })?;
-                cache.insert(file.source_repo.clone(), parsed.siblings);
-            }
-            if let Some(sib) = cache.get(&file.source_repo).and_then(|s| s.iter().find(|x| x.rfilename == file.remote_path))
-                && let Some(lfs) = &sib.lfs
-            {
-                let (inst, up) = (file.sha256.to_ascii_lowercase(), lfs.sha256.trim().to_ascii_lowercase());
-                let avail = up.len() == 64 && up != inst;
-                updates.push(ModelUpdateInfo {
-                    model_id: st.spec.id.clone(), repo: file.source_repo.clone(), file_path: file.path.clone(),
-                    installed_sha256: inst, upstream_sha256: up, update_available: avail,
-                    delta_bytes: if avail { lfs.size.or(sib.size).unwrap_or(file.size) } else { 0 },
-                });
-            }
-        }
-    }
-    Ok(updates)
-}
-
-fn model_family_key(id: &str) -> String {
-    let low = id.to_ascii_lowercase();
-    ["inkling-mini-cyber", "inkling-2-mini", "qwen38", "qwen35", "qwen3", "smollm2"]
-        .iter().find(|p| low.starts_with(**p)).map(|p| (*p).into())
-        .unwrap_or_else(|| low.split('-').take(2).collect::<Vec<_>>().join("-"))
-}
-
+                cache.insert(file.source_repo.clone(), parsed.siblings); }
+            if let Some(sib) = cache.get(&file.source_repo).and_then(|s| s.iter().find(|x| x.rfilename == file.remote_path)) && let Some(lfs) = &sib.lfs {
+                let (inst, up) = (file.sha256.to_ascii_lowercase(), lfs.sha256.trim().to_ascii_lowercase()); let avail = up.len() == 64 && up != inst;
+                updates.push(ModelUpdateInfo { model_id: st.spec.id.clone(), repo: file.source_repo.clone(), file_path: file.path.clone(),
+                    installed_sha256: inst, upstream_sha256: up, update_available: avail, delta_bytes: if avail { lfs.size.or(sib.size).unwrap_or(file.size) } else { 0 }, }); } } }
+    Ok(updates) }
+fn model_family_key(id: &str) -> String { let low = id.to_ascii_lowercase(); ["inkling-mini-cyber", "inkling-2-mini", "qwen38", "qwen35", "qwen3", "smollm2"]
+        .iter().find(|p| low.starts_with(**p)).map(|p| (*p).into()).unwrap_or_else(|| low.split('-').take(2).collect::<Vec<_>>().join("-")) }
 pub fn recommended_for_hardware(catalog: &[CatalogModelSpec], ram_bytes: u64, engine_build: u32) -> Vec<CatalogModelSpec> {
     let budget_gib = (ram_bytes as f64 / (1024.0 * 1024.0 * 1024.0)) * 0.75;
     let compat: Vec<&CatalogModelSpec> = catalog.iter().filter(|m| m.min_engine_build.is_none_or(|min| engine_build >= min)).collect();
-    let mut best: HashMap<String, &CatalogModelSpec> = HashMap::new();
-    for m in compat.iter().copied().filter(|m| m.memory_gib <= budget_gib) {
-        best.entry(model_family_key(&m.id))
-            .and_modify(|c| if m.memory_gib > c.memory_gib || (m.memory_gib == c.memory_gib && m.total_bytes > c.total_bytes) { *c = m; })
-            .or_insert(m);
-    }
+    let mut best: HashMap<String, &CatalogModelSpec> = HashMap::new(); for m in compat.iter().copied().filter(|m| m.memory_gib <= budget_gib) { best.entry(model_family_key(&m.id))
+            .and_modify(|c| if m.memory_gib > c.memory_gib || (m.memory_gib == c.memory_gib && m.total_bytes > c.total_bytes) { *c = m; }).or_insert(m); }
     if best.is_empty() && let Some(sm) = compat.iter().copied().min_by(|a, b| a.memory_gib.partial_cmp(&b.memory_gib).unwrap_or(std::cmp::Ordering::Equal)) {
-        best.insert(model_family_key(&sm.id), sm);
-    }
+        best.insert(model_family_key(&sm.id), sm); }
     let rank = |r: ModelRole| match r { ModelRole::Everyday => 0u8, ModelRole::FastSmall => 1, ModelRole::CodingTools => 2, ModelRole::MoreModels => 3 };
     let mut picks: Vec<CatalogModelSpec> = best.into_values().cloned().collect();
     picks.sort_by(|a, b| rank(a.role).cmp(&rank(b.role)).then_with(|| b.memory_gib.partial_cmp(&a.memory_gib).unwrap_or(std::cmp::Ordering::Equal)).then_with(|| a.id.cmp(&b.id)));
-    picks.truncate(5);
-    picks
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct UserModelOverride {
-    pub id: String, pub display_name: Option<String>, pub gguf_path: Option<PathBuf>,
-    pub ctx_size: Option<u32>, pub temp: Option<f32>, pub cache_type_k: Option<String>,
-    pub cache_type_v: Option<String>, pub spec_draft_model: Option<PathBuf>,
-    pub moe_resident_ratio: Option<f32>, pub pinned: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+    picks.truncate(5); picks }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)] #[serde(rename_all = "camelCase")] pub struct UserModelOverride {
+    pub id: String, pub display_name: Option<String>, pub gguf_path: Option<PathBuf>, pub ctx_size: Option<u32>, pub temp: Option<f32>, pub cache_type_k: Option<String>,
+    pub cache_type_v: Option<String>, pub spec_draft_model: Option<PathBuf>, pub moe_resident_ratio: Option<f32>, pub pinned: bool, }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct UserOverrideDiagnostic { pub line: usize, pub key: String, pub severity: String, pub message: String }
-
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UserModelOverridesReport {
-    pub path: Option<String>, pub overrides: Vec<UserModelOverride>, pub diagnostics: Vec<UserOverrideDiagnostic>,
-}
-
-pub fn default_user_overrides_path() -> PathBuf {
-    user_home_dir().map(|h| h.join(".config/regents-cloak/models.user.toml")).unwrap_or_else(|| PathBuf::from("models.user.toml"))
-}
-
-pub fn load_user_model_overrides(path: &Path) -> UserModelOverridesReport {
-    let mut rep = match fs::read_to_string(path) {
-        Ok(raw) => parse_user_model_overrides_toml(&raw),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => UserModelOverridesReport::default(),
-        Err(e) => UserModelOverridesReport {
-            path: None, overrides: Vec::new(),
-            diagnostics: vec![UserOverrideDiagnostic { line: 0, key: "file".into(), severity: "error".into(), message: e.to_string() }],
-        },
-    };
-    rep.path = Some(path.to_string_lossy().into_owned());
-    rep
-}
-
-pub fn parse_user_model_overrides_toml(raw: &str) -> UserModelOverridesReport {
-    const VALID_KV: &[&str] = &["f16", "bf16", "q8_0", "q5_0", "q5_1", "q4_0", "q4_1"];
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct UserModelOverridesReport {
+    pub path: Option<String>, pub overrides: Vec<UserModelOverride>, pub diagnostics: Vec<UserOverrideDiagnostic>, }
+pub fn default_user_overrides_path() -> PathBuf { user_home_dir().map(|h| h.join(".config/regents-cloak/models.user.toml")).unwrap_or_else(|| PathBuf::from("models.user.toml")) }
+pub fn load_user_model_overrides(path: &Path) -> UserModelOverridesReport { let mut rep = match fs::read_to_string(path) { Ok(raw) => parse_user_model_overrides_toml(&raw),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => UserModelOverridesReport::default(), Err(e) => UserModelOverridesReport { path: None, overrides: Vec::new(),
+            diagnostics: vec![UserOverrideDiagnostic { line: 0, key: "file".into(), severity: "error".into(), message: e.to_string() }], }, };
+    rep.path = Some(path.to_string_lossy().into_owned()); rep }
+pub fn parse_user_model_overrides_toml(raw: &str) -> UserModelOverridesReport { const VALID_KV: &[&str] = &["f16", "bf16", "q8_0", "q5_0", "q5_1", "q4_0", "q4_1"];
     let (mut overrides, mut diagnostics, mut cur): (Vec<UserModelOverride>, Vec<UserOverrideDiagnostic>, Option<UserModelOverride>) = (Vec::new(), Vec::new(), None);
     let mut diag = |line: usize, key: &str, sev: &str, msg: String| diagnostics.push(UserOverrideDiagnostic { line, key: key.into(), severity: sev.into(), message: msg });
-    for (i, line) in raw.lines().enumerate() {
-        let ln = i + 1;
-        let t = line.split('#').next().unwrap_or("").trim();
-        if t.is_empty() { continue; }
-        if let Some(sec) = t.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            if let Some(prev) = cur.take() { overrides.push(prev); }
+    for (i, line) in raw.lines().enumerate() { let ln = i + 1; let t = line.split('#').next().unwrap_or("").trim(); if t.is_empty() { continue; }
+        if let Some(sec) = t.strip_prefix('[').and_then(|s| s.strip_suffix(']')) { if let Some(prev) = cur.take() { overrides.push(prev); }
             let id = sec.trim().strip_prefix("models.").unwrap_or(sec.trim()).trim_matches(['"', '\'']);
             if is_safe_model_id(id) { cur = Some(UserModelOverride { id: id.into(), ..Default::default() }); }
-            else { diag(ln, "section", "error", format!("invalid model override section id '{id}'")); }
-            continue;
-        }
+            else { diag(ln, "section", "error", format!("invalid model override section id '{id}'")); } continue; }
         let Some((kr, vr)) = t.split_once('=') else { diag(ln, "syntax", "error", "expected 'key = value'".into()); continue; };
         let Some(e) = cur.as_mut() else { diag(ln, kr.trim(), "error", "assignment before [models.<id>]".into()); continue; };
-        let (k, v) = (kr.trim(), vr.trim().trim_matches(['"', '\'']).trim());
-        match k {
-            "display_name" => e.display_name = Some(v.into()),
-            "path" | "gguf_path" => e.gguf_path = Some(PathBuf::from(v)),
-            "spec_draft_model" => e.spec_draft_model = Some(PathBuf::from(v)),
+        let (k, v) = (kr.trim(), vr.trim().trim_matches(['"', '\'']).trim()); match k { "display_name" => e.display_name = Some(v.into()),
+            "path" | "gguf_path" => e.gguf_path = Some(PathBuf::from(v)), "spec_draft_model" => e.spec_draft_model = Some(PathBuf::from(v)),
             "pinned" => match v { "true" => e.pinned = true, "false" => e.pinned = false, _ => diag(ln, k, "error", "expected true/false".into()) },
             "ctx_size" => match v.parse::<u32>() { Ok(n) if n >= 512 => e.ctx_size = Some(n), _ => diag(ln, k, "error", "ctx_size must be >= 512".into()) },
             "temp" => match v.parse::<f32>() { Ok(f) if (0.0..=2.0).contains(&f) => e.temp = Some(f), _ => diag(ln, k, "error", "temp must be in [0.0, 2.0]".into()) },
             "moe_resident_ratio" => match v.parse::<f32>() { Ok(r) if r > 0.0 && r <= 1.0 => e.moe_resident_ratio = Some(r), _ => diag(ln, k, "error", "moe_resident_ratio must be in (0.0, 1.0]".into()) },
-            "cache_type_k" | "cache_type_v" => {
-                let low = v.to_ascii_lowercase();
+            "cache_type_k" | "cache_type_v" => { let low = v.to_ascii_lowercase();
                 if VALID_KV.contains(&low.as_str()) { if k == "cache_type_k" { e.cache_type_k = Some(low); } else { e.cache_type_v = Some(low); } }
-                else { diag(ln, k, "error", format!("unsupported KV cache type '{v}'")); }
-            }
-            unk => diag(ln, unk, "warning", format!("unknown override key '{unk}' ignored")),
-        }
-    }
-    if let Some(last) = cur { overrides.push(last); }
-    UserModelOverridesReport { path: None, overrides, diagnostics }
-}
-
+                else { diag(ln, k, "error", format!("unsupported KV cache type '{v}'")); } } unk => diag(ln, unk, "warning", format!("unknown override key '{unk}' ignored")), } }
+    if let Some(last) = cur { overrides.push(last); } UserModelOverridesReport { path: None, overrides, diagnostics } }
 pub fn detect_gpu_backend() -> GpuBackend {
-    #[cfg(target_os = "macos")]
-    { if cfg!(target_arch = "aarch64") { GpuBackend::Metal } else { GpuBackend::CpuAvx2 } }
-    #[cfg(windows)]
-    {
-        if probe_windows_dll("nvcuda.dll") { GpuBackend::Cuda }
-        else if probe_windows_dll("vulkan-1.dll") { GpuBackend::Vulkan }
-        else { default_cpu_backend() }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        detect_linux_gpu_from_paths(
-            Path::new("/dev/nvidiactl"),
-            Path::new("/dev/kfd"),
-            Path::new("/dev/dri"),
-            &[Path::new("/usr/share/vulkan/icd.d"), Path::new("/etc/vulkan/icd.d"), Path::new("/usr/local/share/vulkan/icd.d")],
-            default_cpu_backend(),
-        )
-    }
-    #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
-    { default_cpu_backend() }
-}
-
-pub fn detect_linux_gpu_from_paths(
-    nvidia_ctl: &Path,
-    rocm_kfd: &Path,
-    dri_dir: &Path,
-    vulkan_icd_dirs: &[&Path],
-    cpu_fallback: GpuBackend,
-) -> GpuBackend {
+    #[cfg(target_os = "macos")] { if cfg!(target_arch = "aarch64") { GpuBackend::Metal } else { GpuBackend::CpuAvx2 } }
+    #[cfg(windows)] { if probe_windows_dll("nvcuda.dll") { GpuBackend::Cuda } else if probe_windows_dll("vulkan-1.dll") { GpuBackend::Vulkan } else { default_cpu_backend() } }
+    #[cfg(target_os = "linux")] { detect_linux_gpu_from_paths(Path::new("/dev/nvidiactl"), Path::new("/dev/kfd"), Path::new("/dev/dri"),
+            &[Path::new("/usr/share/vulkan/icd.d"), Path::new("/etc/vulkan/icd.d"), Path::new("/usr/local/share/vulkan/icd.d")], default_cpu_backend(),) }
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))] { default_cpu_backend() } }
+pub fn detect_linux_gpu_from_paths(nvidia_ctl: &Path, rocm_kfd: &Path, dri_dir: &Path, vulkan_icd_dirs: &[&Path], cpu_fallback: GpuBackend,) -> GpuBackend {
     if nvidia_ctl.exists() { return GpuBackend::Cuda; }
-    if rocm_kfd.exists() { return GpuBackend::Rocm; }
-    let has_render = fs::read_dir(dri_dir)
-        .ok().is_some_and(|e| e.flatten().any(|f| f.file_name().to_str().is_some_and(|n| n.starts_with("renderD"))));
-    let has_hw_icd = vulkan_icd_dirs.iter().any(|dir| {
-        fs::read_dir(dir).ok().is_some_and(|entries| {
-            entries.flatten().any(|e| {
-                e.file_name().to_str().map(str::to_ascii_lowercase).is_some_and(|n| {
-                    n.ends_with(".json") && !["lvp", "lavapipe", "llvmpipe", "swiftshader"].iter().any(|sw| n.contains(sw))
-                })
-            })
-        })
-    });
-    if has_render && has_hw_icd { GpuBackend::Vulkan } else { cpu_fallback }
-}
-
+    if rocm_kfd.exists() { return GpuBackend::Rocm; } let has_render = fs::read_dir(dri_dir)
+        .ok().is_some_and(|e| e.flatten().any(|f| f.file_name().to_str().is_some_and(|n| n.starts_with("renderD")))); let has_hw_icd = vulkan_icd_dirs.iter().any(|dir| {
+        fs::read_dir(dir).ok().is_some_and(|entries| { entries.flatten().any(|e| { e.file_name().to_str().map(str::to_ascii_lowercase).is_some_and(|n| {
+                    n.ends_with(".json") && !["lvp", "lavapipe", "llvmpipe", "swiftshader"].iter().any(|sw| n.contains(sw)) }) }) }) });
+    if has_render && has_hw_icd { GpuBackend::Vulkan } else { cpu_fallback } }
 pub fn detect_linux_vram_bytes() -> Option<u64> {
-    #[cfg(target_os = "linux")]
-    { detect_linux_vram_bytes_in(Path::new("/sys/class/drm")) }
-    #[cfg(not(target_os = "linux"))]
-    { None }
-}
-
-pub fn detect_linux_vram_bytes_in(drm_sysfs_dir: &Path) -> Option<u64> {
-    fs::read_dir(drm_sysfs_dir)
-        .ok()?
-        .flatten()
+    #[cfg(target_os = "linux")] { detect_linux_vram_bytes_in(Path::new("/sys/class/drm")) }
+    #[cfg(not(target_os = "linux"))] { None } }
+pub fn detect_linux_vram_bytes_in(drm_sysfs_dir: &Path) -> Option<u64> { fs::read_dir(drm_sysfs_dir).ok()?.flatten()
         .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("card") && !n.contains('-')))
-        .filter_map(|e| fs::read_to_string(e.path().join("device/mem_info_vram_total")).ok()?.trim().parse::<u64>().ok())
-        .filter(|&b| b > 0).max()
-}
-
+        .filter_map(|e| fs::read_to_string(e.path().join("device/mem_info_vram_total")).ok()?.trim().parse::<u64>().ok()).filter(|&b| b > 0).max() }
 pub fn detect_system_memory_gib() -> Option<u64> {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory;
-        let mut kib = 0u64;
-        (unsafe { GetPhysicallyInstalledSystemMemory(&mut kib) } != 0 && kib > 0).then_some(kib / (1024 * 1024))
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let content = fs::read_to_string("/proc/meminfo").ok()?;
-        let kb: u64 = content.lines().find(|l| l.starts_with("MemTotal:"))?.split_whitespace().nth(1)?.parse().ok()?;
-        Some(kb / (1024 * 1024))
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let out = std::process::Command::new("sysctl").args(["-n", "hw.memsize"]).output().ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().parse::<u64>().ok()).flatten().map(|b| b / (1024 * 1024 * 1024))
-    }
-}
-
+    #[cfg(windows)] { use windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory; let mut kib = 0u64;
+        (unsafe { GetPhysicallyInstalledSystemMemory(&mut kib) } != 0 && kib > 0).then_some(kib / (1024 * 1024)) }
+    #[cfg(target_os = "linux")] { let content = fs::read_to_string("/proc/meminfo").ok()?;
+        let kb: u64 = content.lines().find(|l| l.starts_with("MemTotal:"))?.split_whitespace().nth(1)?.parse().ok()?; Some(kb / (1024 * 1024)) }
+    #[cfg(target_os = "macos")] { let out = std::process::Command::new("sysctl").args(["-n", "hw.memsize"]).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().parse::<u64>().ok()).flatten().map(|b| b / (1024 * 1024 * 1024)) } }
 #[cfg(windows)]
-fn probe_windows_dll(name: &str) -> bool {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::FreeLibrary;
-    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
-    let wide: Vec<u16> = OsStr::new(name).encode_wide().chain([0]).collect();
-    let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
-    if handle.is_null() { return false; }
-    unsafe { FreeLibrary(handle); }
-    true
-}
-
+fn probe_windows_dll(name: &str) -> bool { use std::os::windows::ffi::OsStrExt; use windows_sys::Win32::Foundation::FreeLibrary;
+    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW; let wide: Vec<u16> = OsStr::new(name).encode_wide().chain([0]).collect();
+    let handle = unsafe { LoadLibraryW(wide.as_ptr()) }; if handle.is_null() { return false; } unsafe { FreeLibrary(handle); } true }
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
+mod tests { use super::*; use tokio::io::{AsyncReadExt, AsyncWriteExt}; use tokio::net::TcpListener;
     #[test]
-    fn embedded_manifest_exposes_curated_models_with_pinned_digests() {
-        let catalog = load_curated_catalog(None).expect("embedded manifest must parse");
-        assert_eq!(catalog.len(), 8);
-        let ids: Vec<&str> = catalog.iter().map(|m| m.id.as_str()).collect();
+    fn embedded_manifest_exposes_curated_models_with_pinned_digests() { let catalog = load_curated_catalog(None).expect("embedded manifest must parse");
+        assert_eq!(catalog.len(), 8); let ids: Vec<&str> = catalog.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["inkling-2-mini-2.6", "inkling-2-mini-2.4", "smollm2-360m-instruct", "qwen3-4b", "qwen35-4b", "qwen38-27b", "inkling-mini-cyber-iq4", "inkling-mini-cyber-q6k"]);
-        let inkling26 = &catalog[0];
-        assert!(inkling26.role == ModelRole::Everyday && inkling26.is_gguf && inkling26.has_mmproj && inkling26.revision.len() == 40);
+        let inkling26 = &catalog[0]; assert!(inkling26.role == ModelRole::Everyday && inkling26.is_gguf && inkling26.has_mmproj && inkling26.revision.len() == 40);
         let template = inkling26.files.iter().find(|f| f.path == "chat_template.jinja").expect("chat_template.jinja");
         assert_eq!((template.source_repo.as_str(), template.sha256.len()), ("thinkingmachines/Inkling-2-Mini", 64));
-        let cyber_iq4 = find_curated_model("inkling-mini-cyber-iq4", None).unwrap();
-        assert!(cyber_iq4.role == ModelRole::MoreModels && cyber_iq4.is_gguf && cyber_iq4.has_mmproj);
-        assert_eq!(find_curated_model("inkling-mini-ora-2.6bpw", None).unwrap().id, "inkling-2-mini-2.6");
-    }
-    async fn spawn_mock_file_server(payload: Vec<u8>) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            while let Ok((mut sock, _)) = listener.accept().await {
-                let body = payload.clone();
-                tokio::spawn(async move {
-                    let _ = sock.read(&mut [0u8; 1024]).await;
-                    let hdr = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-                    let _ = sock.write_all(hdr.as_bytes()).await;
-                    let _ = sock.write_all(&body).await;
-                    let _ = sock.shutdown().await;
-                });
-            }
-        });
-        format!("http://{addr}")
-    }
+        let cyber_iq4 = find_curated_model("inkling-mini-cyber-iq4", None).unwrap(); assert!(cyber_iq4.role == ModelRole::MoreModels && cyber_iq4.is_gguf && cyber_iq4.has_mmproj);
+        assert_eq!(find_curated_model("inkling-mini-ora-2.6bpw", None).unwrap().id, "inkling-2-mini-2.6"); }
+    async fn spawn_mock_file_server(payload: Vec<u8>) -> String { let listener = TcpListener::bind("127.0.0.1:0").await.unwrap(); let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { while let Ok((mut sock, _)) = listener.accept().await { let body = payload.clone(); tokio::spawn(async move {
+                    let _ = sock.read(&mut [0u8; 1024]).await; let hdr = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = sock.write_all(hdr.as_bytes()).await; let _ = sock.write_all(&body).await; let _ = sock.shutdown().await; }); } }); format!("http://{addr}") }
     #[tokio::test]
-    async fn download_verifies_sha256_atomically_and_fails_closed_on_mismatch() {
-        let payload = b"cloak-gguf-test-weights-payload-v0.6.4".to_vec();
-        let expected_sha = hex::encode(Sha256::digest(&payload));
-        let base_url = spawn_mock_file_server(payload.clone()).await;
-        let spec = CatalogModelSpec {
+    async fn download_verifies_sha256_atomically_and_fails_closed_on_mismatch() { let payload = b"cloak-gguf-test-weights-payload-v0.6.4".to_vec();
+        let expected_sha = hex::encode(Sha256::digest(&payload)); let base_url = spawn_mock_file_server(payload.clone()).await; let spec = CatalogModelSpec {
             id: "test-model-gguf".into(), manifest_name: "test-model-gguf".into(), display_name: "Test Model".into(),
-            role: ModelRole::Everyday, role_title: "Everyday".into(), summary: "test".into(),
-            repo: "regent/test".into(), revision: "deadbeef".into(), license: "apache-2.0".into(),
+            role: ModelRole::Everyday, role_title: "Everyday".into(), summary: "test".into(), repo: "regent/test".into(), revision: "deadbeef".into(), license: "apache-2.0".into(),
             engine: "llama.cpp".into(), is_gguf: true, has_mmproj: false, total_bytes: payload.len() as u64,
-            memory_gib: 1.0, context_tokens: 4096, unfiltered_lora: None, min_engine_build: None, drafters: Vec::new(),
-            files: vec![ModelFileSpec {
-                path: "weights.gguf".into(), remote_path: "weights.gguf".into(),
-                source_repo: "regent/test".into(), source_revision: "deadbeef".into(),
-                size: payload.len() as u64, sha256: expected_sha,
-            }],
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let mut updates = Vec::new();
+            memory_gib: 1.0, context_tokens: 4096, unfiltered_lora: None, min_engine_build: None, drafters: Vec::new(), files: vec![ModelFileSpec {
+                path: "weights.gguf".into(), remote_path: "weights.gguf".into(), source_repo: "regent/test".into(), source_revision: "deadbeef".into(),
+                size: payload.len() as u64, sha256: expected_sha, }], }; let dir = tempfile::tempdir().unwrap(); let mut updates = Vec::new();
         let status = download_model_files_from_base(dir.path(), &spec, &base_url, &[], |p| updates.push(p)).await.unwrap();
         assert!(status.installed && status.installed_bytes == payload.len() as u64 && status.weights_path.is_some() && !updates.is_empty());
-        assert!(!dir.path().join("test-model-gguf/weights.gguf.part").exists());
-        let mut bad = spec.clone();
-        bad.id = "tampered-model".into();
-        bad.files[0].sha256 = "0".repeat(64);
+        assert!(!dir.path().join("test-model-gguf/weights.gguf.part").exists()); let mut bad = spec.clone(); bad.id = "tampered-model".into(); bad.files[0].sha256 = "0".repeat(64);
         assert!(matches!(download_model_files_from_base(dir.path(), &bad, &base_url, &[], |_| {}).await, Err(ModelError::ChecksumMismatch { .. })));
         assert!(!dir.path().join("tampered-model/weights.gguf").exists() && !dir.path().join("tampered-model/weights.gguf.part").exists());
-        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let no_network = format!("http://{}", closed.local_addr().unwrap());
-        drop(closed);
-        let cache = tempfile::tempdir().unwrap();
-        let roots = [cache.path().to_path_buf()];
-        let mut other = payload.clone();
-        other[0] ^= 1;
-        fs::write(cache.path().join("weights.gguf"), &other).unwrap();
-        let mut copied = CatalogModelSpec { id: "not-copied".into(), ..spec.clone() };
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap(); let no_network = format!("http://{}", closed.local_addr().unwrap()); drop(closed);
+        let cache = tempfile::tempdir().unwrap(); let roots = [cache.path().to_path_buf()]; let mut other = payload.clone(); other[0] ^= 1;
+        fs::write(cache.path().join("weights.gguf"), &other).unwrap(); let mut copied = CatalogModelSpec { id: "not-copied".into(), ..spec.clone() };
         assert!(matches!(download_model_files_from_base(dir.path(), &copied, &no_network, &roots, |_| {}).await, Err(ModelError::Download { .. })));
-        assert!(!dir.path().join("not-copied/weights.gguf").exists());
-        let blobs = cache.path().join("blobs");
-        fs::create_dir(&blobs).unwrap();
-        fs::write(blobs.join(&spec.files[0].sha256), &payload).unwrap();
-        copied.id = "copied".into();
-        let mut copied_updates = Vec::new();
+        assert!(!dir.path().join("not-copied/weights.gguf").exists()); let blobs = cache.path().join("blobs"); fs::create_dir(&blobs).unwrap();
+        fs::write(blobs.join(&spec.files[0].sha256), &payload).unwrap(); copied.id = "copied".into(); let mut copied_updates = Vec::new();
         let status = download_model_files_from_base(dir.path(), &copied, &no_network, &roots, |p| copied_updates.push(p)).await.unwrap();
-        assert!(status.installed && copied_updates.iter().all(|p| p.reused));
-        assert_eq!(fs::read(dir.path().join("copied/weights.gguf")).unwrap(), payload);
-        assert!(delete_model_files(dir.path(), "test-model-gguf").unwrap());
-        assert!(!dir.path().join("test-model-gguf").exists());
-        assert!(matches!(delete_model_files(dir.path(), "../escape"), Err(ModelError::UnsafePath(_))));
-    }
+        assert!(status.installed && copied_updates.iter().all(|p| p.reused)); assert_eq!(fs::read(dir.path().join("copied/weights.gguf")).unwrap(), payload);
+        assert!(delete_model_files(dir.path(), "test-model-gguf").unwrap()); assert!(!dir.path().join("test-model-gguf").exists());
+        assert!(matches!(delete_model_files(dir.path(), "../escape"), Err(ModelError::UnsafePath(_)))); }
     #[test]
-    fn linux_gpu_and_vram_detection_handles_cuda_rocm_vulkan_and_arm64_cpu() {
-        assert!(!GpuBackend::CpuArm64.is_gpu_accelerated() && GpuBackend::CpuArm64.label() == "CPU (ARM64)");
-        assert!(GpuBackend::Rocm.is_gpu_accelerated() && GpuBackend::Rocm.label() == "ROCm");
-        let root = tempfile::tempdir().unwrap();
+    fn linux_gpu_and_vram_detection_handles_cuda_rocm_vulkan_and_arm64_cpu() { assert!(!GpuBackend::CpuArm64.is_gpu_accelerated() && GpuBackend::CpuArm64.label() == "CPU (ARM64)");
+        assert!(GpuBackend::Rocm.is_gpu_accelerated() && GpuBackend::Rocm.label() == "ROCm"); let root = tempfile::tempdir().unwrap();
         let (nvidia, kfd, dri, icd) = (root.path().join("nvidiactl"), root.path().join("kfd"), root.path().join("dri"), root.path().join("icd.d"));
-        fs::create_dir_all(&dri).unwrap();
-        fs::create_dir_all(&icd).unwrap();
-        assert_eq!(detect_linux_gpu_from_paths(&nvidia, &kfd, &dri, &[icd.as_path()], GpuBackend::CpuArm64), GpuBackend::CpuArm64);
-        fs::write(dri.join("renderD128"), b"").unwrap();
+        fs::create_dir_all(&dri).unwrap(); fs::create_dir_all(&icd).unwrap();
+        assert_eq!(detect_linux_gpu_from_paths(&nvidia, &kfd, &dri, &[icd.as_path()], GpuBackend::CpuArm64), GpuBackend::CpuArm64); fs::write(dri.join("renderD128"), b"").unwrap();
         fs::write(icd.join("lvp_icd.x86_64.json"), b"{}").unwrap();
         assert_eq!(detect_linux_gpu_from_paths(&nvidia, &kfd, &dri, &[icd.as_path()], GpuBackend::CpuAvx2), GpuBackend::CpuAvx2);
         fs::write(icd.join("radeon_icd.x86_64.json"), b"{}").unwrap();
-        assert_eq!(detect_linux_gpu_from_paths(&nvidia, &kfd, &dri, &[icd.as_path()], GpuBackend::CpuAvx2), GpuBackend::Vulkan);
-        fs::write(&kfd, b"").unwrap();
-        assert_eq!(detect_linux_gpu_from_paths(&nvidia, &kfd, &dri, &[icd.as_path()], GpuBackend::CpuAvx2), GpuBackend::Rocm);
-        fs::write(&nvidia, b"").unwrap();
-        assert_eq!(detect_linux_gpu_from_paths(&nvidia, &kfd, &dri, &[icd.as_path()], GpuBackend::CpuAvx2), GpuBackend::Cuda);
-        let drm = root.path().join("drm");
-        for (card, bytes) in [("card0/device", "8589934592\n"), ("card1/device", "25769803776\n")] {
-            fs::create_dir_all(drm.join(card)).unwrap();
-            fs::write(drm.join(card).join("mem_info_vram_total"), bytes).unwrap();
-        }
-        assert_eq!(detect_linux_vram_bytes_in(&drm), Some(25_769_803_776));
-    }
-    async fn spawn_range_server(payload: Vec<u8>, force_200_on_range: bool) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            while let Ok((mut sock, _)) = listener.accept().await {
-                let body = payload.clone();
-                tokio::spawn(async move {
-                    let mut req_buf = [0u8; 2048];
-                    let n = sock.read(&mut req_buf).await.unwrap_or(0);
-                    let req = String::from_utf8_lossy(&req_buf[..n]);
-                    if req.starts_with("HEAD ") {
-                        let hdr = format!("HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-                        let _ = sock.write_all(hdr.as_bytes()).await;
-                    } else if !force_200_on_range
+        assert_eq!(detect_linux_gpu_from_paths(&nvidia, &kfd, &dri, &[icd.as_path()], GpuBackend::CpuAvx2), GpuBackend::Vulkan); fs::write(&kfd, b"").unwrap();
+        assert_eq!(detect_linux_gpu_from_paths(&nvidia, &kfd, &dri, &[icd.as_path()], GpuBackend::CpuAvx2), GpuBackend::Rocm); fs::write(&nvidia, b"").unwrap();
+        assert_eq!(detect_linux_gpu_from_paths(&nvidia, &kfd, &dri, &[icd.as_path()], GpuBackend::CpuAvx2), GpuBackend::Cuda); let drm = root.path().join("drm");
+        for (card, bytes) in [("card0/device", "8589934592\n"), ("card1/device", "25769803776\n")] { fs::create_dir_all(drm.join(card)).unwrap();
+            fs::write(drm.join(card).join("mem_info_vram_total"), bytes).unwrap(); } assert_eq!(detect_linux_vram_bytes_in(&drm), Some(25_769_803_776)); }
+    async fn spawn_range_server(payload: Vec<u8>, force_200_on_range: bool) -> String { let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap(); tokio::spawn(async move { while let Ok((mut sock, _)) = listener.accept().await { let body = payload.clone();
+                tokio::spawn(async move { let mut req_buf = [0u8; 2048]; let n = sock.read(&mut req_buf).await.unwrap_or(0); let req = String::from_utf8_lossy(&req_buf[..n]);
+                    if req.starts_with("HEAD ") { let hdr = format!("HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                        let _ = sock.write_all(hdr.as_bytes()).await; } else if !force_200_on_range
                         && let Some(rline) = req.lines().find(|l| l.to_ascii_lowercase().starts_with("range: bytes="))
                         && let Some((s, e)) = rline.split_once('=').and_then(|(_, v)| v.trim().split_once('-'))
-                        && let (Ok(start), Ok(end)) = (s.parse::<usize>(), e.parse::<usize>())
-                    {
-                        let end = end.min(body.len() - 1);
-                        let slice = &body[start..=end];
+                        && let (Ok(start), Ok(end)) = (s.parse::<usize>(), e.parse::<usize>()) { let end = end.min(body.len() - 1); let slice = &body[start..=end];
                         let hdr = format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len(), slice.len());
-                        let _ = sock.write_all(hdr.as_bytes()).await;
-                        let _ = sock.write_all(slice).await;
-                    } else {
-                        let hdr = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-                        let _ = sock.write_all(hdr.as_bytes()).await;
-                        let _ = sock.write_all(&body).await;
-                    }
-                    let _ = sock.shutdown().await;
-                });
-            }
-        });
-        format!("http://{addr}")
-    }
+                        let _ = sock.write_all(hdr.as_bytes()).await; let _ = sock.write_all(slice).await; } else {
+                        let hdr = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()); let _ = sock.write_all(hdr.as_bytes()).await;
+                        let _ = sock.write_all(&body).await; } let _ = sock.shutdown().await; }); } }); format!("http://{addr}") }
     #[tokio::test]
     async fn parallel_8way_range_download_reassembles_fails_closed_on_200_and_checks_updates_and_overrides() {
-        let payload: Vec<u8> = (0..131_072u32).map(|i| (i.wrapping_mul(31) & 0xff) as u8).collect();
-        let sha = hex::encode(Sha256::digest(&payload));
-        let file = ModelFileSpec {
-            path: "weights.gguf".into(), remote_path: "weights.gguf".into(),
-            source_repo: "regent/test".into(), source_revision: "abc".into(),
-            size: payload.len() as u64, sha256: sha.clone(),
-        };
-        let ok_base = spawn_range_server(payload.clone(), false).await;
-        let dir = tempfile::tempdir().unwrap();
+        let payload: Vec<u8> = (0..131_072u32).map(|i| (i.wrapping_mul(31) & 0xff) as u8).collect(); let sha = hex::encode(Sha256::digest(&payload)); let file = ModelFileSpec {
+            path: "weights.gguf".into(), remote_path: "weights.gguf".into(), source_repo: "regent/test".into(), source_revision: "abc".into(),
+            size: payload.len() as u64, sha256: sha.clone(), }; let ok_base = spawn_range_server(payload.clone(), false).await; let dir = tempfile::tempdir().unwrap();
         download_files_with_cancel(dir.path(), "par-ok", std::slice::from_ref(&file), &ok_base, &[], 4096, None, |_| {}).await.unwrap();
-        assert_eq!(fs::read(dir.path().join("par-ok/weights.gguf")).unwrap(), payload);
-        assert!(!dir.path().join("par-ok/weights.gguf.part.json").exists());
+        assert_eq!(fs::read(dir.path().join("par-ok/weights.gguf")).unwrap(), payload); assert!(!dir.path().join("par-ok/weights.gguf.part.json").exists());
         // Proxy stripping Range (returning HTTP 200 instead of 206) MUST fail closed.
         let bad_200 = spawn_range_server(payload.clone(), true).await;
         let err = download_files_with_cancel(dir.path(), "par-200", std::slice::from_ref(&file), &bad_200, &[], 4096, None, |_| {}).await.unwrap_err();
         assert!(matches!(err, ModelError::Download { .. }));
         // LocalOnly MUST hard-refuse HF blob-SHA update checks.
-        let catalog = load_curated_catalog(None).unwrap();
-        let rec = recommended_for_hardware(&catalog, 24 * 1024 * 1024 * 1024, 13_000);
-        assert!(!rec.is_empty() && rec.len() <= 5);
-        assert!(matches!(check_model_updates(SecurityProfile::LocalOnly, &[], &ok_base).await, Err(ModelError::ProfileBlocked(_))));
+        let catalog = load_curated_catalog(None).unwrap(); let rec = recommended_for_hardware(&catalog, 24 * 1024 * 1024 * 1024, 13_000);
+        assert!(!rec.is_empty() && rec.len() <= 5); assert!(matches!(check_model_updates(SecurityProfile::LocalOnly, &[], &ok_base).await, Err(ModelError::ProfileBlocked(_))));
         // Ref-counted delete preserves mmproj still referenced by another installed model.
-        let shared_mmproj = ModelFileSpec {
-            path: "mmproj-f16.gguf".into(), remote_path: "mmproj-f16.gguf".into(),
-            source_repo: "regent/test".into(), source_revision: "abc".into(),
-            size: 4, sha256: "a".repeat(64),
-        };
-        let make_spec = |id: &str| CatalogModelSpec {
+        let shared_mmproj = ModelFileSpec { path: "mmproj-f16.gguf".into(), remote_path: "mmproj-f16.gguf".into(), source_repo: "regent/test".into(), source_revision: "abc".into(),
+            size: 4, sha256: "a".repeat(64), }; let make_spec = |id: &str| CatalogModelSpec {
             id: id.into(), manifest_name: id.into(), display_name: id.into(), role: ModelRole::Everyday,
             role_title: "Everyday".into(), summary: "".into(), repo: "r/t".into(), revision: "1".into(),
-            license: "mit".into(), engine: "llama.cpp".into(), is_gguf: true, has_mmproj: true,
-            total_bytes: 8, memory_gib: 1.0, context_tokens: 4096, unfiltered_lora: None,
-            min_engine_build: None, drafters: Vec::new(),
-            files: vec![file.clone(), shared_mmproj.clone()],
-        };
-        let cat = vec![make_spec("quant-a"), make_spec("quant-b")];
-        for id in ["quant-a", "quant-b"] {
-            fs::create_dir_all(dir.path().join(id)).unwrap();
-            fs::write(dir.path().join(id).join("weights.gguf"), b"w").unwrap();
-            fs::write(dir.path().join(id).join("mmproj-f16.gguf"), b"m").unwrap();
-        }
-        let outcome = delete_model_preserving_shared_sidecars(dir.path(), "quant-a", &cat).unwrap();
-        assert_eq!(outcome.preserved_sidecars, vec!["mmproj-f16.gguf"]);
-        assert!(dir.path().join("quant-a/mmproj-f16.gguf").is_file());
+            license: "mit".into(), engine: "llama.cpp".into(), is_gguf: true, has_mmproj: true, total_bytes: 8, memory_gib: 1.0, context_tokens: 4096, unfiltered_lora: None,
+            min_engine_build: None, drafters: Vec::new(), files: vec![file.clone(), shared_mmproj.clone()], }; let cat = vec![make_spec("quant-a"), make_spec("quant-b")];
+        for id in ["quant-a", "quant-b"] { fs::create_dir_all(dir.path().join(id)).unwrap(); fs::write(dir.path().join(id).join("weights.gguf"), b"w").unwrap();
+            fs::write(dir.path().join(id).join("mmproj-f16.gguf"), b"m").unwrap(); } let outcome = delete_model_preserving_shared_sidecars(dir.path(), "quant-a", &cat).unwrap();
+        assert_eq!(outcome.preserved_sidecars, vec!["mmproj-f16.gguf"]); assert!(dir.path().join("quant-a/mmproj-f16.gguf").is_file());
         assert!(!dir.path().join("quant-a/weights.gguf").exists());
         // models.user.toml parser + diagnostics.
         let rep = parse_user_model_overrides_toml(
             "[models.redcat-artex]\ngguf_path = \"/models/RedCat-ARTEX.gguf\"\nctx_size = 16384\ntemp = 0.6\ncache_type_k = \"q8_0\"\nmoe_resident_ratio = 0.75\npinned = true\nbogus_key = 123\n"
-        );
-        assert_eq!(rep.overrides.len(), 1);
-        assert_eq!(rep.overrides[0].ctx_size, Some(16384));
-        assert!(rep.overrides[0].pinned);
-        assert_eq!(rep.diagnostics.len(), 1);
-    }
-}
+        ); assert_eq!(rep.overrides.len(), 1); assert_eq!(rep.overrides[0].ctx_size, Some(16384)); assert!(rep.overrides[0].pinned); assert_eq!(rep.diagnostics.len(), 1); } }

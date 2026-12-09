@@ -1,5 +1,6 @@
 // Pure polar geometry, hit-testing, SVG annular sector paths, and 4×4 live snapshot for Cloak's Radial Command Wheel.
 import type { SecurityProfile } from "../types/cloak";
+import { formatCount } from "./format.ts";
 
 export type CommandWheelQuadrant = "north" | "east" | "south" | "west";
 export type CommandWheelActionId = "quickBar" | "newLocalChat" | "newCloudChat" | "voiceNote" | "profileLocalOnly" | "profileAnonOnly" | "profileAllModes" | "togglePauseApps" | "scrubClipboard" | "testSecretBlock" | "liveActivity" | "trustProofs" | "connectedApps" | "cloudAndFunds" | "library" | "settings";
@@ -13,7 +14,7 @@ export const QUADRANT_META: Record<CommandWheelQuadrant, { id: CommandWheelQuadr
 export interface CommandWheelItem { id: CommandWheelActionId; quadrant: CommandWheelQuadrant; title: string; isActive: boolean; isEnabled: boolean; disabledReason: string | null; }
 export interface CommandWheelSnapshot { hubTitle: string; hubSubtitle: string; items: Record<CommandWheelQuadrant, readonly CommandWheelItem[]>; }
 export type CommandWheelHit = { kind: "center" } | { kind: "ring1"; quadrant: CommandWheelQuadrant } | { kind: "ring2"; quadrant: CommandWheelQuadrant; sliceIndex: number };
-export const COMMAND_WHEEL_GEOMETRY = { panelDiameter: 464, hubRadius: 54, ring1InnerRadius: 60, ring1OuterRadius: 128, ring2InnerRadius: 136, ring2OuterRadius: 216, ring2TotalSpanDegrees: 148, ring2HysteresisDegrees: 12, sliceCount: 4 } as const;
+export const COMMAND_WHEEL_GEOMETRY = { panelDiameter: 464, hubRadius: 54, ring1InnerRadius: 60, ring1OuterRadius: 126, ring2InnerRadius: 130, ring2OuterRadius: 216, ring2TotalSpanDegrees: 148, ring2HysteresisDegrees: 8, sliceCount: 4 } as const;
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
 const isRev = (q: CommandWheelQuadrant) => q === "south" || q === "west";
@@ -52,7 +53,7 @@ export const clampedPanelOrigin = (cursor: { x: number; y: number }, panel: { wi
   y: clamp(cursor.y - panel.height / 2, frame.y + margin, Math.max(frame.y + margin, frame.y + frame.height - panel.height - margin)),
 });
 export function buildCommandWheelSnapshot({ profile, localReady, connectedAppsCount: count, appsPaused, balanceSummary }: { profile: SecurityProfile; localReady: boolean; connectedAppsCount: number; appsPaused: boolean; balanceSummary?: string | null }): CommandWheelSnapshot {
-  const cloudAllowed = profile !== "localOnly", appPart = appsPaused ? "Apps paused" : count === 1 ? "1 app" : count > 1 ? `${count} apps` : localReady ? "Local ready" : "Ready";
+  const cloudAllowed = profile !== "localOnly", appPart = appsPaused ? "Apps paused" : count > 0 ? formatCount(count, "app", "apps") : localReady ? "Local ready" : "Ready";
   const row = (q: CommandWheelQuadrant, defs: Array<[CommandWheelActionId, string, boolean?, boolean?, (string | null)?]>): CommandWheelItem[] =>
     defs.map(([id, title, isActive = false, isEnabled = true, disabledReason = null]) => ({ id, quadrant: q, title, isActive, isEnabled, disabledReason }));
   return {
@@ -62,7 +63,7 @@ export function buildCommandWheelSnapshot({ profile, localReady, connectedAppsCo
       north: row("north", [["quickBar", "Quick Bar"], ["newLocalChat", "Local Chat"], ["newCloudChat", "Cloud Chat", false, cloudAllowed, cloudAllowed ? null : "Disabled in Local only"], ["voiceNote", "Voice Note"]]),
       east: row("east", [["profileLocalOnly", "Local Only", profile === "localOnly"], ["profileAnonOnly", "Anon Only", profile === "anonCloud"], ["profileAllModes", "All Modes", profile === "privateCloud"], ["togglePauseApps", appsPaused ? "Resume Apps" : "Pause Apps", appsPaused]]),
       south: row("south", [["scrubClipboard", "Scrub Clipboard"], ["testSecretBlock", "Test Secret Block"], ["liveActivity", "Activity"], ["trustProofs", "Trust & Proofs"]]),
-      west: row("west", [["connectedApps", "Connected Apps"], ["cloudAndFunds", "Cloud & Credits"], ["library", "Local"], ["settings", "Settings"]]),
+      west: row("west", [["connectedApps", "Connected Apps"], ["cloudAndFunds", "Cloud AI"], ["library", "Local"], ["settings", "Settings"]]),
     },
   };
 }

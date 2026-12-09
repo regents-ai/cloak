@@ -98,7 +98,7 @@ struct SurplusFundsSections: View {
         switch surplus.presence {
         case .looking: LabeledContent("Base USDC Wallet") { StatusPill("Checking", .working) }
         case .unreadable: LabeledContent("Base USDC Wallet") { StatusPill("Keychain unavailable", .attention) }
-        case .absent: LabeledContent("Base USDC Wallet") { Button("Create Wallet") { Task { await surplus.createWallet() } }.buttonStyle(.borderedProminent).controlSize(.small).disabled(!running) }
+        case .absent: LabeledContent("Base USDC Wallet") { Button("Create Wallet") { Task { await surplus.createWallet() } }.buttonStyle(.cloakProminent).controlSize(.small).disabled(!running) }
         case .creating: LabeledContent("Base USDC Wallet") { StatusPill("Creating…", .working) }
         case .held(let address):
             LabeledContent("Address (Base)") {
@@ -182,7 +182,7 @@ struct SurplusFundsSections: View {
                         let ok = await surplus.saveKey(raw); savingKey = false
                         if ok { keyInput = ""; editingKey = false } else { keyError = "Could not save API key to macOS Keychain." }
                     }
-                }.buttonStyle(.borderedProminent).controlSize(.small).disabled(savingKey || keyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }.buttonStyle(.cloakProminent).controlSize(.small).disabled(savingKey || keyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if editingKey { Button("Cancel") { editingKey = false; keyInput = "" }.controlSize(.small) }
             }
         }
