@@ -19,7 +19,11 @@ struct TitlebarModePill: View {
     var body: some View {
         Button { chat.showingModelPicker.toggle() } label: {
             HStack(spacing: 5) {
-                Image(systemName: kind.symbol).imageScale(.small).foregroundStyle(kind.tint).accessibilityHidden(true)
+                if let logo = CloudProviderLogo.forChat(kind: kind, providerName: primaryPlaceLabel) {
+                    CloudProviderLogo(provider: logo, size: 14)
+                } else {
+                    Image(systemName: kind.symbol).imageScale(.small).foregroundStyle(kind.tint).accessibilityHidden(true)
+                }
                 Text(primaryPlaceLabel).fontWeight(.medium).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 Text("·").foregroundStyle(.tertiary).accessibilityHidden(true)
                 Text(modelLabel).foregroundStyle(contrast == .increased ? Color.primary : Color.secondary).lineLimit(1).truncationMode(.tail)
@@ -123,25 +127,25 @@ struct TitlebarModePill: View {
                 }.padding(.horizontal, 6).padding(.vertical, 4)
             } else {
                 if profile.allowsTokenInference {
-                    RoutePickerRow(symbol: "arrow.triangle.branch", tint: Chat.Kind.token.tint, title: "Boundless · \(Chat.shortModelName(chat.wallet.model))", subtitle: "Local rewrite · Tempo USDC.e\(chat.settings.tokenTor ? " · Tor" : "")", selected: activeProvider == "Boundless", state: boundlessRouteBadge) {
+                    RoutePickerRow(symbol: "arrow.triangle.branch", tint: Chat.Kind.token.tint, providerLogo: .boundless, title: "Boundless · \(Chat.shortModelName(chat.wallet.model))", subtitle: "Local rewrite · Tempo USDC.e\(chat.settings.tokenTor ? " · Tor" : "")", selected: activeProvider == "Boundless", state: boundlessRouteBadge) {
                         pickCloud(.token, provider: .boundless)
                     }
                 }
                 if profile.allowsNear {
-                    RoutePickerRow(symbol: Chat.Kind.near.symbol, tint: Chat.Kind.near.tint, title: "\(Chat.Kind.near.name) · \(chat.nearMode.selectedModel.name)", subtitle: "Sealed hardware · NEAR key\(chat.settings.nearTor ? " · Tor" : "")", selected: kind == .near, state: nearRouteBadge) {
+                    RoutePickerRow(symbol: Chat.Kind.near.symbol, tint: Chat.Kind.near.tint, providerLogo: .near, title: "\(Chat.Kind.near.name) · \(chat.nearMode.selectedModel.name)", subtitle: "Sealed hardware · NEAR key\(chat.settings.nearTor ? " · Tor" : "")", selected: kind == .near, state: nearRouteBadge) {
                         pickCloud(.near)
                     }
                 }
                 if profile.allowsTokenInference {
-                    RoutePickerRow(symbol: "chart.line.downtrend.xyaxis", tint: Chat.Kind.token.tint, title: "Surplus · \(chat.surplusMode.effectiveChoice?.name ?? "Claude Sonnet 4.5")", subtitle: "Order-book · \(chat.settings.surplusPays == .key ? "Surplus API key" : "Base USDC x402")\(chat.settings.tokenTor ? " · Tor" : "")", selected: activeProvider == "Surplus", state: surplusRouteBadge) {
+                    RoutePickerRow(symbol: "chart.line.downtrend.xyaxis", tint: Chat.Kind.token.tint, providerLogo: .surplus, title: "Surplus · \(chat.surplusMode.effectiveChoice?.name ?? "Claude Sonnet 4.5")", subtitle: "Order-book · \(chat.settings.surplusPays == .key ? "Surplus API key" : "Base USDC x402")\(chat.settings.tokenTor ? " · Tor" : "")", selected: activeProvider == "Surplus", state: surplusRouteBadge) {
                         pickCloud(.token, provider: .surplus)
                     }
-                    RoutePickerRow(symbol: "bolt.shield", tint: Chat.Kind.token.tint, title: "Venice · \(chat.veniceMode.effectiveChoice?.name ?? "Private Model")", subtitle: "Zero-retention · \(chat.settings.venicePays == .key ? "Venice account (DIEM / credits)" : "Base USDC")\(chat.settings.tokenTor ? " · Tor" : "")", selected: activeProvider == "Venice", state: veniceRouteBadge) {
+                    RoutePickerRow(symbol: "bolt.shield", tint: Chat.Kind.token.tint, providerLogo: .venice, title: "Venice · \(chat.veniceMode.effectiveChoice?.name ?? "Private Model")", subtitle: "Zero-retention · \(chat.settings.venicePays == .key ? "Venice account (DIEM / credits)" : "Base USDC")\(chat.settings.tokenTor ? " · Tor" : "")", selected: activeProvider == "Venice", state: veniceRouteBadge) {
                         pickCloud(.token, provider: .venice)
                     }
                 }
                 if profile.allowsZkAPI {
-                    RoutePickerRow(symbol: Chat.Kind.v.symbol, tint: Chat.Kind.v.tint, title: "\(Chat.Kind.v.name) · \(chat.activeModelName(for: .v, conversation: target))", subtitle: "Unlinkable payments · Tor + local rewrite · ETH deposit", selected: kind == .v, state: zkapiRouteBadge) {
+                    RoutePickerRow(symbol: Chat.Kind.v.symbol, tint: Chat.Kind.v.tint, providerLogo: .zkapi, title: "\(Chat.Kind.v.name) · \(chat.activeModelName(for: .v, conversation: target))", subtitle: "Unlinkable payments · Tor + local rewrite · ETH deposit", selected: kind == .v, state: zkapiRouteBadge) {
                         pickCloud(.v)
                     }
                 }
@@ -229,7 +233,7 @@ struct TitlebarModePill: View {
 }
 
 struct RoutePickerRow: View {
-    let symbol: String; let tint: Color; let title, subtitle: String; let selected: Bool
+    let symbol: String; let tint: Color; var providerLogo: SettingsView.CloudProviderTab? = nil; let title, subtitle: String; let selected: Bool
     var state: (text: String, tone: Tone)?; let action: () -> Void
     @State private var hovering = false
     @ScaledMetric(relativeTo: .caption) private var symbolSide: CGFloat = 16
@@ -237,7 +241,11 @@ struct RoutePickerRow: View {
     var body: some View {
         Button(action: action) {
             HStack(alignment: .top, spacing: 8) {
-                Image(systemName: symbol).font(.caption).foregroundStyle(tint).frame(width: symbolSide, height: symbolSide).padding(.top, 2).accessibilityHidden(true)
+                if let providerLogo {
+                    CloudProviderLogo(provider: providerLogo, size: symbolSide - 1).frame(width: symbolSide, height: symbolSide).padding(.top, 2)
+                } else {
+                    Image(systemName: symbol).font(.caption).foregroundStyle(tint).frame(width: symbolSide, height: symbolSide).padding(.top, 2).accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.callout.weight(selected ? .semibold : .medium)).foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.8)
                     if !subtitle.isEmpty { Text(subtitle).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }

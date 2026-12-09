@@ -16,8 +16,9 @@ export function CloudProviderLogo({ id, className = "h-[18px] w-[18px]" }: { id:
     case "zkapi":
       return (
         <svg viewBox="0 0 24 24" aria-hidden="true" className={className} fill="currentColor">
-          <path d="M12 2.2L5.8 12.3L12 16L18.2 12.3L12 2.2Z" />
-          <path opacity="0.65" d="M12 17.5L5.8 13.8L12 21.8L18.2 13.8L12 17.5Z" />
+          <circle cx="12" cy="12" r="9.6" fill="none" stroke="currentColor" strokeWidth="1.65" />
+          <path d="M12 5.4L8.1 12.1L12 14.5L15.9 12.1L12 5.4Z" />
+          <path opacity="0.65" d="M12 15.5L8.1 13.1L12 18.6L15.9 13.1L12 15.5Z" />
         </svg>
       );
     case "near":

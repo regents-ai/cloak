@@ -175,7 +175,7 @@ struct ChatProviderModelPicker: View {
         _ title: String, detail: String, state: (text: String, tone: Tone)? = nil, selected: Bool,
         choose: @escaping () -> Void
     ) -> some View {
-        RoutePickerRow(symbol: kind.symbol, tint: kind.tint, title: title, subtitle: detail, selected: selected, state: state) {
+        RoutePickerRow(symbol: kind.symbol, tint: kind.tint, providerLogo: CloudProviderLogo.forChat(kind: kind, providerName: activeProvider), title: title, subtitle: detail, selected: selected, state: state) {
             showingModels = false
             if !selected {
                 if kind != .llama { chat.startChatForModelChange(in: kind) }

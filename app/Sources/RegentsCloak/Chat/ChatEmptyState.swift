@@ -5,6 +5,7 @@ import SwiftUI
 
 private struct EmptyChatHeader: View {
     let mode: Chat.Kind
+    var providerLogo: SettingsView.CloudProviderTab? = nil
     let model: String
     let servedByAnotherApp: Bool
     let status: String
@@ -14,7 +15,11 @@ private struct EmptyChatHeader: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            Image(systemName: mode.symbol).font(.title).foregroundStyle(mode.tint).accessibilityHidden(true)
+            if let providerLogo {
+                CloudProviderLogo(provider: providerLogo, size: 28)
+            } else {
+                Image(systemName: mode.symbol).font(.title).foregroundStyle(mode.tint).accessibilityHidden(true)
+            }
             Text(mode.name).font(.title3.weight(.semibold))
             HStack(spacing: 2) {
                 Text(servedByAnotherApp ? "\(model) · served by another app" : model)
@@ -51,7 +56,9 @@ struct EmptyChat: View {
         let status = status(needed: needed, requirement: requirement)
         VStack(alignment: .leading, spacing: 16) {
             EmptyChatHeader(
-                mode: mode, model: model(needed: needed),
+                mode: mode,
+                providerLogo: CloudProviderLogo.forChat(kind: mode, providerName: chat.activeProviderName(for: mode, conversation: conversation)),
+                model: model(needed: needed),
                 servedByAnotherApp: mode == .llama && chat.settings.externalLocalSelection != nil,
                 status: status.text, tone: status.tone)
             if let needed {

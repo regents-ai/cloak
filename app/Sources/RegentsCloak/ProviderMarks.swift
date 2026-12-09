@@ -97,6 +97,17 @@ struct BoundlessTempoNote: View {
     var body: some View { VStack(alignment: .leading, spacing: 8) { Text(Self.words).textSelection(.enabled).fixedSize(horizontal: false, vertical: true); HStack(spacing: 12) { Link("Boundless post", destination: Self.post); Link("Tempo", destination: URL(string: "https://tempo.xyz")!); Link("MPP", destination: URL(string: "https://mpp.dev")!); Link("GitHub", destination: URL(string: "https://github.com/tempoxyz/mpp-rs")!) } }.font(.callout).padding(14).frame(width: 310, alignment: .leading) }
 }
 struct EthereumMark: View { var size: CGFloat = 18; var body: some View { ZStack { BrandMark.ethereumTop.fill(.primary); BrandMark.ethereumBottom.fill(.primary.opacity(0.65)) }.frame(width: size, height: size).accessibilityHidden(true) } }
+struct ZkApiCircleMark: View {
+    var size: CGFloat = 18
+    var body: some View {
+        ZStack {
+            Circle().stroke(.primary, lineWidth: max(1.25, size * 0.085)).frame(width: size * 0.94, height: size * 0.94)
+            EthereumMark(size: size * 0.62)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
 struct EngyMark: View {
     var size: CGFloat = 18
     var body: some View {
@@ -146,10 +157,23 @@ struct DeepInfraMark: View {
 }
 struct CloudProviderLogo: View {
     let provider: SettingsView.CloudProviderTab; var size: CGFloat = 18
+    static func forChat(kind: Chat.Kind, providerName: String?) -> SettingsView.CloudProviderTab? {
+        switch kind {
+        case .llama: nil
+        case .near: .near
+        case .v: .zkapi
+        case .token:
+            switch providerName?.lowercased() {
+            case "venice": .venice
+            case "surplus": .surplus
+            default: .boundless
+            }
+        }
+    }
     var body: some View {
         Group {
             switch provider {
-            case .zkapi: EthereumMark(size: size)
+            case .zkapi: ZkApiCircleMark(size: size)
             case .near: BrandMark.near.fill(.primary).frame(width: size * 0.9, height: size * 0.9)
             case .boundless: BrandMark.boundless.fill(.primary, style: FillStyle(eoFill: true)).frame(width: size, height: size)
             case .venice: BrandMark.venice.fill(.primary, style: FillStyle(eoFill: true)).frame(width: size * 0.92, height: size)

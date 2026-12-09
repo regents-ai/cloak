@@ -52,7 +52,7 @@ struct CloudActivityView: View {
                 ForEach(current.providerBreakdowns) { row in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Image(systemName: symbol(for: row.id)).font(.caption).foregroundStyle(tint(for: row.id)).frame(width: 14).accessibilityHidden(true)
+                            providerIcon(for: row.id, size: 14)
                             Text(row.providerName).font(.callout.weight(.medium))
                             Text("\(row.requestCount) \(row.requestCount == 1 ? "request" : "requests")").font(.caption).foregroundStyle(.secondary).monospacedDigit()
                             Spacer(minLength: 8)
@@ -84,7 +84,7 @@ struct CloudActivityView: View {
             } else {
                 ForEach(current.events.prefix(60)) { ev in
                     HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: symbol(for: ev.providerID)).font(.callout).foregroundStyle(tint(for: ev.providerID)).frame(width: 18).padding(.top, 2).accessibilityHidden(true)
+                        providerIcon(for: ev.providerID, size: 16).padding(.top, 2)
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
                                 Text(ev.providerName).font(.callout.weight(.medium))
@@ -140,7 +140,17 @@ struct CloudActivityView: View {
         let p = [r.reportedCount > 0 ? "\(r.reportedCount) reported" : nil, r.estimatedCount > 0 ? "\(r.estimatedCount) estimated" : nil, r.unresolvedCount > 0 ? "\(r.unresolvedCount) unresolved" : nil].compactMap { $0 }
         return p.isEmpty ? "Pending or released" : p.joined(separator: " · ")
     }
-    private func symbol(for id: String) -> String { switch id { case "venice": "bolt.shield"; case "boundless": "arrow.triangle.branch"; case "near": "cpu"; case "zkapi": "theatermasks"; default: "cloud" } }
+    @ViewBuilder
+    private func providerIcon(for id: String, size: CGFloat) -> some View {
+        switch id.lowercased() {
+        case "boundless": CloudProviderLogo(provider: .boundless, size: size)
+        case "near": CloudProviderLogo(provider: .near, size: size)
+        case "surplus": CloudProviderLogo(provider: .surplus, size: size)
+        case "venice": CloudProviderLogo(provider: .venice, size: size)
+        case "zkapi": CloudProviderLogo(provider: .zkapi, size: size)
+        default: Image(systemName: "cloud").font(.caption).foregroundStyle(tint(for: id)).frame(width: size).accessibilityHidden(true)
+        }
+    }
     private func tint(for id: String) -> Color { switch id { case "venice": .purple; case "boundless": .blue; case "near": .teal; case "zkapi": .indigo; default: .secondary } }
     private func tone(for ev: CloudSpendAnalytics.Event) -> Tone {
         if ev.isUnresolved { return .attention }
