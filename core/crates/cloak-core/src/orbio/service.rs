@@ -1871,6 +1871,10 @@ mod tests {
 
         #[cfg(not(target_os = "windows"))]
         {
+            #[cfg(target_os = "linux")]
+            if crate::linux_sandbox::probe_linux_sandbox_capabilities().unprivileged_userns_allowed != Some(true) {
+                return;
+            }
             let mut worker = SandboxedOrbioWorker::spawn(
                 &node_bin,
                 &worker_script,

@@ -192,6 +192,7 @@ impl OpenGradientService {
 
     pub fn set_tor_socks_proxy(&self, tor_socks_proxy: Option<String>) {
         let next = tor_socks_proxy.filter(|s| !s.trim().is_empty());
+        #[cfg_attr(not(unix), allow(unused_variables))]
         let changed = if let Ok(mut g) = self.tor_socks_proxy.lock() {
             let c = *g != next;
             *g = next;

@@ -443,7 +443,10 @@ pub fn detect_system_memory_gib() -> Option<u64> {
 #[cfg(windows)]
 fn probe_windows_dll(name: &str) -> bool { use std::os::windows::ffi::OsStrExt; use windows_sys::Win32::Foundation::FreeLibrary;
     use windows_sys::Win32::System::LibraryLoader::LoadLibraryW; let wide: Vec<u16> = OsStr::new(name).encode_wide().chain([0]).collect();
-    let handle = unsafe { LoadLibraryW(wide.as_ptr()) }; if handle.is_null() { return false; } unsafe { FreeLibrary(handle); } true }
+    let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
+    if handle.is_null() { return false; }
+    unsafe { FreeLibrary(handle); }
+    true }
 #[cfg(test)]
 mod tests { use super::*; use tokio::io::{AsyncReadExt, AsyncWriteExt}; use tokio::net::TcpListener;
     #[test]

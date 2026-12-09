@@ -12,7 +12,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    process::{Child, ChildStdin, ChildStdout},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -29,8 +29,11 @@ use super::{
 };
 use crate::security_profile::SecurityProfile;
 
+#[cfg(not(target_os = "windows"))]
+use std::process::{Command, Stdio};
 const MAX_IPC_LINE_BYTES: usize = 16 * 1024 * 1024;
 const WORKER_IPC_READ_TIMEOUT: Duration = Duration::from_secs(120);
+#[cfg(target_os = "macos")]
 const MACOS_SEATBELT_PROFILE: &str =
     "(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (literal \"/dev/null\"))";
 
@@ -40,8 +43,6 @@ pub struct SandboxedOrbioWorker {
     stdout: Option<BufReader<ChildStdout>>,
     next_cmd_id: u64,
     stderr_log: PathBuf,
-    #[cfg(windows)]
-    _job: Option<crate::storage::ProcessJobObject>,
 }
 
 impl SandboxedOrbioWorker {
@@ -63,84 +64,82 @@ impl SandboxedOrbioWorker {
             )));
         }
 
-        #[cfg(target_os = "macos")]
-        let mut cmd = {
-            let mut c = Command::new("/usr/bin/sandbox-exec");
-            c.arg("-p")
-                .arg(MACOS_SEATBELT_PROFILE)
-                .arg(node_bin)
-                .arg(worker_script);
-            c
-        };
-
-        #[cfg(target_os = "linux")]
-        let mut cmd = {
-            let bwrap_bin = crate::linux_sandbox::locate_bwrap_binary().ok_or_else(|| {
-                OrbioError::WorkerUnavailable(
-                    "Orbio Incognito worker requires bubblewrap (bwrap) for zero-network isolation.".into(),
-                )
-            })?;
-            let mut c = Command::new(bwrap_bin);
-            c.args([
-                "--unshare-net",
-                "--die-with-parent",
-                "--new-session",
-                "--ro-bind", "/", "/",
-                "--dev", "/dev",
-                "--proc", "/proc",
-                "--tmpfs", "/tmp",
-            ])
-            .arg(node_bin)
-            .arg(worker_script);
-            c
-        };
-
         #[cfg(target_os = "windows")]
-        let mut cmd: Command = {
+        {
             let _ = (node_bin, worker_script, stderr_log);
-            return Err(OrbioError::WorkerUnavailable(
+            Err(OrbioError::WorkerUnavailable(
                 "Orbio Incognito zero-network worker requires Windows AppContainer isolation (pending). Use Orbio Gateway on Windows or macOS/Linux for Incognito."
                     .into(),
-            ));
-        };
-
-        if let Some(parent) = stderr_log.parent() {
-            let _ = crate::storage::make_owner_only_dir(parent);
+            ))
         }
-        let stderr_file = fs::File::create(&stderr_log)?;
 
-        // Explicitly clear environment: NEVER leak OAuth tokens, proxies, or API keys into worker.
-        cmd.env_clear();
-        if let Ok(path) = std::env::var("PATH") {
-            cmd.env("PATH", path);
+        #[cfg(not(target_os = "windows"))]
+        {
+            #[cfg(target_os = "macos")]
+            let mut cmd = {
+                let mut c = Command::new("/usr/bin/sandbox-exec");
+                c.arg("-p")
+                    .arg(MACOS_SEATBELT_PROFILE)
+                    .arg(node_bin)
+                    .arg(worker_script);
+                c
+            };
+
+            #[cfg(target_os = "linux")]
+            let mut cmd = {
+                let bwrap_bin = crate::linux_sandbox::locate_bwrap_binary().ok_or_else(|| {
+                    OrbioError::WorkerUnavailable(
+                        "Orbio Incognito worker requires bubblewrap (bwrap) for zero-network isolation.".into(),
+                    )
+                })?;
+                let mut c = Command::new(bwrap_bin);
+                c.args([
+                    "--unshare-net",
+                    "--die-with-parent",
+                    "--new-session",
+                    "--ro-bind", "/", "/",
+                    "--dev", "/dev",
+                    "--proc", "/proc",
+                    "--tmpfs", "/tmp",
+                ])
+                .arg(node_bin)
+                .arg(worker_script);
+                c
+            };
+
+            if let Some(parent) = stderr_log.parent() {
+                let _ = crate::storage::make_owner_only_dir(parent);
+            }
+            let stderr_file = fs::File::create(&stderr_log)?;
+
+            // Explicitly clear environment: NEVER leak OAuth tokens, proxies, or API keys into worker.
+            cmd.env_clear();
+            if let Ok(path) = std::env::var("PATH") {
+                cmd.env("PATH", path);
+            }
+            cmd.env("NODE_NO_WARNINGS", "1");
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::from(stderr_file));
+
+            let mut child = cmd
+                .spawn()
+                .map_err(|e| OrbioError::WorkerUnavailable(format!("failed to spawn Orbio worker: {e}")))?;
+
+            let stdin = child.stdin.take();
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| OrbioError::WorkerUnavailable("worker stdout unavailable".into()))?;
+
+            Ok(Self {
+                child,
+                stdin,
+                stdout: Some(BufReader::new(stdout)),
+                next_cmd_id: 1,
+                stderr_log,
+            })
         }
-        cmd.env("NODE_NO_WARNINGS", "1");
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::from(stderr_file));
-
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| OrbioError::WorkerUnavailable(format!("failed to spawn Orbio worker: {e}")))?;
-
-        #[cfg(windows)]
-        let job = crate::storage::ProcessJobObject::attach_pid(child.id()).ok();
-
-        let stdin = child.stdin.take();
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| OrbioError::WorkerUnavailable("worker stdout unavailable".into()))?;
-
-        Ok(Self {
-            child,
-            stdin,
-            stdout: Some(BufReader::new(stdout)),
-            next_cmd_id: 1,
-            stderr_log,
-            #[cfg(windows)]
-            _job: job,
-        })
     }
 
     pub fn stderr_contents(&self) -> String {
