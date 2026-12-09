@@ -110,6 +110,19 @@ private actor MockRegentsTransport: RegentsAccountTransport {
             revoked = true
             return RegentsHTTPResponse(statusCode: 200, body: Data("{\"revoked\":true}".utf8))
         }
+        if path.hasSuffix("/cloak/presence") {
+            return RegentsHTTPResponse(statusCode: 200, body: Data("{\"ok\":true}".utf8))
+        }
+        if path.hasSuffix("/cloak/directory") {
+            return RegentsHTTPResponse(statusCode: 200, body: Data(#"{"privyUserId":"did:privy:swift001","desktopActiveAtKeyboard":true,"cloakDesktops":[{"deviceId":"dev_mac_swift","platform":"macos","label":"MacBook Pro","boxPubKeyB64Url":"mockBox","tailscaleOrigin":"https://mbp.tailnet.ts.net:8443","fingerprint":"0123456789abcdef","activeAtKeyboard":true,"lastSeenAtUnix":2000000100}],"cloudSprites":[{"id":7,"spriteName":"dev-sprite","url":"https://dev.sprites.dev","status":"stopped","observedAt":"2026-12-09T14:00:00Z","wakeOnOpenOnly":true}],"siwaAgents":[{"id":"agt_1","name":"Hermes","harness":"hermes","wallet":"0x2222222222222222222222222222222222222222","lastContactAt":null}]}"#.utf8))
+        }
+        if path.hasSuffix("/cloak/inbox") {
+            let item = #"{"id":"inb_1","kind":"cloak_approval","approvalKind":"secret_tripwire","machineId":"dev_mac_swift","machineName":"MacBook Pro","title":"Secret blocked","summary":"API key detected","status":"pending","pushSuppressedReason":"desktop_keyboard_active","createdAt":"2026-12-09T14:00:00Z"}"#
+            if request.httpMethod == "POST" {
+                return RegentsHTTPResponse(statusCode: 201, body: Data("{\"item\":\(item),\"suppressMobilePush\":true}".utf8))
+            }
+            return RegentsHTTPResponse(statusCode: 200, body: Data("{\"desktopActiveAtKeyboard\":true,\"items\":[\(item)]}".utf8))
+        }
         return RegentsHTTPResponse(statusCode: 404, body: Data("{}".utf8))
     }
 }
@@ -178,5 +191,32 @@ struct RegentsAccountTests {
         #expect(throws: RegentsAccountError.httpsRequired) {
             _ = try RegentsAccountClient(apiBase: URL(string: "http://regents.sh")!)
         }
+    }
+    @Test("Presence, directory, and inbox obey PrivateCloud-only gate and https://*.ts.net validation")
+    func presenceDirectoryInboxAndTailscaleGate() async throws {
+        let storage = InMemoryRegentsStorage(), transport = MockRegentsTransport()
+        let client = try RegentsAccountClient(storage: storage, transport: transport, nowUnix: { 2_000_000_000 })
+        do {
+            _ = try await client.startDeviceLink(profile: .privateCloud, deviceLabel: "Mac", cloakVersion: "0.7.3", tailscaleOrigin: "https://evil.example.com")
+            Issue.record("Expected invalidEndpoint for non-ts.net tailscaleOrigin")
+        } catch RegentsAccountError.invalidEndpoint {}
+        let pending = try await client.startDeviceLink(profile: .privateCloud, deviceLabel: "Mac", cloakVersion: "0.7.3", tailscaleOrigin: "https://mbp.tailnet.ts.net:8443", fingerprint: "0123456789abcdef")
+        await transport.setApproved(true)
+        _ = try await client.pollDeviceLink(profile: .privateCloud, pending: pending)
+        let reqsBeforeRestricted = await transport.requestCount
+        for restricted in [SecurityProfile.localOnly, .anonCloud] {
+            do { try await client.reportPresence(profile: restricted, activeAtKeyboard: true, idleSeconds: 2); Issue.record("Expected profileBlocked") } catch RegentsAccountError.profileBlocked {}
+            do { _ = try await client.fetchDirectory(profile: restricted); Issue.record("Expected profileBlocked") } catch RegentsAccountError.profileBlocked {}
+            do { _ = try await client.fetchInbox(profile: restricted); Issue.record("Expected profileBlocked") } catch RegentsAccountError.profileBlocked {}
+            do { _ = try await client.postInboxApproval(profile: restricted, request: .init(approvalKind: "secret_tripwire", title: "T", summary: "S")); Issue.record("Expected profileBlocked") } catch RegentsAccountError.profileBlocked {}
+        }
+        #expect(await transport.requestCount == reqsBeforeRestricted)
+        try await client.reportPresence(profile: .privateCloud, activeAtKeyboard: true, idleSeconds: 5, tailscaleOrigin: "https://mbp.tailnet.ts.net:8443", fingerprint: "0123456789abcdef")
+        let dir = try await client.fetchDirectory(profile: .privateCloud)
+        #expect(dir.desktopActiveAtKeyboard && dir.cloakDesktops.first?.activeAtKeyboard == true && dir.cloakDesktops.first?.tailscaleOrigin == "https://mbp.tailnet.ts.net:8443" && dir.cloudSprites.first?.id == "7" && dir.siwaAgents.count == 1)
+        let posted = try await client.postInboxApproval(profile: .privateCloud, request: .init(approvalKind: "secret_tripwire", machineId: "dev_mac_swift", machineName: "MacBook Pro", title: "Secret blocked", summary: "API key detected"))
+        #expect(posted.suppressMobilePush && posted.item.id == "inb_1" && posted.item.kind == "cloak_approval" && posted.item.approvalKind == "secret_tripwire")
+        let inbox = try await client.fetchInbox(profile: .privateCloud)
+        #expect(inbox.desktopActiveAtKeyboard && inbox.items.count == 1)
     }
 }

@@ -43,8 +43,14 @@ public struct LinkedPrivyWallet: Codable, Equatable, Hashable, Identifiable, Sen
 public struct LinkedRegentsDevice: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var id: String { deviceId }
     public let deviceId: String, platform: String, label: String, boxPubKeyB64Url: String, lastSeenAtUnix: Int64
-    public init(deviceId: String, platform: String, label: String, boxPubKeyB64Url: String, lastSeenAtUnix: Int64) {
+    public init(deviceId: String, platform: String, label: String, boxPubKeyB64Url: String = "", lastSeenAtUnix: Int64) {
         self.deviceId = deviceId; self.platform = platform; self.label = label; self.boxPubKeyB64Url = boxPubKeyB64Url; self.lastSeenAtUnix = lastSeenAtUnix
+    }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        deviceId = try c.decode(String.self, forKey: .deviceId); platform = try c.decode(String.self, forKey: .platform)
+        label = try c.decode(String.self, forKey: .label); boxPubKeyB64Url = (try? c.decodeIfPresent(String.self, forKey: .boxPubKeyB64Url)) ?? ""
+        lastSeenAtUnix = try c.decode(Int64.self, forKey: .lastSeenAtUnix)
     }
 }
 
@@ -96,7 +102,71 @@ public struct SealedRegentsAccountSession: Codable, Equatable, Sendable {
     public let deviceSigningPubKeyB64Url: String, deviceBoxPubKeyB64Url: String
     public var account: RegentsAccountSummary
 }
-
+private func decodeFlexibleID<K: CodingKey>(_ c: KeyedDecodingContainer<K>, forKey key: K) -> String {
+    if let s = try? c.decode(String.self, forKey: key) { return s }
+    if let i = try? c.decode(Int64.self, forKey: key) { return String(i) }
+    return ""
+}
+public struct RegentsDirectoryEntry: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { deviceId }
+    public let deviceId, platform, label: String
+    public let boxPubKeyB64Url, tailscaleOrigin, fingerprint: String?
+    public let activeAtKeyboard: Bool?, lastSeenAtUnix: Int64?
+    public init(deviceId: String, platform: String, label: String, boxPubKeyB64Url: String? = nil, tailscaleOrigin: String? = nil, fingerprint: String? = nil, activeAtKeyboard: Bool? = nil, lastSeenAtUnix: Int64? = nil) {
+        self.deviceId = deviceId; self.platform = platform; self.label = label; self.boxPubKeyB64Url = boxPubKeyB64Url
+        self.tailscaleOrigin = tailscaleOrigin; self.fingerprint = fingerprint; self.activeAtKeyboard = activeAtKeyboard; self.lastSeenAtUnix = lastSeenAtUnix
+    }
+}
+public struct RegentsDirectorySprite: Codable, Equatable, Identifiable, Sendable {
+    public let id, spriteName, status: String; public let url, observedAt: String?; public let wakeOnOpenOnly: Bool
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = decodeFlexibleID(c, forKey: .id); spriteName = (try? c.decode(String.self, forKey: .spriteName)) ?? ""
+        url = try? c.decodeIfPresent(String.self, forKey: .url); status = (try? c.decode(String.self, forKey: .status)) ?? "stopped"
+        observedAt = try? c.decodeIfPresent(String.self, forKey: .observedAt); wakeOnOpenOnly = (try? c.decode(Bool.self, forKey: .wakeOnOpenOnly)) ?? true
+    }
+}
+public struct RegentsDirectoryAgent: Codable, Equatable, Identifiable, Sendable {
+    public let id, name, harness, wallet: String; public let lastContactAt: String?
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = decodeFlexibleID(c, forKey: .id); name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        harness = (try? c.decode(String.self, forKey: .harness)) ?? ""; wallet = (try? c.decode(String.self, forKey: .wallet)) ?? ""
+        lastContactAt = try? c.decodeIfPresent(String.self, forKey: .lastContactAt)
+    }
+}
+public struct RegentsDirectoryResponse: Codable, Equatable, Sendable {
+    public let privyUserId: String; public let desktopActiveAtKeyboard: Bool
+    public let cloakDesktops: [RegentsDirectoryEntry]; public let cloudSprites: [RegentsDirectorySprite]; public let siwaAgents: [RegentsDirectoryAgent]
+    public init(privyUserId: String = "", desktopActiveAtKeyboard: Bool = false, cloakDesktops: [RegentsDirectoryEntry] = [], cloudSprites: [RegentsDirectorySprite] = [], siwaAgents: [RegentsDirectoryAgent] = []) {
+        self.privyUserId = privyUserId; self.desktopActiveAtKeyboard = desktopActiveAtKeyboard
+        self.cloakDesktops = cloakDesktops; self.cloudSprites = cloudSprites; self.siwaAgents = siwaAgents
+    }
+}
+public struct RegentsInboxItem: Codable, Equatable, Identifiable, Sendable {
+    public let id, kind, title, summary, status: String
+    public let approvalKind, externalId, machineId, machineName, pushSuppressedReason, createdAt, expiresAt, updatedAt: String?
+    public init(id: String, kind: String, approvalKind: String? = nil, externalId: String? = nil, machineId: String? = nil, machineName: String? = nil, title: String, summary: String, status: String, pushSuppressedReason: String? = nil, createdAt: String? = nil, expiresAt: String? = nil, updatedAt: String? = nil) {
+        self.id = id; self.kind = kind; self.approvalKind = approvalKind; self.externalId = externalId; self.machineId = machineId
+        self.machineName = machineName; self.title = title; self.summary = summary; self.status = status
+        self.pushSuppressedReason = pushSuppressedReason; self.createdAt = createdAt; self.expiresAt = expiresAt; self.updatedAt = updatedAt
+    }
+}
+public struct RegentsInboxResponse: Codable, Equatable, Sendable {
+    public let desktopActiveAtKeyboard: Bool; public let items: [RegentsInboxItem]
+    public init(desktopActiveAtKeyboard: Bool = false, items: [RegentsInboxItem] = []) { self.desktopActiveAtKeyboard = desktopActiveAtKeyboard; self.items = items }
+}
+public struct RegentsInboxCreateResponse: Codable, Equatable, Sendable {
+    public let item: RegentsInboxItem; public let suppressMobilePush: Bool
+}
+public struct RegentsInboxApprovalRequest: Codable, Equatable, Sendable {
+    public let kind, title, summary: String
+    public let approvalKind, externalId, machineId, machineName, expiresAt: String?
+    public init(kind: String = "cloak_approval", approvalKind: String? = nil, externalId: String? = nil, machineId: String? = nil, machineName: String? = nil, title: String, summary: String, expiresAt: String? = nil) {
+        self.kind = kind; self.approvalKind = approvalKind; self.externalId = externalId; self.machineId = machineId
+        self.machineName = machineName; self.title = title; self.summary = summary; self.expiresAt = expiresAt
+    }
+}
 public protocol RegentsAccountSessionStorage: Sendable {
     func load() throws(RegentsAccountError) -> SealedRegentsAccountSession?
     func save(_ session: SealedRegentsAccountSession) throws(RegentsAccountError)
@@ -226,18 +296,26 @@ public struct RegentsAccountClient: Sendable {
                                     deviceId: s.deviceId, account: s.account, sessionExpiresAtUnix: s.sessionExpiresAtUnix)
     }
 
-    public func startDeviceLink(profile: SecurityProfile, deviceLabel: String, platform: String = "macos", cloakVersion: String) async throws(RegentsAccountError) -> PendingRegentsDeviceLink {
+    public static func validateOptionalTailscaleOrigin(_ raw: String?) throws(RegentsAccountError) -> String? {
+        guard let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+        guard CloakPairingPayload.isValidTailscaleOrigin(t) else { throw .invalidEndpoint("tailscaleOrigin must be an https://*.ts.net origin.") }
+        return t.hasSuffix("/") ? String(t.dropLast()) : t
+    }
+
+    public func startDeviceLink(profile: SecurityProfile, deviceLabel: String, platform: String = "macos", cloakVersion: String, tailscaleOrigin: String? = nil, fingerprint: String? = nil) async throws(RegentsAccountError) -> PendingRegentsDeviceLink {
         try Self.assertAllowed(in: profile)
+        let validTS = try Self.validateOptionalTailscaleOrigin(tailscaleOrigin)
+        let cleanFP = fingerprint.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
         let signingKey = Curve25519.Signing.PrivateKey(), boxKey = Curve25519.KeyAgreement.PrivateKey()
         let signingPubB64 = RegentsAccountCrypto.base64URLNoPad(signingKey.publicKey.rawRepresentation)
         let boxPubB64 = RegentsAccountCrypto.base64URLNoPad(boxKey.publicKey.rawRepresentation)
         let (verifier, challenge) = RegentsAccountCrypto.generatePKCEPair()
-        struct StartBody: Encodable { let deviceLabel, platform, cloakVersion, deviceSigningPubKeyB64Url, deviceBoxPubKeyB64Url, pkceChallengeS256: String; let requestedScopes: [String] }
+        struct StartBody: Encodable { let deviceLabel, platform, cloakVersion, deviceSigningPubKeyB64Url, deviceBoxPubKeyB64Url, pkceChallengeS256: String; let requestedScopes: [String]; let tailscaleOrigin, fingerprint: String? }
         struct StartReply: Decodable { let linkId, shortCode, qrUrl: String; let pollIntervalSeconds: Int?; let expiresAtUnix: Int64 }
 
         let startBody = try encodeJSON(StartBody(deviceLabel: deviceLabel.trimmingCharacters(in: .whitespacesAndNewlines), platform: platform, cloakVersion: cloakVersion,
                                                  deviceSigningPubKeyB64Url: signingPubB64, deviceBoxPubKeyB64Url: boxPubB64, pkceChallengeS256: challenge,
-                                                 requestedScopes: RegentsAccountConstants.defaultV1Scopes), error: "could not encode start request")
+                                                 requestedScopes: RegentsAccountConstants.defaultV1Scopes, tailscaleOrigin: validTS, fingerprint: cleanFP), error: "could not encode start request")
         let resp = try await sendRequest(path: "api/v1/cloak/device-link/start", method: "POST", bodyData: startBody)
         guard (200..<300).contains(resp.statusCode) else { throw .network("Regents link service returned HTTP \(resp.statusCode).") }
         let wire: StartReply = try decodeJSON(resp.body, error: "malformed start reply")
@@ -287,7 +365,42 @@ public struct RegentsAccountClient: Sendable {
         let normalized = normalizeAccount(try decodeJSON(resp.body, error: "malformed account summary"))
         session.account = normalized; try storage.save(session); return normalized
     }
-
+    public func reportPresence(profile: SecurityProfile, activeAtKeyboard: Bool, idleSeconds: Int? = nil, tailscaleOrigin: String? = nil, fingerprint: String? = nil) async throws(RegentsAccountError) {
+        try Self.assertAllowed(in: profile)
+        let validTS = try Self.validateOptionalTailscaleOrigin(tailscaleOrigin)
+        let cleanFP = fingerprint.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+        guard let session = try storage.load() else { throw .challengeRejected("No Regents account is connected.") }
+        struct PresenceBody: Encodable { let activeAtKeyboard: Bool; let idleSeconds: Int?; let tailscaleOrigin, fingerprint: String? }
+        let body = try encodeJSON(PresenceBody(activeAtKeyboard: activeAtKeyboard, idleSeconds: idleSeconds.map { max(0, $0) }, tailscaleOrigin: validTS, fingerprint: cleanFP), error: "could not encode presence")
+        let resp = try await sendRequest(path: "api/v1/cloak/presence", method: "POST", bearer: session.deviceSessionToken, bodyData: body)
+        if resp.statusCode == 401 || resp.statusCode == 403 { try? storage.clear(); throw .challengeRejected("Regents session was revoked; local session cleared.") }
+        guard (200..<300).contains(resp.statusCode) else { throw .network("Presence update returned HTTP \(resp.statusCode).") }
+    }
+    public func fetchDirectory(profile: SecurityProfile) async throws(RegentsAccountError) -> RegentsDirectoryResponse {
+        try Self.assertAllowed(in: profile)
+        guard let session = try storage.load() else { throw .challengeRejected("No Regents account is connected.") }
+        let resp = try await sendRequest(path: "api/v1/cloak/directory", method: "GET", bearer: session.deviceSessionToken)
+        if resp.statusCode == 401 || resp.statusCode == 403 { try? storage.clear(); throw .challengeRejected("Regents session was revoked; local session cleared.") }
+        guard (200..<300).contains(resp.statusCode) else { throw .network("Directory returned HTTP \(resp.statusCode).") }
+        return try decodeJSON(resp.body, error: "malformed directory response")
+    }
+    public func fetchInbox(profile: SecurityProfile) async throws(RegentsAccountError) -> RegentsInboxResponse {
+        try Self.assertAllowed(in: profile)
+        guard let session = try storage.load() else { throw .challengeRejected("No Regents account is connected.") }
+        let resp = try await sendRequest(path: "api/v1/cloak/inbox", method: "GET", bearer: session.deviceSessionToken)
+        if resp.statusCode == 401 || resp.statusCode == 403 { try? storage.clear(); throw .challengeRejected("Regents session was revoked; local session cleared.") }
+        guard (200..<300).contains(resp.statusCode) else { throw .network("Inbox returned HTTP \(resp.statusCode).") }
+        return try decodeJSON(resp.body, error: "malformed inbox response")
+    }
+    public func postInboxApproval(profile: SecurityProfile, request: RegentsInboxApprovalRequest) async throws(RegentsAccountError) -> RegentsInboxCreateResponse {
+        try Self.assertAllowed(in: profile)
+        guard let session = try storage.load() else { throw .challengeRejected("No Regents account is connected.") }
+        let body = try encodeJSON(request, error: "could not encode inbox approval")
+        let resp = try await sendRequest(path: "api/v1/cloak/inbox", method: "POST", bearer: session.deviceSessionToken, bodyData: body)
+        if resp.statusCode == 401 || resp.statusCode == 403 { try? storage.clear(); throw .challengeRejected("Regents session was revoked; local session cleared.") }
+        guard (200..<300).contains(resp.statusCode) else { throw .network("Inbox approval returned HTTP \(resp.statusCode).") }
+        return try decodeJSON(resp.body, error: "malformed inbox create response")
+    }
     @discardableResult
     public func disconnect(profile: SecurityProfile) async throws(RegentsAccountError) -> Bool {
         let previous = try? storage.load(); try storage.clear()

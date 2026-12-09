@@ -3,7 +3,9 @@
 use std::{path::Path, sync::{Arc, Mutex}};
 use cloak_core::{SecretStore, SecurityProfile, regents_account::{
     DEFAULT_REGENTS_API_BASE, DeviceLinkPollStatus, PendingDeviceLink, RegentsAccountError,
-    RegentsAccountManager, RegentsAccountStatusDto, RegentsAccountSummary, assert_profile_allows_regents_account,
+    RegentsAccountManager, RegentsAccountStatusDto, RegentsAccountSummary,
+    RegentsDirectoryResponse, RegentsInboxApprovalRequest, RegentsInboxCreateResponse, RegentsInboxResponse,
+    assert_profile_allows_regents_account,
 }};
 use serde::Serialize;
 use tauri::{AppHandle, State};
@@ -55,6 +57,22 @@ impl RegentsAccountRuntime {
         let pending = self.manager.start_device_link(profile, &label, platform_io::platform_wire_name(), cloak_version).await.map_err(map_err)?;
         *lock_state(&self.pending)? = Some(pending.clone());
         Ok(pending)
+    }
+    #[allow(dead_code)]
+    pub async fn report_presence(&self, profile: SecurityProfile, active_at_keyboard: bool, idle_seconds: Option<u64>, tailscale_origin: Option<&str>, fingerprint: Option<&str>) -> Result<(), AppError> {
+        self.manager.report_presence(profile, active_at_keyboard, idle_seconds, tailscale_origin, fingerprint).await.map_err(map_err)
+    }
+    #[allow(dead_code)]
+    pub async fn fetch_directory(&self, profile: SecurityProfile) -> Result<RegentsDirectoryResponse, AppError> {
+        self.manager.fetch_directory(profile).await.map_err(map_err)
+    }
+    #[allow(dead_code)]
+    pub async fn fetch_inbox(&self, profile: SecurityProfile) -> Result<RegentsInboxResponse, AppError> {
+        self.manager.fetch_inbox(profile).await.map_err(map_err)
+    }
+    #[allow(dead_code)]
+    pub async fn post_inbox_approval(&self, profile: SecurityProfile, req: &RegentsInboxApprovalRequest) -> Result<RegentsInboxCreateResponse, AppError> {
+        self.manager.post_inbox_approval(profile, req).await.map_err(map_err)
     }
     pub async fn poll_link(&self, profile: SecurityProfile) -> Result<RegentsAccountPollResultDto, AppError> {
         if !profile.allows_cloud_integrations() { self.clear_pending(); }
