@@ -1,10 +1,8 @@
 //! Isolated Zcash custody vault (`<data_dir>/Zcash Wallet/<network>/`): 24-word ZIP-32 seed + metadata
 //! and separate 32-byte SQLCipher DB key. On Linux, requires `org.freedesktop.secrets` OR explicit passphrase
 //! — NEVER silently falls back to `SecretBacking::LocalKeyFile`.
-
 use std::fs;
 use std::path::{Path, PathBuf};
-
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use cloak_core::{SecretBacking, SecretStore, make_owner_only_dir, set_owner_only_file_permissions, write_owner_only_atomically};
@@ -20,8 +18,7 @@ const DBKEY_FILE_NAME: &str = "dbkey.cloakzcash";
 const ENVELOPE_VERSION: u32 = 1;
 const ZCASH_ENTROPY_DOMAIN: &[u8] = b"sh.regents.cloak.zcash-wallet/v1/";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)] #[serde(rename_all = "lowercase")]
 pub enum ZcashNetwork { Testnet, Mainnet }
 impl ZcashNetwork {
     pub fn as_str(self) -> &'static str { match self { Self::Testnet => "testnet", Self::Mainnet => "mainnet" } }
@@ -59,9 +56,7 @@ impl ZcashSeedRecord {
 
 camel_struct!(pub struct ZcashSecretBackingDto { pub backing: SecretBacking, pub label: String, pub description: String, pub is_os_managed: bool, pub requires_passphrase: bool });
 impl ZcashSecretBackingDto {
-    pub fn from_backing(backing: SecretBacking, requires_passphrase: bool) -> Self {
-        Self { backing, label: backing.label().into(), description: backing.description().into(), is_os_managed: backing.is_os_managed(), requires_passphrase }
-    }
+    pub fn from_backing(backing: SecretBacking, requires_passphrase: bool) -> Self { Self { backing, label: backing.label().into(), description: backing.description().into(), is_os_managed: backing.is_os_managed(), requires_passphrase } }
 }
 
 pub trait ZcashVaultProtector: Send + Sync {
@@ -75,8 +70,7 @@ impl StrictSecretStoreProtector {
     pub fn new_strict(key_dir: impl Into<PathBuf>, passphrase: Option<&str>, secret_service_available: bool) -> Result<Self, ZcashVaultError> {
         let dir = key_dir.into();
         #[cfg(windows)] { let _ = (passphrase, secret_service_available); Ok(Self { store: SecretStore::new(dir) }) }
-        #[cfg(not(windows))]
-        {
+        #[cfg(not(windows))] {
             let store = if secret_service_available { SecretStore::with_required_secret_service(dir) }
                 else if let Some(pass) = passphrase.filter(|p| !p.trim().is_empty()) { SecretStore::with_passphrase(dir, pass).map_err(|e| ZcashVaultError::VaultProtection(e.to_string()))? }
                 else { return Err(ZcashVaultError::PassphraseRequired); };
@@ -112,28 +106,20 @@ impl ZcashWalletVault {
     }
     pub fn exists(&self) -> Result<bool, ZcashVaultError> {
         match fs::symlink_metadata(self.seed_path()) {
-            Ok(m) if !m.file_type().is_symlink() && m.is_file() => Ok(true),
-            Ok(_) => Err(ZcashVaultError::CorruptVault),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(_) => Err(ZcashVaultError::FolderUnavailable),
+            Ok(m) if !m.file_type().is_symlink() && m.is_file() => Ok(true), Ok(_) => Err(ZcashVaultError::CorruptVault),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false), Err(_) => Err(ZcashVaultError::FolderUnavailable),
         }
     }
-    fn require_non_keyfile(p: &dyn ZcashVaultProtector) -> Result<SecretBacking, ZcashVaultError> {
-        let b = p.backing(); if b == SecretBacking::LocalKeyFile { Err(ZcashVaultError::LocalKeyFileForbidden) } else { Ok(b) }
-    }
+    fn require_non_keyfile(p: &dyn ZcashVaultProtector) -> Result<SecretBacking, ZcashVaultError> { let b = p.backing(); if b == SecretBacking::LocalKeyFile { Err(ZcashVaultError::LocalKeyFileForbidden) } else { Ok(b) } }
     pub fn save_new_wallet(&self, record: &ZcashSeedRecord, protector: &dyn ZcashVaultProtector) -> Result<(), ZcashVaultError> {
-        let mut db_key = Zeroizing::new([0u8; 32]); rand::rngs::OsRng.fill_bytes(&mut *db_key);
-        self.save_new_wallet_with_db_key(record, &*db_key, protector)
+        let mut db_key = Zeroizing::new([0u8; 32]); rand::rngs::OsRng.fill_bytes(&mut *db_key); self.save_new_wallet_with_db_key(record, &*db_key, protector)
     }
     pub fn save_new_wallet_with_db_key(&self, record: &ZcashSeedRecord, db_key: &[u8; 32], protector: &dyn ZcashVaultProtector) -> Result<(), ZcashVaultError> {
         if self.network == ZcashNetwork::Mainnet && !ZcashNetwork::is_mainnet_enabled() { return Err(ZcashVaultError::MainnetDisabled); }
         if record.metadata.network != self.network || record.mnemonic24.split_whitespace().count() != 24 { return Err(ZcashVaultError::Requires24WordSeed); }
-        let backing = Self::require_non_keyfile(protector)?;
-        let _ = self.prepare_dir()?;
-        if self.exists()? { return Err(ZcashVaultError::AlreadySaved); }
+        let backing = Self::require_non_keyfile(protector)?; let _ = self.prepare_dir()?; if self.exists()? { return Err(ZcashVaultError::AlreadySaved); }
         let seed_json = Zeroizing::new(serde_json::to_vec(record).map_err(|e| ZcashVaultError::VaultProtection(e.to_string()))?);
-        let seed_env = self.seal_blob(&seed_json, b"seed", backing, protector)?;
-        let dbkey_env = self.seal_blob(db_key, b"dbkey", backing, protector)?;
+        let (seed_env, dbkey_env) = (self.seal_blob(&seed_json, b"seed", backing, protector)?, self.seal_blob(db_key, b"dbkey", backing, protector)?);
         write_owner_only_atomically(&self.seed_path(), &seed_env).and_then(|()| set_owner_only_file_permissions(&self.seed_path())).map_err(|e| ZcashVaultError::VaultProtection(e.to_string()))?;
         if let Err(err) = write_owner_only_atomically(&self.dbkey_path(), &dbkey_env).and_then(|()| set_owner_only_file_permissions(&self.dbkey_path())) {
             let _ = fs::remove_file(self.seed_path()); return Err(ZcashVaultError::VaultProtection(err.to_string()));
@@ -152,14 +138,9 @@ impl ZcashWalletVault {
         if plain.len() != 32 { return Err(ZcashVaultError::CorruptVault); }
         Ok(Some(Zeroizing::new(hex::encode(&*plain))))
     }
-    pub fn forget_all(&self) -> Result<(), ZcashVaultError> {
-        let dir = self.network_dir();
-        if dir.exists() { fs::remove_dir_all(&dir).map_err(|_| ZcashVaultError::CleanupFailed)?; }
-        Ok(())
-    }
+    pub fn forget_all(&self) -> Result<(), ZcashVaultError> { let dir = self.network_dir(); if dir.exists() { fs::remove_dir_all(&dir).map_err(|_| ZcashVaultError::CleanupFailed)?; } Ok(()) }
     fn seal_blob(&self, pt: &[u8], kind: &[u8], backing: SecretBacking, protector: &dyn ZcashVaultProtector) -> Result<Vec<u8>, ZcashVaultError> {
-        let ent = self.entropy_bytes(kind);
-        let ct = protector.protect(pt, &ent).map_err(ZcashVaultError::VaultProtection)?;
+        let ent = self.entropy_bytes(kind); let ct = protector.protect(pt, &ent).map_err(ZcashVaultError::VaultProtection)?;
         serde_json::to_vec_pretty(&SealedZcashEnvelope { version: ENVELOPE_VERSION, network: self.network, profile_hash: hex::encode(Sha256::digest(&ent)), backing, payload_base64: BASE64.encode(&ct) }).map_err(|e| ZcashVaultError::VaultProtection(e.to_string()))
     }
     fn open_blob(&self, path: &Path, kind: &[u8], protector: &dyn ZcashVaultProtector) -> Result<Zeroizing<Vec<u8>>, ZcashVaultError> {
@@ -168,8 +149,7 @@ impl ZcashWalletVault {
         let env: SealedZcashEnvelope = serde_json::from_slice(&fs::read(path).map_err(|_| ZcashVaultError::CorruptVault)?).map_err(|_| ZcashVaultError::CorruptVault)?;
         let ent = self.entropy_bytes(kind);
         if env.version != ENVELOPE_VERSION || env.network != self.network || env.backing == SecretBacking::LocalKeyFile || env.profile_hash != hex::encode(Sha256::digest(&ent)) { return Err(ZcashVaultError::CorruptVault); }
-        let ct = BASE64.decode(env.payload_base64.as_bytes()).map_err(|_| ZcashVaultError::CorruptVault)?;
-        Ok(Zeroizing::new(protector.unprotect(&ct, &ent).map_err(ZcashVaultError::VaultProtection)?))
+        Ok(Zeroizing::new(protector.unprotect(&BASE64.decode(env.payload_base64.as_bytes()).map_err(|_| ZcashVaultError::CorruptVault)?, &ent).map_err(ZcashVaultError::VaultProtection)?))
     }
     fn entropy_bytes(&self, kind: &[u8]) -> Vec<u8> {
         let c = fs::canonicalize(&self.data_dir).unwrap_or_else(|_| self.data_dir.clone()).to_string_lossy().replace('\\', "/");
@@ -181,11 +161,9 @@ impl ZcashWalletVault {
 mod tests {
     use super::*;
     const SEED_24: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
-
     #[test]
     fn forbids_silent_local_key_file_and_requires_passphrase_when_keyring_absent() {
-        let dir = tempfile::tempdir().unwrap();
-        let vault = ZcashWalletVault::new(dir.path(), ZcashNetwork::Testnet);
+        let dir = tempfile::tempdir().unwrap(); let vault = ZcashWalletVault::new(dir.path(), ZcashNetwork::Testnet);
         let meta = ZcashRecoveryMetadata { network: ZcashNetwork::Testnet, use_qsk: true, birthday_height: 2_800_000, birthday_anchor: None, derivation_scheme: "zip32-nu7-ironwood".into(), account_index: 0 };
         let rec = ZcashSeedRecord::normalized(SEED_24, meta.clone(), None).unwrap();
         #[cfg(not(windows))] {
@@ -196,9 +174,7 @@ mod tests {
         let pass_prot = StrictSecretStoreProtector::new_strict(dir.path(), Some("correct-horse-battery-staple-2026"), false).unwrap();
         #[cfg(not(windows))] assert_eq!(pass_prot.backing(), SecretBacking::PassphraseDerived);
         vault.save_new_wallet(&rec, &pass_prot).unwrap();
-        assert!(vault.exists().unwrap() && matches!(vault.save_new_wallet(&rec, &pass_prot), Err(ZcashVaultError::AlreadySaved)));
-        assert_eq!(vault.read_seed(&pass_prot).unwrap().unwrap(), rec);
-        assert_eq!(vault.read_db_key_hex(&pass_prot).unwrap().unwrap().len(), 64);
+        assert!(vault.exists().unwrap() && matches!(vault.save_new_wallet(&rec, &pass_prot), Err(ZcashVaultError::AlreadySaved)) && vault.read_seed(&pass_prot).unwrap().unwrap() == rec && vault.read_db_key_hex(&pass_prot).unwrap().unwrap().len() == 64);
         assert!(matches!(ZcashSeedRecord::normalized("abandon ability able about above absent absorb abstract absurd abuse access accident", meta.clone(), None), Err(ZcashVaultError::Requires24WordSeed)));
         assert!(matches!(ZcashSeedRecord::normalized(SEED_24, meta, Some("extra")), Err(ZcashVaultError::UnsupportedPassphrase)));
         let main_rec = ZcashSeedRecord::normalized(SEED_24, ZcashRecoveryMetadata { network: ZcashNetwork::Mainnet, use_qsk: true, birthday_height: 2_800_000, birthday_anchor: None, derivation_scheme: "zip32-nu7-ironwood".into(), account_index: 0 }, None).unwrap();

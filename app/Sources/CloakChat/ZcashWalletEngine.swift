@@ -4,10 +4,8 @@ import Darwin
 import Foundation
 
 public enum ZcashRPCOp: String, Codable, Sendable, CaseIterable {
-    case WalletCapabilities, CreateWallet, RestoreWallet, OpenWallet, LockWallet
-    case GetSyncState, StartSync, PauseSync, GetBalances, NewReceiveAddress
-    case ValidatePaymentRequest, PreparePayment, AuthorizePayment, SignAndPersist, Broadcast, Reconcile
-    case GetHistory, PrepareMigration, ApproveMigration, ResumeMigration, ExportRecovery, Disconnect
+    case WalletCapabilities, CreateWallet, RestoreWallet, OpenWallet, LockWallet, GetSyncState, StartSync, PauseSync, GetBalances, NewReceiveAddress
+    case ValidatePaymentRequest, PreparePayment, AuthorizePayment, SignAndPersist, Broadcast, Reconcile, GetHistory, PrepareMigration, ApproveMigration, ResumeMigration, ExportRecovery, Disconnect
 }
 
 public struct ZcashCapabilities: Codable, Equatable, Sendable { public let workerVersion: String; public let protocolVersion: Int; public let networks: [String]; public let supportsSaplingSpends, sqlcipherEnforced: Bool }
@@ -27,15 +25,10 @@ public struct ZcashRecoveryExport: Codable, Equatable, Sendable { public let for
 public struct ZcashAck: Codable, Equatable, Sendable { public let ok: Bool? }
 public struct ZcashCreatedWallet: Codable, Equatable, Sendable { public let walletId, mnemonic24, unifiedAddress: String; public let birthdayHeight: UInt64; public let useQsk: Bool }
 
-public protocol ZcashEngineTransport: Sendable {
-    func sendLine(_ line: Data) async throws -> Data
-    func stop() async
-    var isRunning: Bool { get async }
-}
+public protocol ZcashEngineTransport: Sendable { func sendLine(_ line: Data) async throws -> Data; func stop() async; var isRunning: Bool { get async } }
 
 public actor SandboxedZcashTransport: ZcashEngineTransport {
-    private let process: Process; private let stdinHandle, stdoutHandle: FileHandle
-    private let tunnel: ShieldedWalletTunnel?; private var running = true; private var lineBuffer = Data()
+    private let process: Process; private let stdinHandle, stdoutHandle: FileHandle; private let tunnel: ShieldedWalletTunnel?; private var running = true; private var lineBuffer = Data()
 
     public static func verifyBinaryPin(at url: URL, expectedSHA256: String) throws(ZcashWalletError) {
         let exp = expectedSHA256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -43,8 +36,7 @@ public actor SandboxedZcashTransport: ZcashEngineTransport {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path), attrs[.type] as? FileAttributeType == .typeRegular else { throw .pinVerificationFailed("binary missing or not a regular file") }
         guard let fh = try? FileHandle(forReadingFrom: url) else { throw .pinVerificationFailed("unreadable binary") }; defer { try? fh.close() }
         var hasher = SHA256(); while let chunk = try? fh.read(upToCount: 4 << 20), !chunk.isEmpty { hasher.update(data: chunk) }
-        let actual = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-        let a = Array(actual.utf8), e = Array(exp.utf8); var diff: UInt8 = 0
+        let actual = hasher.finalize().map { String(format: "%02x", $0) }.joined(), a = Array(actual.utf8), e = Array(exp.utf8); var diff: UInt8 = 0
         for i in 0..<min(a.count, e.count) { diff |= a[i] ^ e[i] }
         guard a.count == e.count && diff == 0 else { throw .pinVerificationFailed("SHA-256 mismatch (got \(actual.prefix(12)), expected \(exp.prefix(12)))") }
     }
@@ -60,8 +52,7 @@ public actor SandboxedZcashTransport: ZcashEngineTransport {
         guard fcntl(reqPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else { throw .cannotStart }
         var env = ["HOME": FileManager.default.homeDirectoryForCurrentUser.path, "CLOAK_ZCASH_DATA_DIR": dataDirectory.path]
         if let tunnel { env["HTTPS_PROXY"] = "http://127.0.0.1:\(tunnel.port)" } else { env["HTTPS_PROXY"] = "http://127.0.0.1:9"; env["HTTP_PROXY"] = "http://127.0.0.1:9" }
-        let proc = Process(); proc.executableURL = URL(filePath: "/usr/bin/sandbox-exec")
-        proc.arguments = ["-p", Self.sandboxPolicy(tunnelPort: tunnel?.port), binaryURL.path]
+        let proc = Process(); proc.executableURL = URL(filePath: "/usr/bin/sandbox-exec"); proc.arguments = ["-p", Self.sandboxPolicy(tunnelPort: tunnel?.port), binaryURL.path]
         proc.environment = env; proc.standardInput = reqPipe.fileHandleForReading; proc.standardOutput = resPipe.fileHandleForWriting; proc.standardError = FileHandle.nullDevice
         do { try proc.run(); try reqPipe.fileHandleForReading.close(); try resPipe.fileHandleForWriting.close() }
         catch { if proc.isRunning { proc.terminate() }; throw .cannotStart }

@@ -117,6 +117,56 @@ struct ZcashWalletTests {
         #expect(torMgr.state(for: .zcash).isReady && installedBytes == binBytes)
         #expect((try FileManager.default.attributesOfItem(atPath: layout.installedRuntimeURL(pin).path)[.posixPermissions] as? NSNumber)?.intValue == 0o755)
     }
+
+    @Test("Live macOS sandbox-exec (deny network*) testnet QA against real pinned cloak-zcash-wallet binary")
+    func liveSandboxedRealBinaryTestnetQA() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let staged = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appending(path: "build/staging/anon_funds_zcash/cloak-zcash-wallet")
+        let binURL: URL? = env["CLOAK_ZCASH_WALLET_BIN"].map { URL(filePath: $0) } ?? (FileManager.default.isExecutableFile(atPath: staged.path) ? staged : nil)
+        guard let binURL, FileManager.default.isExecutableFile(atPath: binURL.path) else {
+            #expect(env["CLOAK_ZCASH_WALLET_BIN"] == nil, "CLOAK_ZCASH_WALLET_BIN was set but binary is missing/unexecutable"); return
+        }
+        let expectedPin = env["CLOAK_ZCASH_WALLET_SHA256"] ?? "0a83c4651006007f9f94971114389406776bcaebdb5442e2243ac608343fbd07"
+        try SandboxedZcashTransport.verifyBinaryPin(at: binURL, expectedSHA256: expectedPin)
+        #expect(throws: ZcashWalletError.self) { try SandboxedZcashTransport.verifyBinaryPin(at: binURL, expectedSHA256: String(repeating: "0", count: 64)) }
+
+        let dir = FileManager.default.temporaryDirectory.appending(path: "cloak-zcash-live-qa-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sym = dir.appending(path: "symlink-worker"); try FileManager.default.createSymbolicLink(at: sym, withDestinationURL: binURL)
+        #expect(throws: ZcashWalletError.self) { try SandboxedZcashTransport.verifyBinaryPin(at: sym, expectedSHA256: expectedPin) }
+
+        let mockTor = try MockUnixSocks5(); defer { mockTor.stop() }
+        let tunnel = try await ShieldedWalletTunnel.start(allowingEndpoints: [ShieldedWalletEndpoint(host: "testnet.zec.rocks", port: 443)], transport: .tor(socketPath: mockTor.socketPath))
+        let transport = try SandboxedZcashTransport(binaryURL: binURL, expectedSHA256: expectedPin, tunnel: tunnel, dataDirectory: dir)
+        let engine = ZcashWalletEngine(transport: transport, network: .testnet, sessionGeneration: 1)
+        let dbKeyHex = String(repeating: "a5", count: 32), wrongKeyHex = String(repeating: "5a", count: 32)
+        let caps = try await engine.capabilities()
+        #expect(caps.sqlcipherEnforced && !caps.supportsSaplingSpends && caps.networks == ["testnet"])
+        let created = try await engine.createWallet(dbKeyHex: dbKeyHex, endpoint: nil)
+        #expect(created.mnemonic24.split(separator: " ").count == 24 && created.unifiedAddress.hasPrefix("utest1") && created.useQsk)
+        let bal = try await engine.getBalances(); #expect(bal.totalZatoshis == 0 && bal.availableZatoshis == 0)
+        let recv = try await engine.newReceiveAddress(); #expect(recv.unifiedAddress.hasPrefix("utest1") && recv.shieldedOnly)
+        let validUA = try await engine.validatePaymentRequest(created.unifiedAddress); #expect(validUA.valid)
+        await #expect(throws: ZcashWalletError.self) { _ = try await engine.validatePaymentRequest("zcash:tmBsTi2xWTjUdEXnuTceL7fecEQKeWaPDJd?amount=0.1&memo=aGVsbG8") }
+        let exp = try await engine.exportRecovery(passphrase: "correct-horse-battery-staple-2026")
+        #expect(exp.format == "regents-cloak-zcash-recovery" && exp.version == 1 && !exp.envelopeBase64.isEmpty)
+        _ = try await engine.lockWallet(); _ = try await engine.disconnect(); await engine.stop()
+
+        let sqliteFiles = (try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)).filter { $0.pathExtension == "sqlite" }
+        #expect(!sqliteFiles.isEmpty)
+        for dbURL in sqliteFiles {
+            let raw = try Data(contentsOf: dbURL)
+            #expect(raw.range(of: Data("SQLite format 3".utf8)) == nil && raw.range(of: Data(created.unifiedAddress.utf8)) == nil && raw.range(of: Data(recv.unifiedAddress.utf8)) == nil && raw.range(of: Data(created.mnemonic24.utf8)) == nil)
+        }
+
+        let transport2 = try SandboxedZcashTransport(binaryURL: binURL, expectedSHA256: expectedPin, tunnel: nil, dataDirectory: dir)
+        let engine2 = ZcashWalletEngine(transport: transport2, network: .testnet, sessionGeneration: 2)
+        await #expect(throws: ZcashWalletError.self) { _ = try await engine2.openWallet(dbKeyHex: wrongKeyHex, endpoint: nil) }
+        let reopened = try await engine2.openWallet(dbKeyHex: dbKeyHex, endpoint: nil)
+        #expect(reopened.unifiedAddress == created.unifiedAddress && reopened.useQsk == true)
+        _ = try await engine2.disconnect(); await engine2.stop()
+    }
 }
 
 private final class InMemoryZcashKeychain: ZcashKeychainBacking, @unchecked Sendable {

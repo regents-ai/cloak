@@ -24,31 +24,23 @@ public enum ZcashZatoshis {
     public static func parse(_ text: String) -> UInt64? {
         let s = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty, !s.hasPrefix("-"), !s.hasPrefix("+") else { return nil }
-        let parts = s.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count <= 2 else { return nil }
+        let parts = s.split(separator: ".", omittingEmptySubsequences: false); guard parts.count <= 2 else { return nil }
         let wholeStr = String(parts[0]), fracStr = parts.count == 2 ? String(parts[1]) : ""
-        guard !(wholeStr.isEmpty && fracStr.isEmpty), fracStr.count <= 8,
-              (wholeStr + fracStr).utf8.allSatisfy({ (48...57).contains($0) }),
-              let w = wholeStr.isEmpty ? UInt64(0) : UInt64(wholeStr),
-              let f = UInt64(fracStr + String(repeating: "0", count: 8 - fracStr.count)) else { return nil }
+        guard !(wholeStr.isEmpty && fracStr.isEmpty), fracStr.count <= 8, (wholeStr + fracStr).utf8.allSatisfy({ (48...57).contains($0) }),
+              let w = wholeStr.isEmpty ? UInt64(0) : UInt64(wholeStr), let f = UInt64(fracStr + String(repeating: "0", count: 8 - fracStr.count)) else { return nil }
         let (scaled, ov1) = w.multipliedReportingOverflow(by: perZec); guard !ov1 else { return nil }
         let (total, ov2) = scaled.addingReportingOverflow(f); return ov2 ? nil : total
     }
     public static func format(_ zatoshis: UInt64, includeSymbol: Bool = true) -> String {
-        var frac = String(format: "%08llu", zatoshis % perZec)
-        while frac.count > 2 && frac.last == "0" { frac.removeLast() }
+        var frac = String(format: "%08llu", zatoshis % perZec); while frac.count > 2 && frac.last == "0" { frac.removeLast() }
         let core = "\(zatoshis / perZec).\(frac)"; return includeSymbol ? "\(core) ZEC" : core
     }
-    public static func exactTotal(amount: UInt64, fee: UInt64) -> UInt64? {
-        let (sum, ov) = amount.addingReportingOverflow(fee); return ov ? nil : sum
-    }
+    public static func exactTotal(amount: UInt64, fee: UInt64) -> UInt64? { let (sum, ov) = amount.addingReportingOverflow(fee); return ov ? nil : sum }
 }
 
 public enum ZcashWalletError: Error, LocalizedError, Equatable, Sendable {
-    case mainnetDisabled, keychain, alreadySaved, noWallet, requires24WordSeed, unsupportedPassphrase
-    case invalidEndpoint, invalidAmount, offline, torUnavailable, authenticationCancelled, packNotInstalled
-    case pinVerificationFailed(String), cannotStart, stopped, unreadable, staleReview
-    case worker(code: String, message: String)
+    case mainnetDisabled, keychain, alreadySaved, noWallet, requires24WordSeed, unsupportedPassphrase, invalidEndpoint, invalidAmount, offline, torUnavailable, authenticationCancelled, packNotInstalled
+    case pinVerificationFailed(String), cannotStart, stopped, unreadable, staleReview, worker(code: String, message: String)
     public var errorDescription: String? {
         switch self {
         case .mainnetDisabled: "Zcash Mainnet is locked until Phase 4 independent cryptographic security audit completes. Use Testnet Beta."
@@ -74,11 +66,9 @@ public enum ZcashWalletError: Error, LocalizedError, Equatable, Sendable {
 }
 
 public struct ZcashRecoveryMetadata: Codable, Equatable, Sendable {
-    public let network: ZcashNetwork; public let useQsk: Bool; public let birthdayHeight: UInt64
-    public let birthdayAnchor: String?; public let derivationScheme: String; public let accountIndex: UInt32
+    public let network: ZcashNetwork; public let useQsk: Bool; public let birthdayHeight: UInt64; public let birthdayAnchor: String?; public let derivationScheme: String; public let accountIndex: UInt32
     public init(network: ZcashNetwork, useQsk: Bool = true, birthdayHeight: UInt64, birthdayAnchor: String? = nil, derivationScheme: String = "zip32-nu7-ironwood", accountIndex: UInt32 = 0) {
-        self.network = network; self.useQsk = useQsk; self.birthdayHeight = birthdayHeight
-        self.birthdayAnchor = birthdayAnchor; self.derivationScheme = derivationScheme; self.accountIndex = accountIndex
+        self.network = network; self.useQsk = useQsk; self.birthdayHeight = birthdayHeight; self.birthdayAnchor = birthdayAnchor; self.derivationScheme = derivationScheme; self.accountIndex = accountIndex
     }
 }
 
@@ -86,8 +76,7 @@ public struct ZcashSeedRecord: Codable, Equatable, Sendable {
     public let mnemonic24: String; public let metadata: ZcashRecoveryMetadata
     public static func normalized(phrase: String, metadata: ZcashRecoveryMetadata, passphrase: String? = nil) throws(ZcashWalletError) -> Self {
         if let passphrase, !passphrase.isEmpty { throw .unsupportedPassphrase }
-        let words = phrase.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
-        guard words.count == 24 else { throw .requires24WordSeed }
+        let words = phrase.lowercased().split(whereSeparator: \.isWhitespace).map(String.init); guard words.count == 24 else { throw .requires24WordSeed }
         return Self(mnemonic24: words.joined(separator: " "), metadata: metadata)
     }
 }
@@ -101,35 +90,21 @@ public protocol ZcashKeychainBacking: Sendable {
 
 public struct SystemZcashKeychainBacking: ZcashKeychainBacking {
     public init() {}
-    private func query(_ s: String, _ a: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: s, kSecAttrAccount as String: a, kSecAttrSynchronizable as String: false]
-    }
+    private func query(_ s: String, _ a: String) -> [String: Any] { [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: s, kSecAttrAccount as String: a, kSecAttrSynchronizable as String: false] }
     public func read(service: String, account: String) -> (status: OSStatus, data: Data?) { KeychainStore.readData(matching: query(service, account)) }
-    public func exists(service: String, account: String) -> (status: OSStatus, present: Bool) {
-        let r = KeychainStore.readAttributes(matching: query(service, account))
-        return r.status == errSecItemNotFound ? (errSecSuccess, false) : (r.status, r.status == errSecSuccess)
-    }
+    public func exists(service: String, account: String) -> (status: OSStatus, present: Bool) { let r = KeychainStore.readAttributes(matching: query(service, account)); return r.status == errSecItemNotFound ? (errSecSuccess, false) : (r.status, r.status == errSecSuccess) }
     public func addUnique(service: String, account: String, label: String, data: Data) -> OSStatus { KeychainStore.addUnique(base: query(service, account), label: label, data: data) }
     public func delete(service: String, account: String) -> OSStatus { KeychainStore.delete(matching: query(service, account)) }
 }
 
-/// Strictly isolated device-only, non-synced Keychain storage (`sh.regents.cloak.zcash-wallet.<network>`),
-/// storing (1) sealed 24-word Zcash seed + metadata and (2) separate random 32-byte SQLCipher DB key.
 public struct ZcashWalletVault: Sendable {
     public static let servicePrefix = "sh.regents.cloak.zcash-wallet"
     private let profilePath: String; private let backing: any ZcashKeychainBacking
-    public init(supportDirectory: URL = Places.support, backing: any ZcashKeychainBacking = SystemZcashKeychainBacking()) {
-        self.profilePath = supportDirectory.standardizedFileURL.path; self.backing = backing
-    }
+    public init(supportDirectory: URL = Places.support, backing: any ZcashKeychainBacking = SystemZcashKeychainBacking()) { self.profilePath = supportDirectory.standardizedFileURL.path; self.backing = backing }
     public func serviceName(for network: ZcashNetwork) -> String { KeychainStore.service("\(Self.servicePrefix).\(network.rawValue)") }
     private var profileHashB64: String { Data(SHA256.hash(data: Data(profilePath.utf8))).base64EncodedString() }
-    private var seedAccount: String { "seed.\(profileHashB64)" }
-    private var dbKeyAccount: String { "dbkey.\(profileHashB64)" }
-
-    public func exists(network: ZcashNetwork) throws(ZcashWalletError) -> Bool {
-        let r = backing.exists(service: serviceName(for: network), account: seedAccount)
-        guard r.status == errSecSuccess else { throw .keychain }; return r.present
-    }
+    private var seedAccount: String { "seed.\(profileHashB64)" }; private var dbKeyAccount: String { "dbkey.\(profileHashB64)" }
+    public func exists(network: ZcashNetwork) throws(ZcashWalletError) -> Bool { let r = backing.exists(service: serviceName(for: network), account: seedAccount); guard r.status == errSecSuccess else { throw .keychain }; return r.present }
     public func saveNewWallet(record: ZcashSeedRecord, network: ZcashNetwork) throws(ZcashWalletError) {
         if network == .mainnet && !ZcashNetwork.isMainnetEnabled { throw .mainnetDisabled }
         guard record.metadata.network == network, record.mnemonic24.split(whereSeparator: \.isWhitespace).count == 24 else { throw .requires24WordSeed }
@@ -143,20 +118,17 @@ public struct ZcashWalletVault: Sendable {
         if s2 != errSecSuccess { _ = backing.delete(service: svc, account: seedAccount); throw s2 == errSecDuplicateItem ? .alreadySaved : .keychain }
     }
     public func readSeed(network: ZcashNetwork) throws(ZcashWalletError) -> ZcashSeedRecord? {
-        let r = backing.read(service: serviceName(for: network), account: seedAccount)
-        if r.status == errSecItemNotFound { return nil }
+        let r = backing.read(service: serviceName(for: network), account: seedAccount); if r.status == errSecItemNotFound { return nil }
         guard r.status == errSecSuccess, var data = r.data else { throw .keychain }; defer { Places.zeroize(&data) }
         do { return try JSONDecoder().decode(ZcashSeedRecord.self, from: data) } catch { throw .unreadable }
     }
     public func readDBKeyHex(network: ZcashNetwork) throws(ZcashWalletError) -> String? {
-        let r = backing.read(service: serviceName(for: network), account: dbKeyAccount)
-        if r.status == errSecItemNotFound { return nil }
+        let r = backing.read(service: serviceName(for: network), account: dbKeyAccount); if r.status == errSecItemNotFound { return nil }
         guard r.status == errSecSuccess, var data = r.data, data.count == 32 else { throw .keychain }; defer { Places.zeroize(&data) }
         return data.map { String(format: "%02x", $0) }.joined()
     }
     public func delete(network: ZcashNetwork) throws(ZcashWalletError) {
-        let svc = serviceName(for: network)
-        let s1 = backing.delete(service: svc, account: seedAccount), s2 = backing.delete(service: svc, account: dbKeyAccount)
+        let svc = serviceName(for: network), s1 = backing.delete(service: svc, account: seedAccount), s2 = backing.delete(service: svc, account: dbKeyAccount)
         guard (s1 == errSecSuccess || s1 == errSecItemNotFound), (s2 == errSecSuccess || s2 == errSecItemNotFound) else { throw .keychain }
     }
 }
