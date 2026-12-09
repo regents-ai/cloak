@@ -2,6 +2,10 @@ import AppKit
 import CloakControl
 import SwiftUI
 
+extension Notification.Name {
+    static let cloakDismissActiveSheet = Notification.Name("sh.regents.cloak.dismissActiveSheet")
+}
+
 /// Lazy window wrapper that manages Dock visibility for a menu-bar app,
 /// enforces hard minimum window sizes so sidebars never squish off-screen,
 /// and releases closed SwiftUI hosting trees after 30s idle.
@@ -95,6 +99,24 @@ final class AppWindow: NSObject, NSWindowDelegate {
             guard !Task.isCancelled, self.window?.isVisible != true, self.window?.isMiniaturized != true else { return }
             self.window?.delegate = nil; self.window?.contentViewController = nil; self.window = nil
         }
+    }
+
+    @MainActor
+    static func closeKeySheetOrWindow() {
+        let key = NSApp.keyWindow
+        let sheet: NSWindow? = (key?.sheetParent != nil ? key : nil) ?? key?.attachedSheet
+        if let sheet {
+            NotificationCenter.default.post(name: .cloakDismissActiveSheet, object: nil)
+            if let vc = sheet.contentViewController {
+                if let presenter = vc.presentingViewController { presenter.dismiss(vc) }
+                else { vc.dismiss(nil) }
+            }
+            if sheet.isVisible {
+                NSApp.sendAction(#selector(NSResponder.cancelOperation(_:)), to: sheet.firstResponder ?? sheet, from: nil)
+            }
+            return
+        }
+        key?.performClose(nil)
     }
 
     static func leaveDock(closing: NSWindow? = nil) {
@@ -206,12 +228,28 @@ final class ClosingWindow: NSWindow {
         }
     }
 
-    override func cancelOperation(_ sender: Any?) { if closesOnEscape { close() } }
+    override func cancelOperation(_ sender: Any?) {
+        if let sheet = attachedSheet { endSheet(sheet); return }
+        if closesOnEscape { close() }
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if let onKeyEquivalent, onKeyEquivalent(event) { return true }
-        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, event.charactersIgnoringModifiers == "w" {
-            close(); return true
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if flags == .command {
+            switch key {
+            case "w":
+                AppWindow.closeKeySheetOrWindow()
+                return true
+            case "m":
+                miniaturize(nil); return true
+            case "h":
+                NSApp.hide(nil); return true
+            case ",":
+                AppDelegate.current?.showSettings(); return true
+            default: break
+            }
         }
         return super.performKeyEquivalent(with: event)
     }

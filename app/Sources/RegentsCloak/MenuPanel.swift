@@ -360,7 +360,7 @@ private struct MenuPanelView: View {
             MenuActionRow(title: "Local", symbol: "laptopcomputer") { dismiss(); actions.showLocalWorkspace() }
             if showFundsShortcut {
                 let balanceBadge = actions.fundsBadge()
-                MenuActionRow(title: "Cloud & Credits", symbol: "cloud", trailingText: balanceBadge, trailingTint: .green) {
+                MenuActionRow(title: "Cloud AI", symbol: "cloud", trailingText: balanceBadge, trailingTint: .green) {
                     dismiss(); actions.showFunds()
                 }
             }

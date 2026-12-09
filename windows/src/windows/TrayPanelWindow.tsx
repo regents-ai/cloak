@@ -72,7 +72,7 @@ export function TrayPanelWindow() {
   const attention = phase3 ? firstStop(phase3) : null, modelStop = llama?.stop ?? null, modelDownloading = modelStop !== null && active.some((d) => d.modelId === modelStop.modelId);
   const cloudAllowed = state !== null && state.securityProfile !== "localOnly", spent = state ? spendLine(state) : null, blockedEntry = activity.find((e) => e.status === "blocked");
   const tiles: Array<{ Icon: typeof MessageSquare; title: string; screen: TrayScreen; wide?: boolean; show?: boolean }> = [
-    { Icon: MessageSquare, title: "Open Chat", screen: "chat" }, { Icon: Laptop, title: "Local", screen: "local" }, { Icon: CreditCard, title: "Cloud & Credits", screen: "cloud", show: cloudAllowed },
+    { Icon: MessageSquare, title: "Open Chat", screen: "chat" }, { Icon: Laptop, title: "Local", screen: "local" }, { Icon: CreditCard, title: "Cloud AI", screen: "cloud", show: cloudAllowed },
     { Icon: Cable, title: "Connected Apps", screen: "apps" }, { Icon: Lock, title: "Private Funds", screen: "privateFunds" }, { Icon: Settings, title: "Settings", screen: "settings", wide: !cloudAllowed },
   ];
 

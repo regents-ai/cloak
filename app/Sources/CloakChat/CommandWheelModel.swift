@@ -115,7 +115,7 @@ public struct CommandWheelSnapshot: Equatable, Sendable {
                 ],
                 .west: [
                     .init(id: .connectedApps, title: "Connected Apps", symbol: "cable.connector"),
-                    .init(id: .cloudAndFunds, title: "Cloud & Funds", symbol: "creditcard"),
+                    .init(id: .cloudAndFunds, title: "Cloud AI", symbol: "cloud"),
                     .init(id: .library, title: "Library", symbol: "books.vertical"),
                     .init(id: .settings, title: "Settings", symbol: "gearshape"),
                 ],

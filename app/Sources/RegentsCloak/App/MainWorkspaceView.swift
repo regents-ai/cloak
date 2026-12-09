@@ -194,6 +194,13 @@ struct MainWorkspaceView: View {
                 default: break
                 }
             }
+            if flags == .command, key == "[" {
+                if selection.followReturnLink() != nil { return true }
+                if selection.sphere == .cloudAndCredits, AppDelegate.current?.settingsSelection.cloudProvider != .wallets {
+                    AppDelegate.current?.settingsSelection.cloudProvider = .wallets
+                    return true
+                }
+            }
             if flags == [.command, .shift], key == "p" {
                 if selection.sphere == .chat, let id = chat.selection {
                     if selection.poppedOutConversationID == id { AppDelegate.current?.dockPoppedOutConversation() }

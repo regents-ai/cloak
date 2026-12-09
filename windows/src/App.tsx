@@ -190,8 +190,38 @@ function MainShell() {
 
   const onShortcut = useEffectEvent((e: KeyboardEvent) => {
     if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === "Space") { e.preventDefault(); void runOrPreview(() => cloakIpc.toggleCommandWheel(), "commandwheel", true); return; }
+    if (e.key === "Escape" && !document.querySelector("dialog[open]")) {
+      if (preview) { e.preventDefault(); setPreview(null); return; }
+      if (bugReportOpen) { e.preventDefault(); setBugReportOpen(false); return; }
+      if (tourOpen) { e.preventDefault(); setTourOpen(false); return; }
+    }
     const sc = shortcutFor(e);
-    if (!sc || !state || document.querySelector("dialog[open]") || (sc.kind === "newChat" && sc.route === null && sphere === "chat")) return;
+    if (!sc || !state) return;
+    if (sc.kind === "close") {
+      if (document.querySelector("dialog[open]")) return;
+      e.preventDefault();
+      if (preview) { setPreview(null); return; }
+      if (bugReportOpen) { setBugReportOpen(false); return; }
+      if (tourOpen) { setTourOpen(false); return; }
+      if (isTauriRuntime()) void import("@tauri-apps/api/window").then((m) => m.getCurrentWindow().close()).catch(() => {});
+      return;
+    }
+    if (document.querySelector("dialog[open]") || (sc.kind === "newChat" && sc.route === null && sphere === "chat")) return;
+    if (sc.kind === "minimize") {
+      e.preventDefault();
+      if (isTauriRuntime()) void import("@tauri-apps/api/window").then((m) => m.getCurrentWindow().minimize()).catch(() => {});
+      return;
+    }
+    if (sc.kind === "find") {
+      const target = document.querySelector<HTMLInputElement>('input[type="search"], input[placeholder*="Search" i]');
+      if (target) { e.preventDefault(); target.focus(); target.select(); }
+      return;
+    }
+    if (sc.kind === "back") {
+      if (returnLink) { e.preventDefault(); navigateTo(returnLink.sphere, { localPage: returnLink.localPage, returnTo: null }); return; }
+      if (sphere === "cloud") { e.preventDefault(); navigateTo("cloud", { cloudTab: "wallets" }); return; }
+      return;
+    }
     e.preventDefault();
     if (sc.kind === "settings") navigateTo("settings", { settingsTab: "preferences" });
     else if (sc.kind === "sphere") navigateTo(sc.sphere);
@@ -240,7 +270,7 @@ function MainShell() {
             {sphere === "chat" && <ChatView history={history} state={state} localServers={localServers} ragFolders={ragFolders} credentialsStatus={credentialsStatus} phase3Status={phase3Status} drawerOpen={chatDrawerOpen} drawerOverlay={isNarrowViewport} onToggleDrawer={toggleChatDrawer} onRefreshState={refreshAll} onStateUpdated={setState} onRefreshLocalServers={refreshLocalServers} onUpdateRule={handleUpdateRule} onUpdateSettings={handleUpdateSettings} onOpenGeneral={() => goSettings("chat", "Chat")} onOpenConnectedApps={() => navigateTo("apps", { appsTab: "apps", returnTo: { sphere: "chat", label: "Chat" } })} onOpenLiveTraffic={() => navigateTo("apps", { appsTab: "activity", returnTo: { sphere: "chat", label: "Chat" } })} onOpenLocalModels={() => navigateTo("local", { localPage: "models", returnTo: { sphere: "chat", label: "Chat" } })} onOpenPrivateCloud={() => navigateTo("cloud", { cloudTab: "wallets", returnTo: { sphere: "chat", label: "Chat" } })} onOpenPhonePairing={openPhonePairing} onStartAgain={handleStartAgain} onStartCloak={handleStartCloak} onAnnounce={announce} openRequest={chatRequest} onOpenRequestHandled={() => setChatRequest(null)} />}
             {sphere === "privateFunds" && <ShieldedWalletView platform={state.platform} termsAccepted={Boolean(state.anonFundsTermsAccepted)} termsAcceptedAt={state.anonFundsTermsAcceptedAt ?? null} onStateUpdated={setState} onOpenPrivateCloud={() => navigateTo("cloud", { cloudTab: "zkapi", returnTo: { sphere: "privateFunds", label: "Private Funds" } })} onOpenGeneral={() => goSettings("privateFunds", "Private Funds")} onAnnounce={announce} />}
             {sphere === "localWork" && <LocalWorkView state={state} phase3Status={phase3Status} requestedTab={tabReqs.localWork} onOpenGeneral={() => goSettings("localWork", "Local Work")} onOpenFunds={() => navigateTo("privateFunds", { returnTo: { sphere: "localWork", label: "Local Work" } })} onOpenInChat={(text: string) => openCompose(text, "local")} onStartTor={() => { void handleStartAgain("tor"); }} onAnnounce={announce} />}
-            {sphere === "cloud" && <PrivateCloudView state={state} chats={history.chats} phase3Status={phase3Status} requestedTab={tabReqs.cloud} onStateUpdated={setState} onPhase3StatusUpdated={setPhase3Status} onCredentialsUpdated={setCredentialsStatus} onUpdateRule={handleUpdateRule} onSetVeniceAllTiers={(veniceAllTiers: boolean) => handleUpdateSettings({ veniceAllTiers })} onSetProofFreshness={(proofFreshness: AppSettingsPatch["proofFreshness"]) => handleUpdateSettings({ proofFreshness })} onOpenGeneral={() => goSettings("cloud", "Cloud & Credits")} onOpenChat={(chatId: string) => { history.select(chatId); navigateTo("chat"); }} onAnnounce={announce} />}
+            {sphere === "cloud" && <PrivateCloudView state={state} chats={history.chats} phase3Status={phase3Status} requestedTab={tabReqs.cloud} onStateUpdated={setState} onPhase3StatusUpdated={setPhase3Status} onCredentialsUpdated={setCredentialsStatus} onUpdateRule={handleUpdateRule} onSetVeniceAllTiers={(veniceAllTiers: boolean) => handleUpdateSettings({ veniceAllTiers })} onSetProofFreshness={(proofFreshness: AppSettingsPatch["proofFreshness"]) => handleUpdateSettings({ proofFreshness })} onOpenGeneral={() => goSettings("cloud", "Cloud AI")} onOpenChat={(chatId: string) => { history.select(chatId); navigateTo("chat"); }} onAnnounce={announce} />}
           </Suspense>
         </main>
       </div>

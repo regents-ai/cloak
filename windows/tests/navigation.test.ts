@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  LOCAL_PILLARS, OPERATIONAL_SPHERES, SETTINGS_SPHERE_META, SETTINGS_TABS,
+  CLOUD_PROVIDER_GROUPS, CLOUD_PROVIDER_URLS, LOCAL_PILLARS, OPERATIONAL_SPHERES, SETTINGS_SPHERE_META, SETTINGS_TABS,
   allowedCloudTabsForProfile, pillarForLocalPage, resolveCloudTab, resolveScreenRoute, sphereFullTitle, updatesPausedTitle,
 } from "../src/lib/navigation.ts";
 import { shortcutFor } from "../src/lib/shortcuts.ts";
@@ -13,14 +13,14 @@ test("operational rail spheres match 6-sphere + bottom Settings layout including
     [
       ["chat", "Chat", "Chat"],
       ["local", "Local", "Local"],
-      ["cloud", "Cloud", "Cloud & Credits"],
+      ["cloud", "Cloud", "Cloud AI"],
       ["apps", "Apps", "Connected Apps"],
       ["privateFunds", "Private", "Private Funds"],
       ["localWork", "Work", "Local Work"],
     ],
   );
   assert.equal(SETTINGS_SPHERE_META.fullTitle, "Settings");
-  assert.equal(sphereFullTitle("cloud"), "Cloud & Credits");
+  assert.equal(sphereFullTitle("cloud"), "Cloud AI");
   assert.equal(sphereFullTitle("localWork"), "Local Work");
   assert.equal(sphereFullTitle("settings"), "Settings");
   assert.deepEqual(
@@ -47,7 +47,7 @@ test("Local pillars and sub-pages map cleanly without nested sidebars", () => {
   assert.equal(pillarForLocalPage("overview"), "offlinePacks");
 });
 
-test("Cloud & Credits tabs filter live by security profile", () => {
+test("Cloud AI tabs filter live by security profile", () => {
   assert.deepEqual(allowedCloudTabsForProfile("localOnly"), []);
   assert.deepEqual(allowedCloudTabsForProfile("anonCloud"), ["wallets", "zkapi"]);
   assert.deepEqual(allowedCloudTabsForProfile("privateCloud"), ["wallets", "near", "boundless", "venice", "surplus", "prime_inference", "openrouter", "engy", "deepinfra", "akashml", "chutes", "zkapi"]);
@@ -56,6 +56,10 @@ test("Cloud & Credits tabs filter live by security profile", () => {
   assert.equal(resolveCloudTab("openrouter", "anonCloud"), "wallets");
   assert.equal(resolveCloudTab("zkapi", "anonCloud"), "zkapi");
   assert.equal(resolveCloudTab("surplus", "privateCloud"), "surplus");
+  assert.deepEqual(CLOUD_PROVIDER_GROUPS.map((g) => g.label), ["Private Cloud & zkAPI", "Other Cloud Providers"]);
+  for (const g of CLOUD_PROVIDER_GROUPS) {
+    for (const id of g.providers) assert.match(CLOUD_PROVIDER_URLS[id], /^https:\/\//);
+  }
 });
 
 test("resolveScreenRoute maps both canonical and legacy tray/IPC routes", () => {
@@ -86,6 +90,11 @@ test("Ctrl+Alt+1..6 switch spheres, Ctrl+Alt+S toggles Chat drawer, and Ctrl+, o
   assert.deepEqual(shortcutFor(keyEvent({ altKey: true, key: "6", code: "Digit6" })), { kind: "sphere", sphere: "localWork" });
   assert.deepEqual(shortcutFor(keyEvent({ altKey: true, key: "s", code: "KeyS" })), { kind: "toggleChatDrawer" });
   assert.deepEqual(shortcutFor(keyEvent({ key: "1", code: "Digit1" })), { kind: "newChat", route: "local" });
+  assert.deepEqual(shortcutFor(keyEvent({ key: "w", code: "KeyW" })), { kind: "close" });
+  assert.deepEqual(shortcutFor(keyEvent({ key: "m", code: "KeyM" })), { kind: "minimize" });
+  assert.deepEqual(shortcutFor(keyEvent({ key: "f", code: "KeyF" })), { kind: "find" });
+  assert.deepEqual(shortcutFor(keyEvent({ key: "[", code: "BracketLeft" })), { kind: "back" });
+  assert.deepEqual(shortcutFor(keyEvent({ ctrlKey: false, altKey: true, key: "ArrowLeft", code: "ArrowLeft" })), { kind: "back" });
 });
 
 test("NetworkTrafficSigil helpers format rates, wave paths, and policy leak alerts", () => {

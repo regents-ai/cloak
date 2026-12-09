@@ -14,6 +14,8 @@ struct WindowNavigationTests {
         #expect(Set(spheres.map(\.fullTitle)).count == spheres.count)
         #expect(Set(spheres.map(\.symbol)).count == spheres.count)
         #expect(spheres.map(\.shortcutDigit) == [1, 2, 3, 4, 5, 6])
+        #expect(CloakSphere.cloudAndCredits.railLabel == "Cloud")
+        #expect(CloakSphere.cloudAndCredits.fullTitle == "Cloud AI")
         #expect(CloakSphere.localWork.railLabel == "Work")
         #expect(CloakSphere.localWork.fullTitle == "Local Work")
     }

@@ -491,6 +491,6 @@ private struct WalletButton: View {
             }.padding(.horizontal, 6).padding(.vertical, 3)
         }
         .buttonStyle(.borderless)
-        .accessibilityLabel("AI Credits").tip(warning.map { "AI Credits. \($0.1)" } ?? "Manage AI Credits").accessibilityValue(warning?.1 ?? "").disabled(!chat.isOpen)
+        .accessibilityLabel("Cloud AI").tip(warning.map { "Cloud AI. \($0.1)" } ?? "Manage Cloud AI & balances").accessibilityValue(warning?.1 ?? "").disabled(!chat.isOpen)
     }
 }

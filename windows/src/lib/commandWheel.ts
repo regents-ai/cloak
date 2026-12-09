@@ -62,7 +62,7 @@ export function buildCommandWheelSnapshot({ profile, localReady, connectedAppsCo
       north: row("north", [["quickBar", "Quick Bar"], ["newLocalChat", "Local Chat"], ["newCloudChat", "Cloud Chat", false, cloudAllowed, cloudAllowed ? null : "Disabled in Local only"], ["voiceNote", "Voice Note"]]),
       east: row("east", [["profileLocalOnly", "Local Only", profile === "localOnly"], ["profileAnonOnly", "Anon Only", profile === "anonCloud"], ["profileAllModes", "All Modes", profile === "privateCloud"], ["togglePauseApps", appsPaused ? "Resume Apps" : "Pause Apps", appsPaused]]),
       south: row("south", [["scrubClipboard", "Scrub Clipboard"], ["testSecretBlock", "Test Secret Block"], ["liveActivity", "Activity"], ["trustProofs", "Trust & Proofs"]]),
-      west: row("west", [["connectedApps", "Connected Apps"], ["cloudAndFunds", "Cloud & Credits"], ["library", "Local"], ["settings", "Settings"]]),
+      west: row("west", [["connectedApps", "Connected Apps"], ["cloudAndFunds", "Cloud AI"], ["library", "Local"], ["settings", "Settings"]]),
     },
   };
 }

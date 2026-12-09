@@ -7,7 +7,7 @@ import SwiftUI
 
 /// Small, conventional native macOS Settings window (⌘,) focused strictly on app-wide
 /// preferences, runtime status & proofs, advanced options, and feedback.
-/// Operational workspaces (Local Models, Cloud & Credits, Connected Apps, Private Funds)
+/// Operational workspaces (Local Models, Cloud AI, Connected Apps, Private Funds)
 /// live in Cloak's single Main Window.
 struct SettingsView: View {
     enum GeneralSubTab: String, CaseIterable, Identifiable {
@@ -39,13 +39,25 @@ struct SettingsView: View {
         }
     }
 
-    /// Unified Cloud & Credits tabs: AI Credits first, then each cloud model provider.
+    /// Unified Cloud AI tabs: Overview first, then Private Cloud & zkAPI on top and Other Cloud Providers below.
+    enum CloudProviderGroup: String, CaseIterable, Identifiable {
+        case privateCloudAndZkapi = "Private Cloud & zkAPI"
+        case otherCloud = "Other Cloud Providers"
+        var id: Self { self }
+        var providers: [CloudProviderTab] {
+            switch self {
+            case .privateCloudAndZkapi: [.zkapi, .near, .boundless, .venice, .surplus, .chutes]
+            case .otherCloud: [.primeInference, .openRouter, .engy, .deepInfra, .akashMl]
+            }
+        }
+    }
+
     enum CloudProviderTab: String, CaseIterable, Identifiable {
         case wallets, near, boundless, venice, surplus, primeInference, openRouter, engy, deepInfra, akashMl, chutes, zkapi
         var id: Self { self }
         var title: String {
             switch self {
-            case .wallets: "AI Credits"; case .boundless: "Boundless"; case .near: "NEAR AI"
+            case .wallets: "Overview"; case .boundless: "Boundless"; case .near: "NEAR AI"
             case .surplus: "Surplus"; case .venice: "Venice"; case .zkapi: "Anon Inference"
             case .primeInference: "Prime"; case .openRouter: "OpenRouter"; case .engy: "Engy"
             case .deepInfra: "DeepInfra"; case .akashMl: "AkashML"; case .chutes: "Chutes"
@@ -58,6 +70,22 @@ struct SettingsView: View {
             case .primeInference: "sparkles"; case .openRouter: "point.3.connected.trianglepath.dotted"
             case .engy: "bolt.horizontal.circle"; case .deepInfra: "server.rack"
             case .akashMl: "cloud"; case .chutes: "lock.shield"
+            }
+        }
+        var websiteURL: URL? {
+            switch self {
+            case .wallets: nil
+            case .zkapi: URL(string: "https://zkapi.openanonymity.ai")
+            case .near: URL(string: "https://cloud.near.ai")
+            case .boundless: URL(string: "https://boundless.network")
+            case .venice: URL(string: "https://venice.ai")
+            case .surplus: URL(string: "https://surplusintelligence.ai")
+            case .chutes: URL(string: "https://chutes.ai")
+            case .primeInference: URL(string: "https://www.primeintellect.ai")
+            case .openRouter: URL(string: "https://openrouter.ai")
+            case .engy: URL(string: "https://engy.ai")
+            case .deepInfra: URL(string: "https://deepinfra.com")
+            case .akashMl: URL(string: "https://akashml.com")
             }
         }
         func isAllowed(in profile: SecurityProfile) -> Bool {
@@ -77,7 +105,7 @@ struct SettingsView: View {
         var title: String {
             switch self {
             case .general: "Settings"; case .llama: "Local Models"
-            case .privateCloud: "Cloud & Credits"; case .anonFunds: "Private Funds"; case .connectedApps: "Connected Apps"
+            case .privateCloud: "Cloud AI"; case .anonFunds: "Private Funds"; case .connectedApps: "Connected Apps"
             }
         }
     }
@@ -170,7 +198,7 @@ struct SettingsView: View {
     }
 }
 
-/// Cloud Models + AI Credits sphere inside the Main Window.
+/// Cloud AI sphere inside the Main Window.
 struct CloudAndCreditsView: View {
     let settings: AppSettings
     @Bindable var selection: SettingsView.Selection
@@ -197,16 +225,15 @@ struct CloudAndCreditsView: View {
     var body: some View {
         if !settings.securityProfile.allowsAnyCloud {
             VStack(spacing: 0) {
-                NetworkTrafficTopStrip(title: "Cloud & Credits")
+                NetworkTrafficTopStrip(title: "Cloud AI")
                 PrivateCloudDisabledPane(profile: settings.securityProfile, showGeneral: showGeneral)
                     .settingsPaneStyle()
             }
         } else {
             VStack(spacing: 0) {
-                SettingsSubTabBar(
-                    tabs: allowedTabs,
-                    selection: Binding(get: { activeTab }, set: { selection.cloudProvider = $0 }),
-                    title: \.title
+                CloudProviderTopBar(
+                    allowedTabs: allowedTabs,
+                    selection: Binding(get: { activeTab }, set: { selection.cloudProvider = $0 })
                 )
                 AppKitPaneDeck(selection: activeTab == .wallets) { isWallets in
                     AnyView(cloudContent(isWallets: isWallets))
@@ -236,6 +263,70 @@ struct CloudAndCreditsView: View {
             }
         }
         .settingsPaneStyle()
+    }
+}
+
+struct CloudProviderTopBar: View {
+    let allowedTabs: [SettingsView.CloudProviderTab]
+    @Binding var selection: SettingsView.CloudProviderTab
+
+    private var visibleGroups: [(group: SettingsView.CloudProviderGroup, providers: [SettingsView.CloudProviderTab])] {
+        SettingsView.CloudProviderGroup.allCases.compactMap { g in
+            let items = g.providers.filter { allowedTabs.contains($0) }
+            return items.isEmpty ? nil : (g, items)
+        }
+    }
+
+    var body: some View {
+        let onOverview = selection == .wallets
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button { selection = .wallets } label: {
+                    Label("Overview", systemImage: "square.grid.2x2")
+                        .font(.callout.weight(onOverview ? .semibold : .medium))
+                        .padding(.horizontal, 12).padding(.vertical, 5)
+                        .background(onOverview ? Color.accentColor : Color.primary.opacity(0.08), in: Capsule())
+                        .foregroundStyle(onOverview ? Color.white : Color.primary)
+                }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityIdentifier("cloak.cloud.overviewTab")
+
+                Menu {
+                    ForEach(visibleGroups, id: \.group.id) { entry in
+                        Section(entry.group.rawValue) {
+                            ForEach(entry.providers) { provider in
+                                Button { selection = provider } label: {
+                                    Label(provider.title, systemImage: selection == provider ? "checkmark" : provider.symbol)
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: onOverview ? "cloud" : selection.symbol)
+                        Text(onOverview ? "Providers" : selection.title)
+                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                    }
+                    .font(.callout.weight(onOverview ? .medium : .semibold))
+                    .padding(.horizontal, 12).padding(.vertical, 5)
+                    .background(onOverview ? Color.primary.opacity(0.08) : Color.accentColor, in: Capsule())
+                    .foregroundStyle(onOverview ? Color.primary : Color.white)
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel(onOverview ? "Providers" : "Provider: \(selection.title)")
+                .accessibilityIdentifier("cloak.cloud.providerMenu")
+
+                Spacer(minLength: 12)
+                NetworkTrafficSigil()
+            }
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            .frame(minWidth: 0, maxWidth: .infinity).background(.bar)
+            Divider()
+        }
     }
 }
 

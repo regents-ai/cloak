@@ -11,6 +11,9 @@ struct WalletsPane: View {
     @State private var showingTerms = false; @State private var showingRecovery = false; @State private var showingCrossRailBridge = false
     @State private var showInspectBridgeAndBackup = false
     @State private var refreshingAll = false; @State private var lastRefreshedAt: Date?
+    @State private var compatKeys: [SettingsView.CloudProviderTab: Bool] = [:]
+    @State private var hoveredProvider: SettingsView.CloudProviderTab?
+    @State private var pendingExternalURL: URL?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var providerSymbolWidth: CGFloat = 18
 
@@ -72,6 +75,25 @@ struct WalletsPane: View {
         return supervisor.phase == .running ? .state("No deposit", .off) : .state("Stopped", .off)
     }
 
+    private static let compatKeychains: [(SettingsView.CloudProviderTab, ProviderKeychain)] = [
+        (.chutes, .chutes), (.primeInference, .prime), (.openRouter, .openrouter),
+        (.engy, .engy), (.deepInfra, .deepinfra), (.akashMl, .akashml),
+    ]
+
+    private func compatStatus(_ tab: SettingsView.CloudProviderTab) -> OverviewStatus {
+        switch compatKeys[tab] {
+        case true: .state("Key saved", .ready)
+        case false: .state("Not set", .off)
+        case nil: .state("Checking", .working)
+        }
+    }
+
+    private func refreshCompatKeys() async {
+        var next: [SettingsView.CloudProviderTab: Bool] = [:]
+        for (tab, kc) in Self.compatKeychains { next[tab] = (try? await kc.has()) ?? false }
+        compatKeys = next
+    }
+
     private static func walletState(_ p: WalletPresence) -> OverviewStatus {
         switch p { case .held: .state("Ready", .ready); case .absent: .state("Not created", .off); case .creating: .state("Creating", .working); case .looking: .state("Checking", .working); case .unreadable: .state("Unavailable", .attention) }
     }
@@ -110,14 +132,24 @@ struct WalletsPane: View {
                     }
                     if !running { Section { StartRow(supervisor: supervisor, download: download, showDetails: showStatus) } }
                     Section {
-                        if settings.securityProfile.allowsTokenInference { walletOverviewRow(provider: .boundless, rail: "Pays per message in USDC on Tempo", status: boundlessStatus) }
-                        if settings.securityProfile.allowsNear { walletOverviewRow(provider: .near, rail: "Your NEAR AI key", status: nearStatus) }
+                        if settings.securityProfile.allowsZkAPI { walletOverviewRow(provider: .zkapi, rail: "Pays in ETH with unlinkable ZK proofs over Tor", status: zkAPIStatus) }
+                        if settings.securityProfile.allowsNear { walletOverviewRow(provider: .near, rail: "Hardware-verified TEE · API key", status: nearStatus) }
                         if settings.securityProfile.allowsTokenInference {
-                            walletOverviewRow(provider: .surplus, rail: settings.surplusPays == .key ? "Your Surplus API key" : "Pays per prompt in USDC on Base (x402)", status: surplusStatus)
+                            walletOverviewRow(provider: .boundless, rail: "Pays per message in USDC.e on Tempo", status: boundlessStatus)
                             walletOverviewRow(provider: .venice, rail: settings.venicePays == .key ? "Venice account — DIEM / credits" : "Pays in USDC on Base", status: veniceStatus)
+                            walletOverviewRow(provider: .surplus, rail: settings.surplusPays == .key ? "Your Surplus API key" : "Pays per prompt in USDC on Base (x402)", status: surplusStatus)
+                            walletOverviewRow(provider: .chutes, rail: "Attested ML-KEM-768 E2EE / HTTPS · API key", status: compatStatus(.chutes))
                         }
-                        if settings.securityProfile.allowsZkAPI { walletOverviewRow(provider: .zkapi, rail: "Pays in ETH with unlinkable proofs", status: zkAPIStatus) }
-                    } header: { Text("Providers") } footer: { Text("Keys, balances, models, and Tor routing live together inside each provider's tab.").foregroundStyle(.secondary) }
+                    } header: { Text("Private Cloud & zkAPI") }
+                    if settings.securityProfile.allowsTokenInference {
+                        Section {
+                            walletOverviewRow(provider: .primeInference, rail: "Prime Hosted & Gateway · API key", status: compatStatus(.primeInference))
+                            walletOverviewRow(provider: .openRouter, rail: "Hard allowlist & ZDR · API key", status: compatStatus(.openRouter))
+                            walletOverviewRow(provider: .engy, rail: "Certified ZDR & TOPLOC · API key", status: compatStatus(.engy))
+                            walletOverviewRow(provider: .deepInfra, rail: "Direct OpenAI-compatible host · API key", status: compatStatus(.deepInfra))
+                            walletOverviewRow(provider: .akashMl, rail: "Direct AkashML host · API key", status: compatStatus(.akashMl))
+                        } header: { Text("Other Cloud Providers") } footer: { Text("Hover a provider to configure it, or click ↗ to open its website in your default browser.").foregroundStyle(.secondary) }
+                    }
                     Section {
                         DisclosureGroup(isExpanded: Binding(
                             get: { showInspectBridgeAndBackup },
@@ -168,6 +200,8 @@ struct WalletsPane: View {
                         }
                     }
                 }
+                .onHover { inside in if !inside { hoveredProvider = nil } }
+                .onDisappear { hoveredProvider = nil }
             }
         }
         .sheet(isPresented: $showingTerms) { WalletTermsGateView(settings: settings, readOnly: true) { showingTerms = false }.frame(width: 640, height: 580) }
@@ -176,31 +210,37 @@ struct WalletsPane: View {
             CrossRailBridgeSheet(supervisor: supervisor, settings: settings, wallet: wallet, veniceMode: veniceMode, arcMode: arcMode, payer: payer,
                 openZkAPITab: { showingCrossRailBridge = false; openCloudProvider(.zkapi) }, onClose: { showingCrossRailBridge = false })
         }
+        .sheet(item: Binding<IdentifiableURL?>(
+            get: { pendingExternalURL.map(IdentifiableURL.init) },
+            set: { pendingExternalURL = $0?.url }
+        )) { item in
+            ExternalBrowserConfirmSheet(url: item.url, onConfirm: { NSWorkspace.shared.open(item.url) }, onClose: { pendingExternalURL = nil })
+        }
         .task(id: "\(settings.walletTermsAccepted)-\(settings.securityProfile.rawValue)-\(running)-\(tokenReady)") { await refreshOnActive(running: running, tokenReady: tokenReady) }
         .onReturn { Task { await refreshOnActive(running: running, tokenReady: tokenReady) } }
     }
 
     private func refreshOnActive(running: Bool, tokenReady: Bool) async {
         guard settings.securityProfile.allowsAnyCloud, settings.walletTermsAccepted else { return }
+        await refreshCompatKeys()
         if settings.securityProfile.allowsTokenInference { await wallet.ensureLoaded() }
         if running || tokenReady { await refreshAll() }
     }
 
     private func walletOverviewRow(provider: SettingsView.CloudProviderTab, rail: String, status: OverviewStatus) -> some View {
-        LabeledContent {
-            HStack(spacing: 10) {
-                switch status {
-                case .amount(let a): Text(a).font(.callout).monospacedDigit()
-                case .state(let w, let t): StatusPill(w, t)
-                }
-                Button("Configure…") { openCloudProvider(provider) }.controlSize(.small)
-            }
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: provider.symbol).foregroundStyle(.secondary).frame(width: providerSymbolWidth).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) { Text(provider.title).fontWeight(.medium); Text(rail).font(.caption).foregroundStyle(.secondary) }
-            }
-        }
+        CloudProviderOverviewRow(
+            provider: provider,
+            rail: rail,
+            statusAmount: { if case .amount(let a) = status { return a }; return nil }(),
+            statusPill: { if case .state(let w, let t) = status { return (w, t) }; return nil }(),
+            isHovered: hoveredProvider == provider,
+            onHoverChange: { inside in
+                if inside { hoveredProvider = provider }
+                else if hoveredProvider == provider { hoveredProvider = nil }
+            },
+            onConfigure: { openCloudProvider(provider) },
+            onOpenWebsite: { if let url = provider.websiteURL { pendingExternalURL = url } }
+        )
     }
 
     private func refreshAll() async {
@@ -218,5 +258,68 @@ struct WalletsPane: View {
             await arcMode.refresh()
         }
         lastRefreshedAt = .now
+        await refreshCompatKeys()
+    }
+}
+
+private struct IdentifiableURL: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
+}
+
+private struct CloudProviderOverviewRow: View {
+    let provider: SettingsView.CloudProviderTab
+    let rail: String
+    let statusAmount: String?
+    let statusPill: (String, Tone)?
+    let isHovered: Bool
+    let onHoverChange: (Bool) -> Void
+    let onConfigure: () -> Void
+    let onOpenWebsite: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 10) {
+            CloudProviderLogo(provider: provider, size: 17)
+                .frame(width: 28, height: 28)
+                .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(provider.title).fontWeight(.medium)
+                Text(rail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            if let statusAmount {
+                Text(statusAmount).font(.callout).monospacedDigit()
+            } else if let statusPill {
+                StatusPill(statusPill.0, statusPill.1)
+            }
+            ZStack(alignment: .trailing) {
+                Color.clear.frame(width: 82, height: 22)
+                if isHovered {
+                    Button("Configure…", action: onConfigure)
+                        .controlSize(.small)
+                        .transition(.opacity)
+                }
+            }
+            if provider.websiteURL != nil {
+                Button(action: onOpenWebsite) {
+                    Image(systemName: "arrow.up.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(isHovered ? Color.primary : Color.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(Color.primary.opacity(isHovered ? 0.09 : 0.04), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .tip("Open \(provider.websiteURL?.host() ?? provider.title) in default browser…")
+                .accessibilityLabel("Open \(provider.title) website")
+                .accessibilityIdentifier("cloak.cloud.openSite.\(provider.rawValue)")
+            }
+        }
+        .padding(.horizontal, 6).padding(.vertical, 4)
+        .background(Color.primary.opacity(isHovered ? 0.055 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture { onConfigure() }
+        .onHover(perform: onHoverChange)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
     }
 }

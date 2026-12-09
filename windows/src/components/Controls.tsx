@@ -77,6 +77,7 @@ export function Modal({ open, title, subtitle, onClose, children, maxWidth = "ma
   return (
     <dialog id={id} ref={dialogRef} aria-labelledby={hideHeader ? undefined : titleId} tabIndex={-1}
       onCancel={(e) => { e.preventDefault(); onClose(); }} onClose={onClose}
+      onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "w") { e.preventDefault(); e.stopPropagation(); onClose(); } }}
       onMouseDown={(e) => { const b = e.currentTarget.getBoundingClientRect(); if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom) onClose(); }}
       className={`${frame} bg-card text-ink border-strong shadow-[var(--shadow-float)] backdrop:bg-[rgba(10,10,10,0.45)] backdrop:backdrop-blur-[3px]`}>
       <div className={drawer ? "flex h-full flex-col" : ""}>
@@ -100,6 +101,22 @@ export const ConfirmModal = ({ open, title, body, confirmLabel, busyLabel, cance
       <div className="text-[13px] text-sec leading-relaxed">{body}</div>
       <div className="flex justify-end gap-2"><button type="button" className="cloak-btn-secondary" disabled={busy} onClick={onClose}>{cancelLabel}</button><button type="button" className={danger ? "cloak-btn-danger" : "cloak-btn-primary"} disabled={busy} onClick={onConfirm}>{busy ? (busyLabel ?? `${confirmLabel}…`) : confirmLabel}</button></div>
     </div>
+  </Modal>
+);
+
+export const ExternalBrowserConfirmModal = ({ url, onClose }: { url: string | null; onClose: () => void }) => (
+  <Modal open={url !== null} title="Open in default web browser?" onClose={onClose} maxWidth="max-w-md">
+    {url && (
+      <div className="space-y-4">
+        <p className="text-[13px] text-ink leading-relaxed break-all">
+          Open <span className="font-mono-cloak font-medium">{url}</span> in your default web browser?
+        </p>
+        <p className="text-[12px] text-sec">Your browser will connect directly outside Cloak.</p>
+        <div className="flex justify-end">
+          <a href={url} target="_blank" rel="noreferrer" data-autofocus onClick={onClose} className="cloak-btn-primary inline-flex items-center no-underline">Yes</a>
+        </div>
+      </div>
+    )}
   </Modal>
 );
 

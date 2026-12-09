@@ -18,7 +18,7 @@ export interface ScreenDestination {
 export const OPERATIONAL_SPHERES: readonly SphereMeta[] = (
   [
     ["chat", "Chat", "Chat", "Ctrl+Alt+1"], ["local", "Local", "Local", "Ctrl+Alt+2"],
-    ["cloud", "Cloud", "Cloud & Credits", "Ctrl+Alt+3"], ["apps", "Apps", "Connected Apps", "Ctrl+Alt+4"],
+    ["cloud", "Cloud", "Cloud AI", "Ctrl+Alt+3"], ["apps", "Apps", "Connected Apps", "Ctrl+Alt+4"],
     ["privateFunds", "Private", "Private Funds", "Ctrl+Alt+5"], ["localWork", "Work", "Local Work", "Ctrl+Alt+6"],
   ] as const
 ).map(([id, railLabel, fullTitle, shortcutHint]) => ({ id, railLabel, fullTitle, shortcutHint }));
@@ -43,12 +43,22 @@ export const LOCAL_PILLARS: ReadonlyArray<{ id: LocalPillar; label: string; defa
 export const pillarForLocalPage = (page: LocalPage): LocalPillar => LOCAL_PILLARS.find((p) => p.subPages.some((sub) => sub.id === page))?.id ?? "models";
 
 export const CLOUD_PROVIDER_TABS: ReadonlyArray<{ id: CloudProviderTab; label: string }> = [
-  { id: "wallets", label: "AI Credits" }, { id: "near", label: "NEAR AI" }, { id: "boundless", label: "Boundless" },
+  { id: "wallets", label: "Overview" }, { id: "near", label: "NEAR AI" }, { id: "boundless", label: "Boundless" },
   { id: "venice", label: "Venice" }, { id: "surplus", label: "Surplus" },
   { id: "prime_inference", label: "Prime" }, { id: "openrouter", label: "OpenRouter" }, { id: "engy", label: "Engy" },
   { id: "deepinfra", label: "DeepInfra" }, { id: "akashml", label: "AkashML" }, { id: "chutes", label: "Chutes" },
   { id: "zkapi", label: "Anon Inference" },
 ];
+export const CLOUD_PROVIDER_GROUPS: ReadonlyArray<{ id: string; label: string; providers: ReadonlyArray<Exclude<CloudProviderTab, "wallets">> }> = [
+  { id: "private", label: "Private Cloud & zkAPI", providers: ["zkapi", "near", "boundless", "venice", "surplus", "chutes"] },
+  { id: "other", label: "Other Cloud Providers", providers: ["prime_inference", "openrouter", "engy", "deepinfra", "akashml"] },
+];
+export const CLOUD_PROVIDER_URLS: Record<Exclude<CloudProviderTab, "wallets">, string> = {
+  zkapi: "https://zkapi.openanonymity.ai", near: "https://cloud.near.ai", boundless: "https://boundless.network",
+  venice: "https://venice.ai", surplus: "https://surplusintelligence.ai", chutes: "https://chutes.ai",
+  prime_inference: "https://www.primeintellect.ai", openrouter: "https://openrouter.ai",
+  engy: "https://engy.ai", deepinfra: "https://deepinfra.com", akashml: "https://akashml.com",
+};
 export const isCloudTabAllowed = (tab: CloudProviderTab, profile: SecurityProfile): boolean =>
   profile !== "localOnly" && (tab === "wallets" || tab === "zkapi" || profile === "privateCloud");
 export const allowedCloudTabsForProfile = (profile: SecurityProfile): CloudProviderTab[] =>

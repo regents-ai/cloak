@@ -240,7 +240,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(Action("Open Chat", symbol: "bubble.left", run: showChat))
         menu.addItem(Action("Local", symbol: "laptopcomputer", run: showLocalWorkspace))
         if settings.securityProfile.allowsAnyCloud, (door.hasSpendOrActivityToday || phase == .running) {
-            menu.addItem(Action("Cloud & Credits", symbol: "cloud", run: showFunds))
+            menu.addItem(Action("Cloud AI", symbol: "cloud", run: showFunds))
         }
         menu.addItem(Action("Connected Apps", symbol: "cable.connector", run: showConnectedApps))
         if ShieldedWalletView.isAvailable { menu.addItem(Action("Private Funds", symbol: "lock.shield", run: showShieldedWallet)) }

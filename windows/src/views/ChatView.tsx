@@ -92,14 +92,14 @@ const cloudChoices = (route: CloudRoute, rows: ModelRow[]): ModelChoice[] => row
 const simplePicker = (route: CloudRoute, rows: ModelRow[], empty: string): ModelPicker => { const c = cloudChoices(route, rows); return { rows: c, red: [], status: c.length ? null : empty, note: null }; };
 const compatSpec = (r: CompatRoute) => ({
   parse: parseCompatModels,
-  picker: (l: ModelLists) => simplePicker(r, l[r] ?? [], `Save your ${DOOR_ROUTE_META[r].label} key in Cloud & Credits to load models.`),
+  picker: (l: ModelLists) => simplePicker(r, l[r] ?? [], `Save your ${DOOR_ROUTE_META[r].label} key in Cloud AI to load models.`),
   defaultModel: (l: ModelLists, s: string | undefined) => s ?? l[r]?.[0]?.id ?? "",
 });
 const CLOUD_ROUTES: Record<CloudRoute, { parse: (raw: unknown) => ModelLists[CloudRoute]; picker: (l: ModelLists, ctx: { allTiers: boolean; filter: string; nearFailed: boolean }) => ModelPicker; defaultModel: (l: ModelLists, saved: string | undefined, allTiers: boolean) => string }> = {
   near: { parse: parseNearModels, picker: (l, { nearFailed }) => { const m = l.near ?? NEAR_CATALOG; return { rows: cloudChoices("near", nearRows(m.filter((x) => !x.red))), red: cloudChoices("near", nearRows(m.filter((x) => x.red))), status: null, note: nearFailed ? "Couldn't refresh live NEAR catalog; showing verified default models." : null }; }, defaultModel: (_l, s) => s ?? NEAR_DEFAULT_MODEL },
   venice: { parse: parseVeniceModels, picker: (l, { allTiers }) => simplePicker("venice", veniceRows(l.venice ?? [], allTiers), "Venice models will appear when Cloak can reach Venice."), defaultModel: (l, s, all) => veniceDefault(l.venice, s, all) ?? "" },
   surplus: { parse: parseSurplusModels, picker: (l, { filter }) => { const all = l.surplus ?? SURPLUS_CATALOG, q = filter.trim().toLowerCase(); return simplePicker("surplus", surplusRows(q ? all.filter((m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)) : all), "No Surplus models match that search."); }, defaultModel: (_l, s) => s ?? SURPLUS_DEFAULT_MODEL },
-  tempo: { parse: parseBoundlessModels, picker: (l) => simplePicker("tempo", boundlessRows(l.tempo ?? []), "Set up Boundless in Cloud & Credits to load its model list."), defaultModel: (_l, s) => s ?? BOUNDLESS_DEFAULT_MODEL },
+  tempo: { parse: parseBoundlessModels, picker: (l) => simplePicker("tempo", boundlessRows(l.tempo ?? []), "Set up Boundless in Cloud AI to load its model list."), defaultModel: (_l, s) => s ?? BOUNDLESS_DEFAULT_MODEL },
   zkapi: { parse: parseZkapiModels, picker: (l) => simplePicker("zkapi", zkapiRows(l.zkapi ?? []), "Start Cloak to load zkAPI models."), defaultModel: (l, s) => zkapiDefault(l.zkapi, s) ?? "" },
   prime_inference: compatSpec("prime_inference"), openrouter: compatSpec("openrouter"), engy: compatSpec("engy"),
   deepinfra: compatSpec("deepinfra"), akashml: compatSpec("akashml"), chutes: compatSpec("chutes"),

@@ -74,6 +74,67 @@ extension FundActionSheet where FooterLeading == EmptyView {
     }
 }
 
+/// Confirmation sheet before opening an external URL in the user's default browser.
+/// Dismisses on top-right X, Escape, or Command-W; confirms on bottom-right Yes (or Return).
+struct ExternalBrowserConfirmSheet: View {
+    let url: URL
+    let onConfirm: () -> Void
+    let onClose: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "arrow.up.right.square")
+                    .font(.title2)
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Open \(url.absoluteString) in your default web browser?")
+                        .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                    Text("Your browser will connect directly outside Cloak.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(Color.primary.opacity(0.08), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+                .accessibilityIdentifier("cloak.externalLink.close")
+                .keyboardShortcut(.cancelAction)
+            }
+            HStack {
+                // Hidden Cmd+W close binding so Command-W always dismisses this modal cleanly.
+                Button("") { onClose() }
+                    .keyboardShortcut("w", modifiers: .command)
+                    .frame(width: 0, height: 0)
+                    .opacity(0)
+                    .accessibilityHidden(true)
+                Spacer()
+                Button("Yes") {
+                    onConfirm()
+                    onClose()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("cloak.externalLink.yes")
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+        .onExitCommand { onClose() }
+        .onReceive(NotificationCenter.default.publisher(for: .cloakDismissActiveSheet)) { _ in onClose() }
+    }
+}
+
 /// Clean inline banner for notices, warnings, and errors without heavy nested cards.
 struct InlineNoticeBanner<Trailing: View>: View {
     let text: String; var title: String? = nil; var tone: Tone = .attention; var symbol: String? = nil; var onDismiss: (() -> Void)? = nil

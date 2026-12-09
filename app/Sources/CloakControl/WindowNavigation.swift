@@ -28,7 +28,7 @@ public enum CloakSphere: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .chat: "Chat"
         case .local: "Local"
-        case .cloudAndCredits: "Cloud & Credits"
+        case .cloudAndCredits: "Cloud AI"
         case .connectedApps: "Connected Apps"
         case .privateFunds: "Private Funds"
         case .localWork: "Local Work"
