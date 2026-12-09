@@ -74,9 +74,11 @@ struct ShieldedPrivacyAuditSheet: View {
                             Text("Runs a local WHIR commit, open, and verify check on synthetic data. Real wallet notes are blocked.").font(.caption2).foregroundStyle(.secondary)
                             if let whirError { ShieldedWalletProblemText(message: whirError) }
                             if let w = whirResult {
-                                AuditCheckRow(title: "Upstream WHIR pcs_claim (n=\(w.numVariables), \(w.committedWords) words)",
-                                    detail: "commit \(String(format: "%.2f", Double(w.commitTimeUs) / 1000))ms · open \(String(format: "%.2f", Double(w.openTimeUs) / 1000))ms · verify \(String(format: "%.2f", Double(w.verifyTimeUs) / 1000))ms · wire \(w.claimWireBytes) B · RSS \(String(format: "%.1f", Double(w.peakRssBytes) / 1_048_576)) MB",
-                                    passed: w.verifiedByUpstreamWhir && !w.isZeroKnowledge)
+                                let levelLabel = w.evidenceLevel ?? "pcs_opening_verified"
+                                let revTag = (w.backendRevision?.prefix(8)).map { " · rev \($0)" } ?? ""
+                                AuditCheckRow(title: "Upstream WHIR pcs_claim (n=\(w.numVariables), \(w.committedWords) words · \(levelLabel))",
+                                    detail: "evidence \(levelLabel)\(revTag) · commit \(String(format: "%.2f", Double(w.commitTimeUs) / 1000))ms · open \(String(format: "%.2f", Double(w.openTimeUs) / 1000))ms · verify \(String(format: "%.2f", Double(w.verifyTimeUs) / 1000))ms · wire \(w.claimWireBytes) B · RSS \(String(format: "%.1f", Double(w.peakRssBytes) / 1_048_576)) MB",
+                                    passed: w.verifiedByUpstreamWhir && !w.isZeroKnowledge && levelLabel == "pcs_opening_verified")
                             }
                         }.padding(.vertical, 2)
                     }

@@ -370,12 +370,16 @@ public struct LeanPcsStatusResponse: ShieldedRPCModel, Hashable, Sendable {
 }
 
 public struct LeanPcsProveResponse: ShieldedRPCModel, Hashable, Sendable {
-    public let profileId, hidingMode: String; public let isZeroKnowledge: Bool; public let statementHex, verifierKeyHex: String
+    public let profileId, hidingMode: String; public let isZeroKnowledge: Bool
+    public let evidenceLevel, backendId, backendRevision: String?
+    public let statementHex, verifierKeyHex: String
     public let calldataBytes: Int; public let proveTimeUs, verifyTimeUs, peakRssBytes: UInt64; public let verifiedLocally: Bool; public let warning: String
 }
 
 public struct LeanPcsWhirResponse: ShieldedRPCModel, Hashable, Sendable {
-    public let profileId, hidingMode: String; public let isZeroKnowledge: Bool; public let numVariables: UInt8
+    public let profileId, hidingMode: String; public let isZeroKnowledge: Bool
+    public let evidenceLevel, backendId, backendRevision: String?
+    public let numVariables: UInt8
     public let committedWords, claimWireBytes: Int; public let claimHashHex: String; public let commitTimeUs, openTimeUs, verifyTimeUs: UInt64
     public let streamElements, merkleBatchCount: Int; public let verifiedByUpstreamWhir: Bool; public let peakRssBytes: UInt64; public let warning: String
 }

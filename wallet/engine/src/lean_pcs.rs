@@ -145,6 +145,9 @@ pub struct LeanPcsProveResponse {
     pub profile_id: String,
     pub hiding_mode: String,
     pub is_zero_knowledge: bool,
+    pub evidence_level: String,
+    pub backend_id: String,
+    pub backend_revision: String,
     pub statement_hex: String,
     pub verifier_key_hex: String,
     pub calldata_bytes: usize,
@@ -172,6 +175,9 @@ pub struct LeanPcsWhirResponse {
     pub profile_id: String,
     pub hiding_mode: String,
     pub is_zero_knowledge: bool,
+    pub evidence_level: String,
+    pub backend_id: String,
+    pub backend_revision: String,
     pub num_variables: u8,
     pub committed_words: usize,
     pub claim_wire_bytes: usize,
@@ -211,6 +217,7 @@ pub struct LeanPcsBuildEnvelopeResponse {
     pub local_clear_signing_digest_hex: String,
     pub signature_bytes: usize,
     pub lifecycle_stage: String,
+    pub evidence_level: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub receipt_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -365,8 +372,11 @@ mod enabled {
         let b = PrototypeKeccakMerkleProver::new(spec.clone()).prove_membership(&proof_req).map_err(map_err)?;
         Ok(LeanPcsProveResponse {
             profile_id: spec.profile_id,
-            hiding_mode: "non_zk_prototype_gf192".into(),
+            hiding_mode: b.hiding_mode.as_str().into(),
             is_zero_knowledge: b.is_zero_knowledge,
+            evidence_level: b.evidence.level().as_str().into(),
+            backend_id: b.hiding_attestation.backend_id().into(),
+            backend_revision: b.hiding_attestation.backend_revision().into(),
             statement_hex: hex0x(b.statement),
             verifier_key_hex: hex0x(b.verifier_key),
             calldata_bytes: b.calldata_bytes,
@@ -374,7 +384,7 @@ mod enabled {
             verify_time_us: b.verify_time_us,
             peak_rss_bytes: b.peak_rss_bytes,
             verified_locally: true,
-            warning: "Prototype GF(2^192) membership proof is NOT zero-knowledge; synthetic test data only.".into(),
+            warning: "Prototype GF(2^192) membership fixture is synthetic_fixture ONLY — NOT zero-knowledge and NOT an application-relation proof.".into(),
         })
     }
 
@@ -394,8 +404,11 @@ mod enabled {
         .map_err(map_err)?;
         Ok(LeanPcsWhirResponse {
             profile_id: spec.profile_id,
-            hiding_mode: "non_zk_prototype_gf192".into(),
+            hiding_mode: t.hiding_mode.as_str().into(),
             is_zero_knowledge: t.is_zero_knowledge,
+            evidence_level: t.evidence_level.as_str().into(),
+            backend_id: t.hiding_attestation.backend_id().into(),
+            backend_revision: t.hiding_attestation.backend_revision().into(),
             num_variables: t.num_variables,
             committed_words: t.committed_words,
             claim_wire_bytes: t.claim_wire_bytes,
@@ -407,7 +420,7 @@ mod enabled {
             merkle_batch_count: t.merkle_batch_count,
             verified_by_upstream_whir: t.verified_by_upstream_whir,
             peak_rss_bytes: t.peak_rss_bytes,
-            warning: "Real upstream leanPCS WHIR pcs_claim (GF(2^64)/GF(2^192)) is NOT zero-knowledge; synthetic data only until ZK-WHIR v1.".into(),
+            warning: "Real upstream leanPCS WHIR pcs_claim (GF(2^64)/GF(2^192)) is pcs_opening_verified ONLY (NOT zero-knowledge, NOT application_relation_verified); synthetic data only until ZK-WHIR v1.".into(),
         })
     }
 
@@ -511,6 +524,7 @@ mod enabled {
         let stage_label = match &lifecycle.stage {
             AggregationStage::LocalAuthAndProofVerified { .. } => "local_auth_and_proof_verified",
             AggregationStage::SubmittedToAggregator { .. } => "submitted_to_aggregator",
+            AggregationStage::ReturnedMetadataOpeningVerified { .. } => "returned_metadata_opening_verified",
             AggregationStage::ReturnedAggregateVerified { .. } => "returned_aggregate_verified",
             AggregationStage::IncludedInBlock { .. } => "included_in_block",
             AggregationStage::FinalizedUnderChainPolicy { .. } => "finalized_under_chain_policy",
@@ -558,6 +572,7 @@ mod enabled {
             local_clear_signing_digest_hex: hex0x(clear_sign.local_clear_signing_digest),
             signature_bytes: auth.signature_bytes.len(),
             lifecycle_stage: stage_label.into(),
+            evidence_level: lifecycle.evidence_level.as_str().into(),
             receipt_id,
             daisugi_wrapper_rlp_hex,
             crypto_posture: map_posture(posture),
