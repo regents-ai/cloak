@@ -1771,47 +1771,55 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
                 grant_id: None,
                 caller: cloak_core::GrantCaller::NativeChat,
             };
-            match unless_stopped(ctx.stopped, async {
-                ctx.announce();
-                svc.run_private_text_with_sink(cfg.security_profile(), &req, &cfg.spend_policy, &rt.door_state, |_| {}).await
-            }).await {
-                None => {
-                    svc.cancel_operation(op_id);
-                    ctx.stopped("Orbio Incognito", g)
+            ctx.announce();
+            let svc_cancel = Arc::clone(&svc);
+            let mut stopped_rx = ctx.stopped.clone();
+            let cancel_watcher = tokio::spawn(async move {
+                if stopped_rx.wait_for(|s| *s).await.is_ok() {
+                    svc_cancel.cancel_operation(op_id);
                 }
-                Some(Ok(res)) => {
-                    g.push(format!("Serving provider: {}", res.provider.display_name()));
-                    g.push("Evidence verified for this response".into());
-                    let tokens = match (res.receipt.prompt_tokens, res.receipt.completion_tokens) {
-                        (Some(i), Some(o)) => Some(Tokens { input: i, output: o }),
-                        _ => None,
-                    };
-                    CloudReply {
-                        tokens,
-                        ..CloudReply::completed("Orbio Incognito", model, Some(res.text), None, None, g)
+            });
+            let res = svc.run_private_text_with_sink(cfg.security_profile(), &req, &cfg.spend_policy, &rt.door_state, |_| {}).await;
+            cancel_watcher.abort();
+            if *ctx.stopped.borrow() && res.is_err() {
+                ctx.stopped("Orbio Incognito", g)
+            } else {
+                match res {
+                    Ok(res) => {
+                        g.push(format!("Serving provider: {}", res.provider.display_name()));
+                        g.push("Evidence verified for this response".into());
+                        let tokens = match (res.receipt.prompt_tokens, res.receipt.completion_tokens) {
+                            (Some(i), Some(o)) => Some(Tokens { input: i, output: o }),
+                            _ => None,
+                        };
+                        CloudReply {
+                            tokens,
+                            ..CloudReply::completed("Orbio Incognito", model, Some(res.text), None, None, g)
+                        }
                     }
-                }
-                Some(Err(err)) => {
-                    let pre_dispatch = matches!(
-                        err,
-                        cloak_core::orbio::OrbioError::ProfileBlocked(_)
-                            | cloak_core::orbio::OrbioError::CapabilityUnsupported(_)
-                            | cloak_core::orbio::OrbioError::NotConnected
-                            | cloak_core::orbio::OrbioError::ScopeRequired(_)
-                            | cloak_core::orbio::OrbioError::ConsentRequired(_)
-                            | cloak_core::orbio::OrbioError::RefreshUncertain(_)
-                            | cloak_core::orbio::OrbioError::WorkerUnavailable(_)
-                            | cloak_core::orbio::OrbioError::BrokerBlocked(_)
-                            | cloak_core::orbio::OrbioError::TorNotQualified(_)
-                            | cloak_core::orbio::OrbioError::BudgetRejected(_)
-                    );
-                    let f = if pre_dispatch { ChatTurnFailure::NotSent } else { ChatTurnFailure::MayHaveSent };
-                    let msg = if pre_dispatch {
-                        err.to_string()
-                    } else {
-                        format!("{} ({err})", cloak_core::orbio::AMBIGUOUS_CHARGE_NOTICE)
-                    };
-                    CloudReply::failed(f, msg, g, "Orbio Incognito didn't verify".into())
+                    Err(err) => {
+                        let pre_dispatch = matches!(
+                            err,
+                            cloak_core::orbio::OrbioError::ProfileBlocked(_)
+                                | cloak_core::orbio::OrbioError::CapabilityUnsupported(_)
+                                | cloak_core::orbio::OrbioError::NotConnected
+                                | cloak_core::orbio::OrbioError::ScopeRequired(_)
+                                | cloak_core::orbio::OrbioError::ConsentRequired(_)
+                                | cloak_core::orbio::OrbioError::RefreshUncertain(_)
+                                | cloak_core::orbio::OrbioError::WorkerUnavailable(_)
+                                | cloak_core::orbio::OrbioError::BrokerBlocked(_)
+                                | cloak_core::orbio::OrbioError::TorNotQualified(_)
+                                | cloak_core::orbio::OrbioError::TrustPolicyOutdated(_)
+                                | cloak_core::orbio::OrbioError::BudgetRejected(_)
+                        );
+                        let f = if pre_dispatch { ChatTurnFailure::NotSent } else { ChatTurnFailure::MayHaveSent };
+                        let msg = if pre_dispatch {
+                            err.to_string()
+                        } else {
+                            format!("{} ({err})", cloak_core::orbio::AMBIGUOUS_CHARGE_NOTICE)
+                        };
+                        CloudReply::failed(f, msg, g, "Orbio Incognito didn't verify".into())
+                    }
                 }
             }
         }

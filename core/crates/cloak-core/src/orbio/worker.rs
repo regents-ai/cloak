@@ -96,10 +96,12 @@ impl SandboxedOrbioWorker {
         };
 
         #[cfg(target_os = "windows")]
-        let mut cmd = {
-            let mut c = Command::new(node_bin);
-            c.arg(worker_script);
-            c
+        let mut cmd: Command = {
+            let _ = (node_bin, worker_script, stderr_log);
+            return Err(OrbioError::WorkerUnavailable(
+                "Orbio Incognito zero-network worker requires Windows AppContainer isolation (pending). Use Orbio Gateway on Windows or macOS/Linux for Incognito."
+                    .into(),
+            ));
         };
 
         if let Some(parent) = stderr_log.parent() {
@@ -122,13 +124,7 @@ impl SandboxedOrbioWorker {
             .map_err(|e| OrbioError::WorkerUnavailable(format!("failed to spawn Orbio worker: {e}")))?;
 
         #[cfg(windows)]
-        let job = {
-            let j = crate::storage::ProcessJobObject::create().ok();
-            if let Some(ref j) = j {
-                let _ = j.assign(&child);
-            }
-            j
-        };
+        let job = crate::storage::ProcessJobObject::attach_pid(child.id()).ok();
 
         let stdin = child.stdin.take();
         let stdout = child
@@ -324,10 +320,24 @@ impl SandboxedOrbioWorker {
                     let req_id = msg.get("id").and_then(Value::as_u64).unwrap_or(0);
                     let req: WorkerHttpRequest = serde_json::from_value(msg.clone())
                         .map_err(|e| OrbioError::BrokerBlocked(format!("bad broker_http: {e}")))?;
-                    let reply = match broker
-                        .execute_worker_request(profile, &req, access_token, via_tor)
-                        .await
-                    {
+                    let exec_res = if let Some((flag, notify)) = cancel {
+                        let notified = notify.notified();
+                        tokio::pin!(notified);
+                        if flag.load(Ordering::SeqCst) {
+                            self.terminate();
+                            return Err(OrbioError::VerificationFailed("Cancelled by user.".into()));
+                        }
+                        tokio::select! {
+                            _ = &mut notified => {
+                                self.terminate();
+                                return Err(OrbioError::VerificationFailed("Cancelled by user.".into()));
+                            }
+                            r = broker.execute_worker_request(profile, &req, access_token, via_tor) => r,
+                        }
+                    } else {
+                        broker.execute_worker_request(profile, &req, access_token, via_tor).await
+                    };
+                    let reply = match exec_res {
                         Ok(ok) => json!({ "type": "broker_http_reply", "id": req_id, "ok": ok }),
                         Err(err) => json!({
                             "type": "broker_http_reply",

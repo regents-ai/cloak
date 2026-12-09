@@ -531,6 +531,8 @@ public final class Door {
         return rec.policy.localOnly ? [.local] : configuredRoutes(primary: primary, policy: rec.policy)
     }
     private func configuredRoutes(primary: MacRoute, policy: AgentAppPolicy) -> [MacRoute] {
+        // Orbio Incognito must fail closed and never silently downgrade to non-attested routes.
+        if primary == .orbioIncognito { return [.orbioIncognito] }
         var seen: Set<MacRoute> = [primary], list = [primary]
         for alt in policy.allowedAlternatives where seen.insert(alt).inserted { list.append(alt) }
         if primary.isCloud { for a in parts.autoFailoverRoutes(primary) where a.isCloud && seen.insert(a).inserted { list.append(a) } }
@@ -682,6 +684,9 @@ public final class Door {
         }
 
         let resolved = try await resolveRouteAndModels(primary: effectivePrimary, for: app, from: side), route = resolved.route; note(listed) { $0.route = route }
+        if route == .orbioIncognito && asked.streaming {
+            throw Failure(422, "capability_unsupported", "Orbio Incognito does not support streaming (`stream: true`). Select Orbio Gateway explicitly for streaming.")
+        }
         let appForced = appRecord?.policy.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines), globalForced = parts.forcedModel()?.trimmingCharacters(in: .whitespacesAndNewlines)
         let forced = (appForced?.isEmpty == false ? appForced : nil) ?? (globalForced?.isEmpty == false ? globalForced : nil)
         let effectiveModel = try resolveModel(route: route, askedModel: asked.model, ordered: resolved.ordered, forced: forced, side: side, anthropic: wire == .anthropic)
@@ -878,7 +883,7 @@ public final class Door {
             case .compat(let r):
                 dispatchedPaid = true
                 do { completion = try await parts.compatComplete(r, ready.body, ready.identity) }
-                catch let f as Failure { if f.code == "provider_unavailable" || f.code == "engy_no_eligible_worker" || f.code == "chutes_attestation_failed" { definitePreCharge = true }; throw f }
+                catch let f as Failure { if f.code == "provider_unavailable" || f.code == "engy_no_eligible_worker" || f.code == "chutes_attestation_failed" || Self.isDefinitePreChargeFailure(f) { definitePreCharge = true }; throw f }
                 catch { logger.error("door \(r.rawValue, privacy: .public) failed: \(String(describing: error), privacy: .private)"); throw Failure(502, "provider_failed", error.localizedDescription) }
             }
             providerResponded = true; var completionData = completion
@@ -986,7 +991,12 @@ public final class Door {
     }
 
     internal nonisolated static func isDefinitePreChargeFailure(_ error: Failure) -> Bool {
-        [400, 401, 402, 403, 404, 422, 429].contains(error.status) || ["no_funds", "no_wallet", "model_not_found", "model_unavailable", "capability_unsupported"].contains(error.code)
+        [400, 401, 402, 403, 404, 422, 429].contains(error.status) || [
+            "no_funds", "no_wallet", "model_not_found", "model_unavailable", "capability_unsupported",
+            "orbio_tor_not_qualified", "orbio_worker_unavailable", "orbio_trust_policy_outdated",
+            "orbio_broker_blocked", "orbio_not_connected", "orbio_scope_required", "orbio_profile_blocked",
+            "orbio_incognito_unavailable", "orbio_gateway_unavailable",
+        ].contains(error.code)
     }
     private nonisolated static func safeMicroUSD(tokens: Int, ratePerMillion: Double) -> UInt64 {
         guard tokens > 0, ratePerMillion.isFinite, ratePerMillion > 0 else { return 0 }

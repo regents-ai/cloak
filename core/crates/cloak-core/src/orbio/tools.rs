@@ -194,6 +194,31 @@ pub async fn call_tool_with_sink(
         )));
     }
 
+    let mut body_val = if req.arguments.is_null() {
+        json!({})
+    } else if req.arguments.is_object() {
+        req.arguments.clone()
+    } else {
+        return Err(OrbioError::BrokerBlocked("Orbio tool arguments must be a JSON object.".into()));
+    };
+    let body_max_micro_usd = if let Some(raw_max) = body_val.get("max_cost") {
+        let Some(parsed) = parse_credit_to_micro_usd(raw_max) else {
+            return Err(OrbioError::BudgetRejected("Invalid arguments.max_cost value.".into()));
+        };
+        if let Some(req_cap) = req.max_cost_micro_usd
+            && parsed > req_cap
+        {
+            return Err(OrbioError::BudgetRejected(format!(
+                "arguments.max_cost ({}) exceeds approved max_cost_micro_usd ({}).",
+                format_micro_usd_credit(parsed),
+                format_micro_usd_credit(req_cap)
+            )));
+        }
+        Some(parsed)
+    } else {
+        None
+    };
+
     let now = Utc::now();
     let operation_id = Uuid::new_v4();
     let idem = req
@@ -201,7 +226,12 @@ pub async fn call_tool_with_sink(
         .clone()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("orbio-tool-{operation_id}"));
-    let max_micro_usd = req.max_cost_micro_usd.unwrap_or(50_000);
+    let max_micro_usd = match (req.max_cost_micro_usd, body_max_micro_usd) {
+        (Some(r), Some(b)) => r.max(b),
+        (Some(r), None) => r,
+        (None, Some(b)) => b,
+        (None, None) => 50_000,
+    };
 
     let quote = SpendQuote {
         idempotency_key: idem.clone(),
@@ -224,28 +254,49 @@ pub async fn call_tool_with_sink(
         SpendDecision::Rejected(rej) => return Err(OrbioError::BudgetRejected(rej.to_string())),
     };
 
+    struct ToolReservationGuard<'a> {
+        spend_sink: &'a dyn OrbioSpendSink,
+        reservation_id: Uuid,
+        dispatched: bool,
+        armed: bool,
+    }
+    impl Drop for ToolReservationGuard<'_> {
+        fn drop(&mut self) {
+            if self.armed {
+                if self.dispatched {
+                    self.spend_sink.mark_ambiguous(self.reservation_id, Some(SpendCostSource::Unknown));
+                } else {
+                    self.spend_sink.release(self.reservation_id, true);
+                }
+            }
+        }
+    }
+    let mut res_guard = ToolReservationGuard {
+        spend_sink,
+        reservation_id,
+        dispatched: false,
+        armed: true,
+    };
+
     let token = match oauth.access_token(profile, req.via_tor, now).await {
         Ok(t) => t,
         Err(e) => {
+            res_guard.armed = false;
             spend_sink.release(reservation_id, true);
             return Err(e);
         }
     };
 
     let base = api_v1_base.unwrap_or(ORBIO_API_V1_BASE).trim_end_matches('/');
-    // Orbio paid tools accept `"max_cost": "<decimal CREDIT>"` inside the JSON body; preserve any
-    // caller-supplied `max_cost`, otherwise inject the approved ceiling from Cloak's SpendQuote.
-    let mut body_val = if req.arguments.is_null() {
-        json!({})
-    } else {
-        req.arguments.clone()
-    };
-    if let Some(obj) = body_val.as_object_mut()
-        && !obj.contains_key("max_cost")
-    {
+    // Unconditionally stamp the SpendLedger-authorized ceiling so body `max_cost` can never exceed it.
+    if let Some(obj) = body_val.as_object_mut() {
         obj.insert("max_cost".into(), Value::String(format_micro_usd_credit(max_micro_usd)));
     }
-    let payload = serde_json::to_vec(&body_val).map_err(|e| OrbioError::BrokerBlocked(e.to_string()))?;
+    let payload = serde_json::to_vec(&body_val).map_err(|e| {
+        res_guard.armed = false;
+        spend_sink.release(reservation_id, true);
+        OrbioError::BrokerBlocked(e.to_string())
+    })?;
     let mut headers = BTreeMap::new();
     headers.insert("content-type".into(), "application/json".into());
     headers.insert("idempotency-key".into(), idem);
@@ -257,18 +308,21 @@ pub async fn call_tool_with_sink(
         body_base64: Some(BASE64.encode(&payload)),
     };
 
+    res_guard.dispatched = true;
     let resp = match broker
         .execute_worker_request(profile, &http_req, Some(token.as_str()), req.via_tor)
         .await
     {
         Ok(r) => r,
         Err(e) => {
+            res_guard.armed = false;
             spend_sink.mark_ambiguous(reservation_id, None);
             return Err(e);
         }
     };
     let bytes = BASE64.decode(&resp.body_base64).unwrap_or_default();
     let parsed: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&bytes) }));
+    res_guard.armed = false;
     if !(200..300).contains(&resp.status) {
         if resp.status < 500 {
             spend_sink.release(reservation_id, true);

@@ -626,7 +626,10 @@ export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): T
   if (cmd === "get_provider_credentials_status") return { hasNearKey: cfg.dataset !== "empty", hasVeniceKey: cfg.dataset !== "empty", hasSurplusKey: cfg.dataset !== "empty", configuredProviders: cfg.dataset === "empty" ? [] : ["near", "venice", "surplus", "prime_inference", "openrouter"], nearSidecarAvailable: true, nearSidecarPath: osPath(cfg.os, "Cloak/sidecars/cloak-near"), senderSidecarAvailable: true, torSocksAvailable: cfg.dataset !== "empty", activeLocalServerUrl: state.localServerUrl } satisfies T.ProviderCredentialsStatusDto as TRes;
   if (cmd === "taskmarket_action") return handleTaskmarket(String(args?.action ?? ""), (args?.params ?? {}) as Record<string, unknown>, cfg) as TRes;
   if (cmd === "orbio_action") return handleOrbio(String(args?.action ?? ""), (args?.params ?? {}) as Record<string, unknown>, cfg) as TRes;
+<<<<<<< HEAD
   if (cmd === "opengradient_action") return handleOpenGradient(String(args?.action ?? ""), (args?.params ?? {}) as Record<string, unknown>, cfg) as TRes;
+=======
+>>>>>>> feat/orbio-suite
   if (cmd === "set_security_profile") { if (args?.profile) { const p = args.profile as T.SecurityProfile; state = { ...state, securityProfile: p, firewallSnapshot: { ...state.firewallSnapshot, securityProfile: p } }; } return structuredClone(state) as TRes; }
   if (cmd === "apply_firewall_preset") { if (args?.preset) state = { ...state, firewallLevel: args.preset as T.FirewallPreset }; return structuredClone(state) as TRes; }
   if (cmd === "update_firewall_rule") { if (args?.patch) state = { ...state, firewallSnapshot: { ...state.firewallSnapshot, ...(args.patch as Partial<T.FirewallSettingsSnapshot>) } }; return structuredClone(state) as TRes; }

@@ -738,14 +738,18 @@ fn admit_request(state: &DoorState, headers: &HeaderMap, side: Side) -> Result<A
         (DoorRoute::Local, vec![DoorRoute::Local])
     } else {
         let primary = policy.route.unwrap_or(default_route);
-        let failover = if g.config.smart_auto_failover {
-            g.provider_health.failover(primary, g.config.smart_private_preset, g.config.security_profile(), Instant::now())
-        } else { Vec::new() };
-        let mut cands = vec![primary];
-        for r in policy.allowed_alternatives.iter().copied().chain(failover) {
-            if !cands.contains(&r) { cands.push(r); }
+        if primary == DoorRoute::OrbioIncognito {
+            (primary, vec![primary])
+        } else {
+            let failover = if g.config.smart_auto_failover {
+                g.provider_health.failover(primary, g.config.smart_private_preset, g.config.security_profile(), Instant::now())
+            } else { Vec::new() };
+            let mut cands = vec![primary];
+            for r in policy.allowed_alternatives.iter().copied().chain(failover) {
+                if !cands.contains(&r) { cands.push(r); }
+            }
+            (primary, cands)
         }
-        (primary, cands)
     };
     let eff = g.config.effective_door_model(policy.project_id);
     Ok(AdmittedApp {
