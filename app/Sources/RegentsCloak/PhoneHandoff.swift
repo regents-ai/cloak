@@ -1,6 +1,8 @@
 import AppKit
 import CloakChat
+#if DARKBLOOM
 import CloakDarkbloom
+#endif
 import CloakDoor
 import CloakFFI
 import CloakSupervisor
@@ -207,21 +209,6 @@ final class PhoneHandoff {
         #else
         providers.append(CloakEarnProviderStatus(id: "darkbloom", name: "Darkbloom", status: "unavailable", canControl: false, settlement: "0% Regents cut · EigenLayer", detail: "Darkbloom module not included in this build"))
         #endif
-        if let sgl = AppDelegate.current?.madeSGLNodeMode {
-            let (wire, detail, canToggle): (String, String, Bool) = switch sgl.state {
-            case .serving: ("serving", "Serving sandboxed GGUF on Singularity Grid", true)
-            case .starting, .installing, .linking: ("starting", "Starting SGL Node", true)
-            case .stopping: ("stopping", "Going off-grid and stopping", false)
-            case .ready: (sgl.pausedByQoS ? "paused_qos" : "stopped", sgl.pausedByQoS ? "Paused by battery, thermal, or Quiet Hours QoS" : "Ready to earn on Apple silicon", settings.securityProfile.allowsNetworkServing)
-            case .notInstalled, .notLinked: ("not_set_up", "Finish SGL Node setup in Local Work → SGL", false)
-            case .unsupported: ("unavailable", "Requires Apple silicon Mac", false)
-            case .failed(let msg): ("error", CloakCompanionRedactor.containsForbiddenLeak(msg) ? "SGL Node needs attention" : msg, settings.securityProfile.allowsNetworkServing)
-            }
-            providers.append(CloakEarnProviderStatus(id: "sgl", name: "Singularity Layer (SGL)", status: wire, canControl: canToggle, activeModel: sgl.modelName, pausedByQoS: sgl.pausedByQoS, requestsServed: Int(sgl.nodeStatus?.jobsCompleted ?? 0), formattedEarnedUSD: nil, settlement: "80% operator · USDC & $SGL (Solana)", detail: detail))
-        } else {
-            let fits = SGLNode.systemFits
-            providers.append(CloakEarnProviderStatus(id: "sgl", name: "Singularity Layer (SGL)", status: fits ? "stopped" : "unavailable", canControl: fits && settings.securityProfile.allowsNetworkServing, settlement: "80% operator · USDC & $SGL (Solana)", detail: fits ? (settings.securityProfile.allowsNetworkServing ? "Ready in Local Work → SGL" : "Switch to All modes to earn") : "Requires Apple silicon Mac"))
-        }
         providers.append(CloakEarnProviderStatus(id: "antseed", name: "Antseed", status: "coming_soon", canControl: false, settlement: "P2P USDC on Base", detail: "Peer-to-peer AI inference marketplace"))
         return CloakCompanionControlStatus(version: 1, platform: .macos, deviceName: Host.current().localizedName ?? "Cloak Desktop", securityProfile: settings.securityProfile, appsPaused: settings.doorPaused, connectedAppCount: AppDelegate.current?.door.apps.count ?? 0, earn: CloakEarnStatus(providers: providers), updatedAt: Date.now.ISO8601Format())
     }
@@ -231,20 +218,12 @@ final class PhoneHandoff {
     }
 
     private func handleControlEarn(_ request: CloakControlEarnRequest) -> Result<CloakCompanionControlStatus, CloakControlRejection> {
-        guard request.provider == "darkbloom" || request.provider == "sgl" else { return .failure(.init(code: 501, error: "provider_not_enabled", message: "Antseed P2P serving is not enabled in this Cloak Desktop version yet.")) }
+        guard request.provider == "darkbloom" else { return .failure(.init(code: 501, error: "provider_not_enabled", message: "Antseed P2P serving is not enabled in this Cloak Desktop version yet.")) }
         if request.action == "start", !AppSettings.standard.securityProfile.allowsNetworkServing {
             return .failure(.init(code: 403, error: "security_profile_blocked", message: "Switch Cloak Desktop to All modes before starting idle compute earning."))
         }
-        guard let delegate = AppDelegate.current else { return .failure(.init(code: 503, error: "unavailable", message: "Cloak Desktop is unavailable.")) }
-        if request.provider == "sgl" {
-            let sgl = delegate.sglNodeMode
-            if request.action == "stop" { sgl.stop(); delegate.publishWidgetSnapshot(); return .success(buildControlStatus()) }
-            guard sgl.consentAccepted, sgl.config != nil, sgl.binaryInfo != nil, !sgl.modelPath.isEmpty else {
-                return .failure(.init(code: 409, error: "sgl_not_ready", message: "Finish SGL Node setup in Local Work → SGL before starting remotely."))
-            }
-            sgl.start(); delegate.publishWidgetSnapshot(); return .success(buildControlStatus())
-        }
         #if DARKBLOOM
+        guard let delegate = AppDelegate.current else { return .failure(.init(code: 503, error: "unavailable", message: "Cloak Desktop is unavailable.")) }
         let dm = delegate.darkbloomMode
         if request.action == "stop" { dm.setServingMode(.off); delegate.publishWidgetSnapshot(); return .success(buildControlStatus()) }
         switch dm.state {
@@ -267,7 +246,6 @@ final class PhoneHandoff {
         #if DARKBLOOM
         if let dm = AppDelegate.current?.madeDarkbloomMode, dm.isOn { dm.setServingMode(.off) }
         #endif
-        AppDelegate.current?.madeSGLNodeMode?.enforceSecurityProfile(allowsNetworkServing: false)
         AppDelegate.current?.publishWidgetSnapshot(); return buildControlStatus()
     }
 }

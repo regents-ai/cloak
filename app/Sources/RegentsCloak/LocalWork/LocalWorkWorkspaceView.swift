@@ -1,14 +1,16 @@
 import AppKit
 import CloakChat
 import CloakControl
+#if DARKBLOOM
 import CloakDarkbloom
+#endif
 import CloakFFI
 import CloakSupervisor
 import LocalAuthentication
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Top-level `Local Work` workspace uniting Darkbloom, SGL Node, greyed-out Antseed, and native Taskmarket.
+/// Top-level `Local Work` workspace uniting Darkbloom, greyed-out Antseed, and native Taskmarket.
 struct LocalWorkWorkspaceView: View {
     let settings: AppSettings, supervisor: Supervisor
     @Bindable var selection: MainWindowSelection
@@ -16,7 +18,6 @@ struct LocalWorkWorkspaceView: View {
     #if DARKBLOOM
     let darkbloom: @MainActor () -> DarkbloomMode
     #endif
-    let sgl: @MainActor () -> SGLNodeMode
 
     var body: some View {
         VStack(spacing: 0) {
@@ -29,8 +30,6 @@ struct LocalWorkWorkspaceView: View {
                     #else
                     ContentUnavailableView("Darkbloom Unavailable", systemImage: "bolt.slash", description: Text("This build does not include the Darkbloom Earn runtime."))
                     #endif
-                case .sgl:
-                    SGLNodeView(mode: sgl(), settings: settings, isVisible: isVisible && selection.localWorkTab == .sgl)
                 case .taskmarket:
                     TaskmarketView(settings: settings, supervisor: supervisor)
                 }
@@ -46,7 +45,6 @@ private struct LocalWorkTabBar: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 tabButton(.darkbloom, symbol: "bolt.fill", axID: "cloak.localWork.tab.darkbloom")
-                tabButton(.sgl, symbol: "cpu.fill", axID: "cloak.localWork.tab.sgl")
                 Button {} label: {
                     HStack(spacing: 5) {
                         Image(systemName: "leaf").imageScale(.small)

@@ -13,8 +13,6 @@ import Observation
 final class MenuBarIndicator {
     var hasUnreadAnswer = false
     var isDarkbloomServing = false
-    var isSGLServing = false
-    var isAnyServing: Bool { isDarkbloomServing || isSGLServing }
 }
 
 /// Presentation shared by the expanded panel and the macOS 26 status menu.
@@ -137,7 +135,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             for await watched in Observations({
                 Watched(phase: supervisor.phase, startStep: supervisor.startStep, resting: supervisor.resting,
                         download: download.state, nearTor: settings.nearTor, securityProfile: settings.securityProfile,
-                        doorPaused: settings.doorPaused, unread: indicator.hasUnreadAnswer, darkbloomServing: indicator.isAnyServing)
+                        doorPaused: settings.doorPaused, unread: indicator.hasUnreadAnswer, darkbloomServing: indicator.isDarkbloomServing)
             }) {
                 self.syncBloomAnimation(serving: watched.darkbloomServing)
                 self.renderIcon()
@@ -158,7 +156,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     private func renderIcon() {
         item.button?.image = MenuBarIcon.image(
-            supervisor.phase, unread: indicator.hasUnreadAnswer, darkbloomServing: indicator.isAnyServing,
+            supervisor.phase, unread: indicator.hasUnreadAnswer, darkbloomServing: indicator.isDarkbloomServing,
             bloomFrame: bloomFrame, appearance: item.button?.effectiveAppearance)
     }
 
@@ -170,7 +168,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         bloomAnimationTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(140))
-                guard let self, !Task.isCancelled, self.indicator.isAnyServing else { break }
+                guard let self, !Task.isCancelled, self.indicator.isDarkbloomServing else { break }
                 self.bloomFrame = (self.bloomFrame + 1) % MenuBarIcon.bloomFrameCount
                 self.renderIcon()
             }
@@ -252,7 +250,6 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         #if DARKBLOOM
         if indicator.isDarkbloomServing { menu.addItem(Action("Darkbloom Earn…", symbol: "server.rack") { AppDelegate.current.showDarkbloom() }) }
         #endif
-        if indicator.isSGLServing { menu.addItem(Action("SGL Node…", symbol: "cpu.fill") { AppDelegate.current.showLocalWork(tab: .sgl) }) }
         menu.addItem(Action("Settings…", symbol: "gearshape", key: ",", run: showSettings))
         if settings.securityProfile.allowsAnyCloud {
             menu.addItem(.separator())
