@@ -921,7 +921,7 @@ impl CloakRuntime {
         let pin_store = cloak_core::PinnedArtifactStore::open(&self.data_dir);
         let active_spec = pin_store.data.active_artifact_id.as_deref().and_then(|id| pin_store.export_connected_app_spec(id));
         let prime_profile = (spec.id == "prime-agent").then(|| self.current_prime_model_profile(&self.door_state.config()));
-        let outcome = AgentAutoWirer::wire_with_all_options(&detected, &base_url, &openai_base_url, &one_time_api_key, &self.home_dir, Some(&self.backups_dir()), cloak_core::TargetShell::current(), active_spec.as_ref(), prime_profile.as_ref()).map_err(logged("apps", AppError::AgentWire))?;
+        let outcome = AgentAutoWirer::wire_with_all_options(&detected, &base_url, &openai_base_url, &one_time_api_key, &self.home_dir, Some(&self.backups_dir()), TargetShell::current(), active_spec.as_ref(), prime_profile.as_ref()).map_err(logged("apps", AppError::AgentWire))?;
         let wsl_label = format!("{} (WSL2)", spec.name);
         let linked = self.tool_app_links.lock().ok().and_then(|m| m.get(spec.id).copied());
         let old_ids: Vec<Uuid> = {

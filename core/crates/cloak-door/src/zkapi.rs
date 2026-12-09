@@ -1,7 +1,8 @@
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use cloak_core::{VSOCK_PORT_PAY, is_valid_evm_address};
@@ -134,6 +135,26 @@ fn stopped_failure() -> DoorFailure {
 #[derive(Clone)]
 pub struct ZkApiClient { opener: PayStreamOpener }
 
+struct StoppableTcpStream { stream: TcpStream, stopped: Arc<AtomicBool>, deadline: Instant }
+impl Read for StoppableTcpStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if self.stopped.load(Ordering::Acquire) { return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "stopped")); }
+            match self.stream.read(buf) {
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                    if self.stopped.load(Ordering::Acquire) { return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "stopped")); }
+                    if Instant::now() >= self.deadline { return Err(e); }
+                }
+                other => return other,
+            }
+        }
+    }
+}
+impl Write for StoppableTcpStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> { self.stream.write(buf) }
+    fn flush(&mut self) -> io::Result<()> { self.stream.flush() }
+}
+
 impl ZkApiClient {
     pub fn with_opener(opener: PayStreamOpener) -> Self { Self { opener } }
 
@@ -145,12 +166,15 @@ impl ZkApiClient {
             let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(10)).map_err(|e| {
                 DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "zkapi_unreachable", UNREACHABLE_WORDS).with_detail(format!("connecting to cloak-pay on {addr}: {e}"))
             })?;
-            let _ = stream.set_read_timeout(Some(PAY_ANSWER_TIMEOUT));
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
             let _ = stream.set_write_timeout(Some(PAY_ANSWER_TIMEOUT));
             let peer = stream.try_clone().map_err(|e| {
                 DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "zkapi_unreachable", UNREACHABLE_WORDS).with_detail(format!("holding the cloak-pay connection on {addr}: {e}"))
             })?;
-            Ok(PayConnection { stream: Box::new(stream), hang_up: Box::new(move || { let _ = peer.shutdown(Shutdown::Write); let _ = peer.shutdown(Shutdown::Both); }) })
+            let stopped = Arc::new(AtomicBool::new(false));
+            let stop_flag = Arc::clone(&stopped);
+            let wrapped = StoppableTcpStream { stream, stopped, deadline: Instant::now() + PAY_ANSWER_TIMEOUT };
+            Ok(PayConnection { stream: Box::new(wrapped), hang_up: Box::new(move || { stop_flag.store(true, Ordering::Release); let _ = peer.shutdown(Shutdown::Write); let _ = peer.shutdown(Shutdown::Both); }) })
         }) })
     }
 

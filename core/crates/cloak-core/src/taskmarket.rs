@@ -345,7 +345,12 @@ impl TaskmarketOperation {
         if intent_id.is_some() { self.remote_intent_id = intent_id; }
         self.remote_intent_status = Some("recording_pending".into()); self.user_message = Some(RECORDING_PENDING_USER_MESSAGE.into()); self.last_error = None; self.response_json = Some(body); self.updated_at = Utc::now();
     }
-    fn set_failed(&mut self, payment_failed: bool, err: String) { self.phase = OpPhase::Failed; if payment_failed { self.payment_outcome = OutcomeTrack::Failed; } else { self.task_action_outcome = OutcomeTrack::Failed; } if self.refund_outcome == OutcomeTrack::Confirmed { self.financial_certainty = FinancialCertainty::Refunded; } else if self.error_class.is_none() { self.error_class = Some(TaskmarketErrorClass::DefinitivelyRefused); } self.last_error = Some(err); self.updated_at = Utc::now(); }
+    fn set_failed(&mut self, payment_failed: bool, err: String) {
+        self.phase = OpPhase::Failed;
+        if payment_failed { self.payment_outcome = OutcomeTrack::Failed; } else { self.task_action_outcome = OutcomeTrack::Failed; }
+        if self.refund_outcome == OutcomeTrack::Confirmed { self.financial_certainty = FinancialCertainty::Refunded; } else if self.error_class.is_none() { self.error_class = Some(TaskmarketErrorClass::DefinitivelyRefused); }
+        self.last_error = Some(err); self.updated_at = Utc::now();
+    }
 }
 pub fn task_terms_digest(raw: &Value) -> String {
     let t = raw.get("task").filter(|v| v.is_object()).unwrap_or(raw);
@@ -2218,6 +2223,7 @@ fn tm_companion_err(code: u16, err: &str, msg: &str) -> CompanionTaskmarketActio
 pub fn companion_taskmarket_status(data_dir: &Path, profile: SecurityProfile, tor_port: Option<u16>, tor_unix: Option<String>, active_model: Option<&str>, paused_by_qos: bool) -> Result<CompanionTaskmarketStatus, TaskmarketError> {
     let mut c = TaskmarketController::open(data_dir.to_path_buf())?; c.sync_runtime_profile(profile, tor_port, tor_unix); Ok(c.companion_status(active_model, paused_by_qos))
 }
+#[allow(clippy::too_many_arguments)]
 pub fn companion_taskmarket_control(data_dir: &Path, profile: SecurityProfile, tor_port: Option<u16>, tor_unix: Option<String>, action: Option<&str>, auto_accept: Option<bool>, active_model: Option<&str>, paused_by_qos: bool) -> Result<CompanionTaskmarketActionOutcome, TaskmarketError> {
     let mut c = TaskmarketController::open(data_dir.to_path_buf())?; c.sync_runtime_profile(profile, tor_port, tor_unix);
     let act = action.unwrap_or("").trim().to_ascii_lowercase();
@@ -2238,6 +2244,7 @@ pub fn companion_taskmarket_control(data_dir: &Path, profile: SecurityProfile, t
     c.save_config()?;
     Ok(CompanionTaskmarketActionOutcome { status_code: 200, error: None, message: None, detail: None, taskmarket: Some(c.companion_status(active_model, paused_by_qos)), enqueue_approval: None, cancel_approval_id: None })
 }
+#[allow(clippy::too_many_arguments)]
 pub fn companion_taskmarket_task_action(data_dir: &Path, profile: SecurityProfile, tor_port: Option<u16>, tor_unix: Option<String>, task_or_op_id: &str, action: &str, active_model: Option<&str>, paused_by_qos: bool) -> Result<CompanionTaskmarketActionOutcome, TaskmarketError> {
     let mut c = TaskmarketController::open(data_dir.to_path_buf())?; c.sync_runtime_profile(profile, tor_port, tor_unix);
     let act = action.trim().to_ascii_lowercase();

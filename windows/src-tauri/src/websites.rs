@@ -23,7 +23,8 @@ camel_struct!(@ser pub struct SavedWebsite { id: String, url: String, title: Str
 #[derive(Serialize)] #[serde(tag = "kind", rename_all = "camelCase")] pub enum ImportEvent { Ready, Preview { preview: Preview }, Failed { message: String } }
 #[derive(Deserialize)] #[serde(rename_all = "camelCase")] pub enum ImportAction { Capture, Cancel }
 
-#[derive(Default)] pub struct ActiveImport(Mutex<Option<(String, mpsc::UnboundedSender<ImportAction>, Arc<tokio::sync::Notify>)>>);
+type ActiveImportSlot = (String, mpsc::UnboundedSender<ImportAction>, Arc<tokio::sync::Notify>);
+#[derive(Default)] pub struct ActiveImport(Mutex<Option<ActiveImportSlot>>);
 impl ActiveImport {
     pub fn cancel_all(&self) { if let Ok(mut slot) = self.0.lock() && let Some((_, tx, _)) = slot.take() { let _ = tx.send(ImportAction::Cancel); } }
     fn take_previous(&self) -> Option<(mpsc::UnboundedSender<ImportAction>, Arc<tokio::sync::Notify>)> {

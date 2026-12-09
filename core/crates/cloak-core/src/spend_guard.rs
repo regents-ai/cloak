@@ -9,6 +9,7 @@ fn de_flexible_ts<'de, D: Deserializer<'de>>(d: D) -> Result<DateTime<Utc>, D::E
 fn de_opt_flexible_ts<'de, D: Deserializer<'de>>(d: D) -> Result<Option<DateTime<Utc>>, D::Error> { let v = Option::<serde_json::Value>::deserialize(d)?; match v {
         None | Some(serde_json::Value::Null) => Ok(None), Some(val) => parse_flexible_ts_value(&val).map(Some).ok_or_else(|| serde::de::Error::custom("invalid timestamp")), } }
 use thiserror::Error; use uuid::Uuid; use crate::storage;
+type SpendGuardRamSnapshot = (Vec<SpendReceipt>, BTreeMap<String, u64>, BTreeMap<String, u64>, BTreeMap<String, u64>, BTreeMap<String, u64>, Option<DateTime<Utc>>);
 /// Reviewed single-source manifest for Cloak's four payment networks (`PaymentNetworks.swift`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum PaymentNetworkId { Ethereum, Base, Tempo,
     Arc, }
@@ -238,14 +239,14 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
             if let Some(pos) = self.receipts.iter().position(|r| r.id == id) { self.receipts.remove(pos); } self.high_water_timestamp = prev_hwm;
             self.last_persistence_error = Some(reason.clone()); return SpendDecision::Rejected(SpendRejection::PersistenceFailed { reason }); } self.last_persistence_error = None;
         SpendDecision::Approved { reservation_id: id } }
-    fn snapshot_ram_state(&self) -> (Vec<SpendReceipt>, BTreeMap<String, u64>, BTreeMap<String, u64>, BTreeMap<String, u64>, BTreeMap<String, u64>, Option<DateTime<Utc>>) {
+    fn snapshot_ram_state(&self) -> SpendGuardRamSnapshot {
         (self.receipts.clone(), self.daily_committed_micro_usd.clone(), self.daily_committed_by_app_micro_usd.clone(), self.monthly_committed_micro_usd.clone(), self.monthly_committed_by_app_micro_usd.clone(), self.high_water_timestamp)
     }
-    fn restore_ram_state(&mut self, snap: (Vec<SpendReceipt>, BTreeMap<String, u64>, BTreeMap<String, u64>, BTreeMap<String, u64>, BTreeMap<String, u64>, Option<DateTime<Utc>>)) {
+    fn restore_ram_state(&mut self, snap: SpendGuardRamSnapshot) {
         self.receipts = snap.0; self.daily_committed_micro_usd = snap.1; self.daily_committed_by_app_micro_usd = snap.2;
         self.monthly_committed_micro_usd = snap.3; self.monthly_committed_by_app_micro_usd = snap.4; self.high_water_timestamp = snap.5;
     }
-    fn commit_or_rollback(&mut self, prev: (Vec<SpendReceipt>, BTreeMap<String, u64>, BTreeMap<String, u64>, BTreeMap<String, u64>, BTreeMap<String, u64>, Option<DateTime<Utc>>)) -> Result<(), String> {
+    fn commit_or_rollback(&mut self, prev: SpendGuardRamSnapshot) -> Result<(), String> {
         let res = self.trim_and_persist();
         if let Err(ref e) = res { self.restore_ram_state(prev); self.last_persistence_error = Some(e.clone()); } else { self.last_persistence_error = None; }
         res
