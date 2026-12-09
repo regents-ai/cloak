@@ -34,7 +34,7 @@ struct LocalComposeControls: View {
     private var effortSymbol: String { switch effort { case .fast: "bolt"; case .balanced: "gauge.with.dots.needle.50percent"; case .deep: "brain" } }
 
     var body: some View {
-        HStack(spacing: 6) {
+        Group {
             if supportsReasoningEffort {
                 Menu {
                     Section("Response effort") {
@@ -43,19 +43,19 @@ struct LocalComposeControls: View {
                         }
                     }
                 } label: { pillLabel(symbol: effortSymbol, title: effort.title) }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).hover(Capsule())
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).hover(Capsule()).fixedSize()
                     .glassEffect(.regular.interactive(), in: .capsule).tip("Response effort: \(effort.detail)")
             }
             Button(action: onAttachFiles) { pillLabel(symbol: "paperclip", title: "Attach") }
-                .buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08)).glassEffect(.regular.interactive(), in: .capsule)
+                .buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08)).fixedSize().glassEffect(.regular.interactive(), in: .capsule)
                 .tip("Attach local PDFs, documents, photos, audio/video files, Markdown, text, or code — or drag & drop them into the message box.")
             Button(action: onOpenLocalAccess) {
                 HStack(spacing: 5) {
                     if activeCount > 0 { Image(systemName: "circle.fill").font(.system(size: dotSize, weight: .bold)).foregroundStyle(.green).accessibilityHidden(true) }
                     Image(systemName: "person.crop.rectangle.stack").font(.caption.weight(.medium)).accessibilityHidden(true)
-                    Text(activeCount > 0 ? "Local Access (\(activeCount))" : "Local Access").font(.caption.weight(.medium))
-                }.foregroundStyle(activeCount > 0 ? .primary : .secondary).padding(.horizontal, 9).frame(minHeight: 26).contentShape(.capsule)
-            }.buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08)).glassEffect(.regular.interactive(), in: .capsule)
+                    Text(activeCount > 0 ? "Local Access (\(activeCount.formatted()))" : "Local Access").font(.caption.weight(.medium)).lineLimit(1)
+                }.foregroundStyle(activeCount > 0 ? .primary : .secondary).padding(.horizontal, 9).frame(minHeight: 26).contentShape(.capsule).fixedSize()
+            }.buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08)).fixedSize().glassEffect(.regular.interactive(), in: .capsule)
                 .tip("Configure offline-only Mac info, Hermes memory, approved folders, and macOS Calendar, Reminders & Contacts.")
         }
     }
@@ -63,8 +63,8 @@ struct LocalComposeControls: View {
     private func pillLabel(symbol: String, title: String) -> some View {
         HStack(spacing: 4) {
             Image(systemName: symbol).font(.caption.weight(.medium)).accessibilityHidden(true)
-            Text(title).font(.caption.weight(.medium))
-        }.foregroundStyle(.secondary).padding(.horizontal, 9).frame(minHeight: 26).contentShape(.capsule)
+            Text(title).font(.caption.weight(.medium)).lineLimit(1)
+        }.foregroundStyle(.secondary).padding(.horizontal, 9).frame(minHeight: 26).contentShape(.capsule).fixedSize()
     }
 }
 

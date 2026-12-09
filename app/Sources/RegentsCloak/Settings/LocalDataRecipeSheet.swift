@@ -13,27 +13,20 @@ struct LocalDataRecipeSheet: View {
     let initialConversations: [Conversation]
     let onClose: () -> Void
 
-    @State private var format: FormatOption = .chatml
-    @State private var sourceFiles: [URL] = []
-    @State private var importedAgentConvs: [RecipeConversationInputDTO] = []
-    @State private var agentImportBadge: String?
-    @State private var includePlaybooks = true
-    @State private var scrubSecrets = true
-    @State private var maskPII = true
-    @State private var includeThinking = false
-    @State private var building = false
-    @State private var report: DataRecipeBuildReportDTO?
-    @State private var errorText: String?
+    @State private var format: FormatOption = .chatml; @State private var sourceFiles: [URL] = []
+    @State private var importedAgentConvs: [RecipeConversationInputDTO] = []; @State private var agentImportBadge: String?
+    @State private var includePlaybooks = true; @State private var scrubSecrets = true; @State private var maskPII = true
+    @State private var includeThinking = false; @State private var building = false; @State private var report: DataRecipeBuildReportDTO?
+    @State private var errorText: String?; @State private var showAllWarnings = false
+
+    static func formatAgentImportBadge(threads: Int, secrets: Int, pii: Int) -> String {
+        "\(threads.formatted()) \(threads == 1 ? "thread" : "threads") · \(secrets.formatted()) \(secrets == 1 ? "secret" : "secrets") / \(pii.formatted()) PII scrubbed"
+    }
 
     private enum FormatOption: String, CaseIterable, Identifiable {
-        case chatml = "ChatML (SFT)"
-        case sharegpt = "ShareGPT"
-        case dpo = "DPO Pairs"
-        case grpo = "GRPO (RL)"
+        case chatml = "ChatML (SFT)", sharegpt = "ShareGPT", dpo = "DPO Pairs", grpo = "GRPO (RL)"
         var id: Self { self }
-        var wireValue: String {
-            switch self { case .chatml: "chatml"; case .sharegpt: "sharegpt"; case .dpo: "dpo"; case .grpo: "grpo" }
-        }
+        var wireValue: String { switch self { case .chatml: "chatml"; case .sharegpt: "sharegpt"; case .dpo: "dpo"; case .grpo: "grpo" } }
     }
 
     var body: some View {
@@ -48,14 +41,13 @@ struct LocalDataRecipeSheet: View {
 
             Divider()
 
+            ScrollViewReader { proxy in
             Form {
-                let ov: (report: DataRecipeBuildReportDTO?, badge: String?, convCount: Int, fileCount: Int)? = {
-                    #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
-                    return BreakUIStore.shared.dataRecipeOverlay
-                    #else
-                    return nil
-                    #endif
-                }()
+                #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+                let ov = BreakUIStore.shared.dataRecipeOverlay
+                #else
+                let ov: (report: DataRecipeBuildReportDTO?, badge: String?, convCount: Int, fileCount: Int)? = nil
+                #endif
                 let effConvCount = ov?.convCount ?? initialConversations.count
                 let effFileCount = ov?.fileCount ?? sourceFiles.count
                 let effBadge = ov?.badge ?? agentImportBadge
@@ -66,22 +58,22 @@ struct LocalDataRecipeSheet: View {
                     }.pickerStyle(.segmented)
                     if effConvCount > 0 {
                         LabeledContent("Conversations") {
-                            Text("\(effConvCount) thread\(effConvCount == 1 ? "" : "s") selected").foregroundStyle(.secondary)
+                            Text("\(effConvCount.formatted()) \(effConvCount == 1 ? "thread" : "threads") selected").foregroundStyle(.secondary)
                         }
                     }
                     LabeledContent("Local documents") {
                         HStack(spacing: 8) {
-                            Text(effFileCount == 0 ? "None added" : "\(effFileCount) file\(effFileCount == 1 ? "" : "s")").foregroundStyle(.secondary)
-                            Button("Add Files…") { pickSourceFiles() }.controlSize(.small)
+                            Text(effFileCount == 0 ? "None added" : "\(effFileCount.formatted()) \(effFileCount == 1 ? "file" : "files")").foregroundStyle(.secondary)
+                            Button("Add Files…") { pickSourceFiles() }.controlSize(.small).fixedSize()
                             if effFileCount > 0 {
-                                Button("Clear") { sourceFiles.removeAll() }.controlSize(.small)
+                                Button("Clear") { sourceFiles.removeAll() }.controlSize(.small).fixedSize()
                             }
                         }
                     }
                     LabeledContent("Agent sessions") {
                         HStack(spacing: 8) {
-                            Text(effBadge ?? "Claude Code, Codex, Hermes, Pi").font(.caption).foregroundStyle(.secondary)
-                            Button("Import & Scrub") { importAgentSessions() }.controlSize(.small)
+                            Text(effBadge ?? "Claude Code, Codex, Hermes, Pi").font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            Button("Import & Scrub") { importAgentSessions() }.controlSize(.small).fixedSize()
                                 .tip("Imports local coding sessions and scrubs secrets/PII with Privacy Shield before building JSONL.")
                         }
                     }
@@ -97,42 +89,52 @@ struct LocalDataRecipeSheet: View {
                 }
 
                 if let errorText {
-                    Section {
-                        Label(errorText, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.red)
-                    }
+                    Section { Label(errorText, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.red) }
                 }
 
                 if let report = effReport {
-                    Section("Dataset Report (sha256:\(report.datasetSha256.prefix(12)))") {
-                        HStack(spacing: 12) {
-                            StatusPill("\(report.rowCount) rows", report.rowCount > 0 ? .ready : .attention)
-                            StatusPill("\(report.secretsRedactedCount) secrets scrubbed", .ready)
-                            StatusPill("\(report.piiEntitiesMaskedCount) PII masked", .ready)
-                            if report.duplicateRowsDropped > 0 {
-                                StatusPill("\(report.duplicateRowsDropped) dupes dropped", .off)
+                    let shaTag = report.datasetSha256.isEmpty ? "" : " (sha256:\(report.datasetSha256.prefix(12)))"
+                    Section("Dataset Report\(shaTag)") {
+                        if report.rowCount == 0 {
+                            HStack(spacing: 8) {
+                                StatusPill("0 rows", .attention).fixedSize()
+                                Text("No trainable rows matched the selected sources.").font(.caption).foregroundStyle(.secondary)
                             }
-                        }
-                        Text("Tokens: \(report.totalTokens.formatted()) total · p50 \(report.p50Tokens) · p95 \(report.p95Tokens)")
-                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        if let path = report.outputPath {
-                            Text("Saved owner-only (0600): \(path)").font(.caption2.monospaced()).foregroundStyle(.secondary)
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text("Apple Silicon MLX LoRA Command").font(.caption.weight(.semibold))
-                                Spacer()
-                                CopyButton("Copy Command", side: 20, text: report.mlxLoraCommand)
+                        } else {
+                            TMFlowLayout(spacing: 8) {
+                                StatusPill("\(report.rowCount.formatted()) \(report.rowCount == 1 ? "row" : "rows")", .ready).fixedSize()
+                                StatusPill("\(report.secretsRedactedCount.formatted()) \(report.secretsRedactedCount == 1 ? "secret" : "secrets") scrubbed", .ready).fixedSize()
+                                StatusPill("\(report.piiEntitiesMaskedCount.formatted()) PII masked", .ready).fixedSize()
+                                if report.duplicateRowsDropped > 0 {
+                                    StatusPill("\(report.duplicateRowsDropped.formatted()) \(report.duplicateRowsDropped == 1 ? "dupe" : "dupes") dropped", .off).fixedSize()
+                                }
                             }
-                            Text(report.mlxLoraCommand).font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                            Text("Tokens: \(report.totalTokens.formatted()) total · p50 \(report.p50Tokens.formatted()) · p95 \(report.p95Tokens.formatted())")
+                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            if let path = report.outputPath {
+                                Text("Saved owner-only (0600): \(path)").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text("Apple Silicon MLX LoRA Command").font(.caption.weight(.semibold))
+                                    Spacer()
+                                    CopyButton("Copy Command", side: 20, text: report.mlxLoraCommand)
+                                }
+                                Text(report.mlxLoraCommand).font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                            }
                         }
                         if !report.warnings.isEmpty {
-                            ForEach(report.warnings.prefix(4)) { w in
-                                Text("• \(w.source): \(w.detail)").font(.caption2).foregroundStyle(.orange)
+                            let shown = showAllWarnings ? report.warnings.prefix(50) : report.warnings.prefix(4)
+                            ForEach(shown) { w in Text("• \(w.source): \(w.detail)").font(.caption2).foregroundStyle(.orange) }
+                            if !showAllWarnings && report.warnings.count > 4 {
+                                Button("+\((report.warnings.count - 4).formatted()) more warnings") { showAllWarnings = true }.buttonStyle(.link).font(.caption2)
                             }
                         }
-                    }
+                    }.id("dataset-report")
                 }
             }.formStyle(.grouped)
+                .onChange(of: report?.datasetSha256) { if report != nil { withAnimation { proxy.scrollTo("dataset-report", anchor: .bottom) } } }
+            }
 
             Divider()
 
@@ -145,7 +147,7 @@ struct LocalDataRecipeSheet: View {
                     .buttonStyle(.borderedProminent).disabled(building)
             }.padding(.horizontal, 18).padding(.vertical, 12)
         }
-        .frame(width: 560, height: 540)
+        .frame(minWidth: 520, idealWidth: 560, minHeight: 480, idealHeight: 560)
         #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
         .environment(\.layoutDirection, BreakUIStore.shared.layoutDirection)
         #endif
@@ -185,13 +187,8 @@ struct LocalDataRecipeSheet: View {
     private func importAgentSessions() {
         let home = FileManager.default.homeDirectoryForCurrentUser.path, words = PrivacyShieldPolicy.parsePrivateTerms(settings.doorPrivateTerms), sec = scrubSecrets, pii = maskPII
         Task.detached(priority: .userInitiated) {
-            let rep = try? CloakFFI.importExternalAgentSessions(homeDir: home, scrubSecrets: sec, maskPII: pii, privateWords: words)
-            await MainActor.run {
-                if let rep {
-                    importedAgentConvs = rep.conversations
-                    agentImportBadge = "\(rep.conversations.count) threads · \(rep.secretsRedacted) secrets / \(rep.piiMasked) PII scrubbed"
-                }
-            }
+            guard let rep = try? CloakFFI.importExternalAgentSessions(homeDir: home, scrubSecrets: sec, maskPII: pii, privateWords: words) else { return }
+            await MainActor.run { importedAgentConvs = rep.conversations; agentImportBadge = Self.formatAgentImportBadge(threads: rep.conversations.count, secrets: rep.secretsRedacted, pii: rep.piiMasked) }
         }
     }
 }

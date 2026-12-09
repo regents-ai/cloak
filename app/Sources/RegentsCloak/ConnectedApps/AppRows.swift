@@ -45,38 +45,39 @@ struct AppRow: View {
             spentMicroUSD: spendSummary.spentTodayMicroUSD, limitMicroUSD: effectiveDailyLimit, pendingMicroUSD: spendSummary.reservedMicroUSD)
     }
 
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(app.name).fontWeight(.semibold)
-                    StatusPill(state.text, state.tone)
-                }
-                Text(projectName.map { "\(destinationLabel) · \($0)" } ?? destinationLabel).font(.caption).foregroundStyle(.secondary)
-                HStack(spacing: 6) {
-                    Text(spendLine).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    if !app.policy.localOnly && !app.policy.allowedAlternatives.isEmpty {
-                        let count = app.policy.allowedAlternatives.count
-                        Text("·").foregroundStyle(.tertiary)
-                        Text("+\(count) backup \(count == 1 ? "route" : "routes")").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                TimelineView(.everyMinute) { _ in
-                    Text(useSummary).font(.caption2).foregroundStyle(.tertiary)
+    @ViewBuilder private var appMeta: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .top, spacing: 6) {
+                Text(app.name).fontWeight(.semibold).lineLimit(2).tip(app.name).layoutPriority(1)
+                StatusPill(state.text, state.tone).fixedSize()
+            }
+            Text(projectName.map { "\(destinationLabel) · \($0)" } ?? destinationLabel).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            HStack(spacing: 6) {
+                Text(spendLine).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                if !app.policy.localOnly && !app.policy.allowedAlternatives.isEmpty {
+                    let count = app.policy.allowedAlternatives.count
+                    Text("·").foregroundStyle(.tertiary)
+                    Text("+\(count) backup \(count == 1 ? "route" : "routes")").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
-            Spacer(minLength: 8)
-            HStack(spacing: 4) {
-                PinAppButton(app: app, action: onTogglePin)
-                Button(app.policy.isPaused ? "Resume" : "Pause", action: onTogglePause).controlSize(.small)
-                Button("Rules…", action: onConfigure).controlSize(.small)
-                Button(action: onRemove) {
-                    Label("Remove", systemImage: "trash").labelStyle(.iconOnly).frame(width: removeSide, height: removeSide).contentShape(.rect)
-                }
-                .buttonStyle(.borderless).hover(Circle()).tip("Remove")
-            }
+            TimelineView(.everyMinute) { _ in Text(useSummary).font(.caption2).foregroundStyle(.tertiary).lineLimit(1) }
         }
-        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder private var appActions: some View {
+        PinAppButton(app: app, action: onTogglePin).fixedSize()
+        Button(app.policy.isPaused ? "Resume" : "Pause", action: onTogglePause).controlSize(.small).fixedSize()
+        Button("Rules…", action: onConfigure).controlSize(.small).fixedSize()
+        Button(action: onRemove) {
+            Label("Remove", systemImage: "trash").labelStyle(.iconOnly).frame(width: removeSide, height: removeSide).contentShape(.rect)
+        }.buttonStyle(.borderless).hover(Circle()).tip("Remove").fixedSize()
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 10) { appMeta; Spacer(minLength: 8); HStack(spacing: 4) { appActions } }
+            VStack(alignment: .leading, spacing: 8) { appMeta; TMFlowLayout(spacing: 6) { appActions } }
+        }.padding(.vertical, 2)
     }
 
     private var useSummary: String {
@@ -176,19 +177,19 @@ struct AppPolicySheet: View {
                             Text("Backup routes").font(.callout)
                             Text("Used only if the main route is down before sending. Never gets past secret blocks or spending limits.")
                                 .font(.caption).foregroundStyle(.secondary)
-                            HStack(spacing: 6) {
+                            TMFlowLayout(spacing: 6) {
                                 ForEach(candidateAlts) { alt in
                                     let on = allowedAlternatives.contains(alt)
                                     Button {
                                         if on { allowedAlternatives.remove(alt) } else { allowedAlternatives.insert(alt) }
                                     } label: {
-                                        Text(alt.providerName).font(.caption.weight(.medium))
+                                        Text(alt.providerName).font(.caption.weight(.medium)).lineLimit(1)
                                             .padding(.horizontal, 9).padding(.vertical, 4)
                                             .background(Capsule().fill(on ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05)))
                                             .overlay(Capsule().strokeBorder(on ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.12), lineWidth: 0.75))
                                             .foregroundStyle(on ? Color.primary : Color.secondary)
                                     }
-                                    .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+                                    .buttonStyle(.plain).fixedSize().accessibilityAddTraits(on ? .isSelected : [])
                                 }
                             }
                         }
@@ -255,7 +256,7 @@ struct AppPolicySheet: View {
             }
             .padding(.horizontal, 18).padding(.vertical, 12)
         }
-        .frame(width: 520, height: 560)
+        .frame(minWidth: 480, idealWidth: 520, minHeight: 500, idealHeight: 580)
         #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
         .environment(\.layoutDirection, BreakUIStore.shared.layoutDirection)
         #endif

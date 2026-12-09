@@ -115,13 +115,14 @@ struct LlamaCard: View {
                     || (answering.partial.contains("<|thought|>") && !answering.partial.contains("<|/thought|>"))
                 HStack(spacing: 8) {
                     LocalBusy(answering: answering, runtimePacks: chat.supervisor.runtimePacks)
-                    Spacer()
+                    Spacer(minLength: 4)
                     if inThink {
-                        Button { chat.cutThinkingInLocalAnswer(in: conversation) } label: {
-                            Label("Skip Thinking", systemImage: "forward.end.fill").font(.caption.weight(.medium))
-                        }.controlSize(.small).tip("Close the active thinking block and generate the final answer immediately.")
+                        ViewThatFits(in: .horizontal) {
+                            Button { chat.cutThinkingInLocalAnswer(in: conversation) } label: { Label("Skip Thinking", systemImage: "forward.end.fill").font(.caption.weight(.medium)).lineLimit(1) }.controlSize(.small).fixedSize()
+                            Button { chat.cutThinkingInLocalAnswer(in: conversation) } label: { Label("Skip", systemImage: "forward.end.fill").font(.caption.weight(.medium)).lineLimit(1) }.controlSize(.small).fixedSize()
+                        }.tip("Close the active thinking block and generate the final answer immediately.")
                     }
-                    Button("Stop") { chat.stopAnswer(in: conversation) }
+                    Button("Stop") { chat.stopAnswer(in: conversation) }.fixedSize()
                 }.accessibilityElement(children: .contain)
             } else {
                 let stop = chat.answerStops[turn.id]

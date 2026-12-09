@@ -173,9 +173,11 @@ impl PinnedArtifactStore {
         let data = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(); Self { path, data } }
     pub fn save(&self) -> Result<(), StudioError> { let bytes = serde_json::to_vec_pretty(&self.data)?; storage::write_owner_only_atomically(&self.path, &bytes)?; Ok(()) }
     /// Pins a model side-by-side without silently overwriting a different pinned revision or quant.
-    pub fn pin_side_by_side(&mut self, artifact: ModelArtifact, mut profile: ExecutionProfile) -> Result<bool, StudioError> { profile.artifact_id = artifact.artifact_id.clone();
+    pub fn pin_side_by_side(&mut self, mut artifact: ModelArtifact, mut profile: ExecutionProfile) -> Result<bool, StudioError> {
+        artifact.display_name = artifact.display_name.trim().chars().take(180).collect(); profile.artifact_id = artifact.artifact_id.clone();
         profile.refresh_fingerprint(); let replaced_same = if let Some(slot) = self.data.artifacts.iter_mut().find(|a| a.artifact_id == artifact.artifact_id) {
-            *slot = artifact.clone(); true } else { self.data.artifacts.push(artifact.clone()); false };
+            *slot = artifact.clone(); true
+        } else { if self.data.artifacts.len() >= 200 { return Err(StudioError::InvalidRef("maximum of 200 pinned models reached".into())); } self.data.artifacts.push(artifact.clone()); false };
         if let Some(pslot) = self.data.profiles.iter_mut().find(|p| p.profile_id == profile.profile_id) { *pslot = profile; } else { self.data.profiles.push(profile); }
         if self.data.active_artifact_id.is_none() { self.data.active_artifact_id = Some(artifact.artifact_id); } self.save()?; Ok(!replaced_same) }
     pub fn remove_artifact(&mut self, artifact_id: &str) -> Result<bool, StudioError> { let before = self.data.artifacts.len();

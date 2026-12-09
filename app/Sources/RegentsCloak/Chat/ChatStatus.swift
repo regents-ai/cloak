@@ -66,9 +66,9 @@ struct LocalBusy: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small).accessibilityHidden(true)
-                Text(statusText).font(.callout).foregroundStyle(.secondary).id(statusText)
+                Text(statusText).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).id(statusText)
                     .transition(reduceMotion ? .identity : .opacity).animation(reduceMotion ? nil : Motion.settle, value: statusText)
-                Text(timerInterval: answering.started...Date.distantFuture, countsDown: false).font(.callout).monospacedDigit().foregroundStyle(.tertiary)
+                Text(timerInterval: answering.started...Date.distantFuture, countsDown: false).font(.callout).monospacedDigit().foregroundStyle(.tertiary).fixedSize()
             }
             if case .downloading(let done, let total) = activeVmlxState, total > 0 {
                 HStack(spacing: 8) {

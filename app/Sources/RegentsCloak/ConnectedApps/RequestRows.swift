@@ -60,17 +60,17 @@ struct RequestRow: View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(sender).fontWeight(.medium)
-                    if let destination = request.destination { Text(destination).font(.caption).foregroundStyle(.secondary) }
-                    if hasCloudReceipt { Text("Receipt").font(.caption).foregroundStyle(.secondary) }
+                    Text(sender).fontWeight(.medium).lineLimit(2).tip(sender)
+                    if let destination = request.destination { Text(destination).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).tip(destination) }
+                    if hasCloudReceipt { Text("Receipt").font(.caption).foregroundStyle(.secondary).fixedSize() }
                 }
-                if !details.isEmpty { Text(details.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary) }
+                if !details.isEmpty { Text(details.map { "\u{2068}\($0)\u{2069}" }.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary) }
             }
-            Spacer()
+            Spacer(minLength: 6)
             VStack(alignment: .trailing, spacing: 2) { stage; Text(when) }
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.callout).foregroundStyle(.secondary).fixedSize()
             if open != nil {
-                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+                Image(systemName: "chevron.right").flipsForRightToLeftLayoutDirection(true).font(.caption.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
             }
         }
     }
@@ -122,9 +122,9 @@ struct RequestRow: View {
             let k = cached >= 1_000 ? String(format: "%.1fk", Double(cached) / 1000.0) : "\(cached)"
             items.append(request.cacheHitPercent.map { "Cache hit \($0)% (\(k) tok)" } ?? "\(k) cached tok")
         }
-        if request.leanTokensSaved > 0 { items.append("Lean saved ~\(request.leanTokensSaved) tok") }
-        if request.healedToolCalls > 0 { items.append(request.healedToolCalls == 1 ? "1 tool call healed" : "\(request.healedToolCalls) tool calls healed") }
-        if request.loopTrimmedTokens > 0 { items.append("Loop cut · ~\(request.loopTrimmedTokens) tok") }
+        if request.leanTokensSaved > 0 { items.append("Lean saved ~\(request.leanTokensSaved.formatted()) tok") }
+        if request.healedToolCalls > 0 { items.append(request.healedToolCalls == 1 ? "1 tool call healed" : "\(request.healedToolCalls.formatted()) tool calls healed") }
+        if request.loopTrimmedTokens > 0 { items.append("Loop cut · ~\(request.loopTrimmedTokens.formatted()) tok") }
         if let reworded = request.reworded, reworded > 0 {
             items.append(reworded == 1 ? "1 message reworded" : "\(reworded.formatted()) messages reworded")
         }

@@ -212,16 +212,18 @@ struct Compose: View {
                     AgentPill(isOn: Binding(get: { chat.agentOn }, set: { chat.agentOn = $0; showAgentToast(enabled: $0) }))
                 }
                 if llama {
-                    LocalComposeControls(
-                        activeCount: chat.settings.activeLocalContextSummary.count, supportsReasoningEffort: chat.localModelCapabilities.reasoningEffort,
-                        effort: Binding(get: { chat.settings.localReasoningEffort }, set: { chat.settings.localReasoningEffort = $0 }),
-                        onAttachFiles: { pickLocalFiles(for: chat) }, onOpenLocalAccess: showLocalAccessSettings)
-                    #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
-                    let effBudget = BreakUIStore.shared.isActive ? BreakUIStore.shared.contextBudget : (conversation.flatMap { $0.turns.isEmpty ? nil : chat.localContextBudget(for: $0) })
-                    #else
-                    let effBudget = conversation.flatMap { $0.turns.isEmpty ? nil : chat.localContextBudget(for: $0) }
-                    #endif
-                    if let conversation, let budget = effBudget { localContextMeterPill(conversation: conversation, budget: budget) }
+                    TMFlowLayout(spacing: 6) {
+                        LocalComposeControls(
+                            activeCount: chat.settings.activeLocalContextSummary.count, supportsReasoningEffort: chat.localModelCapabilities.reasoningEffort,
+                            effort: Binding(get: { chat.settings.localReasoningEffort }, set: { chat.settings.localReasoningEffort = $0 }),
+                            onAttachFiles: { pickLocalFiles(for: chat) }, onOpenLocalAccess: showLocalAccessSettings)
+                        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+                        let effBudget = BreakUIStore.shared.isActive ? BreakUIStore.shared.contextBudget : (conversation.flatMap { $0.turns.isEmpty ? nil : chat.localContextBudget(for: $0) })
+                        #else
+                        let effBudget = conversation.flatMap { $0.turns.isEmpty ? nil : chat.localContextBudget(for: $0) }
+                        #endif
+                        if let conversation, let budget = effBudget { localContextMeterPill(conversation: conversation, budget: budget) }
+                    }
                 }
                 if showTokenTor {
                     CompactPrivacyToggleButton(
@@ -322,24 +324,25 @@ struct Compose: View {
             #endif
             return conversation.flatMap { chat.loadedGroundingByConversation[$0.id] }
         }()
+        let trailingFade = LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.92), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing)
         if !suggestions.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    Text("Skills").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    Text("Skills").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).fixedSize()
                     ForEach(suggestions) { skill in
                         Button { insertSkillMention(skill.name) } label: {
                             HStack(spacing: 4) {
-                                Text("@\(skill.name)").font(.caption.weight(.semibold))
-                                Text(skill.source).font(.caption2).foregroundStyle(.secondary)
+                                Text("@\(skill.name)").font(.caption.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                                Text(skill.source).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                             }
-                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .frame(maxWidth: 240, alignment: .leading).padding(.horizontal, 8).padding(.vertical, 3)
                             .background(Color.accentColor.opacity(0.12), in: Capsule())
                         }
                         .buttonStyle(.plain)
-                        .tip(skill.description.isEmpty ? "\(skill.name) (\(skill.source))" : "\(skill.description) · \(skill.byteLen) B")
+                        .tip(skill.description.isEmpty ? "\(skill.name) (\(skill.source))" : "@\(skill.name) (\(skill.source)) · \(skill.description) · \(skill.byteLen.formatted()) B")
                     }
                 }
-            }
+            }.mask(trailingFade)
         } else if let grounding, (!grounding.loadedSkills.isEmpty || !grounding.loadedAgentsFiles.isEmpty) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -348,29 +351,35 @@ struct Compose: View {
                         HStack(spacing: 4) {
                             Image(systemName: ok ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
                                 .font(.caption2).foregroundStyle(ok ? .green : .orange)
-                            Text("@\(receipt.name)").font(.caption2.weight(.medium))
+                            Text("@\(receipt.name)").font(.caption2.weight(.medium)).lineLimit(1).truncationMode(.middle)
                             if ok && !receipt.sha256Prefix.isEmpty {
-                                Text(receipt.sha256Prefix.prefix(7)).font(.caption2.monospaced()).foregroundStyle(.tertiary)
+                                Text(receipt.sha256Prefix.prefix(7)).font(.caption2.monospaced()).foregroundStyle(.tertiary).fixedSize()
                             }
                         }
-                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .frame(maxWidth: 220, alignment: .leading).padding(.horizontal, 7).padding(.vertical, 2)
                         .background(Color.primary.opacity(0.05), in: Capsule())
-                        .tip(receipt.detail)
+                        .tip("@\(receipt.name) · \(receipt.detail)")
                     }
                     ForEach(grounding.loadedAgentsFiles) { af in
                         let clean = af.blockedSecrets.isEmpty
                         HStack(spacing: 4) {
                             Image(systemName: clean ? "doc.text.fill" : "exclamationmark.shield.fill")
                                 .font(.caption2).foregroundStyle(clean ? Color.secondary : Color.orange)
-                            Text(af.label.split(separator: "/").last.map(String.init) ?? "AGENTS.md").font(.caption2.weight(.medium))
+                            Text(af.label.split(separator: "/").last.map(String.init) ?? "AGENTS.md").font(.caption2.weight(.medium)).lineLimit(1).truncationMode(.middle)
                         }
-                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .frame(maxWidth: 220, alignment: .leading).padding(.horizontal, 7).padding(.vertical, 2)
                         .background(Color.primary.opacity(0.05), in: Capsule())
-                        .tip(clean ? "\(af.label) · \(af.byteLen) B · sha256:\(af.sha256Prefix)" : "Blocked by Privacy Shield: \(af.blockedSecrets.joined(separator: ", "))")
+                        .tip(clean ? "\(af.label) · \(af.byteLen.formatted()) B · sha256:\(af.sha256Prefix)" : "Blocked by Privacy Shield: \(af.blockedSecrets.joined(separator: ", "))")
                     }
                 }
-            }
+            }.mask(trailingFade)
         }
+    }
+
+    private static func compactTokens(_ n: Int, fractionDigits: Int = 1) -> String {
+        if n >= 1_000_000 { let v = Double(n) / 1_000_000.0; return "\(v.formatted(.number.precision(.fractionLength(0...fractionDigits))))M" }
+        if n >= 1_000 { let v = Double(n) / 1_000.0; return "\(v.formatted(.number.precision(.fractionLength(0...fractionDigits))))k" }
+        return n.formatted()
     }
 
     @ViewBuilder
@@ -378,19 +387,19 @@ struct Compose: View {
         let compacting = chat.compactingConversationID == conversation.id
         let canCompact = budget.recommendedCompactTurnCount >= 1 && !compacting
         let tone: Color = budget.utilizationPct >= 78 ? .orange : .secondary
+        let meterLabel = budget.contextWindow > 0 ? "\(Self.compactTokens(budget.totalTokens)) / \(Self.compactTokens(budget.contextWindow, fractionDigits: 0))" : "\(Self.compactTokens(budget.totalTokens)) tok"
         HStack(spacing: 5) {
-            Text(String(format: "%.1fk / %.0fk", Double(budget.totalTokens) / 1000.0, Double(budget.contextWindow) / 1000.0))
-                .font(.caption2.monospacedDigit()).foregroundStyle(tone)
+            Text(meterLabel).font(.caption2.monospacedDigit()).foregroundStyle(tone).lineLimit(1).fixedSize()
             if compacting {
                 ProgressView().controlSize(.mini)
             } else if canCompact {
                 Button("Compact") { chat.compactLocalConversation(conversation.id) }
-                    .buttonStyle(.borderless).font(.caption2.weight(.medium))
+                    .buttonStyle(.borderless).font(.caption2.weight(.medium)).lineLimit(1).fixedSize()
                     .tip("Compacts older turns into a lossless rolling checkpoint ($0 on-device) while keeping every original message visible.")
             }
         }
-        .padding(.horizontal, 8).frame(minHeight: 24)
+        .padding(.horizontal, 8).frame(minHeight: 24).fixedSize()
         .background(Color.primary.opacity(0.04), in: Capsule())
-        .tip("Local context usage: \(budget.utilizationPct)% (\(budget.totalTokens) of \(budget.contextWindow) tokens). Auto-compacts losslessly at 78%.")
+        .tip(budget.contextWindow > 0 ? "Local context usage: \(budget.utilizationPct)% (\(budget.totalTokens.formatted()) of \(budget.contextWindow.formatted()) tokens). Auto-compacts losslessly at 78%." : "Local context usage: \(budget.totalTokens.formatted()) tokens.")
     }
 }

@@ -13,46 +13,20 @@ struct LocalModelStudioSection: View {
     let discovered: [DiscoveredLocalModel]
     let freeDiskBytes: UInt64?
 
-    @State private var studioFormat: StudioFormat = .gguf
-    @State private var repoInput = ""
-    @State private var searchQuery = ""
-    @State private var inspection: HfRepoInspectionDTO?
-    @State private var mlxInspection: HfMlxInspectionDTO?
-    @State private var selectedCandidateID: String?
-    @State private var searchResults: HfSearchResponseDTO?
-    @State private var pinnedStore: PinnedArtifactStoreDTO?
-    @State private var busyAction: String?
-    @State private var errorText: String?
-    @State private var statusText: String?
-    @State private var downloadTaskID: String?
-    @State private var downloadProgress: ModelDownloadTaskSnapshotDTO?
-    @State private var smokeRunningID: String?
-    @State private var readinessReport: OfflineReadinessReportDTO?
-    @State private var isolationPosture: PlatformIsolationPostureDTO?
-    @State private var showCompare = false
+    @State private var studioFormat: StudioFormat = .gguf; @State private var repoInput = ""; @State private var searchQuery = ""
+    @State private var inspection: HfRepoInspectionDTO?; @State private var mlxInspection: HfMlxInspectionDTO?; @State private var selectedCandidateID: String?
+    @State private var searchResults: HfSearchResponseDTO?; @State private var pinnedStore: PinnedArtifactStoreDTO?; @State private var busyAction: String?
+    @State private var errorText: String?; @State private var statusText: String?; @State private var downloadTaskID: String?
+    @State private var downloadProgress: ModelDownloadTaskSnapshotDTO?; @State private var smokeRunningID: String?
+    @State private var readinessReport: OfflineReadinessReportDTO?; @State private var isolationPosture: PlatformIsolationPostureDTO?
+    @State private var showCompare = false; @State private var compareReport: ProfileComparisonReportDTO?
     @State private var comparePrompt = "Summarize the key difference between deterministic verification and probabilistic testing in 3 bullet points."
-    @State private var compareReport: ProfileComparisonReportDTO?
-    @State private var showImportRecipe = false
-    @State private var recipeDraft = ""
-    @State private var showingDataRecipe = false
-    @State private var showingPowerTools = false
-    @State private var paretoRanks: [QuantParetoRankDTO] = []
-    @State private var showLoraPlan = false
-
-    private enum StudioFormat: String, CaseIterable, Identifiable {
-        case gguf = "GGUF"
-        case mlx = "Apple Silicon MLX"
-        var id: Self { self }
-    }
-
-    private var onlineAllowed: Bool {
-        !settings.offlineSessionEnforced && settings.securityProfile != .anonCloud
-    }
-
-    private var hardwareRamBytes: UInt64 {
-        UInt64(max(MacHardwareProfile.current.memoryGiB, 1)) * 1_073_741_824
-    }
-
+    @State private var showImportRecipe = false; @State private var recipeDraft = ""; @State private var showingDataRecipe = false
+    @State private var showingPowerTools = false; @State private var paretoRanks: [QuantParetoRankDTO] = []; @State private var showLoraPlan = false
+    @State private var pinnedLimit = 20; @State private var pinnedFilter = ""; @State private var showAllHits = false
+    private enum StudioFormat: String, CaseIterable, Identifiable { case gguf = "GGUF", mlx = "Apple Silicon MLX"; var id: Self { self } }
+    private var onlineAllowed: Bool { !settings.offlineSessionEnforced && settings.securityProfile != .anonCloud }
+    private var hardwareRamBytes: UInt64 { UInt64(max(MacHardwareProfile.current.memoryGiB, 1)) * 1_073_741_824 }
     private var dataDirPath: String { Launch.layout.support.path }
     private var modelsDirPath: String { Launch.layout.support.appending(path: "models").path }
 
@@ -61,23 +35,26 @@ struct LocalModelStudioSection: View {
             Toggle("Strict Offline Session", isOn: $settings.offlineSessionEnforced)
                 .tip("Blocks Hugging Face lookups and downloads while keeping installed models, cached metadata, and local import usable.")
 
-            HStack(spacing: 8) {
-                Picker("Format", selection: $studioFormat) {
-                    ForEach(StudioFormat.allCases) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().fixedSize()
-                Button { studioFormat == .gguf ? pickAndInspectLocalGGUF() : pickAndInspectLocalMLX() } label: {
-                    Label(studioFormat == .gguf ? "Import GGUF…" : "Import MLX…", systemImage: studioFormat == .gguf ? "doc.badge.plus" : "folder.badge.plus")
-                }.controlSize(.small).disabled(busyAction != nil)
-                    .tip("Import and verify a local model offline without copying weights.")
-                Button("Recipe…") { showImportRecipe.toggle() }.controlSize(.small)
-                    .tip("Import a portable model recipe JSON from another Cloak device.")
-                Button { showingDataRecipe = true } label: { Label("Datasets…", systemImage: "cylinder.split.1x2") }.controlSize(.small)
-                    .tip("Build Privacy-Shield-scrubbed ChatML, ShareGPT, DPO, or GRPO training JSONL from local chats, files, agent sessions, and playbooks.")
-                Button { showingPowerTools = true } label: { Label("Power Tools…", systemImage: "wand.and.stars") }.controlSize(.small)
-                    .tip("Zero-copy Adopt local weights, Apple Silicon MLX LoRA Train, Draft Speed A/B, and Scheduled Local Routines (also drivable via MCP).")
-                Spacer()
-                Button("Readiness") { runOfflineReadinessCheck() }.controlSize(.small)
-                    .tip("Verify offline readiness across installed model, engine, Library folders, and datasets.")
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Picker("Format", selection: $studioFormat) { ForEach(StudioFormat.allCases) { Text($0.rawValue).tag($0) } }
+                        .pickerStyle(.segmented).labelsHidden().fixedSize()
+                    Spacer(minLength: 4)
+                    Button("Readiness") { runOfflineReadinessCheck() }.controlSize(.small).fixedSize()
+                        .tip("Verify offline readiness across installed model, engine, Library folders, and datasets.")
+                }
+                TMFlowLayout(spacing: 6) {
+                    Button { pickAndInspectLocal(isMLX: studioFormat == .mlx) } label: {
+                        Label(studioFormat == .gguf ? "Import GGUF…" : "Import MLX…", systemImage: studioFormat == .gguf ? "doc.badge.plus" : "folder.badge.plus")
+                    }.controlSize(.small).fixedSize().disabled(busyAction != nil)
+                        .tip("Import and verify a local model offline without copying weights.")
+                    Button("Recipe…") { showImportRecipe.toggle() }.controlSize(.small).fixedSize()
+                        .tip("Import a portable model recipe JSON from another Cloak device.")
+                    Button { showingDataRecipe = true } label: { Label("Datasets…", systemImage: "cylinder.split.1x2") }.controlSize(.small).fixedSize()
+                        .tip("Build Privacy-Shield-scrubbed ChatML, ShareGPT, DPO, or GRPO training JSONL from local chats, files, agent sessions, and playbooks.")
+                    Button { showingPowerTools = true } label: { Label("Power Tools…", systemImage: "wand.and.stars") }.controlSize(.small).fixedSize()
+                        .tip("Zero-copy Adopt local weights, Apple Silicon MLX LoRA Train, Draft Speed A/B, and Scheduled Local Routines (also drivable via MCP).")
+                }
             }
 
             if showImportRecipe {
@@ -94,21 +71,21 @@ struct LocalModelStudioSection: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    TextField(studioFormat == .gguf ? "Inspect HF GGUF repo (e.g. Qwen/Qwen3-8B-GGUF)" : "Inspect HF MLX repo (e.g. mlx-community/Qwen3-8B-4bit)", text: $repoInput)
-                        .textFieldStyle(.roundedBorder)
+                    TextField("", text: $repoInput, prompt: Text(studioFormat == .gguf ? "Inspect HF GGUF repo (e.g. Qwen/Qwen3-8B-GGUF)" : "Inspect HF MLX repo (e.g. mlx-community/Qwen3-8B-4bit)"))
+                        .labelsHidden().textFieldStyle(.roundedBorder)
                         .disabled(!onlineAllowed || busyAction != nil)
                         .onSubmit { studioFormat == .gguf ? inspectHFRepo() : inspectHFMLXRepo() }
                     Button(busyAction == "inspect" ? "Inspecting…" : "Inspect") { studioFormat == .gguf ? inspectHFRepo() : inspectHFMLXRepo() }
-                        .controlSize(.small)
+                        .controlSize(.small).fixedSize()
                         .disabled(!onlineAllowed || busyAction != nil || repoInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 HStack(spacing: 6) {
-                    TextField(studioFormat == .gguf ? "Search supported GGUF repos on Hugging Face" : "Search Apple Silicon MLX repos on Hugging Face", text: $searchQuery)
-                        .textFieldStyle(.roundedBorder)
+                    TextField("", text: $searchQuery, prompt: Text(studioFormat == .gguf ? "Search supported GGUF repos on Hugging Face" : "Search Apple Silicon MLX repos on Hugging Face"))
+                        .labelsHidden().textFieldStyle(.roundedBorder)
                         .disabled(!onlineAllowed || busyAction != nil)
                         .onSubmit { searchHF() }
                     Button(busyAction == "search" ? "Searching…" : "Search") { searchHF() }
-                        .controlSize(.small)
+                        .controlSize(.small).fixedSize()
                         .disabled(!onlineAllowed || busyAction != nil || searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 if settings.offlineSessionEnforced {
@@ -140,20 +117,23 @@ struct LocalModelStudioSection: View {
             #endif
             if let searchResults = effSearch, !searchResults.hits.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Hugging Face \(studioFormat.rawValue) Results (\(searchResults.hits.count))").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    ForEach(searchResults.hits.prefix(6)) { hit in
+                    Text("Hugging Face \(studioFormat.rawValue) Results (\(searchResults.hits.count.formatted()))").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(searchResults.hits.prefix(showAllHits ? 25 : 6)) { hit in
                         HStack(spacing: 8) {
                             VStack(alignment: .leading, spacing: 1) {
                                 HStack(spacing: 5) {
-                                    Text(hit.repoId).font(.callout.weight(.medium)).lineLimit(1)
-                                    if hit.gated { StatusPill("Gated", .attention) }
+                                    Text(hit.repoId).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle).tip(hit.repoId)
+                                    if hit.gated { StatusPill("Gated", .attention).fixedSize() }
                                 }
                                 Text("\(hit.downloads.formatted()) downloads · \(hit.likes.formatted()) likes").font(.caption2).foregroundStyle(.secondary).monospacedDigit()
                             }
-                            Spacer()
+                            Spacer(minLength: 6)
                             Button("Inspect") { repoInput = hit.repoId; studioFormat == .gguf ? inspectHFRepo() : inspectHFMLXRepo() }
-                                .controlSize(.small).disabled(!onlineAllowed || busyAction != nil)
+                                .controlSize(.small).fixedSize().disabled(!onlineAllowed || busyAction != nil)
                         }
+                    }
+                    if !showAllHits && searchResults.hits.count > 6 {
+                        Button("+\((searchResults.hits.count - 6).formatted()) more results") { showAllHits = true }.buttonStyle(.link).font(.caption2)
                     }
                 }.padding(.vertical, 2)
             }
@@ -178,14 +158,21 @@ struct LocalModelStudioSection: View {
             }
 
             if let store = effPinned, !store.artifacts.isEmpty {
+                let q = pinnedFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let filtered = q.isEmpty ? store.artifacts : store.artifacts.filter { $0.displayName.lowercased().contains(q) }
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("Pinned Configurations (\(store.artifacts.count))").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        Spacer()
-                        Text("Synced to Connected Apps, Taskmarket & paired Regents Mobile").font(.caption2).foregroundStyle(.tertiary)
+                        Text("Pinned Configurations (\(store.artifacts.count.formatted()))").font(.caption.weight(.semibold)).foregroundStyle(.secondary).fixedSize()
+                        Spacer(minLength: 6)
+                        Text("Synced to Connected Apps, Taskmarket & paired Regents Mobile").font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
                     }
-                    ForEach(store.artifacts) { art in
-                        pinnedArtifactRow(art, store: store)
+                    if store.artifacts.count > 20 {
+                        TextField("", text: $pinnedFilter, prompt: Text("Filter \(store.artifacts.count.formatted()) pinned configurations…"))
+                            .labelsHidden().textFieldStyle(.roundedBorder).controlSize(.small)
+                    }
+                    ForEach(filtered.prefix(pinnedLimit)) { art in pinnedArtifactRow(art, store: store) }
+                    if filtered.count > pinnedLimit {
+                        Button("Show more (\((filtered.count - pinnedLimit).formatted()) remaining)") { pinnedLimit += 20 }.controlSize(.small)
                     }
                 }.padding(.top, 4)
 
@@ -237,15 +224,14 @@ struct LocalModelStudioSection: View {
     @ViewBuilder
     private func inspectionCard(_ insp: HfRepoInspectionDTO, ranks: [QuantParetoRankDTO]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text(insp.repoId).font(.callout.weight(.semibold))
-                verdictPill(insp.compatibility)
-                if !insp.commitSha.isEmpty {
-                    Text("commit \(insp.commitSha.prefix(10))").font(.caption2.monospaced()).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .top, spacing: 6) {
+                    Text(insp.repoId).font(.callout.weight(.semibold)).lineLimit(2).truncationMode(.middle).tip(insp.repoId).frame(maxWidth: .infinity, alignment: .leading)
+                    if let url = URL(string: insp.browserUrl) { Link("Open HF", destination: url).font(.caption).fixedSize() }
                 }
-                Spacer()
-                if let url = URL(string: insp.browserUrl) {
-                    Link("Open HF", destination: url).font(.caption)
+                TMFlowLayout(spacing: 6) {
+                    verdictPill(insp.compatibility).fixedSize()
+                    if !insp.commitSha.isEmpty { Text("commit \(insp.commitSha.prefix(10))").font(.caption2.monospaced()).foregroundStyle(.secondary).fixedSize() }
                 }
             }
             if let notice = insp.gatedNotice {
@@ -259,14 +245,15 @@ struct LocalModelStudioSection: View {
                 let bestRank = ranks.first(where: \.recommended)
                 let currentID = selectedCandidateID ?? insp.selectedCandidateId ?? insp.candidates[0].id
                 if let best = bestRank {
-                    HStack(spacing: 6) {
-                        StatusPill(best.badge, .ready)
-                        Text(best.rationale).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
-                        Spacer()
-                        if best.candidateId != currentID {
-                            Button("Pick \(best.quantLabel)") { selectedCandidateID = best.candidateId; inspectHFRepo(preferredFile: best.candidateId) }
-                                .controlSize(.mini).buttonStyle(.bordered)
+                    VStack(alignment: .leading, spacing: 4) {
+                        TMFlowLayout(spacing: 6) {
+                            StatusPill(best.badge, .ready).fixedSize()
+                            if best.candidateId != currentID {
+                                Button("Pick \(best.quantLabel)") { selectedCandidateID = best.candidateId; inspectHFRepo(preferredFile: best.candidateId) }
+                                    .controlSize(.mini).buttonStyle(.bordered).fixedSize()
+                            }
                         }
+                        Text(best.rationale).font(.caption2).foregroundStyle(.secondary).lineLimit(2).tip(best.rationale)
                     }
                 }
                 Picker("GGUF variant", selection: Binding(
@@ -316,37 +303,37 @@ struct LocalModelStudioSection: View {
         let profile = store.profiles.first { $0.artifactId == art.artifactId }
         let validRuns = store.evaluations.filter { $0.artifactId == art.artifactId && (profile == nil || $0.profileFingerprint == profile?.fingerprint) }
         let latestRun = validRuns.last
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Text(art.displayName).font(.callout.weight(isActive ? .semibold : .medium))
-                verdictPill(art.compatibility)
-                if isActive { StatusPill("Active for Connected Apps", .ready) }
-                Spacer()
-                if !isActive {
-                    Button("Set Active") { setActivePin(art.artifactId) }.controlSize(.mini)
-                }
-                Button(smokeRunningID == art.artifactId ? "Checking…" : "Quick Smoke Check") { runSmokeCheck(art) }
-                    .controlSize(.mini).disabled(smokeRunningID != nil || discovered.isEmpty)
-                if let profile {
-                    Button("Extended Bench") { runExtendedBench(art, profile: profile) }
-                        .controlSize(.mini).disabled(smokeRunningID != nil || discovered.isEmpty)
-                }
-                Button("Copy Recipe") { copyRecipeToClipboard(art) }.controlSize(.mini)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .top, spacing: 6) {
+                Text(art.displayName).font(.callout.weight(isActive ? .semibold : .medium)).lineLimit(2).tip(art.displayName).frame(maxWidth: .infinity, alignment: .leading)
                 Button(role: .destructive) { removePin(art.artifactId) } label: { Image(systemName: "trash") }
-                    .controlSize(.mini).buttonStyle(.borderless).help("Remove pinned configuration")
+                    .controlSize(.mini).buttonStyle(.borderless).fixedSize().help("Remove pinned configuration")
+            }
+            TMFlowLayout(spacing: 6) {
+                verdictPill(art.compatibility).fixedSize()
+                if isActive { StatusPill("Active for Connected Apps", .ready).fixedSize() }
+                if !isActive { Button("Set Active") { setActivePin(art.artifactId) }.controlSize(.mini).fixedSize() }
+                Button(smokeRunningID == art.artifactId ? "Checking…" : "Quick Smoke Check") { runLoopbackEval(art, profile: nil) }
+                    .controlSize(.mini).fixedSize().disabled(smokeRunningID != nil || discovered.isEmpty)
+                if let profile {
+                    Button("Extended Bench") { runLoopbackEval(art, profile: profile) }
+                        .controlSize(.mini).fixedSize().disabled(smokeRunningID != nil || discovered.isEmpty)
+                }
+                Button("Copy Recipe") { copyRecipeToClipboard(art) }.controlSize(.mini).fixedSize()
             }
             Text(art.badgeText).font(.caption2.weight(.medium)).foregroundStyle(art.filesVerified ? .green : .secondary)
             Text(art.resourceEstimate.fitSummary).font(.caption2).foregroundStyle(.secondary).monospacedDigit()
             if let run = latestRun {
-                HStack(spacing: 6) {
+                TMFlowLayout(spacing: 6) {
                     ForEach(run.checks) { chk in
                         Text("\(chk.title): \(chk.outcome.capitalized)")
-                            .font(.caption2)
-                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .font(.caption2).lineLimit(1)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
                             .background((chk.outcome == "passed" ? Color.green : chk.outcome == "failed" ? Color.red : Color.orange).opacity(0.14), in: Capsule())
+                            .fixedSize()
                     }
                     if let tps = run.tokPerSec {
-                        Text(String(format: "%.1f tok/s", tps)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        Text("\(tps.formatted(.number.precision(.fractionLength(1)))) tok/s").font(.caption2.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
                     }
                 }
             } else {
@@ -359,47 +346,35 @@ struct LocalModelStudioSection: View {
     }
 
     private func verdictPill(_ verdict: CompatibilityVerdictDTO) -> StatusPill {
-        let tone: Tone = switch verdict.status {
-        case "supported": .ready
-        case "experimental", "metadataIncomplete": .attention
-        default: .off
-        }
+        let tone: Tone = switch verdict.status { case "supported": .ready; case "experimental", "metadataIncomplete": .attention; default: .off }
         return StatusPill(verdict.label, tone)
     }
-
     private func runStudioTask<T: Sendable>(
         busyKey: String? = nil, provisioning: Bool = false, clearMessages: Bool = true,
         work: @escaping @Sendable () throws -> T, onSuccess: @escaping @MainActor (T) -> Void
     ) {
-        if let busyKey { busyAction = busyKey }
-        if clearMessages { errorText = nil; statusText = nil }
+        if let busyKey { busyAction = busyKey }; if clearMessages { errorText = nil; statusText = nil }
         if provisioning { Launch.networkMonitor.beginProvisioning() }
         Task.detached(priority: .userInitiated) {
             defer { if provisioning { Task { @MainActor in Launch.networkMonitor.endProvisioning() } } }
-            do {
-                let value = try work()
-                await MainActor.run { if busyKey != nil { busyAction = nil }; onSuccess(value) }
-            } catch {
-                await MainActor.run { if busyKey != nil { busyAction = nil }; errorText = error.localizedDescription }
-            }
+            do { let value = try work(); await MainActor.run { if busyKey != nil { busyAction = nil }; onSuccess(value) } }
+            catch { await MainActor.run { if busyKey != nil { busyAction = nil }; errorText = error.localizedDescription } }
         }
     }
+    private func loadPinnedStore() { let dir = dataDirPath; Task.detached(priority: .utility) { let s = try? CloakFFI.listPinnedArtifacts(dataDir: dir); await MainActor.run { pinnedStore = s } } }
 
-    private func loadPinnedStore() {
-        let dir = dataDirPath
-        Task.detached(priority: .utility) { let s = try? CloakFFI.listPinnedArtifacts(dataDir: dir); await MainActor.run { pinnedStore = s } }
-    }
-
-    private func pickAndInspectLocalGGUF() {
+    private func pickAndInspectLocal(isMLX: Bool) {
         let panel = NSOpenPanel()
-        panel.title = "Import Local GGUF Model"; panel.allowsMultipleSelection = false; panel.canChooseDirectories = false
-        if let ggufType = UTType(filenameExtension: "gguf") { panel.allowedContentTypes = [ggufType] }
+        panel.title = isMLX ? "Import Local Apple Silicon MLX Snapshot Folder" : "Import Local GGUF Model"
+        panel.canChooseFiles = !isMLX; panel.canChooseDirectories = isMLX; panel.allowsMultipleSelection = false
+        if !isMLX, let ggufType = UTType(filenameExtension: "gguf") { panel.allowedContentTypes = [ggufType] }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let ram = hardwareRamBytes, free = freeDiskBytes, dir = dataDirPath
         runStudioTask(busyKey: "local") {
-            let art = try CloakFFI.inspectLocalGGUF(at: url.path, hostRamBytes: ram, hostFreeDiskBytes: free)
+            let art = isMLX ? try CloakFFI.inspectLocalMLX(dir: url.path, hostRamBytes: ram, hostFreeDiskBytes: free)
+                            : try CloakFFI.inspectLocalGGUF(at: url.path, hostRamBytes: ram, hostFreeDiskBytes: free)
             return (art, try CloakFFI.pinArtifact(art, dataDir: dir))
-        } onSuccess: { art, store in pinnedStore = store; statusText = "Pinned \(art.displayName) side-by-side (local file verified offline)." }
+        } onSuccess: { art, store in pinnedStore = store; statusText = "Pinned \(isMLX ? "MLX snapshot " : "")\(art.displayName) side-by-side (verified offline)." }
     }
 
     private func inspectHFRepo(preferredFile: String? = nil) {
@@ -469,38 +444,34 @@ struct LocalModelStudioSection: View {
         }.padding(8).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private func pickAndInspectLocalMLX() {
-        let panel = NSOpenPanel()
-        panel.title = "Import Local Apple Silicon MLX Snapshot Folder"; panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        let ram = hardwareRamBytes, free = freeDiskBytes, dir = dataDirPath
-        runStudioTask(busyKey: "local") {
-            let art = try CloakFFI.inspectLocalMLX(dir: url.path, hostRamBytes: ram, hostFreeDiskBytes: free)
-            return (art, try CloakFFI.pinArtifact(art, dataDir: dir))
-        } onSuccess: { art, store in pinnedStore = store; statusText = "Pinned MLX snapshot \(art.displayName) side-by-side (verified offline)." }
-    }
-
     private func inspectHFMLXRepo() {
         let ref = repoInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !ref.isEmpty, onlineAllowed else { return }
-        inspection = nil
-        let profile = settings.securityProfile.rawValue, offline = settings.offlineSessionEnforced, ram = hardwareRamBytes, free = freeDiskBytes
+        inspection = nil; let profile = settings.securityProfile.rawValue, offline = settings.offlineSessionEnforced, ram = hardwareRamBytes, free = freeDiskBytes
         runStudioTask(busyKey: "inspect", provisioning: true) {
             try CloakFFI.inspectHFMLXRepo(repoRef: ref, securityProfile: profile, offlineSessionEnforced: offline, hostRamBytes: ram, hostFreeDiskBytes: free)
         } onSuccess: { mlxInspection = $0 }
     }
 
-    private func runExtendedBench(_ art: ModelArtifactDTO, profile: ExecutionProfileDTO) {
+    private func runLoopbackEval(_ art: ModelArtifactDTO, profile: ExecutionProfileDTO?) {
         guard let target = discovered.first else { errorText = "Start a local model server first."; return }
         smokeRunningID = art.artifactId; errorText = nil; statusText = nil
         let baseURL = target.baseURL.absoluteString, modelID = target.modelID, hw = MacHardwareProfile.current.summaryBadge, dir = dataDirPath
         Task.detached(priority: .userInitiated) {
             do {
-                let res = try CloakFFI.runExtendedEval(baseURL: baseURL, modelID: modelID, artifactID: art.artifactId, profile: profile, hardwareSummary: hw, dataDir: dir)
+                let msg: String
+                if let profile {
+                    let res = try CloakFFI.runExtendedEval(baseURL: baseURL, modelID: modelID, artifactID: art.artifactId, profile: profile, hardwareSummary: hw, dataDir: dir)
+                    let passed = res.run.checks.filter { $0.outcome == "passed" }.count
+                    let tps = res.decodeTokPerSecMedian.map { " · median \($0.formatted(.number.precision(.fractionLength(1)))) tok/s" } ?? ""
+                    msg = "Extended bench complete: \(passed)/\(res.run.checks.count) checks passed (\(res.samplesCollected) warm samples\(tps))."
+                } else {
+                    let res = try CloakFFI.smokeCheckLoopback(baseURL: baseURL, modelID: modelID, artifactID: art.artifactId, hardwareSummary: hw, runJSONFixture: true, dataDir: dir)
+                    let passed = res.run.checks.filter { $0.outcome == "passed" }.count
+                    msg = "Smoke check complete: \(passed)/\(res.run.checks.count) checks passed under current profile."
+                }
                 let store = try CloakFFI.listPinnedArtifacts(dataDir: dir)
-                let passed = res.run.checks.filter { $0.outcome == "passed" }.count
-                let tps = res.decodeTokPerSecMedian.map { String(format: " · median %.1f tok/s", $0) } ?? ""
-                await MainActor.run { pinnedStore = store; smokeRunningID = nil; statusText = "Extended bench complete: \(passed)/\(res.run.checks.count) checks passed (\(res.samplesCollected) warm samples\(tps))." }
+                await MainActor.run { pinnedStore = store; smokeRunningID = nil; statusText = msg }
             } catch { await MainActor.run { errorText = error.localizedDescription; smokeRunningID = nil } }
         }
     }
@@ -534,25 +505,16 @@ struct LocalModelStudioSection: View {
     private func copyRecipeToClipboard(_ art: ModelArtifactDTO) {
         do {
             let json = try CloakFFI.exportModelRecipeJSON(artifactID: art.artifactId, sourceDeviceLabel: MacHardwareProfile.current.summaryBadge, dataDir: dataDirPath)
-            NSPasteboard.general.clearContents(); NSPasteboard.general.setString(json, forType: .string)
-            statusText = "Copied secret-free portable recipe for \(art.displayName) (import on any other Cloak Mac/PC)."
+            NSPasteboard.general.clearContents(); NSPasteboard.general.setString(json, forType: .string); statusText = "Copied secret-free portable recipe for \(art.displayName) (import on any other Cloak Mac/PC)."
         } catch { errorText = error.localizedDescription }
     }
-
     private func importRecipeJSON() {
-        let raw = recipeDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty else { return }
-        do {
-            pinnedStore = try CloakFFI.importModelRecipeJSON(raw, dataDir: dataDirPath)
-            showImportRecipe = false; recipeDraft = ""; statusText = "Imported portable model recipe side-by-side."
-        } catch { errorText = error.localizedDescription }
+        let raw = recipeDraft.trimmingCharacters(in: .whitespacesAndNewlines); guard !raw.isEmpty else { return }
+        do { pinnedStore = try CloakFFI.importModelRecipeJSON(raw, dataDir: dataDirPath); showImportRecipe = false; recipeDraft = ""; statusText = "Imported portable model recipe side-by-side." }
+        catch { errorText = error.localizedDescription }
     }
-
     private func pinArtifactOnly(_ artifact: ModelArtifactDTO) {
-        let dir = dataDirPath
-        runStudioTask(clearMessages: false) { try CloakFFI.pinArtifact(artifact, dataDir: dir) } onSuccess: {
-            pinnedStore = $0; statusText = "Pinned \(artifact.displayName) side-by-side."
-        }
+        let dir = dataDirPath; runStudioTask(clearMessages: false) { try CloakFFI.pinArtifact(artifact, dataDir: dir) } onSuccess: { pinnedStore = $0; statusText = "Pinned \(artifact.displayName) side-by-side." }
     }
 
     private func startInstallAndPin(artifact: ModelArtifactDTO, specs: [ModelFileSpecDTO]) {
@@ -585,31 +547,8 @@ struct LocalModelStudioSection: View {
 
     private func cancelActiveDownload() { if let tid = downloadTaskID { _ = try? CloakFFI.cancelCustomModelDownload(taskID: tid) } }
 
-    private func setActivePin(_ id: String) {
-        let dir = dataDirPath
-        runStudioTask(clearMessages: false) { try CloakFFI.setActivePinnedArtifact(id: id, dataDir: dir) } onSuccess: {
-            pinnedStore = $0; statusText = "Updated active pinned model for Connected Apps."
-        }
-    }
-
-    private func removePin(_ id: String) {
-        let dir = dataDirPath
-        runStudioTask(clearMessages: false) { try CloakFFI.removePinnedArtifact(id: id, dataDir: dir) } onSuccess: { pinnedStore = $0 }
-    }
-
-    private func runSmokeCheck(_ art: ModelArtifactDTO) {
-        guard let target = discovered.first else { errorText = "Start a local model server first to run Quick Smoke Check."; return }
-        smokeRunningID = art.artifactId; errorText = nil; statusText = nil
-        let baseURL = target.baseURL.absoluteString, modelID = target.modelID, hw = MacHardwareProfile.current.summaryBadge, dir = dataDirPath
-        Task.detached(priority: .userInitiated) {
-            do {
-                let res = try CloakFFI.smokeCheckLoopback(baseURL: baseURL, modelID: modelID, artifactID: art.artifactId, hardwareSummary: hw, runJSONFixture: true, dataDir: dir)
-                let store = try CloakFFI.listPinnedArtifacts(dataDir: dir)
-                let passed = res.run.checks.filter { $0.outcome == "passed" }.count
-                await MainActor.run { pinnedStore = store; smokeRunningID = nil; statusText = "Smoke check complete: \(passed)/\(res.run.checks.count) checks passed under current profile." }
-            } catch { await MainActor.run { errorText = error.localizedDescription; smokeRunningID = nil } }
-        }
-    }
+    private func setActivePin(_ id: String) { let dir = dataDirPath; runStudioTask(clearMessages: false) { try CloakFFI.setActivePinnedArtifact(id: id, dataDir: dir) } onSuccess: { pinnedStore = $0; statusText = "Updated active pinned model for Connected Apps." } }
+    private func removePin(_ id: String) { let dir = dataDirPath; runStudioTask(clearMessages: false) { try CloakFFI.removePinnedArtifact(id: id, dataDir: dir) } onSuccess: { pinnedStore = $0 } }
 
     private func formatBytes(_ bytes: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))), countStyle: .file) }
 

@@ -861,7 +861,7 @@ struct TaskmarketView: View {
         switch t { case "confirmed": .ready; case "pending", "uncertain": .attention; case "failed": .blocked; default: .off }
     }
 }
-private struct TMFlowLayout: SwiftUI.Layout {
+struct TMFlowLayout: SwiftUI.Layout {
     var spacing: CGFloat = 6
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxW = proposal.width ?? .infinity, childProposal = maxW.isFinite ? ProposedViewSize(width: maxW, height: nil) : .unspecified

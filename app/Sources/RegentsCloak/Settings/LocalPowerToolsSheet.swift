@@ -16,27 +16,13 @@ struct LocalPowerToolsSheet: View {
     let onClose: () -> Void
     var initialTab: Tab = .adopt
 
-    @State private var tab: Tab = .adopt
-    @State private var adoptables: [AdoptableWeightCandidateDTO] = []
-    @State private var busy = false
-    @State private var statusText: String?
-    @State private var errorText: String?
-    // #9 LoRA Train
-    @State private var loraBase = "mlx-community/Qwen3.5-4B-MLX-4bit"
-    @State private var loraDataDir = ""
-    @State private var loraIters = 100
-    @State private var loraMetrics: [LoraMetricsPointDTO] = []
-    @State private var loraRunning = false
-    @State private var loraProc: Process?
-    // #10 Routines
-    @State private var routines: [LocalRoutineSpecDTO] = []
-    @State private var newRoutineTitle = ""
-    @State private var newRoutineCron = "0 8 * * *"
-    @State private var newRoutinePrompt = ""
-    @State private var newRoutineWeb = false
-    @State private var lastPlan: RoutineExecutionPlanDTO?
-    // #11 Speculative Draft Speed
-    @State private var draftModelID = ""
+    @State private var tab: Tab = .adopt; @State private var adoptables: [AdoptableWeightCandidateDTO] = []; @State private var busy = false
+    @State private var statusText: String?; @State private var errorText: String?; @State private var loraBase = "mlx-community/Qwen3.5-4B-MLX-4bit"
+    @State private var loraDataDir = ""; @State private var loraIters = 100; @State private var loraMetrics: [LoraMetricsPointDTO] = []
+    @State private var loraRunning = false; @State private var loraProc: Process?; @State private var routines: [LocalRoutineSpecDTO] = []
+    @State private var newRoutineTitle = ""; @State private var newRoutineCron = "0 8 * * *"; @State private var newRoutinePrompt = ""
+    @State private var newRoutineWeb = false; @State private var lastPlan: RoutineExecutionPlanDTO?; @State private var adoptLimit = 12
+    @State private var routinesLimit = 20; @State private var routineFilter = ""; @State private var draftModelID = ""
     @State private var specReport: SpeculativeQualificationReportDTO?
 
     enum Tab: String, CaseIterable, Identifiable {
@@ -88,7 +74,7 @@ struct LocalPowerToolsSheet: View {
                 Button("Done", action: onClose).keyboardShortcut(.cancelAction)
             }.padding(.horizontal, 18).padding(.vertical, 10)
         }
-        .frame(width: 560, height: 480)
+        .frame(minWidth: 520, idealWidth: 560, minHeight: 460, idealHeight: 520)
         #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
         .environment(\.layoutDirection, BreakUIStore.shared.layoutDirection)
         #endif
@@ -98,27 +84,30 @@ struct LocalPowerToolsSheet: View {
     @ViewBuilder private var adoptTab: some View {
         Section {
             HStack {
-                Text("Existing local weights").font(.callout.weight(.medium))
+                Text(effAdoptables.isEmpty ? "Existing local weights" : "Existing local weights (\(effAdoptables.count.formatted()))").font(.callout.weight(.medium))
                 Spacer()
-                Button(busy ? "Scanning…" : "Rescan") { scanAdoptables() }.controlSize(.small).disabled(busy)
+                Button(busy ? "Scanning…" : "Rescan") { scanAdoptables() }.controlSize(.small).fixedSize().disabled(busy)
                     .tip("Scans Ollama, LM Studio, Hugging Face cache, and Jan for GGUF/MLX weights to pin with zero duplicate bytes.")
             }
             if effAdoptables.isEmpty {
                 Text("No unpinned weights found in Ollama, LM Studio, HF cache, or Jan.").font(.caption).foregroundStyle(.secondary)
             } else {
-                ForEach(effAdoptables.prefix(12)) { item in
+                ForEach(effAdoptables.prefix(adoptLimit)) { item in
                     HStack(spacing: 8) {
                         Circle().fill(item.fitsRam ? Color.green : Color.orange).frame(width: 7, height: 7)
                             .tip(item.fitsRam ? "Fits this Mac's RAM" : "May exceed comfortable RAM")
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(item.displayName).font(.callout).lineLimit(1)
+                            Text(item.displayName).font(.callout).lineLimit(1).truncationMode(.middle)
                             Text("\(item.source) · \(item.format.uppercased()) · \(ByteCountFormatter.string(fromByteCount: Int64(item.sizeBytes), countStyle: .file))")
                                 .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
-                        }.tip(item.path)
-                        Spacer()
-                        if item.alreadyPinned { StatusPill("Pinned", .ready) }
-                        else { Button("Adopt") { adopt(item) }.controlSize(.small).disabled(busy).tip("Zero-copy pin without duplicating gigabytes on SSD.") }
+                        }.tip("\(item.displayName)\n\(item.path)")
+                        Spacer(minLength: 6)
+                        if item.alreadyPinned { StatusPill("Pinned", .ready).fixedSize() }
+                        else { Button("Adopt") { adopt(item) }.controlSize(.small).fixedSize().disabled(busy).tip("Zero-copy pin without duplicating gigabytes on SSD.") }
                     }
+                }
+                if effAdoptables.count > adoptLimit {
+                    Button("+\((effAdoptables.count - adoptLimit).formatted()) more local weights") { adoptLimit += 24 }.buttonStyle(.link).font(.caption)
                 }
             }
         }
@@ -147,11 +136,11 @@ struct LocalPowerToolsSheet: View {
                 }
             }
             if !effLoraMetrics.isEmpty {
-                let latest = effLoraMetrics.last!
+                let latest = effLoraMetrics.last!, total = max(loraIters, Int(latest.iter))
                 HStack(spacing: 10) {
-                    Text("Iter \(latest.iter)/\(loraIters)").font(.caption.monospacedDigit())
-                    if let l = latest.trainLoss { Text(String(format: "Loss %.3f", l)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-                    if let eta = latest.etaSeconds { Text("ETA \(eta)s").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                    Text("Iter \(latest.iter.formatted())/\(total.formatted())").font(.caption.monospacedDigit())
+                    if let l = latest.trainLoss { Text("Loss \(l.formatted(.number.precision(.fractionLength(3))))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                    if let eta = latest.etaSeconds { Text("ETA \(Duration.seconds(eta).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated)))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                 }
             }
         }
@@ -169,8 +158,8 @@ struct LocalPowerToolsSheet: View {
                         .tip("Measures baseline vs. draft tok/s on this Mac and only keeps speculative decoding enabled if speedup ≥ 1.05×.")
                 }
                 if let r = effSpecReport {
-                    HStack(spacing: 8) {
-                        StatusPill(r.keepEnabled ? "Enabled (\(String(format: "%.2fx", r.speedupRatio)))" : "Auto-Disabled", r.keepEnabled ? .ready : .off)
+                    HStack(alignment: .top, spacing: 8) {
+                        StatusPill(r.keepEnabled ? "Enabled (\(r.speedupRatio.formatted(.number.precision(.fractionLength(2))))x)" : "Auto-Disabled", r.keepEnabled ? .ready : .off).fixedSize()
                         Text(r.summary).font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -180,6 +169,14 @@ struct LocalPowerToolsSheet: View {
         }
     }
 
+    private static func routineModeLabel(_ mode: String) -> String {
+        switch mode { case "local_only": "Offline only"; case "tor_redacted_web": "Tor redacted web"; case "clearnet_redacted_web": "Redacted web"; default: mode }
+    }
+    private static func isValidCron(_ raw: String) -> Bool {
+        let parts = raw.split(whereSeparator: \.isWhitespace)
+        return parts.count == 5 && parts.allSatisfy { $0.allSatisfy { $0.isNumber || "*/,-".contains($0) } }
+    }
+
     @ViewBuilder private var routinesTab: some View {
         Section {
             HStack(spacing: 6) {
@@ -187,26 +184,42 @@ struct LocalPowerToolsSheet: View {
                 TextField("Cron", text: $newRoutineCron).textFieldStyle(.roundedBorder).frame(width: 95).font(.caption.monospaced())
             }
             TextField("Prompt", text: $newRoutinePrompt).textFieldStyle(.roundedBorder)
+            let trimTitle = newRoutineTitle.trimmingCharacters(in: .whitespaces), trimPrompt = newRoutinePrompt.trimmingCharacters(in: .whitespaces)
+            let canAdd = !trimTitle.isEmpty && trimTitle.count <= 120 && !trimPrompt.isEmpty && trimPrompt.count <= 8000 && Self.isValidCron(newRoutineCron)
             HStack {
                 Toggle("Allow redacted web", isOn: $newRoutineWeb)
                     .tip("Disabled in Local Only mode. In Anon Only, scrubs PII/secrets and routes over Tor.")
                 Spacer()
-                Button("Add") { addRoutine() }.controlSize(.small)
-                    .disabled(newRoutineTitle.trimmingCharacters(in: .whitespaces).isEmpty || newRoutinePrompt.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button("Add") { addRoutine() }.controlSize(.small).fixedSize().disabled(!canAdd)
+                    .tip("Requires title (≤120 chars), 5-field cron (e.g. 0 8 * * *), and prompt (≤8,000 chars).")
             }
-            ForEach(effRoutines) { r in
-                HStack {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(r.title).font(.callout.weight(.medium))
-                        Text("\(r.scheduleCron) · \(r.allowWebResearch ? "Redacted web" : "Offline")").font(.caption2).foregroundStyle(.secondary)
-                    }.tip(r.prompt)
-                    Spacer()
-                    Button("Plan") { previewRoutine(r.id) }.controlSize(.mini).tip("Dry-run SecurityProfile & Privacy Shield query redaction.")
-                    Button(role: .destructive) { removeRoutine(r.id) } label: { Image(systemName: "trash") }.buttonStyle(.borderless).controlSize(.mini)
+            if effRoutines.isEmpty {
+                Text("No scheduled routines yet. Add a title, 5-field cron schedule, and prompt above.").font(.caption).foregroundStyle(.secondary)
+            } else {
+                let q = routineFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let visible = q.isEmpty ? effRoutines : effRoutines.filter { $0.title.lowercased().contains(q) }
+                if effRoutines.count > 20 {
+                    TextField("", text: $routineFilter, prompt: Text("Filter \(effRoutines.count.formatted()) routines…"))
+                        .labelsHidden().textFieldStyle(.roundedBorder).controlSize(.small)
+                }
+                ForEach(visible.prefix(routinesLimit)) { r in
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(r.title).font(.callout.weight(.medium)).lineLimit(2).tip("\(r.title)\n\(r.prompt)")
+                            Text("\(r.scheduleCron) · \(r.allowWebResearch ? "Redacted web" : "Offline")").font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 6)
+                        Button("Plan") { previewRoutine(r.id) }.controlSize(.mini).fixedSize().tip("Dry-run SecurityProfile & Privacy Shield query redaction.")
+                        Button(role: .destructive) { removeRoutine(r.id) } label: { Image(systemName: "trash") }.buttonStyle(.borderless).controlSize(.mini).fixedSize()
+                    }
+                }
+                if visible.count > routinesLimit {
+                    Button("Show more (\((visible.count - routinesLimit).formatted()) remaining)") { routinesLimit += 20 }.buttonStyle(.link).font(.caption)
                 }
             }
             if let p = effLastPlan {
-                Text("\(p.networkMode) · \(p.redactedEntities) redacted — \(p.note)").font(.caption2).foregroundStyle(.secondary)
+                Text("\(Self.routineModeLabel(p.networkMode)) · \(p.redactedEntities.formatted()) \(p.redactedEntities == 1 ? "item" : "items") redacted — \(p.note)")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
         }
     }

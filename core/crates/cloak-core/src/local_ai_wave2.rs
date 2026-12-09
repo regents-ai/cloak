@@ -314,12 +314,30 @@ pub fn plan_routine_execution(routine: &LocalRoutineSpec, profile: SecurityProfi
     let note = if routine.allow_web_research && !web_allowed { "Web research blocked by LocalOnly profile; running offline over local Library only." } else if route_via_tor { "Query scrubbed via Privacy Shield and routed over Tor (AnonCloud)." } else if web_allowed { "Query scrubbed via Privacy Shield before web search." } else { "Offline-only local routine ($0, zero egress)." };
     RoutineExecutionPlan { routine_id: routine.id.clone(), network_mode: network_mode.into(), web_search_allowed: web_allowed, route_via_tor, redacted_query, redacted_entities: sec + pii, note: note.into() }
 }
+pub const MAX_ROUTINE_TITLE_CHARS: usize = 120;
+pub const MAX_ROUTINE_PROMPT_CHARS: usize = 8_000;
+pub const MAX_ROUTINE_COUNT: usize = 200;
+pub fn is_valid_cron_5field(raw: &str) -> bool {
+    let parts: Vec<&str> = raw.split_whitespace().collect();
+    parts.len() == 5 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'*' | b'/' | b',' | b'-')))
+}
 pub struct LocalRoutineStore { path: PathBuf }
 impl LocalRoutineStore {
     pub fn new(data_dir: &Path) -> Self { Self { path: data_dir.join("local-routines.json") } }
     pub fn load(&self) -> Vec<LocalRoutineSpec> { fs::read_to_string(&self.path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default() }
     pub fn save(&self, items: &[LocalRoutineSpec]) -> Result<(), String> { if let Some(p) = self.path.parent() { make_owner_only_dir(p).map_err(|e| e.to_string())?; } write_owner_only_atomically(&self.path, &serde_json::to_vec_pretty(items).map_err(|e| e.to_string())?).map_err(|e| e.to_string()) }
-    pub fn upsert(&self, mut spec: LocalRoutineSpec) -> Result<LocalRoutineSpec, String> { if spec.id.trim().is_empty() { spec.id = Uuid::new_v4().to_string(); } let mut items = self.load(); if let Some(e) = items.iter_mut().find(|r| r.id == spec.id) { *e = spec.clone(); } else { items.push(spec.clone()); } self.save(&items)?; Ok(spec) }
+    pub fn upsert(&self, mut spec: LocalRoutineSpec) -> Result<LocalRoutineSpec, String> {
+        spec.title = spec.title.trim().to_string(); spec.schedule_cron = spec.schedule_cron.trim().to_string(); spec.prompt = spec.prompt.trim().to_string();
+        if spec.title.is_empty() || spec.title.chars().count() > MAX_ROUTINE_TITLE_CHARS { return Err(format!("Routine title must be 1..={MAX_ROUTINE_TITLE_CHARS} characters.")); }
+        if !is_valid_cron_5field(&spec.schedule_cron) { return Err("Routine schedule must be a valid 5-field cron expression (e.g. '0 8 * * *').".into()); }
+        if spec.prompt.is_empty() || spec.prompt.chars().count() > MAX_ROUTINE_PROMPT_CHARS { return Err(format!("Routine prompt must be 1..={MAX_ROUTINE_PROMPT_CHARS} characters.")); }
+        if spec.id.trim().is_empty() { spec.id = Uuid::new_v4().to_string(); }
+        let mut items = self.load();
+        if let Some(e) = items.iter_mut().find(|r| r.id == spec.id) { *e = spec.clone(); }
+        else if items.len() >= MAX_ROUTINE_COUNT { return Err(format!("Maximum of {MAX_ROUTINE_COUNT} routines reached.")); }
+        else { items.push(spec.clone()); }
+        self.save(&items)?; Ok(spec)
+    }
     pub fn remove(&self, id: &str) -> Result<bool, String> { let mut items = self.load(); let before = items.len(); items.retain(|r| r.id != id); if items.len() != before { self.save(&items)?; return Ok(true); } Ok(false) }
 }
 // #11: Self-Qualifying Speculative Decoding (Tokenizer-Exact + A/B tok/s Gate)
@@ -461,6 +479,9 @@ mod tests { use super::*;
         let plan_anon = dispatch_local_ai_mcp_tool(&data, &home, "cloak_routines_manage", &json!({"action":"plan","id":"r1"}), SecurityProfile::AnonCloud).unwrap();
         assert_eq!(plan_anon["routeViaTor"], true);
         assert!(!plan_anon["redactedQuery"].as_str().unwrap().contains("alice@example.com"));
+        // #19 schema bounds: oversized title & invalid cron rejected
+        assert!(LocalRoutineStore::new(&data).upsert(LocalRoutineSpec { id: "bad1".into(), title: "a".repeat(121), schedule_cron: "0 8 * * *".into(), prompt: "ok".into(), allow_web_research: false, enabled: true, last_run_at: None, last_summary: None }).is_err());
+        assert!(LocalRoutineStore::new(&data).upsert(LocalRoutineSpec { id: "bad2".into(), title: "Ok".into(), schedule_cron: "every tuesday".into(), prompt: "ok".into(), allow_web_research: false, enabled: true, last_run_at: None, last_summary: None }).is_err());
         // #11: speculative A/B gate
         assert!(evaluate_speculative_benchmark(40.0, 55.0).keep_enabled); assert!(!evaluate_speculative_benchmark(40.0, 39.0).keep_enabled);
     } }
