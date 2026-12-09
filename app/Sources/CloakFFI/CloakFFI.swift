@@ -32,11 +32,11 @@ private struct AnyEncodableJSON: Encodable {
         var c = encoder.singleValueContainer()
         switch value {
         case is NSNull: try c.encodeNil()
-        case let b as Bool: try c.encode(b)
         case let n as NSNumber:
             if CFGetTypeID(n) == CFBooleanGetTypeID() { try c.encode(n.boolValue) }
             else if n.doubleValue.rounded(.towardZero) == n.doubleValue, let i = Int64(exactly: n) { try c.encode(i) }
             else { try c.encode(n.doubleValue) }
+        case let b as Bool: try c.encode(b)
         case let s as String: try c.encode(s)
         case let arr as [Any]: try c.encode(arr.map(AnyEncodableJSON.init))
         case let dict as [String: Any]: try c.encode(dict.mapValues(AnyEncodableJSON.init))

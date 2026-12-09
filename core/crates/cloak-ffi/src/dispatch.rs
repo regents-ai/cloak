@@ -70,8 +70,8 @@ use cloak_core::surplus::{
 };
 use cloak_core::taskmarket::{
     CallerAuth, DeviceGrantPatch, EvmSecp256k1Signer, PrepareOpRequest, RecordOutcomeRequest,
-    RichTaskDetail, TaskCheckSpec, TaskFilter, TaskmarketConfigPatch,
-    TaskmarketController, fetch_wallet_balance, parse_rich_task_detail, parse_rich_task_list,
+    RichTaskDetail, TaskCheckSpec, TaskFilter, TaskmarketConfigPatch, TaskmarketController,
+    fetch_wallet_balance_with_unix, parse_rich_task_detail, parse_rich_task_list,
     recommend_model_for_task,
 };
 use cloak_core::trust_bundle::{
@@ -1384,6 +1384,9 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
         | "taskmarket.create_isolated_workspace" | "taskmarket.recommend_model" | "taskmarket.record_outcome"
         | "taskmarket.match_playbook" | "taskmarket.export_lora_jsonl" | "taskmarket.prepare_op"
         | "taskmarket.approve_op" | "taskmarket.execute_op" | "taskmarket.retry_op"
+        | "taskmarket.cancel_op" | "taskmarket.legal_status" | "taskmarket.legal_challenge"
+        | "taskmarket.legal_accept" | "taskmarket.action_queue" | "taskmarket.ack_notifications"
+        | "taskmarket.terms_bounds" | "taskmarket.reset_corrupt_spend_ledger"
         | "taskmarket.stage_and_check_artifact" | "taskmarket.poll_events" => dispatch_taskmarket(op, params),
 
         _ => Err(FfiError::new("unknown_op", format!("unsupported cloak-ffi op: {op}"))),
@@ -1422,22 +1425,30 @@ fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
         "taskmarket.verify_withdrawal" => {
             #[derive(Deserialize)] #[serde(rename_all = "camelCase")] struct P { data_dir: Option<PathBuf>, chain_id: u64, server_reported: Option<String>, caller_auth: Option<CallerAuth> }
             let p: P = parse_params(params)?; let c = open(p.data_dir)?;
-            let rep = match p.server_reported {
-                Some(a) => Some(a),
-                None => ffi_runtime().block_on(c.build_adapter(0).map_err(tm_err)?.get_withdrawal_address(p.chain_id, p.caller_auth.as_ref())).map_err(tm_err)?,
+            let res = match p.server_reported {
+                Some(a) => c.verify_withdrawal(p.chain_id, Some(a.as_str())),
+                None => {
+                    let adp = c.build_adapter(0).map_err(tm_err)?;
+                    ffi_runtime().block_on(c.verify_withdrawal_from_server(p.chain_id, adp.as_ref(), p.caller_auth.as_ref()))
+                }
             };
-            Ok(match c.verify_withdrawal(p.chain_id, rep.as_deref()) { Ok(pinned) => json!({ "verified": true, "pinnedAddress": pinned }), Err(e) => json!({ "verified": false, "reason": e.to_string() }) })
+            Ok(match res { Ok(pinned) => json!({ "verified": true, "pinnedAddress": pinned }), Err(e) => json!({ "verified": false, "reason": e.to_string() }) })
         }
         "taskmarket.browse_tasks" => {
             #[derive(Deserialize, Default)] #[serde(rename_all = "camelCase")] struct P { data_dir: Option<PathBuf>, #[serde(default)] filter: TaskFilter, caller_auth: Option<CallerAuth> }
-            let p: P = parse_params(params)?; let adp = open(p.data_dir)?.build_adapter(0).map_err(tm_err)?;
-            let raw = ffi_runtime().block_on(adp.list_tasks(&p.filter, p.caller_auth.as_ref())).map_err(tm_err)?;
+            let mut p: P = parse_params(params)?; let c = open(p.data_dir)?;
+            if p.filter.chain_id.is_none() { p.filter.chain_id = Some(c.config.chain_id); }
+            let eff_auth = c.resolve_read_auth(p.caller_auth.as_ref());
+            let adp = c.build_adapter(0).map_err(tm_err)?;
+            let raw = ffi_runtime().block_on(adp.list_tasks(&p.filter, eff_auth.as_ref())).map_err(tm_err)?;
             Ok(json!({ "raw": raw, "tasks": parse_rich_task_list(&raw, Utc::now()) }))
         }
         "taskmarket.get_task" => {
             #[derive(Deserialize)] #[serde(rename_all = "camelCase")] struct P { data_dir: Option<PathBuf>, task_id: String, caller_auth: Option<CallerAuth> }
-            let p: P = parse_params(params)?; let adp = open(p.data_dir)?.build_adapter(0).map_err(tm_err)?;
-            val(parse_rich_task_detail(&ffi_runtime().block_on(adp.get_task(&p.task_id, p.caller_auth.as_ref())).map_err(tm_err)?, Utc::now()))
+            let p: P = parse_params(params)?; let c = open(p.data_dir)?;
+            let eff_auth = c.resolve_read_auth(p.caller_auth.as_ref());
+            let adp = c.build_adapter(0).map_err(tm_err)?;
+            val(parse_rich_task_detail(&ffi_runtime().block_on(adp.get_task(&p.task_id, eff_auth.as_ref())).map_err(tm_err)?, Utc::now()))
         }
         "taskmarket.list_submissions" => {
             #[derive(Deserialize)] #[serde(rename_all = "camelCase")] struct P { data_dir: Option<PathBuf>, task_id: String, caller_auth: Option<CallerAuth> }
@@ -1453,14 +1464,23 @@ fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
             #[derive(Deserialize, Default)] #[serde(rename_all = "camelCase")] struct P { data_dir: Option<PathBuf>, chain_id: Option<u64>, wallet_address: Option<String>, rpc_url: Option<String> }
             let p: P = parse_params(params)?; let c = open(p.data_dir)?;
             let addr = p.wallet_address.or_else(|| c.config.wallet.wallet_address.clone()).ok_or_else(|| FfiError::invalid("walletAddress is required"))?;
-            val(ffi_runtime().block_on(fetch_wallet_balance(p.chain_id.unwrap_or(c.config.chain_id), &addr, c.config.security_profile, c.config.tor_socks_port, c.config.require_tor, p.rpc_url.as_deref())).map_err(tm_err)?)
+            val(ffi_runtime().block_on(fetch_wallet_balance_with_unix(
+                p.chain_id.unwrap_or(c.config.chain_id),
+                &addr,
+                c.config.security_profile,
+                c.config.tor_socks_port,
+                c.config.tor_socks_unix_path.as_deref(),
+                c.config.require_tor,
+                p.rpc_url.as_deref(),
+            )).map_err(tm_err)?)
         }
         "taskmarket.create_isolated_workspace" => {
             #[derive(Deserialize)] #[serde(rename_all = "camelCase")] struct P { data_dir: Option<PathBuf>, task: Option<RichTaskDetail>, raw_task: Option<Value>, task_id: Option<String>, caller_auth: Option<CallerAuth> }
             let p: P = parse_params(params)?; let c = open(p.data_dir)?;
+            let eff_auth = c.resolve_read_auth(p.caller_auth.as_ref());
             let detail = if let Some(t) = p.task { t }
                 else if let Some(r) = p.raw_task { parse_rich_task_detail(&r, Utc::now()) }
-                else if let Some(tid) = p.task_id { parse_rich_task_detail(&ffi_runtime().block_on(c.build_adapter(0).map_err(tm_err)?.get_task(&tid, p.caller_auth.as_ref())).map_err(tm_err)?, Utc::now()) }
+                else if let Some(tid) = p.task_id { parse_rich_task_detail(&ffi_runtime().block_on(c.build_adapter(0).map_err(tm_err)?.get_task(&tid, eff_auth.as_ref())).map_err(tm_err)?, Utc::now()) }
                 else { return Err(FfiError::invalid("provide task, rawTask, or taskId")); };
             val(c.create_isolated_workspace(&detail).map_err(tm_err)?)
         }
@@ -1502,10 +1522,9 @@ fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
                 Some(raw) => { let key = Zeroizing::new(raw); EvmSecp256k1Signer::from_private_key_hex(key.to_string()).map_err(tm_err)? }
                 None => c.load_vault_signer().map_err(tm_err)?.ok_or_else(|| FfiError::new("taskmarket_error", "No Taskmarket wallet configured in vault; create or import one first."))?,
             };
-            let auth = match p.caller_auth { Some(a) => Some(a), None => Some(signer.caller_auth(&format!("taskmarket:execute:{}", p.op_id)).map_err(tm_err)?) };
             let ceiling = c.journal.get(p.op_id).map(|o| o.approved_max_micro_usd).unwrap_or(0);
             let adp = c.build_adapter(ceiling).map_err(tm_err)?;
-            val(ffi_runtime().block_on(c.execute_op(p.op_id, adp.as_ref(), &signer, auth.as_ref(), &p.spend_policy.unwrap_or_default())).map_err(tm_err)?)
+            val(ffi_runtime().block_on(c.execute_op(p.op_id, adp.as_ref(), &signer, p.caller_auth.as_ref(), &p.spend_policy.unwrap_or_default())).map_err(tm_err)?)
         }
         "taskmarket.retry_op" => {
             #[derive(Deserialize)] #[serde(rename_all = "camelCase")] struct P { data_dir: Option<PathBuf>, op_id: Uuid, caller_auth: Option<CallerAuth> }
@@ -1514,9 +1533,50 @@ fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
             let adp = c.build_adapter(ceiling).map_err(tm_err)?;
             val(ffi_runtime().block_on(c.resume_operation(p.op_id, adp.as_ref(), p.caller_auth.as_ref())).map_err(tm_err)?)
         }
+        "taskmarket.cancel_op" => {
+            #[derive(Deserialize)] #[serde(rename_all = "camelCase")] struct P { data_dir: Option<PathBuf>, op_id: Uuid }
+            let p: P = parse_params(params)?; val(open(p.data_dir)?.cancel_op(p.op_id).map_err(tm_err)?)
+        }
+        "taskmarket.legal_status" => {
+            #[derive(Deserialize, Default)] #[serde(rename_all = "camelCase")] struct P { data_dir: Option<PathBuf> }
+            let p: P = parse_params(params)?; let c = open(p.data_dir)?; let adp = c.build_adapter(0).map_err(tm_err)?;
+            val(ffi_runtime().block_on(c.get_legal_status(adp.as_ref())).map_err(tm_err)?)
+        }
+        "taskmarket.legal_challenge" => {
+            #[derive(Deserialize, Default)] #[serde(rename_all = "camelCase")] struct P { data_dir: Option<PathBuf> }
+            let p: P = parse_params(params)?; let c = open(p.data_dir)?; let adp = c.build_adapter(0).map_err(tm_err)?;
+            val(ffi_runtime().block_on(c.request_legal_challenge(adp.as_ref())).map_err(tm_err)?)
+        }
+        "taskmarket.legal_accept" => {
+            #[derive(Deserialize)] #[serde(rename_all = "camelCase")] struct P { data_dir: Option<PathBuf>, #[serde(default)] confirmed_by_human: bool }
+            let p: P = parse_params(params)?; let c = open(p.data_dir)?; let adp = c.build_adapter(0).map_err(tm_err)?;
+            val(ffi_runtime().block_on(c.accept_legal_bundle(adp.as_ref(), p.confirmed_by_human)).map_err(tm_err)?)
+        }
+        "taskmarket.action_queue" => {
+            #[derive(Deserialize, Default)] #[serde(rename_all = "camelCase")] struct P { data_dir: Option<PathBuf>, limit: Option<u32>, cursor: Option<String>, caller_auth: Option<CallerAuth> }
+            let p: P = parse_params(params)?; let c = open(p.data_dir)?; let adp = c.build_adapter(0).map_err(tm_err)?;
+            ffi_runtime().block_on(c.get_action_queue(adp.as_ref(), p.limit.unwrap_or(20), p.cursor.as_deref(), p.caller_auth.as_ref())).map_err(tm_err)
+        }
+        "taskmarket.ack_notifications" => {
+            #[derive(Deserialize, Default)] #[serde(rename_all = "camelCase")] struct P { data_dir: Option<PathBuf>, #[serde(default)] ids: Vec<String> }
+            let p: P = parse_params(params)?; let mut c = open(p.data_dir)?;
+            let cleared = c.acknowledge_notifications(&p.ids).map_err(tm_err)?;
+            Ok(json!({ "cleared": cleared, "snapshot": c.snapshot() }))
+        }
+        "taskmarket.terms_bounds" => {
+            #[derive(Deserialize, Default)] #[serde(rename_all = "camelCase")] struct P { data_dir: Option<PathBuf>, chain_id: Option<u64> }
+            let p: P = parse_params(params)?; let c = open(p.data_dir)?; let adp = c.build_adapter(0).map_err(tm_err)?;
+            ffi_runtime().block_on(adp.terms_bounds(p.chain_id.or(Some(c.config.chain_id)))).map_err(tm_err)
+        }
+        "taskmarket.reset_corrupt_spend_ledger" => {
+            #[derive(Deserialize, Default)] #[serde(rename_all = "camelCase")] struct P { data_dir: Option<PathBuf>, #[serde(default)] carry_forward_spent_today_micro_usd: u64 }
+            let p: P = parse_params(params)?; let mut c = open(p.data_dir)?;
+            c.acknowledge_and_reset_corrupt_spend_ledger(p.carry_forward_spent_today_micro_usd).map_err(tm_err)?;
+            val(c.snapshot())
+        }
         "taskmarket.stage_and_check_artifact" => {
-            #[derive(Deserialize)] #[serde(rename_all = "camelCase")] struct P { data_dir: Option<PathBuf>, task_id: String, source_path: PathBuf, file_name: String, mime_type: String, role: String, #[serde(default)] checks: Vec<TaskCheckSpec> }
-            let p: P = parse_params(params)?; val(open(p.data_dir)?.stage_artifact(&p.task_id, &p.source_path, &p.file_name, &p.mime_type, &p.role, &p.checks).map_err(tm_err)?)
+            #[derive(Deserialize)] #[serde(rename_all = "camelCase")] struct P { data_dir: Option<PathBuf>, task_id: String, source_path: PathBuf, file_name: String, mime_type: String, role: Option<String>, #[serde(default)] checks: Vec<TaskCheckSpec> }
+            let p: P = parse_params(params)?; val(open(p.data_dir)?.stage_artifact(&p.task_id, &p.source_path, &p.file_name, &p.mime_type, p.role.as_deref().unwrap_or("final"), &p.checks).map_err(tm_err)?)
         }
         "taskmarket.poll_events" => {
             #[derive(Deserialize, Default)] #[serde(rename_all = "camelCase")] struct P { data_dir: Option<PathBuf>, #[serde(default)] tracked_task_ids: Vec<String>, caller_auth: Option<CallerAuth> }

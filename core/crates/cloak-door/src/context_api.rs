@@ -274,17 +274,75 @@ fn tm_req_str<'a>(args: &'a Value, k: &str) -> Result<&'a str, DoorFailure> {
     args.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| DoorFailure::new(StatusCode::BAD_REQUEST, "invalid_request", format!("{k} is required")))
 }
 
+fn is_sensitive_staging_path(data_dir: &std::path::Path, candidate: &std::path::Path) -> bool {
+    let Ok(canon) = std::fs::canonicalize(candidate) else {
+        return true;
+    };
+    if let Ok(tm_dir) = std::fs::canonicalize(data_dir.join("taskmarket")) {
+        let workspaces_dir = tm_dir.join("workspaces");
+        if canon.starts_with(&tm_dir) && !canon.starts_with(&workspaces_dir) {
+            return true;
+        }
+    }
+    let low = canon.to_string_lossy().to_ascii_lowercase();
+    let fname = canon
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    const BLOCKED_SUBSTRS: &[&str] = &[
+        "wallet.seal",
+        "legal-receipts.seal",
+        "pending-pay-",
+        "spend-ledger",
+        "credentials",
+        ".cloakvault",
+        "cli-wallet",
+        "/.ssh/",
+        "\\.ssh\\",
+        "/.aws/",
+        "\\.aws\\",
+        "/.gnupg/",
+        "\\.gnupg\\",
+        "keychain",
+    ];
+    if BLOCKED_SUBSTRS.iter().any(|p| low.contains(p)) {
+        return true;
+    }
+    fname == ".env"
+        || fname.starts_with(".env.")
+        || fname == "id_rsa"
+        || fname == "id_ed25519"
+        || fname == "id_ecdsa"
+        || fname.ends_with(".pem")
+        || fname.ends_with(".p12")
+        || fname.ends_with(".pfx")
+        || fname.ends_with(".seal")
+}
+
 async fn handle_tm_mcp_tool(data_dir: &std::path::Path, name: &str, args: &Value) -> Result<Value, DoorFailure> {
     let mut c = TaskmarketController::open(data_dir.to_path_buf()).map_err(tm_door_err)?;
+    if !c.config.enabled {
+        return Err(DoorFailure::new(
+            StatusCode::FORBIDDEN,
+            "taskmarket_disabled",
+            "Taskmarket is disabled in Cloak settings; enable Taskmarket before invoking MCP Taskmarket tools.",
+        ));
+    }
     match name {
         "cloak_tm_list_tasks" => {
-            let filter: TaskFilter = serde_json::from_value(args.clone()).unwrap_or_default();
-            let raw = c.build_adapter(0).map_err(tm_door_err)?.list_tasks(&filter, None).await.map_err(tm_door_err)?;
+            let mut filter: TaskFilter = serde_json::from_value(args.clone()).unwrap_or_default();
+            if filter.chain_id.is_none() {
+                filter.chain_id = Some(c.config.chain_id);
+            }
+            let auth = c.resolve_read_auth(None);
+            let raw = c.build_adapter(0).map_err(tm_door_err)?.list_tasks(&filter, auth.as_ref()).await.map_err(tm_door_err)?;
             let tasks = parse_rich_task_list(&raw, Utc::now());
             Ok(json!({ "count": tasks.len(), "tasks": tasks }))
         }
         "cloak_tm_get_task" => {
-            let raw = c.build_adapter(0).map_err(tm_door_err)?.get_task(tm_req_str(args, "taskId")?, None).await.map_err(tm_door_err)?;
+            let auth = c.resolve_read_auth(None);
+            let raw = c.build_adapter(0).map_err(tm_door_err)?.get_task(tm_req_str(args, "taskId")?, auth.as_ref()).await.map_err(tm_door_err)?;
             let detail = parse_rich_task_detail(&raw, Utc::now());
             let workspace = if args.get("createWorkspace").and_then(Value::as_bool).unwrap_or(false) { Some(c.create_isolated_workspace(&detail).map_err(tm_door_err)?) } else { None };
             let rec = recommend_model_for_task(&detail, detect_system_memory_gib().unwrap_or(16), &[]);
@@ -294,16 +352,22 @@ async fn handle_tm_mcp_tool(data_dir: &std::path::Path, name: &str, args: &Value
         "cloak_tm_list_submissions" => c.list_submissions_and_verify(tm_req_str(args, "taskId")?, None).await.map_err(tm_door_err),
         "cloak_tm_stage_and_check" => {
             let (tid, src) = (tm_req_str(args, "taskId")?, tm_req_str(args, "sourcePath")?);
-            let low = src.to_ascii_lowercase();
-            if low.contains("credentials") || low.contains(".cloakvault") || low.contains("cli-wallet") {
-                return Err(DoorFailure::new(StatusCode::FORBIDDEN, "permission_forbidden", "Refusing to stage sensitive credential or wallet paths."));
-            }
             let path = PathBuf::from(src);
+            if is_sensitive_staging_path(data_dir, &path) {
+                return Err(DoorFailure::new(StatusCode::FORBIDDEN, "permission_forbidden", "Refusing to stage sensitive credential, key, or Taskmarket internal paths."));
+            }
             let fname = args.get("fileName").and_then(Value::as_str).map(str::to_string).or_else(|| path.file_name().and_then(|n| n.to_str()).map(str::to_string)).unwrap_or_else(|| "artifact.bin".into());
             let checks: Vec<TaskCheckSpec> = args.get("checks").cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
-            let art = c.stage_artifact(tid, &path, &fname, args.get("mimeType").and_then(Value::as_str).unwrap_or("application/octet-stream"), args.get("role").and_then(Value::as_str).unwrap_or("deliverable"), &checks).map_err(tm_door_err)?;
+            let art = c.stage_artifact(tid, &path, &fname, args.get("mimeType").and_then(Value::as_str).unwrap_or("application/octet-stream"), args.get("role").and_then(Value::as_str).unwrap_or("final"), &checks).map_err(tm_door_err)?;
             let failing: Vec<_> = art.check_report.results.iter().filter(|r| r.status != CheckStatus::Passed).cloned().collect();
-            Ok(json!({ "artifact": art, "passedChecks": art.check_report.passed, "failingChecks": failing, "leakScan": art.leak_scan, "readyToPropose": art.check_report.passed && art.leak_scan.secret_count == 0 }))
+            Ok(json!({
+                "artifact": art,
+                "passedChecks": art.check_report.passed,
+                "failingChecks": failing,
+                "leakScan": art.leak_scan,
+                "binaryUnscanned": art.leak_scan.binary_unscanned,
+                "readyToPropose": art.check_report.passed && art.leak_scan.passed && art.leak_scan.secret_count == 0
+            }))
         }
         "cloak_tm_propose_action" => {
             let req: PrepareOpRequest = serde_json::from_value(args.clone()).map_err(|e| DoorFailure::new(StatusCode::BAD_REQUEST, "invalid_request", format!("invalid propose args: {e}")))?;
@@ -342,7 +406,38 @@ mod tests {
         let list = call_mcp(&b, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await;
         let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
         for n in ["cloak_tm_list_tasks", "cloak_tm_get_task", "cloak_tm_list_submissions", "cloak_tm_stage_and_check", "cloak_tm_propose_action"] { assert!(names.contains(&n)); }
-        assert!(call_mcp(&b, json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cloak_tm_list_tasks","arguments":{}}})).await.get("error").is_some());
+        // Disabled by default -> MCP tools fail closed!
+        let disabled = call_mcp(&b, json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cloak_tm_propose_action","arguments":{"kind":"claimTask","taskId":"t1","body":{}}}})).await;
+        assert_eq!(disabled["error"]["data"]["code"], json!("taskmarket_disabled"));
+
+        // Enable Taskmarket (still LocalOnly)
+        {
+            let mut c = TaskmarketController::open(tmp.path().to_path_buf()).unwrap();
+            c.update_config(cloak_core::TaskmarketConfigPatch { enabled: Some(true), ..Default::default() }).unwrap();
+            c.create_dedicated_wallet().unwrap();
+        }
+        assert!(call_mcp(&b, json!({"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"cloak_tm_list_tasks","arguments":{}}})).await.get("error").is_some());
+
+        // Sensitive paths (wallet.seal, .env, symlink to wallet.seal) MUST be blocked!
+        let seal_path = tmp.path().join("taskmarket").join("wallet.seal");
+        assert!(call_mcp(&b, json!({"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"cloak_tm_stage_and_check","arguments":{"taskId":"t1","sourcePath":seal_path}}})).await.get("error").is_some());
+        let env_path = tmp.path().join(".env");
+        std::fs::write(&env_path, "SECRET=123").unwrap();
+        assert!(call_mcp(&b, json!({"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"cloak_tm_stage_and_check","arguments":{"taskId":"t1","sourcePath":env_path}}})).await.get("error").is_some());
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("innocent.txt");
+            std::os::unix::fs::symlink(&seal_path, &link).unwrap();
+            assert!(call_mcp(&b, json!({"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"cloak_tm_stage_and_check","arguments":{"taskId":"t1","sourcePath":link}}})).await.get("error").is_some());
+        }
+
+        // Binary file is marked binaryUnscanned = true and readyToPropose = false!
+        let bin = tmp.path().join("img.bin");
+        std::fs::write(&bin, [0xffu8, 0xfe, 0x00, 0x01]).unwrap();
+        let bin_sc = &call_mcp(&b, json!({"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"cloak_tm_stage_and_check","arguments":{"taskId":"t1","sourcePath":bin}}})).await["result"]["structuredContent"];
+        assert_eq!(bin_sc["binaryUnscanned"], json!(true));
+        assert_eq!(bin_sc["readyToPropose"], json!(false));
+
         let leak = tmp.path().join("bad.json");
         std::fs::write(&leak, format!("{{\"k\":\"{}_{}\"}}", "sk_live", "0123456789abcdefghijklmno")).unwrap();
         let sc = &call_mcp(&b, json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"cloak_tm_stage_and_check","arguments":{"taskId":"t1","sourcePath":leak,"checks":[{"kind":"jsonValid"}]}}})).await["result"]["structuredContent"];
@@ -350,5 +445,12 @@ mod tests {
         let op = &call_mcp(&b, json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"cloak_tm_propose_action","arguments":{"kind":"claimTask","taskId":"t1","body":{"workerAddress":"0x000000000000000000000000000000000000dEaD"}}}})).await["result"]["structuredContent"]["operation"];
         assert_eq!((op["phase"].clone(), op["approvedByHuman"].clone(), op["biometricVerified"].clone()), (json!("prepared"), json!(false), json!(false)));
         assert!(call_mcp(&b, json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"cloak_tm_propose_action","arguments":{"kind":"withdraw","body":{}}}})).await.get("error").is_some());
+
+        // Paused blocks new claims via MCP!
+        {
+            let mut c = TaskmarketController::open(tmp.path().to_path_buf()).unwrap();
+            c.update_config(cloak_core::TaskmarketConfigPatch { paused: Some(true), ..Default::default() }).unwrap();
+        }
+        assert!(call_mcp(&b, json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"cloak_tm_propose_action","arguments":{"kind":"claimTask","taskId":"t2","body":{}}}})).await.get("error").is_some());
     }
 }

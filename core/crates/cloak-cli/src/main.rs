@@ -274,9 +274,11 @@ enum TaskmarketAction {
     Browse { #[arg(long)] status: Option<String>, #[arg(long)] mode: Option<String>, #[arg(long)] tags: Option<String>, #[arg(long)] q: Option<String>, #[arg(long)] limit: Option<u32>, #[arg(long)] chain_id: Option<u64>, #[arg(long)] json: bool },
     Inspect { task_id: String, #[arg(long)] json: bool },
     Workspace { task_id: String, #[arg(long)] brief_file: Option<PathBuf>, #[arg(long)] json: bool },
-    Stage { #[arg(long)] task_id: String, #[arg(long)] file: PathBuf, #[arg(long)] name: Option<String>, #[arg(long, default_value = "application/octet-stream")] mime: String, #[arg(long, default_value = "deliverable")] role: String, #[arg(long)] checks_json: Option<String>, #[arg(long)] json: bool },
+    Stage { #[arg(long)] task_id: String, #[arg(long)] file: PathBuf, #[arg(long)] name: Option<String>, #[arg(long, default_value = "application/octet-stream")] mime: String, #[arg(long, default_value = "final")] role: String, #[arg(long)] checks_json: Option<String>, #[arg(long)] json: bool },
     Propose { #[arg(long)] kind: String, #[arg(long)] task_id: Option<String>, #[arg(long)] worker_address: Option<String>, #[arg(long)] submission_id: Option<String>, #[arg(long)] artifact_id: Option<String>, #[arg(long, default_value = "{}")] body_json: String, #[arg(long, default_value_t = 0)] escrow_micro_usd: u64, #[arg(long, default_value_t = 0)] fee_ceiling_micro_usd: u64, #[arg(long)] json: bool },
     Retry { op_id: String, #[arg(long)] json: bool },
+    Cancel { op_id: String, #[arg(long)] json: bool },
+    ActionQueue { #[arg(long, default_value_t = 20)] limit: u32, #[arg(long)] json: bool },
     Events { #[arg(long = "task-id")] task_ids: Vec<String>, #[arg(long)] json: bool },
     Recommend { #[arg(long)] task_id: Option<String>, #[arg(long)] category: Option<String>, #[arg(long)] tags: Vec<String>, #[arg(long)] description: Option<String>, #[arg(long)] ram_gib: Option<u64>, #[arg(long)] json: bool },
     Playbook { #[arg(long)] category: Option<String>, #[arg(long)] tags: Vec<String>, #[arg(long, default_value_t = 5)] limit: usize, #[arg(long)] json: bool },
@@ -1372,19 +1374,22 @@ fn run_taskmarket(d: Option<PathBuf>, action: TaskmarketAction) -> CliRes {
     match action {
         TaskmarketAction::Snapshot { .. } => emit(val(&c.snapshot())?),
         TaskmarketAction::Browse { status, mode, tags, q, limit, chain_id, .. } => {
-            let f = TaskFilter { chain_id, status, mode, limit, tags, q, ..Default::default() };
-            let raw = rt()?.block_on(c.build_adapter(0).ctx("browse")?.list_tasks(&f, None)).ctx("browse")?;
+            let f = TaskFilter { chain_id: chain_id.or(Some(c.config.chain_id)), status, mode, limit, tags, q, ..Default::default() };
+            let auth = c.resolve_read_auth(None);
+            let raw = rt()?.block_on(c.build_adapter(0).ctx("browse")?.list_tasks(&f, auth.as_ref())).ctx("browse")?;
             let tasks = parse_rich_task_list(&raw, chrono::Utc::now());
             emit(json!({ "count": tasks.len(), "tasks": tasks }))
         }
         TaskmarketAction::Inspect { task_id, .. } => {
-            let raw = rt()?.block_on(c.build_adapter(0).ctx("inspect")?.get_task(&task_id, None)).ctx("inspect")?;
+            let auth = c.resolve_read_auth(None);
+            let raw = rt()?.block_on(c.build_adapter(0).ctx("inspect")?.get_task(&task_id, auth.as_ref())).ctx("inspect")?;
             emit(val(&parse_rich_task_detail(&raw, chrono::Utc::now()))?)
         }
         TaskmarketAction::Workspace { task_id, brief_file, .. } => {
+            let auth = c.resolve_read_auth(None);
             let raw: serde_json::Value = match brief_file {
                 Some(p) => serde_json::from_slice(&fs::read(&p).ctx("read brief")?).ctx("parse brief")?,
-                None => rt()?.block_on(c.build_adapter(0).ctx("workspace")?.get_task(&task_id, None)).ctx("workspace")?,
+                None => rt()?.block_on(c.build_adapter(0).ctx("workspace")?.get_task(&task_id, auth.as_ref())).ctx("workspace")?,
             };
             emit(val(&c.create_isolated_workspace(&parse_rich_task_detail(&raw, chrono::Utc::now())).ctx("workspace")?)?)
         }
@@ -1396,12 +1401,20 @@ fn run_taskmarket(d: Option<PathBuf>, action: TaskmarketAction) -> CliRes {
         TaskmarketAction::Propose { kind, task_id, worker_address, submission_id, artifact_id, body_json, escrow_micro_usd, fee_ceiling_micro_usd, .. } => {
             let k: OpKind = serde_json::from_value(json!(kind)).map_err(|_| CliErr::invalid(format!("invalid --kind '{kind}'")))?;
             let body: serde_json::Value = serde_json::from_str(&body_json).ctx("body-json")?;
-            emit(val(&c.prepare_op(PrepareOpRequest { kind: k, task_id, worker_address, submission_id, artifact_id, body, escrow_micro_usd, fee_ceiling_micro_usd }).ctx("propose")?)?)
+            emit(val(&c.prepare_op(PrepareOpRequest { kind: k, task_id, worker_address, submission_id, artifact_id, artifact_ids: Vec::new(), body, escrow_micro_usd, fee_ceiling_micro_usd }).ctx("propose")?)?)
         }
         TaskmarketAction::Retry { op_id, .. } => {
             let id = parse_uuid_arg(&op_id, "op ")?;
             let adp = c.build_adapter(c.journal.get(id).map(|o| o.approved_max_micro_usd).unwrap_or(0)).ctx("retry")?;
             emit(val(&rt()?.block_on(c.resume_operation(id, adp.as_ref(), None)).ctx("retry")?)?)
+        }
+        TaskmarketAction::Cancel { op_id, .. } => {
+            let id = parse_uuid_arg(&op_id, "op ")?;
+            emit(val(&c.cancel_op(id).ctx("cancel")?)?)
+        }
+        TaskmarketAction::ActionQueue { limit, .. } => {
+            let adp = c.build_adapter(0).ctx("action-queue")?;
+            emit(rt()?.block_on(c.get_action_queue(adp.as_ref(), limit, None, None)).ctx("action-queue")?)
         }
         TaskmarketAction::Events { task_ids, .. } => {
             let adp = c.build_adapter(0).ctx("events")?;
@@ -1409,8 +1422,9 @@ fn run_taskmarket(d: Option<PathBuf>, action: TaskmarketAction) -> CliRes {
             emit(json!({ "added": added, "totalEvents": c.event_feed.events.len() }))
         }
         TaskmarketAction::Recommend { task_id, category, tags, description, ram_gib, .. } => {
+            let auth = c.resolve_read_auth(None);
             let raw = match task_id {
-                Some(tid) => rt()?.block_on(c.build_adapter(0).ctx("recommend")?.get_task(&tid, None)).ctx("recommend")?,
+                Some(tid) => rt()?.block_on(c.build_adapter(0).ctx("recommend")?.get_task(&tid, auth.as_ref())).ctx("recommend")?,
                 None => json!({ "id": "local-query", "category": category, "tags": parse_csv_list(&tags), "description": description.unwrap_or_default() }),
             };
             let installed: Vec<String> = scan_installed_models(&default_models_dir(&dir), None).unwrap_or_default().into_iter().filter(|m| m.installed).map(|m| m.spec.id).collect();

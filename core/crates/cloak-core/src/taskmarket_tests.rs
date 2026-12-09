@@ -1,0 +1,1670 @@
+use super::*;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use axum::{
+    Json, Router,
+    extract::{Path as AxPath, State},
+    http::{HeaderMap as AxHeaderMap, StatusCode, Uri},
+    response::IntoResponse,
+    routing::{get, post, put},
+};
+use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
+
+fn query_map(uri: &Uri) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let Ok(parsed) = reqwest::Url::parse(&format!("http://localhost/?{}", uri.query().unwrap_or(""))) else {
+        return out;
+    };
+    for (k, v) in parsed.query_pairs() {
+        out.insert(k.into_owned(), v.into_owned());
+    }
+    out
+}
+
+const TEST_KEY_HEX: &str = "0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318";
+const WORKER_ADDR: &str = "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23";
+
+fn test_signer() -> EvmSecp256k1Signer {
+    EvmSecp256k1Signer::from_private_key_hex(TEST_KEY_HEX.into()).unwrap()
+}
+
+fn recover_eip191_address(message: &str, sig_hex: &str) -> Result<String, String> {
+    let raw = hex::decode(sig_hex.trim_start_matches("0x")).map_err(|e| format!("hex: {e}"))?;
+    if raw.len() != 65 {
+        return Err(format!("expected 65 sig bytes, got {}", raw.len()));
+    }
+    let prefix = format!("\x19Ethereum Signed Message:\n{}", message.len());
+    let mut preimage = Vec::with_capacity(prefix.len() + message.len());
+    preimage.extend_from_slice(prefix.as_bytes());
+    preimage.extend_from_slice(message.as_bytes());
+    let digest = keccak256(&preimage);
+    let sig = Signature::from_slice(&raw[..64]).map_err(|e| format!("sig: {e}"))?;
+    let v = raw[64];
+    let recid_byte = match v {
+        27 | 28 => v - 27,
+        0 | 1 => v,
+        _ => return Err(format!("invalid v {v}")),
+    };
+    let recid = RecoveryId::from_byte(recid_byte).ok_or("bad recid")?;
+    let vk = VerifyingKey::recover_from_prehash(&digest, &sig, recid)
+        .map_err(|e| format!("recover: {e}"))?;
+    let uncompressed = vk.to_encoded_point(false);
+    let addr_hash = keccak256(&uncompressed.as_bytes()[1..]);
+    Ok(crate::credentials::to_eip55_checksum(&addr_hash[12..]))
+}
+
+fn test_policy_permissive() -> SpendPolicy {
+    SpendPolicy {
+        enabled: true,
+        daily_limit_micro_usd: 50_000_000,
+        monthly_limit_micro_usd: Some(200_000_000),
+        per_call_limit_micro_usd: 25_000_000,
+        allowed_networks: BTreeSet::from([PaymentNetworkId::Base, PaymentNetworkId::Tempo]),
+        allowed_providers: BTreeSet::new(),
+        allowed_recipients: BTreeSet::new(),
+    }
+}
+
+fn open_enabled_controller(dir: &Path, base_url: &str, chain_id: u64) -> TaskmarketController {
+    let mut c = TaskmarketController::open(dir.to_path_buf()).unwrap();
+    c.update_config(TaskmarketConfigPatch {
+        security_profile: Some(SecurityProfile::PrivateCloud),
+        enabled: Some(true),
+        require_tor: Some(false),
+        base_url: Some(base_url.to_string()),
+        chain_id: Some(chain_id),
+        ..Default::default()
+    })
+    .unwrap();
+    c.import_dedicated_wallet(TEST_KEY_HEX.into()).unwrap();
+    c
+}
+
+#[derive(Default)]
+struct StrictMockState {
+    require_legal: bool,
+    accepted_receipt: Option<String>,
+    chain_id: u64,
+    use_mpp_tempo: bool,
+    force_409_in_flight: bool,
+    force_503_facilitator: bool,
+    force_202_recording_pending: bool,
+    intents: HashMap<String, Value>,
+    uploaded_bytes: HashMap<String, Vec<u8>>,
+    withdrawal_addresses: HashMap<(String, u64), String>,
+    paid_calls: Vec<(String, String, Option<String>)>, // (path, idem, auth/payment hdr)
+    ecosystem_queries: Vec<String>,
+    read_auth_verified_count: usize,
+    last_submit_body: Option<Value>,
+    last_upload_req: Option<Value>,
+    last_withdraw_body: Option<Value>,
+    last_set_withdrawal_body: Option<Value>,
+    last_claim_body: Option<Value>,
+}
+
+async fn spawn_strict_mock(
+    state: Arc<Mutex<StrictMockState>>,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let app = Router::new()
+        .route("/api/health", get(|| async { Json(json!({"ok": true})) }))
+        .route(
+            "/api/legal/current",
+            get(|| async {
+                Json(json!({
+                    "bundleVersion": "2026-04-01",
+                    "bundleDigest": "sha256:bundle-digest-v1",
+                    "policies": [
+                        {"id": "terms", "title": "Terms of Service", "url": "https://taskmarket.dev/terms"},
+                        {"id": "aup", "title": "Acceptable Use", "url": "https://taskmarket.dev/aup"}
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/api/legal/challenge",
+            post(|Json(body): Json<Value>| async move {
+                let wallet = body["walletAddress"].as_str().unwrap_or("");
+                let nonce = "legal-nonce-42";
+                let msg = format!(
+                    "Taskmarket Legal Acceptance\nWallet: {wallet}\nBundle: 2026-04-01\nDigest: sha256:bundle-digest-v1\nNonce: {nonce}"
+                );
+                Json(json!({
+                    "nonce": nonce,
+                    "bundleVersion": "2026-04-01",
+                    "bundleDigest": "sha256:bundle-digest-v1",
+                    "message": msg,
+                    "expiresAt": (Utc::now() + chrono::Duration::minutes(10)).to_rfc3339(),
+                    "policies": [
+                        {"id": "terms", "title": "Terms of Service", "url": "https://taskmarket.dev/terms"}
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/api/legal/accept/wallet",
+            post(
+                |State(st): State<Arc<Mutex<StrictMockState>>>, Json(body): Json<Value>| async move {
+                    let wallet = body["walletAddress"].as_str().unwrap_or("");
+                    let sig = body["signature"].as_str().unwrap_or("");
+                    let nonce = body["nonce"].as_str().unwrap_or("");
+                    let expected_msg = format!(
+                        "Taskmarket Legal Acceptance\nWallet: {wallet}\nBundle: 2026-04-01\nDigest: sha256:bundle-digest-v1\nNonce: {nonce}"
+                    );
+                    let recovered = recover_eip191_address(&expected_msg, sig);
+                    let all_four = body["agreedToTerms"] == json!(true)
+                        && body["agreedToAcceptableUse"] == json!(true)
+                        && body["acknowledgedRisk"] == json!(true)
+                        && body["receivedPrivacyNotice"] == json!(true);
+                    match recovered {
+                        Ok(addr) if addr.eq_ignore_ascii_case(wallet) && all_four => {
+                            let receipt = "tm_legal_receipt_signed_v1".to_string();
+                            st.lock().unwrap().accepted_receipt = Some(receipt.clone());
+                            (StatusCode::OK, Json(json!({ "receipt": receipt }))).into_response()
+                        }
+                        _ => (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({ "code": "invalid_legal_acceptance" })),
+                        )
+                            .into_response(),
+                    }
+                },
+            ),
+        )
+        .route(
+            "/api/tasks",
+            get(
+                |State(st): State<Arc<Mutex<StrictMockState>>>,
+                 headers: AxHeaderMap,
+                 uri: Uri| async move {
+                    let q = query_map(&uri);
+                    verify_optional_read_auth(&st, &headers);
+                    let cid = q
+                        .get("chainId")
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(st.lock().unwrap().chain_id);
+                    Json(json!({
+                        "items": [{
+                            "id": "task-100",
+                            "title": "Audit smart contract",
+                            "description": "Find bugs in contract.",
+                            "mode": "claim",
+                            "status": "open",
+                            "chainId": cid,
+                            "rewardMicroUsd": 1000000,
+                            "netReward": "975000",
+                            "estimatedWorkerUsdBonusValue": "25000",
+                            "terms": {
+                                "preset": "standard",
+                                "reviewWindowSeconds": 86400,
+                                "workerStakeBps": 500,
+                                "rejectFeeBps": 250,
+                                "maxRevisions": 2,
+                                "evaluator": null
+                            },
+                            "pendingActions": [
+                                { "command": "taskmarket task settle task-100", "reason": "Review lapsed" },
+                                { "command": "taskmarket task refund-expired task-100", "reason": "Expired" }
+                            ]
+                        }]
+                    }))
+                },
+            )
+            .post(
+                |State(st): State<Arc<Mutex<StrictMockState>>>,
+                 headers: AxHeaderMap,
+                 Json(body): Json<Value>| async move {
+                    handle_paid_write_mock(st, "/tasks", headers, body, 1_001_000)
+                },
+            ),
+        )
+        .route(
+            "/api/tasks/{id}",
+            get(
+                |State(st): State<Arc<Mutex<StrictMockState>>>,
+                 headers: AxHeaderMap,
+                 AxPath(id): AxPath<String>| async move {
+                    verify_optional_read_auth(&st, &headers);
+                    let cid = st.lock().unwrap().chain_id;
+                    Json(json!({
+                        "id": id,
+                        "title": "Audit smart contract",
+                        "description": "Detailed task spec",
+                        "mode": "bounty",
+                        "status": "open",
+                        "chainId": cid,
+                        "rewardMicroUsd": 2000000,
+                        "terms": {
+                            "preset": "fast",
+                            "reviewWindowSeconds": 14400,
+                            "workerStakeBps": 0,
+                            "rejectFeeBps": 0,
+                            "maxRevisions": 1
+                        }
+                    }))
+                },
+            ),
+        )
+        .route(
+            "/api/tasks/{id}/claim",
+            post(
+                |State(st): State<Arc<Mutex<StrictMockState>>>,
+                 headers: AxHeaderMap,
+                 AxPath(id): AxPath<String>,
+                 Json(body): Json<Value>| async move {
+                    // Enforce canonical EIP-191 claim signature!
+                    let worker = body["workerAddress"].as_str().unwrap_or("");
+                    let sig = body["signature"].as_str().unwrap_or("");
+                    let expected = format!("taskmarket:market:claim:{id}");
+                    match recover_eip191_address(&expected, sig) {
+                        Ok(addr) if addr.eq_ignore_ascii_case(worker) => {
+                            st.lock().unwrap().last_claim_body = Some(body.clone());
+                            handle_paid_write_mock(
+                                st,
+                                &format!("/tasks/{id}/claim"),
+                                headers,
+                                body,
+                                1_000,
+                            )
+                        }
+                        err => (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({
+                                "code": "invalid_signature",
+                                "message": format!("bad claim sig for {expected}: {err:?}")
+                            })),
+                        )
+                            .into_response(),
+                    }
+                },
+            ),
+        )
+        .route(
+            "/api/tasks/{id}/submissions/request-upload-url",
+            post(
+                |State(st): State<Arc<Mutex<StrictMockState>>>,
+                 headers: AxHeaderMap,
+                 AxPath(id): AxPath<String>,
+                 Json(body): Json<Value>| async move {
+                    // Strict OpenAPI checks for Bug 5!
+                    let idem = headers
+                        .get("x-taskmarket-idempotency-key")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if Uuid::parse_str(idem).is_err() {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"code": "invalid_idempotency_key", "message": "must be UUID"})),
+                        )
+                            .into_response();
+                    }
+                    let Some(expires_at) = body["expiresAt"].as_u64() else {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"code": "invalid_expires_at", "message": "expiresAt must be integer unix seconds"})),
+                        )
+                            .into_response();
+                    };
+                    let now = Utc::now().timestamp() as u64;
+                    if expires_at > now + 630 || expires_at < now.saturating_sub(30) {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"code": "expires_at_out_of_range", "message": "expiresAt > 630s"})),
+                        )
+                            .into_response();
+                    }
+                    let role = body["role"].as_str().unwrap_or("");
+                    if !VALID_ARTIFACT_ROLES.contains(&role) {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"code": "invalid_role", "message": format!("invalid role {role}")})),
+                        )
+                            .into_response();
+                    }
+                    let worker = body["workerAddress"].as_str().unwrap_or("");
+                    let sig = body["signature"].as_str().unwrap_or("");
+                    let expected = canonical_upload_sign_message(&id, expires_at);
+                    match recover_eip191_address(&expected, sig) {
+                        Ok(addr) if addr.eq_ignore_ascii_case(worker) => {}
+                        err => {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                Json(json!({"code": "invalid_signature", "message": format!("{err:?}")})),
+                            )
+                                .into_response();
+                        }
+                    }
+                    let key = format!("submissions/{id}/file-1.json");
+                    let mut guard = st.lock().unwrap();
+                    guard.last_upload_req = Some(body.clone());
+                    let host = headers
+                        .get("host")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("127.0.0.1");
+                    let put_url = format!("http://{host}/r2-upload/{id}");
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "artifactKey": key,
+                            "uploadUrl": put_url,
+                            "headers": { "x-r2-signed": "ok" }
+                        })),
+                    )
+                        .into_response()
+                },
+            ),
+        )
+        .route(
+            "/r2-upload/{id}",
+            put(
+                |State(st): State<Arc<Mutex<StrictMockState>>>,
+                 AxPath(id): AxPath<String>,
+                 body: axum::body::Bytes| async move {
+                    st.lock()
+                        .unwrap()
+                        .uploaded_bytes
+                        .insert(id, body.to_vec());
+                    StatusCode::OK
+                },
+            ),
+        )
+        .route(
+            "/api/tasks/{id}/submissions/from-keys",
+            post(
+                |State(st): State<Arc<Mutex<StrictMockState>>>,
+                 headers: AxHeaderMap,
+                 AxPath(id): AxPath<String>,
+                 Json(body): Json<Value>| async move {
+                    // Strict OpenAPI check for Bug 6!
+                    let worker = body["workerAddress"].as_str().unwrap_or("");
+                    let sig = body["signature"].as_str().unwrap_or("");
+                    let Some(arts) = body["artifacts"].as_array() else {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"code": "missing_artifacts"})),
+                        )
+                            .into_response();
+                    };
+                    if arts.is_empty() {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"code": "empty_artifacts"})),
+                        )
+                            .into_response();
+                    }
+                    let mut keys = Vec::new();
+                    for a in arts {
+                        let k = a["artifactKey"].as_str().unwrap_or("");
+                        let kk = a["keccak256Hash"].as_str().unwrap_or("");
+                        let sh = a["sha256Hash"].as_str().unwrap_or("");
+                        let role = a["role"].as_str().unwrap_or("");
+                        if k.is_empty()
+                            || !kk.starts_with("0x")
+                            || kk.len() != 66
+                            || sh.len() != 64
+                            || !VALID_ARTIFACT_ROLES.contains(&role)
+                        {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                Json(json!({"code": "invalid_artifact_descriptor", "artifact": a})),
+                            )
+                                .into_response();
+                        }
+                        keys.push(k.to_string());
+                    }
+                    let expected = canonical_submit_from_keys_message(&id, &keys);
+                    match recover_eip191_address(&expected, sig) {
+                        Ok(addr) if addr.eq_ignore_ascii_case(worker) => {
+                            st.lock().unwrap().last_submit_body = Some(body.clone());
+                            handle_paid_write_mock(
+                                st,
+                                &format!("/tasks/{id}/submissions/from-keys"),
+                                headers,
+                                body,
+                                1_000,
+                            )
+                        }
+                        err => (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"code": "invalid_signature", "message": format!("expected {expected}: {err:?}")})),
+                        )
+                            .into_response(),
+                    }
+                },
+            ),
+        )
+        .route(
+            "/api/tasks/{id}/submissions",
+            get(|AxPath(id): AxPath<String>, uri: Uri| async move {
+                let q = query_map(&uri);
+                if q.get("cursor").map(|s| s.as_str()) == Some("page-2") {
+                    Json(json!({
+                        "items": [{
+                            "id": "sub-2",
+                            "taskId": id,
+                            "workerAddress": WORKER_ADDR,
+                            "rejectedAt": "2026-04-01T12:00:00Z",
+                            "rejectionReason": "Incomplete CSV"
+                        }],
+                        "nextCursor": null
+                    }))
+                } else {
+                    Json(json!({
+                        "items": [{
+                            "id": "sub-1",
+                            "taskId": id,
+                            "workerAddress": WORKER_ADDR,
+                            "deliverableHash": "0x00"
+                        }],
+                        "nextCursor": "page-2"
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/api/tasks/{id}/submissions/{sid}/manifest",
+            get(|| async {
+                let raw = serde_json::to_vec(&json!({
+                    "submissionId": "sub-1",
+                    "artifacts": [{
+                        "artifactKey": "submissions/task-100/file-1.json",
+                        "sha256Hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "keccak256Hash": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "role": "final"
+                    }]
+                }))
+                .unwrap();
+                let commitment = keccak256_0x_bytes(&raw);
+                (
+                    StatusCode::OK,
+                    [
+                        ("content-type", "application/json".to_string()),
+                        ("x-deliverable-hash", commitment),
+                        ("x-hash-function", "keccak256".to_string()),
+                    ],
+                    raw,
+                )
+            }),
+        )
+        .route(
+            "/api/tasks/{id}/settle",
+            post(
+                |State(st): State<Arc<Mutex<StrictMockState>>>,
+                 headers: AxHeaderMap,
+                 AxPath(id): AxPath<String>,
+                 Json(body): Json<Value>| async move {
+                    let expected = format!("taskmarket:market:settle:{id}");
+                    let sig = body["signature"].as_str().unwrap_or("");
+                    if recover_eip191_address(&expected, sig).is_err() {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"code": "invalid_signature"})),
+                        )
+                            .into_response();
+                    }
+                    handle_paid_write_mock(st, &format!("/tasks/{id}/settle"), headers, body, 1_000)
+                },
+            ),
+        )
+        .route(
+            "/api/tasks/{id}/reject-delivery",
+            post(
+                |State(st): State<Arc<Mutex<StrictMockState>>>,
+                 headers: AxHeaderMap,
+                 AxPath(id): AxPath<String>,
+                 Json(body): Json<Value>| async move {
+                    let Some(exp) = body["expiresAt"].as_u64() else {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"code": "missing_expires_at"})),
+                        )
+                            .into_response();
+                    };
+                    let expected = format!("taskmarket:market:reject-delivery:{id}:{exp}");
+                    let sig = body["signature"].as_str().unwrap_or("");
+                    if recover_eip191_address(&expected, sig).is_err() {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"code": "invalid_signature"})),
+                        )
+                            .into_response();
+                    }
+                    handle_paid_write_mock(
+                        st,
+                        &format!("/tasks/{id}/reject-delivery"),
+                        headers,
+                        body,
+                        1_000,
+                    )
+                },
+            ),
+        )
+        .route(
+            "/api/ecosystem/events",
+            get(
+                |State(st): State<Arc<Mutex<StrictMockState>>>, uri: Uri| async move {
+                    let q = query_map(&uri);
+                    // Bug 12 strict check: reject `after=`!
+                    if q.contains_key("after") {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"code": "unknown_query_param", "message": "use since=, not after="})),
+                        )
+                            .into_response();
+                    }
+                    let since = q.get("since").cloned().unwrap_or_default();
+                    st.lock().unwrap().ecosystem_queries.push(since.clone());
+                    if since.is_empty() {
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "items": [
+                                    {"id": "ev-1", "type": "task_created", "taskId": "task-100", "at": "2026-04-01T10:00:00Z"},
+                                    {"id": "ev-2", "type": "submission_created", "taskId": "task-100", "at": "2026-04-01T10:05:00Z"}
+                                ],
+                                "nextCursor": "2026-04-01T10:05:00Z"
+                            })),
+                        )
+                            .into_response()
+                    } else {
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "items": [
+                                    {"id": "ev-3", "type": "task_accepted", "taskId": "task-100", "at": "2026-04-01T10:10:00Z"}
+                                ],
+                                "nextCursor": null
+                            })),
+                        )
+                            .into_response()
+                    }
+                },
+            ),
+        )
+        .route(
+            "/api/market-events",
+            get(
+                |State(st): State<Arc<Mutex<StrictMockState>>>, headers: AxHeaderMap| async move {
+                    if !verify_optional_read_auth(&st, &headers) {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({"code": "read_auth_required"})),
+                        )
+                            .into_response();
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "items": [
+                                {"id": "mev-1", "type": "worker_claimed", "taskId": "task-100", "at": "2026-04-01T10:02:00Z"}
+                            ]
+                        })),
+                    )
+                        .into_response()
+                },
+            ),
+        )
+        .route(
+            "/api/agents/action-queue",
+            get(
+                |State(st): State<Arc<Mutex<StrictMockState>>>,
+                 headers: AxHeaderMap,
+                 uri: Uri| async move {
+                    let q = query_map(&uri);
+                    verify_optional_read_auth(&st, &headers);
+                    let addr = q.get("address").cloned().unwrap_or_default();
+                    Json(json!({
+                        "address": addr,
+                        "items": [{
+                            "taskId": "task-100",
+                            "command": "taskmarket task settle task-100",
+                            "priority": "high"
+                        }]
+                    }))
+                },
+            ),
+        )
+        .route(
+            "/api/wallet/withdrawal-address",
+            get(
+                |State(st): State<Arc<Mutex<StrictMockState>>>, uri: Uri| async move {
+                    let q = query_map(&uri);
+                    let Some(addr) = q.get("address") else {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"code": "missing_address"})),
+                        )
+                            .into_response();
+                    };
+                    let cid = q
+                        .get("chainId")
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(0);
+                    let w = st
+                        .lock()
+                        .unwrap()
+                        .withdrawal_addresses
+                        .get(&(addr.to_ascii_lowercase(), cid))
+                        .cloned();
+                    (StatusCode::OK, Json(json!({ "withdrawalAddress": w }))).into_response()
+                },
+            ),
+        )
+        .route(
+            "/api/wallet/set-withdrawal-address",
+            post(
+                |State(st): State<Arc<Mutex<StrictMockState>>>, Json(body): Json<Value>| async move {
+                    let wallet = body["walletAddress"].as_str().unwrap_or("");
+                    let dest = body["withdrawalAddress"].as_str().unwrap_or("");
+                    let cid = body["chainId"].as_u64().unwrap_or(0);
+                    let nonce = body["nonce"].as_str().unwrap_or("");
+                    let expires_at = body["expiresAt"].as_u64().unwrap_or(0);
+                    let sig = body["signature"].as_str().unwrap_or("");
+                    let expected = canonical_set_withdrawal_v2_message(wallet, dest, cid, nonce, expires_at);
+                    match recover_eip191_address(&expected, sig) {
+                        Ok(rec) if rec.eq_ignore_ascii_case(wallet) => {
+                            let mut g = st.lock().unwrap();
+                            g.withdrawal_addresses
+                                .insert((wallet.to_ascii_lowercase(), cid), dest.to_string());
+                            g.last_set_withdrawal_body = Some(body.clone());
+                            (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "withdrawalAddress": dest,
+                                    "chainId": cid,
+                                    "accountRecoveryCode": "RECOVERY-ONCE-9999"
+                                })),
+                            )
+                                .into_response()
+                        }
+                        err => (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"code": "invalid_signature", "message": format!("{err:?}")})),
+                        )
+                            .into_response(),
+                    }
+                },
+            ),
+        )
+        .route(
+            "/api/wallet/withdraw",
+            post(
+                |State(st): State<Arc<Mutex<StrictMockState>>>, Json(body): Json<Value>| async move {
+                    st.lock().unwrap().last_withdraw_body = Some(body.clone());
+                    let method = body["method"].as_str().unwrap_or("");
+                    if method == "signed-transfer" {
+                        let stx = body["transaction"].as_str().unwrap_or("");
+                        if !stx.starts_with("0x76") {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                Json(json!({"code": "invalid_tempo_tx", "message": "expected 0x76"})),
+                            )
+                                .into_response();
+                        }
+                        return (
+                            StatusCode::OK,
+                            Json(json!({"status": "completed", "txHash": "0xtempowithdrawtx"})),
+                        )
+                            .into_response();
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({"status": "completed", "txHash": "0xbasewithdrawtx"})),
+                    )
+                        .into_response()
+                },
+            ),
+        )
+        .route(
+            "/api/intents",
+            get(
+                |State(st): State<Arc<Mutex<StrictMockState>>>, uri: Uri| async move {
+                    let q = query_map(&uri);
+                    let g = st.lock().unwrap();
+                    if let Some(idem) = q.get("idempotencyKey")
+                        && let Some(rec) = g.intents.get(idem)
+                    {
+                        return Json(json!({ "items": [rec] }));
+                    }
+                    if let Some(iid) = q.get("intentId") {
+                        for rec in g.intents.values() {
+                            if rec["intentId"].as_str() == Some(iid.as_str()) {
+                                return Json(json!({ "items": [rec] }));
+                            }
+                        }
+                    }
+                    Json(json!({ "items": [] }))
+                },
+            ),
+        )
+        .with_state(state);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}/api"), handle)
+}
+
+fn verify_optional_read_auth(st: &Arc<Mutex<StrictMockState>>, headers: &AxHeaderMap) -> bool {
+    let Some(addr) = headers
+        .get("x-taskmarket-caller-address")
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let Some(sig) = headers
+        .get("x-taskmarket-caller-signature")
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let msg = canonical_read_auth_message(addr);
+    if let Ok(rec) = recover_eip191_address(&msg, sig)
+        && rec.eq_ignore_ascii_case(addr)
+    {
+        st.lock().unwrap().read_auth_verified_count += 1;
+        return true;
+    }
+    false
+}
+
+fn handle_paid_write_mock(
+    st: Arc<Mutex<StrictMockState>>,
+    path: &str,
+    headers: AxHeaderMap,
+    _body: Value,
+    amount_micro: u64,
+) -> axum::response::Response {
+    let mut g = st.lock().unwrap();
+    if g.require_legal {
+        let got = headers
+            .get("x-taskmarket-legal-receipt")
+            .and_then(|v| v.to_str().ok());
+        if got.is_none() || got != g.accepted_receipt.as_deref() {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "code": "LEGAL_ACCEPTANCE_REQUIRED",
+                    "message": "Accept current legal bundle before paid writes"
+                })),
+            )
+                .into_response();
+        }
+    }
+
+    let idem = headers
+        .get("x-taskmarket-idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let x402_hdr = headers
+        .get("payment-signature")
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
+    let mpp_hdr = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| s.starts_with("Payment "))
+        .map(ToString::to_string);
+    let has_payment = x402_hdr.is_some() || mpp_hdr.is_some();
+    g.paid_calls.push((
+        path.to_string(),
+        idem.clone(),
+        x402_hdr.clone().or(mpp_hdr.clone()),
+    ));
+
+    if !has_payment {
+        if g.use_mpp_tempo {
+            let req_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+                serde_json::to_vec(&json!({
+                    "amount": amount_micro.to_string(),
+                    "currency": TASKMARKET_TEMPO_OUSD,
+                    "recipient": "0x000000000000000000000000000000000000c0de",
+                    "methodDetails": {
+                        "chainId": g.chain_id,
+                        "feePayer": true,
+                        "memo": "0x1111111111111111111111111111111111111111111111111111111111111111"
+                    }
+                }))
+                .unwrap(),
+            );
+            let hdr = format!(
+                "Payment id=\"chal-tempo-1\", realm=\"api.taskmarket.dev\", method=\"tempo\", intent=\"charge\", request=\"{req_b64}\""
+            );
+            return (
+                StatusCode::PAYMENT_REQUIRED,
+                [("www-authenticate", hdr)],
+                Json(json!({ "error": "payment_required" })),
+            )
+                .into_response();
+        } else {
+            return (
+                StatusCode::PAYMENT_REQUIRED,
+                Json(json!({
+                    "accepts": [
+                        {
+                            "scheme": "exact",
+                            "network": "eip155:999999",
+                            "payTo": "0x000000000000000000000000000000000000beef",
+                            "maxAmountRequired": "999999999",
+                            "asset": TASKMARKET_BASE_USDC,
+                            "maxTimeoutSeconds": 300
+                        },
+                        {
+                            "scheme": "exact",
+                            "network": format!("eip155:{}", g.chain_id),
+                            "payTo": "0x000000000000000000000000000000000000c0de",
+                            "maxAmountRequired": amount_micro.to_string(),
+                            "asset": default_payment_token_contract(g.chain_id),
+                            "maxTimeoutSeconds": 300
+                        }
+                    ]
+                })),
+            )
+                .into_response();
+        }
+    }
+
+    if let Some(ref mpp) = mpp_hdr {
+        // Verify Tempo FeePayerEnvelope 0x78 structure!
+        let b64 = mpp.trim_start_matches("Payment ").trim();
+        let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(b64)
+            .unwrap();
+        let cred: Value = serde_json::from_slice(&raw).unwrap();
+        let sig_hex = cred["payload"]["signature"].as_str().unwrap_or("");
+        assert!(
+            sig_hex.starts_with("0x78"),
+            "MPP Tempo payment must wrap 0x78 FeePayerEnvelope, got {sig_hex}"
+        );
+    }
+
+    if g.force_409_in_flight {
+        let intent_id = format!("intent-{idem}");
+        g.intents.insert(
+            idem.clone(),
+            json!({
+                "intentId": intent_id,
+                "idempotencyKey": idem,
+                "status": "completed",
+                "txHash": "0xreconciledtx123",
+                "refund": null
+            }),
+        );
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "code": "intent_in_flight",
+                "intentId": intent_id,
+                "intentStatus": "broadcast",
+                "message": "Intent is currently in flight"
+            })),
+        )
+            .into_response();
+    }
+
+    if g.force_503_facilitator {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "code": "facilitator_unavailable",
+                "message": "x402 facilitator temporarily unavailable"
+            })),
+        )
+            .into_response();
+    }
+
+    if g.force_202_recording_pending {
+        let intent_id = format!("intent-202-{idem}");
+        g.intents.insert(
+            idem.clone(),
+            json!({
+                "intentId": intent_id,
+                "idempotencyKey": idem,
+                "status": "completed",
+                "txHash": "0x202minedtx",
+                "refund": null
+            }),
+        );
+        return (
+            StatusCode::ACCEPTED,
+            Json(json!({
+                "status": "recording_pending",
+                "intentId": intent_id,
+                "txHash": "0x202minedtx"
+            })),
+        )
+            .into_response();
+    }
+
+    let intent_id = format!("intent-ok-{idem}");
+    g.intents.insert(
+        idem.clone(),
+        json!({
+            "intentId": intent_id,
+            "idempotencyKey": idem,
+            "status": "completed",
+            "txHash": "0xsettledtx999",
+            "refund": null
+        }),
+    );
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "intentId": intent_id,
+            "txHash": "0xsettledtx999"
+        })),
+    )
+        .into_response()
+}
+
+// =========================================================================
+// Bug 1: Canonical 4-network defaults & auto-alignment
+// =========================================================================
+#[test]
+fn bug01_default_config_targets_testnet_and_aligns_on_chain_switch() {
+    let cfg = TaskmarketConfig::default();
+    assert_eq!(cfg.chain_id, TASKMARKET_TEST_CHAIN_ID);
+    assert_eq!(cfg.base_url, TASKMARKET_TESTNET_BASE_URL);
+    assert_eq!(canonical_base_url_for_chain(8453), TASKMARKET_PROD_BASE_URL);
+    assert_eq!(canonical_base_url_for_chain(4217), TASKMARKET_PROD_BASE_URL);
+    assert_eq!(
+        canonical_base_url_for_chain(84532),
+        TASKMARKET_TESTNET_BASE_URL
+    );
+    assert_eq!(
+        canonical_base_url_for_chain(42431),
+        TASKMARKET_TESTNET_BASE_URL
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = TaskmarketController::open(tmp.path().to_path_buf()).unwrap();
+    c.update_config(TaskmarketConfigPatch {
+        chain_id: Some(TASKMARKET_BASE_CHAIN_ID),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(c.config.base_url, TASKMARKET_PROD_BASE_URL);
+
+    // Switching back to Tempo Moderato (42431) auto-aligns to testnet API
+    c.update_config(TaskmarketConfigPatch {
+        chain_id: Some(TASKMARKET_TEMPO_TEST_CHAIN_ID),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(c.config.base_url, TASKMARKET_TESTNET_BASE_URL);
+
+    // Custom localhost base URL is preserved on chain switch
+    c.update_config(TaskmarketConfigPatch {
+        base_url: Some("http://127.0.0.1:9999/api".into()),
+        chain_id: Some(TASKMARKET_BASE_CHAIN_ID),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(c.config.base_url, "http://127.0.0.1:9999/api");
+}
+
+// =========================================================================
+// Bug 2 + Bug 3: Canonical EIP-191 read/write auth + Legal Consent Flow
+// =========================================================================
+#[tokio::test]
+async fn bug02_and_bug03_canonical_signatures_and_legal_acceptance_flow() {
+    let st = Arc::new(Mutex::new(StrictMockState {
+        require_legal: true,
+        chain_id: TASKMARKET_TEST_CHAIN_ID,
+        ..Default::default()
+    }));
+    let (base_url, srv) = spawn_strict_mock(Arc::clone(&st)).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = open_enabled_controller(tmp.path(), &base_url, TASKMARKET_TEST_CHAIN_ID);
+    let signer = test_signer();
+
+    // Canonical read-auth header is accepted by server
+    let adp = c.build_adapter(0).unwrap();
+    let auth = c.resolve_read_auth(None).expect("vault read auth");
+    let _ = adp.list_tasks(&TaskFilter::default(), Some(&auth)).await.unwrap();
+    assert_eq!(st.lock().unwrap().read_auth_verified_count, 1);
+
+    // Legal consent refuses auto-accept when confirmed_by_human == false
+    let err = c.accept_legal_bundle(adp.as_ref(), false).await.unwrap_err();
+    assert!(matches!(err, TaskmarketError::ApprovalRequired(_)));
+
+    // Before legal acceptance, ClaimTask returns LegalAcceptanceRequired
+    let op = c
+        .prepare_op(PrepareOpRequest {
+            kind: OpKind::ClaimTask,
+            task_id: Some("task-100".into()),
+            worker_address: Some(signer.payer_address().into()),
+            submission_id: None,
+            artifact_id: None,
+            artifact_ids: vec![],
+            body: json!({}),
+            escrow_micro_usd: 0,
+            fee_ceiling_micro_usd: 5_000,
+        })
+        .unwrap();
+    c.approve_op_with_biometric(op.op_id, None, true).unwrap();
+    let adp2 = c.build_adapter(op.approved_max_micro_usd).unwrap();
+    let res = c
+        .execute_op(op.op_id, adp2.as_ref(), &signer, None, &test_policy_permissive())
+        .await;
+    assert!(
+        matches!(res, Err(TaskmarketError::LegalAcceptanceRequired { .. })),
+        "expected LegalAcceptanceRequired, got {res:?}"
+    );
+    // Op stays Approved (retryable once user accepts legal terms), NOT Failed!
+    assert_eq!(c.journal.get(op.op_id).unwrap().phase, OpPhase::Approved);
+
+    // Human reviews & accepts legal bundle -> receipt sealed -> claim succeeds with canonical sig!
+    let status = c.get_legal_status(adp.as_ref()).await.unwrap();
+    assert!(!status.accepted);
+    let accepted = c.accept_legal_bundle(adp.as_ref(), true).await.unwrap();
+    assert!(accepted.accepted);
+    assert!(c.snapshot().has_legal_receipt);
+
+    let done = c
+        .execute_op(op.op_id, adp2.as_ref(), &signer, None, &test_policy_permissive())
+        .await
+        .unwrap();
+    assert_eq!(done.phase, OpPhase::Completed);
+    assert!(st.lock().unwrap().last_claim_body.is_some());
+    srv.abort();
+}
+
+// =========================================================================
+// Bug 4: Tempo OUSD + MPP Authorization: Payment (0x78) + 0x76 withdrawal
+// =========================================================================
+#[tokio::test]
+async fn bug04_tempo_mpp_payment_and_0x76_signed_transfer_withdrawal() {
+    let st = Arc::new(Mutex::new(StrictMockState {
+        chain_id: TASKMARKET_TEMPO_CHAIN_ID,
+        use_mpp_tempo: true,
+        ..Default::default()
+    }));
+    let (base_url, srv) = spawn_strict_mock(Arc::clone(&st)).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = open_enabled_controller(tmp.path(), &base_url, TASKMARKET_TEMPO_CHAIN_ID);
+    let signer = test_signer();
+
+    // 1. MPP Tempo paid CreateTask (accepts 402 WWW-Authenticate: Payment -> signs 0x78 FeePayerEnvelope)
+    let body = build_create_task_body(
+        "Tempo MPP Task — Verify OUSD MPP flow",
+        1_000_000,
+        86_400,
+        &["tempo".into()],
+        TASKMARKET_TEMPO_CHAIN_ID,
+        Some("claim"),
+        Some("standard"),
+    );
+    let op = c
+        .prepare_op(PrepareOpRequest {
+            kind: OpKind::CreateTask,
+            task_id: None,
+            worker_address: None,
+            submission_id: None,
+            artifact_id: None,
+            artifact_ids: vec![],
+            body,
+            escrow_micro_usd: 1_000_000,
+            fee_ceiling_micro_usd: 10_000,
+        })
+        .unwrap();
+    c.approve_op_with_biometric(op.op_id, None, true).unwrap();
+    let adp = c.build_adapter(op.approved_max_micro_usd).unwrap();
+    let done = c
+        .execute_op(op.op_id, adp.as_ref(), &signer, None, &test_policy_permissive())
+        .await
+        .unwrap();
+    assert_eq!(done.phase, OpPhase::Completed);
+    assert_eq!(done.payment_outcome, OutcomeTrack::Confirmed);
+
+    // 2. SetWithdrawalAddress v2 (returns one-time accountRecoveryCode + persists local pin)
+    let set_op = c
+        .prepare_op(PrepareOpRequest {
+            kind: OpKind::SetWithdrawalAddress,
+            task_id: None,
+            worker_address: None,
+            submission_id: None,
+            artifact_id: None,
+            artifact_ids: vec![],
+            body: json!({ "withdrawalAddress": WORKER_ADDR }),
+            escrow_micro_usd: 0,
+            fee_ceiling_micro_usd: 0,
+        })
+        .unwrap();
+    c.approve_op_with_biometric(set_op.op_id, None, true).unwrap();
+    let set_done = c
+        .execute_op(set_op.op_id, adp.as_ref(), &signer, None, &test_policy_permissive())
+        .await
+        .unwrap();
+    assert_eq!(set_done.phase, OpPhase::Completed);
+    assert!(set_done.response_json.as_ref().map(|v| v.to_string()).unwrap_or_default().contains("RECOVERY-ONCE-9999"));
+
+    // 3. Bug 21: Server-side withdrawal pin verification succeeds against live mock
+    let verified = c
+        .verify_withdrawal_from_server(TASKMARKET_TEMPO_CHAIN_ID, adp.as_ref(), None)
+        .await
+        .unwrap();
+    assert!(verified.eq_ignore_ascii_case(WORKER_ADDR));
+
+    // 4. Tempo Withdraw uses method: "signed-transfer" + 0x76 Tempo tx!
+    let wd_op = c
+        .prepare_op(PrepareOpRequest {
+            kind: OpKind::Withdraw,
+            task_id: None,
+            worker_address: None,
+            submission_id: None,
+            artifact_id: None,
+            artifact_ids: vec![],
+            body: json!({ "amount": "500000" }),
+            escrow_micro_usd: 500_000,
+            fee_ceiling_micro_usd: 0,
+        })
+        .unwrap();
+    c.approve_op_with_biometric(wd_op.op_id, None, true).unwrap();
+    let wd_done = c
+        .execute_op(wd_op.op_id, adp.as_ref(), &signer, None, &test_policy_permissive())
+        .await
+        .unwrap();
+    assert_eq!(wd_done.phase, OpPhase::Completed);
+    let wd_body = st.lock().unwrap().last_withdraw_body.clone().unwrap();
+    assert_eq!(wd_body["method"], json!("signed-transfer"));
+    assert!(wd_body["transaction"].as_str().unwrap().starts_with("0x76"));
+    srv.abort();
+}
+
+// =========================================================================
+// Bugs 5, 6, 7, 8, 9, 10, 11: Upload schema, reuse, manifest keccak256,
+// camelCase checks, RFC-4180 CSV, binary leak scan, SSRF guard
+// =========================================================================
+#[tokio::test]
+async fn bugs05_to_11_upload_reuse_manifest_checks_binary_and_ssrf() {
+    // Bug 7 & 10: camelCase TaskCheckSpec + RFC-4180 CSV + honest binary leak scan
+    let specs: Vec<TaskCheckSpec> = serde_json::from_value(json!([
+        {"kind": "csvNormalized", "expectedHeaders": ["name", "bio", "score"], "minRows": 1},
+        {"kind": "nonEmptyText"},
+        {"kind": "fileSizeBounds", "minBytes": 10, "maxBytes": 4096}
+    ]))
+    .unwrap();
+    let csv = b"name,bio,score\n\"Alice, PhD\",\"Quotes \"\"here\"\", ok\",98\n";
+    let report = run_narrow_checks(csv, &specs);
+    assert!(report.passed, "RFC-4180 quoted comma CSV must pass: {report:?}");
+
+    let bin_scan = scan_artifact_for_leaks(&[0xff, 0xfe, 0x00, 0x01, 0x80]);
+    assert!(bin_scan.binary_unscanned);
+    assert!(!bin_scan.passed, "binary artifact must NOT pass as Leak Scan Clean");
+
+    // Bug 8: SSRF guard rejects private IP / non-HTTPS / embedded creds
+    assert!(validate_presigned_upload_url("https://169.254.169.254/latest").is_err());
+    assert!(validate_presigned_upload_url("http://evil.example/upload").is_err());
+    assert!(validate_presigned_upload_url("https://user:pass@r2.example/x").is_err());
+    assert!(validate_presigned_upload_url("https://bucket.r2.cloudflarestorage.com/obj?X-Amz-Signature=abc").is_ok());
+
+    // Bugs 5, 6, 9: full upload -> submit -> second submit reusing uploaded artifact -> manifest verification
+    let st = Arc::new(Mutex::new(StrictMockState {
+        chain_id: TASKMARKET_TEST_CHAIN_ID,
+        ..Default::default()
+    }));
+    let (base_url, srv) = spawn_strict_mock(Arc::clone(&st)).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = open_enabled_controller(tmp.path(), &base_url, TASKMARKET_TEST_CHAIN_ID);
+    let signer = test_signer();
+
+    let deliverable = tmp.path().join("result.json");
+    std::fs::write(&deliverable, r#"{"findings": ["reentrancy"]}"#).unwrap();
+    // Legacy role "deliverable" normalizes cleanly to "final"
+    let art = c
+        .stage_artifact(
+            "task-100",
+            &deliverable,
+            "result.json",
+            "application/json",
+            "deliverable",
+            &[TaskCheckSpec::JsonValid],
+        )
+        .unwrap();
+    assert_eq!(art.role, "final");
+    assert!(art.frozen_keccak256.starts_with("0x") && art.frozen_keccak256.len() == 66);
+
+    // First submit uploads to R2 and populates artifacts[] with keccak256Hash + canonical signature
+    let op1 = c
+        .prepare_op(PrepareOpRequest {
+            kind: OpKind::SubmitWork,
+            task_id: Some("task-100".into()),
+            worker_address: Some(signer.payer_address().into()),
+            submission_id: None,
+            artifact_id: Some(art.artifact_id.clone()),
+            artifact_ids: vec![],
+            body: json!({}),
+            escrow_micro_usd: 0,
+            fee_ceiling_micro_usd: 5_000,
+        })
+        .unwrap();
+    c.approve_op_with_biometric(op1.op_id, Some(&art.artifact_id), true)
+        .unwrap();
+    let adp = c.build_adapter(op1.approved_max_micro_usd).unwrap();
+    let done1 = c
+        .execute_op(op1.op_id, adp.as_ref(), &signer, None, &test_policy_permissive())
+        .await
+        .unwrap();
+    assert_eq!(done1.phase, OpPhase::Completed);
+
+    // Second submit reusing ALREADY uploaded artifact MUST STILL populate artifacts[] (Bug 6)!
+    let op2 = c
+        .prepare_op(PrepareOpRequest {
+            kind: OpKind::SubmitWork,
+            task_id: Some("task-100".into()),
+            worker_address: Some(signer.payer_address().into()),
+            submission_id: None,
+            artifact_id: Some(art.artifact_id.clone()),
+            artifact_ids: vec![],
+            body: json!({}),
+            escrow_micro_usd: 0,
+            fee_ceiling_micro_usd: 5_000,
+        })
+        .unwrap();
+    c.approve_op_with_biometric(op2.op_id, Some(&art.artifact_id), true)
+        .unwrap();
+    let done2 = c
+        .execute_op(op2.op_id, adp.as_ref(), &signer, None, &test_policy_permissive())
+        .await
+        .unwrap();
+    assert_eq!(done2.phase, OpPhase::Completed);
+    let body2 = st.lock().unwrap().last_submit_body.clone().unwrap();
+    assert_eq!(body2["artifacts"].as_array().unwrap().len(), 1);
+
+    // Bug 9: inspect_submission_manifest reads sha256Hash + verifies raw-bytes keccak256 commitment!
+    let manifest = c
+        .inspect_submission_manifest("task-100", "sub-1", None)
+        .await
+        .unwrap();
+    assert_eq!(manifest["commitmentVerified"], json!(true));
+    assert_eq!(manifest["verificationLevel"], json!("chainCommitmentVerified"));
+    assert_eq!(manifest["artifacts"][0]["hasSha256"], json!(true));
+
+    // Bug 15: paginated list_submissions collects page 1 + page 2 and flags rejectedAt
+    let subs = c.list_submissions_and_verify("task-100", None).await.unwrap();
+    assert_eq!(subs["count"], json!(2));
+    assert_eq!(subs["submissions"][1]["isRejected"], json!(true));
+    srv.abort();
+}
+
+// =========================================================================
+// Bugs 12, 13, 14, 16, 17: Scoped events (since=/items), personal /market-events,
+// /agents/action-queue, nested terms.*, pendingActions CLI parsing, settle/reject-delivery
+// =========================================================================
+#[tokio::test]
+async fn bugs12_to_17_events_parsing_action_queue_and_lifecycle_exits() {
+    assert_eq!(
+        PendingActionKind::parse("taskmarket task settle task-100"),
+        PendingActionKind::SettleTask
+    );
+    assert_eq!(
+        PendingActionKind::parse("taskmarket task refund-expired task-100"),
+        PendingActionKind::RefundExpired
+    );
+    assert_eq!(
+        PendingActionKind::parse("taskmarket task reject-submission task-100 --worker 0x1"),
+        PendingActionKind::RejectSubmission
+    );
+    assert_eq!(
+        PendingActionKind::parse("taskmarket task requester-timeout task-100"),
+        PendingActionKind::RequesterTimeout
+    );
+
+    let st = Arc::new(Mutex::new(StrictMockState {
+        chain_id: TASKMARKET_TEST_CHAIN_ID,
+        ..Default::default()
+    }));
+    let (base_url, srv) = spawn_strict_mock(Arc::clone(&st)).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = open_enabled_controller(tmp.path(), &base_url, TASKMARKET_TEST_CHAIN_ID);
+    let signer = test_signer();
+    let adp = c.build_adapter(5_000).unwrap();
+
+    // Bug 14: nested terms.* and bonus fields parse properly
+    let raw = adp.list_tasks(&TaskFilter::default(), None).await.unwrap();
+    let list = parse_rich_task_list(&raw, Utc::now());
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].settlement.review_window_secs, Some(86400));
+    assert_eq!(list[0].settlement.reject_fee_bps, Some(250));
+    assert_eq!(list[0].settlement.max_revisions, Some(2));
+    assert_eq!(list[0].net_reward_micro_usd, 975_000);
+    assert_eq!(list[0].estimated_worker_usd_bonus, 25_000);
+    let first_raw = &raw["items"][0];
+    let detail = parse_rich_task_detail(first_raw, Utc::now());
+    assert_eq!(detail.pending_actions[0], PendingActionKind::SettleTask);
+    assert_eq!(detail.pending_actions[1], PendingActionKind::RefundExpired);
+
+    // Bug 12 & 13: authenticated poll_events uses personal /market-events...
+    let added1 = c.poll_events(adp.as_ref(), &["task-100".into()], None).await.unwrap();
+    assert_eq!(added1.len(), 1);
+    assert_eq!(added1[0].id, "mev-1");
+    let cleared = c.acknowledge_notifications(&[]).unwrap();
+    assert_eq!(cleared, 1);
+    assert!(c.event_feed.queued_notification_ids.is_empty());
+
+    // ...and unauthenticated /ecosystem/events uses since= (never after=) and parses items/type/at!
+    let mut eco_feed = EventFeedState::default();
+    let eco_path = tmp.path().join("eco-events.json");
+    let eco_added = eco_feed
+        .bootstrap_and_poll_scoped(
+            &eco_path,
+            adp.as_ref(),
+            &base_url,
+            Some(TASKMARKET_TEST_CHAIN_ID),
+            None,
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(eco_added.len() >= 2, "expected >=2 ecosystem events, got {}", eco_added.len());
+    assert!(!st.lock().unwrap().ecosystem_queries.is_empty());
+
+    // Action queue works
+    let aq = c.get_action_queue(adp.as_ref(), 20, None, None).await.unwrap();
+    assert_eq!(aq["items"].as_array().unwrap().len(), 1);
+
+    // Bug 17: SettleTask and RejectDelivery execute cleanly with canonical signatures
+    for kind in [OpKind::SettleTask, OpKind::RejectDelivery] {
+        let op = c
+            .prepare_op(PrepareOpRequest {
+                kind,
+                task_id: Some("task-100".into()),
+                worker_address: Some(WORKER_ADDR.into()),
+                submission_id: None,
+                artifact_id: None,
+                artifact_ids: vec![],
+                body: json!({}),
+                escrow_micro_usd: 0,
+                fee_ceiling_micro_usd: 5_000,
+            })
+            .unwrap();
+        c.approve_op_with_biometric(op.op_id, None, true).unwrap();
+        let done = c
+            .execute_op(op.op_id, adp.as_ref(), &signer, None, &test_policy_permissive())
+            .await
+            .unwrap();
+        assert_eq!(done.phase, OpPhase::Completed);
+    }
+    srv.abort();
+}
+
+// =========================================================================
+// Bugs 18, 19, 20, 22, 23, 25: 202 recording_pending, 409 intent_in_flight
+// (no SpendLedger release!), GET /api/intents reconciliation, phase guards,
+// cancel_op, ChallengeRequested crash recovery, non-overwrite wallet
+// =========================================================================
+#[tokio::test]
+async fn bugs18_to_25_payment_recovery_phase_guards_and_spend_safety() {
+    // Part A: HTTP 409 intent_in_flight keeps SpendLedger Ambiguous -> resume reconciles via GET /api/intents!
+    let st = Arc::new(Mutex::new(StrictMockState {
+        chain_id: TASKMARKET_TEST_CHAIN_ID,
+        force_409_in_flight: true,
+        ..Default::default()
+    }));
+    let (base_url, srv) = spawn_strict_mock(Arc::clone(&st)).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = open_enabled_controller(tmp.path(), &base_url, TASKMARKET_TEST_CHAIN_ID);
+    let signer = test_signer();
+
+    let op = c
+        .prepare_op(PrepareOpRequest {
+            kind: OpKind::ClaimTask,
+            task_id: Some("task-100".into()),
+            worker_address: Some(signer.payer_address().into()),
+            submission_id: None,
+            artifact_id: None,
+            artifact_ids: vec![],
+            body: json!({}),
+            escrow_micro_usd: 0,
+            fee_ceiling_micro_usd: 5_000,
+        })
+        .unwrap();
+    c.approve_op_with_biometric(op.op_id, None, true).unwrap();
+    let adp = c.build_adapter(op.approved_max_micro_usd).unwrap();
+    let res409 = c
+        .execute_op(op.op_id, adp.as_ref(), &signer, None, &test_policy_permissive())
+        .await
+        .unwrap();
+    assert_eq!(res409.phase, OpPhase::Reconciling, "409 intent_in_flight MUST stay Reconciling");
+    // SpendLedger MUST remain Ambiguous (daily committed >= 1000, NOT released!)
+    let snap_mid = c.spend_ledger.snapshot(Utc::now());
+    assert!(snap_mid.spent_today_micro_usd >= 1_000);
+
+    // Bug 19: Re-entering execute_op or approve_op on Reconciling op MUST fail!
+    assert!(c.approve_op_with_biometric(op.op_id, None, true).is_err());
+    assert!(
+        c.execute_op(op.op_id, adp.as_ref(), &signer, None, &test_policy_permissive())
+            .await
+            .is_err()
+    );
+
+    // Bug 23: resume_operation queries GET /api/intents -> resolves Reconciling to Completed!
+    let resumed = c
+        .resume_operation(op.op_id, adp.as_ref(), None)
+        .await
+        .unwrap();
+    assert_eq!(resumed.phase, OpPhase::Completed);
+    assert_eq!(resumed.payment_tx_hash.as_deref(), Some("0xreconciledtx123"));
+    assert_eq!(resumed.indexing_outcome, OutcomeTrack::Confirmed);
+
+    // Re-entering execute_op on Completed op MUST fail!
+    assert!(
+        c.execute_op(op.op_id, adp.as_ref(), &signer, None, &test_policy_permissive())
+            .await
+            .is_err()
+    );
+
+    // Part B: HTTP 202 recording_pending -> Reconciling + indexing_outcome == Pending -> resume finishes!
+    {
+        let mut g = st.lock().unwrap();
+        g.force_409_in_flight = false;
+        g.force_202_recording_pending = true;
+    }
+    let op202 = c
+        .prepare_op(PrepareOpRequest {
+            kind: OpKind::SettleTask,
+            task_id: Some("task-100".into()),
+            worker_address: None,
+            submission_id: None,
+            artifact_id: None,
+            artifact_ids: vec![],
+            body: json!({}),
+            escrow_micro_usd: 0,
+            fee_ceiling_micro_usd: 5_000,
+        })
+        .unwrap();
+    c.approve_op_with_biometric(op202.op_id, None, true).unwrap();
+    let r202 = c
+        .execute_op(op202.op_id, adp.as_ref(), &signer, None, &test_policy_permissive())
+        .await
+        .unwrap();
+    assert_eq!(r202.phase, OpPhase::Reconciling);
+    assert_eq!(r202.indexing_outcome, OutcomeTrack::Pending);
+    let r202_done = c
+        .resume_operation(op202.op_id, adp.as_ref(), None)
+        .await
+        .unwrap();
+    assert_eq!(r202_done.phase, OpPhase::Completed);
+    assert_eq!(r202_done.indexing_outcome, OutcomeTrack::Confirmed);
+
+    // Part C: HTTP 503 facilitator_unavailable -> Reconciling + sealed credential replay!
+    {
+        let mut g = st.lock().unwrap();
+        g.force_202_recording_pending = false;
+        g.force_503_facilitator = true;
+    }
+    let op503 = c
+        .prepare_op(PrepareOpRequest {
+            kind: OpKind::SettleTask,
+            task_id: Some("task-100".into()),
+            worker_address: None,
+            submission_id: None,
+            artifact_id: None,
+            artifact_ids: vec![],
+            body: json!({}),
+            escrow_micro_usd: 0,
+            fee_ceiling_micro_usd: 5_000,
+        })
+        .unwrap();
+    c.approve_op_with_biometric(op503.op_id, None, true).unwrap();
+    let r503 = c
+        .execute_op(op503.op_id, adp.as_ref(), &signer, None, &test_policy_permissive())
+        .await
+        .unwrap();
+    assert_eq!(r503.phase, OpPhase::Reconciling);
+    // Clear 503 fault; resume replays the sealed signed payment credential!
+    st.lock().unwrap().force_503_facilitator = false;
+    let r503_done = c
+        .resume_operation(op503.op_id, adp.as_ref(), None)
+        .await
+        .unwrap();
+    assert_eq!(r503_done.phase, OpPhase::Completed);
+
+    // Bug 19: cancel_op works on Prepared, rejects Completed
+    let op_can = c
+        .prepare_op(PrepareOpRequest {
+            kind: OpKind::CancelTask,
+            task_id: Some("task-100".into()),
+            worker_address: None,
+            submission_id: None,
+            artifact_id: None,
+            artifact_ids: vec![],
+            body: json!({}),
+            escrow_micro_usd: 0,
+            fee_ceiling_micro_usd: 5_000,
+        })
+        .unwrap();
+    let cancelled = c.cancel_op(op_can.op_id).unwrap();
+    assert_eq!(cancelled.phase, OpPhase::Cancelled);
+    assert!(c.cancel_op(op.op_id).is_err());
+
+    // Bug 20: ChallengeRequested crash recovery — unreserved recovers to Failed; reserved recovers to Reconciling!
+    let mut orphaned_unreserved = op_can.clone();
+    orphaned_unreserved.op_id = Uuid::new_v4();
+    orphaned_unreserved.phase = OpPhase::ChallengeRequested;
+    orphaned_unreserved.spend_reservation_id = None;
+    c.journal.upsert_and_persist(orphaned_unreserved.clone()).unwrap();
+
+    let mut orphaned_reserved = op_can.clone();
+    orphaned_reserved.op_id = Uuid::new_v4();
+    orphaned_reserved.phase = OpPhase::ChallengeRequested;
+    orphaned_reserved.spend_reservation_id = Some(Uuid::new_v4());
+    c.journal.upsert_and_persist(orphaned_reserved.clone()).unwrap();
+
+    let reopened = TaskmarketController::open(tmp.path().to_path_buf()).unwrap();
+    assert_eq!(
+        reopened.journal.get(orphaned_unreserved.op_id).unwrap().phase,
+        OpPhase::Failed
+    );
+    assert_eq!(
+        reopened.journal.get(orphaned_reserved.op_id).unwrap().phase,
+        OpPhase::Reconciling
+    );
+
+    // Bug 29.5: create_dedicated_wallet is idempotent and NEVER overwrites existing wallet.seal!
+    let addr_before = c.wallet_status().wallet_address.clone();
+    let status_after = c.create_dedicated_wallet().unwrap();
+    assert_eq!(status_after.wallet_address, addr_before);
+
+    srv.abort();
+}
+
+// =========================================================================
+// Bugs 26 & 28: BundledCliAdapter allowlist/args & 4-authority supervision
+// =========================================================================
+#[test]
+fn bugs26_and_28_supervision_gates_and_cli_allowlist() {
+    assert!(BundledCliAdapter::validate_subcommand("task").is_ok());
+    assert!(BundledCliAdapter::validate_subcommand("wallet").is_ok());
+    assert!(BundledCliAdapter::validate_subcommand("rm").is_err());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = TaskmarketController::open(tmp.path().to_path_buf()).unwrap();
+    c.update_config(TaskmarketConfigPatch {
+        enabled: Some(true),
+        paused: Some(true),
+        ..Default::default()
+    })
+    .unwrap();
+
+    // Paused blocks new ClaimTask & CreateTask...
+    assert!(
+        c.prepare_op(PrepareOpRequest {
+            kind: OpKind::ClaimTask,
+            task_id: Some("t1".into()),
+            worker_address: None,
+            submission_id: None,
+            artifact_id: None,
+            artifact_ids: vec![],
+            body: json!({}),
+            escrow_micro_usd: 0,
+            fee_ceiling_micro_usd: 1_000,
+        })
+        .is_err()
+    );
+    // ...while existing exits (SettleTask, ReleaseTask) stay unblocked!
+    assert!(
+        c.prepare_op(PrepareOpRequest {
+            kind: OpKind::SettleTask,
+            task_id: Some("t1".into()),
+            worker_address: None,
+            submission_id: None,
+            artifact_id: None,
+            artifact_ids: vec![],
+            body: json!({}),
+            escrow_micro_usd: 0,
+            fee_ceiling_micro_usd: 1_000,
+        })
+        .is_ok()
+    );
+
+    // Unpause, test EscrowDecisionAuthority cap ($25 default) & FeeAllowance cap
+    c.update_config(TaskmarketConfigPatch {
+        paused: Some(false),
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(
+        c.prepare_op(PrepareOpRequest {
+            kind: OpKind::CreateTask,
+            task_id: None,
+            worker_address: None,
+            submission_id: None,
+            artifact_id: None,
+            artifact_ids: vec![],
+            body: json!({}),
+            escrow_micro_usd: 50_000_000, // > $25 cap
+            fee_ceiling_micro_usd: 1_000,
+        })
+        .is_err()
+    );
+
+    // Bug 28: ClaimTask, CancelTask, RejectDelivery, SettleTask are all financial (require biometric)
+    assert!(OpKind::ClaimTask.is_financial());
+    assert!(OpKind::CancelTask.is_financial());
+    assert!(OpKind::RejectDelivery.is_financial());
+    assert!(OpKind::SettleTask.is_financial());
+    assert!(OpKind::AcceptSubmission.is_financial());
+
+    // Bug 25.4: AcceptSubmission does NOT inflate approved_max_micro_usd with escrow_micro_usd!
+    let acc = c
+        .prepare_op(PrepareOpRequest {
+            kind: OpKind::AcceptSubmission,
+            task_id: Some("t1".into()),
+            worker_address: Some(WORKER_ADDR.into()),
+            submission_id: Some("s1".into()),
+            artifact_id: None,
+            artifact_ids: vec![],
+            body: json!({ "worker": WORKER_ADDR }),
+            escrow_micro_usd: 5_000_000,
+            fee_ceiling_micro_usd: 10_000,
+        })
+        .unwrap();
+    assert_eq!(acc.approved_max_micro_usd, 10_000);
+}

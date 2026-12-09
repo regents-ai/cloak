@@ -1,0 +1,210 @@
+import CloakChat
+import CloakFFI
+import Foundation
+import Testing
+
+@Suite("Taskmarket FFI & Edge-Case Contracts")
+struct TaskmarketFFITests {
+    private struct DirReq: Encodable { let dataDir: String }
+
+    private struct ConfigDTO: Decodable {
+        let enabled, paused, requireTor: Bool
+        let baseUrl: String
+        let chainId: UInt64
+        let torSocksUnixPath: String?
+    }
+
+    private struct GateDTO: Decodable {
+        let allowed, requireTor: Bool
+        let torSocksUnixPath: String?
+    }
+
+    private struct WalletStatusDTO: Decodable {
+        let configured, keyStoredInVault: Bool
+        let walletAddress: String?
+    }
+
+    private struct LeakScanDTO: Decodable {
+        let passed: Bool
+        let secretCount, piiCount: Int
+        let binaryUnscanned: Bool?
+    }
+
+    private struct CheckReportDTO: Decodable {
+        let passed: Bool
+    }
+
+    private struct ArtifactDTO: Decodable {
+        let artifactId, taskId, role, frozenSha256: String
+        let frozenKeccak256: String?
+        let checkReport: CheckReportDTO
+        let leakScan: LeakScanDTO
+    }
+
+    private struct OpDTO: Decodable {
+        let opId, kind, phase: String
+        let approvedMaxMicroUsd, escrowMicroUsd, feeCeilingMicroUsd: UInt64
+    }
+
+    private struct SnapshotDTO: Decodable {
+        let config: ConfigDTO
+        let networkGate: GateDTO
+        let walletStatus: WalletStatusDTO?
+        let operations: [OpDTO]
+        let artifacts: [ArtifactDTO]
+        let hasLegalReceipt: Bool?
+    }
+
+    private func makeTempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cloak-tm-swift-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    @Test("Default testnet URL alignment, Tempo Moderato (42431), and Unix Tor socket sync")
+    func networkAlignmentAndUnixTorSocket() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let initial: SnapshotDTO = try CloakFFI.invoke("taskmarket.snapshot", params: DirReq(dataDir: dir.path))
+        #expect(initial.config.chainId == 84532)
+        #expect(initial.config.baseUrl.contains("testnet-api-market.daydreams.systems"))
+        #expect(initial.hasLegalReceipt == false)
+
+        // Switching to Base mainnet aligns to api.taskmarket.dev; switching to Tempo Moderato aligns to testnet
+        struct Patch: Encodable {
+            let dataDir: String
+            let securityProfile: String?
+            let chainId: UInt64?
+            let requireTor: Bool?
+            let torSocksUnixPath: String?
+        }
+        // Missing Unix socket path fails closed (allowed == false); existing Unix socket opens gate!
+        let missingGate: SnapshotDTO = try CloakFFI.invoke(
+            "taskmarket.update_config",
+            params: Patch(dataDir: dir.path, securityProfile: "privateCloud", chainId: 8453, requireTor: true, torSocksUnixPath: dir.appendingPathComponent("missing.sock").path)
+        )
+        #expect(missingGate.config.baseUrl == "https://api.taskmarket.dev/api")
+        #expect(!missingGate.networkGate.allowed)
+
+        let fakeSock = dir.appendingPathComponent("tor.sock")
+        try Data().write(to: fakeSock)
+        let mainnet: SnapshotDTO = try CloakFFI.invoke(
+            "taskmarket.update_config",
+            params: Patch(dataDir: dir.path, securityProfile: "privateCloud", chainId: 8453, requireTor: true, torSocksUnixPath: fakeSock.path)
+        )
+        #expect(mainnet.config.torSocksUnixPath == fakeSock.path)
+        #expect(mainnet.networkGate.allowed)
+
+        let tempoTest: SnapshotDTO = try CloakFFI.invoke(
+            "taskmarket.update_config",
+            params: Patch(dataDir: dir.path, securityProfile: nil, chainId: 42431, requireTor: nil, torSocksUnixPath: nil)
+        )
+        #expect(tempoTest.config.chainId == 42431)
+        #expect(tempoTest.config.baseUrl.contains("testnet-api-market.daydreams.systems"))
+    }
+
+    @Test("Idempotent wallet creation never overwrites wallet.seal; camelCase checks & binary leak scan")
+    func walletIdempotencyChecksAndBinaryLeakScan() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let w1: WalletStatusDTO = try CloakFFI.invoke("taskmarket.create_wallet", params: DirReq(dataDir: dir.path))
+        let w2: WalletStatusDTO = try CloakFFI.invoke("taskmarket.create_wallet", params: DirReq(dataDir: dir.path))
+        let addr1 = try #require(w1.walletAddress)
+        #expect(w1.keyStoredInVault)
+        #expect(w2.walletAddress == addr1)
+
+        // camelCase TaskCheckSpec with quoted RFC-4180 CSV + legacy role normalization
+        let csvFile = dir.appendingPathComponent("deliverable.csv")
+        try "name,notes,score\n\"Alice, PhD\",\"Quoted \"\"value\"\", ok\",99\n".write(to: csvFile, atomically: true, encoding: .utf8)
+        struct StageReq: Encodable {
+            let dataDir, taskId, sourcePath, fileName, mimeType, role: String
+            let checks: CloakFFIRawValue
+        }
+        let stagedCSV: ArtifactDTO = try CloakFFI.invoke(
+            "taskmarket.stage_and_check_artifact",
+            params: StageReq(
+                dataDir: dir.path, taskId: "task-csv-1", sourcePath: csvFile.path,
+                fileName: "deliverable.csv", mimeType: "text/csv", role: "deliverable",
+                checks: CloakFFIRawValue("[{\"kind\":\"csvNormalized\",\"expectedHeaders\":[\"name\",\"notes\",\"score\"],\"minRows\":1}]")
+            )
+        )
+        #expect(stagedCSV.role == "final")
+        #expect(stagedCSV.checkReport.passed)
+        #expect(stagedCSV.leakScan.passed)
+        #expect(stagedCSV.leakScan.binaryUnscanned == false)
+        #expect(stagedCSV.frozenKeccak256?.hasPrefix("0x") == true)
+
+        // Binary non-UTF-8 artifact MUST NOT claim Leak Scan Clean
+        let binFile = dir.appendingPathComponent("image.bin")
+        try Data([0xFF, 0xFE, 0x00, 0x01, 0x80]).write(to: binFile)
+        let stagedBin: ArtifactDTO = try CloakFFI.invoke(
+            "taskmarket.stage_and_check_artifact",
+            params: StageReq(
+                dataDir: dir.path, taskId: "task-bin-1", sourcePath: binFile.path,
+                fileName: "image.bin", mimeType: "application/octet-stream", role: "attachment",
+                checks: CloakFFIRawValue("[{\"kind\":\"fileSizeBounds\",\"minBytes\":1,\"maxBytes\":1024}]")
+            )
+        )
+        #expect(stagedBin.checkReport.passed)
+        #expect(stagedBin.leakScan.binaryUnscanned == true)
+        #expect(!stagedBin.leakScan.passed)
+    }
+
+    @Test("Supervision pause gate, AcceptSubmission fee ceiling isolation, cancel_op, and SpendPolicy serialization")
+    func supervisionPauseCancelAndSpendPolicyEncoding() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Pause earning -> ClaimTask blocked, SettleTask allowed
+        struct PausePatch: Encodable { let dataDir: String; let enabled, paused: Bool }
+        let _: SnapshotDTO = try CloakFFI.invoke("taskmarket.update_config", params: PausePatch(dataDir: dir.path, enabled: true, paused: true))
+
+        struct PrepReq: Encodable {
+            let dataDir, kind: String
+            let taskId, workerAddress: String?
+            let body: CloakFFIRawValue
+            let escrowMicroUsd, feeCeilingMicroUsd: UInt64
+        }
+        #expect(throws: Error.self) {
+            let _: OpDTO = try CloakFFI.invoke(
+                "taskmarket.prepare_op",
+                params: PrepReq(dataDir: dir.path, kind: "claimTask", taskId: "t-1", workerAddress: nil, body: CloakFFIRawValue("{}"), escrowMicroUsd: 0, feeCeilingMicroUsd: 5_000)
+            )
+        }
+        let settleOp: OpDTO = try CloakFFI.invoke(
+            "taskmarket.prepare_op",
+            params: PrepReq(dataDir: dir.path, kind: "settleTask", taskId: "t-1", workerAddress: nil, body: CloakFFIRawValue("{}"), escrowMicroUsd: 0, feeCeilingMicroUsd: 5_000)
+        )
+        #expect(settleOp.phase == "prepared")
+
+        // cancel_op transitions prepared -> cancelled
+        struct CancelReq: Encodable { let dataDir, opId: String }
+        let cancelled: OpDTO = try CloakFFI.invoke("taskmarket.cancel_op", params: CancelReq(dataDir: dir.path, opId: settleOp.opId))
+        #expect(cancelled.phase == "cancelled")
+
+        // AcceptSubmission does NOT inflate approvedMaxMicroUsd with already-escrowed reward
+        let acceptOp: OpDTO = try CloakFFI.invoke(
+            "taskmarket.prepare_op",
+            params: PrepReq(
+                dataDir: dir.path, kind: "acceptSubmission", taskId: "t-1",
+                workerAddress: "0x1111111111111111111111111111111111111111",
+                body: CloakFFIRawValue("{\"worker\":\"0x1111111111111111111111111111111111111111\"}"),
+                escrowMicroUsd: 5_000_000, feeCeilingMicroUsd: 10_000
+            )
+        )
+        #expect(acceptOp.approvedMaxMicroUsd == 10_000)
+
+        // SpendPolicy JSON wire format matches Rust `spend_guard::SpendPolicy`
+        let policy = SpendPolicy(
+            enabled: true, dailyLimitMicroUSD: 15_000_000, monthlyLimitMicroUSD: 100_000_000,
+            perCallLimitMicroUSD: 5_000_000, allowedNetworks: [.base, .tempo]
+        )
+        let encoded = try JSONEncoder().encode(policy)
+        let json = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(json["perCallLimitMicroUSD"] as? UInt64 == 5_000_000)
+        #expect(json["dailyLimitMicroUSD"] as? UInt64 == 15_000_000)
+    }
+}
