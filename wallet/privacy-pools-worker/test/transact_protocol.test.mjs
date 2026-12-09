@@ -8,7 +8,7 @@ import { encodeAbiParameters, encodeEventTopics } from "viem";
 import {
   checkNullifiersSpent, decryptNoteData, fetchLiveRelayerQuote, proveAndEncodeDeposit,
   proveAndEncodeTransact, resolveCanonicalTransactParams, restructureTransactPubSignals,
-  syncBulkAspAndVerifyOnChain, syncMerkleTrees,
+  scanNotesForAccount, syncBulkAspAndVerifyOnChain, syncMerkleTrees,
 } from "../src/adapter.mjs";
 
 const PROCESSOR = "0x38941e779407748844c546e4b84c714346c4b8f1";
@@ -157,4 +157,46 @@ test("decryptNoteData decrypts with recipient viewing key and rejects sender vie
   const bobDec = await decryptNoteData({ noteData, volatileKeys: { viewingPrivateKey: bobKp.privateKey } });
   const aliceDec = await decryptNoteData({ noteData, volatileKeys: { viewingPrivateKey: aliceKp.privateKey } });
   assert.deepEqual([bobDec.matched, bobDec.value, aliceDec.matched], [true, "5000000000000000", false]);
+});
+
+test("scanNotesForAccount discovers verified ASP + on-chain Note logs and skips unmined spoofs", async () => {
+  const hashService = new PoseidonHashService(); await hashService.initialize();
+  const cryptoService = new CryptoService(), ncs = new NoteComputationService({ hashService, cryptoService });
+  const [bobKp, otherKp] = [cryptoService.generateEphemeralKeyPair(), cryptoService.generateEphemeralKeyPair()];
+  const [secA, secB, secSpoof] = [`0x00${"11".repeat(31)}`, `0x00${"22".repeat(31)}`, `0x00${"33".repeat(31)}`];
+  const ndA = ncs.generateNoteData({ noteSecret: secA, value: "0x11c37937e08000", tokenId: TOKEN, label: bigintToHex(0x101n) }, bobKp.publicKey);
+  const ndB = ncs.generateNoteData({ noteSecret: secB, value: "0x2386f26fc10000", tokenId: TOKEN, label: bigintToHex(0x202n) }, bobKp.publicKey);
+  const ndSpoof = ncs.generateNoteData({ noteSecret: secSpoof, value: "0xde0b6b3a7640000", tokenId: TOKEN, label: bigintToHex(0x303n) }, bobKp.publicKey);
+  const ndOther = ncs.generateNoteData({ noteSecret: secA, value: "0x11c37937e08000", tokenId: TOKEN, label: bigintToHex(0x404n) }, otherKp.publicKey);
+  const commA = BigInt(ncs.computeFullCommitment({ noteAddressHash: ncs.computeNoteAddressHash(RECIPIENT, secA), tokenId: TOKEN, value: "0x11c37937e08000", label: bigintToHex(0x101n) }));
+  const commB = BigInt(ncs.computeFullCommitment({ noteAddressHash: ncs.computeNoteAddressHash(RECIPIENT, secB), tokenId: TOKEN, value: "0x2386f26fc10000", label: bigintToHex(0x202n) }));
+  const noteAbi = [{ type: "event", name: "Note", inputs: [{ name: "_hint", type: "bytes32", indexed: true }, { name: "_data", type: "bytes", indexed: false }] }];
+  const res = await scanNotesForAccount({
+    aspBaseUrl: "https://asp.example", rpcUrl: "https://rpc.example", chainId: 8453, entrypoint: PROCESSOR, poolVault: PROCESSOR,
+    ownerAddress: RECIPIENT, fromBlock: 100, snapshotBlock: 100, toBlock: 110, knownCommitments: [],
+    volatileKeys: { viewingPrivateKey: bobKp.privateKey, privateNullifyingKey: `0x00${"99".repeat(31)}` }, opId: "test-scan",
+    brokerHttp: async ({ role, url, bodyBase64 }) => {
+      if (role === "pp_asp" && url.includes("/public/note-events")) {
+        return b64Json([
+          { blockNumber: "105", txHash: `0x${"aa".repeat(32)}`, hint: ndA.hint, ephemeralPubKey: `0x${ndA.data.slice(2, 66)}`, encryptedPayload: `0x${ndA.data.slice(66)}` },
+          { blockNumber: "105", txHash: `0x${"bb".repeat(32)}`, hint: ndSpoof.hint, ephemeralPubKey: `0x${ndSpoof.data.slice(2, 66)}`, encryptedPayload: `0x${ndSpoof.data.slice(66)}` },
+          { blockNumber: "105", txHash: `0x${"cc".repeat(32)}`, hint: ndOther.hint, ephemeralPubKey: `0x${ndOther.data.slice(2, 66)}`, encryptedPayload: `0x${ndOther.data.slice(66)}` },
+        ]);
+      }
+      const rpc = JSON.parse(Buffer.from(bodyBase64, "base64").toString("utf8"));
+      if (rpc.method === "eth_getLogs") {
+        return b64Json({ jsonrpc: "2.0", id: rpc.id, result: [{ topics: encodeEventTopics({ abi: noteAbi, eventName: "Note", args: { _hint: ndB.hint } }), data: encodeAbiParameters([{ type: "bytes" }], [ndB.data]), transactionHash: `0x${"dd".repeat(32)}` }] });
+      }
+      const callData = rpc.params[0].data;
+      if (callData.startsWith("0x839df945") || callData.startsWith("0x")) {
+        const arg = BigInt(`0x${callData.slice(10)}`);
+        const ts = arg === commA || arg === commB ? 1_796_841_574n : 0n;
+        return b64Json({ jsonrpc: "2.0", id: rpc.id, result: encodeAbiParameters([{ type: "uint256" }], [ts]) });
+      }
+      throw new Error(`unexpected ${url}`);
+    },
+  });
+  assert.equal(res.scanComplete, true);
+  assert.equal(res.scannedToBlock, "110");
+  assert.deepEqual(res.discoveredNotes.map((n) => n.value), ["5000000000000000", "10000000000000000"]);
 });

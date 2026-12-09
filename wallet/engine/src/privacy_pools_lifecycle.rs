@@ -105,6 +105,10 @@ pub struct PrivacyPoolsVaultState {
     pub note_label_hashes: BTreeMap<String, String>,
     #[serde(default)]
     pub last_asp_leaf_count: u64,
+    #[serde(default)]
+    pub last_note_scan_block: u64,
+    #[serde(default)]
+    pub viewing_public_key: String,
 }
 
 /// Owner-only (`0o700` dir, `0o600` file) encrypted `CSW2` AEAD+AAD vault store.
