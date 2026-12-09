@@ -294,6 +294,7 @@ public final class SGLNodeMode {
     public var contextSize: Int { didSet { defaults.set(contextSize, forKey: "sglNode.contextSize") } }
     public var consentAccepted: Bool { didSet { defaults.set(consentAccepted, forKey: "sglNode.consentAccepted") } }
     private var childProcess: Process?; private var childTask: Task<Void, Never>?; private var loginTask: Task<Void, Never>?
+    private var installTask: Task<Void, Never>?; private var burstTask: Task<Void, Never>?; private var qosBoundaryTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?; private var qosTask: Task<Void, Never>?; private var userWantsServing = false
 
     public var isServing: Bool { state == .serving || state == .starting }
@@ -326,7 +327,9 @@ public final class SGLNodeMode {
         config = SGLNode.loadConfig(in: SGLNode.configDir(in: root)); let bin = SGLNode.binaryURL(in: root)
         if FileManager.default.fileExists(atPath: bin.path), let sha = try? SGLNode.sha256File(bin) {
             if binaryInfo?.sha256 != sha { binaryInfo = SGLBinaryInfo(url: bin, version: binaryInfo?.version ?? "installed", sha256: sha, allowlisted: binaryInfo?.allowlisted ?? false) }
-            if !isServing && state != .installing && state != .stopping { if case .linking = state {} else { state = config == nil ? .notLinked : .ready } }
+            if !isServing && state != .installing && state != .stopping {
+                if case .linking = state {} else if case .failed = state {} else { state = config == nil ? .notLinked : .ready }
+            }
         } else if !isServing && state != .installing { binaryInfo = nil; state = .notInstalled }
     }
 
@@ -356,12 +359,15 @@ public final class SGLNodeMode {
     public func refreshStatus() async { guard parts.allowsNetworkServing(), let cfg = config, let st = try? await parts.fetchNodeStatus(cfg) else { return }; nodeStatus = st }
 
     public func installOrUpdate() {
-        guard parts.systemFits(), parts.allowsNetworkServing(), !isServing else { return }; state = .installing; lastNotice = nil
-        Task {
+        guard parts.systemFits(), parts.allowsNetworkServing(), !isServing, state != .installing else { return }; state = .installing; lastNotice = nil
+        installTask?.cancel(); installTask = Task { [weak self] in
+            guard let self else { return }
             do {
-                let info = try await parts.installLatest(root); binaryInfo = info; config = SGLNode.loadConfig(in: SGLNode.configDir(in: root))
-                state = config == nil ? .notLinked : .ready; lastNotice = "Verified \(info.version) (Developer ID YQ5K7S5VPQ + grid allowlist)."
-            } catch { state = .failed(errMsg(error)) }
+                let info = try await self.parts.installLatest(self.root); guard !Task.isCancelled else { self.state = .notInstalled; return }
+                self.binaryInfo = info; self.config = SGLNode.loadConfig(in: SGLNode.configDir(in: self.root))
+                self.state = self.config == nil ? .notLinked : .ready; self.lastNotice = "Verified \(info.version) (Developer ID YQ5K7S5VPQ + grid allowlist)."
+            } catch is CancellationError { self.state = self.config == nil ? .notLinked : .ready }
+            catch { self.state = .failed(self.errMsg(error)) }
         }
     }
 
@@ -370,6 +376,7 @@ public final class SGLNodeMode {
         guard let bin = binaryInfo?.url else { state = .failed("Install SGL Node first."); return }
         loginTask?.cancel(); loginTask = Task {
             do {
+                let allowed = try await parts.fetchAllowedHashes(); _ = try parts.verifyBinary(bin, allowed)
                 let session = try await parts.startDeviceLogin(); guard let url = URL(string: session.verifyUrl) else { throw SGLNodeFailure("Invalid login URL") }
                 state = .linking(userCode: session.userCode, verifyURL: url); parts.openURL(url)
                 let interval = max(2, session.interval ?? 3), expires = session.expiresIn ?? 600, polls = expires > 0 ? Int(expires / interval) + 2 : 120
@@ -426,14 +433,25 @@ public final class SGLNodeMode {
     public func stopForQuit() async { await stopInternal(clearIntent: true) }
 
     public func enforceSecurityProfile(allowsNetworkServing: Bool) {
-        guard !allowsNetworkServing else { return }; loginTask?.cancel(); loginTask = nil
-        let hadActivity = isServing || userWantsServing || pausedByQoS
+        guard !allowsNetworkServing else { return }; loginTask?.cancel(); loginTask = nil; installTask?.cancel(); installTask = nil; burstTask?.cancel(); burstTask = nil
+        if state == .installing { state = config == nil ? .notLinked : .ready }
+        let hadActivity = isServing || userWantsServing || pausedByQoS || pausedByLocalBurst
         userWantsServing = false; pausedByQoS = false; pausedByLocalBurst = false
         if hadActivity { lastNotice = "Stopped because Security Profile changed."; Task { await stopInternal(clearIntent: true) } }
         nodeStatus = nil
     }
-    public func beginLocalPriorityBurst(reason: String) { guard isServing else { return }; pausedByLocalBurst = true; lastNotice = reason; Task { await stopInternal(clearIntent: false) } }
-    public func endLocalPriorityBurst() { guard pausedByLocalBurst else { return }; pausedByLocalBurst = false; if userWantsServing, parts.allowsNetworkServing(), let cfg = config { Task { await launchSandboxed(config: cfg) } } }
+    public func beginLocalPriorityBurst(reason: String) {
+        guard isServing else { return }; pausedByLocalBurst = true; lastNotice = reason
+        let prev = burstTask; burstTask = Task { [weak self] in await prev?.value; await self?.stopInternal(clearIntent: false) }
+    }
+    public func endLocalPriorityBurst() {
+        guard pausedByLocalBurst else { return }; pausedByLocalBurst = false
+        let decision = ServingQoS.evaluate(policy: parts.qosPolicy(), condition: currentHostCondition()); qosDecision = decision
+        if case .pause(let reason) = decision { pausedByQoS = true; lastNotice = reason.summary; return }
+        if !pausedByQoS, userWantsServing, parts.allowsNetworkServing(), let cfg = config {
+            let prev = burstTask; burstTask = Task { [weak self] in await prev?.value; guard let self, !self.pausedByLocalBurst, !self.pausedByQoS, self.userWantsServing else { return }; await self.launchSandboxed(config: cfg) }
+        }
+    }
 
     public func evaluateQoS() {
         let decision = ServingQoS.evaluate(policy: parts.qosPolicy(), condition: currentHostCondition()); qosDecision = decision
@@ -442,8 +460,13 @@ public final class SGLNodeMode {
         case .allow: if pausedByQoS, userWantsServing, !pausedByLocalBurst, parts.allowsNetworkServing(), let cfg = config { pausedByQoS = false; lastNotice = "Resumed after pause condition cleared."; Task { await launchSandboxed(config: cfg) } }
         }
     }
-    public func startBackgroundQoSMonitoring(signals: AsyncStream<Void>) { qosTask?.cancel(); qosTask = Task { [weak self] in for await _ in signals { guard let self, !Task.isCancelled else { break }; self.evaluateQoS() } } }
-    public func stopBackgroundQoSMonitoring() { qosTask?.cancel(); qosTask = nil }
+    public func startBackgroundQoSMonitoring(signals: AsyncStream<Void>) {
+        qosTask?.cancel(); qosTask = Task { [weak self] in for await _ in signals { guard let self, !Task.isCancelled else { break }; self.evaluateQoS() } }
+        qosBoundaryTask?.cancel(); qosBoundaryTask = Task { [weak self] in
+            while !Task.isCancelled { try? await Task.sleep(for: .seconds(60)); guard let self, !Task.isCancelled else { break }; if self.isServing || self.pausedByQoS { self.evaluateQoS() } }
+        }
+    }
+    public func stopBackgroundQoSMonitoring() { qosTask?.cancel(); qosTask = nil; qosBoundaryTask?.cancel(); qosBoundaryTask = nil }
 
     private func launchSandboxed(config cfg: SGLNodeConfig) async {
         guard !isServing else { return }; state = .starting; lastNotice = nil; parts.onWillStart(); let bin = SGLNode.binaryURL(in: root)
