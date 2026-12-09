@@ -147,14 +147,23 @@ struct Waiting: View {
     var body: some View {
         let phase = supervisor.phase, needsRewriter = (phase == .paused || phase == .ready) && download.state != .installed
         let fix = phase.reason.flatMap { Fix(for: $0, download: download) }
-        let words = needsRewriter ? (download.isUnderWay ? "Downloading the local rewriter model to \(to)." : "Download the local rewriter model to \(to).") : text(phase, fix: fix)
+        let size = download.total > 0 ? DownloadSection.text(download.total) : nil
+        let modelDesc = size.map { "\(download.model.label) (\($0))" } ?? download.model.label
+        let words = needsRewriter ? (download.isUnderWay ? "Downloading the \(modelDesc) local rewriter model to \(to)." : "Download the \(modelDesc) local rewriter model to \(to).") : text(phase, fix: fix)
         let failed = if case .needsAttention = phase { true } else { false }
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: needsRewriter ? "arrow.down.circle" : phase.symbol).foregroundStyle(failed ? Color.orange : Color.secondary).accessibilityHidden(true)
                 if needsRewriter {
-                    Text("Rewriter").fontWeight(.medium).accessibilityHidden(true)
-                    StatusPill(download.stateWord.text, download.stateWord.tone).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            Text("Rewriter").fontWeight(.medium).accessibilityHidden(true)
+                            StatusPill(download.stateWord.text, download.stateWord.tone).accessibilityHidden(true)
+                            LocalRewriterHelpButton(download: download)
+                        }
+                        Text(size.map { "\(download.model.label) · \($0)" } ?? download.model.label)
+                            .font(.caption).foregroundStyle(.secondary).monospacedDigit().accessibilityHidden(true)
+                    }
                 } else if failed {
                     Text(words).accessibilityHidden(true)
                 } else {
