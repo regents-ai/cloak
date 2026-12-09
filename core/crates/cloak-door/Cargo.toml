@@ -17,6 +17,7 @@ cloak-core = { path = "../cloak-core" }
 fips203 = { version = "0.5.0", default-features = false, features = ["default-rng", "ml-kem-768"] }
 futures-core = "0.3"
 hex.workspace = true
+hmac.workspace = true
 http.workspace = true
 rand.workspace = true
 reqwest.workspace = true

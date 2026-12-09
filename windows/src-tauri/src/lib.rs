@@ -2700,6 +2700,7 @@ tauri_rt_cmd!(discover_local_servers() -> Vec<DiscoveredLocalServerDto>, |rt| {
                 cloak_door::ExecutionLocality::ExternalLoopbackUnverified => "externalLoopbackUnverified",
             }.to_string(),
             locality_note: s.locality_note,
+            target_evidence: s.target_evidence,
         }
     }).collect())
 });

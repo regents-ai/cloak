@@ -34,7 +34,11 @@ use crate::decisions::{DecisionEngine, DecisionRequest, SystemOneResponse};
 use crate::error::DoorFailure;
 use crate::failover::ProviderHealth;
 use crate::hold::{self, Pricing};
-use crate::local_server::{LocalLoopbackClient, LocalServerError, is_loopback_url};
+use crate::local_server::{
+    EvidenceSource, ExecutionRequirements, LocalLoopbackClient, LocalServerError,
+    evaluate_target_candidates, extract_execution_requirements, is_loopback_url,
+    parse_target_evidence_from_models_list,
+};
 use crate::provider_stream::StreamEvent;
 use crate::responses::ResponsesBridge;
 use crate::rewrite::RewriteStop;
@@ -226,8 +230,8 @@ impl DoorState {
         let g = self.inner.lock().unwrap();
         g.provider_health.plan(preset, g.config.security_profile(), ready, Instant::now())
     }
-    fn record_outcome(&self, route: DoorRoute, failure: Option<&str>) {
-        self.inner.lock().unwrap().provider_health.record(route, failure, Instant::now());
+    fn record_outcome(&self, route: DoorRoute, model: Option<&str>, failure: Option<&str>, accepted_paid_work: bool) {
+        self.inner.lock().unwrap().provider_health.record_for_model(route, model, failure, accepted_paid_work, Instant::now());
     }
     fn app_policy(&self, app_id: Uuid) -> Option<ConnectedAppPolicy> {
         self.inner.lock().unwrap().apps.iter().find(|a| a.id == app_id).map(|a| a.policy.clone())
@@ -260,11 +264,64 @@ impl DoorState {
                 Ok((_, ordered)) if ordered.is_empty() && idx + 1 < app.candidates.len() => {
                     first_failure.get_or_insert_with(|| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, unavailable_code(route), format!("{} lists no models right now.", route.provider_name())));
                 }
-                Ok((list, ordered)) => return Ok(Resolved { route, list, ordered }),
+                Ok((list, _)) => return Ok(Resolved { list }),
                 Err(e) => { first_failure.get_or_insert(e); }
             }
         }
         Err(first_failure
+            .or_else(|| first_refusal.map(DoorFailure::security_profile_blocked))
+            .unwrap_or_else(|| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "route_unavailable", "No configured route is available for this app.")))
+    }
+    async fn resolve_route_and_model(
+        &self,
+        app: &AdmittedApp,
+        cfg: &CloakConfig,
+        requested_model: &str,
+        req: &ExecutionRequirements,
+        anthropic: bool,
+    ) -> Result<(DoorRoute, Vec<u8>, String), DoorFailure> {
+        let now_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let (mut first_refusal, mut first_failure, mut first_incompat) = (None, None, None);
+        for (idx, &route) in app.candidates.iter().enumerate() {
+            if route.is_cloud() && self.app_local_only(app.id) { continue; }
+            let profile = self.inner.lock().unwrap().config.security_profile();
+            if let Some(refusal) = profile.route_refusal(route) { first_refusal.get_or_insert(refusal); continue; }
+            let loaded = match self.models(route).await {
+                Ok(_) if route.is_cloud() && self.app_local_only(app.id) => Err(cloud_switched_off()),
+                Ok(list) => ordered_ids(&list).map(|o| (list, o)).ok_or_else(DoorFailure::invalid_upstream),
+                Err(e) => Err(e),
+            };
+            match loaded {
+                Ok((_, ordered)) if ordered.is_empty() && idx + 1 < app.candidates.len() => {
+                    first_failure.get_or_insert_with(|| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, unavailable_code(route), format!("{} lists no models right now.", route.provider_name())));
+                }
+                Ok((list, ordered)) => {
+                    let model = match effective_model(route, &ordered, app.model_override.as_deref(), requested_model, preferred_model(cfg, route), anthropic) {
+                        Ok(m) => m,
+                        Err(e) => { first_failure.get_or_insert(e); continue; }
+                    };
+                    if req.has_strict_feature_requirements() && let Ok(root) = serde_json::from_slice::<Value>(&list) {
+                        let evs = parse_target_evidence_from_models_list(route.provider_name(), route.as_str(), &root, now_unix, 60);
+                        if let Some(ev) = evs.into_iter().find(|t| t.exact_model_id == model && t.source >= EvidenceSource::ProviderDeclared) {
+                            let mut strict_req = req.clone();
+                            strict_req.strict_capability_matching = true;
+                            strict_req.minimum_evidence = Some(EvidenceSource::ProviderDeclared);
+                            if ev.serving_context_limit.is_none() { strict_req.requested_context_budget = None; }
+                            let decision = evaluate_target_candidates(&[ev], &strict_req, now_unix);
+                            if decision.selected.is_none() {
+                                let reason = decision.rejected.first().map(|r| r.reason.clone()).unwrap_or_else(|| "Selected target does not satisfy request capabilities.".into());
+                                first_incompat.get_or_insert_with(|| DoorFailure::new(StatusCode::UNPROCESSABLE_ENTITY, "unsupported_capability", format!("{} ({model}) cannot satisfy this request: {reason}", route.provider_name())));
+                                continue;
+                            }
+                        }
+                    }
+                    return Ok((route, list, model));
+                }
+                Err(e) => { first_failure.get_or_insert(e); }
+            }
+        }
+        Err(first_incompat
+            .or(first_failure)
             .or_else(|| first_refusal.map(DoorFailure::security_profile_blocked))
             .unwrap_or_else(|| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "route_unavailable", "No configured route is available for this app.")))
     }
@@ -295,7 +352,7 @@ impl DoorState {
     }
 }
 
-struct Resolved { route: DoorRoute, list: Vec<u8>, ordered: Vec<String> }
+struct Resolved { list: Vec<u8> }
 
 fn cloud_switched_off() -> DoorFailure {
     DoorFailure::new(StatusCode::FORBIDDEN, "private_cloud_off", "Private cloud was switched off for this app before sending. Try the request again.")
@@ -870,11 +927,10 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
             return secret_refused(&state, &admitted, requested_model, endpoint, started, kinds, msg).into_http_response(anthropic);
         }
     }
-    let chosen = match state.resolve_route_and_models(&admitted).await {
-        Ok(res) => effective_model(res.route, &res.ordered, admitted.model_override.as_deref(), &requested_model, preferred_model(&cfg, res.route), anthropic)
-            .map(|m| (res.route, res.list, m)),
-        Err(e) => Err(e),
-    };
+    let exec_req = serde_json::from_slice::<Value>(&openai_bytes)
+        .map(|v| extract_execution_requirements(&v, endpoint, false))
+        .unwrap_or_default();
+    let chosen = state.resolve_route_and_model(&admitted, &cfg, &requested_model, &exec_req, anthropic).await;
     let (route, list, model) = match chosen {
         Ok(c) => c,
         Err(err) => {
@@ -1015,7 +1071,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                 let uncharged = hold::nothing_charged(&err);
                 if let Some(res_id) = reservation_id { let mut g = state.inner.lock().unwrap(); if uncharged { g.spend_ledger.release(res_id, true); } else { g.spend_ledger.mark_ambiguous(res_id); } }
                 if let Some(ref mut ph) = perm_hold { if uncharged { ph.release(); } else { ph.charge_ambiguous(); } }
-                state.record_outcome(route, Some(err.code));
+                state.record_outcome(route, Some(&model), Some(err.code), reservation_id.is_some() && !uncharged);
                 log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "error", &err, masked_count, Vec::new(), format!("Upstream error ({}).", err.code), started);
                 return err.into_http_response(anthropic);
             }
@@ -1046,7 +1102,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                             }
                         }
                     }
-                    st.record_outcome(route, None);
+                    st.record_outcome(route, Some(&m_id), None, false);
                     st.record_activity(ActivityEntryDto {
                         id: Uuid::new_v4(), timestamp: Utc::now(), app_id: admitted.app_id(), app_name: admitted.name.clone(),
                         route, model: Some(m_lbl.clone()), endpoint: ep.clone(), stage: "answered".into(), status_code: 200,
@@ -1086,7 +1142,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
             if let Some(ref mut ph) = perm_hold {
                 if uncharged { ph.release(); } else { ph.charge_ambiguous(); }
             }
-            state.record_outcome(route, Some(err.code));
+            state.record_outcome(route, Some(&model), Some(err.code), reservation_id.is_some() && !uncharged);
             log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "error", &err, masked_count, Vec::new(), format!("Upstream error ({}).", err.code), started);
             if leaves_tor_circuit_in_doubt(err.code) { state.rotate_identity(admitted.id).await; }
             return err.into_http_response(anthropic);
@@ -1136,7 +1192,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                     b.record_inference_spend(app_id, settled);
                 }
             }
-            state.record_outcome(route, None);
+            state.record_outcome(route, Some(&model), None, false);
             let deg = if degraded_reason.is_some() { " [regex-only fallback]" } else { "" };
             state.record_activity(ActivityEntryDto {
                 id: Uuid::new_v4(), timestamp: Utc::now(), app_id: admitted.app_id(), app_name: admitted.name,
@@ -1556,5 +1612,53 @@ mod tests {
         let sse = resp.text().await.unwrap();
         assert!(sse.contains("bob@example.com") && sse.contains("data: [DONE]"));
         srv.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn door_enforces_exact_target_capabilities_across_fallback_for_identical_model_ids() {
+        struct CapMock { last_route: Mutex<Option<DoorRoute>>, fallback_supports_vision: bool }
+        impl UpstreamAdapter for CapMock {
+            fn list_models<'a>(&'a self, route: DoorRoute) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+                Box::pin(async move {
+                    let vision = route == DoorRoute::Near && self.fallback_supports_vision;
+                    let ctx = if vision { 32768 } else { 4096 };
+                    let caps = if vision { json!(["chat", "vision", "tools"]) } else { json!(["chat"]) };
+                    Ok(serde_json::to_vec(&json!({"object": "list", "data": [{"id": "qwen3-vl:8b", "capabilities": caps, "context_length": ctx}]})).unwrap())
+                })
+            }
+            fn complete<'a>(&'a self, route: DoorRoute, _body: Vec<u8>, _id: &'a str) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+                Box::pin(async move {
+                    *self.last_route.lock().unwrap() = Some(route);
+                    Ok(serde_json::to_vec(&json!({"id": "c1", "object": "chat.completion", "model": "qwen3-vl:8b", "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}]})).unwrap())
+                })
+            }
+        }
+        let img_body = json!({"model": "qwen3-vl:8b", "messages": [{"role": "user", "content": [{"type": "text", "text": "describe"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]}]});
+        let cfg = CloakConfig { default_route: DoorRoute::Local, ..Default::default() };
+        let mock = Arc::new(CapMock { last_route: Mutex::new(None), fallback_supports_vision: true });
+        let state = DoorState::new(cfg.clone(), SpendLedger::in_memory(), mock.clone());
+        let app = state.create_app("VisionApp");
+        state.set_app_policy(app.app.id, ConnectedAppPolicy { allowed_alternatives: vec![DoorRoute::Near], ..Default::default() });
+        let srv = DoorServer::bind(state, 0).await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let resp = client.post(format!("{}/v1/chat/completions", srv.base_url()))
+            .header("Authorization", format!("Bearer {}", app.one_time_api_key)).header("Content-Type", "application/json")
+            .body(serde_json::to_vec(&img_body).unwrap()).send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(*mock.last_route.lock().unwrap(), Some(DoorRoute::Near));
+        srv.shutdown().await;
+
+        let mock_none = Arc::new(CapMock { last_route: Mutex::new(None), fallback_supports_vision: false });
+        let state2 = DoorState::new(cfg, SpendLedger::in_memory(), mock_none.clone());
+        let app2 = state2.create_app("VisionApp2");
+        state2.set_app_policy(app2.app.id, ConnectedAppPolicy { allowed_alternatives: vec![DoorRoute::Near], ..Default::default() });
+        let srv2 = DoorServer::bind(state2, 0).await.unwrap();
+        let resp2 = client.post(format!("{}/v1/chat/completions", srv2.base_url()))
+            .header("Authorization", format!("Bearer {}", app2.one_time_api_key)).header("Content-Type", "application/json")
+            .body(serde_json::to_vec(&img_body).unwrap()).send().await.unwrap();
+        assert_eq!(resp2.status(), 422);
+        assert!(resp2.text().await.unwrap().contains("unsupported_capability"));
+        assert_eq!(*mock_none.last_route.lock().unwrap(), None);
+        srv2.shutdown().await;
     }
 }

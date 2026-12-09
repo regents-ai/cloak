@@ -360,6 +360,7 @@ camel_enum!(pub enum TripwireDecision { Block, ScrubAndSend, RerouteLocal });
 camel_struct!(pub struct DiscoveredLocalServerDto {
     pub kind: String, pub base_url: String, pub models: Vec<String>, pub effort_models: Vec<String>, pub active: bool,
     #[serde(default)] pub execution_locality: String, #[serde(default)] pub locality_note: String,
+    #[serde(default)] pub target_evidence: Vec<cloak_door::TargetEvidence>,
 });
 
 camel_struct!(pub struct RagFolderDto {

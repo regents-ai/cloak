@@ -1,9 +1,10 @@
-//! Smart Private Cloud provider ordering and outage/funding cooldowns (`SmartRouterHealthTracker`).
+//! Smart Private Cloud provider ordering, normalized routing outcomes, and cooldowns.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use cloak_core::{DoorRoute, SecurityProfile, SmartPrivatePreset};
+use serde::{Deserialize, Serialize};
 
 use crate::decisions::{DecisionEngine, SmartRouteDecision};
 
@@ -15,43 +16,176 @@ const fn preferred_order(preset: SmartPrivatePreset) -> [DoorRoute; 4] {
     }
 }
 
-fn rest_after(route: DoorRoute, code: &str) -> Option<Duration> {
-    const NO_FUNDS: Duration = Duration::from_secs(300);
-    const OUTAGE: Duration = Duration::from_secs(120);
-    match (route, code) {
-        (DoorRoute::Near | DoorRoute::Venice, _) => Some(OUTAGE),
-        (DoorRoute::Surplus, "insufficient_funds" | "surplus_wallet_required" | "surplus_cap_exceeded")
-        | (DoorRoute::Tempo | DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes, "insufficient_funds")
-        | (DoorRoute::Zkapi, "funding_required") => Some(NO_FUNDS),
-        (DoorRoute::Surplus, "surplus_unreachable" | "surplus_failed" | "tor_down")
-        | (DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes,
-            "provider_unreachable" | "provider_upstream_error" | "provider_unavailable" | "tor_down" | "tor_exit_blocked" | "rate_limited")
-        | (DoorRoute::Tempo, "tor_down" | "tor_exit_blocked" | "sender_failed" | "deposit_persist_failed" | "invalid_upstream_response")
-        | (DoorRoute::Zkapi, "model_budget_unavailable" | "tor_down" | "provider_failed" | "zkapi_failed" | "zkapi_task_failed"
-            | "pay_frame_too_large" | "pay_stream_closed" | "pay_frame_error" | "pay_invalid_held" | "pay_invalid_answer" | "pay_unknown_frame") => Some(OUTAGE),
-        _ => None,
+/// Shared normalized routing outcome taxonomy used consistently across Rust and Swift.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RoutingOutcomeKind {
+    TemporarilyBusy,
+    Unavailable,
+    FundingRequired,
+    UnsupportedCapabilityOrContext,
+    AuthOrAuthorizationFailure,
+    UserCancelled,
+    AcceptedOutcomeUncertain,
+}
+
+/// Distinct cancellation lifecycle stages so execution reservations track real worker state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CancellationStage {
+    StreamStopped,
+    WorkerCancelRequested,
+    WorkerConfirmedStopped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NormalizedRoutingOutcome {
+    pub kind: RoutingOutcomeKind,
+    pub cooldown_secs: u64,
+    pub model_scoped_cooldown: bool,
+    pub allows_fallback: bool,
+    pub penalizes_provider_health: bool,
+    pub requires_reconciliation: bool,
+    pub vendor_detail: Option<String>,
+}
+
+const DEFAULT_BUSY_SECS: u64 = 60;
+const OUTAGE_SECS: u64 = 120;
+const NO_FUNDS_SECS: u64 = 300;
+
+/// Classifies a provider error code into a shared normalized routing outcome.
+/// `accepted_paid_work` must be set ONLY when the upstream/settlement layer actually accepted
+/// paid work and its completion became uncertain — never inferred from a pre-accept timeout.
+pub fn classify_routing_outcome(
+    _route: DoorRoute,
+    code: &str,
+    retry_after_secs: Option<u64>,
+    accepted_paid_work: bool,
+) -> NormalizedRoutingOutcome {
+    let trimmed = code.trim();
+    let low = trimmed.to_ascii_lowercase();
+    let vendor_detail = (!trimmed.is_empty()).then(|| trimmed.chars().take(120).collect());
+    let mk = |kind, cooldown_secs, model_scoped_cooldown, allows_fallback, penalizes_provider_health, requires_reconciliation| {
+        NormalizedRoutingOutcome {
+            kind, cooldown_secs, model_scoped_cooldown, allows_fallback, penalizes_provider_health, requires_reconciliation,
+            vendor_detail: vendor_detail.clone(),
+        }
+    };
+    if accepted_paid_work
+        || ["accepted_outcome_uncertain", "payment_outcome_uncertain", "settlement_ambiguous"].iter().any(|k| low.contains(k))
+    {
+        return mk(RoutingOutcomeKind::AcceptedOutcomeUncertain, 0, false, false, false, true);
     }
+    if ["user_cancelled", "user_canceled", "request_cancelled", "client_disconnected", "aborted", "cancelled", "canceled"]
+        .iter().any(|k| low == *k || low.contains(k))
+    {
+        return mk(RoutingOutcomeKind::UserCancelled, 0, false, false, false, false);
+    }
+    if [
+        "unauthorized", "invalid_api_key", "forbidden", "permission_denied", "permission_budget_exhausted",
+        "security_profile_blocked", "browser_origin_denied", "auth_failed", "private_cloud_off", "app_paused",
+        "connected_apps_paused", "secret_blocked", "401", "403",
+    ].iter().any(|k| low.contains(k)) {
+        return mk(RoutingOutcomeKind::AuthOrAuthorizationFailure, 0, false, false, false, false);
+    }
+    if [
+        "insufficient_funds", "funding_required", "no_funds", "no_deposit", "no_wallet",
+        "surplus_wallet_required", "surplus_cap_exceeded", "payment_required", "balance_depleted",
+        "credit_exhausted", "402",
+    ].iter().any(|k| low.contains(k)) {
+        return mk(RoutingOutcomeKind::FundingRequired, NO_FUNDS_SECS, false, true, false, false);
+    }
+    if [
+        "context_length_exceeded", "context_overflow", "unsupported_capability", "unsupported_operation",
+        "unsupported_media_type", "model_not_found", "invalid_request_error", "request_too_large",
+        "vision_unsupported", "tools_unsupported", "structured_output_unsupported", "400", "404", "413", "422",
+    ].iter().any(|k| low.contains(k)) {
+        return mk(RoutingOutcomeKind::UnsupportedCapabilityOrContext, 0, false, false, false, false);
+    }
+    if ["429", "rate_limit", "too_many", "temporarily_busy", "capacity_exhausted", "overloaded", "shedding", "529"]
+        .iter().any(|k| low.contains(k))
+    {
+        let wait = retry_after_secs.map_or(DEFAULT_BUSY_SECS, |s| s.clamp(5, 180));
+        return mk(RoutingOutcomeKind::TemporarilyBusy, wait, true, true, false, false);
+    }
+    if [
+        "unavailable", "timed_out", "timeout", "tor_down", "tor_exit_blocked", "unreachable", "failed",
+        "provider_upstream_error", "sender_failed", "deposit_persist_failed", "invalid_upstream_response",
+        "model_budget_unavailable", "pay_frame_too_large", "pay_stream_closed", "pay_frame_error",
+        "pay_invalid_held", "pay_invalid_answer", "pay_unknown_frame", "502", "503", "504",
+    ].iter().any(|k| low.contains(k)) {
+        return mk(RoutingOutcomeKind::Unavailable, OUTAGE_SECS, false, true, true, false);
+    }
+    // Conservative unknown vendor outcome: allow fallback only when caller permits, do not fabricate a 120s outage.
+    mk(RoutingOutcomeKind::Unavailable, 0, false, true, false, false)
 }
 
 #[derive(Debug, Default)]
 pub struct ProviderHealth {
-    resting_until: HashMap<DoorRoute, Instant>,
+    resting_until: HashMap<DoorRoute, (Instant, RoutingOutcomeKind)>,
+    model_busy_until: HashMap<(DoorRoute, String), Instant>,
 }
 
 impl ProviderHealth {
     pub fn record(&mut self, route: DoorRoute, failure: Option<&str>, now: Instant) {
+        self.record_for_model(route, None, failure, false, now);
+    }
+
+    pub fn record_for_model(
+        &mut self,
+        route: DoorRoute,
+        model_id: Option<&str>,
+        failure: Option<&str>,
+        accepted_paid_work: bool,
+        now: Instant,
+    ) {
         if !route.is_cloud() { return; }
         match failure {
-            None => { self.resting_until.remove(&route); }
-            Some(code) => if let Some(rest) = rest_after(route, code) { self.resting_until.insert(route, now + rest); },
+            None => self.record_success(route, model_id),
+            Some(code) => {
+                let outcome = classify_routing_outcome(route, code, None, accepted_paid_work);
+                self.record_outcome(route, model_id, &outcome, now);
+            }
         }
+    }
+
+    pub fn record_success(&mut self, route: DoorRoute, model_id: Option<&str>) {
+        self.resting_until.remove(&route);
+        if let Some(m) = model_id {
+            self.model_busy_until.remove(&(route, m.to_string()));
+        }
+    }
+
+    pub fn record_outcome(
+        &mut self,
+        route: DoorRoute,
+        model_id: Option<&str>,
+        outcome: &NormalizedRoutingOutcome,
+        now: Instant,
+    ) {
+        if !route.is_cloud() || outcome.cooldown_secs == 0 { return; }
+        let until = now + Duration::from_secs(outcome.cooldown_secs);
+        if outcome.model_scoped_cooldown && let Some(m) = model_id.filter(|s| !s.trim().is_empty()) {
+            self.model_busy_until.insert((route, m.to_string()), until);
+            return;
+        }
+        self.resting_until.insert(route, (until, outcome.kind));
+    }
+
+    pub fn active_outcome(&self, route: DoorRoute, now: Instant) -> Option<RoutingOutcomeKind> {
+        self.resting_until.get(&route).filter(|(u, _)| *u > now).map(|(_, k)| *k)
+    }
+
+    pub fn is_model_busy(&self, route: DoorRoute, model_id: &str, now: Instant) -> bool {
+        self.model_busy_until.get(&(route, model_id.to_string())).is_some_and(|&u| u > now)
     }
 
     pub fn plan(&self, preset: SmartPrivatePreset, profile: SecurityProfile, ready: impl Fn(DoorRoute) -> bool, now: Instant) -> Vec<DoorRoute> {
         let (healthy, resting): (Vec<_>, Vec<_>) = preferred_order(preset)
             .into_iter()
             .filter(|&r| profile.allows_route(r) && ready(r))
-            .partition(|r| self.resting_until.get(r).is_none_or(|&u| u <= now));
+            .partition(|r| self.resting_until.get(r).is_none_or(|&(u, _)| u <= now));
         healthy.into_iter().chain(resting).collect()
     }
 
@@ -105,8 +239,16 @@ mod tests {
         assert!(health.failover(DoorRoute::Local, coding, private, now).is_empty());
         assert!(health.failover(DoorRoute::Venice, coding, SecurityProfile::LocalOnly, now).is_empty());
 
+        // Auth failure MUST NOT demote a healthy provider into a 120s outage.
         health.record(DoorRoute::Near, Some("near_unauthorized"), now);
+        assert_eq!(health.active_outcome(DoorRoute::Near, now), None);
+        assert_eq!(health.failover(DoorRoute::Venice, coding, private, now)[0], DoorRoute::Near);
+
+        // Outage (120s) + FundingRequired (300s) demote appropriately and expire on distinct schedules.
+        health.record(DoorRoute::Near, Some("near_unavailable"), now);
         health.record(DoorRoute::Tempo, Some("insufficient_funds"), now);
+        assert_eq!(health.active_outcome(DoorRoute::Near, now), Some(RoutingOutcomeKind::Unavailable));
+        assert_eq!(health.active_outcome(DoorRoute::Tempo, now), Some(RoutingOutcomeKind::FundingRequired));
         assert_eq!(health.failover(DoorRoute::Venice, coding, private, now), [DoorRoute::Zkapi, DoorRoute::Near, DoorRoute::Tempo]);
         assert_eq!(health.failover(DoorRoute::Venice, coding, private, now + Duration::from_secs(120)), [DoorRoute::Near, DoorRoute::Zkapi, DoorRoute::Tempo]);
         let funds_over = now + Duration::from_secs(300);
@@ -116,5 +258,52 @@ mod tests {
         health.record(DoorRoute::Near, Some("near_timed_out"), now);
         health.record(DoorRoute::Near, None, now);
         assert_eq!(health.failover(DoorRoute::Venice, coding, private, now)[0], DoorRoute::Near);
+    }
+
+    #[test]
+    fn normalized_outcome_taxonomy_separates_busy_cancel_auth_funds_capability_and_uncertain() {
+        let now = Instant::now();
+        let mut health = ProviderHealth::default();
+
+        // 1. UserCancelled: zero penalty, no fallback.
+        let cancelled = classify_routing_outcome(DoorRoute::Near, "user_cancelled", None, false);
+        assert_eq!(cancelled.kind, RoutingOutcomeKind::UserCancelled);
+        assert!(!cancelled.penalizes_provider_health && !cancelled.allows_fallback && cancelled.cooldown_secs == 0);
+        health.record_outcome(DoorRoute::Near, Some("deepseek-v3"), &cancelled, now);
+        assert_eq!(health.active_outcome(DoorRoute::Near, now), None);
+
+        // 2. TemporarilyBusy: model-scoped cooldown does NOT mark the entire provider down.
+        let busy = classify_routing_outcome(DoorRoute::Venice, "rate_limit_429", Some(45), false);
+        assert_eq!(busy.kind, RoutingOutcomeKind::TemporarilyBusy);
+        assert_eq!(busy.cooldown_secs, 45);
+        assert!(busy.model_scoped_cooldown && !busy.penalizes_provider_health);
+        health.record_outcome(DoorRoute::Venice, Some("qwen3-235b"), &busy, now);
+        assert!(health.is_model_busy(DoorRoute::Venice, "qwen3-235b", now));
+        assert!(!health.is_model_busy(DoorRoute::Venice, "llama-3.3-70b", now));
+        assert_eq!(health.active_outcome(DoorRoute::Venice, now), None);
+
+        // 3. UnsupportedCapabilityOrContext: no outage penalty, no blind unchanged retry.
+        let overflow = classify_routing_outcome(DoorRoute::Near, "context_length_exceeded", None, false);
+        assert_eq!(overflow.kind, RoutingOutcomeKind::UnsupportedCapabilityOrContext);
+        assert!(!overflow.allows_fallback && !overflow.penalizes_provider_health && overflow.cooldown_secs == 0);
+
+        // 4. AuthOrAuthorizationFailure: no 120s outage on NEAR or Venice.
+        let auth = classify_routing_outcome(DoorRoute::Venice, "venice_unauthorized", None, false);
+        assert_eq!(auth.kind, RoutingOutcomeKind::AuthOrAuthorizationFailure);
+        assert_eq!(auth.cooldown_secs, 0);
+
+        // 5. FundingRequired: distinct from outage, 300s cooldown.
+        let funds = classify_routing_outcome(DoorRoute::Zkapi, "funding_required", None, false);
+        assert_eq!(funds.kind, RoutingOutcomeKind::FundingRequired);
+        assert_eq!(funds.cooldown_secs, 300);
+        assert!(!funds.penalizes_provider_health);
+
+        // 6. AcceptedOutcomeUncertain: ONLY when accepted_paid_work is true (never from generic pre-accept timeout!).
+        let pre_accept_timeout = classify_routing_outcome(DoorRoute::Tempo, "timed_out", None, false);
+        assert_eq!(pre_accept_timeout.kind, RoutingOutcomeKind::Unavailable);
+        assert!(!pre_accept_timeout.requires_reconciliation);
+        let post_accept_timeout = classify_routing_outcome(DoorRoute::Tempo, "timed_out", None, true);
+        assert_eq!(post_accept_timeout.kind, RoutingOutcomeKind::AcceptedOutcomeUncertain);
+        assert!(post_accept_timeout.requires_reconciliation && !post_accept_timeout.allows_fallback);
     }
 }

@@ -63,16 +63,19 @@ pub use decisions::{
     PrivacyShieldV2Assessment, SmartRouteDecision, SystemOneResponse,
 };
 pub use error::DoorFailure;
-pub use failover::{ProviderHealth, select_auto_routes};
+pub use failover::{CancellationStage, NormalizedRoutingOutcome, ProviderHealth, RoutingOutcomeKind, classify_routing_outcome, select_auto_routes};
 pub use llama_runtime::{
     ChatTemplate, LlamaRuntimeError, ManagedLlamaConfig, ManagedLlamaRuntime, ManagedLlamaStatus,
     build_llama_server_args, locate_llama_server,
 };
 pub use local_server::{
-    CloakMeshClient, DiscoveredLocalServer, ExecutionLocality, ExposureScope, LocalLoopbackClient,
-    LocalServerError, MeshPeerConfig, MeshPeerRegistry, NetworkExposureGuard,
-    classify_discovered_model_capabilities, discover_loopback_servers,
-    external_loopback_locality_note, is_loopback_url,
+    ApprovedDeviceScope, CloakMeshClient, DiscoveredLocalServer, EvidenceSource, ExecutionLocality,
+    ExecutionRequirements, ExposureScope, InputModality, LocalLoopbackClient, LocalServerError,
+    MeshPeerConfig, MeshPeerRegistry, NetworkExposureGuard, PeerAuthority, RemoteExecutionClass,
+    RequirementMode, TargetEvidence, TargetRejection, TargetSelectionDecision,
+    classify_discovered_model_capabilities, discover_loopback_servers, evaluate_target_candidates,
+    external_loopback_locality_note, extract_execution_requirements, is_loopback_url,
+    parse_target_evidence_from_models_list,
 };
 pub use responses::{ResponsesBridge, TranslatedResponses};
 pub use rewrite::RewriteStop;

@@ -220,6 +220,43 @@ struct V06BridgeRouterTrustTests {
         #expect(recovered.primary == .near)
     }
 
+    @Test func normalizedRoutingOutcomesAndExactTargetEvidenceParityAcrossSwiftAndRust() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let tracker = SmartRouterHealthTracker()
+
+        // UserCancelled & Auth failures never penalize provider health.
+        let cancelled = SmartPrivateRouter.classifyOutcome(rail: .near, errorCode: "user_cancelled")
+        #expect(cancelled.kind == .userCancelled && cancelled.cooldownSecs == 0 && !cancelled.penalizesProviderHealth)
+        tracker.recordOutcome(for: .near, modelID: "deepseek-v3", outcome: cancelled, now: now)
+        #expect(tracker.snapshot(now: now).activeCooldown(for: .near, at: now) == nil)
+
+        let auth = SmartPrivateRouter.classifyOutcome(rail: .venice, errorCode: "venice_unauthorized")
+        #expect(auth.kind == .authOrAuthorizationFailure && auth.cooldownSecs == 0 && SmartRouterFailureKind.classify(errorCode: "venice_unauthorized") == nil)
+
+        // TemporarilyBusy scopes cooldown to the saturated model without marking the whole provider down.
+        let busy = SmartPrivateRouter.classifyOutcome(rail: .venice, errorCode: "429_rate_limit", retryAfterSeconds: 30)
+        #expect(busy.kind == .temporarilyBusy && busy.modelScopedCooldown && busy.cooldownSecs == 30)
+        tracker.recordOutcome(for: .venice, modelID: "qwen3-235b", outcome: busy, now: now)
+        #expect(tracker.isModelBusy(rail: .venice, modelID: "qwen3-235b", at: now))
+        #expect(!tracker.isModelBusy(rail: .venice, modelID: "llama-3.3-70b", at: now))
+        #expect(tracker.snapshot(now: now).activeCooldown(for: .venice, at: now) == nil)
+
+        // AcceptedOutcomeUncertain requires reconciliation and is never inferred from a pre-accept timeout.
+        let preTimeout = SmartPrivateRouter.classifyOutcome(rail: .boundless, errorCode: "timed_out", acceptedPaidWork: false)
+        let postTimeout = SmartPrivateRouter.classifyOutcome(rail: .boundless, errorCode: "timed_out", acceptedPaidWork: true)
+        #expect(preTimeout.kind == .unavailable && !preTimeout.requiresReconciliation)
+        #expect(postTimeout.kind == .acceptedOutcomeUncertain && postTimeout.requiresReconciliation && !postTimeout.allowsFallback)
+
+        // Exact-target capability evidence distinguishes two endpoints sharing one model ID & refuses unsafe fallback.
+        let epA = TargetEvidence(providerId: "Ollama", endpointId: "http://127.0.0.1:11434", exactModelId: "qwen3-vl:8b", advertisedCapabilities: ["chat"], servingContextLimit: 4096, observedAtUnix: 1_800_000_000, expiresAtUnix: 1_800_000_300, source: .providerDeclared)
+        let epB = TargetEvidence(providerId: "LM Studio", endpointId: "http://127.0.0.1:1234", exactModelId: "qwen3-vl:8b", advertisedCapabilities: ["chat", "vision", "tools"], servingContextLimit: 32768, observedAtUnix: 1_800_000_000, expiresAtUnix: 1_800_000_300, source: .providerDeclared)
+        let req = ExecutionRequirements(requiredInputModalities: [.text, .image], toolMode: .required, requestedContextBudget: 16384, minimumEvidence: .providerDeclared, strictCapabilityMatching: true)
+        let decision = LocalServerDiscovery.evaluateTargets(candidates: [epA, epB], requirements: req, nowUnix: 1_800_000_010)
+        #expect(decision?.selected?.endpointId == "http://127.0.0.1:1234")
+        #expect(decision?.shadowDiffersFromLegacy == true)
+        #expect(LocalServerDiscovery.evaluateTargets(candidates: [epA], requirements: req, nowUnix: 1_800_000_010)?.selected == nil)
+    }
+
     // MARK: - 3. Monthly Global & Per-App Spend Caps
 
     @Test func spendLedgerEnforcesGlobalAndPerAppMonthlyCapsAcrossDaysAndHistoryClear() async throws {

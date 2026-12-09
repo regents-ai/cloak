@@ -40,16 +40,40 @@ public enum PrivateCloudRail: String, CaseIterable, Hashable, Equatable, Sendabl
     static func fromDoorRoute(_ raw: String) -> PrivateCloudRail? { raw == "tempo" ? .boundless : PrivateCloudRail(rawValue: raw) }
 }
 
+public enum NormalizedRoutingOutcomeKind: String, Codable, Equatable, Sendable {
+    case temporarilyBusy, unavailable, fundingRequired, unsupportedCapabilityOrContext, authOrAuthorizationFailure, userCancelled, acceptedOutcomeUncertain
+}
+
+public enum CancellationStage: String, Codable, Equatable, Sendable {
+    case streamStopped, workerCancelRequested, workerConfirmedStopped
+}
+
+public struct NormalizedRoutingOutcome: Codable, Equatable, Sendable {
+    public let kind: NormalizedRoutingOutcomeKind
+    public let cooldownSecs: UInt64
+    public let modelScopedCooldown, allowsFallback, penalizesProviderHealth, requiresReconciliation: Bool
+    public let vendorDetail: String?
+    public init(kind: NormalizedRoutingOutcomeKind, cooldownSecs: UInt64, modelScopedCooldown: Bool, allowsFallback: Bool, penalizesProviderHealth: Bool, requiresReconciliation: Bool, vendorDetail: String? = nil) {
+        self.kind = kind; self.cooldownSecs = cooldownSecs; self.modelScopedCooldown = modelScopedCooldown
+        self.allowsFallback = allowsFallback; self.penalizesProviderHealth = penalizesProviderHealth
+        self.requiresReconciliation = requiresReconciliation; self.vendorDetail = vendorDetail
+    }
+    public var failureKind: SmartRouterFailureKind? {
+        switch kind {
+        case .temporarilyBusy: .rateLimited
+        case .fundingRequired: .insufficientFunds
+        case .unavailable where cooldownSecs > 0: .providerOutage
+        default: nil
+        }
+    }
+}
+
 public enum SmartRouterFailureKind: String, Equatable, Sendable {
     case rateLimited, providerOutage, insufficientFunds
-    public var cooldownSeconds: TimeInterval { switch self { case .rateLimited: 90; case .providerOutage: 120; case .insufficientFunds: 300 } }
-    public var reasonLabel: String { switch self { case .rateLimited: "Rate limited (cooling down)"; case .providerOutage: "Temporarily unavailable"; case .insufficientFunds: "Balance depleted" } }
+    public var cooldownSeconds: TimeInterval { switch self { case .rateLimited: 60; case .providerOutage: 120; case .insufficientFunds: 300 } }
+    public var reasonLabel: String { switch self { case .rateLimited: "Temporarily busy (cooling down)"; case .providerOutage: "Temporarily unavailable"; case .insufficientFunds: "Funding required" } }
     public static func classify(errorCode: String) -> SmartRouterFailureKind? {
-        let l = errorCode.lowercased()
-        if ["429", "rate_limit", "too_many"].contains(where: l.contains) { return .rateLimited }
-        if ["no_funds", "no_deposit", "no_wallet", "insufficient", "402"].contains(where: l.contains) { return .insufficientFunds }
-        if ["unavailable", "timed_out", "tor_down", "tor_exit_blocked", "failed", "502", "503"].contains(where: l.contains) { return .providerOutage }
-        return nil
+        SmartPrivateRouter.classifyOutcome(rail: .near, errorCode: errorCode).failureKind
     }
 }
 
@@ -68,13 +92,34 @@ public struct SmartRouterHealthSnapshot: Equatable, Sendable {
 
 public final class SmartRouterHealthTracker: @unchecked Sendable {
     public static let shared = SmartRouterHealthTracker()
-    private let lock = NSLock(); private var cooldowns: [PrivateCloudRail: SmartRouterCooldown] = [:]
+    private let lock = NSLock()
+    private var cooldowns: [PrivateCloudRail: SmartRouterCooldown] = [:]
+    private var modelBusyUntil: [String: Date] = [:]
     public init() {}
-    public func recordSuccess(for rail: PrivateCloudRail) { lock.withLock { _ = cooldowns.removeValue(forKey: rail) } }
+    public func recordSuccess(for rail: PrivateCloudRail, modelID: String? = nil) {
+        lock.withLock {
+            _ = cooldowns.removeValue(forKey: rail)
+            if let modelID { modelBusyUntil.removeValue(forKey: "\(rail.rawValue)::\(modelID)") }
+        }
+    }
     public func recordFailure(for rail: PrivateCloudRail, kind: SmartRouterFailureKind, now: Date = .now) {
         lock.withLock { cooldowns[rail] = SmartRouterCooldown(rail: rail, kind: kind, until: now.addingTimeInterval(kind.cooldownSeconds)) }
     }
-    public func reset() { lock.withLock { cooldowns.removeAll() } }
+    public func recordOutcome(for rail: PrivateCloudRail, modelID: String? = nil, outcome: NormalizedRoutingOutcome, now: Date = .now) {
+        guard outcome.cooldownSecs > 0 else { return }
+        let until = now.addingTimeInterval(TimeInterval(outcome.cooldownSecs))
+        lock.withLock {
+            if outcome.modelScopedCooldown, let m = modelID?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty {
+                modelBusyUntil["\(rail.rawValue)::\(m)"] = until
+            } else if let kind = outcome.failureKind {
+                cooldowns[rail] = SmartRouterCooldown(rail: rail, kind: kind, until: until)
+            }
+        }
+    }
+    public func isModelBusy(rail: PrivateCloudRail, modelID: String, at now: Date = .now) -> Bool {
+        lock.withLock { modelBusyUntil["\(rail.rawValue)::\(modelID)"].map { $0 > now } ?? false }
+    }
+    public func reset() { lock.withLock { cooldowns.removeAll(); modelBusyUntil.removeAll() } }
     public func snapshot(now: Date = .now) -> SmartRouterHealthSnapshot {
         lock.withLock { cooldowns = cooldowns.filter { $0.value.isActive(at: now) }; return SmartRouterHealthSnapshot(cooldowns: cooldowns) }
     }
@@ -107,6 +152,43 @@ public enum SmartPrivateRouter {
         let preset, profile: String; let prompt: String?; let localReady: Bool; let readyRoutes: [String]?; let decisionUrl: String?
     }
     private struct SelectRes: Decodable { let routes: [String]; let decision: SmartAutoRouteDecision? }
+    private struct ClassifyReq: Encodable { let route, errorCode: String; let retryAfterSecs: UInt64?; let acceptedPaidWork: Bool }
+
+    /// Classifies an error code using Rust `failover.classify_outcome` for 1:1 Swift/Rust outcome parity.
+    public static func classifyOutcome(
+        rail: PrivateCloudRail, errorCode: String, retryAfterSeconds: UInt64? = nil, acceptedPaidWork: Bool = false
+    ) -> NormalizedRoutingOutcome {
+        if let res: NormalizedRoutingOutcome = try? CloakFFI.invoke(
+            "failover.classify_outcome",
+            params: ClassifyReq(route: rail.doorRouteRaw, errorCode: errorCode, retryAfterSecs: retryAfterSeconds, acceptedPaidWork: acceptedPaidWork)
+        ) {
+            return res
+        }
+        let l = errorCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let detail = l.isEmpty ? nil : String(errorCode.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
+        if acceptedPaidWork || ["accepted_outcome_uncertain", "payment_outcome_uncertain", "settlement_ambiguous"].contains(where: l.contains) {
+            return .init(kind: .acceptedOutcomeUncertain, cooldownSecs: 0, modelScopedCooldown: false, allowsFallback: false, penalizesProviderHealth: false, requiresReconciliation: true, vendorDetail: detail)
+        }
+        if ["user_cancelled", "user_canceled", "request_cancelled", "client_disconnected", "aborted", "cancelled", "canceled"].contains(where: l.contains) {
+            return .init(kind: .userCancelled, cooldownSecs: 0, modelScopedCooldown: false, allowsFallback: false, penalizesProviderHealth: false, requiresReconciliation: false, vendorDetail: detail)
+        }
+        if ["unauthorized", "invalid_api_key", "forbidden", "permission_denied", "security_profile_blocked", "401", "403"].contains(where: l.contains) {
+            return .init(kind: .authOrAuthorizationFailure, cooldownSecs: 0, modelScopedCooldown: false, allowsFallback: false, penalizesProviderHealth: false, requiresReconciliation: false, vendorDetail: detail)
+        }
+        if ["insufficient_funds", "funding_required", "no_funds", "no_deposit", "no_wallet", "402", "payment_required"].contains(where: l.contains) {
+            return .init(kind: .fundingRequired, cooldownSecs: 300, modelScopedCooldown: false, allowsFallback: true, penalizesProviderHealth: false, requiresReconciliation: false, vendorDetail: detail)
+        }
+        if ["context_length_exceeded", "context_overflow", "unsupported_capability", "model_not_found", "400", "404", "422"].contains(where: l.contains) {
+            return .init(kind: .unsupportedCapabilityOrContext, cooldownSecs: 0, modelScopedCooldown: false, allowsFallback: false, penalizesProviderHealth: false, requiresReconciliation: false, vendorDetail: detail)
+        }
+        if ["429", "rate_limit", "too_many", "temporarily_busy", "overloaded", "529"].contains(where: l.contains) {
+            return .init(kind: .temporarilyBusy, cooldownSecs: min(180, max(5, retryAfterSeconds ?? 60)), modelScopedCooldown: true, allowsFallback: true, penalizesProviderHealth: false, requiresReconciliation: false, vendorDetail: detail)
+        }
+        if ["unavailable", "timed_out", "timeout", "tor_down", "tor_exit_blocked", "unreachable", "failed", "502", "503", "504"].contains(where: l.contains) {
+            return .init(kind: .unavailable, cooldownSecs: 120, modelScopedCooldown: false, allowsFallback: true, penalizesProviderHealth: true, requiresReconciliation: false, vendorDetail: detail)
+        }
+        return .init(kind: .unavailable, cooldownSecs: 0, modelScopedCooldown: false, allowsFallback: true, penalizesProviderHealth: false, requiresReconciliation: false, vendorDetail: detail)
+    }
 
     public static func preferredOrder(for preset: SmartPrivatePreset) -> [PrivateCloudRail] {
         switch preset {

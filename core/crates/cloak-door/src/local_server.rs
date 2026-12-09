@@ -1,12 +1,14 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use cloak_core::storage::{default_data_dir, write_owner_only_atomically};
+use cloak_core::{SecurityProfile, storage::{default_data_dir, write_owner_only_atomically}};
+use hmac::{Hmac, Mac};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::Sha256;
 use thiserror::Error;
 use url::{Host, Url};
 
@@ -104,6 +106,352 @@ impl NetworkExposureGuard {
     }
 }
 
+/// Request input modalities checked against exact target evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InputModality { Text, Image, Audio }
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RequirementMode { #[default] None, Optional, Required }
+
+/// Provenance of a target's capability/context evidence; ordered from weakest to strongest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EvidenceSource { Unknown, NameInferred, ProviderDeclared, Qualified }
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionRequirements {
+    #[serde(default)] pub operation: String,
+    #[serde(default)] pub required_input_modalities: Vec<InputModality>,
+    #[serde(default)] pub tool_mode: RequirementMode,
+    #[serde(default)] pub structured_output_mode: RequirementMode,
+    #[serde(default)] pub requested_context_budget: Option<u32>,
+    #[serde(default)] pub minimum_evidence: Option<EvidenceSource>,
+    #[serde(default)] pub strict_capability_matching: bool,
+}
+
+impl ExecutionRequirements {
+    pub fn has_strict_feature_requirements(&self) -> bool {
+        self.required_input_modalities.iter().any(|m| *m != InputModality::Text)
+            || self.tool_mode == RequirementMode::Required
+            || self.structured_output_mode == RequirementMode::Required
+            || self.requested_context_budget.is_some()
+    }
+}
+
+/// Endpoint-specific capability & serving-context observation (distinct from model-family heuristics).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetEvidence {
+    pub provider_id: String,
+    pub endpoint_id: String,
+    #[serde(default)] pub runtime_instance_id: Option<String>,
+    pub exact_model_id: String,
+    #[serde(default)] pub revision_or_artifact_id: Option<String>,
+    #[serde(default)] pub advertised_capabilities: Vec<String>,
+    #[serde(default)] pub qualified_capabilities: Vec<String>,
+    #[serde(default)] pub serving_context_limit: Option<u32>,
+    pub observed_at_unix: u64,
+    #[serde(default)] pub expires_at_unix: Option<u64>,
+    pub source: EvidenceSource,
+    #[serde(default)] pub explicit_manual_legacy: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetRejection {
+    pub endpoint_id: String,
+    pub exact_model_id: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetSelectionDecision {
+    pub selected: Option<TargetEvidence>,
+    pub eligible: Vec<TargetEvidence>,
+    pub rejected: Vec<TargetRejection>,
+    pub shadow_differs_from_legacy: bool,
+    pub legacy_choice_endpoint_id: Option<String>,
+    pub legacy_choice_model_id: Option<String>,
+}
+
+/// Extracts request requirements from an OpenAI-compatible JSON payload without storing prompt content.
+pub fn extract_execution_requirements(body: &Value, operation: &str, strict: bool) -> ExecutionRequirements {
+    let mut modalities = BTreeSet::from([InputModality::Text]);
+    let scan_parts = |parts: &[Value], mods: &mut BTreeSet<InputModality>| {
+        for p in parts {
+            let ty = p.get("type").and_then(Value::as_str).unwrap_or("");
+            if matches!(ty, "image_url" | "image" | "input_image") || p.get("image_url").is_some() {
+                mods.insert(InputModality::Image);
+            }
+            if matches!(ty, "input_audio" | "audio") || p.get("input_audio").is_some() {
+                mods.insert(InputModality::Audio);
+            }
+        }
+    };
+    if let Some(msgs) = body.get("messages").and_then(Value::as_array) {
+        for m in msgs {
+            if let Some(arr) = m.get("content").and_then(Value::as_array) { scan_parts(arr, &mut modalities); }
+        }
+    }
+    if let Some(inputs) = body.get("input").and_then(Value::as_array) {
+        for item in inputs {
+            if let Some(arr) = item.get("content").and_then(Value::as_array) { scan_parts(arr, &mut modalities); }
+        }
+    }
+    let has_tools = body.get("tools").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+        || body.get("functions").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+    let tool_choice_none = body.get("tool_choice").and_then(Value::as_str) == Some("none");
+    let tool_mode = if !has_tools { RequirementMode::None } else if tool_choice_none { RequirementMode::Optional } else { RequirementMode::Required };
+    let structured_output_mode = match body.get("response_format").and_then(|rf| rf.get("type")).and_then(Value::as_str) {
+        Some("json_schema" | "json_object") => RequirementMode::Required,
+        _ => RequirementMode::None,
+    };
+    let explicit_max_out = body.get("max_completion_tokens").or_else(|| body.get("max_tokens")).and_then(Value::as_u64);
+    let requested_context_budget = explicit_max_out.map(|out| {
+        let approx_prompt = (body.to_string().len() as u64 / 3).max(1);
+        approx_prompt.saturating_add(out).min(u32::MAX as u64) as u32
+    });
+    ExecutionRequirements {
+        operation: operation.to_string(),
+        required_input_modalities: modalities.into_iter().collect(),
+        tool_mode, structured_output_mode, requested_context_budget,
+        minimum_evidence: strict.then_some(EvidenceSource::ProviderDeclared),
+        strict_capability_matching: strict,
+    }
+}
+
+/// Parses exact per-target capability & context evidence from a `/v1/models` JSON response.
+/// Never upgrades `NameInferred` heuristics into `ProviderDeclared` or `Qualified`.
+pub fn parse_target_evidence_from_models_list(
+    provider_id: &str,
+    endpoint_id: &str,
+    root: &Value,
+    now_unix: u64,
+    ttl_secs: u64,
+) -> Vec<TargetEvidence> {
+    let Some(items) = root.get("data").and_then(Value::as_array) else { return Vec::new(); };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(id) = item.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else { continue; };
+        let mut declared: BTreeSet<String> = BTreeSet::new();
+        let mut has_declared = false;
+        let spec = item.get("model_spec").unwrap_or(item);
+        let cap_obj = spec.get("capabilities").or_else(|| item.get("capabilities"));
+        if let Some(arr) = cap_obj.and_then(Value::as_array) {
+            has_declared = true;
+            for v in arr.iter().filter_map(Value::as_str) { declared.insert(normalize_cap_token(v)); }
+        } else if let Some(map) = cap_obj.and_then(Value::as_object) {
+            has_declared = true;
+            for (k, v) in map {
+                if v.as_bool() == Some(true) { declared.insert(normalize_cap_token(k)); }
+            }
+        }
+        for key in ["modalities", "input_modalities"] {
+            if let Some(arr) = item.get(key).or_else(|| spec.get(key)).and_then(Value::as_array) {
+                has_declared = true;
+                for v in arr.iter().filter_map(Value::as_str) { declared.insert(normalize_cap_token(v)); }
+            }
+        }
+        for (flag, cap) in [
+            ("supports_vision", "vision"), ("supportsVision", "vision"), ("vision", "vision"),
+            ("supports_audio", "audio"), ("supportsAudio", "audio"),
+            ("supports_tools", "tools"), ("supports_function_calling", "tools"), ("supportsFunctionCalling", "tools"),
+            ("supports_structured_output", "structured_output"), ("supportsResponseSchema", "structured_output"), ("supports_response_schema", "structured_output"),
+        ] {
+            if let Some(b) = item.get(flag).or_else(|| spec.get(flag)).and_then(Value::as_bool) {
+                has_declared = true;
+                if b { declared.insert(cap.into()); }
+            }
+        }
+        let serving_context_limit = ["serving_context_limit", "context_length", "max_model_len", "max_context_length", "availableContextTokens", "n_ctx"]
+            .into_iter()
+            .find_map(|k| item.get(k).or_else(|| spec.get(k)).and_then(Value::as_u64))
+            .filter(|&n| n > 0)
+            .map(|n| n.min(u32::MAX as u64) as u32);
+        if serving_context_limit.is_some() { has_declared = true; }
+        let revision_or_artifact_id = ["digest", "sha256", "revision", "artifact_id"]
+            .into_iter().find_map(|k| item.get(k).and_then(Value::as_str)).map(str::to_string);
+        let runtime_instance_id = item.get("runtime_instance_id").and_then(Value::as_str).map(str::to_string);
+        let (advertised_capabilities, source) = if has_declared {
+            if declared.is_empty() { declared.insert("chat".into()); }
+            (declared.into_iter().collect(), EvidenceSource::ProviderDeclared)
+        } else {
+            let inferred = classify_discovered_model_capabilities(id);
+            let src = if inferred.is_empty() { EvidenceSource::Unknown } else { EvidenceSource::NameInferred };
+            (inferred, src)
+        };
+        out.push(TargetEvidence {
+            provider_id: provider_id.to_string(),
+            endpoint_id: endpoint_id.to_string(),
+            runtime_instance_id,
+            exact_model_id: id.to_string(),
+            revision_or_artifact_id,
+            advertised_capabilities,
+            qualified_capabilities: Vec::new(),
+            serving_context_limit,
+            observed_at_unix: now_unix,
+            expires_at_unix: (ttl_secs > 0).then(|| now_unix.saturating_add(ttl_secs)),
+            source,
+            explicit_manual_legacy: false,
+        });
+    }
+    out
+}
+
+fn normalize_cap_token(raw: &str) -> String {
+    let low = raw.trim().to_ascii_lowercase();
+    match low.as_str() {
+        "image" | "images" | "vision" | "supportsvision" | "supports_vision" | "multimodal" => "vision".into(),
+        "audio" | "supportsaudio" | "supports_audio" => "audio".into(),
+        "tool" | "tools" | "function_calling" | "supportsfunctioncalling" | "supports_function_calling" | "supports_tools" => "tools".into(),
+        "structured_output" | "json_schema" | "response_schema" | "supportsresponseschema" | "supports_response_schema" => "structured_output".into(),
+        "embedding" | "embeddings" => "embeddings".into(),
+        other => other.to_string(),
+    }
+}
+
+/// Evaluates candidate targets against `ExecutionRequirements` without ever copying Mesh's
+/// unsafe `media_capable_targets` fallback (strict mode returns `selected: None` when no target
+/// proves eligibility). Also reports shadow-mode differences from legacy first-candidate selection.
+pub fn evaluate_target_candidates(
+    candidates: &[TargetEvidence],
+    req: &ExecutionRequirements,
+    now_unix: u64,
+) -> TargetSelectionDecision {
+    let legacy = candidates.first();
+    let legacy_ep = legacy.map(|t| t.endpoint_id.clone());
+    let legacy_model = legacy.map(|t| t.exact_model_id.clone());
+    let min_src = req.minimum_evidence.unwrap_or(if req.strict_capability_matching {
+        EvidenceSource::ProviderDeclared
+    } else {
+        EvidenceSource::Unknown
+    });
+    let mut eligible: Vec<(usize, TargetEvidence)> = Vec::new();
+    let mut rejected: Vec<TargetRejection> = Vec::new();
+    for (idx, t) in candidates.iter().enumerate() {
+        if !req.strict_capability_matching && t.explicit_manual_legacy {
+            eligible.push((idx, t.clone()));
+            continue;
+        }
+        if let Some(exp) = t.expires_at_unix && exp <= now_unix && req.strict_capability_matching {
+            rejected.push(TargetRejection { endpoint_id: t.endpoint_id.clone(), exact_model_id: t.exact_model_id.clone(), reason: "target capability evidence expired".into() });
+            continue;
+        }
+        let needs_feature_proof = req.has_strict_feature_requirements();
+        if (req.strict_capability_matching && needs_feature_proof || req.minimum_evidence.is_some()) && t.source < min_src {
+            rejected.push(TargetRejection {
+                endpoint_id: t.endpoint_id.clone(), exact_model_id: t.exact_model_id.clone(),
+                reason: format!("evidence source {:?} is below required {:?}", t.source, min_src),
+            });
+            continue;
+        }
+        let has_cap = |cap: &str| -> bool {
+            let norm = normalize_cap_token(cap);
+            if min_src == EvidenceSource::Qualified {
+                t.qualified_capabilities.iter().any(|c| normalize_cap_token(c) == norm)
+            } else {
+                t.qualified_capabilities.iter().chain(t.advertised_capabilities.iter()).any(|c| normalize_cap_token(c) == norm)
+            }
+        };
+        let mut fail_reason: Option<String> = None;
+        if req.required_input_modalities.contains(&InputModality::Image) && !has_cap("vision") {
+            fail_reason = Some("target does not support required image input".into());
+        } else if req.required_input_modalities.contains(&InputModality::Audio) && !has_cap("audio") {
+            fail_reason = Some("target does not support required audio input".into());
+        } else if req.tool_mode == RequirementMode::Required && !has_cap("tools") {
+            fail_reason = Some("target does not support required tool calling".into());
+        } else if req.structured_output_mode == RequirementMode::Required && !has_cap("structured_output") {
+            fail_reason = Some("target does not support required structured output".into());
+        } else if let Some(need) = req.requested_context_budget {
+            match t.serving_context_limit {
+                Some(limit) if limit < need => fail_reason = Some(format!("serving context limit {limit} is below requested {need}")),
+                None if req.strict_capability_matching => fail_reason = Some("serving context limit is unknown".into()),
+                _ => {}
+            }
+        }
+        if let Some(reason) = fail_reason {
+            rejected.push(TargetRejection { endpoint_id: t.endpoint_id.clone(), exact_model_id: t.exact_model_id.clone(), reason });
+        } else {
+            eligible.push((idx, t.clone()));
+        }
+    }
+    eligible.sort_by(|(ia, a), (ib, b)| {
+        b.source.cmp(&a.source)
+            .then_with(|| b.serving_context_limit.unwrap_or(0).cmp(&a.serving_context_limit.unwrap_or(0)))
+            .then_with(|| ia.cmp(ib))
+    });
+    let ranked: Vec<TargetEvidence> = eligible.into_iter().map(|(_, t)| t).collect();
+    let selected = ranked.first().cloned();
+    let shadow_differs = selected.as_ref().map(|s| (&s.endpoint_id, &s.exact_model_id))
+        != legacy.map(|l| (&l.endpoint_id, &l.exact_model_id));
+    TargetSelectionDecision {
+        selected, eligible: ranked, rejected, shadow_differs_from_legacy: shadow_differs,
+        legacy_choice_endpoint_id: legacy_ep, legacy_choice_model_id: legacy_model,
+    }
+}
+
+/// Separate execution class for owned remote devices (`LocalOnly` always stays on this device).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RemoteExecutionClass { ThisDeviceOnly, OwnedRemoteDevice }
+
+/// Separates inference scope from model management, plugin installation, and wallet actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PeerAuthority { InferenceOnly, ModelManagement, PluginManagement, WalletActions }
+
+/// Non-transitive approved device scope: can ONLY narrow via set intersection & revocation,
+/// never expand from a remote peer's wider allowlist.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovedDeviceScope {
+    pub allowed_endpoint_ids: BTreeSet<String>,
+    pub execution_class: RemoteExecutionClass,
+    pub authority: PeerAuthority,
+}
+
+impl ApprovedDeviceScope {
+    pub fn local_only() -> Self {
+        Self { allowed_endpoint_ids: BTreeSet::new(), execution_class: RemoteExecutionClass::ThisDeviceOnly, authority: PeerAuthority::InferenceOnly }
+    }
+
+    pub fn for_owned_inference_devices(ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        let allowed_endpoint_ids = ids.into_iter().map(|s| s.into().trim().to_string()).filter(|s| !s.is_empty()).collect();
+        Self { allowed_endpoint_ids, execution_class: RemoteExecutionClass::OwnedRemoteDevice, authority: PeerAuthority::InferenceOnly }
+    }
+
+    /// Narrows this scope against live policy and revocations. Pure intersection: never expands.
+    pub fn narrow_with(&self, current_policy_allowed: &BTreeSet<String>, revoked: &BTreeSet<String>) -> Self {
+        let narrowed = self.allowed_endpoint_ids.iter()
+            .filter(|id| current_policy_allowed.contains(*id) && !revoked.contains(*id))
+            .cloned().collect();
+        Self { allowed_endpoint_ids: narrowed, execution_class: self.execution_class, authority: self.authority }
+    }
+
+    /// Transport-boundary check executed before sending any request to an owned remote peer.
+    pub fn authorize_destination(
+        &self,
+        endpoint_id: &str,
+        required_authority: PeerAuthority,
+        profile: SecurityProfile,
+    ) -> Result<(), LocalServerError> {
+        if profile == SecurityProfile::LocalOnly || self.execution_class == RemoteExecutionClass::ThisDeviceOnly {
+            return Err(LocalServerError::ScopeDenied("LocalOnly execution forbids remote peer dispatch.".into()));
+        }
+        if required_authority != self.authority {
+            return Err(LocalServerError::ScopeDenied(format!("Peer scope authority {:?} does not permit {:?}.", self.authority, required_authority)));
+        }
+        if !self.allowed_endpoint_ids.contains(endpoint_id) {
+            return Err(LocalServerError::ScopeDenied(format!("Peer '{endpoint_id}' is outside the request's approved device scope.")));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveredLocalServer {
@@ -111,6 +459,7 @@ pub struct DiscoveredLocalServer {
     #[serde(default)] pub model_capabilities: BTreeMap<String, Vec<String>>,
     #[serde(default)] pub execution_locality: ExecutionLocality,
     #[serde(default)] pub locality_note: String,
+    #[serde(default)] pub target_evidence: Vec<TargetEvidence>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +520,8 @@ impl MeshPeerRegistry {
 #[derive(Debug, Clone)]
 pub struct CloakMeshClient { peer: MeshPeerConfig, http: Client }
 
+type HmacSha256 = Hmac<Sha256>;
+
 impl CloakMeshClient {
     pub fn new(peer: MeshPeerConfig) -> Result<Self, LocalServerError> {
         peer.validate()?;
@@ -180,11 +531,43 @@ impl CloakMeshClient {
         Ok(Self { peer, http })
     }
     pub fn peer(&self) -> &MeshPeerConfig { &self.peer }
+    /// Honest transport capability marker: `reqwest` default client does not yet install
+    /// a custom TLS SPKI verifier, so callers MUST NOT advertise transport-pinned verification.
+    pub const fn transport_spki_pin_verified(&self) -> bool { false }
     pub fn auth_headers(&self, method: &str, path: &str, body: &[u8]) -> Vec<(&'static str, String)> {
         let ts = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let key = self.peer.hmac_secret_hex.as_deref().unwrap_or(&self.peer.ed25519_pubkey_hex);
-        let sig = hex::encode(cloak_core::sha256(&[key.as_bytes(), format!("|{ts}|{method}|{path}|").as_bytes(), body].concat()));
-        vec![("X-Cloak-Mesh-Peer", self.peer.id.clone()), ("X-Cloak-Mesh-Pin", self.peer.spki_sha256_pin.clone()), ("X-Cloak-Mesh-Ts", ts.to_string()), ("X-Cloak-Mesh-Sig", sig)]
+        self.auth_headers_at(method, path, body, ts)
+    }
+    pub fn auth_headers_at(&self, method: &str, path: &str, body: &[u8], ts: u64) -> Vec<(&'static str, String)> {
+        let (scheme, sig) = if let Some(secret) = self.peer.hmac_secret_hex.as_deref() {
+            let key_bytes = hex::decode(secret).unwrap_or_else(|_| secret.as_bytes().to_vec());
+            let mut mac = HmacSha256::new_from_slice(&key_bytes).expect("HMAC accepts any key size");
+            mac.update(format!("{ts}|{method}|{path}|").as_bytes());
+            mac.update(body);
+            ("hmac-sha256", hex::encode(mac.finalize().into_bytes()))
+        } else {
+            let marker = hex::encode(cloak_core::sha256(&[self.peer.ed25519_pubkey_hex.as_bytes(), format!("|{ts}|{method}|{path}|").as_bytes(), body].concat()));
+            ("unauthenticated-marker-no-hmac", marker)
+        };
+        vec![
+            ("X-Cloak-Mesh-Peer", self.peer.id.clone()),
+            ("X-Cloak-Mesh-Pin", self.peer.spki_sha256_pin.clone()),
+            ("X-Cloak-Mesh-Ts", ts.to_string()),
+            ("X-Cloak-Mesh-Sig", sig),
+            ("X-Cloak-Mesh-Auth-Scheme", scheme.to_string()),
+        ]
+    }
+    /// Constant-time HMAC-SHA256 verification with bounded replay window (`max_skew_secs`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify_hmac_signature(&self, ts: u64, method: &str, path: &str, body: &[u8], sig_hex: &str, now_unix: u64, max_skew_secs: u64) -> bool {
+        if now_unix.abs_diff(ts) > max_skew_secs { return false; }
+        let Some(secret) = self.peer.hmac_secret_hex.as_deref() else { return false; };
+        let Ok(sig_bytes) = hex::decode(sig_hex) else { return false; };
+        let key_bytes = hex::decode(secret).unwrap_or_else(|_| secret.as_bytes().to_vec());
+        let Ok(mut mac) = HmacSha256::new_from_slice(&key_bytes) else { return false; };
+        mac.update(format!("{ts}|{method}|{path}|").as_bytes());
+        mac.update(body);
+        mac.verify_slice(&sig_bytes).is_ok()
     }
     pub async fn post_json(&self, path: &str, body: &[u8]) -> Result<Vec<u8>, LocalServerError> {
         let mut req = self.http.post(format!("{}{path}", self.peer.base_url.trim_end_matches('/'))).header("Content-Type", "application/json");
@@ -192,6 +575,11 @@ impl CloakMeshClient {
         let resp = req.body(body.to_vec()).send().await.map_err(|e| LocalServerError::Unreachable(e.to_string()))?;
         if !resp.status().is_success() { return Err(LocalServerError::InvalidStatus(resp.status().as_u16())); }
         resp.bytes().await.map(|b| b.to_vec()).map_err(|e| LocalServerError::Unreachable(e.to_string()))
+    }
+    /// Enforces non-transitive `ApprovedDeviceScope` at the transport boundary before sending.
+    pub async fn post_json_scoped(&self, scope: &ApprovedDeviceScope, profile: SecurityProfile, path: &str, body: &[u8]) -> Result<Vec<u8>, LocalServerError> {
+        scope.authorize_destination(&self.peer.id, PeerAuthority::InferenceOnly, profile)?;
+        self.post_json(path, body).await
     }
 }
 
@@ -203,6 +591,8 @@ pub enum LocalServerError {
     NonLoopbackRejected(String),
     #[error("Invalid Cloak Mesh peer configuration: {0}")]
     MeshConfigInvalid(String),
+    #[error("Peer request denied by approved device scope: {0}")]
+    ScopeDenied(String),
     #[error("Local server unreachable: {0}")]
     Unreachable(String),
     #[error("Local server returned HTTP {0}.")]
@@ -372,20 +762,15 @@ pub async fn discover_loopback_servers(timeout: Duration) -> Vec<DiscoveredLocal
             }
             let bytes = resp.bytes().await.ok()?;
             let root = serde_json::from_slice::<Value>(&bytes).ok()?;
-            let items = root.get("data")?.as_array()?;
-            let mut models = Vec::new();
-            let mut model_capabilities = BTreeMap::new();
-            for item in items {
-                let Some(id) = item.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
-                    continue;
-                };
-                let caps = classify_discovered_model_capabilities(id);
-                models.push(id.to_string());
-                model_capabilities.insert(id.to_string(), caps);
-            }
-            if models.is_empty() {
+            let now_unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let target_evidence = parse_target_evidence_from_models_list(kind, base, &root, now_unix, 300);
+            if target_evidence.is_empty() {
                 return None;
             }
+            let models: Vec<String> = target_evidence.iter().map(|t| t.exact_model_id.clone()).collect();
+            let model_capabilities: BTreeMap<String, Vec<String>> = target_evidence.iter()
+                .map(|t| (t.exact_model_id.clone(), t.advertised_capabilities.clone()))
+                .collect();
             Some(DiscoveredLocalServer {
                 kind: kind.to_string(),
                 base_url: base.to_string(),
@@ -393,6 +778,7 @@ pub async fn discover_loopback_servers(timeout: Duration) -> Vec<DiscoveredLocal
                 model_capabilities,
                 execution_locality: ExecutionLocality::ExternalLoopbackUnverified,
                 locality_note: external_loopback_locality_note(kind),
+                target_evidence,
             })
         }));
     }
@@ -446,8 +832,78 @@ mod tests {
         assert!(matches!(reg.pair(peer.clone()), Err(LocalServerError::MeshConfigInvalid(_))));
         peer.base_url = "https://home-rig.ts.net:9443".into();
         reg.pair(peer.clone()).unwrap();
-        assert_eq!(CloakMeshClient::new(peer).unwrap().auth_headers("POST", "/v1/chat/stream", b"{}").len(), 4);
+        let client = CloakMeshClient::new(peer).unwrap();
+        assert!(!client.transport_spki_pin_verified());
+        let hdrs = client.auth_headers_at("POST", "/v1/chat/stream", b"{}", 1_800_000_000);
+        assert_eq!(hdrs.len(), 5);
+        assert_eq!(hdrs[4], ("X-Cloak-Mesh-Auth-Scheme", "hmac-sha256".to_string()));
+        assert!(client.verify_hmac_signature(1_800_000_000, "POST", "/v1/chat/stream", b"{}", &hdrs[3].1, 1_800_000_010, 60));
+        assert!(!client.verify_hmac_signature(1_800_000_000, "POST", "/v1/chat/stream", b"{}", &hdrs[3].1, 1_800_000_500, 60));
+        assert!(!client.verify_hmac_signature(1_800_000_000, "POST", "/v1/chat/stream", b"tampered", &hdrs[3].1, 1_800_000_010, 60));
         assert!(reg.list().len() == 1 && reg.unpair("home-rig").unwrap() && reg.list().is_empty());
+    }
+
+    #[test]
+    fn exact_target_evidence_separates_identical_model_ids_and_forbids_unsafe_fallback() {
+        let now = 1_800_000_000u64;
+        let ep_text = TargetEvidence {
+            provider_id: "Ollama".into(), endpoint_id: "http://127.0.0.1:11434".into(), runtime_instance_id: Some("r1".into()),
+            exact_model_id: "qwen3-vl:8b".into(), revision_or_artifact_id: Some("sha256:aaa".into()),
+            advertised_capabilities: vec!["chat".into()], qualified_capabilities: vec![],
+            serving_context_limit: Some(4096), observed_at_unix: now, expires_at_unix: Some(now + 300),
+            source: EvidenceSource::ProviderDeclared, explicit_manual_legacy: false,
+        };
+        let ep_vision = TargetEvidence {
+            provider_id: "LM Studio".into(), endpoint_id: "http://127.0.0.1:1234".into(), runtime_instance_id: Some("r2".into()),
+            exact_model_id: "qwen3-vl:8b".into(), revision_or_artifact_id: Some("sha256:bbb".into()),
+            advertised_capabilities: vec!["chat".into(), "vision".into(), "tools".into()], qualified_capabilities: vec![],
+            serving_context_limit: Some(32768), observed_at_unix: now, expires_at_unix: Some(now + 300),
+            source: EvidenceSource::ProviderDeclared, explicit_manual_legacy: false,
+        };
+        let req = ExecutionRequirements {
+            operation: "/v1/chat/completions".into(),
+            required_input_modalities: vec![InputModality::Text, InputModality::Image],
+            tool_mode: RequirementMode::Required, structured_output_mode: RequirementMode::None,
+            requested_context_budget: Some(16384), minimum_evidence: Some(EvidenceSource::ProviderDeclared),
+            strict_capability_matching: true,
+        };
+        // Two endpoints share the exact same model ID; strict selection picks ONLY the eligible endpoint & flags shadow diff!
+        let decision = evaluate_target_candidates(&[ep_text.clone(), ep_vision.clone()], &req, now + 10);
+        assert_eq!(decision.selected.as_ref().map(|s| s.endpoint_id.as_str()), Some("http://127.0.0.1:1234"));
+        assert!(decision.shadow_differs_from_legacy);
+        assert_eq!(decision.rejected.len(), 1);
+
+        // When NO target satisfies mandatory image input, strict mode returns None (NEVER copies Mesh's unsafe fallback).
+        let no_match = evaluate_target_candidates(std::slice::from_ref(&ep_text), &req, now + 10);
+        assert!(no_match.selected.is_none());
+        assert_eq!(no_match.rejected.len(), 1);
+
+        // Name-inferred heuristic MUST NOT satisfy strict mandatory requirements.
+        let inferred = TargetEvidence {
+            source: EvidenceSource::NameInferred, advertised_capabilities: vec!["chat".into(), "vision".into(), "tools".into()],
+            ..ep_vision.clone()
+        };
+        assert!(evaluate_target_candidates(&[inferred], &req, now + 10).selected.is_none());
+
+        // Explicit manual legacy endpoint remains usable under non-strict explicit mode.
+        let legacy = TargetEvidence { explicit_manual_legacy: true, ..ep_text };
+        let non_strict = ExecutionRequirements { strict_capability_matching: false, minimum_evidence: None, ..req };
+        assert_eq!(evaluate_target_candidates(&[legacy], &non_strict, now + 10).selected.as_ref().map(|s| s.endpoint_id.as_str()), Some("http://127.0.0.1:11434"));
+    }
+
+    #[test]
+    fn approved_device_scope_only_narrows_and_enforces_local_only_and_authority() {
+        let scope = ApprovedDeviceScope::for_owned_inference_devices(["laptop", "workstation"]);
+        // A peer knowing "friend-box" cannot expand scope; revoking "workstation" narrows immediately.
+        let peer_wide_policy = BTreeSet::from(["laptop".into(), "workstation".into(), "friend-box".into()]);
+        let revoked = BTreeSet::from(["workstation".into()]);
+        let narrowed = scope.narrow_with(&peer_wide_policy, &revoked);
+        assert_eq!(narrowed.allowed_endpoint_ids, BTreeSet::from(["laptop".into()]));
+        assert!(narrowed.authorize_destination("laptop", PeerAuthority::InferenceOnly, SecurityProfile::PrivateCloud).is_ok());
+        assert!(narrowed.authorize_destination("workstation", PeerAuthority::InferenceOnly, SecurityProfile::PrivateCloud).is_err());
+        assert!(narrowed.authorize_destination("friend-box", PeerAuthority::InferenceOnly, SecurityProfile::PrivateCloud).is_err());
+        assert!(narrowed.authorize_destination("laptop", PeerAuthority::WalletActions, SecurityProfile::PrivateCloud).is_err());
+        assert!(narrowed.authorize_destination("laptop", PeerAuthority::InferenceOnly, SecurityProfile::LocalOnly).is_err());
     }
 
     #[test]

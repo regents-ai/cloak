@@ -529,6 +529,7 @@ dependencies = [
  "fips203",
  "futures-core",
  "hex",
+ "hmac",
  "http",
  "rand 0.8.8",
  "reqwest",

@@ -386,6 +386,32 @@ mod tests {
         assert_eq!(route["ok"], true);
         assert_eq!(route["result"]["routes"][0], "local");
 
+        let out = call(
+            "failover.classify_outcome",
+            json!({ "route": "near", "errorCode": "user_cancelled", "acceptedPaidWork": false }),
+        );
+        assert_eq!(out["ok"], true);
+        assert_eq!(out["result"]["kind"], "userCancelled");
+        assert_eq!(out["result"]["cooldownSecs"], 0);
+
+        let eval = call(
+            "local_server.evaluate_targets",
+            json!({
+                "candidates": [{
+                    "providerId": "Ollama", "endpointId": "http://127.0.0.1:11434", "exactModelId": "m",
+                    "advertisedCapabilities": ["chat"], "servingContextLimit": 4096,
+                    "observedAtUnix": 100, "source": "providerDeclared"
+                }],
+                "requirements": {
+                    "operation": "/v1/chat/completions", "requiredInputModalities": ["text", "image"],
+                    "strictCapabilityMatching": true
+                },
+                "nowUnix": 110
+            }),
+        );
+        assert_eq!(eval["ok"], true);
+        assert!(eval["result"]["selected"].is_null());
+
         let dec = call(
             "decisions.evaluate",
             json!({ "input": "NDA trade secret", "predicate": "contains_proprietary_secrets" }),

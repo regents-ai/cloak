@@ -40,8 +40,8 @@ use cloak_core::vault::{VaultEntry, WalletRecoveryVault, derive_evm_address_from
 use cloak_core::{AgentAutoWirer, DetectedCodingTool, LocalToolDetector, TargetShell};
 use cloak_door::anthropic::AnthropicBridge;
 use cloak_door::decisions::{DecisionEngine, DecisionRequest};
-use cloak_door::failover::{ProviderHealth, select_auto_routes};
-use cloak_door::local_server::{discover_loopback_servers, is_loopback_url};
+use cloak_door::failover::{ProviderHealth, classify_routing_outcome, select_auto_routes};
+use cloak_door::local_server::{ExecutionRequirements, TargetEvidence, discover_loopback_servers, evaluate_target_candidates, is_loopback_url};
 use cloak_door::responses::ResponsesBridge;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -491,6 +491,19 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
         "local_server.discover" => {
             let ms = ffi_params!(default params; timeout_ms: Option<u64>).timeout_ms.unwrap_or(600).clamp(100, 5000);
             val(ffi_runtime().block_on(discover_loopback_servers(Duration::from_millis(ms))))
+        }
+        "local_server.evaluate_targets" => {
+            #[derive(Deserialize)] #[serde(rename_all = "camelCase")]
+            struct P { candidates: Vec<TargetEvidence>, requirements: ExecutionRequirements, now_unix: Option<u64> }
+            let p: P = parse_params(params)?;
+            let now = p.now_unix.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()));
+            val(evaluate_target_candidates(&p.candidates, &p.requirements, now))
+        }
+        "failover.classify_outcome" => {
+            #[derive(Deserialize)] #[serde(rename_all = "camelCase")]
+            struct P { route: DoorRoute, error_code: String, retry_after_secs: Option<u64>, #[serde(default)] accepted_paid_work: bool }
+            let p: P = parse_params(params)?;
+            val(classify_routing_outcome(p.route, &p.error_code, p.retry_after_secs, p.accepted_paid_work))
         }
         "failover.select_route" => {
             let p = ffi_params!(params; preset: SmartPrivatePreset, profile: SecurityProfile, prompt: Option<String>, #[serde(default)] local_ready: bool, ready_routes: Option<Vec<DoorRoute>>, decision_url: Option<String>);

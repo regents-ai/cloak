@@ -1,6 +1,67 @@
 import CloakFFI
 import Foundation
 
+public enum EvidenceSource: String, Codable, Equatable, Hashable, Sendable {
+    case unknown, nameInferred, providerDeclared, qualified
+}
+
+public enum InputModality: String, Codable, Equatable, Hashable, Sendable { case text, image, audio }
+public enum RequirementMode: String, Codable, Equatable, Hashable, Sendable { case none, optional, required }
+
+public struct ExecutionRequirements: Codable, Equatable, Sendable {
+    public var operation: String
+    public var requiredInputModalities: [InputModality]
+    public var toolMode, structuredOutputMode: RequirementMode
+    public var requestedContextBudget: UInt32?
+    public var minimumEvidence: EvidenceSource?
+    public var strictCapabilityMatching: Bool
+    public init(
+        operation: String = "/v1/chat/completions", requiredInputModalities: [InputModality] = [.text],
+        toolMode: RequirementMode = .none, structuredOutputMode: RequirementMode = .none,
+        requestedContextBudget: UInt32? = nil, minimumEvidence: EvidenceSource? = nil, strictCapabilityMatching: Bool = true
+    ) {
+        self.operation = operation; self.requiredInputModalities = requiredInputModalities
+        self.toolMode = toolMode; self.structuredOutputMode = structuredOutputMode
+        self.requestedContextBudget = requestedContextBudget; self.minimumEvidence = minimumEvidence
+        self.strictCapabilityMatching = strictCapabilityMatching
+    }
+}
+
+public struct TargetEvidence: Codable, Equatable, Hashable, Sendable {
+    public let providerId, endpointId: String
+    public let runtimeInstanceId: String?
+    public let exactModelId: String
+    public let revisionOrArtifactId: String?
+    public let advertisedCapabilities, qualifiedCapabilities: [String]
+    public let servingContextLimit: UInt32?
+    public let observedAtUnix: UInt64
+    public let expiresAtUnix: UInt64?
+    public let source: EvidenceSource
+    public let explicitManualLegacy: Bool
+    public init(
+        providerId: String, endpointId: String, runtimeInstanceId: String? = nil, exactModelId: String,
+        revisionOrArtifactId: String? = nil, advertisedCapabilities: [String], qualifiedCapabilities: [String] = [],
+        servingContextLimit: UInt32? = nil, observedAtUnix: UInt64 = UInt64(Date().timeIntervalSince1970),
+        expiresAtUnix: UInt64? = nil, source: EvidenceSource, explicitManualLegacy: Bool = false
+    ) {
+        self.providerId = providerId; self.endpointId = endpointId; self.runtimeInstanceId = runtimeInstanceId
+        self.exactModelId = exactModelId; self.revisionOrArtifactId = revisionOrArtifactId
+        self.advertisedCapabilities = advertisedCapabilities; self.qualifiedCapabilities = qualifiedCapabilities
+        self.servingContextLimit = servingContextLimit; self.observedAtUnix = observedAtUnix
+        self.expiresAtUnix = expiresAtUnix; self.source = source; self.explicitManualLegacy = explicitManualLegacy
+    }
+}
+
+public struct TargetRejection: Codable, Equatable, Sendable { public let endpointId, exactModelId, reason: String }
+
+public struct TargetSelectionDecision: Codable, Equatable, Sendable {
+    public let selected: TargetEvidence?
+    public let eligible: [TargetEvidence]
+    public let rejected: [TargetRejection]
+    public let shadowDiffersFromLegacy: Bool
+    public let legacyChoiceEndpointId, legacyChoiceModelId: String?
+}
+
 public struct DiscoveredLocalModel: Identifiable, Equatable, Hashable, Sendable, Codable {
     public enum ServerKind: String, CaseIterable, Codable, Sendable {
         case splash = "Splash", tensorFold = "TensorFold", mlxServe = "mlx-serve"
@@ -33,8 +94,21 @@ public struct DiscoveredLocalModel: Identifiable, Equatable, Hashable, Sendable,
     public let qualityScore, recencyScore: Int
     public let capabilities: [String]
     public let executionLocality: ExecutionLocality
+    public let evidenceSource: EvidenceSource
+    public let servingContextLimit: UInt32?
+    public let observedAt: Date?
+    public let expiresAt: Date?
 
     public var id: String { "\(server.rawValue)::\(baseURL.absoluteString)::\(modelID)" }
+    public func targetEvidence(explicitManualLegacy: Bool = false) -> TargetEvidence {
+        TargetEvidence(
+            providerId: server.rawValue, endpointId: baseURL.absoluteString, exactModelId: modelID,
+            advertisedCapabilities: capabilities, servingContextLimit: servingContextLimit,
+            observedAtUnix: UInt64((observedAt ?? .now).timeIntervalSince1970),
+            expiresAtUnix: expiresAt.map { UInt64($0.timeIntervalSince1970) },
+            source: evidenceSource, explicitManualLegacy: explicitManualLegacy
+        )
+    }
     public var supportsEmbeddings: Bool { capabilities.contains("embeddings") }
     public var supportsDecisions: Bool { capabilities.contains("decision") }
     public var localityDisclosure: String {
@@ -57,13 +131,22 @@ public struct DiscoveredLocalModel: Identifiable, Equatable, Hashable, Sendable,
         modelID: String,
         createdAt: Date? = nil,
         capabilities: [String]? = nil,
-        executionLocality: ExecutionLocality = .externalLoopbackUnverified
+        executionLocality: ExecutionLocality = .externalLoopbackUnverified,
+        evidenceSource: EvidenceSource? = nil,
+        servingContextLimit: UInt32? = nil,
+        observedAt: Date? = nil,
+        expiresAt: Date? = nil
     ) {
         self.server = server; self.baseURL = baseURL; self.modelID = modelID; self.createdAt = createdAt
         let rank = LocalModelRanking.score(identifier: modelID, createdAt: createdAt)
         qualityScore = rank.quality; recencyScore = rank.recency
-        self.capabilities = capabilities ?? LocalServerDiscovery.inferCapabilities(for: modelID)
+        let resolvedCaps = capabilities ?? LocalServerDiscovery.inferCapabilities(for: modelID)
+        self.capabilities = resolvedCaps
         self.executionLocality = executionLocality
+        self.evidenceSource = evidenceSource ?? (resolvedCaps.isEmpty ? .unknown : .nameInferred)
+        self.servingContextLimit = servingContextLimit
+        self.observedAt = observedAt
+        self.expiresAt = expiresAt
     }
 }
 
@@ -144,7 +227,10 @@ public enum LocalServerDiscovery {
         includeAuxiliary: Bool = false
     ) async -> [DiscoveredLocalModel] {
         struct Req: Encodable { let timeoutMs: UInt64 }
-        struct FFIServer: Decodable { let kind, baseUrl: String; let models: [String]; let modelCapabilities: [String: [String]]? }
+        struct FFIServer: Decodable {
+            let kind, baseUrl: String; let models: [String]; let modelCapabilities: [String: [String]]?
+            let targetEvidence: [TargetEvidence]?
+        }
         let ms = UInt64(max(100, min(5000, Int(timeout * 1000))))
         let ffiServers: [FFIServer] = await Task.detached(priority: .utility) {
             (try? CloakFFI.invoke("local_server.discover", params: Req(timeoutMs: ms))) ?? []
@@ -153,10 +239,17 @@ public enum LocalServerDiscovery {
         for s in ffiServers {
             guard let url = URL(string: s.baseUrl), isLoopback(url) else { continue }
             let kind = DiscoveredLocalModel.ServerKind.fromFFI(s.kind)
+            let byModel = Dictionary(uniqueKeysWithValues: (s.targetEvidence ?? []).map { ($0.exactModelId, $0) })
             for id in s.models {
-                let caps = s.modelCapabilities?[id] ?? inferCapabilities(for: id)
+                let ev = byModel[id]
+                let caps = ev?.advertisedCapabilities ?? s.modelCapabilities?[id] ?? inferCapabilities(for: id)
                 if !includeAuxiliary && !caps.contains("chat") { continue }
-                collected.append(DiscoveredLocalModel(server: kind, baseURL: url, modelID: id, capabilities: caps))
+                collected.append(DiscoveredLocalModel(
+                    server: kind, baseURL: url, modelID: id, capabilities: caps,
+                    evidenceSource: ev?.source, servingContextLimit: ev?.servingContextLimit,
+                    observedAt: ev.map { Date(timeIntervalSince1970: TimeInterval($0.observedAtUnix)) },
+                    expiresAt: ev?.expiresAtUnix.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+                ))
             }
         }
         var extra: [(DiscoveredLocalModel.ServerKind, URL)] = [(.mlxServe, URL(string: "http://127.0.0.1:11234")!)]
@@ -209,14 +302,32 @@ public enum LocalServerDiscovery {
         return data
     }
 
+    /// Evaluates candidate targets against exact `ExecutionRequirements` via Rust `local_server.evaluate_targets`.
+    public static func evaluateTargets(
+        candidates: [TargetEvidence], requirements: ExecutionRequirements, nowUnix: UInt64? = nil
+    ) -> TargetSelectionDecision? {
+        struct Req: Encodable { let candidates: [TargetEvidence]; let requirements: ExecutionRequirements; let nowUnix: UInt64? }
+        return try? CloakFFI.invoke("local_server.evaluate_targets", params: Req(candidates: candidates, requirements: requirements, nowUnix: nowUnix))
+    }
+
     public static func parseModels(data: Data, kind: DiscoveredLocalModel.ServerKind, baseURL: URL, includeAuxiliary: Bool = false) -> [DiscoveredLocalModel] {
         guard isLoopback(baseURL), let items = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["data"] as? [[String: Any]] else { return [] }
+        let now = Date()
         return LocalModelRanking.sorted(items.compactMap { item in
             guard let id = item["id"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            let caps = inferCapabilities(for: id)
+            let declaredCaps = (item["capabilities"] as? [String])?.map { $0.lowercased() }
+            let ctx = ["serving_context_limit", "context_length", "max_model_len", "max_context_length", "n_ctx"]
+                .compactMap { (item[$0] as? Int).flatMap { $0 > 0 ? UInt32($0) : nil } }.first
+            let hasDeclared = (declaredCaps != nil) || (ctx != nil)
+            let caps = declaredCaps.map { $0.isEmpty ? ["chat"] : $0 } ?? inferCapabilities(for: id)
             if !includeAuxiliary && !caps.contains("chat") { return nil }
             let ts = (item["created"] as? Double) ?? (item["created"] as? Int).map(Double.init)
-            return DiscoveredLocalModel(server: kind, baseURL: baseURL, modelID: id, createdAt: ts.flatMap { $0 > 1_500_000_000 ? Date(timeIntervalSince1970: $0) : nil }, capabilities: caps)
+            return DiscoveredLocalModel(
+                server: kind, baseURL: baseURL, modelID: id,
+                createdAt: ts.flatMap { $0 > 1_500_000_000 ? Date(timeIntervalSince1970: $0) : nil },
+                capabilities: caps, evidenceSource: hasDeclared ? .providerDeclared : (caps.isEmpty ? .unknown : .nameInferred),
+                servingContextLimit: ctx, observedAt: now, expiresAt: now.addingTimeInterval(300)
+            )
         })
     }
 
