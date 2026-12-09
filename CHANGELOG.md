@@ -2,6 +2,11 @@
 
 All notable changes to Cloak are documented in this file.
 
+## v0.10.3 (Beta) — 2026-12-09
+
+- **Real Cloud Provider Marks & zkAPI ETH Circle.** Replaced placeholder SF Symbols across macOS Chat pickers, empty states, toolbars, and Cloud activity rows with real company marks (`ProviderMarks`) and rendered Anon Inference (`zkAPI`) as an Ethereum diamond framed inside a circle (synced with Windows/Linux `ProviderLogos.tsx`).
+- **macOS Rail & Settings Chrome Polish.** Replaced the unlabeled blue/green/purple dot above Settings in the left rail with a clickable labeled Security Profile pill (`● Local` / `● Anon` / `● All`), reverted the sidebar Chat button in Settings, moved `.buttonStyle(.cloakPush)` off `NavigationSplitView` onto the tab content panes so macOS 26 toolbar controls never inherit double rectangular bezels, and hid the mismatched Liquid Glass toolbar capsule around the Settings Tor/network traffic pill via `.sharedBackgroundVisibility(.hidden)`.
+
 ## v0.10.2 (Beta) — 2026-12-09
 
 - **Cross-OS Desktop Release (macOS, Windows, and Linux) + Cloud-mode Update Badge & ML-DSA-65 Verification.** Ships unified `0.10.2 Beta` builds across macOS, Windows 11, and Linux (`x64`/`arm64`), adds a blue availability dot beside `Updates` in the macOS menu bar popover checked silently only in `All modes` (zero update network traffic under `Local only` or `Anon only`), adds the `?` local rewriter tooltip showing model name and disk size in Cloud AI overview, integrates `SparklePQVerifier` FIPS 204 ML-DSA-65 release verification, and clears Windows/Linux CI clippy and AppArmor userns test issues.
