@@ -11,7 +11,7 @@ public enum ZcashRPCOp: String, Codable, Sendable, CaseIterable {
 }
 
 public struct ZcashCapabilities: Codable, Equatable, Sendable { public let workerVersion: String; public let protocolVersion: Int; public let networks: [String]; public let supportsSaplingSpends, sqlcipherEnforced: Bool }
-public struct ZcashWalletOpened: Codable, Equatable, Sendable { public let walletId, network, unifiedAddress: String; public let birthdayHeight: UInt64; public let useQsk: Bool; public let pendingTxids: [String]? }
+public struct ZcashWalletOpened: Codable, Equatable, Sendable { public let walletId, network, unifiedAddress: String; public let birthdayHeight: UInt64; public let useQsk: Bool?; public let pendingTxids: [String]? }
 public struct ZcashSyncState: Codable, Equatable, Sendable { public let status: String; public let syncedHeight, chainTipHeight: UInt64; public let updatedAt, networkDisagreement: String? }
 public struct ZcashBalances: Codable, Equatable, Sendable { public let totalZatoshis, availableZatoshis, pendingZatoshis, lockedZatoshis, syncedHeight, chainTipHeight: UInt64 }
 public struct ZcashReceiveAddress: Codable, Equatable, Sendable { public let unifiedAddress: String; public let shieldedOnly: Bool; public let receivers: [String] }
