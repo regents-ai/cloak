@@ -74,10 +74,9 @@ pub fn open(kind: &str, config: Value) -> FfiResult<u64> {
         "spend_ledger" => {
             let c = ffi_params!(default config; in_memory: Option<bool>, path: Option<PathBuf>, max_stored_receipts: Option<usize>);
             let cap = c.max_stored_receipts.unwrap_or(if c.in_memory.unwrap_or(false) { 200 } else { 10_000 });
-            let shared = if c.in_memory.unwrap_or(false) || c.path.is_none() {
-                Arc::new(Mutex::new(SpendLedger::open(None, cap)))
-            } else {
-                shared_spend_ledger(c.path.unwrap(), cap)
+            let shared = match (c.in_memory.unwrap_or(false), c.path) {
+                (false, Some(path)) => shared_spend_ledger(path, cap),
+                _ => Arc::new(Mutex::new(SpendLedger::open(None, cap))),
             };
             HandleInner::SpendLedger(shared)
         }

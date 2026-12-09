@@ -200,10 +200,10 @@ impl DoorState {
         self.inner.lock().unwrap().spend_ledger.settle_detailed(reservation_id, actual_micro_usd, None, tx_hash, Some(cost_source), None, None);
     }
     pub(crate) fn release_direct_spend(&self, reservation_id: Uuid, failed: bool) {
-        let _ = self.inner.lock().unwrap().spend_ledger.release(reservation_id, failed);
+        self.inner.lock().unwrap().spend_ledger.release(reservation_id, failed);
     }
     pub(crate) fn mark_direct_spend_ambiguous(&self, reservation_id: Uuid) {
-        let _ = self.inner.lock().unwrap().spend_ledger.mark_ambiguous(reservation_id);
+        self.inner.lock().unwrap().spend_ledger.mark_ambiguous(reservation_id);
     }
     pub fn all_spend_receipts(&self) -> Vec<SpendReceipt> { self.inner.lock().unwrap().spend_ledger.all_receipts() }
     pub fn clear_spend_receipts(&self) { self.inner.lock().unwrap().spend_ledger.clear_history(); }

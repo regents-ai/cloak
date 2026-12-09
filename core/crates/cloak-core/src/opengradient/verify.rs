@@ -442,13 +442,15 @@ pub fn verify_tee_response(
     })
 }
 
+pub type VerifiedSseStream = (String, Vec<Value>, Option<String>, Value, VerifiedTeeProof);
+
 /// Parses a decrypted SSE stream (buffered via `verify_before_release`) and verifies the final signed frame.
 pub fn parse_and_verify_sse_stream(
     canonical_request: &Value,
     sse_bytes: &[u8],
     signing_key_spki_der: &[u8],
     expected_tee_id: &str,
-) -> Result<(String, Vec<Value>, Option<String>, Value, VerifiedTeeProof), OpenGradientError> {
+) -> Result<VerifiedSseStream, OpenGradientError> {
     let text = std::str::from_utf8(sse_bytes)
         .map_err(|_| OpenGradientError::VerificationFailed("decrypted SSE stream is not valid UTF-8".into()))?;
     let mut content = String::new();

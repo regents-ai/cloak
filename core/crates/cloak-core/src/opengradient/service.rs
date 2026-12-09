@@ -138,10 +138,10 @@ impl OpenGradientSpendSink for Mutex<SpendLedger> {
             .settle_detailed(reservation_id, actual_micro_usd, None, tx_hash, Some(cost_source), None, None);
     }
     fn release(&self, reservation_id: Uuid, failed: bool) {
-        let _ = self.lock().unwrap_or_else(|e| e.into_inner()).release(reservation_id, failed);
+        self.lock().unwrap_or_else(|e| e.into_inner()).release(reservation_id, failed);
     }
     fn mark_ambiguous(&self, reservation_id: Uuid) {
-        let _ = self.lock().unwrap_or_else(|e| e.into_inner()).mark_ambiguous(reservation_id);
+        self.lock().unwrap_or_else(|e| e.into_inner()).mark_ambiguous(reservation_id);
     }
 }
 
