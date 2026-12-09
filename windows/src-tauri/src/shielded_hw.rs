@@ -61,7 +61,7 @@ impl HardwareVendor {
     pub fn from_str_strict(raw: &str) -> Option<Self> { match raw.trim().to_ascii_lowercase().as_str() { "ledger" => Some(Self::Ledger), "trezor" => Some(Self::Trezor), _ => None } }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HardwareTransport { UsbHid, Bluetooth, Network, Nfc, Unknown }
 impl HardwareTransport {

@@ -1,5 +1,6 @@
 //! Sealed VM guest relays: agent tasks (`AgentTasks` + guest door on vsock) and
 //! the Sealed VM's Tor relay port (`GuestTor`).
+#![cfg_attr(not(windows), allow(dead_code))]
 
 use std::{collections::{HashMap, HashSet}, sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::{AtomicBool, Ordering}}, time::Instant};
 use cloak_core::{AgentStep, HyperVError, PiEvent, RunnerExit, RunnerRequest, RunnerStop, TaskEnd, TaskLines, VmState};

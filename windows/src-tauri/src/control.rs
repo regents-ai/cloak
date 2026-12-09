@@ -15,6 +15,7 @@ use crate::{AppError, CloakRuntime, run_tor, run_vm, session_log, stop_managed_l
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] enum Phase { Paused, Preparing(Goal), Running, Ready, Stopping(Destination), NeedsAttention(Reason) }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] enum Goal { Run, Verify }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] enum Destination { Paused, Ready, NeedsAttention(Reason) }
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] enum Event { Start, Resume, Verify, Pause, Stop, Prepared, Failed(Reason), Stopped, BothUp, NotBothUp }
 
 impl Phase {

@@ -58,7 +58,7 @@ pub fn open_folder_in_os(dir: &Path) -> Result<(), AppError> {
     #[cfg(all(not(windows), not(target_os = "macos")))] let status = std::process::Command::new("xdg-open").arg(dir).spawn();
     status.map(|_| ()).map_err(|_| AppError::InvalidInput("Couldn't open the folder.".into()))
 }
-#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn configure_hidden_std(cmd: &mut std::process::Command) {
     #[cfg(windows)] { use std::os::windows::process::CommandExt; cmd.creation_flags(CREATE_NO_WINDOW); }
     cloak_core::configure_child_death_signal(cmd);

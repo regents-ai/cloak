@@ -73,7 +73,7 @@ use cloak_core::{
     AgentAutoWirer, ArcBridgeJournal, BAD_QUOTE_WORDS, BridgeAsset, BridgeExecutionKind, BridgeTransferJournal, BridgeTransferRecord,
     ChainBalanceInputs, ChainBalanceSummary, CloakConfig, CloudSpendSummary, ConnectedAppPolicy, ConnectedAppRecord, CoverTrafficPolicy,
     CrossRailBridgePolicy, CrossRailBridgeViolation, DEFAULT_DOOR_PORT, DEFAULT_HUGGINGFACE_BASE_URL, DEFAULT_KV_CACHE_MAX_BYTES,
-    EncryptedCredentialStore, EncryptedKvCache, EncryptedKvCacheStatus, HyperVGuestConfig, HyperVGuestSupervisor, KvCacheKeyMode,
+    EncryptedCredentialStore, EncryptedKvCache, EncryptedKvCacheStatus, HyperVGuestSupervisor, KvCacheKeyMode,
     LocalFolderRagIndex, LocalToolDetector, ModelError, ModelFileSpec, ModelUpdateInfo, PrimeModelProfile, PrivacyShield, PrivacyShieldError,
     PrivacyShieldPolicy, RagWatcher, RedactionMap, RelayBridgeQuote, ScrubEngine, SecretStore, SpendLedger, SpendPolicyPatch as CoreSpendPatch,
     StreamingUnscrubber, TargetShell, TorManager, UserModelOverride, UserModelOverridesReport, WalletKind, autofit_context_tokens, check_model_updates,
@@ -83,6 +83,7 @@ use cloak_core::{
     moe_offload_override_arg, parse_gguf_header_path, recommended_for_hardware, scan_installed_models, sha256_hex, storage,
     summarize_spend_receipts, verify_adapter, write_owner_only_atomically,
 };
+#[cfg(not(target_os = "linux"))] use cloak_core::HyperVGuestConfig;
 use cloak_door::{
     CircleCctpAttestation, CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, DoorServer, DoorState, LocalLoopbackClient,
     LoopbackUpstreamAdapter, ManagedLlamaConfig, ManagedLlamaRuntime, NEAR_KEY_WORDS, NearRoute, NearSidecarClient, SenderSidecarClient,
