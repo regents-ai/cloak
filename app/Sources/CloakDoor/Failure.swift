@@ -6,12 +6,12 @@ import Foundation
 /// shape, as the pinned daemon writes its own (`writeError` in
 /// reference/src/zkapi/zkapi-clientd/internal/server/server.go): a plain
 /// message, its code as both type and code, and the status that fits.
-struct Failure: Error, Sendable, Equatable {
-    let status: Int
-    let code: String
-    let message: String
+public struct Failure: Error, Sendable, Equatable {
+    public let status: Int
+    public let code: String
+    public let message: String
 
-    init(_ status: Int, _ code: String, _ message: String) {
+    public init(_ status: Int, _ code: String, _ message: String) {
         self.status = status
         self.code = code
         self.message = message

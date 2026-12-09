@@ -110,9 +110,75 @@ pub fn validate_incognito_openai_compat_request(body: &Value) -> Result<(String,
     Ok((prompt, max_tokens))
 }
 
+/// Parses SDK verification check entries returned by `@orbiodotso/incognito`:
+/// - Phala `TranscriptLine` objects (`{ id, section, title, status, detail?, reason? }`)
+/// - NEAR / Orbio-Private `NearCheck` objects (`{ id, status, detail? }`)
+/// - `@phala/aci-verifier` `Check` objects (`{ name, ok, detail? }`)
+/// - Legacy/plain string lines
+///
+/// Fails closed if ANY check entry explicitly reports `status: "fail"` or `ok: false`.
+fn parse_verification_checks(arr: Option<&Vec<Value>>, label: &str) -> Result<(Vec<String>, usize), OrbioError> {
+    let Some(items) = arr else {
+        return Ok((Vec::new(), 0));
+    };
+    let mut lines = Vec::with_capacity(items.len());
+    let mut passed = 0usize;
+    for item in items {
+        if let Some(s) = item.as_str() {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                lines.push(trimmed.to_string());
+                passed += 1;
+            }
+            continue;
+        }
+        if let Some(obj) = item.as_object() {
+            let id = obj
+                .get("id")
+                .or_else(|| obj.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("check");
+            let status_str = obj.get("status").and_then(Value::as_str);
+            let ok_bool = obj.get("ok").and_then(Value::as_bool);
+            let failed = status_str.is_some_and(|s| s.eq_ignore_ascii_case("fail") || s.eq_ignore_ascii_case("failed"))
+                || ok_bool == Some(false);
+            let title = obj.get("title").and_then(Value::as_str);
+            let section = obj.get("section").and_then(Value::as_str);
+            let detail = obj
+                .get("detail")
+                .or_else(|| obj.get("reason"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            let status_tag = status_str.unwrap_or(if ok_bool == Some(false) { "fail" } else { "pass" });
+            let mut line = match (section, title) {
+                (Some(sec), Some(t)) => format!("[{status_tag}] {id} (§{sec}): {t}"),
+                (None, Some(t)) => format!("[{status_tag}] {id}: {t}"),
+                (Some(sec), None) => format!("[{status_tag}] {id} (§{sec})"),
+                (None, None) => format!("[{status_tag}] {id}"),
+            };
+            if let Some(d) = detail {
+                line.push_str(" — ");
+                line.push_str(d);
+            }
+            if failed {
+                return Err(OrbioError::VerificationFailed(format!(
+                    "{label} check failed: {line}"
+                )));
+            }
+            if status_tag.eq_ignore_ascii_case("pass") || ok_bool == Some(true) {
+                passed += 1;
+            }
+            lines.push(line);
+        }
+    }
+    Ok((lines, passed))
+}
+
 /// Validates and constructs an honest [`OrbioVerificationReceipt`] from the sandboxed
 /// Incognito worker's raw response payload. Fails closed if provider scope mismatches,
-/// evidence checks are empty, or receipt verification did not succeed.
+/// evidence checks are empty or contain any failing check, or receipt verification did not succeed.
 pub fn verify_worker_evidence_payload(
     operation_id: Uuid,
     expected_provider: OrbioServingProvider,
@@ -137,20 +203,18 @@ pub fn verify_worker_evidence_payload(
         )));
     }
 
-    let attestation_checks: Vec<String> = ev
-        .get("attestationChecks")
-        .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect())
-        .unwrap_or_default();
-    let receipt_checks: Vec<String> = ev
-        .get("receiptChecks")
-        .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect())
-        .unwrap_or_default();
+    let (attestation_checks, att_passed) = parse_verification_checks(
+        ev.get("attestationChecks").and_then(Value::as_array),
+        "Attestation",
+    )?;
+    let (receipt_checks, _rcpt_passed) = parse_verification_checks(
+        ev.get("receiptChecks").and_then(Value::as_array),
+        "Receipt",
+    )?;
 
-    if attestation_checks.is_empty() {
+    if attestation_checks.is_empty() || att_passed == 0 {
         return Err(OrbioError::VerificationFailed(
-            "Attestation verification produced zero verified check lines.".into(),
+            "Attestation verification produced zero passing check lines.".into(),
         ));
     }
 

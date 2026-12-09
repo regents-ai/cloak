@@ -89,16 +89,7 @@ fn get_or_open_orbio_with_tor(data_dir: Option<PathBuf>, tor_socks_proxy: Option
 }
 
 fn get_or_open_orbio_spend_ledger(dir: &std::path::Path) -> Arc<Mutex<cloak_core::SpendLedger>> {
-    static LEDGERS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<cloak_core::SpendLedger>>>>> = OnceLock::new();
-    let key = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let mut g = LEDGERS
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    Arc::clone(
-        g.entry(key)
-            .or_insert_with(|| Arc::new(Mutex::new(cloak_core::SpendLedger::open(Some(dir.join("spend-ledger.json")), 200)))),
-    )
+    crate::handles::shared_spend_ledger(dir.join("wallet").join("spend-receipts.json"), 10_000)
 }
 fn orbio_err(e: cloak_core::OrbioError) -> FfiError { FfiError::new(e.code(), e.to_string()) }
 fn val<T: Serialize>(v: T) -> FfiResult { serde_json::to_value(v).map_err(|e| FfiError::failed("serialize", e)) }
@@ -795,12 +786,17 @@ fn dispatch_orbio(op: &str, params: Value) -> FfiResult {
             ffi_runtime().block_on(svc.doctor(p.profile, p.provider, &p.model, p.via_tor)).map_err(orbio_err)
         }
         "orbio.run_private_text" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, profile: SecurityProfile, request: OrbioPrivateTextRequest, spend_policy: Option<SpendPolicy>, tor_socks_proxy: Option<String>);
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, profile: SecurityProfile, request: OrbioPrivateTextRequest, spend_policy: Option<SpendPolicy>, tor_socks_proxy: Option<String>, #[serde(default)] skip_inner_spend_ledger: bool);
             let dir = p.data_dir.clone().unwrap_or_else(default_data_dir);
             let svc = get_or_open_orbio_with_tor(Some(dir.clone()), p.tor_socks_proxy);
-            let ledger = get_or_open_orbio_spend_ledger(&dir);
             let pol = p.spend_policy.unwrap_or_default();
-            val(ffi_runtime().block_on(svc.run_private_text_with_sink(p.profile, &p.request, &pol, ledger.as_ref(), |_| {})).map_err(orbio_err)?)
+            if p.skip_inner_spend_ledger {
+                let noop = cloak_core::orbio::NoopOrbioSpendSink;
+                val(ffi_runtime().block_on(svc.run_private_text_with_sink(p.profile, &p.request, &pol, &noop, |_| {})).map_err(orbio_err)?)
+            } else {
+                let ledger = get_or_open_orbio_spend_ledger(&dir);
+                val(ffi_runtime().block_on(svc.run_private_text_with_sink(p.profile, &p.request, &pol, ledger.as_ref(), |_| {})).map_err(orbio_err)?)
+            }
         }
         "orbio.cancel" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, operation_id: Option<Uuid>);

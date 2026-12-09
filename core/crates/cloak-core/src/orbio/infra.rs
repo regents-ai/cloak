@@ -224,28 +224,62 @@ pub async fn call_infra_tool_with_sink(
         )));
     }
 
-    let now = Utc::now();
-    let idempotency_key = req
-        .idempotency_key
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("orbio-infra-{}", Uuid::new_v4()));
-    let max_micro_usd = req.max_cost_micro_usd.unwrap_or(250_000);
-
-    // Build JSON request payload: live Orbio mutating infra tools require `idempotency_key` and
-    // decimal CREDIT string `max_cost` inside the JSON body (in addition to the HTTP header).
     let mut body_val = if req.arguments.is_null() {
         json!({})
-    } else {
+    } else if req.arguments.is_object() {
         req.arguments.clone()
+    } else {
+        return Err(OrbioError::BrokerBlocked("Orbio infra arguments must be a JSON object.".into()));
     };
+    let req_idem = req.idempotency_key.clone().filter(|s| !s.trim().is_empty());
+    let body_idem = if let Some(v) = body_val.get("idempotency_key") {
+        let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(OrbioError::BrokerBlocked("arguments.idempotency_key must be a non-empty string.".into()));
+        };
+        if let Some(ref rk) = req_idem
+            && rk != s
+        {
+            return Err(OrbioError::BrokerBlocked(
+                "Conflicting idempotency_key between request and arguments.".into(),
+            ));
+        }
+        Some(s.to_string())
+    } else {
+        None
+    };
+    let body_max_micro_usd = if let Some(raw_max) = body_val.get("max_cost") {
+        let Some(parsed) = super::parse_credit_to_micro_usd(raw_max) else {
+            return Err(OrbioError::BudgetRejected("Invalid arguments.max_cost value.".into()));
+        };
+        if let Some(req_cap) = req.max_cost_micro_usd
+            && parsed > req_cap
+        {
+            return Err(OrbioError::BudgetRejected(format!(
+                "arguments.max_cost ({}) exceeds approved max_cost_micro_usd ({}).",
+                format_micro_usd_credit(parsed),
+                format_micro_usd_credit(req_cap)
+            )));
+        }
+        Some(parsed)
+    } else {
+        None
+    };
+
+    let now = Utc::now();
+    let idempotency_key = req_idem
+        .or(body_idem)
+        .unwrap_or_else(|| format!("orbio-infra-{}", Uuid::new_v4()));
+    let max_micro_usd = match (req.max_cost_micro_usd, body_max_micro_usd) {
+        (Some(r), Some(b)) => r.max(b),
+        (Some(r), None) => r,
+        (None, Some(b)) => b,
+        (None, None) => 250_000,
+    };
+
+    // Unconditionally stamp the single canonical `idempotency_key` and SpendLedger-authorized `max_cost`.
     if mutates && let Some(obj) = body_val.as_object_mut() {
-        if !obj.contains_key("idempotency_key") {
-            obj.insert("idempotency_key".into(), Value::String(idempotency_key.clone()));
-        }
-        if !obj.contains_key("max_cost") {
-            obj.insert("max_cost".into(), Value::String(format_micro_usd_credit(max_micro_usd)));
-        }
+        obj.insert("idempotency_key".into(), Value::String(idempotency_key.clone()));
+        obj.insert("max_cost".into(), Value::String(format_micro_usd_credit(max_micro_usd)));
     }
     let payload = serde_json::to_vec(&body_val).map_err(|e| OrbioError::BrokerBlocked(e.to_string()))?;
     let args_sha = hex::encode(sha256(&payload));
@@ -278,21 +312,63 @@ pub async fn call_infra_tool_with_sink(
     };
 
     // Persist pre-dispatch operation record BEFORE hitting network (lock never held across .await).
-    let op_rec = journal
+    let op_rec = match journal
         .lock()
-        .map_err(|_| OrbioError::WorkerUnavailable("journal lock poisoned".into()))?
-        .begin(
-            None,
-            ProviderId::OrbioGateway,
-            reservation_id,
-            args_sha,
-            now,
-        )
-        .map_err(|e| OrbioError::BrokerBlocked(format!("operation journal persist failed: {e}")))?;
+        .map_err(|_| OrbioError::WorkerUnavailable("journal lock poisoned".into()))
+        .and_then(|mut j| {
+            j.begin(None, ProviderId::OrbioGateway, reservation_id, args_sha, now)
+                .map_err(|e| OrbioError::BrokerBlocked(format!("operation journal persist failed: {e}")))
+        }) {
+        Ok(r) => r,
+        Err(e) => {
+            if let Some(rid) = reservation_id {
+                spend_sink.release(rid, true);
+            }
+            return Err(e);
+        }
+    };
+
+    struct InfraDropGuard<'a> {
+        journal: &'a Mutex<OperationJournal>,
+        spend_sink: &'a dyn OrbioSpendSink,
+        op_id: Uuid,
+        reservation_id: Option<Uuid>,
+        dispatched: bool,
+        armed: bool,
+    }
+    impl Drop for InfraDropGuard<'_> {
+        fn drop(&mut self) {
+            if !self.armed { return; }
+            if self.dispatched {
+                if let Ok(mut j) = self.journal.lock() {
+                    let _ = j.transition(self.op_id, OperationState::OutcomeUnknown, Some(CostStatus::CostPending), Utc::now());
+                }
+                if let Some(rid) = self.reservation_id {
+                    self.spend_sink.mark_ambiguous(rid, Some(SpendCostSource::Unknown));
+                }
+            } else {
+                if let Ok(mut j) = self.journal.lock() {
+                    let _ = j.transition(self.op_id, OperationState::Cancelled, None, Utc::now());
+                }
+                if let Some(rid) = self.reservation_id {
+                    self.spend_sink.release(rid, true);
+                }
+            }
+        }
+    }
+    let mut drop_guard = InfraDropGuard {
+        journal,
+        spend_sink,
+        op_id: op_rec.operation_id,
+        reservation_id,
+        dispatched: false,
+        armed: true,
+    };
 
     let token = match oauth.access_token(profile, req.via_tor, now).await {
         Ok(t) => t,
         Err(e) => {
+            drop_guard.armed = false;
             if let Ok(mut j) = journal.lock() {
                 let _ = j.transition(op_rec.operation_id, OperationState::Cancelled, None, Utc::now());
             }
@@ -307,6 +383,7 @@ pub async fn call_infra_tool_with_sink(
     if let Ok(mut j) = journal.lock() {
         let _ = j.transition(op_rec.operation_id, OperationState::Accepted, Some(CostStatus::CostPending), Utc::now());
     }
+    drop_guard.dispatched = true;
 
     let base = api_v1_base.unwrap_or(ORBIO_API_V1_BASE).trim_end_matches('/');
     let mut headers = BTreeMap::new();
@@ -326,6 +403,7 @@ pub async fn call_infra_tool_with_sink(
     {
         Ok(r) => r,
         Err(e) => {
+            drop_guard.armed = false;
             if let Ok(mut j) = journal.lock() {
                 let _ = j.transition(
                     op_rec.operation_id,
@@ -347,6 +425,7 @@ pub async fn call_infra_tool_with_sink(
 
     let bytes = BASE64.decode(&resp.body_base64).unwrap_or_default();
     let parsed: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&bytes) }));
+    drop_guard.armed = false;
 
     if !(200..300).contains(&resp.status) {
         if resp.status < 500 {

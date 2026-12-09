@@ -120,13 +120,16 @@ pub(crate) fn charge(completion: &[u8], pricing: Option<Pricing>, hold: u64) -> 
 }
 
 pub(crate) fn nothing_charged(failure: &DoorFailure) -> bool {
-    matches!(failure.status.as_u16(), 400..=404 | 429)
+    matches!(failure.status.as_u16(), 400..=404 | 422 | 429)
         || matches!(failure.code,
             "venice_unavailable" | "cloak_stopped" | "sender_sidecar_unavailable" | "sender_unreachable"
             | "sender_no_turn" | "zkapi_requires_sealed_vm" | "zkapi_unreachable" | "pay_frame_too_large"
             | "prime_unavailable" | "provider_unavailable" | "provider_unreachable"
             | "engy_no_eligible_worker" | "chutes_attestation_failed" | "disallowed_provider_origin"
-            | "redirect_refused")
+            | "redirect_refused" | "capability_unsupported" | "orbio_tor_not_qualified"
+            | "orbio_worker_unavailable" | "orbio_trust_policy_outdated" | "orbio_broker_blocked"
+            | "orbio_incognito_unavailable" | "orbio_gateway_unavailable" | "orbio_profile_blocked"
+            | "orbio_scope_required" | "orbio_not_connected")
 }
 
 #[cfg(test)]

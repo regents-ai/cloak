@@ -132,6 +132,16 @@ impl OrbioService {
 
     pub fn suite_status(&self, profile: SecurityProfile) -> OrbioSuiteStatus {
         let (node, script) = self.resolved_worker_paths();
+        #[cfg(target_os = "windows")]
+        let (worker_ready, worker_detail) = {
+            let _ = (node, script);
+            (
+                false,
+                "Orbio Incognito zero-network worker requires Windows AppContainer isolation (pending). Use Orbio Gateway on Windows."
+                    .into(),
+            )
+        };
+        #[cfg(not(target_os = "windows"))]
         let (worker_ready, worker_detail) = match (node, script) {
             (Some(n), Some(s)) => (true, format!("Pinned Node ({}) + worker ({})", n.display(), s.display())),
             (None, _) => (false, "Install Orbio Incognito runtime pack (Node >=22.15) to run attested private text.".into()),
@@ -506,14 +516,56 @@ impl OrbioService {
             SpendDecision::Rejected(rej) => return Err(OrbioError::BudgetRejected(rej.to_string())),
         };
 
-        let op_rec = self
+        let op_rec = match self
             .journal
             .lock()
-            .map_err(|_| OrbioError::WorkerUnavailable("journal lock poisoned".into()))?
-            .begin(req.grant_id, ProviderId::OrbioIncognito, Some(reservation_id), prompt_hash, now)
-            .map_err(|e| OrbioError::WorkerUnavailable(format!("journal begin failed: {e}")))?;
+            .map_err(|_| OrbioError::WorkerUnavailable("journal lock poisoned".into()))
+            .and_then(|mut j| {
+                j.begin(req.grant_id, ProviderId::OrbioIncognito, Some(reservation_id), prompt_hash, now)
+                    .map_err(|e| OrbioError::WorkerUnavailable(format!("journal begin failed: {e}")))
+            }) {
+            Ok(r) => r,
+            Err(e) => {
+                spend_sink.release(reservation_id, true);
+                return Err(e);
+            }
+        };
         let journal_op_id = op_rec.operation_id;
         let cancel_op_id = req.operation_id.unwrap_or(journal_op_id);
+
+        let reached_enclave_flag = Arc::new(AtomicBool::new(false));
+        struct PrivateRunDropGuard<'a> {
+            journal: &'a Mutex<OperationJournal>,
+            spend_sink: &'a dyn OrbioSpendSink,
+            journal_op_id: Uuid,
+            reservation_id: Uuid,
+            reached_enclave: Arc<AtomicBool>,
+            armed: bool,
+        }
+        impl Drop for PrivateRunDropGuard<'_> {
+            fn drop(&mut self) {
+                if !self.armed { return; }
+                if self.reached_enclave.load(Ordering::SeqCst) {
+                    self.spend_sink.mark_ambiguous(self.reservation_id, Some(SpendCostSource::Unknown));
+                    if let Ok(mut j) = self.journal.lock() {
+                        let _ = j.transition(self.journal_op_id, OperationState::OutcomeUnknown, Some(CostStatus::CostPending), Utc::now());
+                    }
+                } else {
+                    self.spend_sink.release(self.reservation_id, true);
+                    if let Ok(mut j) = self.journal.lock() {
+                        let _ = j.transition(self.journal_op_id, OperationState::Cancelled, None, Utc::now());
+                    }
+                }
+            }
+        }
+        let mut run_drop_guard = PrivateRunDropGuard {
+            journal: &self.journal,
+            spend_sink,
+            journal_op_id,
+            reservation_id,
+            reached_enclave: Arc::clone(&reached_enclave_flag),
+            armed: true,
+        };
 
         let pre_cancelled = self
             .cancelled_ops
@@ -564,6 +616,7 @@ impl OrbioService {
         ) {
             Ok(w) => w,
             Err(e) => {
+                run_drop_guard.armed = false;
                 spend_sink.release(reservation_id, true);
                 if let Ok(mut j) = self.journal.lock() {
                     let _ = j.transition(journal_op_id, OperationState::Cancelled, None, Utc::now());
@@ -592,6 +645,7 @@ impl OrbioService {
                 |stage| {
                     if matches!(stage, OrbioProgressStage::Enclave | OrbioProgressStage::Verifying) {
                         reached_enclave = true;
+                        reached_enclave_flag.store(true, Ordering::SeqCst);
                         if let Ok(mut j) = self.journal.lock() {
                             let _ = j.transition(
                                 journal_op_id,
@@ -612,6 +666,8 @@ impl OrbioService {
                 .lock()
                 .map(|mut s| s.remove(&cancel_op_id) || s.remove(&journal_op_id))
                 .unwrap_or(false);
+
+        run_drop_guard.armed = false;
 
         let raw = match call_res {
             Ok(val) if !was_cancelled => val,
@@ -1067,6 +1123,61 @@ mod tests {
         let empty = json!({"evidence": {"provider": "near", "attestationChecks": []}});
         assert!(matches!(
             policy::verify_worker_evidence_payload(Uuid::new_v4(), OrbioServingProvider::Near, "m", &empty),
+            Err(OrbioError::VerificationFailed(_))
+        ));
+
+        // Real @orbiodotso/incognito SDK object shapes (Phala TranscriptLine & NEAR NearCheck) MUST parse.
+        let phala_sdk = json!({
+            "receiptId": "rcpt_phala_1",
+            "model": "deepseek/deepseek-v3.2",
+            "usage": {"promptTokens": 120, "completionTokens": 45},
+            "evidence": {
+                "provider": "phala",
+                "attestationChecks": [
+                    {"id": "id-1", "section": "9.1(1)", "title": "Hardware quote", "status": "pass", "detail": "Intel TDX verified"},
+                    {"id": "id-5", "section": "9.1(5)", "title": "Key custody", "status": "skip", "reason": "not appraised"}
+                ],
+                "receiptChecks": [
+                    {"id": "receipt-1", "section": "9.3(1)", "title": "Receipt signature", "status": "pass"}
+                ],
+                "scope": {"upstreamEvidence": "attested-gateway-assertion", "composePinned": false, "keyCustodyAppraised": false}
+            }
+        });
+        let phala_rcpt = policy::verify_worker_evidence_payload(Uuid::new_v4(), OrbioServingProvider::Phala, "deepseek/deepseek-v3.2", &phala_sdk).unwrap();
+        assert_eq!(phala_rcpt.attestation_checks.len(), 2);
+        assert_eq!(phala_rcpt.receipt_checks.len(), 1);
+        assert!(!phala_rcpt.scope.key_custody_appraised);
+
+        let near_sdk = json!({
+            "receiptId": "rcpt_near_1",
+            "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            "evidence": {
+                "provider": "near",
+                "attestationChecks": [
+                    {"id": "tdx_quote", "status": "pass", "detail": "UpToDate"},
+                    {"id": "nvidia_gpu", "status": "pass"}
+                ],
+                "receiptChecks": [
+                    {"id": "sig", "status": "pass"}
+                ],
+                "scope": {"upstreamEvidence": "model-enclave-signature", "composePinned": false, "keyCustodyAppraised": false}
+            }
+        });
+        let near_rcpt = policy::verify_worker_evidence_payload(Uuid::new_v4(), OrbioServingProvider::Near, "deepseek-ai/DeepSeek-V4.1-Flash-1017", &near_sdk).unwrap();
+        assert_eq!(near_rcpt.attestation_checks.len(), 2);
+
+        // Any check object with status: "fail" MUST fail closed.
+        let near_fail = json!({
+            "evidence": {
+                "provider": "near",
+                "attestationChecks": [
+                    {"id": "tdx_quote", "status": "pass"},
+                    {"id": "nvidia_gpu", "status": "fail", "detail": "expired nonce"}
+                ]
+            }
+        });
+        assert!(matches!(
+            policy::verify_worker_evidence_payload(Uuid::new_v4(), OrbioServingProvider::Near, "m", &near_fail),
             Err(OrbioError::VerificationFailed(_))
         ));
     }
@@ -1619,6 +1730,67 @@ mod tests {
         // Verify SpendLedger settled actual reported amounts (4_200 + 12_500 = 16_700), NOT 50_000 + 250_000!
         let snap = ledger.snapshot(Utc::now());
         assert_eq!(snap.spent_today_micro_usd, 16_700);
+
+        // Regression: body-supplied `max_cost` cannot bypass SpendPolicy per-call cap ($0.50 default).
+        let bypass_tool = tools::call_tool(
+            SecurityProfile::PrivateCloud,
+            &oauth,
+            &broker,
+            Some(&format!("{api_base}/api/v1")),
+            &OrbioToolCallRequest {
+                tool_name: "web.search".into(),
+                arguments: json!({"query": "cloak", "max_cost": "50.000000"}),
+                publish_confirmed: false,
+                max_cost_micro_usd: None,
+                idempotency_key: Some("idem-bypass-1".into()),
+                via_tor: false,
+            },
+            &policy,
+            &mut ledger,
+        )
+        .await;
+        assert!(matches!(bypass_tool, Err(OrbioError::BudgetRejected(_))), "body max_cost bypassed SpendPolicy: {bypass_tool:?}");
+
+        // Regression: non-object arguments and conflicting infra idempotency_key are rejected.
+        let bad_args = tools::call_tool(
+            SecurityProfile::PrivateCloud,
+            &oauth,
+            &broker,
+            Some(&format!("{api_base}/api/v1")),
+            &OrbioToolCallRequest {
+                tool_name: "web.search".into(),
+                arguments: json!(["not", "an", "object"]),
+                publish_confirmed: false,
+                max_cost_micro_usd: None,
+                idempotency_key: None,
+                via_tor: false,
+            },
+            &policy,
+            &mut ledger,
+        )
+        .await;
+        assert!(matches!(bad_args, Err(OrbioError::BrokerBlocked(_))));
+
+        let conflict_infra = infra::call_infra_tool(
+            SecurityProfile::PrivateCloud,
+            &oauth,
+            &broker,
+            Some(&format!("{api_base}/api/v1")),
+            &OrbioInfraCallRequest {
+                tool_name: "workspace.create".into(),
+                arguments: json!({"name": "sbx", "idempotency_key": "body-key"}),
+                idempotency_key: Some("req-key".into()),
+                max_cost_micro_usd: Some(250_000),
+                expiry_deletion_accepted: true,
+                non_abortable_accepted: true,
+                via_tor: false,
+            },
+            &journal,
+            &policy,
+            &mut ledger,
+        )
+        .await;
+        assert!(matches!(conflict_infra, Err(OrbioError::BrokerBlocked(_))));
     }
 
     #[tokio::test]

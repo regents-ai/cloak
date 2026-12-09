@@ -163,7 +163,8 @@ final class OrbioMode {
 
     private func torProxyURL() -> String? {
         guard AppSettings.standard.tokenTor, let sock = Launch.supervisor.torSocket else { return nil }
-        return sock.hasPrefix("socks") ? sock : "socks5h://\(sock)"
+        if sock.hasPrefix("/") || sock.hasPrefix("socks") || sock.hasPrefix("unix://") { return sock }
+        return "socks5h://\(sock)"
     }
 
     func refreshStatus() {
@@ -337,6 +338,7 @@ final class OrbioMode {
 
     func runPrivateText(provider: String, model: String, prompt: String, maxTokens: UInt32?) {
         let dataDir = dataDirPath, profile = profileRaw(), viaTor = wantsTor(), tor = torProxyURL()
+        let spendPolicy = AppSettings.spendPolicy(in: .standard)
         let opId = UUID().uuidString.lowercased()
         activeOperationId = opId
         busyMessage = "Checking evidence → Encrypting → Enclave → Verifying…"
@@ -347,12 +349,12 @@ final class OrbioMode {
                 if self.activeOperationId == opId { self.activeOperationId = nil }
             }
             struct InnerReq: Encodable { let provider, model, prompt: String; let maxTokens: UInt32?; let viaTor: Bool; let operationId: String }
-            struct Req: Encodable { let dataDir, profile: String; let request: InnerReq; let torSocksProxy: String? }
+            struct Req: Encodable { let dataDir, profile: String; let request: InnerReq; let spendPolicy: SpendPolicy; let torSocksProxy: String? }
             do {
                 let res: OrbioPrivateTextResultDTO = try await Task.detached {
                     try CloakFFI.invoke(
                         "orbio.run_private_text",
-                        params: Req(dataDir: dataDir, profile: profile, request: InnerReq(provider: provider, model: model, prompt: prompt, maxTokens: maxTokens, viaTor: viaTor, operationId: opId), torSocksProxy: tor)
+                        params: Req(dataDir: dataDir, profile: profile, request: InnerReq(provider: provider, model: model, prompt: prompt, maxTokens: maxTokens, viaTor: viaTor, operationId: opId), spendPolicy: spendPolicy, torSocksProxy: tor)
                     )
                 }.value
                 self.lastPrivateResult = res
@@ -388,16 +390,17 @@ final class OrbioMode {
             return
         }
         let dataDir = dataDirPath, profile = profileRaw(), viaTor = wantsTor(), tor = torProxyURL()
+        let spendPolicy = AppSettings.spendPolicy(in: .standard)
         busyMessage = "Running Orbio tool \(name)…"
         errorMessage = nil
         Task {
             defer { self.busyMessage = nil }
             struct InnerReq: Encodable { let toolName: String; let arguments: AnyCodableValue; let publishConfirmed, viaTor: Bool }
-            struct Req: Encodable { let dataDir, profile: String; let request: InnerReq; let torSocksProxy: String? }
+            struct Req: Encodable { let dataDir, profile: String; let request: InnerReq; let spendPolicy: SpendPolicy; let torSocksProxy: String? }
             struct Res: Decodable { let result: AnyCodableValue }
             do {
                 let res: Res = try await Task.detached {
-                    try CloakFFI.invoke("orbio.call_tool", params: Req(dataDir: dataDir, profile: profile, request: InnerReq(toolName: name, arguments: parsed, publishConfirmed: publishConfirmed, viaTor: viaTor), torSocksProxy: tor))
+                    try CloakFFI.invoke("orbio.call_tool", params: Req(dataDir: dataDir, profile: profile, request: InnerReq(toolName: name, arguments: parsed, publishConfirmed: publishConfirmed, viaTor: viaTor), spendPolicy: spendPolicy, torSocksProxy: tor))
                 }.value
                 self.lastToolOutput = res.result.prettyText
             } catch {
@@ -430,16 +433,17 @@ final class OrbioMode {
             return
         }
         let dataDir = dataDirPath, profile = profileRaw(), viaTor = wantsTor(), tor = torProxyURL()
+        let spendPolicy = AppSettings.spendPolicy(in: .standard)
         busyMessage = "Running Orbio infra \(name)…"
         errorMessage = nil
         Task {
             defer { self.busyMessage = nil }
             struct InnerReq: Encodable { let toolName: String; let arguments: AnyCodableValue; let expiryDeletionAccepted, nonAbortableAccepted, viaTor: Bool }
-            struct Req: Encodable { let dataDir, profile: String; let request: InnerReq; let torSocksProxy: String? }
+            struct Req: Encodable { let dataDir, profile: String; let request: InnerReq; let spendPolicy: SpendPolicy; let torSocksProxy: String? }
             struct Res: Decodable { let result: AnyCodableValue; let chargeNotice: String? }
             do {
                 let res: Res = try await Task.detached {
-                    try CloakFFI.invoke("orbio.call_infra", params: Req(dataDir: dataDir, profile: profile, request: InnerReq(toolName: name, arguments: parsed, expiryDeletionAccepted: expiryAccepted, nonAbortableAccepted: nonAbortableAccepted, viaTor: viaTor), torSocksProxy: tor))
+                    try CloakFFI.invoke("orbio.call_infra", params: Req(dataDir: dataDir, profile: profile, request: InnerReq(toolName: name, arguments: parsed, expiryDeletionAccepted: expiryAccepted, nonAbortableAccepted: nonAbortableAccepted, viaTor: viaTor), spendPolicy: spendPolicy, torSocksProxy: tor))
                 }.value
                 let note = res.chargeNotice.map { "\n\n[\($0)]" } ?? ""
                 self.lastInfraOutput = res.result.prettyText + note
