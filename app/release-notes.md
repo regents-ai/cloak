@@ -1,5 +1,5 @@
-Cloak 0.10.0 Beta for Mac
+Cloak 0.10.1 Beta for Mac
 
-- Repaired Privacy Pools v2 end-to-end and landed critical privacy, wallet custody, and Taskmarket security fixes.
-- Added Full Orbio Suite (OAuth 2.1, attested Incognito runtime pack, 737-model Gateway, Tools & Infra).
-- Added dual-track OpenGradient (Confidential OHTTP and verified Base $OPG x402) with hardened browser sign-in.
+- Added Hermes Agent 1.0.0 privacy (Phases 1-2), Local AI Studio, Taskmarket bridges, and in-process network stats.
+- Landed Waves 1-2 high/medium audit fixes across Taskmarket, spend guardrails, wallets, workers, and companion sync.
+- Polished Privacy Pools v2 inbound note discovery, Orbio Unix Tor & spend caps, and OpenGradient x402/Door parity.
