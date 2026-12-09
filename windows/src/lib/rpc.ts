@@ -13,8 +13,11 @@ export async function rpc<T>(cmd: string, args?: Record<string, unknown>, devFal
   throw new Error(`Command ${cmd} requires the Regents Cloak desktop runtime.`);
 }
 
-export const onEvent = async <T>(eventName: string, handler: (payload: T) => void): Promise<UnlistenFn> =>
-  isTauriRuntime() ? listen<T>(eventName, (e) => handler(e.payload)) : () => {};
+export const onEvent = async <T>(eventName: string, handler: (payload: T) => void): Promise<UnlistenFn> => {
+  if (isTauriRuntime()) return listen<T>(eventName, (e) => handler(e.payload));
+  if (import.meta.env.DEV) return (await import("./previewFixtures")).subscribePreviewEvent<T>(eventName, handler);
+  return () => {};
+};
 
 export const onSignal = async (eventName: string, handler: () => void): Promise<UnlistenFn> =>
   isTauriRuntime() ? listen(eventName, () => handler()) : () => {};
