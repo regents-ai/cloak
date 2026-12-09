@@ -18,7 +18,7 @@ export function useTauriEvent<TArgs extends unknown[]>(subscribe: (handler: (...
   const ref = useRef(handler); ref.current = handler;
   useEffect(() => {
     let active = true, stop: UnlistenFn | undefined;
-    void subscribe((...args) => { if (active) ref.current(...args); }).then((fn) => { if (active) stop = fn; else fn(); });
+    void subscribe((...args) => { if (active) ref.current(...args); }).then((fn) => { if (active) stop = fn; else fn(); }, () => {});
     return () => { active = false; stop?.(); };
   }, [subscribe]);
 }

@@ -451,6 +451,9 @@ public final class SGLNodeMode {
             let allowed = try await parts.fetchAllowedHashes(); let sha = try parts.verifyBinary(bin, allowed)
             binaryInfo = SGLBinaryInfo(url: bin, version: binaryInfo?.version ?? "verified", sha256: sha, allowlisted: true)
             let sbURL = try writeSandboxProfile(modelPath: modelPath); _ = await parts.setOffGrid(cfg, false)
+            guard state == .starting, userWantsServing, parts.allowsNetworkServing(), !Task.isCancelled else {
+                if state == .starting { state = config == nil ? .notLinked : .ready }; return
+            }
             let p = Process(), out = Pipe(); p.executableURL = URL(filePath: "/usr/bin/sandbox-exec")
             p.arguments = ["-f", sbURL.path, bin.path] + SGLNode.startArguments(configDir: SGLNode.configDir(in: root), modelPath: modelPath, modelName: modelName.trimmingCharacters(in: .whitespacesAndNewlines), resourcePercent: resourcePercent, contextSize: contextSize)
             p.environment = SGLNode.processEnvironment(); p.standardOutput = out; p.standardError = out; p.standardInput = FileHandle.nullDevice

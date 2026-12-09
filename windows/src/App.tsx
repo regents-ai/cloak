@@ -146,12 +146,14 @@ function MainShell() {
     });
   }, []);
 
+  const toastRafRef = useRef<number | null>(null);
   const announce = useCallback((msg: string) => {
+    if (toastRafRef.current !== null) window.cancelAnimationFrame(toastRafRef.current);
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     setStatusMessage("");
-    window.requestAnimationFrame(() => { setStatusMessage(msg); toastTimerRef.current = window.setTimeout(() => { setStatusMessage(""); toastTimerRef.current = null; }, 3200); });
+    toastRafRef.current = window.requestAnimationFrame(() => { toastRafRef.current = null; setStatusMessage(msg); toastTimerRef.current = window.setTimeout(() => { setStatusMessage(""); toastTimerRef.current = null; }, 3200); });
   }, []);
-  useEffect(() => () => { if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current); }, []);
+  useEffect(() => () => { if (toastRafRef.current !== null) window.cancelAnimationFrame(toastRafRef.current); if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current); }, []);
   const refreshLocalServers = useCallback(async () => { const f = await cloakIpc.discoverLocalServers(); setLocalServers(f); return f; }, []);
   const refreshRagFolders = useCallback(async () => { const f = await cloakIpc.listRagFolders(); setRagFolders(f); return f; }, []);
 
@@ -171,10 +173,16 @@ function MainShell() {
   const [tourOffered, setTourOffered] = useState(false);
   if (state && !state.welcomed && !tourOffered) { setTourOffered(true); setTourOpen(true); }
   useEffect(() => { if (tourOffered) cloakIpc.updateSettings({ welcomed: true }).then(setState, (err) => announce(String(err))); }, [tourOffered, announce]);
-  useEffect(() => { void refreshAll(); cloakIpc.getNetworkTelemetry().then(setNetTelemetry, () => {}); }, [refreshAll]);
+  const netLiveRef = useRef(false);
+  useEffect(() => {
+    let active = true;
+    void refreshAll();
+    cloakIpc.getNetworkTelemetry().then((s) => { if (active && !netLiveRef.current) setNetTelemetry(s); }, () => {});
+    return () => { active = false; };
+  }, [refreshAll]);
 
   useTauriEvent(cloakIpc.onStateChanged, setState);
-  useTauriEvent(cloakIpc.onNetworkTelemetry, setNetTelemetry);
+  useTauriEvent(cloakIpc.onNetworkTelemetry, (s) => { netLiveRef.current = true; setNetTelemetry(s); });
   useTauriEvent(cloakIpc.onAppsChanged, () => { cloakIpc.listConnectedApps().then(setApps, () => {}); });
   useTauriEvent(cloakIpc.onActivityChanged, () => { cloakIpc.listRecentActivity().then(setActivity, () => {}); });
   const mountedAppsRef = useRef(false);

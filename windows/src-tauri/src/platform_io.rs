@@ -96,6 +96,7 @@ pub fn toast_refusal_reason(answer: &str) -> Option<&'static str> {
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub async fn run_bounded(mut command: tokio::process::Command, limit: Duration) -> Result<Output, String> {
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    #[cfg(target_os = "linux")] { cloak_core::configure_child_death_signal(command.as_std_mut()); }
     let label = if cfg!(windows) { "Windows PowerShell" } else { "System command" };
     let child = command.spawn().map_err(|_| format!("{label} didn't start."))?;
     match tokio::time::timeout(limit, child.wait_with_output()).await {

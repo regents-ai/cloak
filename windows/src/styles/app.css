@@ -8,7 +8,7 @@
   --color-ok: var(--status-green); --color-ok-bg: var(--status-green-bg); --color-ok-border: var(--status-green-border);
   --color-warn: var(--status-amber); --color-warn-bg: var(--status-amber-bg); --color-warn-border: var(--status-amber-border);
   --color-err: var(--status-red); --color-err-bg: var(--status-red-bg); --color-err-border: var(--status-red-border);
-  --color-info: var(--status-blue);
+  --color-info: var(--status-blue); --color-info-bg: var(--status-blue-bg);
 }
 :root {
   color-scheme: light dark;
@@ -22,7 +22,7 @@
   --status-green: #0d8a5b; --status-green-bg: rgba(13, 138, 91, 0.11); --status-green-border: rgba(13, 138, 91, 0.28);
   --status-amber: #b4690e; --status-amber-bg: rgba(180, 105, 14, 0.12); --status-amber-border: rgba(180, 105, 14, 0.30);
   --status-red: #c92a2a; --status-red-bg: rgba(201, 42, 42, 0.11); --status-red-border: rgba(201, 42, 42, 0.30);
-  --status-blue: #005fb8; --focus-ring: #0a0a0a;
+  --status-blue: #005fb8; --status-blue-bg: rgba(0, 95, 184, 0.11); --focus-ring: #0a0a0a;
   --shadow-card: 0 1px 2px rgba(10, 10, 10, 0.04), 0 4px 12px rgba(10, 10, 10, 0.03);
   --shadow-float: 0 10px 30px rgba(10, 10, 10, 0.14), 0 2px 8px rgba(10, 10, 10, 0.08);
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1); --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
@@ -37,7 +37,7 @@
   --status-green: #34d399; --status-green-bg: rgba(52, 211, 153, 0.13); --status-green-border: rgba(52, 211, 153, 0.30);
   --status-amber: #fbbf24; --status-amber-bg: rgba(251, 191, 36, 0.14); --status-amber-border: rgba(251, 191, 36, 0.32);
   --status-red: #f87171; --status-red-bg: rgba(248, 113, 113, 0.14); --status-red-border: rgba(248, 113, 113, 0.34);
-  --status-blue: #60cdff; --focus-ring: #f5f5f2;
+  --status-blue: #60cdff; --status-blue-bg: rgba(96, 205, 255, 0.14); --focus-ring: #f5f5f2;
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25), 0 6px 18px rgba(0, 0, 0, 0.18);
   --shadow-float: 0 14px 36px rgba(0, 0, 0, 0.45), 0 2px 10px rgba(0, 0, 0, 0.30);
 }
@@ -77,6 +77,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visi
 .cloak-toast { opacity: 1; transform: translateY(0); transition: opacity 360ms ease, transform 360ms ease; @starting-style { opacity: 0; transform: translateY(-100%); } }
 .cloak-toast[data-exiting="true"] { opacity: 0; transform: translateY(-100%); transition: opacity 220ms ease, transform 220ms ease; pointer-events: none; }
 .cloak-popover { transform-origin: bottom right; opacity: 1; transform: scale(1) translateY(0); transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out); @starting-style { opacity: 0; transform: scale(0.95) translateY(4px); } }
+.cloak-popover-down { transform-origin: top right; opacity: 1; transform: scale(1) translateY(0); transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out); @starting-style { opacity: 0; transform: scale(0.95) translateY(-4px); } }
 .cloak-disclosure-panel { opacity: 1; transform: translateY(0); transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out); @starting-style { opacity: 0; transform: translateY(-4px); } }
 .cloak-hold-btn { position: relative; overflow: hidden; user-select: none; }
 .cloak-hold-overlay { position: absolute; inset: 0; pointer-events: none; background: color-mix(in srgb, var(--status-red) 28%, transparent); clip-path: inset(0 100% 0 0); transition: clip-path 200ms var(--ease-out); }
@@ -90,7 +91,8 @@ button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visi
   html { scroll-behavior: auto !important; }
   .cloak-btn-primary:active:not(:disabled), .cloak-btn-secondary:active:not(:disabled), .cloak-btn-danger:active:not(:disabled) { transform: none; }
   .cloak-reduce-no-transform { transition-property: opacity, background-color, border-color, color !important; transition-duration: 120ms !important; transition-timing-function: ease !important; }
-  .cloak-modal[open], .cloak-drawer[open], .cloak-toast, .cloak-popover, .cloak-disclosure-panel { transform: none; transition: opacity 160ms ease; @starting-style { opacity: 0; transform: none; } }
+  .cloak-modal[open], .cloak-drawer[open], .cloak-toast, .cloak-popover, .cloak-popover-down, .cloak-disclosure-panel { transform: none; transition: opacity 160ms ease; @starting-style { opacity: 0; transform: none; } }
+  .animate-spin { animation: none !important; }
   .cloak-toast[data-exiting="true"] { opacity: 0; transform: none; transition: opacity 140ms ease; }
 }
 .answer-text { font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }

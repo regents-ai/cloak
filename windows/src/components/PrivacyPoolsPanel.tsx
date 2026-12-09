@@ -64,7 +64,7 @@ export function PrivacyPoolsPanel({
     if (refreshingRef.current && !force) return;
     refreshingRef.current = true;
     const seq = ++refreshSeqRef.current;
-    setLoading(true); setErrorMsg(null);
+    setLoading(true); setLoadingPoolStats(false); setErrorMsg(null);
     try {
       const st = await shieldedWalletIpc.privacyPoolsState();
       if (refreshSeqRef.current !== seq) return;
@@ -80,8 +80,7 @@ export function PrivacyPoolsPanel({
         });
       }
     } catch (err) {
-      if (refreshSeqRef.current === seq) { setErrorMsg(errText(err)); setLoading(false); }
-      refreshingRef.current = false;
+      if (refreshSeqRef.current === seq) { setErrorMsg(errText(err)); setLoading(false); refreshingRef.current = false; }
     }
   }, [onlineAllowed]);
 
@@ -305,7 +304,7 @@ export function PrivacyPoolsPanel({
         </SectionCard>
       )}
 
-      <PoolExplorerSection title="Privacy Pools v2 Pool Explorer" data={poolStats ?? state?.poolStats ?? null} loading={loading}
+      <PoolExplorerSection title="Privacy Pools v2 Pool Explorer" data={poolStats ?? state?.poolStats ?? null} loading={loading || loadingPoolStats}
         canSelectAmount={canOperate} onlineAllowed={onlineAllowed} onRefresh={() => void refreshAll()}
         onSyncNow={() => void runPanelOp("sync", () => shieldedWalletIpc.privacyPoolsSync(), "Privacy Pools v2 ASP state synced")}
         onSelectAmount={(amt, sym) => openOperation("deposit", { asset: sym, amount: amt })} />

@@ -61,8 +61,10 @@ private struct LocalWorkTabBar: View {
                 .buttonStyle(.plain).disabled(true).opacity(0.45).allowsHitTesting(false).focusable(false)
                 .accessibilityLabel("Antseed, coming soon, unavailable")
                 tabButton(.taskmarket, symbol: "briefcase.fill", axID: "cloak.localWork.tab.taskmarket")
+                Spacer(minLength: 8)
+                NetworkTrafficSigil()
             }
-            .padding(.horizontal, 16).padding(.vertical, 10).frame(maxWidth: .infinity)
+            .padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: .infinity).background(.bar)
             Divider()
         }
     }

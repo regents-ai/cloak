@@ -83,7 +83,7 @@ export function PrivateCloudView({
   const [modal, setModal] = useState<null | "bridge" | "arc" | "traces" | "terms" | "veniceTopUp" | "createWallet" | "exportVault" | "importVault">(null);
   const [qrTarget, setQrTarget] = useState<{ title: string; address: string; assetHint: string } | null>(null);
   const [revealKeyWallet, setRevealKeyWallet] = useState<VaultWalletDto | null>(null), [veniceCredit, setVeniceCredit] = useState<VeniceCreditBalanceDto | null>(null);
-  const [boundlessNote, setBoundlessNote] = useState<{ text: string; error: boolean } | null>(null);
+  const [boundlessNote, setBoundlessNote] = useState<{ text: string; error: boolean } | null>(null), [boundlessBusy, setBoundlessBusy] = useState(false);
   const [daemonBusy, setDaemonBusy] = useState<{ tor?: boolean; vm?: boolean }>({}), [phase3Error, setPhase3Error] = useState<string | null>(null), [memory, setMemory] = useState<MemoryDto | null>(null);
   const [nearKeyDraft, setNearKeyDraft] = useState(""), [nearModel, setNearModel] = useState(NEAR_DEFAULT_MODEL), [nearBusy, setNearBusy] = useState<"key" | "verify" | null>(null), [nearProof, setNearProof] = useState<NearAttestationResultDto | null>(null), [nearError, setNearError] = useState<string | null>(null);
   const [veniceKeyDraft, setVeniceKeyDraft] = useState(""), [veniceBusy, setVeniceBusy] = useState<"key" | "test" | null>(null), [veniceCheck, setVeniceCheck] = useState<VeniceConnectionCheckDto | null>(null), [veniceError, setVeniceError] = useState<string | null>(null);
@@ -145,9 +145,10 @@ export function PrivateCloudView({
     } catch (err) { setErr(String(err)); } finally { setBusy(false); }
   };
   const runBoundless = async (working: string, fn: () => Promise<string>) => {
-    setBoundlessNote({ text: working, error: false });
+    if (boundlessBusy) return;
+    setBoundlessBusy(true); setBoundlessNote({ text: working, error: false });
     try { const t = await fn(); setBoundlessNote({ text: t, error: false }); onAnnounce(t); await refreshBalances(); }
-    catch (e) { setBoundlessNote({ text: errText(e), error: true }); }
+    catch (e) { setBoundlessNote({ text: errText(e), error: true }); } finally { setBoundlessBusy(false); }
   };
 
   const totalHeadline = balances ? (balances.isEthOnly ? `Total: ${balances.totalEthText ?? "0.0000 ETH"}` : `Total: ${balances.totalFormattedUsd}`) : "Total: $0.00";
@@ -382,8 +383,8 @@ export function PrivateCloudView({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-[12px] text-sec">Close refunds what is unspent. Withdraw works without Boundless: it asks the network to close the deposit, then returns it 15 minutes later.</p>
                     <div className="flex items-center gap-1.5">
-                      <button type="button" title="Refunds what's unspent." className="cloak-btn-secondary" onClick={() => void runBoundless("Closing…", async () => { await cloakIpc.closeBoundlessChannel(state.chatModels.tempo ?? BOUNDLESS_DEFAULT_MODEL); return "Deposit closed. What was unspent went back to the wallet."; })}>Close Deposit</button>
-                      <button type="button" title="Asks the network to close the deposit, then returns it 15 minutes later." className="cloak-btn-secondary" onClick={() => void runBoundless("Submitting…", async () => (await cloakIpc.withdrawBoundlessChannel()).step === "requested" ? "Close requested. Press Withdraw again in 15 minutes to take the deposit back." : "Deposit returned to the wallet.")}>Withdraw</button>
+                      <button type="button" disabled={boundlessBusy} title="Refunds what's unspent." className="cloak-btn-secondary" onClick={() => void runBoundless("Closing…", async () => { await cloakIpc.closeBoundlessChannel(state.chatModels.tempo ?? BOUNDLESS_DEFAULT_MODEL); return "Deposit closed. What was unspent went back to the wallet."; })}>Close Deposit</button>
+                      <button type="button" disabled={boundlessBusy} title="Asks the network to close the deposit, then returns it 15 minutes later." className="cloak-btn-secondary" onClick={() => void runBoundless("Submitting…", async () => (await cloakIpc.withdrawBoundlessChannel()).step === "requested" ? "Close requested. Press Withdraw again in 15 minutes to take the deposit back." : "Deposit returned to the wallet.")}>Withdraw</button>
                     </div>
                   </div>
                   <p role="status" aria-live="polite" className={`min-h-8 text-[12px] leading-4 ${boundlessNote?.error ? "text-err" : "text-sec"}`}>{boundlessNote?.text}</p>

@@ -279,10 +279,12 @@ public final class RuntimePackManager {
 
     private nonisolated static func runTar(_ arguments: [String]) throws -> String {
         let p = Process(), out = Pipe(), err = Pipe()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/tar"); p.arguments = arguments; p.standardOutput = out; p.standardError = err
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/tar"); p.arguments = arguments; p.standardInput = FileHandle.nullDevice; p.standardOutput = out; p.standardError = err
         try p.run()
-        let outData = out.fileHandleForReading.readDataToEndOfFile(), errData = err.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
+        let errBox = OSAllocatedUnfairLock<Data>(initialState: Data()), group = DispatchGroup()
+        group.enter(); DispatchQueue.global(qos: .utility).async { let d = err.fileHandleForReading.readDataToEndOfFile(); errBox.withLock { $0 = d }; group.leave() }
+        let outData = out.fileHandleForReading.readDataToEndOfFile(); group.wait(); p.waitUntilExit()
+        let errData = errBox.withLock { $0 }
         guard p.terminationStatus == 0 else { throw Failure(.partChanged, "tar exited \(p.terminationStatus): \(String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))") }
         return String(decoding: outData, as: UTF8.self)
     }

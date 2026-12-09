@@ -57,6 +57,8 @@ final class PhoneHandoff {
         bonjourActive = bonjour.isAdvertising
     }
 
+    func stop() { bonjour.stop(); bonjourActive = false; host?.stop() }
+
     func attachCompanion(chat: Chat) { attachedChat = chat; wireCompanionCallbacks() }
 
     private func wireCompanionCallbacks() {

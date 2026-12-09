@@ -34,9 +34,11 @@ export function RegentsAccountCard({ securityProfile, onAnnounce }: { securityPr
 
   const { secondsLeft, expired: isExpired } = useQuoteCountdown(sheetOpen ? pending?.expiresAtUnix : null);
   useEffect(() => {
-    if (!sheetOpen || !pending) return;
-    let active = true;
+    if (!sheetOpen || !pending || isExpired) return;
+    let active = true, inFlight = false;
     const timer = window.setInterval(async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const res = await cloakIpc.pollRegentsDeviceLink();
         if (!active) return;
@@ -47,10 +49,10 @@ export function RegentsAccountCard({ securityProfile, onAnnounce }: { securityPr
         if (!active) return;
         const msg = errText(err);
         if (msg.toLowerCase().includes("expired")) { setPending(null); setSheetError(msg); }
-      }
+      } finally { inFlight = false; }
     }, Math.max(2000, Math.min(5000, pending.pollIntervalSeconds * 1000)));
     return () => { active = false; window.clearInterval(timer); };
-  }, [sheetOpen, pending, onAnnounce]);
+  }, [sheetOpen, pending, isExpired, onAnnounce]);
 
   const startLink = useCallback(async () => {
     setBusy("start"); setSheetError(null); setCardError(null);

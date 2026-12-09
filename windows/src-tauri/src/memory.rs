@@ -11,8 +11,8 @@ fn read(runtime: &CloakRuntime) -> MemoryDto {
     let (app, tor, model) = (std::process::id(), runtime.tor_manager.pid(), runtime.managed_llama.pid());
     let named: Vec<u32> = tor.into_iter().chain(model).collect();
     let part = |name: &str, pid: u32| MemoryPartDto { name: name.to_string(), bytes: process_memory(pid) };
-    let others_bytes = process_list().and_then(|ps| {
-        descendants(app, &named, &ps).into_iter().try_fold(0u64, |sum, pid| process_memory(pid).map(|b| sum + b))
+    let others_bytes = process_list().map(|ps| {
+        descendants(app, &named, &ps).into_iter().filter_map(process_memory).sum()
     });
     let mut parts = vec![part("Cloak", app), MemoryPartDto { name: "Window and helpers".into(), bytes: others_bytes }];
     parts.extend(tor.map(|pid| part("Tor", pid)));

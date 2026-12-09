@@ -176,10 +176,13 @@ public enum ConversationExportImporter {
 
     private static func runUnzip(arguments: [String], maxBytes: Int) throws -> Data {
         let proc = Process(); proc.executableURL = URL(filePath: "/usr/bin/unzip"); proc.arguments = arguments
-        let stdout = Pipe(); proc.standardOutput = stdout; proc.standardError = Pipe(); try proc.run()
+        let stdout = Pipe(); proc.standardInput = FileHandle.nullDevice; proc.standardOutput = stdout; proc.standardError = FileHandle.nullDevice; try proc.run()
         var data = Data()
         while let chunk = try stdout.fileHandleForReading.read(upToCount: 65_536), !chunk.isEmpty {
-            if data.count + chunk.count > maxBytes { proc.terminate(); throw ImportError("This ZIP entry exceeds the local import size limit.") }
+            if data.count + chunk.count > maxBytes {
+                try? stdout.fileHandleForReading.close(); proc.terminate(); proc.waitUntilExit()
+                throw ImportError("This ZIP entry exceeds the local import size limit.")
+            }
             data.append(chunk)
         }
         proc.waitUntilExit()

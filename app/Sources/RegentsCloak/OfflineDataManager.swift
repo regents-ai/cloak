@@ -164,9 +164,9 @@ final class OfflineDataManager {
             if p.hasPrefix("/") || p.split(separator: "/").contains("..") { throw offlineError(1, "Refused an unsafe file path in \(archive.lastPathComponent).") }
         }
         let proc = Process(); proc.executableURL = URL(filePath: "/usr/bin/tar"); proc.arguments = ["-xzf", archive.path, "-C", directory.path]
-        let stderr = Pipe(); proc.standardError = stderr; try proc.run(); proc.waitUntilExit()
+        let stderr = Pipe(); proc.standardInput = FileHandle.nullDevice; proc.standardError = stderr; try proc.run()
+        let errText = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""; proc.waitUntilExit()
         guard proc.terminationStatus == 0 else {
-            let errText = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
             throw offlineError(Int(proc.terminationStatus), "Couldn't unpack \(archive.lastPathComponent): \(errText.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
     }

@@ -347,12 +347,12 @@ struct ActiveLlamaInner {
 
 impl ActiveLlamaInner {
     fn clear(&mut self) {
+        self.job = None;
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
         self.ready = false;
-        self.job = None;
         self.model_id = None;
         self.model_name = None;
         self.base_url = None;

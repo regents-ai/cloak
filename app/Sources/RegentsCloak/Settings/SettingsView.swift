@@ -262,7 +262,7 @@ struct SettingsSubTabBar<Tab: Hashable & Identifiable>: View {
                 NetworkTrafficSigil()
             }
             .padding(.horizontal, 16).padding(.vertical, 8)
-            .frame(minWidth: 0, maxWidth: .infinity)
+            .frame(minWidth: 0, maxWidth: .infinity).background(.bar)
             Divider()
         }
     }

@@ -843,6 +843,11 @@ impl ProcessJobObject {
         #[cfg(all(not(windows), not(target_os = "linux")))] { let _ = pid; Ok(()) }
     }
 
+    pub fn disarm(&self) {
+        #[cfg(target_os = "linux")]
+        { self.pids.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
+    }
+
     pub fn terminate_all(&self) {
         #[cfg(target_os = "linux")]
         {

@@ -194,7 +194,7 @@ export function PhoneCompanionCard({ platform, onAnnounce, openPairModalSeq = 0 
                 <p className="text-[11.5px] text-muted">Signed read-only wallet summary &amp; local-model Chat Continuity active</p>
               </div>
               <div className="flex shrink-0 items-center gap-2">
-                <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={busy} onClick={() => void loadStatus(true)}>
+                <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={busy} onClick={() => void runAction(() => cloakIpc.getPhoneCompanionStatus(true), "iPhone Companion refreshed")}>
                   <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />Refresh
                 </button>
                 {confirmDisconnect ? <>

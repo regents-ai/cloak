@@ -685,7 +685,8 @@ impl WalletEngineTransport for ChildWalletTransport {
     fn stop(&mut self) {
         self.stdin.take();
         if let Some(t) = self.tunnel.take() { t.stop(); }
-        if matches!(self.child.try_wait(), Ok(None)) { let _ = self.child.kill(); let _ = self.child.wait(); }
+        if matches!(self.child.try_wait(), Ok(None)) { self._job.terminate_all(); let _ = self.child.kill(); let _ = self.child.wait(); }
+        self._job.disarm();
     }
     fn child_pid(&self) -> Option<u32> { Some(self.child.id()) }
     fn tunnel_shutdown(&self) -> Option<watch::Sender<bool>> { self.tunnel.as_ref().map(|t| t.shutdown_handle()) }
@@ -951,7 +952,7 @@ fn force_kill_pid(pid: u32) {
     #[cfg(unix)]
     {
         unsafe extern "C" { fn kill(pid: i32, sig: i32) -> i32; }
-        if let Ok(p) = i32::try_from(pid) && p > 0 { unsafe { let _ = kill(p, 9); } }
+        if let Ok(p) = i32::try_from(pid) && p > 0 { unsafe { let _ = kill(-p, 9); let _ = kill(p, 9); } }
     }
 }
 
@@ -1025,7 +1026,7 @@ impl ShieldedWalletManager {
         }
     }
     pub fn is_tor_active(&self, runtime: &CloakRuntime) -> bool {
-        self.session.try_lock().map(|g| g.is_some()).unwrap_or(true)
+        self.session.try_lock().map(|g| g.is_some()).unwrap_or_else(|_| self.active_child_pid.load(Ordering::Relaxed) != 0)
             && self.compute_transport_status(runtime).0 == TransportModeDto::Tor
     }
     pub fn dev_status(&self, runtime: &CloakRuntime) -> ShieldedWalletDevStatusDto {

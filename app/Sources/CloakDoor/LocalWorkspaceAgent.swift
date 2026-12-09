@@ -94,15 +94,16 @@ public final class LocalWorkspaceAgent {
                 self?.cancel()
             }
             defer { clock.cancel() }
+            let drain = Task.detached(priority: .utility) { (try? output.fileHandleForReading.readToEnd()) ?? Data() }
             let status: Int32 = try await withCheckedThrowingContinuation { continuation in
                 process.terminationHandler = { done in continuation.resume(returning: done.terminationStatus) }
-                do { try process.run() } catch { continuation.resume(throwing: error) }
+                do { try process.run() } catch { try? output.fileHandleForWriting.close(); continuation.resume(throwing: error) }
             }
+            let bytes = await drain.value
             if let reason = endpoint.failure { throw WorkspaceStop(reason) }
             try valid()
             guard !revoked, !Task.isCancelled else { throw WorkspaceStop("The local run stopped. Check your selected mode, model and sources, then try again.") }
             guard status == 0 else { throw WorkspaceStop("The workspace agent could not produce a cited answer with this model.") }
-            let bytes = try output.fileHandleForReading.readToEnd() ?? Data()
             guard endpoint.readSources, let ids = try? JSONDecoder().decode([Int].self, from: bytes),
                   Set(ids).count == ids.count, ids.allSatisfy({ (1...count).contains($0) }) else {
                 throw WorkspaceStop("The model did not select verified source passages.")

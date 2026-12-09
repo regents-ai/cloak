@@ -40,6 +40,7 @@ actor DirectSender {
         if case (_, let failure?) = await Checks.pinCheck(pin, at: helperURL) {
             throw Sender.Failure(description: "direct sender failed verification: \(failure.detail)")
         }
+        try Task.checkCancellation()
         let path = try prepareSocketPath()
         try? FileManager.default.removeItem(atPath: path)
         let proc = Process(), stdin = Pipe(), stdout = Pipe(), stderr = Pipe(), log = logger
@@ -56,11 +57,12 @@ actor DirectSender {
             stderr.fileHandleForReading.readabilityHandler = nil
             throw Sender.Failure(description: "cannot start direct sender: \(error.localizedDescription)")
         }
-        guard await Self.waitForReady(stdout: stdout.fileHandleForReading, process: proc) else {
+        guard !Task.isCancelled, await Self.waitForReady(stdout: stdout.fileHandleForReading, process: proc), !Task.isCancelled else {
             stderr.fileHandleForReading.readabilityHandler = nil
             try? stdin.fileHandleForWriting.close()
             if proc.isRunning { proc.terminate() }
             try? FileManager.default.removeItem(atPath: path)
+            if Task.isCancelled { throw CancellationError() }
             throw Sender.Failure(description: "direct sender exited before becoming ready")
         }
         process = proc; stdinPipe = stdin; socketPath = path
@@ -84,8 +86,14 @@ actor DirectSender {
     private static func waitForReady(stdout: FileHandle, process: Process) async -> Bool {
         await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
-                var buf = Data(); let deadline = ContinuousClock.now + .seconds(10)
-                while ContinuousClock.now < deadline {
+                var buf = Data(); let deadline = Date.now.addingTimeInterval(10), fd = stdout.fileDescriptor
+                while true {
+                    let rem = Int32(max(0, deadline.timeIntervalSinceNow * 1000))
+                    if rem <= 0 { break }
+                    var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                    let ready = Darwin.poll(&pfd, 1, rem)
+                    if ready == 0 { break }
+                    if ready < 0 { if errno == EINTR { continue }; break }
                     let chunk = stdout.availableData
                     guard !chunk.isEmpty else { cont.resume(returning: false); return }
                     buf.append(chunk)

@@ -124,7 +124,7 @@ export function ZkApiFundsSection({ vmRunning, stop, starting, onStartAgain, aut
       : (next.wallet.returning.phase === "return_pending" ? null : cur));
   };
   const refresh = async (retry = false) => {
-    if (refreshingRef.current && !retry) return;
+    if (refreshingRef.current) return;
     refreshingRef.current = true;
     if (mountedRef.current) setReading(true);
     try { const next = await cloakIpc.getZkapiWalletStatus(retry); if (!mountedRef.current) return; setStatus(next); setReadStop(null); prune(next); }
@@ -225,8 +225,8 @@ export function ZkApiFundsSection({ vmRunning, stop, starting, onStartAgain, aut
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <span className="text-[12px] tabular-nums text-sec">{busyText ?? (timed ? (expired ? "Quote expired" : `Quote valid for ${formatCountdown(Math.ceil((quote.expiresAt - now) / 1000))}`) : null)}</span>
           <span className="ml-auto text-[12px] text-sec">{!expired && block}</span>
-          <button type="button" onClick={cancelReview} className="cloak-btn-secondary">{shown.route === "withdrawal" ? "Close" : "Cancel"}</button>
-          <button type="button" disabled={!expired && block !== null} onClick={() => void confirm(shown)} className="cloak-btn-primary">{expired ? (timed ? "New Quote" : "Update Fee") : title}</button>
+          <button type="button" disabled={asking !== null} onClick={cancelReview} className="cloak-btn-secondary">{shown.route === "withdrawal" ? "Close" : "Cancel"}</button>
+          <button type="button" disabled={asking !== null || (!expired && block !== null)} onClick={() => void confirm(shown)} className="cloak-btn-primary">{expired ? (timed ? "New Quote" : "Update Fee") : title}</button>
         </div>
       </div>
     );
@@ -245,8 +245,8 @@ export function ZkApiFundsSection({ vmRunning, stop, starting, onStartAgain, aut
           <p className={`min-h-8 text-[11.5px] leading-4 ${block ? "text-warn" : "text-sec"}`}>{block ? `${block} Your deposit still pays for chats.` : "Starting a withdrawal reserves this deposit and pauses zkAPI chats until it completes. Cancel now to keep your deposit active."}</p>
           <div className="flex items-center justify-end gap-2">
             <span className="mr-auto text-[12px] text-sec">{asking === "quote" ? "Preparing the withdrawal over Tor…" : null}</span>
-            <button type="button" onClick={cancelReview} className="cloak-btn-secondary">Cancel</button>
-            <button type="button" disabled={block !== null} onClick={() => void quoteWithdrawal()} className="cloak-btn-primary">Start Withdrawal</button>
+            <button type="button" disabled={asking !== null} onClick={cancelReview} className="cloak-btn-secondary">Cancel</button>
+            <button type="button" disabled={asking !== null || block !== null} onClick={() => void quoteWithdrawal()} className="cloak-btn-primary">Start Withdrawal</button>
           </div>
         </div>
       );
@@ -255,7 +255,7 @@ export function ZkApiFundsSection({ vmRunning, stop, starting, onStartAgain, aut
       <div className="flex flex-wrap items-center justify-end gap-2">
         <span className="mr-auto text-[12px] text-sec">{asking === "preview" ? "Checking the Ethereum gas fee over Tor…" : asking === "quote" ? "Preparing the withdrawal over Tor…" : null}</span>
         {withdrawBlock && <span className="text-[12px] text-sec">{withdrawBlock}</span>}
-        <button type="button" disabled={withdrawBlock !== null} onClick={() => void (previewFirst ? previewWithdrawal() : quoteWithdrawal())} title="Checks the Ethereum gas fee before a withdrawal starts." className={prominent ? "cloak-btn-primary" : "cloak-btn-secondary"}>Withdraw</button>
+        <button type="button" disabled={asking !== null || withdrawBlock !== null} onClick={() => void (previewFirst ? previewWithdrawal() : quoteWithdrawal())} title="Checks the Ethereum gas fee before a withdrawal starts." className={prominent ? "cloak-btn-primary" : "cloak-btn-secondary"}>Withdraw</button>
       </div>
     );
   };
@@ -281,7 +281,7 @@ export function ZkApiFundsSection({ vmRunning, stop, starting, onStartAgain, aut
               <div className="flex flex-wrap items-center justify-end gap-2">
                 <span className="mr-auto text-[12px] text-sec">{asking === "quote" ? "Getting an ETH quote over Tor…" : null}</span>
                 {depositBlock && <span className="text-[12px] text-sec">{depositBlock}</span>}
-                <button type="button" disabled={depositBlock !== null} onClick={pressDeposit} title="Shows what the deposit and Ethereum fee cost in ETH before anything is sent." className="cloak-btn-primary">Get Deposit Quote</button>
+                <button type="button" disabled={asking !== null || depositBlock !== null} onClick={pressDeposit} title="Shows what the deposit and Ethereum fee cost in ETH before anything is sent." className="cloak-btn-primary">Get Deposit Quote</button>
               </div>
             </>
           )}
@@ -316,7 +316,7 @@ export function ZkApiFundsSection({ vmRunning, stop, starting, onStartAgain, aut
     return s.kind === "failed" ? (
       <div className="flex items-center justify-between gap-2">
         <p className="text-[12px] text-err" title={s.phase}>The deposit stopped at a step Cloak can&apos;t continue from.</p>
-        <button type="button" onClick={() => void refresh(true)} className="cloak-btn-secondary">Try Again</button>
+        <button type="button" disabled={reading} onClick={() => void refresh(true)} className="cloak-btn-secondary">Try Again</button>
       </div>
     ) : null;
   })();
@@ -325,7 +325,7 @@ export function ZkApiFundsSection({ vmRunning, stop, starting, onStartAgain, aut
     <SubtlePanel className="space-y-3 p-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2"><p className="text-[13px] font-semibold">zkAPI Deposit</p>{pillSpec && <StatusPill tone={pillSpec.tone}>{pillSpec.label}</StatusPill>}</div>
-        <button type="button" disabled={!vmRunning} onClick={() => void refresh()} className="cloak-btn-secondary inline-flex items-center gap-1"><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${reading ? "animate-spin" : ""}`} />Refresh</button>
+        <button type="button" disabled={!vmRunning || reading} onClick={() => void refresh()} className="cloak-btn-secondary inline-flex items-center gap-1"><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${reading ? "animate-spin" : ""}`} />Refresh</button>
       </div>
       {!vmRunning && (
         <div className="flex h-9 items-center justify-between gap-3">

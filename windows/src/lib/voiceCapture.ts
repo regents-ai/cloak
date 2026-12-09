@@ -36,8 +36,9 @@ export async function recordVoice(onAudio: (wav: Uint8Array) => void, onEnd: (er
     if (ev.data.size) chunks.push(ev.data);
     if (recorder.state === "recording") onPart?.(new Blob(chunks, { type: recorder.mimeType }));
   };
-  const stop = (keep: boolean) => { if (!keep) discard = true; if (recorder.state !== "inactive") recorder.stop(); stream.getTracks().forEach((t) => t.stop()); };
-  const maxDuration = window.setTimeout(() => stop(true), 300_000);
+  let maxDuration = 0;
+  const stop = (keep: boolean) => { clearTimeout(maxDuration); if (!keep) discard = true; if (recorder.state !== "inactive") recorder.stop(); stream.getTracks().forEach((t) => t.stop()); };
+  maxDuration = window.setTimeout(() => stop(true), 300_000);
   recorder.onerror = () => { stop(false); onEnd("The microphone stopped. Try again or import an audio file."); };
   recorder.onstop = async () => {
     clearTimeout(maxDuration);

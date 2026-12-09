@@ -271,7 +271,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                       <button type="button" data-testid="cloak-tm-copy-wallet" className="cloak-btn-secondary inline-flex items-center gap-1 py-0.5 text-[11px]" onClick={() => { if (walletAddr) { void navigator.clipboard.writeText(walletAddr); onAnnounce("Copied wallet address"); } }}><Copy className="h-3 w-3" />Copy</button>
                     </div>
                     <div className="flex items-center gap-2">
-                      <button type="button" data-testid="cloak-tm-refresh-balance" className="cloak-btn-secondary py-1 text-[12px]" disabled={balLoading || !walletAddr} onClick={() => void refreshBalance(walletAddr, cfg.chainId)}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${balLoading ? "animate-spin" : ""}`} /></button>
+                      <button type="button" aria-label="Refresh wallet balance" data-testid="cloak-tm-refresh-balance" className="cloak-btn-secondary py-1 text-[12px]" disabled={balLoading || !walletAddr} onClick={() => void refreshBalance(walletAddr, cfg.chainId)}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${balLoading ? "animate-spin" : ""}`} /></button>
                       <button type="button" data-testid="cloak-tm-fund-wallet" className="cloak-btn-primary py-1 text-[12px]" onClick={onOpenFunds}>Fund Wallet</button>
                     </div>
                   </div>
@@ -295,7 +295,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
             actions={<div className="flex gap-2">
               {state.securityProfile !== "privateCloud" && <button type="button" data-testid="cloak-tm-switch-cloud" className="cloak-btn-primary" onClick={onOpenGeneral}>Switch to Cloud allowed</button>}
               {!torRunning && cfg?.requireTor && <button type="button" data-testid="cloak-tm-start-tor" className="cloak-btn-secondary" onClick={onStartTor}>Start Tor</button>}
-              <button type="button" data-testid="cloak-tm-refresh" className="cloak-btn-secondary" disabled={busy} onClick={() => void refresh()}><RefreshCw aria-hidden="true" className="h-3.5 w-3.5" /></button>
+              <button type="button" aria-label="Refresh Taskmarket" data-testid="cloak-tm-refresh" className="cloak-btn-secondary" disabled={busy} onClick={() => void act("snapshot")}><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} /></button>
             </div>}>
             {gate && !gate.allowed && <AlertBanner tone="warn" title="External Taskmarket traffic blocked">{gate.reason}</AlertBanner>}
             {snap?.platformIsolation && <AlertBanner tone="info" title={`Platform isolation (${snap.platformIsolation.platform})`}><p>{snap.platformIsolation.note}</p></AlertBanner>}
@@ -387,7 +387,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                       {!t.eligibility.eligible && t.eligibility.reasons.length > 0 && <p className="text-[11px] text-warn">{t.eligibility.reasons.join(" · ")}</p>}
                     </div>
                     <div className="flex flex-wrap gap-1.5">
-                      <button type="button" data-testid={`cloak-tm-inspect-${t.id}`} className="cloak-btn-secondary py-1 text-[11.5px]" onClick={() => void handleInspectBrief(t)}>Inspect Brief</button>
+                      <button type="button" data-testid={`cloak-tm-inspect-${t.id}`} className="cloak-btn-secondary py-1 text-[11.5px]" disabled={busy} onClick={() => void handleInspectBrief(t)}>Inspect Brief</button>
                       <button type="button" data-testid={`cloak-tm-work-chat-${t.id}`} className="cloak-btn-primary inline-flex items-center gap-1 py-1 text-[11.5px]" disabled={busy} onClick={() => void handleWorkInChat(t)}><MessageSquare className="h-3 w-3" />Work in Isolated Chat</button>
                       <a data-testid={`cloak-tm-open-web-${t.id}`} href={t.settlement.webUrl} target="_blank" rel="noreferrer" className="cloak-btn-secondary inline-flex items-center gap-1 py-1 text-[11.5px]">taskmarket.dev <ExternalLink className="h-3 w-3" /></a>
                       <button type="button" data-testid={`cloak-tm-copy-json-${t.id}`} className="cloak-btn-secondary inline-flex items-center gap-1 py-1 text-[11.5px]" onClick={() => { void navigator.clipboard.writeText(JSON.stringify(t, null, 2)); onAnnounce("Copied task JSON"); }}><Copy className="h-3 w-3" />Copy JSON</button>
@@ -451,7 +451,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
                           <StatusPill tone="blue">{a.verificationLevel}</StatusPill>
                         </div>
                       </div>
-                      <button type="button" data-testid={`cloak-tm-submit-${a.artifactId}`} className="cloak-btn-secondary py-0.5 text-[11px]" disabled={!a.checkReport.passed || blockedByLeak}
+                      <button type="button" data-testid={`cloak-tm-submit-${a.artifactId}`} className="cloak-btn-secondary py-0.5 text-[11px]" disabled={busy || !a.checkReport.passed || blockedByLeak}
                         onClick={() => void prepareAndReview({ kind: "submitWork", taskId: a.taskId, workerAddress: cfg?.wallet.walletAddress, artifactId: a.artifactId, body: {}, feeCeilingMicroUsd: parseUsdToMicro(feeCeilUsd) ?? 0 })}>Prepare Submit</button>
                     </div>
                     {blockedByLeak && <AlertBanner tone="err" title="Blocked by Pre-Publication PrivacyShield Scan">{leak!.findings.join(" · ")}</AlertBanner>}

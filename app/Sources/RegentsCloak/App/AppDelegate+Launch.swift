@@ -221,7 +221,7 @@ extension AppDelegate {
                     self.madeChat?.surplusMode.clearSensitiveState()
                     self.madeChat?.wallet.clearSensitiveState()
                 }
-                if !profile.allowsNear { self.madeChat?.nearMode.clearSensitiveState() }
+                if !profile.allowsNear { self.madeChat?.nearMode.clearSensitiveState(); self.near.stop() }
                 if profile != .privateCloud {
                     supervisor.stopDirectSender()
                     self.madeChat?.arcMode.clearSensitiveState()
@@ -234,6 +234,7 @@ extension AppDelegate {
                 }
                 #endif
                 self.madeSGLNodeMode?.enforceSecurityProfile(allowsNetworkServing: profile.allowsNetworkServing)
+                if profile == .localOnly { self.madeChat?.phone.stop() }
                 self.madeChat?.phone.syncBonjour(settings: .standard)
             }
         }
@@ -285,6 +286,7 @@ extension AppDelegate {
         #endif
         let sglForQuit = madeSGLNodeMode
         near.stop()
+        madeChat?.phone.stop()
         let pendingDoor = doorTurn
         supervisor.quit { [server, door, logger, sglForQuit] in
             server?.close()

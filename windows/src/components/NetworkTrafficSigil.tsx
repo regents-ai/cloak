@@ -10,40 +10,60 @@ export function NetworkTrafficSigil({ telemetry, onOpenSecuritySettings, onAnnou
 }) {
   const snap = telemetry ?? IDLE_NETWORK_TELEMETRY;
   const [open, setOpen] = useState(false), [copied, setCopied] = useState(false);
-  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [reduceMotion, setReduceMotion] = useState(() => typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches));
+  const wrapRef = useRef<HTMLDivElement | null>(null), btnRef = useRef<HTMLButtonElement | null>(null), copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const mq = typeof window !== "undefined" ? window.matchMedia?.("(prefers-reduced-motion: reduce)") : null;
+    if (!mq) return;
+    const onChange = () => setReduceMotion(mq.matches);
+    mq.addEventListener?.("change", onChange);
+    return () => { mq.removeEventListener?.("change", onChange); if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current); };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => { if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false); };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); setOpen(false); btnRef.current?.focus(); } };
     window.addEventListener("mousedown", onDown); window.addEventListener("keydown", onKey);
     return () => { window.removeEventListener("mousedown", onDown); window.removeEventListener("keydown", onKey); };
   }, [open]);
 
   const pres = sigilPresentation(snap), anomaly = isPolicyAnomaly(snap.verdict), hasFlow = snap.uploadBps > 0 || snap.downloadBps > 0;
-  const txWave = buildWavePath(snap.txHistory, 38, 8, 6.8, true), rxWave = buildWavePath(snap.rxHistory, 38, 8, 6.8, false);
+  const txWave = reduceMotion ? null : buildWavePath(snap.txHistory, 38, 8, 6.8, true), rxWave = reduceMotion ? null : buildWavePath(snap.rxHistory, 38, 8, 6.8, false);
   const txColor = anomaly ? "var(--status-red)" : "var(--status-amber)", rxColor = anomaly ? "var(--status-red)" : "var(--status-green)";
   const iconColor = pres.tone === "err" ? "text-err" : pres.tone === "ok" ? "text-ok" : pres.tone === "warn" ? "text-warn" : pres.tone === "info" ? "text-info" : "text-sec";
   const Icon = anomaly ? ShieldAlert : snap.torState === "on" ? Shield : snap.verdict === "directActive" ? Globe : snap.policyProfile === "localOnly" ? Laptop : ShieldOff;
   const policyLabel = snap.policyProfile === "localOnly" ? "Local only" : snap.policyProfile === "anonCloud" ? "Tor only (zkAPI)" : "Cloud allowed";
+  const fmtRate = (b: number) => (b > 0 ? `${formatCompactRate(b)}/s` : "0 B/s");
+  const normBar = (b: number) => (b <= 0 ? 0 : Math.min(1, Math.max(0.14, Math.log10(1 + b / 128) / 4.8)) * 6.8);
 
   const copySnapshot = async () => {
     const socks = snap.externalSockets.map((s) => `${s.isTor ? "tor" : "direct"}:${s.processName}(${s.pid})->${s.remoteAddress}:${s.remotePort}`).join(", ");
     const text = `Cloak Network Watcher | policy=${snap.policyProfile} verdict=${snap.verdict} tor=${snap.torState} live=up:${snap.uploadBps}B/s,down:${snap.downloadBps}B/s torTotal=up:${snap.torTotalUploadBytes}B,down:${snap.torTotalDownloadBytes}B directTotal=up:${snap.directTotalUploadBytes}B,down:${snap.directTotalDownloadBytes}B sockets=[${socks}]`;
-    try { await navigator.clipboard.writeText(text); setCopied(true); onAnnounce?.("Network watcher snapshot copied"); window.setTimeout(() => setCopied(false), 1800); } catch { /* ignore */ }
+    try {
+      await navigator.clipboard.writeText(text); setCopied(true); onAnnounce?.("Network watcher snapshot copied");
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => { setCopied(false); copyTimerRef.current = null; }, 1800);
+    } catch { /* ignore */ }
   };
 
   return (
     <div ref={wrapRef} className="relative">
-      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
-        aria-label={`Live network watcher: ${pres.label}, upload ${formatCompactRate(snap.uploadBps)}, download ${formatCompactRate(snap.downloadBps)}`}
-        title={snap.anomalyMessage ?? `Live OS network watcher · ${pres.label} · ↑ ${formatCompactRate(snap.uploadBps)}/s · ↓ ${formatCompactRate(snap.downloadBps)}/s`}
+      <button ref={btnRef} type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-haspopup="dialog"
+        aria-label={`Live network watcher: ${pres.label}, upload ${fmtRate(snap.uploadBps)}, download ${fmtRate(snap.downloadBps)}`}
+        title={snap.anomalyMessage ?? `Live OS network watcher · ${pres.label} · ↑ ${fmtRate(snap.uploadBps)} · ↓ ${fmtRate(snap.downloadBps)}`}
         className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-[3px] text-[11px] transition-colors cursor-pointer select-none ${anomaly ? "border-err-border bg-err-bg text-err" : "border-hairline bg-card/90 text-ink hover:bg-hover"}`}>
         <span className="inline-flex items-center gap-1 font-semibold"><Icon aria-hidden="true" className={`h-3 w-3 ${iconColor}`} /><span>{pres.label}</span></span>
         <svg width="38" height="16" viewBox="0 0 38 16" aria-hidden="true" className="shrink-0 overflow-visible">
           <line x1="0" y1="8" x2="38" y2="8" stroke="currentColor" strokeOpacity="0.18" strokeWidth="0.7" />
-          {txWave && (<><path d={txWave.area} fill={txColor} fillOpacity="0.22" /><path d={txWave.line} fill="none" stroke={txColor} strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" /></>)}
-          {rxWave && (<><path d={rxWave.area} fill={rxColor} fillOpacity="0.22" /><path d={rxWave.line} fill="none" stroke={rxColor} strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" /></>)}
+          {reduceMotion ? snap.txHistory.map((tx, i) => {
+            const x = i * (38 / Math.max(1, snap.txHistory.length)), up = normBar(tx), dn = normBar(snap.rxHistory[i] ?? 0);
+            return <g key={i}>{up > 0.3 && <rect x={x} y={8 - up} width="1.6" height={up} fill={txColor} fillOpacity="0.85" />}{dn > 0.3 && <rect x={x} y={8} width="1.6" height={dn} fill={rxColor} fillOpacity="0.85" />}</g>;
+          }) : <>
+            {txWave && (<><path d={txWave.area} fill={txColor} fillOpacity="0.22" /><path d={txWave.line} fill="none" stroke={txColor} strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" /></>)}
+            {rxWave && (<><path d={rxWave.area} fill={rxColor} fillOpacity="0.22" /><path d={rxWave.line} fill="none" stroke={rxColor} strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" /></>)}
+          </>}
         </svg>
         <span className="font-mono-cloak text-[10px] tabular-nums">
           {hasFlow ? <span className="inline-flex items-center gap-1"><span style={{ color: txColor }}>↑{formatCompactRate(snap.uploadBps)}</span><span style={{ color: rxColor }}>↓{formatCompactRate(snap.downloadBps)}</span></span> : <span className="text-muted">0 B/s</span>}
@@ -51,7 +71,7 @@ export function NetworkTrafficSigil({ telemetry, onOpenSecuritySettings, onAnnou
       </button>
 
       {open && (
-        <div role="dialog" aria-label="Live Network Watcher" className="cloak-popover absolute right-0 top-[calc(100%+6px)] z-50 w-[336px] max-w-[calc(100vw-2rem)] rounded-[10px] border border-strong bg-card p-3.5 shadow-[var(--shadow-float)] space-y-2.5 text-[12px]">
+        <div role="dialog" aria-label="Live Network Watcher" className="cloak-popover-down absolute right-0 top-[calc(100%+6px)] z-50 w-[336px] max-w-[calc(100vw-6rem)] max-h-[calc(100vh-4.5rem)] overflow-y-auto rounded-[10px] border border-strong bg-card p-3.5 shadow-[var(--shadow-float)] space-y-2.5 text-[12px]">
           <div className="flex items-start justify-between gap-2">
             <div><p className="font-semibold text-[13px] text-ink">Live Network Watcher</p><p className="text-[10.5px] text-muted">{snap.watcherActive ? snap.backend : "Starting OS watcher…"}</p></div>
             <span className="rounded-full bg-subtle border border-hairline px-2 py-0.5 text-[10.5px] font-semibold text-sec">{policyLabel}</span>
@@ -67,7 +87,7 @@ export function NetworkTrafficSigil({ telemetry, onOpenSecuritySettings, onAnnou
             </p>
           )}
           <div className="border-t border-hairline pt-2 space-y-1 text-[11px]">
-            <div className="flex justify-between"><span className="text-sec">Live rate</span><span className="font-mono-cloak tabular-nums">↑ {formatCompactRate(snap.uploadBps)}/s · ↓ {formatCompactRate(snap.downloadBps)}/s</span></div>
+            <div className="flex justify-between"><span className="text-sec">Live rate</span><span className="font-mono-cloak tabular-nums">↑ {fmtRate(snap.uploadBps)} · ↓ {fmtRate(snap.downloadBps)}</span></div>
             <div className="flex justify-between"><span className="text-sec">Via Tor</span><span className="font-mono-cloak tabular-nums text-ok">↑ {formatCompactBytes(snap.torTotalUploadBytes)} · ↓ {formatCompactBytes(snap.torTotalDownloadBytes)}</span></div>
             <div className="flex justify-between"><span className="text-sec">Direct (non-Tor)</span><span className={`font-mono-cloak tabular-nums ${snap.directTotalUploadBytes + snap.directTotalDownloadBytes > 0 ? "text-warn" : "text-sec"}`}>↑ {formatCompactBytes(snap.directTotalUploadBytes)} · ↓ {formatCompactBytes(snap.directTotalDownloadBytes)}</span></div>
             <div className="flex justify-between"><span className="text-sec">Tor circuits</span><span className="font-mono-cloak tabular-nums">Cloud: {snap.cloudTorRunning ? "On" : "Off"} · Funds: {snap.walletTorRunning ? "On" : "Off"}</span></div>

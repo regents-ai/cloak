@@ -462,7 +462,7 @@ impl TorManager {
 
     fn ended(g: &mut ManagedTorInner, exit: ExitStatus) {
         g.child = None;
-        g.job = None;
+        if let Some(j) = g.job.take() { j.disarm(); }
         g.socks_addr = None;
         g.unix_socks_path = None;
         g.failure = if g.state == TorState::Bootstrapped { Reason::TorStopped } else { Reason::TorUnavailable };
@@ -509,11 +509,11 @@ impl TorManager {
 
     fn terminate_child_locked(&self) {
         let mut g = self.lock_inner();
+        g.job = None;
         if let Some(mut child) = g.child.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
-        g.job = None;
         if let Some(sock) = g.unix_socks_path.take() {
             let _ = fs::remove_file(sock);
         }

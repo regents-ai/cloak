@@ -55,8 +55,10 @@ public final class NetworkTrafficMonitor {
     @ObservationIgnored private var policyProvider: (@MainActor () -> PolicyInput)?
     @ObservationIgnored private var nettopProcess: Process?
     @ObservationIgnored private var stdinPipe: Pipe?
-    @ObservationIgnored private var masterFD: Int32 = -1
     @ObservationIgnored private var nextRespawnAt: Date = .distantPast
+    @ObservationIgnored private var respawnBackoff: TimeInterval = 5
+    @ObservationIgnored private var pollTick: Int = 0
+    @ObservationIgnored private var cachedVMPIDs: Set<pid_t> = []
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private let latestFrame = OSAllocatedUnfairLock<[pid_t: NettopRow]>(initialState: [:])
     @ObservationIgnored private let frameReceived = OSAllocatedUnfairLock<Bool>(initialState: false)
@@ -86,13 +88,14 @@ public final class NetworkTrafficMonitor {
     public func stop() { running = false; pollTask?.cancel(); pollTask = nil; teardownNettop() }
 
     private func teardownNettop() {
-        if let p = nettopProcess { nettopProcess = nil; if p.isRunning { p.terminate() } }
         if let pipe = stdinPipe { stdinPipe = nil; try? pipe.fileHandleForWriting.close() }
-        if masterFD >= 0 { Darwin.close(masterFD); masterFD = -1 }
+        if let p = nettopProcess { nettopProcess = nil; if p.isRunning { p.terminate() } }
     }
 
     private func spawnNettopWatcher() {
         teardownNettop()
+        nextRespawnAt = Date.now.addingTimeInterval(respawnBackoff)
+        respawnBackoff = min(60, respawnBackoff * 2)
         guard FileManager.default.isExecutableFile(atPath: "/usr/bin/nettop") else { return }
         var master: Int32 = -1, slave: Int32 = -1
         guard openpty(&master, &slave, nil, nil, nil) == 0 else { return }
@@ -106,9 +109,10 @@ public final class NetworkTrafficMonitor {
         do { try p.run(); try? slaveHandle.close(); try? inPipe.fileHandleForReading.close() } catch {
             try? slaveHandle.close(); try? inPipe.fileHandleForReading.close(); try? inPipe.fileHandleForWriting.close(); Darwin.close(master); return
         }
-        nettopProcess = p; stdinPipe = inPipe; masterFD = master; nextRespawnAt = Date.now.addingTimeInterval(5)
+        nettopProcess = p; stdinPipe = inPipe
         let frameStore = latestFrame, receivedFlag = frameReceived, readFD = master
         Thread {
+            defer { Darwin.close(readFD) }
             var buf = Data(), pending: [pid_t: NettopRow] = [:], chunk = [UInt8](repeating: 0, count: 16_384)
             while true {
                 let n = Darwin.read(readFD, &chunk, chunk.count); if n <= 0 { break }
@@ -128,10 +132,13 @@ public final class NetworkTrafficMonitor {
         if nettopProcess?.isRunning != true, Date.now >= nextRespawnAt { spawnNettopWatcher() }
         let policy = policyProvider?() ?? PolicyInput(profileRaw: "privateCloud", cloudTorRunning: false, cloudTorStarting: false, walletTorRunning: false, walletTorStarting: false, knownTorPIDs: [])
         let frame = latestFrame.withLock { $0 }, gotFrame = frameReceived.withLock { $0 }, rootPID = getpid()
-        let (tree, sockets) = await Task.detached(priority: .utility) {
-            let pids = Self.collectProcessTree(root: rootPID)
-            return (pids, Self.inspectExternalSockets(for: pids, knownTorPIDs: policy.knownTorPIDs))
+        if gotFrame { respawnBackoff = 5 }
+        let scanVM = pollTick % 5 == 0; pollTick &+= 1; let prevVMs = cachedVMPIDs
+        let (tree, sockets, nextVMs) = await Task.detached(priority: .utility) {
+            let (pids, vms) = Self.collectProcessTree(root: rootPID, scanVM: scanVM, cachedVMs: prevVMs)
+            return (pids, Self.inspectExternalSockets(for: pids, knownTorPIDs: policy.knownTorPIDs), vms)
         }.value
+        cachedVMPIDs = nextVMs
 
         var txStep: UInt64 = 0, rxStep: UInt64 = 0, torTxStep: UInt64 = 0, torRxStep: UInt64 = 0, dirTxStep: UInt64 = 0, dirRxStep: UInt64 = 0
         var procSamples: [ProcessSample] = []
@@ -159,7 +166,7 @@ public final class NetworkTrafficMonitor {
             }
         }
         if gotFrame && !hasBaseline { hasBaseline = true }
-        let liveSet = Set(tree.keys); prevTotals = prevTotals.filter { liveSet.contains($0.key) }
+        let liveSet = Set(tree.keys); prevTotals = prevTotals.filter { liveSet.contains($0.key) }; sessionTotals = sessionTotals.filter { liveSet.contains($0.key) }
         torTxTotal &+= torTxStep; torRxTotal &+= torRxStep; directTxTotal &+= dirTxStep; directRxTotal &+= dirRxStep
         txHistory.removeFirst(); txHistory.append(txStep); rxHistory.removeFirst(); rxHistory.append(rxStep)
 
@@ -212,18 +219,22 @@ public final class NetworkTrafficMonitor {
         return (torState == .on || torBps > 0 || !externalSockets.isEmpty) ? (.torActive, nil) : (.quiet, nil)
     }
 
-    private nonisolated static func collectProcessTree(root: pid_t) -> [pid_t: String] {
-        var res: [pid_t: String] = [root: procName(root)], q = [root]
+    private nonisolated static func collectProcessTree(root: pid_t, scanVM: Bool, cachedVMs: Set<pid_t>) -> ([pid_t: String], Set<pid_t>) {
+        var res: [pid_t: String] = [root: procName(root)], q = [root], vms: Set<pid_t> = []
         while let cur = q.popLast() {
             for c in pidList({ proc_listchildpids(cur, $0, $1) }) where res[c] == nil && c > 0 { res[c] = procName(c); q.append(c) }
         }
-        let owner = responsiblePID(root)
-        if owner > 0 {
-            for pid in pidList({ proc_listallpids($0, $1) }) where res[pid] == nil && responsiblePID(pid) == owner {
-                if procPath(pid)?.hasSuffix("/" + Memory.virtualMachine) == true { res[pid] = "VirtualMachine" }
+        if scanVM {
+            let owner = responsiblePID(root)
+            if owner > 0 {
+                for pid in pidList({ proc_listallpids($0, $1) }) where res[pid] == nil && responsiblePID(pid) == owner {
+                    if procPath(pid)?.hasSuffix("/" + Memory.virtualMachine) == true { res[pid] = "VirtualMachine"; vms.insert(pid) }
+                }
             }
+        } else {
+            for pid in cachedVMs where res[pid] == nil && kill(pid, 0) == 0 { res[pid] = "VirtualMachine"; vms.insert(pid) }
         }
-        return res
+        return (res, vms)
     }
 
     private nonisolated static func inspectExternalSockets(for tree: [pid_t: String], knownTorPIDs: Set<pid_t>) -> [ExternalSocket] {

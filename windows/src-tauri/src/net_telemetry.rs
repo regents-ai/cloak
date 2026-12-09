@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cloak_core::TorState;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::CloakRuntime;
 use crate::contract::SecurityProfile;
@@ -74,12 +74,16 @@ pub fn spawn_network_telemetry_watcher(
         let sampler = Arc::new(Mutex::new(SamplerState::default()));
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut hidden_ticks = 0u8;
         loop {
             tick.tick().await;
+            let visible = app.webview_windows().values().any(|w| w.is_visible().unwrap_or(false));
+            if !visible { hidden_ticks = (hidden_ticks + 1) % 3; if hidden_ticks != 0 { continue; } } else { hidden_ticks = 0; }
             let (rt, sw, smp) = (Arc::clone(&runtime), Arc::clone(&shielded_wallet), Arc::clone(&sampler));
             if let Ok(s) = tokio::task::spawn_blocking(move || sample_once(&rt, &sw, &smp)).await {
+                let emit = visible || s.anomaly_message.is_some();
                 state.update(s.clone());
-                let _ = app.emit(EVENT_NETWORK_TELEMETRY, &s);
+                if emit { let _ = app.emit(EVENT_NETWORK_TELEMETRY, &s); }
             }
         }
     });
@@ -100,8 +104,7 @@ fn sample_once(runtime: &CloakRuntime, shielded_wallet: &crate::shielded_wallet:
     let wallet_tor_running = shielded_wallet.is_tor_active(runtime);
     let tor_state = if cloud_tor_running || wallet_tor_running { "on" } else if raw_tor_state == TorState::Starting { "starting" } else { "off" };
     let root_pid = std::process::id();
-    let mut pids = vec![root_pid];
-    if let Some(ps) = crate::memory::process_list() { pids.extend(crate::memory::descendants(root_pid, &[], &ps)); }
+    let mut pids = collect_watched_pids(root_pid);
     if let Some(tp) = tor_pid && !pids.contains(&tp) { pids.push(tp); }
     let pid_set: HashSet<u32> = pids.iter().copied().collect();
     let names: HashMap<u32, String> = pids.iter().map(|&p| (p, process_name(p))).collect();
@@ -137,7 +140,7 @@ fn sample_once(runtime: &CloakRuntime, shielded_wallet: &crate::shielded_wallet:
             });
         }
     }
-    st.has_baseline = true; st.prev_io.retain(|pid, _| pid_set.contains(pid));
+    st.has_baseline = true; st.prev_io.retain(|pid, _| pid_set.contains(pid)); st.session_io.retain(|pid, _| pid_set.contains(pid));
     st.tor_tx_total = st.tor_tx_total.saturating_add(tor_tx_step); st.tor_rx_total = st.tor_rx_total.saturating_add(tor_rx_step);
     st.direct_tx_total = st.direct_tx_total.saturating_add(dir_tx_step); st.direct_rx_total = st.direct_rx_total.saturating_add(dir_rx_step);
     if !st.tx_history.is_empty() { st.tx_history.remove(0); }
@@ -184,20 +187,23 @@ pub fn is_loopback_or_unspecified(ip: IpAddr) -> bool {
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn parse_proc_io_bytes(text: &str) -> Option<(u64, u64)> {
-    let (mut rx, mut tx) = (None, None);
+    let (mut rx, mut tx, mut dr, mut dw): (Option<u64>, Option<u64>, u64, u64) = (None, None, 0, 0);
     for line in text.lines() {
         if let Some(v) = line.strip_prefix("rchar:") { rx = v.trim().parse().ok(); }
         else if let Some(v) = line.strip_prefix("wchar:") { tx = v.trim().parse().ok(); }
+        else if let Some(v) = line.strip_prefix("read_bytes:") { dr = v.trim().parse().unwrap_or(0); }
+        else if let Some(v) = line.strip_prefix("write_bytes:") { dw = v.trim().parse().unwrap_or(0); }
     }
-    Some((rx?, tx?))
+    Some((rx?.saturating_sub(dr), tx?.saturating_sub(dw)))
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub fn parse_proc_net_table(text: &str, ipv6: bool) -> HashMap<u64, (IpAddr, u16)> {
+pub fn parse_proc_net_table(text: &str, ipv6: bool, is_udp: bool) -> HashMap<u64, (IpAddr, u16)> {
     let mut map = HashMap::new();
     for line in text.lines().skip(1) {
         let cols: Vec<&str> = line.split_whitespace().collect();
         if cols.len() < 10 { continue; }
+        if !is_udp && !matches!(cols[3], "01" | "02" | "03") { continue; }
         let Some((hex_ip, hex_port)) = cols[2].split_once(':') else { continue; };
         let (Ok(port), Ok(inode)) = (u16::from_str_radix(hex_port, 16), cols[9].parse::<u64>()) else { continue; };
         if port == 0 || inode == 0 { continue; }
@@ -217,6 +223,32 @@ pub fn parse_proc_net_table(text: &str, ipv6: bool) -> HashMap<u64, (IpAddr, u16
 }
 
 #[cfg(target_os = "linux")]
+fn collect_watched_pids(root_pid: u32) -> Vec<u32> {
+    let (mut pids, mut seen, mut stack, mut used_children) = (vec![root_pid], HashSet::from([root_pid]), vec![root_pid], false);
+    while let Some(pid) = stack.pop() {
+        let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else { continue; };
+        for t in tasks.flatten() {
+            if let Ok(text) = std::fs::read_to_string(t.path().join("children")) {
+                used_children = true;
+                for c in text.split_whitespace().filter_map(|s| s.parse::<u32>().ok()) {
+                    if seen.insert(c) { pids.push(c); stack.push(c); }
+                }
+            }
+        }
+    }
+    if !used_children && let Some(ps) = crate::memory::process_list() {
+        for c in crate::memory::descendants(root_pid, &[], &ps) { if seen.insert(c) { pids.push(c); } }
+    }
+    pids
+}
+#[cfg(not(target_os = "linux"))]
+fn collect_watched_pids(root_pid: u32) -> Vec<u32> {
+    let mut pids = vec![root_pid];
+    if let Some(ps) = crate::memory::process_list() { pids.extend(crate::memory::descendants(root_pid, &[], &ps)); }
+    pids
+}
+
+#[cfg(target_os = "linux")]
 fn process_name(pid: u32) -> String {
     std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|s| s.trim().to_string()).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| format!("pid-{pid}"))
 }
@@ -225,8 +257,8 @@ fn read_process_io_bytes(pid: u32) -> Option<(u64, u64)> { std::fs::read_to_stri
 #[cfg(target_os = "linux")]
 fn inspect_external_sockets<F: Fn(u32) -> bool>(pids: &HashSet<u32>, names: &HashMap<u32, String>, is_tor: &F) -> Vec<NetworkExternalSocketDto> {
     let mut inode_map = HashMap::new();
-    for (path, v6) in [("/proc/net/tcp", false), ("/proc/net/tcp6", true), ("/proc/net/udp", false), ("/proc/net/udp6", true)] {
-        if let Ok(text) = std::fs::read_to_string(path) { inode_map.extend(parse_proc_net_table(&text, v6)); }
+    for (path, v6, udp) in [("/proc/net/tcp", false, false), ("/proc/net/tcp6", true, false), ("/proc/net/udp", false, true), ("/proc/net/udp6", true, true)] {
+        if let Ok(text) = std::fs::read_to_string(path) { inode_map.extend(parse_proc_net_table(&text, v6, udp)); }
     }
     let (mut out, mut seen) = (Vec::new(), HashSet::new());
     for &pid in pids {
@@ -268,8 +300,8 @@ fn read_process_io_bytes(pid: u32) -> Option<(u64, u64)> {
 }
 #[cfg(windows)]
 fn inspect_external_sockets<F: Fn(u32) -> bool>(pids: &HashSet<u32>, names: &HashMap<u32, String>, is_tor: &F) -> Vec<NetworkExternalSocketDto> {
-    #[repr(C)] #[derive(Clone, Copy)] struct Row4 { _state: u32, _laddr: u32, _lport: u32, raddr: u32, rport: u32, pid: u32 }
-    #[repr(C)] #[derive(Clone, Copy)] struct Row6 { _laddr: [u8; 16], _lscope: u32, _lport: u32, raddr: [u8; 16], _rscope: u32, rport: u32, _state: u32, pid: u32 }
+    #[repr(C)] #[derive(Clone, Copy)] struct Row4 { state: u32, _laddr: u32, _lport: u32, raddr: u32, rport: u32, pid: u32 }
+    #[repr(C)] #[derive(Clone, Copy)] struct Row6 { _laddr: [u8; 16], _lscope: u32, _lport: u32, raddr: [u8; 16], _rscope: u32, rport: u32, state: u32, pid: u32 }
     #[link(name = "iphlpapi")]
     unsafe extern "system" { fn GetExtendedTcpTable(table: *mut u8, size: *mut u32, order: i32, ul_af: u32, class: u32, res: u32) -> u32; }
     let fetch = |af: u32| -> Option<Vec<u8>> {
@@ -287,11 +319,11 @@ fn inspect_external_sockets<F: Fn(u32) -> bool>(pids: &HashSet<u32>, names: &Has
     };
     if let Some(buf) = fetch(2) && buf.len() >= 4 {
         let (n, s) = (u32::from_ne_bytes(buf[0..4].try_into().unwrap_or([0; 4])) as usize, std::mem::size_of::<Row4>());
-        for i in 0..n { if 4 + (i + 1) * s > buf.len() { break; } let r = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(4 + i * s).cast::<Row4>()) }; push_sock(r.pid, IpAddr::V4(Ipv4Addr::from(r.raddr.to_ne_bytes())), r.rport); }
+        for i in 0..n { if 4 + (i + 1) * s > buf.len() { break; } let r = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(4 + i * s).cast::<Row4>()) }; if matches!(r.state, 3..=5) { push_sock(r.pid, IpAddr::V4(Ipv4Addr::from(r.raddr.to_ne_bytes())), r.rport); } }
     }
     if let Some(buf) = fetch(23) && buf.len() >= 4 {
         let (n, s) = (u32::from_ne_bytes(buf[0..4].try_into().unwrap_or([0; 4])) as usize, std::mem::size_of::<Row6>());
-        for i in 0..n { if 4 + (i + 1) * s > buf.len() { break; } let r = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(4 + i * s).cast::<Row6>()) }; push_sock(r.pid, IpAddr::V6(Ipv6Addr::from(r.raddr)), r.rport); }
+        for i in 0..n { if 4 + (i + 1) * s > buf.len() { break; } let r = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(4 + i * s).cast::<Row6>()) }; if matches!(r.state, 3..=5) { push_sock(r.pid, IpAddr::V6(Ipv6Addr::from(r.raddr)), r.rport); } }
     }
     out
 }
@@ -308,10 +340,10 @@ mod tests {
     use super::*;
     #[test]
     fn proc_net_and_io_parsers_exclude_loopback_and_extract_endpoints() {
-        let tcp = "  sl local rem st tx rx tr tm r uid t inode\n  0: 0100007F:9C40 0100007F:1F90 01 0:0 0:0 0 1000 0 11111 1 0\n  1: 0A00020F:C350 01010101:01BB 01 0:0 0:0 0 1000 0 22222 1 0\n";
-        let m = parse_proc_net_table(tcp, false);
-        assert!(!m.contains_key(&11111) && m.get(&22222) == Some(&(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443)));
-        assert_eq!(parse_proc_io_bytes("rchar: 4096\nwchar: 1024\n"), Some((4096, 1024)));
+        let tcp = "  sl local rem st tx rx tr tm r uid t inode\n  0: 0100007F:9C40 0100007F:1F90 01 0:0 0:0 0 1000 0 11111 1 0\n  1: 0A00020F:C350 01010101:01BB 01 0:0 0:0 0 1000 0 22222 1 0\n  2: 0A00020F:C351 01010101:01BB 06 0:0 0:0 0 1000 0 33333 1 0\n";
+        let m = parse_proc_net_table(tcp, false, false);
+        assert!(!m.contains_key(&11111) && !m.contains_key(&33333) && m.get(&22222) == Some(&(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443)));
+        assert_eq!(parse_proc_io_bytes("rchar: 4096\nwchar: 1024\nread_bytes: 1024\nwrite_bytes: 256\n"), Some((3072, 768)));
     }
     #[test]
     fn policy_verdict_flags_local_only_and_tor_only_leaks() {

@@ -285,6 +285,8 @@ public struct PhoneScreenshotFolder: Identifiable, Sendable {
         }
         throw CocoaError(.fileWriteUnknown)
     }
+
+    public func stop() { search?.worker.cancel(); search = nil; Task { await helper.stop() } }
 }
 
 private actor PhoneHelper {
@@ -307,9 +309,16 @@ private actor PhoneHelper {
             process = worker; input = to.fileHandleForWriting; output = from.fileHandleForReading; events = notifications.fileHandleForReading
             events?.readabilityHandler = { stream in if stream.availableData.isEmpty { stream.readabilityHandler = nil } else { wake() } }
             buffer.removeAll()
-            _ = try exchange(["command": "open", "key": key.base64EncodedString()])
+            do { _ = try exchange(["command": "open", "key": key.base64EncodedString()]) } catch { stop(); throw error }
         }
         return try exchange(request)
+    }
+
+    func stop() {
+        events?.readabilityHandler = nil
+        try? input?.close(); try? output?.close(); try? events?.close()
+        if let p = process, p.isRunning { p.terminate() }
+        process = nil; input = nil; output = nil; events = nil; buffer.removeAll()
     }
 
     private func exchange<T: Encodable>(_ request: T) throws -> Data {

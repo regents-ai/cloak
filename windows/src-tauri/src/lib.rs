@@ -3564,9 +3564,12 @@ fn notify_linux_tripwire(prompt: &TripwirePromptEvent) {
     let summary = format!("Cloak Secret Tripwire — {}", prompt.app_name);
     let kinds = if prompt.secret_kinds.is_empty() { "Sensitive credential".to_string() } else { prompt.secret_kinds.join(", ") };
     let body = format!("Paused outbound request to {} ({kinds}). Open Cloak to block, scrub, or reroute locally.", prompt.destination);
-    let _ = std::process::Command::new("notify-send")
+    if let Ok(mut child) = std::process::Command::new("notify-send")
         .args(["--app-name=Regents Cloak", "--urgency=critical", "--icon=security-high", &summary, &body])
-        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()
+    {
+        std::thread::spawn(move || { let _ = child.wait(); });
+    }
 }
 #[cfg(unix)]
 const QUICKBAR_MAX_LINE_BYTES: usize = 4096;
@@ -4329,6 +4332,7 @@ pub fn run() {
         .expect("error while building Regents Cloak")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                if let Some(w) = app.try_state::<Arc<shielded_wallet::ShieldedWalletManager>>() { w.stop_session_blocking(); }
                 if let Some(i) = app.try_state::<websites::ActiveImport>() { i.cancel_all(); }
                 if let Some(rt) = app.try_state::<Arc<CloakRuntime>>() { rt.shutdown_subprocesses(); }
             }

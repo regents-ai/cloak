@@ -543,6 +543,8 @@ public final class DarkbloomMode {
                     guard snap.protocol == 1, snap.version == found?.version else { runtime = .offline; return }
                     await accept(snap)
                 }
+                guard !Task.isCancelled else { return }
+                try? await Task.sleep(for: parts.reconnectDelay)
             } catch DarkbloomError.unreadable {
                 runtime = .refused(DarkbloomFailure("Unknown Darkbloom", detail: DarkbloomError.unreadable.reason)); return
             } catch {

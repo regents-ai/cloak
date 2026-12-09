@@ -166,6 +166,7 @@ pub async fn copy_private_key(
 pub fn spawn_clipboard_secret_guard(app: AppHandle, runtime: Arc<CloakRuntime>, guard_state: Arc<ClipboardGuardState>) {
     tauri::async_runtime::spawn(async move {
         let (mut was_enabled, mut interval) = (false, tokio::time::interval(Duration::from_millis(1_200)));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
             if !runtime.door_state.config().firewall_snapshot.clipboard_secret_guard {
@@ -173,7 +174,8 @@ pub fn spawn_clipboard_secret_guard(app: AppHandle, runtime: Arc<CloakRuntime>, 
                 continue;
             }
             if clipboard_is_concealed() { was_enabled = true; continue; }
-            let Ok(text) = app.clipboard().read_text() else { was_enabled = true; continue; };
+            let app_read = app.clone();
+            let Ok(Ok(text)) = tokio::task::spawn_blocking(move || app_read.clipboard().read_text()).await else { was_enabled = true; continue; };
             if !was_enabled { guard_state.mark_seen(&text); was_enabled = true; continue; }
             if !guard_state.is_new(&text) { continue; }
             let kinds = detect_clipboard_secret_kinds(&text);

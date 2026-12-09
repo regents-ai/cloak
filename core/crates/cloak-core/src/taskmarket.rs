@@ -931,14 +931,19 @@ impl BundledCliAdapter {
             return Err(TaskmarketError::SpendGuardRejected(format!("CLI debit {debit} > ceiling {}", self.max_debit_ceiling_micro_usd)));
         }
         let mut cmd = tokio::process::Command::new(&self.cli_path);
-        cmd.env_clear().env("TASKMARKET_API_BASE", &self.base_url).env("TASKMARKET_WALLET_DIR", &self.wallet_dir).arg(sub).args(args);
-        if let Ok(p) = std::env::var("PATH") { cmd.env("PATH", p); }
+        cmd.env_clear().env("TASKMARKET_API_BASE", &self.base_url).env("TASKMARKET_WALLET_DIR", &self.wallet_dir)
+            .stdin(std::process::Stdio::null()).kill_on_drop(true).arg(sub).args(args);
+        for k in ["PATH", "SYSTEMROOT", "WINDIR"] { if let Ok(v) = std::env::var(k) { cmd.env(k, v); } }
+        #[cfg(windows)] { cmd.creation_flags(0x0800_0000); }
+        #[cfg(target_os = "linux")] { crate::configure_child_death_signal(cmd.as_std_mut()); }
         if let Some(k) = idem { cmd.env("TASKMARKET_IDEMPOTENCY_KEY", k); }
         if self.require_tor {
             let p = build_isolated_tor_proxy_url(self.tor_socks_port.expect("validated"));
             cmd.env("ALL_PROXY", &p).env("HTTPS_PROXY", &p);
         }
-        let out = cmd.output().await.map_err(|e| TaskmarketError::Adapter(format!("spawn cli: {e}")))?;
+        let out = tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output()).await
+            .map_err(|_| TaskmarketError::Adapter(format!("cli '{sub}' timed out")))?
+            .map_err(|e| TaskmarketError::Adapter(format!("spawn cli: {e}")))?;
         if !out.status.success() { return Err(TaskmarketError::Adapter(format!("cli '{sub}' failed: {}", String::from_utf8_lossy(&out.stderr).trim()))); }
         serde_json::from_slice(&out.stdout).map_err(|e| TaskmarketError::Adapter(format!("cli '{sub}' json: {e}")))
     }

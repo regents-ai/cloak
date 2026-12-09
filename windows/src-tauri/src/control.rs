@@ -237,6 +237,7 @@ impl Control {
         let _ = run_vm(&self.app, &self.runtime, false).await;
         let _ = run_tor(&self.app, &self.runtime, false).await;
         self.runtime.invalidate_sender_client().await;
+        cloak_door::shutdown_near_helper();
         let _ = self.runtime.shred_kv_cache_internal();
         self.runtime.phone_companion.lock_mesh_on_emergency();
         if let Some(w) = self.app.try_state::<Arc<crate::shielded_wallet::ShieldedWalletManager>>() {
@@ -281,6 +282,7 @@ impl Control {
         let control = Arc::clone(self);
         self.work().vm_watch = Some(tauri::async_runtime::spawn(async move {
             let mut reads = tokio::time::interval(Duration::from_secs(2));
+            reads.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 reads.tick().await;
                 let rt = Arc::clone(&control.runtime);

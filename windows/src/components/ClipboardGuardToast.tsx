@@ -32,7 +32,7 @@ export function ClipboardGuardToast({ onAnnounce }: { onAnnounce: (msg: string) 
 
   return (
     <div role="alert" data-exiting={exiting ? "true" : undefined} onMouseEnter={() => { hovered.current = true; }} onMouseLeave={() => { hovered.current = false; if (!exiting) scheduleDismiss(); }}
-      className="cloak-toast fixed right-4 top-4 z-50 w-[340px] max-w-[calc(100vw-2rem)] rounded-[10px] bg-card border border-warn-border p-3.5 shadow-lg space-y-2.5">
+      className="cloak-toast fixed right-4 top-12 z-50 w-[340px] max-w-[calc(100vw-2rem)] rounded-[10px] bg-card border border-warn-border p-3.5 shadow-lg space-y-2.5">
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-start gap-2 min-w-0">
           <ShieldAlert aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-warn" />
