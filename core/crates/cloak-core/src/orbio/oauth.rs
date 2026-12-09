@@ -3,16 +3,17 @@
 //! and separate offline `disconnect_local()` vs upstream `revoke_upstream()`.
 
 use std::{
+    collections::HashMap,
     fs,
     io::ErrorKind,
-    path::PathBuf,
-    sync::Arc,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex as StdMutex, OnceLock},
     time::Duration,
 };
 
 use chrono::{DateTime, Utc};
 use rand::RngCore;
-use reqwest::{Client, Url, redirect};
+use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
@@ -25,7 +26,7 @@ use zeroize::Zeroizing;
 use super::{
     DEFAULT_ORBIO_CLIENT_ID, DEFAULT_ORBIO_SCOPES, ORBIO_ALLOWED_REDIRECT_URIS, ORBIO_API_V1_BASE,
     ORBIO_ISSUER, ORBIO_LOOPBACK_CALLBACK_PORT, OrbioAccountKeyInfo, OrbioConnectionState,
-    OrbioConnectionStatus, OrbioError, OrbioPendingOAuth,
+    OrbioConnectionStatus, OrbioError, OrbioPendingOAuth, broker::OrbioNetworkBroker,
 };
 use crate::{
     regents_account::generate_pkce_pair,
@@ -39,6 +40,41 @@ const SESSION_FILENAME: &str = "orbio-oauth.sealed";
 const PENDING_TTL_SECS: i64 = 300;
 const REFRESH_LEAD_SECS: i64 = 60;
 
+const LOOPBACK_CALLBACK_PATH: &str = "/oauth/orbio/callback";
+
+pub(crate) fn canonical_data_dir_key(data_dir: &Path) -> PathBuf {
+    fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf())
+}
+
+fn shared_refresh_lock_for(session_path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<StdMutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let key = session_path
+        .parent()
+        .map(canonical_data_dir_key)
+        .map(|p| p.join(SESSION_FILENAME))
+        .unwrap_or_else(|| session_path.to_path_buf());
+    let mut g = LOCKS
+        .get_or_init(|| StdMutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    Arc::clone(g.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
+}
+
+fn shared_pending_for(session_path: &Path) -> Arc<Mutex<Option<OrbioPendingOAuth>>> {
+    static PENDING: OnceLock<StdMutex<HashMap<PathBuf, Arc<Mutex<Option<OrbioPendingOAuth>>>>>> =
+        OnceLock::new();
+    let key = session_path
+        .parent()
+        .map(canonical_data_dir_key)
+        .map(|p| p.join(SESSION_FILENAME))
+        .unwrap_or_else(|| session_path.to_path_buf());
+    let mut g = PENDING
+        .get_or_init(|| StdMutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    Arc::clone(g.entry(key).or_insert_with(|| Arc::new(Mutex::new(None))))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SealedOrbioSession {
@@ -49,6 +85,8 @@ struct SealedOrbioSession {
     expires_at_unix: i64,
     granted_scopes: Vec<String>,
     refresh_uncertain: bool,
+    #[serde(default)]
+    revoked: bool,
     uncertain_reason: Option<String>,
     key_info: Option<OrbioAccountKeyInfo>,
 }
@@ -56,26 +94,36 @@ struct SealedOrbioSession {
 pub struct OrbioOAuthManager {
     session_path: PathBuf,
     secret_store: SecretStore,
+    broker: OrbioNetworkBroker,
     issuer_base: String,
     api_v1_base: String,
     client_id: String,
     pending: Arc<Mutex<Option<OrbioPendingOAuth>>>,
-    /// Single serialized refresh authority: guarantees rotating refresh tokens are NEVER replayed
-    /// concurrently and new tokens are durably persisted before releasing the lock.
+    /// Single serialized refresh authority: shared process-wide per `session_path` so rotating
+    /// refresh tokens are NEVER replayed concurrently and new tokens are durably persisted
+    /// before releasing the lock.
     refresh_lock: Arc<Mutex<()>>,
 }
 
 impl OrbioOAuthManager {
     pub fn new(data_dir: PathBuf) -> Self {
+        Self::with_broker(data_dir, OrbioNetworkBroker::new(None))
+    }
+
+    pub fn with_broker(data_dir: PathBuf, broker: OrbioNetworkBroker) -> Self {
         let secret_store = SecretStore::new(data_dir.clone());
+        let session_path = data_dir.join(SESSION_FILENAME);
+        let pending = shared_pending_for(&session_path);
+        let refresh_lock = shared_refresh_lock_for(&session_path);
         Self {
-            session_path: data_dir.join(SESSION_FILENAME),
+            session_path,
             secret_store,
+            broker,
             issuer_base: ORBIO_ISSUER.to_string(),
             api_v1_base: ORBIO_API_V1_BASE.to_string(),
             client_id: DEFAULT_ORBIO_CLIENT_ID.to_string(),
-            pending: Arc::new(Mutex::new(None)),
-            refresh_lock: Arc::new(Mutex::new(())),
+            pending,
+            refresh_lock,
         }
     }
 
@@ -89,13 +137,8 @@ impl OrbioOAuthManager {
 
     pub fn client_id(&self) -> &str { &self.client_id }
 
-    fn http_client() -> Result<Client, OrbioError> {
-        Client::builder()
-            .redirect(redirect::Policy::none())
-            .timeout(Duration::from_secs(30))
-            .user_agent("RegentsCloak-Orbio/0.9")
-            .build()
-            .map_err(|e| OrbioError::OAuthFailed(e.to_string()))
+    fn http_client(&self, via_tor: bool) -> Result<Client, OrbioError> {
+        self.broker.build_http_client(via_tor)
     }
 
     fn load_session(&self) -> Result<Option<SealedOrbioSession>, OrbioError> {
@@ -124,7 +167,9 @@ impl OrbioOAuthManager {
         let notice = (!allowed).then(|| profile.refusal_message("Orbio"));
         match self.load_session() {
             Ok(Some(sess)) => {
-                let state = if sess.refresh_uncertain {
+                let state = if sess.revoked {
+                    OrbioConnectionState::Revoked
+                } else if sess.refresh_uncertain {
                     OrbioConnectionState::RefreshUncertain
                 } else if !allowed {
                     OrbioConnectionState::SuspendedByProfile
@@ -219,23 +264,32 @@ impl OrbioOAuthManager {
         Ok(pending)
     }
 
-    /// Completes OAuth PKCE callback: verifies RFC 9207 `iss` (when present), constant-time `state`,
-    /// single-use expiry, exchanges the authorization code, saves the sealed session atomically,
-    /// and immediately inspects `GET /api/v1/key`.
+    /// Completes OAuth PKCE callback: requires RFC 9207 `iss` (Orbio advertises
+    /// `authorization_response_iss_parameter_supported: true`), verifies constant-time `state`
+    /// and single-use expiry, exchanges the authorization code over the brokered HTTP transport,
+    /// saves the sealed session atomically, and immediately inspects `GET /api/v1/key`.
     pub async fn complete_oauth(
         &self,
         profile: SecurityProfile,
         returned_state: &str,
         code: &str,
         returned_iss: Option<&str>,
+        via_tor: bool,
         now: DateTime<Utc>,
     ) -> Result<OrbioConnectionStatus, OrbioError> {
         if profile != SecurityProfile::PrivateCloud {
             return Err(OrbioError::ProfileBlocked(profile.refusal_message("Orbio")));
         }
-        if let Some(iss) = returned_iss.filter(|s| !s.trim().is_empty())
-            && iss.trim_end_matches('/') != self.issuer_base
-        {
+        let iss = returned_iss
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                OrbioError::OAuthFailed(format!(
+                    "OAuth callback missing required RFC 9207 issuer ('iss') parameter (expected '{}').",
+                    self.issuer_base
+                ))
+            })?;
+        if iss.trim_end_matches('/') != self.issuer_base {
             return Err(OrbioError::OAuthFailed(format!(
                 "OAuth issuer mismatch: expected '{}', got '{iss}'.",
                 self.issuer_base
@@ -263,7 +317,7 @@ impl OrbioOAuthManager {
             return Err(OrbioError::OAuthFailed("Missing OAuth authorization code.".into()));
         }
 
-        let client = Self::http_client()?;
+        let client = self.http_client(via_tor)?;
         let token_url = format!("{}/api/oauth/token", self.issuer_base);
         let resp = client
             .post(&token_url)
@@ -300,7 +354,8 @@ impl OrbioOAuthManager {
             .filter(|v| !v.is_empty())
             .unwrap_or(pending.requested_scopes);
 
-        let key_info = self.fetch_key_info_with_token(access_token).await.ok();
+        let key_info = self.fetch_key_info_with_token(access_token, via_tor).await.ok();
+        let _guard = self.refresh_lock.lock().await;
         let session = SealedOrbioSession {
             version: 1,
             client_id: self.client_id.clone(),
@@ -309,6 +364,7 @@ impl OrbioOAuthManager {
             expires_at_unix: now.timestamp() + expires_in,
             granted_scopes,
             refresh_uncertain: false,
+            revoked: false,
             uncertain_reason: None,
             key_info,
         };
@@ -317,12 +373,13 @@ impl OrbioOAuthManager {
     }
 
     /// Returns a current OAuth access token through Cloak's single serialized refresh authority.
-    /// - Refuses immediately if `RefreshUncertain` (never replays a possibly rotated refresh token).
-    /// - Persists the replacement refresh token atomically BEFORE releasing the lock.
-    /// - On dropped/ambiguous refresh response, persists `RefreshUncertain` fail-closed.
+    /// - Refuses immediately if `Revoked` or `RefreshUncertain` (never replays a rotated refresh token).
+    /// - Requires a fresh replacement `refresh_token` and persists it atomically BEFORE releasing the lock.
+    /// - Transitions to `Revoked` on `invalid_grant` / `401`, and `RefreshUncertain` on network/5xx/truncated replies.
     pub async fn access_token(
         &self,
         profile: SecurityProfile,
+        via_tor: bool,
         now: DateTime<Utc>,
     ) -> Result<Zeroizing<String>, OrbioError> {
         if profile != SecurityProfile::PrivateCloud {
@@ -331,6 +388,12 @@ impl OrbioOAuthManager {
 
         let _guard = self.refresh_lock.lock().await;
         let mut sess = self.load_session()?.ok_or(OrbioError::NotConnected)?;
+        if sess.revoked {
+            return Err(OrbioError::OAuthFailed(
+                sess.uncertain_reason
+                    .unwrap_or_else(|| "Orbio session was revoked upstream; reconnect your account.".into()),
+            ));
+        }
         if sess.refresh_uncertain {
             return Err(OrbioError::RefreshUncertain(
                 sess.uncertain_reason.unwrap_or_else(|| "previous refresh response was lost".into()),
@@ -340,6 +403,10 @@ impl OrbioOAuthManager {
             return Ok(Zeroizing::new(sess.access_token));
         }
 
+        // Validate HTTP client (including fail-closed Tor qualification) BEFORE marking session uncertain
+        // so a missing local Tor proxy never permanently bricks a valid refresh token.
+        let client = self.http_client(via_tor)?;
+
         // Persist uncertainty marker BEFORE dispatching rotating refresh so a crash mid-flight
         // cannot replay the old refresh token on next launch.
         let old_refresh = Zeroizing::new(sess.refresh_token.clone());
@@ -347,7 +414,6 @@ impl OrbioOAuthManager {
         sess.uncertain_reason = Some("Token refresh interrupted before replacement token was saved.".into());
         self.save_session(&sess)?;
 
-        let client = Self::http_client()?;
         let token_url = format!("{}/api/oauth/token", self.issuer_base);
         let resp = match client
             .post(&token_url)
@@ -378,22 +444,51 @@ impl OrbioOAuthManager {
         };
 
         if !(200..300).contains(&status) {
-            let err_msg = body.get("error_description").or_else(|| body.get("error")).and_then(Value::as_str).unwrap_or("refresh rejected");
+            let err_code = body.get("error").and_then(Value::as_str).unwrap_or("");
+            let err_msg = body
+                .get("error_description")
+                .or_else(|| body.get("error"))
+                .and_then(Value::as_str)
+                .unwrap_or("refresh rejected");
+            if err_code.eq_ignore_ascii_case("invalid_grant") || status == 401 {
+                sess.revoked = true;
+                sess.refresh_uncertain = false;
+                sess.uncertain_reason = Some(format!("Orbio session revoked (HTTP {status}: {err_msg}). Reconnect your account."));
+                let _ = self.save_session(&sess);
+                return Err(OrbioError::OAuthFailed(format!(
+                    "Orbio session revoked (HTTP {status}: {err_msg}). Reconnect your account."
+                )));
+            }
             sess.uncertain_reason = Some(format!("HTTP {status}: {err_msg}"));
             let _ = self.save_session(&sess);
             return Err(OrbioError::RefreshUncertain(format!("HTTP {status}: {err_msg}")));
         }
 
-        let new_access = body.get("access_token").and_then(Value::as_str).filter(|s| !s.is_empty())
-            .ok_or_else(|| OrbioError::RefreshUncertain("refresh response missing access_token".into()))?;
-        let new_refresh = body.get("refresh_token").and_then(Value::as_str).filter(|s| !s.is_empty())
-            .unwrap_or(old_refresh.as_str());
+        let Some(new_access) = body.get("access_token").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            sess.uncertain_reason = Some("Refresh response missing access_token.".into());
+            let _ = self.save_session(&sess);
+            return Err(OrbioError::RefreshUncertain("refresh response missing access_token".into()));
+        };
+        let Some(new_refresh) = body
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && *s != old_refresh.as_str())
+        else {
+            sess.uncertain_reason = Some(
+                "Refresh response omitted a rotated single-use refresh_token; refusing to retain consumed token.".into(),
+            );
+            let _ = self.save_session(&sess);
+            return Err(OrbioError::RefreshUncertain(
+                "refresh response missing rotated refresh_token".into(),
+            ));
+        };
         let expires_in = body.get("expires_in").and_then(Value::as_i64).unwrap_or(3600).max(60);
 
         sess.access_token = new_access.to_string();
         sess.refresh_token = new_refresh.to_string();
         sess.expires_at_unix = now.timestamp() + expires_in;
         sess.refresh_uncertain = false;
+        sess.revoked = false;
         sess.uncertain_reason = None;
         if let Some(scope_str) = body.get("scope").and_then(Value::as_str) {
             let parsed: Vec<String> = scope_str.split_whitespace().map(str::to_string).collect();
@@ -409,10 +504,11 @@ impl OrbioOAuthManager {
     pub async fn refresh_key_info(
         &self,
         profile: SecurityProfile,
+        via_tor: bool,
         now: DateTime<Utc>,
     ) -> Result<OrbioAccountKeyInfo, OrbioError> {
-        let token = self.access_token(profile, now).await?;
-        let info = self.fetch_key_info_with_token(&token).await?;
+        let token = self.access_token(profile, via_tor, now).await?;
+        let info = self.fetch_key_info_with_token(&token, via_tor).await?;
         let _guard = self.refresh_lock.lock().await;
         if let Ok(Some(mut sess)) = self.load_session() {
             sess.key_info = Some(info.clone());
@@ -421,8 +517,12 @@ impl OrbioOAuthManager {
         Ok(info)
     }
 
-    async fn fetch_key_info_with_token(&self, access_token: &str) -> Result<OrbioAccountKeyInfo, OrbioError> {
-        let client = Self::http_client()?;
+    async fn fetch_key_info_with_token(
+        &self,
+        access_token: &str,
+        via_tor: bool,
+    ) -> Result<OrbioAccountKeyInfo, OrbioError> {
+        let client = self.http_client(via_tor)?;
         let resp = client
             .get(format!("{}/key", self.api_v1_base))
             .header("authorization", format!("Bearer {access_token}"))
@@ -452,9 +552,7 @@ impl OrbioOAuthManager {
         Ok(parse_orbio_key_info(&v))
     }
 
-    /// Offline local disconnect: immediately wipes sealed credentials on this device without network calls.
-    pub async fn disconnect_local(&self) -> Result<(), OrbioError> {
-        *self.pending.lock().await = None;
+    fn delete_session_file(&self) -> Result<(), OrbioError> {
         match fs::remove_file(&self.session_path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
@@ -462,13 +560,24 @@ impl OrbioOAuthManager {
         }
     }
 
-    /// Upstream revocation (`POST /api/oauth/revoke`) followed by local sealed credential wipe.
-    pub async fn revoke_upstream(&self, profile: SecurityProfile) -> Result<bool, OrbioError> {
+    /// Offline local disconnect: serializes against `refresh_lock` so an in-flight refresh cannot
+    /// re-create the sealed file, then wipes sealed credentials on this device without network calls.
+    pub async fn disconnect_local(&self) -> Result<(), OrbioError> {
+        let _guard = self.refresh_lock.lock().await;
+        *self.pending.lock().await = None;
+        self.delete_session_file()
+    }
+
+    /// Upstream revocation (`POST /api/oauth/revoke`) serialized under `refresh_lock`, checking
+    /// HTTP 2xx responses, followed by local sealed credential wipe.
+    pub async fn revoke_upstream(&self, profile: SecurityProfile, via_tor: bool) -> Result<bool, OrbioError> {
         if profile != SecurityProfile::PrivateCloud {
             return Err(OrbioError::ProfileBlocked(profile.refusal_message("Orbio")));
         }
+        let _guard = self.refresh_lock.lock().await;
+        *self.pending.lock().await = None;
         let revoked = if let Some(sess) = self.load_session()? {
-            let client = Self::http_client()?;
+            let client = self.http_client(via_tor)?;
             let revoke_url = format!("{}/api/oauth/revoke", self.issuer_base);
             let mut ok = true;
             for (tok, hint) in [
@@ -485,8 +594,9 @@ impl OrbioOAuthManager {
                         ])
                         .send()
                         .await;
-                    if res.is_err() {
-                        ok = false;
+                    match res {
+                        Ok(r) if r.status().is_success() => {}
+                        _ => ok = false,
                     }
                 }
             }
@@ -494,7 +604,7 @@ impl OrbioOAuthManager {
         } else {
             false
         };
-        self.disconnect_local().await?;
+        self.delete_session_file()?;
         Ok(revoked)
     }
 
@@ -503,11 +613,12 @@ impl OrbioOAuthManager {
         &self,
         profile: SecurityProfile,
         client_name: &str,
+        via_tor: bool,
     ) -> Result<String, OrbioError> {
         if profile != SecurityProfile::PrivateCloud {
             return Err(OrbioError::ProfileBlocked(profile.refusal_message("Orbio")));
         }
-        let client = Self::http_client()?;
+        let client = self.http_client(via_tor)?;
         let resp = client
             .post(format!("{}/api/oauth/register", self.issuer_base))
             .json(&json!({
@@ -534,60 +645,108 @@ impl OrbioOAuthManager {
             .ok_or_else(|| OrbioError::OAuthFailed("RFC 7591 response missing client_id".into()))
     }
 
-    /// Listens once on `127.0.0.1:17659` (`http://localhost:17659/oauth/orbio/callback`) for desktop
+    /// Binds `127.0.0.1:17659` synchronously BEFORE launching the user's browser so fast redirects
+    /// never race ahead of listener setup.
+    pub async fn bind_loopback_callback() -> Result<TcpListener, OrbioError> {
+        TcpListener::bind(("127.0.0.1", ORBIO_LOOPBACK_CALLBACK_PORT))
+            .await
+            .map_err(|e| {
+                OrbioError::OAuthFailed(format!(
+                    "Failed to bind localhost:{ORBIO_LOOPBACK_CALLBACK_PORT}: {e}"
+                ))
+            })
+    }
+
+    /// Accepts connections on a pre-bound loopback listener until `/oauth/orbio/callback` arrives
+    /// or `timeout` elapses, ignoring stray browser requests such as `/favicon.ico` or preconnects.
+    pub async fn await_loopback_callback_on(
+        listener: TcpListener,
+        timeout: Duration,
+    ) -> Result<(String, String, Option<String>), OrbioError> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(OrbioError::OAuthFailed(
+                    "Timed out waiting for Orbio browser callback.".into(),
+                ));
+            }
+            let (mut stream, _) = tokio::time::timeout(remaining, listener.accept())
+                .await
+                .map_err(|_| {
+                    OrbioError::OAuthFailed("Timed out waiting for Orbio browser callback.".into())
+                })?
+                .map_err(|e| OrbioError::OAuthFailed(format!("Callback accept failed: {e}")))?;
+
+            let mut buf = [0u8; 8192];
+            let n = match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf)).await {
+                Ok(Ok(n)) if n > 0 => n,
+                _ => continue,
+            };
+            let req_line = String::from_utf8_lossy(&buf[..n])
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_string();
+            let mut parts = req_line.split_whitespace();
+            let method = parts.next().unwrap_or("");
+            let target = parts.next().unwrap_or("/");
+            let Ok(parsed) =
+                Url::parse(&format!("http://localhost:{ORBIO_LOOPBACK_CALLBACK_PORT}{target}"))
+            else {
+                let _ = stream
+                    .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+                continue;
+            };
+            if method != "GET" || parsed.path() != LOOPBACK_CALLBACK_PATH {
+                let _ = stream
+                    .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+                continue;
+            }
+
+            let mut code = None;
+            let mut state = None;
+            let mut iss = None;
+            let mut err = None;
+            for (k, v) in parsed.query_pairs() {
+                match k.as_ref() {
+                    "code" => code = Some(v.into_owned()),
+                    "state" => state = Some(v.into_owned()),
+                    "iss" => iss = Some(v.into_owned()),
+                    "error" => err = Some(v.into_owned()),
+                    _ => {}
+                }
+            }
+            let html = if err.is_some() {
+                "<html><body><h3>Orbio sign-in cancelled.</h3><p>You can close this tab and return to Regents Cloak.</p></body></html>"
+            } else {
+                "<html><body><h3>Orbio connected to Regents Cloak.</h3><p>You can close this tab and return to Cloak.</p></body></html>"
+            };
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                html.len(),
+                html
+            );
+            let _ = stream.write_all(reply.as_bytes()).await;
+            if let Some(e) = err {
+                return Err(OrbioError::OAuthFailed(format!("Authorization denied: {e}")));
+            }
+            return match (code, state) {
+                (Some(c), Some(s)) => Ok((c, s, iss)),
+                _ => Err(OrbioError::OAuthFailed("Callback missing code or state parameters.".into())),
+            };
+        }
+    }
+
+    /// Listens on `127.0.0.1:17659` (`http://localhost:17659/oauth/orbio/callback`) for desktop
     /// loopback OAuth callbacks on Windows/Linux (or macOS fallback), returning `(code, state, iss)`.
     pub async fn await_loopback_callback(
         timeout: Duration,
     ) -> Result<(String, String, Option<String>), OrbioError> {
-        let listener = TcpListener::bind(("127.0.0.1", ORBIO_LOOPBACK_CALLBACK_PORT))
-            .await
-            .map_err(|e| OrbioError::OAuthFailed(format!("Failed to bind localhost:{ORBIO_LOOPBACK_CALLBACK_PORT}: {e}")))?;
-        let (mut stream, _) = tokio::time::timeout(timeout, listener.accept())
-            .await
-            .map_err(|_| OrbioError::OAuthFailed("Timed out waiting for Orbio browser callback.".into()))?
-            .map_err(|e| OrbioError::OAuthFailed(format!("Callback accept failed: {e}")))?;
-
-        let mut buf = [0u8; 8192];
-        let n = stream.read(&mut buf).await.unwrap_or(0);
-        let req_line = String::from_utf8_lossy(&buf[..n])
-            .lines()
-            .next()
-            .unwrap_or("")
-            .to_string();
-        let target = req_line.split_whitespace().nth(1).unwrap_or("/");
-        let parsed = Url::parse(&format!("http://localhost:{ORBIO_LOOPBACK_CALLBACK_PORT}{target}"))
-            .map_err(|_| OrbioError::OAuthFailed("Malformed OAuth callback request.".into()))?;
-        let mut code = None;
-        let mut state = None;
-        let mut iss = None;
-        let mut err = None;
-        for (k, v) in parsed.query_pairs() {
-            match k.as_ref() {
-                "code" => code = Some(v.into_owned()),
-                "state" => state = Some(v.into_owned()),
-                "iss" => iss = Some(v.into_owned()),
-                "error" => err = Some(v.into_owned()),
-                _ => {}
-            }
-        }
-        let html = if err.is_some() {
-            "<html><body><h3>Orbio sign-in cancelled.</h3><p>You can close this tab and return to Regents Cloak.</p></body></html>"
-        } else {
-            "<html><body><h3>Orbio connected to Regents Cloak.</h3><p>You can close this tab and return to Cloak.</p></body></html>"
-        };
-        let reply = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            html.len(),
-            html
-        );
-        let _ = stream.write_all(reply.as_bytes()).await;
-        if let Some(e) = err {
-            return Err(OrbioError::OAuthFailed(format!("Authorization denied: {e}")));
-        }
-        match (code, state) {
-            (Some(c), Some(s)) => Ok((c, s, iss)),
-            _ => Err(OrbioError::OAuthFailed("Callback missing code or state parameters.".into())),
-        }
+        let listener = Self::bind_loopback_callback().await?;
+        Self::await_loopback_callback_on(listener, timeout).await
     }
 }
 

@@ -199,6 +199,54 @@ impl DoorState {
     pub fn recover_corrupt_spend_ledger(&self, carry_forward_micro_usd: u64) -> Option<String> {
         self.inner.lock().unwrap().spend_ledger.acknowledge_and_reset_corrupt_ledger(carry_forward_micro_usd, Utc::now()).map(|p| p.to_string_lossy().into_owned())
     }
+}
+
+impl cloak_core::orbio::OrbioSpendSink for DoorState {
+    fn authorize(
+        &self,
+        quote: &SpendQuote,
+        policy: &cloak_core::SpendPolicy,
+        now: chrono::DateTime<Utc>,
+    ) -> SpendDecision {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .spend_ledger
+            .authorize(quote, policy, None, None, None, now)
+    }
+
+    fn release(&self, reservation_id: Uuid, failed: bool) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .spend_ledger
+            .release(reservation_id, failed);
+    }
+
+    fn mark_ambiguous(&self, reservation_id: Uuid, source: Option<SpendCostSource>) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        match source {
+            Some(s) => g.spend_ledger.mark_ambiguous_with_source(reservation_id, s),
+            None => g.spend_ledger.mark_ambiguous(reservation_id),
+        }
+    }
+
+    fn settle(
+        &self,
+        reservation_id: Uuid,
+        actual_micro_usd: u64,
+        source: SpendCostSource,
+        tx_hash: Option<String>,
+    ) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .spend_ledger
+            .settle_detailed(reservation_id, actual_micro_usd, None, tx_hash, Some(source), None, None);
+    }
+}
+
+impl DoorState {
     pub fn create_app(&self, name: impl Into<String>) -> CreatedAppResponse {
         let clean = name.into().trim().to_string();
         let one_time_api_key = generate_app_api_key();

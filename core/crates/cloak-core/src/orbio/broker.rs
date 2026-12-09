@@ -66,6 +66,8 @@ pub struct OrbioBrokerTraceEntry {
 
 const ORBIO_API_PATHS: &[&str] = &[
     "/api/v1/incognito/",
+    "/api/v1/aci/receipts/",
+    "/api/v1/aci/sessions/",
     "/api/v1/models",
     "/api/v1/chat/completions",
     "/api/v1/messages",
@@ -108,8 +110,29 @@ fn is_stripped_header(name: &str) -> bool {
 }
 
 fn has_path_traversal(raw: &str) -> bool {
-    let lower = raw.to_ascii_lowercase();
-    lower.contains("..") || lower.contains("%2e") || lower.contains("%2f") || lower.contains('\\') || lower.contains('\0')
+    if raw.contains('\0') {
+        return true;
+    }
+    // Check path-traversal sequences ONLY on the path component (before `?` or `#`) so legitimate
+    // URL-encoded slashes (`%2F`) in query parameters such as `?model=deepseek-ai%2F...` are not
+    // falsely rejected while encoded slashes/dot-segments in the path remain blocked.
+    let before_query = raw.split(&['?', '#'][..]).next().unwrap_or(raw);
+    let path_part = match before_query.find("://") {
+        Some(scheme_end) => {
+            let rest = &before_query[scheme_end + 3..];
+            match rest.find('/') {
+                Some(slash) => &rest[slash..],
+                None => "",
+            }
+        }
+        None => before_query,
+    };
+    let lower = path_part.to_ascii_lowercase();
+    lower.contains("..")
+        || lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+        || lower.contains('\\')
 }
 
 /// Classifies an outbound URL against Cloak's compiled Orbio allowlists.
@@ -170,7 +193,7 @@ pub fn classify_url(
 
 #[derive(Clone)]
 pub struct OrbioNetworkBroker {
-    tor_socks_proxy: Option<String>,
+    tor_socks_proxy: Arc<Mutex<Option<String>>>,
     test_api_origin: Option<String>,
     test_collateral_origin: Option<String>,
     trace: Arc<Mutex<Vec<OrbioBrokerTraceEntry>>>,
@@ -179,7 +202,7 @@ pub struct OrbioNetworkBroker {
 impl OrbioNetworkBroker {
     pub fn new(tor_socks_proxy: Option<String>) -> Self {
         Self {
-            tor_socks_proxy: tor_socks_proxy.filter(|s| !s.trim().is_empty()),
+            tor_socks_proxy: Arc::new(Mutex::new(tor_socks_proxy.filter(|s| !s.trim().is_empty()))),
             test_api_origin: None,
             test_collateral_origin: None,
             trace: Arc::new(Mutex::new(Vec::new())),
@@ -189,15 +212,25 @@ impl OrbioNetworkBroker {
     #[cfg(test)]
     pub fn with_test_origins(api_origin: Option<String>, collateral_origin: Option<String>) -> Self {
         Self {
-            tor_socks_proxy: None,
+            tor_socks_proxy: Arc::new(Mutex::new(None)),
             test_api_origin: api_origin,
             test_collateral_origin: collateral_origin,
             trace: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
+    pub fn set_tor_socks_proxy(&self, tor_socks_proxy: Option<String>) {
+        if let Ok(mut g) = self.tor_socks_proxy.lock() {
+            *g = tor_socks_proxy.filter(|s| !s.trim().is_empty());
+        }
+    }
+
+    pub fn tor_socks_proxy(&self) -> Option<String> {
+        self.tor_socks_proxy.lock().ok().and_then(|g| g.clone())
+    }
+
     pub fn tor_qualified(&self) -> bool {
-        self.tor_socks_proxy.is_some()
+        self.tor_socks_proxy().is_some()
     }
 
     pub fn trace(&self) -> Vec<OrbioBrokerTraceEntry> {
@@ -234,12 +267,12 @@ impl OrbioNetworkBroker {
             .timeout(BROKER_TIMEOUT)
             .user_agent("RegentsCloak-Orbio/0.9");
         if via_tor {
-            let Some(ref proxy_url) = self.tor_socks_proxy else {
+            let Some(proxy_url) = self.tor_socks_proxy() else {
                 return Err(OrbioError::TorNotQualified(
                     "Tor routing was requested, but Cloak's managed Tor proxy is not running.".into(),
                 ));
             };
-            let proxy = reqwest::Proxy::all(proxy_url)
+            let proxy = reqwest::Proxy::all(&proxy_url)
                 .map_err(|e| OrbioError::TorNotQualified(format!("invalid Tor proxy URL: {e}")))?;
             builder = builder.proxy(proxy);
         }

@@ -17,14 +17,14 @@ use uuid::Uuid;
 
 use super::{
     AMBIGUOUS_CHARGE_NOTICE, ORBIO_API_V1_BASE, ORBIO_SCOPE_INFRA, OrbioError,
-    OrbioInfraCallRequest, OrbioInfraCallResult, OrbioInfraToolSpec,
+    OrbioInfraCallRequest, OrbioInfraCallResult, OrbioInfraToolSpec, OrbioSpendSink,
     broker::{OrbioNetworkBroker, WorkerHttpRequest},
-    oauth::OrbioOAuthManager,
+    extract_reported_cost_micro_usd, format_micro_usd_credit, oauth::OrbioOAuthManager,
 };
 use crate::{
     provider_registry::ProviderId,
     security_profile::SecurityProfile,
-    spend_guard::{SpendDecision, SpendFundingKind, SpendLedger, SpendPolicy, SpendQuote},
+    spend_guard::{SpendCostSource, SpendDecision, SpendFundingKind, SpendLedger, SpendPolicy, SpendQuote},
     state::sha256,
     task_grant::{CostStatus, OperationJournal, OperationState},
 };
@@ -34,16 +34,59 @@ fn is_readonly_infra_tool(name: &str) -> bool {
     matches!(
         lower.as_str(),
         "infra.status"
+            | "infra.pricing"
+            | "mail.pricing"
+            | "resource.list"
+            | "resource.get"
+            | "resource.spending"
             | "resources.list"
             | "workspace.quote"
+            | "workspace.file.read"
+            | "workspace.file.stat"
+            | "workspace.command.output"
+            | "workspace.preview"
+            | "operation.list"
             | "operation.get"
             | "funding.list"
+            | "funding.get"
             | "mail.message.get"
             | "mail.inbox.list"
     ) || lower.ends_with(".list")
         || lower.ends_with(".get")
         || lower.ends_with(".status")
         || lower.ends_with(".quote")
+        || lower.ends_with(".pricing")
+        || lower.ends_with(".read")
+        || lower.ends_with(".stat")
+        || lower.ends_with(".spending")
+}
+
+fn item_requires_funded_mutation(name: &str, item: &Value) -> bool {
+    let schema = item
+        .get("inputSchema")
+        .or_else(|| item.get("input_schema"))
+        .or_else(|| item.get("parameters"));
+    if let Some(req_arr) = schema.and_then(|s| s.get("required")).and_then(Value::as_array) {
+        let reqs_idem_or_cost = req_arr
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|k| k == "idempotency_key" || k == "max_cost");
+        if reqs_idem_or_cost {
+            return true;
+        }
+        // Schema explicitly listed required fields without idempotency_key/max_cost: check permission.
+        if let Some(perm) = item.get("permission").and_then(Value::as_str)
+            && perm.ends_with(".read")
+        {
+            return false;
+        }
+    }
+    if let Some(perm) = item.get("permission").and_then(Value::as_str)
+        && perm.ends_with(".read")
+    {
+        return false;
+    }
+    !is_readonly_infra_tool(name)
 }
 
 fn validate_infra_tool_name(name: &str) -> Result<&str, OrbioError> {
@@ -77,13 +120,17 @@ pub fn parse_infra_tools(body: &[u8]) -> Result<Vec<OrbioInfraToolSpec>, OrbioEr
         let Some(name) = item.get("name").or_else(|| item.get("id")).and_then(Value::as_str) else {
             continue;
         };
-        let mutates = !is_readonly_infra_tool(name);
+        let mutates = item_requires_funded_mutation(name, &item);
         out.push(OrbioInfraToolSpec {
             name: name.to_string(),
             description: item.get("description").and_then(Value::as_str).unwrap_or("").to_string(),
             mutates_remote_state: mutates,
             requires_expiry_consent: mutates,
-            input_schema: item.get("input_schema").or_else(|| item.get("parameters")).cloned(),
+            input_schema: item
+                .get("inputSchema")
+                .or_else(|| item.get("input_schema"))
+                .or_else(|| item.get("parameters"))
+                .cloned(),
         });
     }
     Ok(out)
@@ -99,7 +146,7 @@ pub async fn list_infra_tools(
     if profile != SecurityProfile::PrivateCloud {
         return Err(OrbioError::ProfileBlocked(profile.refusal_message("Orbio Infrastructure")));
     }
-    let token = oauth.access_token(profile, Utc::now()).await?;
+    let token = oauth.access_token(profile, via_tor, Utc::now()).await?;
     let base = api_v1_base.unwrap_or(ORBIO_API_V1_BASE).trim_end_matches('/');
     let req = WorkerHttpRequest {
         method: "GET".into(),
@@ -133,6 +180,35 @@ pub async fn call_infra_tool(
     spend_policy: &SpendPolicy,
     spend_ledger: &mut SpendLedger,
 ) -> Result<OrbioInfraCallResult, OrbioError> {
+    let sink = std::sync::Mutex::new(std::mem::replace(spend_ledger, SpendLedger::in_memory()));
+    let res = call_infra_tool_with_sink(
+        profile,
+        oauth,
+        broker,
+        api_v1_base,
+        req,
+        journal,
+        spend_policy,
+        &sink,
+        None,
+    )
+    .await;
+    *spend_ledger = sink.into_inner().unwrap_or_else(|e| e.into_inner());
+    res
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn call_infra_tool_with_sink(
+    profile: SecurityProfile,
+    oauth: &OrbioOAuthManager,
+    broker: &OrbioNetworkBroker,
+    api_v1_base: Option<&str>,
+    req: &OrbioInfraCallRequest,
+    journal: &Mutex<OperationJournal>,
+    spend_policy: &SpendPolicy,
+    spend_sink: &dyn OrbioSpendSink,
+    cached_mutates_override: Option<bool>,
+) -> Result<OrbioInfraCallResult, OrbioError> {
     if profile != SecurityProfile::PrivateCloud {
         return Err(OrbioError::ProfileBlocked(profile.refusal_message("Orbio Infrastructure")));
     }
@@ -141,7 +217,7 @@ pub async fn call_infra_tool(
         return Err(OrbioError::ScopeRequired(ORBIO_SCOPE_INFRA.into()));
     }
 
-    let mutates = !is_readonly_infra_tool(tool_name);
+    let mutates = cached_mutates_override.unwrap_or_else(|| !is_readonly_infra_tool(tool_name));
     if mutates && (!req.expiry_deletion_accepted || !req.non_abortable_accepted) {
         return Err(OrbioError::ConsentRequired(format!(
             "Orbio infra mutation '{tool_name}' requires explicit acknowledgment that local cancellation does not stop remote resources and that funded workspaces may be deleted upon expiry."
@@ -149,18 +225,32 @@ pub async fn call_infra_tool(
     }
 
     let now = Utc::now();
-    let empty = json!({});
-    let payload = serde_json::to_vec(if req.arguments.is_null() { &empty } else { &req.arguments })
-        .map_err(|e| OrbioError::BrokerBlocked(e.to_string()))?;
-    let args_sha = hex::encode(sha256(&payload));
     let idempotency_key = req
         .idempotency_key
         .clone()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("orbio-infra-{}", Uuid::new_v4()));
+    let max_micro_usd = req.max_cost_micro_usd.unwrap_or(250_000);
+
+    // Build JSON request payload: live Orbio mutating infra tools require `idempotency_key` and
+    // decimal CREDIT string `max_cost` inside the JSON body (in addition to the HTTP header).
+    let mut body_val = if req.arguments.is_null() {
+        json!({})
+    } else {
+        req.arguments.clone()
+    };
+    if mutates && let Some(obj) = body_val.as_object_mut() {
+        if !obj.contains_key("idempotency_key") {
+            obj.insert("idempotency_key".into(), Value::String(idempotency_key.clone()));
+        }
+        if !obj.contains_key("max_cost") {
+            obj.insert("max_cost".into(), Value::String(format_micro_usd_credit(max_micro_usd)));
+        }
+    }
+    let payload = serde_json::to_vec(&body_val).map_err(|e| OrbioError::BrokerBlocked(e.to_string()))?;
+    let args_sha = hex::encode(sha256(&payload));
 
     let reservation_id = if mutates {
-        let max_micro_usd = req.max_cost_micro_usd.unwrap_or(250_000);
         let quote = SpendQuote {
             idempotency_key: idempotency_key.clone(),
             app_id: None,
@@ -174,8 +264,8 @@ pub async fn call_infra_tool(
             leaves_this_device: format!("Funded Orbio managed infrastructure operation '{tool_name}'."),
             funding_kind: SpendFundingKind::AccountCredit,
         };
-        match spend_ledger.authorize(&quote, spend_policy, None, None, None, now) {
-            SpendDecision::Approved { reservation_id } => Some((reservation_id, max_micro_usd)),
+        match spend_sink.authorize(&quote, spend_policy, now) {
+            SpendDecision::Approved { reservation_id } => Some(reservation_id),
             SpendDecision::IdempotentReplay { .. } => {
                 return Err(OrbioError::BudgetRejected(
                     "Orbio infra operation with this idempotency key already settled.".into(),
@@ -194,20 +284,20 @@ pub async fn call_infra_tool(
         .begin(
             None,
             ProviderId::OrbioGateway,
-            reservation_id.map(|(id, _)| id),
+            reservation_id,
             args_sha,
             now,
         )
         .map_err(|e| OrbioError::BrokerBlocked(format!("operation journal persist failed: {e}")))?;
 
-    let token = match oauth.access_token(profile, now).await {
+    let token = match oauth.access_token(profile, req.via_tor, now).await {
         Ok(t) => t,
         Err(e) => {
             if let Ok(mut j) = journal.lock() {
                 let _ = j.transition(op_rec.operation_id, OperationState::Cancelled, None, Utc::now());
             }
-            if let Some((rid, _)) = reservation_id {
-                spend_ledger.release(rid, true);
+            if let Some(rid) = reservation_id {
+                spend_sink.release(rid, true);
             }
             return Err(e);
         }
@@ -244,8 +334,8 @@ pub async fn call_infra_tool(
                     Utc::now(),
                 );
             }
-            if let Some((rid, _)) = reservation_id {
-                spend_ledger.mark_ambiguous(rid);
+            if let Some(rid) = reservation_id {
+                spend_sink.mark_ambiguous(rid, None);
             }
             return Err(OrbioError::ChargeStatusPending {
                 notice: AMBIGUOUS_CHARGE_NOTICE.into(),
@@ -263,8 +353,8 @@ pub async fn call_infra_tool(
             if let Ok(mut j) = journal.lock() {
                 let _ = j.transition(op_rec.operation_id, OperationState::Cancelled, None, Utc::now());
             }
-            if let Some((rid, _)) = reservation_id {
-                spend_ledger.release(rid, true);
+            if let Some(rid) = reservation_id {
+                spend_sink.release(rid, true);
             }
         } else {
             if let Ok(mut j) = journal.lock() {
@@ -275,8 +365,8 @@ pub async fn call_infra_tool(
                     Utc::now(),
                 );
             }
-            if let Some((rid, _)) = reservation_id {
-                spend_ledger.mark_ambiguous(rid);
+            if let Some(rid) = reservation_id {
+                spend_sink.mark_ambiguous(rid, None);
             }
         }
         return Err(OrbioError::UpstreamError {
@@ -301,11 +391,23 @@ pub async fn call_infra_tool(
         });
     }
 
+    let cost_status = if let Some(rid) = reservation_id {
+        if let Some(actual) = extract_reported_cost_micro_usd(&parsed) {
+            spend_sink.settle(rid, actual, SpendCostSource::Reported, None);
+            CostStatus::Settled
+        } else if let Some(explicit_est) = req.max_cost_micro_usd {
+            spend_sink.settle(rid, explicit_est, SpendCostSource::Estimated, None);
+            CostStatus::Estimated
+        } else {
+            spend_sink.mark_ambiguous(rid, Some(SpendCostSource::Unknown));
+            CostStatus::CostPending
+        }
+    } else {
+        CostStatus::Settled
+    };
+
     if let Ok(mut j) = journal.lock() {
-        let _ = j.transition(op_rec.operation_id, OperationState::Completed, Some(CostStatus::Estimated), Utc::now());
-    }
-    if let Some((rid, max_cost)) = reservation_id {
-        spend_ledger.settle(rid, max_cost, None, None);
+        let _ = j.transition(op_rec.operation_id, OperationState::Completed, Some(cost_status), Utc::now());
     }
 
     Ok(OrbioInfraCallResult {
@@ -313,8 +415,8 @@ pub async fn call_infra_tool(
         tool_name: tool_name.to_string(),
         idempotency_key,
         result: parsed.get("result").cloned().unwrap_or(parsed),
-        cost_status: if mutates { CostStatus::Estimated } else { CostStatus::Settled },
-        charge_notice: mutates.then(|| "Funded remote resource active; inspect `resources.list` / `funding.list` to monitor or clean up.".into()),
+        cost_status,
+        charge_notice: mutates.then(|| "Funded remote resource active; inspect `resource.list` / `funding.list` to monitor or clean up.".into()),
         recorded_at: Utc::now(),
     })
 }

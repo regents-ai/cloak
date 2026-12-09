@@ -13,10 +13,15 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use super::{
     OrbioError, OrbioProgressStage,
@@ -158,6 +163,7 @@ impl SandboxedOrbioWorker {
 
     /// Executes a command in the zero-network Node worker, servicing `broker_http` callbacks via
     /// [`OrbioNetworkBroker`] and invoking `on_stage` whenever the worker emits progress stages.
+    #[allow(clippy::too_many_arguments)]
     pub async fn call<F>(
         &mut self,
         profile: SecurityProfile,
@@ -166,11 +172,37 @@ impl SandboxedOrbioWorker {
         broker: &OrbioNetworkBroker,
         access_token: Option<&str>,
         via_tor: bool,
+        on_stage: F,
+    ) -> Result<Value, OrbioError>
+    where
+        F: FnMut(OrbioProgressStage),
+    {
+        self.call_cancellable(profile, op, params, broker, access_token, via_tor, None, on_stage)
+            .await
+    }
+
+    /// Executes a command in the zero-network Node worker with optional cooperative + hard
+    /// cancellation via `(cancelled_flag, notify)`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn call_cancellable<F>(
+        &mut self,
+        profile: SecurityProfile,
+        op: &str,
+        params: Value,
+        broker: &OrbioNetworkBroker,
+        access_token: Option<&str>,
+        via_tor: bool,
+        cancel: Option<(&AtomicBool, &Arc<Notify>)>,
         mut on_stage: F,
     ) -> Result<Value, OrbioError>
     where
         F: FnMut(OrbioProgressStage),
     {
+        if cancel.is_some_and(|(flag, _)| flag.load(Ordering::SeqCst)) {
+            self.terminate();
+            return Err(OrbioError::VerificationFailed("Cancelled by user.".into()));
+        }
+
         let cmd_id = self.next_cmd_id;
         self.next_cmd_id += 1;
         self.write_json_line(&json!({
@@ -181,11 +213,24 @@ impl SandboxedOrbioWorker {
         }))?;
 
         loop {
+            if cancel.is_some_and(|(flag, _)| flag.load(Ordering::SeqCst)) {
+                let cancel_id = self.next_cmd_id;
+                self.next_cmd_id += 1;
+                let _ = self.write_json_line(&json!({
+                    "type": "cmd",
+                    "id": cancel_id,
+                    "op": "cancel",
+                    "params": { "targetId": cmd_id },
+                }));
+                self.terminate();
+                return Err(OrbioError::VerificationFailed("Cancelled by user.".into()));
+            }
+
             let mut stdout = self
                 .stdout
                 .take()
                 .ok_or_else(|| OrbioError::WorkerUnavailable("worker stdout closed".into()))?;
-            let read_future = tokio::task::spawn_blocking(move || {
+            let mut read_future = tokio::task::spawn_blocking(move || {
                 let mut raw = Vec::new();
                 let res = stdout
                     .by_ref()
@@ -194,7 +239,43 @@ impl SandboxedOrbioWorker {
                 (stdout, raw, res)
             });
 
-            let (stdout, raw, read_res) =
+            let (stdout, raw, read_res) = if let Some((flag, notify)) = cancel {
+                let notified = notify.notified();
+                tokio::pin!(notified);
+                if flag.load(Ordering::SeqCst) {
+                    self.terminate();
+                    return Err(OrbioError::VerificationFailed("Cancelled by user.".into()));
+                }
+                tokio::select! {
+                    _ = &mut notified => {
+                        let cancel_id = self.next_cmd_id;
+                        self.next_cmd_id += 1;
+                        let _ = self.write_json_line(&json!({
+                            "type": "cmd",
+                            "id": cancel_id,
+                            "op": "cancel",
+                            "params": { "targetId": cmd_id },
+                        }));
+                        self.terminate();
+                        return Err(OrbioError::VerificationFailed("Cancelled by user.".into()));
+                    }
+                    res = tokio::time::timeout(WORKER_IPC_READ_TIMEOUT, &mut read_future) => {
+                        match res {
+                            Ok(Ok(tuple)) => tuple,
+                            Ok(Err(_)) => {
+                                self.terminate();
+                                return Err(OrbioError::WorkerUnavailable("worker reader task failed".into()));
+                            }
+                            Err(_) => {
+                                self.terminate();
+                                return Err(OrbioError::WorkerUnavailable(
+                                    "Orbio Incognito worker timed out waiting for response.".into(),
+                                ));
+                            }
+                        }
+                    }
+                }
+            } else {
                 match tokio::time::timeout(WORKER_IPC_READ_TIMEOUT, read_future).await {
                     Ok(Ok(tuple)) => tuple,
                     Ok(Err(_)) => {
@@ -207,7 +288,8 @@ impl SandboxedOrbioWorker {
                             "Orbio Incognito worker timed out waiting for response.".into(),
                         ));
                     }
-                };
+                }
+            };
             self.stdout = Some(stdout);
 
             if read_res? == 0 {
@@ -286,9 +368,12 @@ fn map_worker_error(code: &str, message: &str) -> OrbioError {
         "invalid_request" | "invalid_arguments" | "unsupported" | "capability_unsupported" => {
             OrbioError::CapabilityUnsupported(message.to_string())
         }
-        "attestation_failed" | "verification_failed" | "receipt_invalid" | "signature_mismatch" => {
-            OrbioError::VerificationFailed(message.to_string())
-        }
+        "attestation_failed"
+        | "verification_failed"
+        | "receipt_invalid"
+        | "receipt_failed"
+        | "upstream_unverified"
+        | "signature_mismatch" => OrbioError::VerificationFailed(message.to_string()),
         "policy_outdated" | "unknown_measurement" => {
             OrbioError::TrustPolicyOutdated(message.to_string())
         }
@@ -304,7 +389,7 @@ fn map_worker_error(code: &str, message: &str) -> OrbioError {
 }
 
 /// Discovers a suitable pinned Node runtime (>= 22.15) and `workers/orbio-incognito/src/worker.mjs`
-/// across Cloak's RuntimePacks, app bundle resources, or dev checkout.
+/// across Cloak's RuntimePacks (`runtime-packs/` and legacy `packs/`), app bundle resources, or dev checkout.
 pub fn locate_incognito_worker(data_dir: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
     let mut node_candidates: Vec<PathBuf> = Vec::new();
     if let Ok(env_node) = std::env::var("CLOAK_ORBIO_NODE_BIN")
@@ -314,9 +399,19 @@ pub fn locate_incognito_worker(data_dir: &Path) -> (Option<PathBuf>, Option<Path
     }
     let node_name = if cfg!(windows) { "node.exe" } else { "node" };
     // Shared standalone Node binary from RuntimePack `orbio_incognito` or `anon_funds_ppv2`.
-    for pack in ["orbio_incognito", "anon_funds_ppv2"] {
-        node_candidates.push(data_dir.join("packs").join(pack).join("bin").join(node_name));
-        node_candidates.push(data_dir.join("packs").join(pack).join(node_name));
+    for root in ["runtime-packs", "packs"] {
+        for pack in ["orbio_incognito", "anon_funds_ppv2"] {
+            node_candidates.push(data_dir.join(root).join(pack).join(node_name));
+            node_candidates.push(data_dir.join(root).join(pack).join("bin").join(node_name));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        for pack in ["orbio_incognito", "anon_funds_ppv2"] {
+            node_candidates.push(exe_dir.join("../Resources").join(pack).join(node_name));
+            node_candidates.push(exe_dir.join(pack).join(node_name));
+        }
     }
     if let Some(home) = crate::storage::user_home_dir() {
         node_candidates.push(home.join(".local/bin").join(node_name));
@@ -334,11 +429,16 @@ pub fn locate_incognito_worker(data_dir: &Path) -> (Option<PathBuf>, Option<Path
     {
         script_candidates.push(PathBuf::from(env_script));
     }
-    script_candidates.push(data_dir.join("packs/orbio_incognito/src/worker.mjs"));
+    for root in ["runtime-packs", "packs"] {
+        script_candidates.push(data_dir.join(root).join("orbio_incognito/worker/src/worker.mjs"));
+        script_candidates.push(data_dir.join(root).join("orbio_incognito/src/worker.mjs"));
+    }
     if let Ok(exe) = std::env::current_exe()
         && let Some(exe_dir) = exe.parent()
     {
+        script_candidates.push(exe_dir.join("../Resources/orbio_incognito/worker/src/worker.mjs"));
         script_candidates.push(exe_dir.join("../Resources/workers/orbio-incognito/src/worker.mjs"));
+        script_candidates.push(exe_dir.join("orbio_incognito/worker/src/worker.mjs"));
         script_candidates.push(exe_dir.join("workers/orbio-incognito/src/worker.mjs"));
     }
     if let Ok(cwd) = std::env::current_dir() {

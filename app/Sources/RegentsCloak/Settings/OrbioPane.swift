@@ -33,8 +33,8 @@ struct OrbioPane: View {
 
     private let servingProviders: [(id: String, title: String, defaultModel: String, note: String)] = [
         ("phala", "Phala · Attested Gateway (E2EE v2)", "deepseek/deepseek-v3.2", "Gateway attestation + signed receipt verified locally. keyCustodyAppraised: false."),
-        ("near", "NEAR · Model Enclave (E2EE v3)", "deepseek-ai/DeepSeek-V3.1", "Model-enclave TDX + NVIDIA GPU attestation verified locally. keyCustodyAppraised: false."),
-        ("orbio-private", "Orbio-Private · Pinned Enclave", "qwen/qwen3-32b", "Orbio-operated enclave with pinned compose measurements verified locally. keyCustodyAppraised: false."),
+        ("near", "NEAR · Model Enclave (E2EE v3)", "deepseek-ai/DeepSeek-V4.1-Flash-1017", "Model-enclave TDX + NVIDIA GPU attestation verified locally. keyCustodyAppraised: false."),
+        ("orbio-private", "Orbio-Private · Pinned Enclave", "orbio/deepseek-v4.1-flash-uncensored", "Orbio-operated enclave with pinned compose measurements verified locally. keyCustodyAppraised: false."),
     ]
 
     var body: some View {
@@ -56,10 +56,10 @@ struct OrbioPane: View {
             }
             .padding(.vertical, 2)
 
-            if orbio.isRefreshUncertain {
+            if orbio.isRefreshUncertain || orbio.isRevoked {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    Text(conn?.uncertainReason ?? "Previous rotating token refresh was interrupted. Reconnect to restore without replaying old credentials.")
+                    Text(conn?.uncertainReason ?? (orbio.isRevoked ? "Orbio revoked this session upstream. Reconnect your account to continue." : "Previous rotating token refresh was interrupted. Reconnect to restore without replaying old credentials."))
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Reconnect…") { orbio.startOAuth() }.buttonStyle(.cloakProminent).controlSize(.small)
@@ -201,6 +201,9 @@ struct OrbioPane: View {
                     .font(.caption2).foregroundStyle(.secondary)
                 Spacer()
                 TextField("Max tokens", text: $maxTokensText).frame(width: 72).textFieldStyle(.roundedBorder)
+                if orbio.activeOperationId != nil {
+                    Button("Cancel") { orbio.cancelActiveOperation() }.controlSize(.small)
+                }
                 Button("Send Private Text") {
                     orbio.runPrivateText(provider: selectedProvider, model: selectedModel, prompt: promptText, maxTokens: UInt32(maxTokensText))
                 }
@@ -308,6 +311,7 @@ struct OrbioPane: View {
         switch state {
         case "connected": "Connected"
         case "refreshUncertain": "Reconnect Needed"
+        case "revoked": "Revoked"
         case "suspendedByProfile": "Paused by Profile"
         default: "Not Connected"
         }
@@ -316,7 +320,7 @@ struct OrbioPane: View {
     private func connectionBadgeTone(_ state: String?) -> Tone {
         switch state {
         case "connected": .ready
-        case "refreshUncertain": .attention
+        case "refreshUncertain", "revoked": .attention
         case "suspendedByProfile": .blocked
         default: .off
         }

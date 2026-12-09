@@ -13,8 +13,8 @@ type OrbioSubTab = "incognito" | "gateway" | "tools" | "infra";
 
 const SERVING_PROVIDERS = [
   { id: "phala", label: "Phala · Attested Gateway (E2EE v2)", defaultModel: "deepseek/deepseek-v3.2", note: "Gateway attestation + signed receipt verified locally. keyCustodyAppraised: false." },
-  { id: "near", label: "NEAR · Model Enclave (E2EE v3)", defaultModel: "deepseek-ai/DeepSeek-V3.1", note: "Model-enclave TDX + GPU attestation verified locally. keyCustodyAppraised: false." },
-  { id: "orbio-private", label: "Orbio-Private · Pinned Enclave", defaultModel: "qwen/qwen3-32b", note: "Orbio-operated enclave with pinned compose measurements. keyCustodyAppraised: false." },
+  { id: "near", label: "NEAR · Model Enclave (E2EE v3)", defaultModel: "deepseek-ai/DeepSeek-V4.1-Flash-1017", note: "Model-enclave TDX + GPU attestation verified locally. keyCustodyAppraised: false." },
+  { id: "orbio-private", label: "Orbio-Private · Pinned Enclave", defaultModel: "orbio/deepseek-v4.1-flash-uncensored", note: "Orbio-operated enclave with pinned compose measurements. keyCustodyAppraised: false." },
 ] as const;
 
 export function OrbioSection({
@@ -50,8 +50,9 @@ export function OrbioSection({
 
   const refresh = useCallback(async () => {
     try {
-      const st = await cloakIpc.orbioAction<OrbioSuiteStatusDto>("status");
+      const st = await cloakIpc.orbioAction<OrbioSuiteStatusDto & { lastOauthError?: string }>("status");
       setSuite(st);
+      if (st.lastOauthError) setError(st.lastOauthError);
     } catch (e) {
       setError(errText(e));
     }
@@ -77,6 +78,7 @@ export function OrbioSection({
   const conn = suite?.connection;
   const connected = conn?.state === "connected";
   const uncertain = conn?.state === "refreshUncertain";
+  const revoked = conn?.state === "revoked";
   const providerMeta = SERVING_PROVIDERS.find((p) => p.id === provider) ?? SERVING_PROVIDERS[0];
 
   return (
@@ -85,8 +87,8 @@ export function OrbioSection({
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h2 className="text-[15px] font-semibold tracking-tight">Orbio Suite</h2>
-            <StatusPill tone={connected ? "green" : uncertain ? "amber" : "neutral"}>
-              {connected ? "Connected" : uncertain ? "Reconnect Needed" : "Not Connected"}
+            <StatusPill tone={connected ? "green" : (uncertain || revoked) ? "amber" : "neutral"}>
+              {connected ? "Connected" : revoked ? "Revoked" : uncertain ? "Reconnect Needed" : "Not Connected"}
             </StatusPill>
           </div>
           <p className="text-[12px] text-sec mt-0.5">
@@ -98,9 +100,9 @@ export function OrbioSection({
         </button>
       </div>
 
-      {uncertain && (
-        <AlertBanner tone="warn" title="OAuth token refresh outcome uncertain">
-          {conn?.uncertainReason ?? "Reconnect your Orbio account so Cloak does not replay a rotated refresh token."}
+      {(uncertain || revoked) && (
+        <AlertBanner tone="warn" title={revoked ? "Orbio session revoked upstream" : "OAuth token refresh outcome uncertain"}>
+          {conn?.uncertainReason ?? (revoked ? "Reconnect your Orbio account to issue a fresh OAuth session." : "Reconnect your Orbio account so Cloak does not replay a rotated refresh token.")}
         </AlertBanner>
       )}
 

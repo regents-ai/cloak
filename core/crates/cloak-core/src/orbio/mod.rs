@@ -58,6 +58,183 @@ pub const ORBIO_SCOPE_TOOLS: &str = "tools";
 pub const ORBIO_SCOPE_SOCIAL: &str = "social";
 pub const ORBIO_SCOPE_INFRA: &str = "infra";
 
+/// Current live default models on `https://api.orbio.so/api/v1/incognito/models`.
+pub const DEFAULT_ORBIO_PHALA_MODEL: &str = "deepseek/deepseek-v3.2";
+pub const DEFAULT_ORBIO_NEAR_MODEL: &str = "deepseek-ai/DeepSeek-V4.1-Flash-1017";
+pub const DEFAULT_ORBIO_PRIVATE_MODEL: &str = "orbio/deepseek-v4.1-flash-uncensored";
+
+/// Formats a micro-USD / micro-CREDIT ceiling as Orbio's required 6-decimal CREDIT string
+/// (e.g., `5_500` -> `"0.005500"`, `250_000` -> `"0.250000"`).
+pub fn format_micro_usd_credit(micro_usd: u64) -> String {
+    format!("{}.{:06}", micro_usd / 1_000_000, micro_usd % 1_000_000)
+}
+
+/// Parses a decimal USD/CREDIT number or string (e.g., `"0.005500"` or `0.0055`) into micro-USD.
+pub fn parse_credit_to_micro_usd(val: &Value) -> Option<u64> {
+    let f = val
+        .as_f64()
+        .or_else(|| val.as_str().and_then(|s| s.trim().parse::<f64>().ok()))?;
+    if !f.is_finite() || f < 0.0 {
+        return None;
+    }
+    Some((f * 1_000_000.0).round() as u64)
+}
+
+/// Extracts an upstream-reported actual cost in micro-USD from a JSON tool/infra/completion payload.
+pub fn extract_reported_cost_micro_usd(v: &Value) -> Option<u64> {
+    for ptr in [
+        "/cost_micro_usd",
+        "/charged_micro_usd",
+        "/billing/cost_micro_usd",
+        "/meta/cost_micro_usd",
+        "/result/cost_micro_usd",
+    ] {
+        if let Some(n) = v.pointer(ptr).and_then(Value::as_u64) {
+            return Some(n);
+        }
+    }
+    for ptr in [
+        "/cost_usd",
+        "/charged_credits",
+        "/charge_usd",
+        "/cost",
+        "/billing/cost",
+        "/billing/charged_credits",
+        "/billing/cost_usd",
+        "/usage/cost",
+        "/usage/cost_usd",
+        "/meta/cost",
+        "/meta/charged_credits",
+        "/result/cost_usd",
+        "/result/charged_credits",
+    ] {
+        if let Some(val) = v.pointer(ptr)
+            && let Some(micro) = parse_credit_to_micro_usd(val)
+        {
+            return Some(micro);
+        }
+    }
+    None
+}
+
+/// Formats an Incognito model ID for OpenAI-compatible Door routing without double-prefixing
+/// native `phala/*` model IDs (e.g. `phala/deepseek-v4.1-flash-1017-uncensored` stays as-is,
+/// while `phala` + `deepseek/deepseek-v3.2` becomes `phala/deepseek/deepseek-v3.2`).
+pub fn qualified_incognito_model_id(provider: OrbioServingProvider, model_id: &str) -> String {
+    let trimmed = model_id.trim();
+    let prefix = format!("{}/", provider.as_str());
+    if trimmed.to_ascii_lowercase().starts_with(&prefix) {
+        trimmed.to_string()
+    } else {
+        format!("{prefix}{trimmed}")
+    }
+}
+
+/// Splits a Door-routed Incognito model identifier into `(provider, upstream_model_id)`.
+/// Preserves native single-slash `phala/<model>` IDs while stripping routing prefixes like
+/// `phala/deepseek/deepseek-v3.2`, `near/deepseek-ai/DeepSeek-V4.1-Flash-1017`, or
+/// `orbio-private/orbio/deepseek-v4.1-flash-uncensored`.
+pub fn split_incognito_model_id(raw: &str) -> (OrbioServingProvider, String) {
+    let trimmed = raw.trim();
+    if let Some((prefix, rest)) = trimmed.split_once('/')
+        && let Some(prov) = OrbioServingProvider::parse(prefix)
+        && !rest.trim().is_empty()
+    {
+        let rest_trimmed = rest.trim();
+        if rest_trimmed.contains('/') {
+            return (prov, rest_trimmed.to_string());
+        }
+        return (prov, trimmed.to_string());
+    }
+    if trimmed.to_ascii_lowercase().starts_with("orbio/") {
+        return (OrbioServingProvider::OrbioPrivate, trimmed.to_string());
+    }
+    (OrbioServingProvider::Phala, trimmed.to_string())
+}
+
+/// Abstraction over a synchronized `SpendLedger` so callers (DoorState, FFI, Tauri, tests)
+/// never hold a mutex across `.await` and never spin up conflicting file-backed ledgers.
+pub trait OrbioSpendSink: Send + Sync {
+    fn authorize(
+        &self,
+        quote: &crate::spend_guard::SpendQuote,
+        policy: &crate::spend_guard::SpendPolicy,
+        now: DateTime<Utc>,
+    ) -> crate::spend_guard::SpendDecision;
+    fn release(&self, reservation_id: Uuid, failed: bool);
+    fn mark_ambiguous(&self, reservation_id: Uuid, source: Option<crate::spend_guard::SpendCostSource>);
+    fn settle(
+        &self,
+        reservation_id: Uuid,
+        actual_micro_usd: u64,
+        source: crate::spend_guard::SpendCostSource,
+        tx_hash: Option<String>,
+    );
+}
+
+impl OrbioSpendSink for std::sync::Mutex<crate::spend_guard::SpendLedger> {
+    fn authorize(
+        &self,
+        quote: &crate::spend_guard::SpendQuote,
+        policy: &crate::spend_guard::SpendPolicy,
+        now: DateTime<Utc>,
+    ) -> crate::spend_guard::SpendDecision {
+        self.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .authorize(quote, policy, None, None, None, now)
+    }
+    fn release(&self, reservation_id: Uuid, failed: bool) {
+        self.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .release(reservation_id, failed);
+    }
+    fn mark_ambiguous(&self, reservation_id: Uuid, source: Option<crate::spend_guard::SpendCostSource>) {
+        let mut g = self.lock().unwrap_or_else(|e| e.into_inner());
+        match source {
+            Some(s) => g.mark_ambiguous_with_source(reservation_id, s),
+            None => g.mark_ambiguous(reservation_id),
+        }
+    }
+    fn settle(
+        &self,
+        reservation_id: Uuid,
+        actual_micro_usd: u64,
+        source: crate::spend_guard::SpendCostSource,
+        tx_hash: Option<String>,
+    ) {
+        self.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settle_detailed(reservation_id, actual_micro_usd, None, tx_hash, Some(source), None, None);
+    }
+}
+
+/// No-op sink for paths (such as `cloak-door` `CompositeUpstreamAdapter`) where `DoorState`
+/// already owns the outer `SpendLedger` reservation and settlement for the HTTP turn.
+pub struct NoopOrbioSpendSink;
+
+impl OrbioSpendSink for NoopOrbioSpendSink {
+    fn authorize(
+        &self,
+        _quote: &crate::spend_guard::SpendQuote,
+        _policy: &crate::spend_guard::SpendPolicy,
+        _now: DateTime<Utc>,
+    ) -> crate::spend_guard::SpendDecision {
+        crate::spend_guard::SpendDecision::Approved {
+            reservation_id: Uuid::new_v4(),
+        }
+    }
+    fn release(&self, _reservation_id: Uuid, _failed: bool) {}
+    fn mark_ambiguous(&self, _reservation_id: Uuid, _source: Option<crate::spend_guard::SpendCostSource>) {}
+    fn settle(
+        &self,
+        _reservation_id: Uuid,
+        _actual_micro_usd: u64,
+        _source: crate::spend_guard::SpendCostSource,
+        _tx_hash: Option<String>,
+    ) {
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum OrbioError {
     #[error("{0}")]
@@ -331,6 +508,8 @@ pub struct OrbioPrivateTextRequest {
     pub via_tor: bool,
     #[serde(default)]
     pub estimated_cost_micro_usd: Option<u64>,
+    #[serde(default)]
+    pub operation_id: Option<Uuid>,
     #[serde(default)]
     pub grant_id: Option<Uuid>,
     #[serde(default = "default_grant_caller")]

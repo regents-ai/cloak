@@ -1745,6 +1745,7 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
                 Err(err) => return Ok(ctx.not_sent(&err.message, g, "Unsupported by Orbio Incognito")),
             };
             let (provider, incognito_model, prompt, max_tokens) = parsed;
+            let op_id = Uuid::new_v4();
             let req = cloak_core::orbio::OrbioPrivateTextRequest {
                 provider,
                 model: incognito_model,
@@ -1752,15 +1753,18 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
                 max_tokens,
                 via_tor,
                 estimated_cost_micro_usd: None,
+                operation_id: Some(op_id),
                 grant_id: None,
                 caller: cloak_core::GrantCaller::NativeChat,
             };
-            let mut ledger = cloak_core::SpendLedger::open(Some(rt.data_dir.join("spend-ledger.json")), 200);
             match unless_stopped(ctx.stopped, async {
                 ctx.announce();
-                svc.run_private_text(cfg.security_profile(), &req, &cfg.spend_policy, &mut ledger, |_| {}).await
+                svc.run_private_text_with_sink(cfg.security_profile(), &req, &cfg.spend_policy, &rt.door_state, |_| {}).await
             }).await {
-                None => ctx.stopped("Orbio Incognito", g),
+                None => {
+                    svc.cancel_operation(op_id);
+                    ctx.stopped("Orbio Incognito", g)
+                }
                 Some(Ok(res)) => {
                     g.push(format!("Serving provider: {}", res.provider.display_name()));
                     g.push("Evidence verified for this response".into());
@@ -1807,8 +1811,11 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
             let key: Option<String> = if route == DoorRoute::OrbioGateway {
                 let tor_proxy = rt.tor_manager.socks_addr().map(|a| format!("socks5h://{a}"));
                 let svc = crate::orbio::shared_orbio(rt.data_dir.clone(), tor_proxy);
-                match svc.oauth().access_token(cfg.security_profile(), Utc::now()).await {
+                match svc.oauth().access_token(cfg.security_profile(), via_tor, Utc::now()).await {
                     Ok(tok) => Some((*tok).clone()),
+                    Err(cloak_core::OrbioError::TorNotQualified(msg)) => {
+                        return Ok(ctx.not_sent(&msg, g, "Tor isn't running"));
+                    }
                     Err(_) => lock_state(&rt.credentials)?.provider_api_key(pid).map(str::to_string),
                 }
             } else {
@@ -2273,7 +2280,7 @@ rt_cmds! { async
                 let data: Vec<Value> = models
                     .into_iter()
                     .map(|m| json!({
-                        "id": format!("{}/{}", m.provider.as_str(), m.id),
+                        "id": cloak_core::orbio::qualified_incognito_model_id(m.provider, &m.id),
                         "object": "model",
                         "owned_by": format!("orbio-incognito:{}", m.provider.as_str()),
                         "name": m.name,
@@ -2287,8 +2294,9 @@ rt_cmds! { async
                 let api_key: Option<String> = if route == DoorRoute::OrbioGateway {
                     let tor_proxy = rt.tor_manager.socks_addr().map(|a| format!("socks5h://{a}"));
                     let svc = crate::orbio::shared_orbio(rt.data_dir.clone(), tor_proxy);
-                    match svc.oauth().access_token(cfg.security_profile(), Utc::now()).await {
+                    match svc.oauth().access_token(cfg.security_profile(), via_tor, Utc::now()).await {
                         Ok(tok) => Some((*tok).clone()),
+                        Err(cloak_core::OrbioError::TorNotQualified(msg)) => return Err(AppError::Runtime(msg)),
                         Err(_) => lock_state(&rt.credentials)?.provider_api_key(route.as_str()).map(str::to_string),
                     }
                 } else {

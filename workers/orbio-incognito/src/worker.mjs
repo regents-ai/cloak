@@ -12,7 +12,9 @@
  * on every attestation/collateral host.
  */
 
+import path from 'node:path';
 import readline from 'node:readline';
+import { pathToFileURL } from 'node:url';
 
 let nextBrokerId = 1;
 const pendingBroker = new Map();
@@ -126,7 +128,7 @@ async function getClient(baseUrl, sentinelToken) {
   const token = sentinelToken || '__cloak_broker_injected__';
   const client = mod.createIncognitoClient({
     apiKey: async () => token,
-    baseUrl: baseUrl || mod.DEFAULT_BASE_URL,
+    baseURL: baseUrl || mod.DEFAULT_BASE_URL,
     fetch: brokerFetch,
   });
   clientsByBase.set(key, client);
@@ -239,6 +241,7 @@ export function startWorkerLoop() {
   });
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+const invokedHref = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : '';
+if (import.meta.url === invokedHref) {
   startWorkerLoop();
 }

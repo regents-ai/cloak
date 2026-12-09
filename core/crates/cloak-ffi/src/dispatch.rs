@@ -78,16 +78,27 @@ fn get_or_open_kv_cache(dir: PathBuf, max_bytes: Option<u64>) -> Result<Arc<Encr
     g.insert(dir, Arc::clone(&cache));
     Ok(cache)
 }
-fn get_or_open_orbio(data_dir: Option<PathBuf>, tor_socks_proxy: Option<String>) -> Arc<OrbioService> {
-    static ORBIO: OnceLock<Mutex<HashMap<(PathBuf, Option<String>), Arc<OrbioService>>>> = OnceLock::new();
-    let dir = data_dir.unwrap_or_else(default_data_dir);
-    let proxy = tor_socks_proxy.filter(|s| !s.trim().is_empty());
-    let key = (dir.clone(), proxy.clone());
-    let mut g = ORBIO.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(s) = g.get(&key) { return Arc::clone(s); }
-    let svc = Arc::new(OrbioService::new(dir, proxy));
-    g.insert(key, Arc::clone(&svc));
+fn get_or_open_orbio(data_dir: Option<PathBuf>) -> Arc<OrbioService> {
+    OrbioService::shared(data_dir.unwrap_or_else(default_data_dir))
+}
+
+fn get_or_open_orbio_with_tor(data_dir: Option<PathBuf>, tor_socks_proxy: Option<String>) -> Arc<OrbioService> {
+    let svc = get_or_open_orbio(data_dir);
+    svc.set_tor_socks_proxy(tor_socks_proxy);
     svc
+}
+
+fn get_or_open_orbio_spend_ledger(dir: &std::path::Path) -> Arc<Mutex<cloak_core::SpendLedger>> {
+    static LEDGERS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<cloak_core::SpendLedger>>>>> = OnceLock::new();
+    let key = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut g = LEDGERS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    Arc::clone(
+        g.entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(cloak_core::SpendLedger::open(Some(dir.join("spend-ledger.json")), 200)))),
+    )
 }
 fn orbio_err(e: cloak_core::OrbioError) -> FfiError { FfiError::new(e.code(), e.to_string()) }
 fn val<T: Serialize>(v: T) -> FfiResult { serde_json::to_value(v).map_err(|e| FfiError::failed("serialize", e)) }
@@ -739,92 +750,96 @@ fn dispatch_orbio(op: &str, params: Value) -> FfiResult {
         // ---- Full Orbio Suite (OAuth 2.1, Incognito Private Text, Gateway, Tools, Infra) ----
         "orbio.status" => {
             let p = ffi_params!(default params; data_dir: Option<PathBuf>, profile: Option<SecurityProfile>, tor_socks_proxy: Option<String>);
-            val(get_or_open_orbio(p.data_dir, p.tor_socks_proxy).suite_status(p.profile.unwrap_or(SecurityProfile::PrivateCloud)))
+            val(get_or_open_orbio_with_tor(p.data_dir, p.tor_socks_proxy).suite_status(p.profile.unwrap_or(SecurityProfile::PrivateCloud)))
         }
         "orbio.start_oauth" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, profile: SecurityProfile, redirect_uri: String, #[serde(default)] extra_scopes: Vec<String>);
-            let svc = get_or_open_orbio(p.data_dir, None);
+            let svc = get_or_open_orbio(p.data_dir);
             val(ffi_runtime().block_on(svc.start_oauth(p.profile, &p.redirect_uri, &p.extra_scopes)).map_err(orbio_err)?)
         }
         "orbio.complete_oauth" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, profile: SecurityProfile, state: String, code: String, iss: Option<String>);
-            let svc = get_or_open_orbio(p.data_dir, None);
-            val(ffi_runtime().block_on(svc.complete_oauth(p.profile, &p.state, &p.code, p.iss.as_deref())).map_err(orbio_err)?)
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, profile: SecurityProfile, state: String, code: String, iss: Option<String>, #[serde(default)] via_tor: bool, tor_socks_proxy: Option<String>);
+            let svc = get_or_open_orbio_with_tor(p.data_dir, p.tor_socks_proxy);
+            val(ffi_runtime().block_on(svc.complete_oauth(p.profile, &p.state, &p.code, p.iss.as_deref(), p.via_tor)).map_err(orbio_err)?)
         }
         "orbio.refresh_key_info" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, profile: SecurityProfile);
-            let svc = get_or_open_orbio(p.data_dir, None);
-            val(ffi_runtime().block_on(svc.refresh_key_info(p.profile)).map_err(orbio_err)?)
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, profile: SecurityProfile, #[serde(default)] via_tor: bool, tor_socks_proxy: Option<String>);
+            let svc = get_or_open_orbio_with_tor(p.data_dir, p.tor_socks_proxy);
+            val(ffi_runtime().block_on(svc.refresh_key_info(p.profile, p.via_tor)).map_err(orbio_err)?)
         }
         "orbio.disconnect_local" => {
             let p = ffi_params!(default params; data_dir: Option<PathBuf>);
-            let svc = get_or_open_orbio(p.data_dir, None);
+            let svc = get_or_open_orbio(p.data_dir);
             ffi_runtime().block_on(svc.disconnect_local()).map_err(orbio_err)?;
             Ok(json!({ "disconnected": true }))
         }
         "orbio.revoke_upstream" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, profile: SecurityProfile);
-            let svc = get_or_open_orbio(p.data_dir, None);
-            let revoked = ffi_runtime().block_on(svc.revoke_upstream(p.profile)).map_err(orbio_err)?;
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, profile: SecurityProfile, #[serde(default)] via_tor: bool, tor_socks_proxy: Option<String>);
+            let svc = get_or_open_orbio_with_tor(p.data_dir, p.tor_socks_proxy);
+            let revoked = ffi_runtime().block_on(svc.revoke_upstream(p.profile, p.via_tor)).map_err(orbio_err)?;
             Ok(json!({ "revoked": revoked }))
         }
         "orbio.list_private_models" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, profile: SecurityProfile, #[serde(default)] via_tor: bool, tor_socks_proxy: Option<String>);
-            let svc = get_or_open_orbio(p.data_dir, p.tor_socks_proxy);
+            let svc = get_or_open_orbio_with_tor(p.data_dir, p.tor_socks_proxy);
             val(ffi_runtime().block_on(svc.list_private_models(p.profile, p.via_tor)).map_err(orbio_err)?)
         }
         "orbio.list_gateway_models" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, profile: SecurityProfile, #[serde(default)] via_tor: bool, tor_socks_proxy: Option<String>);
-            let svc = get_or_open_orbio(p.data_dir, p.tor_socks_proxy);
+            let svc = get_or_open_orbio_with_tor(p.data_dir, p.tor_socks_proxy);
             val(ffi_runtime().block_on(svc.list_gateway_models(p.profile, p.via_tor)).map_err(orbio_err)?)
         }
         "orbio.doctor" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, profile: SecurityProfile, provider: OrbioServingProvider, model: String, #[serde(default)] via_tor: bool, tor_socks_proxy: Option<String>);
-            let svc = get_or_open_orbio(p.data_dir, p.tor_socks_proxy);
+            let svc = get_or_open_orbio_with_tor(p.data_dir, p.tor_socks_proxy);
             ffi_runtime().block_on(svc.doctor(p.profile, p.provider, &p.model, p.via_tor)).map_err(orbio_err)
         }
         "orbio.run_private_text" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, profile: SecurityProfile, request: OrbioPrivateTextRequest, spend_policy: Option<SpendPolicy>, tor_socks_proxy: Option<String>);
             let dir = p.data_dir.clone().unwrap_or_else(default_data_dir);
-            let svc = get_or_open_orbio(Some(dir.clone()), p.tor_socks_proxy);
-            let mut ledger = cloak_core::SpendLedger::open(Some(dir.join("spend-ledger.json")), 200);
+            let svc = get_or_open_orbio_with_tor(Some(dir.clone()), p.tor_socks_proxy);
+            let ledger = get_or_open_orbio_spend_ledger(&dir);
             let pol = p.spend_policy.unwrap_or_default();
-            val(ffi_runtime().block_on(svc.run_private_text(p.profile, &p.request, &pol, &mut ledger, |_| {})).map_err(orbio_err)?)
+            val(ffi_runtime().block_on(svc.run_private_text_with_sink(p.profile, &p.request, &pol, ledger.as_ref(), |_| {})).map_err(orbio_err)?)
         }
         "orbio.cancel" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, operation_id: Uuid);
-            get_or_open_orbio(p.data_dir, None).cancel_operation(p.operation_id);
-            Ok(json!({ "cancelled": true }))
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, operation_id: Option<Uuid>);
+            let svc = get_or_open_orbio(p.data_dir);
+            let cancelled = match p.operation_id {
+                Some(id) => svc.cancel_operation(id),
+                None => svc.cancel_all_active() > 0,
+            };
+            Ok(json!({ "cancelled": cancelled }))
         }
         "orbio.list_tools" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, profile: SecurityProfile, #[serde(default)] via_tor: bool, tor_socks_proxy: Option<String>);
-            let svc = get_or_open_orbio(p.data_dir, p.tor_socks_proxy);
+            let svc = get_or_open_orbio_with_tor(p.data_dir, p.tor_socks_proxy);
             val(ffi_runtime().block_on(svc.list_tools(p.profile, p.via_tor)).map_err(orbio_err)?)
         }
         "orbio.call_tool" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, profile: SecurityProfile, request: OrbioToolCallRequest, spend_policy: Option<SpendPolicy>, tor_socks_proxy: Option<String>);
             let dir = p.data_dir.clone().unwrap_or_else(default_data_dir);
-            let svc = get_or_open_orbio(Some(dir.clone()), p.tor_socks_proxy);
-            let mut ledger = cloak_core::SpendLedger::open(Some(dir.join("spend-ledger.json")), 200);
+            let svc = get_or_open_orbio_with_tor(Some(dir.clone()), p.tor_socks_proxy);
+            let ledger = get_or_open_orbio_spend_ledger(&dir);
             let pol = p.spend_policy.unwrap_or_default();
-            val(ffi_runtime().block_on(svc.call_tool(p.profile, &p.request, &pol, &mut ledger)).map_err(orbio_err)?)
+            val(ffi_runtime().block_on(svc.call_tool_with_sink(p.profile, &p.request, &pol, ledger.as_ref())).map_err(orbio_err)?)
         }
         "orbio.list_infra_tools" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, profile: SecurityProfile, #[serde(default)] via_tor: bool, tor_socks_proxy: Option<String>);
-            let svc = get_or_open_orbio(p.data_dir, p.tor_socks_proxy);
+            let svc = get_or_open_orbio_with_tor(p.data_dir, p.tor_socks_proxy);
             val(ffi_runtime().block_on(svc.list_infra_tools(p.profile, p.via_tor)).map_err(orbio_err)?)
         }
         "orbio.call_infra" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, profile: SecurityProfile, request: OrbioInfraCallRequest, spend_policy: Option<SpendPolicy>, tor_socks_proxy: Option<String>);
             let dir = p.data_dir.clone().unwrap_or_else(default_data_dir);
-            let svc = get_or_open_orbio(Some(dir.clone()), p.tor_socks_proxy);
-            let mut ledger = cloak_core::SpendLedger::open(Some(dir.join("spend-ledger.json")), 200);
+            let svc = get_or_open_orbio_with_tor(Some(dir.clone()), p.tor_socks_proxy);
+            let ledger = get_or_open_orbio_spend_ledger(&dir);
             let pol = p.spend_policy.unwrap_or_default();
-            val(ffi_runtime().block_on(svc.call_infra_tool(p.profile, &p.request, &pol, &mut ledger)).map_err(orbio_err)?)
+            val(ffi_runtime().block_on(svc.call_infra_tool_with_sink(p.profile, &p.request, &pol, ledger.as_ref())).map_err(orbio_err)?)
         }
         "orbio.recent_receipts" => {
             let p = ffi_params!(default params; data_dir: Option<PathBuf>);
-            val(get_or_open_orbio(p.data_dir, None).recent_receipts())
+            val(get_or_open_orbio(p.data_dir).recent_receipts())
         }
         "orbio.validate_incognito_request" => {
             let p = ffi_params!(params; body: Value);
@@ -832,10 +847,20 @@ fn dispatch_orbio(op: &str, params: Value) -> FfiResult {
             Ok(json!({ "valid": true, "prompt": prompt, "maxTokens": max_tokens }))
         }
         "orbio.gateway_access_token" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, profile: SecurityProfile);
-            let svc = get_or_open_orbio(p.data_dir, None);
-            let tok = ffi_runtime().block_on(svc.oauth().access_token(p.profile, Utc::now())).map_err(orbio_err)?;
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, profile: SecurityProfile, #[serde(default)] via_tor: bool, tor_socks_proxy: Option<String>);
+            let svc = get_or_open_orbio_with_tor(p.data_dir, p.tor_socks_proxy);
+            let tok = ffi_runtime().block_on(svc.oauth().access_token(p.profile, p.via_tor, Utc::now())).map_err(orbio_err)?;
             Ok(json!({ "accessToken": tok.as_str() }))
+        }
+        "orbio.gateway_http" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, profile: SecurityProfile, method: String, suffix: String, body_base64: Option<String>, #[serde(default)] via_tor: bool, tor_socks_proxy: Option<String>);
+            let svc = get_or_open_orbio_with_tor(p.data_dir, p.tor_socks_proxy);
+            let body_bytes = match p.body_base64 {
+                Some(ref b64) => Some(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64).map_err(|e| FfiError::new("invalid_body", e.to_string()))?),
+                None => None,
+            };
+            let bytes = ffi_runtime().block_on(svc.gateway_http(p.profile, &p.method, &p.suffix, body_bytes.as_deref(), p.via_tor)).map_err(orbio_err)?;
+            Ok(json!({ "bodyBase64": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes) }))
         }
         _ => Err(FfiError::new("unknown_op", format!("unsupported cloak-ffi op: {op}"))),
     }

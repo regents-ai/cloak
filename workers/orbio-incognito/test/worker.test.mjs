@@ -108,3 +108,36 @@ test('worker routes all outbound HTTP through broker_http without real OAuth cre
     child.kill();
   }
 });
+
+test('worker honors custom baseUrl (passed as baseURL to SDK) and pathToFileURL entrypoint', async () => {
+  const { child, nextMsg, send } = spawnWorker();
+  try {
+    send({
+      type: 'cmd',
+      id: 4,
+      op: 'doctor',
+      params: {
+        baseUrl: 'https://custom.orbio.test/api/v1',
+        provider: 'orbio-private',
+        model: 'orbio/deepseek-v4.1-flash-uncensored',
+        sentinelToken: '__cloak_broker_injected__',
+      },
+    });
+    const msg = await nextMsg();
+    assert.equal(msg.type, 'broker_http');
+    assert.ok(
+      msg.url.startsWith('https://custom.orbio.test/api/v1/incognito/orbio/attestation?'),
+      `expected custom baseURL to be honored, got: ${msg.url}`,
+    );
+    send({
+      type: 'broker_http_reply',
+      id: msg.id,
+      error: { code: 'orbio_broker_blocked', message: 'stop test' },
+    });
+    const finalMsg = await nextMsg();
+    assert.equal(finalMsg.type, 'result');
+    assert.equal(finalMsg.id, 4);
+  } finally {
+    child.kill();
+  }
+});
