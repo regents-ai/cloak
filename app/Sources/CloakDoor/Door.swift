@@ -60,6 +60,7 @@ public struct AgentRequest: Identifiable, Sendable {
     public internal(set) var route: Door.MacRoute?, destination, model, blockedSecret, privacyDegraded, projectName: String?
     public internal(set) var reworded, shielded: Int?; public internal(set) var restoredPlaceholderCount = 0
     public internal(set) var leanTokensSaved = 0, healedToolCalls = 0
+    public internal(set) var promptTokens, completionTokens, cachedPromptTokens, cacheWriteTokens, cacheHitPercent: Int?
     public internal(set) var reservedMicroUSD, chargedMicroUSD: UInt64?; public internal(set) var spendStatus: SpendReceipt.Status?
     public internal(set) var sentReceipt: SentCloudReceipt?; public internal(set) var stage = Stage.rewording, took: Duration?, messages: [Message] = []
     public init(sender: Sender, senderName: String? = nil) { self.sender = sender; self.senderName = senderName }
@@ -132,6 +133,7 @@ public final class Door {
         let routeTransportDescription: @Sendable (MacRoute) -> String, boundlessAttribution: @Sendable () -> Bool
         let neuralDetector: NeuralSpanDetector?, autoFailoverRoutes: @Sendable (MacRoute) -> [MacRoute]
         let onRailOutcome: @Sendable (MacRoute, String?, Bool, String?, Bool) -> Void, contextProvider: @Sendable (UUID?) -> LocalContextSnapshot
+        let remoteMCPPolicy: @Sendable () -> (dataDir: String, securityProfile: String, offlineEnforced: Bool)
 
         public init(
             reword: @escaping @Sendable ([String]) async throws(RewriteStop) -> [String], queue: PayQueue,
@@ -156,7 +158,8 @@ public final class Door {
             routeTransportDescription: (@Sendable (MacRoute) -> String)? = nil, boundlessAttribution: @escaping @Sendable () -> Bool = { false },
             neuralDetector: NeuralSpanDetector? = nil, autoFailoverRoutes: @escaping @Sendable (MacRoute) -> [MacRoute] = { _ in [] },
             onRailOutcome: @escaping @Sendable (MacRoute, String?, Bool, String?, Bool) -> Void = { _, _, _, _, _ in },
-            contextProvider: @escaping @Sendable (UUID?) -> LocalContextSnapshot = { _ in .empty }
+            contextProvider: @escaping @Sendable (UUID?) -> LocalContextSnapshot = { _ in .empty },
+            remoteMCPPolicy: (@Sendable () -> (dataDir: String, securityProfile: String, offlineEnforced: Bool))? = nil
         ) {
             self.reword = reword; self.queue = queue; self.exchange = exchange; self.wallet = wallet; self.key = key; self.sealing = sealing
             self.macRoute = macRoute ?? { switch macPayment() { case .zkapi: .zkapi; case .tempo: .tempo; case .venice: .venice } }
@@ -182,6 +185,7 @@ public final class Door {
             } }
             self.boundlessAttribution = boundlessAttribution; self.neuralDetector = neuralDetector
             self.autoFailoverRoutes = autoFailoverRoutes; self.onRailOutcome = onRailOutcome; self.contextProvider = contextProvider
+            self.remoteMCPPolicy = remoteMCPPolicy ?? { ("", "privateCloud", false) }
         }
     }
 
@@ -456,6 +460,14 @@ public final class Door {
         var isAnthropic = false
         do {
             let (req, after) = try await HTTPRequest.head(connection); isAnthropic = req.path.hasPrefix("/v1/messages")
+            if side == .mac, let remote = try admitRemoteMCPBridge(req) {
+                let body = try await req.body(after: after, from: connection); limit.cancel()
+                let pol = parts.remoteMCPPolicy()
+                let dataDir = pol.dataDir.isEmpty ? file.deletingLastPathComponent().path : pol.dataDir
+                let resp = await LocalContextAPI.handleRemoteBridge(req, body: body, lease: remote, dataDir: dataDir, permissionCenter: permissionCenter, snapshot: parts.contextProvider(nil))
+                await answer(resp, on: connection, since: started)
+                return
+            }
             let (app, route) = try admit(req, from: side), body = try await req.body(after: after, from: connection); limit.cancel()
             await routing(req, body: body, for: app, route: route, from: side, on: connection, since: started)
         } catch let f as Failure { limit.cancel(); await answer(f.response(anthropic: isAnthropic), on: connection, since: started) }
@@ -525,6 +537,24 @@ public final class Door {
         if let h = ready.permissionHoldID { permissionCenter.releaseInferenceBudgetHold(h) }
         if let r = ready.reservationID { await parts.spendLedger.release(reservationID: r, failed: false); spendSnapshot = await parts.spendLedger.snapshot() }
         note(ready.listed) { e in e.spendStatus = ready.reservationID != nil ? .released : e.spendStatus; if clearReceipt { e.sentReceipt = nil }; e.end(endStage) }
+    }
+
+    private func admitRemoteMCPBridge(_ request: HTTPRequest) throws(Failure) -> HermesRemoteMcpValidatedDTO? {
+        let rawPass: Substring
+        if let h = request.headers["authorization"], h.hasPrefix("Bearer ") { rawPass = h.dropFirst(7) }
+        else if let k = request.headers["x-api-key"], !k.isEmpty { rawPass = Substring(k) } else { return nil }
+        guard rawPass.hasPrefix("cloak-rmcp-") else { return nil }
+        guard request.headers["origin"] == nil, request.headers["sec-fetch-site"] != "cross-site" else { throw .origin }
+        guard request.path == "/v1/context/mcp" || request.path == "/v1/context/capabilities" else {
+            throw Failure(403, "remote_mcp_scope_violation", "Remote MCP Bridge tokens are restricted to /v1/context/mcp and cannot call LLM or billing endpoints.")
+        }
+        if isPaused { throw Failure(503, "connected_apps_paused", "Connected apps are paused in Cloak. Resume connected apps to allow Remote MCP requests.") }
+        let pol = parts.remoteMCPPolicy()
+        let dataDir = pol.dataDir.isEmpty ? file.deletingLastPathComponent().path : pol.dataDir
+        guard let validated = try? CloakFFI.validateHermesRemoteMCPToken(
+            dataDir: dataDir, token: String(rawPass), securityProfile: pol.securityProfile, offlineSessionEnforced: pol.offlineEnforced
+        ) else { throw .pass }
+        return validated
     }
 
     private func admit(_ request: HTTPRequest, from side: Side) throws(Failure) -> (UUID, MacRoute) {
@@ -927,11 +957,22 @@ public final class Door {
                 let (restored, count) = PrivacyShield.restoreCompletionJSON(completionData, map: map); completionData = restored
                 if count > 0 { note(ready.listed) { $0.restoredPlaceholderCount = count; $0.sentReceipt?.restoredPlaceholderCount = count } }
             }
+            let parsedUsage = Self.parseTokenUsage(from: completionData)
+            if let u = parsedUsage {
+                note(ready.listed) { e in
+                    e.promptTokens = u.prompt; e.completionTokens = u.completion
+                    e.cachedPromptTokens = u.cached; e.cacheWriteTokens = u.cacheWrite; e.cacheHitPercent = u.hitPct
+                    if let existing = e.sentReceipt?.usage {
+                        e.sentReceipt?.usage = existing.withTokens(prompt: u.prompt, completion: u.completion, cachedInput: u.cached, cacheWrite: u.cacheWrite, cachedIncluded: u.cachedIncluded)
+                    }
+                }
+            }
             var response = switch ready.wire {
             case .anthropic(let m): try Anthropic.answer(completionData, requestedModel: m, streaming: ready.streaming)
             case .responses(let m): try Responses.answer(completionData, requestedModel: m, streaming: ready.streaming)
             case .chatCompletions: try Asked.answer(completionData, streaming: ready.streaming)
             }
+            if let pct = parsedUsage?.hitPct { response.headers.append(("X-Cloak-Prompt-Cache-Hit-Pct", String(pct))) }
             if ready.degradedPrivacyReason != nil { response.headers.append(("X-Cloak-Privacy-Mode", "degraded-regex-only")) }
             if let resID = ready.reservationID { await settleReservation(ready: ready, reservationID: resID, completion: completion, tempoVoucherDeltaMicroUSD: tempoDelta) }
             let targetModel = (try? JSONSerialization.jsonObject(with: ready.body) as? [String: Any])?["model"] as? String
@@ -950,7 +991,9 @@ public final class Door {
         func commitSettled(_ amount: UInt64, source: SpendCostSource, diem: UInt64? = nil, usd: UInt64? = nil, receipt: CloudUsageReceipt, detail: String) async {
             await parts.spendLedger.settle(reservationID: reservationID, actualMicroUSD: amount, costSource: source, diemCreditsMicroUSD: diem, usdCreditsMicroUSD: usd)
             spendSnapshot = await parts.spendLedger.snapshot()
-            note(ready.listed) { e in e.chargedMicroUSD = amount; e.spendStatus = .settled; e.sentReceipt?.usage = receipt; e.sentReceipt?.spending = CloudSpendingSummary(method: receipt.spendingSummaryMethod, detail: detail) }
+            let u = Self.parseTokenUsage(from: completion)
+            let enriched = u.map { receipt.withTokens(prompt: $0.prompt, completion: $0.completion, cachedInput: $0.cached, cacheWrite: $0.cacheWrite, cachedIncluded: $0.cachedIncluded) } ?? receipt
+            note(ready.listed) { e in e.chargedMicroUSD = amount; e.spendStatus = .settled; e.sentReceipt?.usage = enriched; e.sentReceipt?.spending = CloudSpendingSummary(method: enriched.spendingSummaryMethod, detail: detail) }
         }
         func commitAmbiguous(_ receipt: CloudUsageReceipt, detail: String) async {
             await parts.spendLedger.markAmbiguous(reservationID: reservationID); spendSnapshot = await parts.spendLedger.snapshot()
@@ -1054,6 +1097,26 @@ public final class Door {
             return (body, max(fallbackMinMicroUSD, protoCap, inCost.saturatingAdd(UInt64(ceil(Double(minAllowedOutputTokens) * outRate))), effectiveCapMicroUSD.saturatingAdd(1)))
         }
         return (body, max(fallbackMinMicroUSD, protoCap, inCost.saturatingAdd(UInt64(ceil(Double(defaultUnboundedOutputTokens) * outRate)))))
+    }
+    private struct ParsedTokenUsage: Sendable {
+        let prompt, completion, cached, cacheWrite, hitPct: Int?
+        let cachedIncluded: Bool
+    }
+    private nonisolated static func parseTokenUsage(from completion: Data) -> ParsedTokenUsage? {
+        guard let u = (try? JSONSerialization.jsonObject(with: completion) as? [String: Any])?["usage"] as? [String: Any] else { return nil }
+        let prompt = (u["prompt_tokens"] as? Int) ?? (u["input_tokens"] as? Int)
+        let comp = (u["completion_tokens"] as? Int) ?? (u["output_tokens"] as? Int)
+        let details = u["prompt_tokens_details"] as? [String: Any]
+        let cached = (details?["cached_tokens"] as? Int) ?? (u["cache_read_input_tokens"] as? Int)
+        let write = (u["cache_creation_input_tokens"] as? Int) ?? (details?["cache_write_tokens"] as? Int)
+        guard prompt != nil || comp != nil || cached != nil else { return nil }
+        let cachedIncluded = (u["cache_read_input_tokens"] == nil)
+        let hitPct: Int? = {
+            guard let c = cached, c > 0 else { return nil }
+            let denom = cachedIncluded ? max(prompt ?? 0, c) : (prompt ?? 0) + c + (write ?? 0)
+            return denom > 0 ? min(100, (c * 100) / denom) : nil
+        }()
+        return ParsedTokenUsage(prompt: prompt, completion: comp, cached: cached, cacheWrite: write, hitPct: hitPct, cachedIncluded: cachedIncluded)
     }
     private nonisolated static func estimatedMicroUSDFromUsage(from completion: Data, pricing: ModelPricing?) -> UInt64? {
         guard let u = (try? JSONSerialization.jsonObject(with: completion) as? [String: Any])?["usage"] as? [String: Any] else { return nil }

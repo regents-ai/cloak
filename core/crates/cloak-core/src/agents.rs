@@ -322,6 +322,8 @@ pub enum AgentError {
     Io(#[from] std::io::Error),
     #[error("That app's settings file couldn't be read. Fix or remove it, then try again.")]
     Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    Policy(String),
 }
 
 #[derive(Debug, Serialize, Deserialize)]

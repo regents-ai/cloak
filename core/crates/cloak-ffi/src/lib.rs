@@ -613,5 +613,21 @@ mod tests {
         assert_eq!(esc["ok"], true);
         assert_eq!(esc["result"]["singleTurnOnly"], true);
         assert!(esc["result"]["completenessWarning"].is_string());
+
+        // 5. Hermes Phase 2 FFI roundtrip (scrubbed cloud bundle + remote MCP lease lifecycle)
+        let h_home = tmp.path().join("hermes-home");
+        std::fs::create_dir_all(h_home.join(".hermes/memories")).unwrap();
+        std::fs::write(h_home.join(".hermes/memories/USER.md"), "Email: dev@acme.example\n").unwrap();
+        let b_out = tmp.path().join("hermes-export");
+        let exp = call("agents.export_hermes_cloud_bundle", json!({ "home": h_home, "outputDir": b_out, "maskPii": true }));
+        assert_eq!(exp["ok"], true);
+        assert_eq!(exp["result"]["totalPiiMasked"], 1);
+        let mk = call("agents.hermes_remote_mcp_create", json!({ "dataDir": tmp.path(), "doorPort": 8742, "label": "VPS", "ttlMinutes": 30, "securityProfile": "privateCloud" }));
+        assert_eq!(mk["ok"], true);
+        let tok = mk["result"]["oneTimeToken"].as_str().unwrap();
+        let val_res = call("agents.hermes_remote_mcp_validate", json!({ "dataDir": tmp.path(), "token": tok, "securityProfile": "privateCloud" }));
+        assert_eq!(val_res["result"]["label"], "VPS");
+        let rev = call("agents.hermes_remote_mcp_revoke", json!({ "dataDir": tmp.path() }));
+        assert_eq!(rev["result"]["revoked"], 1);
     }
 }

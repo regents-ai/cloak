@@ -134,6 +134,10 @@ const RPC_HANDLERS: Record<string, (args?: Record<string, unknown>) => unknown> 
   },
   unwire_hermes_privacy: () => true,
   audit_hermes_cloud_migration: (a) => ({ profileName: (a?.profileName as string | null) ?? "default", scannedFiles: 2, secretFindingCount: 0, piiFindingCount: 0, clean: true, findings: [], summary: "Scanned 2 file(s) in Hermes profile `default`: no secrets or personal identifiers detected (.env excluded)." }) satisfies T.HermesCloudAuditReportDto,
+  export_hermes_cloud_bundle: (a) => ({ profileName: (a?.profileName as string | null) ?? "default", outputDir: "~/cloak-hermes-bundle", exportedAt: new Date().toISOString(), files: [], excludedFiles: [".env (never exported)"], totalSecretsRedacted: 0, totalPiiMasked: 0, bundleSha256: "preview0000", summary: "Exported scrubbed Hermes bundle (preview)." }) satisfies T.HermesCloudBundleExportDto,
+  get_hermes_remote_mcp_status: () => ({ allowedByProfile: true, blockedReason: null, activeLeases: [] }) satisfies T.HermesRemoteMcpStatusDto,
+  create_hermes_remote_mcp_lease: () => ({ lease: { id: "lease-1", label: "Hermes Cloud", tokenPrefix: "cloak-rmcp-preview", createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3600000).toISOString(), remainingMinutes: 60, allowedTools: ["cloak_get_profile", "cloak_search_library", "cloak_get_projects"], callCount: 0, secretsRedactedCount: 0 }, oneTimeToken: "cloak-rmcp-preview", sshTunnelCommand: "ssh -N -R 127.0.0.1:8743:127.0.0.1:8742 <user>@<host>", tailscaleServeCommand: "tailscale serve --https=8743 http://127.0.0.1:8742/v1/context/mcp", remoteHermesYamlSnippet: "mcp_servers:\n  cloak-desktop-vault:\n    url: http://127.0.0.1:8743/v1/context/mcp" }) satisfies T.HermesRemoteMcpCreateOutcomeDto,
+  revoke_hermes_remote_mcp_lease: () => 1,
 };
 
 export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): TRes {

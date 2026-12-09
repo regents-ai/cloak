@@ -840,6 +840,26 @@ impl CloakRuntime {
     pub fn audit_hermes_cloud_migration_internal(&self, profile_name: Option<String>) -> cloak_core::HermesCloudAuditReport {
         cloak_core::audit_hermes_profile_for_cloud(profile_name.as_deref(), &self.home_dir)
     }
+    pub fn export_hermes_cloud_bundle_internal(&self, profile_name: Option<String>, mask_pii: bool) -> Result<cloak_core::HermesCloudBundleExport, AppError> {
+        let pname = profile_name.as_deref().unwrap_or("default");
+        let stamp = Utc::now().format("%Y%m%d-%H%M%S");
+        let out_dir = self.data_dir.join("hermes-cloud-bundles").join(format!("hermes-cloud-bundle-{pname}-{stamp}"));
+        let words = cloak_core::PrivacyShieldPolicy::parse_private_terms(&self.door_state.config().private_words);
+        cloak_core::export_hermes_cloud_migration_bundle(profile_name.as_deref(), &self.home_dir, &out_dir, mask_pii, &words)
+            .map_err(logged("apps", AppError::AgentWire))
+    }
+    pub fn hermes_remote_mcp_status_internal(&self) -> cloak_core::HermesRemoteMcpStatus {
+        let cfg = self.door_state.config();
+        cloak_core::hermes_remote_mcp_status(&self.data_dir, cfg.security_profile(), cfg.offline_session_enforced)
+    }
+    pub fn create_hermes_remote_mcp_lease_internal(&self, label: String, ttl_minutes: u32, allow_memory: bool, allow_write_draft: bool) -> Result<cloak_core::HermesRemoteMcpCreateOutcome, AppError> {
+        let cfg = self.door_state.config();
+        cloak_core::create_hermes_remote_mcp_lease(&self.data_dir, self.door_port(), &label, ttl_minutes, allow_memory, allow_write_draft, cfg.security_profile(), cfg.offline_session_enforced)
+            .map_err(logged("apps", AppError::AgentWire))
+    }
+    pub fn revoke_hermes_remote_mcp_lease_internal(&self, lease_id: Option<String>) -> Result<usize, AppError> {
+        cloak_core::revoke_hermes_remote_mcp_lease(&self.data_dir, lease_id.as_deref()).map_err(logged("apps", AppError::AgentWire))
+    }
 
     pub async fn compute_wallet_balances(&self) -> Result<ChainBalanceSummaryDto, AppError> {
         let (cfg, (mut addrs, has_near, has_venice)) = (self.door_state.config(), {
@@ -942,6 +962,7 @@ impl CloakRuntime {
             status: "allowed".into(), secrets_blocked: 0, entities_masked: 0, secret_kinds: Vec::new(), cost_micro_usd: 0, summary: dto.summary.clone(),
             destination_host: "api.relay.link".into(), privacy_mode: if record.gasless_permit { "Gasless EIP-3009 permit" } else { "Validated Relay deposit" }.into(),
             signature_status: None, redacted_wire_preview: format!("Bridge intent {} submitted (signing key remained strictly local).", record.request_id),
+            prompt_tokens: None, completion_tokens: None, cached_prompt_tokens: None, cache_write_tokens: None,
         });
         Ok(dto)
     }
@@ -1421,6 +1442,10 @@ blocking_rt_cmd!(detect_coding_tools() -> Vec<DetectedCodingTool>, |rt| {
 });
 blocking_rt_cmd!(get_hermes_status() -> cloak_core::HermesInstallationStatus, |rt| Ok(rt.hermes_status_internal()));
 blocking_rt_cmd!(audit_hermes_cloud_migration(profile_name: Option<String>) -> cloak_core::HermesCloudAuditReport, |rt| Ok(rt.audit_hermes_cloud_migration_internal(profile_name)));
+blocking_rt_cmd!(export_hermes_cloud_bundle(profile_name: Option<String>, mask_pii: Option<bool>) -> cloak_core::HermesCloudBundleExport, |rt| rt.export_hermes_cloud_bundle_internal(profile_name, mask_pii.unwrap_or(true)));
+blocking_rt_cmd!(get_hermes_remote_mcp_status() -> cloak_core::HermesRemoteMcpStatus, |rt| Ok(rt.hermes_remote_mcp_status_internal()));
+blocking_rt_cmd!(create_hermes_remote_mcp_lease(label: Option<String>, ttl_minutes: Option<u32>, allow_memory: Option<bool>, allow_write_draft: Option<bool>) -> cloak_core::HermesRemoteMcpCreateOutcome, |rt| rt.create_hermes_remote_mcp_lease_internal(label.unwrap_or_else(|| "Hermes Cloud".into()), ttl_minutes.unwrap_or(60), allow_memory.unwrap_or(false), allow_write_draft.unwrap_or(false)));
+blocking_rt_cmd!(revoke_hermes_remote_mcp_lease(lease_id: Option<String>) -> usize, |rt| rt.revoke_hermes_remote_mcp_lease_internal(lease_id));
 
 rt_cmds! { async
     smart_private_suggestions() -> Vec<SmartPrivateSuggestionDto>, |rt| rt.smart_private_suggestions().await;
@@ -1587,6 +1612,7 @@ fn make_chat_activity(
         id: id.into(), timestamp: timestamp.into(), app_name: "Cloak Chat".into(), route, model: model.into(),
         status: status.into(), secrets_blocked, entities_masked, secret_kinds, cost_micro_usd, summary,
         destination_host: route.destination_host().into(), privacy_mode, signature_status, redacted_wire_preview,
+        prompt_tokens: None, completion_tokens: None, cached_prompt_tokens: None, cache_write_tokens: None,
     }
 }
 
@@ -2773,6 +2799,7 @@ fn record_tripwire_activity(rt: &CloakRuntime, prompt: TripwirePromptEvent, deci
         status: status.into(), secrets_blocked: prompt.secret_kinds.len() as u32, entities_masked: 0, secret_kinds: prompt.secret_kinds,
         cost_micro_usd: 0, summary, destination_host: route.destination_host().into(), privacy_mode: "Secret alert".into(),
         signature_status: None, redacted_wire_preview: preview.into(),
+        prompt_tokens: None, completion_tokens: None, cached_prompt_tokens: None, cache_write_tokens: None,
     });
 }
 tauri_emit_cmd!(resolve_tripwire_decision(prompt_id: String, decision: TripwireDecision) -> (), |app, rt| {
@@ -3360,7 +3387,7 @@ pub fn run() {
             websites::start_website_import, websites::control_website_import, websites::list_websites, websites::save_website, websites::read_website, websites::remove_website,
             get_app_state, update_settings, set_security_profile, apply_firewall_preset, update_firewall_rule, update_spend_policy, set_door_port, open_door_again,
             clear_spend_receipts, reveal_ledger_backup, reset_spend_ledger, get_cloud_spend_summary, export_cloud_spend_report, restore_defaults, set_chat_model, set_default_route,
-            detect_coding_tools, wire_coding_tool, unwire_coding_tool, get_hermes_status, wire_hermes_privacy, unwire_hermes_privacy, audit_hermes_cloud_migration, test_door_connection, list_connected_apps, create_connected_app, remove_connected_app, set_app_pinned, set_app_paused, set_app_rules,
+            detect_coding_tools, wire_coding_tool, unwire_coding_tool, get_hermes_status, wire_hermes_privacy, unwire_hermes_privacy, audit_hermes_cloud_migration, export_hermes_cloud_bundle, get_hermes_remote_mcp_status, create_hermes_remote_mcp_lease, revoke_hermes_remote_mcp_lease, test_door_connection, list_connected_apps, create_connected_app, remove_connected_app, set_app_pinned, set_app_paused, set_app_rules,
             list_recent_activity, scrub_preview, send_chat_turn, review_chat_turn, stop_chat_turn, get_neural_pii_status, download_neural_pii_model, remove_neural_pii_model,
             trust_proofs::export_chat_receipt, discover_local_servers, set_local_server, upsert_project_profile, delete_project_profile, set_active_project_profile,
             workspace_voice::list_voice_notes, workspace_voice::save_voice_transcript, workspace_voice::summarize_voice_note, workspace_voice::transcribe_voice_wav, workspace_voice::delete_voice_note,

@@ -10,7 +10,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, Duration, Utc};
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::agents::{
     AgentAutoWirer, AgentError, ContextMcpWireOutcome, LocalToolDetector, TargetShell, WireOutcome,
@@ -19,6 +23,8 @@ use crate::agents::{
 use crate::local_models_studio::ConnectedAppModelSpec;
 use crate::privacy_shield::PrivacyShield;
 use crate::scrub_engine::ScrubEngine;
+use crate::security_profile::SecurityProfile;
+use crate::state::{constant_time_eq, hash_api_key};
 use crate::storage;
 
 pub const HERMES_PROVIDER_START: &str = "# >>> cloak-managed:provider >>>";
@@ -1028,6 +1034,396 @@ pub fn audit_hermes_profile_for_cloud(profile_name: Option<&str>, home: &Path) -
     HermesCloudAuditReport { profile_name: pname, scanned_files, secret_finding_count, pii_finding_count, clean, findings, summary }
 }
 
+// ---- Phase 2: Scrubbed Local-to-Cloud Migration Bundle Exporter ----
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HermesCloudBundleFile {
+    pub relative_path: String,
+    pub sha256: String,
+    pub byte_len: usize,
+    pub secrets_redacted: usize,
+    pub pii_masked: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HermesCloudBundleExport {
+    pub profile_name: String,
+    pub output_dir: String,
+    pub exported_at: String,
+    pub files: Vec<HermesCloudBundleFile>,
+    pub excluded_files: Vec<String>,
+    pub total_secrets_redacted: usize,
+    pub total_pii_masked: usize,
+    pub bundle_sha256: String,
+    pub summary: String,
+}
+
+fn redact_detected_secrets(input: &str) -> (String, usize) {
+    PrivacyShield::scrub_secrets(input)
+}
+
+fn sanitize_hermes_config_for_cloud(raw: &str) -> (String, usize) {
+    let mut text = strip_lines_between(raw, HERMES_PROVIDER_START, HERMES_PROVIDER_END);
+    text = strip_lines_between(&text, HERMES_MODEL_START, HERMES_MODEL_END);
+    text = strip_lines_between(&text, HERMES_AUX_START, HERMES_AUX_END);
+    text = strip_lines_between(&text, HERMES_MCP_START, HERMES_MCP_END);
+    let mut redacted = 0usize;
+    let mut lines = vec![
+        "# Exported by Regents Cloak (scrubbed for Hermes Cloud migration).".to_string(),
+        "# Localhost Cloak blocks and inline credentials were stripped; configure secrets in Hermes Cloud.".to_string(),
+    ];
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let mut replaced_key = false;
+        if !trimmed.starts_with('#') && let Some(colon) = line.find(':') {
+            let key = line[..colon].trim().to_ascii_lowercase();
+            let val = line[colon + 1..].trim();
+            let is_secret_key = matches!(key.as_str(), "api_key" | "apikey" | "token" | "access_token" | "secret" | "secret_key" | "password" | "authorization");
+            if is_secret_key && !val.is_empty() && !matches!(val, "null" | "~" | "\"\"" | "''" | "{}" | "[]") && !val.contains("SET_IN_HERMES_CLOUD") {
+                lines.push(format!("{}: \"<SET_IN_HERMES_CLOUD_SECRETS>\"", &line[..colon]));
+                redacted += 1;
+                replaced_key = true;
+            }
+        }
+        if !replaced_key {
+            let (clean_line, n) = redact_detected_secrets(line);
+            redacted += n;
+            lines.push(clean_line);
+        }
+    }
+    let mut out = lines.join("\n").trim_end_matches('\n').to_string();
+    out.push('\n');
+    (out, redacted)
+}
+
+/// Non-destructively exports a privacy-scrubbed Hermes Cloud migration bundle from a local profile.
+/// Strictly excludes `.env`, `.pem`, `.key`, and symlinks, redacts all detected secrets & optional PII,
+/// and fails closed (removing the staged output) if post-scrub verification detects any surviving secret.
+pub fn export_hermes_cloud_migration_bundle(
+    profile_name: Option<&str>,
+    home: &Path,
+    output_dir: &Path,
+    mask_pii: bool,
+    private_words: &[String],
+) -> Result<HermesCloudBundleExport, AgentError> {
+    let pname = sanitize_profile_name(profile_name, home);
+    let src_dir = hermes_home_for_profile(home, Some(&pname));
+    let mut targets: Vec<(String, PathBuf, bool)> = vec![
+        ("memories/USER.md".into(), src_dir.join("memories/USER.md"), false),
+        ("memories/MEMORY.md".into(), src_dir.join("memories/MEMORY.md"), false),
+        ("SOUL.md".into(), src_dir.join("SOUL.md"), false),
+        ("config.cloud.yaml".into(), src_dir.join("config.yaml"), true),
+    ];
+    let mut excluded_files = Vec::new();
+    for env_name in [".env", ".env.local", ".envrc"] {
+        if src_dir.join(env_name).exists() { excluded_files.push(format!("{env_name} (never exported)")); }
+    }
+    let skills_root = src_dir.join("skills");
+    if skills_root.is_dir() {
+        let mut stack = vec![skills_root];
+        let mut count = 0usize;
+        while let Some(cur) = stack.pop() {
+            if count >= AUDIT_MAX_SKILL_FILES { break; }
+            if let Ok(rd) = fs::read_dir(&cur) {
+                let mut entries: Vec<_> = rd.flatten().collect();
+                entries.sort_by_key(|e| e.file_name());
+                for entry in entries {
+                    if count >= AUDIT_MAX_SKILL_FILES { break; }
+                    let p = entry.path();
+                    let Ok(meta) = fs::symlink_metadata(&p) else { continue; };
+                    let fname = entry.file_name().to_string_lossy().into_owned();
+                    let rel = p.strip_prefix(&src_dir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_else(|_| fname.clone());
+                    if meta.file_type().is_symlink() { excluded_files.push(format!("{rel} (symlink refused)")); continue; }
+                    if fname.starts_with('.') || is_skipped_secret_filename(&fname) { excluded_files.push(format!("{rel} (secret file refused)")); continue; }
+                    if meta.is_dir() { stack.push(p); }
+                    else if meta.is_file() && fname.to_ascii_lowercase().ends_with(".md") {
+                        targets.push((rel, p, false));
+                        count += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut staged: Vec<(String, String, usize, usize)> = Vec::new();
+    let mut total_secrets = 0usize;
+    let mut total_pii = 0usize;
+    for (out_rel, src_path, is_config) in targets {
+        let Ok(meta) = fs::symlink_metadata(&src_path) else { continue; };
+        if meta.file_type().is_symlink() { excluded_files.push(format!("{out_rel} (symlink refused)")); continue; }
+        if !meta.is_file() { continue; }
+        if meta.len() > AUDIT_MAX_FILE_BYTES { excluded_files.push(format!("{out_rel} (exceeds 256 KiB cap)")); continue; }
+        let Ok(raw) = fs::read_to_string(&src_path) else { continue; };
+        let (mut cleaned, mut sec_n) = if is_config { sanitize_hermes_config_for_cloud(&raw) } else { redact_detected_secrets(&raw) };
+        let mut pii_n = 0usize;
+        if !is_config && mask_pii {
+            let scrubbed = ScrubEngine::scrub_text(&cleaned, true, private_words);
+            cleaned = scrubbed.scrubbed;
+            pii_n = scrubbed.entity_count;
+            let (recleaned, extra) = redact_detected_secrets(&cleaned);
+            cleaned = recleaned;
+            sec_n += extra;
+        }
+        // Fail-closed post-scrub invariant: zero secret patterns may survive into any exported file.
+        if !PrivacyShield::detect_secrets(&cleaned).is_empty() {
+            return Err(AgentError::Policy(format!("Fail-closed abort: secret pattern persisted in `{out_rel}` after scrubbing.")));
+        }
+        total_secrets += sec_n;
+        total_pii += pii_n;
+        staged.push((out_rel, cleaned, sec_n, pii_n));
+    }
+
+    storage::make_owner_only_dir(output_dir)?;
+    let mut files = Vec::new();
+    let mut bundle_hasher = Sha256::new();
+    for (rel, content, sec_n, pii_n) in staged {
+        let dst = output_dir.join(&rel);
+        if let Some(parent) = dst.parent() { storage::make_owner_only_dir(parent)?; }
+        storage::write_owner_only_atomically(&dst, content.as_bytes())?;
+        let digest = hex::encode(Sha256::digest(content.as_bytes()));
+        bundle_hasher.update(rel.as_bytes());
+        bundle_hasher.update(b":");
+        bundle_hasher.update(digest.as_bytes());
+        bundle_hasher.update(b"\n");
+        files.push(HermesCloudBundleFile { relative_path: rel, sha256: digest, byte_len: content.len(), secrets_redacted: sec_n, pii_masked: pii_n });
+    }
+    let exported_at = Utc::now().to_rfc3339();
+    let bundle_sha256 = hex::encode(bundle_hasher.finalize());
+    let summary = format!(
+        "Exported {} scrubbed file(s) from Hermes `{pname}` ({total_secrets} secret(s) redacted, {total_pii} PII masked, {} excluded).",
+        files.len(), excluded_files.len()
+    );
+    let report = HermesCloudBundleExport {
+        profile_name: pname, output_dir: output_dir.to_string_lossy().into_owned(), exported_at,
+        files, excluded_files, total_secrets_redacted: total_secrets, total_pii_masked: total_pii, bundle_sha256, summary,
+    };
+    storage::write_owner_only_atomically(&output_dir.join("MIGRATION_MANIFEST.json"), &serde_json::to_vec_pretty(&report)?)?;
+    Ok(report)
+}
+
+// ---- Phase 2: Permissioned Remote-to-Desktop MCP Bridge (MCP-Only, Short-Lived, Secret-Scrubbed) ----
+
+pub const HERMES_REMOTE_MCP_TOKEN_PREFIX: &str = "cloak-rmcp-";
+pub const HERMES_REMOTE_MCP_SAFE_TOOLS: &[&str] = &[
+    "cloak_get_profile", "cloak_search_library", "cloak_get_projects", "cloak_get_memory", "cloak_write_draft",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredRemoteMcpLease {
+    id: Uuid,
+    label: String,
+    token_sha256_hex: String,
+    token_prefix: String,
+    created_at: DateTime<Utc>,
+    expires_at: DateTime<Utc>,
+    revoked: bool,
+    allowed_tools: Vec<String>,
+    call_count: u64,
+    secrets_redacted_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HermesRemoteMcpLeaseSummary {
+    pub id: String,
+    pub label: String,
+    pub token_prefix: String,
+    pub created_at: String,
+    pub expires_at: String,
+    pub remaining_minutes: i64,
+    pub allowed_tools: Vec<String>,
+    pub call_count: u64,
+    pub secrets_redacted_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HermesRemoteMcpStatus {
+    pub allowed_by_profile: bool,
+    pub blocked_reason: Option<String>,
+    pub active_leases: Vec<HermesRemoteMcpLeaseSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HermesRemoteMcpCreateOutcome {
+    pub lease: HermesRemoteMcpLeaseSummary,
+    pub one_time_token: String,
+    pub ssh_tunnel_command: String,
+    pub tailscale_serve_command: String,
+    pub remote_hermes_yaml_snippet: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HermesRemoteMcpValidated {
+    pub lease_id: Uuid,
+    pub label: String,
+    pub allowed_tools: Vec<String>,
+}
+
+fn remote_mcp_store_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("hermes_remote_mcp_leases.json")
+}
+
+fn load_remote_mcp_leases(data_dir: &Path) -> Vec<StoredRemoteMcpLease> {
+    fs::read(remote_mcp_store_path(data_dir)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn save_remote_mcp_leases(data_dir: &Path, leases: &[StoredRemoteMcpLease]) -> Result<(), AgentError> {
+    storage::make_owner_only_dir(data_dir)?;
+    storage::write_owner_only_atomically(&remote_mcp_store_path(data_dir), &serde_json::to_vec_pretty(leases)?)?;
+    Ok(())
+}
+
+fn remote_mcp_profile_block_reason(profile: SecurityProfile, offline_enforced: bool) -> Option<String> {
+    if offline_enforced {
+        return Some("Offline Session is active — Remote Desktop MCP Bridge is disabled.".into());
+    }
+    if profile == SecurityProfile::LocalOnly {
+        return Some("Local-only Mode blocks Remote Desktop MCP leases. Switch Security Profile to Private Cloud or Anon Cloud to bridge a remote Hermes agent.".into());
+    }
+    None
+}
+
+fn summarize_lease(l: &StoredRemoteMcpLease, now: DateTime<Utc>) -> HermesRemoteMcpLeaseSummary {
+    HermesRemoteMcpLeaseSummary {
+        id: l.id.to_string(), label: l.label.clone(), token_prefix: l.token_prefix.clone(),
+        created_at: l.created_at.to_rfc3339(), expires_at: l.expires_at.to_rfc3339(),
+        remaining_minutes: (l.expires_at - now).num_minutes().max(0),
+        allowed_tools: l.allowed_tools.clone(), call_count: l.call_count, secrets_redacted_count: l.secrets_redacted_count,
+    }
+}
+
+pub fn hermes_remote_mcp_status(data_dir: &Path, profile: SecurityProfile, offline_enforced: bool) -> HermesRemoteMcpStatus {
+    let now = Utc::now();
+    let blocked_reason = remote_mcp_profile_block_reason(profile, offline_enforced);
+    let active_leases = load_remote_mcp_leases(data_dir)
+        .into_iter()
+        .filter(|l| !l.revoked && l.expires_at > now)
+        .map(|l| summarize_lease(&l, now))
+        .collect();
+    HermesRemoteMcpStatus { allowed_by_profile: blocked_reason.is_none(), blocked_reason, active_leases }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn create_hermes_remote_mcp_lease(
+    data_dir: &Path,
+    door_port: u16,
+    label: &str,
+    ttl_minutes: u32,
+    allow_memory: bool,
+    allow_write_draft: bool,
+    profile: SecurityProfile,
+    offline_enforced: bool,
+) -> Result<HermesRemoteMcpCreateOutcome, AgentError> {
+    if let Some(reason) = remote_mcp_profile_block_reason(profile, offline_enforced) {
+        return Err(AgentError::Policy(reason));
+    }
+    let clean_label = {
+        let t = label.trim();
+        if t.is_empty() { "Remote Hermes".to_string() } else { t.chars().take(48).collect() }
+    };
+    let clamped_ttl = i64::from(ttl_minutes.clamp(5, 480));
+    let mut allowed_tools = vec!["cloak_get_profile".to_string(), "cloak_search_library".to_string(), "cloak_get_projects".to_string()];
+    if allow_memory { allowed_tools.push("cloak_get_memory".into()); }
+    if allow_write_draft { allowed_tools.push("cloak_write_draft".into()); }
+    let mut raw = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut raw);
+    let one_time_token = format!("{HERMES_REMOTE_MCP_TOKEN_PREFIX}{}", hex::encode(raw));
+    let now = Utc::now();
+    let expires_at = now + Duration::minutes(clamped_ttl);
+    let stored = StoredRemoteMcpLease {
+        id: Uuid::new_v4(), label: clean_label, token_sha256_hex: hex::encode(hash_api_key(&one_time_token)),
+        token_prefix: one_time_token.chars().take(18).collect(), created_at: now, expires_at,
+        revoked: false, allowed_tools: allowed_tools.clone(), call_count: 0, secrets_redacted_count: 0,
+    };
+    let mut leases: Vec<StoredRemoteMcpLease> = load_remote_mcp_leases(data_dir).into_iter().filter(|l| !l.revoked && l.expires_at > now).collect();
+    leases.push(stored.clone());
+    save_remote_mcp_leases(data_dir, &leases)?;
+
+    let remote_port = door_port.saturating_add(1);
+    let ssh_tunnel_command = format!("ssh -N -o ExitOnForwardFailure=yes -R 127.0.0.1:{remote_port}:127.0.0.1:{door_port} <user>@<remote-host>");
+    let tailscale_serve_command = format!("tailscale serve --https={remote_port} http://127.0.0.1:{door_port}/v1/context/mcp");
+    let remote_hermes_yaml_snippet = [
+        format!("# Remote Hermes Desktop Vault (MCP-only lease · expires {} · zero LLM spend authority)", expires_at.to_rfc3339()),
+        "mcp_servers:".into(),
+        "  cloak-desktop-vault:".into(),
+        format!("    url: \"http://127.0.0.1:{remote_port}/v1/context/mcp\""),
+        "    headers:".into(),
+        format!("      Authorization: \"Bearer {one_time_token}\""),
+    ]
+    .join("\n");
+    Ok(HermesRemoteMcpCreateOutcome {
+        lease: summarize_lease(&stored, now), one_time_token, ssh_tunnel_command, tailscale_serve_command, remote_hermes_yaml_snippet,
+    })
+}
+
+pub fn revoke_hermes_remote_mcp_lease(data_dir: &Path, lease_id: Option<&str>) -> Result<usize, AgentError> {
+    let mut leases = load_remote_mcp_leases(data_dir);
+    let mut revoked = 0usize;
+    for l in &mut leases {
+        if !l.revoked && (lease_id.is_none() || lease_id == Some(l.id.to_string().as_str())) {
+            l.revoked = true;
+            revoked += 1;
+        }
+    }
+    if revoked > 0 { save_remote_mcp_leases(data_dir, &leases)?; }
+    Ok(revoked)
+}
+
+pub fn validate_hermes_remote_mcp_token(
+    data_dir: &Path,
+    presented: &str,
+    profile: SecurityProfile,
+    offline_enforced: bool,
+) -> Option<HermesRemoteMcpValidated> {
+    if !presented.starts_with(HERMES_REMOTE_MCP_TOKEN_PREFIX) || remote_mcp_profile_block_reason(profile, offline_enforced).is_some() {
+        return None;
+    }
+    let now = Utc::now();
+    let digest = hash_api_key(presented);
+    for l in load_remote_mcp_leases(data_dir) {
+        if l.revoked || l.expires_at <= now { continue; }
+        if hex::decode(&l.token_sha256_hex).is_ok_and(|stored| constant_time_eq(&stored, &digest)) {
+            let safe_tools = l.allowed_tools.into_iter().filter(|t| HERMES_REMOTE_MCP_SAFE_TOOLS.contains(&t.as_str())).collect();
+            return Some(HermesRemoteMcpValidated { lease_id: l.id, label: l.label, allowed_tools: safe_tools });
+        }
+    }
+    None
+}
+
+pub fn record_hermes_remote_mcp_call(data_dir: &Path, lease_id: Uuid, secrets_redacted: usize) {
+    let mut leases = load_remote_mcp_leases(data_dir);
+    if let Some(l) = leases.iter_mut().find(|x| x.id == lease_id) {
+        l.call_count = l.call_count.saturating_add(1);
+        l.secrets_redacted_count = l.secrets_redacted_count.saturating_add(secrets_redacted as u64);
+        let _ = save_remote_mcp_leases(data_dir, &leases);
+    }
+}
+
+/// Recursively redacts any accidental secret pattern inside outbound JSON returned to a remote MCP bridge.
+pub fn redact_remote_mcp_json_secrets(raw_json: &[u8]) -> (Vec<u8>, usize) {
+    fn walk(v: &mut serde_json::Value, total: &mut usize) {
+        match v {
+            serde_json::Value::String(s) => {
+                let (clean, n) = redact_detected_secrets(s);
+                if n > 0 { *s = clean; *total += n; }
+            }
+            serde_json::Value::Array(arr) => for item in arr { walk(item, total); },
+            serde_json::Value::Object(map) => for (_, val) in map.iter_mut() { walk(val, total); },
+            _ => {}
+        }
+    }
+    let Ok(mut val) = serde_json::from_slice::<serde_json::Value>(raw_json) else { return (raw_json.to_vec(), 0); };
+    let mut total = 0usize;
+    walk(&mut val, &mut total);
+    if total == 0 { (raw_json.to_vec(), 0) } else { (serde_json::to_vec(&val).unwrap_or_else(|_| raw_json.to_vec()), total) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1142,5 +1538,45 @@ mcp_servers:
         let serialized = serde_json::to_string(&report).unwrap();
         assert!(!serialized.contains(&fake_openai), "audit report must never echo secret values");
         assert!(!serialized.contains(".env"), "audit must never inspect .env");
+    }
+
+    #[test]
+    fn phase2_scrubbed_bundle_and_remote_mcp_lease_enforces_strict_boundaries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, out_dir, data_dir) = (tmp.path().join("home"), tmp.path().join("export"), tmp.path().join("data"));
+        let hdir = home.join(".hermes");
+        fs::create_dir_all(hdir.join("memories")).unwrap();
+        fs::create_dir_all(hdir.join("skills/ops")).unwrap();
+        let fake_key = format!("sk-proj-{}", "b".repeat(32));
+        fs::write(hdir.join(".env"), format!("OPENAI_API_KEY={fake_key}\n")).unwrap();
+        fs::write(hdir.join("memories/USER.md"), "Owner is alice@acme.example working on CedarProject.\n").unwrap();
+        fs::write(hdir.join("skills/ops/SKILL.md"), format!("Deploy with {fake_key}.\n")).unwrap();
+        fs::write(hdir.join("config.yaml"), format!("providers:\n  nous:\n    api_key: \"{fake_key}\"\n")).unwrap();
+
+        let exported = export_hermes_cloud_migration_bundle(Some("default"), &home, &out_dir, true, &["CedarProject".into()]).unwrap();
+        assert!(exported.total_secrets_redacted >= 2 && exported.total_pii_masked >= 2);
+        assert!(exported.excluded_files.iter().any(|e| e.starts_with(".env")));
+        assert!(!out_dir.join(".env").exists());
+        let skill_out = fs::read_to_string(out_dir.join("skills/ops/SKILL.md")).unwrap();
+        assert!(!skill_out.contains(&fake_key) && skill_out.contains("[REDACTED"));
+        let user_out = fs::read_to_string(out_dir.join("memories/USER.md")).unwrap();
+        assert!(!user_out.contains("alice@acme.example") && !user_out.contains("CedarProject"));
+        let cfg_out = fs::read_to_string(out_dir.join("config.cloud.yaml")).unwrap();
+        assert!(!cfg_out.contains(&fake_key) && cfg_out.contains("<SET_IN_HERMES_CLOUD_SECRETS>"));
+
+        // Remote MCP lease refuses LocalOnly & offline mode, works in PrivateCloud, and revokes cleanly.
+        assert!(create_hermes_remote_mcp_lease(&data_dir, 8742, "VPS", 60, false, false, SecurityProfile::LocalOnly, false).is_err());
+        assert!(create_hermes_remote_mcp_lease(&data_dir, 8742, "VPS", 60, false, false, SecurityProfile::PrivateCloud, true).is_err());
+        let created = create_hermes_remote_mcp_lease(&data_dir, 8742, "Hermes Cloud", 60, false, false, SecurityProfile::PrivateCloud, false).unwrap();
+        assert!(created.one_time_token.starts_with(HERMES_REMOTE_MCP_TOKEN_PREFIX));
+        assert!(!fs::read_to_string(remote_mcp_store_path(&data_dir)).unwrap().contains(&created.one_time_token));
+        let valid = validate_hermes_remote_mcp_token(&data_dir, &created.one_time_token, SecurityProfile::PrivateCloud, false).unwrap();
+        assert!(valid.allowed_tools.contains(&"cloak_search_library".to_string()) && !valid.allowed_tools.contains(&"cloak_get_memory".to_string()));
+        assert!(validate_hermes_remote_mcp_token(&data_dir, &created.one_time_token, SecurityProfile::LocalOnly, false).is_none());
+        let (scrubbed_json, n) = redact_remote_mcp_json_secrets(format!(r#"{{"snippet":"key={fake_key}"}}"#).as_bytes());
+        assert_eq!(n, 1);
+        assert!(!String::from_utf8_lossy(&scrubbed_json).contains(&fake_key));
+        assert_eq!(revoke_hermes_remote_mcp_lease(&data_dir, Some(&created.lease.id)).unwrap(), 1);
+        assert!(validate_hermes_remote_mcp_token(&data_dir, &created.one_time_token, SecurityProfile::PrivateCloud, false).is_none());
     }
 }

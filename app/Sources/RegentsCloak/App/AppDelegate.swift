@@ -314,6 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
         }
 
+        let supportPath = Launch.layout.support.path
         let instance = Door(
             file: Launch.layout.agents, wallet: Launch.layout.wallet,
             parts: Door.Parts(
@@ -511,6 +512,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         profile: PortableAIProfileStore.shared.load(), sharedProfileCategories: AppSettings.localSharedProfileCategories(in: d),
                         memoryEnabled: memoryOn, memory: memoryOn ? LocalMemoryStore().load(syncHermes: AppSettings.localSyncHermesMemory(in: d)) : .init(),
                         scopedProject: scoped, ragIndex: .shared)
+                },
+                remoteMCPPolicy: {
+                    let d = UserDefaults.standard
+                    return (
+                        dataDir: supportPath,
+                        securityProfile: AppSettings.securityProfile(in: d).rawValue,
+                        offlineEnforced: d.bool(forKey: AppSettings.Key.offlineSessionEnforced.rawValue)
+                    )
                 }),
             port: { AppSettings.standard.doorPort })
         instance.onSecretTripwire = { prompt in

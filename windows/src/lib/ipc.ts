@@ -184,4 +184,8 @@ export const cloakIpc = {
   wireHermesPrivacy: (options?: T.HermesWireOptionsDto): Promise<T.HermesWireOutcomeDto> => rpc("wire_hermes_privacy", { options: options ?? null }),
   unwireHermesPrivacy: (profileName?: string | null): Promise<boolean> => rpc("unwire_hermes_privacy", { profileName: profileName ?? null }),
   auditHermesCloudMigration: (profileName?: string | null): Promise<T.HermesCloudAuditReportDto> => rpc("audit_hermes_cloud_migration", { profileName: profileName ?? null }),
+  exportHermesCloudBundle: (profileName?: string | null, maskPii = true): Promise<T.HermesCloudBundleExportDto> => rpc("export_hermes_cloud_bundle", { profileName: profileName ?? null, maskPii }),
+  getHermesRemoteMcpStatus: (): Promise<T.HermesRemoteMcpStatusDto> => rpc("get_hermes_remote_mcp_status"),
+  createHermesRemoteMcpLease: (opts: { label?: string; ttlMinutes?: number; allowMemory?: boolean; allowWriteDraft?: boolean }): Promise<T.HermesRemoteMcpCreateOutcomeDto> => rpc("create_hermes_remote_mcp_lease", opts),
+  revokeHermesRemoteMcpLease: (leaseId?: string | null): Promise<number> => rpc("revoke_hermes_remote_mcp_lease", { leaseId: leaseId ?? null }),
 };

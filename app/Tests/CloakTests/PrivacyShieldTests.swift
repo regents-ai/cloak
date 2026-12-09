@@ -390,6 +390,53 @@ struct PrivacyShieldTests {
         #expect(plan.fits && plan.mlxCommand.contains("mlx_lm.lora"))
     }
 
+    @Test("Hermes Phase 2: cached-token receipt, scrubbed cloud bundle, and remote MCP bridge isolation")
+    @MainActor func hermesPhase2CachedTokensBundleAndRemoteMcpBridge() async throws {
+        let dir = Self.tempDir("hermes-p2"); defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir.appending(path: ".hermes/memories"), withIntermediateDirectories: true)
+        let fakeSecret = "sk-proj-" + String(repeating: "d", count: 32)
+        try "OPENAI_API_KEY=\(fakeSecret)\n".write(to: dir.appending(path: ".hermes/.env"), atomically: true, encoding: .utf8)
+        try "Owner alice@acme.example uses \(fakeSecret)\n".write(to: dir.appending(path: ".hermes/memories/USER.md"), atomically: true, encoding: .utf8)
+        let outDir = dir.appending(path: "cloud-bundle")
+        let bundle = try CloakFFI.exportHermesCloudBundle(profileName: "default", home: dir.path, outputDir: outDir.path, maskPII: true, privateWords: [])
+        #expect(bundle.totalSecretsRedacted >= 1 && bundle.totalPiiMasked >= 1 && !FileManager.default.fileExists(atPath: outDir.appending(path: ".env").path))
+        let exportedUser = try String(contentsOf: outDir.appending(path: "memories/USER.md"), encoding: .utf8)
+        #expect(!exportedUser.contains(fakeSecret) && !exportedUser.contains("alice@acme.example"))
+
+        let key = SymmetricKey(size: .bits256)
+        let standIn = PayTests.StandIn()
+        let door = Door(
+            file: dir.appending(path: "apps"), wallet: dir.appending(path: "wallet"),
+            parts: Door.Parts(
+                reword: { texts throws(RewriteStop) in texts }, queue: PayQueue(line: standIn.line),
+                exchange: { _, _ in throw POSIXError(.EIO) }, wallet: { nil }, key: { Data() }, sealing: { key },
+                macRoute: { .local },
+                localModels: { Data(#"{"object":"list","data":[{"id":"qwen3-local"}]}"#.utf8) },
+                localComplete: { _ in
+                    Data(#"{"id":"c-p2","object":"chat.completion","model":"qwen3-local","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"Done"}}],"usage":{"prompt_tokens":1000,"completion_tokens":40,"prompt_tokens_details":{"cached_tokens":750}}}"#.utf8)
+                },
+                privacyPolicy: { .disabled },
+                remoteMCPPolicy: { (dataDir: dir.path, securityProfile: "privateCloud", offlineEnforced: false) }
+            ),
+            port: { 0 }
+        )
+        await door.open()
+        let localKey = try #require(await door.add("Hermes"))
+        let chat = try await Self.httpPostWithHeaders(port: door.port, path: "/v1/chat/completions", apiKeyHeader: "Authorization: Bearer \(localKey)", body: #"{"model":"qwen3-local","messages":[{"role":"user","content":"hi"}]}"#)
+        #expect(chat.status == 200 && chat.headers["x-cloak-prompt-cache-hit-pct"] == "75")
+        #expect(door.requests.first?.cachedPromptTokens == 750 && door.requests.first?.cacheHitPercent == 75)
+
+        let lease = try CloakFFI.createHermesRemoteMCPLease(dataDir: dir.path, doorPort: door.port, label: "Cloud", ttlMinutes: 30, allowMemory: false, allowWriteDraft: false, securityProfile: "privateCloud", offlineSessionEnforced: false)
+        let llmDenied = try await Self.httpPost(port: door.port, path: "/v1/chat/completions", apiKeyHeader: "Authorization: Bearer \(lease.oneTimeToken)", body: #"{"model":"qwen3-local","messages":[{"role":"user","content":"hi"}]}"#)
+        #expect(llmDenied.status == 403 && llmDenied.body.contains("remote_mcp_scope_violation"))
+        let mcpList = try await Self.httpPost(port: door.port, path: "/v1/context/mcp", apiKeyHeader: "Authorization: Bearer \(lease.oneTimeToken)", body: #"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        #expect(mcpList.status == 200 && mcpList.body.contains("cloak_search_library") && !mcpList.body.contains("cloak_get_memory"))
+        let memBlocked = try await Self.httpPost(port: door.port, path: "/v1/context/mcp", apiKeyHeader: "Authorization: Bearer \(lease.oneTimeToken)", body: #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cloak_get_memory","arguments":{}}}"#)
+        #expect(memBlocked.status == 200 && memBlocked.body.contains("not enabled on this Remote MCP Bridge lease"))
+        #expect((try CloakFFI.revokeHermesRemoteMCPLease(dataDir: dir.path, leaseID: lease.lease.id)) == 1)
+        await door.close()
+    }
+
     private static func tempDir(_ prefix: String) -> URL { FileManager.default.temporaryDirectory.appending(path: "\(prefix)-\(UUID().uuidString.prefix(8))") }
     private static func makeDoor(in folder: URL, standIn: PayTests.StandIn, policy: @escaping @Sendable () -> PrivacyShieldPolicy, neuralDetector: NeuralSpanDetector? = nil) -> Door {
         let key = SymmetricKey(size: .bits256)

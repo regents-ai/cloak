@@ -33,9 +33,12 @@ extension AgentsView {
 
             if isProtected {
                 HStack(spacing: 6) {
-                    StatusPill("Prompt cache preserved", .ready)
+                    StatusPill(hermesLiveCacheBadge ?? "Prompt cache preserved", .ready)
                     if profile?.contextMcpWired == true { StatusPill("Context MCP", .ready) }
                     if profile?.localAuxEnabled == true { StatusPill("Local aux $0", .ready) }
+                    if let activeCount = hermesRemoteMCP?.activeLeases.count, activeCount > 0 {
+                        StatusPill("Remote MCP (\(activeCount))", .ready)
+                    }
                     Spacer(minLength: 4)
                     if profile?.contextMcpWired == true {
                         Button("Permissions…") { AppDelegate.current?.showPermissions() }.controlSize(.small)
@@ -110,6 +113,9 @@ extension AgentsView {
                         Button(hermesAuditing ? "Auditing…" : "Audit Profile for Cloud Migration") {
                             runHermesCloudAudit()
                         }.controlSize(.small).disabled(hermesAuditing)
+                        Button(hermesExportingBundle ? "Exporting…" : "Export Scrubbed Bundle…") {
+                            exportHermesCloudBundle()
+                        }.controlSize(.small).disabled(hermesExportingBundle)
                         Spacer(minLength: 4)
                         Text("Read-only · skips .env").font(.caption2).foregroundStyle(.secondary)
                     }
@@ -126,6 +132,60 @@ extension AgentsView {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
+                    if let exp = hermesBundleExport {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
+                            Text("\(exp.summary) (sha256:\(exp.bundleSha256.prefix(10)))")
+                                .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 4)
+                            Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: exp.outputDir)]) }
+                                .controlSize(.mini).buttonStyle(.borderless)
+                        }
+                    }
+                }
+
+                DisclosureGroup("Remote Desktop MCP Bridge", isExpanded: $showHermesRemoteMCP) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Issues a short-lived, MCP-only token (`cloak-rmcp-…`) for a remote or Cloud Hermes agent over SSH reverse tunnel or Tailscale Serve. Cannot call LLM/billing endpoints; every call prompts Cloak Permission Center as `[Remote Hermes]` and scrubs accidental secrets before leaving this Mac.")
+                            .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        if let blocked = hermesRemoteMCP?.blockedReason {
+                            Label(blocked, systemImage: "lock.fill").font(.caption).foregroundStyle(.orange)
+                        } else {
+                            HStack(spacing: 10) {
+                                Picker("Expiry", selection: $hermesRemoteTTLMinutes) {
+                                    Text("15 min").tag(UInt32(15)); Text("1 hour").tag(UInt32(60)); Text("4 hours").tag(UInt32(240))
+                                }.pickerStyle(.segmented).frame(maxWidth: 220)
+                                Toggle("Memory", isOn: $hermesRemoteAllowMemory).toggleStyle(.checkbox).font(.caption)
+                                Toggle("Drafts", isOn: $hermesRemoteAllowDrafts).toggleStyle(.checkbox).font(.caption)
+                                Spacer(minLength: 4)
+                                Button(hermesRemoteBusy ? "Creating…" : "Issue Token") { createHermesRemoteLease() }
+                                    .controlSize(.small).buttonStyle(.borderedProminent).disabled(hermesRemoteBusy)
+                            }
+                            if let created = hermesRemoteLeaseCreated {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Text("One-time Remote MCP Bridge ready (expires in \(created.lease.remainingMinutes)m)").font(.caption.weight(.semibold))
+                                        Spacer()
+                                        CopyButton("Copy SSH Tunnel", side: 20, text: created.sshTunnelCommand)
+                                        CopyButton("Copy Tailscale", side: 20, text: created.tailscaleServeCommand)
+                                        CopyButton("Copy Hermes YAML", side: 20, text: created.remoteHermesYamlSnippet)
+                                    }
+                                    Text(created.sshTunnelCommand).font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                                    Text(created.remoteHermesYamlSnippet).font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                                }.padding(8).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                            }
+                            if let leases = hermesRemoteMCP?.activeLeases, !leases.isEmpty {
+                                ForEach(leases) { lease in
+                                    HStack(spacing: 6) {
+                                        Text("\(lease.label) · \(lease.tokenPrefix)… · \(lease.remainingMinutes)m left · \(lease.callCount) calls\(lease.secretsRedactedCount > 0 ? " · \(lease.secretsRedactedCount) scrubbed" : "")")
+                                            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                                        Spacer()
+                                        Button("Revoke") { revokeHermesRemoteLease(lease.id) }.controlSize(.mini).buttonStyle(.borderless)
+                                    }
+                                }
+                            }
+                        }
+                    }.padding(.top, 4)
                 }
             }
         } header: {
@@ -142,13 +202,29 @@ extension AgentsView {
         }
     }
 
+    private var hermesLiveCacheBadge: String? {
+        let hermesReqs = door.requests.filter { door.sender(of: $0).localizedCaseInsensitiveContains("hermes") }
+        let cached = hermesReqs.compactMap(\.cachedPromptTokens).reduce(0, +)
+        guard cached > 0 else { return nil }
+        let prompt = hermesReqs.compactMap(\.promptTokens).reduce(0, +)
+        let pct = prompt > 0 ? min(100, (cached * 100) / max(prompt, cached)) : nil
+        let k = cached >= 1_000 ? String(format: "%.1fk", Double(cached) / 1000.0) : "\(cached)"
+        return pct.map { "Cache \($0)% · \(k) tok" } ?? "Cached \(k) tok"
+    }
+
     func refreshHermesState() async {
         let openAIBase = door.address, mcpURL = door.contextMCPURL
         let homePath = FileManager.default.homeDirectoryForCurrentUser.path
-        let fetched = await Task.detached(priority: .utility) {
-            try? CloakFFI.hermesStatus(home: homePath, openAIBaseURL: openAIBase, contextMCPURL: mcpURL)
+        let dataDir = Launch.layout.support.path
+        let profileRaw = settings.securityProfile.rawValue, offline = settings.offlineSessionEnforced
+        let (fetched, remote) = await Task.detached(priority: .utility) {
+            (
+                try? CloakFFI.hermesStatus(home: homePath, openAIBaseURL: openAIBase, contextMCPURL: mcpURL),
+                try? CloakFFI.hermesRemoteMCPStatus(dataDir: dataDir, securityProfile: profileRaw, offlineSessionEnforced: offline)
+            )
         }.value
         hermesStatus = fetched
+        hermesRemoteMCP = remote
         if let fetched {
             if !fetched.profiles.contains(where: { $0.name == hermesSelectedProfile }) {
                 hermesSelectedProfile = fetched.activeProfile
@@ -252,6 +328,51 @@ extension AgentsView {
             } catch {
                 hermesError = "Cloud audit failed: \(error.localizedDescription)"
             }
+        }
+    }
+
+    private func exportHermesCloudBundle() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Folder for Scrubbed Hermes Cloud Bundle"
+        panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.canCreateDirectories = true; panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let parentURL = panel.url else { return }
+        let stamp = ISO8601DateFormatter().string(from: .now).replacingOccurrences(of: ":", with: "-")
+        let outDir = parentURL.appending(path: "hermes-cloud-bundle-\(hermesSelectedProfile)-\(stamp)").path
+        let targetProfile = hermesSelectedProfile, homePath = FileManager.default.homeDirectoryForCurrentUser.path
+        let privateWords = PrivacyShieldPolicy.parsePrivateTerms(settings.doorPrivateTerms)
+        hermesExportingBundle = true; hermesError = nil
+        Task { @MainActor in
+            defer { hermesExportingBundle = false }
+            do {
+                hermesBundleExport = try await Task.detached(priority: .userInitiated) {
+                    try CloakFFI.exportHermesCloudBundle(profileName: targetProfile, home: homePath, outputDir: outDir, maskPII: true, privateWords: privateWords)
+                }.value
+            } catch { hermesError = "Cloud bundle export failed: \(error.localizedDescription)" }
+        }
+    }
+
+    private func createHermesRemoteLease() {
+        hermesRemoteBusy = true; hermesError = nil
+        let dataDir = Launch.layout.support.path, port = door.port, ttl = hermesRemoteTTLMinutes
+        let mem = hermesRemoteAllowMemory, drafts = hermesRemoteAllowDrafts
+        let prof = settings.securityProfile.rawValue, offline = settings.offlineSessionEnforced
+        Task { @MainActor in
+            defer { hermesRemoteBusy = false }
+            do {
+                hermesRemoteLeaseCreated = try await Task.detached(priority: .userInitiated) {
+                    try CloakFFI.createHermesRemoteMCPLease(dataDir: dataDir, doorPort: port, label: "Hermes Cloud", ttlMinutes: ttl, allowMemory: mem, allowWriteDraft: drafts, securityProfile: prof, offlineSessionEnforced: offline)
+                }.value
+                await refreshHermesState()
+            } catch { hermesError = error.localizedDescription }
+        }
+    }
+
+    private func revokeHermesRemoteLease(_ id: String) {
+        let dataDir = Launch.layout.support.path
+        Task { @MainActor in
+            _ = try? await Task.detached(priority: .userInitiated) { try CloakFFI.revokeHermesRemoteMCPLease(dataDir: dataDir, leaseID: id) }.value
+            if hermesRemoteLeaseCreated?.lease.id == id { hermesRemoteLeaseCreated = nil }
+            await refreshHermesState()
         }
     }
 }

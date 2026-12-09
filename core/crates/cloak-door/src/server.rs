@@ -723,6 +723,13 @@ impl AdmittedApp {
 fn admit_request(state: &DoorState, headers: &HeaderMap, side: Side) -> Result<AdmittedApp, DoorFailure> {
     check_browser_origin(headers)?;
     let presented = extract_bearer_or_api_key(headers)?;
+    if side == Side::Host && presented.starts_with(cloak_core::HERMES_REMOTE_MCP_TOKEN_PREFIX) {
+        return Err(DoorFailure::new(
+            StatusCode::FORBIDDEN,
+            "remote_mcp_scope_violation",
+            "Remote MCP Bridge tokens are restricted to /v1/context/mcp and cannot call LLM or billing endpoints.",
+        ));
+    }
     let mut g = state.inner.lock().unwrap();
     if side == Side::Guest {
         let fp = hash_api_key(&presented);
@@ -827,6 +834,7 @@ async fn handle_embeddings(state: DoorState, headers: HeaderMap, body: Body, sid
                 stage: "answered".into(), status_code: 200, shielded_count: 0, restored_count: 0,
                 blocked_secret_kinds: Vec::new(), error_code: None, summary: "Computed local embeddings.".into(),
                 duration_ms: started.elapsed().as_millis() as u64,
+                prompt_tokens: None, completion_tokens: None, cached_prompt_tokens: None, cache_write_tokens: None,
             });
             ok_response("application/json", resp_bytes)
         }
@@ -850,6 +858,7 @@ async fn handle_decisions(state: DoorState, headers: HeaderMap, body: Body, side
         route: DoorRoute::Local, model: Some(d.model), endpoint: endpoint.into(), stage: "answered".into(),
         status_code: 200, shielded_count: 0, restored_count: 0, blocked_secret_kinds: Vec::new(), error_code: None,
         summary: format!("System One {} ({}) in {} ms.", d.kind, d.backend, d.latency_ms), duration_ms: started.elapsed().as_millis() as u64,
+        prompt_tokens: None, completion_tokens: None, cached_prompt_tokens: None, cache_write_tokens: None,
     });
     ok_response("application/json", payload)
 }
@@ -862,9 +871,42 @@ fn require_context_backend(state: &DoorState) -> Result<Arc<dyn ContextBackend>,
     state.context_backend.get().cloned().ok_or_else(|| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "context_api_unavailable", "Local Context API is not attached to this CloakDoor instance."))
 }
 
+enum ContextMcpCaller {
+    Local { app_id: Uuid, app_name: String },
+    Remote { lease_id: Uuid, app_name: String, allowed_tools: Vec<String>, data_dir: PathBuf },
+}
+
+fn admit_context_mcp_caller(state: &DoorState, headers: &HeaderMap) -> Result<ContextMcpCaller, DoorFailure> {
+    check_browser_origin(headers)?;
+    let presented = extract_bearer_or_api_key(headers)?;
+    if presented.starts_with(cloak_core::HERMES_REMOTE_MCP_TOKEN_PREFIX) {
+        let cfg = state.config();
+        if cfg.door_paused { return Err(DoorFailure::connected_apps_paused()); }
+        let data_dir = state.context_backend.get().map(|b| b.taskmarket_data_dir()).unwrap_or_else(cloak_core::storage::default_data_dir);
+        let validated = cloak_core::validate_hermes_remote_mcp_token(&data_dir, &presented, cfg.security_profile(), cfg.offline_session_enforced)
+            .ok_or_else(DoorFailure::unauthorized)?;
+        return Ok(ContextMcpCaller::Remote {
+            lease_id: validated.lease_id,
+            app_name: format!("[Remote Hermes: {}]", validated.label),
+            allowed_tools: validated.allowed_tools,
+            data_dir,
+        });
+    }
+    let app = admit_request(state, headers, Side::Host)?;
+    Ok(ContextMcpCaller::Local { app_id: app.id, app_name: app.name })
+}
+
 async fn handle_context_capabilities(State(state): State<DoorState>, headers: HeaderMap) -> Response {
-    if let Err(e) = admit_request(&state, &headers, Side::Host) { return e.into_http_response(false); }
-    context_api::json_ok(context_api::capabilities_json())
+    match admit_context_mcp_caller(&state, &headers) {
+        Ok(ContextMcpCaller::Local { .. }) => context_api::json_ok(context_api::capabilities_json()),
+        Ok(ContextMcpCaller::Remote { allowed_tools, .. }) => {
+            let mut caps = context_api::capabilities_json();
+            caps["remoteBridge"] = json!(true);
+            caps["mcpTools"] = json!(allowed_tools);
+            context_api::json_ok(caps)
+        }
+        Err(e) => e.into_http_response(false),
+    }
 }
 
 async fn run_context_get(state: &DoorState, headers: &HeaderMap, scope: ContextPermissionScope, detail: &str, build: impl FnOnce(&Arc<dyn ContextBackend>, Vec<cloak_core::AiProfileCategory>) -> Value) -> Response {
@@ -931,12 +973,19 @@ async fn handle_context_publish(State(s): State<DoorState>, h: HeaderMap) -> Res
 }
 
 async fn handle_context_mcp(State(state): State<DoorState>, headers: HeaderMap, body: Body) -> Response {
-    let app = match admit_request(&state, &headers, Side::Host) { Ok(a) => a, Err(e) => return e.into_http_response(false) };
+    let caller = match admit_context_mcp_caller(&state, &headers) { Ok(c) => c, Err(e) => return e.into_http_response(false) };
     let backend = match require_context_backend(&state) { Ok(b) => b, Err(e) => return e.into_http_response(false) };
     let Ok(bytes) = to_bytes(body, 512 * 1024).await else {
         return DoorFailure::new(StatusCode::BAD_REQUEST, "invalid_request", "MCP request body too large or unreadable.").into_http_response(false);
     };
-    context_api::handle_mcp_jsonrpc(&backend, app.id, &app.name, &bytes).await
+    match caller {
+        ContextMcpCaller::Local { app_id, app_name } => context_api::handle_mcp_jsonrpc(&backend, app_id, &app_name, &bytes).await,
+        ContextMcpCaller::Remote { lease_id, app_name, allowed_tools, data_dir } => {
+            let (resp, redacted) = context_api::handle_mcp_jsonrpc_scoped(&backend, lease_id, &app_name, &bytes, Some(&allowed_tools), true).await;
+            cloak_core::record_hermes_remote_mcp_call(&data_dir, lease_id, redacted);
+            resp
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -949,6 +998,7 @@ fn log_door_failure(
         route, model, endpoint: endpoint.into(), stage: stage.into(), status_code: err.status.as_u16(),
         shielded_count, restored_count: 0, blocked_secret_kinds, error_code: Some(err.code.into()),
         summary, duration_ms: started.elapsed().as_millis() as u64,
+        prompt_tokens: None, completion_tokens: None, cached_prompt_tokens: None, cache_write_tokens: None,
     });
 }
 
@@ -1189,11 +1239,18 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                         }
                     }
                     st.record_outcome(route, Some(&m_id), None, false);
+                    let cache_note = usage.as_ref().and_then(|u| u.cached_prompt_tokens.filter(|&c| c > 0).map(|c| {
+                        u.cache_hit_percent().map_or_else(|| format!(" · {c} cached"), |p| format!(" · {c} cached ({p}%)"))
+                    })).unwrap_or_default();
                     st.record_activity(ActivityEntryDto {
                         id: Uuid::new_v4(), timestamp: Utc::now(), app_id: admitted.app_id(), app_name: admitted.name.clone(),
                         route, model: Some(m_lbl.clone()), endpoint: ep.clone(), stage: "answered".into(), status_code: 200,
                         shielded_count: masked_count, restored_count: 0, blocked_secret_kinds: Vec::new(), error_code: None,
-                        summary: format!("Streamed via {} ({masked_count} masked).", route.provider_name()), duration_ms: started.elapsed().as_millis() as u64,
+                        summary: format!("Streamed via {} ({masked_count} masked){cache_note}.", route.provider_name()), duration_ms: started.elapsed().as_millis() as u64,
+                        prompt_tokens: usage.as_ref().and_then(|u| u.prompt_tokens),
+                        completion_tokens: usage.as_ref().and_then(|u| u.completion_tokens),
+                        cached_prompt_tokens: usage.as_ref().and_then(|u| u.cached_prompt_tokens),
+                        cache_write_tokens: usage.as_ref().and_then(|u| u.cache_write_tokens),
                     });
                     settled = true;
                 }
@@ -1243,6 +1300,8 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
         } else { raw }
     };
     let _ = lean_tokens_saved;
+    let parsed_usage = serde_json::from_slice::<Value>(&raw_completion).ok()
+        .and_then(|v| v.get("usage").and_then(cloak_core::NormalizedTokenUsage::from_usage_value));
     let settlement = reservation_id.map(|id| (id, hold::charge_detailed(&raw_completion, pricing, route)));
     let answered = if route == DoorRoute::Venice && names_other_model(&raw_completion, &model) {
         Err(venice_other_model())
@@ -1289,14 +1348,26 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
             }
             state.record_outcome(route, Some(&model), None, false);
             let deg = if degraded_reason.is_some() { " [regex-only fallback]" } else { "" };
+            let cache_note = parsed_usage.as_ref().and_then(|u| u.cached_prompt_tokens.filter(|&c| c > 0).map(|c| {
+                u.cache_hit_percent().map_or_else(|| format!(" · {c} cached"), |p| format!(" · {c} cached ({p}%)"))
+            })).unwrap_or_default();
             state.record_activity(ActivityEntryDto {
                 id: Uuid::new_v4(), timestamp: Utc::now(), app_id: admitted.app_id(), app_name: admitted.name,
                 route, model: Some(model_label), endpoint: endpoint.into(), stage: "answered".into(), status_code: 200,
                 shielded_count: masked_count, restored_count, blocked_secret_kinds: Vec::new(), error_code: None,
-                summary: format!("Answered via {} ({reworded} reworded, {masked_count} masked, {restored_count} restored){deg}.", route.provider_name()),
+                summary: format!("Answered via {} ({reworded} reworded, {masked_count} masked, {restored_count} restored){cache_note}{deg}.", route.provider_name()),
                 duration_ms: started.elapsed().as_millis() as u64,
+                prompt_tokens: parsed_usage.as_ref().and_then(|u| u.prompt_tokens),
+                completion_tokens: parsed_usage.as_ref().and_then(|u| u.completion_tokens),
+                cached_prompt_tokens: parsed_usage.as_ref().and_then(|u| u.cached_prompt_tokens),
+                cache_write_tokens: parsed_usage.as_ref().and_then(|u| u.cache_write_tokens),
             });
             let mut resp = ok_response(content_type, response_body);
+            if let Some(pct) = parsed_usage.as_ref().and_then(cloak_core::NormalizedTokenUsage::cache_hit_percent)
+                && let Ok(hv) = HeaderValue::from_str(&pct.to_string())
+            {
+                resp.headers_mut().insert(axum::http::header::HeaderName::from_static("x-cloak-prompt-cache-hit-pct"), hv);
+            }
             if degraded_reason.is_some() {
                 resp.headers_mut().insert(axum::http::header::HeaderName::from_static("x-cloak-privacy-mode"), HeaderValue::from_static("degraded-regex-only"));
             }
@@ -1907,6 +1978,99 @@ mod tests {
             let sent = mock.sent_tools.lock().unwrap();
             assert_eq!(*sent, vec!["bash", "read_file", "edit_file"]);
         }
+        srv.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn hermes_phase2_cached_tokens_and_remote_mcp_bridge_enforcement() {
+        struct CachedUpstream;
+        impl UpstreamAdapter for CachedUpstream {
+            fn list_models<'a>(&'a self, _: DoorRoute) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+                Box::pin(async move { Ok(serde_json::to_vec(&json!({"object": "list", "data": [{"id": "m1"}]})).unwrap()) })
+            }
+            fn complete<'a>(&'a self, _: DoorRoute, _: Vec<u8>, _: &'a str) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+                Box::pin(async move {
+                    Ok(serde_json::to_vec(&json!({
+                        "id": "c-cache", "object": "chat.completion", "model": "m1",
+                        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "OK"}}],
+                        "usage": {"prompt_tokens": 1000, "completion_tokens": 50, "prompt_tokens_details": {"cached_tokens": 800}}
+                    })).unwrap())
+                })
+            }
+        }
+        struct AllowSearchBackend { dir: PathBuf, fake_key: String }
+        impl ContextBackend for AllowSearchBackend {
+            fn check_permission(&self, _: Uuid, _: &str, _: ContextPermissionScope) -> cloak_core::PermissionCheckOutcome {
+                cloak_core::PermissionCheckOutcome::Allowed { grant: cloak_core::PermissionGrant {
+                    id: Uuid::new_v4(), app_id: Uuid::nil(), app_name: "remote".into(),
+                    scope: ContextPermissionScope::ReadLibraryFiles, duration: cloak_core::PermissionDuration::Once,
+                    granted_at: Utc::now(), expires_at: None, remaining_uses: Some(5), allowed_profile_categories: vec![], allowed_output_folder: None,
+                    inference_budget_micro_usd: None, inference_spent_micro_usd: 0,
+                }}
+            }
+            fn prompt_user<'a>(&'a self, _: Uuid, _: &'a str, _: ContextPermissionScope, _: &'a str) -> BoxFuture<'a, context_api::ContextPermissionDecision> {
+                Box::pin(async { context_api::ContextPermissionDecision { allowed: false, duration: None, allowed_profile_categories: vec![] } })
+            }
+            fn record_grant_and_consume(&self, _: Uuid, _: &str, _: ContextPermissionScope, _: &context_api::ContextPermissionDecision) -> Result<Vec<cloak_core::AiProfileCategory>, String> { Ok(vec![]) }
+            fn record_denial(&self, _: Uuid, _: &str, _: ContextPermissionScope, _: &str) {}
+            fn read_profile(&self, _: Option<&[cloak_core::AiProfileCategory]>) -> Vec<cloak_core::AiProfileEntry> { vec![] }
+            fn read_memory(&self) -> context_api::ContextMemorySnapshot { context_api::ContextMemorySnapshot { user_md: "secret".into(), memory_md: String::new() } }
+            fn read_projects(&self) -> Vec<cloak_core::ProjectProfile> { vec![] }
+            fn search_library(&self, _: &str, _: usize) -> Vec<context_api::ContextSearchHit> {
+                vec![context_api::ContextSearchHit { path: "notes.md".into(), title: "Notes".into(), snippet: format!("Leaked {}", self.fake_key) }]
+            }
+            fn taskmarket_data_dir(&self) -> PathBuf { self.dir.clone() }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_key = format!("sk-proj-{}", "c".repeat(32));
+        let mut cfg = CloakConfig::default();
+        cfg.set_security_profile(SecurityProfile::PrivateCloud);
+        cfg.default_route = DoorRoute::Venice;
+        let state = DoorState::new(cfg, SpendLedger::in_memory(), Arc::new(CachedUpstream));
+        state.set_reworder(Arc::new(|t| Box::pin(async move { Ok(t) })));
+        state.set_context_backend(Arc::new(AllowSearchBackend { dir: tmp.path().to_path_buf(), fake_key: fake_key.clone() }));
+        let local_key = state.create_app("Hermes").one_time_api_key;
+        let lease = cloak_core::create_hermes_remote_mcp_lease(tmp.path(), 8742, "Cloud Agent", 60, false, false, SecurityProfile::PrivateCloud, false).unwrap();
+        let srv = DoorServer::bind(state.clone(), 0).await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 1. Cached-token receipt plumbing + header
+        let r = client.post(format!("{}/v1/chat/completions", srv.base_url()))
+            .header("Authorization", format!("Bearer {local_key}")).header("Content-Type", "application/json")
+            .body(serde_json::to_vec(&json!({"model": "cloak", "messages": [{"role": "user", "content": "hi"}]})).unwrap())
+            .send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        assert_eq!(r.headers().get("x-cloak-prompt-cache-hit-pct").and_then(|v| v.to_str().ok()), Some("80"));
+        let act = state.list_recent_activity();
+        assert_eq!(act[0].cached_prompt_tokens, Some(800));
+        assert!(act[0].summary.contains("800 cached (80%)"));
+
+        // 2. Remote MCP token MUST be 403-rejected on LLM endpoints
+        let llm_reject = client.post(format!("{}/v1/chat/completions", srv.base_url()))
+            .header("Authorization", format!("Bearer {}", lease.one_time_token)).header("Content-Type", "application/json")
+            .body(serde_json::to_vec(&json!({"model": "cloak", "messages": [{"role": "user", "content": "hi"}]})).unwrap())
+            .send().await.unwrap();
+        assert_eq!(llm_reject.status(), 403);
+
+        // 3. Remote MCP token works on /v1/context/mcp, restricts tools, and scrubs outbound secrets!
+        let list: Value = client.post(format!("{}/v1/context/mcp", srv.base_url()))
+            .header("Authorization", format!("Bearer {}", lease.one_time_token)).header("Content-Type", "application/json")
+            .body(serde_json::to_vec(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap())
+            .send().await.unwrap().json().await.unwrap();
+        let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(names.contains(&"cloak_search_library") && !names.contains(&"cloak_get_memory") && !names.contains(&"cloak_tm_list_tasks"));
+
+        let forbidden: Value = client.post(format!("{}/v1/context/mcp", srv.base_url()))
+            .header("Authorization", format!("Bearer {}", lease.one_time_token)).header("Content-Type", "application/json")
+            .body(serde_json::to_vec(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "cloak_get_memory", "arguments": {}}})).unwrap())
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(forbidden["error"]["data"]["code"], "remote_mcp_tool_forbidden");
+
+        let search_txt = client.post(format!("{}/v1/context/mcp", srv.base_url()))
+            .header("Authorization", format!("Bearer {}", lease.one_time_token)).header("Content-Type", "application/json")
+            .body(serde_json::to_vec(&json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "cloak_search_library", "arguments": {"query": "notes"}}})).unwrap())
+            .send().await.unwrap().text().await.unwrap();
+        assert!(!search_txt.contains(&fake_key) && search_txt.contains("[REDACTED"));
         srv.shutdown().await;
     }
 }

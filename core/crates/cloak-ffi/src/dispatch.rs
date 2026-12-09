@@ -384,6 +384,33 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
             let p = ffi_params!(params; profile_name: Option<String>, home: PathBuf);
             val(cloak_core::audit_hermes_profile_for_cloud(p.profile_name.as_deref(), &p.home))
         }
+        "agents.export_hermes_cloud_bundle" => {
+            let p = ffi_params!(params; profile_name: Option<String>, home: PathBuf, output_dir: PathBuf, #[serde(default = "default_true")] mask_pii: bool, #[serde(default)] private_words: Vec<String>);
+            val(cloak_core::export_hermes_cloud_migration_bundle(p.profile_name.as_deref(), &p.home, &p.output_dir, p.mask_pii, &p.private_words).map_err(|e| FfiError::failed("agent_error", e))?)
+        }
+        "agents.hermes_remote_mcp_status" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, security_profile: SecurityProfile, #[serde(default)] offline_session_enforced: bool);
+            val(cloak_core::hermes_remote_mcp_status(&p.data_dir.unwrap_or_else(default_data_dir), p.security_profile, p.offline_session_enforced))
+        }
+        "agents.hermes_remote_mcp_create" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, door_port: u16, label: String, ttl_minutes: u32, #[serde(default)] allow_memory: bool, #[serde(default)] allow_write_draft: bool, security_profile: SecurityProfile, #[serde(default)] offline_session_enforced: bool);
+            val(cloak_core::create_hermes_remote_mcp_lease(&p.data_dir.unwrap_or_else(default_data_dir), p.door_port, &p.label, p.ttl_minutes, p.allow_memory, p.allow_write_draft, p.security_profile, p.offline_session_enforced).map_err(|e| FfiError::failed("agent_error", e))?)
+        }
+        "agents.hermes_remote_mcp_revoke" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, lease_id: Option<String>);
+            Ok(json!({ "revoked": cloak_core::revoke_hermes_remote_mcp_lease(&p.data_dir.unwrap_or_else(default_data_dir), p.lease_id.as_deref()).map_err(|e| FfiError::failed("agent_error", e))? }))
+        }
+        "agents.hermes_remote_mcp_validate" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, token: String, security_profile: SecurityProfile, #[serde(default)] offline_session_enforced: bool);
+            let token = Zeroizing::new(p.token);
+            val(cloak_core::validate_hermes_remote_mcp_token(&p.data_dir.unwrap_or_else(default_data_dir), &token, p.security_profile, p.offline_session_enforced))
+        }
+        "agents.hermes_remote_mcp_scrub_and_record" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, lease_id: Uuid, json_utf8: String);
+            let (clean, n) = cloak_core::redact_remote_mcp_json_secrets(p.json_utf8.as_bytes());
+            cloak_core::record_hermes_remote_mcp_call(&p.data_dir.unwrap_or_else(default_data_dir), p.lease_id, n);
+            Ok(json!({ "jsonUtf8": String::from_utf8_lossy(&clean), "secretsRedacted": n }))
+        }
         // ---- Local AI Power Features (Skills, AGENTS.md, Compaction, Tool Healing, Lean Mode, Data Recipes, Dynamic Quants, LoRA Plan) ----
         "local_ai.list_skills" => {
             let p = ffi_params!(params; home_dir: PathBuf, data_dir: Option<PathBuf>);

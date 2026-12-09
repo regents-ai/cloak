@@ -4,7 +4,7 @@ import {
   DOOR_ROUTE_META, FIREWALL_PRESET_META, firstStop, formatMicroUsd, formatMicroUsdInput, formatRelativeTime, parseUsdToMicro, routeAllowedInProfile,
   type ActivityEntryDto, type AppRulesDto, type AppStateSnapshot, type ConnectedAppDto, type CreatedAppResponse, type DetectedCodingTool,
   type DoorConnectionCheck, type DoorRefusal, type DoorRoute, type DoorState, type FirewallPreset, type FirewallRewriteMode, type FirewallRulePatch,
-  type HermesCloudAuditReportDto, type HermesInstallationStatusDto, type NeuralPiiStatusSnapshot, type Phase3RuntimeStatusDto, type SpendPolicyPatch, type WireOutcome,
+  type HermesCloudAuditReportDto, type HermesCloudBundleExportDto, type HermesInstallationStatusDto, type HermesRemoteMcpCreateOutcomeDto, type HermesRemoteMcpStatusDto, type NeuralPiiStatusSnapshot, type Phase3RuntimeStatusDto, type SpendPolicyPatch, type WireOutcome,
 } from "../types/cloak";
 import { errText } from "../lib/format";
 import { useAsyncAction, useKeyedAsync } from "../lib/hooks";
@@ -60,6 +60,10 @@ export function AppsFirewallView({
   const [hermesLocalAux, setHermesLocalAux] = useState(false);
   const [hermesWireMcp, setHermesWireMcp] = useState(true);
   const [hermesAudit, setHermesAudit] = useState<HermesCloudAuditReportDto | null>(null);
+  const [hermesBundle, setHermesBundle] = useState<HermesCloudBundleExportDto | null>(null);
+  const [hermesRemote, setHermesRemote] = useState<HermesRemoteMcpStatusDto | null>(null);
+  const [hermesLeaseCreated, setHermesLeaseCreated] = useState<HermesRemoteMcpCreateOutcomeDto | null>(null);
+  const [hermesRemoteOpts, setHermesRemoteOpts] = useState({ ttlMinutes: 60, allowMemory: false, allowWriteDraft: false });
   const [hermesMsg, setHermesMsg] = useState<string | null>(null);
   const initDrafts = () => ({ words: state.privateWords, model: state.doorModel, port: String(state.doorPort), daily: formatMicroUsdInput(state.spendPolicy.dailyLimitMicroUsd), monthly: state.spendPolicy.monthlyLimitMicroUsd !== null ? formatMicroUsdInput(state.spendPolicy.monthlyLimitMicroUsd) : "", perCall: formatMicroUsdInput(state.spendPolicy.perCallLimitMicroUsd) });
   const [drafts, setDrafts] = useState(initDrafts), [spendErr, setSpendErr] = useState<string | null>(null), [doorCheck, setDoorCheck] = useState<DoorConnectionCheck | null>(null);
@@ -75,8 +79,8 @@ export function AppsFirewallView({
   const refreshNeural = useCallback(async () => { try { setNeural(await cloakIpc.getNeuralPiiStatus()); } catch { /* keep last */ } }, []);
   const refreshHermes = useCallback(async () => {
     try {
-      const s = await cloakIpc.getHermesStatus();
-      setHermes(s);
+      const [s, rm] = await Promise.all([cloakIpc.getHermesStatus(), cloakIpc.getHermesRemoteMcpStatus()]);
+      setHermes(s); setHermesRemote(rm);
       const prof = s.profiles.find((p) => p.name === hermesProfile) ?? s.profiles.find((p) => p.isActive) ?? s.profiles[0];
       if (prof) {
         if (!s.profiles.some((p) => p.name === hermesProfile)) setHermesProfile(prof.name);
@@ -98,6 +102,9 @@ export function AppsFirewallView({
   const runTool = (tool: DetectedCodingTool, wire: boolean) => void wireOp.run(`wire:${tool.id}`, async () => { if (wire) setLastWire(await cloakIpc.wireCodingTool(tool.id)); else await cloakIpc.unwireCodingTool(tool.id); await onRefreshAll(); await refreshHermes(); onAnnounce(wire ? `Connected ${tool.name} through Cloak` : `Disconnected ${tool.name} and restored its settings`); });
   const activeHermesProf = hermes?.profiles.find((p) => p.name === hermesProfile) ?? hermes?.profiles.find((p) => p.isActive) ?? hermes?.profiles[0] ?? null;
   const hermesProtected = Boolean(activeHermesProf?.providerWired);
+  const hermesCachedTok = activity.filter((e) => e.appName.toLowerCase().includes("hermes")).reduce((a, e) => a + (e.cachedPromptTokens ?? 0), 0);
+  const hermesPromptTok = activity.filter((e) => e.appName.toLowerCase().includes("hermes")).reduce((a, e) => a + (e.promptTokens ?? 0), 0);
+  const hermesCacheBadge = hermesCachedTok > 0 ? `Cache ${hermesPromptTok > 0 ? `${Math.min(100, Math.round((hermesCachedTok * 100) / Math.max(hermesPromptTok, hermesCachedTok)))}% · ` : ""}${hermesCachedTok >= 1000 ? `${(hermesCachedTok / 1000).toFixed(1)}k` : hermesCachedTok} tok` : null;
   const applyHermesPrivacy = (enable: boolean, opts?: { localAux?: boolean; wireMcp?: boolean; profile?: string }) =>
     void miscOp.run("hermes", async () => {
       const target = opts?.profile ?? hermesProfile;
@@ -235,9 +242,10 @@ export function AppsFirewallView({
             />
             {hermesProtected && (
               <div className="flex flex-wrap items-center gap-1.5">
-                <StatusPill tone="green">Prompt cache preserved</StatusPill>
+                <StatusPill tone="green">{hermesCacheBadge ?? "Prompt cache preserved"}</StatusPill>
                 {activeHermesProf?.contextMcpWired && <StatusPill tone="green">Context MCP</StatusPill>}
                 {activeHermesProf?.localAuxEnabled && <StatusPill tone="green">Local aux $0</StatusPill>}
+                {(hermesRemote?.activeLeases.length ?? 0) > 0 && <StatusPill tone="green">Remote MCP ({hermesRemote?.activeLeases.length})</StatusPill>}
               </div>
             )}
             {hermesMsg && <p className="text-[12px] text-sec">{hermesMsg}</p>}
@@ -275,14 +283,24 @@ export function AppsFirewallView({
                 />
                 <div className="border-t border-hairline pt-3 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      disabled={miscOp.busyKey === "hermes-audit"}
-                      className="cloak-btn-secondary"
-                      onClick={() => void miscOp.run("hermes-audit", async () => { const r = await cloakIpc.auditHermesCloudMigration(hermesProfile); setHermesAudit(r); onAnnounce(r.summary); })}
-                    >
-                      {miscOp.busyKey === "hermes-audit" ? "Auditing…" : "Audit Profile for Cloud Migration"}
-                    </button>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={miscOp.busyKey === "hermes-audit"}
+                        className="cloak-btn-secondary"
+                        onClick={() => void miscOp.run("hermes-audit", async () => { const r = await cloakIpc.auditHermesCloudMigration(hermesProfile); setHermesAudit(r); onAnnounce(r.summary); })}
+                      >
+                        {miscOp.busyKey === "hermes-audit" ? "Auditing…" : "Audit Profile for Cloud Migration"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={miscOp.busyKey === "hermes-export"}
+                        className="cloak-btn-secondary"
+                        onClick={() => void miscOp.run("hermes-export", async () => { const b = await cloakIpc.exportHermesCloudBundle(hermesProfile, true); setHermesBundle(b); onAnnounce(b.summary); })}
+                      >
+                        {miscOp.busyKey === "hermes-export" ? "Exporting…" : "Export Scrubbed Bundle"}
+                      </button>
+                    </div>
                     <span className="text-[11px] text-muted">Read-only · skips .env · remote Hermes Cloud runs on Nous servers</span>
                   </div>
                   {hermesAudit && (
@@ -291,6 +309,42 @@ export function AppsFirewallView({
                         <p key={`${f.relativePath}-${i}`} className="text-[11.5px] text-sec">• <code className="font-mono-cloak">{f.relativePath}</code>: {f.detail}</p>
                       ))}
                     </AlertBanner>
+                  )}
+                  {hermesBundle && (
+                    <AlertBanner tone="ok" title={hermesBundle.summary}>
+                      <p className="text-[11.5px] text-sec font-mono-cloak">Saved to {hermesBundle.outputDir} · sha256:{hermesBundle.bundleSha256.slice(0, 12)}</p>
+                    </AlertBanner>
+                  )}
+                </div>
+                <div className="border-t border-hairline pt-3 space-y-2">
+                  <p className="text-[12.5px] font-medium">Remote Desktop MCP Bridge</p>
+                  <p className="text-[11.5px] text-sec">Issues a short-lived MCP-only token (<code>cloak-rmcp-…</code>) for a remote or Cloud Hermes agent over SSH reverse tunnel or Tailscale Serve. Cannot call LLM/billing endpoints; every call prompts Permission Center and scrubs secrets before leaving this PC.</p>
+                  {hermesRemote?.blockedReason ? (
+                    <p className="text-[12px] text-warn">{hermesRemote.blockedReason}</p>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center gap-2.5 text-[12px]">
+                        <select value={hermesRemoteOpts.ttlMinutes} onChange={(e) => setHermesRemoteOpts((o) => ({ ...o, ttlMinutes: Number(e.target.value) }))} className="cloak-input">
+                          <option value={15}>15 min</option><option value={60}>1 hour</option><option value={240}>4 hours</option>
+                        </select>
+                        <label className="inline-flex items-center gap-1"><input type="checkbox" checked={hermesRemoteOpts.allowMemory} onChange={(e) => setHermesRemoteOpts((o) => ({ ...o, allowMemory: e.target.checked }))} />Memory</label>
+                        <label className="inline-flex items-center gap-1"><input type="checkbox" checked={hermesRemoteOpts.allowWriteDraft} onChange={(e) => setHermesRemoteOpts((o) => ({ ...o, allowWriteDraft: e.target.checked }))} />Drafts</label>
+                        <button type="button" disabled={miscOp.busyKey === "hermes-rmcp"} className="cloak-btn-primary" onClick={() => void miscOp.run("hermes-rmcp", async () => { const c = await cloakIpc.createHermesRemoteMcpLease({ label: "Hermes Cloud", ...hermesRemoteOpts }); setHermesLeaseCreated(c); await refreshHermes(); onAnnounce("Issued Remote MCP Bridge token"); })}>Issue Token</button>
+                      </div>
+                      {hermesLeaseCreated && (
+                        <div className="space-y-1.5 rounded-[8px] border border-hairline bg-input p-2.5">
+                          <CopySnippet value={hermesLeaseCreated.sshTunnelCommand} label="SSH Reverse Tunnel" onCopied={onAnnounce} />
+                          <CopySnippet value={hermesLeaseCreated.tailscaleServeCommand} label="Tailscale Serve" onCopied={onAnnounce} />
+                          <CopySnippet value={hermesLeaseCreated.remoteHermesYamlSnippet} label="Remote Hermes YAML" onCopied={onAnnounce} />
+                        </div>
+                      )}
+                      {(hermesRemote?.activeLeases ?? []).map((l) => (
+                        <div key={l.id} className="flex items-center justify-between gap-2 text-[11.5px] text-sec">
+                          <span className="font-mono-cloak">{l.label} · {l.tokenPrefix}… · {l.remainingMinutes}m left · {l.callCount} calls{l.secretsRedactedCount > 0 ? ` · ${l.secretsRedactedCount} scrubbed` : ""}</span>
+                          <button type="button" className="cloak-btn-secondary" onClick={() => void miscOp.run("hermes-revoke", async () => { await cloakIpc.revokeHermesRemoteMcpLease(l.id); if (hermesLeaseCreated?.lease.id === l.id) setHermesLeaseCreated(null); await refreshHermes(); onAnnounce("Revoked Remote MCP token"); })}>Revoke</button>
+                        </div>
+                      ))}
+                    </div>
                   )}
                 </div>
               </div>
@@ -374,7 +428,7 @@ export function AppsFirewallView({
             {!activity.length ? <p className="text-[13px] text-sec">Nothing sent yet. Requests from apps and Chat show here, kept in memory only.</p> : (
               <div className="cloak-subtle divide-y divide-hairline">{activity.map((e) => (
                 <button key={e.id} type="button" onClick={() => setInspecting(e)} className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left cursor-pointer transition-colors hover:bg-hover">
-                  <div className="min-w-0 flex-1 space-y-0.5"><div className="flex flex-wrap items-center gap-2"><span className="text-[13px] font-medium">{e.appName}</span><StatusPill tone={e.status === "blocked" ? "red" : e.status === "scrubbed" ? "amber" : "green"} icon={e.status === "blocked" ? <ShieldAlert aria-hidden="true" className="h-3 w-3" /> : <Activity aria-hidden="true" className="h-3 w-3" />}>{e.status === "blocked" ? "Blocked" : e.status === "scrubbed" ? "Scrubbed" : "Allowed"}</StatusPill><span className="text-[11.5px] text-muted">{DOOR_ROUTE_META[e.route].shortLabel} · {e.model}</span></div><p className="truncate text-[12px] text-sec">{e.summary}</p></div>
+                  <div className="min-w-0 flex-1 space-y-0.5"><div className="flex flex-wrap items-center gap-2"><span className="text-[13px] font-medium">{e.appName}</span><StatusPill tone={e.status === "blocked" ? "red" : e.status === "scrubbed" ? "amber" : "green"} icon={e.status === "blocked" ? <ShieldAlert aria-hidden="true" className="h-3 w-3" /> : <Activity aria-hidden="true" className="h-3 w-3" />}>{e.status === "blocked" ? "Blocked" : e.status === "scrubbed" ? "Scrubbed" : "Allowed"}</StatusPill><span className="text-[11.5px] text-muted">{DOOR_ROUTE_META[e.route].shortLabel} · {e.model}</span>{(e.cachedPromptTokens ?? 0) > 0 && <StatusPill tone="green">{e.promptTokens ? `Cache ${Math.min(100, Math.round(((e.cachedPromptTokens ?? 0) * 100) / Math.max(e.promptTokens, e.cachedPromptTokens ?? 1)))}%` : `${e.cachedPromptTokens} cached`}</StatusPill>}</div><p className="truncate text-[12px] text-sec">{e.summary}</p></div>
                   <div className="shrink-0 text-right tabular-nums"><p className="text-[12.5px] font-semibold">{formatMicroUsd(e.costMicroUsd)}</p><p className="text-[11px] text-muted">{formatRelativeTime(e.timestamp)}</p></div>
                 </button>
               ))}</div>
@@ -406,7 +460,7 @@ export function AppsFirewallView({
       <Modal open={Boolean(inspecting)} title="What Cloak sent" subtitle="Kept in memory only. Secrets are never included." onClose={() => setInspecting(null)}>
         {inspecting && (
           <div className="space-y-3.5 text-[13px]">
-            <MetricStrip cols="grid-cols-2" items={[{ label: "Source app", value: inspecting.appName }, { label: "Route & model", value: `${DOOR_ROUTE_META[inspecting.route].label} · ${inspecting.model}` }, { label: "Destination", value: inspecting.destinationHost }, { label: "Cost", value: formatMicroUsd(inspecting.costMicroUsd) }, { label: "Privacy", value: inspecting.privacyMode }, { label: "Signature", value: inspecting.signatureStatus ?? "Not applicable" }]} />
+            <MetricStrip cols="grid-cols-2" items={[{ label: "Source app", value: inspecting.appName }, { label: "Route & model", value: `${DOOR_ROUTE_META[inspecting.route].label} · ${inspecting.model}` }, { label: "Destination", value: inspecting.destinationHost }, { label: "Cost", value: formatMicroUsd(inspecting.costMicroUsd) }, { label: "Privacy", value: inspecting.privacyMode }, { label: "Signature", value: inspecting.signatureStatus ?? "Not applicable" }, ...((inspecting.promptTokens !== undefined || inspecting.cachedPromptTokens !== undefined) ? [{ label: "Prompt cache", value: `${(inspecting.cachedPromptTokens ?? 0).toLocaleString()} cached / ${(inspecting.promptTokens ?? 0).toLocaleString()} in` }] : [])]} />
             {inspecting.secretKinds.length > 0 && <div className="space-y-1"><span className="text-[12px] font-semibold">Secrets found</span><div className="flex flex-wrap gap-1.5">{inspecting.secretKinds.map((k) => <StatusPill key={k} tone="red">{k}</StatusPill>)}</div></div>}
             <div className="space-y-1"><span className="text-[12px] font-semibold">Redacted preview</span><pre className="font-mono-cloak whitespace-pre-wrap rounded-[8px] border border-hairline bg-input p-3 text-[12px]">{inspecting.redactedWirePreview}</pre></div>
             <div className="flex justify-end"><button type="button" onClick={() => setInspecting(null)} className="cloak-btn-primary">Close</button></div>

@@ -87,6 +87,7 @@ pub struct NormalizedTokenUsage {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub prompt_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub completion_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub cached_prompt_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub cache_write_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub reasoning_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub total_tokens: Option<u64>,
     #[serde(default = "default_true")] pub cached_included_in_prompt: bool,
@@ -101,11 +102,13 @@ impl NormalizedTokenUsage {
         let completion_tokens = u.get("completion_tokens").or_else(|| u.get("output_tokens")).and_then(Value::as_u64);
         let cached_prompt_tokens = u.pointer("/prompt_tokens_details/cached_tokens")
             .or_else(|| u.get("cache_read_input_tokens")).and_then(Value::as_u64);
+        let cache_write_tokens = u.get("cache_creation_input_tokens")
+            .or_else(|| u.pointer("/prompt_tokens_details/cache_write_tokens")).and_then(Value::as_u64);
         let reasoning_tokens = u.pointer("/completion_tokens_details/reasoning_tokens")
             .or_else(|| u.get("reasoning_tokens")).and_then(Value::as_u64);
         let total_tokens = u.get("total_tokens").and_then(Value::as_u64).or_else(|| sum_opt_u64(prompt_tokens, completion_tokens));
         (prompt_tokens.is_some() || completion_tokens.is_some() || total_tokens.is_some()).then_some(Self {
-            prompt_tokens, completion_tokens, cached_prompt_tokens, reasoning_tokens, total_tokens,
+            prompt_tokens, completion_tokens, cached_prompt_tokens, cache_write_tokens, reasoning_tokens, total_tokens,
             cached_included_in_prompt: u.get("cache_read_input_tokens").is_none(),
             reasoning_included_in_completion: true,
         })
@@ -114,6 +117,16 @@ impl NormalizedTokenUsage {
     pub fn uncached_prompt_tokens(&self) -> u64 {
         let p = self.prompt_tokens.unwrap_or(0);
         if self.cached_included_in_prompt { p.saturating_sub(self.cached_prompt_tokens.unwrap_or(0)) } else { p }
+    }
+
+    pub fn cache_hit_percent(&self) -> Option<u8> {
+        let cached = self.cached_prompt_tokens.filter(|&c| c > 0)?;
+        let denom = if self.cached_included_in_prompt {
+            self.prompt_tokens.unwrap_or(0).max(cached)
+        } else {
+            self.prompt_tokens.unwrap_or(0).saturating_add(cached).saturating_add(self.cache_write_tokens.unwrap_or(0))
+        };
+        (denom > 0).then(|| ((cached.saturating_mul(100)) / denom).min(100) as u8)
     }
 }
 

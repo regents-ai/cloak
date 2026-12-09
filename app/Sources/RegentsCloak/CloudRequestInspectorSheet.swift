@@ -155,6 +155,12 @@ struct SentCloudReceiptSheet: View {
                             if let diem = usage.diemCreditsMicroUSD { KeyValueRow("DIEM credits", value: "\(SpendReceipt.formatDIEM(microUnits: diem)) DIEM", labelWidth: 86) }
                             if let usd = usage.usdCreditsMicroUSD { KeyValueRow("USD credits", value: ArcUSDC(microUnits: usd).formattedUSD, labelWidth: 86) }
                             if let ethGwei = usage.ethSpentGwei { KeyValueRow("ETH deducted", value: UnifiedBalanceSummary.formatETH(gwei: ethGwei), labelWidth: 86) }
+                            if usage.promptTokens != nil || usage.completionTokens != nil {
+                                let parts = [usage.promptTokens.map { "\($0.formatted()) in" }, usage.completionTokens.map { "\($0.formatted()) out" }].compactMap { $0 }
+                                KeyValueRow("Tokens", value: parts.joined(separator: " · "), labelWidth: 86)
+                            }
+                            if let cacheText = usage.cacheSummaryText { KeyValueRow("Prompt cache", value: cacheText, labelWidth: 86) }
+                            if let cw = usage.cacheWriteTokens, cw > 0 { KeyValueRow("Cache write", value: "\(cw.formatted()) tok", labelWidth: 86) }
                         }
                         KeyValueRow("Details", value: receipt.spending.detail, labelWidth: 86)
                     }

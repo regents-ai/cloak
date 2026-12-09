@@ -81,11 +81,17 @@ pub use agents::{
     WireOutcome, WiringMode,
 };
 pub use hermes::{
-    HERMES_SESSION_AFFINITY_HEADER, HermesCloudAuditReport, HermesCloudFinding,
-    HermesInstallationStatus, HermesProfileStatus, HermesWireOptions, HermesWireOutcome,
-    audit_hermes_profile_for_cloud, detect_hermes_installation, hermes_home_for_profile,
-    is_hermes_context_mcp_wired, is_hermes_wired, read_active_profile, unwire_hermes,
-    unwire_hermes_context_mcp, wire_hermes, wire_hermes_context_mcp, wired_hermes_api_key,
+    HERMES_REMOTE_MCP_SAFE_TOOLS, HERMES_REMOTE_MCP_TOKEN_PREFIX, HERMES_SESSION_AFFINITY_HEADER,
+    HermesCloudAuditReport, HermesCloudBundleExport, HermesCloudBundleFile, HermesCloudFinding,
+    HermesInstallationStatus, HermesProfileStatus, HermesRemoteMcpCreateOutcome,
+    HermesRemoteMcpLeaseSummary, HermesRemoteMcpStatus, HermesRemoteMcpValidated,
+    HermesWireOptions, HermesWireOutcome, audit_hermes_profile_for_cloud,
+    create_hermes_remote_mcp_lease, detect_hermes_installation,
+    export_hermes_cloud_migration_bundle, hermes_home_for_profile, hermes_remote_mcp_status,
+    is_hermes_context_mcp_wired, is_hermes_wired, read_active_profile,
+    record_hermes_remote_mcp_call, redact_remote_mcp_json_secrets, revoke_hermes_remote_mcp_lease,
+    unwire_hermes, unwire_hermes_context_mcp, validate_hermes_remote_mcp_token, wire_hermes,
+    wire_hermes_context_mcp, wired_hermes_api_key,
 };
 pub use attachments::{
     PdfPages, extract_docx_text, extract_odt_text, extract_rtf_text, inspect_image_attachment,

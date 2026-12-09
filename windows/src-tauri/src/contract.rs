@@ -120,6 +120,10 @@ pub_dtos! {
         id: String, timestamp: String, app_name: String, route: DoorRoute, model: String, status: String, secrets_blocked: u32, entities_masked: u32,
         secret_kinds: Vec<String>, cost_micro_usd: u64, summary: String, destination_host: String, privacy_mode: String,
         signature_status: Option<String>, redacted_wire_preview: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")] prompt_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] completion_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] cached_prompt_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] cache_write_tokens: Option<u64>,
     }
     struct ChatAttachment {
         name: String, #[serde(default)] text: String, #[serde(default)] truncated: bool, #[serde(default)] kind: ChatAttachmentKind,
@@ -293,6 +297,8 @@ impl From<cloak_core::ActivityEntryDto> for ActivityEntryDto {
             status: status.into(), secrets_blocked: e.blocked_secret_kinds.len() as u32, entities_masked: e.shielded_count as u32,
             secret_kinds: e.blocked_secret_kinds, cost_micro_usd: 0, summary: e.summary, destination_host: route.destination_host().into(),
             privacy_mode: format!("Through Cloak · {name}"), signature_status: None, redacted_wire_preview,
+            prompt_tokens: e.prompt_tokens, completion_tokens: e.completion_tokens,
+            cached_prompt_tokens: e.cached_prompt_tokens, cache_write_tokens: e.cache_write_tokens,
         }
     }
 }

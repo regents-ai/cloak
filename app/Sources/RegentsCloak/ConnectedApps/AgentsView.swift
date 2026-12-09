@@ -54,6 +54,15 @@ struct AgentsView: View {
     @State var showHermesOptions = false
     @State var hermesAuditing = false
     @State var hermesAuditReport: HermesCloudAuditReportDTO?
+    @State var hermesExportingBundle = false
+    @State var hermesBundleExport: HermesCloudBundleExportDTO?
+    @State var hermesRemoteMCP: HermesRemoteMcpStatusDTO?
+    @State var hermesRemoteLeaseCreated: HermesRemoteMcpCreateOutcomeDTO?
+    @State var hermesRemoteAllowMemory = false
+    @State var hermesRemoteAllowDrafts = false
+    @State var hermesRemoteTTLMinutes: UInt32 = 60
+    @State var hermesRemoteBusy = false
+    @State var showHermesRemoteMCP = false
     @State var hermesNote: String?
     @State var hermesError: String?
     @ScaledMetric(relativeTo: .callout) private var toolSymbolWidth: CGFloat = 18
