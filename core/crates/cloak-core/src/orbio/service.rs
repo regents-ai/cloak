@@ -1858,17 +1858,15 @@ mod tests {
 
         #[cfg(target_os = "windows")]
         {
-            let err = SandboxedOrbioWorker::spawn(
+            match SandboxedOrbioWorker::spawn(
                 &node_bin,
                 &worker_script,
                 dir.path().join("orbio-sandbox-test.log"),
-            )
-            .expect_err("Windows must fail closed until AppContainer isolation ships");
-            assert!(
-                matches!(err, OrbioError::WorkerUnavailable(_)),
-                "expected WorkerUnavailable on Windows, got {err:?}"
-            );
-            return;
+            ) {
+                Err(OrbioError::WorkerUnavailable(_)) => return,
+                Err(err) => panic!("expected WorkerUnavailable on Windows, got {err:?}"),
+                Ok(_) => panic!("Windows must fail closed until AppContainer isolation ships"),
+            }
         }
 
         #[cfg(not(target_os = "windows"))]
