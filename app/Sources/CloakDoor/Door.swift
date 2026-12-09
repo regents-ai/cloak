@@ -129,7 +129,7 @@ public final class Door {
         let privacyPolicy: @Sendable () -> PrivacyShieldPolicy, privacyPolicyForProject: @Sendable (UUID?) -> (policy: PrivacyShieldPolicy, projectName: String?)
         let routeTransportDescription: @Sendable (MacRoute) -> String, boundlessAttribution: @Sendable () -> Bool
         let neuralDetector: NeuralSpanDetector?, autoFailoverRoutes: @Sendable (MacRoute) -> [MacRoute]
-        let onRailOutcome: @Sendable (MacRoute, Bool, String?) -> Void, contextProvider: @Sendable (UUID?) -> LocalContextSnapshot
+        let onRailOutcome: @Sendable (MacRoute, String?, Bool, String?, Bool) -> Void, contextProvider: @Sendable (UUID?) -> LocalContextSnapshot
 
         public init(
             reword: @escaping @Sendable ([String]) async throws(RewriteStop) -> [String], queue: PayQueue,
@@ -153,7 +153,7 @@ public final class Door {
             privacyPolicyForProject: (@Sendable (UUID?) -> (policy: PrivacyShieldPolicy, projectName: String?))? = nil,
             routeTransportDescription: (@Sendable (MacRoute) -> String)? = nil, boundlessAttribution: @escaping @Sendable () -> Bool = { false },
             neuralDetector: NeuralSpanDetector? = nil, autoFailoverRoutes: @escaping @Sendable (MacRoute) -> [MacRoute] = { _ in [] },
-            onRailOutcome: @escaping @Sendable (MacRoute, Bool, String?) -> Void = { _, _, _ in },
+            onRailOutcome: @escaping @Sendable (MacRoute, String?, Bool, String?, Bool) -> Void = { _, _, _, _, _ in },
             contextProvider: @escaping @Sendable (UUID?) -> LocalContextSnapshot = { _ in .empty }
         ) {
             self.reword = reword; self.queue = queue; self.exchange = exchange; self.wallet = wallet; self.key = key; self.sealing = sealing
@@ -879,9 +879,12 @@ public final class Door {
             }
             if ready.degradedPrivacyReason != nil { response.headers.append(("X-Cloak-Privacy-Mode", "degraded-regex-only")) }
             if let resID = ready.reservationID { await settleReservation(ready: ready, reservationID: resID, completion: completion, tempoVoucherDeltaMicroUSD: tempoDelta) }
-            parts.onRailOutcome(ready.way.route, true, nil); return .sent(ready.listed, .success(response))
+            let targetModel = (try? JSONSerialization.jsonObject(with: ready.body) as? [String: Any])?["model"] as? String
+            parts.onRailOutcome(ready.way.route, targetModel, true, nil, false); return .sent(ready.listed, .success(response))
         } catch {
-            parts.onRailOutcome(ready.way.route, false, error.code)
+            let targetModel = (try? JSONSerialization.jsonObject(with: ready.body) as? [String: Any])?["model"] as? String
+            let acceptedUncertain = dispatchedPaid && !definitePreCharge && !Self.isDefinitePreChargeFailure(error)
+            parts.onRailOutcome(ready.way.route, targetModel, false, error.code, acceptedUncertain)
             if let resID = ready.reservationID { await settleFailedReservation(ready: ready, reservationID: resID, providerResponded: providerResponded, dispatchedPaidRequest: dispatchedPaid, definitePreChargeStop: definitePreCharge, error: error) }
             return .sent(ready.listed, .failure(error))
         }

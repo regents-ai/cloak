@@ -278,14 +278,16 @@ final class SurplusMode {
             )
             if signedTerms != nil { setUncertainPayment(nil) }
             if partial[turn]?.press == press { partial[turn] = nil }
-            SmartRouterHealthTracker.shared.recordSuccess(for: .surplus); Task { await refreshBalances() }
+            SmartRouterHealthTracker.shared.recordSuccess(for: .surplus, modelID: config.model); Task { await refreshBalances() }
             return answer
         } catch {
             if partial[turn]?.press == press { partial[turn] = nil }
             if signedTerms != nil, Self.isDefinitivePreSettlementRejection(error.kind) {
                 setUncertainPayment(nil); if error.kind == .permit2AllowanceRequired { Task { await refreshBalances() } }
             }
-            if let fk = SmartRouterFailureKind.classify(errorCode: error.kind.rawValue) { SmartRouterHealthTracker.shared.recordFailure(for: .surplus, kind: fk) }
+            let uncertain = signedTerms != nil && !Self.isDefinitivePreSettlementRejection(error.kind)
+            let outcome = SmartPrivateRouter.classifyOutcome(rail: .surplus, errorCode: error.kind.rawValue, acceptedPaidWork: uncertain)
+            SmartRouterHealthTracker.shared.recordOutcome(for: .surplus, modelID: config.model, outcome: outcome)
             stops[turn] = error; throw error
         }
     }

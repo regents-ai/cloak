@@ -178,6 +178,32 @@ pub struct TargetSelectionDecision {
     pub legacy_choice_model_id: Option<String>,
 }
 
+/// Estimates prompt tokens from an OpenAI-compatible JSON payload while preventing base64
+/// image/audio data URIs from inflating the text token estimate.
+fn estimate_prompt_tokens_excluding_media_blobs(v: &Value) -> u64 {
+    match v {
+        Value::String(s) => {
+            if s.starts_with("data:image/") { 1_024 }
+            else if s.starts_with("data:audio/") { 512 }
+            else { (s.len() as u64).div_ceil(3) }
+        }
+        Value::Array(arr) => arr.iter().map(estimate_prompt_tokens_excluding_media_blobs).sum(),
+        Value::Object(map) => {
+            // Anthropic/OpenAI base64 audio/image payloads: count fixed patch budget, not raw base64 chars.
+            if map.get("type").and_then(Value::as_str) == Some("base64") && map.contains_key("data") {
+                return if map.get("media_type").and_then(Value::as_str).is_some_and(|m| m.starts_with("audio/")) { 512 } else { 1_024 };
+            }
+            if map.contains_key("input_audio") && map.get("type").and_then(Value::as_str) == Some("input_audio") {
+                return 512;
+            }
+            let overhead = if map.contains_key("role") && map.contains_key("content") { 4 } else { 0 };
+            overhead + map.iter().filter(|(k, _)| !matches!(k.as_str(), "max_tokens" | "max_completion_tokens" | "stream"))
+                .map(|(_, val)| estimate_prompt_tokens_excluding_media_blobs(val)).sum::<u64>()
+        }
+        _ => 0,
+    }
+}
+
 /// Extracts request requirements from an OpenAI-compatible JSON payload without storing prompt content.
 pub fn extract_execution_requirements(body: &Value, operation: &str, strict: bool) -> ExecutionRequirements {
     let mut modalities = BTreeSet::from([InputModality::Text]);
@@ -212,7 +238,7 @@ pub fn extract_execution_requirements(body: &Value, operation: &str, strict: boo
     };
     let explicit_max_out = body.get("max_completion_tokens").or_else(|| body.get("max_tokens")).and_then(Value::as_u64);
     let requested_context_budget = explicit_max_out.map(|out| {
-        let approx_prompt = (body.to_string().len() as u64 / 3).max(1);
+        let approx_prompt = estimate_prompt_tokens_excluding_media_blobs(body).max(1);
         approx_prompt.saturating_add(out).min(u32::MAX as u64) as u32
     });
     ExecutionRequirements {
@@ -221,6 +247,111 @@ pub fn extract_execution_requirements(body: &Value, operation: &str, strict: boo
         tool_mode, structured_output_mode, requested_context_budget,
         minimum_evidence: strict.then_some(EvidenceSource::ProviderDeclared),
         strict_capability_matching: strict,
+    }
+}
+
+/// Applies LM Studio native `GET /api/v0/models` metadata (`loaded_context_length`, `type: "vlm"`,
+/// `capabilities: ["tool_use"]`) to upgrade `TargetEvidence` to `ProviderDeclared`.
+pub fn apply_lm_studio_v0_metadata(evidence: &mut [TargetEvidence], root: &Value) {
+    let Some(items) = root.get("data").and_then(Value::as_array) else { return; };
+    for item in items {
+        let Some(id) = item.get("id").and_then(Value::as_str).map(str::trim) else { continue; };
+        let Some(ev) = evidence.iter_mut().find(|t| t.exact_model_id == id) else { continue; };
+        let mut caps: BTreeSet<String> = BTreeSet::new();
+        let mut declared = false;
+        if let Some(ty) = item.get("type").and_then(Value::as_str) {
+            declared = true;
+            match ty.to_ascii_lowercase().as_str() {
+                "vlm" => { caps.insert("chat".into()); caps.insert("vision".into()); }
+                "embeddings" => { caps.insert("embeddings".into()); }
+                _ => { caps.insert("chat".into()); }
+            }
+        }
+        if let Some(arr) = item.get("capabilities").and_then(Value::as_array) {
+            declared = true;
+            for c in arr.iter().filter_map(Value::as_str) { caps.insert(normalize_cap_token(c)); }
+        }
+        if let Some(ctx) = item.get("loaded_context_length").or_else(|| item.get("max_context_length"))
+            .and_then(Value::as_u64).filter(|&n| n > 0)
+        {
+            declared = true;
+            ev.serving_context_limit = Some(ctx.min(u32::MAX as u64) as u32);
+        }
+        if ev.revision_or_artifact_id.is_none() {
+            ev.revision_or_artifact_id = item.get("quantization").and_then(Value::as_str).map(str::to_string);
+        }
+        if declared {
+            if caps.is_empty() { caps.insert("chat".into()); }
+            ev.advertised_capabilities = caps.into_iter().collect();
+            ev.source = ev.source.max(EvidenceSource::ProviderDeclared);
+        }
+    }
+}
+
+/// Applies Ollama native `POST /api/show` metadata (pure manifest read, never loads the model)
+/// to upgrade `TargetEvidence` to `ProviderDeclared`.
+pub fn apply_ollama_show_metadata(ev: &mut TargetEvidence, root: &Value) {
+    let mut caps: BTreeSet<String> = BTreeSet::new();
+    let mut declared = false;
+    if let Some(arr) = root.get("capabilities").and_then(Value::as_array) {
+        declared = true;
+        for c in arr.iter().filter_map(Value::as_str) {
+            let norm = normalize_cap_token(c);
+            caps.insert(if norm == "completion" { "chat".into() } else { norm });
+        }
+    }
+    if root.get("projector_info").is_some_and(Value::is_object) {
+        declared = true;
+        caps.insert("vision".into());
+        caps.insert("chat".into());
+    }
+    let param_ctx = root.get("parameters").and_then(Value::as_str).and_then(|p| {
+        p.lines().find_map(|line| {
+            let mut parts = line.split_whitespace();
+            (parts.next() == Some("num_ctx")).then(|| parts.next()?.parse::<u64>().ok())?
+        })
+    });
+    let info_ctx = root.get("model_info").and_then(Value::as_object).and_then(|map| {
+        map.iter().find_map(|(k, v)| k.ends_with(".context_length").then(|| v.as_u64()).flatten())
+    });
+    if let Some(ctx) = param_ctx.or(info_ctx).filter(|&n| n > 0) {
+        declared = true;
+        ev.serving_context_limit = Some(ctx.min(u32::MAX as u64) as u32);
+    }
+    if ev.revision_or_artifact_id.is_none() {
+        ev.revision_or_artifact_id = root.get("details").and_then(|d| d.get("quantization_level")).and_then(Value::as_str).map(str::to_string);
+    }
+    if declared {
+        if caps.is_empty() { caps.insert("chat".into()); }
+        ev.advertised_capabilities = caps.into_iter().collect();
+        ev.source = ev.source.max(EvidenceSource::ProviderDeclared);
+    }
+}
+
+/// Applies `llama-server` native `GET /props` metadata (`default_generation_settings.n_ctx`,
+/// `modalities.vision`, `modalities.audio`, `chat_template_caps`) to upgrade `TargetEvidence` to `ProviderDeclared`.
+pub fn apply_llama_server_props_metadata(evidence: &mut [TargetEvidence], root: &Value) {
+    let n_ctx = root.get("default_generation_settings").and_then(|s| s.get("n_ctx"))
+        .or_else(|| root.get("n_ctx")).and_then(Value::as_u64).filter(|&n| n > 0);
+    let mods = root.get("modalities").and_then(Value::as_object);
+    let tmpl = root.get("chat_template_caps").and_then(Value::as_object);
+    if n_ctx.is_none() && mods.is_none() && tmpl.is_none() { return; }
+    for ev in evidence.iter_mut() {
+        let mut caps: BTreeSet<String> = BTreeSet::from(["chat".into()]);
+        if let Some(m) = mods {
+            if m.get("vision").and_then(Value::as_bool) == Some(true) { caps.insert("vision".into()); }
+            if m.get("audio").and_then(Value::as_bool) == Some(true) { caps.insert("audio".into()); }
+        }
+        if let Some(t) = tmpl {
+            if t.get("supports_tools").and_then(Value::as_bool) == Some(true) { caps.insert("tools".into()); }
+            if t.get("supports_structured_output").and_then(Value::as_bool) == Some(true) { caps.insert("structured_output".into()); }
+        }
+        if let Some(ctx) = n_ctx { ev.serving_context_limit = Some(ctx.min(u32::MAX as u64) as u32); }
+        if ev.revision_or_artifact_id.is_none() {
+            ev.revision_or_artifact_id = root.get("model_path").and_then(Value::as_str).map(str::to_string);
+        }
+        ev.advertised_capabilities = caps.into_iter().collect();
+        ev.source = ev.source.max(EvidenceSource::ProviderDeclared);
     }
 }
 
@@ -307,7 +438,7 @@ fn normalize_cap_token(raw: &str) -> String {
     match low.as_str() {
         "image" | "images" | "vision" | "supportsvision" | "supports_vision" | "multimodal" => "vision".into(),
         "audio" | "supportsaudio" | "supports_audio" => "audio".into(),
-        "tool" | "tools" | "function_calling" | "supportsfunctioncalling" | "supports_function_calling" | "supports_tools" => "tools".into(),
+        "tool" | "tools" | "tool_use" | "function_calling" | "supportsfunctioncalling" | "supports_function_calling" | "supports_tools" => "tools".into(),
         "structured_output" | "json_schema" | "response_schema" | "supportsresponseschema" | "supports_response_schema" => "structured_output".into(),
         "embedding" | "embeddings" => "embeddings".into(),
         other => other.to_string(),
@@ -763,9 +894,41 @@ pub async fn discover_loopback_servers(timeout: Duration) -> Vec<DiscoveredLocal
             let bytes = resp.bytes().await.ok()?;
             let root = serde_json::from_slice::<Value>(&bytes).ok()?;
             let now_unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            let target_evidence = parse_target_evidence_from_models_list(kind, base, &root, now_unix, 300);
+            let mut target_evidence = parse_target_evidence_from_models_list(kind, base, &root, now_unix, 300);
             if target_evidence.is_empty() {
                 return None;
+            }
+            // Enrich with loopback-only, zero-prompt native metadata endpoints so external local
+            // runtimes emit ProviderDeclared capabilities & serving context instead of NameInferred.
+            match kind {
+                "LM Studio" => {
+                    if let Ok(r) = http.get(format!("{base}/api/v0/models")).send().await
+                        && r.status().is_success()
+                        && let Ok(v) = r.json::<Value>().await
+                    {
+                        apply_lm_studio_v0_metadata(&mut target_evidence, &v);
+                    }
+                }
+                "llama-server" => {
+                    if let Ok(r) = http.get(format!("{base}/props")).send().await
+                        && r.status().is_success()
+                        && let Ok(v) = r.json::<Value>().await
+                    {
+                        apply_llama_server_props_metadata(&mut target_evidence, &v);
+                    }
+                }
+                "Ollama" => {
+                    for ev in target_evidence.iter_mut().take(12) {
+                        let req_body = serde_json::json!({ "name": ev.exact_model_id });
+                        if let Ok(r) = http.post(format!("{base}/api/show")).json(&req_body).send().await
+                            && r.status().is_success()
+                            && let Ok(v) = r.json::<Value>().await
+                        {
+                            apply_ollama_show_metadata(ev, &v);
+                        }
+                    }
+                }
+                _ => {}
             }
             let models: Vec<String> = target_evidence.iter().map(|t| t.exact_model_id.clone()).collect();
             let model_capabilities: BTreeMap<String, Vec<String>> = target_evidence.iter()
@@ -904,6 +1067,52 @@ mod tests {
         assert!(narrowed.authorize_destination("friend-box", PeerAuthority::InferenceOnly, SecurityProfile::PrivateCloud).is_err());
         assert!(narrowed.authorize_destination("laptop", PeerAuthority::WalletActions, SecurityProfile::PrivateCloud).is_err());
         assert!(narrowed.authorize_destination("laptop", PeerAuthority::InferenceOnly, SecurityProfile::LocalOnly).is_err());
+    }
+
+    #[test]
+    fn base64_image_does_not_inflate_context_budget_and_native_local_probes_upgrade_evidence() {
+        // 1. A 900 KB base64 PNG data URI with max_tokens=1024 MUST NOT look like 300k text tokens.
+        let big_png = format!("data:image/png;base64,{}", "A".repeat(900_000));
+        let body = serde_json::json!({
+            "model": "qwen3-vl:8b", "max_tokens": 1024,
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "Describe this chart."}, {"type": "image_url", "image_url": {"url": big_png}}]}]
+        });
+        let req = extract_execution_requirements(&body, "/v1/chat/completions", true);
+        assert!(req.required_input_modalities.contains(&InputModality::Image));
+        let budget = req.requested_context_budget.unwrap();
+        assert!(budget > 2_000 && budget < 4_096, "expected ~2.1k tokens, got {budget}");
+
+        // 2. Native metadata enrichment upgrades Ollama, LM Studio, and llama-server to ProviderDeclared.
+        let raw_list = serde_json::json!({"data": [{"id": "qwen3-vl:8b"}]});
+        let mut lm_ev = parse_target_evidence_from_models_list("LM Studio", "http://127.0.0.1:1234", &raw_list, 100, 300);
+        assert_eq!(lm_ev[0].source, EvidenceSource::NameInferred);
+        apply_lm_studio_v0_metadata(&mut lm_ev, &serde_json::json!({
+            "data": [{"id": "qwen3-vl:8b", "type": "vlm", "quantization": "Q4_K_M", "max_context_length": 65536, "loaded_context_length": 16384, "capabilities": ["tool_use"]}]
+        }));
+        assert_eq!(lm_ev[0].source, EvidenceSource::ProviderDeclared);
+        assert_eq!(lm_ev[0].serving_context_limit, Some(16384));
+        assert!(lm_ev[0].advertised_capabilities.contains(&"vision".into()) && lm_ev[0].advertised_capabilities.contains(&"tools".into()));
+        // Now the 900 KB base64 image request passes strict evaluation against this 16k target!
+        assert!(evaluate_target_candidates(&lm_ev, &req, 110).selected.is_some());
+
+        let mut ol_ev = parse_target_evidence_from_models_list("Ollama", "http://127.0.0.1:11434", &raw_list, 100, 300);
+        apply_ollama_show_metadata(&mut ol_ev[0], &serde_json::json!({
+            "capabilities": ["completion", "vision", "tools"], "parameters": "temperature 0.7\nnum_ctx 8192",
+            "model_info": {"qwen3vl.context_length": 32768}, "details": {"quantization_level": "Q4_K_M"}
+        }));
+        assert_eq!(ol_ev[0].source, EvidenceSource::ProviderDeclared);
+        assert_eq!(ol_ev[0].serving_context_limit, Some(8192));
+        assert!(ol_ev[0].advertised_capabilities.contains(&"vision".into()) && ol_ev[0].advertised_capabilities.contains(&"tools".into()));
+
+        let mut ll_ev = parse_target_evidence_from_models_list("llama-server", "http://127.0.0.1:8080", &raw_list, 100, 300);
+        apply_llama_server_props_metadata(&mut ll_ev, &serde_json::json!({
+            "default_generation_settings": {"n_ctx": 32768}, "modalities": {"vision": false, "audio": false},
+            "chat_template_caps": {"supports_tools": true}, "model_path": "/models/qwen3-text.gguf"
+        }));
+        assert_eq!(ll_ev[0].source, EvidenceSource::ProviderDeclared);
+        assert_eq!(ll_ev[0].serving_context_limit, Some(32768));
+        assert!(!ll_ev[0].advertised_capabilities.contains(&"vision".into()));
+        assert!(evaluate_target_candidates(&ll_ev, &req, 110).selected.is_none());
     }
 
     #[test]

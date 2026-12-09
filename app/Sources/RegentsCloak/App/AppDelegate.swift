@@ -493,10 +493,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         return mapped == primary ? nil : mapped
                     }
                 },
-                onRailOutcome: { route, succeeded, errorCode in
+                onRailOutcome: { route, modelID, succeeded, errorCode, acceptedPaidWork in
                     guard let rail = mapRail(route) else { return }
-                    if succeeded { SmartRouterHealthTracker.shared.recordSuccess(for: rail) }
-                    else if let errorCode, let kind = SmartRouterFailureKind.classify(errorCode: errorCode) { SmartRouterHealthTracker.shared.recordFailure(for: rail, kind: kind) }
+                    if succeeded { SmartRouterHealthTracker.shared.recordSuccess(for: rail, modelID: modelID) }
+                    else if let errorCode {
+                        let outcome = SmartPrivateRouter.classifyOutcome(rail: rail, errorCode: errorCode, acceptedPaidWork: acceptedPaidWork)
+                        SmartRouterHealthTracker.shared.recordOutcome(for: rail, modelID: modelID, outcome: outcome)
+                    }
                 },
                 contextProvider: { appProjectID in
                     let d = UserDefaults.standard
