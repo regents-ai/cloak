@@ -715,7 +715,7 @@ impl SpendLedger {
     pub fn all_receipts(&self) -> Vec<SpendReceipt> { self.receipts.clone() }
 
     pub fn acknowledge_and_reset_corrupt_ledger(&mut self, carry_forward_spent_today_micro_usd: u64, now: DateTime<Utc>) -> Option<PathBuf> {
-        if self.corrupt_state.is_none() { return None; }
+        self.corrupt_state.as_ref()?;
         let backup = self.quarantined_path.take();
         self.corrupt_state = None;
         self.last_persistence_error = None;

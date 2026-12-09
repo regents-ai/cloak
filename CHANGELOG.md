@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- **Exact-target capability evidence, native local runtime probes, normalized routing outcomes, and non-transitive peer scope.** Added per-endpoint `TargetEvidence` (`Qualified`, `ProviderDeclared`, `NameInferred`, `Unknown`) and `ExecutionRequirements` across `cloak-door`, `cloak-ffi`, macOS `LocalServerDiscovery`, and Windows/Linux Tauri, with loopback-only zero-prompt native metadata reads (`Ollama /api/show`, `LM Studio /api/v0/models`, `llama-server /props`), media-blob-aware context budgeting, fail-closed `422 unsupported_capability` across fallback routes, a shared 7-variant `RoutingOutcomeKind` taxonomy wired through `failover.classify_outcome`, `Door`, `AppDelegate`, and `SurplusMode` (eliminating false 120s provider outages on auth failures or user cancellations and adding model-scoped busy cooldowns), and non-transitive `ApprovedDeviceScope` + RFC 2104 HMAC-SHA256 verification on `CloakMeshClient`.
 - **Moved Singularity Layer (`sgl-network-node`) out of Local Work to its own branch/worktree (`feat/sgl-network-node-macos`).** Removed the SGL tab and integration hooks from desktop builds so Local Work focuses on Darkbloom Earn, Antseed (Soon), and Taskmarket; the full SGL Node implementation remains preserved on `feat/sgl-network-node-macos` if re-enabled later.
 
 ## v0.9.6 (Beta) — 2026-12-08

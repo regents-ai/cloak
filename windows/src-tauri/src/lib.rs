@@ -2829,8 +2829,8 @@ tauri_rt_cmd!(list_provider_models(route: DoorRoute) -> Value, |rt| {
             let via_tor = if route == DoorRoute::PrimeInference { cfg.prime_tor } else { fw.token_tor };
             if via_tor && rt.vm_sender().is_none() { return Err(AppError::Runtime(format!("Start Cloak to load {} models over Tor.", route.display_name()))); }
             let api_key = lock_state(&rt.credentials)?.provider_api_key(route.as_str()).map(str::to_string);
-            let tr = if via_tor { cloak_door::CompatTransport::via_sender(rt.ensure_sender_client().await?, &fresh_64_hex_identity(), true) }
-                else if let Ok(s) = rt.ensure_sender_client().await { cloak_door::CompatTransport::via_sender(s, &fresh_64_hex_identity(), false) }
+            let tr = if via_tor { cloak_door::CompatTransport::via_sender(rt.ensure_sender_client().await?, fresh_64_hex_identity(), true) }
+                else if let Ok(s) = rt.ensure_sender_client().await { cloak_door::CompatTransport::via_sender(s, fresh_64_hex_identity(), false) }
                 else { cloak_door::CompatTransport::direct().map_err(|e| AppError::Runtime(e.message))? };
             cloak_door::compat_list_models(route, &cloak_door::CloudRouteSettings::from_config(&cfg), api_key.as_deref(), tr).await
         }

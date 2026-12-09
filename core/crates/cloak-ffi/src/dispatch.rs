@@ -493,16 +493,12 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
             val(ffi_runtime().block_on(discover_loopback_servers(Duration::from_millis(ms))))
         }
         "local_server.evaluate_targets" => {
-            #[derive(Deserialize)] #[serde(rename_all = "camelCase")]
-            struct P { candidates: Vec<TargetEvidence>, requirements: ExecutionRequirements, now_unix: Option<u64> }
-            let p: P = parse_params(params)?;
+            let p = ffi_params!(params; candidates: Vec<TargetEvidence>, requirements: ExecutionRequirements, now_unix: Option<u64>);
             let now = p.now_unix.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()));
             val(evaluate_target_candidates(&p.candidates, &p.requirements, now))
         }
         "failover.classify_outcome" => {
-            #[derive(Deserialize)] #[serde(rename_all = "camelCase")]
-            struct P { route: DoorRoute, error_code: String, retry_after_secs: Option<u64>, #[serde(default)] accepted_paid_work: bool }
-            let p: P = parse_params(params)?;
+            let p = ffi_params!(params; route: DoorRoute, error_code: String, retry_after_secs: Option<u64>, #[serde(default)] accepted_paid_work: bool);
             val(classify_routing_outcome(p.route, &p.error_code, p.retry_after_secs, p.accepted_paid_work))
         }
         "failover.select_route" => {
