@@ -1,0 +1,320 @@
+//! Client for Orbio Managed Agent Infrastructure (`GET /api/v1/infra/tools`,
+//! `POST /api/v1/infra/tools/<name>` — E2B sandboxes, Vercel, Fly.io, Supabase, AgentMail).
+//!
+//! Enforces:
+//! - `SecurityProfile::PrivateCloud` + `infra` OAuth scope
+//! - Pre-dispatch persistence in `OperationJournal` with saved idempotency key
+//! - Explicit user consent for funded mutations (`expiry_deletion_accepted`, `non_abortable_accepted`)
+//! - On lost/ambiguous response after dispatch: marks `OperationState::OutcomeUnknown` +
+//!   `CostStatus::CostPending` with `"Answer unavailable. Charge status pending."` (never auto-replays).
+
+use std::{collections::BTreeMap, sync::Mutex};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use chrono::Utc;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::{
+    AMBIGUOUS_CHARGE_NOTICE, ORBIO_API_V1_BASE, ORBIO_SCOPE_INFRA, OrbioError,
+    OrbioInfraCallRequest, OrbioInfraCallResult, OrbioInfraToolSpec,
+    broker::{OrbioNetworkBroker, WorkerHttpRequest},
+    oauth::OrbioOAuthManager,
+};
+use crate::{
+    provider_registry::ProviderId,
+    security_profile::SecurityProfile,
+    spend_guard::{SpendDecision, SpendFundingKind, SpendLedger, SpendPolicy, SpendQuote},
+    state::sha256,
+    task_grant::{CostStatus, OperationJournal, OperationState},
+};
+
+fn is_readonly_infra_tool(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "infra.status"
+            | "resources.list"
+            | "workspace.quote"
+            | "operation.get"
+            | "funding.list"
+            | "mail.message.get"
+            | "mail.inbox.list"
+    ) || lower.ends_with(".list")
+        || lower.ends_with(".get")
+        || lower.ends_with(".status")
+        || lower.ends_with(".quote")
+}
+
+fn validate_infra_tool_name(name: &str) -> Result<&str, OrbioError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 80
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(OrbioError::BrokerBlocked(format!("invalid Orbio infra tool name '{name}'")));
+    }
+    Ok(trimmed)
+}
+
+pub fn parse_infra_tools(body: &[u8]) -> Result<Vec<OrbioInfraToolSpec>, OrbioError> {
+    let v: Value = serde_json::from_slice(body).map_err(|e| OrbioError::UpstreamError {
+        status: 502,
+        code: "infra_tools_parse".into(),
+        message: e.to_string(),
+        retryable: false,
+    })?;
+    let items = v
+        .get("tools")
+        .or_else(|| v.get("data"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(name) = item.get("name").or_else(|| item.get("id")).and_then(Value::as_str) else {
+            continue;
+        };
+        let mutates = !is_readonly_infra_tool(name);
+        out.push(OrbioInfraToolSpec {
+            name: name.to_string(),
+            description: item.get("description").and_then(Value::as_str).unwrap_or("").to_string(),
+            mutates_remote_state: mutates,
+            requires_expiry_consent: mutates,
+            input_schema: item.get("input_schema").or_else(|| item.get("parameters")).cloned(),
+        });
+    }
+    Ok(out)
+}
+
+pub async fn list_infra_tools(
+    profile: SecurityProfile,
+    oauth: &OrbioOAuthManager,
+    broker: &OrbioNetworkBroker,
+    api_v1_base: Option<&str>,
+    via_tor: bool,
+) -> Result<Vec<OrbioInfraToolSpec>, OrbioError> {
+    if profile != SecurityProfile::PrivateCloud {
+        return Err(OrbioError::ProfileBlocked(profile.refusal_message("Orbio Infrastructure")));
+    }
+    let token = oauth.access_token(profile, Utc::now()).await?;
+    let base = api_v1_base.unwrap_or(ORBIO_API_V1_BASE).trim_end_matches('/');
+    let req = WorkerHttpRequest {
+        method: "GET".into(),
+        url: format!("{base}/infra/tools"),
+        headers: BTreeMap::new(),
+        body_base64: None,
+    };
+    let resp = broker
+        .execute_worker_request(profile, &req, Some(token.as_str()), via_tor)
+        .await?;
+    let bytes = BASE64.decode(&resp.body_base64).unwrap_or_default();
+    if !(200..300).contains(&resp.status) {
+        return Err(OrbioError::UpstreamError {
+            status: resp.status,
+            code: "infra_list_failed".into(),
+            message: String::from_utf8_lossy(&bytes).into_owned(),
+            retryable: resp.status >= 500,
+        });
+    }
+    parse_infra_tools(&bytes)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn call_infra_tool(
+    profile: SecurityProfile,
+    oauth: &OrbioOAuthManager,
+    broker: &OrbioNetworkBroker,
+    api_v1_base: Option<&str>,
+    req: &OrbioInfraCallRequest,
+    journal: &Mutex<OperationJournal>,
+    spend_policy: &SpendPolicy,
+    spend_ledger: &mut SpendLedger,
+) -> Result<OrbioInfraCallResult, OrbioError> {
+    if profile != SecurityProfile::PrivateCloud {
+        return Err(OrbioError::ProfileBlocked(profile.refusal_message("Orbio Infrastructure")));
+    }
+    let tool_name = validate_infra_tool_name(&req.tool_name)?;
+    if !oauth.has_scope(ORBIO_SCOPE_INFRA) {
+        return Err(OrbioError::ScopeRequired(ORBIO_SCOPE_INFRA.into()));
+    }
+
+    let mutates = !is_readonly_infra_tool(tool_name);
+    if mutates && (!req.expiry_deletion_accepted || !req.non_abortable_accepted) {
+        return Err(OrbioError::ConsentRequired(format!(
+            "Orbio infra mutation '{tool_name}' requires explicit acknowledgment that local cancellation does not stop remote resources and that funded workspaces may be deleted upon expiry."
+        )));
+    }
+
+    let now = Utc::now();
+    let empty = json!({});
+    let payload = serde_json::to_vec(if req.arguments.is_null() { &empty } else { &req.arguments })
+        .map_err(|e| OrbioError::BrokerBlocked(e.to_string()))?;
+    let args_sha = hex::encode(sha256(&payload));
+    let idempotency_key = req
+        .idempotency_key
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("orbio-infra-{}", Uuid::new_v4()));
+
+    let reservation_id = if mutates {
+        let max_micro_usd = req.max_cost_micro_usd.unwrap_or(250_000);
+        let quote = SpendQuote {
+            idempotency_key: idempotency_key.clone(),
+            app_id: None,
+            service: format!("orbio.infra.{tool_name}"),
+            provider: "orbio_gateway".into(),
+            recipient: None,
+            network: None,
+            expected_chain_id: None,
+            asset: "Orbio USD".into(),
+            max_micro_usd,
+            leaves_this_device: format!("Funded Orbio managed infrastructure operation '{tool_name}'."),
+            funding_kind: SpendFundingKind::AccountCredit,
+        };
+        match spend_ledger.authorize(&quote, spend_policy, None, None, None, now) {
+            SpendDecision::Approved { reservation_id } => Some((reservation_id, max_micro_usd)),
+            SpendDecision::IdempotentReplay { .. } => {
+                return Err(OrbioError::BudgetRejected(
+                    "Orbio infra operation with this idempotency key already settled.".into(),
+                ));
+            }
+            SpendDecision::Rejected(rej) => return Err(OrbioError::BudgetRejected(rej.to_string())),
+        }
+    } else {
+        None
+    };
+
+    // Persist pre-dispatch operation record BEFORE hitting network (lock never held across .await).
+    let op_rec = journal
+        .lock()
+        .map_err(|_| OrbioError::WorkerUnavailable("journal lock poisoned".into()))?
+        .begin(
+            None,
+            ProviderId::OrbioGateway,
+            reservation_id.map(|(id, _)| id),
+            args_sha,
+            now,
+        )
+        .map_err(|e| OrbioError::BrokerBlocked(format!("operation journal persist failed: {e}")))?;
+
+    let token = match oauth.access_token(profile, now).await {
+        Ok(t) => t,
+        Err(e) => {
+            if let Ok(mut j) = journal.lock() {
+                let _ = j.transition(op_rec.operation_id, OperationState::Cancelled, None, Utc::now());
+            }
+            if let Some((rid, _)) = reservation_id {
+                spend_ledger.release(rid, true);
+            }
+            return Err(e);
+        }
+    };
+
+    // Mark Accepted before dispatching funded mutation so crash/disconnect leaves OutcomeUnknown.
+    if let Ok(mut j) = journal.lock() {
+        let _ = j.transition(op_rec.operation_id, OperationState::Accepted, Some(CostStatus::CostPending), Utc::now());
+    }
+
+    let base = api_v1_base.unwrap_or(ORBIO_API_V1_BASE).trim_end_matches('/');
+    let mut headers = BTreeMap::new();
+    headers.insert("content-type".into(), "application/json".into());
+    headers.insert("idempotency-key".into(), idempotency_key.clone());
+
+    let http_req = WorkerHttpRequest {
+        method: "POST".into(),
+        url: format!("{base}/infra/tools/{tool_name}"),
+        headers,
+        body_base64: Some(BASE64.encode(&payload)),
+    };
+
+    let resp = match broker
+        .execute_worker_request(profile, &http_req, Some(token.as_str()), req.via_tor)
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            if let Ok(mut j) = journal.lock() {
+                let _ = j.transition(
+                    op_rec.operation_id,
+                    OperationState::OutcomeUnknown,
+                    Some(CostStatus::CostPending),
+                    Utc::now(),
+                );
+            }
+            if let Some((rid, _)) = reservation_id {
+                spend_ledger.mark_ambiguous(rid);
+            }
+            return Err(OrbioError::ChargeStatusPending {
+                notice: AMBIGUOUS_CHARGE_NOTICE.into(),
+                detail: format!("Orbio infra '{tool_name}' response lost ({e}). Reconcile via `operation.get` before retrying."),
+                operation_id: op_rec.operation_id,
+            });
+        }
+    };
+
+    let bytes = BASE64.decode(&resp.body_base64).unwrap_or_default();
+    let parsed: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&bytes) }));
+
+    if !(200..300).contains(&resp.status) {
+        if resp.status < 500 {
+            if let Ok(mut j) = journal.lock() {
+                let _ = j.transition(op_rec.operation_id, OperationState::Cancelled, None, Utc::now());
+            }
+            if let Some((rid, _)) = reservation_id {
+                spend_ledger.release(rid, true);
+            }
+        } else {
+            if let Ok(mut j) = journal.lock() {
+                let _ = j.transition(
+                    op_rec.operation_id,
+                    OperationState::OutcomeUnknown,
+                    Some(CostStatus::CostPending),
+                    Utc::now(),
+                );
+            }
+            if let Some((rid, _)) = reservation_id {
+                spend_ledger.mark_ambiguous(rid);
+            }
+        }
+        return Err(OrbioError::UpstreamError {
+            status: resp.status,
+            code: parsed
+                .get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(Value::as_str)
+                .unwrap_or("infra_error")
+                .into(),
+            message: parsed
+                .get("error")
+                .and_then(|e| e.get("message").or(Some(e)))
+                .and_then(Value::as_str)
+                .unwrap_or("Orbio infra request failed")
+                .to_string(),
+            retryable: parsed
+                .get("error")
+                .and_then(|e| e.get("retryable"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        });
+    }
+
+    if let Ok(mut j) = journal.lock() {
+        let _ = j.transition(op_rec.operation_id, OperationState::Completed, Some(CostStatus::Estimated), Utc::now());
+    }
+    if let Some((rid, max_cost)) = reservation_id {
+        spend_ledger.settle(rid, max_cost, None, None);
+    }
+
+    Ok(OrbioInfraCallResult {
+        operation_id: op_rec.operation_id,
+        tool_name: tool_name.to_string(),
+        idempotency_key,
+        result: parsed.get("result").cloned().unwrap_or(parsed),
+        cost_status: if mutates { CostStatus::Estimated } else { CostStatus::Settled },
+        charge_notice: mutates.then(|| "Funded remote resource active; inspect `resources.list` / `funding.list` to monitor or clean up.".into()),
+        recorded_at: Utc::now(),
+    })
+}

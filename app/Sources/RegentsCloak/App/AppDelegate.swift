@@ -203,6 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     var menu: StatusMenu?
+    lazy var orbioMode = OrbioMode()
     lazy var updates = Updates()
     lazy var door: Door = makeDoor()
     var doorTurn: Task<Void, Never>?
@@ -479,6 +480,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     case .surplus: "\(tokenTor ? "Tor" : "Direct HTTPS") · Surplus Intelligence"
                     case .tempo: "\(tokenTor ? "Tor" : "Direct HTTPS") · Boundless (Tempo USDC.e)\(AppSettings.boundlessAttribution(in: d) ? " · User-Agent: Cloak" : "")"
                     case .zkapi: "Tor · fresh circuit · unlinkable zkAPI"
+                    case .orbioIncognito:
+                        "Direct HTTPS (brokered zero-network worker) · Orbio Incognito attested private text"
+                    case .orbioGateway:
+                        "Direct HTTPS · Orbio Standard Gateway (not Incognito attested)"
                     case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .chutes:
                         "Direct HTTPS · \(route.providerName)"
                     }
@@ -529,6 +534,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private nonisolated static func compatDoorHTTP(route: Door.MacRoute, suffix: String, method: String, body: Data?) async throws -> Data {
+        if route == .orbioIncognito {
+            let dataDir = await MainActor.run { Launch.layout.support.path }
+            let profile = await MainActor.run { AppSettings.standard.securityProfile.rawValue }
+            if method == "GET" && suffix == "/models" {
+                struct Req: Encodable { let dataDir, profile: String; let viaTor: Bool }
+                let models: [OrbioPrivateModelDTO] = try CloakFFI.invoke("orbio.list_private_models", params: Req(dataDir: dataDir, profile: profile, viaTor: false))
+                let list: [String: Any] = ["object": "list", "data": models.map { ["id": "\($0.provider)/\($0.id)", "object": "model", "owned_by": "orbio-incognito:\($0.provider)"] }]
+                return try JSONSerialization.data(withJSONObject: list)
+            }
+            guard let body, let jsonObj = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+                throw LocalServerDiscovery.DiscoveryError.unreachable("Orbio Incognito requires a valid JSON body.")
+            }
+            struct ValBodyReq: Encodable { let body: AnyCodableValue }
+            struct ValBodyRes: Decodable { let valid: Bool; let prompt: String; let maxTokens: UInt32? }
+            let decodedBody = try JSONDecoder().decode(AnyCodableValue.self, from: body)
+            let checked: ValBodyRes = try CloakFFI.invoke("orbio.validate_incognito_request", params: ValBodyReq(body: decodedBody))
+            let rawModel = (jsonObj["model"] as? String) ?? "phala/deepseek/deepseek-v3.2"
+            let parts = rawModel.split(separator: "/", maxSplits: 1).map(String.init)
+            let (prov, modelID) = (parts.count == 2 && ["phala", "near", "orbio-private"].contains(parts[0])) ? (parts[0], parts[1]) : ("phala", rawModel)
+            struct InnerReq: Encodable { let provider, model, prompt: String; let maxTokens: UInt32?; let viaTor: Bool }
+            struct RunReq: Encodable { let dataDir, profile: String; let request: InnerReq }
+            let res: OrbioPrivateTextResultDTO = try CloakFFI.invoke("orbio.run_private_text", params: RunReq(dataDir: dataDir, profile: profile, request: InnerReq(provider: prov, model: modelID, prompt: checked.prompt, maxTokens: checked.maxTokens, viaTor: false)))
+            let reply: [String: Any] = [
+                "id": "orbio-incognito-\(res.operationId)", "object": "chat.completion", "created": Int(Date().timeIntervalSince1970),
+                "model": "\(res.provider)/\(res.model)",
+                "choices": [["index": 0, "message": ["role": "assistant", "content": res.text], "finish_reason": "stop"]],
+                "usage": ["prompt_tokens": res.receipt.promptTokens ?? 0, "completion_tokens": res.receipt.completionTokens ?? 0, "total_tokens": (res.receipt.promptTokens ?? 0) + (res.receipt.completionTokens ?? 0)],
+            ]
+            return try JSONSerialization.data(withJSONObject: reply)
+        }
+        if route == .orbioGateway {
+            struct ValReq: Encodable { let providerId, url: String }; struct ValRes: Decodable { let allowed: Bool; let reason: String? }
+            let urlStr = "https://api.orbio.so/api/v1" + suffix
+            let check: ValRes = try CloakFFI.invoke("providers.validate_url", params: ValReq(providerId: "orbio_gateway", url: urlStr))
+            guard check.allowed, let url = URL(string: urlStr) else { throw LocalServerDiscovery.DiscoveryError.unreachable(check.reason ?? "Origin not in compiled allowlist.") }
+            let dataDir = await MainActor.run { Launch.layout.support.path }
+            let profile = await MainActor.run { AppSettings.standard.securityProfile.rawValue }
+            struct TokReq: Encodable { let dataDir, profile: String }; struct TokRes: Decodable { let accessToken: String }
+            let tok: TokRes? = try? CloakFFI.invoke("orbio.gateway_access_token", params: TokReq(dataDir: dataDir, profile: profile))
+            var req = URLRequest(url: url); req.httpMethod = method; req.httpBody = body; req.setValue("application/json", forHTTPHeaderField: "Accept")
+            if body != nil { req.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+            if let access = tok?.accessToken, !access.isEmpty { req.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization") }
+            else if method == "POST" { throw LocalServerDiscovery.DiscoveryError.unreachable("Connect your Orbio account in Cloud → Orbio first.") }
+            let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
+            defer { session.finishTasksAndInvalidate() }
+            let (data, resp) = try await session.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 502
+            guard (200..<300).contains(code) else { throw LocalServerDiscovery.DiscoveryError.unreachable("Orbio Gateway returned HTTP \(code).") }
+            return data
+        }
         struct ValReq: Encodable { let providerId, url: String }; struct ValRes: Decodable { let allowed: Bool; let reason: String? }
         let spec: (id: String, base: String, kc: ProviderKeychain)? = switch route {
         case .primeInference: ("prime_inference", "https://api.pinference.ai/api/v1", .prime)

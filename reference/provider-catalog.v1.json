@@ -315,6 +315,110 @@
         "verificationStatus": "hardwareAttestedVerified",
         "paymentVisibility": { "accountBilled": { "meteringDelayNote": "Billed to your Chutes account; gateway sees routing & billing metadata." } }
       }
+    },
+    {
+      "id": "orbio_incognito",
+      "displayName": "Orbio Incognito",
+      "doorRoute": "orbioIncognito",
+      "protocol": "orbioIncognitoV1",
+      "baseUrl": "https://api.orbio.so/api/v1",
+      "allowedOrigins": ["https://api.orbio.so", "https://www.orbio.so"],
+      "allowedPathPrefixes": [
+        "/api/v1/incognito/",
+        "/api/v1/key",
+        "/api/oauth/",
+        "/oauth/authorize",
+        "/.well-known/openid-configuration"
+      ],
+      "authType": "oAuthPkceRotating",
+      "optionalHeaders": [],
+      "modelDiscovery": "orbioIncognitoCatalog",
+      "requiredProfile": "privateCloud",
+      "torSupport": "optInExperimental",
+      "supportsLiveModels": true,
+      "capabilities": {
+        "streaming": false,
+        "tools": false,
+        "structuredOutputs": false,
+        "vision": false,
+        "promptCaching": false,
+        "zdrParameter": false,
+        "regionFilter": false,
+        "proofParameter": true,
+        "upstreamCancellation": false
+      },
+      "cancellationSemantics": "nonCancellableOnceAccepted",
+      "supportedPlatforms": { "macos": true, "linux": true, "windows": true },
+      "privacyMatrix": {
+        "executionLocation": "routedGatewayAndHost",
+        "accountLinkage": "accountApiKey",
+        "retentionPolicy": {
+          "kind": "zeroRetentionContract",
+          "policySource": "https://www.orbio.so/privacy (account, payment & usage retained; prompts encrypted to attested Phala v2 / NEAR v3 / Orbio-Private enclave; keyCustodyAppraised=false)",
+          "checkedAt": "2026-12-09"
+        },
+        "plaintextAccess": "enclaveAfterAttestedE2ee",
+        "verificationStatus": "hardwareAttestedVerified",
+        "paymentVisibility": {
+          "accountBilled": {
+            "meteringDelayNote": "Billed to your Orbio balance via Cloak local spend cap. Interrupted verification remains Charge status pending until reconciled."
+          }
+        }
+      }
+    },
+    {
+      "id": "orbio_gateway",
+      "displayName": "Orbio Gateway",
+      "doorRoute": "orbioGateway",
+      "protocol": "openAiCompat",
+      "baseUrl": "https://api.orbio.so/api/v1",
+      "allowedOrigins": ["https://api.orbio.so", "https://www.orbio.so"],
+      "allowedPathPrefixes": [
+        "/api/v1/models",
+        "/api/v1/chat/completions",
+        "/api/v1/messages",
+        "/api/v1/key",
+        "/api/v1/tools",
+        "/api/v1/infra/tools",
+        "/api/oauth/",
+        "/oauth/authorize",
+        "/.well-known/openid-configuration"
+      ],
+      "authType": "oAuthPkceRotating",
+      "optionalHeaders": [],
+      "modelDiscovery": "liveOpenAiModels",
+      "requiredProfile": "privateCloud",
+      "torSupport": "optInExperimental",
+      "supportsLiveModels": true,
+      "capabilities": {
+        "streaming": true,
+        "tools": true,
+        "structuredOutputs": true,
+        "vision": true,
+        "promptCaching": true,
+        "zdrParameter": false,
+        "regionFilter": false,
+        "proofParameter": false,
+        "upstreamCancellation": false
+      },
+      "cancellationSemantics": "streamAbortBestEffort",
+      "supportedPlatforms": { "macos": true, "linux": true, "windows": true },
+      "privacyMatrix": {
+        "executionLocation": "routedGatewayAndHost",
+        "accountLinkage": "accountApiKey",
+        "retentionPolicy": {
+          "kind": "providerStandard",
+          "policySource": "https://www.orbio.so/privacy (standard cloud gateway; non-attested; plaintext visible to Orbio gateway and serving host)",
+          "checkedAt": "2026-12-09"
+        },
+        "plaintextAccess": "gatewayAndServingHost",
+        "verificationStatus": "none",
+        "paymentVisibility": {
+          "accountBilled": {
+            "meteringDelayNote": "Billed to your Orbio balance (Cloak local spending cap only; interrupted streams remain CostPending)."
+          }
+        }
+      }
     }
   ],
   "models": [
@@ -422,6 +526,66 @@
       "tools": true,
       "reasoning": true,
       "pricing": { "inputUsdPerMtok": 0.50, "outputUsdPerMtok": 2.00, "cachedInputUsdPerMtok": null }
+    },
+    {
+      "stableId": "orbio_incognito:phala/deepseek/deepseek-v3.2",
+      "upstreamModelId": "deepseek/deepseek-v3.2",
+      "providerId": "orbio_incognito",
+      "servingProvider": "phala",
+      "gateway": "orbio",
+      "hostClass": "phala_attested_gateway",
+      "displayName": "DeepSeek V3.2 (Orbio Incognito · Phala)",
+      "contextWindow": 131072,
+      "maxOutput": 8192,
+      "modalities": ["text"],
+      "tools": false,
+      "reasoning": true,
+      "pricing": { "inputUsdPerMtok": 0.35, "outputUsdPerMtok": 1.10, "cachedInputUsdPerMtok": null }
+    },
+    {
+      "stableId": "orbio_incognito:near/deepseek-ai/DeepSeek-V3.1",
+      "upstreamModelId": "deepseek-ai/DeepSeek-V3.1",
+      "providerId": "orbio_incognito",
+      "servingProvider": "near",
+      "gateway": "orbio",
+      "hostClass": "near_model_enclave",
+      "displayName": "DeepSeek V3.1 (Orbio Incognito · NEAR)",
+      "contextWindow": 128000,
+      "maxOutput": 8192,
+      "modalities": ["text"],
+      "tools": false,
+      "reasoning": false,
+      "pricing": { "inputUsdPerMtok": 0.40, "outputUsdPerMtok": 1.25, "cachedInputUsdPerMtok": null }
+    },
+    {
+      "stableId": "orbio_incognito:orbio-private/qwen/qwen3-32b",
+      "upstreamModelId": "qwen/qwen3-32b",
+      "providerId": "orbio_incognito",
+      "servingProvider": "orbio-private",
+      "gateway": "orbio",
+      "hostClass": "orbio_operated_enclave",
+      "displayName": "Qwen3 32B (Orbio Incognito · Orbio-Private)",
+      "contextWindow": 65536,
+      "maxOutput": 8192,
+      "modalities": ["text"],
+      "tools": false,
+      "reasoning": true,
+      "pricing": { "inputUsdPerMtok": 0.30, "outputUsdPerMtok": 0.90, "cachedInputUsdPerMtok": null }
+    },
+    {
+      "stableId": "orbio_gateway:anthropic/claude-sonnet-4.5",
+      "upstreamModelId": "anthropic/claude-sonnet-4.5",
+      "providerId": "orbio_gateway",
+      "servingProvider": "anthropic",
+      "gateway": "orbio",
+      "hostClass": "standard_cloud",
+      "displayName": "Claude Sonnet 4.5 (Orbio Gateway)",
+      "contextWindow": 200000,
+      "maxOutput": 16384,
+      "modalities": ["text", "image"],
+      "tools": true,
+      "reasoning": true,
+      "pricing": { "inputUsdPerMtok": 3.00, "outputUsdPerMtok": 15.00, "cachedInputUsdPerMtok": 0.30 }
     }
   ]
 }

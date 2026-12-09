@@ -11,6 +11,7 @@ import { CLOUD_PROVIDER_GROUPS, CLOUD_PROVIDER_TABS, CLOUD_PROVIDER_URLS, allowe
 import { CopySnippet, Disclosure, ExternalBrowserConfirmModal, Modal, SegmentedControl, StatusPill } from "../components/Controls";
 import { AlertBanner, ConfirmActionBar, CopyButton, FormRow, KvList, MetricStrip, ProgressBar, SectionCard, SubtlePanel, ToggleRow } from "../components/primitives";
 import { CloudSpendActivitySection } from "../components/CloudSpendActivitySection";
+import { OrbioSection } from "../components/OrbioSection";
 import { PrivacyFactMatrix } from "../components/PrivacyFactMatrix";
 import { CloudProviderLogo } from "../components/ProviderLogos";
 import { ProviderApiKeyForm, SurplusProviderSection } from "../components/SurplusProviderSection";
@@ -199,6 +200,7 @@ export function PrivateCloudView({
     venice: { title: "Venice", rail: state.venicePays === "key" ? "Venice account — DIEM / USD credits" : "Pays in USDC on Base (x402)", status: state.venicePays === "key" ? (creds?.hasVeniceKey ? <StatusPill tone="green">Key saved</StatusPill> : <StatusPill tone="amber">Key missing</StatusPill>) : <StatusPill tone={veniceCredit?.walletCreditUsd ? "green" : "neutral"}>{veniceCredit?.walletCreditUsd != null ? `${dollarsToCents(veniceCredit.walletCreditUsd)} credit` : "Base USDC"}</StatusPill> },
     near: { title: "NEAR AI", rail: "Hardware-verified TEE · API key", status: creds?.hasNearKey ? <StatusPill tone="green">Key saved</StatusPill> : <StatusPill tone="amber">Key missing</StatusPill> },
     chutes: { title: "Chutes", rail: "Attested ML-KEM-768 E2EE / HTTPS · API key", status: compatPill("chutes") },
+    orbio: { title: "Orbio", rail: "Attested Incognito · 737-Model Gateway · Tools & Infra (OAuth)", status: <StatusPill tone="neutral">OAuth Suite</StatusPill> },
     prime_inference: { title: "Prime", rail: "Prime Hosted & Gateway · API key", status: compatPill("prime_inference") },
     openrouter: { title: "OpenRouter", rail: "Hard allowlist & ZDR · API key", status: compatPill("openrouter") },
     engy: { title: "Engy", rail: "Certified ZDR & TOPLOC · API key", status: compatPill("engy") },
@@ -390,6 +392,10 @@ export function PrivateCloudView({
               </ProviderCard>
             );
           })()}
+
+          {activeTab === "orbio" && (
+            <OrbioSection profile={profile} onOpenWebsite={() => setPendingExternalUrl(CLOUD_PROVIDER_URLS.orbio)} onAnnounce={onAnnounce} />
+          )}
 
           {activeTab === "zkapi" && (
             <ProviderCard title="Anon Inference (zkAPI)" rail="Ethereum Mainnet ETH · unlinkable ZK proofs" summary={`Runs in a sealed virtual machine on this ${deviceNoun(state.platform)} with no network card of its own. All its traffic goes over Tor, and its payment disk is encrypted.`}

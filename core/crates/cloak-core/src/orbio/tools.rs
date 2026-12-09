@@ -1,0 +1,264 @@
+//! Client for Orbio's 23 Hosted Tools (`GET /api/v1/tools`, `POST /api/v1/tools/<name>`).
+//!
+//! Enforces:
+//! - `SecurityProfile::PrivateCloud` only
+//! - `tools` OAuth scope (plus `social` scope + explicit `publish_confirmed: true` for publishing tools)
+//! - `SpendLedger` budget admission before paid invocation
+//! - Strictly outside the confidential enclave envelope (plain inputs are sent to the target tool).
+
+use std::collections::BTreeMap;
+
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use chrono::Utc;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::{
+    ORBIO_API_V1_BASE, ORBIO_SCOPE_SOCIAL, ORBIO_SCOPE_TOOLS, OrbioError, OrbioToolCallRequest,
+    OrbioToolCallResult, OrbioToolSpec,
+    broker::{OrbioNetworkBroker, WorkerHttpRequest},
+    oauth::OrbioOAuthManager,
+};
+use crate::{
+    security_profile::SecurityProfile,
+    spend_guard::{SpendDecision, SpendFundingKind, SpendLedger, SpendPolicy, SpendQuote},
+    task_grant::CostStatus,
+};
+
+fn is_publish_tool(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("social.post")
+        || lower.starts_with("social.reply")
+        || lower.starts_with("social.dm")
+        || lower.contains("publish")
+        || lower.contains(".delete")
+}
+
+fn is_social_tool(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("social.") || lower.starts_with("x.") || lower.starts_with("twitter.")
+}
+
+fn validate_tool_name(name: &str) -> Result<&str, OrbioError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 80
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(OrbioError::BrokerBlocked(format!("invalid Orbio tool name '{name}'")));
+    }
+    Ok(trimmed)
+}
+
+pub fn parse_tools_list(body: &[u8]) -> Result<Vec<OrbioToolSpec>, OrbioError> {
+    let v: Value = serde_json::from_slice(body).map_err(|e| OrbioError::UpstreamError {
+        status: 502,
+        code: "tools_parse".into(),
+        message: e.to_string(),
+        retryable: false,
+    })?;
+    let items = v
+        .get("data")
+        .or_else(|| v.get("tools"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(name) = item.get("name").or_else(|| item.get("id")).and_then(Value::as_str) else {
+            continue;
+        };
+        let description = item
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let category = item
+            .get("category")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| name.split('.').next().unwrap_or("general"))
+            .to_string();
+        let requires_publish_consent = is_publish_tool(name);
+        let requires_social_scope = requires_publish_consent || is_social_tool(name);
+        let estimated_cost_micro_usd = item
+            .get("price_usd")
+            .or_else(|| item.get("cost_usd"))
+            .and_then(Value::as_f64)
+            .filter(|x| x.is_finite() && *x >= 0.0)
+            .map(|x| (x * 1_000_000.0).round() as u64);
+        out.push(OrbioToolSpec {
+            name: name.to_string(),
+            description,
+            category,
+            requires_social_scope,
+            requires_publish_consent,
+            estimated_cost_micro_usd,
+            input_schema: item.get("input_schema").or_else(|| item.get("parameters")).cloned(),
+        });
+    }
+    Ok(out)
+}
+
+pub async fn list_tools(
+    profile: SecurityProfile,
+    oauth: &OrbioOAuthManager,
+    broker: &OrbioNetworkBroker,
+    api_v1_base: Option<&str>,
+    via_tor: bool,
+) -> Result<Vec<OrbioToolSpec>, OrbioError> {
+    if profile != SecurityProfile::PrivateCloud {
+        return Err(OrbioError::ProfileBlocked(profile.refusal_message("Orbio Tools")));
+    }
+    let token = oauth.access_token(profile, Utc::now()).await.ok();
+    let base = api_v1_base.unwrap_or(ORBIO_API_V1_BASE).trim_end_matches('/');
+    let req = WorkerHttpRequest {
+        method: "GET".into(),
+        url: format!("{base}/tools"),
+        headers: BTreeMap::new(),
+        body_base64: None,
+    };
+    let resp = broker
+        .execute_worker_request(profile, &req, token.as_deref().map(String::as_str), via_tor)
+        .await?;
+    let bytes = BASE64.decode(&resp.body_base64).unwrap_or_default();
+    if !(200..300).contains(&resp.status) {
+        return Err(OrbioError::UpstreamError {
+            status: resp.status,
+            code: "tools_list_failed".into(),
+            message: String::from_utf8_lossy(&bytes).into_owned(),
+            retryable: resp.status >= 500,
+        });
+    }
+    parse_tools_list(&bytes)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn call_tool(
+    profile: SecurityProfile,
+    oauth: &OrbioOAuthManager,
+    broker: &OrbioNetworkBroker,
+    api_v1_base: Option<&str>,
+    req: &OrbioToolCallRequest,
+    spend_policy: &SpendPolicy,
+    spend_ledger: &mut SpendLedger,
+) -> Result<OrbioToolCallResult, OrbioError> {
+    if profile != SecurityProfile::PrivateCloud {
+        return Err(OrbioError::ProfileBlocked(profile.refusal_message("Orbio Tools")));
+    }
+    let tool_name = validate_tool_name(&req.tool_name)?;
+    let requires_publish = is_publish_tool(tool_name);
+    let required_scope = if requires_publish { ORBIO_SCOPE_SOCIAL } else { ORBIO_SCOPE_TOOLS };
+    if !oauth.has_scope(required_scope) {
+        return Err(OrbioError::ScopeRequired(required_scope.into()));
+    }
+    if requires_publish && !req.publish_confirmed {
+        return Err(OrbioError::ConsentRequired(format!(
+            "Tool '{tool_name}' publishes or mutates public social content. Explicit user approval is required."
+        )));
+    }
+
+    let now = Utc::now();
+    let operation_id = Uuid::new_v4();
+    let idem = req
+        .idempotency_key
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("orbio-tool-{operation_id}"));
+    let max_micro_usd = req.max_cost_micro_usd.unwrap_or(50_000);
+
+    let quote = SpendQuote {
+        idempotency_key: idem.clone(),
+        app_id: None,
+        service: format!("orbio.tool.{tool_name}"),
+        provider: "orbio_gateway".into(),
+        recipient: None,
+        network: None,
+        expected_chain_id: None,
+        asset: "Orbio USD".into(),
+        max_micro_usd,
+        leaves_this_device: format!("Plaintext tool arguments sent to Orbio tool '{tool_name}' (outside enclave)."),
+        funding_kind: SpendFundingKind::AccountCredit,
+    };
+    let reservation_id = match spend_ledger.authorize(&quote, spend_policy, None, None, None, now) {
+        SpendDecision::Approved { reservation_id } => reservation_id,
+        SpendDecision::IdempotentReplay { .. } => {
+            return Err(OrbioError::BudgetRejected("Duplicate tool idempotency key already settled.".into()));
+        }
+        SpendDecision::Rejected(rej) => return Err(OrbioError::BudgetRejected(rej.to_string())),
+    };
+
+    let token = match oauth.access_token(profile, now).await {
+        Ok(t) => t,
+        Err(e) => {
+            spend_ledger.release(reservation_id, true);
+            return Err(e);
+        }
+    };
+
+    let base = api_v1_base.unwrap_or(ORBIO_API_V1_BASE).trim_end_matches('/');
+    let empty = json!({});
+    let payload = serde_json::to_vec(if req.arguments.is_null() { &empty } else { &req.arguments })
+        .map_err(|e| OrbioError::BrokerBlocked(e.to_string()))?;
+    let mut headers = BTreeMap::new();
+    headers.insert("content-type".into(), "application/json".into());
+    headers.insert("idempotency-key".into(), idem);
+
+    let http_req = WorkerHttpRequest {
+        method: "POST".into(),
+        url: format!("{base}/tools/{tool_name}"),
+        headers,
+        body_base64: Some(BASE64.encode(&payload)),
+    };
+
+    let resp = match broker
+        .execute_worker_request(profile, &http_req, Some(token.as_str()), req.via_tor)
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            spend_ledger.mark_ambiguous(reservation_id);
+            return Err(e);
+        }
+    };
+    let bytes = BASE64.decode(&resp.body_base64).unwrap_or_default();
+    let parsed: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&bytes) }));
+    if !(200..300).contains(&resp.status) {
+        if resp.status < 500 {
+            spend_ledger.release(reservation_id, true);
+        } else {
+            spend_ledger.mark_ambiguous(reservation_id);
+        }
+        let msg = parsed
+            .get("error")
+            .and_then(|e| e.get("message").or(Some(e)))
+            .and_then(Value::as_str)
+            .unwrap_or("Orbio tool call failed")
+            .to_string();
+        return Err(OrbioError::UpstreamError {
+            status: resp.status,
+            code: parsed
+                .get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(Value::as_str)
+                .unwrap_or("tool_error")
+                .into(),
+            message: msg,
+            retryable: parsed
+                .get("error")
+                .and_then(|e| e.get("retryable"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        });
+    }
+
+    spend_ledger.settle(reservation_id, max_micro_usd, None, None);
+    Ok(OrbioToolCallResult {
+        operation_id,
+        tool_name: tool_name.to_string(),
+        result: parsed.get("result").cloned().unwrap_or(parsed),
+        cost_status: CostStatus::Estimated,
+        recorded_at: Utc::now(),
+    })
+}

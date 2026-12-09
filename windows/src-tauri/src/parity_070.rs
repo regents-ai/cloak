@@ -135,6 +135,8 @@ impl Parity070State {
             DoorRoute::DeepInfra => ("DeepInfra direct account", Some("Direct serving host (no gateway)".into()), false),
             DoorRoute::AkashMl => ("AkashML direct account", Some("Transient with up to 30-day error-log exception".into()), false),
             DoorRoute::Chutes => ("Chutes (SN64) account", Some(cloak_door::CHUTES_STANDARD_HTTPS_WARNING.into()), false),
+            DoorRoute::OrbioIncognito => ("Orbio account (Incognito)", Some("Attested E2EE private text · local spend cap".into()), false),
+            DoorRoute::OrbioGateway => ("Orbio account (Standard Cloud)", Some("Standard cloud gateway · plaintext visible to gateway & host".into()), false),
         };
         estimate_cloud_cost(route, model, messages, in_p, out_p, funding_source, capacity_note, is_warning)
     }

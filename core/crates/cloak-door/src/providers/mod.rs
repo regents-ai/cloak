@@ -5,6 +5,7 @@ pub mod chutes;
 pub mod deepinfra;
 pub mod engy;
 pub mod openrouter;
+pub mod orbio;
 pub mod prime;
 
 use cloak_core::{DoorRoute, RedactionMap};
@@ -29,6 +30,7 @@ pub use openrouter::{
     OpenRouterZdrStatus, ensure_prompt_cache_prefix_stable, exchange_and_inspect_pkce_key,
     parse_openrouter_key_info,
 };
+pub use orbio::{OrbioGatewayHooks, parse_incognito_door_request, split_incognito_model};
 pub use prime::PrimeHooks;
 
 enum CompatProviderHooks {
@@ -38,6 +40,7 @@ enum CompatProviderHooks {
     DeepInfra(DeepInfraHooks),
     AkashMl(AkashMlHooks),
     Chutes(ChutesStandardHttpsHooks),
+    OrbioGateway(OrbioGatewayHooks),
 }
 
 impl CompatProviderHooks {
@@ -49,6 +52,7 @@ impl CompatProviderHooks {
             DoorRoute::DeepInfra => Self::DeepInfra(DeepInfraHooks),
             DoorRoute::AkashMl => Self::AkashMl(AkashMlHooks),
             DoorRoute::Chutes => Self::Chutes(ChutesStandardHttpsHooks),
+            DoorRoute::OrbioGateway => Self::OrbioGateway(OrbioGatewayHooks),
             _ => return None,
         })
     }
@@ -56,22 +60,22 @@ impl CompatProviderHooks {
 
 impl OpenAiCompatHooks for CompatProviderHooks {
     fn provider_id(&self) -> &'static str {
-        match self { Self::Prime(h) => h.provider_id(), Self::OpenRouter(h) => h.provider_id(), Self::Engy(h) => h.provider_id(), Self::DeepInfra(h) => h.provider_id(), Self::AkashMl(h) => h.provider_id(), Self::Chutes(h) => h.provider_id() }
+        match self { Self::Prime(h) => h.provider_id(), Self::OpenRouter(h) => h.provider_id(), Self::Engy(h) => h.provider_id(), Self::DeepInfra(h) => h.provider_id(), Self::AkashMl(h) => h.provider_id(), Self::Chutes(h) => h.provider_id(), Self::OrbioGateway(h) => h.provider_id() }
     }
     fn base_url(&self) -> String {
-        match self { Self::Prime(h) => h.base_url(), Self::OpenRouter(h) => h.base_url(), Self::Engy(h) => h.base_url(), Self::DeepInfra(h) => h.base_url(), Self::AkashMl(h) => h.base_url(), Self::Chutes(h) => h.base_url() }
+        match self { Self::Prime(h) => h.base_url(), Self::OpenRouter(h) => h.base_url(), Self::Engy(h) => h.base_url(), Self::DeepInfra(h) => h.base_url(), Self::AkashMl(h) => h.base_url(), Self::Chutes(h) => h.base_url(), Self::OrbioGateway(h) => h.base_url() }
     }
     fn extra_headers(&self) -> std::collections::BTreeMap<String, String> {
-        match self { Self::Prime(h) => h.extra_headers(), Self::OpenRouter(h) => h.extra_headers(), Self::Engy(h) => h.extra_headers(), Self::DeepInfra(h) => h.extra_headers(), Self::AkashMl(h) => h.extra_headers(), Self::Chutes(h) => h.extra_headers() }
+        match self { Self::Prime(h) => h.extra_headers(), Self::OpenRouter(h) => h.extra_headers(), Self::Engy(h) => h.extra_headers(), Self::DeepInfra(h) => h.extra_headers(), Self::AkashMl(h) => h.extra_headers(), Self::Chutes(h) => h.extra_headers(), Self::OrbioGateway(h) => h.extra_headers() }
     }
     fn prepare_chat_body(&self, body: &mut serde_json::Value) -> Result<(), DoorFailure> {
-        match self { Self::Prime(h) => h.prepare_chat_body(body), Self::OpenRouter(h) => h.prepare_chat_body(body), Self::Engy(h) => h.prepare_chat_body(body), Self::DeepInfra(h) => h.prepare_chat_body(body), Self::AkashMl(h) => h.prepare_chat_body(body), Self::Chutes(h) => h.prepare_chat_body(body) }
+        match self { Self::Prime(h) => h.prepare_chat_body(body), Self::OpenRouter(h) => h.prepare_chat_body(body), Self::Engy(h) => h.prepare_chat_body(body), Self::DeepInfra(h) => h.prepare_chat_body(body), Self::AkashMl(h) => h.prepare_chat_body(body), Self::Chutes(h) => h.prepare_chat_body(body), Self::OrbioGateway(h) => h.prepare_chat_body(body) }
     }
     fn normalize_models(&self, body: Vec<u8>) -> Result<Vec<u8>, DoorFailure> {
-        match self { Self::Prime(h) => h.normalize_models(body), Self::OpenRouter(h) => h.normalize_models(body), Self::Engy(h) => h.normalize_models(body), Self::DeepInfra(h) => h.normalize_models(body), Self::AkashMl(h) => h.normalize_models(body), Self::Chutes(h) => h.normalize_models(body) }
+        match self { Self::Prime(h) => h.normalize_models(body), Self::OpenRouter(h) => h.normalize_models(body), Self::Engy(h) => h.normalize_models(body), Self::DeepInfra(h) => h.normalize_models(body), Self::AkashMl(h) => h.normalize_models(body), Self::Chutes(h) => h.normalize_models(body), Self::OrbioGateway(h) => h.normalize_models(body) }
     }
     fn map_http_error(&self, status: u16, body: &[u8]) -> DoorFailure {
-        match self { Self::Prime(h) => h.map_http_error(status, body), Self::OpenRouter(h) => h.map_http_error(status, body), Self::Engy(h) => h.map_http_error(status, body), Self::DeepInfra(h) => h.map_http_error(status, body), Self::AkashMl(h) => h.map_http_error(status, body), Self::Chutes(h) => h.map_http_error(status, body) }
+        match self { Self::Prime(h) => h.map_http_error(status, body), Self::OpenRouter(h) => h.map_http_error(status, body), Self::Engy(h) => h.map_http_error(status, body), Self::DeepInfra(h) => h.map_http_error(status, body), Self::AkashMl(h) => h.map_http_error(status, body), Self::Chutes(h) => h.map_http_error(status, body), Self::OrbioGateway(h) => h.map_http_error(status, body) }
     }
 }
 

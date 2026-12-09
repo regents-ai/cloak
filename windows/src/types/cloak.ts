@@ -2,7 +2,7 @@
 export type SecurityProfile = "localOnly" | "anonCloud" | "privateCloud";
 export type FirewallPreset = "standard" | "strict" | "paranoid";
 export type FirewallRewriteMode = "review" | "automatic" | "off";
-export type DoorRoute = "local" | "near" | "venice" | "tempo" | "surplus" | "zkapi" | "prime_inference" | "openrouter" | "engy" | "deepinfra" | "akashml" | "chutes";
+export type DoorRoute = "local" | "near" | "venice" | "tempo" | "surplus" | "zkapi" | "prime_inference" | "openrouter" | "engy" | "deepinfra" | "akashml" | "chutes" | "orbio_incognito" | "orbio_gateway";
 export type TripwireDecision = "block" | "scrubAndSend" | "rerouteLocal";
 export type ProjectRoutePreference = "keepCurrent" | DoorRoute;
 export type ChatAttachmentKind = "text" | "pdf" | "document" | "image" | "audio" | "video";
@@ -286,6 +286,8 @@ export const DOOR_ROUTE_META: Record<DoorRoute, { label: string; shortLabel: str
   prime_inference: { label: "Prime Inference", shortLabel: "Prime" }, openrouter: { label: "OpenRouter", shortLabel: "OpenRouter" },
   engy: { label: "Engy (SN53)", shortLabel: "Engy" }, deepinfra: { label: "DeepInfra", shortLabel: "DeepInfra" },
   akashml: { label: "AkashML", shortLabel: "AkashML" }, chutes: { label: "Chutes (SN64)", shortLabel: "Chutes" },
+  orbio_incognito: { label: "Orbio Incognito", shortLabel: "Orbio (Incognito)" },
+  orbio_gateway: { label: "Orbio Gateway", shortLabel: "Orbio" },
 };
 export const AI_PROFILE_CATEGORIES: Array<{ id: AiProfileCategory; title: string; hint: string }> = (
   [["about_me", "About Me", "Role, background, and domain expertise."], ["how_i_work", "How I Work", "Communication style, tools, and formatting preferences."], ["my_projects", "My Projects", "Active workstreams, repos, and long-term goals."], ["what_ive_learned", "What I've Learned", "Notes, principles, and reusable references."], ["my_instructions", "My Instructions", "Standing rules for Local AI responses."]] as const
@@ -346,6 +348,17 @@ export function zkapiQuoteDollars(quote: ZkApiQuote, wei: string): number | null
   const principal = BigInt(quote.principalWei);
   return principal === 0n ? null : Number((BigInt(quote.inputMicroUsd) * BigInt(wei) * 1_000n) / principal) / 1e9;
 }
+export interface OrbioAccountKeyInfoDto { balanceUsd: number | null; usageUsd: number | null; limitUsd: number | null; appFeeBps: number | null; label: string | null; scopes: string[]; checkedAt: string; }
+export interface OrbioConnectionStatusDto { state: "disconnected" | "connected" | "suspendedByProfile" | "refreshUncertain" | "revoked"; allowedInCurrentProfile: boolean; profileNotice: string | null; clientId: string; grantedScopes: string[]; expiresAtUnix: number | null; keyInfo: OrbioAccountKeyInfoDto | null; uncertainReason: string | null; }
+export interface OrbioEvidenceScopeDto { provider: "phala" | "near" | "orbio-private"; softwareTrust: string; keySource: string; upstreamEvidence: string; composePinned: boolean; keyCustodyAppraised: boolean; honestyNote: string; }
+export interface OrbioVerificationReceiptDto { operationId: string; receiptId: string | null; servingProvider: string; model: string; protocol: string; outcome: string; scope: OrbioEvidenceScopeDto; attestationChecks: string[]; receiptChecks: string[]; promptTokens: number | null; completionTokens: number | null; costStatus: string; chargeNotice: string | null; recordedAt: string; }
+export interface OrbioSuiteStatusDto { connection: OrbioConnectionStatusDto; incognitoWorkerReady: boolean; incognitoWorkerDetail: string; torQualified: boolean; recentReceipts: OrbioVerificationReceiptDto[]; unresolvedOperations: number; }
+export interface OrbioPrivateModelDto { provider: "phala" | "near" | "orbio-private"; id: string; name: string; contextLength: number | null; maxOutputTokens: number | null; inputUsdPerMtok: number | null; outputUsdPerMtok: number | null; }
+export interface OrbioGatewayModelDto { id: string; name: string; contextLength: number | null; supportsTools: boolean; supportsVision: boolean; inputUsdPerMtok: number | null; outputUsdPerMtok: number | null; }
+export interface OrbioPrivateTextResultDto { operationId: string; provider: string; model: string; text: string; reasoning: string | null; receipt: OrbioVerificationReceiptDto; }
+export interface OrbioToolSpecDto { name: string; description: string; category: string; requiresSocialScope: boolean; requiresPublishConsent: boolean; estimatedCostMicroUsd: number | null; }
+export interface OrbioInfraToolSpecDto { name: string; description: string; mutatesRemoteState: boolean; requiresExpiryConsent: boolean; }
+
 export const formatMicroUsdInput = (microUsd: number) => (microUsd / 1_000_000).toFixed(2);
 export const formatRelativeTime = (iso: string): string => {
   const parsed = Date.parse(iso);

@@ -24,6 +24,7 @@ Modeled on [`Plonky3/Plonky3-lean`](https://github.com/Plonky3/Plonky3-lean): th
 | `TaskmarketArtifactUpload.tla` | 5 | Taskmarket artifact staging, upload & submission: approved SHA-256 freshness, non-empty `artifacts[]` body across multi-op reuse, honest non-UTF-8 binary leak scan, and 24h R2 expiry re-upload. |
 | `TaskmarketEventCursor.tla` | 4 | Taskmarket HTTP event polling: `(baseUrl, chainId, wallet)` cursor scoping, atomic persist-before-advance, and bounded event/notification queues. |
 | `TaskmarketSupervisionGate.tla` | 5 | Taskmarket supervision & custody gate: fail-closed `SecurityProfile`/Tor across `resume_operation`/MCP, `paused` blocks new commitments only, server-verified withdrawal pin before signing, and non-destructive wallet creation. |
+| `OrbioOAuthAndPrivateText.tla` | 7 | Full Orbio Suite OAuth 2.1 + Incognito Private Text: serialized rotating refresh authority (`RefreshUncertain` recovery), broker OAuth Bearer partition (zero Bearer to DCAP/GPU/enclave collateral hosts), strict no-silent-downgrade to gateway, no post-dispatch retry, `PrivateCloud`-only profile gate, and verified receipt before plaintext release. |
 
 ## Phase 5 (`ShieldedWalletLeanPcs.tla`) Checked Configs
 

@@ -44,6 +44,7 @@ pub mod mcp_firewall;
 pub mod memory_governor;
 pub mod models;
 pub mod neural_pii;
+pub mod orbio;
 pub mod permissions;
 pub mod prime;
 pub mod privacy_shield;
@@ -151,6 +152,23 @@ pub use models::{
 pub use neural_pii::{
     DEVELOPER_ALLOW_LIST, NeuralDetectionError, NeuralPiiManager, NeuralPiiStatus,
     NeuralPiiStatusSnapshot, NeuralSpan, NeuralSpanDetector, TRACKED_LABELS, alias_kind,
+};
+pub use orbio::{
+    AMBIGUOUS_CHARGE_NOTICE, DEFAULT_ORBIO_CLIENT_ID, DEFAULT_ORBIO_SCOPES,
+    ORBIO_ALLOWED_REDIRECT_URIS, ORBIO_ANTHROPIC_BASE, ORBIO_API_ORIGIN, ORBIO_API_V1_BASE,
+    ORBIO_INCOGNITO_PACKAGE_VERSION, ORBIO_INCOGNITO_TARBALL_SHA512, ORBIO_ISSUER,
+    ORBIO_LOOPBACK_CALLBACK_PORT, ORBIO_LOOPBACK_REDIRECT_URI, ORBIO_MAC_DEV_REDIRECT_URI,
+    ORBIO_MAC_REDIRECT_URI, ORBIO_SCOPE_INFRA, ORBIO_SCOPE_SOCIAL, ORBIO_SCOPE_TOOLS,
+    OrbioAccountKeyInfo, OrbioConnectionState, OrbioConnectionStatus, OrbioError,
+    OrbioEvidenceScope, OrbioGatewayModel, OrbioInfraCallRequest, OrbioInfraCallResult,
+    OrbioInfraToolSpec, OrbioPendingOAuth, OrbioPrivateModel, OrbioPrivateTextRequest,
+    OrbioPrivateTextResult, OrbioProgressStage, OrbioServingProvider, OrbioSuiteStatus,
+    OrbioToolCallRequest, OrbioToolCallResult, OrbioToolSpec, OrbioVerificationOutcome,
+    OrbioVerificationReceipt,
+    broker::{OrbioBrokerClass, OrbioBrokerTraceEntry, OrbioNetworkBroker, WorkerHttpRequest, WorkerHttpResponse},
+    oauth::OrbioOAuthManager,
+    policy::{trust_scope_for, validate_incognito_openai_compat_request, verify_worker_evidence_payload},
+    service::OrbioService,
 };
 pub use prime::{
     PRIME_ALLOWED_HEADERS, PRIME_API_BASE, PRIME_API_ORIGIN, PRIME_DEFAULT_CONTEXT_WINDOW,

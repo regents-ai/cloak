@@ -44,12 +44,15 @@ pub enum DoorRoute {
     DeepInfra,
     AkashMl,
     Chutes,
+    OrbioIncognito,
+    OrbioGateway,
 }
 
 impl DoorRoute {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::Local, Self::Near, Self::Venice, Self::Tempo, Self::Surplus, Self::Zkapi,
         Self::PrimeInference, Self::OpenRouter, Self::Engy, Self::DeepInfra, Self::AkashMl, Self::Chutes,
+        Self::OrbioIncognito, Self::OrbioGateway,
     ];
 
     pub const fn is_cloud(self) -> bool { !matches!(self, Self::Local) }
@@ -72,6 +75,8 @@ impl DoorRoute {
             Self::DeepInfra => "DeepInfra",
             Self::AkashMl => "AkashML",
             Self::Chutes => "Chutes",
+            Self::OrbioIncognito => "Orbio Incognito",
+            Self::OrbioGateway => "Orbio Gateway",
         }
     }
 
@@ -89,6 +94,8 @@ impl DoorRoute {
             Self::DeepInfra => "DeepInfra",
             Self::AkashMl => "AkashML",
             Self::Chutes => "Chutes (SN64)",
+            Self::OrbioIncognito => "Orbio (Incognito)",
+            Self::OrbioGateway => "Orbio",
         }
     }
 
@@ -110,11 +117,13 @@ impl DoorRoute {
             Self::DeepInfra => "DeepInfra · Direct Open-Model Key",
             Self::AkashMl => "AkashML · Managed Direct Key",
             Self::Chutes => "Chutes SN64 · Attested ML-KEM-768 E2EE",
+            Self::OrbioIncognito => "Orbio Incognito · Attested Private Text",
+            Self::OrbioGateway => "Orbio Gateway · Standard Cloud (OAuth)",
         }
     }
 
     pub const fn rewords(self) -> bool {
-        matches!(self, Self::Venice | Self::Tempo | Self::Surplus | Self::Zkapi | Self::PrimeInference | Self::OpenRouter | Self::Engy | Self::DeepInfra | Self::AkashMl)
+        matches!(self, Self::Venice | Self::Tempo | Self::Surplus | Self::Zkapi | Self::PrimeInference | Self::OpenRouter | Self::Engy | Self::DeepInfra | Self::AkashMl | Self::OrbioGateway)
     }
 
     pub const fn uses_spend_ledger(self) -> bool { !matches!(self, Self::Local) }
@@ -126,6 +135,7 @@ impl DoorRoute {
             Self::PrimeInference => "prime_inference", Self::OpenRouter => "openrouter",
             Self::Engy => "engy", Self::DeepInfra => "deepinfra",
             Self::AkashMl => "akashml", Self::Chutes => "chutes",
+            Self::OrbioIncognito => "orbio_incognito", Self::OrbioGateway => "orbio_gateway",
         }
     }
 
@@ -136,6 +146,7 @@ impl DoorRoute {
             Self::PrimeInference => "Prime Inference", Self::OpenRouter => "OpenRouter",
             Self::Engy => "Engy (SN53)", Self::DeepInfra => "DeepInfra",
             Self::AkashMl => "AkashML", Self::Chutes => "Chutes (SN64)",
+            Self::OrbioIncognito => "Orbio Incognito", Self::OrbioGateway => "Orbio Gateway",
         }
     }
 
@@ -147,6 +158,7 @@ impl DoorRoute {
             Self::OpenRouter => "openrouter.ai", Self::Engy => "api.engy.ai",
             Self::DeepInfra => "api.deepinfra.com", Self::AkashMl => "api.akashml.com",
             Self::Chutes => "llm.chutes.ai",
+            Self::OrbioIncognito | Self::OrbioGateway => "api.orbio.so",
         }
     }
 
@@ -167,6 +179,8 @@ impl DoorRoute {
             Self::DeepInfra => ("DeepInfra API key", "Billed directly to your DeepInfra account."),
             Self::AkashMl => ("AkashML API key", "Billed to your managed AkashML credits (no AKT wallet required)."),
             Self::Chutes => ("Chutes API key", "Billed to your Chutes account (gateway sees billing & routing metadata)."),
+            Self::OrbioIncognito => ("Orbio account", "Billed to your Orbio balance (Cloak local cap; attested encrypted private text)."),
+            Self::OrbioGateway => ("Orbio account", "Billed to your Orbio balance (standard gateway; plaintext seen by gateway & serving host)."),
         }
     }
 }
@@ -277,7 +291,8 @@ impl SecurityProfile {
             DoorRoute::Near => self.allows_near(),
             DoorRoute::Venice | DoorRoute::Tempo | DoorRoute::Surplus
             | DoorRoute::PrimeInference | DoorRoute::OpenRouter
-            | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes => {
+            | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes
+            | DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway => {
                 self.allows_token_inference()
             }
         }
@@ -333,10 +348,12 @@ mod tests {
             DoorRoute::Near, DoorRoute::Venice, DoorRoute::Tempo, DoorRoute::Surplus,
             DoorRoute::PrimeInference, DoorRoute::OpenRouter, DoorRoute::Engy,
             DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Chutes,
+            DoorRoute::OrbioIncognito, DoorRoute::OrbioGateway,
         ] {
             assert!(!local.allows_route(blocked) && local.route_refusal(blocked).is_some(), "LocalOnly must block {blocked:?}");
             assert!(!anon.allows_route(blocked) && anon.route_refusal(blocked).is_some(), "AnonCloud must block {blocked:?}");
         }
+        assert!(!DoorRoute::OrbioIncognito.rewords() && DoorRoute::OrbioGateway.rewords());
 
         let cloud = SecurityProfile::PrivateCloud;
         assert!(cloud.allows_near() && cloud.allows_token_inference() && cloud.allows_zkapi()

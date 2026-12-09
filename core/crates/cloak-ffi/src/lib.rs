@@ -483,7 +483,7 @@ mod tests {
     fn provider_registry_prime_catalog_openrouter_and_grants_ffi_roundtrip() {
         let defs = call("providers.list_definitions", json!({}));
         assert_eq!(defs["ok"], true);
-        assert_eq!(defs["result"].as_array().unwrap().len(), 12);
+        assert_eq!(defs["result"].as_array().unwrap().len(), 14);
         let prime_m = call("providers.privacy_matrix", json!({ "providerId": "prime_inference" }));
         assert!(prime_m["result"]["localSpendCapDisclaimer"].as_str().unwrap().contains("enforced locally"));
         let bad_url = call("providers.validate_url", json!({ "providerId": "prime_inference", "url": "https://evil.example/api/v1/models" }));
@@ -495,5 +495,42 @@ mod tests {
         assert_eq!(zdr["result"]["status"], "safetyRetentionPossible");
         let cat = call("catalog.load_verified", json!({}));
         assert_eq!(cat["result"]["schemaVersion"], 1);
+    }
+
+    #[test]
+    fn orbio_suite_ffi_roundtrip_and_profile_guards() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().to_path_buf();
+        let st = call("orbio.status", json!({ "dataDir": data_dir, "profile": "privateCloud" }));
+        assert_eq!(st["ok"], true);
+        assert_eq!(st["result"]["connection"]["state"], "disconnected");
+        assert_eq!(st["result"]["connection"]["clientId"], "orbio_app_5lT7ZcfV-CrUUIpb8hw2-w");
+
+        let blocked = call("orbio.start_oauth", json!({
+            "dataDir": data_dir, "profile": "localOnly", "redirectUri": "cloak://oauth/orbio/callback"
+        }));
+        assert_eq!(blocked["ok"], false);
+        assert_eq!(blocked["error"]["code"], "security_profile_blocked");
+
+        let started = call("orbio.start_oauth", json!({
+            "dataDir": data_dir, "profile": "privateCloud", "redirectUri": "cloak://oauth/orbio/callback",
+            "extraScopes": ["tools", "infra"]
+        }));
+        assert_eq!(started["ok"], true);
+        let auth_url = started["result"]["authUrl"].as_str().unwrap();
+        assert!(auth_url.contains("client_id=orbio_app_5lT7ZcfV-CrUUIpb8hw2-w"));
+        assert!(auth_url.contains("code_challenge_method=S256"));
+
+        let bad_inc = call("orbio.validate_incognito_request", json!({
+            "body": { "stream": true, "messages": [{ "role": "user", "content": "hello" }] }
+        }));
+        assert_eq!(bad_inc["ok"], false);
+        assert_eq!(bad_inc["error"]["code"], "capability_unsupported");
+
+        let good_inc = call("orbio.validate_incognito_request", json!({
+            "body": { "messages": [{ "role": "user", "content": "Analyze this text" }], "max_tokens": 512 }
+        }));
+        assert_eq!(good_inc["ok"], true);
+        assert_eq!(good_inc["result"]["prompt"], "Analyze this text");
     }
 }

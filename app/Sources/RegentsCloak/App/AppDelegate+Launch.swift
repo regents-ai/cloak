@@ -254,7 +254,10 @@ extension AppDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
-            if url.scheme == "cloak", url.host == "credits" { showCredits() }
+            if (url.scheme == "cloak" || url.scheme == "cloak-dev"), url.host == "oauth", url.path == "/orbio/callback" {
+                orbioMode.handleOAuthCallback(url: url)
+                showPrivateCloudSettings(.orbio)
+            } else if url.scheme == "cloak", url.host == "credits" { showCredits() }
             else if let command = WidgetBridge.command(from: url) { handleWidgetCommand(command) }
         }
     }

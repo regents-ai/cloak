@@ -54,6 +54,13 @@ export function CloudProviderLogo({ id, className = "h-[18px] w-[18px]" }: { id:
           <path d="M15.296 36.5912C14.1726 37.8368 12.2763 37.7221 11.2913 36.349L0.547139 21.3709C-0.432786 20.0048 -0.0547272 18.0273 1.34794 17.1822L22.7709 4.27482C29.6029 0.158495 37.7319 -0.277291 44.8086 3.0934L60.3492 10.4956C60.5897 10.6101 60.7997 10.7872 60.9599 11.0106C61.8149 12.2025 60.8991 13.9056 59.5058 13.7148L50.2478 12.4467C42.8554 11.4342 35.4143 14.2848 30.1165 20.1587L15.296 36.5912Z" />
         </svg>
       );
+    case "orbio":
+      return (
+        <svg viewBox="0 0 24 24" aria-hidden="true" className={className} fill="none">
+          <circle cx="12" cy="12" r="8.5" stroke="currentColor" strokeWidth="2.2" />
+          <circle cx="12" cy="12" r="3.4" fill="currentColor" />
+        </svg>
+      );
     case "prime_inference":
       return (
         <svg viewBox="0 0 33 21" aria-hidden="true" className={className} fill="currentColor">

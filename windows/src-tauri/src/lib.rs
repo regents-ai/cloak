@@ -61,7 +61,7 @@ macro_rules! rt_cmds {
 mod agent_tasks; mod attachments; mod chat_history; mod clipboard_guard; pub mod contract;
 mod control; mod cover_traffic; mod diagnostics; mod expiry_care; mod feedback; mod funds;
 mod library; mod local_memory; mod login_item; mod memory; mod near_traces; mod net_telemetry;
-mod offline_data; mod parity_070; mod phone_companion; mod pins; mod platform_io;
+mod offline_data; mod orbio; mod parity_070; mod phone_companion; mod pins; mod platform_io;
 mod recipes; mod regents_account; mod rewording; mod session_log; mod shielded_hw;
 mod shielded_phase3; mod shielded_wallet; mod supertonic; mod trust_proofs;
 mod wallet_vault; mod websites; mod workspace_agent; mod workspace_media; mod workspace_voice;
@@ -500,7 +500,8 @@ impl CloakRuntime {
         let ok = |r: DoorRoute| profile.allows_route(r) && match r {
             DoorRoute::Local => true, DoorRoute::Near => !sw.near_tor, DoorRoute::PrimeInference => !cfg.prime_tor,
             DoorRoute::Venice | DoorRoute::Surplus | DoorRoute::OpenRouter | DoorRoute::Engy
-            | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes => !sw.token_tor,
+            | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes
+            | DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway => !sw.token_tor,
             DoorRoute::Tempo | DoorRoute::Zkapi => false,
         };
         !profile.allows_any_cloud() || ok(cfg.default_route) || self.door_state.list_apps().iter().any(|a| {
@@ -1734,15 +1735,95 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
                 Err(err) => { note_failure("zkapi", &err); CloudReply::failed(ChatTurnFailure::MayHaveSent, format!("zkAPI stopped before it answered. {}\n\nCheck that Tor is connected and your zkAPI deposit is funded in **Private Cloud**.", err.message), g, "zkAPI didn't answer".into()) }
             }
         }
-        route @ (DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes) => {
+        DoorRoute::OrbioIncognito => {
+            let via_tor = fw.token_tor;
+            let tor_proxy = rt.tor_manager.socks_addr().map(|a| format!("socks5h://{a}"));
+            let svc = crate::orbio::shared_orbio(rt.data_dir.clone(), tor_proxy);
+            let mut g = ctx.chips(&[transport_chip(via_tor), "Orbio Incognito · Attested Private Text", "keyCustodyAppraised: false"]);
+            let parsed = match cloak_door::providers::parse_incognito_door_request(ctx.body) {
+                Ok(v) => v,
+                Err(err) => return Ok(ctx.not_sent(&err.message, g, "Unsupported by Orbio Incognito")),
+            };
+            let (provider, incognito_model, prompt, max_tokens) = parsed;
+            let req = cloak_core::orbio::OrbioPrivateTextRequest {
+                provider,
+                model: incognito_model,
+                prompt,
+                max_tokens,
+                via_tor,
+                estimated_cost_micro_usd: None,
+                grant_id: None,
+                caller: cloak_core::GrantCaller::NativeChat,
+            };
+            let mut ledger = cloak_core::SpendLedger::open(Some(rt.data_dir.join("spend-ledger.json")), 200);
+            match unless_stopped(ctx.stopped, async {
+                ctx.announce();
+                svc.run_private_text(cfg.security_profile(), &req, &cfg.spend_policy, &mut ledger, |_| {}).await
+            }).await {
+                None => ctx.stopped("Orbio Incognito", g),
+                Some(Ok(res)) => {
+                    g.push(format!("Serving provider: {}", res.provider.display_name()));
+                    g.push("Evidence verified for this response".into());
+                    let tokens = match (res.receipt.prompt_tokens, res.receipt.completion_tokens) {
+                        (Some(i), Some(o)) => Some(Tokens { input: i, output: o }),
+                        _ => None,
+                    };
+                    CloudReply {
+                        tokens,
+                        ..CloudReply::completed("Orbio Incognito", model, Some(res.text), None, None, g)
+                    }
+                }
+                Some(Err(err)) => {
+                    let pre_dispatch = matches!(
+                        err,
+                        cloak_core::orbio::OrbioError::ProfileBlocked(_)
+                            | cloak_core::orbio::OrbioError::CapabilityUnsupported(_)
+                            | cloak_core::orbio::OrbioError::NotConnected
+                            | cloak_core::orbio::OrbioError::ScopeRequired(_)
+                            | cloak_core::orbio::OrbioError::ConsentRequired(_)
+                            | cloak_core::orbio::OrbioError::RefreshUncertain(_)
+                            | cloak_core::orbio::OrbioError::WorkerUnavailable(_)
+                            | cloak_core::orbio::OrbioError::BrokerBlocked(_)
+                            | cloak_core::orbio::OrbioError::TorNotQualified(_)
+                            | cloak_core::orbio::OrbioError::BudgetRejected(_)
+                    );
+                    let f = if pre_dispatch { ChatTurnFailure::NotSent } else { ChatTurnFailure::MayHaveSent };
+                    let msg = if pre_dispatch {
+                        err.to_string()
+                    } else {
+                        format!("{} ({err})", cloak_core::orbio::AMBIGUOUS_CHARGE_NOTICE)
+                    };
+                    CloudReply::failed(f, msg, g, "Orbio Incognito didn't verify".into())
+                }
+            }
+        }
+        route @ (DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes | DoorRoute::OrbioGateway) => {
             let (pid, via_tor) = (route.as_str(), if route == DoorRoute::PrimeInference { cfg.prime_tor } else { fw.token_tor });
             let mut base = vec![transport_chip(via_tor)];
             if route == DoorRoute::Chutes { base.push("Standard HTTPS (not client-encrypted)"); }
+            if route == DoorRoute::OrbioGateway { base.push("Standard Cloud Gateway (not Incognito attested)"); }
             if route == DoorRoute::AkashMl { base.push("Transient · 30d error-log exception"); }
             let g = ctx.chips(&base);
-            let key = lock_state(&rt.credentials)?.provider_api_key(pid).map(str::to_string);
+            let key: Option<String> = if route == DoorRoute::OrbioGateway {
+                let tor_proxy = rt.tor_manager.socks_addr().map(|a| format!("socks5h://{a}"));
+                let svc = crate::orbio::shared_orbio(rt.data_dir.clone(), tor_proxy);
+                match svc.oauth().access_token(cfg.security_profile(), Utc::now()).await {
+                    Ok(tok) => Some((*tok).clone()),
+                    Err(_) => lock_state(&rt.credentials)?.provider_api_key(pid).map(str::to_string),
+                }
+            } else {
+                lock_state(&rt.credentials)?.provider_api_key(pid).map(str::to_string)
+            };
             match key {
-                None => ctx.not_sent(&format!("Add your {} API key in Private Cloud.", route.display_name()), g, &format!("No {} key", route.display_name())),
+                None => ctx.not_sent(
+                    &if route == DoorRoute::OrbioGateway {
+                        "Connect your Orbio account in Private Cloud → Orbio.".to_string()
+                    } else {
+                        format!("Add your {} API key in Private Cloud.", route.display_name())
+                    },
+                    g,
+                    &format!("No {} key", route.display_name()),
+                ),
                 Some(_) if via_tor && rt.vm_sender().is_none() => ctx.not_sent(START_CLOAK_WORDS, g, "Cloak isn't running"),
                 Some(key) => match compat_transport(rt, via_tor, rt.chat_identity(&ctx.request.chat_id, route)?).await {
                     Err(_) => ctx.not_sent(&format!("{} couldn't start on this PC. Restart Cloak, then try again.", route.display_name()), g, &format!("{} couldn't start", route.display_name())),
@@ -1796,6 +1877,8 @@ fn record_cloud_usage_receipt(rt: &CloakRuntime, turn_id: &str, route: DoorRoute
         DoorRoute::DeepInfra => (FK::AccountCredit, CS::Unknown, nz, "DeepInfra"),
         DoorRoute::AkashMl => (FK::AccountCredit, CS::Unknown, nz, "AkashML"),
         DoorRoute::Chutes => (FK::AccountCredit, CS::Unknown, nz, "Chutes (SN64)"),
+        DoorRoute::OrbioIncognito => (FK::AccountCredit, CS::Unknown, nz, "Orbio Incognito (Attested)"),
+        DoorRoute::OrbioGateway => (FK::AccountCredit, CS::Unknown, nz, "Orbio Gateway"),
         DoorRoute::Local => (FK::AccountCredit, CS::Unknown, Some(0), "Local PC"),
     };
     let note = cloud.surplus_receipt.as_ref().and_then(|r| r.provider.as_ref()).map(|p| format!("Served by {p}"));
@@ -2180,10 +2263,37 @@ rt_cmds! { async
                 Ok(raw)
             }
             DoorRoute::Zkapi => rt.current_zkapi_client().ok_or_else(|| AppError::Runtime("zkAPI lists its models once Tor and the Sealed VM are running.".into()))?.list_models().await,
-            route @ (DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes) => {
+            DoorRoute::OrbioIncognito => {
+                let tor_proxy = rt.tor_manager.socks_addr().map(|a| format!("socks5h://{a}"));
+                let svc = crate::orbio::shared_orbio(rt.data_dir.clone(), tor_proxy);
+                let models = svc
+                    .list_private_models(cfg.security_profile(), fw.token_tor)
+                    .await
+                    .map_err(|e| AppError::Runtime(e.to_string()))?;
+                let data: Vec<Value> = models
+                    .into_iter()
+                    .map(|m| json!({
+                        "id": format!("{}/{}", m.provider.as_str(), m.id),
+                        "object": "model",
+                        "owned_by": format!("orbio-incognito:{}", m.provider.as_str()),
+                        "name": m.name,
+                    }))
+                    .collect();
+                Ok(serde_json::to_vec(&json!({ "object": "list", "data": data })).unwrap_or_default())
+            }
+            route @ (DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes | DoorRoute::OrbioGateway) => {
                 let via_tor = if route == DoorRoute::PrimeInference { cfg.prime_tor } else { fw.token_tor };
                 if via_tor && rt.vm_sender().is_none() { return Err(AppError::Runtime(format!("Start Cloak to load {} models over Tor.", route.display_name()))); }
-                let api_key = lock_state(&rt.credentials)?.provider_api_key(route.as_str()).map(str::to_string);
+                let api_key: Option<String> = if route == DoorRoute::OrbioGateway {
+                    let tor_proxy = rt.tor_manager.socks_addr().map(|a| format!("socks5h://{a}"));
+                    let svc = crate::orbio::shared_orbio(rt.data_dir.clone(), tor_proxy);
+                    match svc.oauth().access_token(cfg.security_profile(), Utc::now()).await {
+                        Ok(tok) => Some((*tok).clone()),
+                        Err(_) => lock_state(&rt.credentials)?.provider_api_key(route.as_str()).map(str::to_string),
+                    }
+                } else {
+                    lock_state(&rt.credentials)?.provider_api_key(route.as_str()).map(str::to_string)
+                };
                 let tr = compat_transport(rt, via_tor, fresh_64_hex_identity()).await?;
                 cloak_door::compat_list_models(route, &CloudRouteSettings::from_config(&cfg), api_key.as_deref(), tr).await
             }
@@ -3213,7 +3323,7 @@ pub fn run() {
             parity_070::get_active_permission_prompt, parity_070::respond_permission_prompt, parity_070::preview_permission_hud, parity_070::export_intelligence_backup_v2, parity_070::restore_intelligence_backup_v2,
             regents_account::get_regents_account_state, regents_account::start_regents_device_link, regents_account::poll_regents_device_link, regents_account::cancel_regents_device_link, regents_account::open_regents_device_link_browser, regents_account::refresh_regents_account, regents_account::disconnect_regents_account,
             phone_companion::get_phone_companion_status, phone_companion::create_phone_pairing_invite, phone_companion::approve_phone_pairing, phone_companion::revoke_phone_pairing, phone_companion::stage_phone_guardian_vault, phone_companion::clear_phone_guardian_vault, phone_companion::cancel_phone_approval, phone_companion::ack_phone_transfer,
-            phone_companion::list_mesh_peers, phone_companion::pair_mesh_peer, phone_companion::unpair_mesh_peer, taskmarket_action,
+            phone_companion::list_mesh_peers, phone_companion::pair_mesh_peer, phone_companion::unpair_mesh_peer, taskmarket_action, orbio::orbio_action,
         ])
         .build(tauri::generate_context!()).expect("error while building Regents Cloak")
         .run(|app, event| { if let tauri::RunEvent::Exit = event { shutdown_app_resources(app, true); } });

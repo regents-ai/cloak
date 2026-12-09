@@ -33,7 +33,8 @@ sandbox/mode isolation, and fail-closed proof before sending):
   29. DarkbloomAndSglQoS        — SecurityProfile earn gate, burst yield preservation, install close liveness
   30. MemoryGovernorAndKvCache  — single-acquire heavy eviction, sweep_idle_all non-orphan, non-zero sealed KV shred key
   31. ParallelDownloadLifecycle — manifest-accurate paused progress, Range task abort on stop, SHA-256 before commit
-  32. OpenShell Z3 Policies     — 6 formal containment checks (0 undecided) on Cloak's Pi guest & read-only boundary YAML
+  32. OrbioOAuthAndPrivateText — rotating refresh single-authority, broker auth partition, no silent downgrade, no post-dispatch retry, profile gate, verified release
+  33. OpenShell Z3 Policies     — 6 formal containment checks (0 undecided) on Cloak's Pi guest & read-only boundary YAML
 """
 
 from __future__ import annotations
@@ -197,6 +198,13 @@ MODEL_CHECKS = [
     ("ParallelDownloadLifecycle", "ParallelDownloadUnsafePreallocPercent", 12, "invariant", "PausedProgressReflectsCompletedSegments"),
     ("ParallelDownloadLifecycle", "ParallelDownloadUnsafeTaskLeak", 12, "invariant", "NoLeakedRangeTasksAfterStop"),
     ("ParallelDownloadLifecycle", "ParallelDownloadUnsafeUnverifiedCommit", 12, "invariant", "NoCommitWithoutSha256"),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthAndPrivateText", 0, "ok", None),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthUnsafeRefreshReplay", 12, "invariant", "NoRefreshTokenReplay"),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthUnsafeBearerLeak", 12, "invariant", "NoBearerLeakToCollateralHosts"),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthUnsafeSilentDowngrade", 12, "invariant", "NoSilentDowngradeToGateway"),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthUnsafePostDispatchRetry", 12, "invariant", "NoAutoRetryAfterAmbiguousDispatch"),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthUnsafeProfileLeak", 12, "invariant", "ZeroNetworkUnderRestrictedProfile"),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthUnsafeUnverifiedRelease", 12, "invariant", "ReceiptVerifiedBeforeRelease"),
 ]
 
 CONFORM_CHECKS = [
@@ -495,6 +503,11 @@ CONFORM_CHECKS = [
     ("ParallelDownloadLifecycle", "ParallelDownloadUnsafePreallocPercent", "parallel-download-prealloc-bug.jsonl", 12, "PausedProgressReflectsCompletedSegments"),
     ("ParallelDownloadLifecycle", "ParallelDownloadLifecycle", "parallel-download-leak-bug.jsonl", 20, None),
     ("ParallelDownloadLifecycle", "ParallelDownloadUnsafeTaskLeak", "parallel-download-leak-bug.jsonl", 12, "NoLeakedRangeTasksAfterStop"),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthAndPrivateText", "orbio-valid.jsonl", 0, None),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthAndPrivateText", "orbio-bearer-leak-bug.jsonl", 20, None),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthUnsafeBearerLeak", "orbio-bearer-leak-bug.jsonl", 12, "NoBearerLeakToCollateralHosts"),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthAndPrivateText", "orbio-downgrade-bug.jsonl", 20, None),
+    ("OrbioOAuthAndPrivateText", "OrbioOAuthUnsafeSilentDowngrade", "orbio-downgrade-bug.jsonl", 12, "NoSilentDowngradeToGateway"),
 ]
 
 POLICY_BOUNDARY = "cloak-guest-boundary.yaml"

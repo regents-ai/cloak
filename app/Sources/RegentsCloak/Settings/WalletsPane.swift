@@ -75,6 +75,18 @@ struct WalletsPane: View {
         return supervisor.phase == .running ? .state("No deposit", .off) : .state("Stopped", .off)
     }
 
+    private var orbioStatus: OverviewStatus {
+        let st = AppDelegate.current.orbioMode.status?.connection
+        switch st?.state {
+        case "connected":
+            if let bal = st?.keyInfo?.balanceUsd { return .amount("\(bal.formatted(.currency(code: "USD"))) Orbio") }
+            return .state("Connected", .ready)
+        case "refreshUncertain": return .state("Reconnect", .attention)
+        case "suspendedByProfile": return .state("Paused", .off)
+        default: return .state("Not connected", .off)
+        }
+    }
+
     private static let compatKeychains: [(SettingsView.CloudProviderTab, ProviderKeychain)] = [
         (.chutes, .chutes), (.primeInference, .prime), (.openRouter, .openrouter),
         (.engy, .engy), (.deepInfra, .deepinfra), (.akashMl, .akashml),
@@ -139,6 +151,7 @@ struct WalletsPane: View {
                             walletOverviewRow(provider: .venice, rail: settings.venicePays == .key ? "Venice account — DIEM / credits" : "Pays in USDC on Base", status: veniceStatus)
                             walletOverviewRow(provider: .surplus, rail: settings.surplusPays == .key ? "Your Surplus API key" : "Pays per prompt in USDC on Base (x402)", status: surplusStatus)
                             walletOverviewRow(provider: .chutes, rail: "Attested ML-KEM-768 E2EE / HTTPS · API key", status: compatStatus(.chutes))
+                            walletOverviewRow(provider: .orbio, rail: "Attested Incognito · 737-Model Gateway · Tools & Infra (OAuth)", status: orbioStatus)
                         }
                     } header: { Text("Private Cloud & zkAPI") }
                     if settings.securityProfile.allowsTokenInference {
@@ -223,6 +236,7 @@ struct WalletsPane: View {
     private func refreshOnActive(running: Bool, tokenReady: Bool) async {
         guard settings.securityProfile.allowsAnyCloud, settings.walletTermsAccepted else { return }
         await refreshCompatKeys()
+        AppDelegate.current.orbioMode.refreshStatus()
         if settings.securityProfile.allowsTokenInference { await wallet.ensureLoaded() }
         if running || tokenReady { await refreshAll() }
     }
