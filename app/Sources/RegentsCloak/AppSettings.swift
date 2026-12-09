@@ -127,6 +127,7 @@ final class AppSettings {
         set {
             write(\.securityProfile, .securityProfile, newValue.rawValue)
             ShieldedWallet.shared.securityProfileChanged()
+            ZcashWallet.shared.securityProfileChanged()
             switch newValue {
             case .localOnly:
                 doorPayment = .local; boundlessAttribution = false

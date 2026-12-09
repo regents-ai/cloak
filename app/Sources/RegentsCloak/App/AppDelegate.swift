@@ -104,6 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             if !self.popoutChat.isVisible { self.madeChat?.voice.stopAll() }
             ShieldedWallet.shared.setPaneVisible(false)
+            ZcashWallet.shared.lock()
             #if DARKBLOOM
             self.madeDarkbloomMode?.close()
             #endif

@@ -2,8 +2,10 @@ import CloakControl
 import CloakFFI
 import Foundation
 
-/// Portable, password-encrypted self-custodial wallet recovery vault (`.cloakvault`),
+/// Portable, password-encrypted self-custodial EVM wallet recovery vault (`.cloakvault` v1),
 /// backed by `cloak-core::vault` (PBKDF2-HMAC-SHA512 + ChaCha20Poly1305 + k256 secp256k1/Keccak-256).
+/// INVARIANT: `.cloakvault` v1 exports ONLY EVM hex keys (`venice`, `surplus`, `tempo`, `arc`)
+/// and NEVER includes Zcash 24-word seeds (which use isolated `.cloakzcash` recovery exports).
 public enum WalletRecoveryVault {
     public static let formatName = "regents-cloak-wallet-vault"
     public static let currentVersion = 1
@@ -11,6 +13,7 @@ public enum WalletRecoveryVault {
     public static let defaultRounds: UInt32 = 600_000
     public static let minimumPassphraseLength = 12
     public static let fileExtension = "cloakvault"
+    public static let zcashNonOverlapWarning = "EVM .cloakvault v1 backups cover Venice, Surplus, Boundless, and Arc keys only — they do not include Zcash 24-word recovery seeds."
 
     public enum WalletKind: String, Codable, CaseIterable, Identifiable, Sendable {
         case venice, surplus, tempo, arc

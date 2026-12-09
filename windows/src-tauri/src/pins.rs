@@ -21,6 +21,7 @@ pub const NEAR: Part = Part { name: "near", folder: "binaries", program: bin_nam
 pub const SENDER: Part = Part { name: "sender", folder: "binaries", program: bin_name!("cloak-sender.exe", "cloak-sender") };
 pub const HANDOFF: Part = Part { name: "handoff", folder: "binaries", program: bin_name!("cloak-handoff.exe", "cloak-handoff") };
 pub const WALLET: Part = Part { name: "wallet", folder: "binaries", program: bin_name!("cloak-wallet.exe", "cloak-wallet") };
+pub const ZCASH_WALLET: Part = Part { name: "zcash-wallet", folder: "binaries", program: bin_name!("cloak-zcash-wallet.exe", "cloak-zcash-wallet") };
 pub const WORKER: Part = Part { name: "worker", folder: "llama-runtime", program: bin_name!("llama-server.exe", "llama-server") };
 
 fn is_shared_library(file: &str) -> bool {

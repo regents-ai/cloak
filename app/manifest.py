@@ -57,6 +57,15 @@ OPTIONAL_PPV2_PARTS = [
     ("ppv2_worker", "anon_funds_ppv2/worker/src/worker.mjs"),
 ]
 
+OPTIONAL_ZCASH_BASE_PARTS = [
+    ("zcash_wallet", "anon_funds_zcash/cloak-zcash-wallet"),
+]
+
+OPTIONAL_ZCASH_SAPLING_PARTS = [
+    ("zcash_sapling_spend", "anon_funds_zcash/params/sapling-spend.params"),
+    ("zcash_sapling_output", "anon_funds_zcash/params/sapling-output.params"),
+]
+
 
 def digest(path: Path) -> str:
     h = hashlib.sha256()
@@ -132,6 +141,8 @@ def main() -> None:
     has_vmlx = all(part_file(part, path).is_file() for part, path in OPTIONAL_VMLX_PARTS)
     has_nano = all(part_file(part, path).is_file() for part, path in OPTIONAL_NANO_PARTS)
     has_ppv2 = all(part_file(part, path).is_file() for part, path in OPTIONAL_PPV2_PARTS)
+    has_zcash = all(part_file(part, path).is_file() for part, path in OPTIONAL_ZCASH_BASE_PARTS)
+    has_zcash_sapling = has_zcash and all(part_file(part, path).is_file() for part, path in OPTIONAL_ZCASH_SAPLING_PARTS)
     answer_models = sorted(
         (
             answer_model(m)
@@ -149,6 +160,8 @@ def main() -> None:
         + (list(OPTIONAL_VMLX_PARTS) if has_vmlx else [])
         + (list(OPTIONAL_NANO_PARTS) if has_nano else [])
         + (list(OPTIONAL_PPV2_PARTS) if has_ppv2 else [])
+        + (list(OPTIONAL_ZCASH_BASE_PARTS) if has_zcash else [])
+        + (list(OPTIONAL_ZCASH_SAPLING_PARTS) if has_zcash_sapling else [])
     )
     manifest = {
         "release": release["release"],

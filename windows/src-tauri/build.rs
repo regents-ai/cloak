@@ -13,7 +13,7 @@ const PINNED: [(&str, &str); 3] = [
 
 /// The Windows programs Cloak starts, as the Mac's `app/manifest.py` pins its parts. Each is
 /// pinned with every `.dll` library in its folder; `src/pins.rs` names the part each program is.
-const WINDOWS_PROGRAMS: [&str; 8] = [
+const WINDOWS_PROGRAMS: [&str; 9] = [
     "Image",
     "initrd.gz",
     "tor.exe",
@@ -21,12 +21,13 @@ const WINDOWS_PROGRAMS: [&str; 8] = [
     "cloak-sender.exe",
     "cloak-handoff.exe",
     "cloak-wallet.exe",
+    "cloak-zcash-wallet.exe",
     "llama-server.exe",
 ];
 
 /// The Linux ELF programs and guest images Cloak starts. Each is pinned with every `.so` /
 /// `.so.*` shared library in its folder (`src/pins.rs`).
-const LINUX_PROGRAMS: [&str; 10] = [
+const LINUX_PROGRAMS: [&str; 11] = [
     "Image",
     "vmlinux",
     "initrd.gz",
@@ -35,6 +36,7 @@ const LINUX_PROGRAMS: [&str; 10] = [
     "cloak-sender",
     "cloak-handoff",
     "cloak-wallet",
+    "cloak-zcash-wallet",
     "llama-server",
     "firecracker",
 ];

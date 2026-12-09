@@ -103,6 +103,12 @@ public enum ShieldedEIP55 {
 
 public enum ShieldedWalletTransport: Sendable, Equatable { case tor(socketPath: String), directClearnet }
 
+public struct ShieldedWalletEndpoint: Hashable, Sendable {
+    public let host: String; public let port: UInt16
+    public init(host: String, port: UInt16 = 443) { self.host = host.lowercased(); self.port = port }
+    public static func validatedTLSPort(_ port: UInt16) -> Bool { port == 443 || port == 9067 || port >= 1024 }
+}
+
 public final class ShieldedWalletTunnel: Sendable {
     public let port: UInt16; public let transport: ShieldedWalletTransport; private let listener: NWListener
     private static let queue = DispatchQueue(label: "sh.regents.cloak.shielded-wallet.tunnel"), headLimit = 8192
@@ -110,11 +116,20 @@ public final class ShieldedWalletTunnel: Sendable {
     private init(port: UInt16, transport: ShieldedWalletTransport, listener: NWListener) { self.port = port; self.transport = transport; self.listener = listener }
 
     public static func start(allowing hosts: Set<String>, transport: ShieldedWalletTransport) async throws -> ShieldedWalletTunnel {
-        let normalizedHosts = Set(hosts.map { $0.lowercased() }), params = NWParameters.tcp
+        try await start(allowingEndpoints: Set(hosts.map { ShieldedWalletEndpoint(host: $0, port: 443) }), transport: transport)
+    }
+
+    public static func start(allowingEndpoints endpoints: Set<ShieldedWalletEndpoint>, transport: ShieldedWalletTransport) async throws -> ShieldedWalletTunnel {
+        let normalized = Set(endpoints.compactMap { ep -> ShieldedWalletEndpoint? in
+            let h = ep.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !h.isEmpty, h.utf8.count <= 255, !h.contains(where: \.isWhitespace), ShieldedWalletEndpoint.validatedTLSPort(ep.port) else { return nil }
+            return ShieldedWalletEndpoint(host: h, port: ep.port)
+        })
+        let allowedPorts = Set(normalized.map(\.port)), params = NWParameters.tcp
         params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         let listener: NWListener
         do { listener = try NWListener(using: params) } catch { throw ShieldedWalletProblem.tunnel }
-        listener.newConnectionHandler = { client in client.start(queue: queue); readHead(of: client, buffered: Data(), allowing: normalizedHosts, transport: transport) }
+        listener.newConnectionHandler = { client in client.start(queue: queue); readHead(of: client, buffered: Data(), allowing: normalized, allowedPorts: allowedPorts, transport: transport) }
         let port = try await withCheckedThrowingContinuation { (ready: CheckedContinuation<UInt16, any Error>) in
             listener.stateUpdateHandler = { state in
                 switch state {
@@ -134,19 +149,20 @@ public final class ShieldedWalletTunnel: Sendable {
     public func stop() { listener.cancel() }
     public struct ConnectRequest: Equatable, Sendable { public let host: String; public let port: UInt16; public let circuitTag: String? }
 
-    public static func parseConnect(in head: Data) -> ConnectRequest? {
+    public static func parseConnect(in head: Data, allowedPorts: Set<UInt16> = [443]) -> ConnectRequest? {
         guard let text = String(data: head, encoding: .utf8) else { return nil }
         let lines = text.components(separatedBy: "\r\n"), parts = (lines.first ?? "").components(separatedBy: " ")
-        guard parts.count == 3, parts[0] == "CONNECT", parts[2] == "HTTP/1.1", parts[1].hasSuffix(":443") else { return nil }
-        let host = parts[1].dropLast(4).lowercased()
-        guard !host.isEmpty, host.utf8.count <= 255, !host.contains(where: \.isWhitespace) else { return nil }
+        guard parts.count == 3, parts[0] == "CONNECT", parts[2] == "HTTP/1.1", let colon = parts[1].lastIndex(of: ":") else { return nil }
+        let host = parts[1][..<colon].lowercased()
+        guard let port = UInt16(parts[1][parts[1].index(after: colon)...]), port != 0, allowedPorts.contains(port),
+              !host.isEmpty, host.utf8.count <= 255, !host.contains(where: \.isWhitespace), !host.contains(":") else { return nil }
         let prefix = "proxy-authorization: basic "; var tag: String?
         for line in lines.dropFirst() where line.lowercased().hasPrefix(prefix) {
             if let raw = Data(base64Encoded: String(line.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)),
                let dec = String(data: raw, encoding: .utf8), !dec.isEmpty { tag = String(dec.prefix(96)) }
             break
         }
-        return ConnectRequest(host: host, port: 443, circuitTag: tag)
+        return ConnectRequest(host: host, port: port, circuitTag: tag)
     }
 
     public static func isolationCredentials(tag: String?) -> (username: Data, password: Data) {
@@ -155,18 +171,19 @@ public final class ShieldedWalletTunnel: Sendable {
         return (Data("sw-\((tag ?? "cloak").prefix(40))-\(nonce.prefix(16))".utf8.prefix(250)), Data(nonce.suffix(16).utf8))
     }
 
-    private static func readHead(of client: NWConnection, buffered: Data, allowing hosts: Set<String>, transport: ShieldedWalletTransport) {
+    private static func readHead(of client: NWConnection, buffered: Data, allowing endpoints: Set<ShieldedWalletEndpoint>, allowedPorts: Set<UInt16>, transport: ShieldedWalletTransport) {
         client.receive(minimumIncompleteLength: 1, maximumLength: headLimit - buffered.count) { content, _, isComplete, error in
             var buf = buffered; if let content { buf.append(content) }
             if let end = buf.range(of: Data("\r\n\r\n".utf8)) {
-                guard let parsed = parseConnect(in: Data(buf[..<end.lowerBound])), hosts.contains(parsed.host) else { replyAndClose(client, status: "403 Forbidden"); return }
+                guard let parsed = parseConnect(in: Data(buf[..<end.lowerBound]), allowedPorts: allowedPorts),
+                      endpoints.contains(ShieldedWalletEndpoint(host: parsed.host, port: parsed.port)) else { replyAndClose(client, status: "403 Forbidden"); return }
                 let early = Data(buf[end.upperBound...])
                 switch transport {
                 case .tor(let sock): connectViaTorSocks5(client, socketPath: sock, host: parsed.host, port: parsed.port, circuitTag: parsed.circuitTag, early: early)
                 case .directClearnet: connectDirect(client, to: parsed.host, port: parsed.port, early: early)
                 }
             } else if error != nil || isComplete || buf.count >= headLimit { replyAndClose(client, status: "403 Forbidden") }
-            else { readHead(of: client, buffered: buf, allowing: hosts, transport: transport) }
+            else { readHead(of: client, buffered: buf, allowing: endpoints, allowedPorts: allowedPorts, transport: transport) }
         }
     }
 

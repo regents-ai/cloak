@@ -3,8 +3,9 @@
 # namespaces unless explicitly authorized.
 #
 # Installed to `/etc/apparmor.d/regents-cloak` by the `.deb` package so Cloak's
-# local `bubblewrap` (`bwrap --unshare-net`) worker sandbox can create isolated
-# zero-egress namespaces without root privileges.
+# local `bubblewrap` (`bwrap --unshare-net`) worker sandbox (including isolated
+# `cloak-wallet` and `cloak-zcash-wallet` helpers) can create zero-egress user
+# namespaces without root privileges.
 
 abi <abi/4.0>,
 include <tunables/global>

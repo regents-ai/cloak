@@ -142,6 +142,17 @@ pub fn resolve_network_policy(profile: CoreSecurityProfile, token_tor_enabled: b
     }
 }
 
+/// Zcash funds transport parity with macOS `ShieldedWalletTransportPolicy`:
+/// `PrivateCloud` defaults to Tor-required (`zcash_allow_direct_without_tor == false`) and NEVER silently degrades to Direct.
+pub fn resolve_zcash_network_policy(profile: CoreSecurityProfile, zcash_allow_direct_without_tor: bool, tor_socks: Option<SocketAddr>) -> Result<WalletNetworkPolicy, AppError> {
+    match profile {
+        CoreSecurityProfile::LocalOnly => Ok(WalletNetworkPolicy::Offline),
+        CoreSecurityProfile::AnonCloud => tor_socks.map(WalletNetworkPolicy::TorSocks5).ok_or_else(|| AppError::SecurityProfileBlocked("Anon only requires Tor to be running before Cloak Zcash Private Funds can connect.".into())),
+        CoreSecurityProfile::PrivateCloud if zcash_allow_direct_without_tor => Ok(WalletNetworkPolicy::DirectDegraded),
+        CoreSecurityProfile::PrivateCloud => tor_socks.map(WalletNetworkPolicy::TorSocks5).ok_or_else(|| AppError::SecurityProfileBlocked("Tor is required by default for Zcash Private Funds. Start Tor first, or explicitly opt into Direct mode.".into())),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedSidecar { pub path: PathBuf, pub sha256_hex: String }
 
@@ -246,12 +257,24 @@ pub fn verify_sidecar_sha256(path: &Path, expected_hex: Option<&str>) -> Result<
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TunnelUpstream { TorSocks5(SocketAddr), Direct }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TunnelEndpoint { pub host: String, pub port: u16 }
+impl TunnelEndpoint {
+    pub fn new(host: impl Into<String>, port: u16) -> Self { Self { host: host.into().trim().to_ascii_lowercase(), port } }
+    pub fn is_valid_tls_port(port: u16) -> bool { port == 443 || port == 9067 || port >= 1024 }
+}
+
 pub struct ShieldedWalletTunnel { port: u16, shutdown_tx: watch::Sender<bool> }
 impl ShieldedWalletTunnel {
     pub async fn start(allowed_hosts: HashSet<String>, upstream: TunnelUpstream) -> Result<Self, AppError> {
-        let normalized_hosts: Arc<HashSet<String>> = Arc::new(
-            allowed_hosts.into_iter().map(|h| h.trim().to_ascii_lowercase()).filter(|h| is_valid_domain_host(h)).collect(),
+        Self::start_endpoints(allowed_hosts.into_iter().map(|h| TunnelEndpoint::new(h, 443)).collect(), upstream).await
+    }
+    pub async fn start_endpoints(allowed_endpoints: HashSet<TunnelEndpoint>, upstream: TunnelUpstream) -> Result<Self, AppError> {
+        let normalized: Arc<HashSet<TunnelEndpoint>> = Arc::new(
+            allowed_endpoints.into_iter().map(|e| TunnelEndpoint::new(e.host, e.port))
+                .filter(|e| is_valid_domain_host(&e.host) && TunnelEndpoint::is_valid_tls_port(e.port)).collect(),
         );
+        let allowed_ports: Arc<HashSet<u16>> = Arc::new(normalized.iter().map(|e| e.port).collect());
         let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).await
             .map_err(|_| AppError::Runtime("Cloak couldn’t open a loopback connection for the wallet. Try again.".into()))?;
         let port = listener.local_addr().map_err(|_| AppError::Runtime("Could not read wallet tunnel port.".into()))?.port();
@@ -262,8 +285,8 @@ impl ShieldedWalletTunnel {
                     _ = shutdown_rx.changed() => if *shutdown_rx.borrow() { break; },
                     accepted = listener.accept() => match accepted {
                         Ok((client, peer)) if peer.ip().is_loopback() => {
-                            let hosts = Arc::clone(&normalized_hosts);
-                            tokio::spawn(async move { handle_tunnel_client(client, hosts, upstream).await; });
+                            let (eps, ports) = (Arc::clone(&normalized), Arc::clone(&allowed_ports));
+                            tokio::spawn(async move { handle_tunnel_client(client, eps, ports, upstream).await; });
                         }
                         Ok((client, _)) => drop(client),
                         Err(_) => break,
@@ -279,7 +302,7 @@ impl ShieldedWalletTunnel {
 }
 impl Drop for ShieldedWalletTunnel { fn drop(&mut self) { self.stop(); } }
 
-fn is_valid_domain_host(host: &str) -> bool {
+pub(crate) fn is_valid_domain_host(host: &str) -> bool {
     !host.is_empty() && host.len() <= 253 && host.parse::<IpAddr>().is_err() && host.split('.').all(|l| {
         !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-')
             && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
@@ -287,15 +310,21 @@ fn is_valid_domain_host(host: &str) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConnectRequest { pub host: String, pub circuit_tag: Option<String> }
+pub struct ConnectRequest { pub host: String, pub port: u16, pub circuit_tag: Option<String> }
 
 pub fn parse_connect_request(head: &[u8]) -> Option<ConnectRequest> {
+    parse_connect_request_with_ports(head, &HashSet::from([443]))
+}
+
+pub fn parse_connect_request_with_ports(head: &[u8], allowed_ports: &HashSet<u16>) -> Option<ConnectRequest> {
     let mut lines = std::str::from_utf8(head).ok()?.split("\r\n");
     let mut parts = lines.next()?.split(' ');
     let (method, authority, version) = (parts.next()?, parts.next()?, parts.next()?);
     if parts.next().is_some() || method != "CONNECT" || version != "HTTP/1.1" { return None; }
-    let host = authority.strip_suffix(":443")?.to_ascii_lowercase();
-    if !is_valid_domain_host(&host) { return None; }
+    let (host_raw, port_raw) = authority.rsplit_once(':')?;
+    let port: u16 = port_raw.parse().ok()?;
+    let host = host_raw.to_ascii_lowercase();
+    if port == 0 || !allowed_ports.contains(&port) || !is_valid_domain_host(&host) { return None; }
     let mut circuit_tag = None;
     for line in lines {
         if let Some((name, val)) = line.split_once(':') && name.trim().eq_ignore_ascii_case("proxy-authorization") {
@@ -309,7 +338,7 @@ pub fn parse_connect_request(head: &[u8]) -> Option<ConnectRequest> {
             }
         }
     }
-    Some(ConnectRequest { host, circuit_tag })
+    Some(ConnectRequest { host, port, circuit_tag })
 }
 
 fn isolation_credentials(circuit_tag: Option<&str>) -> (String, String) {
@@ -321,7 +350,7 @@ fn isolation_credentials(circuit_tag: Option<&str>) -> (String, String) {
     (format!("sw-{tag}-{}", &nonce_hex[..16]), nonce_hex[16..].into())
 }
 
-async fn handle_tunnel_client(mut client: TcpStream, allowed_hosts: Arc<HashSet<String>>, upstream_mode: TunnelUpstream) {
+async fn handle_tunnel_client(mut client: TcpStream, allowed_endpoints: Arc<HashSet<TunnelEndpoint>>, allowed_ports: Arc<HashSet<u16>>, upstream_mode: TunnelUpstream) {
     let (mut buf, mut chunk) = (Vec::with_capacity(1024), [0u8; 1024]);
     let head_end = loop {
         if buf.len() >= TUNNEL_HEAD_LIMIT { let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").await; return; }
@@ -333,13 +362,14 @@ async fn handle_tunnel_client(mut client: TcpStream, allowed_hosts: Arc<HashSet<
             _ => return,
         }
     };
-    let Some(req) = parse_connect_request(&buf[..head_end]).filter(|r| allowed_hosts.contains(&r.host)) else {
+    let Some(req) = parse_connect_request_with_ports(&buf[..head_end], &allowed_ports)
+        .filter(|r| allowed_endpoints.contains(&TunnelEndpoint { host: r.host.clone(), port: r.port })) else {
         let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").await;
         return;
     };
     let upstream_res = match upstream_mode {
-        TunnelUpstream::TorSocks5(socks) => dial_socks5_domain(socks, &req.host, 443, req.circuit_tag.as_deref()).await,
-        TunnelUpstream::Direct => tokio::time::timeout(Duration::from_secs(20), TcpStream::connect((req.host.as_str(), 443))).await
+        TunnelUpstream::TorSocks5(socks) => dial_socks5_domain(socks, &req.host, req.port, req.circuit_tag.as_deref()).await,
+        TunnelUpstream::Direct => tokio::time::timeout(Duration::from_secs(20), TcpStream::connect((req.host.as_str(), req.port))).await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "upstream dial timeout")).and_then(|r| r),
     };
     let Ok(mut upstream) = upstream_res else { let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await; return; };
@@ -1536,6 +1566,61 @@ mod tests {
         assert_eq!(resolve_network_policy(CoreSecurityProfile::PrivateCloud, false, Some(tor)).unwrap(), WalletNetworkPolicy::TorSocks5(tor));
         assert!(resolve_network_policy(CoreSecurityProfile::PrivateCloud, true, None).is_err());
         assert_eq!(resolve_network_policy(CoreSecurityProfile::PrivateCloud, false, None).unwrap(), WalletNetworkPolicy::DirectDegraded);
+
+        // Zcash funds transport parity: PrivateCloud defaults to Tor-required and NEVER silently degrades.
+        assert_eq!(resolve_zcash_network_policy(CoreSecurityProfile::LocalOnly, false, Some(tor)).unwrap(), WalletNetworkPolicy::Offline);
+        assert_eq!(resolve_zcash_network_policy(CoreSecurityProfile::LocalOnly, true, Some(tor)).unwrap(), WalletNetworkPolicy::Offline);
+        assert!(resolve_zcash_network_policy(CoreSecurityProfile::AnonCloud, false, None).is_err());
+        assert!(resolve_zcash_network_policy(CoreSecurityProfile::AnonCloud, true, None).is_err());
+        assert_eq!(resolve_zcash_network_policy(CoreSecurityProfile::AnonCloud, true, Some(tor)).unwrap(), WalletNetworkPolicy::TorSocks5(tor));
+        assert!(resolve_zcash_network_policy(CoreSecurityProfile::PrivateCloud, false, None).is_err());
+        assert_eq!(resolve_zcash_network_policy(CoreSecurityProfile::PrivateCloud, false, Some(tor)).unwrap(), WalletNetworkPolicy::TorSocks5(tor));
+        assert_eq!(resolve_zcash_network_policy(CoreSecurityProfile::PrivateCloud, true, None).unwrap(), WalletNetworkPolicy::DirectDegraded);
+    }
+
+    #[tokio::test]
+    async fn tunnel_endpoints_allow_443_and_9067_and_block_unlisted_ports() {
+        let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socks_addr = socks_listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<(String, u16)>::new()));
+        let seen_clone = Arc::clone(&seen);
+        let socks_task = tokio::spawn(async move {
+            for _ in 0..2 {
+                if let Ok((mut s, _)) = socks_listener.accept().await {
+                    let mut buf = [0u8; 3]; s.read_exact(&mut buf).await.unwrap(); s.write_all(&[0x05, 0x02]).await.unwrap();
+                    let mut ah = [0u8; 2]; s.read_exact(&mut ah).await.unwrap();
+                    let mut u = vec![0u8; ah[1] as usize]; s.read_exact(&mut u).await.unwrap();
+                    let mut pl = [0u8; 1]; s.read_exact(&mut pl).await.unwrap();
+                    let mut p = vec![0u8; pl[0] as usize]; s.read_exact(&mut p).await.unwrap();
+                    s.write_all(&[0x01, 0x00]).await.unwrap();
+                    let mut rh = [0u8; 5]; s.read_exact(&mut rh).await.unwrap();
+                    let mut d = vec![0u8; rh[4] as usize]; s.read_exact(&mut d).await.unwrap();
+                    let mut port_be = [0u8; 2]; s.read_exact(&mut port_be).await.unwrap();
+                    seen_clone.lock().unwrap().push((String::from_utf8(d).unwrap(), u16::from_be_bytes(port_be)));
+                    s.write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]).await.unwrap();
+                }
+            }
+        });
+        let tunnel = ShieldedWalletTunnel::start_endpoints(
+            HashSet::from([TunnelEndpoint::new("testnet.zec.rocks", 443), TunnelEndpoint::new("lwd.testnet.example", 9067)]),
+            TunnelUpstream::TorSocks5(socks_addr),
+        ).await.unwrap();
+        let mut resp = [0u8; 64];
+        for bad in ["CONNECT testnet.zec.rocks:9067 HTTP/1.1\r\n\r\n", "CONNECT lwd.testnet.example:443 HTTP/1.1\r\n\r\n", "CONNECT evil.example:9067 HTTP/1.1\r\n\r\n", "CONNECT testnet.zec.rocks:80 HTTP/1.1\r\n\r\n"] {
+            let mut c = TcpStream::connect(("127.0.0.1", tunnel.port())).await.unwrap();
+            c.write_all(bad.as_bytes()).await.unwrap();
+            let n = c.read(&mut resp).await.unwrap();
+            assert!(String::from_utf8_lossy(&resp[..n]).starts_with("HTTP/1.1 403"), "expected 403 for {bad}");
+        }
+        for ok in ["CONNECT testnet.zec.rocks:443 HTTP/1.1\r\n\r\n", "CONNECT lwd.testnet.example:9067 HTTP/1.1\r\n\r\n"] {
+            let mut c = TcpStream::connect(("127.0.0.1", tunnel.port())).await.unwrap();
+            c.write_all(ok.as_bytes()).await.unwrap();
+            let n = c.read(&mut resp).await.unwrap();
+            assert!(String::from_utf8_lossy(&resp[..n]).starts_with("HTTP/1.1 200"), "expected 200 for {ok}");
+        }
+        socks_task.await.unwrap();
+        assert_eq!(*seen.lock().unwrap(), vec![("testnet.zec.rocks".into(), 443), ("lwd.testnet.example".into(), 9067)]);
+        tunnel.stop();
     }
 
     #[test]

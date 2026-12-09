@@ -277,6 +277,7 @@ extension AppDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         Launch.networkMonitor.stop()
         ShieldedWallet.shared.stopForQuit()
+        ZcashWallet.shared.stopForQuit()
         madeChat?.keepDraft()
         #if DARKBLOOM
         darkbloomQoSMonitor.stop(mode: madeDarkbloomMode)

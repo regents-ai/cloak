@@ -2,6 +2,11 @@ import CloakChat
 import CloakControl
 import SwiftUI
 
+private enum PrivateFundsRail: String, CaseIterable, Identifiable {
+    case evm = "EVM Shielded", zcash = "Zcash (ZEC)"
+    var id: Self { self }
+}
+
 struct ShieldedWalletView: View {
     static var isAvailable: Bool { true }
 
@@ -9,6 +14,7 @@ struct ShieldedWalletView: View {
     var anonFundsTermsAccepted: Binding<Bool> = .constant(true)
     var anonFundsTermsAcceptedAt: Date? = nil
     var onAcceptAnonFundsTerms: (() -> Void)? = nil
+    @State private var rail: PrivateFundsRail = .evm
 
     var body: some View {
         Group {
@@ -25,8 +31,21 @@ struct ShieldedWalletView: View {
                     )
                 }
             } else {
-                WalletScreens(wallet: .shared, termsAcceptedAt: anonFundsTermsAcceptedAt)
-                    .id(ShieldedWallet.shared.visit)
+                VStack(spacing: 0) {
+                    HStack(spacing: 12) {
+                        Picker("Private Funds Rail", selection: $rail) {
+                            ForEach(PrivateFundsRail.allCases) { Text($0.rawValue).tag($0) }
+                        }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 280)
+                        Spacer()
+                    }.padding(.horizontal, 20).padding(.vertical, 8).background(.bar)
+                    Divider()
+                    if rail == .zcash {
+                        ZcashWalletView()
+                    } else {
+                        WalletScreens(wallet: .shared, termsAcceptedAt: anonFundsTermsAcceptedAt)
+                            .id(ShieldedWallet.shared.visit)
+                    }
+                }
             }
         }
     }

@@ -16,13 +16,14 @@ case "$(uname -m)" in
 esac
 
 TARGET_TRIPLE="${DEFAULT_TRIPLE}"
-SKIP_BUILD=0; TOR_PATH=""; FIRECRACKER_PATH=""; STAGE_LLAMA=0; LLAMA_BACKEND="vulkan"
+SKIP_BUILD=0; TOR_PATH=""; FIRECRACKER_PATH=""; ZCASH_WALLET_PATH="${CLOAK_ZCASH_WALLET_BIN:-}"; STAGE_LLAMA=0; LLAMA_BACKEND="vulkan"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --target)           TARGET_TRIPLE="$2"; shift 2 ;;
     --skip-build)       SKIP_BUILD=1; shift ;;
     --tor-path)         TOR_PATH="$2"; shift 2 ;;
     --firecracker-path) FIRECRACKER_PATH="$2"; shift 2 ;;
+    --zcash-wallet-path) ZCASH_WALLET_PATH="$2"; shift 2 ;;
     --stage-llama)      STAGE_LLAMA=1; shift ;;
     --llama-backend)    LLAMA_BACKEND="$2"; shift 2 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
@@ -51,6 +52,15 @@ build_and_stage_rust "core/Cargo.toml"         "core/target/release/cloak"      
 build_and_stage_rust "guest/near/Cargo.toml"   "guest/near/target/release/cloak-near"     "${CLOUD_BIN_DIR}/cloak-near"
 build_and_stage_rust "guest/sender/Cargo.toml" "guest/sender/target/release/cloak-sender" "${CLOUD_BIN_DIR}/cloak-sender"
 build_and_stage_rust "wallet/Cargo.toml"       "wallet/target/release/cloak-wallet"       "${CLOUD_BIN_DIR}/cloak-wallet" --locked -p cloak-wallet --bin cloak-wallet
+
+# Optional isolated Zcash wallet worker (`cloak-zcash-wallet`, pinned by build.rs + pins::ZCASH_WALLET when staged)
+if [[ -n "${ZCASH_WALLET_PATH}" && -f "${ZCASH_WALLET_PATH}" ]]; then
+  stage_bin "${ZCASH_WALLET_PATH}" "${CLOUD_BIN_DIR}/cloak-zcash-wallet"
+elif [[ -f "${REPO_ROOT}/wallet-zcash/target/release/cloak-zcash-wallet" ]]; then
+  stage_bin "${REPO_ROOT}/wallet-zcash/target/release/cloak-zcash-wallet" "${CLOUD_BIN_DIR}/cloak-zcash-wallet"
+else
+  echo "[info] cloak-zcash-wallet not staged (pass --zcash-wallet-path or CLOAK_ZCASH_WALLET_BIN to include)."
+fi
 
 # iOS Companion handoff sidecar (static Go binary)
 if [[ "${SKIP_BUILD}" -eq 0 ]] && command -v go >/dev/null 2>&1; then

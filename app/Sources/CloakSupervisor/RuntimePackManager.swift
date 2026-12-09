@@ -1,8 +1,59 @@
 import CloakControl
 import CryptoKit
 import Foundation
+import Network
 import Observation
 import os
+
+public enum PackDownloadTransport: Sendable, Equatable {
+    case direct, offline, torRequiredUnavailable(String)
+    case torSocks5(host: String, port: UInt16)
+    case torHTTPConnectProxy(host: String, port: UInt16)
+    case torUnixSocket(path: String)
+}
+
+private final class LoopbackUnixRelay: Sendable {
+    let port: UInt16; private let listener: NWListener
+    private static let queue = DispatchQueue(label: "sh.regents.cloak.runtime-pack.tor-bridge")
+
+    init(unixSocketPath: String) throws(Failure) {
+        guard FileManager.default.fileExists(atPath: unixSocketPath) else {
+            throw Failure(.partMissing, "Tor SOCKS5 socket unavailable; refusing clearnet runtime pack download.")
+        }
+        let params = NWParameters.tcp; params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        let listener: NWListener
+        do { listener = try NWListener(using: params) } catch { throw Failure(.partMissing, "Could not bind Tor loopback bridge.") }
+        listener.newConnectionHandler = { client in
+            client.start(queue: Self.queue)
+            let upstream = NWConnection(to: .unix(path: unixSocketPath), using: .tcp)
+            upstream.stateUpdateHandler = { state in
+                if case .ready = state { upstream.stateUpdateHandler = nil; Self.pump(client, upstream); Self.pump(upstream, client) }
+                else if case .failed = state { client.cancel(); upstream.cancel() }
+            }
+            upstream.start(queue: Self.queue)
+        }
+        let sem = DispatchSemaphore(value: 0); let portBox = OSAllocatedUnfairLock<UInt16?>(initialState: nil)
+        listener.stateUpdateHandler = { state in
+            switch state {
+            case .ready: portBox.withLock { $0 = listener.port?.rawValue }; listener.stateUpdateHandler = nil; sem.signal()
+            case .failed, .waiting, .cancelled: listener.stateUpdateHandler = nil; sem.signal()
+            default: break
+            }
+        }
+        listener.start(queue: Self.queue); _ = sem.wait(timeout: .now() + 5)
+        guard let bound = portBox.withLock({ $0 }), bound > 0 else { listener.cancel(); throw Failure(.partMissing, "Tor loopback bridge failed to start.") }
+        self.port = bound; self.listener = listener
+    }
+    func stop() { listener.cancel() }
+    private static func pump(_ src: NWConnection, _ dst: NWConnection) {
+        src.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, done, err in
+            guard err == nil, data != nil || done else { src.cancel(); dst.cancel(); return }
+            dst.send(content: data, contentContext: done ? .finalMessage : .defaultMessage, isComplete: done, completion: .contentProcessed { sendErr in
+                if sendErr != nil || done { src.cancel(); dst.cancel() } else { pump(src, dst) }
+            })
+        }
+    }
+}
 
 @MainActor @Observable
 public final class RuntimePackManager {
@@ -14,20 +65,54 @@ public final class RuntimePackManager {
 
     public let manifest: Manifest; public let layout: Layout
     public private(set) var states: [Manifest.RuntimePackID: PackState] = [:]
+    @ObservationIgnored public var fundsTransportProvider: (@MainActor @Sendable (Manifest.RuntimePackID) async throws -> PackDownloadTransport)?
     @ObservationIgnored private var inflight: [Manifest.RuntimePackID: Task<Void, any Error>] = [:]
     @ObservationIgnored private var inflightTokens: [Manifest.RuntimePackID: UUID] = [:]
     @ObservationIgnored private var priorStates: [Manifest.RuntimePackID: PackState] = [:]
     @ObservationIgnored private let session: URLSession
+    @ObservationIgnored private let injectedSession: Bool
     @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "runtime-packs")
 
-    public init(manifest: Manifest, layout: Layout, session: URLSession? = nil) {
-        self.manifest = manifest; self.layout = layout
-        if let session { self.session = session } else {
+    public init(manifest: Manifest, layout: Layout, session: URLSession? = nil, fundsTransportProvider: (@MainActor @Sendable (Manifest.RuntimePackID) async throws -> PackDownloadTransport)? = nil) {
+        self.manifest = manifest; self.layout = layout; self.fundsTransportProvider = fundsTransportProvider
+        if let session { self.session = session; self.injectedSession = true } else {
             let cfg = URLSessionConfiguration.ephemeral
             cfg.waitsForConnectivity = false; cfg.timeoutIntervalForRequest = 45; cfg.timeoutIntervalForResource = 3600
-            self.session = URLSession(configuration: cfg)
+            self.session = URLSession(configuration: cfg); self.injectedSession = false
         }
         refresh()
+    }
+
+    public nonisolated static func proxyDictionary(for transport: PackDownloadTransport) -> [AnyHashable: Any]? {
+        switch transport {
+        case .torSocks5(let host, let port): ["SOCKSEnable": 1, "SOCKSProxy": host, "SOCKSPort": Int(port), "HTTPEnable": 0, "HTTPSEnable": 0]
+        case .torHTTPConnectProxy(let host, let port): ["HTTPSEnable": 1, "HTTPSProxy": host, "HTTPSPort": Int(port), "HTTPEnable": 0, "SOCKSEnable": 0]
+        case .direct, .offline, .torRequiredUnavailable, .torUnixSocket: nil
+        }
+    }
+
+    public nonisolated static func makeSession(for transport: PackDownloadTransport, protocolClasses: [AnyClass]? = nil) throws(Failure) -> (session: URLSession, cleanup: @Sendable () -> Void) {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.waitsForConnectivity = false; cfg.timeoutIntervalForRequest = 45; cfg.timeoutIntervalForResource = 3600
+        if let protocolClasses { cfg.protocolClasses = protocolClasses }
+        switch transport {
+        case .offline:
+            throw Failure(.partMissing, "Local only blocks runtime pack downloads. Saved data remains available offline.")
+        case .torRequiredUnavailable(let reason):
+            throw Failure(.partMissing, reason)
+        case .torSocks5, .torHTTPConnectProxy:
+            cfg.connectionProxyDictionary = proxyDictionary(for: transport)
+            let s = URLSession(configuration: cfg)
+            return (s, { s.finishTasksAndInvalidate() })
+        case .torUnixSocket(let path):
+            let relay = try LoopbackUnixRelay(unixSocketPath: path)
+            cfg.connectionProxyDictionary = proxyDictionary(for: .torSocks5(host: "127.0.0.1", port: relay.port))
+            let s = URLSession(configuration: cfg)
+            return (s, { s.finishTasksAndInvalidate(); relay.stop() })
+        case .direct:
+            let s = URLSession(configuration: cfg)
+            return (s, { s.finishTasksAndInvalidate() })
+        }
     }
 
     public func state(for id: Manifest.RuntimePackID) -> PackState { states[id] ?? computeLocalState(for: id) }
@@ -62,13 +147,13 @@ public final class RuntimePackManager {
         for (id, st) in computed where self.inflight[id] == nil { self.states[id] = st }
     }
 
-    public func startDownload(_ id: Manifest.RuntimePackID) { guard !state(for: id).isReady, inflight[id] == nil else { return }; _ = launchInstallTask(for: id) }
+    public func startDownload(_ id: Manifest.RuntimePackID, transport: PackDownloadTransport? = nil) { guard !state(for: id).isReady, inflight[id] == nil else { return }; _ = launchInstallTask(for: id, explicitTransport: transport) }
 
-    public func ensureInstalled(_ id: Manifest.RuntimePackID) async throws(Failure) {
+    public func ensureInstalled(_ id: Manifest.RuntimePackID, transport: PackDownloadTransport? = nil) async throws(Failure) {
         let pins = pinsForPack(id)
         if !pins.isEmpty, await Self.allPinsVerified(pins, layout: layout) { states[id] = computeLocalState(for: id); return }
         guard manifest.pack(id) != nil else { throw Failure(.partMissing, "\(id.rawValue): runtime pack is not configured in manifest and its files are missing") }
-        let task = inflight[id] ?? launchInstallTask(for: id)
+        let task = inflight[id] ?? launchInstallTask(for: id, explicitTransport: transport)
         do { try await task.value }
         catch let f as Failure { throw f }
         catch is CancellationError { throw Failure(.partMissing, "\(id.rawValue): runtime download cancelled") }
@@ -88,7 +173,7 @@ public final class RuntimePackManager {
         priorStates[id] = nil; cancel(id); guard let pack = manifest.pack(id) else { return }
         let pins = pack.parts.compactMap { manifest.pin(for: $0) }
         guard !pins.allSatisfy({ layout.isBundled($0) }) else { return }
-        if id == .privacyPoolsV2 {
+        if id.isDirectoryPack {
             try? FileManager.default.removeItem(at: layout.runtimePacksRoot.appending(path: id.rawValue))
         } else {
             for pin in pins { try? FileManager.default.removeItem(at: layout.installedRuntimeURL(pin)) }
@@ -105,6 +190,7 @@ public final class RuntimePackManager {
         case .vmlx: [.vmlxWorker, .vmlxMetallib]
         case .linuxVM: [.kernel, .initrd]
         case .privacyPoolsV2: [.privacyPoolsNode, .privacyPoolsWorker]
+        case .zcash: [.zcashWallet]
         }
         return (manifest.pack(id)?.parts ?? fallback).compactMap { manifest.pin(for: $0) }
     }
@@ -122,7 +208,7 @@ public final class RuntimePackManager {
                   attrs[.type] as? FileAttributeType == .typeRegular, let sz = attrs[.size] as? NSNumber else { return .notInstalled }
             total += sz.int64Value
         }
-        return .installed(bytesOnDisk: pack.id == .privacyPoolsV2 ? max(total, directoryBytes(layout.runtimePacksRoot.appending(path: pack.id.rawValue))) : total)
+        return .installed(bytesOnDisk: pack.id.isDirectoryPack ? max(total, directoryBytes(layout.runtimePacksRoot.appending(path: pack.id.rawValue))) : total)
     }
     private nonisolated static func directoryBytes(_ dir: URL) -> Int64 {
         guard let it = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey]) else { return 0 }
@@ -134,7 +220,7 @@ public final class RuntimePackManager {
     }
     private func partialArchiveURL(for id: Manifest.RuntimePackID) -> URL { layout.runtimes.appending(path: ".\(id.rawValue).tar.gz.part") }
 
-    private func launchInstallTask(for id: Manifest.RuntimePackID) -> Task<Void, any Error> {
+    private func launchInstallTask(for id: Manifest.RuntimePackID, explicitTransport: PackDownloadTransport?) -> Task<Void, any Error> {
         let token = UUID(); let prior = states[id]
         priorStates[id] = prior; inflightTokens[id] = token
         let task = Task<Void, any Error> { [weak self] in
@@ -151,7 +237,19 @@ public final class RuntimePackManager {
             self.states[id] = .downloading(bytesDone: 0, totalBytes: Int64(pack.archiveSize))
             self.logger.notice("downloading runtime pack \(id.rawValue, privacy: .public) (\(pack.archiveSize) bytes)")
             do {
-                try await Self.downloadAndVerifyArchive(pack: pack, partURL: partURL, session: self.session) { [weak self] done, total in
+                let resolvedTransport: PackDownloadTransport?
+                if let explicitTransport { resolvedTransport = explicitTransport }
+                else if id.isFundsPack, let provider = self.fundsTransportProvider { resolvedTransport = try await provider(id) }
+                else if id == .zcash, !self.injectedSession {
+                    throw Failure(.partMissing, "Zcash runtime pack requires an active funds transport policy (Tor or explicit Direct opt-in); refusing clearnet download.")
+                } else { resolvedTransport = nil }
+                let dlSession: URLSession; let cleanup: @Sendable () -> Void
+                if let resolvedTransport {
+                    let built = try Self.makeSession(for: resolvedTransport, protocolClasses: self.injectedSession ? self.session.configuration.protocolClasses : nil)
+                    dlSession = built.session; cleanup = built.cleanup
+                } else { dlSession = self.session; cleanup = {} }
+                defer { cleanup() }
+                try await Self.downloadAndVerifyArchive(pack: pack, partURL: partURL, session: dlSession) { [weak self] done, total in
                     Task { @MainActor in
                         guard let self, self.inflightTokens[id] == token, case .downloading = self.states[id] else { return }
                         self.states[id] = .downloading(bytesDone: done, totalBytes: total)
@@ -249,7 +347,7 @@ public final class RuntimePackManager {
             guard digest == pin.sha256 else { throw Failure(.partChanged, "\(pin.part.rawValue): extracted sha256 \(digest) differs from pinned \(pin.sha256)") }
             totalBytes += (attrs[.size] as? NSNumber)?.int64Value ?? 0
         }
-        if pack.id == .privacyPoolsV2 {
+        if pack.id.isDirectoryPack {
             for pin in pins { try fm.setAttributes([.posixPermissions: pin.part.installPermissions], ofItemAtPath: staging.appending(path: pin.path).path) }
             let srcDir = staging.appending(path: pack.id.rawValue), dstDir = layout.runtimePacksRoot.appending(path: pack.id.rawValue)
             try fm.createDirectory(at: layout.runtimePacksRoot, withIntermediateDirectories: true)

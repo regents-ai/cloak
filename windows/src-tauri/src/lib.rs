@@ -60,6 +60,7 @@ mod offline_data; mod parity_070; mod phone_companion; mod pins; mod platform_io
 mod recipes; mod regents_account; mod rewording; mod session_log; mod shielded_hw;
 mod shielded_phase3; mod shielded_wallet; mod supertonic; mod trust_proofs;
 mod wallet_vault; mod websites; mod workspace_agent; mod workspace_media; mod workspace_voice;
+mod zcash_vault; mod zcash_wallet;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -4053,6 +4054,7 @@ fn setup_tray(app: &tauri::App, runtime: &CloakRuntime, initial: &AppStateSnapsh
             "improve_skill" => { let _ = app.opener().open_url(SKILL_PILOT_URL, None::<&str>); }
             "quit" => {
                 if let Some(w) = app.try_state::<Arc<shielded_wallet::ShieldedWalletManager>>() { w.stop_session_blocking(); }
+                if let Some(z) = app.try_state::<Arc<zcash_wallet::ZcashWalletManager>>() { z.stop_session_blocking(); }
                 if let Some(rt) = app.try_state::<Arc<CloakRuntime>>() { rt.shutdown_subprocesses(); }
                 app.exit(0);
             }
@@ -4079,6 +4081,7 @@ pub fn run() {
     runtime.reword_at_the_door();
     let clipboard_guard = Arc::new(clipboard_guard::ClipboardGuardState::default());
     let shielded_wallet = Arc::new(shielded_wallet::ShieldedWalletManager::new(runtime.data_dir.clone()));
+    let zcash_wallet = Arc::new(zcash_wallet::ZcashWalletManager::new(runtime.data_dir.clone()));
     let net_telemetry_state = Arc::new(net_telemetry::NetworkTelemetryState::default());
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
@@ -4086,7 +4089,7 @@ pub fn run() {
             else if args.iter().any(|a| a == "--quickbar") { let _ = toggle_quickbar_window(app); }
             else { show_main_window(app); }
         }))
-        .manage(runtime.clone()).manage(clipboard_guard.clone()).manage(shielded_wallet.clone()).manage(net_telemetry_state.clone())
+        .manage(runtime.clone()).manage(clipboard_guard.clone()).manage(shielded_wallet.clone()).manage(zcash_wallet.clone()).manage(net_telemetry_state.clone())
         .manage(websites::ActiveImport::default()).manage(offline_data::OfflineData::default())
         .manage(TrayPanelHidden::default()).manage(WindowHibernator::default()).manage(CommandWheelOpenedAt::default())
         .plugin(tauri_plugin_clipboard_manager::init()).plugin(tauri_plugin_opener::init())
@@ -4105,8 +4108,9 @@ pub fn run() {
         }).build())
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } if matches!(window.label(), "main" | "quickbar" | "tripwire" | "traypanel" | "permission" | "commandwheel") => {
-                if window.label() == "main" && let Some(w) = window.app_handle().try_state::<Arc<shielded_wallet::ShieldedWalletManager>>() {
-                    w.stop_session_blocking();
+                if window.label() == "main" {
+                    if let Some(w) = window.app_handle().try_state::<Arc<shielded_wallet::ShieldedWalletManager>>() { w.stop_session_blocking(); }
+                    if let Some(z) = window.app_handle().try_state::<Arc<zcash_wallet::ZcashWalletManager>>() { z.stop_session_blocking(); }
                 } else if window.label() == "permission" && let Some(rt) = window.app_handle().try_state::<Arc<CloakRuntime>>() {
                     rt.parity.deny_active_prompt();
                 } else if window.label() == "tripwire" && let Some(rt) = window.app_handle().try_state::<Arc<CloakRuntime>>()
@@ -4147,6 +4151,7 @@ pub fn run() {
         .setup(move |app| {
             runtime.attach_app_handle(app.handle().clone());
             shielded_wallet.attach_clipboard(app.handle().clone());
+            zcash_wallet.attach_clipboard(app.handle().clone());
             if !std::env::args().any(|a| a == login_item::BACKGROUND_FLAG) { let _ = show_main_window(app.handle()); }
             let mem_rt = Arc::clone(&runtime);
             tauri::async_runtime::spawn(async move {
@@ -4250,6 +4255,7 @@ pub fn run() {
             funds::circle_gateway_deposit, funds::circle_gateway_estimate, funds::circle_gateway_transfer, funds::circle_gateway_status,
             funds::list_arc_bridges, funds::circle_cctp_burn, funds::check_cctp_burn, funds::circle_cctp_mint, funds::clear_cctp_burn,
             shielded_wallet::shielded_wallet_dev_status, shielded_wallet::shielded_wallet_set_dev_enabled, shielded_wallet::shielded_wallet_call,
+            zcash_wallet::zcash_wallet_call,
             attachments::translate_workspace_text,
             workspace_media::choose_windows_media_pack, workspace_media::search_windows_media, workspace_media::open_windows_media,
             supertonic::synthesize_speech, supertonic::get_offline_voice_status, supertonic::download_offline_voice,

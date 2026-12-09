@@ -15,6 +15,7 @@ import { ShieldedPrivateSwapPanel } from "../components/ShieldedPrivateSwapPanel
 import { ShieldedFundAiPanel } from "../components/ShieldedFundAiPanel";
 import { ShieldedHardwareCustodyCard } from "../components/ShieldedHardwareCustodyCard";
 import { ShieldedVaultAuditPanel } from "../components/ShieldedVaultAuditPanel";
+import { ZcashWalletView } from "./ZcashWalletView";
 import type { AppStateSnapshot } from "../types/cloak";
 import type {
   ActivityHistoryResponseDto, Bn254AdvisoryDto, NotesAndUtxosResponseDto, PoolStatsResponseDto,
@@ -86,6 +87,7 @@ export function ShieldedWalletView({
   const [advisory, setAdvisory] = useState<Bn254AdvisoryDto | null>(null);
   const [advisoryOpen, setAdvisoryOpen] = useState(false);
   const [subTab, setSubTab] = useState<SubTab>("overview");
+  const [fundsRail, setFundsRail] = useState<"evm" | "zcash">("evm");
   const [syncing, setSyncing] = useState(false);
   const [syncSeq, setSyncSeq] = useState(0);
   const [syncProgress, setSyncProgress] = useState<{ block: number; target: number } | null>(null);
@@ -234,7 +236,20 @@ export function ShieldedWalletView({
     );
   }
 
-  if (!status) return <div role="status" className="mx-auto flex max-w-[880px] items-center gap-2 py-12 text-[13px] text-sec"><Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /><span>Loading Cloak Private Funds…</span></div>;
+  if (!status && fundsRail === "evm") return <div role="status" className="mx-auto flex max-w-[880px] items-center gap-2 py-12 text-[13px] text-sec"><Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /><span>Loading Cloak Private Funds…</span></div>;
+
+  if (fundsRail === "zcash") {
+    return (
+      <div className="mx-auto max-w-[880px] space-y-5 pb-16">
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2"><h1 className="text-[22px] font-semibold tracking-tight">Cloak Private Funds</h1><StatusPill tone="amber">Beta</StatusPill></div>
+          <SegmentedControl<"evm" | "zcash"> ariaLabel="Private Funds rail" value={fundsRail} onChange={setFundsRail} options={[{ value: "evm", label: "EVM Shielded" }, { value: "zcash", label: "Zcash (ZEC)" }]} />
+        </header>
+        <ZcashWalletView platform={platform} onOpenPrivateCloud={onOpenPrivateCloud} onOpenGeneral={onOpenGeneral} onAnnounce={onAnnounce} />
+      </div>
+    );
+  }
+  if (!status) return null;
 
   const chains = phase2.chains?.chains ?? FALLBACK_SHIELDED_CHAINS;
   const selectableChains = chains.filter((c) => c.chainId !== 31337 && (c.hasNativeRailgunPool || PPV2_CHAINS.has(c.chainId)));
@@ -263,6 +278,7 @@ export function ShieldedWalletView({
           <p className="text-[12.5px] text-sec">{status.transportMode === "tor" ? "Private shielded balances routed through Tor (RAILGUN v2 & Privacy Pools v2)." : `Private shielded balances sealed locally in ${vaultName}.`}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <SegmentedControl<"evm" | "zcash"> ariaLabel="Private Funds rail" value={fundsRail} onChange={setFundsRail} options={[{ value: "evm", label: "EVM Shielded" }, { value: "zcash", label: "Zcash (ZEC)" }]} />
           <button type="button" className="cloak-btn-secondary text-[12px]" onClick={() => setModal("terms")}>Beta Terms…</button>
           {tMeta && TransportIcon && <StatusPill tone={tMeta.pillTone} icon={<TransportIcon aria-hidden="true" className="h-3 w-3" />}>{tMeta.pillLabel}</StatusPill>}
           {status.hasWallet && (syncing ? <button type="button" className="cloak-btn-secondary" onClick={() => void handleCancelSync()}>Pause sync</button>

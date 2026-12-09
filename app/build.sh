@@ -311,12 +311,29 @@ if [ "$pack_mode" = "slim" ]; then
 			mv "$ppv2_tmp" "$ppv2_archive"
 		fi
 	fi
+	# Pack 4 (optional): Zcash Shielded Wallet Helper (`anon_funds_zcash`) — never bundled in slim Cloak.app
+	zcash_archive=""
+	zcash_bin="${CLOAK_ZCASH_WALLET_BIN:-wallet-zcash/target/release/cloak-zcash-wallet}"
+	if [ -f "$zcash_bin" ]; then
+		mkdir -p "$packs_stage/anon_funds_zcash"
+		install -m 0755 "$zcash_bin" "$packs_stage/anon_funds_zcash/cloak-zcash-wallet"
+		sign "$packs_stage/anon_funds_zcash/cloak-zcash-wallet"
+		if [ -n "${CLOAK_ZCASH_SAPLING_DIR:-}" ] && [ -f "$CLOAK_ZCASH_SAPLING_DIR/sapling-spend.params" ] && [ -f "$CLOAK_ZCASH_SAPLING_DIR/sapling-output.params" ]; then
+			mkdir -p "$packs_stage/anon_funds_zcash/params"
+			install -m 0644 "$CLOAK_ZCASH_SAPLING_DIR/sapling-spend.params" "$CLOAK_ZCASH_SAPLING_DIR/sapling-output.params" "$packs_stage/anon_funds_zcash/params/"
+		fi
+		zcash_tmp="$packs_out/anon_funds_zcash.tar.gz"
+		COPYFILE_DISABLE=1 tar -czf "$zcash_tmp" -C "$packs_stage" anon_funds_zcash
+		zcash_sha8=$(shasum -a 256 "$zcash_tmp" | awk '{print substr($1, 1, 8)}')
+		zcash_archive="$packs_out/Cloak-Runtime-anon-funds-zcash-$zcash_sha8.tar.gz"
+		mv "$zcash_tmp" "$zcash_archive"
+	fi
 	[ -n "$dev" ] || [ "${CLOAK_ALLOW_PARTIAL_PACKS:-0}" = "1" ] || { [ -f "$vm_archive" ] && [ -f "$vmlx_archive" ] && [ -f "$ppv2_archive" ]; } || { echo "ERROR: incomplete slim runtime packs (vm='$vm_archive' vmlx='$vmlx_archive' ppv2='$ppv2_archive')." >&2; exit 1; }
 
 	runtime_packs_manifest="$packs_out/packs.json"
-	python3 - "$runtime_packs_manifest" "$downloads_base" "$packs_stage" "$vmlx_archive" "$vm_archive" "$ppv2_archive" <<'PY'
+	python3 - "$runtime_packs_manifest" "$downloads_base" "$packs_stage" "$vmlx_archive" "$vm_archive" "$ppv2_archive" "$zcash_archive" <<'PY'
 import json, os, sys
-out_path, base_url, stage_root, vmlx_archive, vm_archive, ppv2_archive = sys.argv[1:7]
+out_path, base_url, stage_root, vmlx_archive, vm_archive, ppv2_archive, zcash_archive = sys.argv[1:8]
 packs = []
 if vmlx_archive:
     packs.append({
@@ -358,6 +375,25 @@ if ppv2_archive:
             "ppv2_node": "anon_funds_ppv2/node",
             "ppv2_worker": "anon_funds_ppv2/worker/src/worker.mjs",
         },
+    })
+if zcash_archive:
+    z_parts = ["zcash_wallet"]
+    z_files = {"zcash_wallet": "anon_funds_zcash/cloak-zcash-wallet"}
+    spend_p = os.path.join(stage_root, "anon_funds_zcash/params/sapling-spend.params")
+    out_p = os.path.join(stage_root, "anon_funds_zcash/params/sapling-output.params")
+    if os.path.isfile(spend_p) and os.path.isfile(out_p):
+        z_parts.extend(["zcash_sapling_spend", "zcash_sapling_output"])
+        z_files["zcash_sapling_spend"] = "anon_funds_zcash/params/sapling-spend.params"
+        z_files["zcash_sapling_output"] = "anon_funds_zcash/params/sapling-output.params"
+    packs.append({
+        "id": "anon_funds_zcash",
+        "title": "Zcash Shielded Wallet Runtime",
+        "summary": "Isolated Rust Zcash shielded wallet worker (SQLCipher + Ironwood/Orchard proving) downloaded over Tor.",
+        "archive_path": zcash_archive,
+        "archive_url": f"{base_url}/{os.path.basename(zcash_archive)}",
+        "staging_dir": stage_root,
+        "parts": z_parts,
+        "part_files": z_files,
     })
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump(packs, f, indent=2)

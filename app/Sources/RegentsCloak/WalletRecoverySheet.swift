@@ -30,6 +30,7 @@ struct WalletRecoverySheet: View {
         } content: {
             Form {
                 Section { Picker("Action", selection: $mode) { ForEach(Mode.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden() }
+                Section { InlineNoticeBanner(WalletRecoveryVault.zcashNonOverlapWarning, tone: .working) }
                 if let errorMessage { Section { InlineNoticeBanner(errorMessage, tone: .attention) } }
                 if let successMessage { Section { InlineNoticeBanner(successMessage, tone: .ready) } }
                 if mode == .export { exportSections } else { restoreSections }

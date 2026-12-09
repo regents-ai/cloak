@@ -43,6 +43,10 @@ done
 for rel in binaries/tor binaries/cloak-near binaries/cloak-sender binaries/cloak-wallet llama-runtime/llama-server; do
   [[ -f "${RESOURCE_ROOT}/${rel}" ]] || fail "Missing resource: ${RESOURCE_ROOT}/${rel}"
 done
+if [[ -f "${RESOURCE_ROOT}/binaries/cloak-zcash-wallet" ]]; then
+  [[ -x "${RESOURCE_ROOT}/binaries/cloak-zcash-wallet" ]] || fail "cloak-zcash-wallet is not executable"
+  log "Verified staged Zcash helper: ${RESOURCE_ROOT}/binaries/cloak-zcash-wallet"
+fi
 TOR_VER="$(LD_LIBRARY_PATH="${RESOURCE_ROOT}/binaries${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" "${RESOURCE_ROOT}/binaries/tor" --version | head -n 1)"
 log "Bundled Tor (${RESOURCE_ROOT}): ${TOR_VER}"
 LLAMA_VER="$(LD_LIBRARY_PATH="${RESOURCE_ROOT}/llama-runtime${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" "${RESOURCE_ROOT}/llama-runtime/llama-server" --version 2>&1 | head -n 1)"
@@ -141,7 +145,7 @@ kill -0 "${APP_PID}" 2>/dev/null || fail "regents-cloak died after serving statu
 
 # Hard kill (-9) + orphan check + stale-socket recovery
 kill -9 "${APP_PID}" 2>/dev/null || true; wait "${APP_PID}" 2>/dev/null || true; sleep 1
-LEFTOVER="$(pgrep -u "$(id -u)" -x 'regents-cloak|tor|cloak-near|cloak-sender|cloak-wallet|llama-server' || true)"
+LEFTOVER="$(pgrep -u "$(id -u)" -x 'regents-cloak|tor|cloak-near|cloak-sender|cloak-wallet|cloak-zcash-wallet|llama-server' || true)"
 [[ -z "${LEFTOVER}" ]] || fail "Orphaned processes after kill -9: ${LEFTOVER}"
 
 /usr/bin/regents-cloak --background >"${TEST_LOG_DIR}/deb-app-relaunch.log" 2>&1 &

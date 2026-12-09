@@ -76,6 +76,9 @@ jobs:
             APPDIR="src-tauri/target/release/bundle/appimage/Regents Cloak.AppDir"
             cp -af src-tauri/target/cloud-binaries/. "${APPDIR}/usr/lib/Regents Cloak/binaries/"
             cp -af src-tauri/target/llama-runtime/. "${APPDIR}/usr/lib/Regents Cloak/llama-runtime/"
+            if [[ -f src-tauri/target/cloud-binaries/cloak-zcash-wallet ]]; then
+              cmp -s src-tauri/target/cloud-binaries/cloak-zcash-wallet "${APPDIR}/usr/lib/Regents Cloak/binaries/cloak-zcash-wallet"
+            fi
             OUT_APPIMAGE="$(ls src-tauri/target/release/bundle/appimage/*.AppImage | head -n 1)"
             PLUGIN="$(find src-tauri/target/release/bundle/appimage "${HOME}/.cache/tauri" -type f \( -name '*plugin-appimage*' -o -name '*appimagetool*' \) 2>/dev/null | head -n 1)"
             test -n "${PLUGIN}" && chmod +x "${PLUGIN}"
