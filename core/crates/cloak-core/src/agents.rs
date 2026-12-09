@@ -1,22 +1,14 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use thiserror::Error;
-
 use crate::storage;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DetectedCodingTool {
-    pub id: String,
-    pub name: String,
-    pub path: String,
-    pub wired: bool,
-    pub wsl: bool,
-}
+pub struct DetectedCodingTool { pub id: String, pub name: String, pub path: String, pub wired: bool, pub wsl: bool }
 
 #[derive(Debug, Clone, Copy)]
 pub struct ToolSpec {
@@ -88,7 +80,6 @@ impl LocalToolDetector {
             config_rel_paths: &[],
         },
     ];
-
     pub const LINUX_DESKTOP_CONFIG_ROOTS: &'static [(&'static str, &'static str)] = &[
         ("vscode", ".config/Code"),
         ("cursor", ".config/Cursor"),
@@ -97,17 +88,13 @@ impl LocalToolDetector {
         ("zed", ".config/zed"),
         ("goose", ".config/goose"),
     ];
-
     pub fn detect_linux_desktop_configs(home: &Path) -> Vec<(&'static str, PathBuf)> {
-        Self::LINUX_DESKTOP_CONFIG_ROOTS
-            .iter()
+        Self::LINUX_DESKTOP_CONFIG_ROOTS.iter()
             .filter_map(|&(id, rel)| {
                 let p = home.join(rel);
                 p.is_dir().then_some((id, p))
-            })
-            .collect()
+            }).collect()
     }
-
     pub fn linux_search_directories(home: &Path) -> Vec<PathBuf> {
         let mut candidates = vec![
             home.join(".local/bin"),
@@ -130,11 +117,7 @@ impl LocalToolDetector {
         ]);
         candidates
     }
-
-    pub fn spec_by_id(id: &str) -> Option<&'static ToolSpec> {
-        Self::KNOWN_SPECS.iter().find(|s| s.id == id)
-    }
-
+    pub fn spec_by_id(id: &str) -> Option<&'static ToolSpec> { Self::KNOWN_SPECS.iter().find(|s| s.id == id) }
     pub fn default_search_directories(home: &Path) -> Vec<PathBuf> {
         let mut candidates = vec![
             home.join(".local/bin"),
@@ -160,20 +143,14 @@ impl LocalToolDetector {
         candidates.extend(Self::linux_search_directories(home));
         #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
         candidates.extend([PathBuf::from("/usr/local/bin"), PathBuf::from("/usr/bin")]);
-
-        if let Some(path_var) = std::env::var_os("PATH") {
-            candidates.extend(std::env::split_paths(&path_var));
-        }
+        if let Some(path_var) = std::env::var_os("PATH") { candidates.extend(std::env::split_paths(&path_var)); }
         let mut seen = HashSet::new();
-        candidates
-            .into_iter()
+        candidates.into_iter()
             .filter(|dir| {
                 let key = dir.to_string_lossy().to_string();
                 !key.is_empty() && seen.insert(key)
-            })
-            .collect()
+            }).collect()
     }
-
     pub fn detect_installed(
         home: &Path,
         base_url: &str,
@@ -184,13 +161,9 @@ impl LocalToolDetector {
         let owned;
         let dirs = match search_dirs {
             Some(d) => d,
-            None => {
-                owned = Self::default_search_directories(home);
-                &owned
-            }
+            None => { owned = Self::default_search_directories(home); &owned }
         };
-        Self::KNOWN_SPECS
-            .iter()
+        Self::KNOWN_SPECS.iter()
             .filter_map(|spec| {
                 let path = Self::first_match(spec, dirs, home, check_app_bundles)?;
                 Some(DetectedCodingTool {
@@ -200,20 +173,15 @@ impl LocalToolDetector {
                     wired: AgentAutoWirer::is_wired(spec.id, base_url, openai_base_url, home),
                     wsl: false,
                 })
-            })
-            .collect()
+            }).collect()
     }
-
     pub fn parse_wsl_probe_output(output: &str) -> Vec<DetectedCodingTool> {
         let mut seen = HashSet::new();
-        output
-            .lines()
+        output.lines()
             .filter_map(|line| {
                 let (id, path) = line.trim().split_once('=')?;
                 let path = path.trim();
-                if path.is_empty() || !seen.insert(id.to_string()) {
-                    return None;
-                }
+                if path.is_empty() || !seen.insert(id.to_string()) { return None; }
                 let spec = Self::spec_by_id(id)?;
                 Some(DetectedCodingTool {
                     id: spec.id.into(),
@@ -222,10 +190,8 @@ impl LocalToolDetector {
                     wired: false,
                     wsl: true,
                 })
-            })
-            .collect()
+            }).collect()
     }
-
     pub fn detect_wsl_tools() -> Vec<DetectedCodingTool> {
         #[cfg(windows)]
         {
@@ -240,10 +206,7 @@ impl LocalToolDetector {
             }
             let mut cmd = std::process::Command::new("wsl.exe");
             cmd.args(["--", "sh", "-lc", &script]);
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x0800_0000);
-            }
+            { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
             if let Ok(out) = cmd.output() && out.status.success() {
                 return Self::parse_wsl_probe_output(&String::from_utf8_lossy(&out.stdout));
             }
@@ -252,41 +215,30 @@ impl LocalToolDetector {
         #[cfg(not(windows))]
         Vec::new()
     }
-
     fn first_match(spec: &ToolSpec, dirs: &[PathBuf], home: &Path, check_app_bundles: bool) -> Option<String> {
         for dir in dirs {
             for bin in spec.binaries {
-                if let Some(found) = find_executable_in_dir(dir, bin) {
-                    return Some(found.to_string_lossy().into_owned());
-                }
+                if let Some(found) = find_executable_in_dir(dir, bin) { return Some(found.to_string_lossy().into_owned()); }
             }
         }
         if check_app_bundles {
             #[cfg(target_os = "macos")]
             for bundle in spec.mac_app_bundles {
-                if Path::new(bundle).exists() {
-                    return Some((*bundle).to_string());
-                }
+                if Path::new(bundle).exists() { return Some((*bundle).to_string()); }
             }
             #[cfg(windows)]
             for rel in spec.windows_app_rel_paths {
                 let candidate = home.join(rel);
-                if candidate.exists() {
-                    return Some(candidate.to_string_lossy().into_owned());
-                }
+                if candidate.exists() { return Some(candidate.to_string_lossy().into_owned()); }
             }
             #[cfg(target_os = "linux")]
             for rel in spec.linux_config_rel_paths {
                 let candidate = home.join(rel);
-                if candidate.exists() {
-                    return Some(candidate.to_string_lossy().into_owned());
-                }
+                if candidate.exists() { return Some(candidate.to_string_lossy().into_owned()); }
             }
             for rel in spec.config_rel_paths {
                 let candidate = home.join(rel);
-                if candidate.is_dir() {
-                    return Some(candidate.to_string_lossy().into_owned());
-                }
+                if candidate.is_dir() { return Some(candidate.to_string_lossy().into_owned()); }
             }
             let _ = home;
         }
@@ -297,36 +249,24 @@ impl LocalToolDetector {
 fn find_executable_in_dir(dir: &Path, bin: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        [".exe", ".cmd", ".bat", ".ps1", ""]
-            .iter()
-            .map(|ext| dir.join(format!("{bin}{ext}")))
-            .find(|p| p.is_file())
+        [".exe", ".cmd", ".bat", ".ps1", ""].iter()
+            .map(|ext| dir.join(format!("{bin}{ext}"))).find(|p| p.is_file())
     }
     #[cfg(not(windows))]
     {
         use std::os::unix::fs::PermissionsExt;
         let candidate = dir.join(bin);
-        fs::metadata(&candidate)
-            .ok()
-            .filter(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
-            .map(|_| candidate)
+        fs::metadata(&candidate).ok().filter(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0).map(|_| candidate)
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum WiringMode {
-    NativeConfig,
-    EnvProfile,
-}
+pub enum WiringMode { NativeConfig, EnvProfile }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum TargetShell {
-    Unix,
-    Fish,
-    Windows,
-}
+pub enum TargetShell { Unix, Fish, Windows }
 
 impl TargetShell {
     pub const fn current() -> Self {
@@ -335,20 +275,14 @@ impl TargetShell {
         #[cfg(not(windows))]
         { Self::Unix }
     }
-
     pub fn detect_for_env() -> Self {
         #[cfg(windows)]
         { Self::Windows }
         #[cfg(not(windows))]
         {
             if let Ok(shell) = std::env::var("SHELL")
-                && Path::new(&shell)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.eq_ignore_ascii_case("fish"))
-            {
-                return Self::Fish;
-            }
+                && Path::new(&shell).file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("fish"))
+            { return Self::Fish; }
             Self::Unix
         }
     }
@@ -367,12 +301,7 @@ pub struct WireOutcome {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ContextMcpWireOutcome {
-    pub tool_id: String,
-    pub tool_name: String,
-    pub config_path: String,
-    pub summary: String,
-}
+pub struct ContextMcpWireOutcome { pub tool_id: String, pub tool_name: String, pub config_path: String, pub summary: String }
 
 #[derive(Debug, Error)]
 pub enum AgentError {
@@ -383,24 +312,14 @@ pub enum AgentError {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-struct JsonBackup {
-    existed: bool,
-    previous_values: BTreeMap<String, Option<String>>,
-}
+struct JsonBackup { existed: bool, previous_values: BTreeMap<String, Option<String>> }
 
 #[derive(Debug, Serialize, Deserialize)]
-struct TextBackup {
-    existed: bool,
-    previous_content: Option<String>,
-}
+struct TextBackup { existed: bool, previous_content: Option<String> }
 
 const GENERATED_HEADER: &str = "# Generated by Regents Cloak (127.0.0.1 local privacy gateway)";
 const AGENT_EXTS: &[&str] = &["env", "fish", "ps1", "cmd"];
-const CLAUDE_ENV_KEYS: &[&str] = &[
-    "ANTHROPIC_BASE_URL",
-    "ANTHROPIC_API_KEY",
-    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
-];
+const CLAUDE_ENV_KEYS: &[&str] = &["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"];
 
 pub struct AgentAutoWirer;
 
@@ -410,7 +329,6 @@ impl AgentAutoWirer {
     pub const CONTEXT_MCP_SERVER_NAME: &'static str = "cloak-context";
     const MCP_MANAGED_START: &'static str = "# >>> cloak-context-mcp >>>";
     const MCP_MANAGED_END: &'static str = "# <<< cloak-context-mcp <<<";
-
     pub fn is_wired(tool_id: &str, base_url: &str, openai_base_url: &str, home: &Path) -> bool {
         match tool_id {
             "claude-code" => json_str_at(&home.join(".claude/settings.json"), &["env", "ANTHROPIC_BASE_URL"]).as_deref() == Some(base_url),
@@ -431,7 +349,6 @@ impl AgentAutoWirer {
             }
         }
     }
-
     pub fn wired_api_key(tool_id: &str, home: &Path) -> Option<String> {
         let non_empty = |o: Option<String>| o.filter(|s| !s.is_empty());
         match tool_id {
@@ -449,7 +366,6 @@ impl AgentAutoWirer {
             }),
         }
     }
-
     pub fn wire(
         tool: &DetectedCodingTool,
         base_url: &str,
@@ -460,7 +376,6 @@ impl AgentAutoWirer {
     ) -> Result<WireOutcome, AgentError> {
         Self::wire_with_shell(tool, base_url, openai_base_url, api_key, home, backup_dir, TargetShell::current())
     }
-
     pub fn wire_with_shell(
         tool: &DetectedCodingTool,
         base_url: &str,
@@ -473,7 +388,6 @@ impl AgentAutoWirer {
         let default_backups = home.join(".cloak/agent-backups");
         let backups = backup_dir.unwrap_or(&default_backups);
         storage::make_owner_only_dir(backups)?;
-
         let native = |path: &Path, summary: String, hint: String| WireOutcome {
             tool_id: tool.id.clone(),
             tool_name: tool.name.clone(),
@@ -482,7 +396,6 @@ impl AgentAutoWirer {
             summary,
             launch_hint: Some(hint),
         };
-
         match tool.id.as_str() {
             "claude-code" => {
                 let target = home.join(".claude/settings.json");
@@ -625,9 +538,7 @@ impl AgentAutoWirer {
                 let is_gui = tool.path.ends_with(".app") || lower.ends_with("antigravity.exe") || lower.ends_with("antigravity ide.exe") || tool.path.contains(".gemini/antigravity");
                 let hint = if is_gui {
                     format!("In Antigravity Settings → Custom Provider / MCP, use {openai_base_url} and your Cloak API key (or load {}).", env_path.display())
-                } else {
-                    shell_source_cmd(shell, "antigravity", "agy")
-                };
+                } else { shell_source_cmd(shell, "antigravity", "agy") };
                 Ok(WireOutcome {
                     tool_id: tool.id.clone(),
                     tool_name: tool.name.clone(),
@@ -644,16 +555,12 @@ impl AgentAutoWirer {
                     home, shell,
                 )?;
                 let lower = tool.path.to_ascii_lowercase();
-                let is_gui = tool.path.ends_with(".app")
-                    || lower.ends_with("cursor.exe")
-                    || lower.ends_with("grok build.exe")
+                let is_gui = tool.path.ends_with(".app") || lower.ends_with("cursor.exe") || lower.ends_with("grok build.exe")
                     || tool.path.contains(".config/Cursor")
                     || tool.path.contains(".config/Windsurf");
                 let hint = if is_gui {
                     format!("In Grok Build Settings → Models → Override OpenAI Base URL, paste {openai_base_url} and your Cloak API key (or load {}).", env_path.display())
-                } else {
-                    shell_source_cmd(shell, "grok-build", "grok")
-                };
+                } else { shell_source_cmd(shell, "grok-build", "grok") };
                 Ok(WireOutcome {
                     tool_id: tool.id.clone(),
                     tool_name: tool.name.clone(),
@@ -687,7 +594,6 @@ impl AgentAutoWirer {
             }
         }
     }
-
     pub fn unwire(tool_id: &str, home: &Path, backup_dir: Option<&Path>) -> Result<bool, AgentError> {
         let default_backups = home.join(".cloak/agent-backups");
         let backups = backup_dir.unwrap_or(&default_backups);
@@ -701,16 +607,12 @@ impl AgentAutoWirer {
             "fx" => restore_provider_entry(&home.join(".fx/settings.json"), "providers", "cloak", &backups.join("fx.json"))? | remove_env_profiles("fx", home),
             _ => remove_env_profiles(tool_id, home),
         };
-        if Self::unwire_context_mcp(tool_id, home, Some(backups)).unwrap_or(false) {
-            changed = true;
-        }
+        if Self::unwire_context_mcp(tool_id, home, Some(backups)).unwrap_or(false) { changed = true; }
         Ok(changed)
     }
-
     pub fn supports_native_context_mcp(tool_id: &str) -> bool {
         matches!(tool_id, "claude-code" | "antigravity" | "opencode" | "codex")
     }
-
     pub fn is_context_mcp_wired(tool_id: &str, context_mcp_url: &str, home: &Path) -> bool {
         let srv = Self::CONTEXT_MCP_SERVER_NAME;
         match tool_id {
@@ -722,7 +624,6 @@ impl AgentAutoWirer {
             _ => json_str_at(&home.join(format!(".cloak/agents/{tool_id}-mcp.json")), &["mcpServers", srv, "url"]).as_deref() == Some(context_mcp_url),
         }
     }
-
     pub fn wire_context_mcp(
         tool_id: &str,
         tool_name: &str,
@@ -778,7 +679,6 @@ impl AgentAutoWirer {
             }
         }
     }
-
     pub fn unwire_context_mcp(tool_id: &str, home: &Path, backup_dir: Option<&Path>) -> Result<bool, AgentError> {
         let default_backups = home.join(".cloak/agent-backups");
         let backups = backup_dir.unwrap_or(&default_backups);
@@ -796,11 +696,7 @@ impl AgentAutoWirer {
             }
         }
     }
-
-    pub fn fish_conf_path(home: &Path) -> PathBuf {
-        home.join(".config/fish/conf.d/regents-cloak.fish")
-    }
-
+    pub fn fish_conf_path(home: &Path) -> PathBuf { home.join(".config/fish/conf.d/regents-cloak.fish") }
     pub fn wire_fish_conf(tool_id: &str, vars: &[(&str, &str)], home: &Path) -> Result<PathBuf, AgentError> {
         let target = Self::fish_conf_path(home);
         let existing = fs::read_to_string(&target).unwrap_or_default();
@@ -818,17 +714,12 @@ impl AgentAutoWirer {
         storage::write_owner_only_atomically(&target, updated.as_bytes())?;
         Ok(target)
     }
-
     pub fn unwire_fish_conf(tool_id: &str, home: &Path) -> Result<bool, AgentError> {
         let target = Self::fish_conf_path(home);
-        if !target.exists() {
-            return Ok(false);
-        }
+        if !target.exists() { return Ok(false); }
         let existing = fs::read_to_string(&target)?;
         let start = fish_block_start(tool_id);
-        if !existing.contains(&start) {
-            return Ok(false);
-        }
+        if !existing.contains(&start) { return Ok(false); }
         let cleaned = strip_marked_block(&existing, &start, &fish_block_end(tool_id), "\n\n");
         let has_content = cleaned.lines().map(str::trim).any(|l| !l.is_empty() && l != GENERATED_HEADER);
         if !has_content {
@@ -934,9 +825,7 @@ fn remove_env_profiles(tool_id: &str, home: &Path) -> bool {
     let mut removed = false;
     for ext in AGENT_EXTS {
         let p = dir.join(format!("{tool_id}.{ext}"));
-        if p.exists() && fs::remove_file(&p).is_ok() {
-            removed = true;
-        }
+        if p.exists() && fs::remove_file(&p).is_ok() { removed = true; }
     }
     removed | AgentAutoWirer::unwire_fish_conf(tool_id, home).unwrap_or(false)
 }
@@ -949,9 +838,7 @@ fn extract_api_key_from_env_text(text: &str) -> Option<String> {
             for line in text.lines() {
                 if let Some(rest) = line.trim().strip_prefix(&prefix) {
                     let cleaned = rest.trim().trim_matches(['"', '\'']);
-                    if !cleaned.is_empty() {
-                        return Some(cleaned.to_string());
-                    }
+                    if !cleaned.is_empty() { return Some(cleaned.to_string()); }
                 }
             }
         }
@@ -960,17 +847,12 @@ fn extract_api_key_from_env_text(text: &str) -> Option<String> {
 }
 
 fn read_json_object(path: &Path) -> Option<Map<String, Value>> {
-    match serde_json::from_slice::<Value>(&fs::read(path).ok()?).ok()? {
-        Value::Object(map) => Some(map),
-        _ => None,
-    }
+    match serde_json::from_slice::<Value>(&fs::read(path).ok()?).ok()? { Value::Object(map) => Some(map), _ => None }
 }
 
 fn json_str_at(path: &Path, keys: &[&str]) -> Option<String> {
     let mut cur = Value::Object(read_json_object(path)?);
-    for key in keys {
-        cur = cur.get(*key)?.clone();
-    }
+    for key in keys { cur = cur.get(*key)?.clone(); }
     cur.as_str().map(str::to_string)
 }
 
@@ -996,18 +878,14 @@ fn merge_claude_code_settings(target: &Path, base_url: &str, api_key: &str, back
     let mut env = root.get("env").and_then(Value::as_object).cloned().unwrap_or_default();
     if !backup_file.exists() {
         let previous_values = CLAUDE_ENV_KEYS
-            .iter()
-            .map(|&k| (k.to_string(), env.get(k).and_then(Value::as_str).map(str::to_string)))
-            .collect();
+            .iter().map(|&k| (k.to_string(), env.get(k).and_then(Value::as_str).map(str::to_string))).collect();
         storage::write_owner_only_atomically(backup_file, &serde_json::to_vec(&JsonBackup { existed, previous_values })?)?;
     }
     for (k, v) in [
         ("ANTHROPIC_BASE_URL", base_url),
         ("ANTHROPIC_API_KEY", api_key),
         ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
-    ] {
-        env.insert(k.into(), Value::String(v.into()));
-    }
+    ] { env.insert(k.into(), Value::String(v.into())); }
     root.insert("env".into(), Value::Object(env));
     write_json_pretty(target, &root)
 }
@@ -1019,16 +897,12 @@ fn restore_claude_code_settings(target: &Path, backup_file: &Path) -> Result<boo
     for key in CLAUDE_ENV_KEYS {
         if let Some(Some(prev)) = backup.as_ref().and_then(|b| b.previous_values.get(*key)) {
             env.insert((*key).into(), Value::String(prev.clone()));
-        } else {
-            env.remove(*key);
-        }
+        } else { env.remove(*key); }
     }
     if env.is_empty() { root.remove("env"); } else { root.insert("env".into(), Value::Object(env)); }
     if root.is_empty() && backup.as_ref().is_some_and(|b| !b.existed) {
         let _ = fs::remove_file(target);
-    } else {
-        write_json_pretty(target, &root)?;
-    }
+    } else { write_json_pretty(target, &root)?; }
     let _ = fs::remove_file(backup_file);
     Ok(true)
 }
@@ -1054,9 +928,7 @@ fn restore_provider_entry(target: &Path, section_key: &str, entry_key: &str, bac
     if section.is_empty() { root.remove(section_key); } else { root.insert(section_key.into(), Value::Object(section)); }
     if root.is_empty() && backup.as_ref().is_some_and(|b| !b.existed) {
         let _ = fs::remove_file(target);
-    } else {
-        write_json_pretty(target, &root)?;
-    }
+    } else { write_json_pretty(target, &root)?; }
     let _ = fs::remove_file(backup_file);
     Ok(true)
 }
@@ -1079,13 +951,9 @@ fn remove_managed_block(target: &Path, backup_file: &Path) -> Result<bool, Agent
 }
 
 fn remove_managed_block_with_markers(target: &Path, start: &str, end: &str, backup_file: &Path) -> Result<bool, AgentError> {
-    if !target.exists() {
-        return Ok(false);
-    }
+    if !target.exists() { return Ok(false); }
     let existing = fs::read_to_string(target)?;
-    if !existing.contains(start) {
-        return Ok(false);
-    }
+    if !existing.contains(start) { return Ok(false); }
     let backup: Option<TextBackup> = fs::read(backup_file).ok().and_then(|b| serde_json::from_slice(&b).ok());
     let cleaned = strip_marked_block(&existing, start, end, "\n").trim().to_string();
     if cleaned.is_empty() && backup.as_ref().is_some_and(|b| !b.existed) {
@@ -1101,11 +969,9 @@ fn remove_managed_block_with_markers(target: &Path, start: &str, end: &str, back
 #[cfg(test)]
 mod tests {
     use super::*;
-
     fn mk_tool(id: &str, name: &str, path: &str) -> DetectedCodingTool {
         DetectedCodingTool { id: id.into(), name: name.into(), path: path.into(), wired: false, wsl: false }
     }
-
     #[test]
     fn knows_all_fourteen_coding_tools() {
         assert_eq!(LocalToolDetector::KNOWN_SPECS.len(), 14);
@@ -1115,43 +981,35 @@ mod tests {
         assert_eq!(LocalToolDetector::spec_by_id("antigravity").map(|s| s.name), Some("Antigravity"));
         assert_eq!(LocalToolDetector::spec_by_id("pi").map(|s| s.name), Some("Pi"));
     }
-
     #[test]
     fn wire_and_unwire_preserves_existing_user_settings_and_supports_windows_profiles() {
         let home_dir = tempfile::tempdir().unwrap();
         let home = home_dir.path();
         let (base_url, openai_url, api_key) = ("http://127.0.0.1:8742", "http://127.0.0.1:8742/v1", format!("cloak-{}", "a".repeat(64)));
-
         let claude_path = home.join(".claude/settings.json");
         storage::write_owner_only_atomically(
             &claude_path,
             br#"{"theme":"dark","env":{"ANTHROPIC_BASE_URL":"https://api.anthropic.com","CUSTOM_FLAG":"keep"}}"#,
-        )
-        .unwrap();
-
+        ).unwrap();
         let claude = mk_tool("claude-code", "Claude Code", "/usr/local/bin/claude");
         let out = AgentAutoWirer::wire(&claude, base_url, openai_url, &api_key, home, None).unwrap();
         assert_eq!(out.mode, WiringMode::NativeConfig);
         assert!(AgentAutoWirer::is_wired("claude-code", base_url, openai_url, home));
         assert_eq!(AgentAutoWirer::wired_api_key("claude-code", home).as_deref(), Some(api_key.as_str()));
-
         assert!(AgentAutoWirer::unwire("claude-code", home, None).unwrap());
         assert!(!AgentAutoWirer::is_wired("claude-code", base_url, openai_url, home));
         let restored = read_json_object(&claude_path).unwrap();
         assert_eq!((&restored["theme"], &restored["env"]["CUSTOM_FLAG"], &restored["env"]["ANTHROPIC_BASE_URL"]), (&json!("dark"), &json!("keep"), &json!("https://api.anthropic.com")));
         assert!(restored["env"].get("ANTHROPIC_API_KEY").is_none());
-
         let codex = mk_tool("codex", "Codex", r"C:\Users\dev\AppData\Roaming\npm\codex.cmd");
         let codex_out = AgentAutoWirer::wire_with_shell(&codex, base_url, openai_url, &api_key, home, None, TargetShell::Windows).unwrap();
         assert!(codex_out.launch_hint.unwrap().contains(".ps1"));
         assert!(home.join(".cloak/agents/codex.ps1").exists() && home.join(".cloak/agents/codex.cmd").exists());
         assert!(AgentAutoWirer::is_wired("codex", base_url, openai_url, home));
         assert_eq!(AgentAutoWirer::wired_api_key("codex", home).as_deref(), Some(api_key.as_str()));
-
         assert!(AgentAutoWirer::unwire("codex", home, None).unwrap());
         assert!(!home.join(".cloak/agents/codex.ps1").exists() && !home.join(".cloak/agents/codex.cmd").exists());
         assert!(!AgentAutoWirer::is_wired("codex", base_url, openai_url, home));
-
         for spec in LocalToolDetector::KNOWN_SPECS {
             let tool = mk_tool(spec.id, spec.name, &format!("/usr/local/bin/{}", spec.binaries[0]));
             AgentAutoWirer::wire(&tool, base_url, openai_url, &api_key, home, None).unwrap();
@@ -1159,7 +1017,6 @@ mod tests {
             assert!(AgentAutoWirer::unwire(spec.id, home, None).unwrap(), "{} unwire", spec.id);
             assert!(!AgentAutoWirer::is_wired(spec.id, base_url, openai_url, home), "{} unwired", spec.id);
         }
-
         let detect_home = tempfile::tempdir().unwrap();
         fs::create_dir_all(detect_home.path().join(".gemini/antigravity")).unwrap();
         fs::create_dir_all(detect_home.path().join(".pi/agent")).unwrap();
@@ -1167,14 +1024,12 @@ mod tests {
         assert!(detected.iter().any(|t| t.id == "antigravity" && t.name == "Antigravity"));
         assert!(detected.iter().any(|t| t.id == "pi" && t.name == "Pi"));
     }
-
     #[test]
     fn parses_wsl2_probe_output() {
         let found = LocalToolDetector::parse_wsl_probe_output("claude-code=/home/dev/.local/bin/claude\ncodex=/usr/local/bin/codex\nunknown=/bin/foo\n");
         assert_eq!(found.len(), 2);
         assert!(found[0].id == "claude-code" && found[0].wsl && found[1].id == "codex" && found[1].wsl);
     }
-
     #[test]
     fn linux_search_paths_and_desktop_config_discovery() {
         let home_dir = tempfile::tempdir().unwrap();
@@ -1187,15 +1042,12 @@ mod tests {
             home.join(".cargo/bin"), home.join(".npm-global/bin"), home.join(".local/bin"),
             home.join(".nvm/versions/node/v22.14.0/bin"), PathBuf::from("/snap/bin"),
             home.join(".local/share/flatpak/exports/bin"), PathBuf::from("/var/lib/flatpak/exports/bin"),
-        ] {
-            assert!(dirs.contains(&expected));
-        }
+        ] { assert!(dirs.contains(&expected)); }
         let ids: Vec<&str> = LocalToolDetector::detect_linux_desktop_configs(home).into_iter().map(|(id, _)| id).collect();
         for expected in ["vscode", "cursor", "windsurf", "zed", "goose"] {
             assert!(ids.contains(&expected));
         }
     }
-
     #[test]
     fn fish_shell_profile_wire_and_unwire_is_idempotent_and_preserves_user_lines() {
         let home_dir = tempfile::tempdir().unwrap();
@@ -1203,10 +1055,8 @@ mod tests {
         let (base_url, openai_url, api_key) = ("http://127.0.0.1:8742", "http://127.0.0.1:8742/v1", format!("cloak-{}", "b".repeat(64)));
         let fish_conf = AgentAutoWirer::fish_conf_path(home);
         storage::write_owner_only_atomically(&fish_conf, b"set -gx CUSTOM_USER_FLAG 1\n").unwrap();
-
         let aider = mk_tool("aider", "Aider", "/home/dev/.local/bin/aider");
         let hermes = mk_tool("hermes", "Hermes", "/home/dev/.cargo/bin/hermes");
-
         let out1 = AgentAutoWirer::wire_with_shell(&aider, base_url, openai_url, &api_key, home, None, TargetShell::Fish).unwrap();
         assert!(out1.launch_hint.as_deref().unwrap().contains("aider.fish"));
         let first = fs::read_to_string(&fish_conf).unwrap();
@@ -1217,21 +1067,17 @@ mod tests {
         assert!(second.contains("set -gx CUSTOM_USER_FLAG 1"));
         assert!(AgentAutoWirer::is_wired("aider", base_url, openai_url, home));
         assert_eq!(AgentAutoWirer::wired_api_key("aider", home).as_deref(), Some(api_key.as_str()));
-
         AgentAutoWirer::wire_with_shell(&hermes, base_url, openai_url, &api_key, home, None, TargetShell::Fish).unwrap();
         let both = fs::read_to_string(&fish_conf).unwrap();
         assert!(both.contains("# >>> cloak-managed:aider >>>") && both.contains("# >>> cloak-managed:hermes >>>"));
-
         assert!(AgentAutoWirer::unwire("aider", home, None).unwrap());
         assert!(!AgentAutoWirer::is_wired("aider", base_url, openai_url, home));
         assert!(AgentAutoWirer::is_wired("hermes", base_url, openai_url, home));
         let after_aider = fs::read_to_string(&fish_conf).unwrap();
         assert!(!after_aider.contains("cloak-managed:aider") && after_aider.contains("# >>> cloak-managed:hermes >>>") && after_aider.contains("set -gx CUSTOM_USER_FLAG 1"));
-
         assert!(AgentAutoWirer::unwire("hermes", home, None).unwrap());
         assert!(!AgentAutoWirer::unwire("hermes", home, None).unwrap());
         assert_eq!(fs::read_to_string(&fish_conf).unwrap().trim(), "set -gx CUSTOM_USER_FLAG 1");
-
         let clean_home = tempfile::tempdir().unwrap();
         AgentAutoWirer::wire_with_shell(&aider, base_url, openai_url, &api_key, clean_home.path(), None, TargetShell::Fish).unwrap();
         let clean_fish = AgentAutoWirer::fish_conf_path(clean_home.path());
@@ -1239,7 +1085,6 @@ mod tests {
         assert!(AgentAutoWirer::unwire("aider", clean_home.path(), None).unwrap());
         assert!(!clean_fish.exists());
     }
-
     #[test]
     fn codex_uses_responses_wire_api_and_native_context_mcp_roundtrips() {
         let home_dir = tempfile::tempdir().unwrap();
@@ -1250,7 +1095,6 @@ mod tests {
         let cfg = fs::read_to_string(home.join(".codex/config.toml")).unwrap();
         assert!(cfg.contains("wire_api = \"responses\""));
         assert!(!cfg.contains("wire_api = \"chat\""));
-
         let mcp_url = "http://127.0.0.1:8742/mcp";
         for id in ["antigravity", "claude-code", "opencode", "codex"] {
             assert!(AgentAutoWirer::supports_native_context_mcp(id));

@@ -7,15 +7,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-
 use crate::control::Reason;
 use crate::security_profile::DoorRoute;
-use crate::storage::{
-    ProcessJobObject, command_line, configure_child_death_signal, make_owner_only_dir,
-};
+use crate::storage::{ ProcessJobObject, command_line, configure_child_death_signal, make_owner_only_dir };
 
 const EMBEDDED_COVER_JSON: &str = include_str!("../../../../reference/cover.json");
 pub const DEFAULT_BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(90);
@@ -40,13 +36,7 @@ pub enum TorError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum TorState {
-    Stopped,
-    Starting,
-    Bootstrapped,
-    Failed,
-    Unavailable,
-}
+pub enum TorState { Stopped, Starting, Bootstrapped, Failed, Unavailable }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,11 +53,7 @@ pub struct TorStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TorBootstrapProgress {
-    pub percent: u8,
-    pub tag: String,
-    pub summary: String,
-}
+pub struct TorBootstrapProgress { pub percent: u8, pub tag: String, pub summary: String }
 
 pub fn parse_tor_bootstrap_line(line: &str) -> Option<TorBootstrapProgress> {
     let rest = line.split_once("[notice] Bootstrapped ")?.1;
@@ -90,7 +76,6 @@ pub fn locate_tor_binary() -> Option<PathBuf> {
         if p.is_file() { return Some(p); }
     }
     let bin = if cfg!(windows) { "tor.exe" } else { "tor" };
-
     if let Ok(exe) = std::env::current_exe() && let Some(parent) = exe.parent() {
         #[cfg(target_os = "linux")]
         let prefixes = [
@@ -105,7 +90,6 @@ pub fn locate_tor_binary() -> Option<PathBuf> {
             if p.is_file() { return Some(p); }
         }
     }
-
     if let Ok(mut dir) = std::env::current_dir() {
         for _ in 0..6 {
             for rel in ["host/.build/tor", "windows/src-tauri/target/cloud-binaries", "windows/src-tauri/binaries"] {
@@ -115,7 +99,6 @@ pub fn locate_tor_binary() -> Option<PathBuf> {
             if !dir.pop() { break; }
         }
     }
-
     #[cfg(target_os = "linux")]
     for std_path in [
         "/usr/lib/Regents Cloak/binaries/tor", "/usr/lib/Regents Cloak/tor",
@@ -125,25 +108,14 @@ pub fn locate_tor_binary() -> Option<PathBuf> {
         let p = PathBuf::from(std_path);
         if p.is_file() { return Some(p); }
     }
-
     std::env::var_os("PATH")
-        .into_iter()
-        .flat_map(|v| std::env::split_paths(&v).collect::<Vec<_>>())
-        .map(|entry| entry.join(bin))
-        .find(|p| p.is_file())
+        .into_iter().flat_map(|v| std::env::split_paths(&v).collect::<Vec<_>>()).map(|entry| entry.join(bin)).find(|p| p.is_file())
 }
 
 fn build_tor_args_with_ports(data_dir: &Path, socks_specs: &[String], owner_pid: u32) -> Vec<String> {
     let absent = data_dir.join("torrc").to_string_lossy().into_owned();
-    let mut args = vec![
-        "--defaults-torrc".into(), absent.clone(),
-        "--ignore-missing-torrc".into(),
-        "-f".into(), absent,
-    ];
-    for spec in socks_specs {
-        args.push("--SocksPort".into());
-        args.push(spec.clone());
-    }
+    let mut args = vec!["--defaults-torrc".into(), absent.clone(), "--ignore-missing-torrc".into(), "-f".into(), absent];
+    for spec in socks_specs { args.push("--SocksPort".into()); args.push(spec.clone()); }
     args.extend([
         "--CircuitBuildTimeout".into(), "20".into(),
         "--SocksTimeout".into(), "30".into(),
@@ -159,9 +131,7 @@ pub fn build_tor_args(data_dir: &Path, socks_port: u16, owner_pid: u32) -> Vec<S
 }
 
 #[cfg(unix)]
-pub fn default_tor_unix_socket_path(runtime_dir: &Path) -> PathBuf {
-    runtime_dir.join("tor-socks.sock")
-}
+pub fn default_tor_unix_socket_path(runtime_dir: &Path) -> PathBuf { runtime_dir.join("tor-socks.sock") }
 
 #[cfg(unix)]
 pub fn build_tor_args_with_unix_socket(
@@ -184,12 +154,7 @@ pub fn build_tor_args_with_unix_socket(
 }
 
 #[derive(Default)]
-struct SharedBootstrapState {
-    percent: u8,
-    bootstrapped: bool,
-    eof: bool,
-    last_notice: Option<String>,
-}
+struct SharedBootstrapState { percent: u8, bootstrapped: bool, eof: bool, last_notice: Option<String> }
 
 struct ManagedTorInner {
     state: TorState,
@@ -232,17 +197,9 @@ impl TorManager {
             }),
         }
     }
-
-    fn lock_inner(&self) -> std::sync::MutexGuard<'_, ManagedTorInner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
+    fn lock_inner(&self) -> std::sync::MutexGuard<'_, ManagedTorInner> { self.inner.lock().unwrap_or_else(|e| e.into_inner()) }
     #[cfg(unix)]
-    pub fn with_unix_socket_dir(mut self, dir: impl Into<PathBuf>) -> Self {
-        self.unix_socket_dir = Some(dir.into());
-        self
-    }
-
+    pub fn with_unix_socket_dir(mut self, dir: impl Into<PathBuf>) -> Self { self.unix_socket_dir = Some(dir.into()); self }
     pub fn with_binary_override(mut self, path: Option<PathBuf>) -> Self {
         self.binary_override = path.clone();
         if let Ok(mut g) = self.inner.lock() {
@@ -254,21 +211,11 @@ impl TorManager {
         }
         self
     }
-
-    pub fn with_bootstrap_timeout(mut self, timeout: Duration) -> Self {
-        self.bootstrap_timeout = timeout;
-        self
-    }
-
-    pub fn resolve_binary(&self) -> Option<PathBuf> {
-        self.binary_override.clone().filter(|p| p.is_file()).or_else(locate_tor_binary)
-    }
-
+    pub fn with_bootstrap_timeout(mut self, timeout: Duration) -> Self { self.bootstrap_timeout = timeout; self }
+    pub fn resolve_binary(&self) -> Option<PathBuf> { self.binary_override.clone().filter(|p| p.is_file()).or_else(locate_tor_binary) }
     pub fn start(&self, check: impl FnOnce(&Path) -> Result<(), (Reason, String)>) -> Result<TorStatus, TorError> {
         let current = self.status();
-        if current.state == TorState::Bootstrapped {
-            return Ok(current);
-        }
+        if current.state == TorState::Bootstrapped { return Ok(current); }
         let _ = self.reset();
         let binary = self.resolve_binary().ok_or(TorError::BinaryNotFound)?;
         if let Err((reason, detail)) = check(&binary) {
@@ -287,7 +234,6 @@ impl TorManager {
             g.failure = Reason::TorUnavailable;
         })
     }
-
     fn launch(&self, binary: PathBuf) -> Result<TorStatus, TorError> {
         let tor_data_dir = self.data_dir.join("tor");
         make_owner_only_dir(&tor_data_dir).map_err(|e| TorError::DataDir(e.to_string()))?;
@@ -303,35 +249,23 @@ impl TorManager {
                 let built = build_tor_args_with_unix_socket(&tor_data_dir, &sock_path, Some(socks_port), std::process::id());
                 unix_socks_path = Some(sock_path);
                 built
-            } else {
-                unix_socks_path = None;
-                build_tor_args(&tor_data_dir, socks_port, std::process::id())
-            }
+            } else { unix_socks_path = None; build_tor_args(&tor_data_dir, socks_port, std::process::id()) }
             #[cfg(not(unix))]
-            {
-                unix_socks_path = None;
-                build_tor_args(&tor_data_dir, socks_port, std::process::id())
-            }
+            { unix_socks_path = None; build_tor_args(&tor_data_dir, socks_port, std::process::id()) }
         };
-
         let mut cmd = Command::new(&binary);
         cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
+        { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
         #[cfg(target_os = "linux")]
         if let Some(ld) = build_tor_ld_library_path(&binary, std::env::var_os("LD_LIBRARY_PATH").as_deref()) {
             cmd.env("LD_LIBRARY_PATH", ld);
         }
         configure_child_death_signal(&mut cmd);
-
         let mut child = cmd.spawn().map_err(|e| TorError::SpawnFailed(e.to_string()))?;
         let job = ProcessJobObject::attach_pid(child.id()).ok();
         let stdout = child.stdout.take().ok_or_else(|| TorError::SpawnFailed("Tor stdout pipe unavailable".into()))?;
         let bootstrap = Arc::new((Mutex::new(SharedBootstrapState::default()), Condvar::new()));
-
         {
             let mut g = self.lock_inner();
             g.state = TorState::Starting;
@@ -344,7 +278,6 @@ impl TorManager {
             g.last_error = None;
             g.command = Some(command_line(&cmd));
         }
-
         let reader_state = Arc::clone(&bootstrap);
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
@@ -368,16 +301,12 @@ impl TorManager {
                                 p.percent,
                                 if p.tag.is_empty() { p.summary.as_str() } else { p.tag.as_str() }
                             ));
-                            if p.percent >= 100 {
-                                st.bootstrapped = true;
-                                cv.notify_all();
-                            }
+                            if p.percent >= 100 { st.bootstrapped = true; cv.notify_all(); }
                         }
                     }
                 }
             }
         });
-
         let deadline = Instant::now() + self.bootstrap_timeout;
         let (lock, cv) = &*bootstrap;
         let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -389,7 +318,6 @@ impl TorManager {
         }
         let (succeeded, eof, last_notice) = (st.bootstrapped, st.eof, st.last_notice.clone());
         drop(st);
-
         if succeeded {
             let mut g = self.lock_inner();
             g.state = TorState::Bootstrapped;
@@ -399,9 +327,7 @@ impl TorManager {
         }
         let err = if eof {
             TorError::ExitedEarly(last_notice.unwrap_or_else(|| "process exited without reaching 100%".into()))
-        } else {
-            TorError::BootstrapTimeout(self.bootstrap_timeout.as_secs())
-        };
+        } else { TorError::BootstrapTimeout(self.bootstrap_timeout.as_secs()) };
         let mut g = self.lock_inner();
         g.state = TorState::Failed;
         g.socks_addr = None;
@@ -409,12 +335,10 @@ impl TorManager {
         g.last_error = Some(err.to_string());
         Err(err)
     }
-
     pub fn stop(&self) -> TorStatus {
         let status = self.status();
         if status.state == TorState::Failed { status } else { self.reset() }
     }
-
     fn reset(&self) -> TorStatus {
         self.terminate_child_locked();
         {
@@ -431,25 +355,19 @@ impl TorManager {
         }
         self.status()
     }
-
     pub fn command(&self) -> Option<Vec<String>> { self.lock_inner().command.clone() }
     pub fn pid(&self) -> Option<u32> { self.lock_inner().child.as_ref().map(Child::id) }
-
     pub fn socks_addr(&self) -> Option<SocketAddr> {
         let status = self.status();
         (status.state == TorState::Bootstrapped).then(|| status.socks_addr?.parse().ok()).flatten()
     }
-
     pub fn wait_for_exit(&self) -> TorStatus {
         let bootstrap = {
             let g = self.lock_inner();
             if g.child.is_none() { drop(g); return self.status(); }
             Arc::clone(&g.bootstrap)
         };
-        {
-            let (lock, cv) = &*bootstrap;
-            drop(cv.wait_while(lock.lock().unwrap_or_else(|e| e.into_inner()), |st| !st.eof));
-        }
+        { let (lock, cv) = &*bootstrap; drop(cv.wait_while(lock.lock().unwrap_or_else(|e| e.into_inner()), |st| !st.eof)); }
         {
             let mut g = self.lock_inner();
             if Arc::ptr_eq(&g.bootstrap, &bootstrap) && let Some(child) = g.child.as_mut() {
@@ -459,7 +377,6 @@ impl TorManager {
         }
         self.status()
     }
-
     fn ended(g: &mut ManagedTorInner, exit: ExitStatus) {
         g.child = None;
         if let Some(j) = g.job.take() { j.disarm(); }
@@ -469,18 +386,14 @@ impl TorManager {
         g.state = TorState::Failed;
         g.last_error = Some(format!("Tor daemon exited unexpectedly ({exit})"));
     }
-
     #[cfg(unix)]
     pub fn unix_socks_path(&self) -> Option<PathBuf> {
         let status = self.status();
         (status.state == TorState::Bootstrapped).then(|| status.unix_socks_path.map(PathBuf::from)).flatten()
     }
-
     pub fn status(&self) -> TorStatus {
         let mut g = self.lock_inner();
-        if let Some(child) = g.child.as_mut() && let Ok(Some(exit)) = child.try_wait() {
-            Self::ended(&mut g, exit);
-        }
+        if let Some(child) = g.child.as_mut() && let Ok(Some(exit)) = child.try_wait() { Self::ended(&mut g, exit); }
         let percent = g.bootstrap.0.lock().unwrap_or_else(|e| e.into_inner()).percent;
         let summary = match g.state {
             TorState::Bootstrapped => "Connected to Tor.".into(),
@@ -506,17 +419,11 @@ impl TorManager {
             },
         }
     }
-
     fn terminate_child_locked(&self) {
         let mut g = self.lock_inner();
         g.job = None;
-        if let Some(mut child) = g.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        if let Some(sock) = g.unix_socks_path.take() {
-            let _ = fs::remove_file(sock);
-        }
+        if let Some(mut child) = g.child.take() { let _ = child.kill(); let _ = child.wait(); }
+        if let Some(sock) = g.unix_socks_path.take() { let _ = fs::remove_file(sock); }
     }
 }
 
@@ -527,14 +434,10 @@ impl Drop for TorManager {
 #[cfg(any(target_os = "linux", test))]
 pub fn build_tor_ld_library_path(binary: &Path, existing: Option<&OsStr>) -> Option<OsString> {
     let mut dirs = Vec::new();
-    if let Some(parent) = binary.parent().filter(|p| !p.as_os_str().is_empty()) {
-        dirs.push(parent.to_path_buf());
-    }
+    if let Some(parent) = binary.parent().filter(|p| !p.as_os_str().is_empty()) { dirs.push(parent.to_path_buf()); }
     if let Some(prev) = existing {
         for entry in std::env::split_paths(prev) {
-            if !entry.as_os_str().is_empty() && !dirs.contains(&entry) {
-                dirs.push(entry);
-            }
+            if !entry.as_os_str().is_empty() && !dirs.contains(&entry) { dirs.push(entry); }
         }
     }
     (!dirs.is_empty()).then(|| std::env::join_paths(dirs).ok()).flatten()
@@ -542,8 +445,7 @@ pub fn build_tor_ld_library_path(binary: &Path, existing: Option<&OsStr>) -> Opt
 
 fn allocate_loopback_port() -> Result<u16, TorError> {
     TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-        .and_then(|l| l.local_addr().map(|a| a.port()))
-        .map_err(|e| TorError::PortAllocation(e.to_string()))
+        .and_then(|l| l.local_addr().map(|a| a.port())).map_err(|e| TorError::PortAllocation(e.to_string()))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -559,31 +461,23 @@ fn default_cover_rate() -> f64 { 0.05 }
 fn default_cover_concurrency() -> usize { 2 }
 
 #[derive(Debug, Clone)]
-pub struct CoverTrafficPolicy {
-    config: CoverConfig,
-}
+pub struct CoverTrafficPolicy { config: CoverConfig }
 
 impl CoverTrafficPolicy {
     pub const MIN_INTERVAL_MS: u64 = 1_000;
     pub const MAX_INTERVAL_MS: u64 = 120_000;
-
     pub fn embedded() -> Self {
         Self { config: serde_json::from_str(EMBEDDED_COVER_JSON).expect("embedded reference/cover.json must remain valid JSON") }
     }
-
     pub fn load_from_path_or_embedded(path: Option<&Path>) -> Self {
         if let Some(p) = path
-            && let Ok(text) = fs::read_to_string(p)
-            && let Ok(cfg) = serde_json::from_str::<CoverConfig>(&text)
-            && !cfg.urls.is_empty()
+            && let Ok(text) = fs::read_to_string(p) && let Ok(cfg) = serde_json::from_str::<CoverConfig>(&text) && !cfg.urls.is_empty()
         {
             return Self { config: cfg };
         }
         Self::embedded()
     }
-
     pub const fn locked_on_for_zkapi(&self) -> bool { true }
-
     pub const fn effective_enabled_for_route(&self, route: DoorRoute, user_enabled: bool) -> bool {
         match route {
             DoorRoute::Zkapi => true,
@@ -593,21 +487,18 @@ impl CoverTrafficPolicy {
             | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes => user_enabled,
         }
     }
-
     pub fn target_count(&self) -> usize { self.config.urls.len() }
     pub fn urls(&self) -> &[String] { &self.config.urls }
     pub fn rate_per_second(&self) -> f64 {
         if self.config.rate.is_finite() && self.config.rate > 0.0 { self.config.rate } else { default_cover_rate() }
     }
     pub fn concurrency(&self) -> usize { self.config.concurrency.max(1) }
-
     pub fn next_interval_ms(&self, unit_random: f64) -> u64 {
         let u = if unit_random.is_finite() { unit_random.clamp(1e-6, 1.0 - 1e-6) } else { 0.5 };
         let ms = (-(1.0 - u).ln() / self.rate_per_second() * 1_000.0).round();
         if !ms.is_finite() { return Self::MAX_INTERVAL_MS; }
         (ms as u64).clamp(Self::MIN_INTERVAL_MS, Self::MAX_INTERVAL_MS)
     }
-
     pub fn pick_target(&self, index_random: usize) -> Option<&str> {
         (!self.config.urls.is_empty()).then(|| self.config.urls[index_random % self.config.urls.len()].as_str())
     }
@@ -616,7 +507,6 @@ impl CoverTrafficPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[cfg(unix)]
     fn write_mock_tor(dir: &Path, name: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -625,21 +515,16 @@ mod tests {
         fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
         script
     }
-
     #[test]
     fn parses_tor_bootstrap_progress_lines() {
         for (line, pct, tag) in [
             ("Dec 02 10:00:00.000 [notice] Bootstrapped 0% (starting): Starting", 0, "starting"),
             ("Dec 02 10:00:02.000 [notice] Bootstrapped 45% (requesting_descriptors): Asking for relay descriptors", 45, "requesting_descriptors"),
             ("Dec 02 10:00:05.000 [notice] Bootstrapped 100% (done): Done", 100, "done"),
-        ] {
-            let p = parse_tor_bootstrap_line(line).unwrap();
-            assert_eq!((p.percent, p.tag.as_str()), (pct, tag));
-        }
+        ] { let p = parse_tor_bootstrap_line(line).unwrap(); assert_eq!((p.percent, p.tag.as_str()), (pct, tag)); }
         assert!(parse_tor_bootstrap_line("[warn] unrelated log line").is_none());
         assert!(parse_tor_bootstrap_line("[notice] Bootstrapped 150% (invalid)").is_none());
     }
-
     #[test]
     fn builds_exact_hardened_tor_arguments() {
         let args = build_tor_args(Path::new("/tmp/cloak-tor-test"), 19050, 4242);
@@ -647,7 +532,6 @@ mod tests {
             assert!(args.iter().any(|a| a == expected), "missing {expected}");
         }
     }
-
     #[test]
     fn cover_traffic_policy_embeds_reference_catalog_and_locks_on_for_zkapi() {
         let policy = CoverTrafficPolicy::embedded();
@@ -659,7 +543,6 @@ mod tests {
         }
         assert!(policy.pick_target(0).is_some());
     }
-
     #[cfg(unix)]
     #[test]
     fn tor_manager_bootstraps_and_stops_mock_daemon_cleanly() {
@@ -668,7 +551,6 @@ mod tests {
         let script = write_mock_tor(dir.path(), "mock-tor",
             "#!/bin/sh\n: > \"$(dirname \"$0\")/ran\"\necho 'Dec 02 10:00:00 [notice] Bootstrapped 25% (loading_status): Loading'\necho 'Dec 02 10:00:01 [notice] Bootstrapped 100% (done): Done'\nsleep 30\n");
         let mgr = TorManager::new(dir.path()).with_binary_override(Some(script.clone())).with_bootstrap_timeout(Duration::from_secs(5));
-
         let mut checked = None;
         let refused = mgr.start(|b| { checked = Some(b.to_path_buf()); Err((Reason::PartChanged, "tor: changed".into())) });
         assert!(matches!(refused, Err(TorError::Refused(Reason::PartChanged, _))));
@@ -676,12 +558,10 @@ mod tests {
         assert!(!ran.exists() && mgr.pid().is_none());
         let st = mgr.status();
         assert_eq!((st.state, st.stop_reason, mgr.stop().stop_reason), (TorState::Failed, Some(Reason::PartChanged), Some(Reason::PartChanged)));
-
         let started = mgr.start(|_| Ok(())).expect("mock tor bootstraps");
         assert!(ran.exists() && started.state == TorState::Bootstrapped && started.bootstrap_percent == 100 && mgr.socks_addr().is_some());
         assert!(mgr.stop().state == TorState::Stopped && mgr.socks_addr().is_none());
     }
-
     #[cfg(unix)]
     #[test]
     fn builds_unix_domain_socket_tor_args_with_isolate_socks_auth() {
@@ -694,7 +574,6 @@ mod tests {
         let dual = build_tor_args_with_unix_socket(dir, Path::new("/tmp/cloak dir/tor-socks.sock"), Some(19051), 9999);
         assert!(dual.contains(&"unix:\"/tmp/cloak dir/tor-socks.sock\" IsolateSOCKSAuth".into()) && dual.contains(&"127.0.0.1:19051 IsolateSOCKSAuth".into()));
     }
-
     #[cfg(unix)]
     #[test]
     fn tor_manager_with_unix_socket_dir_creates_owner_only_dir_and_tracks_socket() {
@@ -714,7 +593,6 @@ mod tests {
         assert!(recorded.contains("tor-socks.sock") && recorded.contains("IsolateSOCKSAuth"));
         assert!(mgr.stop().state == TorState::Stopped && mgr.unix_socks_path().is_none());
     }
-
     #[test]
     fn builds_linux_tor_ld_library_path_without_duplicates() {
         let bin = Path::new("/usr/lib/Regents Cloak/binaries/tor");

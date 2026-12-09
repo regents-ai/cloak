@@ -6,7 +6,6 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
-
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -22,22 +21,11 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Command {
-    Status,
-    Start,
-    Pause,
-    Resume,
-    Stop,
-    Verify,
-    Doctor,
-}
+pub enum Command { Status, Start, Pause, Resume, Stop, Verify, Doctor }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Request {
-    command: Command,
-    version: u32,
-}
+struct Request { command: Command, version: u32 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Response {
@@ -71,26 +59,14 @@ pub struct StatusDocument {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Check {
-    pub at: DateTime<Utc>,
-    pub detail: String,
-    pub passed: bool,
-}
+pub struct Check { pub at: DateTime<Utc>, pub detail: String, pub passed: bool }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Finding {
-    pub detail: String,
-    pub name: String,
-    pub passed: bool,
-}
+pub struct Finding { pub detail: String, pub name: String, pub passed: bool }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Refusal {
-    Busy,
-    NotPaused,
-    LocalOnly,
-}
+pub enum Refusal { Busy, NotPaused, LocalOnly }
 
 impl Refusal {
     pub fn title(self) -> &'static str {
@@ -104,14 +80,7 @@ impl Refusal {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum State {
-    Preparing,
-    Ready,
-    Running,
-    Paused,
-    Stopping,
-    NeedsAttention,
-}
+pub enum State { Preparing, Ready, Running, Paused, Stopping, NeedsAttention }
 
 impl State {
     pub fn title(self) -> &'static str {
@@ -128,26 +97,11 @@ impl State {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Status {
-    UnsupportedHardware,
-    Checking,
-    Ready,
-    Running,
-    Paused,
-    Failed,
-}
+pub enum Status { UnsupportedHardware, Checking, Ready, Running, Paused, Failed }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Reason {
-    UnsupportedHardware,
-    PartMissing,
-    PartChanged,
-    TorUnavailable,
-    TorStopped,
-    GuestFailed,
-    CheckFailed,
-}
+pub enum Reason { UnsupportedHardware, PartMissing, PartChanged, TorUnavailable, TorStopped, GuestFailed, CheckFailed }
 
 impl Reason {
     pub fn title(self) -> &'static str {
@@ -161,7 +115,6 @@ impl Reason {
             Self::CheckFailed => "The startup check failed.",
         }
     }
-
     pub fn remedy(self) -> &'static str {
         match self {
             Self::UnsupportedHardware => "It likely runs an older Windows, or Virtual Machine Platform is off. Use Windows 10 or 11 (build 19041 or later) with Virtual Machine Platform on.",
@@ -173,10 +126,7 @@ impl Reason {
             Self::CheckFailed => "This PC may have been too busy to finish it in time. Start again.",
         }
     }
-
-    pub fn starts_again(self) -> bool {
-        !matches!(self, Self::UnsupportedHardware | Self::PartMissing | Self::PartChanged)
-    }
+    pub fn starts_again(self) -> bool { !matches!(self, Self::UnsupportedHardware | Self::PartMissing | Self::PartChanged) }
 }
 
 impl std::fmt::Display for Reason {
@@ -187,19 +137,10 @@ impl std::fmt::Display for Reason {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum NextAction {
-    Start,
-    Pause,
-    Wait,
-    None,
-}
+pub enum NextAction { Start, Pause, Wait, None }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ControlError {
-    NotRunning,
-    Refused,
-    Failed(String),
-}
+pub enum ControlError { NotRunning, Refused, Failed(String) }
 
 impl std::fmt::Display for ControlError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -223,9 +164,7 @@ where
     let Ok(Some(request)) = tokio::time::timeout(REQUEST_TIMEOUT, read_request(&mut stream)).await else { return };
     let Ok(mut line) = serde_json::to_vec(&handler(request.command).await) else { return };
     line.push(b'\n');
-    if stream.write_all(&line).await.is_err() {
-        return;
-    }
+    if stream.write_all(&line).await.is_err() { return; }
     let _ = tokio::time::timeout(REQUEST_TIMEOUT, stream.read(&mut [0; 1])).await;
 }
 
@@ -234,48 +173,34 @@ async fn read_request<S: AsyncRead + Unpin>(stream: &mut S) -> Option<Request> {
     let mut buffer = [0; 4096];
     while !data.contains(&b'\n') {
         let read = stream.read(&mut buffer).await.ok()?;
-        if read == 0 || data.len() + read > REQUEST_LIMIT {
-            return None;
-        }
+        if read == 0 || data.len() + read > REQUEST_LIMIT { return None; }
         data.extend_from_slice(&buffer[..read]);
     }
     let (line, rest) = data.split_at(data.iter().position(|&b| b == b'\n')?);
-    if rest.len() != 1 {
-        return None;
-    }
+    if rest.len() != 1 { return None; }
     let request: Request = serde_json::from_slice(line).ok()?;
     (request.version == VERSION).then_some(request)
 }
 
 /// Sends `command` over `stream` and returns the answer.
 pub fn exchange<S: Read + Write>(mut stream: S, command: Command) -> Result<Response, ControlError> {
-    let mut line = serde_json::to_vec(&Request { command, version: VERSION })
-        .map_err(|e| ControlError::Failed(e.to_string()))?;
+    let mut line = serde_json::to_vec(&Request { command, version: VERSION }).map_err(|e| ControlError::Failed(e.to_string()))?;
     line.push(b'\n');
     stream.write_all(&line).map_err(|_| ControlError::Refused)?;
     let mut answer = Vec::new();
     let _ = BufReader::new(stream).read_until(b'\n', &mut answer);
-    if answer.is_empty() {
-        return Err(ControlError::Refused);
-    }
+    if answer.is_empty() { return Err(ControlError::Refused); }
     serde_json::from_slice(&answer).map_err(|e| ControlError::Failed(format!("unreadable response: {e}")))
 }
 
 /// Sends `command` to the running app and returns its answer once settled.
-pub fn send(command: Command) -> Result<Response, ControlError> {
-    exchange(pipe::open()?, command)
-}
+pub fn send(command: Command) -> Result<Response, ControlError> { exchange(pipe::open()?, command) }
 
 /// Opens the Cloak app at `app` in the tray, for `cloak start`.
 pub fn open_app(app: &Path) -> io::Result<()> {
     pipe::keep_own_streams();
     std::process::Command::new(app)
-        .arg(BACKGROUND_FLAG)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(drop)
+        .arg(BACKGROUND_FLAG).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(drop)
 }
 
 /// Serves `handler` to `cloak` until the channel fails, and returns why.
@@ -298,37 +223,26 @@ mod pipe {
     use std::io;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
-
     use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
     use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, LocalFree, SetHandleInformation};
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-    };
+    use windows_sys::Win32::Security::Authorization::{ ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1 };
     use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
     use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
     use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
-
     use super::{Command, ControlError, Response, serve_connection};
     use crate::storage::{current_user_sid_string, runs_as_this_account};
-
     fn name(sid: &str) -> String {
         format!(r"\\.\pipe\sh.regents.cloak.control.{sid}")
     }
-
     pub(super) fn keep_own_streams() {
         for stream in [io::stdin().as_raw_handle(), io::stdout().as_raw_handle(), io::stderr().as_raw_handle()] {
             unsafe { SetHandleInformation(stream, HANDLE_FLAG_INHERIT, 0) };
         }
     }
-
     pub(super) fn open() -> Result<std::fs::File, ControlError> {
         let sid = current_user_sid_string().map_err(|e| ControlError::Failed(format!("cannot read this account: {e}")))?;
         let name = name(&sid);
-        let pipe = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .security_qos_flags(SECURITY_IDENTIFICATION)
-            .open(&name)
+        let pipe = std::fs::OpenOptions::new().read(true).write(true).security_qos_flags(SECURITY_IDENTIFICATION).open(&name)
             .map_err(|e| match e.kind() {
                 io::ErrorKind::NotFound => ControlError::NotRunning,
                 _ => ControlError::Failed(format!("cannot reach {name}: {e}")),
@@ -343,7 +257,6 @@ mod pipe {
         }
         Ok(pipe)
     }
-
     pub(super) async fn listen<H, F>(handler: H) -> io::Result<Infallible>
     where
         H: Fn(Command) -> F + Clone + Send + 'static,
@@ -355,12 +268,9 @@ mod pipe {
         loop {
             let connected = waiting.connect().await;
             let instance = std::mem::replace(&mut waiting, create(&name, &sid, false)?);
-            if connected.is_ok() {
-                tokio::spawn(serve_connection(instance, handler.clone()));
-            }
+            if connected.is_ok() { tokio::spawn(serve_connection(instance, handler.clone())); }
         }
     }
-
     fn create(name: &str, sid: &str, first: bool) -> io::Result<NamedPipeServer> {
         let descriptor = OwnerOnly::new(sid)?;
         let mut attributes = SECURITY_ATTRIBUTES {
@@ -375,9 +285,7 @@ mod pipe {
                 .create_with_security_attributes_raw(name, (&mut attributes as *mut SECURITY_ATTRIBUTES).cast::<c_void>())
         }
     }
-
     struct OwnerOnly(PSECURITY_DESCRIPTOR);
-
     impl OwnerOnly {
         fn new(sid: &str) -> io::Result<Self> {
             let text: Vec<u16> = format!("D:P(A;;GA;;;{sid})").encode_utf16().chain(Some(0)).collect();
@@ -385,13 +293,10 @@ mod pipe {
             let made = unsafe {
                 ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(), SDDL_REVISION_1, &mut descriptor, std::ptr::null_mut())
             };
-            if made == 0 {
-                return Err(io::Error::last_os_error());
-            }
+            if made == 0 { return Err(io::Error::last_os_error()); }
             Ok(Self(descriptor))
         }
     }
-
     impl Drop for OwnerOnly {
         fn drop(&mut self) {
             unsafe { LocalFree(self.0) };
@@ -408,34 +313,24 @@ mod pipe {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::os::unix::net::UnixStream as StdUnixStream;
     use std::path::{Path, PathBuf};
-
     use tokio::net::UnixListener;
-
     use super::{Command, ControlError, Response, serve_connection};
     use crate::storage::{default_runtime_dir, make_owner_only_dir};
-
     pub(super) fn keep_own_streams() {}
-
     pub(super) fn socket_path() -> PathBuf {
         std::env::var("CLOAK_CONTROL_SOCKET")
             .ok()
             .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| default_runtime_dir().join("control.sock"))
+            .filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| default_runtime_dir().join("control.sock"))
     }
-
     fn current_euid() -> io::Result<u32> {
         #[cfg(target_os = "linux")]
         {
             Ok(unsafe { libc::geteuid() })
         }
         #[cfg(not(target_os = "linux"))]
-        {
-            Ok(tempfile::NamedTempFile::new()?.as_file().metadata()?.uid())
-        }
+        { Ok(tempfile::NamedTempFile::new()?.as_file().metadata()?.uid()) }
     }
-
     #[cfg(target_os = "linux")]
     fn verify_server_peer_uid(stream: &StdUnixStream, expected_uid: u32) -> Result<(), ControlError> {
         use std::os::unix::io::AsRawFd;
@@ -452,16 +347,9 @@ mod pipe {
         }
         Ok(())
     }
-
     #[cfg(not(target_os = "linux"))]
-    fn verify_server_peer_uid(_stream: &StdUnixStream, _expected_uid: u32) -> Result<(), ControlError> {
-        Ok(())
-    }
-
-    pub(super) fn open() -> Result<StdUnixStream, ControlError> {
-        open_at(&socket_path())
-    }
-
+    fn verify_server_peer_uid(_stream: &StdUnixStream, _expected_uid: u32) -> Result<(), ControlError> { Ok(()) }
+    pub(super) fn open() -> Result<StdUnixStream, ControlError> { open_at(&socket_path()) }
     pub(super) fn open_at(path: &Path) -> Result<StdUnixStream, ControlError> {
         let expected_uid = current_euid().map_err(|e| ControlError::Failed(format!("cannot read this account: {e}")))?;
         let meta = std::fs::symlink_metadata(path).map_err(|e| match e.kind() {
@@ -478,31 +366,22 @@ mod pipe {
         verify_server_peer_uid(&stream, expected_uid)?;
         Ok(stream)
     }
-
     struct SocketGuard(PathBuf);
     impl Drop for SocketGuard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
+        fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
     }
-
     pub(super) async fn listen<H, F>(handler: H) -> io::Result<Infallible>
     where
         H: Fn(Command) -> F + Clone + Send + 'static,
         F: Future<Output = Response> + Send + 'static,
-    {
-        listen_at(socket_path(), handler).await
-    }
-
+    { listen_at(socket_path(), handler).await }
     pub(super) async fn listen_at<H, F>(path: PathBuf, handler: H) -> io::Result<Infallible>
     where
         H: Fn(Command) -> F + Clone + Send + 'static,
         F: Future<Output = Response> + Send + 'static,
     {
         let expected_uid = current_euid()?;
-        if let Some(parent) = path.parent() && !parent.as_os_str().is_empty() {
-            make_owner_only_dir(parent)?;
-        }
+        if let Some(parent) = path.parent() && !parent.as_os_str().is_empty() { make_owner_only_dir(parent)?; }
         if path.exists() {
             match StdUnixStream::connect(&path) {
                 Ok(_) => return Err(io::Error::new(io::ErrorKind::AddrInUse, format!("another Cloak instance is already listening on {}", path.display()))),
@@ -517,9 +396,7 @@ mod pipe {
         let _guard = SocketGuard(path);
         loop {
             let (stream, _) = listener.accept().await?;
-            if stream.peer_cred().is_ok_and(|c| c.uid() == expected_uid) {
-                tokio::spawn(serve_connection(stream, handler.clone()));
-            }
+            if stream.peer_cred().is_ok_and(|c| c.uid() == expected_uid) { tokio::spawn(serve_connection(stream, handler.clone())); }
         }
     }
 }
@@ -540,7 +417,6 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use super::*;
-
     fn answer() -> Response {
         Response::new(
             None,
@@ -551,7 +427,6 @@ mod tests {
             None,
         )
     }
-
     async fn connect(bytes: &[u8]) -> (Option<Command>, Vec<u8>) {
         let (mut client, server) = tokio::io::duplex(REQUEST_LIMIT * 2);
         let reached = Arc::new(Mutex::new(None));
@@ -568,7 +443,6 @@ mod tests {
         let command = *reached.lock().unwrap();
         (command, back)
     }
-
     #[tokio::test]
     async fn only_one_line_naming_one_of_the_seven_commands_reaches_the_app() {
         let oversized = format!("{{\"command\":\"status\",\"version\":1,\"pad\":\"{}\"}}\n", "a".repeat(REQUEST_LIMIT));
@@ -589,7 +463,6 @@ mod tests {
             assert_eq!(reached, None, "{:?}", String::from_utf8_lossy(bytes));
             assert!(back.is_empty(), "{:?}", String::from_utf8_lossy(bytes));
         }
-
         for command in [Command::Status, Command::Start, Command::Pause, Command::Resume, Command::Stop, Command::Verify, Command::Doctor] {
             let mut line = serde_json::to_vec(&Request { command, version: VERSION }).unwrap();
             line.push(b'\n');
@@ -600,7 +473,6 @@ mod tests {
             assert_eq!(serde_json::from_slice::<Response>(&back).unwrap(), answer());
         }
     }
-
     #[cfg(unix)]
     #[tokio::test]
     async fn unix_control_socket_roundtrips_and_enforces_single_listener_and_perms() {
@@ -608,16 +480,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("rt").join("control.sock");
         assert_eq!(pipe::open_at(&sock).err(), Some(ControlError::NotRunning));
-
         std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
         { let _stale = std::os::unix::net::UnixListener::bind(&sock).unwrap(); }
         assert!(sock.exists());
-
         let sock_srv = sock.clone();
         let server = tokio::spawn(async move {
             let _ = pipe::listen_at(sock_srv, |cmd| async move { assert_eq!(cmd, Command::Status); answer() }).await;
         });
-
         let mut stream = None;
         for _ in 0..40 {
             if let Ok(s) = pipe::open_at(&sock) { stream = Some(s); break; }
@@ -626,7 +495,6 @@ mod tests {
         let stream = stream.expect("connect to Unix control socket");
         assert_eq!(std::fs::metadata(sock.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777, 0o600);
-
         let resp = tokio::task::spawn_blocking(move || exchange(stream, Command::Status)).await.unwrap().expect("exchange Status");
         assert_eq!(resp, answer());
         assert_eq!(pipe::listen_at(sock.clone(), |_| async { answer() }).await.unwrap_err().kind(), io::ErrorKind::AddrInUse);

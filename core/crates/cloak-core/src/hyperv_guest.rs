@@ -1,12 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use thiserror::Error;
 use uuid::Uuid;
-
 use crate::control::Reason;
 use crate::security_profile::PlatformKind;
 use crate::tor::locate_tor_binary;
@@ -65,7 +63,6 @@ pub fn send_firecracker_balloon_patch(api_socket: &Path, reclaim_mib: u64) -> Re
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
-
     let body = build_firecracker_balloon_patch_json(reclaim_mib).to_string();
     let req = format!(
         "PATCH /balloon HTTP/1.1\r\nHost: localhost\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -97,18 +94,12 @@ pub fn vsock_port_to_hv_guid(port: u32) -> String {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WinGuid {
-    pub data1: u32,
-    pub data2: u16,
-    pub data3: u16,
-    pub data4: [u8; 8],
-}
+pub struct WinGuid { pub data1: u32, pub data2: u16, pub data3: u16, pub data4: [u8; 8] }
 
 impl WinGuid {
     pub const fn from_vsock_port(port: u32) -> Self {
         Self { data1: port, data2: 0xfacb, data3: 0x11e6, data4: [0xbd, 0x58, 0x64, 0x00, 0x6a, 0x79, 0x86, 0xd3] }
     }
-
     pub fn from_uuid_str(raw: &str) -> Option<Self> {
         let uuid = Uuid::parse_str(raw.trim()).ok()?;
         let (data1, data2, data3, data4) = uuid.as_fields();
@@ -118,12 +109,7 @@ impl WinGuid {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SockAddrHv {
-    pub family: u16,
-    pub reserved: u16,
-    pub vm_id: WinGuid,
-    pub service_id: WinGuid,
-}
+pub struct SockAddrHv { pub family: u16, pub reserved: u16, pub vm_id: WinGuid, pub service_id: WinGuid }
 
 impl SockAddrHv {
     pub const fn new(vm_id: WinGuid, vsock_port: u32) -> Self {
@@ -134,9 +120,7 @@ impl SockAddrHv {
 pub fn validate_socks5_greeting(bytes: &[u8]) -> bool {
     bytes.len() >= 3
         && bytes[0] == 0x05
-        && bytes[1] > 0
-        && bytes.len() == 2 + bytes[1] as usize
-        && bytes[2..].iter().all(|&m| m == 0x00 || m == 0x02)
+        && bytes[1] > 0 && bytes.len() == 2 + bytes[1] as usize && bytes[2..].iter().all(|&m| m == 0x00 || m == 0x02)
 }
 
 #[derive(Debug, Error)]
@@ -204,16 +188,12 @@ pub fn build_hcs_compute_system_json(config: &HyperVGuestConfig) -> Value {
     let connect_access = ADMIN_ACCESS;
     #[cfg(windows)]
     let connect_access = crate::storage::current_user_sid_string()
-        .map(|sid| format!("{ADMIN_ACCESS}(A;;FA;;;{sid})"))
-        .unwrap_or_else(|_| ADMIN_ACCESS.to_owned());
-
+        .map(|sid| format!("{ADMIN_ACCESS}(A;;FA;;;{sid})")).unwrap_or_else(|_| ADMIN_ACCESS.to_owned());
     let mut service_table = Map::new();
     for &port in config.allowlisted_ports.iter().filter(|p| ALLOWLISTED_VSOCK_PORTS.contains(p)) {
         let bind_access = if matches!(port, VSOCK_PORT_DOOR | VSOCK_PORT_TOR) {
             json!(connect_access)
-        } else {
-            json!(ADMIN_ACCESS)
-        };
+        } else { json!(ADMIN_ACCESS) };
         service_table.insert(
             vsock_port_to_hv_guid(port),
             json!({
@@ -223,7 +203,6 @@ pub fn build_hcs_compute_system_json(config: &HyperVGuestConfig) -> Value {
             }),
         );
     }
-
     let mut devices = Map::new();
     devices.insert(
         "HvSocket".into(),
@@ -235,7 +214,6 @@ pub fn build_hcs_compute_system_json(config: &HyperVGuestConfig) -> Value {
             json!({ "payment": { "Attachments": { "0": { "Type": "VirtualDisk", "Path": vhdx.to_string_lossy(), "ReadOnly": false } } } }),
         );
     }
-
     json!({
         "Owner": "RegentsCloak",
         "SchemaVersion": { "Major": 2, "Minor": 1 },
@@ -279,11 +257,8 @@ pub struct HyperVPreflightReport {
 fn resolve_guest_artifacts_dir(data_dir: &Path) -> PathBuf {
     if let Ok(exe) = std::env::current_exe()
         && let Some(sibling) = exe.parent().map(|p| p.join("guest"))
-        && sibling.join("Image").is_file()
-        && sibling.join("initrd.gz").is_file()
-    {
-        return sibling;
-    }
+        && sibling.join("Image").is_file() && sibling.join("initrd.gz").is_file()
+    { return sibling; }
     data_dir.join("guest")
 }
 
@@ -294,13 +269,11 @@ pub fn check_hyperv_preflight(data_dir: &Path) -> HyperVPreflightReport {
     let initrd_present = guest_dir.join("initrd.gz").is_file();
     let payment_disk_present = data_dir.join("guest/payment-disk.vhdx").is_file() || guest_dir.join("payment-disk.vhdx").is_file();
     let tor_binary_present = locate_tor_binary().is_some();
-
     #[cfg(windows)]
     let (supported_os, os_version, computecore_available, vm_platform_enabled) = windows_hcs::probe_capabilities();
     #[cfg(not(windows))]
     let (supported_os, os_version, computecore_available, vm_platform_enabled) =
         (false, format!("{} {}", std::env::consts::OS, std::env::consts::ARCH), false, false);
-
     let (mut missing_items, mut remediation_commands) = (Vec::new(), Vec::new());
     let os_words = format!("The Sealed VM needs Windows 10 build 19041 or later. This PC has {os_version}.");
     if !supported_os {
@@ -313,18 +286,13 @@ pub fn check_hyperv_preflight(data_dir: &Path) -> HyperVPreflightReport {
         missing_items.push(VM_PLATFORM_WORDS.into());
         remediation_commands.push("Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -NoRestart".into());
     }
-    if !kernel_image_present || !initrd_present {
-        missing_items.push(Reason::PartMissing.to_string());
-    }
+    if !kernel_image_present || !initrd_present { missing_items.push(Reason::PartMissing.to_string()); }
     let ready_to_boot = supported_os && computecore_available && vm_platform_enabled && kernel_image_present && initrd_present;
     let summary = if ready_to_boot {
         "This PC is ready to start the Sealed VM.".into()
     } else if !supported_os {
         os_words
-    } else {
-        "This PC isn't ready for the Sealed VM yet.".into()
-    };
-
+    } else { "This PC isn't ready for the Sealed VM yet.".into() };
     HyperVPreflightReport {
         platform, supported_os, os_version, computecore_available, vm_platform_enabled,
         kernel_image_present, initrd_present, payment_disk_present, tor_binary_present,
@@ -334,12 +302,7 @@ pub fn check_hyperv_preflight(data_dir: &Path) -> HyperVPreflightReport {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum VmState {
-    Stopped,
-    Starting,
-    Running,
-    Unavailable,
-}
+pub enum VmState { Stopped, Starting, Running, Unavailable }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -355,10 +318,7 @@ pub struct VmStatus {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct StartupCheck {
-    pub passed: bool,
-    pub at: DateTime<Utc>,
-}
+pub struct StartupCheck { pub passed: bool, pub at: DateTime<Utc> }
 
 struct SupervisorInner {
     state: VmState,
@@ -394,49 +354,25 @@ impl HyperVGuestSupervisor {
             }),
         }
     }
-
-    fn lock_inner(&self) -> std::sync::MutexGuard<'_, SupervisorInner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
+    fn lock_inner(&self) -> std::sync::MutexGuard<'_, SupervisorInner> { self.inner.lock().unwrap_or_else(|e| e.into_inner()) }
     pub fn preflight(&self) -> HyperVPreflightReport { check_hyperv_preflight(&self.data_dir) }
-
-    pub fn hcs_spec_preview(&self) -> Value {
-        build_hcs_compute_system_json(&HyperVGuestConfig::for_data_dir(&self.data_dir))
-    }
-
+    pub fn hcs_spec_preview(&self) -> Value { build_hcs_compute_system_json(&HyperVGuestConfig::for_data_dir(&self.data_dir)) }
     /// Reclaims idle Sealed VM RAM down to `GUEST_MEMORY_MIN_MIB` (`256 MiB`, matching macOS `Guest.reclaimIdleMemory`).
-    pub fn reclaim_idle_memory(&self) -> Result<u64, HyperVError> {
-        self.set_dynamic_memory_mib(GUEST_MEMORY_MIN_MIB)
-    }
-
+    pub fn reclaim_idle_memory(&self) -> Result<u64, HyperVError> { self.set_dynamic_memory_mib(GUEST_MEMORY_MIN_MIB) }
     /// Restores full Sealed VM startup RAM (`GUEST_MEMORY_MIB` = `512 MiB`, matching macOS `Guest.restoreFullMemory`).
-    pub fn restore_full_memory(&self) -> Result<u64, HyperVError> {
-        self.set_dynamic_memory_mib(GUEST_MEMORY_MIB)
-    }
-
+    pub fn restore_full_memory(&self) -> Result<u64, HyperVError> { self.set_dynamic_memory_mib(GUEST_MEMORY_MIB) }
     fn set_dynamic_memory_mib(&self, target_mib: u64) -> Result<u64, HyperVError> {
         let clamped = target_mib.clamp(GUEST_MEMORY_MIN_MIB, GUEST_MEMORY_MAX_MIB);
         let guard = self.lock_inner();
         #[cfg(windows)]
         {
-            if let Some(vm) = guard.hcs_handle.as_ref() {
-                return vm.modify_memory_mib(clamped);
-            }
+            if let Some(vm) = guard.hcs_handle.as_ref() { return vm.modify_memory_mib(clamped); }
             Err(HyperVError::NotRunning)
         }
         #[cfg(not(windows))]
-        {
-            let _ = (&guard, clamped);
-            Err(HyperVError::NotRunning)
-        }
+        { let _ = (&guard, clamped); Err(HyperVError::NotRunning) }
     }
-
-    pub fn status(&self) -> VmStatus {
-        let mut guard = self.lock_inner();
-        self.refresh_and_describe(&mut guard)
-    }
-
+    pub fn status(&self) -> VmStatus { let mut guard = self.lock_inner(); self.refresh_and_describe(&mut guard) }
     fn refresh_and_describe(&self, guard: &mut SupervisorInner) -> VmStatus {
         #[cfg(windows)]
         if let Some(vm) = guard.hcs_handle.as_ref() {
@@ -455,7 +391,6 @@ impl HyperVGuestSupervisor {
         }
         self.describe(guard)
     }
-
     fn describe(&self, guard: &SupervisorInner) -> VmStatus {
         let summary = match guard.state {
             VmState::Running => "The Sealed VM is running.".into(),
@@ -473,7 +408,6 @@ impl HyperVGuestSupervisor {
             last_check: guard.last_check,
         }
     }
-
     pub fn start(
         &self,
         check: impl FnOnce(&HyperVGuestConfig) -> Result<(), (Reason, String)>,
@@ -546,15 +480,12 @@ impl HyperVGuestSupervisor {
             }
         }
     }
-
     pub fn stop(&self) -> VmStatus {
         #[cfg(windows)]
         let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         {
             let mut g = self.lock_inner();
-            if g.stop_reason.is_some() {
-                return self.describe(&g);
-            }
+            if g.stop_reason.is_some() { return self.describe(&g); }
             #[cfg(windows)]
             if let Some(vm) = g.hcs_handle.as_ref() {
                 if let Err(err) = vm.stop() {
@@ -572,14 +503,12 @@ impl HyperVGuestSupervisor {
         }
         self.status()
     }
-
     #[cfg(windows)]
     pub fn connect_vsock_port(&self, port: u32) -> Result<socket2::Socket, HyperVError> {
         let vm_guid = self.running_vm_for(port)?;
         windows_hcs::connect_vsock(vm_guid, port, std::time::Duration::from_secs(30))
             .map_err(|e| HyperVError::Socket(format!("connect port {port}: {e}")))
     }
-
     #[cfg(windows)]
     pub fn accept_vsock_port(
         &self,
@@ -592,7 +521,6 @@ impl HyperVGuestSupervisor {
         std::thread::spawn(move || windows_hcs::accept_while(&listener, &open, serve));
         Ok(())
     }
-
     #[cfg(windows)]
     fn running_vm_for(&self, port: u32) -> Result<WinGuid, HyperVError> {
         if !ALLOWLISTED_VSOCK_PORTS.contains(&port) { return Err(HyperVError::PortNotAllowed(port)); }
@@ -612,7 +540,6 @@ pub mod windows_hcs {
     use std::ptr;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
-
     use socket2::{Domain, Protocol, SockAddr, SockAddrStorage, Socket, Type};
     use uuid::Uuid;
     use windows_sys::Win32::Foundation::{
@@ -620,15 +547,11 @@ pub mod windows_hcs {
         HMODULE, LocalFree,
     };
     use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, SOCKET, WSAPOLLFD, WSAPoll};
-    use windows_sys::Win32::System::LibraryLoader::{
-        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW, LoadLibraryW,
-    };
-
+    use windows_sys::Win32::System::LibraryLoader::{ GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW, LoadLibraryW };
     use super::{
         AF_HYPERV, HV_PROTOCOL_RAW, HyperVError, HyperVGuestConfig, SockAddrHv, VSOCK_PORT_PAY,
         VSOCK_PORT_SENDER, WinGuid, build_hcs_compute_system_json,
     };
-
     type HcsOperation = *mut c_void;
     type HcsSystem = *mut c_void;
     type HcsCreateOperationFn = unsafe extern "system" fn(*const c_void, *const c_void) -> HcsOperation;
@@ -641,21 +564,17 @@ pub mod windows_hcs {
     type HcsWaitForOperationResultFn = unsafe extern "system" fn(HcsOperation, u32, *mut *mut u16) -> i32;
     type HcsWaitForComputeSystemExitFn = unsafe extern "system" fn(HcsSystem, u32, *mut *mut u16) -> i32;
     type HcsGrantVmAccessFn = unsafe extern "system" fn(*const u16, *const u16) -> i32;
-
     #[repr(C)]
     struct RtlOsVersionInfoW {
         dw_os_version_info_size: u32, dw_major_version: u32, dw_minor_version: u32,
         dw_build_number: u32, dw_platform_id: u32, sz_csd_version: [u16; 128],
     }
     type RtlGetVersionFn = unsafe extern "system" fn(*mut RtlOsVersionInfoW) -> i32;
-
     fn to_wide_null(s: &str) -> Vec<u16> { OsStr::new(s).encode_wide().chain([0]).collect() }
-
     unsafe fn load_symbol<T: Copy>(module: HMODULE, name: &CStr) -> Option<T> {
         let proc = unsafe { GetProcAddress(module, name.as_ptr().cast()) }?;
         Some(unsafe { std::mem::transmute_copy(&proc) })
     }
-
     fn query_windows_version() -> (u32, u32, u32) {
         let module = unsafe { LoadLibraryW(to_wide_null("ntdll.dll").as_ptr()) };
         if module.is_null() { return (10, 0, 0); }
@@ -669,7 +588,6 @@ pub mod windows_hcs {
         unsafe { FreeLibrary(module); }
         res
     }
-
     pub fn probe_capabilities() -> (bool, String, bool, bool) {
         let (major, minor, build) = query_windows_version();
         let os_version = format!("Windows {major}.{minor} (Build {build})");
@@ -680,7 +598,6 @@ pub mod windows_hcs {
         unsafe { FreeLibrary(module); }
         (supported_os, os_version, has_create, has_create && supported_os)
     }
-
     struct HcsLibrary(HMODULE);
     impl Drop for HcsLibrary { fn drop(&mut self) { unsafe { FreeLibrary(self.0) }; } }
     impl HcsLibrary {
@@ -689,7 +606,6 @@ pub mod windows_hcs {
                 .ok_or_else(|| HyperVError::Hcs(format!("computecore.dll is missing {}", name.to_string_lossy())))
         }
     }
-
     pub struct ActiveHcsVm {
         library: HcsLibrary,
         system: HcsSystem,
@@ -703,7 +619,6 @@ pub mod windows_hcs {
         wait_exit: Option<HcsWaitForComputeSystemExitFn>,
     }
     unsafe impl Send for ActiveHcsVm {}
-
     impl ActiveHcsVm {
         fn operation(&self, name: &str, timeout_ms: u32, issue: impl FnOnce(HcsOperation) -> i32) -> Result<String, HyperVError> {
             let op = unsafe { (self.create_op)(ptr::null(), ptr::null()) };
@@ -728,7 +643,6 @@ pub mod windows_hcs {
                 _ => Ok(message),
             }
         }
-
         pub(super) fn is_running(&self) -> Result<bool, HyperVError> {
             let json = match self.operation("read VM state", 5_000, |op| unsafe { (self.properties)(self.system, op, ptr::null()) }) {
                 Err(HyperVError::NotRunning) => return Ok(false),
@@ -742,7 +656,6 @@ pub mod windows_hcs {
                 state => Err(HyperVError::Hcs(format!("VM state is {}", state.unwrap_or("unknown")))),
             }
         }
-
         pub(super) fn modify_memory_mib(&self, target_mib: u64) -> Result<u64, HyperVError> {
             let clamped = target_mib.clamp(super::GUEST_MEMORY_MIN_MIB, super::GUEST_MEMORY_MAX_MIB);
             let Some(modify) = self.modify else { return Ok(clamped); };
@@ -750,7 +663,6 @@ pub mod windows_hcs {
             self.operation("modify VM memory", 5_000, |op| unsafe { modify(self.system, op, doc.as_ptr(), ptr::null()) })?;
             Ok(clamped)
         }
-
         pub(super) fn stop(&self) -> Result<(), HyperVError> {
             match self.operation("terminate VM", 15_000, |op| unsafe { (self.terminate)(self.system, op, ptr::null()) }) {
                 Ok(_) => {}
@@ -767,13 +679,11 @@ pub mod windows_hcs {
             if self.is_running()? { Err(HyperVError::Hcs("Windows still reports the VM running after termination".into())) } else { Ok(()) }
         }
     }
-
     impl Drop for ActiveHcsVm {
         fn drop(&mut self) {
             if !self.system.is_null() { unsafe { (self.close_system)(self.system) }; }
         }
     }
-
     pub(super) fn boot_guest(mut config: HyperVGuestConfig) -> Result<(ActiveHcsVm, Uuid, bool), HyperVError> {
         let boot_dir = crate::hyperv_boot_files::prepare(&mut config)?;
         let module = unsafe { LoadLibraryExW(to_wide_null("computecore.dll").as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
@@ -810,7 +720,6 @@ pub mod windows_hcs {
         vm.system = system;
         created?;
         if system.is_null() { return Err(HyperVError::Hcs("HCS returned no VM handle".into())); }
-
         let json = vm.operation("read VM runtime ID", 30_000, |op| unsafe { (vm.properties)(system, op, ptr::null()) })?;
         #[derive(serde::Deserialize)]
         struct Properties { #[serde(rename = "RuntimeId")] runtime_id: Uuid }
@@ -823,32 +732,22 @@ pub mod windows_hcs {
         let pay_listening = config.payment_disk_vhdx.is_some() && connect_vsock(guid, VSOCK_PORT_PAY, Duration::from_secs(2)).is_ok();
         Ok((vm, props.runtime_id, pay_listening))
     }
-
     fn hv_address(vm: WinGuid, port: u32) -> SockAddr {
         let mut storage = SockAddrStorage::zeroed();
-        unsafe {
-            *storage.view_as::<SockAddrHv>() = SockAddrHv::new(vm, port);
-            SockAddr::new(storage, size_of::<SockAddrHv>() as _)
-        }
+        unsafe { *storage.view_as::<SockAddrHv>() = SockAddrHv::new(vm, port); SockAddr::new(storage, size_of::<SockAddrHv>() as _) }
     }
-
-    fn hv_socket() -> io::Result<Socket> {
-        Socket::new(Domain::from(AF_HYPERV), Type::STREAM, Some(Protocol::from(HV_PROTOCOL_RAW)))
-    }
-
+    fn hv_socket() -> io::Result<Socket> { Socket::new(Domain::from(AF_HYPERV), Type::STREAM, Some(Protocol::from(HV_PROTOCOL_RAW))) }
     pub(super) fn connect_vsock(vm: WinGuid, port: u32, timeout: Duration) -> io::Result<Socket> {
         let socket = hv_socket()?;
         socket.connect_timeout(&hv_address(vm, port), timeout)?;
         Ok(socket)
     }
-
     pub(super) fn listen_vsock(vm: WinGuid, port: u32) -> io::Result<Socket> {
         let socket = hv_socket()?;
         socket.bind(&hv_address(vm, port))?;
         socket.listen(16)?;
         Ok(socket)
     }
-
     pub(super) fn accept_while(listener: &Socket, open: &AtomicBool, serve: impl Fn(Socket)) {
         let mut ready = WSAPOLLFD { fd: listener.as_raw_socket() as SOCKET, events: POLLRDNORM, revents: 0 };
         while open.load(Ordering::SeqCst) {
@@ -864,7 +763,6 @@ pub mod windows_hcs {
             }
         }
     }
-
     fn wait_for_sender(vm: WinGuid) -> Result<(), HyperVError> {
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
@@ -892,7 +790,6 @@ pub mod windows_hcs {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn maps_all_six_vsock_ports_to_canonical_hv_guids() {
         for (port, expected) in [
@@ -902,12 +799,9 @@ mod tests {
             (VSOCK_PORT_RUNNER, "00001f5e-facb-11e6-bd58-64006a7986d3"),
             (VSOCK_PORT_DOOR, "00002226-facb-11e6-bd58-64006a7986d3"),
             (VSOCK_PORT_TOR, "0000235a-facb-11e6-bd58-64006a7986d3"),
-        ] {
-            assert_eq!(vsock_port_to_hv_guid(port), expected);
-        }
+        ] { assert_eq!(vsock_port_to_hv_guid(port), expected); }
         assert_eq!(std::mem::size_of::<SockAddrHv>(), 36);
     }
-
     #[test]
     fn hcs_compute_system_json_is_strictly_nic_less_and_port_allowlisted() {
         let mut ports = ALLOWLISTED_VSOCK_PORTS.to_vec();
@@ -929,23 +823,18 @@ mod tests {
         assert_eq!(table.len(), 6);
         assert!(table.contains_key(&vsock_port_to_hv_guid(VSOCK_PORT_PAY)) && !table.contains_key(&vsock_port_to_hv_guid(22)));
     }
-
     #[test]
     fn socks5_greeting_validator_enforces_rfc1928_fail_closed() {
-        for ok in [&[0x05, 0x01, 0x00][..], &[0x05, 0x01, 0x02], &[0x05, 0x02, 0x00, 0x02]] {
-            assert!(validate_socks5_greeting(ok));
-        }
+        for ok in [&[0x05, 0x01, 0x00][..], &[0x05, 0x01, 0x02], &[0x05, 0x02, 0x00, 0x02]] { assert!(validate_socks5_greeting(ok)); }
         for bad in [&[][..], &[0x05, 0x00], &[0x04, 0x01, 0x00], b"GET / HTTP/1.1\r\n", &[0x05, 0x02, 0x00], &[0x05, 0x01, 0x00, 0x00], &[0x05, 0x01, 0x01]] {
             assert!(!validate_socks5_greeting(bad));
         }
     }
-
     #[test]
     fn preflight_and_supervisor_report_honestly() {
         let dir = tempfile::tempdir().unwrap();
         let report = check_hyperv_preflight(dir.path());
         assert!(!report.ready_to_boot && !report.kernel_image_present && !report.initrd_present);
-
         let sup = HyperVGuestSupervisor::new(dir.path());
         assert!(sup.status().state == VmState::Unavailable && !sup.status().zkapi_ready);
         let refused = sup.start(|_| Err((Reason::PartChanged, "kernel: changed".into())));
@@ -954,7 +843,6 @@ mod tests {
         assert!(sup.start(|_| Ok(())).is_err());
         assert_eq!(sup.status().stop_reason, None);
     }
-
     #[test]
     fn guest_balloon_and_hcs_memory_modify_builders_clamp_and_match_mac_budget() {
         let low = build_hcs_memory_modify_json(64);
@@ -962,13 +850,11 @@ mod tests {
         assert_eq!(low["ResourcePath"], json!("VirtualMachine/ComputeTopology/Memory/SizeInMB"));
         let high = build_hcs_memory_modify_json(4096);
         assert_eq!(high["Settings"], json!(GUEST_MEMORY_MAX_MIB));
-
         let fc_put = build_firecracker_balloon_put_json();
         assert_eq!((&fc_put["amount_mib"], &fc_put["deflate_on_oom"], &fc_put["free_page_hinting"]), (&json!(0), &json!(true), &json!(true)));
         assert_eq!(build_firecracker_balloon_patch_json(256)["amount_mib"], json!(256));
         assert_eq!(build_firecracker_balloon_patch_json(999)["amount_mib"], json!(FIRECRACKER_IDLE_RECLAIM_MIB));
         assert_eq!(build_firecracker_balloon_patch_json(0)["amount_mib"], json!(0));
-
         #[cfg(unix)]
         {
             use std::io::{Read, Write};

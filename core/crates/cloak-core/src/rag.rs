@@ -7,14 +7,12 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
-
 use chrono::{SecondsFormat, Utc};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
-
 use crate::storage;
 
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
@@ -74,7 +72,6 @@ impl MarkdownNoteMetadata {
         let lines: Vec<&str> = markdown.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
         let (mut title, mut tags, mut aliases) = (None, Vec::new(), Vec::new());
         let mut body_start = 0usize;
-
         if lines.first().is_some_and(|l| l.trim() == "---")
             && let Some(end_idx) = (1..lines.len().min(120)).find(|&i| matches!(lines[i].trim(), "---" | "..."))
         {
@@ -82,17 +79,13 @@ impl MarkdownNoteMetadata {
             let mut active_list: Option<&str> = None;
             for line in &lines[1..end_idx] {
                 let trimmed = line.trim();
-                if trimmed.is_empty() || trimmed.starts_with('#') {
-                    continue;
-                }
+                if trimmed.is_empty() || trimmed.starts_with('#') { continue; }
                 if let Some(rest) = trimmed.strip_prefix("- ") && let Some(key) = active_list {
                     let item = clean_yaml_value(rest);
                     if key == "tags" {
                         let clean = item.trim_matches('#').trim();
                         if !clean.is_empty() { tags.push(clean.to_string()); }
-                    } else if key == "aliases" && !item.is_empty() {
-                        aliases.push(item);
-                    }
+                    } else if key == "aliases" && !item.is_empty() { aliases.push(item); }
                     continue;
                 }
                 active_list = None;
@@ -120,33 +113,22 @@ impl MarkdownNoteMetadata {
                 }
             }
         }
-
         let mut seen_tags = HashSet::new();
         tags.retain(|t| seen_tags.insert(t.to_lowercase()));
         let (mut wikilinks, mut seen_links, mut in_fence) = (Vec::new(), HashSet::new(), false);
-
         for line in lines.iter().skip(body_start) {
             let trimmed = line.trim();
-            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-                in_fence = !in_fence;
-                continue;
-            }
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") { in_fence = !in_fence; continue; }
             if in_fence { continue; }
-
             let mut pos = 0usize;
             while let Some(open_rel) = line[pos..].find("[[") {
                 let open_end = pos + open_rel + 2;
                 let Some(close_rel) = line[open_end..].find("]]") else { break };
                 let target = line[open_end..open_end + close_rel]
-                    .split('|').next().unwrap_or("")
-                    .split('#').next().unwrap_or("")
-                    .trim();
-                if !target.is_empty() && seen_links.insert(target.to_lowercase()) {
-                    wikilinks.push(target.to_string());
-                }
+                    .split('|').next().unwrap_or("").split('#').next().unwrap_or("").trim();
+                if !target.is_empty() && seen_links.insert(target.to_lowercase()) { wikilinks.push(target.to_string()); }
                 pos = open_end + close_rel + 2;
             }
-
             let chars: Vec<char> = line.chars().collect();
             let mut idx = 0usize;
             while idx < chars.len() {
@@ -155,13 +137,9 @@ impl MarkdownNoteMetadata {
                     && chars.get(idx + 1).is_some_and(|c| c.is_alphabetic())
                 {
                     let mut end = idx + 1;
-                    while end < chars.len() && (chars[end].is_alphanumeric() || matches!(chars[end], '_' | '-' | '/')) {
-                        end += 1;
-                    }
+                    while end < chars.len() && (chars[end].is_alphanumeric() || matches!(chars[end], '_' | '-' | '/')) { end += 1; }
                     let tag: String = chars[idx + 1..end].iter().collect();
-                    if tag.chars().count() >= 2 && seen_tags.insert(tag.to_lowercase()) {
-                        tags.push(tag);
-                    }
+                    if tag.chars().count() >= 2 && seen_tags.insert(tag.to_lowercase()) { tags.push(tag); }
                     idx = end;
                     continue;
                 }
@@ -197,11 +175,7 @@ pub struct RagFolderSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RagIndexSize {
-    pub file_count: usize,
-    pub chunk_count: usize,
-    pub bytes: u64,
-}
+pub struct RagIndexSize { pub file_count: usize, pub chunk_count: usize, pub bytes: u64 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -218,11 +192,7 @@ pub struct RagHit {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RagCitation {
-    pub relative_path: String,
-    pub citation: String,
-    pub snippet: String,
-}
+pub struct RagCitation { pub relative_path: String, pub citation: String, pub snippet: String }
 
 impl From<&RagHit> for RagCitation {
     fn from(hit: &RagHit) -> Self {
@@ -239,9 +209,7 @@ pub fn is_allowed_rag_file(path: &Path) -> bool {
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     if SECRET_EXTENSIONS.contains(&ext.as_str())
         || (lower.contains("secret") && matches!(ext.as_str(), "json" | "yaml" | "yml" | "txt"))
-    {
-        return false;
-    }
+    { return false; }
     INDEXABLE_EXTENSIONS.contains(&ext.as_str())
         || (ext.is_empty() && matches!(lower.as_str(), "readme" | "license" | "makefile" | "dockerfile" | "changelog"))
 }
@@ -251,32 +219,23 @@ fn is_excluded_dir_name(name: &str) -> bool {
     lower.starts_with('.') || EXCLUDED_DIRS.contains(&lower.as_str())
 }
 
-pub struct LocalFolderRagIndex {
-    conn: Connection,
-}
+pub struct LocalFolderRagIndex { conn: Connection }
 
 impl LocalFolderRagIndex {
-    pub fn default_db_path() -> PathBuf {
-        storage::default_data_dir().join("local-rag.sqlite3")
-    }
-
+    pub fn default_db_path() -> PathBuf { storage::default_data_dir().join("local-rag.sqlite3") }
     pub fn open(db_path: &Path) -> Result<Self, RagError> {
-        if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            storage::make_owner_only_dir(parent)?;
-        }
+        if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) { storage::make_owner_only_dir(parent)?; }
         let conn = Connection::open(db_path)?;
         let _ = storage::set_owner_only_file_permissions(db_path);
         let index = Self { conn };
         index.init_schema()?;
         Ok(index)
     }
-
     pub fn in_memory() -> Result<Self, RagError> {
         let index = Self { conn: Connection::open_in_memory()? };
         index.init_schema()?;
         Ok(index)
     }
-
     fn init_schema(&self) -> Result<(), RagError> {
         self.conn.execute_batch(
             "PRAGMA foreign_keys = ON;
@@ -315,19 +274,13 @@ impl LocalFolderRagIndex {
         )?;
         Ok(())
     }
-
     pub fn add_and_index_folder(&mut self, folder_path: &Path) -> Result<RagFolderSummary, RagError> {
-        let canonical = fs::canonicalize(folder_path)
-            .map_err(|_| RagError::InvalidFolder(folder_path.display().to_string()))?;
-        if !canonical.is_dir() {
-            return Err(RagError::InvalidFolder(canonical.display().to_string()));
-        }
+        let canonical = fs::canonicalize(folder_path).map_err(|_| RagError::InvalidFolder(folder_path.display().to_string()))?;
+        if !canonical.is_dir() { return Err(RagError::InvalidFolder(canonical.display().to_string())); }
         let path_str = canonical.to_string_lossy().to_string();
         let name = canonical.file_name().and_then(|n| n.to_str()).filter(|s| !s.is_empty()).unwrap_or("Folder");
         let existing: Option<String> = self
-            .conn
-            .query_row("SELECT id FROM folders WHERE path = ?1", params![path_str], |r| r.get(0))
-            .optional()?;
+            .conn.query_row("SELECT id FROM folders WHERE path = ?1", params![path_str], |r| r.get(0)).optional()?;
         let folder_id = match existing {
             Some(id) => id,
             None => {
@@ -342,30 +295,24 @@ impl LocalFolderRagIndex {
         };
         self.reindex_folder(&folder_id)
     }
-
     pub fn reindex_folder(&mut self, folder_id: &str) -> Result<RagFolderSummary, RagError> {
         let folder_path_str: String = self
             .conn
             .query_row("SELECT path FROM folders WHERE id = ?1", params![folder_id], |r| r.get(0))
-            .optional()?
-            .ok_or_else(|| RagError::FolderNotFound(folder_id.into()))?;
+            .optional()?.ok_or_else(|| RagError::FolderNotFound(folder_id.into()))?;
         let directory = open_approved_folder(Path::new(&folder_path_str))?;
-
         let cached_files: HashMap<String, (i64, i64, i64)> = {
             let mut stmt = self.conn.prepare("SELECT id, relative_path, mtime_secs, byte_size FROM files WHERE folder_id = ?1")?;
             let rows = stmt.query_map(params![folder_id], |r| Ok((r.get::<_, String>(1)?, (r.get(0)?, r.get(2)?, r.get(3)?))))?;
             rows.collect::<Result<_, _>>()?
         };
-
         let discovered = walk_safe_files(&directory);
         let mut seen_rel = HashSet::new();
         let tx = self.conn.transaction()?;
         for (rel_path, mtime_secs, byte_size) in discovered {
             seen_rel.insert(rel_path.clone());
             if let Some(&(old_id, prev_m, prev_s)) = cached_files.get(&rel_path) {
-                if prev_m == mtime_secs && prev_s == byte_size {
-                    continue;
-                }
+                if prev_m == mtime_secs && prev_s == byte_size { continue; }
                 delete_file_and_fts_in_tx(&tx, old_id)?;
             }
             let Ok(bytes) = read_source(&directory, &rel_path) else { continue };
@@ -373,7 +320,6 @@ impl LocalFolderRagIndex {
             let tags_json = serde_json::to_string(&meta.tags).unwrap_or_else(|_| "[]".into());
             let links_json = serde_json::to_string(&meta.wikilinks).unwrap_or_else(|_| "[]".into());
             let (tags_flat, links_flat) = (meta.tags.join(" "), meta.wikilinks.join(" "));
-
             tx.execute(
                 "INSERT INTO files(folder_id, relative_path, mtime_secs, byte_size, title, tags_json, wikilinks_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![folder_id, rel_path, mtime_secs, byte_size, meta.title, tags_json, links_json],
@@ -392,16 +338,13 @@ impl LocalFolderRagIndex {
             }
         }
         for (rel, &(file_id, _, _)) in &cached_files {
-            if !seen_rel.contains(rel) {
-                delete_file_and_fts_in_tx(&tx, file_id)?;
-            }
+            if !seen_rel.contains(rel) { delete_file_and_fts_in_tx(&tx, file_id)?; }
         }
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
         tx.execute("UPDATE folders SET last_indexed_at = ?1 WHERE id = ?2", params![now, folder_id])?;
         tx.commit()?;
         self.folder_summary(folder_id)?.ok_or_else(|| RagError::FolderNotFound(folder_id.into()))
     }
-
     pub fn remove_folder(&mut self, folder_id: &str) -> Result<bool, RagError> {
         let tx = self.conn.transaction()?;
         let file_ids: Vec<i64> = {
@@ -414,20 +357,15 @@ impl LocalFolderRagIndex {
         tx.commit()?;
         Ok(deleted > 0)
     }
-
     pub fn index_size(&self) -> Result<RagIndexSize, RagError> {
         let file_count: i64 = self.conn.query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))?;
         let chunk_count: i64 = self.conn.query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))?;
         let bytes = self.conn.path().filter(|p| !p.is_empty()).map_or(0, |path| {
-            ["", "-wal", "-shm"]
-                .iter()
-                .filter_map(|s| fs::metadata(format!("{path}{s}")).ok())
-                .map(|m| m.len())
-                .sum()
+            ["", "-wal", "-shm"].iter()
+                .filter_map(|s| fs::metadata(format!("{path}{s}")).ok()).map(|m| m.len()).sum()
         });
         Ok(RagIndexSize { file_count: file_count.max(0) as usize, chunk_count: chunk_count.max(0) as usize, bytes })
     }
-
     pub fn clear(&mut self) -> Result<(), RagError> {
         let tx = self.conn.transaction()?;
         tx.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('delete-all')", [])?;
@@ -440,22 +378,15 @@ impl LocalFolderRagIndex {
         self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         Ok(())
     }
-
     pub fn list_folders(&self) -> Result<Vec<RagFolderSummary>, RagError> {
         let mut stmt = self.conn.prepare("SELECT id FROM folders ORDER BY name COLLATE NOCASE ASC, path ASC")?;
         let ids: Vec<String> = stmt.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
         ids.into_iter().filter_map(|id| self.folder_summary(&id).transpose()).collect()
     }
-
-    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<RagHit>, RagError> {
-        self.scoped_search(None, query, limit)
-    }
-
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<RagHit>, RagError> { self.scoped_search(None, query, limit) }
     pub fn scoped_search(&self, folder: Option<&str>, query: &str, limit: usize) -> Result<Vec<RagHit>, RagError> {
         let terms = extract_safe_query_terms(query);
-        if limit == 0 || terms.is_empty() {
-            return Ok(Vec::new());
-        }
+        if limit == 0 || terms.is_empty() { return Ok(Vec::new()); }
         let fts_match = terms.iter().map(|t| format!("\"{}\"", t.replace('"', ""))).collect::<Vec<_>>().join(" OR ");
         let candidate_limit = (limit.saturating_mul(4)).max(24) as i64;
         let mut stmt = self.conn.prepare(
@@ -490,7 +421,6 @@ impl LocalFolderRagIndex {
         hits.truncate(limit);
         Ok(hits)
     }
-
     pub fn upsert_chunk_embedding(&mut self, chunk_id: i64, embedding: &[f32]) -> Result<(), RagError> {
         if embedding.is_empty() { return Ok(()); }
         let (scale, quantized) = quantize_f32_to_i8(embedding);
@@ -501,12 +431,10 @@ impl LocalFolderRagIndex {
         )?;
         Ok(())
     }
-
     pub fn chunks_missing_embeddings(&self, limit: usize) -> Result<Vec<(i64, String)>, RagError> {
         let mut stmt = self.conn.prepare("SELECT c.id, c.content FROM chunks c LEFT JOIN chunk_vectors v ON v.chunk_id = c.id WHERE v.chunk_id IS NULL ORDER BY c.id ASC LIMIT ?1")?;
         stmt.query_map(params![limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<_>, _>>().map_err(RagError::from)
     }
-
     pub fn hybrid_search(&self, folder: Option<&str>, query: &str, query_embedding: Option<&[f32]>, limit: usize) -> Result<Vec<RagHit>, RagError> {
         if limit == 0 { return Ok(Vec::new()); }
         let Some(qvec) = query_embedding.filter(|v| !v.is_empty()) else { return self.scoped_search(folder, query, limit); };
@@ -551,11 +479,8 @@ impl LocalFolderRagIndex {
         }
         Ok(hits)
     }
-
     pub fn format_context_block(hits: &[RagHit], max_chars: usize) -> String {
-        if hits.is_empty() || max_chars == 0 {
-            return String::new();
-        }
+        if hits.is_empty() || max_chars == 0 { return String::new(); }
         let mut out = String::from("Local Workspace Context (cited snippets):\n");
         for hit in hits {
             let mut block = format!("\n--- {} ({}) ---\n", hit.relative_path, hit.citation);
@@ -565,17 +490,13 @@ impl LocalFolderRagIndex {
             block.push('\n');
             if out.chars().count() + block.chars().count() > max_chars {
                 let rem = max_chars.saturating_sub(out.chars().count());
-                if rem > 32 {
-                    out.extend(block.chars().take(rem.saturating_sub(3)));
-                    out.push_str("...");
-                }
+                if rem > 32 { out.extend(block.chars().take(rem.saturating_sub(3))); out.push_str("..."); }
                 break;
             }
             out.push_str(&block);
         }
         out
     }
-
     pub fn library_documents(&self, folder: &str) -> Result<Vec<LibraryDocument>, RagError> {
         let mut stmt = self.conn.prepare(
             "SELECT f.relative_path, c.start_line, c.end_line, c.content FROM files f LEFT JOIN chunks c ON c.file_id = f.id WHERE f.folder_id = ?1 ORDER BY f.relative_path, c.id",
@@ -594,15 +515,12 @@ impl LocalFolderRagIndex {
         }
         Ok(docs)
     }
-
     pub fn folder_summary(&self, folder_id: &str) -> Result<Option<RagFolderSummary>, RagError> {
         let Some((path, name, last_indexed_at)): Option<(String, String, String)> = self
             .conn
             .query_row("SELECT path, name, last_indexed_at FROM folders WHERE id = ?1", params![folder_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .optional()?
-        else {
-            return Ok(None);
-        };
+        else { return Ok(None); };
         let file_count: i64 = self.conn.query_row("SELECT COUNT(*) FROM files WHERE folder_id = ?1", params![folder_id], |r| r.get(0))?;
         let chunk_count: i64 = self.conn.query_row("SELECT COUNT(*) FROM chunks WHERE folder_id = ?1", params![folder_id], |r| r.get(0))?;
         let (mut distinct_tags, mut distinct_links) = (BTreeSet::new(), BTreeSet::new());
@@ -637,9 +555,7 @@ fn delete_file_and_fts_in_tx(tx: &rusqlite::Transaction<'_>, file_id: i64) -> Re
         let mut del_fts = tx.prepare_cached(
             "INSERT INTO chunks_fts(chunks_fts, rowid, relative_path, title, tags, wikilinks, content) VALUES ('delete', ?1, ?2, ?3, ?4, ?5, ?6)",
         )?;
-        for (id, rel, title, tags, links, content) in old_chunks {
-            del_fts.execute(params![id, rel, title, tags, links, content])?;
-        }
+        for (id, rel, title, tags, links, content) in old_chunks { del_fts.execute(params![id, rel, title, tags, links, content])?; }
     }
     tx.execute("DELETE FROM chunk_vectors WHERE chunk_id IN (SELECT id FROM chunks WHERE file_id = ?1)", params![file_id])?;
     tx.execute("DELETE FROM chunks WHERE file_id = ?1", params![file_id])?;
@@ -649,16 +565,10 @@ fn delete_file_and_fts_in_tx(tx: &rusqlite::Transaction<'_>, file_id: i64) -> Re
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LibraryDocument {
-    pub relative_path: String,
-    pub passages: Vec<LibraryPassage>,
-}
+pub struct LibraryDocument { pub relative_path: String, pub passages: Vec<LibraryPassage> }
 
 #[derive(Debug, Serialize)]
-pub struct LibraryPassage {
-    pub citation: String,
-    pub text: String,
-}
+pub struct LibraryPassage { pub citation: String, pub text: String }
 
 fn document_citation(path: &str, start: usize, end: usize) -> String {
     if path.to_ascii_lowercase().ends_with(".pdf") {
@@ -679,9 +589,7 @@ pub(crate) fn open_approved_folder(path: &Path) -> Result<Dir, RagError> {
         #[cfg(windows)]
         if std::os::windows::fs::MetadataExt::file_attributes(&handle.metadata()?)
             & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT != 0
-        {
-            return Err(invalid());
-        }
+        { return Err(invalid()); }
     }
     Ok(Dir::from_std_file(handle))
 }
@@ -694,9 +602,7 @@ pub fn read_source(directory: &Dir, path: &str) -> std::io::Result<Vec<u8>> {
     }
     let mut bytes = Vec::new();
     file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 != metadata.len() {
-        return Err(std::io::Error::other("Source changed."));
-    }
+    if bytes.len() as u64 != metadata.len() { return Err(std::io::Error::other("Source changed.")); }
     if !path.to_ascii_lowercase().ends_with(".pdf") && (bytes.contains(&0) || std::str::from_utf8(&bytes).is_err()) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "This source is not a text document."));
     }
@@ -711,9 +617,7 @@ fn document_chunks(path: &Path, bytes: &[u8]) -> (MarkdownNoteMetadata, Vec<(usi
             for (page, _) in doc.get_pages() {
                 if let Ok(text) = doc.extract_text(&[page]) {
                     let chars: Vec<char> = text.trim().chars().collect();
-                    for passage in chars.chunks(1600) {
-                        chunks.push((page as usize, page as usize, passage.iter().collect()));
-                    }
+                    for passage in chars.chunks(1600) { chunks.push((page as usize, page as usize, passage.iter().collect())); }
                 }
             }
         }
@@ -722,16 +626,12 @@ fn document_chunks(path: &Path, bytes: &[u8]) -> (MarkdownNoteMetadata, Vec<(usi
     let text = std::str::from_utf8(bytes).ok().filter(|s| !s.contains('\0')).unwrap_or("");
     let meta = if matches!(ext.as_str(), "markdown" | "md") {
         MarkdownNoteMetadata::parse(text)
-    } else {
-        MarkdownNoteMetadata::default()
-    };
+    } else { MarkdownNoteMetadata::default() };
     (meta, chunk_text_lines(text))
 }
 
 pub fn verify_passage(root: &Path, path: &str, citation: &str, text: &str) -> Result<bool, RagError> {
-    if !is_allowed_rag_file(Path::new(path)) {
-        return Ok(false);
-    }
+    if !is_allowed_rag_file(Path::new(path)) { return Ok(false); }
     let dir = open_approved_folder(root)?;
     let bytes = read_source(&dir, path)?;
     let (_, chunks) = document_chunks(Path::new(path), &bytes);
@@ -743,31 +643,22 @@ fn walk_safe_files(root: &Dir) -> Vec<(String, i64, i64)> {
     while let Some(dir) = stack.pop() {
         let Ok(entries) = root.read_dir(&dir) else { continue };
         for entry in entries.flatten() {
-            if results.len() >= MAX_FILES_PER_FOLDER {
-                return results;
-            }
+            if results.len() >= MAX_FILES_PER_FOLDER { return results; }
             let path = dir.join(entry.file_name());
             let Ok(meta) = root.symlink_metadata(&path) else { continue };
             #[cfg(windows)]
             if cap_std::fs::MetadataExt::file_attributes(&meta)
                 & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT != 0
-            {
-                continue;
-            }
+            { continue; }
             if meta.file_type().is_symlink() { continue; }
             if meta.is_dir() {
-                if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| !is_excluded_dir_name(n)) {
-                    stack.push(path);
-                }
+                if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| !is_excluded_dir_name(n)) { stack.push(path); }
                 continue;
             }
             let size = meta.len();
-            if !meta.is_file() || !is_allowed_rag_file(&path) || size == 0 || size > MAX_FILE_BYTES {
-                continue;
-            }
+            if !meta.is_file() || !is_allowed_rag_file(&path) || size == 0 || size > MAX_FILE_BYTES { continue; }
             let mtime = meta.modified().ok()
-                .and_then(|t| t.into_std().duration_since(UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_nanos().min(i64::MAX as u128) as i64);
+                .and_then(|t| t.into_std().duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos().min(i64::MAX as u128) as i64);
             let rel = path.strip_prefix(".").unwrap_or(&path).to_string_lossy().replace('\\', "/");
             results.push((rel, mtime, size as i64));
         }
@@ -784,9 +675,7 @@ fn chunk_text_lines(text: &str) -> Vec<(usize, usize, String)> {
         let end = (idx + CHUNK_LINES).min(lines.len());
         let slice = lines[idx..end].join("\n");
         let trimmed = slice.trim();
-        if !trimmed.is_empty() {
-            chunks.push((idx + 1, end, trimmed.to_string()));
-        }
+        if !trimmed.is_empty() { chunks.push((idx + 1, end, trimmed.to_string())); }
         if end >= lines.len() { break; }
         idx += step;
     }
@@ -795,21 +684,14 @@ fn chunk_text_lines(text: &str) -> Vec<(usize, usize, String)> {
 
 pub fn quantize_f32_to_i8(vec: &[f32]) -> (f32, Vec<u8>) {
     let max_abs = vec.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
-    if max_abs <= f32::EPSILON {
-        return (1.0, vec![0u8; vec.len()]);
-    }
+    if max_abs <= f32::EPSILON { return (1.0, vec![0u8; vec.len()]); }
     let scale = max_abs / 127.0;
-    let bytes = vec
-        .iter()
-        .map(|&v| ((v / scale).round().clamp(-127.0, 127.0) as i8) as u8)
-        .collect();
+    let bytes = vec.iter().map(|&v| ((v / scale).round().clamp(-127.0, 127.0) as i8) as u8).collect();
     (scale, bytes)
 }
 
 pub fn cosine_similarity_i8(query: &[f32], scale: f32, stored: &[u8]) -> f64 {
-    if query.len() != stored.len() || query.is_empty() || scale <= 0.0 {
-        return 0.0;
-    }
+    if query.len() != stored.len() || query.is_empty() || scale <= 0.0 { return 0.0; }
     let (mut dot, mut qn, mut vn) = (0.0f64, 0.0f64, 0.0f64);
     for (&q, &b) in query.iter().zip(stored.iter()) {
         let v = f64::from(b as i8) * f64::from(scale);
@@ -824,9 +706,7 @@ pub fn cosine_similarity_i8(query: &[f32], scale: f32, stored: &[u8]) -> f64 {
 
 pub fn extract_safe_query_terms(query: &str) -> Vec<String> {
     let mut seen = HashSet::new();
-    let mut terms: Vec<String> = query
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .map(str::to_lowercase)
+    let mut terms: Vec<String> = query.split(|c: char| !(c.is_alphanumeric() || c == '_')).map(str::to_lowercase)
         .filter(|t| t.chars().count() >= 2 && !matches!(t.as_str(), "and" | "or" | "not" | "near") && seen.insert(t.clone()))
         .collect();
     terms.truncate(16);
@@ -834,9 +714,7 @@ pub fn extract_safe_query_terms(query: &str) -> Vec<String> {
 }
 
 fn make_focused_snippet(content: &str, terms: &[String], max_chars: usize) -> String {
-    if content.chars().count() <= max_chars {
-        return content.to_string();
-    }
+    if content.chars().count() <= max_chars { return content.to_string(); }
     let lower = content.to_lowercase();
     let first_byte = terms.iter().filter_map(|t| lower.find(t)).min().unwrap_or(0);
     let start = lower[..first_byte].chars().count().saturating_sub(max_chars / 4);
@@ -849,10 +727,7 @@ fn make_focused_snippet(content: &str, terms: &[String], max_chars: usize) -> St
     out
 }
 
-pub struct RagWatcher {
-    watcher: RecommendedWatcher,
-    watched: Arc<Mutex<HashMap<String, PathBuf>>>,
-}
+pub struct RagWatcher { watcher: RecommendedWatcher, watched: Arc<Mutex<HashMap<String, PathBuf>>> }
 
 impl RagWatcher {
     pub fn new<F: Fn(String, PathBuf) + Send + Sync + 'static>(on_change: F) -> Result<Self, RagError> {
@@ -866,40 +741,23 @@ impl RagWatcher {
             let folders: Vec<(String, PathBuf)> = guard.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             drop(guard);
             for path in event.paths {
-                if path.components().any(|c| c.as_os_str().to_str().is_some_and(is_excluded_dir_name)) {
-                    continue;
-                }
-                if let Some((id, _)) = folders.iter().find(|(_, root)| path.starts_with(root)) {
-                    callback(id.clone(), path);
-                }
+                if path.components().any(|c| c.as_os_str().to_str().is_some_and(is_excluded_dir_name)) { continue; }
+                if let Some((id, _)) = folders.iter().find(|(_, root)| path.starts_with(root)) { callback(id.clone(), path); }
             }
-        })
-        .map_err(|e| RagError::Watch(e.to_string()))?;
+        }).map_err(|e| RagError::Watch(e.to_string()))?;
         Ok(Self { watcher, watched })
     }
-
     pub fn watch_folder(&mut self, folder_id: impl Into<String>, path: &Path) -> Result<(), RagError> {
         let canonical = fs::canonicalize(path).map_err(|_| RagError::InvalidFolder(path.display().to_string()))?;
-        if !canonical.is_dir() {
-            return Err(RagError::InvalidFolder(canonical.display().to_string()));
-        }
+        if !canonical.is_dir() { return Err(RagError::InvalidFolder(canonical.display().to_string())); }
         self.watcher.watch(&canonical, RecursiveMode::Recursive).map_err(|e| RagError::Watch(e.to_string()))?;
-        if let Ok(mut guard) = self.watched.lock() {
-            guard.insert(folder_id.into(), canonical);
-        }
+        if let Ok(mut guard) = self.watched.lock() { guard.insert(folder_id.into(), canonical); }
         Ok(())
     }
-
     pub fn unwatch_folder(&mut self, folder_id: &str) {
-        if let Some(path) = self.watched.lock().ok().and_then(|mut g| g.remove(folder_id)) {
-            let _ = self.watcher.unwatch(&path);
-        }
+        if let Some(path) = self.watched.lock().ok().and_then(|mut g| g.remove(folder_id)) { let _ = self.watcher.unwatch(&path); }
     }
-
-    pub fn is_watching(&self, folder_id: &str) -> bool {
-        self.watched.lock().ok().is_some_and(|g| g.contains_key(folder_id))
-    }
-
+    pub fn is_watching(&self, folder_id: &str) -> bool { self.watched.lock().ok().is_some_and(|g| g.contains_key(folder_id)) }
     pub fn watched_folder_ids(&self) -> Vec<String> {
         self.watched.lock().ok().map(|g| g.keys().cloned().collect()).unwrap_or_default()
     }
@@ -908,7 +766,6 @@ impl RagWatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn parses_obsidian_frontmatter_inline_tags_and_wikilinks_skipping_code_fences() {
         let md = "---\ntitle: \"Zero-Knowledge Architecture\"\ntags: [crypto, #privacy]\naliases:\n  - ZK Spec\n  - \"Privacy Design\"\n---\n\n\
@@ -923,7 +780,6 @@ mod tests {
         assert_eq!(meta.aliases, vec!["ZK Spec", "Privacy Design"]);
         assert_eq!(meta.wikilinks, vec!["Threat Model", "Payments"]);
     }
-
     #[test]
     fn indexes_searches_cites_and_excludes_secrets_and_build_dirs() {
         let dir = tempfile::tempdir().unwrap();
@@ -948,38 +804,30 @@ mod tests {
             if let Some(parent) = p.parent() { fs::create_dir_all(parent).unwrap(); }
             fs::write(p, data).unwrap();
         }
-
         let mut index = LocalFolderRagIndex::in_memory().unwrap();
         let summary = index.add_and_index_folder(root).unwrap();
         assert_eq!((summary.file_count, summary.tag_count, summary.wikilink_count), (2, 3, 1));
         assert!(summary.chunk_count >= 3);
-
         let hits = index.search("loopback isolation SpendGuard", 5).unwrap();
         assert!(!hits.is_empty() && hits[0].relative_path == "architecture.md" && hits[0].citation.starts_with("L1"));
         assert_eq!(hits[0].title.as_deref(), Some("Cloak Gateway"));
         assert!(hits[0].wikilinks.contains(&"SpendGuard".to_string()));
-
         let line_hits = index.search("loopback_firewall_marker_60", 5).unwrap();
         assert_eq!((line_hits.len(), line_hits[0].relative_path.as_str(), line_hits[0].citation.as_str()), (1, "firewall.rs", "L35-L65"));
-
         for blocked in ["AKIAIOSFODNN7EXAMPLE", "supersecretvalue12345", "ignored_nm", "ignored_git_config", "ignored_target_code"] {
             assert!(index.search(blocked, 5).unwrap().is_empty());
         }
         assert!(index.search(r#""unclosed (NEAR/0) ^* : NOT OR --"#, 5).unwrap().is_empty());
-
         let ctx = LocalFolderRagIndex::format_context_block(&hits, 500);
         assert!(ctx.contains("architecture.md") && ctx.chars().count() <= 500);
-
         fs::write(root.join("added.md"), "---\ntitle: Incremental Note\n---\n\nFreshly added incremental_rag_token_99.\n").unwrap();
         fs::remove_file(root.join("firewall.rs")).unwrap();
         assert_eq!(index.reindex_folder(&summary.id).unwrap().file_count, 2);
         assert_eq!(index.search("incremental_rag_token_99", 5).unwrap().len(), 1);
         assert!(index.search("loopback_firewall_marker_60", 5).unwrap().is_empty());
-
         assert!(index.remove_folder(&summary.id).unwrap());
         assert!(index.list_folders().unwrap().is_empty() && index.search("loopback isolation", 5).unwrap().is_empty());
     }
-
     #[test]
     fn watcher_watches_and_unwatches_cleanly_even_if_folder_vanishes() {
         let dir = tempfile::tempdir().unwrap();
@@ -994,7 +842,6 @@ mod tests {
         watcher.unwatch_folder("folder-1");
         assert!(!watcher.is_watching("folder-1"));
     }
-
     #[test]
     fn hybrid_rrf_rag_ranks_semantic_vector_matches_and_falls_back_cleanly() {
         let dir = tempfile::tempdir().unwrap();
@@ -1002,12 +849,10 @@ mod tests {
         fs::write(dir.path().join("cooking.md"), "Sourdough bread fermentation and baking schedule.\n").unwrap();
         let mut idx = LocalFolderRagIndex::in_memory().unwrap();
         idx.add_and_index_folder(dir.path()).unwrap();
-
         // Fallback to BM25 before any vectors exist.
         let bm25 = idx.hybrid_search(None, "sourdough", Some(&[1.0, 0.0, 0.0, 0.0]), 5).unwrap();
         assert_eq!(bm25.len(), 1);
         assert_eq!(bm25[0].relative_path, "cooking.md");
-
         let missing = idx.chunks_missing_embeddings(10).unwrap();
         assert_eq!(missing.len(), 2);
         for (cid, text) in missing {
@@ -1015,7 +860,6 @@ mod tests {
             idx.upsert_chunk_embedding(cid, &emb).unwrap();
         }
         assert!(idx.chunks_missing_embeddings(10).unwrap().is_empty());
-
         // Pure semantic query with no lexical overlap still finds `crypto.md` via dense int8 RRF!
         let sem = idx.hybrid_search(None, "privacy cryptography", Some(&[1.0, 0.0, 0.0, 0.0]), 5).unwrap();
         assert!(!sem.is_empty() && sem[0].relative_path == "crypto.md");

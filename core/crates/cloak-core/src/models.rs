@@ -6,15 +6,11 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
-
 use crate::security_profile::SecurityProfile;
-use crate::storage::{
-    make_owner_only_dir, set_owner_only_file_permissions, user_home_dir, write_owner_only_atomically,
-};
+use crate::storage::{ make_owner_only_dir, set_owner_only_file_permissions, user_home_dir, write_owner_only_atomically };
 
 const EMBEDDED_MODELS_JSON: &str = include_str!("../../../../reference/models.json");
 const WINDOWS_MODELS_JSON: &str = include_str!("../../../../reference/windows-models.json");
@@ -48,12 +44,7 @@ pub enum ModelError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum ModelRole {
-    Everyday,
-    FastSmall,
-    CodingTools,
-    MoreModels,
-}
+pub enum ModelRole { Everyday, FastSmall, CodingTools, MoreModels }
 
 impl ModelRole {
     pub const fn title(self) -> &'static str {
@@ -68,14 +59,7 @@ impl ModelRole {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum GpuBackend {
-    Cuda,
-    Vulkan,
-    Rocm,
-    Metal,
-    CpuAvx2,
-    CpuArm64,
-}
+pub enum GpuBackend { Cuda, Vulkan, Rocm, Metal, CpuAvx2, CpuArm64 }
 
 impl GpuBackend {
     pub const fn label(self) -> &'static str {
@@ -88,10 +72,7 @@ impl GpuBackend {
             Self::CpuArm64 => "CPU (ARM64)",
         }
     }
-
-    pub const fn is_gpu_accelerated(self) -> bool {
-        !matches!(self, Self::CpuAvx2 | Self::CpuArm64)
-    }
+    pub const fn is_gpu_accelerated(self) -> bool { !matches!(self, Self::CpuAvx2 | Self::CpuArm64) }
 }
 
 pub const fn default_cpu_backend() -> GpuBackend {
@@ -122,17 +103,14 @@ impl ModelFileSpec {
             self.remote_path
         )
     }
-
     pub fn is_mmproj(&self) -> bool {
         let lower = self.path.to_ascii_lowercase();
         lower.contains("mmproj") && lower.ends_with(".gguf")
     }
-
     pub fn is_weights_gguf(&self) -> bool {
         let lower = self.path.to_ascii_lowercase();
         lower.ends_with(".gguf") && !lower.contains("mmproj") && !lower.contains("lora") && !lower.contains("draft")
     }
-
     pub fn is_draft_gguf(&self) -> bool {
         let lower = self.path.to_ascii_lowercase();
         lower.ends_with(".gguf") && lower.contains("draft")
@@ -180,19 +158,11 @@ pub struct CatalogModelSpec {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AdapterSpec {
-    pub id: String,
-    pub repo: String,
-    pub file: ModelFileSpec,
-}
+pub struct AdapterSpec { pub id: String, pub repo: String, pub file: ModelFileSpec }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AdapterStatus {
-    pub spec: AdapterSpec,
-    pub installed: bool,
-    pub downloaded_bytes: u64,
-}
+pub struct AdapterStatus { pub spec: AdapterSpec, pub installed: bool, pub downloaded_bytes: u64 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -221,9 +191,7 @@ pub struct ModelDownloadProgress {
 }
 
 #[derive(Debug, Deserialize)]
-struct RawManifest {
-    models: Vec<RawManifestModel>,
-}
+struct RawManifest { models: Vec<RawManifestModel> }
 
 #[derive(Debug, Deserialize)]
 struct RawManifestModel {
@@ -244,10 +212,7 @@ struct RawManifestModel {
 }
 
 #[derive(Debug, Deserialize)]
-struct RawGrammar {
-    file: String,
-    sha256: String,
-}
+struct RawGrammar { file: String, sha256: String }
 
 #[derive(Debug, Deserialize)]
 struct RawAnswers {
@@ -322,9 +287,7 @@ pub fn parse_curated_catalog_json(json_str: &str) -> Result<Vec<CatalogModelSpec
     manifest.models.extend(windows.models);
     let by_name: HashMap<&str, &RawManifestModel> =
         manifest.models.iter().map(|m| (m.name.as_str(), m)).collect();
-
-    CURATED_WINDOWS_CATALOG
-        .iter()
+    CURATED_WINDOWS_CATALOG.iter()
         .map(|curated| {
             let entry = by_name.get(curated.manifest_name).ok_or_else(|| {
                 ModelError::Manifest(format!("missing curated manifest entry '{}'", curated.manifest_name))
@@ -334,11 +297,7 @@ pub fn parse_curated_catalog_json(json_str: &str) -> Result<Vec<CatalogModelSpec
             let has_mmproj = files.iter().any(ModelFileSpec::is_mmproj);
             let total_bytes = if entry.total_bytes > 0 { entry.total_bytes } else { files.iter().map(|f| f.size).sum() };
             let answers = entry.answers.as_ref();
-            let unfiltered_lora = entry
-                .unfiltered_lora
-                .as_deref()
-                .map(|name| resolve_adapter(name, &by_name))
-                .transpose()?;
+            let unfiltered_lora = entry.unfiltered_lora.as_deref().map(|name| resolve_adapter(name, &by_name)).transpose()?;
             Ok(CatalogModelSpec {
                 id: curated.id.into(),
                 manifest_name: entry.name.clone(),
@@ -360,15 +319,12 @@ pub fn parse_curated_catalog_json(json_str: &str) -> Result<Vec<CatalogModelSpec
                 min_engine_build: entry.min_engine_build,
                 drafters: entry.drafters.clone(),
             })
-        })
-        .collect()
+        }).collect()
 }
 
 fn resolve_adapter(name: &str, by_name: &HashMap<&str, &RawManifestModel>) -> Result<AdapterSpec, ModelError> {
     let entry = by_name.get(name).ok_or_else(|| ModelError::Manifest(format!("unknown adapter '{name}'")))?;
-    let file = resolve_manifest_files(entry, by_name)?
-        .into_iter()
-        .next()
+    let file = resolve_manifest_files(entry, by_name)?.into_iter().next()
         .ok_or_else(|| ModelError::Manifest(format!("adapter '{name}' has no file")))?;
     Ok(AdapterSpec { id: entry.name.clone(), repo: entry.repo.clone(), file })
 }
@@ -376,18 +332,14 @@ fn resolve_adapter(name: &str, by_name: &HashMap<&str, &RawManifestModel>) -> Re
 pub fn find_curated_model(id_or_manifest_name: &str, override_path: Option<&Path>) -> Result<CatalogModelSpec, ModelError> {
     let needle = id_or_manifest_name.trim();
     load_curated_catalog(override_path)?
-        .into_iter()
-        .find(|m| m.id == needle || m.manifest_name == needle)
-        .ok_or_else(|| ModelError::NotFound(needle.into()))
+        .into_iter().find(|m| m.id == needle || m.manifest_name == needle).ok_or_else(|| ModelError::NotFound(needle.into()))
 }
 
 fn resolve_manifest_files(
     entry: &RawManifestModel,
     by_name: &HashMap<&str, &RawManifestModel>,
 ) -> Result<Vec<ModelFileSpec>, ModelError> {
-    entry
-        .files
-        .iter()
+    entry.files.iter()
         .map(|f| {
             validate_relative_model_path(&f.path)?;
             let src = match f.from.as_deref() {
@@ -404,16 +356,14 @@ fn resolve_manifest_files(
                 size: f.size,
                 sha256: f.sha256.to_ascii_lowercase(),
             })
-        })
-        .collect()
+        }).collect()
 }
 
 pub fn is_safe_model_id(model_id: &str) -> bool {
     !model_id.is_empty()
         && model_id.len() <= 96
         && !model_id.starts_with('.')
-        && !model_id.contains("..")
-        && model_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && !model_id.contains("..") && model_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 fn validate_relative_model_path(rel: &str) -> Result<(), ModelError> {
@@ -421,23 +371,15 @@ fn validate_relative_model_path(rel: &str) -> Result<(), ModelError> {
     if rel.trim().is_empty()
         || rel.starts_with(['/', '\\'])
         || rel.contains('\\')
-        || path.is_absolute()
-        || !path.components().all(|c| matches!(c, Component::Normal(_)))
-    {
-        return Err(ModelError::UnsafePath(rel.into()));
-    }
+        || path.is_absolute() || !path.components().all(|c| matches!(c, Component::Normal(_)))
+    { return Err(ModelError::UnsafePath(rel.into())); }
     Ok(())
 }
 
-pub fn default_models_dir(data_dir: &Path) -> PathBuf {
-    data_dir.join("models")
-}
+pub fn default_models_dir(data_dir: &Path) -> PathBuf { data_dir.join("models") }
 
 pub fn scan_installed_models(models_dir: &Path, override_manifest: Option<&Path>) -> Result<Vec<InstalledModelStatus>, ModelError> {
-    Ok(load_curated_catalog(override_manifest)?
-        .into_iter()
-        .map(|spec| inspect_model_on_disk(models_dir, spec))
-        .collect())
+    Ok(load_curated_catalog(override_manifest)?.into_iter().map(|spec| inspect_model_on_disk(models_dir, spec)).collect())
 }
 
 pub fn installed_model_dir(models_dir: &Path, spec: &CatalogModelSpec) -> PathBuf {
@@ -459,9 +401,7 @@ pub fn verify_installed_model(models_dir: &Path, spec: &CatalogModelSpec) -> Res
     verify_all_files(&installed_model_dir(models_dir, spec), &spec.files)
 }
 
-fn adapter_path(models_dir: &Path, spec: &AdapterSpec) -> PathBuf {
-    models_dir.join(&spec.id).join(&spec.file.path)
-}
+fn adapter_path(models_dir: &Path, spec: &AdapterSpec) -> PathBuf { models_dir.join(&spec.id).join(&spec.file.path) }
 
 pub fn inspect_adapter_on_disk(models_dir: &Path, spec: AdapterSpec) -> AdapterStatus {
     let path = adapter_path(models_dir, &spec);
@@ -474,9 +414,7 @@ pub fn verify_adapter(models_dir: &Path, spec: &AdapterSpec) -> Result<PathBuf, 
     let path = adapter_path(models_dir, spec);
     if verify_file_sha256(&path, &spec.file.sha256, spec.file.size)? {
         Ok(path)
-    } else {
-        Err(ModelError::ModifiedModel(spec.file.path.clone()))
-    }
+    } else { Err(ModelError::ModifiedModel(spec.file.path.clone())) }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -495,24 +433,17 @@ pub struct RewordingModelSpec {
 
 impl RewordingModelSpec {
     pub fn dir(&self, models_dir: &Path) -> PathBuf { models_dir.join(&self.name) }
-
     pub fn pins_grammar(&self, file: &str, grammar: &str) -> bool {
         self.grammar.0 == file && hex::encode(Sha256::digest(grammar.as_bytes())) == self.grammar.1
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RewordingModelStatus {
-    pub installed: bool,
-    pub downloaded_bytes: u64,
-}
+pub struct RewordingModelStatus { pub installed: bool, pub downloaded_bytes: u64 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum RewordingTier {
-    Standard,
-    Compact,
-}
+pub enum RewordingTier { Standard, Compact }
 
 impl RewordingTier {
     pub const fn recommended(system_ram_gib: Option<u64>, prefer_compact: bool) -> Self {
@@ -558,9 +489,7 @@ pub fn rewording_model_for_tier(tier: RewordingTier) -> Result<RewordingModelSpe
     })
 }
 
-pub fn rewording_model() -> Result<RewordingModelSpec, ModelError> {
-    rewording_model_for_tier(RewordingTier::Standard)
-}
+pub fn rewording_model() -> Result<RewordingModelSpec, ModelError> { rewording_model_for_tier(RewordingTier::Standard) }
 
 pub fn inspect_rewording_model(models_dir: &Path, spec: &RewordingModelSpec) -> RewordingModelStatus {
     let dir = spec.dir(models_dir);
@@ -569,10 +498,7 @@ pub fn inspect_rewording_model(models_dir: &Path, spec: &RewordingModelSpec) -> 
         let path = dir.join(&file.path);
         let done = if fs::metadata(&path).ok().filter(|m| m.is_file()).is_some_and(|m| m.len() == file.size) {
             file.size
-        } else {
-            status.installed = false;
-            fs::metadata(part_file_path(&path)).map_or(0, |m| m.len().min(file.size))
-        };
+        } else { status.installed = false; fs::metadata(part_file_path(&path)).map_or(0, |m| m.len().min(file.size)) };
         status.downloaded_bytes = status.downloaded_bytes.saturating_add(done);
     }
     status
@@ -590,23 +516,16 @@ pub fn inspect_model_on_disk(models_dir: &Path, spec: CatalogModelSpec) -> Insta
     let (mut installed_bytes, mut partial_bytes) = (0u64, 0u64);
     let mut all_present = !spec.files.is_empty();
     let (mut weights_path, mut mmproj_path) = (None, None);
-
     for file in &spec.files {
         let candidate = model_dir.join(&file.path);
-        if let Ok(meta) = fs::metadata(part_file_path(&candidate)) {
-            partial_bytes = partial_bytes.saturating_add(meta.len());
-        }
+        if let Ok(meta) = fs::metadata(part_file_path(&candidate)) { partial_bytes = partial_bytes.saturating_add(meta.len()); }
         match fs::metadata(&candidate) {
             Ok(meta) if meta.is_file() => {
                 installed_bytes = installed_bytes.saturating_add(meta.len());
-                if file.size > 0 && meta.len() != file.size {
-                    all_present = false;
-                }
+                if file.size > 0 && meta.len() != file.size { all_present = false; }
                 if file.is_weights_gguf() && weights_path.is_none() {
                     weights_path = Some(candidate);
-                } else if file.is_mmproj() && mmproj_path.is_none() {
-                    mmproj_path = Some(candidate);
-                }
+                } else if file.is_mmproj() && mmproj_path.is_none() { mmproj_path = Some(candidate); }
             }
             _ => all_present = false,
         }
@@ -663,41 +582,25 @@ pub async fn download_files_with_cancel<F: FnMut(ModelDownloadProgress)>(
     cancel: Option<Arc<AtomicBool>>,
     mut progress_cb: F,
 ) -> Result<(), ModelError> {
-    if !is_safe_model_id(id) {
-        return Err(ModelError::UnsafePath(id.into()));
-    }
+    if !is_safe_model_id(id) { return Err(ModelError::UnsafePath(id.into())); }
     let target_dir = models_dir.join(id);
     make_owner_only_dir(&target_dir)?;
-
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(30))
-        .no_proxy()
-        .user_agent("curl/8.7.1")
-        .build()
+    let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(30)).no_proxy().user_agent("curl/8.7.1").build()
         .map_err(|e| ModelError::Download { path: id.into(), detail: e.to_string() })?;
-
     let total_files = files.len();
     let overall_total_bytes: u64 = files.iter().map(|f| f.size).sum();
     let mut completed_bytes: u64 = 0;
-
     for (idx, file) in files.iter().enumerate() {
-        if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
-            return Err(ModelError::Cancelled);
-        }
+        if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) { return Err(ModelError::Cancelled); }
         validate_relative_model_path(&file.path)?;
         let dest = target_dir.join(&file.path);
-        if let Some(parent) = dest.parent() {
-            make_owner_only_dir(parent)?;
-        }
+        if let Some(parent) = dest.parent() { make_owner_only_dir(parent)?; }
         let in_place = dest.is_file() && verify_file_sha256(&dest, &file.sha256, file.size).unwrap_or(false);
         let reused = !in_place && reuse_local_copy(file, &dest, reuse_roots).await;
         let part_path = part_file_path(&dest);
         let ckpt_path = checkpoint_file_path(&part_path);
         if in_place || reused {
-            if reused {
-                let _ = fs::remove_file(&part_path);
-                let _ = fs::remove_file(&ckpt_path);
-            }
+            if reused { let _ = fs::remove_file(&part_path); let _ = fs::remove_file(&ckpt_path); }
             completed_bytes = completed_bytes.saturating_add(file.size);
             progress_cb(ModelDownloadProgress {
                 model_id: id.into(), file_path: file.path.clone(), file_index: idx, total_files,
@@ -773,9 +676,7 @@ fn load_or_init_checkpoint(part_path: &Path, ckpt_path: &Path, file: &ModelFileS
     if part_path.is_file() && fs::metadata(part_path).is_ok_and(|m| m.len() == file.size)
         && let Ok(existing) = fs::read(ckpt_path).ok().and_then(|b| serde_json::from_slice::<ParallelCheckpoint>(&b).ok()).ok_or(())
         && existing.total_bytes == file.size && existing.sha256.eq_ignore_ascii_case(&file.sha256) && !existing.segments.is_empty()
-    {
-        return Ok(existing);
-    }
+    { return Ok(existing); }
     File::create(part_path)?.set_len(file.size)?;
     let n = PARALLEL_DOWNLOAD_STREAMS.min(file.size.max(1) as usize).max(1);
     let step = file.size.div_ceil(n as u64);
@@ -805,7 +706,6 @@ async fn download_parallel_ranges<F: FnMut(ModelDownloadProgress)>(
         overall_bytes_downloaded: completed_before.saturating_add(done),
         overall_total_bytes: overall_total_bytes.max(completed_before.saturating_add(done)), reused: false,
     });
-
     let mut handles = Vec::with_capacity(ckpt.segments.len());
     for (i, seg) in ckpt.segments.iter().enumerate() {
         if seg.completed > seg.end - seg.start { continue; }
@@ -842,7 +742,6 @@ async fn download_parallel_ranges<F: FnMut(ModelDownloadProgress)>(
             Ok::<(), ModelError>(())
         }));
     }
-
     let mut last_ckpt = Instant::now();
     let save_ckpt = |base: &ParallelCheckpoint, counters: &[Arc<AtomicU64>]| {
         let updated = ParallelCheckpoint {
@@ -867,7 +766,6 @@ async fn download_parallel_ranges<F: FnMut(ModelDownloadProgress)>(
     save_ckpt(&ckpt, &seg_progress);
     if let Some(err) = first_err { return Err(err); }
     emit(progress_cb, total_counter.load(Ordering::Relaxed));
-
     OpenOptions::new().read(true).write(true).open(part_path)?.sync_all()?;
     let (actual, expected) = (sha256_file_hex_inner(part_path)?, file.sha256.trim().to_ascii_lowercase());
     if expected.len() != 64 || actual != expected {
@@ -901,10 +799,7 @@ async fn stream_verified_file<F: FnMut(ModelDownloadProgress)>(
     };
     let mut hasher = Sha256::new();
     let mut downloaded = hash_partial_file(part_path, file.size, &mut hasher)?;
-    if downloaded > 0 {
-        progress_cb(progress(downloaded));
-    }
-
+    if downloaded > 0 { progress_cb(progress(downloaded)); }
     if file.size == 0 || downloaded < file.size {
         let mut req = client.get(url);
         if downloaded > 0 {
@@ -922,10 +817,7 @@ async fn stream_verified_file<F: FnMut(ModelDownloadProgress)>(
             File::create(part_path)?
         };
         while let Some(chunk) = resp.chunk().await.map_err(|e| ModelError::Download { path: file.path.clone(), detail: e.to_string() })? {
-            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                out.flush()?;
-                return Err(ModelError::Cancelled);
-            }
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) { out.flush()?; return Err(ModelError::Cancelled); }
             out.write_all(&chunk)?;
             hasher.update(&chunk);
             downloaded = downloaded.saturating_add(chunk.len() as u64);
@@ -934,7 +826,6 @@ async fn stream_verified_file<F: FnMut(ModelDownloadProgress)>(
         out.flush()?;
         out.sync_all()?;
     }
-
     let digest_hex = hex::encode(hasher.finalize());
     let expected = file.sha256.trim().to_ascii_lowercase();
     if expected.len() != 64 || digest_hex != expected {
@@ -954,9 +845,7 @@ async fn stream_verified_file<F: FnMut(ModelDownloadProgress)>(
 fn hash_partial_file(part_path: &Path, expected_size: u64, hasher: &mut Sha256) -> io::Result<u64> {
     let Ok(mut part) = File::open(part_path) else { return Ok(0) };
     let len = part.metadata()?.len();
-    if expected_size == 0 || len > expected_size {
-        return Ok(0);
-    }
+    if expected_size == 0 || len > expected_size { return Ok(0); }
     let mut buf = vec![0u8; 1 << 20];
     loop {
         let n = part.read(&mut buf)?;
@@ -969,11 +858,7 @@ fn hash_partial_file(part_path: &Path, expected_size: u64, hasher: &mut Sha256) 
 pub fn local_weight_search_roots(models_dir: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(h) = user_home_dir() {
-        roots.extend([
-            h.join(".cache/huggingface/hub"),
-            h.join(".lmstudio/models"),
-            h.join(".ollama/models/blobs"),
-        ]);
+        roots.extend([h.join(".cache/huggingface/hub"), h.join(".lmstudio/models"), h.join(".ollama/models/blobs")]);
         #[cfg(target_os = "macos")]
         roots.push(h.join("Library/Caches/llama.cpp"));
         #[cfg(target_os = "linux")]
@@ -996,9 +881,7 @@ const REUSE_WALK_LIMIT: usize = 4_000;
 
 async fn reuse_local_copy(file: &ModelFileSpec, dest: &Path, roots: &[PathBuf]) -> bool {
     let (file, dest, roots) = (file.clone(), dest.to_path_buf(), roots.to_vec());
-    tokio::task::spawn_blocking(move || copy_verified_local_file(&file, &dest, &roots))
-        .await
-        .unwrap_or(false)
+    tokio::task::spawn_blocking(move || copy_verified_local_file(&file, &dest, &roots)).await.unwrap_or(false)
 }
 
 /// Public synchronous helper reusing a verified local cached weight file via zero-copy `hard_link`
@@ -1008,30 +891,21 @@ pub fn reuse_cached_model_file(file: &ModelFileSpec, dest: &Path, roots: &[PathB
 }
 
 fn copy_verified_local_file(file: &ModelFileSpec, dest: &Path, roots: &[PathBuf]) -> bool {
-    if file.size == 0 {
-        return false;
-    }
+    if file.size == 0 { return false; }
     let (Some(parent), Some(name)) = (dest.parent(), dest.file_name()) else { return false };
     let _ = make_owner_only_dir(parent);
     for candidate in find_reuse_candidates(file, roots, dest) {
-        if !verify_file_sha256(&candidate, &file.sha256, file.size).unwrap_or(false) {
-            continue;
-        }
+        if !verify_file_sha256(&candidate, &file.sha256, file.size).unwrap_or(false) { continue; }
         let temp = parent.join(format!(".{}.{}.clone", name.to_string_lossy(), uuid::Uuid::new_v4()));
         // Prefer zero-copy same-FS hard_link (single hash pass), falling back to verified fs::copy.
         if fs::hard_link(&candidate, &temp).is_ok() {
-            if fs::rename(&temp, dest).is_ok() {
-                return true;
-            }
+            if fs::rename(&temp, dest).is_ok() { return true; }
             let _ = fs::remove_file(&temp);
         }
         if fs::copy(&candidate, &temp).is_ok()
             && set_owner_only_file_permissions(&temp).is_ok()
-            && verify_file_sha256(&temp, &file.sha256, file.size).unwrap_or(false)
-            && fs::rename(&temp, dest).is_ok()
-        {
-            return true;
-        }
+            && verify_file_sha256(&temp, &file.sha256, file.size).unwrap_or(false) && fs::rename(&temp, dest).is_ok()
+        { return true; }
         let _ = fs::remove_file(&temp);
     }
     false
@@ -1047,9 +921,7 @@ fn find_reuse_candidates(file: &ModelFileSpec, roots: &[PathBuf], dest: &Path) -
     let mut found = Vec::new();
     for root in roots {
         for direct in [root.join(&blob_name), root.join(&hash_name)] {
-            if is_candidate(&direct) && !found.contains(&direct) {
-                found.push(direct);
-            }
+            if is_candidate(&direct) && !found.contains(&direct) { found.push(direct); }
         }
         let (mut visited, mut pending) = (0usize, vec![root.clone()]);
         'walk: while let Some(dir) = pending.pop() {
@@ -1065,9 +937,7 @@ fn find_reuse_candidates(file: &ModelFileSpec, roots: &[PathBuf], dest: &Path) -
                     let name = path.file_name();
                     if name == Some(OsStr::new(&blob_name)) || name == Some(OsStr::new(&hash_name)) || name == own_name {
                         found.insert(0, path);
-                    } else {
-                        found.push(path);
-                    }
+                    } else { found.push(path); }
                 }
             }
         }
@@ -1096,20 +966,14 @@ fn sha256_file_hex_inner(path: &Path) -> io::Result<String> {
 fn verify_file_sha256(path: &Path, expected_hex: &str, expected_size: u64) -> io::Result<bool> {
     let meta = fs::metadata(path)?;
     let expected = expected_hex.trim().to_ascii_lowercase();
-    if !meta.is_file() || (expected_size > 0 && meta.len() != expected_size) || expected.len() != 64 {
-        return Ok(false);
-    }
+    if !meta.is_file() || (expected_size > 0 && meta.len() != expected_size) || expected.len() != 64 { return Ok(false); }
     Ok(sha256_file_hex_inner(path)? == expected)
 }
 
 pub fn delete_model_files(models_dir: &Path, model_id: &str) -> Result<bool, ModelError> {
-    if !is_safe_model_id(model_id) {
-        return Err(ModelError::UnsafePath(model_id.into()));
-    }
+    if !is_safe_model_id(model_id) { return Err(ModelError::UnsafePath(model_id.into())); }
     let dir = models_dir.join(model_id);
-    if !dir.exists() {
-        return Ok(false);
-    }
+    if !dir.exists() { return Ok(false); }
     fs::remove_dir_all(&dir)?;
     Ok(true)
 }
@@ -1172,7 +1036,6 @@ pub async fn check_model_updates(
     #[derive(Deserialize)] struct HfResp { #[serde(default)] siblings: Vec<HfSib> }
     #[derive(Deserialize)] struct HfSib { rfilename: String, #[serde(default)] size: Option<u64>, #[serde(default)] lfs: Option<HfLfs> }
     #[derive(Deserialize)] struct HfLfs { sha256: String, #[serde(default)] size: Option<u64> }
-
     let (mut cache, mut updates) = (HashMap::<String, Vec<HfSib>>::new(), Vec::new());
     for st in installed.iter().filter(|m| m.installed) {
         for file in &st.spec.files {
@@ -1332,8 +1195,7 @@ pub fn detect_linux_gpu_from_paths(
     if nvidia_ctl.exists() { return GpuBackend::Cuda; }
     if rocm_kfd.exists() { return GpuBackend::Rocm; }
     let has_render = fs::read_dir(dri_dir)
-        .ok()
-        .is_some_and(|e| e.flatten().any(|f| f.file_name().to_str().is_some_and(|n| n.starts_with("renderD"))));
+        .ok().is_some_and(|e| e.flatten().any(|f| f.file_name().to_str().is_some_and(|n| n.starts_with("renderD"))));
     let has_hw_icd = vulkan_icd_dirs.iter().any(|dir| {
         fs::read_dir(dir).ok().is_some_and(|entries| {
             entries.flatten().any(|e| {
@@ -1359,8 +1221,7 @@ pub fn detect_linux_vram_bytes_in(drm_sysfs_dir: &Path) -> Option<u64> {
         .flatten()
         .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("card") && !n.contains('-')))
         .filter_map(|e| fs::read_to_string(e.path().join("device/mem_info_vram_total")).ok()?.trim().parse::<u64>().ok())
-        .filter(|&b| b > 0)
-        .max()
+        .filter(|&b| b > 0).max()
 }
 
 pub fn detect_system_memory_gib() -> Option<u64> {
@@ -1400,24 +1261,20 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
-
     #[test]
     fn embedded_manifest_exposes_curated_models_with_pinned_digests() {
         let catalog = load_curated_catalog(None).expect("embedded manifest must parse");
         assert_eq!(catalog.len(), 8);
         let ids: Vec<&str> = catalog.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["inkling-2-mini-2.6", "inkling-2-mini-2.4", "smollm2-360m-instruct", "qwen3-4b", "qwen35-4b", "qwen38-27b", "inkling-mini-cyber-iq4", "inkling-mini-cyber-q6k"]);
-
         let inkling26 = &catalog[0];
         assert!(inkling26.role == ModelRole::Everyday && inkling26.is_gguf && inkling26.has_mmproj && inkling26.revision.len() == 40);
         let template = inkling26.files.iter().find(|f| f.path == "chat_template.jinja").expect("chat_template.jinja");
         assert_eq!((template.source_repo.as_str(), template.sha256.len()), ("thinkingmachines/Inkling-2-Mini", 64));
-
         let cyber_iq4 = find_curated_model("inkling-mini-cyber-iq4", None).unwrap();
         assert!(cyber_iq4.role == ModelRole::MoreModels && cyber_iq4.is_gguf && cyber_iq4.has_mmproj);
         assert_eq!(find_curated_model("inkling-mini-ora-2.6bpw", None).unwrap().id, "inkling-2-mini-2.6");
     }
-
     async fn spawn_mock_file_server(payload: Vec<u8>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1435,13 +1292,11 @@ mod tests {
         });
         format!("http://{addr}")
     }
-
     #[tokio::test]
     async fn download_verifies_sha256_atomically_and_fails_closed_on_mismatch() {
         let payload = b"cloak-gguf-test-weights-payload-v0.6.4".to_vec();
         let expected_sha = hex::encode(Sha256::digest(&payload));
         let base_url = spawn_mock_file_server(payload.clone()).await;
-
         let spec = CatalogModelSpec {
             id: "test-model-gguf".into(), manifest_name: "test-model-gguf".into(), display_name: "Test Model".into(),
             role: ModelRole::Everyday, role_title: "Everyday".into(), summary: "test".into(),
@@ -1454,19 +1309,16 @@ mod tests {
                 size: payload.len() as u64, sha256: expected_sha,
             }],
         };
-
         let dir = tempfile::tempdir().unwrap();
         let mut updates = Vec::new();
         let status = download_model_files_from_base(dir.path(), &spec, &base_url, &[], |p| updates.push(p)).await.unwrap();
         assert!(status.installed && status.installed_bytes == payload.len() as u64 && status.weights_path.is_some() && !updates.is_empty());
         assert!(!dir.path().join("test-model-gguf/weights.gguf.part").exists());
-
         let mut bad = spec.clone();
         bad.id = "tampered-model".into();
         bad.files[0].sha256 = "0".repeat(64);
         assert!(matches!(download_model_files_from_base(dir.path(), &bad, &base_url, &[], |_| {}).await, Err(ModelError::ChecksumMismatch { .. })));
         assert!(!dir.path().join("tampered-model/weights.gguf").exists() && !dir.path().join("tampered-model/weights.gguf.part").exists());
-
         let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let no_network = format!("http://{}", closed.local_addr().unwrap());
         drop(closed);
@@ -1478,7 +1330,6 @@ mod tests {
         let mut copied = CatalogModelSpec { id: "not-copied".into(), ..spec.clone() };
         assert!(matches!(download_model_files_from_base(dir.path(), &copied, &no_network, &roots, |_| {}).await, Err(ModelError::Download { .. })));
         assert!(!dir.path().join("not-copied/weights.gguf").exists());
-
         let blobs = cache.path().join("blobs");
         fs::create_dir(&blobs).unwrap();
         fs::write(blobs.join(&spec.files[0].sha256), &payload).unwrap();
@@ -1487,22 +1338,18 @@ mod tests {
         let status = download_model_files_from_base(dir.path(), &copied, &no_network, &roots, |p| copied_updates.push(p)).await.unwrap();
         assert!(status.installed && copied_updates.iter().all(|p| p.reused));
         assert_eq!(fs::read(dir.path().join("copied/weights.gguf")).unwrap(), payload);
-
         assert!(delete_model_files(dir.path(), "test-model-gguf").unwrap());
         assert!(!dir.path().join("test-model-gguf").exists());
         assert!(matches!(delete_model_files(dir.path(), "../escape"), Err(ModelError::UnsafePath(_))));
     }
-
     #[test]
     fn linux_gpu_and_vram_detection_handles_cuda_rocm_vulkan_and_arm64_cpu() {
         assert!(!GpuBackend::CpuArm64.is_gpu_accelerated() && GpuBackend::CpuArm64.label() == "CPU (ARM64)");
         assert!(GpuBackend::Rocm.is_gpu_accelerated() && GpuBackend::Rocm.label() == "ROCm");
-
         let root = tempfile::tempdir().unwrap();
         let (nvidia, kfd, dri, icd) = (root.path().join("nvidiactl"), root.path().join("kfd"), root.path().join("dri"), root.path().join("icd.d"));
         fs::create_dir_all(&dri).unwrap();
         fs::create_dir_all(&icd).unwrap();
-
         assert_eq!(detect_linux_gpu_from_paths(&nvidia, &kfd, &dri, &[icd.as_path()], GpuBackend::CpuArm64), GpuBackend::CpuArm64);
         fs::write(dri.join("renderD128"), b"").unwrap();
         fs::write(icd.join("lvp_icd.x86_64.json"), b"{}").unwrap();
@@ -1513,7 +1360,6 @@ mod tests {
         assert_eq!(detect_linux_gpu_from_paths(&nvidia, &kfd, &dri, &[icd.as_path()], GpuBackend::CpuAvx2), GpuBackend::Rocm);
         fs::write(&nvidia, b"").unwrap();
         assert_eq!(detect_linux_gpu_from_paths(&nvidia, &kfd, &dri, &[icd.as_path()], GpuBackend::CpuAvx2), GpuBackend::Cuda);
-
         let drm = root.path().join("drm");
         for (card, bytes) in [("card0/device", "8589934592\n"), ("card1/device", "25769803776\n")] {
             fs::create_dir_all(drm.join(card)).unwrap();
@@ -1521,7 +1367,6 @@ mod tests {
         }
         assert_eq!(detect_linux_vram_bytes_in(&drm), Some(25_769_803_776));
     }
-
     async fn spawn_range_server(payload: Vec<u8>, force_200_on_range: bool) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1556,7 +1401,6 @@ mod tests {
         });
         format!("http://{addr}")
     }
-
     #[tokio::test]
     async fn parallel_8way_range_download_reassembles_fails_closed_on_200_and_checks_updates_and_overrides() {
         let payload: Vec<u8> = (0..131_072u32).map(|i| (i.wrapping_mul(31) & 0xff) as u8).collect();
@@ -1566,24 +1410,20 @@ mod tests {
             source_repo: "regent/test".into(), source_revision: "abc".into(),
             size: payload.len() as u64, sha256: sha.clone(),
         };
-
         let ok_base = spawn_range_server(payload.clone(), false).await;
         let dir = tempfile::tempdir().unwrap();
         download_files_with_cancel(dir.path(), "par-ok", std::slice::from_ref(&file), &ok_base, &[], 4096, None, |_| {}).await.unwrap();
         assert_eq!(fs::read(dir.path().join("par-ok/weights.gguf")).unwrap(), payload);
         assert!(!dir.path().join("par-ok/weights.gguf.part.json").exists());
-
         // Proxy stripping Range (returning HTTP 200 instead of 206) MUST fail closed.
         let bad_200 = spawn_range_server(payload.clone(), true).await;
         let err = download_files_with_cancel(dir.path(), "par-200", std::slice::from_ref(&file), &bad_200, &[], 4096, None, |_| {}).await.unwrap_err();
         assert!(matches!(err, ModelError::Download { .. }));
-
         // LocalOnly MUST hard-refuse HF blob-SHA update checks.
         let catalog = load_curated_catalog(None).unwrap();
         let rec = recommended_for_hardware(&catalog, 24 * 1024 * 1024 * 1024, 13_000);
         assert!(!rec.is_empty() && rec.len() <= 5);
         assert!(matches!(check_model_updates(SecurityProfile::LocalOnly, &[], &ok_base).await, Err(ModelError::ProfileBlocked(_))));
-
         // Ref-counted delete preserves mmproj still referenced by another installed model.
         let shared_mmproj = ModelFileSpec {
             path: "mmproj-f16.gguf".into(), remote_path: "mmproj-f16.gguf".into(),
@@ -1608,7 +1448,6 @@ mod tests {
         assert_eq!(outcome.preserved_sidecars, vec!["mmproj-f16.gguf"]);
         assert!(dir.path().join("quant-a/mmproj-f16.gguf").is_file());
         assert!(!dir.path().join("quant-a/weights.gguf").exists());
-
         // models.user.toml parser + diagnostics.
         let rep = parse_user_model_overrides_toml(
             "[models.redcat-artex]\ngguf_path = \"/models/RedCat-ARTEX.gguf\"\nctx_size = 16384\ntemp = 0.6\ncache_type_k = \"q8_0\"\nmoe_resident_ratio = 0.75\npinned = true\nbogus_key = 123\n"

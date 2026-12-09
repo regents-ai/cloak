@@ -7,7 +7,6 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::State;
@@ -27,7 +26,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
-
 use crate::anthropic::AnthropicBridge;
 use crate::asked::{self, Asked, Memory};
 use crate::cloud::venice_other_model;
@@ -86,9 +84,7 @@ pub trait UpstreamAdapter: Send + Sync {
     }
 }
 
-pub struct LoopbackUpstreamAdapter {
-    local_server_url: Mutex<Option<String>>,
-}
+pub struct LoopbackUpstreamAdapter { local_server_url: Mutex<Option<String>> }
 
 impl LoopbackUpstreamAdapter {
     pub fn new(local_server_url: Option<String>) -> Result<Self, LocalServerError> {
@@ -97,15 +93,11 @@ impl LoopbackUpstreamAdapter {
         }
         Ok(Self { local_server_url: Mutex::new(local_server_url) })
     }
-
     pub fn set_local_server_url(&self, url: Option<String>) -> Result<(), LocalServerError> {
-        if let Some(ref u) = url && !is_loopback_url(u) {
-            return Err(LocalServerError::NonLoopbackRejected(u.clone()));
-        }
+        if let Some(ref u) = url && !is_loopback_url(u) { return Err(LocalServerError::NonLoopbackRejected(u.clone())); }
         if let Ok(mut g) = self.local_server_url.lock() { *g = url; }
         Ok(())
     }
-
     fn local_client(&self) -> Result<LocalLoopbackClient, DoorFailure> {
         let Some(url) = self.local_server_url.lock().ok().and_then(|g| g.clone()) else {
             return Err(DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "local_unavailable", "No local loopback AI server is configured (configure Ollama, LM Studio, or llama-server on 127.0.0.1)."));
@@ -127,7 +119,6 @@ impl UpstreamAdapter for LoopbackUpstreamAdapter {
             }
         })
     }
-
     fn complete<'a>(&'a self, route: DoorRoute, openai_body: Vec<u8>, _: &'a str) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
         Box::pin(async move {
             match route {
@@ -143,7 +134,6 @@ impl UpstreamAdapter for LoopbackUpstreamAdapter {
             }
         })
     }
-
     fn embeddings<'a>(&'a self, route: DoorRoute, openai_body: Vec<u8>) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
         Box::pin(async move {
             match route {
@@ -191,10 +181,8 @@ impl DoorState {
             decision_engine: Arc::new(DecisionEngine::default()),
         }
     }
-
     pub fn decision_engine(&self) -> Arc<DecisionEngine> { Arc::clone(&self.decision_engine) }
     pub fn set_decision_model_url(&self, url: Option<String>) -> bool { self.decision_engine.set_local_url(url) }
-
     pub fn set_context_backend(&self, b: Arc<dyn ContextBackend>) { let _ = self.context_backend.set(b); }
     pub fn set_neural_pii(&self, d: Arc<dyn NeuralSpanDetector>) { let _ = self.neural_pii.set(d); }
     pub fn set_reworder(&self, r: Reworder) { let _ = self.reworder.set(r); }
@@ -204,11 +192,9 @@ impl DoorState {
     pub fn all_spend_receipts(&self) -> Vec<SpendReceipt> { self.inner.lock().unwrap().spend_ledger.all_receipts() }
     pub fn clear_spend_receipts(&self) { self.inner.lock().unwrap().spend_ledger.clear_history(); }
     pub fn quarantined_spend_ledger(&self) -> Option<PathBuf> { self.inner.lock().unwrap().spend_ledger.quarantined_file_path().map(Path::to_path_buf) }
-
     pub fn recover_corrupt_spend_ledger(&self, carry_forward_micro_usd: u64) -> Option<String> {
         self.inner.lock().unwrap().spend_ledger.acknowledge_and_reset_corrupt_ledger(carry_forward_micro_usd, Utc::now()).map(|p| p.to_string_lossy().into_owned())
     }
-
     pub fn create_app(&self, name: impl Into<String>) -> CreatedAppResponse {
         let clean = name.into().trim().to_string();
         let one_time_api_key = generate_app_api_key();
@@ -217,14 +203,11 @@ impl DoorState {
         self.inner.lock().unwrap().apps.push(record);
         CreatedAppResponse { app, one_time_api_key }
     }
-
     pub fn insert_app_record(&self, record: ConnectedAppRecord) { self.inner.lock().unwrap().apps.push(record); }
     pub fn list_apps(&self) -> Vec<ConnectedAppDto> { self.inner.lock().unwrap().apps.iter().map(ConnectedAppRecord::to_dto).collect() }
-
     pub fn set_app_policy(&self, app_id: Uuid, policy: ConnectedAppPolicy) {
         if let Some(app) = self.inner.lock().unwrap().apps.iter_mut().find(|a| a.id == app_id) { app.policy = policy; }
     }
-
     pub fn remove_app(&self, app_id: Uuid) -> bool {
         let mut g = self.inner.lock().unwrap();
         let before = g.apps.len();
@@ -233,55 +216,41 @@ impl DoorState {
         g.memories.remove(&app_id);
         g.apps.len() != before
     }
-
     pub fn list_recent_activity(&self) -> Vec<ActivityEntryDto> { self.inner.lock().unwrap().activity.iter().cloned().collect() }
-
     fn record_activity(&self, entry: ActivityEntryDto) {
         let mut g = self.inner.lock().unwrap();
         g.activity.push_front(entry);
         while g.activity.len() > MAX_ACTIVITY_ENTRIES { g.activity.pop_back(); }
     }
-
     pub fn smart_private_plan(&self, preset: SmartPrivatePreset, ready: impl Fn(DoorRoute) -> bool) -> Vec<DoorRoute> {
         let g = self.inner.lock().unwrap();
         g.provider_health.plan(preset, g.config.security_profile(), ready, Instant::now())
     }
-
     fn record_outcome(&self, route: DoorRoute, failure: Option<&str>) {
         self.inner.lock().unwrap().provider_health.record(route, failure, Instant::now());
     }
-
     fn app_policy(&self, app_id: Uuid) -> Option<ConnectedAppPolicy> {
         self.inner.lock().unwrap().apps.iter().find(|a| a.id == app_id).map(|a| a.policy.clone())
     }
-
     fn app_local_only(&self, app_id: Uuid) -> bool { self.app_policy(app_id).is_some_and(|p| p.local_only) }
-
     pub fn invalidate_models_cache(&self, route: Option<DoorRoute>) {
         let mut g = self.inner.lock().unwrap();
         match route { Some(r) => { g.models_cache.remove(&r); } None => g.models_cache.clear() }
     }
-
     async fn models(&self, route: DoorRoute) -> Result<Vec<u8>, DoorFailure> {
         if let Some(list) = self.inner.lock().unwrap().models_cache.get(&route).filter(|(at, _)| at.elapsed() < MODELS_CACHE_TTL).map(|(_, l)| l.clone()) {
             return Ok(list);
         }
         let fresh = self.upstream.list_models(route).await?;
-        if route.is_cloud() {
-            self.inner.lock().unwrap().models_cache.insert(route, (Instant::now(), fresh.clone()));
-        }
+        if route.is_cloud() { self.inner.lock().unwrap().models_cache.insert(route, (Instant::now(), fresh.clone())); }
         Ok(fresh)
     }
-
     async fn resolve_route_and_models(&self, app: &AdmittedApp) -> Result<Resolved, DoorFailure> {
         let (mut first_refusal, mut first_failure) = (None, None);
         for (idx, &route) in app.candidates.iter().enumerate() {
             if route.is_cloud() && self.app_local_only(app.id) { continue; }
             let profile = self.inner.lock().unwrap().config.security_profile();
-            if let Some(refusal) = profile.route_refusal(route) {
-                first_refusal.get_or_insert(refusal);
-                continue;
-            }
+            if let Some(refusal) = profile.route_refusal(route) { first_refusal.get_or_insert(refusal); continue; }
             let loaded = match self.models(route).await {
                 Ok(_) if route.is_cloud() && self.app_local_only(app.id) => Err(cloud_switched_off()),
                 Ok(list) => ordered_ids(&list).map(|o| (list, o)).ok_or_else(DoorFailure::invalid_upstream),
@@ -299,7 +268,6 @@ impl DoorState {
             .or_else(|| first_refusal.map(DoorFailure::security_profile_blocked))
             .unwrap_or_else(|| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "route_unavailable", "No configured route is available for this app.")))
     }
-
     fn refusal_before_send(&self, app_id: Uuid, route: DoorRoute) -> Option<DoorFailure> {
         let paused = self.inner.lock().unwrap().config.door_paused;
         let policy = self.app_policy(app_id);
@@ -309,11 +277,8 @@ impl DoorState {
             Some(DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "app_paused", "This app is paused in Cloak. Resume it in Connected Apps to send new requests."))
         } else if route.is_cloud() && policy.is_some_and(|p| p.local_only) {
             Some(cloud_switched_off())
-        } else {
-            None
-        }
+        } else { None }
     }
-
     async fn reworded(&self, id: Uuid, asked: &Asked) -> Result<(String, Vec<Value>), DoorFailure> {
         let Some(reword) = self.reworder.get() else { return Err(RewriteStop::Stopped.into()); };
         let mem = {
@@ -324,12 +289,9 @@ impl DoorState {
         };
         mem.lock().await.rewrite(asked, reword).await
     }
-
     async fn rotate_identity(&self, id: Uuid) {
         let mem = self.inner.lock().unwrap().memories.get(&id).cloned();
-        if let Some(m) = mem {
-            m.lock().await.rotate_identity();
-        }
+        if let Some(m) = mem { m.lock().await.rotate_identity(); }
     }
 }
 
@@ -371,9 +333,7 @@ fn preferred_model(cfg: &CloakConfig, route: DoorRoute) -> Option<&str> {
 
 fn effective_model(route: DoorRoute, ordered: &[String], forced: Option<&str>, asked: &str, preferred: Option<&str>, anthropic: bool) -> Result<String, DoorFailure> {
     let listed = |m: &&str| ordered.iter().any(|id| id == m);
-    if let Some(m) = forced.filter(listed).or(Some(asked).filter(listed)) {
-        return Ok(m.into());
-    }
+    if let Some(m) = forced.filter(listed).or(Some(asked).filter(listed)) { return Ok(m.into()); }
     let pick = preferred.filter(listed).or(ordered.first().map(String::as_str)).map(str::to_string);
     let miss = |code, msg: &str| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, code, msg);
     match route {
@@ -408,11 +368,7 @@ fn names_other_model(completion: &[u8], model: &str) -> bool {
     serde_json::from_slice::<Value>(completion).is_ok_and(|v| v.get("model").is_some_and(|n| !n.is_null() && n.as_str() != Some(model)))
 }
 
-pub struct DoorServer {
-    port: u16,
-    shutdown_tx: Option<oneshot::Sender<()>>,
-    join_handle: tokio::task::JoinHandle<()>,
-}
+pub struct DoorServer { port: u16, shutdown_tx: Option<oneshot::Sender<()>>, join_handle: tokio::task::JoinHandle<()> }
 
 impl DoorServer {
     pub async fn bind(state: DoorState, port: u16) -> std::io::Result<Self> {
@@ -425,7 +381,6 @@ impl DoorServer {
         });
         Ok(Self { port: bound_port, shutdown_tx: Some(tx), join_handle })
     }
-
     pub fn port(&self) -> u16 { self.port }
     pub fn base_url(&self) -> String { format!("http://127.0.0.1:{}", self.port) }
     pub fn openai_base_url(&self) -> String { format!("http://127.0.0.1:{}/v1", self.port) }
@@ -435,11 +390,7 @@ impl DoorServer {
     }
 }
 
-pub struct GuestDoor {
-    state: DoorState,
-    line: GuestLine,
-    closed: oneshot::Sender<()>,
-}
+pub struct GuestDoor { state: DoorState, line: GuestLine, closed: oneshot::Sender<()> }
 
 impl GuestDoor {
     pub fn open(state: DoorState) -> Self {
@@ -451,29 +402,22 @@ impl GuestDoor {
         });
         Self { state, line: GuestLine { connections, runtime: tokio::runtime::Handle::current(), open: Arc::new(AtomicUsize::new(0)) }, closed }
     }
-
     pub fn pass(&self, conversation: Uuid, route: DoorRoute) -> String {
         self.state.inner.lock().unwrap().boxes.entry(conversation).or_insert_with(|| {
             let pass = generate_app_api_key();
             AgentBox { fingerprint: hash_api_key(&pass), pass, route }
         }).pass.clone()
     }
-
     pub fn reworded(&self, conversation: Uuid) -> Option<String> {
         let g = self.state.inner.lock().unwrap();
         g.boxes.contains_key(&conversation).then(|| g.memories.get(&conversation)?.try_lock().ok()?.reworded()).flatten()
     }
-
     pub fn line(&self) -> GuestLine { self.line.clone() }
-
     pub fn close(self) {
         {
             let mut g = self.state.inner.lock().unwrap();
             let inner = &mut *g;
-            for (conv, _) in inner.boxes.drain() {
-                inner.redaction_maps.remove(&conv);
-                inner.memories.remove(&conv);
-            }
+            for (conv, _) in inner.boxes.drain() { inner.redaction_maps.remove(&conv); inner.memories.remove(&conv); }
         }
         let _ = self.closed.send(());
     }
@@ -484,41 +428,26 @@ impl Drop for OpenHold {
     fn drop(&mut self) { if let Ok(mut g) = self.state.inner.lock() { g.spend_ledger.mark_ambiguous(self.id); } }
 }
 
-struct OpenPermissionHold {
-    backend: Arc<dyn ContextBackend>,
-    id: Option<Uuid>,
-}
+struct OpenPermissionHold { backend: Arc<dyn ContextBackend>, id: Option<Uuid> }
 impl OpenPermissionHold {
     fn settle(&mut self, actual_micro_usd: u64) {
-        if let Some(id) = self.id.take() {
-            self.backend.settle_inference_budget_hold(id, actual_micro_usd);
-        }
+        if let Some(id) = self.id.take() { self.backend.settle_inference_budget_hold(id, actual_micro_usd); }
     }
     fn charge_ambiguous(&mut self) {
-        if let Some(id) = self.id.take() {
-            self.backend.charge_ambiguous_inference_budget_hold(id);
-        }
+        if let Some(id) = self.id.take() { self.backend.charge_ambiguous_inference_budget_hold(id); }
     }
     fn release(&mut self) {
-        if let Some(id) = self.id.take() {
-            self.backend.release_inference_budget_hold(id);
-        }
+        if let Some(id) = self.id.take() { self.backend.release_inference_budget_hold(id); }
     }
 }
 impl Drop for OpenPermissionHold {
     fn drop(&mut self) {
-        if let Some(id) = self.id.take() {
-            self.backend.charge_ambiguous_inference_budget_hold(id);
-        }
+        if let Some(id) = self.id.take() { self.backend.charge_ambiguous_inference_budget_hold(id); }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WireFormat {
-    ChatCompletions,
-    Anthropic,
-    Responses,
-}
+enum WireFormat { ChatCompletions, Anthropic, Responses }
 
 impl WireFormat {
     fn is_anthropic(self) -> bool { self == Self::Anthropic }
@@ -532,15 +461,10 @@ impl WireFormat {
 }
 
 #[derive(Clone)]
-pub struct GuestLine {
-    connections: mpsc::UnboundedSender<DuplexStream>,
-    runtime: tokio::runtime::Handle,
-    open: Arc<AtomicUsize>,
-}
+pub struct GuestLine { connections: mpsc::UnboundedSender<DuplexStream>, runtime: tokio::runtime::Handle, open: Arc<AtomicUsize> }
 
 impl GuestLine {
     const MAX_CONNECTIONS: usize = 64;
-
     pub fn serve(&self, mut reader: impl Read + Send + 'static, mut writer: impl Write + Send + 'static, hang_up: impl FnOnce() + Send + 'static) {
         if self.open.fetch_add(1, Ordering::SeqCst) >= Self::MAX_CONNECTIONS {
             self.open.fetch_sub(1, Ordering::SeqCst);
@@ -609,8 +533,7 @@ fn router(state: DoorState, side: Side) -> Router {
             .route("/v1/context/search", post(handle_context_search))
             .route("/v1/context/drafts", post(handle_context_drafts))
             .route("/v1/context/financial", any(handle_context_financial))
-            .route("/v1/context/publish", any(handle_context_publish))
-            .route("/v1/context/mcp", post(handle_context_mcp)),
+            .route("/v1/context/publish", any(handle_context_publish)).route("/v1/context/mcp", post(handle_context_mcp)),
         Side::Guest => routes,
     };
     routes.fallback(handle_not_found).with_state(state)
@@ -642,9 +565,7 @@ pub async fn verify_door_connection(port: u16, api_key: Option<&str>) -> DoorCon
 fn check_browser_origin(headers: &HeaderMap) -> Result<(), DoorFailure> {
     if headers.contains_key(header::ORIGIN)
         || headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()).is_some_and(|s| s.eq_ignore_ascii_case("cross-site"))
-    {
-        return Err(DoorFailure::browser_origin_denied());
-    }
+    { return Err(DoorFailure::browser_origin_denied()); }
     Ok(())
 }
 
@@ -652,9 +573,7 @@ fn extract_bearer_or_api_key(headers: &HeaderMap) -> Result<String, DoorFailure>
     if let Some(t) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|a| a.strip_prefix("Bearer ")).filter(|t| !t.is_empty()) {
         return Ok(t.into());
     }
-    if let Some(k) = headers.get("x-api-key").and_then(|v| v.to_str().ok()).filter(|k| !k.is_empty()) {
-        return Ok(k.into());
-    }
+    if let Some(k) = headers.get("x-api-key").and_then(|v| v.to_str().ok()).filter(|k| !k.is_empty()) { return Ok(k.into()); }
     Err(DoorFailure::unauthorized())
 }
 
@@ -699,9 +618,7 @@ fn admit_request(state: &DoorState, headers: &HeaderMap, side: Side) -> Result<A
         if app.matches_key(&presented) { matched = Some(idx); }
     }
     let idx = matched.ok_or_else(DoorFailure::unauthorized)?;
-    if g.apps[idx].policy.is_paused {
-        return Err(DoorFailure::app_paused(&g.apps[idx].name));
-    }
+    if g.apps[idx].policy.is_paused { return Err(DoorFailure::app_paused(&g.apps[idx].name)); }
     let default_route = g.config.default_route;
     let app = &mut g.apps[idx];
     app.requests = app.requests.saturating_add(1);
@@ -942,14 +859,10 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
             .map(|a| { let (m, s) = (a.model.clone(), a.streaming); (raw_bytes.to_vec(), m, s, a) }),
     };
     let (openai_bytes, requested_model, streaming, asked) = match read { Ok(r) => r, Err(e) => return e.into_http_response(anthropic) };
-
     let shield_policy = cfg.privacy_shield_policy_for_project(admitted.project_id);
     if shield_policy.block_secrets {
         let mut kinds: Vec<String> = PrivacyShield::scan_request_json_for_secrets(&raw_bytes)
-            .into_iter()
-            .chain(PrivacyShield::scan_request_json_for_secrets(&openai_bytes))
-            .map(|f| f.kind)
-            .collect();
+            .into_iter().chain(PrivacyShield::scan_request_json_for_secrets(&openai_bytes)).map(|f| f.kind).collect();
         kinds.sort();
         kinds.dedup();
         if !kinds.is_empty() {
@@ -970,7 +883,6 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
         }
     };
     let model_label = if model == requested_model { requested_model.clone() } else { format!("{requested_model} → {model}") };
-
     let (shield_input, reworded, identity) = if route.rewords() {
         match state.reworded(admitted.id, &asked).await.and_then(|(id, msgs)| Ok((asked::with_messages(&openai_bytes, msgs)?, id))) {
             Ok((b, id)) => (b, asked.drafts(), id),
@@ -982,7 +894,6 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
     } else {
         (openai_bytes, 0, if route == DoorRoute::Local { "local" } else { "near" }.into())
     };
-
     let neural = state.neural_pii.get().cloned();
     let (protected_bytes, masked_count, degraded_reason) = {
         let mut g = state.inner.lock().unwrap();
@@ -1005,7 +916,6 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
     };
     let mut outbound_bytes = match asked::outbound(&protected_bytes, &model) { Ok(b) => b, Err(e) => return e.into_http_response(anthropic) };
     let pricing = Pricing::in_list(&list, &model);
-
     let mut reservation_id = None;
     let mut open_hold: Option<OpenHold> = None;
     let mut perm_hold: Option<OpenPermissionHold> = None;
@@ -1082,7 +992,6 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
             }
         }
     }
-
     // Re-check live SecurityProfile right before send for ALL callers (including guest agents).
     if let Some(refusal) = state.config().security_profile().route_refusal(route) {
         if let Some(res_id) = reservation_id { state.inner.lock().unwrap().spend_ledger.release(res_id, false); }
@@ -1091,14 +1000,12 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
         log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "blocked", &err, masked_count, Vec::new(), err.message.clone(), started);
         return err.into_http_response(anthropic);
     }
-
     if !admitted.agent && let Some(err) = state.refusal_before_send(admitted.id, route) {
         if let Some(res_id) = reservation_id { state.inner.lock().unwrap().spend_ledger.release(res_id, false); }
         if let Some(ref mut ph) = perm_hold { ph.release(); }
         log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "blocked", &err, masked_count, Vec::new(), err.message.clone(), started);
         return err.into_http_response(anthropic);
     }
-
     let is_streaming_compat = streaming && matches!(wire, WireFormat::ChatCompletions) && matches!(route, DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes);
     if is_streaming_compat {
         let map = shield_policy.mask_entities.then(|| state.inner.lock().unwrap().redaction_maps.get(&admitted.id).cloned()).flatten();
@@ -1168,7 +1075,6 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
         if degraded_reason.is_some() { h.insert(axum::http::header::HeaderName::from_static("x-cloak-privacy-mode"), HeaderValue::from_static("degraded-regex-only")); }
         return resp;
     }
-
     let raw_completion = match state.upstream.complete(route, outbound_bytes, &identity).await {
         Ok(b) => b,
         Err(err) => {
@@ -1187,7 +1093,6 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
         }
     };
     let settlement = reservation_id.map(|id| (id, hold::charge_detailed(&raw_completion, pricing, route)));
-
     let answered = if route == DoorRoute::Venice && names_other_model(&raw_completion, &model) {
         Err(venice_other_model())
     } else {
@@ -1203,7 +1108,6 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
         };
         shaped.map(|(ct, b)| (ct, b, restored))
     };
-
     match answered {
         Ok((content_type, response_body, restored_count)) => {
             if let Some((res_id, outcome)) = settlement {
@@ -1277,7 +1181,6 @@ fn secret_refused(state: &DoorState, admitted: &AdmittedApp, model: String, endp
 mod tests {
     use super::*;
     use cloak_core::SecurityProfile;
-
     struct MockUpstream {
         calls: AtomicUsize,
         last_body: Mutex<Option<Vec<u8>>>,
@@ -1287,7 +1190,6 @@ mod tests {
         down: Vec<DoorRoute>,
         failure: Mutex<Option<DoorFailure>>,
     }
-
     impl MockUpstream {
         fn new() -> Self { Self::listing(&["cloak-local"], &[]) }
         fn listing(models: &[&'static str], down: &[DoorRoute]) -> Self {
@@ -1297,7 +1199,6 @@ mod tests {
             serde_json::from_slice::<Value>(&self.last_body.lock().unwrap().clone().unwrap()).unwrap()["model"].as_str().unwrap().into()
         }
     }
-
     type Answer = Arc<Mutex<Option<Result<Vec<String>, RewriteStop>>>>;
     fn reworded(t: &str) -> String { format!("reworded {}", t.len()) }
     fn stand_in(calls: Arc<AtomicUsize>, answer: Answer) -> Reworder {
@@ -1308,7 +1209,6 @@ mod tests {
         })
     }
     fn rewording(state: &DoorState) { state.set_reworder(stand_in(Arc::default(), Arc::default())); }
-
     impl UpstreamAdapter for MockUpstream {
         fn list_models<'a>(&'a self, route: DoorRoute) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
             Box::pin(async move {
@@ -1334,7 +1234,6 @@ mod tests {
             })
         }
     }
-
     async fn ask_door(server: &DoorServer, key: &str, model: &str) -> (StatusCode, String) {
         let r = reqwest::Client::builder().no_proxy().build().unwrap()
             .post(format!("{}/v1/chat/completions", server.base_url()))
@@ -1343,7 +1242,6 @@ mod tests {
             .send().await.unwrap();
         (StatusCode::from_u16(r.status().as_u16()).unwrap(), r.text().await.unwrap())
     }
-
     async fn ask_guest_door(door: &GuestDoor, pass: &str) -> (StatusCode, String) {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let mut guest = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
@@ -1361,7 +1259,6 @@ mod tests {
             (StatusCode::from_u16(st).unwrap(), ans.split("\r\n\r\n").nth(1).unwrap_or_default().into())
         }).await.unwrap()
     }
-
     #[tokio::test]
     async fn door_enforces_origin_auth_pause_profile_shield_spend_and_anthropic_translation() {
         let cfg = CloakConfig { private_words: "Mira Vale".into(), default_route: DoorRoute::Local, ..Default::default() };
@@ -1371,19 +1268,16 @@ mod tests {
         let server = DoorServer::bind(state.clone(), 0).await.unwrap();
         let base = server.base_url();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-
         assert_eq!(client.get(format!("{base}/healthz")).send().await.unwrap().status(), 200);
         assert_eq!(client.get(format!("{base}/healthz")).header("Origin", "https://evil.example").send().await.unwrap().status(), 403);
         assert_eq!(client.get(format!("{base}/v1/models")).send().await.unwrap().status(), 401);
         assert!(verify_door_connection(server.port(), Some(&key)).await.ok);
-
         let aws = "AKIAIOSFODNN7EXAMPLE";
         let sec = client.post(format!("{base}/v1/chat/completions")).header("Authorization", format!("Bearer {key}")).header("Content-Type", "application/json")
             .body(serde_json::to_vec(&json!({"model": "cloak-local", "messages": [{"role": "user", "content": format!("Key is {aws}")}]})).unwrap()).send().await.unwrap();
         assert_eq!(sec.status(), 400);
         let sb = sec.text().await.unwrap();
         assert!(sb.contains("secret_blocked") && !sb.contains(aws) && mock.calls.load(Ordering::SeqCst) == 0);
-
         let clean = client.post(format!("{base}/v1/chat/completions")).header("Authorization", format!("Bearer {key}")).header("Content-Type", "application/json")
             .body(r#"{"model":"cloak-local","messages":[{"role":"user","content":"Help Mira Vale at alice@example.com"}]}"#).send().await.unwrap();
         assert_eq!(clean.status(), 200);
@@ -1393,23 +1287,19 @@ mod tests {
         let content = rj["choices"][0]["message"]["content"].as_str().unwrap();
         let args = rj["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"].as_str().unwrap();
         assert!(content.contains("Mira Vale") && content.contains("alice@example.com") && !args.contains("Mira Vale") && !args.contains("alice@example.com"));
-
         assert_eq!(client.post(format!("{base}/v1/messages/count_tokens")).header("x-api-key", &key).header("Content-Type", "application/json").body(r#"{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"Hello"}]}"#).send().await.unwrap().status(), 200);
         let ant: Value = client.post(format!("{base}/v1/messages")).header("x-api-key", &key).header("Content-Type", "application/json").body(r#"{"model":"claude-sonnet-4-6","max_tokens":64,"messages":[{"role":"user","content":"Ping Mira Vale"}]}"#).send().await.unwrap().json().await.unwrap();
         assert_eq!(ant["type"], "message");
         assert!(ant["content"][0]["text"].as_str().unwrap().contains("Mira Vale"));
-
         state.update_config(|c| c.door_paused = true);
         assert_eq!(client.get(format!("{base}/v1/models")).header("Authorization", format!("Bearer {key}")).send().await.unwrap().status(), 503);
         state.update_config(|c| { c.door_paused = false; c.set_security_profile(SecurityProfile::LocalOnly); c.default_route = DoorRoute::Near; });
         assert_eq!(ask_door(&server, &key, "qwen").await.0, StatusCode::FORBIDDEN);
-
         state.update_config(|c| c.default_route = DoorRoute::Local);
         assert_eq!(client.post(format!("{base}/v1/chat/completions")).header("Authorization", format!("Bearer {key}")).header("Content-Type", "application/json").body(vec![b'a'; MAX_REQUEST_BODY_BYTES + 1024]).send().await.unwrap().status(), 413);
         assert!(!serde_json::to_string(&state.list_recent_activity()).unwrap().contains(aws));
         server.shutdown().await;
     }
-
     #[tokio::test]
     async fn routing_failover_model_override_pause_and_spend_caps() {
         let mut cfg = CloakConfig::default();
@@ -1422,28 +1312,23 @@ mod tests {
         let other = state.create_app("Aider");
         let key = created.one_time_api_key.clone();
         let server = DoorServer::bind(state.clone(), 0).await.unwrap();
-
         assert_eq!(ask_door(&server, &key, "cloak-local").await.0, StatusCode::SERVICE_UNAVAILABLE);
         state.update_config(|c| c.smart_auto_failover = true);
         assert_eq!(ask_door(&server, &key, "cloak-local").await.0, StatusCode::OK);
         assert_eq!(*mock.last_route.lock().unwrap(), Some(DoorRoute::Tempo));
-
         state.update_config(|c| c.set_security_profile(SecurityProfile::AnonCloud));
         assert_eq!(ask_door(&server, &key, "cloak-local").await.0, StatusCode::OK);
         assert_eq!(*mock.last_route.lock().unwrap(), Some(DoorRoute::Zkapi));
-
         let mut pol = created.app.policy.clone();
         pol.local_only = true;
         pol.model_override = Some("qwen3:8b".into());
         state.set_app_policy(created.app.id, pol.clone());
         assert_eq!(ask_door(&server, &key, "cloak-local").await.0, StatusCode::OK);
         assert_eq!((*mock.last_route.lock().unwrap(), mock.last_model()), (Some(DoorRoute::Local), "qwen3:8b".into()));
-
         pol.is_paused = true;
         state.set_app_policy(created.app.id, pol.clone());
         assert_eq!(ask_door(&server, &key, "cloak-local").await.0, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(ask_door(&server, &other.one_time_api_key, "cloak-local").await.0, StatusCode::OK);
-
         pol.is_paused = false;
         pol.local_only = false;
         pol.per_request_limit_micro_usd = Some(10_000);
@@ -1452,7 +1337,6 @@ mod tests {
         assert_eq!(ask_door(&server, &key, "cloak-local").await.0, StatusCode::PAYMENT_REQUIRED);
         server.shutdown().await;
     }
-
     #[tokio::test]
     async fn corrupt_spend_ledger_and_paid_hold_outcomes() {
         let dir = tempfile::tempdir().unwrap();
@@ -1469,7 +1353,6 @@ mod tests {
         assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
         assert!(body.contains("spend_ledger_corrupted"));
         srv.shutdown().await;
-
         cfg.default_route = DoorRoute::Venice;
         let mock = Arc::new(MockUpstream::listing(&["cloak-local", "other"], &[]));
         let state = DoorState::new(cfg, SpendLedger::in_memory(), mock.clone());
@@ -1488,7 +1371,6 @@ mod tests {
         assert!(body.contains("venice_other_model"));
         srv.shutdown().await;
     }
-
     #[tokio::test(flavor = "multi_thread")]
     async fn rewording_tor_identities_streaming_and_guest_door() {
         let mut cfg = CloakConfig::default();
@@ -1499,12 +1381,10 @@ mod tests {
         let key = state.create_app("Codex").one_time_api_key;
         let server = DoorServer::bind(state.clone(), 0).await.unwrap();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-
         let (st, body) = ask_door(&server, &key, "cloak-local").await;
         assert_eq!((st, body.contains("cloak_stopped")), (StatusCode::SERVICE_UNAVAILABLE, true));
         let (rewords, answer) = (Arc::new(AtomicUsize::new(0)), Answer::default());
         state.set_reworder(stand_in(Arc::clone(&rewords), Arc::clone(&answer)));
-
         let r = client.post(format!("{}/v1/chat/completions", server.base_url()))
             .header("Authorization", format!("Bearer {key}")).header("Content-Type", "application/json")
             .body(r#"{"model":"cloak-local","stream":true,"messages":[{"role":"user","content":"Meet me at the north gate"}]}"#)
@@ -1513,13 +1393,11 @@ mod tests {
         assert_eq!(r.headers()[header::CONTENT_TYPE], "text/event-stream");
         let id1 = mock.identities.lock().unwrap().last().cloned().unwrap();
         assert_eq!(id1.len(), 64);
-
         *mock.failure.lock().unwrap() = Some(DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "tor_down", "down"));
         let _ = ask_door(&server, &key, "cloak-local").await;
         *mock.failure.lock().unwrap() = None;
         let _ = ask_door(&server, &key, "cloak-local").await;
         assert_ne!(mock.identities.lock().unwrap().last().cloned().unwrap(), id1);
-
         *answer.lock().unwrap() = Some(Err(RewriteStop::TimedOut));
         let r = client.post(format!("{}/v1/chat/completions", server.base_url()))
             .header("Authorization", format!("Bearer {key}")).header("Content-Type", "application/json")
@@ -1527,7 +1405,6 @@ mod tests {
             .send().await.unwrap();
         assert_eq!(r.status(), StatusCode::GATEWAY_TIMEOUT);
         *answer.lock().unwrap() = None;
-
         let door = GuestDoor::open(state.clone());
         let conv = Uuid::new_v4();
         let pass = door.pass(conv, DoorRoute::Tempo);
@@ -1538,7 +1415,6 @@ mod tests {
         door.close();
         server.shutdown().await;
     }
-
     #[tokio::test]
     async fn door_forwards_loopback_context_api_and_neural_pii() {
         let local_app = Router::new()
@@ -1553,7 +1429,6 @@ mod tests {
         let lp = l.local_addr().unwrap().port();
         let lh = tokio::spawn(async move { let _ = axum::serve(l, local_app).await; });
         assert!(LoopbackUpstreamAdapter::new(Some("http://10.0.0.5:11434".into())).is_err());
-
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = CloakConfig { neural_pii: true, default_route: DoorRoute::Local, ..Default::default() };
         cfg.firewall_snapshot.neural_pii_failure_policy_is_block = true;
@@ -1562,26 +1437,21 @@ mod tests {
         let key = state.create_app("Aider").one_time_api_key;
         let srv = DoorServer::bind(state.clone(), 0).await.unwrap();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-
         assert_eq!(client.get(format!("{}/v1/models", srv.base_url())).header("Authorization", format!("Bearer {key}")).header("Sec-Fetch-Site", "cross-site").send().await.unwrap().status(), 403);
         assert_eq!(client.get(format!("{}/v1/context/financial", srv.base_url())).header("Authorization", format!("Bearer {key}")).send().await.unwrap().status(), 403);
         assert_eq!(client.get(format!("{}/v1/context/publish", srv.base_url())).header("Authorization", format!("Bearer {key}")).send().await.unwrap().status(), 403);
-
         let req_body = r#"{"model":"qwen3-local","messages":[{"role":"user","content":"Email dev@private.org"}]}"#;
         let blocked = client.post(format!("{}/v1/chat/completions", srv.base_url())).header("Authorization", format!("Bearer {key}")).header("Content-Type", "application/json").body(req_body).send().await.unwrap();
         assert_eq!(blocked.status(), 503);
-
         state.update_config(|c| c.firewall_snapshot.neural_pii_failure_policy_is_block = false);
         let ok = client.post(format!("{}/v1/chat/completions", srv.base_url())).header("Authorization", format!("Bearer {key}")).header("Content-Type", "application/json").body(req_body).send().await.unwrap();
         assert_eq!(ok.status(), 200);
         assert_eq!(ok.headers().get("x-cloak-privacy-mode").and_then(|v| v.to_str().ok()), Some("degraded-regex-only"));
         let j: Value = ok.json().await.unwrap();
         assert_eq!(j["choices"][0]["message"]["content"].as_str().unwrap(), "Local reply for Email dev@private.org");
-
         srv.shutdown().await;
         lh.abort();
     }
-
     #[tokio::test]
     async fn responses_api_local_4xx_passthrough_and_guest_profile_gate() {
         let local_app = Router::new()
@@ -1597,13 +1467,11 @@ mod tests {
         let l = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await.unwrap();
         let lp = l.local_addr().unwrap().port();
         let lh = tokio::spawn(async move { let _ = axum::serve(l, local_app).await; });
-
         let cfg = CloakConfig { default_route: DoorRoute::Local, ..CloakConfig::default() };
         let state = DoorState::new(cfg, SpendLedger::in_memory(), Arc::new(LoopbackUpstreamAdapter::new(Some(format!("http://127.0.0.1:{lp}"))).unwrap()));
         let key = state.create_app("Codex").one_time_api_key;
         let srv = DoorServer::bind(state.clone(), 0).await.unwrap();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-
         let resp_ok = client.post(format!("{}/v1/responses", srv.base_url()))
             .header("Authorization", format!("Bearer {key}")).header("Content-Type", "application/json")
             .body(r#"{"model":"qwen3-local","input":"Hi Mira Vale at mira@example.com"}"#)
@@ -1612,14 +1480,12 @@ mod tests {
         let rj: Value = resp_ok.json().await.unwrap();
         assert_eq!(rj["object"], "response");
         assert!(rj["output"][0]["content"][0]["text"].as_str().unwrap().contains("Mira Vale"));
-
         let resp_400 = client.post(format!("{}/v1/chat/completions", srv.base_url()))
             .header("Authorization", format!("Bearer {key}")).header("Content-Type", "application/json")
             .body(r#"{"model":"qwen3-local","messages":[{"role":"user","content":"BAD_LOCAL_400"}]}"#)
             .send().await.unwrap();
         assert_eq!(resp_400.status(), 400);
         assert!(resp_400.text().await.unwrap().contains("context_length_exceeded"));
-
         // Guest agent attempting cloud route under LocalOnly must be refused (403) before upstream send.
         state.update_config(|c| c.set_security_profile(SecurityProfile::LocalOnly));
         let door = GuestDoor::open(state.clone());
@@ -1629,7 +1495,6 @@ mod tests {
         srv.shutdown().await;
         lh.abort();
     }
-
     #[tokio::test]
     async fn door_serves_decisions_systemone_and_local_embeddings_with_tripwire() {
         let local_app = Router::new()
@@ -1656,7 +1521,6 @@ mod tests {
         srv.shutdown().await;
         lh.abort();
     }
-
     #[tokio::test]
     async fn new_routes_blocked_under_local_and_anon_profiles_and_stream_incrementally() {
         let up = Arc::new(MockUpstream::listing(&["m-1"], &[]));

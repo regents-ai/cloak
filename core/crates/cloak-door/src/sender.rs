@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-
 use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -25,7 +24,6 @@ use rand::rngs::OsRng;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-
 use crate::error::DoorFailure;
 use crate::zkapi::{PayConnection, PayLine};
 
@@ -46,18 +44,11 @@ const HELPER_STOPPED_WORDS: &str = "Cloak's payment helper stopped before it ans
 
 pub fn read_wire_frame<R: Read + ?Sized>(reader: &mut R) -> io::Result<Option<(u8, Vec<u8>)>> {
     let mut head = [0u8; 5];
-    match reader.read_exact(&mut head) {
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-        res => res?,
-    }
+    match reader.read_exact(&mut head) { Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None), res => res? }
     let len = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
-    if len > SENDER_MAX_FRAME_BYTES {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "sender frame exceeds 16 MiB limit"));
-    }
+    if len > SENDER_MAX_FRAME_BYTES { return Err(io::Error::new(io::ErrorKind::InvalidData, "sender frame exceeds 16 MiB limit")); }
     let mut payload = vec![0u8; len];
-    if len > 0 {
-        reader.read_exact(&mut payload)?;
-    }
+    if len > 0 { reader.read_exact(&mut payload)?; }
     Ok(Some((head[0], payload)))
 }
 
@@ -98,9 +89,7 @@ pub fn exchange_sender_frames<S: Read + Write, F: FnMut(&[u8]) -> Result<(), Str
     loop {
         let Some((kind, payload)) = read_wire_frame(stream)
             .map_err(|e| stopped("sender_io_error", format!("reading a frame from cloak-sender: {e}")))?
-        else {
-            return Err(stopped("sender_closed", "cloak-sender closed before answering".into()));
-        };
+        else { return Err(stopped("sender_closed", "cloak-sender closed before answering".into())); };
         match kind {
             SENDER_FRAME_KEEP => {
                 on_keep(&payload).map_err(|detail| {
@@ -139,11 +128,7 @@ pub struct TempoWalletSnapshot {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct VeniceOnChainTokens {
-    pub vvv_wei: String,
-    pub svvv_wei: String,
-    pub diem_wei: String,
-}
+pub struct VeniceOnChainTokens { pub vvv_wei: String, pub svvv_wei: String, pub diem_wei: String }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -171,11 +156,7 @@ pub struct ArcTransferReceipt {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CircleGatewayDepositReceipt {
-    pub deposit_tx_hash: String,
-    pub source_domain: u32,
-    pub amount: String,
-}
+pub struct CircleGatewayDepositReceipt { pub deposit_tx_hash: String, pub source_domain: u32, pub amount: String }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -237,10 +218,7 @@ pub struct CircleCctpAttestation {
 }
 
 impl CircleCctpAttestation {
-    pub fn is_already_minted(&self) -> bool {
-        self.already_minted == Some(true)
-    }
-
+    pub fn is_already_minted(&self) -> bool { self.already_minted == Some(true) }
     pub fn is_ready(&self) -> bool {
         let signed = |v: &Option<String>| v.as_deref().is_some_and(|s| s.starts_with("0x") && s.len() > 2);
         !self.is_already_minted() && self.status.eq_ignore_ascii_case("complete") && signed(&self.message) && signed(&self.attestation)
@@ -258,17 +236,11 @@ pub struct CircleCctpMintReceipt {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SurplusPaymentNonceStatus {
-    pub settled: bool,
-    pub scheme: String,
-}
+pub struct SurplusPaymentNonceStatus { pub settled: bool, pub scheme: String }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BoundlessWithdrawReceipt {
-    pub step: String,
-    pub transaction: String,
-}
+pub struct BoundlessWithdrawReceipt { pub step: String, pub transaction: String }
 
 fn units_from_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
     String::deserialize(d)?.parse().map_err(serde::de::Error::custom)
@@ -282,10 +254,7 @@ pub const GATEWAY_MOST_MAX_FEE: u64 = 50_000_000;
 const CCTP_FAST_FINALITY: u32 = 1000;
 
 pub fn recommended_gateway_max_fee(total_fee_micros: u64) -> u64 {
-    total_fee_micros
-        .checked_mul(3)
-        .map_or(GATEWAY_MOST_MAX_FEE, |t| t / 2)
-        .clamp(GATEWAY_LEAST_MAX_FEE, GATEWAY_MOST_MAX_FEE)
+    total_fee_micros.checked_mul(3).map_or(GATEWAY_MOST_MAX_FEE, |t| t / 2).clamp(GATEWAY_LEAST_MAX_FEE, GATEWAY_MOST_MAX_FEE)
 }
 
 fn is_gateway_transfer_id(id: &str) -> bool {
@@ -293,9 +262,7 @@ fn is_gateway_transfer_id(id: &str) -> bool {
 }
 
 pub fn recommended_cctp_max_fee(amount_micros: u64, fast_fee_bps: Option<u64>, fast_transfer: bool) -> u64 {
-    if !fast_transfer || amount_micros <= 1 {
-        return 0;
-    }
+    if !fast_transfer || amount_micros <= 1 { return 0; }
     let bps = fast_fee_bps.unwrap_or(2).max(2);
     let quoted = u128::from(amount_micros).saturating_mul(u128::from(bps)).saturating_add(9_999) / 10_000;
     let candidate = quoted.saturating_mul(2).max(10_000);
@@ -312,26 +279,14 @@ pub(crate) const VENICE_WHOLE_LIMIT: usize = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct VeniceWalletBalance {
-    pub balance_usd: f64,
-    pub can_consume: bool,
-}
+pub struct VeniceWalletBalance { pub balance_usd: f64, pub can_consume: bool }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VeniceTopUpTerms {
-    pub pay_to: String,
-    pub least: u64,
-    pub timeout: i64,
-    name: String,
-    version: String,
-}
+pub struct VeniceTopUpTerms { pub pay_to: String, pub least: u64, pub timeout: i64, name: String, version: String }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct VeniceTopUp {
-    pub credited: f64,
-    pub balance: f64,
-}
+pub struct VeniceTopUp { pub credited: f64, pub balance: f64 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VeniceStopKind {
@@ -363,7 +318,6 @@ impl VeniceStopKind {
             Self::Failed => "No answer",
         }
     }
-
     pub fn words(self, via_tor: bool) -> &'static str {
         match self {
             Self::SignIn => "Venice turned down the wallet's sign-in. Send again.",
@@ -390,17 +344,12 @@ impl VeniceStopKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VeniceStop {
-    pub kind: VeniceStopKind,
-    pub sent: bool,
-    pub detail: String,
-}
+pub struct VeniceStop { pub kind: VeniceStopKind, pub sent: bool, pub detail: String }
 
 impl VeniceStop {
     pub(crate) fn new(kind: VeniceStopKind, sent: bool, detail: impl Into<String>) -> Self {
         Self { kind, sent, detail: detail.into() }
     }
-
     pub(crate) fn answered(status: u16, body: &[u8], wallet: bool) -> Self {
         let (code, challenge) = venice_failure(body);
         let auth = if wallet { VeniceStopKind::SignIn } else { VeniceStopKind::Failed };
@@ -443,16 +392,11 @@ fn venice_failure(body: &[u8]) -> (Option<String>, bool) {
     let Ok(Value::Object(top)) = serde_json::from_slice::<Value>(body) else { return (None, false); };
     let code = top.get("code").and_then(Value::as_str)
         .or_else(|| top.get("error")?.get("code")?.as_str())
-        .filter(|c| VENICE_CODES.contains(c))
-        .map(str::to_string);
+        .filter(|c| VENICE_CODES.contains(c)).map(str::to_string);
     (code, top.contains_key("authOptions"))
 }
 
-enum VeniceArrival {
-    Head(u16, BTreeMap<String, String>),
-    Piece(Vec<u8>),
-    End,
-}
+enum VeniceArrival { Head(u16, BTreeMap<String, String>), Piece(Vec<u8>), End }
 
 fn exchange_venice<S: Read + Write>(
     stream: &mut S,
@@ -461,9 +405,7 @@ fn exchange_venice<S: Read + Write>(
 ) -> Result<(), VeniceStop> {
     let unsent = |d: &str| VeniceStop::new(VeniceStopKind::Unreachable, false, d);
     let lost = |d: &str| VeniceStop::new(VeniceStopKind::Unreachable, true, d);
-    if !matches!(read_wire_frame(stream), Ok(Some((SENDER_FRAME_TURN, _)))) {
-        return Err(unsent("the sender gave no turn"));
-    }
+    if !matches!(read_wire_frame(stream), Ok(Some((SENDER_FRAME_TURN, _)))) { return Err(unsent("the sender gave no turn")); }
     write_wire_frame(stream, SENDER_FRAME_REQUEST, request).map_err(|_| unsent("the sender closed before the request"))?;
     let mut headed = false;
     loop {
@@ -476,16 +418,14 @@ fn exchange_venice<S: Read + Write>(
                 let status = v.get("status").and_then(Value::as_u64).and_then(|s| u16::try_from(s).ok())
                     .ok_or_else(|| lost("the head did not read"))?;
                 let hdrs = v.get("headers").and_then(Value::as_object).into_iter().flatten()
-                    .filter_map(|(k, v)| v.as_str().map(|s| (k.to_ascii_lowercase(), s.to_string())))
-                    .collect();
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.to_ascii_lowercase(), s.to_string()))).collect();
                 headed = true;
                 VeniceArrival::Head(status, hdrs)
             }
             (SENDER_FRAME_PIECE, true) => VeniceArrival::Piece(payload),
             (SENDER_FRAME_ANSWER, false) => {
                 let tor_down = serde_json::from_slice::<Value>(&payload).ok()
-                    .and_then(|v| v.get("stop")?.get("code")?.as_str().map(str::to_string))
-                    .is_some_and(|c| c == "tor_down");
+                    .and_then(|v| v.get("stop")?.get("code")?.as_str().map(str::to_string)).is_some_and(|c| c == "tor_down");
                 return Err(VeniceStop::new(VeniceStopKind::Unreachable, !tor_down, "the request ended before Venice answered"));
             }
             (SENDER_FRAME_ANSWER, true) => {
@@ -497,17 +437,13 @@ fn exchange_venice<S: Read + Write>(
             }
             _ => return Err(lost("the sender sent an unexpected frame")),
         };
-        if !hand_on(arrival) {
-            return Ok(());
-        }
+        if !hand_on(arrival) { return Ok(()); }
     }
 }
 
 struct VeniceLine(Arc<Mutex<PayLine>>);
 impl Drop for VeniceLine {
-    fn drop(&mut self) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).stop();
-    }
+    fn drop(&mut self) { self.0.lock().unwrap_or_else(PoisonError::into_inner).stop(); }
 }
 
 pub(crate) struct VeniceAnswer {
@@ -526,7 +462,6 @@ impl VeniceAnswer {
             _ => Err(VeniceStop::new(VeniceStopKind::Unreachable, true, "the answer broke off")),
         }
     }
-
     pub(crate) async fn whole(mut self) -> Result<Vec<u8>, VeniceStop> {
         let mut body = Vec::new();
         while let Some(bytes) = self.piece().await? {
@@ -571,8 +506,7 @@ fn read_venice_top_up_terms(body: &[u8]) -> Result<VeniceTopUpTerms, VeniceStop>
     let not_usdc = || VeniceStop::new(VeniceStopKind::NotUsdc, true, "Venice's terms name no valid Base USDC top-up");
     let parsed: Value = serde_json::from_slice(body).map_err(|_| unread())?;
     let accepts = parsed.as_object()
-        .and_then(|o| o.get("accepts")?.as_array()?.iter().map(Value::as_object).collect::<Option<Vec<_>>>())
-        .ok_or_else(unread)?;
+        .and_then(|o| o.get("accepts")?.as_array()?.iter().map(Value::as_object).collect::<Option<Vec<_>>>()).ok_or_else(unread)?;
     let base = accepts.into_iter().find(|e| {
         e.get("scheme").and_then(Value::as_str) == Some("exact")
             && e.get("network").and_then(Value::as_str) == Some("eip155:8453")
@@ -594,9 +528,7 @@ fn read_venice_top_up_terms(body: &[u8]) -> Result<VeniceTopUpTerms, VeniceStop>
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct VeniceTransfer {
-    from: String, to: String, value: String, valid_after: String, valid_before: String, nonce: String,
-}
+struct VeniceTransfer { from: String, to: String, value: String, valid_after: String, valid_before: String, nonce: String }
 
 impl VeniceTransfer {
     fn new(from: &str, terms: &VeniceTopUpTerms, amount: u64, now: i64, nonce: [u8; 32]) -> Self {
@@ -606,7 +538,6 @@ impl VeniceTransfer {
             nonce: format!("0x{}", hex::encode(nonce)),
         }
     }
-
     fn typed_data(&self, terms: &VeniceTopUpTerms) -> String {
         #[derive(Serialize)]
         struct Field { name: &'static str, #[serde(rename = "type")] kind: &'static str }
@@ -629,7 +560,6 @@ impl VeniceTransfer {
             message: self,
         }).expect("strings always encode")
     }
-
     fn payment_header(&self, signature: &str) -> String {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
@@ -656,9 +586,7 @@ fn read_venice_top_up_answer(status: u16, body: &[u8]) -> Result<VeniceTopUp, Ve
 }
 
 fn read_venice_wallet_balance_answer(status: u16, body: &[u8]) -> Result<VeniceWalletBalance, VeniceStop> {
-    if status != 200 {
-        return Err(VeniceStop::answered(status, body, true));
-    }
+    if status != 200 { return Err(VeniceStop::answered(status, body, true)); }
     let v = serde_json::from_slice::<Value>(body).ok();
     let d = v.as_ref().and_then(|v| v.get("data"));
     match (d.and_then(|d| d.get("balanceUsd")).and_then(Value::as_f64), d.and_then(|d| d.get("canConsume")).and_then(Value::as_bool)) {
@@ -702,16 +630,12 @@ impl Drop for ManagedSenderProcess {
     }
 }
 
-pub struct SenderSidecarClient {
-    opener: SenderStreamOpener,
-    _managed: Mutex<Option<ManagedSenderProcess>>,
-}
+pub struct SenderSidecarClient { opener: SenderStreamOpener, _managed: Mutex<Option<ManagedSenderProcess>> }
 
 impl SenderSidecarClient {
     pub fn with_opener(opener: SenderStreamOpener) -> Self {
         Self { opener, _managed: Mutex::new(None) }
     }
-
     pub fn connect_tcp(addr: SocketAddr) -> Result<Self, DoorFailure> {
         if !addr.ip().is_loopback() {
             return Err(DoorFailure::invalid(HELPER_START_WORDS)
@@ -719,7 +643,6 @@ impl SenderSidecarClient {
         }
         Ok(Self::with_opener(tcp_opener(addr)))
     }
-
     pub fn spawn(sidecar_path: &Path, data_dir: &Path) -> Result<Self, DoorFailure> {
         let mut cmd = Command::new(sidecar_path);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -796,7 +719,6 @@ impl SenderSidecarClient {
             })),
         })
     }
-
     async fn call_op<F: FnMut(&[u8]) -> Result<(), String> + Send + 'static>(&self, request: Value, on_keep: F) -> Result<Value, DoorFailure> {
         let opener = Arc::clone(&self.opener);
         let req_bytes = serde_json::to_vec(&request)
@@ -810,20 +732,15 @@ impl SenderSidecarClient {
             .with_detail("the cloak-sender exchange task ended without a result"))??;
         unwrap_sender_answer(&raw)
     }
-
     async fn call_json<T: DeserializeOwned>(&self, request: Value) -> Result<T, DoorFailure> {
         serde_json::from_value(self.call_op(request, |_| Ok(())).await?).map_err(|_| DoorFailure::invalid_upstream())
     }
-
     async fn execute_relay_deposit(&self, op: &'static str, key: &str, to: &str, amount_micros: u64) -> Result<RelayDepositReceipt, DoorFailure> {
         let key = normalize_b256_hex(key)?;
         ensure_valid_address(to, "bridge deposit address")?;
-        if amount_micros == 0 {
-            return Err(DoorFailure::invalid("Bridge amount must be greater than $0.00."));
-        }
+        if amount_micros == 0 { return Err(DoorFailure::invalid("Bridge amount must be greater than $0.00.")); }
         self.call_json(json!({ "op": op, "key": key, "to": to, "amount": amount_micros.to_string() })).await
     }
-
     pub async fn read_tempo_balance(&self, address: &str, deposit: Option<Value>) -> Result<TempoWalletSnapshot, DoorFailure> {
         ensure_valid_address(address, "Tempo wallet address")?;
         let ok = self.call_op(json!({ "op": "wallet", "address": address, "deposit": deposit }), |_| Ok(())).await?;
@@ -845,19 +762,16 @@ impl SenderSidecarClient {
             config_commitment: cfg.and_then(|c| c.get("commitment")).and_then(Value::as_str).map(str::to_string),
         })
     }
-
     pub async fn read_venice_base_balance(&self, address: &str) -> Result<u64, DoorFailure> {
         ensure_valid_address(address, "Base wallet address")?;
         Ok(parse_amount_u64(self.call_op(json!({ "op": "venice_funds", "address": address }), |_| Ok(())).await?.get("balance")))
     }
-
     pub async fn read_venice_tokens(&self, address: &str) -> Result<VeniceOnChainTokens, DoorFailure> {
         ensure_valid_address(address, "Base wallet address")?;
         let ok = self.call_op(json!({ "op": "venice_tokens", "address": address }), |_| Ok(())).await?;
         let f = |k: &str| ok.get(k).and_then(Value::as_str).unwrap_or("0").to_string();
         Ok(VeniceOnChainTokens { vvv_wei: f("vvvWei"), svvv_wei: f("svvvWei"), diem_wei: f("diemWei") })
     }
-
     pub async fn read_arc_balance(&self, address: &str) -> Result<ArcBalanceSnapshot, DoorFailure> {
         ensure_valid_address(address, "Arc wallet address")?;
         let ok = self.call_op(json!({ "op": "arc_status", "address": address }), |_| Ok(())).await?;
@@ -873,16 +787,12 @@ impl SenderSidecarClient {
             cctp_arc_to_base_fast_fee_bps: ok.get("cctpArcToBaseFastFeeBps").and_then(Value::as_u64),
         })
     }
-
     pub async fn list_boundless_models(&self) -> Result<Vec<u8>, DoorFailure> {
         let ok = self.call_op(json!({ "op": "models" }), |_| Ok(())).await?;
-        if let Some(s) = ok.get("models").and_then(Value::as_str) {
-            return Ok(s.as_bytes().to_vec());
-        }
+        if let Some(s) = ok.get("models").and_then(Value::as_str) { return Ok(s.as_bytes().to_vec()); }
         ok.get("models").map(|v| serde_json::to_vec(v).map_err(|_| DoorFailure::invalid_upstream()))
             .unwrap_or_else(|| Err(DoorFailure::invalid_upstream()))
     }
-
     pub async fn boundless_chat_completion<F: FnMut(&[u8]) -> Result<(), String> + Send + 'static>(
         &self, private_key_hex: &str, deposit: Option<Value>, openai_body: &[u8],
         identity: &str, attribute_cloak: bool, on_deposit_keep: F,
@@ -894,12 +804,9 @@ impl SenderSidecarClient {
             json!({ "op": "send", "key": key, "deposit": deposit, "body": body, "identity": identity, "attribute_cloak": attribute_cloak }),
             on_deposit_keep,
         ).await?;
-        if let Some(t) = ok.get("completion").and_then(Value::as_str).or_else(|| ok.as_str()) {
-            return Ok(t.as_bytes().to_vec());
-        }
+        if let Some(t) = ok.get("completion").and_then(Value::as_str).or_else(|| ok.as_str()) { return Ok(t.as_bytes().to_vec()); }
         serde_json::to_vec(&ok).map_err(|_| DoorFailure::invalid_upstream())
     }
-
     pub async fn relay_quote(&self, origin: BridgeAsset, destination: BridgeAsset, user: &str, recipient: &str, amount_atomic: &str) -> Result<RelayBridgeQuote, DoorFailure> {
         ensure_valid_address(user, "sending wallet address")?;
         ensure_valid_address(recipient, "recipient wallet address")?;
@@ -911,28 +818,20 @@ impl SenderSidecarClient {
             "user": user, "recipient": recipient, "amountAtomic": amount_atomic,
         })).await
     }
-
     pub async fn relay_status(&self, request_id: &str) -> Result<RelayIntentStatus, DoorFailure> {
         let id = request_id.trim();
-        if !is_valid_relay_request_id(id) {
-            return Err(DoorFailure::invalid("Couldn't find this bridge transfer."));
-        }
+        if !is_valid_relay_request_id(id) { return Err(DoorFailure::invalid("Couldn't find this bridge transfer.")); }
         self.call_json(json!({ "op": "relay_status", "requestId": id })).await
     }
-
     pub async fn execute_arc_deposit(&self, key: &str, to: &str, amount_micros: u64) -> Result<RelayDepositReceipt, DoorFailure> {
         self.execute_relay_deposit("relay_arc_deposit", key, to, amount_micros).await
     }
-
     pub async fn execute_tempo_deposit(&self, key: &str, to: &str, amount_micros: u64) -> Result<RelayDepositReceipt, DoorFailure> {
         self.execute_relay_deposit("relay_tempo_deposit", key, to, amount_micros).await
     }
-
     pub async fn execute_base_permit(&self, key: &str, request_id: &str, permit: &RelayBasePermitPayload) -> Result<RelayPermitReceipt, DoorFailure> {
         let key = normalize_b256_hex(key)?;
-        if !is_valid_relay_request_id(request_id) {
-            return Err(DoorFailure::invalid(BAD_QUOTE_WORDS));
-        }
+        if !is_valid_relay_request_id(request_id) { return Err(DoorFailure::invalid(BAD_QUOTE_WORDS)); }
         ensure_valid_address(&permit.to, "bridge recipient address")?;
         self.call_json(json!({
             "op": "relay_base_permit", "key": key, "requestId": request_id, "permitApi": permit.api,
@@ -940,7 +839,6 @@ impl SenderSidecarClient {
             "validBefore": permit.valid_before, "nonce": permit.nonce,
         })).await
     }
-
     #[allow(clippy::too_many_arguments)]
     pub async fn execute_validated_bridge(
         &self, profile: SecurityProfile, spend_policy: &SpendPolicy, origin: BridgeAsset,
@@ -968,7 +866,6 @@ impl SenderSidecarClient {
             _ => Err(DoorFailure::invalid(BAD_QUOTE_WORDS)),
         }
     }
-
     pub async fn close_boundless_channel<F: FnMut(&[u8]) -> Result<(), String> + Send + 'static>(
         &self, key: &str, deposit: Value, model: &str, keep: F,
     ) -> Result<(), DoorFailure> {
@@ -976,19 +873,15 @@ impl SenderSidecarClient {
         self.call_op(json!({ "op": "close", "key": key, "deposit": deposit, "model": model }), keep).await?;
         Ok(())
     }
-
     pub async fn withdraw_boundless_channel(&self, key: &str, deposit: Value) -> Result<BoundlessWithdrawReceipt, DoorFailure> {
         self.call_json(json!({ "op": "withdraw", "key": normalize_b256_hex(key)?, "deposit": deposit })).await
     }
-
     pub async fn send_arc_usdc(&self, key: &str, to: &str, amount_micros: u64) -> Result<ArcTransferReceipt, DoorFailure> {
         self.call_json(json!({ "op": "arc_transfer", "key": normalize_b256_hex(key)?, "to": gateway_recipient(to)?, "amount": positive_amount(amount_micros)? })).await
     }
-
     pub async fn circle_gateway_deposit(&self, key: &str, amount_micros: u64) -> Result<CircleGatewayDepositReceipt, DoorFailure> {
         self.call_json(json!({ "op": "circle_gateway_deposit", "key": normalize_b256_hex(key)?, "sourceDomain": ARC_DOMAIN, "amount": positive_amount(amount_micros)? })).await
     }
-
     pub async fn circle_gateway_estimate(&self, depositor: &str, recipient: &str, amount_micros: u64) -> Result<CircleGatewayEstimate, DoorFailure> {
         self.call_json(json!({
             "op": "circle_gateway_estimate", "sourceDomain": ARC_DOMAIN, "destinationDomain": BASE_DOMAIN,
@@ -996,7 +889,6 @@ impl SenderSidecarClient {
             "amount": positive_amount(amount_micros)?, "maxFee": GATEWAY_QUOTE_MAX_FEE.to_string(), "enableForwarder": true,
         })).await
     }
-
     pub async fn circle_gateway_transfer(&self, key: &str, recipient: &str, amount_micros: u64, max_fee_micros: u64) -> Result<CircleGatewayTransferReceipt, DoorFailure> {
         let (key, recipient, amount) = (normalize_b256_hex(key)?, gateway_recipient(recipient)?, positive_amount(amount_micros)?);
         if !(GATEWAY_LEAST_MAX_FEE..=GATEWAY_MOST_MAX_FEE).contains(&max_fee_micros) {
@@ -1007,7 +899,6 @@ impl SenderSidecarClient {
             "recipient": recipient, "amount": amount, "maxFee": max_fee_micros.to_string(), "enableForwarder": true, "executeMint": false,
         })).await
     }
-
     pub async fn circle_gateway_status(&self, transfer_id: &str) -> Result<CircleGatewayStatus, DoorFailure> {
         let id = transfer_id.trim();
         if !is_gateway_transfer_id(id) {
@@ -1015,31 +906,22 @@ impl SenderSidecarClient {
         }
         self.call_json(json!({ "op": "circle_gateway_status", "transferId": id })).await
     }
-
     pub async fn circle_cctp_burn(&self, key: &str, recipient: &str, amount_micros: u64, fast_fee_bps: Option<u64>) -> Result<CircleCctpBurnReceipt, DoorFailure> {
         let (key, recipient) = (normalize_b256_hex(key)?, gateway_recipient(recipient)?);
-        if amount_micros == 0 {
-            return Err(DoorFailure::invalid("Bridge amount must be greater than $0.00."));
-        }
+        if amount_micros == 0 { return Err(DoorFailure::invalid("Bridge amount must be greater than $0.00.")); }
         let max_fee = recommended_cctp_max_fee(amount_micros, fast_fee_bps, true);
-        if max_fee >= amount_micros {
-            return Err(DoorFailure::invalid("CCTP maxFee must be strictly less than burn amount."));
-        }
+        if max_fee >= amount_micros { return Err(DoorFailure::invalid("CCTP maxFee must be strictly less than burn amount.")); }
         self.call_json(json!({
             "op": "circle_cctp_burn", "key": key, "sourceDomain": ARC_DOMAIN, "destinationDomain": BASE_DOMAIN,
             "recipient": recipient, "amount": amount_micros.to_string(), "maxFee": max_fee.to_string(),
             "minFinalityThreshold": CCTP_FAST_FINALITY,
         })).await
     }
-
     pub async fn circle_cctp_attestation(&self, burn_tx_hash: &str) -> Result<CircleCctpAttestation, DoorFailure> {
         let hash = burn_tx_hash.trim();
-        if !is_tx_hash(hash) {
-            return Err(DoorFailure::invalid("That transaction does not read. Check it, then try again."));
-        }
+        if !is_tx_hash(hash) { return Err(DoorFailure::invalid("That transaction does not read. Check it, then try again.")); }
         self.call_json(json!({ "op": "circle_cctp_attestation", "sourceDomain": ARC_DOMAIN, "txHash": hash })).await
     }
-
     pub async fn circle_cctp_mint(&self, key: &str, att: &CircleCctpAttestation) -> Result<CircleCctpMintReceipt, DoorFailure> {
         let key = normalize_b256_hex(key)?;
         if !att.is_ready() {
@@ -1050,7 +932,6 @@ impl SenderSidecarClient {
             "message": att.message, "attestation": att.attestation,
         })).await
     }
-
     #[allow(clippy::too_many_arguments)]
     async fn stream_proxy_op(
         &self, op: &'static str, provider: Option<&str>, label: &str, identity: &str,
@@ -1072,9 +953,7 @@ impl SenderSidecarClient {
                 let _ = tx.blocking_send(Err(VeniceStop::new(VeniceStopKind::Unreachable, false, "the sender could not be reached")));
                 return;
             };
-            if !thread_line.lock().unwrap_or_else(PoisonError::into_inner).opened(hang_up) {
-                return;
-            }
+            if !thread_line.lock().unwrap_or_else(PoisonError::into_inner).opened(hang_up) { return; }
             if let Err(stop) = exchange_venice(&mut stream, &request, |a| tx.blocking_send(Ok(a)).is_ok()) {
                 let _ = tx.blocking_send(Err(stop));
             }
@@ -1085,58 +964,45 @@ impl SenderSidecarClient {
             _ => Err(VeniceStop::new(VeniceStopKind::Unreachable, true, format!("the {label} request's task failed"))),
         }
     }
-
     pub(crate) async fn venice_stream(&self, id: &str, method: &'static str, url: &str, headers: BTreeMap<&'static str, String>, body: Option<&[u8]>) -> Result<VeniceAnswer, VeniceStop> {
         self.stream_proxy_op("venice", None, "Venice", id, method, url, json!(headers), body).await
     }
-
     pub(crate) async fn surplus_stream(&self, id: &str, method: &'static str, url: &str, headers: BTreeMap<String, String>, body: Option<&[u8]>) -> Result<VeniceAnswer, VeniceStop> {
         self.stream_proxy_op("surplus", None, "Surplus", id, method, url, json!(headers), body).await
     }
-
     pub(crate) async fn provider_stream(&self, provider: &str, id: &str, method: &'static str, url: &str, headers: BTreeMap<String, String>, body: Option<&[u8]>) -> Result<VeniceAnswer, VeniceStop> {
         self.stream_proxy_op("provider_proxy", Some(provider), provider, id, method, url, json!(headers), body).await
     }
-
     pub(crate) async fn provider_whole(&self, provider: &str, id: &str, method: &'static str, url: &str, headers: BTreeMap<String, String>, body: Option<&[u8]>) -> Result<(u16, BTreeMap<String, String>, Vec<u8>), VeniceStop> {
         let a = self.provider_stream(provider, id, method, url, headers, body).await?;
         Ok((a.status, a.headers.clone(), a.whole().await?))
     }
-
     pub(crate) async fn surplus_whole(&self, id: &str, method: &'static str, url: &str, headers: BTreeMap<String, String>, body: Option<&[u8]>) -> Result<(u16, BTreeMap<String, String>, Vec<u8>), VeniceStop> {
         let a = self.surplus_stream(id, method, url, headers, body).await?;
         Ok((a.status, a.headers.clone(), a.whole().await?))
     }
-
     pub async fn surplus_permit2_status(&self, address: &str) -> Result<cloak_core::SurplusPermit2Status, DoorFailure> {
         Ok(parse_surplus_permit2_status_json(address, &self.call_op(json!({ "op": "surplus_permit2_status", "address": address }), |_| Ok(())).await?))
     }
-
     pub async fn surplus_payment_nonce_status(&self, address: &str, scheme: &str, nonce: &str) -> Result<SurplusPaymentNonceStatus, DoorFailure> {
         ensure_valid_address(address, "Surplus wallet address")?;
         let (s, n) = (scheme.trim(), nonce.trim());
-        if n.is_empty() {
-            return Err(DoorFailure::invalid("Signed Surplus nonce is missing."));
-        }
+        if n.is_empty() { return Err(DoorFailure::invalid("Signed Surplus nonce is missing.")); }
         self.call_json(json!({ "op": "surplus_payment_nonce_status", "address": address, "scheme": s, "nonce": n })).await
     }
-
     pub async fn surplus_permit2_approve(&self, key: &str, amount_micro_usd: u64) -> Result<String, DoorFailure> {
         let ok = self.call_op(json!({ "op": "surplus_permit2_approve", "key": normalize_b256_hex(key)?, "amount": amount_micro_usd.to_string() }), |_| Ok(())).await?;
         ok.get("transaction").or_else(|| ok.get("txHash")).and_then(Value::as_str).map(str::to_string).ok_or_else(DoorFailure::invalid_upstream)
     }
-
     pub(crate) async fn venice_whole(&self, id: &str, method: &'static str, url: &str, headers: BTreeMap<&'static str, String>, body: Option<&[u8]>) -> Result<(u16, Vec<u8>), VeniceStop> {
         let a = self.venice_stream(id, method, url, headers, body).await?;
         Ok((a.status, a.whole().await?))
     }
-
     async fn venice_signature(&self, op: &str, key: &str, field: &str, text: String) -> Option<String> {
         let mut req = json!({ "op": op, "key": normalize_b256_hex(key).ok()? });
         req[field] = Value::String(text);
         self.call_op(req, |_| Ok(())).await.ok()?.get("signature")?.as_str().map(str::to_string)
     }
-
     pub async fn venice_sign_in(&self, key: &str, address: &str, url: &str) -> Result<String, VeniceStop> {
         let mut nonce = [0u8; 16];
         OsRng.fill_bytes(&mut nonce);
@@ -1149,28 +1015,21 @@ impl SenderSidecarClient {
             .ok_or_else(|| VeniceStop::new(VeniceStopKind::Signing, false, "the signer did not sign the sign-in"))?;
         Ok(venice_sign_in_header(address, url, &nonce, &issued, &expires, &sig))
     }
-
     pub async fn read_venice_wallet_balance(&self, key: &str, address: &str, identity: &str) -> Result<VeniceWalletBalance, VeniceStop> {
         let url = format!("{VENICE_API}x402/balance/{address}");
         let hdrs = BTreeMap::from([("sign-in-with-x", self.venice_sign_in(key, address, &url).await?)]);
         let (status, body) = self.venice_whole(identity, "GET", &url, hdrs, None).await?;
         read_venice_wallet_balance_answer(status, &body)
     }
-
     pub async fn venice_top_up_terms(&self, identity: &str) -> Result<VeniceTopUpTerms, VeniceStop> {
         let (status, body) = self.venice_whole(identity, "POST", &format!("{VENICE_API}x402/top-up"), BTreeMap::new(), None).await?;
-        if status != 402 {
-            return Err(VeniceStop::answered(status, &body, false));
-        }
+        if status != 402 { return Err(VeniceStop::answered(status, &body, false)); }
         read_venice_top_up_terms(&body)
     }
-
     pub async fn add_venice_credit(&self, key: &str, address: &str, amount: u64, identity: &str) -> Result<VeniceTopUp, VeniceStop> {
         let terms = self.venice_top_up_terms(identity).await
             .map_err(|s| VeniceStop::new(s.kind, false, format!("the terms stopped: {}", s.detail)))?;
-        if amount < terms.least {
-            return Err(VeniceStop::new(VeniceStopKind::BelowLeast, false, "below Venice's least"));
-        }
+        if amount < terms.least { return Err(VeniceStop::new(VeniceStopKind::BelowLeast, false, "below Venice's least")); }
         let mut nonce = [0u8; 32];
         OsRng.fill_bytes(&mut nonce);
         let transfer = VeniceTransfer::new(address, &terms, amount, Utc::now().timestamp(), nonce);
@@ -1183,16 +1042,11 @@ impl SenderSidecarClient {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ValidatedBridgeExecution {
-    Deposit(RelayDepositReceipt),
-    Permit(RelayPermitReceipt),
-}
+pub enum ValidatedBridgeExecution { Deposit(RelayDepositReceipt), Permit(RelayPermitReceipt) }
 
 fn unwrap_sender_answer(raw: &[u8]) -> Result<Value, DoorFailure> {
     let val: Value = serde_json::from_slice(raw).map_err(|_| DoorFailure::invalid_upstream())?;
-    if let Some(ok) = val.get("ok") {
-        return Ok(ok.clone());
-    }
+    if let Some(ok) = val.get("ok") { return Ok(ok.clone()); }
     if let Some(stop) = val.get("stop") {
         return Err(map_sender_stop(
             stop.get("code").and_then(Value::as_str).unwrap_or("failed"),
@@ -1221,8 +1075,7 @@ pub fn is_nonzero_evm_address(address: &str) -> bool {
 
 fn gateway_recipient(address: &str) -> Result<&str, DoorFailure> {
     is_nonzero_evm_address(address)
-        .then(|| address.trim())
-        .ok_or_else(|| DoorFailure::invalid("That address does not read. Check it, then try again."))
+        .then(|| address.trim()).ok_or_else(|| DoorFailure::invalid("That address does not read. Check it, then try again."))
 }
 
 fn positive_amount(micros: u64) -> Result<String, DoorFailure> {
@@ -1243,11 +1096,7 @@ fn normalize_b256_hex(raw: &str) -> Result<String, DoorFailure> {
 }
 
 fn parse_amount_u64(val: Option<&Value>) -> u64 {
-    match val {
-        Some(Value::Number(n)) => n.as_u64().unwrap_or(0),
-        Some(Value::String(s)) => s.trim().parse().unwrap_or(0),
-        _ => 0,
-    }
+    match val { Some(Value::Number(n)) => n.as_u64().unwrap_or(0), Some(Value::String(s)) => s.trim().parse().unwrap_or(0), _ => 0 }
 }
 
 pub fn fresh_64_hex_identity() -> String {
@@ -1262,15 +1111,11 @@ fn parse_saturated_u64(val: Option<&Value>) -> u64 {
         Some(Value::String(raw)) => {
             let s = raw.trim();
             if let Some(hex_body) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-                if hex_body.is_empty() || !hex_body.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    return 0;
-                }
+                if hex_body.is_empty() || !hex_body.bytes().all(|b| b.is_ascii_hexdigit()) { return 0; }
                 let t = hex_body.trim_start_matches('0');
                 return if t.is_empty() { 0 } else if t.len() > 16 { u64::MAX } else { u64::from_str_radix(t, 16).unwrap_or(u64::MAX) };
             }
-            if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
-                return 0;
-            }
+            if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) { return 0; }
             let t = s.trim_start_matches('0');
             if t.is_empty() { 0 } else { t.parse().unwrap_or(u64::MAX) }
         }
@@ -1281,11 +1126,9 @@ fn parse_saturated_u64(val: Option<&Value>) -> u64 {
 fn parse_surplus_permit2_status_json(address: &str, ok: &Value) -> cloak_core::SurplusPermit2Status {
     let usdc = parse_saturated_u64(ok.get("usdcBalance")).max(parse_saturated_u64(ok.get("usdc_balance")));
     let allowance = parse_saturated_u64(ok.get("permit2Allowance")).max(parse_saturated_u64(ok.get("allowance")));
-    let eth_wei = ["ethBalanceWei", "eth_balance_wei", "ethBalance", "eth_balance"].iter()
-        .find_map(|k| ok.get(*k))
+    let eth_wei = ["ethBalanceWei", "eth_balance_wei", "ethBalance", "eth_balance"].iter().find_map(|k| ok.get(*k))
         .and_then(|v| match v { Value::String(s) => Some(s.trim().to_string()), Value::Number(n) => Some(n.to_string()), _ => None })
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "0".into());
+        .filter(|s| !s.is_empty()).unwrap_or_else(|| "0".into());
     let has_gas = ok.get("hasMinimumGas").or_else(|| ok.get("has_minimum_gas")).and_then(Value::as_bool)
         .unwrap_or_else(|| eth_wei.parse::<u128>().unwrap_or(0) >= 20_000_000_000_000);
     cloak_core::SurplusPermit2Status {
@@ -1299,11 +1142,9 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex as StdMutex};
-
     const KEY: &str = "0x1111111111111111111111111111111111111111111111111111111111111111";
     const WALLET: &str = "0x1111111111111111111111111111111111111111";
     const DEST: &str = "0x2222222222222222222222222222222222222222";
-
     fn spawn_mock_sender_server<H: Fn(Value, &mut TcpStream) -> Value + Send + Sync + 'static>(handler: H) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1321,14 +1162,12 @@ mod tests {
         });
         addr
     }
-
     struct Scripted { input: io::Cursor<Vec<u8>>, written: Vec<u8> }
     impl Read for Scripted { fn read(&mut self, b: &mut [u8]) -> io::Result<usize> { self.input.read(b) } }
     impl Write for Scripted {
         fn write(&mut self, b: &[u8]) -> io::Result<usize> { self.written.extend_from_slice(b); Ok(b.len()) }
         fn flush(&mut self) -> io::Result<()> { Ok(()) }
     }
-
     #[cfg(unix)]
     #[test]
     fn the_helper_starts_with_its_socket_and_no_tor_address() {
@@ -1344,7 +1183,6 @@ mod tests {
         assert!(Path::new(&args[1]).starts_with(dir.path().join("run")));
         drop(client);
     }
-
     #[test]
     fn a_request_without_a_turn_is_never_written_and_costs_nothing() {
         let mut wrong = Vec::new();
@@ -1356,7 +1194,6 @@ mod tests {
             assert!(s.written.is_empty() && crate::hold::nothing_charged(&err));
         }
     }
-
     #[tokio::test]
     async fn sender_client_executes_exact_y_r_s_k_a_framing_and_balances() {
         let kept = Arc::new(StdMutex::new(Vec::<Vec<u8>>::new()));
@@ -1389,12 +1226,10 @@ mod tests {
         assert_eq!(client.execute_validated_bridge(SecurityProfile::LocalOnly, &SpendPolicy::default(), BridgeAsset::ArcUsdc, BridgeAsset::TempoUsdce, WALLET, &quote, KEY, 5_000_000).await.unwrap_err().code, "bridge_policy_blocked");
         assert!(matches!(client.execute_validated_bridge(SecurityProfile::PrivateCloud, &SpendPolicy::default(), BridgeAsset::ArcUsdc, BridgeAsset::TempoUsdce, WALLET, &quote, KEY, 5_000_000).await.unwrap(), ValidatedBridgeExecution::Deposit(_)));
     }
-
     #[test]
     fn rejects_non_loopback_sender_tcp_endpoint() {
         assert!(SenderSidecarClient::connect_tcp("8.8.8.8:8020".parse().unwrap()).is_err());
     }
-
     #[tokio::test]
     async fn arc_and_gateway_go_only_from_arc_to_base_with_the_macs_checks() {
         let seen = Arc::new(StdMutex::new(Vec::<Value>::new()));
@@ -1420,7 +1255,6 @@ mod tests {
         for fee in [249_999, 50_000_001] { assert!(client.circle_gateway_transfer(KEY, DEST, 1_000_000, fee).await.is_err()); }
         for id in ["", "tr/1", &"a".repeat(129), "tr 1"] { assert!(client.circle_gateway_status(id).await.is_err()); }
         assert!(seen.lock().unwrap().is_empty());
-
         let padded = format!("  {DEST}\n");
         assert_eq!(client.send_arc_usdc(KEY, &padded, 2_500_000).await.unwrap().amount, "2500000");
         client.circle_gateway_deposit(KEY, 3_000_000).await.unwrap();
@@ -1429,7 +1263,6 @@ mod tests {
         assert!(client.circle_gateway_status(" tr_1 ").await.unwrap().has_attestation);
         assert_eq!(seen.lock().unwrap().len(), 5);
     }
-
     #[tokio::test]
     async fn cctp_burns_on_arc_and_mints_on_base_only_with_circles_finished_attestation() {
         let seen = Arc::new(StdMutex::new(Vec::<Value>::new()));
@@ -1465,7 +1298,6 @@ mod tests {
         assert_eq!(client.circle_cctp_mint(KEY, &fin).await.unwrap().destination_domain, 6);
         assert_eq!(seen.lock().unwrap().len(), 3);
     }
-
     #[test]
     fn recommended_fees_scale_and_clamp() {
         assert_eq!(recommended_cctp_max_fee(0, Some(2), true), 0);
@@ -1477,7 +1309,6 @@ mod tests {
         assert_eq!(recommended_gateway_max_fee(1_000_000), 1_500_000);
         assert_eq!(recommended_gateway_max_fee(u64::MAX), 50_000_000);
     }
-
     #[tokio::test]
     async fn surplus_nonce_and_boundless_close_withdraw() {
         let addr = spawn_mock_sender_server(|req, stream| match req["op"].as_str().unwrap() {
@@ -1499,15 +1330,12 @@ mod tests {
         assert_eq!(*kept.lock().unwrap(), vec![b"null".to_vec()]);
         assert_eq!(client.withdraw_boundless_channel(KEY, json!({"channelId": "0x01"})).await.unwrap().step, "requested");
     }
-
     fn usdc_entry(amount: &str, timeout: i64) -> Value {
         json!({"scheme": "exact", "network": "eip155:8453", "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", "amount": amount, "payTo": "0x3333333333333333333333333333333333333333", "maxTimeoutSeconds": timeout, "extra": {"name": "USD Coin", "version": "2"}})
     }
-
     fn terms_of(accepts: Value) -> Result<VeniceTopUpTerms, VeniceStop> {
         read_venice_top_up_terms(&serde_json::to_vec(&json!({ "accepts": accepts })).unwrap())
     }
-
     #[test]
     fn venice_terms_transfer_sign_in_and_answers() {
         let other = json!({"scheme": "exact", "network": "eip155:1", "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", "amount": "1"});
@@ -1517,21 +1345,18 @@ mod tests {
             assert_eq!(terms_of(json!([bad])).unwrap_err().kind, VeniceStopKind::NotUsdc);
         }
         assert_eq!(read_venice_top_up_terms(b"[1]").unwrap_err().kind, VeniceStopKind::Failed);
-
         let now = 1_800_000_000;
         let t = VeniceTransfer::new(WALLET, &terms, 7_250_000, now, [0xab; 32]);
         let msg = format!(r#"{{"from":"{WALLET}","to":"0x3333333333333333333333333333333333333333","value":"7250000","validAfter":"1799999400","validBefore":"1800000300","nonce":"0x{}"}}"#, "ab".repeat(32));
         assert!(t.typed_data(&terms).contains(&msg));
         assert_eq!(String::from_utf8(BASE64.decode(t.payment_header("0xsig")).unwrap()).unwrap(), format!(r#"{{"x402Version":2,"scheme":"exact","network":"base","payload":{{"signature":"0xsig","authorization":{msg}}}}}"#));
         assert_eq!(String::from_utf8(BASE64.decode(venice_sign_in_header("0xA", "https://u", "n", "i", "e", "0xs")).unwrap()).unwrap(), r#"{"domain":"api.venice.ai","address":"0xA","statement":"Sign in to Venice AI","uri":"https://u","version":"1","nonce":"n","issuedAt":"i","expirationTime":"e","chainId":"eip155:8453","type":"eip191","signature":"0xs"}"#);
-
         assert_eq!(read_venice_top_up_answer(200, br#"{"data":{"amountCredited":5,"newBalance":12.5}}"#).unwrap(), VeniceTopUp { credited: 5.0, balance: 12.5 });
         assert_eq!(read_venice_top_up_answer(402, b"{}").unwrap_err().kind, VeniceStopKind::PaymentRefused);
         assert_eq!(VeniceStop::answered(402, br#"{"authOptions":[]}"#, true).kind, VeniceStopKind::SignIn);
         assert_eq!(VeniceStop::answered(403, b"<!DOCTYPE html>Just a moment", true).kind, VeniceStopKind::TorExitBlocked);
         assert_eq!(VeniceStop::answered(429, br#"{"code":"MODEL_OVERLOADED"}"#, true).kind, VeniceStopKind::Busy);
     }
-
     #[tokio::test]
     async fn venice_sign_in_top_up_and_streaming_stops() {
         let requests = Arc::new(StdMutex::new(Vec::<Value>::new()));
@@ -1560,7 +1385,6 @@ mod tests {
         let id = "a".repeat(64);
         assert_eq!(client.add_venice_credit(KEY, WALLET, 4_999_999, &id).await.unwrap_err().kind, VeniceStopKind::BelowLeast);
         assert_eq!(client.add_venice_credit(KEY, WALLET, 5_000_000, &id).await.unwrap(), VeniceTopUp { credited: 5.0, balance: 9.5 });
-
         let carry = |frames: Vec<(u8, Vec<u8>)>| async move {
             let mut input = Vec::new();
             for (k, p) in frames { write_wire_frame(&mut input, k, &p).unwrap(); }
@@ -1575,7 +1399,6 @@ mod tests {
         assert!(!carry(vec![turn.clone(), tor_stop]).await.unwrap_err().sent);
         assert!(carry(vec![turn]).await.unwrap_err().sent);
     }
-
     #[test]
     fn surplus_permit2_status_reads_eth_balance_wei_and_saturates_infinite_allowance() {
         let s = parse_surplus_permit2_status_json(WALLET, &json!({"usdcBalance": "12500000", "ethBalanceWei": "50000000000000", "permit2Allowance": u128::MAX.to_string(), "hasMinimumGas": true}));
@@ -1583,7 +1406,6 @@ mod tests {
         let inf = parse_surplus_permit2_status_json(WALLET, &json!({"usdcBalance": "0", "ethBalanceWei": "0", "permit2Allowance": "115792089237316195423570985008687907853269984665640564039457584007913129639935"}));
         assert_eq!((inf.allowance_micro_usd, inf.upto_ready, inf.has_gas_for_approval), (u64::MAX, true, false));
     }
-
     #[tokio::test]
     async fn tempo_t14_retired_root_snapshot_and_stop_mapping() {
         let comm = "0xc3bd9b0d4519c7c08e49f21cff9d4f3ea08622ed7fc1d88571bc47592bc53ff8";

@@ -9,7 +9,6 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
 use newmean_pii::{Label, ModelFile, Redactor, Size, Variant};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -17,10 +16,7 @@ use thiserror::Error;
 
 /// A single entity span detected by the on-device neural PII model.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NeuralSpan {
-    pub range: Range<usize>,
-    pub kind: &'static str,
-}
+pub struct NeuralSpan { pub range: Range<usize>, pub kind: &'static str }
 
 /// Why on-device neural PII inspection could not complete. Always distinct from "zero PII found".
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -32,9 +28,7 @@ pub enum NeuralDetectionError {
 }
 
 impl NeuralDetectionError {
-    pub fn user_message(&self) -> String {
-        self.to_string()
-    }
+    pub fn user_message(&self) -> String { self.to_string() }
 }
 
 /// Synchronous, thread-safe neural span detector injected into `RedactionMap` and `PrivacyShield`.
@@ -134,37 +128,24 @@ impl ManagerInner {
 }
 
 /// Manages the optional on-device `NewmeanPII` model weights and in-memory `Redactor`.
-pub struct NeuralPiiManager {
-    directory: PathBuf,
-    size: Size,
-    variant: Variant,
-    inner: Mutex<ManagerInner>,
-}
+pub struct NeuralPiiManager { directory: PathBuf, size: Size, variant: Variant, inner: Mutex<ManagerInner> }
 
 impl std::fmt::Debug for NeuralPiiManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NeuralPiiManager")
             .field("directory", &self.directory)
-            .field("size", &self.size)
-            .field("variant", &self.variant)
-            .field("status", &self.status())
-            .finish()
+            .field("size", &self.size).field("variant", &self.variant).field("status", &self.status()).finish()
     }
 }
 
 impl NeuralPiiManager {
-    pub fn new(directory: impl Into<PathBuf>) -> Self {
-        Self::with_size(directory, Size::Medium, None)
-    }
-
+    pub fn new(directory: impl Into<PathBuf>) -> Self { Self::with_size(directory, Size::Medium, None) }
     pub fn with_size(directory: impl Into<PathBuf>, size: Size, variant: Option<Variant>) -> Self {
         let directory = directory.into();
         let variant = variant.unwrap_or_else(|| size.default_variant());
         let initial = if Self::files_present_on_disk_at(&directory, size, variant) {
             NeuralPiiStatus::Installed
-        } else {
-            NeuralPiiStatus::NotDownloaded
-        };
+        } else { NeuralPiiStatus::NotDownloaded };
         Self {
             directory,
             size,
@@ -172,47 +153,22 @@ impl NeuralPiiManager {
             inner: Mutex::new(ManagerInner { status: initial, redactor: None, build_info: None, last_used: None }),
         }
     }
-
-    pub fn directory(&self) -> &Path {
-        &self.directory
-    }
-
-    pub fn model_directory(&self) -> PathBuf {
-        Self::model_directory_for(&self.directory, self.size)
-    }
-
+    pub fn directory(&self) -> &Path { &self.directory }
+    pub fn model_directory(&self) -> PathBuf { Self::model_directory_for(&self.directory, self.size) }
     fn model_directory_for(root: &Path, size: Size) -> PathBuf {
         root.join(format!("v{}", newmean_pii::MODEL_VERSION)).join(format!("pii-{size}"))
     }
-
-    pub fn pinned_files(&self) -> [ModelFile; 2] {
-        newmean_pii::model_files(self.size, Some(self.variant))
-    }
-
-    pub fn total_bytes(&self) -> u64 {
-        self.pinned_files().iter().map(|f| f.bytes).sum()
-    }
-
+    pub fn pinned_files(&self) -> [ModelFile; 2] { newmean_pii::model_files(self.size, Some(self.variant)) }
+    pub fn total_bytes(&self) -> u64 { self.pinned_files().iter().map(|f| f.bytes).sum() }
     pub fn formatted_size(&self) -> String {
         format!("{:.1} MB", self.total_bytes() as f64 / 1_000_000.0)
     }
-
-    pub fn status(&self) -> NeuralPiiStatus {
-        self.inner.lock().unwrap().status.clone()
-    }
-
-    pub fn is_loaded(&self) -> bool {
-        self.inner.lock().unwrap().redactor.is_some()
-    }
-
-    pub fn is_installed_on_disk(&self) -> bool {
-        Self::files_present_on_disk_at(&self.directory, self.size, self.variant)
-    }
-
+    pub fn status(&self) -> NeuralPiiStatus { self.inner.lock().unwrap().status.clone() }
+    pub fn is_loaded(&self) -> bool { self.inner.lock().unwrap().redactor.is_some() }
+    pub fn is_installed_on_disk(&self) -> bool { Self::files_present_on_disk_at(&self.directory, self.size, self.variant) }
     fn disk_idle_status(&self) -> NeuralPiiStatus {
         if self.is_installed_on_disk() { NeuralPiiStatus::Installed } else { NeuralPiiStatus::NotDownloaded }
     }
-
     pub fn snapshot(&self) -> NeuralPiiStatusSnapshot {
         let guard = self.inner.lock().unwrap();
         NeuralPiiStatusSnapshot {
@@ -225,72 +181,43 @@ impl NeuralPiiManager {
             build_info: guard.build_info.clone(),
         }
     }
-
     /// Checks disk locally (zero network calls) and loads the neural model into RAM if requested.
     pub fn refresh_install_state(&self, load_if_present: bool) -> NeuralPiiStatus {
-        if self.status() == NeuralPiiStatus::Downloading {
-            return NeuralPiiStatus::Downloading;
-        }
-        if !self.is_installed_on_disk() {
-            return self.inner.lock().unwrap().clear(NeuralPiiStatus::NotDownloaded);
-        }
+        if self.status() == NeuralPiiStatus::Downloading { return NeuralPiiStatus::Downloading; }
+        if !self.is_installed_on_disk() { return self.inner.lock().unwrap().clear(NeuralPiiStatus::NotDownloaded); }
         {
             let mut g = self.inner.lock().unwrap();
-            if g.redactor.is_some() {
-                g.status = NeuralPiiStatus::Ready;
-                return g.status.clone();
-            }
-            if !load_if_present {
-                g.status = NeuralPiiStatus::Installed;
-                return g.status.clone();
-            }
+            if g.redactor.is_some() { g.status = NeuralPiiStatus::Ready; return g.status.clone(); }
+            if !load_if_present { g.status = NeuralPiiStatus::Installed; return g.status.clone(); }
             g.status = NeuralPiiStatus::Loading;
         }
         let res = build_redactor(&self.model_directory(), self.size, self.variant);
         self.commit_loaded(res).unwrap_or_else(|message| NeuralPiiStatus::Failed { message })
     }
-
     pub fn unload_model(&self) -> NeuralPiiStatus {
         let mut g = self.inner.lock().unwrap();
-        if g.status == NeuralPiiStatus::Downloading {
-            return g.status.clone();
-        }
+        if g.status == NeuralPiiStatus::Downloading { return g.status.clone(); }
         g.clear(self.disk_idle_status())
     }
-
     pub fn unload_if_idle(&self, max_idle: Duration) -> bool {
         let mut g = self.inner.lock().unwrap();
-        if g.redactor.is_none() || g.status == NeuralPiiStatus::Downloading {
-            return false;
-        }
-        if g.last_used.is_some_and(|t| t.elapsed() < max_idle) {
-            return false;
-        }
+        if g.redactor.is_none() || g.status == NeuralPiiStatus::Downloading { return false; }
+        if g.last_used.is_some_and(|t| t.elapsed() < max_idle) { return false; }
         g.clear(self.disk_idle_status());
         true
     }
-
     pub fn touch_used(&self) {
-        if let Ok(mut g) = self.inner.lock() {
-            g.last_used = Some(Instant::now());
-        }
+        if let Ok(mut g) = self.inner.lock() { g.last_used = Some(Instant::now()); }
     }
-
     pub fn remove_model(&self) -> NeuralPiiStatus {
         let _ = fs::remove_dir_all(self.model_directory());
         self.inner.lock().unwrap().clear(NeuralPiiStatus::NotDownloaded)
     }
-
-    pub async fn download_and_load(&self) -> Result<NeuralPiiStatusSnapshot, String> {
-        self.download_and_load_from_base(None).await
-    }
-
+    pub async fn download_and_load(&self) -> Result<NeuralPiiStatusSnapshot, String> { self.download_and_load_from_base(None).await }
     pub async fn download_and_load_from_base(&self, override_base_url: Option<&str>) -> Result<NeuralPiiStatusSnapshot, String> {
         {
             let mut g = self.inner.lock().unwrap();
-            if g.status == NeuralPiiStatus::Downloading {
-                return Err("Smart masking model is already downloading.".into());
-            }
+            if g.status == NeuralPiiStatus::Downloading { return Err("Smart masking model is already downloading.".into()); }
             g.status = NeuralPiiStatus::Downloading;
         }
         let files = self.pinned_files();
@@ -301,13 +228,11 @@ impl NeuralPiiManager {
         }
         self.inner.lock().unwrap().status = NeuralPiiStatus::Loading;
         let (size, variant) = (self.size, self.variant);
-        let loaded = tokio::task::spawn_blocking(move || build_redactor(&model_dir, size, variant))
-            .await
+        let loaded = tokio::task::spawn_blocking(move || build_redactor(&model_dir, size, variant)).await
             .map_err(|e| format!("Failed to join model loader task: {e}"))?;
         self.commit_loaded(loaded)?;
         Ok(self.snapshot())
     }
-
     fn commit_loaded(&self, result: Result<Redactor, newmean_pii::Error>) -> Result<NeuralPiiStatus, String> {
         let mut g = self.inner.lock().unwrap();
         match result {
@@ -324,12 +249,10 @@ impl NeuralPiiManager {
             }
         }
     }
-
     fn files_present_on_disk_at(root: &Path, size: Size, variant: Variant) -> bool {
         let dir = Self::model_directory_for(root, size);
         newmean_pii::model_files(size, Some(variant))
-            .iter()
-            .all(|f| fs::metadata(dir.join(f.path)).is_ok_and(|m| m.is_file() && m.len() == f.bytes))
+            .iter().all(|f| fs::metadata(dir.join(f.path)).is_ok_and(|m| m.is_file() && m.len() == f.bytes))
     }
 }
 
@@ -342,27 +265,20 @@ impl NeuralSpanDetector for NeuralPiiManager {
             Err(NeuralDetectionError::ModelNotLoaded { status: g.status.summary() })
         }
     }
-
     fn detect_spans(&self, text: &str) -> Result<Vec<NeuralSpan>, NeuralDetectionError> {
         let redactor = {
             let g = self.inner.lock().unwrap();
-            g.redactor
-                .as_ref()
-                .map(Arc::clone)
+            g.redactor.as_ref().map(Arc::clone)
                 .ok_or_else(|| NeuralDetectionError::ModelNotLoaded { status: g.status.summary() })?
         };
-        if text.chars().count() < 2 {
-            return Ok(Vec::new());
-        }
+        if text.chars().count() < 2 { return Ok(Vec::new()); }
         let spans = redactor.detect(text).map_err(|e| NeuralDetectionError::InferenceFailed(e.to_string()))?;
-        Ok(spans
-            .into_iter()
+        Ok(spans.into_iter()
             .filter_map(|span| {
                 let kind = alias_kind(span.label)?;
                 let slice = text.get(span.start..span.end)?;
                 (slice.chars().count() >= 2).then_some(NeuralSpan { range: span.start..span.end, kind })
-            })
-            .collect())
+            }).collect())
     }
 }
 
@@ -370,30 +286,17 @@ fn build_redactor(model_dir: &Path, size: Size, variant: Variant) -> Result<Reda
     let mut builder = Redactor::builder()
         .size(size)
         .variant(variant)
-        .sensitivity(0.0)
-        .labels(TRACKED_LABELS)
-        .keep_emoji(false)
-        .whole_words(true)
-        .strict_short_names(false)
-        .model_dir(model_dir);
-    for term in DEVELOPER_ALLOW_LIST {
-        builder = builder.allow(*term);
-    }
+        .sensitivity(0.0).labels(TRACKED_LABELS).keep_emoji(false).whole_words(true).strict_short_names(false).model_dir(model_dir);
+    for term in DEVELOPER_ALLOW_LIST { builder = builder.allow(*term); }
     builder.build()
 }
 
 async fn download_pinned_files(model_dir: &Path, files: &[ModelFile; 2], override_base_url: Option<&str>) -> Result<(), String> {
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(30))
-        .timeout(Duration::from_secs(120))
-        .build()
+    let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(30)).timeout(Duration::from_secs(120)).build()
         .map_err(|e| format!("Could not build HTTP client: {e}"))?;
-
     for file in files {
         let dest = model_dir.join(file.path);
-        if verify_file_on_disk(&dest, file.bytes, file.sha256) {
-            continue;
-        }
+        if verify_file_on_disk(&dest, file.bytes, file.sha256) { continue; }
         let url = override_base_url.map_or_else(|| file.url.clone(), |base| format!("{}/{}", base.trim_end_matches('/'), file.path));
         let resp = client.get(&url).send().await.map_err(|e| format!("Failed to download {}: {e}", file.path))?;
         if !resp.status().is_success() {
@@ -421,7 +324,6 @@ fn verify_file_on_disk(path: &Path, expected_bytes: u64, expected_sha256: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn alias_kind_maps_tracked_labels_and_excludes_secret_and_urls() {
         for (label, expected) in [
@@ -431,11 +333,8 @@ mod tests {
             (Label::Financial, Some("FIN")), (Label::DateOfBirth, Some("DOB")),
             (Label::Username, Some("USER")), (Label::Email, Some("EMAIL")),
             (Label::Secret, None), (Label::Url, None), (Label::UrlL2, None),
-        ] {
-            assert_eq!(alias_kind(label), expected);
-        }
+        ] { assert_eq!(alias_kind(label), expected); }
     }
-
     #[test]
     fn manager_starts_not_downloaded_and_fails_closed_when_unloaded() {
         let dir = tempfile::tempdir().unwrap();
@@ -448,7 +347,6 @@ mod tests {
             NeuralDetectionError::ModelNotLoaded { status: "model not downloaded".into() }
         );
     }
-
     #[test]
     fn tampered_files_on_disk_fail_verification_on_load() {
         let dir = tempfile::tempdir().unwrap();
@@ -464,7 +362,6 @@ mod tests {
         assert_eq!(mgr.remove_model(), NeuralPiiStatus::NotDownloaded);
         assert!(!mgr.is_installed_on_disk());
     }
-
     #[tokio::test]
     #[ignore = "downloads ~12.1 MB NewmeanPII model from Hugging Face"]
     async fn live_newmean_pii_download_verify_and_detect() {
@@ -472,7 +369,6 @@ mod tests {
         let mgr = NeuralPiiManager::new(dir.path().join("newmean-pii"));
         let snap = mgr.download_and_load().await.expect("download & load newmean-pii");
         assert!(snap.status == NeuralPiiStatus::Ready && snap.is_loaded && snap.is_installed_on_disk);
-
         let text = "Please call Elena Rostova at 555-234-5678 about the Rust and Ethereum contract.";
         let spans = mgr.detect_spans(text).expect("detect spans");
         let detected: Vec<(&str, &str)> = spans.iter().map(|s| (s.kind, &text[s.range.clone()])).collect();

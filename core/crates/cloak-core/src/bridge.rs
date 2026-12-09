@@ -1,9 +1,7 @@
 use std::path::{Path, PathBuf};
-
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-
 use crate::security_profile::SecurityProfile;
 use crate::spend_guard::{PaymentNetworkId, SpendPolicy};
 use crate::storage::{FailClosedJsonStore, StorageError};
@@ -40,7 +38,6 @@ const ETH_PRESETS: &[&str] = &["0.005", "0.01", "0.02", "0.05"];
 
 impl BridgeAsset {
     pub const ALL: [Self; 4] = [Self::ArcUsdc, Self::BaseUsdc, Self::TempoUsdce, Self::EthereumEth];
-
     const fn meta(self) -> AssetMeta {
         match self {
             Self::ArcUsdc => AssetMeta {
@@ -65,7 +62,6 @@ impl BridgeAsset {
             },
         }
     }
-
     pub const fn id(self) -> &'static str { self.meta().id }
     pub const fn chain_id(self) -> u64 { self.meta().chain_id }
     pub const fn network_id(self) -> PaymentNetworkId { self.meta().network }
@@ -77,7 +73,6 @@ impl BridgeAsset {
     pub const fn is_gasless_origin(self) -> bool { matches!(self, Self::BaseUsdc) }
     pub const fn gas_summary(self) -> &'static str { self.meta().gas_summary }
     pub const fn presets(self) -> &'static [&'static str] { self.meta().presets }
-
     pub fn from_id(raw: &str) -> Option<Self> {
         match raw.trim() {
             "arcUSDC" | "arc" | "arc-usdc" => Some(Self::ArcUsdc),
@@ -87,7 +82,6 @@ impl BridgeAsset {
             _ => None,
         }
     }
-
     pub const fn from_chain_id(chain_id: u64) -> Option<Self> {
         match chain_id {
             5042 => Some(Self::ArcUsdc),
@@ -97,17 +91,11 @@ impl BridgeAsset {
             _ => None,
         }
     }
-
-    pub fn valid_destinations(self) -> Vec<Self> {
-        Self::ALL.into_iter().filter(|&a| a != self).collect()
-    }
-
+    pub fn valid_destinations(self) -> Vec<Self> { Self::ALL.into_iter().filter(|&a| a != self).collect() }
     pub fn parse_atomic_amount(self, input: &str) -> Option<String> {
         let (whole_raw, frac_raw) = split_decimal_input(input, self.is_stablecoin())?;
         let max_frac = if self.is_stablecoin() { 6 } else { self.relay_decimals() };
-        if frac_raw.len() > max_frac {
-            return None;
-        }
+        if frac_raw.len() > max_frac { return None; }
         let pad_len = self.relay_decimals().checked_sub(frac_raw.len())?;
         let mut combined = String::with_capacity(whole_raw.len() + self.relay_decimals());
         combined.push_str(&whole_raw);
@@ -116,15 +104,10 @@ impl BridgeAsset {
         let stripped = combined.trim_start_matches('0');
         (!stripped.is_empty()).then(|| stripped.to_string())
     }
-
     pub fn parse_stablecoin_micros(self, input: &str) -> Option<u64> {
-        if !self.is_stablecoin() {
-            return None;
-        }
+        if !self.is_stablecoin() { return None; }
         let (whole_str, frac_str) = split_decimal_input(input, true)?;
-        if frac_str.len() > 6 {
-            return None;
-        }
+        if frac_str.len() > 6 { return None; }
         let whole: u64 = whole_str.parse().ok()?;
         let frac: u64 = format!("{frac_str:0<6}").parse().ok()?;
         let total = whole.checked_mul(1_000_000)?.checked_add(frac)?;
@@ -177,9 +160,7 @@ pub struct RelayBridgeQuote {
 impl RelayBridgeQuote {
     pub fn origin_asset(&self) -> Option<BridgeAsset> { BridgeAsset::from_chain_id(self.origin_chain_id) }
     pub fn destination_asset(&self) -> Option<BridgeAsset> { BridgeAsset::from_chain_id(self.destination_chain_id) }
-    pub fn total_fee_usd(&self) -> f64 {
-        parse_non_negative_f64(&self.relayer_fee_usd) + parse_non_negative_f64(&self.gas_fee_usd)
-    }
+    pub fn total_fee_usd(&self) -> f64 { parse_non_negative_f64(&self.relayer_fee_usd) + parse_non_negative_f64(&self.gas_fee_usd) }
     pub fn input_usd(&self) -> f64 { parse_non_negative_f64(&self.amount_in_usd) }
     pub fn output_usd(&self) -> f64 { parse_non_negative_f64(&self.amount_out_usd) }
     pub fn fee_ratio(&self) -> f64 {
@@ -191,30 +172,20 @@ impl RelayBridgeQuote {
 fn split_decimal_input(input: &str, allow_dollar: bool) -> Option<(String, String)> {
     let mut s = input.trim().to_string();
     if s.starts_with('$') {
-        if !allow_dollar {
-            return None;
-        }
+        if !allow_dollar { return None; }
         s.remove(0);
     }
     s = s.replace(',', "");
-    if s.is_empty() || s.starts_with(['-', '+']) {
-        return None;
-    }
+    if s.is_empty() || s.starts_with(['-', '+']) { return None; }
     let mut parts = s.split('.');
     let whole = match parts.next()? { "" => "0", w => w };
     let frac = parts.next().unwrap_or("");
-    if parts.next().is_some()
-        || !whole.bytes().all(|b| b.is_ascii_digit())
-        || !frac.bytes().all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
+    if parts.next().is_some() || !whole.bytes().all(|b| b.is_ascii_digit()) || !frac.bytes().all(|b| b.is_ascii_digit())
+    { return None; }
     Some((whole.to_string(), frac.to_string()))
 }
 
-fn parse_non_negative_f64(raw: &str) -> f64 {
-    raw.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0)
-}
+fn parse_non_negative_f64(raw: &str) -> f64 { raw.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0) }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -287,7 +258,6 @@ impl CrossRailBridgePolicy {
     pub const MAX_STANDARD_FEE_RATIO: f64 = 0.15;
     pub const MAX_MICRO_FEE_RATIO: f64 = 0.40;
     pub const MICRO_TRANSFER_THRESHOLD_USD: f64 = 5.0;
-
     pub fn validate(
         profile: SecurityProfile,
         spend_policy: &SpendPolicy,
@@ -298,34 +268,20 @@ impl CrossRailBridgePolicy {
     ) -> Result<(), CrossRailBridgeViolation> {
         use CrossRailBridgeViolation as V;
         let bad = |msg: &str| Err(V::MalformedExecutionTarget(msg.into()));
-
-        if profile != SecurityProfile::PrivateCloud {
-            return Err(V::ProfileBlocked(profile));
-        }
-        if origin == destination {
-            return Err(V::SameChain(origin));
-        }
+        if profile != SecurityProfile::PrivateCloud { return Err(V::ProfileBlocked(profile)); }
+        if origin == destination { return Err(V::SameChain(origin)); }
         if spend_policy.enabled {
             for asset in [origin, destination] {
-                if !spend_policy.allowed_networks.contains(&asset.network_id()) {
-                    return Err(V::NetworkBlocked(asset.network_id()));
-                }
+                if !spend_policy.allowed_networks.contains(&asset.network_id()) { return Err(V::NetworkBlocked(asset.network_id())); }
             }
         }
-        if !is_valid_evm_address(recipient) {
-            return Err(V::InvalidRecipient);
-        }
-        if !is_valid_relay_request_id(&quote.request_id) {
-            return bad("invalid Relay requestId");
-        }
+        if !is_valid_evm_address(recipient) { return Err(V::InvalidRecipient); }
+        if !is_valid_relay_request_id(&quote.request_id) { return bad("invalid Relay requestId"); }
         if quote.origin_chain_id != origin.chain_id() || quote.destination_chain_id != destination.chain_id() {
             return bad("quote chain IDs do not match selected route");
         }
         let out_amount: f64 = quote.amount_out_formatted.trim().parse().unwrap_or(0.0);
-        if !out_amount.is_finite() || out_amount <= 0.0 {
-            return Err(V::ZeroOutput);
-        }
-
+        if !out_amount.is_finite() || out_amount <= 0.0 { return Err(V::ZeroOutput); }
         let total_fee = quote.total_fee_usd();
         if total_fee > Self::HARD_MAX_FEE_USD {
             return Err(V::FeeExceedsHardCap { fee_usd: total_fee, cap_usd: Self::HARD_MAX_FEE_USD });
@@ -334,47 +290,29 @@ impl CrossRailBridgePolicy {
         if input_usd > 0.0 {
             let max_ratio = if input_usd < Self::MICRO_TRANSFER_THRESHOLD_USD {
                 Self::MAX_MICRO_FEE_RATIO
-            } else {
-                Self::MAX_STANDARD_FEE_RATIO
-            };
+            } else { Self::MAX_STANDARD_FEE_RATIO };
             let ratio = total_fee / input_usd;
             if ratio > max_ratio {
                 return Err(V::FeeRatioTooHigh { fee_percent: ratio * 100.0, limit_percent: max_ratio * 100.0 });
             }
         }
-
         match quote.execution_kind {
             BridgeExecutionKind::DepositAddress => {
-                if origin == BridgeAsset::BaseUsdc {
-                    return bad("Base USDC must execute via gasless EIP-3009 permit");
-                }
+                if origin == BridgeAsset::BaseUsdc { return bad("Base USDC must execute via gasless EIP-3009 permit"); }
                 let dep = quote.deposit_address.as_deref().ok_or_else(|| V::MalformedExecutionTarget("missing Relay depositAddress".into()))?;
-                if !is_valid_evm_address(dep) {
-                    return bad("invalid Relay depositAddress");
-                }
+                if !is_valid_evm_address(dep) { return bad("invalid Relay depositAddress"); }
             }
             BridgeExecutionKind::BaseEip3009Permit => {
-                if origin != BridgeAsset::BaseUsdc {
-                    return bad("EIP-3009 permit is only valid for Base USDC origin");
-                }
+                if origin != BridgeAsset::BaseUsdc { return bad("EIP-3009 permit is only valid for Base USDC origin"); }
                 let permit = quote.base_permit.as_ref().ok_or_else(|| V::MalformedExecutionTarget("missing EIP-3009 permit payload".into()))?;
-                if !is_valid_evm_address(&permit.to) {
-                    return bad("invalid permit recipient");
-                }
-                if permit.value != quote.amount_in_atomic {
-                    return bad("permit amount does not match quoted input");
-                }
-                if !is_valid_bytes32_hex(&permit.nonce) {
-                    return bad("invalid EIP-3009 permit nonce");
-                }
-                if permit.api != "swap" && permit.api != "bridge" {
-                    return bad("unsupported Relay permit API");
-                }
+                if !is_valid_evm_address(&permit.to) { return bad("invalid permit recipient"); }
+                if permit.value != quote.amount_in_atomic { return bad("permit amount does not match quoted input"); }
+                if !is_valid_bytes32_hex(&permit.nonce) { return bad("invalid EIP-3009 permit nonce"); }
+                if permit.api != "swap" && permit.api != "bridge" { return bad("unsupported Relay permit API"); }
             }
         }
         Ok(())
     }
-
     pub fn privacy_notice(origin: BridgeAsset, destination: BridgeAsset) -> String {
         if origin == BridgeAsset::EthereumEth || destination == BridgeAsset::EthereumEth {
             return "This bridge runs in public through Relay.link. Bridging to or from Ethereum links your wallet addresses where anyone can see. zkAPI's privacy starts once you deposit ETH into zkAPI.".into();
@@ -385,7 +323,6 @@ impl CrossRailBridgePolicy {
             destination.chain_name()
         )
     }
-
     pub fn circle_alternative_note(origin: BridgeAsset, destination: BridgeAsset) -> Option<String> {
         match (origin, destination) {
             (BridgeAsset::ArcUsdc, BridgeAsset::BaseUsdc) | (BridgeAsset::BaseUsdc, BridgeAsset::ArcUsdc) => {
@@ -400,14 +337,11 @@ impl CrossRailBridgePolicy {
 }
 
 pub fn is_valid_relay_request_id(id: &str) -> bool {
-    id.strip_prefix("0x")
-        .is_some_and(|body| (8..=128).contains(&body.len()) && body.bytes().all(|b| b.is_ascii_hexdigit()))
+    id.strip_prefix("0x").is_some_and(|body| (8..=128).contains(&body.len()) && body.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn is_valid_bytes32_hex(value: &str) -> bool {
-    value.len() == 66
-        && value.starts_with("0x")
-        && value.as_bytes()[2..].iter().all(|b| b.is_ascii_hexdigit())
+    value.len() == 66 && value.starts_with("0x") && value.as_bytes()[2..].iter().all(|b| b.is_ascii_hexdigit())
 }
 
 fn upsert_capped_front<T>(list: &mut Vec<T>, entry: T, max: usize, matches_same: impl Fn(&T) -> bool) {
@@ -441,21 +375,14 @@ pub struct BridgeTransferRecord {
 
 /// Owner-only persistent journal of recent cross-rail bridge transfers (up to 15 records).
 #[derive(Debug, Clone)]
-pub struct BridgeTransferJournal {
-    store: FailClosedJsonStore<Vec<BridgeTransferRecord>>,
-}
+pub struct BridgeTransferJournal { store: FailClosedJsonStore<Vec<BridgeTransferRecord>> }
 
 impl BridgeTransferJournal {
     pub const MAX_RECORDS: usize = 15;
-
-    pub fn in_data_dir(data_dir: &Path) -> Self {
-        Self::open(data_dir.join("wallet").join("bridge-journal.json"))
-    }
-
+    pub fn in_data_dir(data_dir: &Path) -> Self { Self::open(data_dir.join("wallet").join("bridge-journal.json")) }
     pub fn open(path: impl Into<PathBuf>) -> Self {
         Self { store: FailClosedJsonStore::open(path, "Bridge transfer journal") }
     }
-
     pub fn is_corrupted(&self) -> bool { self.store.is_corrupted() }
     pub fn corruption_error(&self) -> Option<&str> { self.store.corruption_error() }
     pub fn quarantined_backup(&self) -> Option<&Path> { self.store.quarantined_backup() }
@@ -464,14 +391,12 @@ impl BridgeTransferJournal {
     pub fn get(&self, request_id: &str) -> Option<&BridgeTransferRecord> {
         self.store.data().iter().find(|r| r.request_id == request_id)
     }
-
     pub fn record(&mut self, entry: BridgeTransferRecord) -> Result<(), StorageError> {
         self.store.mutate_and_persist("bridge journal", |records| {
             let id = entry.request_id.clone();
             upsert_capped_front(records, entry, Self::MAX_RECORDS, |r| r.request_id == id);
         })
     }
-
     pub fn update_status(
         &mut self,
         request_id: &str,
@@ -482,12 +407,8 @@ impl BridgeTransferJournal {
         self.store.try_mutate_and_persist("bridge journal", |records| {
             let rec = records.iter_mut().find(|r| r.request_id == request_id)?;
             rec.status = status.to_string();
-            if let Some(in_tx) = origin_tx_hash {
-                rec.origin_tx_hash = Some(in_tx);
-            }
-            if let Some(out_tx) = destination_tx_hash {
-                rec.destination_tx_hash = Some(out_tx);
-            }
+            if let Some(in_tx) = origin_tx_hash { rec.origin_tx_hash = Some(in_tx); }
+            if let Some(out_tx) = destination_tx_hash { rec.destination_tx_hash = Some(out_tx); }
             rec.updated_at = Utc::now();
             Some(rec.clone())
         })
@@ -517,41 +438,25 @@ pub struct GatewayTransferRecord {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ArcBridgeSnapshot {
-    pub pending_cctp_burns: Vec<PendingCctpBurn>,
-    pub recent_gateway_transfers: Vec<GatewayTransferRecord>,
-}
+pub struct ArcBridgeSnapshot { pub pending_cctp_burns: Vec<PendingCctpBurn>, pub recent_gateway_transfers: Vec<GatewayTransferRecord> }
 
 /// Owner-only journal of Arc bridges kept across restarts (up to 10 CCTP burns & 10 Gateway transfers).
 #[derive(Debug, Clone)]
-pub struct ArcBridgeJournal {
-    store: FailClosedJsonStore<ArcBridgeSnapshot>,
-}
+pub struct ArcBridgeJournal { store: FailClosedJsonStore<ArcBridgeSnapshot> }
 
 impl ArcBridgeJournal {
     pub const MAX_RECORDS: usize = 10;
-
-    pub fn in_data_dir(data_dir: &Path) -> Self {
-        Self::open(data_dir.join("wallet").join("arc-bridge-journal.json"))
-    }
-
+    pub fn in_data_dir(data_dir: &Path) -> Self { Self::open(data_dir.join("wallet").join("arc-bridge-journal.json")) }
     pub fn open(path: impl Into<PathBuf>) -> Self {
         Self { store: FailClosedJsonStore::open(path, "Arc bridge journal") }
     }
-
     pub fn is_corrupted(&self) -> bool { self.store.is_corrupted() }
     pub fn corruption_error(&self) -> Option<&str> { self.store.corruption_error() }
     pub fn quarantined_backup(&self) -> Option<&Path> { self.store.quarantined_backup() }
     pub fn snapshot(&self) -> &ArcBridgeSnapshot { self.store.data() }
-
     pub fn cctp_burn(&self, burn_tx_hash: &str) -> Option<&PendingCctpBurn> {
-        self.store
-            .data()
-            .pending_cctp_burns
-            .iter()
-            .find(|b| b.burn_tx_hash.eq_ignore_ascii_case(burn_tx_hash))
+        self.store.data().pending_cctp_burns.iter().find(|b| b.burn_tx_hash.eq_ignore_ascii_case(burn_tx_hash))
     }
-
     pub fn record_cctp_burn(&mut self, entry: PendingCctpBurn) -> Result<(), StorageError> {
         self.store.mutate_and_persist("arc bridge journal", |snap| {
             let hash = entry.burn_tx_hash.clone();
@@ -560,23 +465,17 @@ impl ArcBridgeJournal {
             });
         })
     }
-
     pub fn remove_cctp_burn(&mut self, burn_tx_hash: &str) -> Result<(), StorageError> {
         self.store.mutate_and_persist("arc bridge journal", |snap| {
-            snap.pending_cctp_burns
-                .retain(|b| !b.burn_tx_hash.eq_ignore_ascii_case(burn_tx_hash));
+            snap.pending_cctp_burns.retain(|b| !b.burn_tx_hash.eq_ignore_ascii_case(burn_tx_hash));
         })
     }
-
     pub fn record_gateway_transfer(&mut self, entry: GatewayTransferRecord) -> Result<(), StorageError> {
         self.store.mutate_and_persist("arc bridge journal", |snap| {
             let id = entry.transfer_id.clone();
-            upsert_capped_front(&mut snap.recent_gateway_transfers, entry, Self::MAX_RECORDS, |t| {
-                t.transfer_id == id
-            });
+            upsert_capped_front(&mut snap.recent_gateway_transfers, entry, Self::MAX_RECORDS, |t| { t.transfer_id == id });
         })
     }
-
     pub fn update_gateway_status(
         &mut self,
         transfer_id: &str,
@@ -586,9 +485,7 @@ impl ArcBridgeJournal {
         self.store.try_mutate_and_persist("arc bridge journal", |snap| {
             let rec = snap.recent_gateway_transfers.iter_mut().find(|t| t.transfer_id == transfer_id)?;
             rec.status = status.to_string();
-            if let Some(mint) = mint_tx_hash {
-                rec.mint_tx_hash = Some(mint);
-            }
+            if let Some(mint) = mint_tx_hash { rec.mint_tx_hash = Some(mint); }
             Some(rec.clone())
         })
     }
@@ -596,23 +493,12 @@ impl ArcBridgeJournal {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum ChainId {
-    Arc,
-    Base,
-    Tempo,
-    Ethereum,
-}
+pub enum ChainId { Arc, Base, Tempo, Ethereum }
 
 impl ChainId {
     pub const fn name(self) -> &'static str {
-        match self {
-            Self::Arc => "Arc",
-            Self::Base => "Base",
-            Self::Tempo => "Tempo",
-            Self::Ethereum => "Ethereum",
-        }
+        match self { Self::Arc => "Arc", Self::Base => "Base", Self::Tempo => "Tempo", Self::Ethereum => "Ethereum" }
     }
-
     pub const fn asset_label(self) -> &'static str {
         match self {
             Self::Arc => "USDC",
@@ -687,7 +573,6 @@ impl ChainBalanceSummary {
         let allow_token = inputs.profile.allows_token_inference();
         let allow_zk = inputs.profile.allows_zkapi();
         let is_private = inputs.profile == SecurityProfile::PrivateCloud;
-
         let boundless_total = if allow_token {
             inputs.boundless_deposit_micro_usd.saturating_add(inputs.boundless_wallet_micro_usd)
         } else { 0 };
@@ -695,11 +580,9 @@ impl ChainBalanceSummary {
             inputs.venice_credit_micro_usd.saturating_add(inputs.venice_wallet_micro_usd)
         } else { 0 };
         let arc_total = if is_private { inputs.arc_bridge_micro_usd } else { 0 };
-
         let combined_usd = boundless_total.saturating_add(venice_total).saturating_add(arc_total);
         let funding_gwei = u64::try_from(inputs.zkapi_funding_wei / 1_000_000_000).unwrap_or(u64::MAX);
         let combined_zk_gwei = if allow_zk { inputs.zkapi_private_gwei.saturating_add(funding_gwei) } else { 0 };
-
         let mut chains = Vec::new();
         let mut push_row = |id: ChainId, amount_text: String, detail_text: Option<String>, has_balance: bool| {
             chains.push(ChainBalanceRow {
@@ -711,10 +594,7 @@ impl ChainBalanceSummary {
                 has_balance,
             });
         };
-
-        if is_private {
-            push_row(ChainId::Arc, Self::format_usd_2dp(arc_total), None, arc_total > 0);
-        }
+        if is_private { push_row(ChainId::Arc, Self::format_usd_2dp(arc_total), None, arc_total > 0); }
         if allow_token {
             let base_detail = if inputs.venice_wallet_micro_usd > 0 && inputs.venice_credit_micro_usd > 0 {
                 Some(format!(
@@ -724,11 +604,8 @@ impl ChainBalanceSummary {
                 ))
             } else if inputs.venice_uses_key && inputs.venice_credit_micro_usd > 0 && inputs.venice_wallet_micro_usd == 0 {
                 Some("Venice API credit".into())
-            } else {
-                None
-            };
+            } else { None };
             push_row(ChainId::Base, Self::format_usd_2dp(venice_total), base_detail, venice_total > 0);
-
             let tempo_detail = (inputs.boundless_wallet_micro_usd > 0 && inputs.boundless_deposit_micro_usd > 0)
                 .then(|| {
                     format!(
@@ -749,7 +626,6 @@ impl ChainBalanceSummary {
             });
             push_row(ChainId::Ethereum, Self::format_eth_gwei(combined_zk_gwei), eth_detail, combined_zk_gwei > 0);
         }
-
         Self {
             total_spendable_micro_usd: combined_usd,
             total_formatted_usd: Self::format_usd_2dp(combined_usd),
@@ -761,19 +637,13 @@ impl ChainBalanceSummary {
             chains,
         }
     }
-
     pub fn format_usd_2dp(micro_usd: u64) -> String {
-        if micro_usd > 0 && micro_usd < 10_000 {
-            return "<$0.01".into();
-        }
+        if micro_usd > 0 && micro_usd < 10_000 { return "<$0.01".into(); }
         let cents = micro_usd.saturating_add(5_000) / 10_000;
         format!("${}.{:02}", cents / 100, cents % 100)
     }
-
     pub fn format_eth_gwei(gwei: u64) -> String {
-        if gwei > 0 && gwei < 100_000 {
-            return "<0.0001 ETH".into();
-        }
+        if gwei > 0 && gwei < 100_000 { return "<0.0001 ETH".into(); }
         let eth = (gwei as f64) / 1_000_000_000.0;
         if eth >= 0.1 { format!("{eth:.3} ETH") } else { format!("{eth:.4} ETH") }
     }
@@ -782,9 +652,7 @@ impl ChainBalanceSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     const RECIP: &str = "0x1111111111111111111111111111111111111111";
-
     fn sample_deposit_quote(origin: BridgeAsset, dest: BridgeAsset) -> RelayBridgeQuote {
         RelayBridgeQuote {
             request_id: "0x17960969676800bf1123ebdffe17aae2f58c99cb6e2ddd6eaaa38e4112761581".into(),
@@ -805,7 +673,6 @@ mod tests {
             time_estimate_seconds: 5,
         }
     }
-
     fn sample_base_permit_quote(dest: BridgeAsset) -> RelayBridgeQuote {
         RelayBridgeQuote {
             origin_chain_id: BridgeAsset::BaseUsdc.chain_id(),
@@ -824,11 +691,9 @@ mod tests {
             amount_out_formatted: "4.96".into(),
             amount_out_usd: "4.96".into(),
             gas_fee_usd: "0.00".into(),
-            time_estimate_seconds: 4,
-            ..sample_deposit_quote(BridgeAsset::BaseUsdc, dest)
+            time_estimate_seconds: 4,..sample_deposit_quote(BridgeAsset::BaseUsdc, dest)
         }
     }
-
     fn sample_transfer(request_id: String, origin: BridgeAsset, destination: BridgeAsset) -> BridgeTransferRecord {
         let now = Utc::now();
         BridgeTransferRecord {
@@ -840,7 +705,6 @@ mod tests {
             status: "pending".into(), created_at: now, updated_at: now, gasless_permit: false,
         }
     }
-
     #[test]
     fn bridge_asset_serde_and_atomic_amount_parsing() {
         for (asset, wire) in [
@@ -848,9 +712,7 @@ mod tests {
             (BridgeAsset::BaseUsdc, "\"baseUSDC\""),
             (BridgeAsset::TempoUsdce, "\"tempoUSDCe\""),
             (BridgeAsset::EthereumEth, "\"ethereumETH\""),
-        ] {
-            assert_eq!(serde_json::to_string(&asset).unwrap(), wire);
-        }
+        ] { assert_eq!(serde_json::to_string(&asset).unwrap(), wire); }
         assert_eq!(BridgeAsset::ArcUsdc.parse_atomic_amount("$5.25").as_deref(), Some("5250000000000000000"));
         assert_eq!(BridgeAsset::BaseUsdc.parse_atomic_amount("5.25").as_deref(), Some("5250000"));
         assert_eq!(BridgeAsset::TempoUsdce.parse_atomic_amount("1,000.000001").as_deref(), Some("1000000001"));
@@ -859,49 +721,36 @@ mod tests {
             (BridgeAsset::ArcUsdc, "0"), (BridgeAsset::ArcUsdc, "0.00"),
             (BridgeAsset::ArcUsdc, "-5"), (BridgeAsset::BaseUsdc, "1.1234567"),
             (BridgeAsset::EthereumEth, "$0.01"),
-        ] {
-            assert!(a.parse_atomic_amount(bad).is_none());
-        }
+        ] { assert!(a.parse_atomic_amount(bad).is_none()); }
         assert_eq!(BridgeAsset::ArcUsdc.parse_stablecoin_micros("$12.50"), Some(12_500_000));
         assert_eq!(BridgeAsset::EthereumEth.parse_stablecoin_micros("0.01"), None);
     }
-
     #[test]
     fn bridge_policy_enforces_all_fail_closed_guardrails() {
         let policy = SpendPolicy::default();
         let quote = sample_deposit_quote(BridgeAsset::ArcUsdc, BridgeAsset::TempoUsdce);
-        let check = |p, sp: &SpendPolicy, o, d, q: &RelayBridgeQuote| {
-            CrossRailBridgePolicy::validate(p, sp, o, d, RECIP, q)
-        };
-
+        let check = |p, sp: &SpendPolicy, o, d, q: &RelayBridgeQuote| { CrossRailBridgePolicy::validate(p, sp, o, d, RECIP, q) };
         assert!(check(SecurityProfile::PrivateCloud, &policy, BridgeAsset::ArcUsdc, BridgeAsset::TempoUsdce, &quote).is_ok());
         assert_eq!(check(SecurityProfile::LocalOnly, &policy, BridgeAsset::ArcUsdc, BridgeAsset::TempoUsdce, &quote), Err(CrossRailBridgeViolation::ProfileBlocked(SecurityProfile::LocalOnly)));
         assert_eq!(check(SecurityProfile::AnonCloud, &policy, BridgeAsset::ArcUsdc, BridgeAsset::TempoUsdce, &quote), Err(CrossRailBridgeViolation::ProfileBlocked(SecurityProfile::AnonCloud)));
-
         let mut restricted = SpendPolicy::default();
         restricted.allowed_networks.remove(&PaymentNetworkId::Tempo);
         assert_eq!(check(SecurityProfile::PrivateCloud, &restricted, BridgeAsset::ArcUsdc, BridgeAsset::TempoUsdce, &quote), Err(CrossRailBridgeViolation::NetworkBlocked(PaymentNetworkId::Tempo)));
-
         let high_fee = RelayBridgeQuote { amount_in_usd: "500.00".into(), relayer_fee_usd: "26.00".into(), ..quote.clone() };
         assert!(matches!(check(SecurityProfile::PrivateCloud, &policy, BridgeAsset::ArcUsdc, BridgeAsset::TempoUsdce, &high_fee), Err(CrossRailBridgeViolation::FeeExceedsHardCap { .. })));
-
         let bad_ratio = RelayBridgeQuote { amount_in_usd: "10.00".into(), relayer_fee_usd: "1.60".into(), ..quote.clone() };
         assert!(matches!(check(SecurityProfile::PrivateCloud, &policy, BridgeAsset::ArcUsdc, BridgeAsset::TempoUsdce, &bad_ratio), Err(CrossRailBridgeViolation::FeeRatioTooHigh { .. })));
-
         let micro_ok = RelayBridgeQuote { amount_in_usd: "2.00".into(), relayer_fee_usd: "0.70".into(), gas_fee_usd: "0.00".into(), ..quote.clone() };
         assert!(check(SecurityProfile::PrivateCloud, &policy, BridgeAsset::ArcUsdc, BridgeAsset::TempoUsdce, &micro_ok).is_ok());
         let micro_bad = RelayBridgeQuote { relayer_fee_usd: "0.90".into(), ..micro_ok };
         assert!(matches!(check(SecurityProfile::PrivateCloud, &policy, BridgeAsset::ArcUsdc, BridgeAsset::TempoUsdce, &micro_bad), Err(CrossRailBridgeViolation::FeeRatioTooHigh { .. })));
-
         let zero_out = RelayBridgeQuote { amount_out_formatted: "0".into(), ..quote };
         assert_eq!(check(SecurityProfile::PrivateCloud, &policy, BridgeAsset::ArcUsdc, BridgeAsset::TempoUsdce, &zero_out), Err(CrossRailBridgeViolation::ZeroOutput));
-
         let mut permit_quote = sample_base_permit_quote(BridgeAsset::TempoUsdce);
         assert!(check(SecurityProfile::PrivateCloud, &policy, BridgeAsset::BaseUsdc, BridgeAsset::TempoUsdce, &permit_quote).is_ok());
         permit_quote.base_permit.as_mut().unwrap().value = "9999999".into();
         assert!(matches!(check(SecurityProfile::PrivateCloud, &policy, BridgeAsset::BaseUsdc, BridgeAsset::TempoUsdce, &permit_quote), Err(CrossRailBridgeViolation::MalformedExecutionTarget(_))));
     }
-
     #[test]
     fn bridge_journal_persists_atomically_and_caps_at_15() {
         let dir = tempfile::tempdir().unwrap();
@@ -913,12 +762,10 @@ mod tests {
         let newest = format!("0x{:064x}", 18);
         let updated = journal.update_status(&newest, "success", Some("0xaaa".into()), Some("0xbbb".into())).unwrap().unwrap();
         assert_eq!(updated.status, "success");
-
         let reloaded = BridgeTransferJournal::in_data_dir(dir.path());
         assert_eq!(reloaded.records().len(), 15);
         assert_eq!(reloaded.get(&newest).unwrap().status, "success");
     }
-
     #[test]
     fn arc_bridge_journal_keeps_burns_and_gateway_transfers_across_a_reopen() {
         let dir = tempfile::tempdir().unwrap();
@@ -941,7 +788,6 @@ mod tests {
         let updated = journal.update_gateway_status("transfer-11", "completed", Some(format!("0x{:064x}", 99))).unwrap().unwrap();
         assert_eq!(updated.amount_micro_units, 5_000_011);
         assert_eq!(journal.update_gateway_status("transfer-0", "completed", None).unwrap(), None);
-
         let mut reloaded = ArcBridgeJournal::in_data_dir(dir.path());
         let kept = reloaded.snapshot();
         assert_eq!(kept.recent_gateway_transfers.len(), ArcBridgeJournal::MAX_RECORDS);
@@ -953,7 +799,6 @@ mod tests {
         assert_eq!(kept.pending_cctp_burns[0].amount_micro_units, 0);
         assert_eq!(kept.pending_cctp_burns[1].amount_micro_units, 2_000_010);
         assert!(reloaded.cctp_burn(&format!("0x{:064x}", 11)).is_some());
-
         reloaded.remove_cctp_burn(&format!("0x{:064x}", 11)).unwrap();
         let after_clear = ArcBridgeJournal::in_data_dir(dir.path());
         assert_eq!(after_clear.snapshot().pending_cctp_burns.len(), 9);
@@ -965,7 +810,6 @@ mod tests {
             assert_eq!(mode & 0o077, 0);
         }
     }
-
     #[test]
     fn chain_balance_summary_respects_profiles_and_exact_micro_math() {
         let inputs = ChainBalanceInputs {
@@ -985,30 +829,24 @@ mod tests {
         assert_eq!(summary.chains[1].detail_text.as_deref(), Some("$2.50 wallet · $1.70 credit"));
         assert_eq!(summary.chains[2].detail_text.as_deref(), Some("$0.50 wallet · $0.30 deposit"));
         assert_eq!(summary.chains[3].detail_text.as_deref(), Some("0.0035 ETH wallet · 0.0050 ETH private"));
-
         let anon_summary = ChainBalanceSummary::compute(&ChainBalanceInputs { profile: SecurityProfile::AnonCloud, ..inputs.clone() });
         assert!(anon_summary.is_eth_only && anon_summary.total_spendable_micro_usd == 0 && anon_summary.total_formatted_usd == "$0.00");
         assert_eq!(anon_summary.chains.len(), 1);
         assert_eq!(anon_summary.chains[0].id, ChainId::Ethereum);
         assert_eq!(anon_summary.total_eth_text.as_deref(), Some("0.0085 ETH"));
-
         let local_summary = ChainBalanceSummary::compute(&ChainBalanceInputs { profile: SecurityProfile::LocalOnly, ..inputs });
         assert!(!local_summary.is_eth_only && local_summary.chains.is_empty() && local_summary.total_spendable_micro_usd == 0 && local_summary.total_eth_text.is_none());
-
         let low = ChainBalanceSummary::compute(&ChainBalanceInputs { arc_bridge_micro_usd: 500_000, ..Default::default() });
         assert!(low.is_low_balance && !low.exceeds_beta_guidance);
         let high = ChainBalanceSummary::compute(&ChainBalanceInputs { arc_bridge_micro_usd: 55_000_000, ..Default::default() });
         assert!(!high.is_low_balance && high.exceeds_beta_guidance);
-
         let dust = ChainBalanceSummary::compute(&ChainBalanceInputs { arc_bridge_micro_usd: 4_200, zkapi_private_gwei: 25_000, ..Default::default() });
         assert_eq!(dust.total_formatted_usd, "<$0.01");
         assert_eq!(dust.total_eth_text.as_deref(), Some("<0.0001 ETH"));
-
         let large_eth = ChainBalanceSummary::compute(&ChainBalanceInputs { zkapi_funding_wei: 25_000_000_000_000_000_000u128, ..Default::default() });
         assert_eq!(large_eth.total_zkapi_gwei, 25_000_000_000);
         assert_eq!(large_eth.total_eth_text.as_deref(), Some("25.000 ETH"));
     }
-
     #[test]
     fn corrupt_bridge_journals_preserve_backup_and_fail_closed() {
         let dir = tempfile::tempdir().unwrap();
@@ -1017,13 +855,11 @@ mod tests {
         let (bridge_path, arc_path) = (wallet_dir.join("bridge-journal.json"), wallet_dir.join("arc-bridge-journal.json"));
         std::fs::write(&bridge_path, b"{truncated-bridge-json").unwrap();
         std::fs::write(&arc_path, b"{truncated-arc-json").unwrap();
-
         let mut bridge_journal = BridgeTransferJournal::in_data_dir(dir.path());
         assert!(bridge_journal.is_corrupted() && bridge_journal.corruption_error().is_some());
         assert_eq!(std::fs::read(bridge_journal.quarantined_backup().unwrap()).unwrap(), b"{truncated-bridge-json");
         assert!(bridge_journal.record(sample_transfer("0x1111111111".into(), BridgeAsset::BaseUsdc, BridgeAsset::TempoUsdce)).is_err());
         assert_eq!(std::fs::read(&bridge_path).unwrap(), b"{truncated-bridge-json");
-
         let mut arc_journal = ArcBridgeJournal::in_data_dir(dir.path());
         assert!(arc_journal.is_corrupted() && arc_journal.corruption_error().is_some());
         assert_eq!(std::fs::read(arc_journal.quarantined_backup().unwrap()).unwrap(), b"{truncated-arc-json");
