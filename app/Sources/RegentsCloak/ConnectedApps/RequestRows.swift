@@ -124,6 +124,7 @@ struct RequestRow: View {
         }
         if request.leanTokensSaved > 0 { items.append("Lean saved ~\(request.leanTokensSaved) tok") }
         if request.healedToolCalls > 0 { items.append(request.healedToolCalls == 1 ? "1 tool call healed" : "\(request.healedToolCalls) tool calls healed") }
+        if request.loopTrimmedTokens > 0 { items.append("Loop cut · ~\(request.loopTrimmedTokens) tok") }
         if let reworded = request.reworded, reworded > 0 {
             items.append(reworded == 1 ? "1 message reworded" : "\(reworded.formatted()) messages reworded")
         }

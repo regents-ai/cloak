@@ -229,6 +229,8 @@ pub async fn handle_mcp_jsonrpc_scoped(
         json!({"name": "cloak_tm_stage_and_check", "description": "Local-only: stage a deliverable artifact, run narrow structured checks + PrivacyShield leak scan, and return exact failing checks for self-repair.", "inputSchema": {"type": "object", "properties": {"taskId": {"type": "string"}, "sourcePath": {"type": "string"}, "fileName": {"type": "string"}, "mimeType": {"type": "string"}, "role": {"type": "string"}, "checks": {"type": "array"}}, "required": ["taskId", "sourcePath"]}}),
         json!({"name": "cloak_tm_propose_action", "description": "Propose-only: prepare an unapproved Taskmarket operation awaiting human + biometric approval in Cloak GUI. Never executes or accesses wallet keys.", "inputSchema": {"type": "object", "properties": {"kind": {"type": "string"}, "taskId": {"type": "string"}, "workerAddress": {"type": "string"}, "submissionId": {"type": "string"}, "artifactId": {"type": "string"}, "body": {"type": "object"}, "escrowMicroUsd": {"type": "integer"}, "feeCeilingMicroUsd": {"type": "integer"}}, "required": ["kind"]}}),
     ];
+    let mut all_tools = all_tools;
+    all_tools.extend(cloak_core::local_ai_mcp_tool_definitions());
     match method {
         "initialize" => (rpc_ok(id, json!({
             "protocolVersion": "2025-03-26",
@@ -283,6 +285,14 @@ pub async fn handle_mcp_jsonrpc_scoped(
                 }
                 "cloak_tm_list_tasks" | "cloak_tm_get_task" | "cloak_tm_list_submissions" | "cloak_tm_stage_and_check" | "cloak_tm_propose_action" => {
                     handle_tm_mcp_tool(&backend.taskmarket_data_dir(), name, &args).await
+                }
+                "cloak_models_matrix" | "cloak_models_adopt_scan" | "cloak_sessions_import_scrub"
+                | "cloak_kv_cache_inspect" | "cloak_lora_plan_or_propose"
+                | "cloak_speculative_check" | "cloak_routines_manage" => {
+                    let home = cloak_core::user_home_dir().unwrap_or_else(|| backend.taskmarket_data_dir());
+                    cloak_core::dispatch_local_ai_mcp_tool(
+                        &backend.taskmarket_data_dir(), &home, name, &args, cloak_core::SecurityProfile::LocalOnly,
+                    ).map_err(|e| DoorFailure::new(StatusCode::BAD_REQUEST, "local_ai_mcp_error", e))
                 }
                 _ => return (rpc_err(id, -32601, format!("Unknown tool '{name}'"), None), 0),
             };

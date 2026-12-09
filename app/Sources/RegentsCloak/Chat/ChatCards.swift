@@ -103,7 +103,18 @@ struct LlamaCard: View {
                 }
             } else if let answering {
                 if !answering.partial.isEmpty { Pane(title: "Answer", count: nil, mark: .added) { AnswerText(text: answering.partial) } }
-                HStack(spacing: 8) { LocalBusy(answering: answering, runtimePacks: chat.supervisor.runtimePacks); Spacer(); Button("Stop") { chat.stopAnswer(in: conversation) } }.accessibilityElement(children: .contain)
+                let inThink = (answering.partial.contains("<think>") && !answering.partial.contains("</think>"))
+                    || (answering.partial.contains("<|thought|>") && !answering.partial.contains("<|/thought|>"))
+                HStack(spacing: 8) {
+                    LocalBusy(answering: answering, runtimePacks: chat.supervisor.runtimePacks)
+                    Spacer()
+                    if inThink {
+                        Button { chat.cutThinkingInLocalAnswer(in: conversation) } label: {
+                            Label("Skip Thinking", systemImage: "forward.end.fill").font(.caption.weight(.medium))
+                        }.controlSize(.small).tip("Close the active thinking block and generate the final answer immediately.")
+                    }
+                    Button("Stop") { chat.stopAnswer(in: conversation) }
+                }.accessibilityElement(children: .contain)
             } else {
                 let stop = chat.answerStops[turn.id]
                 EndRow(title: stop?.title ?? "Not answered", words: stop?.words)

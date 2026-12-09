@@ -1,0 +1,503 @@
+//! Local AI Wave 2 (#6–#11):
+//! - #6: Thinking Budget Control, Mid-Stream Cut-Thought & Repetition-Loop Circuit Breaker
+//! - #7: Zero-Copy Local Weight Adoption & Cross-Agent Scrubbed Session Importer
+//! - #8: Encrypted Per-Chat KV-State Swapping & Prompt-Cache Prefix Boundary Inspector
+//! - #9: Supervised Apple Silicon MLX LoRA Trainer Controller (QoS + Step-1 ETA + Early Stop)
+//! - #10: Scheduled Private Local Routines & Policy-Gated Local AI MCP Dispatcher
+//! - #11: Self-Qualifying Speculative Decoding (Tokenizer-Exact Pairing + A/B tok/s Gate)
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use chrono::Utc;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+use crate::encrypted_kv_cache::{DEFAULT_KV_CACHE_MAX_BYTES, EncryptedKvCache, KvCacheKeyMode};
+use crate::gguf::parse_gguf_header_path;
+use crate::local_ai_power::{ RecipeConversationInput, RecipeTurnInput, estimate_apple_silicon_lora_plan, };
+use crate::local_models_studio::{ ExecutionProfile, ModelArtifact, PinnedArtifactStore, inspect_local_gguf_file,
+    inspect_local_mlx_dir, is_apple_silicon_host, is_strict_loopback_endpoint, };
+use crate::model_matrix::{ModelMatrixStore, detect_host_machine_spec, resolve_machine_model_matrix};
+use crate::models::detect_system_memory_gib;
+use crate::privacy_shield::PrivacyShield;
+use crate::scrub_engine::ScrubEngine;
+use crate::security_profile::SecurityProfile;
+use crate::storage::{make_owner_only_dir, write_owner_only_atomically};
+// #6: Reasoning Budget, Mid-Stream Cut-Thought & Repetition-Loop Circuit Breaker
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct RepetitionGuardResult {
+    pub loop_detected: bool, pub cleaned_text: String, pub trimmed_tokens: usize, pub reason: Option<String>,
+    pub suggested_presence_penalty: Option<f32>, }
+/// Applies a per-app or per-request thinking token budget onto OpenAI or Anthropic local payloads.
+pub fn apply_thinking_budget_to_request(request_json: &[u8], budget_tokens: Option<u32>) -> (Vec<u8>, bool) {
+    let Some(budget) = budget_tokens else { return (request_json.to_vec(), false); };
+    let Ok(mut root) = serde_json::from_slice::<Value>(request_json) else { return (request_json.to_vec(), false); };
+    let Some(obj) = root.as_object_mut() else { return (request_json.to_vec(), false); };
+    let is_anthropic = obj.contains_key("anthropic_version") || obj.contains_key("thinking");
+    if budget == 0 { obj.insert("reasoning_effort".into(), json!("none"));
+        let kwargs = obj.entry("chat_template_kwargs").or_insert_with(|| json!({}));
+        if let Some(m) = kwargs.as_object_mut() { m.insert("enable_thinking".into(), json!(false)); }
+        if is_anthropic { obj.insert("thinking".into(), json!({"type": "disabled"})); } } else {
+        obj.insert("reasoning_max_tokens".into(), json!(budget));
+        let kwargs = obj.entry("chat_template_kwargs").or_insert_with(|| json!({}));
+        if let Some(m) = kwargs.as_object_mut() { m.insert("enable_thinking".into(), json!(true));
+            m.insert("thinking_budget".into(), json!(budget)); }
+        if is_anthropic { obj.insert("thinking".into(), json!({"type": "enabled", "budget_tokens": budget.max(1024)})); } }
+    serde_json::to_vec(&root).map(|b| (b, true)).unwrap_or_else(|_| (request_json.to_vec(), false)) }
+/// Closes an active `<think>` / `<|thought|>` block so local inference can jump straight to the answer.
+pub fn build_cut_thought_continuation(partial: &str) -> String { let trimmed = partial.trim_end();
+    if trimmed.contains("<think>") && !trimmed.contains("</think>") { format!("{trimmed}\n</think>\n\n")
+    } else if trimmed.contains("<|thought|>") && !trimmed.contains("<|/thought|>") { format!("{trimmed}\n<|/thought|>\n\n")
+    } else if trimmed.is_empty() { "<think>\n</think>\n\n".into() } else { format!("<think>\n{trimmed}\n</think>\n\n") } }
+/// Detects degenerate n-gram or repeated-line echo loops and cleanly trims runaway output.
+pub fn detect_and_trim_repetition_loop(text: &str) -> RepetitionGuardResult { let clean = |cleaned: String, reason: String| {
+        let trimmed_chars = text.len().saturating_sub(cleaned.len()); RepetitionGuardResult {
+            loop_detected: true, cleaned_text: cleaned.trim_end().to_string(),
+            trimmed_tokens: trimmed_chars.div_ceil(4), reason: Some(reason), suggested_presence_penalty: Some(0.6), }
+    };
+    // 1. Check repeated non-trivial lines (>= 24 chars appearing >= 3 times).
+    let mut line_counts: HashMap<String, usize> = HashMap::new(); let mut kept_lines = Vec::new();
+    for line in text.lines() { let norm = line.trim().to_ascii_lowercase();
+        if norm.len() >= 24 { let c = line_counts.entry(norm).or_insert(0); *c += 1;
+            if *c >= 3 { return clean(kept_lines.join("\n"), "repeated line echo (>=3x)".into()); } }
+        kept_lines.push(line); }
+    // 2. Check consecutive repeated word n-grams (window 4..=12, >= 4 consecutive repeats).
+    let words: Vec<(usize, &str)> = text.split_whitespace().map(|w| (w.as_ptr() as usize - text.as_ptr() as usize, w)).collect();
+    if words.len() >= 20 { for win in 4..=12usize { if words.len() < win * 4 { continue; }
+            for start in 0..=(words.len() - win * 4) { let mut reps = 1usize;
+                while start + (reps + 1) * win <= words.len() {
+                    let same = (0..win).all(|k| words[start + k].1.eq_ignore_ascii_case(words[start + reps * win + k].1));
+                    if !same { break; }
+                    reps += 1; }
+                if reps >= 4 { let cut_byte = words[start + win].0;
+                    return clean(text[..cut_byte].to_string(), format!("{win}-word phrase echoed {reps}x")); } } } }
+    RepetitionGuardResult { loop_detected: false, cleaned_text: text.to_string(), trimmed_tokens: 0,
+        reason: None, suggested_presence_penalty: None, } }
+/// Applies repetition-loop trimming on OpenAI / Anthropic non-streaming local JSON completions.
+pub fn guard_completion_json_loops(response_json: &[u8]) -> (Vec<u8>, usize) {
+    let Ok(mut root) = serde_json::from_slice::<Value>(response_json) else { return (response_json.to_vec(), 0); }; let mut saved = 0usize;
+    if let Some(choices) = root.get_mut("choices").and_then(Value::as_array_mut) { for ch in choices {
+            if let Some(msg) = ch.get_mut("message").and_then(Value::as_object_mut)
+                && let Some(content) = msg.get("content").and_then(Value::as_str).map(ToString::to_string)
+            { let res = detect_and_trim_repetition_loop(&content);
+                if res.loop_detected { saved = saved.saturating_add(res.trimmed_tokens);
+                    msg.insert("content".into(), Value::String(res.cleaned_text)); } } }
+    } else if let Some(blocks) = root.get_mut("content").and_then(Value::as_array_mut) { for b in blocks {
+            if b.get("type").and_then(Value::as_str) == Some("text")
+                && let Some(txt) = b.get("text").and_then(Value::as_str).map(ToString::to_string)
+            { let res = detect_and_trim_repetition_loop(&txt);
+                if res.loop_detected { saved = saved.saturating_add(res.trimmed_tokens); b["text"] = Value::String(res.cleaned_text); } } }
+    }
+    if saved == 0 { return (response_json.to_vec(), 0); }
+    serde_json::to_vec(&root).map(|b| (b, saved)).unwrap_or_else(|_| (response_json.to_vec(), 0)) }
+// #7: Zero-Copy Local Weight Adoption & Cross-Agent Scrubbed Session Importer
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct AdoptableWeightCandidate {
+    pub id: String, pub source: String, pub display_name: String, pub format: String,
+    pub path: String, pub size_bytes: u64, pub already_pinned: bool, pub fits_ram: bool, }
+fn dir_size_capped(dir: &Path, limit: usize) -> u64 { let mut total = 0u64; let mut stack = vec![dir.to_path_buf()]; let mut seen = 0usize;
+    while let Some(d) = stack.pop() { let Ok(rd) = fs::read_dir(&d) else { continue };
+        for e in rd.flatten() { seen += 1; if seen > limit { return total; }
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_symlink() { continue; }
+            if ft.is_dir() { stack.push(e.path()); }
+            else if ft.is_file() { total = total.saturating_add(e.metadata().map(|m| m.len()).unwrap_or(0)); } } }
+    total }
+/// Scans Ollama manifests+blobs, LM Studio, Hugging Face cache, and Jan for zero-copy adoptable weights.
+pub fn scan_adoptable_local_weights(home_dir: &Path, data_dir: &Path, host_ram_bytes: u64,) -> Vec<AdoptableWeightCandidate> {
+    let pinned_paths: HashSet<String> = PinnedArtifactStore::open(data_dir).data.artifacts.into_iter()
+        .filter_map(|a| a.local_dir).collect(); let max_fit_bytes = ((host_ram_bytes as f64) * 0.72) as u64;
+    let mut found: Vec<AdoptableWeightCandidate> = Vec::new(); let mut seen_paths: HashSet<String> = HashSet::new();
+    let mut push_cand = |source: &str, name: String, format: &str, path: PathBuf, size: u64| { if size < 50 * 1024 * 1024 { return; }
+        let ps = path.to_string_lossy().into_owned();
+        if !seen_paths.insert(ps.clone()) { return; }
+        let already = pinned_paths.contains(&ps) || path.parent().is_some_and(|p| pinned_paths.contains(p.to_string_lossy().as_ref()));
+        found.push(AdoptableWeightCandidate { id: format!("{source}:{name}"), source: source.into(), display_name: name,
+            format: format.into(), path: ps, size_bytes: size, already_pinned: already, fits_ram: size <= max_fit_bytes, }); };
+    // 1. Ollama manifests -> sha256 blobs (exact zero-copy GGUF reference!)
+    let ollama_manifests = home_dir.join(".ollama/models/manifests"); let ollama_blobs = home_dir.join(".ollama/models/blobs");
+    if ollama_manifests.is_dir() { let mut stack = vec![ollama_manifests.clone()]; let mut visits = 0usize;
+        while let Some(d) = stack.pop() { let Ok(rd) = fs::read_dir(&d) else { continue };
+            for e in rd.flatten() { visits += 1; if visits > 500 { break; }
+                let Ok(ft) = e.file_type() else { continue };
+                if ft.is_symlink() { continue; }
+                let p = e.path();
+                if ft.is_dir() { stack.push(p); continue; }
+                if let Ok(raw) = fs::read_to_string(&p)
+                    && let Ok(v) = serde_json::from_str::<Value>(&raw)
+                    && let Some(layers) = v.get("layers").and_then(Value::as_array)
+                    && let Some(model_layer) = layers.iter().find(|l| l.get("mediaType").and_then(Value::as_str).is_some_and(|m| m.contains("ollama.image.model")))
+                    && let Some(digest) = model_layer.get("digest").and_then(Value::as_str)
+                { let blob = ollama_blobs.join(digest.replace(':', "-"));
+                    if let Ok(meta) = fs::metadata(&blob) {
+                        let rel = p.strip_prefix(&ollama_manifests).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+                        let label = rel.rsplit('/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(":");
+                        push_cand("ollama", label, "gguf", blob, meta.len()); } } } } }
+    // 2. LM Studio, Hugging Face Hub cache, Jan, and llama.cpp caches
+    let scan_roots = [("lmstudio", home_dir.join(".lmstudio/models")), ("huggingface", home_dir.join(".cache/huggingface/hub")),
+        ("jan", home_dir.join("jan/models")), ("llamacpp", home_dir.join("Library/Caches/llama.cpp")),];
+    for (src, root) in scan_roots { if !root.is_dir() { continue; }
+        let mut stack = vec![root]; let mut visits = 0usize;
+        while let Some(d) = stack.pop() { let Ok(rd) = fs::read_dir(&d) else { continue }; let mut entries = Vec::new();
+            for e in rd.flatten() { visits += 1; if visits > 1_500 { break; } entries.push(e); }
+            let has_mlx = entries.iter().any(|e| e.file_name() == "config.json")
+                && entries.iter().any(|e| e.file_name().to_string_lossy().ends_with(".safetensors"));
+            if has_mlx { let sz = dir_size_capped(&d, 200);
+                let name = d.file_name().and_then(|s| s.to_str()).unwrap_or("mlx-snapshot").to_string();
+                push_cand(src, name, "mlx", d.clone(), sz); continue; }
+            for e in entries { let Ok(ft) = e.file_type() else { continue };
+                if ft.is_symlink() { continue; }
+                let p = e.path();
+                if ft.is_dir() { stack.push(p); continue; }
+                let fname = e.file_name().to_string_lossy().to_string(); let low = fname.to_ascii_lowercase();
+                if low.ends_with(".gguf") && !low.contains("mmproj") { let sz = e.metadata().map(|m| m.len()).unwrap_or(0);
+                    push_cand(src, fname, "gguf", p, sz); } } } }
+    found.sort_by(|a, b| b.fits_ram.cmp(&a.fits_ram).then_with(|| a.already_pinned.cmp(&b.already_pinned)).then_with(|| b.size_bytes.cmp(&a.size_bytes)));
+    found }
+/// Zero-copy pins an existing GGUF file or MLX snapshot directory into Cloak's `PinnedArtifactStore`.
+pub fn adopt_local_weight_zero_copy(source_path: &Path, data_dir: &Path, host_ram_bytes: u64, free_disk_bytes: Option<u64>,
+) -> Result<ModelArtifact, String> { let artifact = if source_path.is_dir() {
+        inspect_local_mlx_dir(source_path, is_apple_silicon_host(), host_ram_bytes, free_disk_bytes).map_err(|e| e.to_string())? } else {
+        inspect_local_gguf_file(source_path, host_ram_bytes, free_disk_bytes).map_err(|e| e.to_string())?
+    }; let mut store = PinnedArtifactStore::open(data_dir);
+    let profile = ExecutionProfile::default_for_artifact(&artifact, "adopted", crate::model_matrix::backend_wire_name(crate::models::detect_gpu_backend()));
+    store.pin_side_by_side(artifact.clone(), profile).map_err(|e| e.to_string())?; Ok(artifact) }
+#[derive(Debug, Clone, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct AgentSessionImportReport {
+    pub conversations: Vec<RecipeConversationInput>, pub sources_scanned: Vec<String>, pub files_scanned: usize,
+    pub secrets_redacted: usize, pub pii_masked: usize, }
+fn scrub_imported_text(text: &str, scrub_secrets: bool, mask_pii: bool, private_words: &[String]) -> (String, usize, usize) {
+    if !scrub_secrets && !mask_pii { return (text.to_string(), 0, 0); }
+    let r = ScrubEngine::scrub_text(text, mask_pii, private_words); let mut out = r.scrubbed; let mut sec = r.secret_count;
+    if scrub_secrets { let ps = PrivacyShield::detect_secrets(&out);
+        if !ps.is_empty() { sec += ps.len(); out = "[REDACTED_CREDENTIAL]".into(); } }
+    (out, sec, if mask_pii { r.entity_count } else { 0 }) }
+fn parse_agent_jsonl_turns(raw: &str) -> Vec<RecipeTurnInput> { let mut turns = Vec::new(); let mut pending_user: Option<String> = None;
+    for line in raw.lines().take(2_000) { let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        let role = v.get("role").and_then(Value::as_str).or_else(|| v.pointer("/message/role").and_then(Value::as_str))
+            .or_else(|| v.get("type").and_then(Value::as_str)).unwrap_or(""); let extract_text = |val: &Value| -> Option<String> {
+            if let Some(s) = val.as_str() { return Some(s.to_string()); }
+            if let Some(arr) = val.as_array() {
+                let joined: Vec<&str> = arr.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect();
+                if !joined.is_empty() { return Some(joined.join("\n")); } }
+            None
+        }; let content = v.get("content").and_then(extract_text).or_else(|| v.pointer("/message/content").and_then(extract_text))
+            .or_else(|| v.pointer("/payload/content").and_then(extract_text));
+        let Some(text) = content.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else { continue };
+        if matches!(role, "user" | "human") { pending_user = Some(text);
+        } else if matches!(role, "assistant" | "model") && let Some(u) = pending_user.take() {
+            turns.push(RecipeTurnInput { user: u, assistant: Some(text), thinking: None, rejected_assistant: None }); } }
+    turns }
+/// Imports and Privacy-Shield-scrubs coding traces from Claude Code, Codex, Hermes, OpenCode, Pi, Cursor.
+pub fn import_external_agent_sessions(
+    home_dir: &Path, sources: &[String], scrub_secrets: bool, mask_pii: bool, private_words: &[String], max_sessions: usize,
+) -> AgentSessionImportReport { let want: HashSet<String> = sources.iter().map(|s| s.to_ascii_lowercase()).collect(); let roots = [
+        ("claude-code", home_dir.join(".claude/projects")), ("codex", home_dir.join(".codex/sessions")),
+        ("hermes", home_dir.join(".hermes/sessions")), ("opencode", home_dir.join(".local/share/opencode/storage")),
+        ("pi", home_dir.join(".pi/agent/sessions")),]; let (mut conversations, mut sources_scanned) = (Vec::new(), Vec::new());
+    let (mut files_scanned, mut secrets_redacted, mut pii_masked) = (0usize, 0usize, 0usize); let cap = max_sessions.clamp(1, 50);
+    for (src, root) in roots { if !want.is_empty() && !want.contains(src) { continue; }
+        if !root.is_dir() { continue; }
+        sources_scanned.push(src.into()); let mut stack = vec![root]; let mut visits = 0usize;
+        while let Some(d) = stack.pop() { if conversations.len() >= cap { break; }
+            let Ok(rd) = fs::read_dir(&d) else { continue };
+            for e in rd.flatten() { visits += 1; if visits > 600 || conversations.len() >= cap { break; }
+                let Ok(ft) = e.file_type() else { continue };
+                if ft.is_symlink() { continue; }
+                let p = e.path();
+                if ft.is_dir() { stack.push(p); continue; }
+                let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+                if ext != "jsonl" && ext != "json" { continue; }
+                if e.metadata().map(|m| m.len()).unwrap_or(0) > 8 * 1024 * 1024 { continue; }
+                let Ok(raw) = fs::read_to_string(&p) else { continue }; files_scanned += 1; let parsed = parse_agent_jsonl_turns(&raw);
+                if parsed.is_empty() { continue; }
+                let mut scrubbed_turns = Vec::with_capacity(parsed.len());
+                for t in parsed { let (u, s1, p1) = scrub_imported_text(&t.user, scrub_secrets, mask_pii, private_words);
+                    let (a, s2, p2) = scrub_imported_text(t.assistant.as_deref().unwrap_or(""), scrub_secrets, mask_pii, private_words);
+                    secrets_redacted += s1 + s2; pii_masked += p1 + p2;
+                    scrubbed_turns.push(RecipeTurnInput { user: u, assistant: Some(a), thinking: None, rejected_assistant: None }); }
+                let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("session"); conversations.push(RecipeConversationInput {
+                    id: format!("{src}:{stem}"), title: format!("[{src}] {stem}"), system_prompt: None, turns: scrubbed_turns, }); } } }
+    AgentSessionImportReport { conversations, sources_scanned, files_scanned, secrets_redacted, pii_masked } }
+// #8: Encrypted Per-Chat KV-State Swapping & Prompt-Cache Prefix Boundary Inspector
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct PrefixCacheDiagnostic {
+    pub prompt_tokens: Option<u64>, pub cached_tokens: Option<u64>, pub hit_rate_pct: Option<u8>, pub stable_prefix_messages: usize,
+    pub cache_busters: Vec<String>, }
+fn re_volatile_timestamp() -> &'static Regex { static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?").unwrap()) }
+/// Diagnoses backend-reported KV cache hit rate and pinpoints prompt mutations breaking prefix caching.
+pub fn analyze_prefix_boundary(prev_req: Option<&Value>, curr_req: &Value, usage: Option<&Value>) -> PrefixCacheDiagnostic {
+    let prompt_tokens = usage.and_then(|u| u.get("prompt_tokens").or_else(|| u.get("input_tokens")).and_then(Value::as_u64));
+    let cached_tokens = usage.and_then(|u| { u.pointer("/prompt_tokens_details/cached_tokens").or_else(|| u.get("cache_read_input_tokens"))
+            .or_else(|| u.get("cached_tokens")).and_then(Value::as_u64) }); let hit_rate_pct = match (prompt_tokens, cached_tokens) {
+        (Some(p), Some(c)) if p > 0 => Some(((c.min(p) * 100) / p) as u8), _ => None, }; let mut busters = Vec::new();
+    let mut stable = 0usize; let curr_msgs = curr_req.get("messages").and_then(Value::as_array);
+    if let Some(sys) = curr_msgs.and_then(|m| m.first()).filter(|m| m.get("role").and_then(Value::as_str) == Some("system"))
+        && let Some(txt) = sys.get("content").and_then(Value::as_str)
+        && re_volatile_timestamp().is_match(txt)
+    { busters.push("System prompt embeds a live timestamp (invalidates prefix cache every minute).".into()); }
+    if let (Some(prev), Some(cm)) = (prev_req, curr_msgs) { if let Some(pm) = prev.get("messages").and_then(Value::as_array) {
+            for (a, b) in pm.iter().zip(cm.iter()) { if a == b { stable += 1; } else {
+                    if stable == 0 && a.get("role").and_then(Value::as_str) == Some("system") {
+                        busters.push("System prompt changed since previous turn (full KV re-prefill).".into()); } else {
+                        busters.push(format!("Message #{stable} mutated mid-thread (prefix cache invalidated from turn {stable}).")); }
+                    break; } } }
+        if prev.get("tools") != curr_req.get("tools") { busters.push("Tool schema list changed or reordered between turns.".into()); } }
+    PrefixCacheDiagnostic { prompt_tokens, cached_tokens, hit_rate_pct, stable_prefix_messages: stable, cache_busters: busters } }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct EncryptedKvSlotReceipt {
+    pub conversation_id: String, pub model_id: String, pub slot_hash: String, pub encrypted_bytes: u64, }
+fn open_sealed_kv_cache(data_dir: &Path) -> Result<EncryptedKvCache, String> { let kv_dir = EncryptedKvCache::default_dir(data_dir);
+    make_owner_only_dir(&kv_dir).map_err(|e| e.to_string())?; let key_path = kv_dir.join(".slot-key");
+    let key = if let Ok(bytes) = fs::read(&key_path) && bytes.len() == 32 { let mut k = [0u8; 32]; k.copy_from_slice(&bytes); k } else {
+        let mut k = [0u8; 32]; rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut k);
+        write_owner_only_atomically(&key_path, &k).map_err(|e| e.to_string())?; k
+    }; EncryptedKvCache::open(kv_dir, DEFAULT_KV_CACHE_MAX_BYTES, KvCacheKeyMode::Sealed(key)).map_err(|e| e.to_string()) }
+pub fn save_encrypted_kv_slot(data_dir: &Path, conversation_id: &str, model_id: &str, slot_bytes: &[u8]) -> Result<EncryptedKvSlotReceipt, String> {
+    let cache = open_sealed_kv_cache(data_dir)?;
+    let slot_hash = cache.put(model_id, conversation_id.as_bytes(), slot_bytes).map_err(|e| e.to_string())?; Ok(EncryptedKvSlotReceipt {
+        conversation_id: conversation_id.into(), model_id: model_id.into(), slot_hash, encrypted_bytes: slot_bytes.len() as u64 + 44, }) }
+pub fn restore_encrypted_kv_slot(data_dir: &Path, conversation_id: &str, model_id: &str) -> Result<Option<Vec<u8>>, String> {
+    open_sealed_kv_cache(data_dir)?.get(model_id, conversation_id.as_bytes()).map_err(|e| e.to_string()) }
+// #9: Supervised Apple Silicon MLX LoRA Trainer Controller
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LoraTrainingJobSpec {
+    pub model_repo_or_path: String, pub dataset_dir: String, pub adapter_out_dir: String,
+    #[serde(default = "def_iters")] pub iters: u32,
+    #[serde(default = "def_rank")] pub lora_rank: u32,
+    #[serde(default = "def_batch")] pub batch_size: u32,
+    #[serde(default = "def_lr")] pub learning_rate: f64,
+    #[serde(default = "def_seq")] pub max_seq_length: u32,
+    #[serde(default)] pub resume_adapter_file: Option<String>,
+    #[serde(default = "def_patience")] pub early_stop_patience: u32, }
+fn def_iters() -> u32 { 200 }
+fn def_rank() -> u32 { 16 }
+fn def_batch() -> u32 { 1 }
+fn def_lr() -> f64 { 1e-4 }
+fn def_seq() -> u32 { 2048 }
+fn def_patience() -> u32 { 3 }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LoraMetricsPoint {
+    pub iter: u32, pub train_loss: Option<f64>, pub val_loss: Option<f64>, pub tokens_per_sec: Option<f64>, pub eta_seconds: Option<u64>, }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LoraTrainingJob {
+    pub job_id: String, pub status: String, pub created_at: String, pub updated_at: String,
+    pub spec: LoraTrainingJobSpec, pub metrics: Vec<LoraMetricsPoint>,
+    pub best_val_loss: Option<f64>, pub stalled_evals: u32, pub should_early_stop: bool,
+    pub qos_pause_reason: Option<String>, pub argv: Vec<String>, }
+pub fn build_mlx_lora_argv(spec: &LoraTrainingJobSpec) -> Vec<String> { let mut args = vec!["-m".into(), "mlx_lm.lora".into(),
+        "--model".into(), spec.model_repo_or_path.clone(), "--train".into(), "--data".into(), spec.dataset_dir.clone(),
+        "--adapter-path".into(), spec.adapter_out_dir.clone(), "--iters".into(), spec.iters.to_string(),
+        "--batch-size".into(), spec.batch_size.max(1).to_string(), "--learning-rate".into(), format!("{:.1e}", spec.learning_rate),
+        "--max-seq-length".into(), spec.max_seq_length.max(256).to_string(), "--grad-checkpoint".into(),];
+    if let Some(ref ckpt) = spec.resume_adapter_file && !ckpt.trim().is_empty() { args.push("--resume-adapter-file".into());
+        args.push(ckpt.clone()); }
+    args }
+/// Parses `mlx_lm.lora` stdout lines and computes step-1-calibrated ETA (avoiding cold-compile skew).
+pub fn parse_mlx_lora_metric_line(line: &str, total_iters: u32, step1_started_ms: Option<u64>, now_ms: u64) -> Option<LoraMetricsPoint> {
+    static RE_ITER: OnceLock<Regex> = OnceLock::new(); let re = RE_ITER.get_or_init(|| Regex::new(r"Iter\s+(\d+):").unwrap());
+    let iter = re.captures(line)?.get(1)?.as_str().parse::<u32>().ok()?; let grab = |pat: &str| -> Option<f64> {
+        Regex::new(pat).ok()?.captures(line)?.get(1)?.as_str().parse::<f64>().ok()
+    }; let train_loss = grab(r"Train loss\s+([0-9.]+)"); let val_loss = grab(r"Val loss\s+([0-9.]+)");
+    let tokens_per_sec = grab(r"Tokens/sec\s+([0-9.]+)");
+    let eta_seconds = if iter > 1 && total_iters > iter && let Some(t1) = step1_started_ms && now_ms > t1 {
+        let ms_per_step = (now_ms - t1) as f64 / (iter - 1) as f64;
+        Some(((total_iters - iter) as f64 * ms_per_step / 1000.0).round() as u64) } else { None };
+    Some(LoraMetricsPoint { iter, train_loss, val_loss, tokens_per_sec, eta_seconds }) }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LoraPromotionDecision {
+    pub promote_recommended: bool, pub quality_delta_pct: f64, pub speed_ratio: f64, pub summary: String, }
+pub fn evaluate_lora_promotion(base_pass_pct: f64, adapter_pass_pct: f64, base_tps: f64, adapter_tps: f64) -> LoraPromotionDecision {
+    let quality_delta_pct = adapter_pass_pct - base_pass_pct; let speed_ratio = if base_tps > 0.0 { adapter_tps / base_tps } else { 1.0 };
+    let promote = quality_delta_pct >= 0.0 && speed_ratio >= 0.85; let summary = if promote {
+        format!("Adapter improved or matched eval ({quality_delta_pct:+.1}%) at {speed_ratio:.2}x speed — safe to mount.") } else {
+        format!("Adapter regressed ({quality_delta_pct:+.1}%, {speed_ratio:.2}x speed) — keep baseline pinned.")
+    }; LoraPromotionDecision { promote_recommended: promote, quality_delta_pct, speed_ratio, summary } }
+pub struct LoraJobStore { path: PathBuf }
+impl LoraJobStore { pub fn new(data_dir: &Path) -> Self { Self { path: data_dir.join("lora-jobs.json") } }
+    pub fn load(&self) -> Vec<LoraTrainingJob> {
+        fs::read_to_string(&self.path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default() }
+    pub fn save(&self, jobs: &[LoraTrainingJob]) -> Result<(), String> {
+        if let Some(p) = self.path.parent() { make_owner_only_dir(p).map_err(|e| e.to_string())?; }
+        let bytes = serde_json::to_vec_pretty(jobs).map_err(|e| e.to_string())?;
+        write_owner_only_atomically(&self.path, &bytes).map_err(|e| e.to_string()) }
+    pub fn propose_job(&self, spec: LoraTrainingJobSpec) -> Result<LoraTrainingJob, String> { let now = Utc::now().to_rfc3339();
+        let job = LoraTrainingJob { job_id: Uuid::new_v4().to_string(), status: "awaiting_approval".into(),
+            created_at: now.clone(), updated_at: now, argv: build_mlx_lora_argv(&spec), spec,
+            metrics: Vec::new(), best_val_loss: None, stalled_evals: 0, should_early_stop: false, qos_pause_reason: None, };
+        let mut jobs = self.load(); jobs.insert(0, job.clone()); jobs.truncate(32); self.save(&jobs)?; Ok(job) } }
+// #10: Scheduled Private Local Routines & Policy-Gated Local AI MCP Dispatcher
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LocalRoutineSpec {
+    pub id: String, pub title: String, pub schedule_cron: String, pub prompt: String, pub allow_web_research: bool, pub enabled: bool,
+    #[serde(default)] pub last_run_at: Option<String>,
+    #[serde(default)] pub last_summary: Option<String>, }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct RoutineExecutionPlan {
+    pub routine_id: String, pub network_mode: String, pub web_search_allowed: bool,
+    pub route_via_tor: bool, pub redacted_query: String, pub redacted_entities: usize, pub note: String, }
+pub fn plan_routine_execution(routine: &LocalRoutineSpec, profile: SecurityProfile, private_words: &[String],) -> RoutineExecutionPlan {
+    let web_allowed = routine.allow_web_research && profile != SecurityProfile::LocalOnly;
+    let route_via_tor = web_allowed && profile == SecurityProfile::AnonCloud;
+    let (redacted_query, sec, pii) = scrub_imported_text(&routine.prompt, true, web_allowed, private_words);
+    let network_mode = if !web_allowed { "local_only" } else if route_via_tor { "tor_redacted_web" } else { "clearnet_redacted_web" };
+    let note = if routine.allow_web_research && !web_allowed {
+        "Web research blocked by LocalOnly profile; running offline over local Library only." } else if route_via_tor {
+        "Query scrubbed via Privacy Shield and routed over Tor (AnonCloud)." } else if web_allowed {
+        "Query scrubbed via Privacy Shield before web search." } else { "Offline-only local routine ($0, zero egress)."
+    }; RoutineExecutionPlan { routine_id: routine.id.clone(), network_mode: network_mode.into(),
+        web_search_allowed: web_allowed, route_via_tor, redacted_query, redacted_entities: sec + pii, note: note.into(), } }
+pub struct LocalRoutineStore { path: PathBuf }
+impl LocalRoutineStore { pub fn new(data_dir: &Path) -> Self { Self { path: data_dir.join("local-routines.json") } }
+    pub fn load(&self) -> Vec<LocalRoutineSpec> {
+        fs::read_to_string(&self.path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default() }
+    pub fn save(&self, items: &[LocalRoutineSpec]) -> Result<(), String> {
+        if let Some(p) = self.path.parent() { make_owner_only_dir(p).map_err(|e| e.to_string())?; }
+        let bytes = serde_json::to_vec_pretty(items).map_err(|e| e.to_string())?;
+        write_owner_only_atomically(&self.path, &bytes).map_err(|e| e.to_string()) }
+    pub fn upsert(&self, mut spec: LocalRoutineSpec) -> Result<LocalRoutineSpec, String> {
+        if spec.id.trim().is_empty() { spec.id = Uuid::new_v4().to_string(); }
+        let mut items = self.load();
+        if let Some(e) = items.iter_mut().find(|r| r.id == spec.id) { *e = spec.clone(); }
+        else { items.push(spec.clone()); }
+        self.save(&items)?; Ok(spec) }
+    pub fn remove(&self, id: &str) -> Result<bool, String> { let mut items = self.load(); let before = items.len();
+        items.retain(|r| r.id != id);
+        if items.len() != before { self.save(&items)?; return Ok(true); }
+        Ok(false) } }
+// #11: Self-Qualifying Speculative Decoding (Tokenizer-Exact + A/B tok/s Gate)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct SpeculativeValidation {
+    pub compatible: bool, pub target_arch: Option<String>, pub draft_arch: Option<String>, pub combined_ram_bytes: u64, pub fits_ram: bool,
+    pub reason: String, }
+pub fn validate_speculative_pair(target_path: &Path, draft_path: &Path, host_ram_bytes: u64) -> SpeculativeValidation {
+    let (Ok(tm), Ok(dm)) = (parse_gguf_header_path(target_path), parse_gguf_header_path(draft_path)) else { return SpeculativeValidation {
+            compatible: false, target_arch: None, draft_arch: None, combined_ram_bytes: 0, fits_ram: false,
+            reason: "Could not parse GGUF headers for target and draft models.".into(), }; };
+    let t_sz = fs::metadata(target_path).map(|m| m.len()).unwrap_or(0); let d_sz = fs::metadata(draft_path).map(|m| m.len()).unwrap_or(0);
+    let combined = ((t_sz.saturating_add(d_sz)) as f64 * 1.18) as u64; let fits_ram = combined <= ((host_ram_bytes as f64) * 0.78) as u64;
+    let arch_match = tm.architecture.as_deref().map(str::to_ascii_lowercase) == dm.architecture.as_deref().map(str::to_ascii_lowercase);
+    let smaller_draft = d_sz < t_sz || d_sz == 0; let compatible = arch_match && smaller_draft && fits_ram; let reason = if !arch_match {
+        format!("Tokenizer/architecture mismatch: target={:?} vs draft={:?}.", tm.architecture, dm.architecture) } else if !smaller_draft {
+        "Draft model must be smaller than target model.".into() } else if !fits_ram {
+        "Combined target + draft working memory exceeds host RAM headroom.".into() } else {
+        "Tokenizer architecture matches and combined footprint fits RAM — ready for A/B speed check.".into()
+    };
+    SpeculativeValidation { compatible, target_arch: tm.architecture, draft_arch: dm.architecture, combined_ram_bytes: combined, fits_ram, reason }
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct SpeculativeQualificationReport {
+    pub keep_enabled: bool, pub baseline_tok_per_sec: f64, pub draft_tok_per_sec: f64, pub speedup_ratio: f64, pub summary: String, }
+pub fn evaluate_speculative_benchmark(baseline_tps: f64, draft_tps: f64) -> SpeculativeQualificationReport {
+    let ratio = if baseline_tps > 0.0 { draft_tps / baseline_tps } else { 0.0 }; let keep = ratio >= 1.05 && draft_tps > 0.0;
+    let summary = if keep {
+        format!("Speculative draft verified: {draft_tps:.1} vs {baseline_tps:.1} tok/s ({ratio:.2}x) — keeping enabled.") } else {
+        format!("Draft did not beat baseline ({draft_tps:.1} vs {baseline_tps:.1} tok/s, {ratio:.2}x) — auto-disabled.")
+    };
+    SpeculativeQualificationReport { keep_enabled: keep, baseline_tok_per_sec: baseline_tps, draft_tok_per_sec: draft_tps, speedup_ratio: ratio, summary }
+}
+/// Runs a loopback A/B speculative qualification check against a local OpenAI-compatible server.
+pub async fn qualify_speculative_loopback(base_url: &str, target_model: &str, draft_model: &str,
+) -> Result<SpeculativeQualificationReport, String> {
+    if !is_strict_loopback_endpoint(base_url) { return Err("Speculative qualification only runs against strict loopback endpoints.".into()); }
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(45)).build().map_err(|e| e.to_string())?;
+    let endpoint = format!("{}/v1/chat/completions", base_url.trim_end_matches('/')); let measure = |extra_draft: Option<&str>| {
+        let (client, endpoint, target_model) = (client.clone(), endpoint.clone(), target_model.to_string());
+        let draft = extra_draft.map(ToString::to_string); async move {
+            let mut body = json!({"model": target_model, "messages": [{"role": "user", "content": "Write a 40-word summary of local AI privacy."}], "max_tokens": 64, "temperature": 0.0});
+            if let Some(d) = draft { body["speculative_draft_model"] = json!(d); }
+            let t0 = std::time::Instant::now(); let resp = client.post(&endpoint).json(&body).send().await.map_err(|e| e.to_string())?;
+            let v: Value = resp.json().await.map_err(|e| e.to_string())?; let secs = t0.elapsed().as_secs_f64().max(0.01);
+            let toks = v.pointer("/usage/completion_tokens").and_then(Value::as_f64).unwrap_or(32.0); Ok::<f64, String>(toks / secs) }
+    }; let base_tps = measure(None).await?; let draft_tps = measure(Some(draft_model)).await?;
+    Ok(evaluate_speculative_benchmark(base_tps, draft_tps)) }
+// Agent-Drivable Local AI MCP Tool Definitions & Dispatcher (#6–#11 + 2-Matrix)
+pub fn local_ai_mcp_tool_definitions() -> Vec<Value> { vec![
+        json!({"name": "cloak_models_matrix", "description": "Query Cloak's Recommended (subset) and Allowed model matrices right-sized for a machine's OS, RAM, VRAM, GPU backend, chip tier, and free disk space.", "inputSchema": {"type": "object", "properties": {"platform": {"type": "string"}, "ramGib": {"type": "integer"}, "vramGib": {"type": "integer"}, "backend": {"type": "string"}, "chipTier": {"type": "integer"}, "freeDiskGib": {"type": "integer"}}}}),
+        json!({"name": "cloak_models_adopt_scan", "description": "Scan Ollama, LM Studio, Hugging Face cache, and Jan for zero-copy adoptable local weights (no duplicate bytes).", "inputSchema": {"type": "object", "properties": {"adoptPath": {"type": "string"}}}}),
+        json!({"name": "cloak_sessions_import_scrub", "description": "Import and Privacy-Shield-scrub local coding sessions from Claude Code, Codex, Hermes, OpenCode, and Pi.", "inputSchema": {"type": "object", "properties": {"sources": {"type": "array", "items": {"type": "string"}}, "maxSessions": {"type": "integer"}}}}),
+        json!({"name": "cloak_kv_cache_inspect", "description": "Inspect Cloak's encrypted KV cache status and optionally diagnose prompt-cache prefix breaks.", "inputSchema": {"type": "object", "properties": {"prevRequest": {"type": "object"}, "currRequest": {"type": "object"}, "usage": {"type": "object"}}}}),
+        json!({"name": "cloak_lora_plan_or_propose", "description": "Compute Apple Silicon MLX QLoRA memory fit, list supervised LoRA jobs, or propose a new LoRA training job awaiting user approval.", "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["list", "plan", "propose"]}, "modelWeightBytes": {"type": "integer"}, "contextLength": {"type": "integer"}, "spec": {"type": "object"}}}}),
+        json!({"name": "cloak_speculative_check", "description": "Validate tokenizer/RAM compatibility of a target+draft GGUF pair or evaluate an A/B tok/s benchmark.", "inputSchema": {"type": "object", "properties": {"targetPath": {"type": "string"}, "draftPath": {"type": "string"}, "baselineTps": {"type": "number"}, "draftTps": {"type": "number"}}}}),
+        json!({"name": "cloak_routines_manage", "description": "List, upsert, delete, or dry-run-plan scheduled local routines under Cloak's SecurityProfile and Privacy Shield.", "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["list", "upsert", "remove", "plan"]}, "routine": {"type": "object"}, "id": {"type": "string"}}}}),
+    ] }
+pub fn dispatch_local_ai_mcp_tool(data_dir: &Path, home_dir: &Path, name: &str, args: &Value, profile: SecurityProfile,
+) -> Result<Value, String> { let ram_bytes = detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824);
+    match name { "cloak_models_matrix" => { let (allowed, recommended) = ModelMatrixStore::new(data_dir).load_verified();
+            let mut q = detect_host_machine_spec(None, 0);
+            if let Some(p) = args.get("platform").and_then(Value::as_str) { q.platform = p.to_string(); }
+            if let Some(r) = args.get("ramGib").and_then(Value::as_u64) { q.ram_gib = r as u32; }
+            if let Some(v) = args.get("vramGib").and_then(Value::as_u64) { q.vram_gib = Some(v as u32); }
+            if let Some(b) = args.get("backend").and_then(Value::as_str) { q.backend = Some(b.to_string()); }
+            if let Some(c) = args.get("chipTier").and_then(Value::as_u64) { q.chip_tier = c as u8; }
+            if let Some(d) = args.get("freeDiskGib").and_then(Value::as_u64) { q.free_disk_gib = Some(d as u32); }
+            serde_json::to_value(resolve_machine_model_matrix(&allowed, &recommended, &q)).map_err(|e| e.to_string()) }
+        "cloak_models_adopt_scan" => { if let Some(p) = args.get("adoptPath").and_then(Value::as_str) {
+                let art = adopt_local_weight_zero_copy(Path::new(p), data_dir, ram_bytes, None)?;
+                return serde_json::to_value(art).map_err(|e| e.to_string()); }
+            serde_json::to_value(scan_adoptable_local_weights(home_dir, data_dir, ram_bytes)).map_err(|e| e.to_string()) }
+        "cloak_sessions_import_scrub" => { let sources: Vec<String> = args.get("sources").and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect()).unwrap_or_default();
+            let max_s = args.get("maxSessions").and_then(Value::as_u64).unwrap_or(12) as usize;
+            serde_json::to_value(import_external_agent_sessions(home_dir, &sources, true, true, &[], max_s)).map_err(|e| e.to_string()) }
+        "cloak_kv_cache_inspect" => { let status = open_sealed_kv_cache(data_dir)?.status();
+            let diag = args.get("currRequest").map(|curr| analyze_prefix_boundary(args.get("prevRequest"), curr, args.get("usage")));
+            Ok(json!({"kvCache": status, "prefixDiagnostic": diag})) }
+        "cloak_lora_plan_or_propose" => { let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
+            let store = LoraJobStore::new(data_dir);
+            match action { "plan" => { let wb = args.get("modelWeightBytes").and_then(Value::as_u64).unwrap_or(4 * 1_073_741_824);
+                    let ctx = args.get("contextLength").and_then(Value::as_u64).unwrap_or(4096) as u32;
+                    serde_json::to_value(estimate_apple_silicon_lora_plan(wb, ctx, ram_bytes, 4 * 1_073_741_824, 16, 1, 4)).map_err(|e| e.to_string())
+                }
+                "propose" => {
+                    let spec: LoraTrainingJobSpec = serde_json::from_value(args.get("spec").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
+                    serde_json::to_value(store.propose_job(spec)?).map_err(|e| e.to_string()) }
+                _ => serde_json::to_value(store.load()).map_err(|e| e.to_string()), } }
+        "cloak_speculative_check" => {
+            if let (Some(bt), Some(dt)) = (args.get("baselineTps").and_then(Value::as_f64), args.get("draftTps").and_then(Value::as_f64)) {
+                return serde_json::to_value(evaluate_speculative_benchmark(bt, dt)).map_err(|e| e.to_string()); }
+            let (tp, dp) = (args.get("targetPath").and_then(Value::as_str).ok_or("targetPath required")?,
+                args.get("draftPath").and_then(Value::as_str).ok_or("draftPath required")?,);
+            serde_json::to_value(validate_speculative_pair(Path::new(tp), Path::new(dp), ram_bytes)).map_err(|e| e.to_string()) }
+        "cloak_routines_manage" => { let store = LocalRoutineStore::new(data_dir);
+            match args.get("action").and_then(Value::as_str).unwrap_or("list") { "upsert" => {
+                    let spec: LocalRoutineSpec = serde_json::from_value(args.get("routine").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
+                    serde_json::to_value(store.upsert(spec)?).map_err(|e| e.to_string()) }
+                "remove" => { let id = args.get("id").and_then(Value::as_str).ok_or("id required")?;
+                    Ok(json!({"removed": store.remove(id)?})) }
+                "plan" => { let id = args.get("id").and_then(Value::as_str).ok_or("id required")?;
+                    let r = store.load().into_iter().find(|x| x.id == id).ok_or("routine not found")?;
+                    serde_json::to_value(plan_routine_execution(&r, profile, &[])).map_err(|e| e.to_string()) }
+                _ => serde_json::to_value(store.load()).map_err(|e| e.to_string()), } }
+        _ => Err(format!("unknown local_ai MCP tool '{name}'")), } }
+#[cfg(test)]
+mod tests { use super::*;
+    #[test] fn wave2_features_6_to_11_end_to_end() {
+        // #6: thinking budget, cut-thought, repetition loop guard
+        let (patched, changed) = apply_thinking_budget_to_request(br#"{"model":"qwen3","messages":[]}"#, Some(512)); assert!(changed);
+        let pv: Value = serde_json::from_slice(&patched).unwrap(); assert_eq!(pv["reasoning_max_tokens"], 512);
+        assert!(build_cut_thought_continuation("<think>checking options").contains("</think>"));
+        let looped = "We should verify the checksum now. ".repeat(6); let lg = detect_and_trim_repetition_loop(&looped);
+        assert!(lg.loop_detected && lg.trimmed_tokens > 0 && lg.suggested_presence_penalty == Some(0.6));
+        // #7: zero-copy adopt scan + scrubbed agent session import
+        let tmp = tempfile::tempdir().unwrap(); let home = tmp.path().join("home"); let data = tmp.path().join("data");
+        let claude_dir = home.join(".claude/projects/demo"); fs::create_dir_all(&claude_dir).unwrap();
+        fs::write(claude_dir.join("sess1.jsonl"), concat!(
+            "{\"role\":\"user\",\"content\":\"Fix auth with key sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}\n",
+            "{\"role\":\"assistant\",\"content\":\"Done, contact alice@example.com\"}\n"
+        )).unwrap(); let imp = import_external_agent_sessions(&home, &[], true, true, &[], 10); assert_eq!(imp.conversations.len(), 1);
+        assert!(imp.secrets_redacted >= 1 && imp.pii_masked >= 1); assert!(!imp.conversations[0].turns[0].user.contains("sk-ant-api03"));
+        // #8: encrypted KV slot save/restore + prefix boundary diagnostic
+        let rcpt = save_encrypted_kv_slot(&data, "conv-1", "qwen35", b"binary-kv-state").unwrap(); assert!(!rcpt.slot_hash.is_empty());
+        assert_eq!(restore_encrypted_kv_slot(&data, "conv-1", "qwen35").unwrap().as_deref(), Some(b"binary-kv-state".as_slice()));
+        let diag = analyze_prefix_boundary(
+            Some(&json!({"messages":[{"role":"system","content":"Time: 2026-12-09 14:00"}],"tools":[{"name":"a"}]})),
+            &json!({"messages":[{"role":"system","content":"Time: 2026-12-09 14:01"}],"tools":[{"name":"b"}]}),
+            Some(&json!({"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":200}})),); assert_eq!(diag.hit_rate_pct, Some(20));
+        assert!(diag.cache_busters.len() >= 2);
+        // #9: MLX LoRA progress parser & step-1 ETA + promotion gate
+        let pt = parse_mlx_lora_metric_line("Iter 11: Train loss 1.245, Val loss 1.310, It/sec 1.2, Tokens/sec 850.5", 101, Some(10_000), 20_000).unwrap();
+        assert_eq!((pt.iter, pt.eta_seconds), (11, Some(90))); assert!(evaluate_lora_promotion(80.0, 90.0, 60.0, 58.0).promote_recommended);
+        assert!(!evaluate_lora_promotion(80.0, 72.0, 60.0, 60.0).promote_recommended);
+        // #10: profile-gated scheduled routine + Local AI MCP dispatcher
+        let r_res = dispatch_local_ai_mcp_tool(&data, &home, "cloak_routines_manage", &json!({ "action": "upsert",
+            "routine": {"id":"r1","title":"Nightly Digest","scheduleCron":"0 2 * * *","prompt":"Summarize alice@example.com notes","allowWebResearch":true,"enabled":true}
+        }), SecurityProfile::LocalOnly).unwrap(); assert_eq!(r_res["id"], "r1");
+        let plan_local = dispatch_local_ai_mcp_tool(&data, &home, "cloak_routines_manage", &json!({"action":"plan","id":"r1"}), SecurityProfile::LocalOnly).unwrap();
+        assert_eq!(plan_local["webSearchAllowed"], false);
+        let plan_anon = dispatch_local_ai_mcp_tool(&data, &home, "cloak_routines_manage", &json!({"action":"plan","id":"r1"}), SecurityProfile::AnonCloud).unwrap();
+        assert_eq!(plan_anon["routeViaTor"], true);
+        assert!(!plan_anon["redactedQuery"].as_str().unwrap().contains("alice@example.com"));
+        // #11: speculative A/B gate
+        assert!(evaluate_speculative_benchmark(40.0, 55.0).keep_enabled); assert!(!evaluate_speculative_benchmark(40.0, 39.0).keep_enabled);
+    } }

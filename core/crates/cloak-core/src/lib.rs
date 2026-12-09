@@ -42,10 +42,12 @@ mod hyperv_boot_files;
 pub mod knowledge_history;
 pub mod linux_sandbox;
 pub mod local_ai_power;
+pub mod local_ai_wave2;
 pub mod local_models_studio;
 pub mod local_models_workflows;
 pub mod mcp_firewall;
 pub mod memory_governor;
+pub mod model_matrix;
 pub mod models;
 pub mod neural_pii;
 pub mod permissions;
@@ -177,6 +179,27 @@ pub use local_ai_power::{
     fallback_extractive_compaction, heal_local_completion_tool_calls,
     prune_request_for_lean_local, rank_gguf_candidates_pareto, resolve_local_grounding,
     strip_leaked_tool_markup,
+};
+pub use local_ai_wave2::{
+    AdoptableWeightCandidate, AgentSessionImportReport, EncryptedKvSlotReceipt, LoraJobStore,
+    LoraMetricsPoint, LoraPromotionDecision, LoraTrainingJob, LoraTrainingJobSpec,
+    LocalRoutineSpec, LocalRoutineStore, PrefixCacheDiagnostic, RepetitionGuardResult,
+    RoutineExecutionPlan, SpeculativeQualificationReport, SpeculativeValidation,
+    adopt_local_weight_zero_copy, analyze_prefix_boundary, apply_thinking_budget_to_request,
+    build_cut_thought_continuation, build_mlx_lora_argv, detect_and_trim_repetition_loop,
+    dispatch_local_ai_mcp_tool, evaluate_lora_promotion, evaluate_speculative_benchmark,
+    guard_completion_json_loops, import_external_agent_sessions, local_ai_mcp_tool_definitions,
+    parse_mlx_lora_metric_line, plan_routine_execution, qualify_speculative_loopback,
+    restore_encrypted_kv_slot, save_encrypted_kv_slot, scan_adoptable_local_weights,
+    validate_speculative_pair,
+};
+pub use model_matrix::{
+    AllowedModelMatrix, BUNDLED_ALLOWED_MATRIX_JSON, BUNDLED_RECOMMENDED_MATRIX_JSON,
+    EvaluatedMatrixModel, MODEL_MATRIX_SIGN_DOMAIN, MachineMatrixResolution, MachineSpecQuery,
+    MachineTierSpec, MatrixCapabilities, MatrixModelEntry, ModelMatrixStore,
+    RecommendedModelMatrix, RecommendedTierEntry, backend_wire_name, current_platform_name,
+    detect_host_machine_spec, resolve_machine_model_matrix, validate_matrix_pair,
+    verify_signed_matrix_bytes,
 };
 pub use mcp_firewall::{
     MCPAuditEntry, MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy,

@@ -252,7 +252,9 @@ enum LocalContextAPI {
         case "notifications/initialized":
             return HTTPResponse(status: 202, body: Data())
         case "tools/list":
-            let defs = allowedTools.map { allow in mcpToolDefinitions.filter { ($0["name"] as? String).map(allow.contains) ?? false } } ?? mcpToolDefinitions
+            let localAI = ((try? CloakFFI.localAIMcpToolDefsJSON()).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] }) ?? []
+            let combined = mcpToolDefinitions + localAI
+            let defs = allowedTools.map { allow in combined.filter { ($0["name"] as? String).map(allow.contains) ?? false } } ?? combined
             return mcpResult(id: id, result: ["tools": defs])
         case "tools/call":
             guard let name = params["name"] as? String else { return mcpError(id: id, code: -32602, message: "Missing tool name.") }
@@ -275,6 +277,17 @@ enum LocalContextAPI {
                 outcome = await projectsData(app: app, endpoint: endpoint, purpose: purpose, pc: pc, snapshot: snapshot)
             case "cloak_write_draft":
                 outcome = await writeDraftData(title: (args["title"] as? String) ?? "", content: (args["content"] as? String) ?? "", folderName: args["folder_name"] as? String, purpose: purpose, endpoint: endpoint, app: app, pc: pc, snapshot: snapshot)
+            case "cloak_models_matrix", "cloak_models_adopt_scan", "cloak_sessions_import_scrub",
+                 "cloak_kv_cache_inspect", "cloak_lora_plan_or_propose", "cloak_speculative_check", "cloak_routines_manage":
+                do {
+                    let argData = (try? JSONSerialization.data(withJSONObject: args)) ?? Data("{}".utf8)
+                    let home = FileManager.default.homeDirectoryForCurrentUser.path
+                    let resData = try CloakFFI.localAIMcpDispatch(dataDir: remoteLease?.dataDir, homeDir: home, name: name, argumentsJSON: argData, profile: "localOnly")
+                    let obj = (try? JSONSerialization.jsonObject(with: resData) as? [String: Any]) ?? ["result": String(data: resData, encoding: .utf8) ?? "{}"]
+                    outcome = .success(obj)
+                } catch {
+                    outcome = .failure(APIError(status: 400, code: "local_ai_mcp_error", message: error.localizedDescription))
+                }
             default:
                 return mcpError(id: id, code: -32601, message: "Unknown Cloak Context tool: \(name)")
             }

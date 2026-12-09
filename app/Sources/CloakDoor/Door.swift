@@ -13,6 +13,7 @@ public struct AgentAppPolicy: Codable, Sendable, Equatable {
     public var route: Door.MacRoute?, modelOverride: String?, allowedAlternatives: [Door.MacRoute]
     public var dailyLimitMicroUSD, monthlyLimitMicroUSD, perRequestLimitMicroUSD: UInt64?
     public var projectID: UUID?; public var isPaused: Bool, pinnedToMenuBar = false, localOnly = false, leanLocalMode = false
+    public var thinkingBudgetTokens: Int? = nil, repetitionGuardEnabled = true
     public static let `default` = AgentAppPolicy()
 
     public init(route: Door.MacRoute? = nil, modelOverride: String? = nil, allowedAlternatives: [Door.MacRoute] = [],
@@ -31,6 +32,8 @@ public struct AgentAppPolicy: Codable, Sendable, Equatable {
         pinnedToMenuBar = try v.decodeIfPresent(Bool.self, forKey: .pinnedToMenuBar) ?? false
         localOnly = try v.decodeIfPresent(Bool.self, forKey: .localOnly) ?? false
         leanLocalMode = try v.decodeIfPresent(Bool.self, forKey: .leanLocalMode) ?? false
+        thinkingBudgetTokens = try v.decodeIfPresent(Int.self, forKey: .thinkingBudgetTokens)
+        repetitionGuardEnabled = try v.decodeIfPresent(Bool.self, forKey: .repetitionGuardEnabled) ?? true
     }
 }
 
@@ -59,7 +62,7 @@ public struct AgentRequest: Identifiable, Sendable {
     public let id = UUID(), sender: Sender, senderName: String?, started = Date.now; private let clock = ContinuousClock.now
     public internal(set) var route: Door.MacRoute?, destination, model, blockedSecret, privacyDegraded, projectName: String?
     public internal(set) var reworded, shielded: Int?; public internal(set) var restoredPlaceholderCount = 0
-    public internal(set) var leanTokensSaved = 0, healedToolCalls = 0
+    public internal(set) var leanTokensSaved = 0, healedToolCalls = 0, loopTrimmedTokens = 0
     public internal(set) var promptTokens, completionTokens, cachedPromptTokens, cacheWriteTokens, cacheHitPercent: Int?
     public internal(set) var reservedMicroUSD, chargedMicroUSD: UInt64?; public internal(set) var spendStatus: SpendReceipt.Status?
     public internal(set) var sentReceipt: SentCloudReceipt?; public internal(set) var stage = Stage.rewording, took: Duration?, messages: [Message] = []
@@ -769,12 +772,19 @@ public final class Door {
 
         var outboundBody = asked.body(messages, modelOverride: effectiveModel == asked.model ? nil : effectiveModel)
         let headerLean = ["1", "true", "yes", "on"].contains((request.headers["x-cloak-lean"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        let headerBudget = (request.headers["x-cloak-thinking-budget"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : Int((request.headers["x-cloak-thinking-budget"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+        let effBudget = headerBudget ?? appRecord?.policy.thinkingBudgetTokens
         if route == .local, (appRecord?.policy.leanLocalMode == true || headerLean),
            let rawReqStr = String(data: outboundBody, encoding: .utf8),
            let pruned = try? CloakFFI.pruneLeanLocalRequest(requestJSON: rawReqStr),
            pruned.estimatedTokensSaved > 0 {
             outboundBody = Data(pruned.dataUtf8.utf8)
             note(listed) { $0.leanTokensSaved = pruned.estimatedTokensSaved }
+        }
+        if route == .local, let b = effBudget, b >= 0,
+           let rawReqStr = String(data: outboundBody, encoding: .utf8),
+           let capped = try? CloakFFI.applyThinkingBudget(requestJSON: rawReqStr, budgetTokens: UInt32(b)), capped.applied {
+            outboundBody = Data(capped.dataUtf8.utf8)
         }
         let declaredTools: [String] = route == .local ? Self.extractDeclaredToolNames(from: outboundBody) : []
         var restoreAliases = false, effectivePolicy = policy, degradedReason: String?, appliedMap = RedactionMap(), maskedCount = 0
@@ -952,6 +962,12 @@ public final class Door {
                healed.healedCount > 0 || healed.strippedMarkupCount > 0 {
                 completionData = Data(healed.dataUtf8.utf8)
                 if healed.healedCount > 0 { note(ready.listed) { $0.healedToolCalls = healed.healedCount } }
+            }
+            if ready.way.route == .local,
+               let compStr = String(data: completionData, encoding: .utf8),
+               let guarded = try? CloakFFI.guardCompletionLoops(completionJSON: compStr), guarded.trimmedTokens > 0 {
+                completionData = Data(guarded.dataUtf8.utf8)
+                note(ready.listed) { $0.loopTrimmedTokens = guarded.trimmedTokens }
             }
             if ready.restoreAliases, let map = redactionMaps[ready.sessionKey], !map.isEmpty {
                 let (restored, count) = PrivacyShield.restoreCompletionJSON(completionData, map: map); completionData = restored

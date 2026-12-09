@@ -714,6 +714,8 @@ struct AdmittedApp {
     app_monthly_limit: Option<u64>,
     app_per_call_limit: Option<u64>,
     lean_local_mode: bool,
+    thinking_budget_tokens: Option<u32>,
+    repetition_guard_enabled: bool,
 }
 
 impl AdmittedApp {
@@ -738,7 +740,7 @@ fn admit_request(state: &DoorState, headers: &HeaderMap, side: Side) -> Result<A
             if constant_time_eq(&b.fingerprint, &fp) { found = Some((conv, b.route)); }
         }
         let (id, route) = found.ok_or_else(DoorFailure::unauthorized)?;
-        return Ok(AdmittedApp { id, name: "Cloak agent".into(), agent: true, primary: route, candidates: vec![route], model_override: None, project_id: None, app_daily_limit: None, app_monthly_limit: None, app_per_call_limit: None, lean_local_mode: false });
+        return Ok(AdmittedApp { id, name: "Cloak agent".into(), agent: true, primary: route, candidates: vec![route], model_override: None, project_id: None, app_daily_limit: None, app_monthly_limit: None, app_per_call_limit: None, lean_local_mode: false, thinking_budget_tokens: None, repetition_guard_enabled: true });
     }
     if g.config.door_paused { return Err(DoorFailure::connected_apps_paused()); }
     let mut matched = None;
@@ -772,6 +774,8 @@ fn admit_request(state: &DoorState, headers: &HeaderMap, side: Side) -> Result<A
         project_id: policy.project_id, app_daily_limit: policy.daily_limit_micro_usd,
         app_monthly_limit: policy.monthly_limit_micro_usd, app_per_call_limit: policy.per_request_limit_micro_usd,
         lean_local_mode: policy.lean_local_mode,
+        thinking_budget_tokens: policy.thinking_budget_tokens,
+        repetition_guard_enabled: policy.repetition_guard_enabled,
     })
 }
 
@@ -1096,6 +1100,9 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
     };
     let mut outbound_bytes = match asked::outbound(&protected_bytes, &model) { Ok(b) => b, Err(e) => return e.into_http_response(anthropic) };
     let header_lean = headers.get("x-cloak-lean").and_then(|v| v.to_str().ok()).is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"));
+    let header_budget = headers.get("x-cloak-thinking-budget").and_then(|v| v.to_str().ok()).and_then(|s| s.trim().parse::<u32>().ok());
+    let eff_budget = header_budget.or(admitted.thinking_budget_tokens);
+    let rep_guard = admitted.repetition_guard_enabled || headers.get("x-cloak-repetition-guard").and_then(|v| v.to_str().ok()).is_some_and(|v| matches!(v.trim(), "1" | "true" | "on"));
     let mut lean_tokens_saved = 0usize;
     if route == DoorRoute::Local && (admitted.lean_local_mode || header_lean) {
         let pruned = cloak_core::prune_request_for_lean_local(&outbound_bytes, &[]);
@@ -1103,6 +1110,10 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
             outbound_bytes = pruned.data_utf8.into_bytes();
             lean_tokens_saved = pruned.estimated_tokens_saved;
         }
+    }
+    if route == DoorRoute::Local && eff_budget.is_some() {
+        let (patched, _) = cloak_core::apply_thinking_budget_to_request(&outbound_bytes, eff_budget);
+        outbound_bytes = patched;
     }
     let declared_tools = if route == DoorRoute::Local {
         cloak_core::extract_declared_tool_names(&outbound_bytes)
@@ -1292,12 +1303,17 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                 return err.into_http_response(anthropic);
             }
         };
-        if route == DoorRoute::Local && !declared_tools.is_empty() {
+        let mut out = if route == DoorRoute::Local && !declared_tools.is_empty() {
             let healed = cloak_core::heal_local_completion_tool_calls(&raw, &declared_tools, shield_policy.block_secrets);
             if healed.healed_count > 0 || healed.stripped_markup_count > 0 {
                 healed.data_utf8.into_bytes()
             } else { raw }
-        } else { raw }
+        } else { raw };
+        if route == DoorRoute::Local && rep_guard {
+            let (trimmed, _) = cloak_core::guard_completion_json_loops(&out);
+            out = trimmed;
+        }
+        out
     };
     let _ = lean_tokens_saved;
     let parsed_usage = serde_json::from_slice::<Value>(&raw_completion).ok()

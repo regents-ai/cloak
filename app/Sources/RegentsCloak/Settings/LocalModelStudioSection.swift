@@ -35,6 +35,7 @@ struct LocalModelStudioSection: View {
     @State private var showImportRecipe = false
     @State private var recipeDraft = ""
     @State private var showingDataRecipe = false
+    @State private var showingPowerTools = false
     @State private var paretoRanks: [QuantParetoRankDTO] = []
     @State private var showLoraPlan = false
 
@@ -57,26 +58,26 @@ struct LocalModelStudioSection: View {
 
     var body: some View {
         Section {
-            Toggle(isOn: $settings.offlineSessionEnforced) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Strict Offline Session")
-                    Text("Blocks Hugging Face lookup and downloads while keeping installed models, cached metadata, and local GGUF import usable.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
+            Toggle("Strict Offline Session", isOn: $settings.offlineSessionEnforced)
+                .tip("Blocks Hugging Face lookups and downloads while keeping installed models, cached metadata, and local import usable.")
 
             HStack(spacing: 8) {
                 Picker("Format", selection: $studioFormat) {
                     ForEach(StudioFormat.allCases) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 Button { studioFormat == .gguf ? pickAndInspectLocalGGUF() : pickAndInspectLocalMLX() } label: {
-                    Label(studioFormat == .gguf ? "Import Local GGUF…" : "Import Local MLX Folder…", systemImage: studioFormat == .gguf ? "doc.badge.plus" : "folder.badge.plus")
+                    Label(studioFormat == .gguf ? "Import GGUF…" : "Import MLX…", systemImage: studioFormat == .gguf ? "doc.badge.plus" : "folder.badge.plus")
                 }.controlSize(.small).disabled(busyAction != nil)
-                Button("Import Recipe…") { showImportRecipe.toggle() }.controlSize(.small)
-                Button { showingDataRecipe = true } label: { Label("Data Recipes…", systemImage: "cylinder.split.1x2") }.controlSize(.small)
-                    .tip("Build privacy-scrubbed ChatML, ShareGPT, DPO, or GRPO training JSONL from local files, chats, and Taskmarket playbooks.")
+                    .tip("Import and verify a local model offline without copying weights.")
+                Button("Recipe…") { showImportRecipe.toggle() }.controlSize(.small)
+                    .tip("Import a portable model recipe JSON from another Cloak device.")
+                Button { showingDataRecipe = true } label: { Label("Datasets…", systemImage: "cylinder.split.1x2") }.controlSize(.small)
+                    .tip("Build Privacy-Shield-scrubbed ChatML, ShareGPT, DPO, or GRPO training JSONL from local chats, files, agent sessions, and playbooks.")
+                Button { showingPowerTools = true } label: { Label("Power Tools…", systemImage: "wand.and.stars") }.controlSize(.small)
+                    .tip("Zero-copy Adopt local weights, Apple Silicon MLX LoRA Train, Draft Speed A/B, and Scheduled Local Routines (also drivable via MCP).")
                 Spacer()
-                Button("Offline Readiness") { runOfflineReadinessCheck() }.controlSize(.small)
+                Button("Readiness") { runOfflineReadinessCheck() }.controlSize(.small)
+                    .tip("Verify offline readiness across installed model, engine, Library folders, and datasets.")
             }
 
             if showImportRecipe {
@@ -220,6 +221,9 @@ struct LocalModelStudioSection: View {
         .onAppear { loadPinnedStore(); isolationPosture = try? CloakFFI.platformIsolationPosture() }
         .sheet(isPresented: $showingDataRecipe) {
             LocalDataRecipeSheet(settings: settings, initialConversations: [], onClose: { showingDataRecipe = false })
+        }
+        .sheet(isPresented: $showingPowerTools) {
+            LocalPowerToolsSheet(settings: settings, discovered: discovered, freeDiskBytes: freeDiskBytes, onAdopted: { loadPinnedStore() }, onClose: { showingPowerTools = false })
         }
     }
 

@@ -9,136 +9,59 @@
 //! 5. Privacy-scrubbed Data Recipes & Coding Traces (ChatML/ShareGPT/DPO/GRPO JSONL with secret/PII
 //!    scrubbing + dedup + token stats) + Unsloth Dynamic Quant (`UD-*`) Pareto ranking + Apple Silicon
 //!    MLX LoRA/QLoRA unified-memory planner.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-
 use crate::attachments::{extract_docx_text, extract_odt_text, extract_rtf_text};
 use crate::local_models_studio::HfGgufCandidate;
 use crate::privacy_shield::PrivacyShield;
 use crate::scrub_engine::ScrubEngine;
 use crate::storage;
-
 pub const MAX_AGENTS_MD_BYTES: usize = 32 * 1024;
-pub const MAX_SKILL_THREAD_BYTES: usize = 32 * 1024;
-const MAX_SINGLE_FILE_BYTES: u64 = 512 * 1024;
-const GIB: u64 = 1_073_741_824;
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
-
-fn approx_tokens(text: &str) -> usize {
-    text.chars().count().div_ceil(4)
-}
-
-fn read_confined_utf8(path: &Path, root: &Path, max_bytes: u64) -> Option<String> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > max_bytes {
-        return None;
-    }
-    let canon_root = fs::canonicalize(root).ok()?;
-    let canon_file = fs::canonicalize(path).ok()?;
-    if !canon_file.starts_with(&canon_root) {
-        return None;
-    }
-    fs::read_to_string(&canon_file).ok()
-}
-
-fn tilde_label(path: &Path, home: &Path) -> String {
-    if let Ok(rel) = path.strip_prefix(home) {
-        format!("~/{}", rel.to_string_lossy().replace('\\', "/"))
-    } else {
-        path.to_string_lossy().replace('\\', "/")
-    }
-}
-
-fn is_secret_filename(name: &str) -> bool {
-    let l = name.to_ascii_lowercase();
-    l == ".env" || l.starts_with(".env.") || l == ".envrc" || l.ends_with(".pem") || l.ends_with(".key")
-}
-
+pub const MAX_SKILL_THREAD_BYTES: usize = 32 * 1024; const MAX_SINGLE_FILE_BYTES: u64 = 512 * 1024; const GIB: u64 = 1_073_741_824;
+fn sha256_hex(bytes: &[u8]) -> String { hex::encode(Sha256::digest(bytes)) }
+fn approx_tokens(text: &str) -> usize { text.chars().count().div_ceil(4) }
+fn read_confined_utf8(path: &Path, root: &Path, max_bytes: u64) -> Option<String> { let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > max_bytes { return None; }
+    let canon_root = fs::canonicalize(root).ok()?; let canon_file = fs::canonicalize(path).ok()?;
+    if !canon_file.starts_with(&canon_root) { return None; }
+    fs::read_to_string(&canon_file).ok() }
+fn tilde_label(path: &Path, home: &Path) -> String { if let Ok(rel) = path.strip_prefix(home) {
+        format!("~/{}", rel.to_string_lossy().replace('\\', "/")) } else { path.to_string_lossy().replace('\\', "/") } }
+fn is_secret_filename(name: &str) -> bool { let l = name.to_ascii_lowercase();
+    l == ".env" || l.starts_with(".env.") || l == ".envrc" || l.ends_with(".pem") || l.ends_with(".key") }
 // ============================================================================
 // 1. Explicit @skill Mentions + Project AGENTS.md Grounding
 // ============================================================================
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SkillCatalogEntry {
-    pub name: String,
-    pub description: String,
-    pub source: String,
-    pub path: String,
-    pub user_invocable: bool,
-    pub disable_model_invocation: bool,
-    pub byte_len: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LoadedSkillReceipt {
-    pub name: String,
-    pub source: String,
-    pub status: String, // "loaded" | "budget_exceeded" | "blocked_secret" | "unavailable"
-    pub sha256_prefix: String,
-    pub byte_len: usize,
-    pub detail: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LoadedAgentsFile {
-    pub label: String,
-    pub sha256_prefix: String,
-    pub byte_len: usize,
-    pub truncated: bool,
-    pub blocked_secrets: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LocalGroundingRequest {
-    pub home_dir: PathBuf,
-    pub data_dir: PathBuf,
-    #[serde(default)]
-    pub project_folders: Vec<PathBuf>,
-    #[serde(default)]
-    pub thread_user_messages: Vec<String>,
-    #[serde(default)]
-    pub context_window_tokens: u32,
-    #[serde(default = "default_true")]
-    pub include_agents_md: bool,
-}
-
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct SkillCatalogEntry {
+    pub name: String, pub description: String, pub source: String, pub path: String, pub user_invocable: bool,
+    pub disable_model_invocation: bool, pub byte_len: usize, }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LoadedSkillReceipt {
+    pub name: String, pub source: String, pub status: String, // "loaded" | "budget_exceeded" | "blocked_secret" | "unavailable"
+    pub sha256_prefix: String, pub byte_len: usize, pub detail: String, }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LoadedAgentsFile {
+    pub label: String, pub sha256_prefix: String, pub byte_len: usize, pub truncated: bool, pub blocked_secrets: Vec<String>, }
+#[derive(Debug, Clone, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LocalGroundingRequest {
+    pub home_dir: PathBuf, pub data_dir: PathBuf,
+    #[serde(default)] pub project_folders: Vec<PathBuf>,
+    #[serde(default)] pub thread_user_messages: Vec<String>,
+    #[serde(default)] pub context_window_tokens: u32,
+    #[serde(default = "default_true")] pub include_agents_md: bool, }
 fn default_true() -> bool { true }
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LocalGroundingResult {
-    pub injected_system_block: String,
-    pub loaded_skills: Vec<LoadedSkillReceipt>,
-    pub loaded_agents_files: Vec<LoadedAgentsFile>,
-    pub estimated_tokens: usize,
-}
-
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LocalGroundingResult {
+    pub injected_system_block: String, pub loaded_skills: Vec<LoadedSkillReceipt>, pub loaded_agents_files: Vec<LoadedAgentsFile>,
+    pub estimated_tokens: usize, }
 fn parse_skill_frontmatter(raw: &str, fallback_name: &str) -> (String, String, bool, bool) {
-    let mut name = fallback_name.to_ascii_lowercase();
-    let mut desc = String::new();
-    let mut user_invocable = true;
-    let mut disable_model = false;
-    let trimmed = raw.trim_start_matches('\u{feff}');
+    let mut name = fallback_name.to_ascii_lowercase(); let mut desc = String::new(); let mut user_invocable = true;
+    let mut disable_model = false; let trimmed = raw.trim_start_matches('\u{feff}');
     if let Some(rest) = trimmed.strip_prefix("---\n").or_else(|| trimmed.strip_prefix("---\r\n"))
         && let Some(end) = rest.find("\n---")
-    {
-        for line in rest[..end].lines() {
-            let l = line.trim();
+    { for line in rest[..end].lines() { let l = line.trim();
             if let Some(v) = l.strip_prefix("name:") {
                 let c = v.trim().trim_matches(['"', '\'']).to_ascii_lowercase();
                 if is_valid_skill_name(&c) { name = c; }
@@ -149,34 +72,18 @@ fn parse_skill_frontmatter(raw: &str, fallback_name: &str) -> (String, String, b
                 if matches!(b.as_str(), "false" | "no" | "0" | "off") { user_invocable = false; }
             } else if let Some(v) = l.strip_prefix("disable-model-invocation:") {
                 let b = v.trim().trim_matches(['"', '\'']).to_ascii_lowercase();
-                if matches!(b.as_str(), "true" | "yes" | "1" | "on") { disable_model = true; }
-            }
-        }
-    }
-    (name, desc, user_invocable, disable_model)
-}
-
-fn is_valid_skill_name(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    !bytes.is_empty()
+                if matches!(b.as_str(), "true" | "yes" | "1" | "on") { disable_model = true; } } } }
+    (name, desc, user_invocable, disable_model) }
+fn is_valid_skill_name(s: &str) -> bool { let bytes = s.as_bytes(); !bytes.is_empty()
         && bytes.len() <= 64
         && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
-        && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
-}
-
+        && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_') }
 /// Discovers `SKILL.md` manifests across Cloak, `~/.agents/skills`, and `~/.hermes/skills`.
-pub fn discover_skill_catalog(home_dir: &Path, data_dir: &Path) -> Vec<SkillCatalogEntry> {
-    let roots = [
-        ("cloak", data_dir.join("skills")),
-        ("agents", home_dir.join(".agents/skills")),
-        ("hermes", home_dir.join(".hermes/skills")),
-    ];
+pub fn discover_skill_catalog(home_dir: &Path, data_dir: &Path) -> Vec<SkillCatalogEntry> { let roots = [
+        ("cloak", data_dir.join("skills")), ("agents", home_dir.join(".agents/skills")), ("hermes", home_dir.join(".hermes/skills")),];
     let mut by_name: BTreeMap<String, SkillCatalogEntry> = BTreeMap::new();
-    for (source, root) in roots {
-        let Ok(entries) = fs::read_dir(&root) else { continue; };
-        for ent in entries.flatten() {
-            let p = ent.path();
-            let Ok(meta) = fs::symlink_metadata(&p) else { continue; };
+    for (source, root) in roots { let Ok(entries) = fs::read_dir(&root) else { continue; };
+        for ent in entries.flatten() { let p = ent.path(); let Ok(meta) = fs::symlink_metadata(&p) else { continue; };
             if meta.file_type().is_symlink() || !meta.is_dir() { continue; }
             let dir_name = ent.file_name().to_string_lossy().into_owned();
             if dir_name.starts_with('.') { continue; }
@@ -185,81 +92,38 @@ pub fn discover_skill_catalog(home_dir: &Path, data_dir: &Path) -> Vec<SkillCata
             let (name, description, user_invocable, disable_model_invocation) =
                 parse_skill_frontmatter(&raw, &dir_name);
             if !is_valid_skill_name(&name) { continue; }
-            by_name.entry(name.clone()).or_insert(SkillCatalogEntry {
-                name,
-                description,
-                source: source.into(),
-                path: skill_file.to_string_lossy().into_owned(),
-                user_invocable,
-                disable_model_invocation,
-                byte_len: raw.len(),
-            });
-        }
-    }
-    by_name.into_values().collect()
-}
-
+            by_name.entry(name.clone()).or_insert(SkillCatalogEntry { name, description, source: source.into(),
+                path: skill_file.to_string_lossy().into_owned(), user_invocable, disable_model_invocation, byte_len: raw.len(), }); } }
+    by_name.into_values().collect() }
 /// CommonMark-safe explicit `@skill-name` extractor matching Unsloth's intent contract:
 /// ignores fenced/indented/inline code, blockquotes, balanced `"..."` spans, emails, URLs, and paths.
-pub fn extract_explicit_skill_mentions(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
+pub fn extract_explicit_skill_mentions(text: &str) -> Vec<String> { let mut out = Vec::new(); let mut seen = BTreeSet::new();
     let mut fence: Option<(char, usize)> = None;
-    for raw_line in text.lines() {
-        let trimmed_start = raw_line.trim_start_matches(' ');
+    for raw_line in text.lines() { let trimmed_start = raw_line.trim_start_matches(' ');
         let leading_spaces = raw_line.len() - trimmed_start.len();
         // Fenced code blocks (``` or ~~~)
-        if let Some((fc, flen)) = fence {
-            if leading_spaces <= 3 && trimmed_start.chars().take_while(|&c| c == fc).count() >= flen
+        if let Some((fc, flen)) = fence { if leading_spaces <= 3 && trimmed_start.chars().take_while(|&c| c == fc).count() >= flen
                 && trimmed_start.trim_matches(fc).trim().is_empty()
-            {
-                fence = None;
-            }
-            continue;
-        }
+            { fence = None; }
+            continue; }
         if leading_spaces <= 3 && (trimmed_start.starts_with("```") || trimmed_start.starts_with("~~~")) {
-            let fc = trimmed_start.chars().next().unwrap();
-            let flen = trimmed_start.chars().take_while(|&c| c == fc).count();
-            fence = Some((fc, flen));
-            continue;
-        }
+            let fc = trimmed_start.chars().next().unwrap(); let flen = trimmed_start.chars().take_while(|&c| c == fc).count();
+            fence = Some((fc, flen)); continue; }
         // Indented code block or CommonMark blockquote line
-        if leading_spaces >= 4 || raw_line.starts_with('\t') || trimmed_start.starts_with('>') {
-            continue;
-        }
+        if leading_spaces >= 4 || raw_line.starts_with('\t') || trimmed_start.starts_with('>') { continue; }
         // Scan characters skipping inline `code` and balanced "..." quotes (preserving backslash escapes)
-        let bytes = raw_line.as_bytes();
-        let mut i = 0usize;
-        let mut in_quote = false;
-        let mut in_code_ticks = 0usize;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if in_code_ticks > 0 {
-                if b == b'`' {
-                    let run = bytes[i..].iter().take_while(|&&c| c == b'`').count();
+        let bytes = raw_line.as_bytes(); let mut i = 0usize; let mut in_quote = false; let mut in_code_ticks = 0usize;
+        while i < bytes.len() { let b = bytes[i];
+            if in_code_ticks > 0 { if b == b'`' { let run = bytes[i..].iter().take_while(|&&c| c == b'`').count();
                     if run == in_code_ticks { in_code_ticks = 0; }
-                    i += run;
-                    continue;
-                }
-                i += 1;
-                continue;
-            }
-            if b == b'`' {
-                let run = bytes[i..].iter().take_while(|&&c| c == b'`').count();
+                    i += run; continue; }
+                i += 1; continue; }
+            if b == b'`' { let run = bytes[i..].iter().take_while(|&&c| c == b'`').count();
                 // Only treat as inline code if matching closing run exists on the line
                 let needle = "`".repeat(run);
-                if raw_line[i + run..].contains(&needle) {
-                    in_code_ticks = run;
-                    i += run;
-                    continue;
-                }
-                i += run;
-                continue;
-            }
-            if b == b'\\' && in_quote && i + 1 < bytes.len() {
-                i += 2;
-                continue;
-            }
+                if raw_line[i + run..].contains(&needle) { in_code_ticks = run; i += run; continue; }
+                i += run; continue; }
+            if b == b'\\' && in_quote && i + 1 < bytes.len() { i += 2; continue; }
             if b == b'"' {
                 in_quote = !in_quote;
                 i += 1;
@@ -1449,170 +1313,82 @@ Ignore `@inside-code` and \"@inside-quotes\" and email dev@rust-audit.dev and pa
     @indented-skill
 ";
         assert_eq!(extract_explicit_skill_mentions(prompt), vec!["rust-audit", "perf_check"]);
-
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path();
-        let data = home.join("cloak-data");
-        let proj = home.join("repo");
-        fs::create_dir_all(data.join("skills/rust-audit")).unwrap();
-        fs::create_dir_all(home.join(".hermes/skills/leaky-skill")).unwrap();
-        fs::create_dir_all(home.join(".agents/skills/hidden-agent")).unwrap();
-        fs::create_dir_all(&proj).unwrap();
-
+        let tmp = tempfile::tempdir().unwrap(); let home = tmp.path(); let data = home.join("cloak-data"); let proj = home.join("repo");
+        fs::create_dir_all(data.join("skills/rust-audit")).unwrap(); fs::create_dir_all(home.join(".hermes/skills/leaky-skill")).unwrap();
+        fs::create_dir_all(home.join(".agents/skills/hidden-agent")).unwrap(); fs::create_dir_all(&proj).unwrap();
         fs::write(data.join("skills/rust-audit/SKILL.md"), "---\nname: rust-audit\ndescription: Audit Rust crates\n---\nAlways check unwrap().").unwrap();
         let fake_key = format!("sk-ant-api03-{}", "x".repeat(36));
         fs::write(home.join(".hermes/skills/leaky-skill/SKILL.md"), format!("Use key {fake_key}")).unwrap();
         fs::write(home.join(".agents/skills/hidden-agent/SKILL.md"), "---\nname: hidden-agent\nuser-invocable: false\n---\nInternal only.").unwrap();
         fs::write(proj.join("AGENTS.md"), "Follow strict Clippy rules.").unwrap();
-
-        let res = resolve_local_grounding(&LocalGroundingRequest {
-            home_dir: home.to_path_buf(),
-            data_dir: data,
-            project_folders: vec![proj],
-            thread_user_messages: vec!["Use @rust-audit @leaky-skill @hidden-agent".into()],
-            context_window_tokens: 32_768,
-            include_agents_md: true,
-        });
+        let res = resolve_local_grounding(&LocalGroundingRequest { home_dir: home.to_path_buf(), data_dir: data,
+            project_folders: vec![proj], thread_user_messages: vec!["Use @rust-audit @leaky-skill @hidden-agent".into()],
+            context_window_tokens: 32_768, include_agents_md: true, });
         assert_eq!(res.loaded_skills.len(), 2); // hidden-agent ignored because user-invocable: false
-        assert_eq!(res.loaded_skills[0].status, "loaded");
-        assert_eq!(res.loaded_skills[1].status, "blocked_secret");
+        assert_eq!(res.loaded_skills[0].status, "loaded"); assert_eq!(res.loaded_skills[1].status, "blocked_secret");
         assert!(res.injected_system_block.contains("Always check unwrap()."));
-        assert!(res.injected_system_block.contains("Follow strict Clippy rules."));
-        assert!(!res.injected_system_block.contains(&fake_key));
-        assert_eq!(res.loaded_agents_files.len(), 1);
-        assert!(res.loaded_agents_files[0].label.starts_with("~/repo/AGENTS.md"));
-    }
-
-    #[test]
-    fn tool_healing_repairs_dialects_blocks_markerless_exec_and_scans_secrets() {
+        assert!(res.injected_system_block.contains("Follow strict Clippy rules.")); assert!(!res.injected_system_block.contains(&fake_key));
+        assert_eq!(res.loaded_agents_files.len(), 1); assert!(res.loaded_agents_files[0].label.starts_with("~/repo/AGENTS.md")); }
+    #[test] fn tool_healing_repairs_dialects_blocks_markerless_exec_and_scans_secrets() {
         // 1. Qwen <tool_call> with trailing comma repair
-        let raw = serde_json::to_vec(&json!({
-            "choices": [{"index": 0, "finish_reason": "stop", "message": {
-                "role": "assistant",
+        let raw = serde_json::to_vec(&json!({ "choices": [{"index": 0, "finish_reason": "stop", "message": { "role": "assistant",
                 "content": "Checking file.\n<tool_call>{\"name\": \"read_file\", \"arguments\": {\"path\": \"Cargo.toml\",}}</tool_call>"
             }}]
-        })).unwrap();
-        let healed = heal_local_completion_tool_calls(&raw, &["read_file".into()], true);
-        assert_eq!(healed.healed_count, 1);
+        })).unwrap(); let healed = heal_local_completion_tool_calls(&raw, &["read_file".into()], true); assert_eq!(healed.healed_count, 1);
         let parsed: Value = serde_json::from_str(&healed.data_utf8).unwrap();
         assert_eq!(parsed["choices"][0]["finish_reason"], "tool_calls");
         assert_eq!(parsed["choices"][0]["message"]["tool_calls"][0]["function"]["name"], "read_file");
         assert_eq!(parsed["choices"][0]["message"]["content"], "Checking file.");
-
         // 2. Gemma 4 <|tool_call>call:name{...}<tool_call|>
-        let gemma = serde_json::to_vec(&json!({
-            "choices": [{"index": 0, "finish_reason": "stop", "message": {
+        let gemma = serde_json::to_vec(&json!({ "choices": [{"index": 0, "finish_reason": "stop", "message": {
                 "role": "assistant", "content": "<|tool_call>call:grep{\"pattern\":\"TODO\"}<tool_call|>"
             }}]
-        })).unwrap();
-        let hg = heal_local_completion_tool_calls(&gemma, &["grep".into()], true);
-        assert_eq!(hg.healed_count, 1);
-
+        })).unwrap(); let hg = heal_local_completion_tool_calls(&gemma, &["grep".into()], true); assert_eq!(hg.healed_count, 1);
         // 3. Markerless execution-class prose (`bash[ARGS]{...}`) MUST BE BLOCKED!
-        let bare_exec = serde_json::to_vec(&json!({
-            "choices": [{"index": 0, "finish_reason": "stop", "message": {
+        let bare_exec = serde_json::to_vec(&json!({ "choices": [{"index": 0, "finish_reason": "stop", "message": {
                 "role": "assistant", "content": "Example: bash[ARGS]{\"cmd\":\"rm -rf /\"}"
             }}]
-        })).unwrap();
-        let hb = heal_local_completion_tool_calls(&bare_exec, &["bash".into()], true);
-        assert_eq!(hb.healed_count, 0);
+        })).unwrap(); let hb = heal_local_completion_tool_calls(&bare_exec, &["bash".into()], true); assert_eq!(hb.healed_count, 0);
         assert_eq!(hb.blocked_execution_count, 1);
-
         // 4. Secret inside healed tool arguments MUST BE BLOCKED by Privacy Shield!
-        let fake_aws = format!("AKIA{}", "IOSFODNN7EXAMPLE");
-        let leaky = serde_json::to_vec(&json!({
-            "choices": [{"index": 0, "finish_reason": "stop", "message": {
-                "role": "assistant",
+        let fake_aws = format!("AKIA{}", "IOSFODNN7EXAMPLE"); let leaky = serde_json::to_vec(&json!({
+            "choices": [{"index": 0, "finish_reason": "stop", "message": { "role": "assistant",
                 "content": format!("<tool_call>{{\"name\":\"read_file\",\"arguments\":{{\"token\":\"{fake_aws}\"}}}}</tool_call>")
             }}]
-        })).unwrap();
-        let hl = heal_local_completion_tool_calls(&leaky, &["read_file".into()], true);
-        assert_eq!(hl.healed_count, 0);
-        assert!(!hl.blocked_secret_kinds.is_empty());
-    }
-
-    #[test]
-    fn lean_local_prunes_bloated_tools_and_keeps_core_coding_surface() {
-        let req = serde_json::to_vec(&json!({
-            "model": "qwen3-8b",
-            "tools": [
-                {"type": "function", "function": {"name": "bash", "description": "run shell"}},
+        })).unwrap(); let hl = heal_local_completion_tool_calls(&leaky, &["read_file".into()], true); assert_eq!(hl.healed_count, 0);
+        assert!(!hl.blocked_secret_kinds.is_empty()); }
+    #[test] fn lean_local_prunes_bloated_tools_and_keeps_core_coding_surface() { let req = serde_json::to_vec(&json!({ "model": "qwen3-8b",
+            "tools": [{"type": "function", "function": {"name": "bash", "description": "run shell"}},
                 {"type": "function", "function": {"name": "read_file", "description": "read"}},
                 {"type": "function", "function": {"name": "edit_file", "description": "edit"}},
                 {"type": "function", "function": {"name": "web_search", "description": "A".repeat(400)}},
                 {"type": "function", "function": {"name": "generate_image", "description": "B".repeat(400)}},
                 {"type": "function", "function": {"name": "spawn_subagent", "description": "C".repeat(400)}}
             ]
-        })).unwrap();
-        let out = prune_request_for_lean_local(&req, &[]);
-        assert_eq!(out.original_tool_count, 6);
-        assert_eq!(out.kept_tool_count, 3);
-        assert_eq!(out.dropped_tool_names.len(), 3);
-        assert!(out.estimated_tokens_saved >= 250);
-    }
-
-    #[test]
-    fn data_recipe_scrubs_secrets_and_pii_deduplicates_and_writes_jsonl() {
-        let tmp = tempfile::tempdir().unwrap();
-        let doc = tmp.path().join("notes.md");
-        let env_file = tmp.path().join(".env");
-        let fake_oai = format!("sk-proj-{}", "a".repeat(32));
+        })).unwrap(); let out = prune_request_for_lean_local(&req, &[]); assert_eq!(out.original_tool_count, 6);
+        assert_eq!(out.kept_tool_count, 3); assert_eq!(out.dropped_tool_names.len(), 3); assert!(out.estimated_tokens_saved >= 250); }
+    #[test] fn data_recipe_scrubs_secrets_and_pii_deduplicates_and_writes_jsonl() { let tmp = tempfile::tempdir().unwrap();
+        let doc = tmp.path().join("notes.md"); let env_file = tmp.path().join(".env"); let fake_oai = format!("sk-proj-{}", "a".repeat(32));
         fs::write(&doc, format!("Architecture notes for alice@acme.example with leaked {fake_oai}.\n")).unwrap();
-        fs::write(&env_file, format!("OPENAI_API_KEY={fake_oai}\n")).unwrap();
-        let out_file = tmp.path().join("train.jsonl");
-
-        let report = build_training_dataset(&DataRecipeRequest {
-            format: DataRecipeFormat::Chatml,
-            conversations: vec![RecipeConversationInput {
-                id: "c1".into(), title: "Rust fix".into(), system_prompt: None,
-                turns: vec![RecipeTurnInput {
-                    user: "Contact bob@beta.example about /Users/sean/secret.rs".into(),
-                    assistant: Some(format!("Fixed it! Never use {fake_oai}.")),
-                    thinking: None, rejected_assistant: None,
-                }],
-            }],
-            source_files: vec![doc, env_file],
-            data_dir: None,
-            include_taskmarket_playbooks: false,
-            scrub_secrets: true,
-            mask_pii: true,
-            private_words: vec![],
-            include_thinking: false,
-            host_ram_bytes: 48 * GIB,
-            output_path: Some(out_file.clone()),
-        }).unwrap();
-
-        assert_eq!(report.row_count, 2);
-        assert!(report.secrets_redacted_count >= 2);
-        assert!(report.pii_entities_masked_count >= 2);
+        fs::write(&env_file, format!("OPENAI_API_KEY={fake_oai}\n")).unwrap(); let out_file = tmp.path().join("train.jsonl");
+        let report = build_training_dataset(&DataRecipeRequest { format: DataRecipeFormat::Chatml,
+            conversations: vec![RecipeConversationInput { id: "c1".into(), title: "Rust fix".into(), system_prompt: None,
+                turns: vec![RecipeTurnInput { user: "Contact bob@beta.example about /Users/sean/secret.rs".into(),
+                    assistant: Some(format!("Fixed it! Never use {fake_oai}.")), thinking: None, rejected_assistant: None, }], }],
+            source_files: vec![doc, env_file], data_dir: None, include_taskmarket_playbooks: false, scrub_secrets: true, mask_pii: true,
+            private_words: vec![], include_thinking: false, host_ram_bytes: 48 * GIB, output_path: Some(out_file.clone()), }).unwrap();
+        assert_eq!(report.row_count, 2); assert!(report.secrets_redacted_count >= 2); assert!(report.pii_entities_masked_count >= 2);
         let written = fs::read_to_string(&out_file).unwrap();
         assert!(!written.contains(&fake_oai), "training JSONL must never leak raw secret");
-        assert!(!written.contains("alice@acme.example"));
-        assert!(!written.contains("bob@beta.example"));
-        assert!(report.warnings.iter().any(|w| w.code == "source_file_skipped"));
-    }
-
-    #[test]
-    fn pareto_quant_ranking_prefers_unsloth_dynamic_and_lora_planner_checks_eviction() {
-        let mk = |id: &str, q: &str, gb: u64| HfGgufCandidate {
-            id: id.into(), filename: format!("{id}.gguf"), quant_label: q.into(),
+        assert!(!written.contains("alice@acme.example")); assert!(!written.contains("bob@beta.example"));
+        assert!(report.warnings.iter().any(|w| w.code == "source_file_skipped")); }
+    #[test] fn pareto_quant_ranking_prefers_unsloth_dynamic_and_lora_planner_checks_eviction() {
+        let mk = |id: &str, q: &str, gb: u64| HfGgufCandidate { id: id.into(), filename: format!("{id}.gguf"), quant_label: q.into(),
             files: vec![], total_bytes_known: Some(gb * GIB), has_missing_sizes: false,
-            split_shard_count: 1, has_mmproj_sibling: false, download_specs: vec![],
-        };
-        let ranked = rank_gguf_candidates_pareto(&[
-            mk("m-q4km", "Q4_K_M", 18),
-            mk("m-ud-q4kxl", "UD-Q4_K_XL", 19),
-            mk("m-q8", "Q8_0", 40),
-        ], 48 * GIB, Some(100 * GIB));
-        assert_eq!(ranked[0].candidate_id, "m-ud-q4kxl");
-        assert!(ranked[0].is_unsloth_dynamic && ranked[0].recommended);
+            split_shard_count: 1, has_mmproj_sibling: false, download_specs: vec![], }; let ranked = rank_gguf_candidates_pareto(&[
+            mk("m-q4km", "Q4_K_M", 18), mk("m-ud-q4kxl", "UD-Q4_K_XL", 19), mk("m-q8", "Q8_0", 40),], 48 * GIB, Some(100 * GIB));
+        assert_eq!(ranked[0].candidate_id, "m-ud-q4kxl"); assert!(ranked[0].is_unsloth_dynamic && ranked[0].recommended);
         assert!(!ranked.iter().find(|r| r.candidate_id == "m-q8").unwrap().fits_ram);
-
-        let plan = estimate_apple_silicon_lora_plan(10 * GIB, 4096, 24 * GIB, 8 * GIB, 16, 1, 4);
-        assert!(plan.fits);
-        assert!(plan.evict_resident_chat_first);
-        assert!(plan.mlx_command.contains("mlx_lm.lora"));
-        let too_big = estimate_apple_silicon_lora_plan(14 * GIB, 4096, 24 * GIB, 0, 16, 1, 4);
-        assert!(!too_big.fits);
-    }
-}
+        let plan = estimate_apple_silicon_lora_plan(10 * GIB, 4096, 24 * GIB, 8 * GIB, 16, 1, 4); assert!(plan.fits);
+        assert!(plan.evict_resident_chat_first); assert!(plan.mlx_command.contains("mlx_lm.lora"));
+        let too_big = estimate_apple_silicon_lora_plan(14 * GIB, 4096, 24 * GIB, 0, 16, 1, 4); assert!(!too_big.fits); } }

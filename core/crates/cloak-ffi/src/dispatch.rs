@@ -459,6 +459,67 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
             let p = ffi_params!(params; model_weight_bytes: u64, context_length: u32, host_ram_bytes: u64, #[serde(default)] resident_chat_bytes: u64, #[serde(default = "default_lora_rank")] lora_rank: u32, #[serde(default = "default_one_u32")] batch_size: u32, #[serde(default = "default_quant_bits")] quant_bits: u8);
             val(cloak_core::estimate_apple_silicon_lora_plan(p.model_weight_bytes, p.context_length, p.host_ram_bytes, p.resident_chat_bytes, p.lora_rank, p.batch_size, p.quant_bits))
         }
+        "local_ai.resolve_model_matrix" => {
+            let p = ffi_params!(default params; data_dir: Option<PathBuf>, platform: Option<String>, ram_gib: Option<u32>, vram_gib: Option<u32>, backend: Option<String>, #[serde(default)] chip_tier: u8, free_disk_gib: Option<u32>);
+            let (allowed, recommended) = cloak_core::ModelMatrixStore::new(&p.data_dir.unwrap_or_else(default_data_dir)).load_verified();
+            let mut q = cloak_core::detect_host_machine_spec(p.free_disk_gib.map(|g| u64::from(g) * 1_000_000_000), p.chip_tier);
+            if let Some(pl) = p.platform { q.platform = pl; }
+            if let Some(r) = p.ram_gib { q.ram_gib = r; }
+            if p.vram_gib.is_some() { q.vram_gib = p.vram_gib; }
+            if p.backend.is_some() { q.backend = p.backend; }
+            val(cloak_core::resolve_machine_model_matrix(&allowed, &recommended, &q))
+        }
+        "local_ai.apply_thinking_budget" => {
+            let p = ffi_params!(params; request_json: String, budget_tokens: Option<u32>);
+            let (out, applied) = cloak_core::apply_thinking_budget_to_request(p.request_json.as_bytes(), p.budget_tokens);
+            Ok(json!({ "dataUtf8": String::from_utf8_lossy(&out), "applied": applied }))
+        }
+        "local_ai.cut_thought_continuation" => {
+            let p = ffi_params!(params; partial: String);
+            Ok(json!({ "continuation": cloak_core::build_cut_thought_continuation(&p.partial) }))
+        }
+        "local_ai.guard_repetition_loop" => val(cloak_core::detect_and_trim_repetition_loop(&ffi_params!(params; text: String).text)),
+        "local_ai.guard_completion_loops" => {
+            let p = ffi_params!(params; completion_json: String);
+            let (out, saved) = cloak_core::guard_completion_json_loops(p.completion_json.as_bytes());
+            Ok(json!({ "dataUtf8": String::from_utf8_lossy(&out), "trimmedTokens": saved }))
+        }
+        "local_ai.scan_adoptable_weights" => {
+            let p = ffi_params!(params; home_dir: PathBuf, data_dir: Option<PathBuf>, host_ram_bytes: u64);
+            val(cloak_core::scan_adoptable_local_weights(&p.home_dir, &p.data_dir.unwrap_or_else(default_data_dir), p.host_ram_bytes))
+        }
+        "local_ai.adopt_weight_zero_copy" => {
+            let p = ffi_params!(params; source_path: PathBuf, data_dir: Option<PathBuf>, host_ram_bytes: u64, free_disk_bytes: Option<u64>);
+            val(cloak_core::adopt_local_weight_zero_copy(&p.source_path, &p.data_dir.unwrap_or_else(default_data_dir), p.host_ram_bytes, p.free_disk_bytes).map_err(|e| FfiError::failed("adopt_error", e))?)
+        }
+        "local_ai.import_agent_sessions" => {
+            let p = ffi_params!(params; home_dir: PathBuf, #[serde(default)] sources: Vec<String>, #[serde(default = "default_true")] scrub_secrets: bool, #[serde(default = "default_true")] mask_pii: bool, #[serde(default)] private_words: Vec<String>, max_sessions: Option<usize>);
+            val(cloak_core::import_external_agent_sessions(&p.home_dir, &p.sources, p.scrub_secrets, p.mask_pii, &p.private_words, p.max_sessions.unwrap_or(15)))
+        }
+        "local_ai.analyze_prefix_boundary" => {
+            let p = ffi_params!(params; prev_request: Option<Value>, curr_request: Value, usage: Option<Value>);
+            val(cloak_core::analyze_prefix_boundary(p.prev_request.as_ref(), &p.curr_request, p.usage.as_ref()))
+        }
+        "local_ai.lora_parse_metric" => {
+            let p = ffi_params!(params; line: String, total_iters: u32, step1_started_ms: Option<u64>, now_ms: u64);
+            val(cloak_core::parse_mlx_lora_metric_line(&p.line, p.total_iters, p.step1_started_ms, p.now_ms))
+        }
+        "local_ai.lora_evaluate_promotion" => {
+            let p = ffi_params!(params; base_pass_pct: f64, adapter_pass_pct: f64, base_tps: f64, adapter_tps: f64);
+            val(cloak_core::evaluate_lora_promotion(p.base_pass_pct, p.adapter_pass_pct, p.base_tps, p.adapter_tps))
+        }
+        "local_ai.speculative_qualify" => {
+            let p = ffi_params!(params; base_url: String, target_model: String, draft_model: String);
+            val(ffi_runtime().block_on(cloak_core::qualify_speculative_loopback(&p.base_url, &p.target_model, &p.draft_model)).map_err(|e| FfiError::failed("speculative_error", e))?)
+        }
+        "local_ai.mcp_tool_defs" => val(cloak_core::local_ai_mcp_tool_definitions()),
+        "local_ai.mcp_dispatch" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, home_dir: Option<PathBuf>, name: String, #[serde(default)] arguments: Value, profile: Option<SecurityProfile>);
+            let dir = p.data_dir.unwrap_or_else(default_data_dir);
+            let home = p.home_dir.or_else(cloak_core::user_home_dir).unwrap_or_else(|| dir.clone());
+            cloak_core::dispatch_local_ai_mcp_tool(&dir, &home, &p.name, &p.arguments, p.profile.unwrap_or(SecurityProfile::LocalOnly))
+                .map_err(|e| FfiError::failed("local_ai_mcp_error", e))
+        }
         "mcp_firewall.tokenize_tool_name" => val(MCPFirewallPolicy::tokenize_tool_name(&ffi_params!(params; name: String).name)),
         "mcp_firewall.is_likely_mutating_tool" => Ok(json!({ "mutating": MCPFirewallPolicy::is_likely_mutating_tool(&ffi_params!(params; name: String).name) })),
         "mcp_firewall.config_snippet" => {

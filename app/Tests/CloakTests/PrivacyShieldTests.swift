@@ -437,6 +437,24 @@ struct PrivacyShieldTests {
         await door.close()
     }
 
+    @Test func localAIWave2MatrixLoopGuardAndMcpTools() async throws {
+        let dir = Self.tempDir("wave2-mcp"); try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let macLow = try CloakFFI.resolveModelMatrix(dataDir: dir.path, platform: "macos", ramGiB: 64, backend: "metal", chipTier: 2, freeDiskGiB: 15)
+        #expect(macLow.matchedTierId == "macos-64gb" && macLow.diskConstrainedIds.contains("qwen38-flash-next-jang2l"))
+        let win24 = try CloakFFI.resolveModelMatrix(dataDir: dir.path, platform: "windows", ramGiB: 32, vramGiB: 24, backend: "cuda", freeDiskGiB: 200)
+        #expect(win24.allowedModels.allSatisfy { $0.model.format != "mlx" } && win24.defaultModelId == "inkling-mini-nvfp4-gguf")
+        let bud = try CloakFFI.applyThinkingBudget(requestJSON: #"{"model":"qwen3","messages":[]}"#, budgetTokens: 512)
+        #expect(bud.applied && bud.dataUtf8.contains("512"))
+        #expect((try CloakFFI.cutThoughtContinuation(partial: "<think>plan")).contains("</think>"))
+        let loopText = String(repeating: "Verify the exact file digest now. ", count: 6)
+        #expect((try CloakFFI.guardRepetitionLoop(loopText)).loopDetected)
+        let mcpData = try CloakFFI.localAIMcpDispatch(dataDir: dir.path, homeDir: dir.path, name: "cloak_models_matrix", argumentsJSON: Data(#"{"platform":"ios","ramGib":8}"#.utf8), profile: "localOnly")
+        #expect(String(decoding: mcpData, as: UTF8.self).contains("inkling-mini-ios-lookatmyquant"))
+        let defs = try CloakFFI.localAIMcpToolDefsJSON()
+        #expect(String(decoding: defs, as: UTF8.self).contains("cloak_routines_manage"))
+    }
+
     private static func tempDir(_ prefix: String) -> URL { FileManager.default.temporaryDirectory.appending(path: "\(prefix)-\(UUID().uuidString.prefix(8))") }
     private static func makeDoor(in folder: URL, standIn: PayTests.StandIn, policy: @escaping @Sendable () -> PrivacyShieldPolicy, neuralDetector: NeuralSpanDetector? = nil) -> Door {
         let key = SymmetricKey(size: .bits256)

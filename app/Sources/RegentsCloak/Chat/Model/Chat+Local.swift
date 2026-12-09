@@ -148,6 +148,39 @@ extension Chat {
 
     func stopAnswer(in id: UUID) { answering[id]?.task.cancel() }
 
+    /// Mid-stream Cut-Thought (#6): closes an open `<think>` block and immediately generates the answer.
+    func cutThinkingInLocalAnswer(in id: UUID) {
+        guard let active = answering[id], let conv = conversations.first(where: { $0.id == id }),
+              let turn = conv.turns.first(where: { $0.id == active.turn }) else { return }
+        let continuation = (try? CloakFFI.cutThoughtContinuation(partial: active.partial)) ?? "</think>\n\n"
+        active.task.cancel()
+        answering[id] = nil
+        let external = settings.externalLocalSelection, builtIn = answerDownload?.model, lora = activeUnfilteredLora
+        let modelName = activeModelName(for: .llama, conversation: conv)
+        let prompt = "\(turn.original)\n\n[Partial thinking already completed — stop thinking and write the concise final answer now:]\n\(continuation)"
+        let task = Task { [weak self] in
+            guard let self else { return }
+            let result: Result<LocalAnswer, AnswerStop>
+            if let external {
+                do {
+                    let raw = try await Self.completeExternal(external, messages: [.user(prompt)], reasoningEffort: .fast, includeRich: false)
+                    let txt = ((try? JSONSerialization.jsonObject(with: raw) as? [String: Any])?["choices"] as? [[String: Any]])?.first
+                        .flatMap { ($0["message"] as? [String: Any])?["content"] as? String } ?? ""
+                    result = txt.isEmpty ? .failure(.emptyAnswer) : .success(LocalAnswer(text: txt, thinking: active.partial))
+                } catch { result = .failure(.stopped) }
+            } else if let model = builtIn {
+                do throws(AnswerStop) {
+                    let ans = try await self.supervisor.answer([.user(prompt)], with: model, lora: lora, reasoningEffort: .fast, onStage: { _ in }, onPartial: { [weak self] p in
+                        Task { @MainActor [weak self] in if var c = self?.answering[id], c.turn == turn.id { c.partial = p; self?.answering[id] = c } }
+                    })
+                    result = .success(LocalAnswer(text: ans.text, thinking: active.partial))
+                } catch { result = .failure(error) }
+            } else { result = .failure(.failed(.modelMissing)) }
+            self.answered(turn.id, in: id, result, model: modelName)
+        }
+        answering[id] = Answering(turn: turn.id, started: .now, stage: .answering, didColdStart: false, partial: "", task: task)
+    }
+
     func answerRemotePhoneTurn(
         _ request: CloakRemoteChatTurnRequest, authorizedFolders: [PhoneScreenshotFolder],
         onPartial: (@Sendable (String) -> Void)? = nil
@@ -221,7 +254,8 @@ extension Chat {
               let index = conversation.turns.firstIndex(where: { $0.id == turn }) else { return }
         switch result {
         case .success(let reply):
-            let cleanedText = (try? CloakFFI.stripLeakedToolMarkup(reply.text).cleaned) ?? reply.text
+            let stripped = (try? CloakFFI.stripLeakedToolMarkup(reply.text).cleaned) ?? reply.text
+            let cleanedText = (try? CloakFFI.guardRepetitionLoop(stripped)).map { $0.loopDetected ? $0.cleanedText : stripped } ?? stripped
             conversation.turns[index].answer = cleanedText
             conversation.turns[index].handoffSourceDevice = nil
             conversation.turns[index].handoffAnswerID = UUID()

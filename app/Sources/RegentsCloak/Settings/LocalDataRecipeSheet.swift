@@ -15,6 +15,8 @@ struct LocalDataRecipeSheet: View {
 
     @State private var format: FormatOption = .chatml
     @State private var sourceFiles: [URL] = []
+    @State private var importedAgentConvs: [RecipeConversationInputDTO] = []
+    @State private var agentImportBadge: String?
     @State private var includePlaybooks = true
     @State private var scrubSecrets = true
     @State private var maskPII = true
@@ -65,8 +67,17 @@ struct LocalDataRecipeSheet: View {
                             }
                         }
                     }
-                    Toggle("Include accepted Taskmarket winning playbooks", isOn: $includePlaybooks)
-                    Toggle("Include <think> reasoning traces", isOn: $includeThinking)
+                    LabeledContent("Agent sessions") {
+                        HStack(spacing: 8) {
+                            Text(agentImportBadge ?? "Claude Code, Codex, Hermes, Pi").font(.caption).foregroundStyle(.secondary)
+                            Button("Import & Scrub") { importAgentSessions() }.controlSize(.small)
+                                .tip("Imports local coding sessions and scrubs secrets/PII with Privacy Shield before building JSONL.")
+                        }
+                    }
+                    Toggle("Taskmarket playbooks", isOn: $includePlaybooks)
+                        .tip("Adds accepted winning Taskmarket workflows stored locally on this Mac.")
+                    Toggle("Include <think> traces", isOn: $includeThinking)
+                        .tip("Preserves model thought blocks in assistant turns for reasoning fine-tuning.")
                 }
 
                 Section("Privacy Shield Scrubbing") {
@@ -152,7 +163,7 @@ struct LocalDataRecipeSheet: View {
                 id: c.id.uuidString, title: c.title, systemPrompt: nil,
                 turns: c.turns.map { RecipeTurnInputDTO(user: $0.original, assistant: $0.answer, thinking: $0.thinking) }
             )
-        }
+        } + importedAgentConvs
         let files = sourceFiles.map(\.path)
         let fmt = format.wireValue, playbooks = includePlaybooks, secrets = scrubSecrets, pii = maskPII, thinking = includeThinking
         let words = PrivacyShieldPolicy.parsePrivateTerms(settings.doorPrivateTerms)
@@ -170,6 +181,21 @@ struct LocalDataRecipeSheet: View {
                 }.value
             } catch {
                 errorText = error.localizedDescription
+            }
+        }
+    }
+
+    private func importAgentSessions() {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let words = PrivacyShieldPolicy.parsePrivateTerms(settings.doorPrivateTerms)
+        let sec = scrubSecrets, pii = maskPII
+        Task.detached(priority: .userInitiated) {
+            let rep = try? CloakFFI.importExternalAgentSessions(homeDir: home, scrubSecrets: sec, maskPII: pii, privateWords: words)
+            await MainActor.run {
+                if let rep {
+                    importedAgentConvs = rep.conversations
+                    agentImportBadge = "\(rep.conversations.count) threads · \(rep.secretsRedacted) secrets / \(rep.piiMasked) PII scrubbed"
+                }
             }
         }
     }

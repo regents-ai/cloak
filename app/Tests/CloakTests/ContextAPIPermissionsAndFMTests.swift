@@ -122,7 +122,11 @@ struct ContextAPIPermissionsAndFMTests {
         #expect((mcpInitResult["serverInfo"] as? [String: Any])?["name"] as? String == "cloak-context")
         let mcpList = try await sendHTTP(method: "POST", url: door.contextMCPURL, apiKey: apiKey, body: try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 2, "method": "tools/list"]))
         let tools = try #require(((try JSONSerialization.jsonObject(with: mcpList.data) as? [String: Any])?["result"] as? [String: Any])?["tools"] as? [[String: Any]])
-        #expect(Set(tools.compactMap { $0["name"] as? String }) == ["cloak_get_profile", "cloak_search_library", "cloak_get_memory", "cloak_get_projects", "cloak_write_draft"])
+        #expect(Set(tools.compactMap { $0["name"] as? String }) == [
+            "cloak_get_profile", "cloak_search_library", "cloak_get_memory", "cloak_get_projects", "cloak_write_draft",
+            "cloak_models_matrix", "cloak_models_adopt_scan", "cloak_sessions_import_scrub",
+            "cloak_kv_cache_inspect", "cloak_lora_plan_or_propose", "cloak_speculative_check", "cloak_routines_manage",
+        ])
         let mcpCallOK = try await sendHTTP(method: "POST", url: door.contextMCPURL, apiKey: apiKey, body: try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "cloak_search_library", "arguments": ["query": "monthly rent", "purpose": "Verify lease cost"]]]))
         let mcpCallOKText = String(decoding: mcpCallOK.data, as: UTF8.self)
         #expect(mcpCallOKText.contains("lease.md")); #expect(mcpCallOKText.contains("$2,800"))

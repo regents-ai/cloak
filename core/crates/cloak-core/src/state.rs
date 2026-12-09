@@ -67,6 +67,10 @@ pub struct ConnectedAppPolicy {
     #[serde(default)]
     pub lean_local_mode: bool,
     #[serde(default)]
+    pub thinking_budget_tokens: Option<u32>,
+    #[serde(default)]
+    pub repetition_guard_enabled: bool,
+    #[serde(default)]
     pub project_id: Option<Uuid>,
 }
 

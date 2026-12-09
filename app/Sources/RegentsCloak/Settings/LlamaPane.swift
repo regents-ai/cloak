@@ -19,6 +19,7 @@ struct LlamaPane: View {
     @State private var checkingUpdates = false
     @State private var overridesReport: UserModelOverridesReport?
     @State private var freeDiskBytes: UInt64? = MacHardwareProfile.availableDiskBytes(at: Launch.layout.support)
+    @State private var matrixResolution: MachineMatrixResolutionDTO?
     @ScaledMetric(relativeTo: .body) private var roleSymbolWidth: CGFloat = 16
 
     private static func ranked(_ models: [ModelDownload]) -> [ModelDownload] {
@@ -157,8 +158,8 @@ struct LlamaPane: View {
             }
             userOverridesSection
         }
-        .onAppear { refresh(); scanLocalServers(); inspectInstalledGGUFs(); loadUserOverrides(); if settings.securityProfile != .localOnly { checkModelUpdates() } }
-        .onReturn { refresh(); scanLocalServers(); inspectInstalledGGUFs(); loadUserOverrides() }
+        .onAppear { refresh(); refreshMatrix(); scanLocalServers(); inspectInstalledGGUFs(); loadUserOverrides(); if settings.securityProfile != .localOnly { checkModelUpdates() } }
+        .onReturn { refresh(); refreshMatrix(); scanLocalServers(); inspectInstalledGGUFs(); loadUserOverrides() }
         .onChange(of: downloads.map(\.state)) { refresh(); inspectInstalledGGUFs() }
     }
 
@@ -174,8 +175,9 @@ struct LlamaPane: View {
                     Spacer()
                     Text(hardware.summaryBadge(freeDiskBytes: freeDiskBytes)).font(.caption2.weight(.medium)).foregroundStyle(.secondary).monospacedDigit()
                         .padding(.horizontal, 7).padding(.vertical, 2).background(Color.primary.opacity(0.06), in: Capsule())
+                        .tip(matrixResolution.map { "Matrix \($0.matrixRevision) · \($0.matchedTierLabel) · \($0.recommendedModels.count) recommended of \($0.allowedModels.count) allowed\($0.diskConstrainedIds.isEmpty ? "" : " · \($0.diskConstrainedIds.count) constrained by free disk")" } ?? hardware.summaryBadge)
                 }
-                Text(LocalModelCatalog.hardwareGuidance(memoryGiB: hardware.memoryGiB, chipTier: chipTier, chipGeneration: hardware.generation))
+                Text(matrixResolution?.guidance ?? LocalModelCatalog.hardwareGuidance(memoryGiB: hardware.memoryGiB, chipTier: chipTier, chipGeneration: hardware.generation))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.padding(.vertical, 2)
 
@@ -407,6 +409,16 @@ struct LlamaPane: View {
     }
 
     private func refresh() { freeDiskBytes = MacHardwareProfile.availableDiskBytes(at: Launch.layout.support); downloads.forEach { $0.refreshAsync() }; adapterDownloads.values.forEach { $0.refreshAsync() } }
+    private func refreshMatrix() {
+        let hw = MacHardwareProfile.current
+        let tier: UInt8 = switch hw.tier { case .base: 0; case .pro: 1; case .max: 2; case .ultra: 3 }
+        let diskGiB = freeDiskBytes.map { UInt32(min($0 / 1_000_000_000, UInt64(UInt32.max))) }
+        let dir = Launch.layout.support.path
+        Task.detached(priority: .utility) {
+            let res = try? CloakFFI.resolveModelMatrix(dataDir: dir, platform: "macos", ramGiB: UInt32(hw.memoryGiB), backend: "metal", chipTier: tier, freeDiskGiB: diskGiB)
+            await MainActor.run { matrixResolution = res }
+        }
+    }
     private static func statusPill(_ status: TestedModelRecord.QualificationStatus) -> StatusPill {
         let tone: Tone = switch status { case .verifiedDefault, .verifiedAlternative: .ready; case .evaluationCandidate: .off; case .experimentalEngine: .attention }
         return StatusPill(status.badge, tone)

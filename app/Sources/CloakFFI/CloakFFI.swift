@@ -444,6 +444,62 @@ public struct AppleSiliconLoraPlanDTO: Codable, Equatable, Sendable {
     public let recommendedRank, recommendedLoraLayers, recommendedBatchSize, recommendedMaxSeqLen: UInt32
     public let summary, mlxCommand: String
 }
+public struct MatrixCapabilitiesDTO: Codable, Equatable, Sendable {
+    public let images, tools, streaming, reasoningEffort: Bool
+}
+public struct MatrixModelEntryDTO: Codable, Equatable, Sendable, Identifiable {
+    public let id, displayName, family, role, status, runtime, format, repo, revision, primaryFile, license, summary: String
+    public let builtInModelName, sha256: String?; public let platforms, backends: [String]
+    public let downloadGB, workingMemoryGB: Double; public let minRamGiB, minVramGiB, minFreeDiskGiB, contextTokens: UInt32
+    public let minChipTier: UInt8; public let capabilities: MatrixCapabilitiesDTO
+}
+public struct EvaluatedMatrixModelDTO: Codable, Equatable, Sendable, Identifiable {
+    public let model: MatrixModelEntryDTO; public let recommended: Bool; public let recommendedRoles: [String]
+    public let fitsRam, fitsVram, fitsDisk: Bool; public let fitNote: String
+    public var id: String { model.id }
+}
+public struct MachineMatrixResolutionDTO: Codable, Equatable, Sendable {
+    public let matrixRevision, matchedTierId, matchedTierLabel, platform, guidance: String
+    public let defaultModelId: String?; public let recommendedByRole: [String: String]
+    public let recommendedModels, allowedModels: [EvaluatedMatrixModelDTO]; public let diskConstrainedIds: [String]
+}
+public struct RepetitionGuardResultDTO: Codable, Equatable, Sendable {
+    public let loopDetected: Bool; public let cleanedText: String; public let trimmedTokens: Int
+    public let reason: String?; public let suggestedPresencePenalty: Float?
+}
+public struct AdoptableWeightCandidateDTO: Codable, Equatable, Sendable, Identifiable {
+    public let id, source, displayName, format, path: String; public let sizeBytes: UInt64
+    public let alreadyPinned, fitsRam: Bool
+}
+public struct AgentSessionImportReportDTO: Codable, Equatable, Sendable {
+    public let conversations: [RecipeConversationInputDTO]; public let sourcesScanned: [String]
+    public let filesScanned, secretsRedacted, piiMasked: Int
+}
+public struct PrefixCacheDiagnosticDTO: Codable, Equatable, Sendable {
+    public let promptTokens, cachedTokens: UInt64?; public let hitRatePct: UInt8?
+    public let stablePrefixMessages: Int; public let cacheBusters: [String]
+}
+public struct LoraMetricsPointDTO: Codable, Equatable, Sendable, Identifiable {
+    public let iter: UInt32; public let trainLoss, valLoss, tokensPerSec: Double?; public let etaSeconds: UInt64?
+    public var id: UInt32 { iter }
+}
+public struct LoraPromotionDecisionDTO: Codable, Equatable, Sendable {
+    public let promoteRecommended: Bool; public let qualityDeltaPct, speedRatio: Double; public let summary: String
+}
+public struct SpeculativeQualificationReportDTO: Codable, Equatable, Sendable {
+    public let keepEnabled: Bool; public let baselineTokPerSec, draftTokPerSec, speedupRatio: Double; public let summary: String
+}
+public struct LocalRoutineSpecDTO: Codable, Equatable, Sendable, Identifiable {
+    public let id, title, scheduleCron, prompt: String; public let allowWebResearch, enabled: Bool
+    public let lastRunAt, lastSummary: String?
+    public init(id: String = UUID().uuidString, title: String, scheduleCron: String, prompt: String, allowWebResearch: Bool, enabled: Bool = true, lastRunAt: String? = nil, lastSummary: String? = nil) {
+        self.id = id; self.title = title; self.scheduleCron = scheduleCron; self.prompt = prompt
+        self.allowWebResearch = allowWebResearch; self.enabled = enabled; self.lastRunAt = lastRunAt; self.lastSummary = lastSummary
+    }
+}
+public struct RoutineExecutionPlanDTO: Codable, Equatable, Sendable {
+    public let routineId, networkMode, redactedQuery, note: String; public let webSearchAllowed, routeViaTor: Bool; public let redactedEntities: Int
+}
 
 public extension CloakFFI {
     static func inspectGGUF(at path: String) throws -> GGUFMetadata {
@@ -716,5 +772,64 @@ public extension CloakFFI {
             modelWeightBytes: modelWeightBytes, contextLength: contextLength, hostRamBytes: hostRamBytes,
             residentChatBytes: residentChatBytes, loraRank: loraRank, batchSize: batchSize, quantBits: quantBits
         ))
+    }
+    static func resolveModelMatrix(
+        dataDir: String? = nil, platform: String? = nil, ramGiB: UInt32? = nil, vramGiB: UInt32? = nil,
+        backend: String? = nil, chipTier: UInt8 = 0, freeDiskGiB: UInt32? = nil
+    ) throws -> MachineMatrixResolutionDTO {
+        struct R: Encodable { let dataDir, platform, backend: String?; let ramGib, vramGib, freeDiskGib: UInt32?; let chipTier: UInt8 }
+        return try invoke("local_ai.resolve_model_matrix", params: R(
+            dataDir: dataDir, platform: platform, backend: backend, ramGib: ramGiB, vramGib: vramGiB, freeDiskGib: freeDiskGiB, chipTier: chipTier
+        ))
+    }
+    static func applyThinkingBudget(requestJSON: String, budgetTokens: UInt32?) throws -> (dataUtf8: String, applied: Bool) {
+        struct R: Encodable { let requestJson: String; let budgetTokens: UInt32? }; struct O: Decodable { let dataUtf8: String; let applied: Bool }
+        let o: O = try invoke("local_ai.apply_thinking_budget", params: R(requestJson: requestJSON, budgetTokens: budgetTokens))
+        return (o.dataUtf8, o.applied)
+    }
+    static func cutThoughtContinuation(partial: String) throws -> String {
+        struct R: Encodable { let partial: String }; struct O: Decodable { let continuation: String }
+        return try (invoke("local_ai.cut_thought_continuation", params: R(partial: partial)) as O).continuation
+    }
+    static func guardRepetitionLoop(_ text: String) throws -> RepetitionGuardResultDTO {
+        struct R: Encodable { let text: String }; return try invoke("local_ai.guard_repetition_loop", params: R(text: text))
+    }
+    static func guardCompletionLoops(completionJSON: String) throws -> (dataUtf8: String, trimmedTokens: Int) {
+        struct R: Encodable { let completionJson: String }; struct O: Decodable { let dataUtf8: String; let trimmedTokens: Int }
+        let o: O = try invoke("local_ai.guard_completion_loops", params: R(completionJson: completionJSON))
+        return (o.dataUtf8, o.trimmedTokens)
+    }
+    static func scanAdoptableWeights(homeDir: String, dataDir: String? = nil, hostRamBytes: UInt64) throws -> [AdoptableWeightCandidateDTO] {
+        struct R: Encodable { let homeDir: String; let dataDir: String?; let hostRamBytes: UInt64 }
+        return try invoke("local_ai.scan_adoptable_weights", params: R(homeDir: homeDir, dataDir: dataDir, hostRamBytes: hostRamBytes))
+    }
+    static func adoptWeightZeroCopy(sourcePath: String, dataDir: String? = nil, hostRamBytes: UInt64, freeDiskBytes: UInt64? = nil) throws -> ModelArtifactDTO {
+        struct R: Encodable { let sourcePath: String; let dataDir: String?; let hostRamBytes: UInt64; let freeDiskBytes: UInt64? }
+        return try invoke("local_ai.adopt_weight_zero_copy", params: R(sourcePath: sourcePath, dataDir: dataDir, hostRamBytes: hostRamBytes, freeDiskBytes: freeDiskBytes))
+    }
+    static func importExternalAgentSessions(homeDir: String, sources: [String] = [], scrubSecrets: Bool = true, maskPII: Bool = true, privateWords: [String] = [], maxSessions: Int = 15) throws -> AgentSessionImportReportDTO {
+        struct R: Encodable { let homeDir: String; let sources: [String]; let scrubSecrets, maskPii: Bool; let privateWords: [String]; let maxSessions: Int }
+        return try invoke("local_ai.import_agent_sessions", params: R(homeDir: homeDir, sources: sources, scrubSecrets: scrubSecrets, maskPii: maskPII, privateWords: privateWords, maxSessions: maxSessions))
+    }
+    static func parseLoraMetricLine(_ line: String, totalIters: UInt32, step1StartedMs: UInt64?, nowMs: UInt64) throws -> LoraMetricsPointDTO? {
+        struct R: Encodable { let line: String; let totalIters: UInt32; let step1StartedMs: UInt64?; let nowMs: UInt64 }
+        return try invoke("local_ai.lora_parse_metric", params: R(line: line, totalIters: totalIters, step1StartedMs: step1StartedMs, nowMs: nowMs))
+    }
+    static func evaluateLoraPromotion(basePassPct: Double, adapterPassPct: Double, baseTps: Double, adapterTps: Double) throws -> LoraPromotionDecisionDTO {
+        struct R: Encodable { let basePassPct, adapterPassPct, baseTps, adapterTps: Double }
+        return try invoke("local_ai.lora_evaluate_promotion", params: R(basePassPct: basePassPct, adapterPassPct: adapterPassPct, baseTps: baseTps, adapterTps: adapterTps))
+    }
+    static func qualifySpeculativeLoopback(baseURL: String, targetModel: String, draftModel: String) throws -> SpeculativeQualificationReportDTO {
+        struct R: Encodable { let baseUrl, targetModel, draftModel: String }
+        return try invoke("local_ai.speculative_qualify", params: R(baseUrl: baseURL, targetModel: targetModel, draftModel: draftModel))
+    }
+    static func localAIMcpToolDefsJSON() throws -> Data { try invokeRawJSONData("local_ai.mcp_tool_defs") }
+    static func localAIMcpDispatch(dataDir: String?, homeDir: String?, name: String, argumentsJSON: Data, profile: String) throws -> Data {
+        var obj: [String: Any] = ["name": name, "profile": profile]
+        if let dataDir { obj["dataDir"] = dataDir }
+        if let homeDir { obj["homeDir"] = homeDir }
+        if let argsObj = try? JSONSerialization.jsonObject(with: argumentsJSON) { obj["arguments"] = argsObj }
+        let raw = try JSONSerialization.data(withJSONObject: obj)
+        return try invokeRawJSONData("local_ai.mcp_dispatch", rawParamsJSON: String(data: raw, encoding: .utf8) ?? "{}")
     }
 }
