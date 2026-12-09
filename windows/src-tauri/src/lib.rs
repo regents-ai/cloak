@@ -3566,7 +3566,8 @@ pub fn run() {
             if !std::env::args().any(|a| a == login_item::BACKGROUND_FLAG) { let _ = show_main_window(handle); }
             let mem_rt = Arc::clone(&runtime);
             tauri::async_runtime::spawn(async move {
-                let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_secs(30), Duration::from_secs(30));
+                let period = Duration::from_secs(30);
+                let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
                     tick.tick().await;

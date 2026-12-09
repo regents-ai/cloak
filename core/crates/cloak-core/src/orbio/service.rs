@@ -1856,19 +1856,37 @@ mod tests {
         let (node_opt, _) = locate_incognito_worker(dir.path());
         let Some(node_bin) = node_opt else { return; };
 
-        let mut worker = SandboxedOrbioWorker::spawn(
-            &node_bin,
-            &worker_script,
-            dir.path().join("orbio-sandbox-test.log"),
-        )
-        .expect("sandboxed worker should spawn cleanly under zero-network sandbox");
-        let broker = OrbioNetworkBroker::new(None);
-        let pong = worker
-            .call(SecurityProfile::PrivateCloud, "ping", json!({}), &broker, None, false, |_| {})
-            .await
-            .expect("sandboxed worker ping must succeed");
-        assert_eq!(pong["ok"], json!(true));
-        assert_eq!(pong["fetchPatched"], json!(true));
-        assert_eq!(pong["packageVersion"], json!("0.1.0-alpha.9"));
+        #[cfg(target_os = "windows")]
+        {
+            let err = SandboxedOrbioWorker::spawn(
+                &node_bin,
+                &worker_script,
+                dir.path().join("orbio-sandbox-test.log"),
+            )
+            .expect_err("Windows must fail closed until AppContainer isolation ships");
+            assert!(
+                matches!(err, OrbioError::WorkerUnavailable(_)),
+                "expected WorkerUnavailable on Windows, got {err:?}"
+            );
+            return;
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            let mut worker = SandboxedOrbioWorker::spawn(
+                &node_bin,
+                &worker_script,
+                dir.path().join("orbio-sandbox-test.log"),
+            )
+            .expect("sandboxed worker should spawn cleanly under zero-network sandbox");
+            let broker = OrbioNetworkBroker::new(None);
+            let pong = worker
+                .call(SecurityProfile::PrivateCloud, "ping", json!({}), &broker, None, false, |_| {})
+                .await
+                .expect("sandboxed worker ping must succeed");
+            assert_eq!(pong["ok"], json!(true));
+            assert_eq!(pong["fetchPatched"], json!(true));
+            assert_eq!(pong["packageVersion"], json!("0.1.0-alpha.9"));
+        }
     }
 }

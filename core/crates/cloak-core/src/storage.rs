@@ -401,14 +401,14 @@ pub fn configure_child_death_signal(cmd: &mut Command) {
 /// Spawns a managed child process with `configure_child_death_signal`. On Linux, routes spawning through
 /// a single process-lifetime thread so `PR_SET_PDEATHSIG(SIGKILL)` never fires prematurely when a
 /// short-lived Tokio blocking/worker thread exits (`LNX-1`).
-pub fn spawn_managed_child(mut cmd: Command) -> io::Result<std::process::Child> {
+pub fn spawn_managed_child(cmd: Command) -> io::Result<std::process::Child> {
     #[cfg(target_os = "linux")] { use std::sync::{LazyLock, mpsc}; type Req = (Command, mpsc::SyncSender<io::Result<std::process::Child>>);
         static SPAWNER: LazyLock<mpsc::Sender<Req>> = LazyLock::new(|| { let (tx, rx) = mpsc::channel::<Req>();
             std::thread::Builder::new().name("cloak-child-spawner".into()).spawn(move || { IS_PERSISTENT_CHILD_SPAWNER.with(|c| c.set(true));
                 while let Ok((mut c, reply)) = rx.recv() { configure_child_death_signal(&mut c); let _ = reply.send(c.spawn()); } }).expect("spawn cloak-child-spawner thread"); tx
         }); let (rtx, rrx) = mpsc::sync_channel(1); SPAWNER.send((cmd, rtx)).map_err(|_| io::Error::other("cloak-child-spawner stopped"))?;
         rrx.recv().map_err(|_| io::Error::other("cloak-child-spawner dropped reply"))? }
-    #[cfg(not(target_os = "linux"))] { configure_child_death_signal(&mut cmd); cmd.spawn() } }
+    #[cfg(not(target_os = "linux"))] { let mut cmd = cmd; configure_child_death_signal(&mut cmd); cmd.spawn() } }
 /// Cross-platform child-process lifetime guard.
 pub struct ProcessJobObject {
     #[cfg(windows)] inner: windows_impl::WinJobHandle,

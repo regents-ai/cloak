@@ -180,7 +180,7 @@ pub fn detect_platform_isolation_posture() -> PlatformIsolationPosture { let pla
                 note: "Tasks run in a private staging workspace with network/filesystem restrictions; original project files stay untouched until you approve the diff.".into(), };
         } PlatformIsolationPosture { platform, level: PlatformIsolationLevel::StagingDirectoryOnly, mechanism: "Private staging workspace (sandbox-exec unavailable)".into(),
             note: "Original project files stay untouched until diff approval, but OS process sandboxing is unavailable.".into(), } }
-    #[cfg(target_os = "linux")] { let caps = crate::linux_sandbox::probe_linux_sandbox_capabilities(); if caps.bwrap_path.is_some() || caps.landlock_supported {
+    #[cfg(target_os = "linux")] { let caps = crate::linux_sandbox::probe_linux_sandbox_capabilities(); if caps.bwrap_path.is_some() || caps.landlock_abi.is_some() {
             return PlatformIsolationPosture { platform, level: PlatformIsolationLevel::EnforcedSandbox, mechanism: "Linux bubblewrap / Landlock + private staging workspace".into(),
                 note: "Tasks run inside an isolated staging workspace; original project files stay untouched until you approve the diff.".into(), }; } PlatformIsolationPosture {
             platform, level: PlatformIsolationLevel::StagingDirectoryOnly, mechanism: "Private staging workspace (bubblewrap/Landlock unavailable)".into(),
