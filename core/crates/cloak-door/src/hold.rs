@@ -120,13 +120,16 @@ pub(crate) fn charge(completion: &[u8], pricing: Option<Pricing>, hold: u64) -> 
 }
 
 pub(crate) fn nothing_charged(failure: &DoorFailure) -> bool {
-    matches!(failure.status.as_u16(), 400..=404 | 429)
+    matches!(failure.status.as_u16(), 400..=404 | 422 | 429)
         || matches!(failure.code,
             "venice_unavailable" | "cloak_stopped" | "sender_sidecar_unavailable" | "sender_unreachable"
             | "sender_no_turn" | "zkapi_requires_sealed_vm" | "zkapi_unreachable" | "pay_frame_too_large"
             | "prime_unavailable" | "provider_unavailable" | "provider_unreachable"
             | "engy_no_eligible_worker" | "chutes_attestation_failed" | "disallowed_provider_origin"
-            | "redirect_refused")
+            | "redirect_refused" | "opengradient_not_configured" | "opengradient_tor_not_qualified"
+            | "opengradient_profile_blocked" | "opengradient_wallet_missing"
+            | "opengradient_payment_pending" | "opengradient_budget_rejected"
+            | "opengradient_disallowed_url" | "opengradient_unsupported")
 }
 
 #[cfg(test)]

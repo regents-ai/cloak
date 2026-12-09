@@ -299,6 +299,47 @@ pub fn validate_registry_rpc_url(raw: &str) -> Result<reqwest::Url, OpenGradient
     }
 }
 
+fn is_disallowed_ipv4(v4: std::net::Ipv4Addr) -> bool {
+    let o = v4.octets();
+    let is_cgnat = o[0] == 100 && (o[1] & 0xc0) == 64;
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_multicast()
+        || v4.is_broadcast()
+        || is_cgnat
+}
+
+pub fn validate_supabase_url(raw: &str) -> Result<reqwest::Url, OpenGradientError> {
+    let url = reqwest::Url::parse(raw.trim()).map_err(|_| OpenGradientError::DisallowedUrl(raw.into()))?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || url.query().is_some()
+    {
+        return Err(OpenGradientError::DisallowedUrl(raw.into()));
+    }
+    let Some(host) = url.host_str() else {
+        return Err(OpenGradientError::DisallowedUrl(raw.into()));
+    };
+    let clean = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    if clean.parse::<std::net::IpAddr>().is_ok() {
+        return Err(OpenGradientError::DisallowedUrl(raw.into()));
+    }
+    let allowed = clean.ends_with(".supabase.co")
+        || clean == "opengradient.ai"
+        || clean.ends_with(".opengradient.ai")
+        || clean == "memchat.io"
+        || clean.ends_with(".memchat.io");
+    if allowed {
+        Ok(url)
+    } else {
+        Err(OpenGradientError::DisallowedUrl(raw.into()))
+    }
+}
+
 pub fn validate_tee_endpoint_url(raw: &str) -> Result<reqwest::Url, OpenGradientError> {
     let url = reqwest::Url::parse(raw.trim()).map_err(|_| OpenGradientError::DisallowedUrl(raw.into()))?;
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
@@ -309,12 +350,19 @@ pub fn validate_tee_endpoint_url(raw: &str) -> Result<reqwest::Url, OpenGradient
     if let Ok(ip) = clean_host.parse::<std::net::IpAddr>() {
         match ip {
             std::net::IpAddr::V4(v4) => {
-                if v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified() || v4.is_multicast() {
+                if is_disallowed_ipv4(v4) {
                     return Err(OpenGradientError::DisallowedUrl(raw.into()));
                 }
             }
             std::net::IpAddr::V6(v6) => {
-                if v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || v6.is_unique_local() || v6.is_unicast_link_local() {
+                if v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || v6.is_unique_local()
+                    || v6.is_unicast_link_local()
+                    || v6.to_ipv4_mapped().is_some_and(is_disallowed_ipv4)
+                    || v6.to_ipv4().is_some_and(is_disallowed_ipv4)
+                {
                     return Err(OpenGradientError::DisallowedUrl(raw.into()));
                 }
             }

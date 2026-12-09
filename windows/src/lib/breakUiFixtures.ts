@@ -625,6 +625,7 @@ export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): T
   if (cmd === "get_trust_proofs_snapshot") return { profile: state.securityProfile, hardware: { allowsNear: true, model: cfg.dataset === "worst" ? LONG_MODEL_ID : "deepseek-ai/DeepSeek-V3.1", nearTor: true, torRunning: true, helperInstalled: true, requireSignature: true, freshness: "tenMinutes", check: { checkedAt: cfg.dataset === "worst" ? BAD_ISO : NOW_ISO, modelServers: cfg.dataset === "worst" ? 1284 : 4, gpus: cfg.dataset === "worst" ? 1024 : 32, tlsProtocol: "TLSv1.3", tlsCipherSuite: "TLS_AES_256_GCM_SHA384", tlsKeyExchange: "X25519MLKEM768", postQuantum: true, viaTor: true }, checkStop: null, sessions: [] }, release: { version: "0.9.4", binarySha256: "9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f", signature: { status: "signed", detail: "Verified", signer: "Regents AI", thumbprint: "9f8e7d6c5b4a" }, updateKeyId: "minisign-2026", commands: [{ label: "Verify SHA-256", command: `sha256sum ${osPath(cfg.os, "regents-cloak-0.9.4.deb")}` }] }, expiry: { state: "deposit", expiresAt: cfg.dataset === "worst" ? BAD_ISO : FUTURE_3D }, expiryCare: { status: "scheduled", detail: cfg.dataset === "worst" ? `Scheduled via systemd user timer for ${LONG_EMAIL} — ${LONG_URL}` : "Reminders scheduled", autoWithdrawBeforeExpiry: true, reminders: [{ tag: "7d", fireAt: FUTURE_3D, title: "7 days left" }] }, receipts: [] } satisfies T.TrustProofsSnapshotDto as TRes;
   if (cmd === "get_provider_credentials_status") return { hasNearKey: cfg.dataset !== "empty", hasVeniceKey: cfg.dataset !== "empty", hasSurplusKey: cfg.dataset !== "empty", configuredProviders: cfg.dataset === "empty" ? [] : ["near", "venice", "surplus", "prime_inference", "openrouter"], nearSidecarAvailable: true, nearSidecarPath: osPath(cfg.os, "Cloak/sidecars/cloak-near"), senderSidecarAvailable: true, torSocksAvailable: cfg.dataset !== "empty", activeLocalServerUrl: state.localServerUrl } satisfies T.ProviderCredentialsStatusDto as TRes;
   if (cmd === "taskmarket_action") return handleTaskmarket(String(args?.action ?? ""), (args?.params ?? {}) as Record<string, unknown>, cfg) as TRes;
+  if (cmd === "opengradient_action") return handleOpenGradient(String(args?.action ?? ""), (args?.params ?? {}) as Record<string, unknown>, cfg) as TRes;
   if (cmd === "set_security_profile") { if (args?.profile) { const p = args.profile as T.SecurityProfile; state = { ...state, securityProfile: p, firewallSnapshot: { ...state.firewallSnapshot, securityProfile: p } }; } return structuredClone(state) as TRes; }
   if (cmd === "apply_firewall_preset") { if (args?.preset) state = { ...state, firewallLevel: args.preset as T.FirewallPreset }; return structuredClone(state) as TRes; }
   if (cmd === "update_firewall_rule") { if (args?.patch) state = { ...state, firewallSnapshot: { ...state.firewallSnapshot, ...(args.patch as Partial<T.FirewallSettingsSnapshot>) } }; return structuredClone(state) as TRes; }
@@ -658,4 +659,86 @@ function handleTaskmarket(action: string, p: Record<string, unknown>, cfg: Previ
   if (action === "list_submissions") return { taskId: String(p.taskId ?? "task-w1"), count: 1, submissions: [{ submissionId: "sub-1", workerAddress: "0x90F8bf6A479f320ead074411a4B0e7944Ea8c9C1", status: "submitted", artifactCount: 1, artifacts: [] }] };
   if (action === "get_submission_manifest") return { taskId: String(p.taskId ?? "task-w1"), submissionId: "sub-1", artifacts: [{ key: "deliverables/result.pdf", fileName: LONG_FILE_PDF, mimeType: "application/pdf", sizeBytes: 10_485_760, role: "deliverable", sha256: "9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f", hasSha256: true }], allArtifactsHaveSha256: true };
   return structuredClone(tmSnap);
+}
+
+function handleOpenGradient(action: string, _p: Record<string, unknown>, cfg: PreviewConfig): unknown {
+  const ds = cfg.dataset;
+  const makeReceipt = (i: number, verified: boolean) => ({
+    operationId: `og-op-${i}-9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f`,
+    mode: i % 2 === 0 ? "opengradient_private" : "opengradient_verified",
+    model: i === 0 && ds === "worst" ? LONG_MODEL_ID : i === 1 && ds === "worst" ? `نور-الهدى-عبد-الرحمن/${LONG_TAG}` : "anthropic/claude-haiku-4-5",
+    upstreamProvider: i === 0 && ds === "worst" ? "Paramètres de confidentialité et de sécurité" : "Anthropic",
+    recordedAt: ds === "worst" ? (i === 0 ? FUTURE_3D : i === 1 ? EPOCH_ISO : BAD_ISO) : NOW_ISO,
+    verifiedLocally: verified,
+    teeEndpoint: ds === "worst" ? `https://enclave-northwind-holdings-us-east-1-prod-9f8e7d6c.example.com:8443/v1/chat/completions?id=${LONG_TAG}` : "https://tee-1.opengradient.ai:8443",
+    pcrHash: "0x9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f",
+    paymentTxHash: i % 2 === 1 ? "0x4b1f9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f9f8e7d6c5b4a4c3d8e2f1a0b9c8d" : null,
+    settlementMode: i % 2 === 1 ? (ds === "worst" ? "batchHashed" : "private") : null,
+    costStatus: verified ? "settled" : "costPending",
+    disclosure: ds === "worst" ? `${LONG_DESC.slice(0, 300)} (${XSS_LITERAL})` : "Upstream LLM sees plaintext.",
+  });
+  const receipts = ds === "empty" ? [] : ds === "one" ? [makeReceipt(0, true)] : Array.from({ length: ds === "huge" ? 1000 : ds === "worst" ? 14 : 3 }, (_, i) => makeReceipt(i, !(ds === "worst" && i === 1)));
+
+  if (action === "recent_receipts") return receipts;
+  if (action === "status") {
+    if (ds === "empty") {
+      return {
+        allowedInCurrentProfile: true, profileNotice: null, authKind: "none", accountEmail: null,
+        relayUrl: "https://chat-api.memchat.io/api/v1/developer/ohttp", registryRpcUrl: "https://mainnet.base.org",
+        expectedPcrHash: null, settlementMode: "private", verifyBeforeRelease: true, walletAddress: null,
+        paymentUncertainPending: false, unresolvedOperations: 0, recentReceipts: [],
+      };
+    }
+    if (ds === "one") {
+      return {
+        allowedInCurrentProfile: true, profileNotice: null, authKind: "chatSession", accountEmail: "a@b.test",
+        relayUrl: "https://chat-api.memchat.io/api/v1/developer/ohttp", registryRpcUrl: "https://mainnet.base.org",
+        expectedPcrHash: "0x9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f", settlementMode: "private",
+        verifyBeforeRelease: true, walletAddress: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F",
+        paymentUncertainPending: false, unresolvedOperations: 1, recentReceipts: receipts,
+      };
+    }
+    if (ds === "worst") {
+      return {
+        allowedInCurrentProfile: true, profileNotice: `Restricted by Paramètres de confidentialité et de sécurité (${LONG_EMAIL})`,
+        authKind: "chatSession", accountEmail: LONG_EMAIL,
+        relayUrl: LONG_URL, registryRpcUrl: LONG_URL,
+        expectedPcrHash: "0x9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f",
+        settlementMode: "batchHashed", verifyBeforeRelease: true,
+        walletAddress: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F",
+        paymentUncertainPending: true, unresolvedOperations: 1284, recentReceipts: receipts,
+      };
+    }
+    return {
+      allowedInCurrentProfile: true, profileNotice: null, authKind: "developerApiKey", accountEmail: null,
+      relayUrl: "https://chat-api.memchat.io/api/v1/developer/ohttp", registryRpcUrl: "https://mainnet.base.org",
+      expectedPcrHash: null, settlementMode: "private", verifyBeforeRelease: true,
+      walletAddress: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F",
+      paymentUncertainPending: false, unresolvedOperations: 0, recentReceipts: receipts,
+    };
+  }
+  if (action === "list_active_tees") {
+    if (ds === "empty") return [];
+    const count = ds === "huge" ? 1000 : ds === "one" ? 1 : ds === "worst" ? 8 : 2;
+    return Array.from({ length: count }, (_, i) => ({
+      teeId: `tee-${i}-9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f`,
+      endpoint: i === 0 && ds === "worst" ? `https://enclave-northwind-holdings-us-east-1-prod-benachrichtigungseinstellungen.example.com:8443/v1/ohttp/${LONG_TAG}` : `https://tee-${i + 1}.opengradient.ai:8443`,
+      paymentAddress: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F",
+      pcrHash: "0x9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f",
+      hasOhttp: i % 2 === 0, hasTlsPin: true,
+    }));
+  }
+  if (action === "opg_status") {
+    return {
+      address: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F",
+      opgBalanceDisplay: ds === "worst" ? "12,345,678.901234567890123456" : ds === "empty" ? "0" : "42.50",
+      ethBalanceWei: ds === "worst" ? "0" : "25000000000000000",
+      permit2AllowanceDisplay: ds === "worst" ? "115792089237316195423570985008687907853269984665640564039457.584007913129639935" : "5.00",
+      hasMinimumGas: ds !== "worst",
+    };
+  }
+  if (action === "doctor") return { activeTeeCount: ds === "empty" ? 0 : ds === "one" ? 1 : ds === "worst" ? 1284 : 3 };
+  if (action === "start_cli_auth") return { authUrl: ds === "worst" ? LONG_URL : "https://hub.opengradient.ai/cli-auth?callback=http://127.0.0.1:17661", callbackPort: 17661 };
+  if (action === "opg_approve_permit2") return { txHash: "0x4b1f9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f9f8e7d6c5b4a4c3d8e2f1a0b9c8d" };
+  return { ok: true };
 }

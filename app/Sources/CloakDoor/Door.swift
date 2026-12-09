@@ -870,7 +870,7 @@ public final class Door {
             case .compat(let r):
                 dispatchedPaid = true
                 do { completion = try await parts.compatComplete(r, ready.body, ready.identity) }
-                catch let f as Failure { if f.code == "provider_unavailable" || f.code == "engy_no_eligible_worker" || f.code == "chutes_attestation_failed" { definitePreCharge = true }; throw f }
+                catch let f as Failure { if f.code == "provider_unavailable" || f.code == "engy_no_eligible_worker" || f.code == "chutes_attestation_failed" || Self.isDefinitePreChargeFailure(f) { definitePreCharge = true }; throw f }
                 catch { logger.error("door \(r.rawValue, privacy: .public) failed: \(String(describing: error), privacy: .private)"); throw Failure(502, "provider_failed", error.localizedDescription) }
             }
             providerResponded = true; var completionData = completion
@@ -939,8 +939,10 @@ public final class Door {
             await commitEstOrUnres(.walletPayment, rail: "Ethereum ETH deposit (zkAPI)", noteFn: { "Estimated \($0) compute value from token counts (settled in ETH from your zkAPI deposit)." }, detailFn: { "Estimated \($0) compute usage from zkAPI ETH deposit (reserved up to \(resStr))." },
                                    unres: .unresolvedZkAPI(reason: "provider omitted token counts"), unresDetail: "Usage unknown — Anon Inference omitted token counts (conservatively counted up to \(resStr)).")
         case .compat(let r):
-            let rail = "\(r.providerName) account (API key)"
-            await commitEstOrUnres(.accountCredit, rail: rail, noteFn: { "Estimated \($0) compute value from \(r.providerName) token counts (no wallet transfer)." }, detailFn: { "Estimated \($0) compute usage on \(r.providerName) (reserved up to \(resStr))." },
+            let isWallet = r == .openGradientVerified
+            let rail = isWallet ? "OpenGradient · Base $OPG x402" : "\(r.providerName) account (API key)"
+            let funding: SpendFundingKind = isWallet ? .walletPayment : .accountCredit
+            await commitEstOrUnres(funding, rail: rail, noteFn: { "Estimated \($0) compute value from \(r.providerName) token counts\(isWallet ? " (Base $OPG x402)" : " (no wallet transfer)")." }, detailFn: { "Estimated \($0) compute usage on \(r.providerName) (reserved up to \(resStr))." },
                                    unres: .unresolvedProvider(rail: rail, reason: "provider omitted cost or token counts"), unresDetail: "Usage unknown — \(r.providerName) omitted cost/tokens (conservatively counted up to \(resStr)).")
         }
         let entry = requests.first(where: { $0.id == ready.listed })
@@ -964,7 +966,7 @@ public final class Door {
                 switch ready.way {
                 case .venice(let p): e.sentReceipt?.usage = .unresolvedVenice(pays: p); case .surplus: e.sentReceipt?.usage = .unresolvedSurplus()
                 case .wallet: e.sentReceipt?.usage = .unresolvedBoundless(); case .near: e.sentReceipt?.usage = .unresolvedNear()
-                case .payer: e.sentReceipt?.usage = .unresolvedZkAPI(); case .compat(let r): e.sentReceipt?.usage = .unresolvedProvider(rail: "\(r.providerName) account (API key)"); case .local: break
+                case .payer: e.sentReceipt?.usage = .unresolvedZkAPI(); case .compat(let r): e.sentReceipt?.usage = .unresolvedProvider(rail: r == .openGradientVerified ? "OpenGradient · Base $OPG x402" : "\(r.providerName) account (API key)"); case .local: break
                 }
             }
             if let existing = e.sentReceipt?.spending {
@@ -978,7 +980,13 @@ public final class Door {
     }
 
     internal nonisolated static func isDefinitePreChargeFailure(_ error: Failure) -> Bool {
-        [400, 401, 402, 403, 404, 429].contains(error.status) || ["no_funds", "no_wallet", "model_not_found", "model_unavailable"].contains(error.code)
+        [400, 401, 402, 403, 404, 422, 429].contains(error.status) || [
+            "no_funds", "no_wallet", "model_not_found", "model_unavailable",
+            "opengradient_not_configured", "opengradient_tor_not_qualified",
+            "opengradient_profile_blocked", "opengradient_wallet_missing",
+            "opengradient_payment_pending", "opengradient_budget_rejected",
+            "opengradient_disallowed_url", "opengradient_unsupported",
+        ].contains(error.code)
     }
     private nonisolated static func safeMicroUSD(tokens: Int, ratePerMillion: Double) -> UInt64 {
         guard tokens > 0, ratePerMillion.isFinite, ratePerMillion > 0 else { return 0 }

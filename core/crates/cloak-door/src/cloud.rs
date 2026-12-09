@@ -881,6 +881,7 @@ pub struct CloudRouteSettings {
     pub engy_request_toploc: bool,
     pub chutes_e2ee_enabled: bool,
     pub spend_policy: SpendPolicy,
+    pub security_profile: cloak_core::SecurityProfile,
 }
 
 impl Default for CloudRouteSettings {
@@ -895,6 +896,7 @@ impl Default for CloudRouteSettings {
             prime_show_gateway_models: true, openrouter_require_zdr: false, openrouter_allowed_hosts: Vec::new(),
             openrouter_attribution: false, engy_require_zdr: true, engy_allowed_regions: Vec::new(),
             engy_request_toploc: false, chutes_e2ee_enabled: false, spend_policy: SpendPolicy::enabled_defaults(),
+            security_profile: cloak_core::SecurityProfile::LocalOnly,
         }
     }
 }
@@ -927,6 +929,7 @@ impl CloudRouteSettings {
             engy_request_toploc: cfg.engy_request_toploc,
             chutes_e2ee_enabled: cfg.chutes_e2ee_enabled,
             spend_policy: cfg.spend_policy.clone(),
+            security_profile: cfg.security_profile(),
         }
     }
 }
@@ -947,6 +950,7 @@ pub struct CompositeUpstreamAdapter {
     cloak_tor: Option<CloakTorSource>,
     helper_sender: Option<SenderClientSource>,
     vm_sender_client: Mutex<Option<Arc<SenderSidecarClient>>>,
+    data_dir: Option<PathBuf>,
     tempo_deposit_path: Option<PathBuf>,
     tempo_gate: Arc<tokio::sync::Mutex<()>>,
     surplus_gate: Arc<tokio::sync::Mutex<()>>,
@@ -959,7 +963,7 @@ impl CompositeUpstreamAdapter {
     pub fn new(local: Arc<LoopbackUpstreamAdapter>, credentials: Arc<Mutex<EncryptedCredentialStore>>, settings: Arc<Mutex<CloudRouteSettings>>) -> Self {
         Self {
             local, credentials, settings, near_client: None, cloak_tor: None, helper_sender: None,
-            vm_sender_client: Mutex::new(None), tempo_deposit_path: None,
+            vm_sender_client: Mutex::new(None), data_dir: None, tempo_deposit_path: None,
             tempo_gate: Arc::new(tokio::sync::Mutex::new(())), surplus_gate: Arc::new(tokio::sync::Mutex::new(())),
             surplus_guard_reader: Mutex::new(None), surplus_guard_writer: Mutex::new(None), zkapi_client: Mutex::new(None),
         }
@@ -968,6 +972,7 @@ impl CompositeUpstreamAdapter {
     pub fn with_near_client(mut self, source: NearClientSource) -> Self { self.near_client = Some(source); self }
     pub fn with_cloak_tor(mut self, source: CloakTorSource) -> Self { self.cloak_tor = Some(source); self }
     pub fn with_helper_sender(mut self, source: SenderClientSource) -> Self { self.helper_sender = Some(source); self }
+    pub fn with_data_dir(mut self, dir: PathBuf) -> Self { self.data_dir = Some(dir); self }
     pub fn with_tempo_deposit_path(mut self, path: Option<PathBuf>) -> Self { self.tempo_deposit_path = path; self }
     pub fn with_tempo_gate(mut self, gate: Arc<tokio::sync::Mutex<()>>) -> Self { self.tempo_gate = gate; self }
     pub fn with_surplus_gate(mut self, gate: Arc<tokio::sync::Mutex<()>>) -> Self { self.surplus_gate = gate; self }
@@ -1171,12 +1176,12 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                 DoorRoute::OpenGradientPrivate => {
                     let s = self.current_settings();
                     let tor = self.cloak_tor.as_ref().and_then(|t| t()).map(|a| format!("socks5h://{a}"));
-                    let dir = self.tempo_deposit_path.as_ref().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_else(cloak_core::default_data_dir);
-                    let svc = crate::providers::shared_opengradient_service(dir.clone(), tor);
+                    let dir = self.data_dir.clone().unwrap_or_else(cloak_core::default_data_dir);
+                    let svc = crate::providers::shared_opengradient_service(dir, tor);
                     let body: Value = serde_json::from_slice(&openai_body).map_err(|_| DoorFailure::unreadable_request("OpenGradient request must be JSON"))?;
-                    let mut ledger = cloak_core::SpendLedger::open(Some(dir.join("spend-ledger.json")), 200);
+                    // CloakDoor server already owns the authoritative SpendLedger reservation; pass None to avoid double-booking.
                     let res = svc
-                        .run_private_ohttp(cloak_core::SecurityProfile::PrivateCloud, &body, s.token_tor, &s.spend_policy, &mut ledger)
+                        .run_private_ohttp(s.security_profile, &body, s.token_tor, &s.spend_policy, None)
                         .await
                         .map_err(crate::providers::map_opengradient_error)?;
                     serde_json::to_vec(&res.body).map_err(|_| DoorFailure::invalid_upstream())
@@ -1184,7 +1189,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                 DoorRoute::OpenGradientVerified => {
                     let s = self.current_settings();
                     let tor = self.cloak_tor.as_ref().and_then(|t| t()).map(|a| format!("socks5h://{a}"));
-                    let dir = self.tempo_deposit_path.as_ref().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_else(cloak_core::default_data_dir);
+                    let dir = self.data_dir.clone().unwrap_or_else(cloak_core::default_data_dir);
                     let wallet = self.credentials.lock().ok().and_then(|c| {
                         c.wallet_address_for_kind(WalletKind::OpenGradient)
                             .map(str::to_string)
@@ -1193,11 +1198,11 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     let Some((addr, key)) = wallet else {
                         return Err(DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "opengradient_wallet_missing", "Create an isolated OpenGradient Base wallet in Cloud AI → OpenGradient first."));
                     };
-                    let svc = crate::providers::shared_opengradient_service(dir.clone(), tor);
+                    let svc = crate::providers::shared_opengradient_service(dir, tor);
                     let body: Value = serde_json::from_slice(&openai_body).map_err(|_| DoorFailure::unreadable_request("OpenGradient request must be JSON"))?;
-                    let mut ledger = cloak_core::SpendLedger::open(Some(dir.join("spend-ledger.json")), 200);
+                    // CloakDoor server already owns the authoritative SpendLedger reservation; pass None to avoid double-booking.
                     let res = svc
-                        .run_verified_x402(cloak_core::SecurityProfile::PrivateCloud, &body, &key, &addr, None, s.token_tor, &s.spend_policy, &mut ledger)
+                        .run_verified_x402(s.security_profile, &body, &key, &addr, None, s.token_tor, &s.spend_policy, None)
                         .await
                         .map_err(crate::providers::map_opengradient_error)?;
                     serde_json::to_vec(&res.body).map_err(|_| DoorFailure::invalid_upstream())

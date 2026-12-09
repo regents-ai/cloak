@@ -193,6 +193,18 @@ impl DoorState {
     pub fn config(&self) -> CloakConfig { self.inner.lock().unwrap().config.clone() }
     pub fn update_config(&self, f: impl FnOnce(&mut CloakConfig)) -> CloakConfig { let mut g = self.inner.lock().unwrap(); f(&mut g.config); g.config.clone() }
     pub fn spend_snapshot(&self) -> SpendSnapshot { self.inner.lock().unwrap().spend_ledger.snapshot(Utc::now()) }
+    pub(crate) fn authorize_direct_spend(&self, quote: &SpendQuote, policy: &SpendPolicy, now: chrono::DateTime<Utc>) -> SpendDecision {
+        self.inner.lock().unwrap().spend_ledger.authorize(quote, policy, None, None, None, now)
+    }
+    pub(crate) fn settle_direct_spend(&self, reservation_id: Uuid, actual_micro_usd: u64, tx_hash: Option<String>, cost_source: SpendCostSource) {
+        self.inner.lock().unwrap().spend_ledger.settle_detailed(reservation_id, actual_micro_usd, None, tx_hash, Some(cost_source), None, None);
+    }
+    pub(crate) fn release_direct_spend(&self, reservation_id: Uuid, failed: bool) {
+        let _ = self.inner.lock().unwrap().spend_ledger.release(reservation_id, failed);
+    }
+    pub(crate) fn mark_direct_spend_ambiguous(&self, reservation_id: Uuid) {
+        let _ = self.inner.lock().unwrap().spend_ledger.mark_ambiguous(reservation_id);
+    }
     pub fn all_spend_receipts(&self) -> Vec<SpendReceipt> { self.inner.lock().unwrap().spend_ledger.all_receipts() }
     pub fn clear_spend_receipts(&self) { self.inner.lock().unwrap().spend_ledger.clear_history(); }
     pub fn quarantined_spend_ledger(&self) -> Option<PathBuf> { self.inner.lock().unwrap().spend_ledger.quarantined_file_path().map(Path::to_path_buf) }

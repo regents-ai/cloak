@@ -75,6 +75,77 @@ fn get_or_open_kv_cache(dir: PathBuf, max_bytes: Option<u64>) -> Result<Arc<Encr
     g.insert(dir, Arc::clone(&cache));
     Ok(cache)
 }
+fn opengradient_cli_auth_task() -> &'static Mutex<Option<tokio::task::JoinHandle<()>>> {
+    static T: OnceLock<Mutex<Option<tokio::task::JoinHandle<()>>>> = OnceLock::new();
+    T.get_or_init(|| Mutex::new(None))
+}
+fn allowed_opengradient_cli_auth_origin(req: &str) -> Option<&'static str> {
+    let header_block = req.split("\r\n\r\n").next().unwrap_or(req);
+    for line in header_block.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':')
+            && k.trim().eq_ignore_ascii_case("origin")
+        {
+            return match v.trim() {
+                "https://chat.opengradient.ai" => Some("https://chat.opengradient.ai"),
+                "https://app.opengradient.ai" => Some("https://app.opengradient.ai"),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
+async fn accept_opengradient_cli_auth(listener: tokio::net::TcpListener, svc: Arc<OpenGradientService>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for _ in 0..8 {
+        let Ok((mut stream, _)) = listener.accept().await else { return };
+        let mut buf = Vec::with_capacity(4096);
+        let mut chunk = [0u8; 4096];
+        let mut expected_len: Option<usize> = None;
+        while buf.len() < 32_768 {
+            let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk)).await else { break };
+            if n == 0 { break; }
+            buf.extend_from_slice(&chunk[..n]);
+            if expected_len.is_none()
+                && let Some(idx) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                let headers = String::from_utf8_lossy(&buf[..idx]);
+                if headers.starts_with("OPTIONS ") {
+                    expected_len = Some(idx + 4);
+                } else {
+                    let cl = headers.lines().find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok()).flatten()
+                    }).unwrap_or(0);
+                    expected_len = Some(idx + 4 + cl);
+                }
+            }
+            if expected_len.is_some_and(|want| buf.len() >= want) { break; }
+        }
+        if buf.is_empty() { continue; }
+        let req = String::from_utf8_lossy(&buf);
+        let Some(origin) = allowed_opengradient_cli_auth_origin(&req) else {
+            let forbidden = "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: 31\r\n\r\n{\"ok\":false,\"error\":\"origin\"}";
+            let _ = stream.write_all(forbidden.as_bytes()).await;
+            continue;
+        };
+        if req.starts_with("OPTIONS ") {
+            let resp = format!("HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: {origin}\r\nVary: Origin\r\nAccess-Control-Allow-Methods: POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: 0\r\n\r\n");
+            let _ = stream.write_all(resp.as_bytes()).await;
+            continue;
+        }
+        if let Some(idx) = req.find("\r\n\r\n") {
+            let body = &req[idx + 4..];
+            if let Ok(bundle) = serde_json::from_str::<Value>(body.trim()) && svc.ingest_cli_auth_bundle(&bundle).is_ok() {
+                let ok = format!("HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: {origin}\r\nVary: Origin\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{{\"ok\":true}}");
+                let _ = stream.write_all(ok.as_bytes()).await;
+                return;
+            }
+        }
+        let bad = format!("HTTP/1.1 400 Bad Request\r\nAccess-Control-Allow-Origin: {origin}\r\nVary: Origin\r\nContent-Length: 12\r\n\r\n{{\"ok\":false}}");
+        let _ = stream.write_all(bad.as_bytes()).await;
+    }
+}
 fn val<T: Serialize>(v: T) -> FfiResult { serde_json::to_value(v).map_err(|e| FfiError::failed("serialize", e)) }
 fn default_true() -> bool { true }
 
@@ -728,12 +799,27 @@ fn dispatch_opengradient(op: &str, params: Value) -> FfiResult {
         .map(PathBuf::from)
         .unwrap_or_else(default_data_dir);
     let tor = params.get("torSocksProxy").and_then(Value::as_str).map(str::to_string);
+    // Fail-closed default: missing or malformed profile defaults strictly to LocalOnly.
     let profile: SecurityProfile = params
         .get("profile")
         .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or(SecurityProfile::PrivateCloud);
+        .unwrap_or(SecurityProfile::LocalOnly);
     let via_tor = params.get("viaTor").and_then(Value::as_bool).unwrap_or(false);
-    let svc = cloak_door::providers::shared_opengradient_service(data_dir.clone(), tor);
+    let updates_tor = matches!(
+        op,
+        "opengradient.status"
+            | "opengradient.list_active_tees"
+            | "opengradient.opg_status"
+            | "opengradient.opg_approve_permit2"
+            | "opengradient.doctor"
+            | "opengradient.run_private_chat"
+            | "opengradient.run_verified_chat"
+    );
+    let svc = if updates_tor {
+        cloak_door::providers::shared_opengradient_service(data_dir.clone(), tor)
+    } else {
+        cloak_door::providers::shared_opengradient_service_existing_tor(data_dir.clone())
+    };
 
     match op {
         "opengradient.status" => {
@@ -752,6 +838,37 @@ fn dispatch_opengradient(op: &str, params: Value) -> FfiResult {
         "opengradient.cli_auth_url" => {
             let port = params.get("callbackPort").and_then(Value::as_u64).unwrap_or(17661) as u16;
             Ok(json!({ "authUrl": OpenGradientService::build_cli_auth_url(port), "callbackPort": port }))
+        }
+        "opengradient.start_cli_auth" => {
+            if profile != SecurityProfile::PrivateCloud {
+                return Err(FfiError::new("profile_blocked", profile.refusal_message("OpenGradient")));
+            }
+            let port = params.get("callbackPort").and_then(Value::as_u64).unwrap_or(17661) as u16;
+            if let Some(prev) = opengradient_cli_auth_task().lock().unwrap_or_else(|e| e.into_inner()).take() {
+                prev.abort();
+            }
+            let (bound_port, auth_url) = ffi_runtime().block_on(async {
+                tokio::task::yield_now().await;
+                let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+                    Ok(l) => l,
+                    Err(_) if port != 0 => {
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        tokio::net::TcpListener::bind(("127.0.0.1", port))
+                            .await
+                            .map_err(|e| FfiError::failed("cli_auth_bind", format!("Could not listen on 127.0.0.1:{port} for OpenGradient sign-in: {e}")))?
+                    }
+                    Err(e) => return Err(FfiError::failed("cli_auth_bind", format!("Could not listen on 127.0.0.1:{port} for OpenGradient sign-in: {e}"))),
+                };
+                let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+                let auth_url = OpenGradientService::build_cli_auth_url(bound_port);
+                let svc_bg = Arc::clone(&svc);
+                let handle = tokio::spawn(async move {
+                    let _ = tokio::time::timeout(Duration::from_secs(120), accept_opengradient_cli_auth(listener, svc_bg)).await;
+                });
+                *opengradient_cli_auth_task().lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+                Ok::<_, FfiError>((bound_port, auth_url))
+            })?;
+            Ok(json!({ "authUrl": auth_url, "callbackPort": bound_port }))
         }
         "opengradient.ingest_cli_auth" => {
             let bundle = params.get("bundle").unwrap_or(&params);
@@ -793,8 +910,10 @@ fn dispatch_opengradient(op: &str, params: Value) -> FfiResult {
         "opengradient.run_private_chat" => {
             let body = params.get("body").cloned().ok_or_else(|| FfiError::invalid("body JSON is required"))?;
             let policy: SpendPolicy = params.get("spendPolicy").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
-            let mut ledger = cloak_core::SpendLedger::open(Some(data_dir.join("spend-ledger.json")), 200);
-            let res = ffi_runtime().block_on(svc.run_private_ohttp(profile, &body, via_tor, &policy, &mut ledger)).map_err(og_err)?;
+            let skip_inner = params.get("skipInnerSpendLedger").and_then(Value::as_bool).unwrap_or(false);
+            let ledger = (!skip_inner).then(|| crate::handles::shared_spend_ledger(data_dir.join("wallet").join("spend-receipts.json"), 10_000));
+            let sink = ledger.as_deref().map(|l| l as &dyn cloak_core::opengradient::service::OpenGradientSpendSink);
+            let res = ffi_runtime().block_on(svc.run_private_ohttp(profile, &body, via_tor, &policy, sink)).map_err(og_err)?;
             val(res)
         }
         "opengradient.run_verified_chat" => {
@@ -803,8 +922,10 @@ fn dispatch_opengradient(op: &str, params: Value) -> FfiResult {
             let key = Zeroizing::new(params.get("privateKeyHex").and_then(Value::as_str).ok_or_else(|| FfiError::invalid("privateKeyHex is required"))?.to_string());
             let sm = params.get("settlementMode").and_then(Value::as_str).and_then(OpenGradientSettlementMode::parse);
             let policy: SpendPolicy = params.get("spendPolicy").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
-            let mut ledger = cloak_core::SpendLedger::open(Some(data_dir.join("spend-ledger.json")), 200);
-            let res = ffi_runtime().block_on(svc.run_verified_x402(profile, &body, &key, addr, sm, via_tor, &policy, &mut ledger)).map_err(og_err)?;
+            let skip_inner = params.get("skipInnerSpendLedger").and_then(Value::as_bool).unwrap_or(false);
+            let ledger = (!skip_inner).then(|| crate::handles::shared_spend_ledger(data_dir.join("wallet").join("spend-receipts.json"), 10_000));
+            let sink = ledger.as_deref().map(|l| l as &dyn cloak_core::opengradient::service::OpenGradientSpendSink);
+            let res = ffi_runtime().block_on(svc.run_verified_x402(profile, &body, &key, addr, sm, via_tor, &policy, sink)).map_err(og_err)?;
             val(res)
         }
         "opengradient.recent_receipts" => val(svc.recent_receipts()),

@@ -533,38 +533,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? { nil }
     }
 
+    private nonisolated static func mapOpenGradientFFIError(_ err: CloakFFIError) -> CloakDoor.Failure {
+        switch err.code {
+        case "opengradient_profile_blocked": return CloakDoor.Failure(403, err.code, err.message)
+        case "opengradient_not_configured", "opengradient_refresh_uncertain": return CloakDoor.Failure(401, err.code, err.message)
+        case "opengradient_budget_rejected", "opengradient_payment_pending", "opengradient_wallet_missing":
+            return CloakDoor.Failure(402, err.code, err.message)
+        case "opengradient_unsupported": return CloakDoor.Failure(422, err.code, err.message)
+        case "opengradient_tor_not_qualified", "opengradient_disallowed_url": return CloakDoor.Failure(503, err.code, err.message)
+        default: return CloakDoor.Failure(502, err.code, err.message)
+        }
+    }
+
     private nonisolated static func compatDoorHTTP(route: Door.MacRoute, suffix: String, method: String, body: Data?) async throws -> Data {
         if route == .openGradientPrivate || route == .openGradientVerified {
-            let dataDir = await MainActor.run { Launch.layout.support.path }
-            let profile = AppSettings.securityProfile(in: .standard).rawValue
-            let viaTor = UserDefaults.standard.object(forKey: AppSettings.Key.tokenTor.rawValue) as? Bool ?? AppSettings.defaultTokenTor
-            if suffix == "/models" {
-                struct Req: Encodable { let dataDir: String }
-                let models: [OpenGradientModelInfoDTO] = try CloakFFI.invoke("opengradient.list_models", params: Req(dataDir: dataDir))
-                let list: [String: Any] = ["object": "list", "data": models.map { ["id": $0.id, "object": "model", "owned_by": "opengradient:\($0.upstreamProvider)"] }]
-                return try JSONSerialization.data(withJSONObject: list)
+            let (dataDir, profile, viaTor, torProxy): (String, String, Bool, String?) = await MainActor.run {
+                let wantTor = AppSettings.standard.tokenTor
+                let proxy = wantTor ? Launch.supervisor.torSocket.map { ($0.hasPrefix("/") || $0.hasPrefix("socks") || $0.hasPrefix("unix://")) ? $0 : "socks5h://\($0)" } : nil
+                return (Launch.layout.support.path, AppSettings.standard.securityProfile.rawValue, wantTor, proxy)
             }
-            guard let body, let decoded = try? JSONSerialization.jsonObject(with: body) else {
-                throw LocalServerDiscovery.DiscoveryError.unreachable("OpenGradient request body must be JSON.")
-            }
-            var payload: [String: Any] = ["dataDir": dataDir, "profile": profile, "viaTor": viaTor, "body": decoded]
-            let op: String
-            if route == .openGradientVerified {
-                guard let addr = try await OpenGradientWalletKeychain.address(), let key = try? OpenGradientWalletKeychain.key() else {
-                    throw LocalServerDiscovery.DiscoveryError.unreachable("Create an isolated OpenGradient Base wallet in Cloud AI → OpenGradient first.")
+            do {
+                if suffix == "/models" {
+                    struct Req: Encodable { let dataDir: String }
+                    let models: [OpenGradientModelInfoDTO] = try CloakFFI.invoke("opengradient.list_models", params: Req(dataDir: dataDir))
+                    let list: [String: Any] = ["object": "list", "data": models.map { ["id": $0.id, "object": "model", "owned_by": "opengradient:\($0.upstreamProvider)"] }]
+                    return try JSONSerialization.data(withJSONObject: list)
                 }
-                payload["walletAddress"] = addr
-                payload["privateKeyHex"] = key.map { String(format: "%02x", $0) }.joined()
-                op = "opengradient.run_verified_chat"
-            } else {
-                op = "opengradient.run_private_chat"
+                guard let body, let decoded = try? JSONSerialization.jsonObject(with: body) else {
+                    throw CloakDoor.Failure(400, "invalid_request", "OpenGradient request body must be JSON.")
+                }
+                // Door.swift already holds the authoritative SpendLedger reservation; skip duplicate inner booking.
+                var payload: [String: Any] = [
+                    "dataDir": dataDir,
+                    "profile": profile,
+                    "viaTor": viaTor,
+                    "skipInnerSpendLedger": true,
+                    "body": decoded,
+                ]
+                if let torProxy { payload["torSocksProxy"] = torProxy }
+                let op: String
+                if route == .openGradientVerified {
+                    guard let addr = try await OpenGradientWalletKeychain.address(), let key = try? OpenGradientWalletKeychain.key() else {
+                        throw CloakDoor.Failure(402, "opengradient_wallet_missing", "Create an isolated OpenGradient Base wallet in Cloud AI → OpenGradient first.")
+                    }
+                    payload["walletAddress"] = addr
+                    payload["privateKeyHex"] = key.map { String(format: "%02x", $0) }.joined()
+                    op = "opengradient.run_verified_chat"
+                } else {
+                    op = "opengradient.run_private_chat"
+                }
+                let rawParams = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
+                let resData = try CloakFFI.invokeRawJSONData(op, rawParamsJSON: rawParams)
+                if let root = try? JSONSerialization.jsonObject(with: resData) as? [String: Any], let inner = root["body"] {
+                    return try JSONSerialization.data(withJSONObject: inner)
+                }
+                return resData
+            } catch let ffiErr as CloakFFIError {
+                throw Self.mapOpenGradientFFIError(ffiErr)
             }
-            let rawParams = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
-            let resData = try CloakFFI.invokeRawJSONData(op, rawParamsJSON: rawParams)
-            if let root = try? JSONSerialization.jsonObject(with: resData) as? [String: Any], let inner = root["body"] {
-                return try JSONSerialization.data(withJSONObject: inner)
-            }
-            return resData
         }
         struct ValReq: Encodable { let providerId, url: String }; struct ValRes: Decodable { let allowed: Bool; let reason: String? }
         let spec: (id: String, base: String, kc: ProviderKeychain)? = switch route {
