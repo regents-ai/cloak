@@ -223,3 +223,147 @@ async fn phase0_broker_enforces_no_redirects_and_artifact_sha256_pinning() {
     worker.shutdown();
     let _ = std::fs::remove_file(log_path);
 }
+
+#[tokio::test]
+#[ignore = "requires live internet + bundled Tor binary (run with -- --ignored --nocapture)"]
+async fn live_base_mainnet_privacy_pools_over_rotating_tor_exits() {
+    use cloak_wallet::privacy_pools::{BrokerHttpRequest, BrokerRole, base64_decode, base64_encode};
+    use std::collections::BTreeMap;
+    use std::net::{Shutdown, TcpStream};
+    use std::process::{Child, Command, Stdio};
+
+    struct TorGuard(Child, std::path::PathBuf);
+    impl Drop for TorGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+            let _ = std::fs::remove_dir_all(&self.1);
+        }
+    }
+
+    let tor_bin = std::env::var("CLOAK_TOR_BIN").unwrap_or_else(|_| {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/build/Cloak.app/Contents/Resources/tor/tor").to_string_lossy().into_owned()
+    });
+    assert!(Path::new(&tor_bin).exists(), "bundled tor binary not found at {tor_bin}");
+
+    let socks_port = { let l = TcpListener::bind("127.0.0.1:0").unwrap(); l.local_addr().unwrap().port() };
+    let data_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ppv2-live-tor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data_dir);
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let mut tor_child = Command::new(&tor_bin)
+        .args(["--SocksPort", &format!("127.0.0.1:{socks_port} IsolateSOCKSAuth"), "--DataDirectory", &data_dir.to_string_lossy(), "--Log", "notice stdout"])
+        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("spawn tor");
+
+    let stdout = tor_child.stdout.take().unwrap();
+    let _tor = TorGuard(tor_child, data_dir.clone());
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader};
+        let mut sent = false;
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if !sent && line.contains("Bootstrapped 100%") {
+                let _ = ready_tx.send(true);
+                sent = true;
+            }
+        }
+        if !sent { let _ = ready_tx.send(false); }
+    });
+    assert!(ready_rx.recv_timeout(Duration::from_secs(45)).unwrap_or(false), "Tor failed to bootstrap");
+    eprintln!("[live-tor] Tor bootstrapped on 127.0.0.1:{socks_port}");
+
+    // Minimal HTTP CONNECT -> Tor SOCKS5 IsolateSOCKSAuth tunnel matching ShieldedWalletTunnel.
+    let tunnel_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let tunnel_port = tunnel_listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut cli in tunnel_listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut raw = Vec::new();
+                let mut tmp = [0u8; 2048];
+                while !raw.windows(4).any(|w| w == b"\r\n\r\n") && raw.len() < 8192 {
+                    let Ok(n) = cli.read(&mut tmp) else { return };
+                    if n == 0 { return; }
+                    raw.extend_from_slice(&tmp[..n]);
+                }
+                let head = String::from_utf8_lossy(&raw);
+                let target = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("");
+                let Some((host, port_s)) = target.rsplit_once(':') else { return };
+                let Ok(port) = port_s.parse::<u16>() else { return };
+                let tag = head.lines().find(|l| l.to_ascii_lowercase().starts_with("proxy-authorization: basic "))
+                    .and_then(|l| l.split_whitespace().nth(2))
+                    .and_then(base64_decode)
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .unwrap_or_else(|| "default:x".into());
+                let (u, p) = tag.split_once(':').unwrap_or((&tag, "x"));
+                eprintln!("[live-tor] CONNECT {host}:{port} scope={u}");
+                let Ok(mut up) = TcpStream::connect(("127.0.0.1", socks_port)) else { return };
+                let mut auth = vec![0x01, u.len().min(255) as u8];
+                auth.extend_from_slice(&u.as_bytes()[..u.len().min(255)]);
+                auth.push(p.len().min(255) as u8);
+                auth.extend_from_slice(&p.as_bytes()[..p.len().min(255)]);
+                let mut req = vec![0x05, 0x01, 0x00, 0x03, host.len() as u8];
+                req.extend_from_slice(host.as_bytes());
+                req.extend_from_slice(&port.to_be_bytes());
+                let mut r = [0u8; 10];
+                if up.write_all(&[0x05, 0x01, 0x02]).is_err() || up.read_exact(&mut r[..2]).is_err() || r[..2] != [0x05, 0x02]
+                    || up.write_all(&auth).is_err() || up.read_exact(&mut r[..2]).is_err() || r[..2] != [0x01, 0x00]
+                    || up.write_all(&req).is_err() || up.read_exact(&mut r[..4]).is_err() || r[1] != 0
+                {
+                    let _ = cli.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n");
+                    return;
+                }
+                let skip = match r[3] { 1 => 6, 4 => 18, 3 => { let mut l = [0u8; 1]; let _ = up.read_exact(&mut l); l[0] as usize + 2 } _ => return };
+                let mut rest = vec![0u8; skip];
+                if up.read_exact(&mut rest).is_err() || cli.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").is_err() { return; }
+                let (Ok(mut c2), Ok(mut u2)) = (cli.try_clone(), up.try_clone()) else { return };
+                let t = std::thread::spawn(move || { let _ = std::io::copy(&mut c2, &mut u2); let _ = u2.shutdown(Shutdown::Write); });
+                let _ = std::io::copy(&mut up, &mut cli);
+                let _ = cli.shutdown(Shutdown::Write);
+                let _ = t.join();
+            });
+        }
+    });
+
+    let mut env_guard = EnvGuard::clear_proxy();
+    let proxy_url = format!("http://127.0.0.1:{tunnel_port}");
+    env_guard.apply(&[("HTTPS_PROXY", Some(&proxy_url))]);
+
+    let base = frozen_chain_manifests().into_iter().find(|m| m.chain_id == 8_453).unwrap();
+    let mut policy = BrokerPolicy::new(Duration::from_secs(20));
+    policy.allow_url(BrokerRole::PpRpc, "https://mainnet.base.org").unwrap();
+    policy.allow_url(BrokerRole::PpAsp, base.asp_base_url).unwrap();
+    policy.allow_url(BrokerRole::PpRelayer, base.relayer_base_url).unwrap();
+    let mut broker = PrivacyPoolsBroker::new(policy);
+
+    let rpc_body = r#"{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}"#;
+    let rpc_resp = broker.execute(&BrokerHttpRequest {
+        role: BrokerRole::PpRpc, op_id: "live-rpc-1".into(), method: "POST".into(),
+        url: "https://mainnet.base.org".into(),
+        headers: BTreeMap::from([("content-type".into(), "application/json".into())]),
+        body_base64: Some(base64_encode(rpc_body.as_bytes())),
+    }).await.expect("live Base RPC over Tor");
+    assert_eq!(rpc_resp.status, 200);
+    let rpc_json: serde_json::Value = serde_json::from_slice(&base64_decode(&rpc_resp.body_base64).unwrap()).unwrap();
+    assert!(rpc_json["result"].as_str().unwrap_or("").starts_with("0x"), "unexpected RPC result: {rpc_json}");
+    eprintln!("[live-tor] Base RPC ok: {}", rpc_json["result"]);
+
+    let asp_url = format!("{}/association-set/leaves?chainId=8453&entrypoint={}", base.asp_base_url, base.entrypoint);
+    let asp_resp = broker.execute(&BrokerHttpRequest {
+        role: BrokerRole::PpAsp, op_id: "live-asp-1".into(), method: "GET".into(),
+        url: asp_url, headers: BTreeMap::new(), body_base64: None,
+    }).await.expect("live Base 0xbow ASP over Tor");
+    assert_eq!(asp_resp.status, 200);
+    let asp_json: serde_json::Value = serde_json::from_slice(&base64_decode(&asp_resp.body_base64).unwrap()).unwrap();
+    assert!(!asp_json["leaves"].as_array().map(|a| a.is_empty()).unwrap_or(true), "empty ASP leaves");
+    eprintln!("[live-tor] Base ASP ok: {} leaves", asp_json["leaves"].as_array().unwrap().len());
+
+    let relayer_url = format!("{}/v1/details?chainId=8453&assetAddress=0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE", base.relayer_base_url);
+    let relayer_resp = broker.execute(&BrokerHttpRequest {
+        role: BrokerRole::PpRelayer, op_id: "live-relayer-1".into(), method: "GET".into(),
+        url: relayer_url, headers: BTreeMap::new(), body_base64: None,
+    }).await.expect("live Base 0xbow Relayer over rotating Tor");
+    assert_eq!(relayer_resp.status, 200);
+    let relayer_json: serde_json::Value = serde_json::from_slice(&base64_decode(&relayer_resp.body_base64).unwrap()).unwrap();
+    println!("LIVE_TOR_TRACE={}", serde_json::to_string_pretty(broker.trace()).unwrap());
+    println!("LIVE_BASE_RPC={} ASP_LEAVES={} RELAYER={}", rpc_json["result"], asp_json["leaves"].as_array().unwrap().len(), relayer_json);
+    drop(env_guard);
+}

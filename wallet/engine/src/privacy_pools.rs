@@ -674,6 +674,17 @@ fn is_stripped_worker_header(name: &str) -> bool {
     )
 }
 
+fn looks_like_edge_tor_block(status: u16, content_type: &str, body: &[u8]) -> bool {
+    if !matches!(status, 403 | 429 | 503) {
+        return false;
+    }
+    if content_type.contains("text/html") {
+        return true;
+    }
+    let prefix = std::str::from_utf8(&body[..body.len().min(64)]).unwrap_or("").trim_start();
+    prefix.len() >= 5 && (prefix[..5].eq_ignore_ascii_case("<html") || (prefix.len() >= 14 && prefix[..14].eq_ignore_ascii_case("<!doctype html")))
+}
+
 fn normalized_authority(url: &Url) -> Result<String, Failure> {
     let host = url
         .host_str()
@@ -816,61 +827,83 @@ impl PrivacyPoolsBroker {
             }
         }
 
-        let client = http::build_client(&scope_tag, self.policy.timeout)?;
-        let mut builder = client.request(method, url.clone());
-        for (k, v) in &req.headers {
-            if !is_stripped_worker_header(k) {
-                builder = builder.header(k.as_str(), v.as_str());
-            }
-        }
-        if let Some(b64) = &req.body_base64 {
-            let decoded = base64_decode(b64).ok_or_else(|| {
+        let decoded_body = match &req.body_base64 {
+            Some(b64) => Some(base64_decode(b64).ok_or_else(|| {
                 Failure::invalid_request("Invalid base64 request body.", "pp broker body")
-            })?;
-            builder = builder.body(decoded);
-        }
-
-        let Ok(mut resp) = builder.send().await else {
-            self.record_trace(req, scope_tag, host, path, "failed:network");
-            return Err(Failure::network("pp broker send"));
+            })?),
+            None => None,
         };
-
-        let status = resp.status().as_u16();
-        if (300..400).contains(&status) {
-            self.record_trace(req, scope_tag, host, path, format!("blocked:redirect_{status}"));
-            return Err(Failure::rejected(
-                "Privacy Pools broker refuses HTTP redirects to prevent host-allowlist or Tor scope escape.",
-                "pp broker redirect",
-            ));
-        }
-
         let max_response_bytes = match req.role {
             BrokerRole::PpArtifact => MAX_ARTIFACT_RESPONSE_BYTES,
             _ => MAX_STANDARD_RESPONSE_BYTES,
         };
-        if resp.content_length().is_some_and(|len| len > max_response_bytes as u64) {
-            self.record_trace(req, scope_tag, host, path, "blocked:response_too_large");
-            return Err(Failure::rejected(
-                "Privacy Pools broker response exceeded maximum allowed size.",
-                "response_too_large",
-            ));
-        }
-
+        let max_attempts: usize = if !self.policy.allow_loopback_http_for_tests && http::has_active_proxy() { 8 } else { 1 };
+        let mut status = 0u16;
         let mut bytes = Vec::new();
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|_| Failure::network("pp broker read"))?
-        {
-            if bytes.len().saturating_add(chunk.len()) > max_response_bytes {
-                self.record_trace(req, scope_tag, host, path, "blocked:response_too_large");
+        let mut used_scope = scope_tag.clone();
+
+        for attempt in 0..max_attempts {
+            used_scope = if attempt == 0 { scope_tag.clone() } else { format!("{scope_tag}-r{attempt}") };
+            let client = http::build_client(&used_scope, self.policy.timeout)?;
+            let mut builder = client.request(method.clone(), url.clone());
+            for (k, v) in &req.headers {
+                if !is_stripped_worker_header(k) {
+                    builder = builder.header(k.as_str(), v.as_str());
+                }
+            }
+            if let Some(body) = &decoded_body {
+                builder = builder.body(body.clone());
+            }
+
+            let Ok(mut resp) = builder.send().await else {
+                if method == Method::GET && attempt < 2 && attempt + 1 < max_attempts {
+                    self.record_trace(req, used_scope.clone(), host.clone(), path.clone(), "retry:tor_circuit_network");
+                    continue;
+                }
+                self.record_trace(req, used_scope, host, path, "failed:network");
+                return Err(Failure::network("pp broker send"));
+            };
+
+            status = resp.status().as_u16();
+            if (300..400).contains(&status) {
+                self.record_trace(req, used_scope, host, path, format!("blocked:redirect_{status}"));
+                return Err(Failure::rejected(
+                    "Privacy Pools broker refuses HTTP redirects to prevent host-allowlist or Tor scope escape.",
+                    "pp broker redirect",
+                ));
+            }
+            if resp.content_length().is_some_and(|len| len > max_response_bytes as u64) {
+                self.record_trace(req, used_scope, host, path, "blocked:response_too_large");
                 return Err(Failure::rejected(
                     "Privacy Pools broker response exceeded maximum allowed size.",
                     "response_too_large",
                 ));
             }
-            bytes.extend_from_slice(&chunk);
+
+            let content_type = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+            bytes.clear();
+            while let Some(chunk) = resp
+                .chunk()
+                .await
+                .map_err(|_| Failure::network("pp broker read"))?
+            {
+                if bytes.len().saturating_add(chunk.len()) > max_response_bytes {
+                    self.record_trace(req, used_scope, host, path, "blocked:response_too_large");
+                    return Err(Failure::rejected(
+                        "Privacy Pools broker response exceeded maximum allowed size.",
+                        "response_too_large",
+                    ));
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+
+            if attempt + 1 < max_attempts && looks_like_edge_tor_block(status, &content_type, &bytes) {
+                self.record_trace(req, used_scope.clone(), host.clone(), path.clone(), format!("retry:tor_exit_block_{status}"));
+                continue;
+            }
+            break;
         }
+        let scope_tag = used_scope;
         let sha256_hex = hex::encode(Sha256::digest(&bytes));
 
         if req.role == BrokerRole::PpArtifact {
@@ -1462,6 +1495,16 @@ mod tests {
             assert!(is_stripped_worker_header(hdr), "{hdr} must be stripped");
         }
         assert!(!is_stripped_worker_header("Content-Type"));
+    }
+
+    #[test]
+    fn edge_tor_block_detector_matches_html_403_and_ignores_json_api_errors() {
+        assert!(looks_like_edge_tor_block(403, "text/html; charset=UTF-8", b"<html><h1>403 Forbidden</h1></html>"));
+        assert!(looks_like_edge_tor_block(429, "", b"  <!DOCTYPE html><html>Rate limited</html>"));
+        assert!(looks_like_edge_tor_block(503, "text/html", b"Cloudflare challenge"));
+        assert!(!looks_like_edge_tor_block(403, "application/json", br#"{"error":"forbidden"}"#));
+        assert!(!looks_like_edge_tor_block(400, "text/html", b"<html>Bad request</html>"));
+        assert!(!looks_like_edge_tor_block(200, "text/html", b"<html>OK</html>"));
     }
 
     #[test]
