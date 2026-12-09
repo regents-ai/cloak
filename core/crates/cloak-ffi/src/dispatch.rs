@@ -713,6 +713,7 @@ fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
     let open = |d: Option<PathBuf>| TaskmarketController::open(d.unwrap_or_else(default_data_dir)).map_err(tm_err);
     match op {
         "taskmarket.snapshot" => val(open(ffi_params!(default params; data_dir: Option<PathBuf>).data_dir)?.snapshot()),
+        "taskmarket.export_wallet_entry" => val(open(ffi_params!(default params; data_dir: Option<PathBuf>).data_dir)?.export_wallet_vault_entry().map_err(tm_err)?),
         "taskmarket.update_config" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, #[serde(flatten)] patch: TaskmarketConfigPatch); let mut c = open(p.data_dir)?; c.update_config(p.patch).map_err(tm_err)?; val(c.snapshot()) }
         "taskmarket.update_grant" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, #[serde(flatten)] patch: DeviceGrantPatch); let mut c = open(p.data_dir)?; c.update_grant(p.patch).map_err(tm_err)?; val(c.snapshot()) }
         "taskmarket.pin_withdrawal" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, chain_id: u64, address: String); val(open(p.data_dir)?.pin_withdrawal(p.chain_id, p.address).map_err(tm_err)?) }

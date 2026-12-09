@@ -76,6 +76,75 @@ pub fn default_runtime_dir() -> PathBuf {
     { default_data_dir().join("run") }
 }
 
+/// Relative paths inside `default_data_dir()` holding user wallets, ledgers, or custody journals
+/// that uninstallers and cleanups MUST preserve (WIN-3).
+pub const FINANCIAL_STATE_REL_PATHS: &[&str] = &[
+    "credentials.enc", "spend-ledger.json", "bridge-journal.json", "arc-bridge-journal.json",
+    "taskmarket/wallet.seal", "taskmarket/journal.json", "taskmarket/config.json",
+    "taskmarket/legal-receipts.seal", "wallet/spend-receipts.json",
+];
+
+/// Relative paths inside `default_data_dir()` holding non-financial settings/caches safe to reset.
+pub const NON_FINANCIAL_DATA_REL_PATHS: &[&str] = &[
+    "config.json", "connected-apps.json", "ai-profile.json", "private-inbox.json",
+    "permissions", "knowledge-history", "rag.sqlite", "models", "tor-data", "run",
+];
+
+/// Removes only non-financial app data under `data_dir`, preserving all wallets, ledgers, and journals.
+pub fn purge_non_financial_app_data(data_dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut removed = Vec::new();
+    for rel in NON_FINANCIAL_DATA_REL_PATHS {
+        let p = data_dir.join(rel);
+        if p.is_dir() { fs::remove_dir_all(&p)?; removed.push(p); }
+        else if p.exists() { fs::remove_file(&p)?; removed.push(p); }
+    }
+    Ok(removed)
+}
+
+/// Returns `(modified_time, byte_len)` for cheap external-edit detection across CLI/GUI/Door processes.
+pub fn file_stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let m = fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+/// Serializes read-modify-write updates to `path` across threads and processes via an owner-only lockfile.
+pub fn with_file_lock<T, E: From<io::Error>>(path: &Path, f: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, LazyLock, Mutex};
+    static INPROC: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    let parent = parent_or_dot(path);
+    make_owner_only_dir(parent)?;
+    let key = parent.canonicalize().unwrap_or_else(|_| parent.to_path_buf())
+        .join(path.file_name().unwrap_or_else(|| std::ffi::OsStr::new("cloak")));
+    let m = Arc::clone(INPROC.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert_with(|| Arc::new(Mutex::new(()))));
+    let _inproc_guard = m.lock().unwrap_or_else(|e| e.into_inner());
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("cloak");
+    let lock_path = parent.join(format!(".{name}.lock"));
+    let start = std::time::Instant::now();
+    loop {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; opts.mode(0o600); }
+        match opts.open(&lock_path) {
+            Ok(mut lf) => { let _ = write!(lf, "{}", std::process::id()); break; }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if fs::metadata(&lock_path).and_then(|md| md.modified()).ok()
+                    .and_then(|t| t.elapsed().ok()).is_some_and(|age| age > std::time::Duration::from_secs(30))
+                { let _ = fs::remove_file(&lock_path); continue; }
+                if start.elapsed() > std::time::Duration::from_secs(5) {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, format!("timed out waiting for lock {}", lock_path.display())).into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    struct Guard(PathBuf);
+    impl Drop for Guard { fn drop(&mut self) { let _ = fs::remove_file(&self.0); } }
+    let _file_guard = Guard(lock_path);
+    f()
+}
+
 fn parent_or_dot(path: &Path) -> &Path { path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new(".")) }
 
 /// Creates `dir` (and parents) with owner-only permissions (`0o700` on Unix, owner-only DACL on Windows).
@@ -217,12 +286,13 @@ fn atomic_replace(src: &Path, dst: &Path) -> io::Result<()> {
 /// Honest reporting of the cryptographic backing protecting `SecretStore` at rest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum SecretBacking { WindowsDpapi, SecretService, PassphraseDerived, LocalKeyFile }
+pub enum SecretBacking { WindowsDpapi, MacosKeychain, SecretService, PassphraseDerived, LocalKeyFile }
 
 impl SecretBacking {
     pub const fn label(self) -> &'static str {
         match self {
             Self::WindowsDpapi => "Windows DPAPI",
+            Self::MacosKeychain => "macOS Keychain",
             Self::SecretService => "Linux Secret Service",
             Self::PassphraseDerived => "Passphrase-derived key",
             Self::LocalKeyFile => "Owner-only key file (0600)",
@@ -231,12 +301,33 @@ impl SecretBacking {
     pub const fn description(self) -> &'static str {
         match self {
             Self::WindowsDpapi => "Protected by Windows DPAPI bound to the current Windows user account.",
+            Self::MacosKeychain => "Master key stored in your macOS Keychain.",
             Self::SecretService => "Master key stored in your Linux desktop keyring (org.freedesktop.secrets).",
             Self::PassphraseDerived => "Master key derived on demand from your recovery passphrase (PBKDF2-HMAC-SHA512).",
             Self::LocalKeyFile => "Encrypted with an owner-only (0600) local key file on disk (no OS keyring active).",
         }
     }
-    pub const fn is_os_managed(self) -> bool { matches!(self, Self::WindowsDpapi | Self::SecretService) }
+    pub const fn is_os_managed(self) -> bool { matches!(self, Self::WindowsDpapi | Self::MacosKeychain | Self::SecretService) }
+}
+
+/// Honest status DTO for UI/CLI reporting of how secrets are sealed on this host (LNX-2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretBackingStatus {
+    pub backing: SecretBacking,
+    pub label: String,
+    pub description: String,
+    pub is_os_managed: bool,
+    pub degraded_fallback: bool,
+    pub warning: Option<String>,
+}
+
+impl SecretBackingStatus {
+    pub fn from_backing(backing: SecretBacking) -> Self {
+        let degraded_fallback = backing == SecretBacking::LocalKeyFile;
+        let warning = degraded_fallback.then(|| "OS keyring is unavailable; secrets are sealed with an owner-only (0600) local key file next to your data directory.".into());
+        Self { backing, label: backing.label().into(), description: backing.description().into(), is_os_managed: backing.is_os_managed(), degraded_fallback, warning }
+    }
 }
 
 #[cfg(not(windows))]
@@ -295,6 +386,15 @@ impl SecretStore {
         #[cfg(all(target_os = "linux", feature = "linux-keyring"))] { linux_keyring_impl::probe_available() }
         #[cfg(not(all(target_os = "linux", feature = "linux-keyring")))] { false }
     }
+    pub fn is_macos_keychain_available() -> bool {
+        #[cfg(target_os = "macos")] { macos_keychain_impl::is_available(None) }
+        #[cfg(not(target_os = "macos"))] { false }
+    }
+    #[cfg(not(windows))]
+    fn is_macos_keychain_available_for(key_dir: &Path) -> bool {
+        #[cfg(target_os = "macos")] { macos_keychain_impl::is_available(Some(key_dir)) }
+        #[cfg(not(target_os = "macos"))] { let _ = key_dir; false }
+    }
     pub fn backing(&self) -> SecretBacking {
         #[cfg(windows)] { SecretBacking::WindowsDpapi }
         #[cfg(not(windows))]
@@ -302,9 +402,28 @@ impl SecretStore {
             UnixSecretMode::LocalKeyFile => SecretBacking::LocalKeyFile,
             UnixSecretMode::Passphrase { .. } => SecretBacking::PassphraseDerived,
             UnixSecretMode::RequireSecretService => SecretBacking::SecretService,
-            UnixSecretMode::Auto => if Self::is_secret_service_available() { SecretBacking::SecretService } else { SecretBacking::LocalKeyFile },
+            UnixSecretMode::Auto => {
+                if Self::is_macos_keychain_available_for(&self.key_dir) { SecretBacking::MacosKeychain }
+                else if Self::is_secret_service_available() { SecretBacking::SecretService }
+                else { SecretBacking::LocalKeyFile }
+            }
         }
     }
+    /// Inspects the envelope header of sealed ciphertext to report its ACTUAL backing at rest (LNX-2/CMN-11).
+    pub fn envelope_backing(ciphertext: &[u8]) -> Option<SecretBacking> {
+        #[cfg(windows)] { let _ = ciphertext; Some(SecretBacking::WindowsDpapi) }
+        #[cfg(not(windows))]
+        match ciphertext.get(..8)? {
+            m if m == Self::UNIX_MAGIC_LOCAL => Some(SecretBacking::LocalKeyFile),
+            m if m == Self::UNIX_MAGIC_SECRET_SERVICE => Some(SecretBacking::SecretService),
+            m if m == Self::UNIX_MAGIC_PASSPHRASE => Some(SecretBacking::PassphraseDerived),
+            m if m == Self::UNIX_MAGIC_MACOS_KEYCHAIN => Some(SecretBacking::MacosKeychain),
+            _ => None,
+        }
+    }
+    pub fn file_backing(path: &Path) -> Option<SecretBacking> { Self::envelope_backing(&fs::read(path).ok()?) }
+    pub fn backing_status(&self) -> SecretBackingStatus { SecretBackingStatus::from_backing(self.backing()) }
+    pub fn legacy_local_key_path(&self) -> PathBuf { self.key_dir.join(".cloak-secret-key") }
     pub fn protect(&self, plaintext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, StorageError> {
         #[cfg(windows)] { windows_impl::dpapi_protect(plaintext, entropy) }
         #[cfg(not(windows))] { self.unix_protect(plaintext, entropy) }
@@ -316,22 +435,30 @@ impl SecretStore {
     #[cfg(not(windows))] const UNIX_MAGIC_LOCAL: &'static [u8; 8] = b"CLKSEC01";
     #[cfg(not(windows))] const UNIX_MAGIC_SECRET_SERVICE: &'static [u8; 8] = b"CLKSEC02";
     #[cfg(not(windows))] const UNIX_MAGIC_PASSPHRASE: &'static [u8; 8] = b"CLKSEC03";
+    #[cfg(not(windows))] const UNIX_MAGIC_MACOS_KEYCHAIN: &'static [u8; 8] = b"CLKSEC04";
     #[cfg(not(windows))]
     fn load_or_create_unix_key(&self) -> Result<[u8; 32], StorageError> {
         let path = self.key_dir.join(".cloak-secret-key");
-        let mut key = [0u8; 32];
-        if path.exists() {
-            let bytes = fs::read(&path)?;
-            if bytes.len() != 32 { return Err(StorageError::Crypto("local secret master key has invalid length".into())); }
-            key.copy_from_slice(&bytes);
-        } else { OsRng.fill_bytes(&mut key); write_owner_only_atomically(&path, &key)?; }
-        Ok(key)
+        with_file_lock::<[u8; 32], StorageError>(&path, || {
+            let mut key = [0u8; 32];
+            if path.exists() {
+                let bytes = fs::read(&path)?;
+                if bytes.len() != 32 { return Err(StorageError::Crypto("local secret master key has invalid length".into())); }
+                key.copy_from_slice(&bytes);
+            } else { OsRng.fill_bytes(&mut key); write_owner_only_atomically(&path, &key)?; }
+            Ok(key)
+        })
     }
     #[cfg(not(windows))]
     fn load_or_create_secret_service_key(&self) -> Result<[u8; 32], StorageError> {
         #[cfg(all(target_os = "linux", feature = "linux-keyring"))] { linux_keyring_impl::load_or_create_master_key(&self.key_dir) }
         #[cfg(not(all(target_os = "linux", feature = "linux-keyring")))]
         { Err(StorageError::Crypto("Freedesktop Secret Service (org.freedesktop.secrets) is unavailable in this session; choose a passphrase or owner-only local key file explicitly.".into())) }
+    }
+    #[cfg(not(windows))]
+    fn load_or_create_macos_keychain_key(&self, create: bool) -> Result<[u8; 32], StorageError> {
+        #[cfg(target_os = "macos")] { macos_keychain_impl::load_master_key(&self.key_dir, create) }
+        #[cfg(not(target_os = "macos"))] { let _ = create; Err(StorageError::Crypto("macOS Keychain is only available on macOS.".into())) }
     }
     #[cfg(not(windows))]
     fn seal_envelope(prefix: &[u8], key: &mut [u8; 32], plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, StorageError> {
@@ -368,6 +495,9 @@ impl SecretStore {
             UnixSecretMode::LocalKeyFile => Self::seal_envelope(Self::UNIX_MAGIC_LOCAL, &mut self.load_or_create_unix_key()?, plaintext, entropy),
             UnixSecretMode::RequireSecretService => Self::seal_envelope(Self::UNIX_MAGIC_SECRET_SERVICE, &mut self.load_or_create_secret_service_key()?, plaintext, entropy),
             UnixSecretMode::Auto => {
+                if Self::is_macos_keychain_available_for(&self.key_dir) && let Ok(mut key) = self.load_or_create_macos_keychain_key(true) {
+                    return Self::seal_envelope(Self::UNIX_MAGIC_MACOS_KEYCHAIN, &mut key, plaintext, entropy);
+                }
                 if Self::is_secret_service_available() && let Ok(mut key) = self.load_or_create_secret_service_key() {
                     return Self::seal_envelope(Self::UNIX_MAGIC_SECRET_SERVICE, &mut key, plaintext, entropy);
                 }
@@ -388,9 +518,11 @@ impl SecretStore {
         let invalid = || StorageError::Crypto("invalid secret envelope header".into());
         if ciphertext.len() < 8 { return Err(invalid()); }
         match &ciphertext[..8] {
-            m if m == Self::UNIX_MAGIC_LOCAL || m == Self::UNIX_MAGIC_SECRET_SERVICE => {
+            m if m == Self::UNIX_MAGIC_LOCAL || m == Self::UNIX_MAGIC_SECRET_SERVICE || m == Self::UNIX_MAGIC_MACOS_KEYCHAIN => {
                 if ciphertext.len() < 36 { return Err(invalid()); }
-                let mut key = if m == Self::UNIX_MAGIC_LOCAL { self.load_or_create_unix_key()? } else { self.load_or_create_secret_service_key()? };
+                let mut key = if m == Self::UNIX_MAGIC_LOCAL { self.load_or_create_unix_key()? }
+                    else if m == Self::UNIX_MAGIC_MACOS_KEYCHAIN { self.load_or_create_macos_keychain_key(false)? }
+                    else { self.load_or_create_secret_service_key()? };
                 Self::open_with_key(&mut key, &ciphertext[8..20], &ciphertext[20..], entropy)
             }
             m if m == Self::UNIX_MAGIC_PASSPHRASE => {
@@ -412,6 +544,72 @@ impl SecretStore {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod macos_keychain_impl {
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use chacha20poly1305::aead::OsRng;
+    use rand::RngCore;
+    use sha2::{Digest, Sha256};
+    use zeroize::Zeroizing;
+    use super::StorageError;
+    const SERVICE: &str = "sh.regents.cloak.secret-store";
+    fn custom_keychain() -> Option<PathBuf> {
+        std::env::var_os("CLOAK_MACOS_KEYCHAIN_PATH").filter(|v| !v.is_empty()).map(PathBuf::from)
+    }
+    fn is_temp_dir(dir: &Path) -> bool {
+        let tmp = std::env::temp_dir();
+        let tmp_canon = tmp.canonicalize().unwrap_or_else(|_| tmp.clone());
+        let dir_canon = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        dir.starts_with(&tmp) || dir_canon.starts_with(&tmp_canon) || dir.starts_with("/tmp") || dir_canon.starts_with("/private/tmp")
+    }
+    pub fn is_available(key_dir: Option<&Path>) -> bool {
+        if std::env::var_os("CLOAK_DISABLE_MACOS_KEYCHAIN").is_some() { return false; }
+        // Never touch the developer's live login Keychain during tests or temp-dir operations unless a test keychain is provided.
+        if custom_keychain().is_none() && (cfg!(test) || key_dir.is_some_and(is_temp_dir)) { return false; }
+        Path::new("/usr/bin/security").is_file()
+    }
+    fn account_id(key_dir: &Path) -> String {
+        let _ = super::make_owner_only_dir(key_dir);
+        let canonical = key_dir.canonicalize().unwrap_or_else(|_| key_dir.to_path_buf());
+        hex::encode(Sha256::digest(canonical.to_string_lossy().as_bytes()))
+    }
+    pub fn load_master_key(key_dir: &Path, create: bool) -> Result<[u8; 32], StorageError> {
+        let account = account_id(key_dir);
+        let kc = custom_keychain();
+        let mut find = Command::new("/usr/bin/security");
+        find.args(["find-generic-password", "-s", SERVICE, "-a", &account, "-w"]);
+        if let Some(ref p) = kc { find.arg(p); }
+        if let Ok(out) = find.output() && out.status.success() {
+            let text = Zeroizing::new(String::from_utf8_lossy(&out.stdout).trim().to_string());
+            if let Ok(raw) = hex::decode(text.as_str()) && raw.len() == 32 {
+                let mut key = [0u8; 32];
+                key.copy_from_slice(&raw);
+                return Ok(key);
+            }
+        }
+        if !create { return Err(StorageError::Crypto("macOS Keychain master key not found".into())); }
+        let mut key = [0u8; 32];
+        OsRng.fill_bytes(&mut key);
+        let key_hex = Zeroizing::new(hex::encode(key));
+        // Pass secret via `security -i` stdin so the master key never appears in process argv.
+        let mut child = Command::new("/usr/bin/security").arg("-i")
+            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()
+            .map_err(|e| StorageError::Crypto(format!("macOS security CLI spawn failed: {e}")))?;
+        let kc_arg = kc.as_ref().map(|p| format!(" \"{}\"", p.to_string_lossy().replace('"', "\\\""))).unwrap_or_default();
+        let line = Zeroizing::new(format!("add-generic-password -U -s {SERVICE} -a {account} -w {}{kc_arg}\n", key_hex.as_str()));
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(line.as_bytes()).map_err(|e| StorageError::Crypto(format!("keychain stdin write: {e}")))?;
+        }
+        let out = child.wait_with_output().map_err(|e| StorageError::Crypto(format!("keychain wait: {e}")))?;
+        if !out.status.success() {
+            return Err(StorageError::Crypto(format!("macOS Keychain write failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
+        }
+        Ok(key)
+    }
+}
+
 #[cfg(all(target_os = "linux", feature = "linux-keyring"))]
 mod linux_keyring_impl {
     use std::path::Path;
@@ -421,6 +619,7 @@ mod linux_keyring_impl {
     use super::StorageError;
     const APP_ID: &str = "sh.regents.cloak";
     fn store_id(key_dir: &Path) -> String {
+        let _ = super::make_owner_only_dir(key_dir);
         let canonical = key_dir.canonicalize().unwrap_or_else(|_| key_dir.to_path_buf());
         hex::encode(Sha256::digest(canonical.to_string_lossy().as_bytes()))
     }
@@ -688,27 +887,67 @@ pub const fn worker_sandbox_posture_summary() -> &'static str {
     #[cfg(all(not(windows), not(target_os = "linux")))] { "Explicit process supervision + kill-on-drop" }
 }
 
+#[cfg(target_os = "linux")]
+std::thread_local! {
+    static IS_PERSISTENT_CHILD_SPAWNER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Configures Linux child process death signal (`PR_SET_PDEATHSIG`), `PR_SET_NO_NEW_PRIVS`, and `setpgid`.
+/// On Linux, `PR_SET_PDEATHSIG` tracks the *spawning thread* (`LNX-1`), so it is only armed when called
+/// from the main thread (`gettid == getpid`) or via [`spawn_managed_child`]; ephemeral worker threads
+/// still receive `setpgid(0, 0)` + `PR_SET_NO_NEW_PRIVS` and rely on `ProcessJobObject`.
 pub fn configure_child_death_signal(cmd: &mut Command) {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;
         let parent_pid = unsafe { libc::getpid() };
+        let parent_tid = unsafe { libc::syscall(libc::SYS_gettid) as libc::pid_t };
+        let arm_pdeathsig = parent_tid == parent_pid || IS_PERSISTENT_CHILD_SPAWNER.with(|c| c.get());
         unsafe {
             cmd.pre_exec(move || {
                 let _ = libc::setpgid(0, 0);
-                for (opt, arg) in [(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong), (libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong)] {
-                    if libc::prctl(opt, arg, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) != 0 {
+                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if arm_pdeathsig {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) != 0 {
                         return Err(io::Error::last_os_error());
                     }
+                    if libc::getppid() != parent_pid { libc::_exit(128 + libc::SIGKILL); }
                 }
-                if libc::getppid() != parent_pid { libc::_exit(128 + libc::SIGKILL); }
                 Ok(())
             });
         }
     }
     #[cfg(not(target_os = "linux"))]
     let _ = cmd;
+}
+
+/// Spawns a managed child process with `configure_child_death_signal`. On Linux, routes spawning through
+/// a single process-lifetime thread so `PR_SET_PDEATHSIG(SIGKILL)` never fires prematurely when a
+/// short-lived Tokio blocking/worker thread exits (`LNX-1`).
+pub fn spawn_managed_child(mut cmd: Command) -> io::Result<std::process::Child> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::sync::{LazyLock, mpsc};
+        type Req = (Command, mpsc::SyncSender<io::Result<std::process::Child>>);
+        static SPAWNER: LazyLock<mpsc::Sender<Req>> = LazyLock::new(|| {
+            let (tx, rx) = mpsc::channel::<Req>();
+            std::thread::Builder::new().name("cloak-child-spawner".into()).spawn(move || {
+                IS_PERSISTENT_CHILD_SPAWNER.with(|c| c.set(true));
+                while let Ok((mut c, reply)) = rx.recv() {
+                    configure_child_death_signal(&mut c);
+                    let _ = reply.send(c.spawn());
+                }
+            }).expect("spawn cloak-child-spawner thread");
+            tx
+        });
+        let (rtx, rrx) = mpsc::sync_channel(1);
+        SPAWNER.send((cmd, rtx)).map_err(|_| io::Error::other("cloak-child-spawner stopped"))?;
+        rrx.recv().map_err(|_| io::Error::other("cloak-child-spawner dropped reply"))?
+    }
+    #[cfg(not(target_os = "linux"))]
+    { configure_child_death_signal(&mut cmd); cmd.spawn() }
 }
 
 /// Cross-platform child-process lifetime guard.
@@ -804,6 +1043,7 @@ mod tests {
         let sealed_v1 = local.protect(payload, entropy).unwrap();
         #[cfg(not(windows))] assert!(sealed_v1.starts_with(b"CLKSEC01"));
         assert_eq!(SecretStore::new(dir.path()).unprotect(&sealed_v1, entropy).unwrap(), payload);
+        assert_eq!((SecretStore::envelope_backing(&sealed_v1), local.backing_status().degraded_fallback), (Some(local.backing()), !local.backing().is_os_managed()));
         assert!(SecretStore::with_passphrase(dir.path(), "short").is_err());
         let pass = SecretStore::with_passphrase_rounds(dir.path(), "correct-horse-battery-staple", SecretStore::MIN_PASSPHRASE_ROUNDS).unwrap();
         #[cfg(windows)] assert_eq!(pass.backing(), SecretBacking::WindowsDpapi);
@@ -828,6 +1068,13 @@ mod tests {
         assert!(!default_data_dir().as_os_str().is_empty() && !default_config_dir().as_os_str().is_empty() && !default_runtime_dir().as_os_str().is_empty());
         let mut cmd = Command::new("true");
         configure_child_death_signal(&mut cmd);
+        let mut child = spawn_managed_child(Command::new("true")).unwrap();
+        assert!(child.wait().unwrap().success());
+        let dir = tempfile::tempdir().unwrap();
+        write_owner_only_atomically(&dir.path().join("credentials.enc"), b"keep").unwrap();
+        write_owner_only_atomically(&dir.path().join("config.json"), b"drop").unwrap();
+        purge_non_financial_app_data(dir.path()).unwrap();
+        assert!(dir.path().join("credentials.enc").exists() && !dir.path().join("config.json").exists());
         ProcessJobObject::new_kill_on_close().unwrap().terminate_all();
     }
     #[cfg(target_os = "linux")]

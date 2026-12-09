@@ -302,11 +302,21 @@ final class TaskmarketStore {
         }
         return succeeded
     }
-    /// Bug 25.1: Passes Cloak's REAL user `AppSettings.spendPolicy(in: .standard)` into `taskmarket.execute_op`
-    /// (fixes the `$0.50` default trap!). Also extracts one-time `accountRecoveryCode` for `setWithdrawalAddress`.
+    /// Passes Cloak's shared SpendPolicy aligned against the main Door/QuickBar ledger (no duplicate daily/monthly cap).
     func executeOp(_ opID: String) async {
         guard vaultWalletSealed else { errorText = "No vault-sealed Taskmarket wallet yet. Click \"Create Dedicated Wallet\" at the top of Taskmarket first."; return }
-        let dir = dataDir; let spendPolicy = TMFFISpendPolicy(from: AppSettings.spendPolicy(in: .standard)); let fallbackPin = pinAddressText
+        var effectivePolicy = AppSettings.spendPolicy(in: .standard)
+        if effectivePolicy.enabled, let door = AppDelegate.current?.door {
+            await door.refreshSpendSnapshot(); let shared = door.spendSnapshot
+            if shared.corruption != nil { errorText = "Blocked by Cloak Spend Guardrails: shared spending ledger could not be verified. Recover it in Connected Apps first."; return }
+            let (tSum, tOv) = shared.spentTodayMicroUSD.addingReportingOverflow(shared.reservedMicroUSD); let otherToday = tOv ? UInt64.max : tSum
+            effectivePolicy.dailyLimitMicroUSD = effectivePolicy.dailyLimitMicroUSD > otherToday ? effectivePolicy.dailyLimitMicroUSD - otherToday : 0
+            if let mLim = effectivePolicy.monthlyLimitMicroUSD {
+                let (mSum, mOv) = shared.spentThisMonthMicroUSD.addingReportingOverflow(shared.reservedThisMonthMicroUSD); let otherMonth = mOv ? UInt64.max : mSum
+                effectivePolicy.monthlyLimitMicroUSD = mLim > otherMonth ? mLim - otherMonth : 0
+            }
+        }
+        let dir = dataDir; let spendPolicy = TMFFISpendPolicy(from: effectivePolicy); let fallbackPin = pinAddressText
         await runFFI { () -> (TMOp, Data, TMSnapshot) in
             struct P: Encodable { let dataDir, opId: String; let spendPolicy: TMFFISpendPolicy }
             let encoded = try JSONEncoder().encode(P(dataDir: dir, opId: opID, spendPolicy: spendPolicy)); let rawParams = String(decoding: encoded, as: UTF8.self); let opData = try CloakFFI.invokeRawJSONData("taskmarket.execute_op", rawParamsJSON: rawParams); let op = try JSONDecoder().decode(TMOp.self, from: opData)

@@ -449,4 +449,7 @@ find "$app" -type f -perm +111 | while IFS= read -r part; do
 		exit 1
 	fi
 done
+if [ -z "$dev" ]; then
+	python3 scripts/verify_prod_exclusion.py "$app"
+fi
 echo "$app"

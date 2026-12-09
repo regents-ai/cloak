@@ -13,7 +13,7 @@ use tiny_keccak::{Hasher, Keccak};
 use uuid::Uuid;
 use zeroize::Zeroize;
 
-use crate::storage::{self, SecretStore, StorageError};
+use crate::storage::{self, SecretBacking, SecretBackingStatus, SecretStore, StorageError};
 use crate::vault::{VaultEntry, VaultError, WalletKind, WalletRecoveryVault};
 
 const CREDENTIALS_ENTROPY: &[u8] = b"regents-cloak-credentials-v1";
@@ -223,6 +223,12 @@ impl EncryptedCredentialStore {
     }
 
     pub fn path(&self) -> &Path { &self.path }
+    pub fn secret_backing(&self) -> SecretBacking {
+        SecretStore::file_backing(&self.path).unwrap_or_else(|| self.secret_store.backing())
+    }
+    pub fn secret_backing_status(&self) -> SecretBackingStatus {
+        SecretBackingStatus::from_backing(self.secret_backing())
+    }
     pub fn has_near_key(&self) -> bool { self.near_api_key().is_some() }
     pub fn has_venice_key(&self) -> bool { self.venice_api_key().is_some() }
     pub fn has_surplus_key(&self) -> bool { self.surplus_api_key().is_some() }
@@ -346,12 +352,18 @@ impl EncryptedCredentialStore {
 
     pub fn export_cloakvault_with_rounds(&self, passphrase: &str, destination: &Path, rounds: u32) -> Result<VaultExportSummary, CredentialError> {
         self.ensure_unlocked()?;
-        let entries: Vec<VaultEntry> = self
+        let mut entries: Vec<VaultEntry> = self
             .payload
             .wallets
             .iter()
             .map(|w| VaultEntry::new(w.kind, w.address.clone(), w.private_key_hex.clone()))
             .collect();
+        if let Some(dir) = self.path.parent()
+            && let Ok(Some(tm)) = crate::taskmarket::TaskmarketController::export_wallet_entry_in(dir)
+            && !entries.iter().any(|e| e.kind == WalletKind::Taskmarket && e.address.eq_ignore_ascii_case(&tm.address))
+        {
+            entries.push(tm);
+        }
         let sealed = WalletRecoveryVault::seal(&entries, passphrase, rounds, Utc::now())?;
         WalletRecoveryVault::write(&sealed, destination)?;
         let count = entries.len();
@@ -390,6 +402,9 @@ impl EncryptedCredentialStore {
             .collect();
         let (mut imported_count, mut skipped_duplicates) = (0usize, 0usize);
         for entry in &payload.entries {
+            if entry.kind == WalletKind::Taskmarket && let Some(dir) = self.path.parent() {
+                let _ = crate::taskmarket::TaskmarketController::import_wallet_entry_in(dir, entry);
+            }
             if !existing.insert((entry.kind, entry.address.to_lowercase())) {
                 skipped_duplicates += 1;
                 continue;
@@ -484,8 +499,11 @@ mod tests {
         store.set_venice_api_key(Some(venice_secret.into())).unwrap();
 
         let w_tempo = store.create_wallet(WalletKind::Tempo, "Primary Tempo").unwrap();
+        let w_tempo2 = store.create_wallet(WalletKind::Tempo, "Second Tempo").unwrap();
         let w_venice = store.create_wallet(WalletKind::Venice, "Base USDC").unwrap();
-        assert!(is_valid_evm_address(&w_tempo.address) && is_valid_evm_address(&w_venice.address) && w_tempo.address != w_venice.address);
+        assert!(is_valid_evm_address(&w_tempo.address) && is_valid_evm_address(&w_venice.address) && w_tempo.address != w_venice.address && w_tempo.address != w_tempo2.address);
+        let mut tm = crate::taskmarket::TaskmarketController::open(dir.path().to_path_buf()).unwrap();
+        let tm_status = tm.create_dedicated_wallet().unwrap();
 
         let dbg = format!("{store:?}");
         let disk = String::from_utf8_lossy(&fs::read(&cred_path).unwrap()).into_owned();
@@ -495,21 +513,24 @@ mod tests {
         assert!(!serde_json::to_string(&store.list_wallets()).unwrap().contains("privateKey"));
 
         let reopened = EncryptedCredentialStore::open(&cred_path, SecretStore::new(dir.path())).unwrap();
-        assert_eq!((reopened.near_api_key(), reopened.venice_api_key(), reopened.list_wallets().len()), (Some(near_secret), Some(venice_secret), 2));
+        assert_eq!((reopened.near_api_key(), reopened.venice_api_key(), reopened.list_wallets().len()), (Some(near_secret), Some(venice_secret), 3));
 
         let vault_file = dir.path().join("recovery.cloakvault");
         let pass = "vault-recovery-passphrase-2026";
-        assert_eq!(reopened.export_cloakvault_with_rounds(pass, &vault_file, 100_000).unwrap().entry_count, 2);
+        assert_eq!(reopened.export_cloakvault_with_rounds(pass, &vault_file, 100_000).unwrap().entry_count, 4);
         assert!(vault_file.exists());
         let inspected = EncryptedCredentialStore::inspect_cloakvault(&vault_file, pass).unwrap();
-        assert_eq!((inspected.version, inspected.entries.len()), (1, 2));
+        assert_eq!((inspected.version, inspected.entries.len()), (1, 4));
+        assert!(inspected.entries.iter().any(|e| e.kind == WalletKind::Taskmarket && Some(e.address.as_str()) == tm_status.wallet_address.as_deref()));
 
         let dir2 = tempfile::tempdir().unwrap();
         let mut store2 = EncryptedCredentialStore::open(dir2.path().join("credentials.enc"), SecretStore::new(dir2.path())).unwrap();
         let first = store2.import_cloakvault(&vault_file, pass).unwrap();
-        assert_eq!((first.imported_count, first.skipped_duplicates), (2, 0));
+        assert_eq!((first.imported_count, first.skipped_duplicates), (4, 0));
+        let restored_tm = crate::taskmarket::TaskmarketController::open(dir2.path().to_path_buf()).unwrap().wallet_status();
+        assert_eq!(restored_tm.wallet_address, tm_status.wallet_address);
         let second = store2.import_cloakvault(&vault_file, pass).unwrap();
-        assert_eq!((second.imported_count, second.skipped_duplicates, second.wallets.len()), (0, 2, 2));
+        assert_eq!((second.imported_count, second.skipped_duplicates, second.wallets.len()), (0, 4, 4));
     }
 
     #[test]
