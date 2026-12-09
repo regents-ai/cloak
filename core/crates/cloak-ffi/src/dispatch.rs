@@ -621,16 +621,8 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
             });
             Ok(json!({ "taskId": task_id, "modelId": p.model_id, "totalBytes": total_bytes }))
         }
-        "models.download_progress" => {
-            let tid = ffi_params!(params; task_id: String).task_id;
-            let e = download_tasks().lock().unwrap_or_else(|e| e.into_inner()).get(&tid).cloned().ok_or_else(|| FfiError::new("not_found", format!("download task '{tid}' not found")))?;
-            val(e.snapshot.lock().unwrap_or_else(|e| e.into_inner()).clone())
-        }
-        "models.download_cancel" => {
-            let tid = ffi_params!(params; task_id: String).task_id;
-            let cancelled = download_tasks().lock().unwrap_or_else(|e| e.into_inner()).get(&tid).is_some_and(|e| { e.cancel.store(true, Ordering::Relaxed); true });
-            Ok(json!({ "cancelled": cancelled }))
-        }
+        "models.download_progress" => { let tid = ffi_params!(params; task_id: String).task_id; let e = download_tasks().lock().unwrap_or_else(|e| e.into_inner()).get(&tid).cloned().ok_or_else(|| FfiError::new("not_found", format!("download task '{tid}' not found")))?; val(e.snapshot.lock().unwrap_or_else(|e| e.into_inner()).clone()) }
+        "models.download_cancel" => { let tid = ffi_params!(params; task_id: String).task_id; Ok(json!({ "cancelled": download_tasks().lock().unwrap_or_else(|e| e.into_inner()).get(&tid).is_some_and(|e| { e.cancel.store(true, Ordering::Relaxed); true }) })) }
         "models.inspect_local_gguf" => { let p = ffi_params!(params; path: PathBuf, host_ram_bytes: Option<u64>, host_free_disk_bytes: Option<u64>); val(inspect_local_gguf_file(&p.path, p.host_ram_bytes.unwrap_or_else(|| detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824)), p.host_free_disk_bytes).map_err(|e| FfiError::failed("studio_error", e))?) }
         "models.inspect_hf_repo" => {
             let p = ffi_params!(params; repo_ref: String, preferred_file: Option<String>, security_profile: Option<SecurityProfile>, #[serde(default)] offline_session_enforced: bool, base_url: Option<String>, bearer_token: Option<String>, host_ram_bytes: Option<u64>, host_free_disk_bytes: Option<u64>);
@@ -690,23 +682,8 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
         "models.owned_device_scope_from_account" => { let p = ffi_params!(params; profile: SecurityProfile, account: RegentsAccountSummary, #[serde(default)] selected_device_ids: Vec<String>); val(build_owned_device_scope_from_regents_account(p.profile, &p.account, &p.selected_device_ids).map_err(|e| FfiError::failed("studio_error", e))?) }
         "models.narrow_owned_device_scope" => { let p = ffi_params!(params; scope: OwnedDeviceScope, subset_device_ids: Vec<String>); val(narrow_owned_device_scope(&p.scope, &p.subset_device_ids)) }
         "agents.wire_with_model_spec" => {
-            let p = ffi_params!(params;
-                tool: DetectedCodingTool,
-                base_url: String,
-                openai_base_url: String,
-                api_key: String,
-                home_dir: PathBuf,
-                backup_dir: Option<PathBuf>,
-                shell: Option<TargetShell>,
-                data_dir: Option<PathBuf>,
-                artifact_id: Option<String>,
-                model_spec: Option<ConnectedAppModelSpec>
-            );
-            let resolved_spec = p.model_spec.or_else(|| {
-                let store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
-                let target_id = p.artifact_id.or(store.data.active_artifact_id.clone());
-                target_id.as_deref().and_then(|id| store.export_connected_app_spec(id))
-            });
+            let p = ffi_params!(params; tool: DetectedCodingTool, base_url: String, openai_base_url: String, api_key: String, home_dir: PathBuf, backup_dir: Option<PathBuf>, shell: Option<TargetShell>, data_dir: Option<PathBuf>, artifact_id: Option<String>, model_spec: Option<ConnectedAppModelSpec>);
+            let resolved_spec = p.model_spec.or_else(|| { let store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir)); p.artifact_id.or(store.data.active_artifact_id.clone()).as_deref().and_then(|id| store.export_connected_app_spec(id)) });
             val(AgentAutoWirer::wire_with_model_spec(
                 &p.tool, &p.base_url, &p.openai_base_url, &p.api_key, &p.home_dir,
                 p.backup_dir.as_deref(), p.shell.unwrap_or_else(TargetShell::current),

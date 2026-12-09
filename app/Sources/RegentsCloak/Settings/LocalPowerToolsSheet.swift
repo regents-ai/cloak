@@ -14,6 +14,7 @@ struct LocalPowerToolsSheet: View {
     let freeDiskBytes: UInt64?
     let onAdopted: () -> Void
     let onClose: () -> Void
+    var initialTab: Tab = .adopt
 
     @State private var tab: Tab = .adopt
     @State private var adoptables: [AdoptableWeightCandidateDTO] = []
@@ -38,7 +39,7 @@ struct LocalPowerToolsSheet: View {
     @State private var draftModelID = ""
     @State private var specReport: SpeculativeQualificationReportDTO?
 
-    private enum Tab: String, CaseIterable, Identifiable {
+    enum Tab: String, CaseIterable, Identifiable {
         case adopt = "Adopt", lora = "LoRA Train", draft = "Draft Speed", routines = "Routines"
         var id: Self { self }
     }
@@ -46,6 +47,19 @@ struct LocalPowerToolsSheet: View {
     private var ramBytes: UInt64 { UInt64(max(MacHardwareProfile.current.memoryGiB, 8)) * 1_073_741_824 }
     private var dataDir: String { Launch.layout.support.path }
     private var homeDir: String { FileManager.default.homeDirectoryForCurrentUser.path }
+
+    #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+    private var effAdoptables: [AdoptableWeightCandidateDTO] { BreakUIStore.shared.powerToolsOverlay?.adoptables ?? adoptables }
+    private var effLoraMetrics: [LoraMetricsPointDTO] { BreakUIStore.shared.powerToolsOverlay?.loraMetrics ?? loraMetrics }
+    private var effRoutines: [LocalRoutineSpecDTO] { BreakUIStore.shared.powerToolsOverlay?.routines ?? routines }
+    private var effLastPlan: RoutineExecutionPlanDTO? { BreakUIStore.shared.powerToolsOverlay?.plan ?? lastPlan }
+    private var effSpecReport: SpeculativeQualificationReportDTO? { BreakUIStore.shared.powerToolsOverlay?.spec ?? specReport }
+    private var effDiscovered: [DiscoveredLocalModel] { BreakUIStore.shared.powerToolsOverlay?.discovered ?? discovered }
+    #else
+    private var effAdoptables: [AdoptableWeightCandidateDTO] { adoptables }; private var effLoraMetrics: [LoraMetricsPointDTO] { loraMetrics }
+    private var effRoutines: [LocalRoutineSpecDTO] { routines }; private var effLastPlan: RoutineExecutionPlanDTO? { lastPlan }
+    private var effSpecReport: SpeculativeQualificationReportDTO? { specReport }; private var effDiscovered: [DiscoveredLocalModel] { discovered }
+    #endif
 
     var body: some View {
         VStack(spacing: 0) {
@@ -75,7 +89,10 @@ struct LocalPowerToolsSheet: View {
             }.padding(.horizontal, 18).padding(.vertical, 10)
         }
         .frame(width: 560, height: 480)
-        .onAppear { scanAdoptables(); loadRoutines() }
+        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+        .environment(\.layoutDirection, BreakUIStore.shared.layoutDirection)
+        #endif
+        .onAppear { tab = initialTab; scanAdoptables(); loadRoutines() }
     }
 
     @ViewBuilder private var adoptTab: some View {
@@ -86,10 +103,10 @@ struct LocalPowerToolsSheet: View {
                 Button(busy ? "Scanning…" : "Rescan") { scanAdoptables() }.controlSize(.small).disabled(busy)
                     .tip("Scans Ollama, LM Studio, Hugging Face cache, and Jan for GGUF/MLX weights to pin with zero duplicate bytes.")
             }
-            if adoptables.isEmpty {
+            if effAdoptables.isEmpty {
                 Text("No unpinned weights found in Ollama, LM Studio, HF cache, or Jan.").font(.caption).foregroundStyle(.secondary)
             } else {
-                ForEach(adoptables.prefix(12)) { item in
+                ForEach(effAdoptables.prefix(12)) { item in
                     HStack(spacing: 8) {
                         Circle().fill(item.fitsRam ? Color.green : Color.orange).frame(width: 7, height: 7)
                             .tip(item.fitsRam ? "Fits this Mac's RAM" : "May exceed comfortable RAM")
@@ -129,8 +146,8 @@ struct LocalPowerToolsSheet: View {
                         .tip("Requires python3 with mlx_lm installed. Always use Privacy-Shield-scrubbed JSONL from Data Recipes.")
                 }
             }
-            if !loraMetrics.isEmpty {
-                let latest = loraMetrics.last!
+            if !effLoraMetrics.isEmpty {
+                let latest = effLoraMetrics.last!
                 HStack(spacing: 10) {
                     Text("Iter \(latest.iter)/\(loraIters)").font(.caption.monospacedDigit())
                     if let l = latest.trainLoss { Text(String(format: "Loss %.3f", l)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
@@ -142,7 +159,7 @@ struct LocalPowerToolsSheet: View {
 
     @ViewBuilder private var draftTab: some View {
         Section {
-            if let target = discovered.first {
+            if let target = effDiscovered.first {
                 LabeledContent("Target server") { Text(target.modelID).font(.caption.monospaced()).foregroundStyle(.secondary) }
                 TextField("Draft model ID", text: $draftModelID, prompt: Text("e.g. qwen3-0.6b-draft")).textFieldStyle(.roundedBorder)
                 HStack {
@@ -151,7 +168,7 @@ struct LocalPowerToolsSheet: View {
                         .disabled(busy || draftModelID.trimmingCharacters(in: .whitespaces).isEmpty)
                         .tip("Measures baseline vs. draft tok/s on this Mac and only keeps speculative decoding enabled if speedup ≥ 1.05×.")
                 }
-                if let r = specReport {
+                if let r = effSpecReport {
                     HStack(spacing: 8) {
                         StatusPill(r.keepEnabled ? "Enabled (\(String(format: "%.2fx", r.speedupRatio)))" : "Auto-Disabled", r.keepEnabled ? .ready : .off)
                         Text(r.summary).font(.caption).foregroundStyle(.secondary)
@@ -177,7 +194,7 @@ struct LocalPowerToolsSheet: View {
                 Button("Add") { addRoutine() }.controlSize(.small)
                     .disabled(newRoutineTitle.trimmingCharacters(in: .whitespaces).isEmpty || newRoutinePrompt.trimmingCharacters(in: .whitespaces).isEmpty)
             }
-            ForEach(routines) { r in
+            ForEach(effRoutines) { r in
                 HStack {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(r.title).font(.callout.weight(.medium))
@@ -188,7 +205,7 @@ struct LocalPowerToolsSheet: View {
                     Button(role: .destructive) { removeRoutine(r.id) } label: { Image(systemName: "trash") }.buttonStyle(.borderless).controlSize(.mini)
                 }
             }
-            if let p = lastPlan {
+            if let p = effLastPlan {
                 Text("\(p.networkMode) · \(p.redactedEntities) redacted — \(p.note)").font(.caption2).foregroundStyle(.secondary)
             }
         }

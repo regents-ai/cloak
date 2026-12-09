@@ -83,7 +83,15 @@ struct LlamaCard: View {
                     }
                 }
             }
-            if let answer = turn.answer {
+            let effectiveAnswering: Chat.Answering? = {
+                #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+                if newest, BreakUIStore.shared.isActive, let p = BreakUIStore.shared.streamingThinkPartial {
+                    return Chat.Answering(turn: turn.id, started: .now, stage: .answering, didColdStart: false, partial: p, task: Task {})
+                }
+                #endif
+                return answering
+            }()
+            if effectiveAnswering == nil, let answer = turn.answer {
                 Pane(title: "Answer", count: nil, mark: .added) { AnswerText(text: answer) } accessory: {
                     HStack(spacing: 6) {
                         Button { chat.branchLocalConversation(from: conversation, through: turn.id) } label: {
@@ -101,7 +109,7 @@ struct LlamaCard: View {
                         VoiceSpeakButton(voice: chat.voice, turnID: turn.id, text: answer)
                     }
                 }
-            } else if let answering {
+            } else if let answering = effectiveAnswering {
                 if !answering.partial.isEmpty { Pane(title: "Answer", count: nil, mark: .added) { AnswerText(text: answering.partial) } }
                 let inThink = (answering.partial.contains("<think>") && !answering.partial.contains("</think>"))
                     || (answering.partial.contains("<|thought|>") && !answering.partial.contains("<|/thought|>"))

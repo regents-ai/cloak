@@ -270,6 +270,9 @@ struct MainWorkspaceView: View {
             .frame(minWidth: 640, minHeight: 500)
         }
         .bugReportCornerButton()
+        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+        .modifier(BreakUIToggleChrome())
+        #endif
     }
 
     private func followReturn() {

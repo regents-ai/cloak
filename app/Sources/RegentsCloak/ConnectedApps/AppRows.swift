@@ -256,6 +256,9 @@ struct AppPolicySheet: View {
             .padding(.horizontal, 18).padding(.vertical, 12)
         }
         .frame(width: 520, height: 560)
+        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+        .environment(\.layoutDirection, BreakUIStore.shared.layoutDirection)
+        #endif
     }
 
     private func limitField(_ title: String, label: String, text: Binding<String>) -> some View {

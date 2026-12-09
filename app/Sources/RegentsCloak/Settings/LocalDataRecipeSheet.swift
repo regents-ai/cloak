@@ -49,27 +49,38 @@ struct LocalDataRecipeSheet: View {
             Divider()
 
             Form {
+                let ov: (report: DataRecipeBuildReportDTO?, badge: String?, convCount: Int, fileCount: Int)? = {
+                    #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+                    return BreakUIStore.shared.dataRecipeOverlay
+                    #else
+                    return nil
+                    #endif
+                }()
+                let effConvCount = ov?.convCount ?? initialConversations.count
+                let effFileCount = ov?.fileCount ?? sourceFiles.count
+                let effBadge = ov?.badge ?? agentImportBadge
+                let effReport = ov?.report ?? report
                 Section("Dataset Format & Sources") {
                     Picker("Format", selection: $format) {
                         ForEach(FormatOption.allCases) { Text($0.rawValue).tag($0) }
                     }.pickerStyle(.segmented)
-                    if !initialConversations.isEmpty {
+                    if effConvCount > 0 {
                         LabeledContent("Conversations") {
-                            Text("\(initialConversations.count) thread\(initialConversations.count == 1 ? "" : "s") selected").foregroundStyle(.secondary)
+                            Text("\(effConvCount) thread\(effConvCount == 1 ? "" : "s") selected").foregroundStyle(.secondary)
                         }
                     }
                     LabeledContent("Local documents") {
                         HStack(spacing: 8) {
-                            Text(sourceFiles.isEmpty ? "None added" : "\(sourceFiles.count) file\(sourceFiles.count == 1 ? "" : "s")").foregroundStyle(.secondary)
+                            Text(effFileCount == 0 ? "None added" : "\(effFileCount) file\(effFileCount == 1 ? "" : "s")").foregroundStyle(.secondary)
                             Button("Add Files…") { pickSourceFiles() }.controlSize(.small)
-                            if !sourceFiles.isEmpty {
+                            if effFileCount > 0 {
                                 Button("Clear") { sourceFiles.removeAll() }.controlSize(.small)
                             }
                         }
                     }
                     LabeledContent("Agent sessions") {
                         HStack(spacing: 8) {
-                            Text(agentImportBadge ?? "Claude Code, Codex, Hermes, Pi").font(.caption).foregroundStyle(.secondary)
+                            Text(effBadge ?? "Claude Code, Codex, Hermes, Pi").font(.caption).foregroundStyle(.secondary)
                             Button("Import & Scrub") { importAgentSessions() }.controlSize(.small)
                                 .tip("Imports local coding sessions and scrubs secrets/PII with Privacy Shield before building JSONL.")
                         }
@@ -91,7 +102,7 @@ struct LocalDataRecipeSheet: View {
                     }
                 }
 
-                if let report {
+                if let report = effReport {
                     Section("Dataset Report (sha256:\(report.datasetSha256.prefix(12)))") {
                         HStack(spacing: 12) {
                             StatusPill("\(report.rowCount) rows", report.rowCount > 0 ? .ready : .attention)
@@ -135,6 +146,9 @@ struct LocalDataRecipeSheet: View {
             }.padding(.horizontal, 18).padding(.vertical, 12)
         }
         .frame(width: 560, height: 540)
+        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+        .environment(\.layoutDirection, BreakUIStore.shared.layoutDirection)
+        #endif
     }
 
     private func pickSourceFiles() {

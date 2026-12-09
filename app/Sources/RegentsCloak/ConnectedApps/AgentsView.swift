@@ -120,7 +120,14 @@ struct AgentsView: View {
                 onClose: { showingFirewallTest = false }
             )
         }
-        .sheet(item: Binding(get: { configuringAppID.flatMap { id in door.apps.first { $0.id == id } } }, set: { configuringAppID = $0?.id })) { app in
+        .sheet(item: Binding(get: {
+            configuringAppID.flatMap { id in
+                #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+                if let apps = BreakUIStore.shared.sampleApps, let hit = apps.first(where: { $0.id == id }) { return hit }
+                #endif
+                return door.apps.first { $0.id == id }
+            }
+        }, set: { configuringAppID = $0?.id })) { app in
             AppPolicySheet(app: app, door: door, settings: settings, spendSummary: door.spendSnapshot.spendSummary(for: app.id), onClose: { configuringAppID = nil })
         }
         .sheet(item: $inspectingReceipt) { SentCloudReceiptSheet(receipt: $0, onClose: { inspectingReceipt = nil }) }
@@ -133,11 +140,17 @@ struct AgentsView: View {
     }
 
     @ViewBuilder private func appsSection(line: DoorLine, snapshot: SpendSnapshot, dailyLimit: UInt64?) -> some View {
+        let effApps: [AgentApp] = {
+            #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+            if let apps = BreakUIStore.shared.sampleApps { return apps }
+            #endif
+            return door.apps
+        }()
         Section {
-            if door.apps.isEmpty {
+            if effApps.isEmpty {
                 Text("No apps yet. Connect any OpenAI or Anthropic app or script.").font(.callout).foregroundStyle(.secondary).padding(.vertical, 2)
             } else {
-                ForEach(door.apps) { app in
+                ForEach(effApps) { app in
                     let route = door.effectiveRoute(for: app)
                     let projectName = app.policy.projectID.flatMap { pid in settings.projectProfiles.first { $0.id == pid }?.name }
                     AppRow(
@@ -410,15 +423,21 @@ struct AgentsView: View {
     }
 
     @ViewBuilder private var activitySection: some View {
+        let effReqs: [AgentRequest] = {
+            #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+            if let reqs = BreakUIStore.shared.sampleRequests { return reqs }
+            #endif
+            return door.requests
+        }()
         Section {
-            if door.requests.isEmpty {
+            if effReqs.isEmpty {
                 Text("Nothing sent yet.").foregroundStyle(.secondary)
             } else {
                 TimelineView(.everyMinute) { context in
                     let items = summary(at: context.date)
                     LabeledContent("24 hours") { Text(items.joined(separator: " · ")).accessibilityLabel(items.joined(separator: ", ")) }
                 }
-                ForEach(door.requests.prefix(Door.latest)) { req in
+                ForEach(effReqs.prefix(Door.latest)) { req in
                     let openAction: (() -> Void)? = req.sentReceipt.map { r in { inspectingReceipt = r } } ?? (!req.messages.isEmpty ? { openedTexts = req.id } : nil)
                     RequestRow(request: req, sender: door.sender(of: req), hasCloudReceipt: req.sentReceipt != nil, open: openAction)
                 }

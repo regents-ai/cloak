@@ -131,7 +131,14 @@ struct LocalModelStudioSection: View {
                 Text(statusText).font(.caption).foregroundStyle(.secondary)
             }
 
-            if let searchResults, !searchResults.hits.isEmpty {
+            #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+            let effSearch = BreakUIStore.shared.isActive ? BreakUIStore.shared.hfSearch : searchResults
+            let effInspPair = BreakUIStore.shared.isActive ? BreakUIStore.shared.hfInspection : inspection.map { ($0, paretoRanks) }
+            let effPinned = BreakUIStore.shared.isActive ? BreakUIStore.shared.pinnedStore : pinnedStore
+            #else
+            let effSearch = searchResults; let effInspPair = inspection.map { ($0, paretoRanks) }; let effPinned = pinnedStore
+            #endif
+            if let searchResults = effSearch, !searchResults.hits.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Hugging Face \(studioFormat.rawValue) Results (\(searchResults.hits.count))").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     ForEach(searchResults.hits.prefix(6)) { hit in
@@ -151,7 +158,7 @@ struct LocalModelStudioSection: View {
                 }.padding(.vertical, 2)
             }
 
-            if let insp = inspection { inspectionCard(insp) }
+            if let (insp, ranks) = effInspPair { inspectionCard(insp, ranks: ranks) }
             if let mlx = mlxInspection { mlxInspectionCard(mlx) }
             if let ready = readinessReport { readinessCard(ready) }
 
@@ -170,7 +177,7 @@ struct LocalModelStudioSection: View {
                 }
             }
 
-            if let store = pinnedStore, !store.artifacts.isEmpty {
+            if let store = effPinned, !store.artifacts.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("Pinned Configurations (\(store.artifacts.count))").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -228,7 +235,7 @@ struct LocalModelStudioSection: View {
     }
 
     @ViewBuilder
-    private func inspectionCard(_ insp: HfRepoInspectionDTO) -> some View {
+    private func inspectionCard(_ insp: HfRepoInspectionDTO, ranks: [QuantParetoRankDTO]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(insp.repoId).font(.callout.weight(.semibold))
@@ -248,8 +255,8 @@ struct LocalModelStudioSection: View {
                 Text(reason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if insp.candidates.count > 1 {
-                let rankMap = Dictionary(uniqueKeysWithValues: paretoRanks.map { ($0.candidateId, $0) })
-                let bestRank = paretoRanks.first(where: \.recommended)
+                let rankMap = Dictionary(uniqueKeysWithValues: ranks.map { ($0.candidateId, $0) })
+                let bestRank = ranks.first(where: \.recommended)
                 let currentID = selectedCandidateID ?? insp.selectedCandidateId ?? insp.candidates[0].id
                 if let best = bestRank {
                     HStack(spacing: 6) {
