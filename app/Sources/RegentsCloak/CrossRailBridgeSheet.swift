@@ -64,7 +64,7 @@ struct CrossRailBridgeSheet: View {
                                         _ = journal.acknowledgeAndResetCorruptJournal()
                                         let loaded = journal.loadChecked(); records = loaded.records; journalCorruption = loaded.corruption
                                         if loaded.corruption != nil { errorMessage = "Couldn't reset the corrupt bridge journal on disk." }
-                                    }.controlSize(.small).buttonStyle(.borderedProminent)
+                                    }.controlSize(.small).buttonStyle(.cloakProminent)
                                 }
                             }
                         }
@@ -110,7 +110,7 @@ struct CrossRailBridgeSheet: View {
             LabeledContent("Amount (\(origin.symbol))") {
                 HStack(spacing: 6) {
                     ForEach(origin.defaultPresets, id: \.self) { p in
-                        Button(origin.isUSDStablecoin ? "$\(p)" : "\(p) ETH") { amountText = p }.controlSize(.small).buttonStyle(.bordered).tint(amountText == p ? .accentColor : nil)
+                        Button(origin.isUSDStablecoin ? "$\(p)" : "\(p) ETH") { amountText = p }.controlSize(.small).buttonStyle(.cloakPush).tint(amountText == p ? .accentColor : nil)
                     }
                     TextField("Amount", text: $amountText, prompt: Text(origin.defaultPresets[0])).labelsHidden().textFieldStyle(.roundedBorder).font(.callout.monospacedDigit()).frame(width: 82)
                 }
@@ -141,7 +141,7 @@ struct CrossRailBridgeSheet: View {
             HStack {
                 if quoting { ProgressView().controlSize(.small); Text("Fetching live Relay.link quote…").font(.callout).foregroundStyle(.secondary) }
                 Spacer()
-                Button(quoting ? "Quoting…" : "Get Live Quote") { Task { await fetchQuote() } }.buttonStyle(.borderedProminent).disabled(!canQuote)
+                Button(quoting ? "Quoting…" : "Get Live Quote") { Task { await fetchQuote() } }.buttonStyle(.cloakProminent).disabled(!canQuote)
                     .tip(quoteDisabledTip ?? "Fetch a live Relay.link bridge quote.")
             }
         }
@@ -167,7 +167,7 @@ struct CrossRailBridgeSheet: View {
                 if executing { ProgressView().controlSize(.small); Text(origin == .baseUSDC ? "Signing gasless EIP-3009 permit…" : "Signing & broadcasting on \(origin.network.name)…").font(.callout).foregroundStyle(.secondary) }
                 Spacer()
                 Button("Discard") { liveQuote = nil }.disabled(executing)
-                Button(origin == .ethereumETH ? "Quote in Anon Inference…" : "Confirm & Bridge") { Task { await execute(quote) } }.buttonStyle(.borderedProminent).disabled(executing)
+                Button(origin == .ethereumETH ? "Quote in Anon Inference…" : "Confirm & Bridge") { Task { await execute(quote) } }.buttonStyle(.cloakProminent).disabled(executing)
             }
         }
     }

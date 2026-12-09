@@ -69,7 +69,7 @@ struct ShieldedPrivacyAuditSheet: View {
                             HStack(spacing: 8) {
                                 Picker("Variables (n)", selection: $whirNumVariables) { ForEach([UInt8(15), 16, 17, 18], id: \.self) { Text("n=\($0) (2^\($0))").tag($0) } }.labelsHidden().frame(width: 124)
                                 Spacer()
-                                Button(whirRunning ? "Proving…" : "Run WHIR Proof") { Task { await runWhir() } }.controlSize(.small).buttonStyle(.borderedProminent).disabled(whirRunning)
+                                Button(whirRunning ? "Proving…" : "Run WHIR Proof") { Task { await runWhir() } }.controlSize(.small).buttonStyle(.cloakProminent).disabled(whirRunning)
                             }
                             Text("Runs a local WHIR commit, open, and verify check on synthetic data. Real wallet notes are blocked.").font(.caption2).foregroundStyle(.secondary)
                             if let whirError { ShieldedWalletProblemText(message: whirError) }
@@ -204,7 +204,7 @@ private struct EphemeralVaultRow: View {
                 Text("Live: \(ShieldedDecimalParser.formattedDisplay(vault.liveUsdcDecimal)) USDC · \(ShieldedDecimalParser.formattedDisplay(vault.liveEthDecimal)) ETH").font(.caption).monospacedDigit().foregroundStyle(.secondary)
                 Spacer()
                 if isSweeping { ProgressView().controlSize(.small); Text("Re-shielding…").font(.caption).foregroundStyle(.secondary) }
-                else if canSweep { Button("Sweep to 0zk", action: onSweep).controlSize(.small).buttonStyle(.bordered) }
+                else if canSweep { Button("Sweep to 0zk", action: onSweep).controlSize(.small).buttonStyle(.cloakPush) }
             }
         }.padding(.vertical, 10)
     }

@@ -40,7 +40,7 @@ struct ActionSheetChrome<HeaderTrailing: View, Content: View, Footer: View>: Vie
             }.padding(.horizontal, 18).padding(.vertical, 14)
             Divider(); content(); Divider()
             HStack(spacing: 10) { footer() }.padding(.horizontal, 18).padding(.vertical, 12)
-        }.frame(width: width, height: height).frame(maxHeight: maxHeight)
+        }.frame(width: width, height: height).frame(maxHeight: maxHeight).buttonStyle(.cloakPush)
     }
 }
 
@@ -63,7 +63,7 @@ struct FundActionSheet<Content: View, FooterLeading: View>: View {
             if busy { ProgressView().controlSize(.small) }
             footerLeading(); Spacer(minLength: 0)
             Button(cancelTitle, action: onCancel).keyboardShortcut(.cancelAction)
-            Button(primaryTitle, action: onPrimary).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(primaryDisabled || busy)
+            Button(primaryTitle, action: onPrimary).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).disabled(primaryDisabled || busy)
         }
     }
 }
@@ -149,7 +149,8 @@ struct InlineNoticeBanner<Trailing: View>: View {
             }
             Spacer(minLength: 4); trailing()
             if let onDismiss {
-                Button(action: onDismiss) { Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly).foregroundStyle(.secondary) }.buttonStyle(.plain)
+                Button(action: onDismiss) { Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly).foregroundStyle(.secondary).frame(width: 20, height: 20) }
+                    .buttonStyle(.tactile(Circle(), pressScale: 0.92, hoverOpacity: 0.10))
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 9).frame(maxWidth: .infinity, alignment: .leading)
@@ -223,10 +224,10 @@ struct CopyableAddressRow: View {
             Spacer(minLength: 4)
             if let onCopy {
                 Button {
-                    onCopy(); copied = true
-                    Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
-                } label: { Label(copied ? "Copied" : copyTitle, systemImage: copied ? "checkmark" : "doc.on.doc").labelStyle(.iconOnly).frame(width: 22, height: 22) }
-                    .buttonStyle(.borderless).hover(Circle()).tip(copied ? "Copied" : copyTitle)
+                    onCopy(); withAnimation(Motion.quick) { copied = true }
+                    Task { try? await Task.sleep(for: .seconds(1.5)); withAnimation(Motion.quick) { copied = false } }
+                } label: { Label(copied ? "Copied" : copyTitle, systemImage: copied ? "checkmark" : "doc.on.doc").labelStyle(.iconOnly).contentTransition(.symbolEffect(.replace)).frame(width: 22, height: 22) }
+                    .buttonStyle(.tactile(Circle(), pressScale: 0.92)).tip(copied ? "Copied" : copyTitle)
             } else { CopyButton(copyTitle, side: 22, text: value) }
         }
     }
@@ -307,6 +308,7 @@ struct MetricHairlineStrip: View {
 struct CopyActionButton: View {
     let title: String; var copiedTitle = "Copied"; let copy: () -> Void
     @State private var copied = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     init(_ title: String = "Copy", copiedTitle: String = "Copied", text: String) {
         self.title = title; self.copiedTitle = copiedTitle; self.copy = { Clipboard.copy(text) }
     }
@@ -315,9 +317,9 @@ struct CopyActionButton: View {
     }
     var body: some View {
         Button {
-            copy(); copied = true
-            Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
-        } label: { Label(copied ? copiedTitle : title, systemImage: copied ? "checkmark" : "doc.on.doc") }
+            copy(); withAnimation(reduceMotion ? nil : Motion.quick) { copied = true }
+            Task { try? await Task.sleep(for: .seconds(1.5)); withAnimation(reduceMotion ? nil : Motion.quick) { copied = false } }
+        } label: { Label(copied ? copiedTitle : title, systemImage: copied ? "checkmark" : "doc.on.doc").contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace)) }
     }
 }
 
@@ -357,7 +359,7 @@ struct DisclosureHeader<Trailing: View>: View {
                 Spacer(minLength: 0); trailing()
             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
         }
-        .buttonStyle(.plain).hover(RoundedRectangle(cornerRadius: 6), outset: 4)
+        .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.99, hoverOpacity: 0.08, outset: 4))
         .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
     }
 }

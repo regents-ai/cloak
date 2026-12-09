@@ -165,7 +165,7 @@ struct ShieldedWalletHardwareSheet: View {
                     : (!policyDecision.isAllowed ? (policyDecision.blockReason ?? "Hardware firmware/app version below minimum safe version.")
                         : (missingAddr ? "Enter your USB device's 0x Ethereum address."
                             : (missingSig ? "Paste the 65-byte USB personal_sign signature." : nil))))
-            Button("Verify & Derive 0zk Wallet", action: deriveAndSave).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            Button("Verify & Derive 0zk Wallet", action: deriveAndSave).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
                 .disabled(deriveDisabledReason != nil)
                 .tip(deriveDisabledReason ?? "Verify the USB hardware signature and derive your local 0zk wallet.")
         }.interactiveDismissDisabled(isDeriving).task { await refreshDevices() }

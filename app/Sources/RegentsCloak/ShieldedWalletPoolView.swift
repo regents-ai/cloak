@@ -318,7 +318,7 @@ private struct PoolDistributionChart: View {
                     }
                     Spacer()
                     if let onUseAmount {
-                        Button("Use \(ShieldedDecimalParser.formattedDisplay(sel.amountDecimal))") { onUseAmount(sel.amountDecimal) }.controlSize(.small).buttonStyle(.bordered)
+                        Button("Use \(ShieldedDecimalParser.formattedDisplay(sel.amountDecimal))") { onUseAmount(sel.amountDecimal) }.controlSize(.small).buttonStyle(.cloakPush)
                     }
                 }
                 .padding(.horizontal, 10).padding(.vertical, 8)
@@ -383,7 +383,7 @@ struct ShieldedPrivacyChecksCard: View {
         Button { showingCommonPopover = true } label: {
             Label(label, systemImage: "chart.bar.xaxis").font(.caption)
         }
-        .buttonStyle(.bordered).controlSize(.small)
+        .buttonStyle(.cloakPush).controlSize(.small)
         .popover(isPresented: $showingCommonPopover, arrowEdge: .bottom) {
             CommonAmountsPopover(tokenSymbol: report.tokenSymbol, isExit: report.isExitMode, options: report.commonAmounts) { chosen in
                 onSelectAmount?(chosen)
@@ -487,7 +487,7 @@ struct ShieldedPrivacyHintsBanner: View {
                     InlineNoticeBanner(text: hint.detail, title: hint.title, tone: hint.severity == .caution ? .attention : .off,
                         symbol: hint.severity == .caution ? "exclamationmark.triangle.fill" : "info.circle.fill") {
                         if let suggested = hint.suggestedBucketAmount, let onApplySuggestedAmount {
-                            Button("Use \(ShieldedDecimalParser.formattedDisplay(suggested)) \(tokenSymbol)") { onApplySuggestedAmount(suggested) }.controlSize(.small).buttonStyle(.bordered)
+                            Button("Use \(ShieldedDecimalParser.formattedDisplay(suggested)) \(tokenSymbol)") { onApplySuggestedAmount(suggested) }.controlSize(.small).buttonStyle(.cloakPush)
                         }
                     }
                 }

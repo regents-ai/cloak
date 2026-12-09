@@ -324,7 +324,7 @@ struct PhoneHandoffView: View {
                         }
                         if let lan = phone.detectedLANOrigin { Label("LAN Bonjour ready · \(lan)", systemImage: "wifi").font(.caption).foregroundStyle(.secondary) }
                         TextField("Optional Tailscale HTTPS address (https://mac.tailnet.ts.net:8443)", text: $origin)
-                        Button("Create five-minute pairing QR") { action { try await phone.invite(at: origin) } }.buttonStyle(.borderedProminent)
+                        Button("Create five-minute pairing QR") { action { try await phone.invite(at: origin) } }.buttonStyle(.cloakProminent)
                         if let url = phone.invitation {
                             if let image = phone.qrImage {
                                 Image(nsImage: image).interpolation(.none).resizable().scaledToFit()

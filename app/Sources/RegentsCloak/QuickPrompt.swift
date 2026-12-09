@@ -441,12 +441,12 @@ private struct QuickBarView: View {
                     Label(voice.isListening ? "Stop dictation" : "Dictate", systemImage: voice.isListening ? "waveform.circle.fill" : "mic.fill").labelStyle(.iconOnly)
                         .font(.system(size: micSize, weight: .semibold)).foregroundStyle(voice.isListening ? Color.red : Color.secondary)
                         .frame(width: micSide, height: micSide).background(voice.isListening ? Color.red.opacity(0.16) : Color.primary.opacity(0.06), in: Circle())
-                }.buttonStyle(.plain).tip(voice.isListening ? "Stop dictation" : "Dictate on this Mac")
+                }.buttonStyle(.tactile(Circle(), pressScale: 0.92, hoverOpacity: 0.08)).tip(voice.isListening ? "Stop dictation" : "Dictate on this Mac")
                 if state.isAnswering {
-                    Button(action: onStopAnswer) { Label("Stop", systemImage: "stop.circle.fill").labelStyle(.iconOnly).font(.system(size: sendSize)).foregroundStyle(.orange) }.buttonStyle(.plain).tip("Stop generating")
+                    Button(action: onStopAnswer) { Label("Stop", systemImage: "stop.circle.fill").labelStyle(.iconOnly).font(.system(size: sendSize)).foregroundStyle(.orange) }.buttonStyle(.tactile(Circle(), pressScale: 0.92, hoverOpacity: 0.10, outset: 2)).tip("Stop generating")
                 } else {
                     Button(action: onSubmitInline) { Label("Send", systemImage: "arrow.up.circle.fill").labelStyle(.iconOnly).font(.system(size: sendSize)).foregroundStyle(hasInput ? Color.accentColor : Color.secondary.opacity(0.35)) }
-                        .buttonStyle(.plain).disabled(!hasInput).tip("Answer inline (Return) · Open in Chat (⇧Return)")
+                        .buttonStyle(.tactile(Circle(), pressScale: 0.92, hoverOpacity: 0.10, outset: 2)).disabled(!hasInput).tip("Answer inline (Return) · Open in Chat (⇧Return)")
                 }
             }.padding(.horizontal, 16).padding(.top, 14)
                 .arrivalPulse(.quickBarInput, cornerRadius: 12)
@@ -480,8 +480,9 @@ private struct QuickBarView: View {
                     }.padding(2).background(Color.primary.opacity(0.06), in: Capsule()).overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 1))
                         .tip("Switch between Local and Private Cloud.")
                 }
-                Button("Open in Chat", action: onSubmitChat).buttonStyle(.plain).font(.caption.weight(.medium))
-                    .foregroundStyle(hasInput ? .secondary : .tertiary).disabled(!hasInput)
+                Button { onSubmitChat() } label: {
+                    Text("Open in Chat").font(.caption.weight(.medium)).foregroundStyle(hasInput ? .secondary : .tertiary).padding(.horizontal, 6).padding(.vertical, 3)
+                }.buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08)).disabled(!hasInput)
                     .tip(hasInput ? "Open this prompt in full Chat (⇧Return)" : "Type a prompt or attach clipboard first (⇧Return)")
             }.padding(.horizontal, 16)
 
@@ -521,9 +522,9 @@ private struct QuickBarView: View {
                         HStack(spacing: 8) {
                             Text(state.answerFooter ?? "On this Mac").font(.caption2).foregroundStyle(.secondary)
                             Spacer()
-                            Button(action: onSaveAnswerToInbox) { Label("Save to Inbox", systemImage: "tray.and.arrow.down").font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.horizontal, 9).padding(.vertical, 4).background(Color.primary.opacity(0.07), in: Capsule()) }.buttonStyle(.plain)
+                            Button(action: onSaveAnswerToInbox) { Label("Save to Inbox", systemImage: "tray.and.arrow.down").font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.horizontal, 9).padding(.vertical, 4).background(Color.primary.opacity(0.07), in: Capsule()) }.buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08))
                             Button(action: onCopyAnswer) { Label("Copy & Close", systemImage: "doc.on.doc").font(.caption.weight(.semibold)).foregroundStyle(.white).padding(.horizontal, 10).padding(.vertical, 4).background(Color.accentColor, in: Capsule()) }
-                                .buttonStyle(.plain).tip("Copies this answer to your clipboard and closes Quick Bar.")
+                                .buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.12)).tip("Copies this answer to your clipboard and closes Quick Bar.")
                         }
                     }
                 }.padding(.horizontal, 16)
@@ -539,26 +540,30 @@ private struct QuickBarView: View {
 private struct QuickBarChip: View {
     let title, symbol: String; let tint: Color; let active: Bool; let action: () -> Void
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         Button(action: action) {
             Label(title, systemImage: symbol).font(.caption2.weight(.medium))
                 .foregroundStyle(active ? tint : (hovering ? .primary : .secondary))
                 .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(active ? tint.opacity(0.14) : Color.primary.opacity(hovering ? 0.10 : 0.05), in: Capsule())
-                .overlay(Capsule().strokeBorder(active ? tint.opacity(0.35) : Color.primary.opacity(0.10), lineWidth: 1))
-        }.buttonStyle(.plain).onHover { hovering = $0 }
+                .background(active ? tint.opacity(hovering ? 0.20 : 0.14) : Color.primary.opacity(hovering ? 0.10 : 0.05), in: Capsule())
+                .overlay(Capsule().strokeBorder(active ? tint.opacity(0.35) : Color.primary.opacity(hovering ? 0.18 : 0.10), lineWidth: 1))
+                .animation(reduceMotion ? nil : .hover, value: hovering)
+                .animation(reduceMotion ? nil : Motion.quick, value: active)
+        }.buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0)).onHover { hovering = $0 }
     }
 }
 
 private struct QuickBarRoutePill: View {
     let title, symbol: String; let selected: Bool; let tint: Color; let action: () -> Void
     @ScaledMetric(relativeTo: .caption2) private var symbolSize: CGFloat = 10
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        Button(action: action) {
+        Button { withAnimation(reduceMotion ? nil : Motion.quick) { action() } } label: {
             HStack(spacing: 3) {
                 Image(systemName: symbol).font(.system(size: symbolSize, weight: .semibold)).accessibilityHidden(true)
                 Text(title).font(.caption2.weight(.semibold))
             }.foregroundStyle(selected ? tint : .secondary).padding(.horizontal, 7).padding(.vertical, 3).background(selected ? tint.opacity(0.16) : Color.clear, in: Capsule())
-        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+        }.buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08, suppressHover: selected)).accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

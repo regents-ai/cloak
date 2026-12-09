@@ -48,7 +48,7 @@ private struct WalletScreens: View {
                         VStack(spacing: 16) {
                             Image(systemName: "lock.shield").font(.system(size: 34)).foregroundStyle(.tint)
                             Text("Hold and send USDC and ETH privately on Ethereum.").multilineTextAlignment(.center)
-                            HStack(spacing: 10) { Button("Create wallet") { creating = true }.buttonStyle(.borderedProminent); Button("Add existing") { adding = true }; Button("USB Hardware…") { connectingHardware = true } }.controlSize(.large)
+                            HStack(spacing: 10) { Button("Create wallet") { creating = true }.buttonStyle(.cloakProminent); Button("Add existing") { adding = true }; Button("USB Hardware…") { connectingHardware = true } }.controlSize(.large)
                         }.frame(maxWidth: .infinity).padding(.vertical, 28)
                     }
                 }.formStyle(.grouped)
@@ -79,7 +79,7 @@ private struct WalletScreens: View {
                             Text("Your keys stay sealed in Keychain — no seed phrase or viewing key needed.").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                             if let err = wallet.lockError { Text(err).font(.caption).foregroundStyle(.red) }
                             Button(wallet.unlocking ? "Unlocking…" : "Unlock with Touch ID / Password") { wallet.unlock() }
-                                .buttonStyle(.borderedProminent).controlSize(.large).disabled(wallet.unlocking)
+                                .buttonStyle(.cloakProminent).controlSize(.large).disabled(wallet.unlocking)
                         }.frame(maxWidth: .infinity).padding(.vertical, 28)
                     }
                 }.formStyle(.grouped)
@@ -220,7 +220,7 @@ private struct WalletForm: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Label("\(feature) use RAILGUN", systemImage: "arrow.triangle.branch").font(.headline)
                     Text("RAILGUN has no native pool on Base. Use Privacy Pools v2 on Base, or switch to Ethereum, Arbitrum, or Polygon.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 10) { Button("Open Privacy Pools v2") { selectedTab = .privacyPools }.buttonStyle(.borderedProminent); Button("Switch to Ethereum") { wallet.network = .ethereum } }
+                    HStack(spacing: 10) { Button("Open Privacy Pools v2") { selectedTab = .privacyPools }.buttonStyle(.cloakProminent); Button("Switch to Ethereum") { wallet.network = .ethereum } }
                 }.padding(.vertical, 6)
             }
         }.formStyle(.grouped)
@@ -314,11 +314,11 @@ private struct ShieldedVaultHeroCard: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
                 Label(wallet.network.hasRailgunPool ? "Shielded Pool" : "Base Shielded Account", systemImage: "lock.shield.fill").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                if !opened.canSend { ShieldedWalletPill(words: "View only", color: .gray) }; Spacer(); Button("Privacy Audit…", action: onVerifyPrivacy).controlSize(.small).buttonStyle(.bordered)
+                if !opened.canSend { ShieldedWalletPill(words: "View only", color: .gray) }; Spacer(); Button("Privacy Audit…", action: onVerifyPrivacy).controlSize(.small).buttonStyle(.cloakPush)
             }
             if !wallet.network.hasRailgunPool {
                 Text("RAILGUN has no native pool on Base. Use Privacy Pools v2 for shielded Base ETH and USDC (ppUSDC) over per-tx Tor circuits.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Button { onOpenPrivacyPools() } label: { Label("Open Privacy Pools v2", systemImage: "shield.lefthalf.filled") }.buttonStyle(.borderedProminent).controlSize(.large)
+                Button { onOpenPrivacyPools() } label: { Label("Open Privacy Pools v2", systemImage: "shield.lefthalf.filled") }.buttonStyle(.cloakProminent).controlSize(.large)
             } else {
                 if let snap = wallet.snapshot, let primary = snap.privateTokens.first {
                     VStack(alignment: .leading, spacing: 6) {
@@ -331,9 +331,9 @@ private struct ShieldedVaultHeroCard: View {
                 } else { Text("Sync to reveal private balances.").font(.title3.weight(.medium)).foregroundStyle(.secondary).padding(.vertical, 4) }
                 if opened.canSend {
                     HStack(spacing: 10) {
-                        if wallet.snapshot != nil { Button { onAction(.deposit) } label: { Label("Deposit", systemImage: "arrow.down.circle.fill") }.buttonStyle(.borderedProminent) } else { Button { onAction(.deposit) } label: { Label("Deposit", systemImage: "arrow.down.circle.fill") }.buttonStyle(.bordered) }
-                        Button { onAction(.send) } label: { Label("Send", systemImage: "paperplane.fill") }.buttonStyle(.bordered)
-                        Button { onAction(.withdraw) } label: { Label("Withdraw", systemImage: "arrow.up.circle") }.buttonStyle(.bordered); Spacer()
+                        if wallet.snapshot != nil { Button { onAction(.deposit) } label: { Label("Deposit", systemImage: "arrow.down.circle.fill") }.buttonStyle(.cloakProminent) } else { Button { onAction(.deposit) } label: { Label("Deposit", systemImage: "arrow.down.circle.fill") }.buttonStyle(.cloakPush) }
+                        Button { onAction(.send) } label: { Label("Send", systemImage: "paperplane.fill") }.buttonStyle(.cloakPush)
+                        Button { onAction(.withdraw) } label: { Label("Withdraw", systemImage: "arrow.up.circle") }.buttonStyle(.cloakPush); Spacer()
                     }.controlSize(.large).disabled(!wallet.online)
                 }
             }
@@ -353,7 +353,7 @@ private struct SyncRow: View {
         HStack(spacing: 8) {
             TimelineView(.everyMinute) { _ in Text(status).monospacedDigit().foregroundStyle(.secondary) }; Spacer()
             if wallet.syncs > 0 { ProgressView().controlSize(.small); Button("Cancel") { wallet.endSession() } }
-            if wallet.snapshot == nil && wallet.syncs == 0 { Button(hasPausedCheckpoint ? "Resume" : "Sync") { wallet.sync() }.buttonStyle(.borderedProminent).disabled(!wallet.online) }
+            if wallet.snapshot == nil && wallet.syncs == 0 { Button(hasPausedCheckpoint ? "Resume" : "Sync") { wallet.sync() }.buttonStyle(.cloakProminent).disabled(!wallet.online) }
             else { Button(hasPausedCheckpoint ? "Resume" : "Sync") { wallet.sync() }.disabled(!wallet.online || wallet.syncs > 0) }
         }
     }
@@ -383,7 +383,7 @@ private struct CreateWallet: View {
                         HStack(alignment: .top) { Text("Write these 12 words down. Anyone who has them can spend from this wallet, and nothing can recover them.").fixedSize(horizontal: false, vertical: true); Spacer(); ShieldedCopyButton(text: phrase, sensitive: true, label: "Copy") }
                         Toggle("I saved them", isOn: $saved).toggleStyle(.checkbox)
                     } else {
-                        VStack(alignment: .leading, spacing: 10) { Text("Your 12-word recovery phrase is hidden until you reveal it. Make sure nobody can see your screen.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true); Button("Reveal recovery phrase") { revealed = true }.buttonStyle(.borderedProminent) }.padding(.vertical, 6)
+                        VStack(alignment: .leading, spacing: 10) { Text("Your 12-word recovery phrase is hidden until you reveal it. Make sure nobody can see your screen.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true); Button("Reveal recovery phrase") { revealed = true }.buttonStyle(.cloakProminent) }.padding(.vertical, 6)
                     }
                 } else if problem == nil { ProgressView().frame(maxWidth: .infinity) }
                 if let problem { ShieldedWalletProblemText(message: problem); if phrase == nil { Button("Try again") { attempt += 1 } } }
@@ -410,7 +410,7 @@ private struct AddWallet: View {
             }.padding(20)
         } footer: {
             if adding { ProgressView().controlSize(.small) }; Spacer(); Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(adding)
-            Button("Add", action: add).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(secret.isEmpty || adding)
+            Button("Add", action: add).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).disabled(secret.isEmpty || adding)
         }.interactiveDismissDisabled(adding).onChange(of: kind) { secret = ""; problem = nil }
     }
     private func add() {

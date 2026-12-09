@@ -63,7 +63,7 @@ struct WalletRecoverySheet: View {
                 }
                 HStack {
                     Spacer()
-                    Button(busy ? "Encrypting…" : "Save Backup…", action: exportVault).buttonStyle(.borderedProminent)
+                    Button(busy ? "Encrypting…" : "Save Backup…", action: exportVault).buttonStyle(.cloakProminent)
                         .disabled(busy || passphrase.count < WalletRecoveryVault.minimumPassphraseLength || passphrase != confirmPassphrase)
                 }
             } header: { Text("Encrypt & Save") } footer: { Text("Asks for Touch ID first. Keep the file and passphrase apart: Cloak can't recover a forgotten passphrase.") }
@@ -95,7 +95,7 @@ struct WalletRecoverySheet: View {
                 HStack {
                     Spacer()
                     Button(busy ? "Restoring…" : "Restore Missing Wallets to Keychain") { restoreMissingWallets(from: payload) }
-                        .buttonStyle(.borderedProminent).disabled(busy || !payload.entries.contains { existingStatus(for: $0).canImport })
+                        .buttonStyle(.cloakProminent).disabled(busy || !payload.entries.contains { existingStatus(for: $0).canImport })
                 }
             } header: { Text("In Backup") } footer: { Text("Backed up \(payload.exportedAt.formatted(date: .abbreviated, time: .shortened)). Cloak never replaces a different wallet already on this Mac.") }
         }

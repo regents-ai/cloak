@@ -117,7 +117,7 @@ private struct LocalOnboardingCard: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("This Mac can't run a local model.").font(.callout).foregroundStyle(.secondary)
                     if chat.settings.securityProfile.allowsNear {
-                        Button("Use \(Chat.Kind.near.name)") { chat.selectMode(.near) }.buttonStyle(.borderedProminent)
+                        Button("Use \(Chat.Kind.near.name)") { chat.selectMode(.near) }.buttonStyle(.cloakProminent)
                     }
                 }
             }
@@ -168,7 +168,7 @@ private struct LocalOnboardingCard: View {
                     }
                 } else {
                     Button(download.state == .installed ? "Use" : download.done > 0 ? "Continue" : "Download") { chat.downloadNeededLocalModel() }
-                        .buttonStyle(.borderedProminent).disabled(download.blocked != nil)
+                        .buttonStyle(.cloakProminent).disabled(download.blocked != nil)
                     if download.hasPartials { Button("Cancel") { confirmingCancel = true } }
                     Spacer(minLength: 0)
                 }
@@ -206,7 +206,7 @@ private struct StarterChips: View {
                             chat.draft = s.text; chat.composerFocus += 1
                             if s.attaches { pickLocalFiles(for: chat) }
                         } label: { Label(s.title, systemImage: s.symbol).frame(maxWidth: .infinity, alignment: .leading) }
-                        .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 10)).controlSize(.large)
+                        .buttonStyle(.cloakPush).buttonBorderShape(.roundedRectangle(radius: 10)).controlSize(.large)
                         .accessibilityLabel(s.title).accessibilityHint(s.attaches ? "Fills in the message and opens the file picker" : "Fills in the message")
                     }
                 }.padding(.top, 4).transition(.opacity)
@@ -232,7 +232,7 @@ private struct BetterModelCard: View {
                     }
                 }
                 Spacer(minLength: 8)
-                if installed { Button("Switch") { chat.chooseLocalModel(download) }.buttonStyle(.borderedProminent) }
+                if installed { Button("Switch") { chat.chooseLocalModel(download) }.buttonStyle(.cloakProminent) }
                 else if download.isUnderWay { Button("Pause") { download.pause() } }
                 else { Button(download.done > 0 ? "Continue" : "Download") { download.start() }.disabled(download.blocked != nil) }
                 CloseXButton { chat.settings.betterModelOfferClosed = true }
@@ -278,9 +278,9 @@ private struct ConnectTrioCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
                     Button(hasPendingPhone ? "Approve iPhone…" : "Pair iPhone…", action: onPairPhone)
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.cloakProminent)
                     Button("Connect regents.sh…", action: onConnectWeb)
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.cloakPush)
                     Spacer(minLength: 0)
                 }
             }

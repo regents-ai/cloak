@@ -57,16 +57,30 @@ html, body, #root { height: 100%; margin: 0; padding: 0; font-family: var(--font
 .cloak-input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 button, a, input, select, textarea, summary { touch-action: manipulation; }
 button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-.cloak-btn-primary, .cloak-btn-secondary, .cloak-btn-danger { border-radius: 6px; font-size: 12.5px; padding: 5px 11px; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease, transform 160ms var(--ease-out); }
+@layer base {
+  button:not(:disabled), summary { transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 150ms ease, opacity 140ms ease, transform 150ms var(--ease-out); }
+  button:active:not(:disabled):not([role="switch"]):not(.cloak-no-press), summary:active { transform: scale(0.97); }
+  button[role="switch"]:active:not(:disabled) .cloak-switch-thumb { scale: 1.12 0.94; }
+}
+.cloak-btn-primary, .cloak-btn-secondary, .cloak-btn-danger { border-radius: 6px; font-size: 12.5px; padding: 5px 11px; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 150ms ease, transform 150ms var(--ease-out); }
 .cloak-btn-primary { background: var(--cta-bg); color: var(--cta-text); border: 1px solid transparent; font-weight: 600; }
 .cloak-btn-secondary { background: var(--bg-card); color: var(--text-primary); border: 1px solid var(--border-strong); font-weight: 500; }
 .cloak-btn-danger { background: var(--status-red-bg); color: var(--status-red); border: 1px solid var(--status-red-border); font-weight: 600; }
 .cloak-btn-primary:active:not(:disabled), .cloak-btn-secondary:active:not(:disabled), .cloak-btn-danger:active:not(:disabled) { transform: scale(0.97); }
-.cloak-btn-primary:disabled, .cloak-btn-secondary:disabled { opacity: 0.48; cursor: not-allowed; }
+.cloak-btn-primary:disabled, .cloak-btn-secondary:disabled, .cloak-btn-danger:disabled { opacity: 0.48; cursor: not-allowed; }
+.cloak-seg-indicator { transition: transform 190ms var(--ease-out), width 190ms var(--ease-out), height 190ms var(--ease-out), opacity 140ms ease; }
+.cloak-tab-panel { opacity: 1; transform: translateY(0); transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out); @starting-style { opacity: 0; transform: translateY(3px); } }
 @media (hover: hover) and (pointer: fine) {
-  .cloak-btn-primary:hover:not(:disabled) { background: var(--cta-bg-hover); }
-  .cloak-btn-secondary:hover:not(:disabled) { background: var(--bg-hover); }
-  .cloak-btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--status-red) 18%, transparent); }
+  .cloak-btn-primary:hover:not(:disabled) { background: var(--cta-bg-hover); box-shadow: 0 2px 6px rgba(10, 10, 10, 0.14); }
+  .cloak-btn-secondary:hover:not(:disabled) { background: var(--bg-hover); border-color: color-mix(in srgb, var(--text-primary) 28%, transparent); }
+  .cloak-btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--status-red) 18%, transparent); border-color: color-mix(in srgb, var(--status-red) 46%, transparent); }
+  button[role="tab"]:not([aria-selected="true"]):not(:disabled):hover, button[role="radio"]:not([aria-checked="true"]):not(:disabled):hover { background: var(--bg-hover); color: var(--text-primary); }
+  button[role="tab"][aria-selected="true"]:not(:disabled):hover, button[role="radio"][aria-checked="true"]:not(:disabled):hover { opacity: 0.92; }
+  button[role="switch"]:not(:disabled):hover { box-shadow: 0 0 0 3px var(--bg-hover); }
+  button[aria-expanded]:not([class*="cloak-btn-"]):not(:disabled):hover, summary:hover { background: var(--bg-hover); color: var(--text-primary); }
+  .cloak-icon-btn:hover:not(:disabled) { background: var(--bg-active); color: var(--text-primary); }
+  .cloak-row-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
+  .cloak-quickstart-btn:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--border-strong); color: var(--text-primary); }
 }
 @keyframes cloak-countdown { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 .cloak-countdown-bar { width: 100%; transform-origin: left center; animation: cloak-countdown linear forwards; }
@@ -89,9 +103,11 @@ button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visi
 ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto !important; }
-  .cloak-btn-primary:active:not(:disabled), .cloak-btn-secondary:active:not(:disabled), .cloak-btn-danger:active:not(:disabled) { transform: none; }
+  button:active:not(:disabled), summary:active, .cloak-btn-primary:active:not(:disabled), .cloak-btn-secondary:active:not(:disabled), .cloak-btn-danger:active:not(:disabled) { transform: none !important; }
+  button[role="switch"]:active:not(:disabled) .cloak-switch-thumb { scale: 1 !important; }
+  .cloak-seg-indicator { transition: opacity 120ms ease !important; }
   .cloak-reduce-no-transform { transition-property: opacity, background-color, border-color, color !important; transition-duration: 120ms !important; transition-timing-function: ease !important; }
-  .cloak-modal[open], .cloak-drawer[open], .cloak-toast, .cloak-popover, .cloak-popover-down, .cloak-disclosure-panel { transform: none; transition: opacity 160ms ease; @starting-style { opacity: 0; transform: none; } }
+  .cloak-modal[open], .cloak-drawer[open], .cloak-toast, .cloak-popover, .cloak-popover-down, .cloak-disclosure-panel, .cloak-tab-panel { transform: none; transition: opacity 160ms ease; @starting-style { opacity: 0; transform: none; } }
   .animate-spin { animation: none !important; }
   .cloak-toast[data-exiting="true"] { opacity: 0; transform: none; transition: opacity 140ms ease; }
 }
@@ -116,8 +132,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visi
 .answer-table tr + tr, .answer-table thead + tbody tr { border-top: 1px solid var(--border-hairline); }
 .answer-address { color: var(--text-muted); }
 .answer-text .katex-display { overflow-x: auto; overflow-y: hidden; padding-block: 2px; }
-.cloak-quickstart-btn { border-radius: 7px; border: 1px solid var(--border-hairline); background: var(--bg-card); color: var(--text-secondary); transition: background-color 140ms ease-out, border-color 140ms ease-out, color 140ms ease-out; }
-.cloak-quickstart-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+.cloak-quickstart-btn { border-radius: 7px; border: 1px solid var(--border-hairline); background: var(--bg-card); color: var(--text-secondary); transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 150ms var(--ease-out); }
 html[data-window="commandwheel"], html[data-window="commandwheel"] body, html[data-window="commandwheel"] #root { background: transparent !important; overflow: hidden; }
 .cloak-wheel-root { --wheel-surface: rgba(255, 255, 255, 0.94); --wheel-surface-active: rgba(240, 240, 236, 0.98); --wheel-stroke: rgba(10, 10, 10, 0.12); --wheel-shadow: drop-shadow(0 8px 20px rgba(10, 10, 10, 0.14)); }
 :root[data-theme="dark"] .cloak-wheel-root { --wheel-surface: rgba(30, 30, 28, 0.92); --wheel-surface-active: rgba(44, 44, 41, 0.97); --wheel-stroke: rgba(245, 245, 242, 0.14); --wheel-shadow: drop-shadow(0 10px 24px rgba(0, 0, 0, 0.42)); }

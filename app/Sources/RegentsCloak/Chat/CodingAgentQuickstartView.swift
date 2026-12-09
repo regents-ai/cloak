@@ -13,9 +13,9 @@ struct CodingAgentQuickstartButton: View {
             Image(systemName: badge.symbolName)
                 .imageScale(.medium)
                 .foregroundStyle(completed ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.accentColor))
-                .frame(width: 26, height: 24)
-                .contentShape(Circle())
+                .frame(width: 26, height: 26)
         }
+        .buttonStyle(.tactile(Circle(), pressScale: 0.93))
         .tip(badge.tooltip)
         .accessibilityLabel("Coding-Agent Protection Quickstart")
         .accessibilityValue(badge.accessibilityValue)
@@ -79,13 +79,13 @@ struct CodingAgentQuickstartSheet: View {
             Spacer()
             if let next = step.next {
                 Button("Next") { withAnimation(reduceMotion ? nil : Motion.quick) { step = next } }
-                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    .buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
             } else {
                 Button(settings.completedCodingAgentQuickstart ? "Done" : "Mark Complete") {
                     settings.completedCodingAgentQuickstart = true
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                .buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
             }
         }
         .onExitCommand { dismiss() }

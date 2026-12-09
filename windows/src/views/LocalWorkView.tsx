@@ -183,7 +183,7 @@ export function LocalWorkView({ state, phase3Status, requestedTab, onOpenGeneral
   const trackedTaskIds = Array.from(new Set((snap?.operations ?? []).map((o) => o.taskId).filter((t): t is string => Boolean(t))));
   const legalErrorShown = Boolean(error && /LEGAL_ACCEPTANCE_REQUIRED|legal/i.test(error));
   const spendCorrupt = Boolean(snap?.lastSpendPersistenceError || snap?.spendSnapshot?.corruption || snap?.spendSnapshot?.corruptLedgerReason);
-  const tabBtn = (id: LocalWorkTab, label: string) => <button type="button" role="tab" data-testid={`cloak-tm-tab-${id}`} aria-selected={tab === id} onClick={() => setTab(id)} className={`rounded-[6px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer ${tab === id ? "bg-cta text-cta-text" : "text-sec hover:text-ink"}`}>{label}</button>;
+  const tabBtn = (id: LocalWorkTab, label: string) => <button type="button" role="tab" data-testid={`cloak-tm-tab-${id}`} aria-selected={tab === id} onClick={() => setTab(id)} className={`rounded-[6px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer ${tab === id ? "bg-cta text-cta-text shadow-[0_1px_2px_rgba(0,0,0,0.14)]" : "text-sec hover:bg-hover hover:text-ink"}`}>{label}</button>;
 
   return (
     <div className="mx-auto max-w-4xl space-y-4 pb-8">

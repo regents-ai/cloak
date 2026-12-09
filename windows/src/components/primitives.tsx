@@ -149,7 +149,7 @@ export function QrCodeSvg({ value, size = 184, quietZone = 4, ariaLabel }: { val
 
 export const PresetChips = <T extends string | number>({ options, selected, format = (v) => String(v), onSelect, disabled = false }: { options: readonly T[]; selected?: T; format?: (v: T) => string; onSelect: (v: T) => void; disabled?: boolean }) => (
   <div className="flex flex-wrap gap-1.5">
-    {options.map((o) => <button key={String(o)} type="button" disabled={disabled} onClick={() => onSelect(o)} className={`rounded-[6px] border px-2.5 py-1 text-[11.5px] font-medium cursor-pointer transition-colors disabled:opacity-45 ${selected === o ? "bg-cta text-cta-text border-transparent" : "bg-subtle text-sec border-hairline hover:bg-hover"}`}>{format(o)}</button>)}
+    {options.map((o) => <button key={String(o)} type="button" disabled={disabled} onClick={() => onSelect(o)} className={`rounded-[6px] border px-2.5 py-1 text-[11.5px] font-medium cursor-pointer disabled:opacity-45 ${selected === o ? "bg-cta text-cta-text border-transparent shadow-[0_1px_2px_rgba(0,0,0,0.12)]" : "bg-subtle text-sec border-hairline hover:bg-hover hover:text-ink hover:border-strong"}`}>{format(o)}</button>)}
   </div>
 );
 

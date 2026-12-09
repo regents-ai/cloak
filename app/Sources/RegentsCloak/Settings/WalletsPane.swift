@@ -109,7 +109,7 @@ struct WalletsPane: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 8) { Text("Wallets").font(.headline); StatusPill("Off", .off) }
                                 Text("\(settings.securityProfile.title) turns off wallets and cloud keys. Choose \(SecurityProfile.anonCloud.title) or \(SecurityProfile.privateCloud.title) to use them.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                                Button("Open Connections…", action: showGeneral).buttonStyle(.borderedProminent).controlSize(.small)
+                                Button("Open Connections…", action: showGeneral).buttonStyle(.cloakProminent).controlSize(.small)
                                     .arrivalPulse(.cloudAndFundsOverview, cornerRadius: 7)
                             }
                         }.padding(.vertical, 4)
@@ -161,7 +161,7 @@ struct WalletsPane: View {
                                 HStack(spacing: 8) {
                                     if settings.securityProfile == .privateCloud {
                                         Button { showingCrossRailBridge = true } label: { Label("Bridge…", systemImage: "arrow.left.arrow.right") }
-                                            .buttonStyle(.borderedProminent).controlSize(.small)
+                                            .buttonStyle(.cloakProminent).controlSize(.small)
                                             .tip("Move funds between Arc USDC, Venice Base USDC (gasless), Boundless Tempo USDC.e and Anon Inference ETH in 1–5 seconds through Relay.link.")
                                     }
                                     Button { showingRecovery = true } label: { Label("Encrypted Backup…", systemImage: "lock.shield") }

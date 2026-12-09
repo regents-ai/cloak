@@ -91,6 +91,8 @@ struct LocalWorkspaceView: View {
     @State private var inboxPendingCount = 0
     @State private var appleFMStatus: AppleFoundationStatus = .unavailable("Checking availability…")
     @State private var appleFMCheckedAt: Date?
+    @Namespace private var subPageNS
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var activePage: Page { selection.page ?? .models }
     private var activePillar: Pillar { activePage.pillar }
@@ -121,13 +123,23 @@ struct LocalWorkspaceView: View {
                 HStack(spacing: 6) {
                     ForEach(tabs) { tab in
                         let selected = activePage == tab
-                        Button(tab.rawValue) { selection.page = tab }
-                            .buttonStyle(.plain)
-                            .font(.caption.weight(selected ? .semibold : .medium))
-                            .padding(.horizontal, 10).padding(.vertical, 4)
-                            .background(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.05), in: Capsule())
-                            .overlay(Capsule().strokeBorder(selected ? Color.accentColor.opacity(0.35) : Color.clear, lineWidth: 0.75))
-                            .foregroundStyle(selected ? Color.accentColor : .secondary)
+                        Button { withAnimation(reduceMotion ? nil : Motion.quick) { selection.page = tab } } label: {
+                            Text(tab.rawValue)
+                                .font(.caption.weight(selected ? .semibold : .medium))
+                                .padding(.horizontal, 10).padding(.vertical, 4)
+                                .background {
+                                    if selected {
+                                        Capsule().fill(Color.accentColor.opacity(0.16))
+                                            .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 0.75))
+                                            .matchedGeometryEffect(id: "localSubPageActive", in: subPageNS)
+                                    } else {
+                                        Capsule().fill(Color.primary.opacity(0.045))
+                                    }
+                                }
+                                .foregroundStyle(selected ? Color.accentColor : .secondary)
+                        }
+                        .buttonStyle(.tactile(Capsule(), pressScale: 0.97, hoverOpacity: 0.08, suppressHover: selected))
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                     Spacer()
                 }

@@ -109,7 +109,7 @@ struct Compose: View {
                     InlineNoticeBanner(text: "Active model (\(chat.activeModelName(for: .llama))) can't view images — only text. Switch to a vision model before sending.", tone: .attention, symbol: "eye.slash.fill") {
                         if let vision = chat.recommendedVisionDownload {
                             Button(vision.state == .installed ? "Switch to \(vision.model.label)" : "Download \(vision.model.label)") { chat.switchToRecommendedVisionModel() }
-                                .buttonStyle(.borderedProminent).controlSize(.mini)
+                                .buttonStyle(.cloakProminent).controlSize(.mini)
                         }
                         Button("Models…", action: showLlamaSettings).controlSize(.mini)
                     }
@@ -125,7 +125,7 @@ struct Compose: View {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.circle").foregroundStyle(.orange).accessibilityHidden(true)
                     Text(error).foregroundStyle(.secondary); Spacer(minLength: 0)
-                    Button { chat.localAttachmentError = nil } label: { Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly).font(.caption2) }.buttonStyle(.plain).tip("Dismiss")
+                    Button { chat.localAttachmentError = nil } label: { Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly).font(.caption2).frame(width: 18, height: 18) }.buttonStyle(.tactile(Circle(), pressScale: 0.90)).tip("Dismiss")
                 }.font(.caption)
             }
         }
@@ -145,7 +145,7 @@ struct Compose: View {
                 Image(systemName: "mic.slash").foregroundStyle(.orange).accessibilityHidden(true)
                 Text(voiceError.message).foregroundStyle(.secondary); Spacer(minLength: 0)
                 if let pane = voiceError.settingsPane { Button(pane.buttonTitle) { chat.voice.openSettings(pane) }.controlSize(.mini) }
-                Button { chat.voice.dismissError() } label: { Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly).font(.caption2) }.buttonStyle(.plain).tip("Dismiss")
+                Button { chat.voice.dismissError() } label: { Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly).font(.caption2).frame(width: 18, height: 18) }.buttonStyle(.tactile(Circle(), pressScale: 0.90)).tip("Dismiss")
             }.font(.caption)
         }
     }
@@ -161,9 +161,9 @@ struct Compose: View {
             VoiceMicButton(voice: chat.voice) { chat.voice.toggleDictation(currentDraft: { chat.draft }) { chat.draft = $0 } }.padding(.bottom, 2)
             if !llama && !agent && !Chat.isBlank(chat.draft) {
                 Button { ensureTargetSelected(); chat.openDraftCloudReview() } label: {
-                    Image(systemName: "eye").font(.body.weight(.medium)).foregroundStyle(.secondary).frame(width: 28, height: 28).contentShape(Circle())
+                    Image(systemName: "eye").font(.body.weight(.medium)).foregroundStyle(.secondary).frame(width: 28, height: 28)
                 }
-                .buttonStyle(.plain).hover(Circle()).accessibilityLabel("Review cloud request").padding(.bottom, 2)
+                .buttonStyle(.tactile(Circle(), pressScale: 0.92)).accessibilityLabel("Review cloud request").padding(.bottom, 2)
                 .tip("Review cloud request — inspect destination, outgoing text, replacements, included context, and spending before sending.")
             }
             if running || answering, let conversation {

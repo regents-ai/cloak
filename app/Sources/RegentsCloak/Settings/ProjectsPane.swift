@@ -131,7 +131,7 @@ struct ProjectProfileEditorSheet: View {
                 guard !trimmed.isEmpty else { return }
                 onSave(ProjectProfile(id: existing?.id ?? UUID(), name: trimmed, approvedFolders: approvedFolders, privateTerms: privateTerms, route: route, doorModelOverride: doorModelOverride, localNotes: localNotes, createdAt: existing?.createdAt ?? .now, updatedAt: .now))
                 dismiss()
-            }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(trimmed.isEmpty)
+            }.buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).disabled(trimmed.isEmpty)
         }
     }
 }

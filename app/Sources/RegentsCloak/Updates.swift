@@ -289,7 +289,7 @@ private struct UpdateStatusView: View {
                 .accessibilityHint("Opens Cloak's releases page on GitHub.")
             }
             Button(action: close) { Text("OK").frame(maxWidth: .infinity) }
-                .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction).padding(.top, 4)
+                .buttonStyle(.cloakProminent).controlSize(.large).keyboardShortcut(.defaultAction).padding(.top, 4)
         }
         .padding(.horizontal, 22).padding(.top, 4).padding(.bottom, 20).frame(width: 300)
     }

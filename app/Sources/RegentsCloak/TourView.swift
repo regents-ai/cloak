@@ -26,7 +26,7 @@ struct TourView: View {
                     Text("Get started")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.cloakProminent)
                 .keyboardShortcut(.defaultAction)
                 Button {
                     dismiss()

@@ -42,6 +42,7 @@ private struct BugReportCornerOverlay: ViewModifier {
     @State private var showingSheet = false
     @State private var capturedScreen: (image: NSImage, pngData: Data)?
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content
@@ -50,10 +51,11 @@ private struct BugReportCornerOverlay: ViewModifier {
                     Image(systemName: "ladybug.fill").font(.system(size: 13, weight: .medium))
                         .foregroundStyle(hovering ? Color.primary : Color.secondary)
                         .frame(width: 30, height: 30).background(.ultraThinMaterial, in: Circle())
-                        .overlay(Circle().stroke(Color.primary.opacity(hovering ? 0.24 : 0.12), lineWidth: 1))
-                        .shadow(color: .black.opacity(0.16), radius: 4, y: 2)
+                        .overlay(Circle().stroke(Color.primary.opacity(hovering ? 0.28 : 0.12), lineWidth: 1))
+                        .shadow(color: .black.opacity(hovering ? 0.22 : 0.14), radius: hovering ? 6 : 4, y: 2)
+                        .animation(reduceMotion ? nil : .hover, value: hovering)
                 }
-                .buttonStyle(.plain).onHover { hovering = $0 }
+                .buttonStyle(.tactile(Circle(), pressScale: 0.92, hoverOpacity: 0)).onHover { hovering = $0 }
                 .accessibilityLabel("Feedback & Bug Report").tip("Feedback & Bug Report")
                 .padding(.trailing, 14).padding(.bottom, 14)
             }
@@ -101,15 +103,15 @@ struct FeedbackBugReportSheet: View {
                 HStack(spacing: 5) { XBrandIcon(size: 12); Text("@regents_sh").font(.caption.weight(.medium)) }
                     .padding(.horizontal, 9).padding(.vertical, 5).background(Color.primary.opacity(0.08), in: Capsule())
             }
-            .buttonStyle(.plain).accessibilityLabel("Follow Regents on X").tip("Open x.com/regents_sh")
+            .buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08)).accessibilityLabel("Follow Regents on X").tip("Open x.com/regents_sh")
         } content: {
             Form { feedbackSection; bugReportSection }.formStyle(.grouped)
         } footer: {
-            Button { NSWorkspace.shared.open(Self.xURL) } label: { HStack(spacing: 5) { XBrandIcon(size: 12); Text("x.com/regents_sh").font(.caption) } }
-                .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Open x.com/regents_sh")
+            Button { NSWorkspace.shared.open(Self.xURL) } label: { HStack(spacing: 5) { XBrandIcon(size: 12); Text("x.com/regents_sh").font(.caption) }.padding(.horizontal, 6).padding(.vertical, 3) }
+                .buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08)).foregroundStyle(.secondary).accessibilityLabel("Open x.com/regents_sh")
             Spacer(minLength: 8)
             if let statusMessage { Text(statusMessage).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-            Button("Done", action: onClose).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            Button("Done", action: onClose).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
         }
         .onAppear { if screenCapture == nil { screenCapture = initialScreenCapture } }
         .sheet(isPresented: $showingDiagnostics) {
@@ -142,7 +144,7 @@ struct FeedbackBugReportSheet: View {
                     if sendingTarget == "feedback" { HStack(spacing: 5) { ProgressView().controlSize(.mini); Text("Sending…") } }
                     else { Label("Send", systemImage: "paperplane.fill").fixedSize() }
                 }
-                .buttonStyle(.borderedProminent).controlSize(.small)
+                .buttonStyle(.cloakProminent).controlSize(.small)
                 .disabled(isSendingAny || (trimmedFeedback.isEmpty && attachments.isEmpty)).accessibilityLabel("Send feedback to Regents")
             }
             if let sendError {
@@ -201,7 +203,7 @@ struct FeedbackBugReportSheet: View {
                             if sendingTarget == "screen" { HStack(spacing: 5) { ProgressView().controlSize(.mini); Text("Sending…") } }
                             else { Label("Send", systemImage: "paperplane.fill") }
                         }
-                        .buttonStyle(.borderedProminent).controlSize(.small).disabled(isSendingAny).accessibilityLabel("Send current Cloak screen image")
+                        .buttonStyle(.cloakProminent).controlSize(.small).disabled(isSendingAny).accessibilityLabel("Send current Cloak screen image")
                         Button(hasScreenAttached ? "Attached ✓" : "Attach Image") { toggleAttachScreen(shot) }.controlSize(.small)
                         Button(copiedKey == "screen" ? "Copied Image ✓" : "Copy Image") { copyScreenImage(shot) }.controlSize(.small)
                         Button("Save PNG…") { savePNG(shot.pngData) }.controlSize(.small)
@@ -227,13 +229,13 @@ struct FeedbackBugReportSheet: View {
                 Button {
                     Clipboard.copy(Self.patchbayURLString); markCopied("url", "Copied Patchbay board URL")
                 } label: { Image(systemName: copiedKey == "url" ? "checkmark" : "doc.on.doc").font(.caption) }
-                    .buttonStyle(.bordered).controlSize(.small).accessibilityLabel("Copy Patchbay board URL").tip("Copy https://regents.sh/patchbay/cloak")
+                    .buttonStyle(.cloakPush).controlSize(.small).accessibilityLabel("Copy Patchbay board URL").tip("Copy https://regents.sh/patchbay/cloak")
                 Spacer(minLength: 4)
                 Button {
                     Clipboard.copy(agentPrompt); markCopied("agent", "Copied agent prompt for Patchbay")
                 } label: { Label(copiedKey == "agent" ? "Copied" : "Agent copy", systemImage: copiedKey == "agent" ? "checkmark" : "doc.on.doc") }
                     .controlSize(.small).tip("Copy a prompt for your AI agent to post this on Patchbay")
-                Button("Open Board…") { NSWorkspace.shared.open(Self.patchbayURL) }.buttonStyle(.borderedProminent).controlSize(.small)
+                Button("Open Board…") { NSWorkspace.shared.open(Self.patchbayURL) }.buttonStyle(.cloakProminent).controlSize(.small)
             }.padding(.vertical, 2)
         }
     }

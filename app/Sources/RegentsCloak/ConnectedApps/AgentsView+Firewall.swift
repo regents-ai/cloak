@@ -28,7 +28,7 @@ extension AgentsView {
                         Button("Reveal Backup") { NSWorkspace.shared.activateFileViewerSelecting([backup]) }.controlSize(.small)
                     }
                     Button("Reset Ledger & Resume") { Task { await door.recoverCorruptSpendLedger() } }
-                        .controlSize(.small).buttonStyle(.borderedProminent)
+                        .controlSize(.small).buttonStyle(.cloakProminent)
                 }
             }
 

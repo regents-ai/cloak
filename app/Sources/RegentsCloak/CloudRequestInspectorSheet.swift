@@ -83,7 +83,7 @@ struct CloudRequestReviewSheet: View {
                 Text("Checked \(refreshedAt.formatted(date: .omitted, time: .standard))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
-            Button("Send to \(prepared.providerName)", action: onSend).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            Button("Send to \(prepared.providerName)", action: onSend).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
         }.textSelection(.enabled)
     }
 }
@@ -180,7 +180,7 @@ struct SentCloudReceiptSheet: View {
             Button(action: exportSingleReceipt) { Label("Export Receipt…", systemImage: "square.and.arrow.up") }
             if let exportedStatus { Text(exportedStatus).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
             Spacer(minLength: 0)
-            Button("Done", action: onClose).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            Button("Done", action: onClose).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
         }.textSelection(.enabled)
     }
 
@@ -259,7 +259,7 @@ struct CloudContinuationSheet: View {
                                     }
                                     Spacer(minLength: 0)
                                 }.padding(8).background(selected ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+                            }.buttonStyle(.tactile(cornerRadius: 8, pressScale: 0.985, hoverOpacity: 0.07, suppressHover: selected)).accessibilityAddTraits(selected ? .isSelected : [])
                         }
                         if destination == .near && chat.nearMode.hasKey == false {
                             HStack(spacing: 8) {
@@ -297,7 +297,7 @@ struct CloudContinuationSheet: View {
                 case .zkapi: (.v, nil)
                 }
                 chat.confirmCloudContinuation(pending, targetMode: mode, payProvider: provider, question: questionText, includeLocalAnswer: includeLocalAnswer)
-            }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            }.buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
                 .disabled(questionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }

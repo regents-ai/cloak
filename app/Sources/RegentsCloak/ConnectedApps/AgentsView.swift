@@ -227,7 +227,7 @@ struct AgentsView: View {
                             .tip("Checks the connection and the Firewall without spending anything.")
                         Button("Disconnect") { disconnectTool(tool) }.controlSize(.small).disabled(isBusy || isTesting)
                     } else {
-                        Button("Connect") { connectTool(tool) }.buttonStyle(.borderedProminent).controlSize(.small).disabled(isBusy)
+                        Button("Connect") { connectTool(tool) }.buttonStyle(.cloakProminent).controlSize(.small).disabled(isBusy)
                     }
                 }
                 if let testResult {

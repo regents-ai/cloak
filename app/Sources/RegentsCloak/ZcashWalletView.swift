@@ -23,7 +23,7 @@ struct ZcashWalletView: View {
                     HStack {
                         Text(packState.isBusy ? "Downloading & verifying SHA-256 over Tor…" : "Install the isolated Rust Zcash worker to create or sync a wallet.").font(.callout).foregroundStyle(.secondary); Spacer()
                         if packState.isBusy { ProgressView().controlSize(.small); Button("Cancel") { Launch.supervisor.runtimePacks.cancel(.zcash) }.controlSize(.small) }
-                        else { Button("Install over Tor") { Task { await wallet.installRuntimePack() } }.buttonStyle(.borderedProminent).controlSize(.small).disabled(!wallet.online || wallet.busy) }
+                        else { Button("Install over Tor") { Task { await wallet.installRuntimePack() } }.buttonStyle(.cloakProminent).controlSize(.small).disabled(!wallet.online || wallet.busy) }
                     }
                 }
             }
@@ -32,7 +32,7 @@ struct ZcashWalletView: View {
             if case .outcomeUnknown(let txids) = wallet.state {
                 Section("Post-Broadcast Reconciliation Needed") {
                     Text("Signed transaction(s) persisted locally (\(txids.count)), but chain confirmation is unknown. Reconcile before retrying to avoid double-spending.").font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                    Button("Reconcile Pending") { Task { await wallet.reconcilePending() } }.buttonStyle(.borderedProminent).disabled(!wallet.online || wallet.busy)
+                    Button("Reconcile Pending") { Task { await wallet.reconcilePending() } }.buttonStyle(.cloakProminent).disabled(!wallet.online || wallet.busy)
                 }
             }
             if !wallet.hasWallet {
@@ -41,14 +41,14 @@ struct ZcashWalletView: View {
                         Image(systemName: "shield.lefthalf.filled").font(.system(size: 32)).foregroundStyle(.tint)
                         Text("Hold and send Zcash (ZEC) in a shielded-only wallet over Tor.").multilineTextAlignment(.center)
                         Text("Uses a dedicated 24-word Zcash seed. Existing 12-word EVM phrases and .cloakvault v1 backups never apply to Zcash.").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        HStack(spacing: 10) { Button("Create 24-word Wallet") { creating = true }.buttonStyle(.borderedProminent); Button("Restore 24-word Seed…") { restoring = true } }.controlSize(.large)
+                        HStack(spacing: 10) { Button("Create 24-word Wallet") { creating = true }.buttonStyle(.cloakProminent); Button("Restore 24-word Seed…") { restoring = true } }.controlSize(.large)
                     }.frame(maxWidth: .infinity).padding(.vertical, 22)
                 }
             } else if wallet.opened == nil {
                 Section("Zcash Wallet Locked") {
                     HStack {
                         Text("Unlock local SQLCipher vault to inspect balances or sync.").foregroundStyle(.secondary); Spacer()
-                        Button(wallet.busy ? "Unlocking…" : "Unlock") { Task { do { try await wallet.unlock() } catch { wallet.lastError = error.localizedDescription } } }.buttonStyle(.borderedProminent).disabled(wallet.busy)
+                        Button(wallet.busy ? "Unlocking…" : "Unlock") { Task { do { try await wallet.unlock() } catch { wallet.lastError = error.localizedDescription } } }.buttonStyle(.cloakProminent).disabled(wallet.busy)
                     }
                 }
             } else { balanceSection; receiveSection; historySection; privacySection; recoverySection }
@@ -82,7 +82,7 @@ struct ZcashWalletView: View {
                 HStack(spacing: 14) { Text("Total: \(ZcashZatoshis.format(b?.totalZatoshis ?? 0))"); Text("Pending: \(ZcashZatoshis.format(b?.pendingZatoshis ?? 0))"); Text("Locked: \(ZcashZatoshis.format(b?.lockedZatoshis ?? 0))") }.font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }
             HStack(spacing: 10) {
-                Button { showingSend = true } label: { Label("Send ZEC", systemImage: "paperplane.fill") }.buttonStyle(.borderedProminent).disabled(!wallet.online)
+                Button { showingSend = true } label: { Label("Send ZEC", systemImage: "paperplane.fill") }.buttonStyle(.cloakProminent).disabled(!wallet.online)
                 if case .synchronizing = wallet.state { Button("Pause Sync") { Task { await wallet.pauseSync() } } } else { Button("Sync") { Task { await wallet.startSync() } }.disabled(!wallet.online) }
                 Spacer(); if let s = wallet.syncState { Text("Height \(s.syncedHeight.formatted()) / \(s.chainTipHeight.formatted())").font(.caption).monospacedDigit().foregroundStyle(.secondary) }
             }
@@ -170,7 +170,7 @@ private struct ZcashCreateSheet: View {
             Button(saving ? "Saving…" : "Save Wallet") {
                 guard let c = created else { return }; saving = true
                 Task { defer { saving = false }; do { try await wallet.saveVerifiedNewWallet(mnemonic24: c.mnemonic24, birthdayHeight: c.birthdayHeight, useQsk: c.useQsk); dismiss() } catch { self.error = error.localizedDescription } }
-            }.buttonStyle(.borderedProminent).disabled(!verified || saving)
+            }.buttonStyle(.cloakProminent).disabled(!verified || saving)
         }.task { do { created = try await wallet.generateNewSeedForBackup() } catch { self.error = error.localizedDescription } }
     }
 }
@@ -191,7 +191,7 @@ private struct ZcashRestoreSheet: View {
             Button(busy ? "Restoring…" : "Restore") {
                 busy = true; error = nil; let b = UInt64(birthday.trimmingCharacters(in: .whitespacesAndNewlines))
                 Task { defer { busy = false }; do { try await wallet.restoreWallet(mnemonic24: phrase, birthdayHeight: b, passphrase: passphrase.isEmpty ? nil : passphrase); dismiss() } catch { self.error = error.localizedDescription } }
-            }.buttonStyle(.borderedProminent).disabled(phrase.isEmpty || busy)
+            }.buttonStyle(.cloakProminent).disabled(phrase.isEmpty || busy)
         }
     }
 }
@@ -223,11 +223,11 @@ private struct ZcashSendSheet: View {
             if let r = prepared {
                 Button(wallet.proving ? "Proving…" : "Approve with Touch ID & Send") {
                     busy = true; error = nil; Task { defer { busy = false }; do { _ = try await wallet.authorizeAndSend(reviewId: r.reviewId); dismiss() } catch { self.error = error.localizedDescription } }
-                }.buttonStyle(.borderedProminent).disabled(busy || wallet.proving)
+                }.buttonStyle(.cloakProminent).disabled(busy || wallet.proving)
             } else {
                 Button(busy ? "Validating…" : "Review Send") {
                     busy = true; error = nil; Task { defer { busy = false }; do { prepared = try await wallet.prepareSend(recipient: recipient, amountText: amount, memo: memo) } catch { self.error = error.localizedDescription } }
-                }.buttonStyle(.borderedProminent).disabled(recipient.isEmpty || amount.isEmpty || busy)
+                }.buttonStyle(.cloakProminent).disabled(recipient.isEmpty || amount.isEmpty || busy)
             }
         }
     }
@@ -243,7 +243,7 @@ private struct ZcashEndpointSheet: View {
             }.padding(20)
         } footer: {
             Spacer(); Button("Cancel") { dismiss() }
-            Button("Save") { let t = text.trimmingCharacters(in: .whitespacesAndNewlines); if !t.isEmpty && ZcashWallet.parseEndpoint(t) == nil { error = ZcashWalletError.invalidEndpoint.localizedDescription; return }; wallet.customEndpointText = t; dismiss() }.buttonStyle(.borderedProminent)
+            Button("Save") { let t = text.trimmingCharacters(in: .whitespacesAndNewlines); if !t.isEmpty && ZcashWallet.parseEndpoint(t) == nil { error = ZcashWalletError.invalidEndpoint.localizedDescription; return }; wallet.customEndpointText = t; dismiss() }.buttonStyle(.cloakProminent)
         }.onAppear { text = wallet.customEndpointText }
     }
 }
@@ -269,7 +269,7 @@ private struct ZcashRecoveryExportSheet: View {
                         try Places.writeOwnerOnlyAtomically(try JSONEncoder().encode(exp), to: dest); saved = "Saved encrypted Zcash recovery to \(dest.lastPathComponent)."
                     } catch { self.error = error.localizedDescription }
                 }
-            }.buttonStyle(.borderedProminent).disabled(busy || pass.count < 12 || pass != confirm)
+            }.buttonStyle(.cloakProminent).disabled(busy || pass.count < 12 || pass != confirm)
         }
     }
 }

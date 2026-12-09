@@ -74,7 +74,7 @@ struct DarkbloomServingSection: View {
             if mode.needsModelNotice {
                 BannerBox(symbol: "arrow.down.circle.fill", tint: .orange, detail: "Download a model below first to start serving.") {
                     if let target = mode.recommended {
-                        Button("Download \(target.displayName)") { mode.downloadModel(target.id) }.buttonStyle(.borderedProminent).controlSize(.small)
+                        Button("Download \(target.displayName)") { mode.downloadModel(target.id) }.buttonStyle(.cloakProminent).controlSize(.small)
                     }
                 }
             }
@@ -82,7 +82,7 @@ struct DarkbloomServingSection: View {
             if let snapshot = mode.snapshot {
                 if let link = mode.linking {
                     LabeledContent("Sign-in Code") { Text(link.code).font(.title3.monospaced()).textSelection(.enabled) }
-                    HStack { Spacer(); Button("Continue in Browser") { mode.continueInBrowser() }.buttonStyle(.borderedProminent).controlSize(.small) }
+                    HStack { Spacer(); Button("Continue in Browser") { mode.continueInBrowser() }.buttonStyle(.cloakProminent).controlSize(.small) }
                 }
                 LabeledContent("Earning As") {
                     if let identity = snapshot.account?.identity {

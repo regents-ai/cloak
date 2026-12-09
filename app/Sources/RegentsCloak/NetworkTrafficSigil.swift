@@ -35,7 +35,7 @@ struct NetworkTrafficSigil: View {
                 sigilPill(info: info, hasFlow: hasFlow, showWave: false, showRate: false)
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08))
         .popover(isPresented: $showingInspector, arrowEdge: .bottom) {
             NetworkTrafficInspectorPopover(snapshot: snap, onOpenSecuritySettings: { showingInspector = false; AppDelegate.current?.showSettings(on: .general) })
         }
@@ -72,7 +72,6 @@ struct NetworkTrafficSigil: View {
             content
                 .background(snap.verdict.isAnomaly ? Color.red.opacity(0.14) : Color.primary.opacity(0.06), in: Capsule())
                 .overlay(Capsule().strokeBorder(snap.verdict.isAnomaly ? Color.red.opacity(0.35) : .clear, lineWidth: 0.75))
-                .hover(Capsule())
         }
     }
 

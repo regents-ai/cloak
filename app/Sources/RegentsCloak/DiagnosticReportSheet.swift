@@ -71,7 +71,7 @@ struct DiagnosticReportSheet: View {
                         Clipboard.copy(report.text); copied = true
                         Task { try? await Task.sleep(for: .seconds(2)); copied = false }
                     } label: { Label(copied ? "Copied" : "Copy Report", systemImage: copied ? "checkmark" : "doc.on.doc") }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.cloakProminent)
                 }
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }

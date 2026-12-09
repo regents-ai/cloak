@@ -143,7 +143,7 @@ struct PrivateInboxView: View {
             HStack(spacing: 8) {
                 Text("Drop a PDF, screenshot, Markdown note, or text file here for local OCR and extraction.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Save to Inbox", action: saveDraftNote).buttonStyle(.borderedProminent).controlSize(.small)
+                Button("Save to Inbox", action: saveDraftNote).buttonStyle(.cloakProminent).controlSize(.small)
                     .disabled(draftBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
@@ -356,7 +356,7 @@ private struct StageInboxToProfileSheet: View {
             Spacer()
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
             Button("Stage for Review") { onStage(category, text); dismiss() }
-                .buttonStyle(.borderedProminent).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .buttonStyle(.cloakProminent).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
 }
@@ -378,7 +378,7 @@ private struct AppendInboxToMemorySheet: View {
             Spacer()
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
             Button("Add Bullet") { onAppend(line); dismiss() }
-                .buttonStyle(.borderedProminent).disabled(line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .buttonStyle(.cloakProminent).disabled(line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
 }

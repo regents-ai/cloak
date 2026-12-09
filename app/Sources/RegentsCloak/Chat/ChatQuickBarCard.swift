@@ -25,10 +25,9 @@ struct QuickBarCard: View {
                 }
                 Spacer(minLength: 8)
                 Button(action: chat.closeQuickBarOffer) {
-                    Image(systemName: "xmark").foregroundStyle(.secondary).frame(width: 22, height: 22).contentShape(Circle())
+                    Image(systemName: "xmark").foregroundStyle(.secondary).frame(width: 22, height: 22)
                 }
-                .buttonStyle(.plain)
-                .hover(Circle())
+                .buttonStyle(.tactile(Circle(), pressScale: 0.90))
                 .tip("Close")
                 .accessibilityLabel("Close")
             }
@@ -47,7 +46,7 @@ struct QuickBarCard: View {
             .controlSize(.small)
             HStack {
                 Spacer()
-                Button("Done", action: chat.closeQuickBarOffer).buttonStyle(.borderedProminent)
+                Button("Done", action: chat.closeQuickBarOffer).buttonStyle(.cloakProminent)
             }
         }
         .task { login = await LoginItem.fresh() }

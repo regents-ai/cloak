@@ -87,7 +87,7 @@ private struct OfflineDatasetSection: View {
                     else if missingCount > 0 {
                         let sizeText = OfflineDataset.formatBytes(missingBytes)
                         Button { manager.download(dataset, upTo: selected) } label: { Label(downloaded > 0 ? "Download More (+\(sizeText))" : "Download (\(sizeText))", systemImage: "arrow.down.circle.fill") }
-                            .buttonStyle(.borderedProminent).controlSize(.small)
+                            .buttonStyle(.cloakProminent).controlSize(.small)
                     } else if downloaded > 0 {
                         StatusPill(dataset.hasScaleSlider && selected < downloaded ? "Included" : "Downloaded", .ready)
                     }

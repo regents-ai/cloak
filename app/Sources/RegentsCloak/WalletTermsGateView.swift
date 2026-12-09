@@ -37,7 +37,7 @@ struct WalletTermsGateView: View {
                         consentToggles
                         HStack(spacing: 10) {
                             Label("Signed on this Mac only.", systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary)
-                            Spacer(); Button("Sign & Continue") { settings.acceptWalletTerms() }.buttonStyle(.borderedProminent).disabled(!canSign)
+                            Spacer(); Button("Sign & Continue") { settings.acceptWalletTerms() }.buttonStyle(.cloakProminent).disabled(!canSign)
                         }
                     }
                 }

@@ -66,7 +66,7 @@ struct AIProfileView: View {
             Spacer()
             Button("History…") { showingHistory = true }
             Button("Import AI conversations…") { showingImporter = true }
-            Button("Export…") { showingExport = true }.buttonStyle(.borderedProminent)
+            Button("Export…") { showingExport = true }.buttonStyle(.cloakProminent)
         }
     }
 
@@ -89,10 +89,10 @@ struct AIProfileView: View {
     private var categoryFilterStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
-                filterTab(title: "All", count: profile.approvedCount, selected: selectedCategory == nil) { selectedCategory = nil }
+                filterTab(title: "All", count: profile.approvedCount, selected: selectedCategory == nil) { withAnimation(Motion.quick) { selectedCategory = nil } }
                 ForEach(AIProfileCategory.allCases) { category in
                     filterTab(title: category.title, count: profile.count(for: category), selected: selectedCategory == category) {
-                        selectedCategory = category; newItemCategory = category
+                        withAnimation(Motion.quick) { selectedCategory = category; newItemCategory = category }
                     }
                 }
             }.padding(3).background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -107,9 +107,10 @@ struct AIProfileView: View {
             }
             .padding(.horizontal, 10).padding(.vertical, 5)
             .background(selected ? Color(nsColor: .controlBackgroundColor) : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .shadow(color: selected ? .black.opacity(0.08) : .clear, radius: 1.5, y: 0.5)
         }
-        .buttonStyle(.plain).accessibilityLabel("\(title), \(count) items").accessibilityAddTraits(selected ? .isSelected : [])
+        .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.97, hoverOpacity: 0.08, suppressHover: selected))
+        .accessibilityLabel("\(title), \(count) items").accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var approvedItemsSection: some View {
@@ -149,7 +150,7 @@ struct AIProfileView: View {
                 HStack(spacing: 8) {
                     Spacer()
                     Button("Cancel") { editingItemID = nil }.controlSize(.small)
-                    Button("Save") { saveItemEdit(item) }.buttonStyle(.borderedProminent).controlSize(.small)
+                    Button("Save") { saveItemEdit(item) }.buttonStyle(.cloakProminent).controlSize(.small)
                         .disabled(editingDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             } else {
@@ -168,8 +169,8 @@ struct AIProfileView: View {
                     }
                     Spacer(minLength: 8)
                     Button("Edit") { editingItemID = item.id; editingDraft = item.text; editingCategory = item.category }.controlSize(.small)
-                    Button(role: .destructive) { deleteItem(item) } label: { Label("Delete item", systemImage: "trash").labelStyle(.iconOnly) }
-                        .buttonStyle(.borderless).accessibilityLabel("Delete profile item").tip("Delete item")
+                    Button(role: .destructive) { deleteItem(item) } label: { Label("Delete item", systemImage: "trash").labelStyle(.iconOnly).frame(width: 24, height: 24) }
+                        .buttonStyle(.tactile(Circle(), pressScale: 0.92)).accessibilityLabel("Delete profile item").tip("Delete item")
                 }
             }
         }.padding(.vertical, 8)
@@ -291,7 +292,7 @@ private struct AIProfileCandidateRow: View {
                 Spacer()
                 Button(editing ? "Done Editing" : "Edit") { editing.toggle() }.controlSize(.small)
                 Button("Dismiss", action: onDismiss).controlSize(.small)
-                Button("Approve") { onApprove(draftCategory, draftText) }.buttonStyle(.borderedProminent).controlSize(.small)
+                Button("Approve") { onApprove(draftCategory, draftText) }.buttonStyle(.cloakProminent).controlSize(.small)
                     .disabled(draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }.padding(.vertical, 8)
@@ -335,7 +336,7 @@ struct ConversationImportSheet: View {
                 Spacer()
                 if let loaded {
                     Button("Analyze \(selectedIDs.count) Selected") { analyzeSelected(in: loaded) }
-                        .buttonStyle(.borderedProminent).disabled(selectedIDs.isEmpty || !WorkspaceAnswer.isReady(chat: chat) || loadingFile)
+                        .buttonStyle(.cloakProminent).disabled(selectedIDs.isEmpty || !WorkspaceAnswer.isReady(chat: chat) || loadingFile)
                 }
             }
         }
@@ -356,7 +357,7 @@ struct ConversationImportSheet: View {
                 Text("ChatGPT or Claude Export").font(.headline)
                 Text("Drop a ChatGPT or Claude conversations.json or export .zip here. Cloak parses it on this Mac, scrubs detected API keys, and stages candidate items for review.")
                     .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 460)
-                Button("Choose Export File…") { pickingFile = true }.buttonStyle(.borderedProminent)
+                Button("Choose Export File…") { pickingFile = true }.buttonStyle(.cloakProminent)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity).padding(24)

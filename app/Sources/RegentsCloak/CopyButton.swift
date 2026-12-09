@@ -40,8 +40,7 @@ struct CopyButton: View {
                 .frame(width: side * scale, height: side * scale)
                 .contentShape(.rect)
         }
-        .buttonStyle(.borderless)
-        .hover(Circle())
+        .buttonStyle(.tactile(Circle(), pressScale: 0.93))
         .tip(name)
         // A press while the checkmark shows starts its second and a half again.
         .task(id: copied) {

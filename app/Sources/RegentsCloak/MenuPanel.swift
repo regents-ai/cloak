@@ -326,6 +326,7 @@ private struct MenuPanelView: View {
             footerRow
         }
         .padding(14)
+        .buttonStyle(.cloakPush)
         .textSelection(.enabled)
     }
 
@@ -509,6 +510,7 @@ private struct MenuActionRow: View {
     var subtle: Bool = false
     let action: () -> Void
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .callout) private var symbolWidth: CGFloat = 16
 
     var body: some View {
@@ -516,13 +518,13 @@ private struct MenuActionRow: View {
             HStack(spacing: 8) {
                 Image(systemName: symbol)
                     .font(subtle ? .caption : .callout)
-                    .foregroundStyle(symbolTint)
+                    .foregroundStyle(hovering && symbolTint == .secondary ? .primary : symbolTint)
                     .frame(width: symbolWidth)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
                         .font(subtle ? .caption.weight(.medium) : .callout.weight(.medium))
-                        .foregroundStyle(subtle ? .secondary : .primary)
+                        .foregroundStyle(subtle ? (hovering ? .primary : .secondary) : .primary)
                         .lineLimit(1).minimumScaleFactor(0.85)
                     if let subtitle { Text(subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
                 }
@@ -532,14 +534,15 @@ private struct MenuActionRow: View {
                     Text(trailingText).font(.caption.monospacedDigit()).foregroundStyle(trailingTint)
                 }
                 if subtle || subtitle != nil || pill != nil {
-                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+                        .offset(x: hovering && !reduceMotion ? 2 : 0)
+                        .animation(reduceMotion ? nil : .hover, value: hovering)
+                        .accessibilityHidden(true)
                 }
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
-            .background(hovering ? Color.primary.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.tactile(cornerRadius: 8, pressScale: 0.985, hoverOpacity: 0.08))
         .onHover { hovering = $0 }
     }
 }
@@ -560,8 +563,8 @@ private struct QuickDraftField: View {
             }.frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
             ZStack {
                 if hasDraft {
-                    Button(action: submit) { Image(systemName: "arrow.up.circle.fill").font(.system(size: sendSize)).foregroundStyle(Color.accentColor) }
-                        .buttonStyle(.plain).accessibilityLabel("Open Draft in Chat")
+                    Button(action: submit) { Image(systemName: "arrow.up.circle.fill").font(.system(size: sendSize)).foregroundStyle(Color.accentColor).frame(width: sendSide, height: sendSide) }
+                        .buttonStyle(.tactile(Circle(), pressScale: 0.92, hoverOpacity: 0.10)).accessibilityLabel("Open Draft in Chat")
                 } else {
                     Text("↵").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
                 }
@@ -575,6 +578,7 @@ private struct QuickDraftField: View {
 struct CompactPrivacyToggleButton: View {
     let symbol: String; let label: String; let isOn: Bool; let isActive: Bool; let isBusy: Bool; let tip: String; let action: () -> Void
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .callout) private var symbolSize: CGFloat = 12
     @ScaledMetric(relativeTo: .callout) private var side: CGFloat = 26
 
@@ -589,21 +593,22 @@ struct CompactPrivacyToggleButton: View {
             .frame(width: side, height: side)
             .background(isOn ? Color.green.opacity(hovering ? 0.22 : 0.14) : Color.primary.opacity(hovering ? 0.10 : 0.05), in: Circle())
             .overlay(Circle().strokeBorder(isOn ? Color.green.opacity(0.45) : Color.primary.opacity(0.12), lineWidth: 1))
-            .contentShape(Circle())
+            .animation(reduceMotion ? nil : .hover, value: hovering)
+            .animation(reduceMotion ? nil : Motion.quick, value: isOn)
         }
-        .buttonStyle(.plain).onHover { hovering = $0 }.tip(tip).accessibilityLabel("\(label): \(isOn ? "on" : "off")")
+        .buttonStyle(.tactile(Circle(), pressScale: 0.93, hoverOpacity: 0)).onHover { hovering = $0 }.tip(tip).accessibilityLabel("\(label): \(isOn ? "on" : "off")")
     }
 }
 
 private struct FooterLinkButton: View {
     let title: String; let action: () -> Void
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         Button(action: action) {
             Text(title).font(.caption).foregroundStyle(hovering ? .primary : .secondary)
                 .padding(.horizontal, 6).padding(.vertical, 4)
-                .background(hovering ? Color.primary.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        }.buttonStyle(.plain).onHover { hovering = $0 }
+                .animation(reduceMotion ? nil : .hover, value: hovering)
+        }.buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.96, hoverOpacity: 0.08)).onHover { hovering = $0 }
     }
 }

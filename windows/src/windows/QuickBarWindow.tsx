@@ -20,7 +20,7 @@ interface ReadyCloudProviders { near: boolean; surplus: boolean; }
 
 const CLIPBOARD_LIMIT = 12_000;
 const PRESETS = [{ title: "Explain", prefix: "Explain this concisely:", Icon: Sparkles }, { title: "Fix & Polish", prefix: "Fix any issues and rewrite clearly:", Icon: WandSparkles }] as const;
-const CHIP_TONES = { neutral: "border-hairline bg-subtle text-sec hover:bg-active hover:text-ink", green: "cloak-tone-ok text-ok", amber: "cloak-tone-warn text-warn" } as const;
+const CHIP_TONES = { neutral: "border-hairline bg-subtle text-sec hover:bg-active hover:border-strong hover:text-ink", green: "cloak-tone-ok text-ok hover:brightness-95", amber: "cloak-tone-warn text-warn hover:brightness-95" } as const;
 const characters = (text: string, limit: number) => [...new Intl.Segmenter().segment(text)].slice(0, limit).map((s) => s.segment);
 const composedPrompt = (draft: string, clip: string | null) => { const t = draft.trim(); return !clip ? t : !t ? clip : `${t}\n\n\`\`\`\n${clip}\n\`\`\``; };
 
@@ -110,10 +110,10 @@ export function QuickBarWindow({ onCloseBrowserPreview }: { onCloseBrowserPrevie
         <div className="flex h-9 items-center gap-1.5">
           {(readyClouds.near || readyClouds.surplus) && (
             <div role="group" aria-label="Quick Bar route" title="Switch between local answers on this PC and Private Cloud." className="inline-flex rounded-[6px] bg-card border border-hairline p-0.5">
-              {routeBtns.filter((b) => b.show).map(({ id, label, title, Icon }) => <button key={id} type="button" aria-pressed={route === id} title={title} onClick={() => void selectRoute(id).catch(fail)} className={`inline-flex items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-medium cursor-pointer ${route === id ? "bg-cta text-cta-text" : "text-sec"}`}><Icon aria-hidden="true" className="h-3 w-3" />{label}</button>)}
+              {routeBtns.filter((b) => b.show).map(({ id, label, title, Icon }) => <button key={id} type="button" aria-pressed={route === id} title={title} onClick={() => void selectRoute(id).catch(fail)} className={`inline-flex items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-medium cursor-pointer ${route === id ? "bg-cta text-cta-text shadow-[0_1px_2px_rgba(0,0,0,0.12)]" : "text-sec hover:bg-hover hover:text-ink"}`}><Icon aria-hidden="true" className="h-3 w-3" />{label}</button>)}
             </div>
           )}
-          <button type="button" onClick={() => void dismiss()} aria-label="Close Quick Bar" className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] cursor-pointer text-sec bg-hover"><X aria-hidden="true" className="h-4 w-4" /></button>
+          <button type="button" onClick={() => void dismiss()} aria-label="Close Quick Bar" className="cloak-icon-btn inline-flex h-7 w-7 items-center justify-center rounded-[6px] cursor-pointer text-sec bg-hover"><X aria-hidden="true" className="h-4 w-4" /></button>
         </div>
       </div>
 

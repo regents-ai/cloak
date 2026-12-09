@@ -15,7 +15,7 @@ struct PrivateCloudDisabledPane: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) { Text("Cloud").font(.headline); StatusPill("Off", .off) }
                         Text("\(profile.title) turns off every cloud provider and wallet.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        Button("Open Connections…", action: showGeneral).buttonStyle(.borderedProminent).controlSize(.small)
+                        Button("Open Connections…", action: showGeneral).buttonStyle(.cloakProminent).controlSize(.small)
                     }
                 }.padding(.vertical, 4)
             }
@@ -225,7 +225,7 @@ struct PrivateCloudPane: View {
             Image(systemName: "doc.text").foregroundStyle(.secondary).accessibilityHidden(true)
             Text("Accept the Beta Wallet Terms to pay from a wallet.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
-            Button("Review Terms…", action: showFunds).buttonStyle(.borderedProminent).controlSize(.small)
+            Button("Review Terms…", action: showFunds).buttonStyle(.cloakProminent).controlSize(.small)
         }.padding(.vertical, 2)
     }
 

@@ -177,6 +177,7 @@ struct SettingsView: View {
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         }
         .navigationSplitViewStyle(.balanced)
+        .buttonStyle(.cloakPush)
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
     }
 
@@ -269,6 +270,7 @@ struct CloudAndCreditsView: View {
 struct CloudProviderTopBar: View {
     let allowedTabs: [SettingsView.CloudProviderTab]
     @Binding var selection: SettingsView.CloudProviderTab
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var visibleGroups: [(group: SettingsView.CloudProviderGroup, providers: [SettingsView.CloudProviderTab])] {
         SettingsView.CloudProviderGroup.allCases.compactMap { g in
@@ -281,14 +283,14 @@ struct CloudProviderTopBar: View {
         let onOverview = selection == .wallets
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Button { selection = .wallets } label: {
+                Button { withAnimation(reduceMotion ? nil : Motion.quick) { selection = .wallets } } label: {
                     Label("Overview", systemImage: "square.grid.2x2")
                         .font(.callout.weight(onOverview ? .semibold : .medium))
                         .padding(.horizontal, 12).padding(.vertical, 5)
                         .background(onOverview ? Color.accentColor : Color.primary.opacity(0.08), in: Capsule())
                         .foregroundStyle(onOverview ? Color.white : Color.primary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.tactile(Capsule(), pressScale: 0.97, hoverOpacity: 0.08, suppressHover: onOverview))
                 .fixedSize(horizontal: true, vertical: false)
                 .accessibilityIdentifier("cloak.cloud.overviewTab")
 
@@ -296,7 +298,7 @@ struct CloudProviderTopBar: View {
                     ForEach(visibleGroups, id: \.group.id) { entry in
                         Section(entry.group.rawValue) {
                             ForEach(entry.providers) { provider in
-                                Button { selection = provider } label: {
+                                Button { withAnimation(reduceMotion ? nil : Motion.quick) { selection = provider } } label: {
                                     Label(provider.title, systemImage: selection == provider ? "checkmark" : provider.symbol)
                                 }
                             }
@@ -314,7 +316,7 @@ struct CloudProviderTopBar: View {
                     .foregroundStyle(onOverview ? Color.primary : Color.white)
                 }
                 .menuStyle(.button)
-                .buttonStyle(.plain)
+                .buttonStyle(.tactile(Capsule(), pressScale: 0.97, hoverOpacity: 0.08, suppressHover: !onOverview))
                 .menuIndicator(.hidden)
                 .fixedSize(horizontal: true, vertical: false)
                 .accessibilityLabel(onOverview ? "Providers" : "Provider: \(selection.title)")
@@ -332,27 +334,16 @@ struct CloudProviderTopBar: View {
 
 struct SettingsSubTabBar<Tab: Hashable & Identifiable>: View {
     let tabs: [Tab]; @Binding var selection: Tab; let title: (Tab) -> String
+    @Namespace private var activeTabNS
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 ViewThatFits(in: .horizontal) {
-                    Picker("Section", selection: $selection) { ForEach(tabs) { Text(title($0)).tag($0) } }
-                        .pickerStyle(.segmented).labelsHidden().fixedSize(horizontal: true, vertical: false)
-                    Picker("Section", selection: $selection) { ForEach(tabs) { Text(title($0)).tag($0) } }
-                        .pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize(horizontal: true, vertical: false)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 4) {
-                            ForEach(tabs) { tab in
-                                let active = selection == tab
-                                Button(title(tab)) { selection = tab }
-                                    .buttonStyle(.plain)
-                                    .font(.caption.weight(active ? .semibold : .medium))
-                                    .padding(.horizontal, 10).padding(.vertical, 4)
-                                    .background(active ? Color.accentColor : Color.primary.opacity(0.08), in: Capsule())
-                                    .foregroundStyle(active ? Color.white : Color.primary)
-                            }
-                        }
-                    }
+                    tabStrip
+                    ScrollView(.horizontal, showsIndicators: false) { tabStrip }
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 NetworkTrafficSigil()
@@ -361,6 +352,38 @@ struct SettingsSubTabBar<Tab: Hashable & Identifiable>: View {
             .frame(minWidth: 0, maxWidth: .infinity).background(.bar)
             Divider()
         }
+    }
+
+    private var tabStrip: some View {
+        HStack(spacing: 2) {
+            ForEach(tabs) { tab in
+                let active = selection == tab
+                Button {
+                    withAnimation(reduceMotion ? nil : Motion.quick) { selection = tab }
+                } label: {
+                    Text(title(tab))
+                        .font(.callout.weight(active ? .semibold : .medium))
+                        .foregroundStyle(active ? .primary : .secondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 10).padding(.vertical, 4.5)
+                        .background {
+                            if active {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(colorScheme == .dark ? Color.white.opacity(0.14) : Color(nsColor: .controlBackgroundColor))
+                                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.10), lineWidth: 0.5))
+                                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.25 : 0.08), radius: 2, y: 0.5)
+                                    .matchedGeometryEffect(id: "subTabActive", in: activeTabNS)
+                            }
+                        }
+                }
+                .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.97, hoverOpacity: 0.075, suppressHover: active))
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 

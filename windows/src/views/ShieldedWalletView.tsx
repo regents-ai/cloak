@@ -283,10 +283,10 @@ export function ShieldedWalletView({
             </SectionCard>
 
             <div role="tablist" aria-label="Cloak Private Funds sections" className="flex max-w-full overflow-x-auto items-center gap-1 rounded-[8px] bg-subtle border border-hairline p-1">
-              {SUB_TABS.map((t, i) => { const Icon = t.icon, active = subTab === t.id; return <button key={t.id} ref={(el) => { tabRefs.current[i] = el; }} type="button" role="tab" id={`shielded-tab-${t.id}`} aria-selected={active} aria-controls={`shielded-panel-${t.id}`} tabIndex={active ? 0 : -1} onKeyDown={(e) => onTabKey(i, e)} onClick={() => setSubTab(t.id)} className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer transition-colors duration-150 ${active ? "bg-cta text-cta-text" : "bg-transparent text-sec"}`}><Icon aria-hidden="true" className="h-3.5 w-3.5" /><span>{t.label}</span></button>; })}
+              {SUB_TABS.map((t, i) => { const Icon = t.icon, active = subTab === t.id; return <button key={t.id} ref={(el) => { tabRefs.current[i] = el; }} type="button" role="tab" id={`shielded-tab-${t.id}`} aria-selected={active} aria-controls={`shielded-panel-${t.id}`} tabIndex={active ? 0 : -1} onKeyDown={(e) => onTabKey(i, e)} onClick={() => setSubTab(t.id)} className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer ${active ? "bg-cta text-cta-text shadow-[0_1px_2px_rgba(0,0,0,0.14)]" : "bg-transparent text-sec hover:bg-hover hover:text-ink"}`}><Icon aria-hidden="true" className="h-3.5 w-3.5" /><span>{t.label}</span></button>; })}
             </div>
 
-            <div role="tabpanel" id={`shielded-panel-${subTab}`} aria-labelledby={`shielded-tab-${subTab}`} className="space-y-4">
+            <div key={subTab} role="tabpanel" id={`shielded-panel-${subTab}`} aria-labelledby={`shielded-tab-${subTab}`} className="cloak-tab-panel space-y-4">
               {subTab === "overview" && <>
                 {status.opened?.canSend && status.snapshot?.public.length ? <SectionCard title="Public funding balances"><div className="flex flex-wrap gap-3">{status.snapshot.public.map((p) => <div key={p.token ?? "ETH"} className="rounded-[7px] bg-subtle border border-hairline px-3 py-2 text-[13px] font-medium tabular-nums">{formatShieldedUnits(p.amount, p.decimals, p.symbol)}</div>)}</div></SectionCard> : null}
                 {addressItems.length > 0 && (

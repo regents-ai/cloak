@@ -62,7 +62,7 @@ export function AiProfilePanel({ onAnnounce }: { onAnnounce: (msg: string) => vo
       <section aria-label="AI profile categories" className="cloak-card p-5 space-y-3.5">
         <div role="tablist" aria-label="Profile categories" className="flex items-center gap-1.5 overflow-x-auto pb-1">
           {AI_PROFILE_CATEGORIES.map((c) => { const count = approved.filter((e) => e.category === c.id).length, sel = activeFilter === c.id, on = profile.enabledCategories.includes(c.id); return (
-            <button key={c.id} type="button" role="tab" aria-selected={sel} onClick={() => { setActiveFilter(c.id); setCategory(c.id); }} className={`inline-flex shrink-0 items-center gap-1.5 rounded-[7px] px-2.5 py-1.5 text-[12px] font-medium cursor-pointer transition-colors ${sel ? "bg-cta text-cta-text" : `bg-subtle border border-hairline ${on ? "text-ink" : "text-muted"}`}`}><span className="whitespace-nowrap">{c.title}</span><span className="tabular-nums opacity-75">({count})</span></button>
+            <button key={c.id} type="button" role="tab" aria-selected={sel} onClick={() => { setActiveFilter(c.id); setCategory(c.id); }} className={`inline-flex shrink-0 items-center gap-1.5 rounded-[7px] px-2.5 py-1.5 text-[12px] font-medium cursor-pointer ${sel ? "bg-cta text-cta-text shadow-[0_1px_2px_rgba(0,0,0,0.14)]" : `bg-subtle border border-hairline hover:bg-hover hover:border-strong hover:text-ink ${on ? "text-ink" : "text-muted"}`}`}><span className="whitespace-nowrap">{c.title}</span><span className="tabular-nums opacity-75">({count})</span></button>
           ); })}
         </div>
         <div className="space-y-3">

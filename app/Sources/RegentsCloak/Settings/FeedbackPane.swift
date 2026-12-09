@@ -26,7 +26,7 @@ struct FeedbackPane: View {
                     Button("Open Form…") {
                         capturedScreen = CloakWindowSnapshot.captureActiveWindow()
                         showingFeedbackSheet = true
-                    }.buttonStyle(.borderedProminent)
+                    }.buttonStyle(.cloakProminent)
                 }
             }
             Section("Diagnostics") {
@@ -43,7 +43,7 @@ struct FeedbackPane: View {
                         Task { try? await Task.sleep(for: .seconds(1.5)); copiedAgentPrompt = false }
                     } label: { Label(copiedAgentPrompt ? "Copied" : "Agent copy", systemImage: copiedAgentPrompt ? "checkmark" : "doc.on.doc") }
                         .controlSize(.small).tip("Copy a ready-to-paste prompt for your AI agent to post feedback on Patchbay.")
-                    Button("Open Patchbay…") { NSWorkspace.shared.open(Self.patchbayURL) }.buttonStyle(.borderedProminent)
+                    Button("Open Patchbay…") { NSWorkspace.shared.open(Self.patchbayURL) }.buttonStyle(.cloakProminent)
                 }
                 ActionRow(title: "Email", subtitle: Self.email) {
                     CopyButton("Copy Email", side: 26, text: Self.email)
