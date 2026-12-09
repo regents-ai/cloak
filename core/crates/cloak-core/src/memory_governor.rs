@@ -254,7 +254,12 @@ impl MemoryGovernor {
     }
 
     pub fn handle_memory_pressure(&self, level: MemoryPressureLevel) -> (Option<HeavyModelKind>, Vec<AuxiliaryRuntimeKind>) {
-        if level == MemoryPressureLevel::Normal { return (None, Vec::new()); }
+        let (heavy, aux) = self.handle_memory_pressure_all(level);
+        (heavy.into_iter().next(), aux)
+    }
+
+    pub fn handle_memory_pressure_all(&self, level: MemoryPressureLevel) -> (Vec<HeavyModelKind>, Vec<AuxiliaryRuntimeKind>) {
+        if level == MemoryPressureLevel::Normal { return (Vec::new(), Vec::new()); }
         let mut g = self.state.lock().expect("memory governor lock");
         let (mut evicted_heavy, mut evicted_aux) = (Vec::new(), Vec::new());
         g.heavy_slots.retain(|s| if level == MemoryPressureLevel::Critical || s.in_flight == 0 {
@@ -264,7 +269,7 @@ impl MemoryGovernor {
             evicted_aux.push(*k); false
         } else { true });
         if !evicted_heavy.is_empty() || !evicted_aux.is_empty() { g.pressure_evictions = g.pressure_evictions.saturating_add(1); }
-        (evicted_heavy.into_iter().next(), evicted_aux)
+        (evicted_heavy, evicted_aux)
     }
 
     pub fn snapshot(&self) -> MemoryGovernorSnapshot {

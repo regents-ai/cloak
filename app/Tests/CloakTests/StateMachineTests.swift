@@ -7,7 +7,6 @@ import CryptoKit
 import Foundation
 import Synchronization
 import Testing
-
 @MainActor
 @Suite
 struct StateMachineTests {
@@ -17,7 +16,6 @@ struct StateMachineTests {
         #expect(Phase.stopping(.restart).after(.sleep) == .stopping(.paused)); #expect(Phase.stopping(.restart).after(.stop) == .stopping(.ready)); #expect(Phase.stopping(.paused).after(.start) == nil)
         #expect(Phase.stopping(.paused).after(.quit) == .stopping(.quit)); #expect(Phase.running.after(.verify) == nil); #expect(Phase.ready.after(.resume) == nil)
     }
-
     @Test nonisolated func conversationKeyRefusesToMintWhenSiblingSealedFileExists() async throws {
         let root = Self.tempDir("cloak-sm"); defer { try? FileManager.default.removeItem(at: root) }
         let conversations = root.appending(path: "conversations"), deposit = root.appending(path: "wallet/deposit")
@@ -26,7 +24,6 @@ struct StateMachineTests {
         let key = try await ConversationStore.key(for: conversations, alsoSealed: [deposit], find: { nil }, make: { minted.withLock { $0 = true }; return SymmetricKey(size: .bits256) })
         #expect(key == nil); #expect(!minted.withLock { $0 })
     }
-
     @Test func lookDoesNotDeleteADepositReplacedConcurrently() async throws {
         let folder = Self.tempDir("cloak-sm"); defer { try? FileManager.default.removeItem(at: folder) }
         let deposits = DepositStore(folder: folder, key: SymmetricKey(size: .bits256)), oldDeposit = Data(#"{"id":"old"}"#.utf8), newDeposit = Data(#"{"id":"new"}"#.utf8)
@@ -35,7 +32,6 @@ struct StateMachineTests {
         let look = try await Remote.look(address: "0x01", deposits: deposits) { build, _ in _ = try build(); try deposits.keep(newDeposit); return goneReply }
         #expect(look.deposit?.gone == true); #expect(try deposits.load() == newDeposit)
     }
-
     @Test func payQueueDoesNotDispatchWhenCancelledBeforeExchange() async throws {
         let dispatched = Mutex(0), queue = PayQueue(line: { _, _ in dispatched.withLock { $0 += 1 }; return AsyncThrowingStream { $0.finish() } })
         let task = Task { try await queue.complete(Data(#"{"model":"m","messages":[]}"#.utf8), identity: String(repeating: "a", count: 64), rank: .owner) }
@@ -43,19 +39,16 @@ struct StateMachineTests {
         do { _ = try await task.value; Issue.record("expected cancellation") } catch let stop as PayStop { #expect(stop.code == .cancelled) }
         #expect(dispatched.withLock { $0 } == 0)
     }
-
     @Test func payQueueMalformedHeldFrameThrowsFailedNotUnreachable() async {
         let queue = PayQueue(line: { _, _ in Self.payStream(.held(Data(#"{"held":true}"#.utf8)), .held(Data("not-json".utf8))) })
         do { _ = try await queue.complete(Data(#"{"model":"m","messages":[]}"#.utf8), identity: String(repeating: "b", count: 64), rank: .owner); Issue.record("expected PayStop(.failed)") }
         catch { #expect(error.code == .failed) }
     }
-
     @Test func payQueueExtractsDaemonErrorReasonIntoStopDetail() async {
         let queue = PayQueue(line: { _, _ in Self.payStream(Self.answerFrame(502, #"{"error":"payment RPC unavailable; retry the saved funding attempt"}"#)) })
         do { _ = try await queue.view(chain: true); Issue.record("expected PayStop(.failed)") }
         catch { #expect(error.code == .failed); #expect(error.detail.contains("502")); #expect(error.detail.contains("payment RPC unavailable")) }
     }
-
     @Test func payerPauseClearsModelsAndFailedIsNotMoving() async throws {
         final class Switch: @unchecked Sendable { var on = true }; let running = Switch()
         let payer = Payer(queue: PayQueue(line: { ask, _ in
@@ -72,14 +65,12 @@ struct StateMachineTests {
         let withdrawal: WithdrawalStatus = try Self.decodeSnake(#"{"eth_balance":"0","private_balance":0,"phase":"no_note"}"#)
         #expect(Payer.state(view: view, funding: funding, withdrawal: withdrawal, sending: false) == .failed("mystery_phase"))
     }
-
     @Test func veniceModelsToleratesMalformedEntries() async throws {
         let json = #"{"data":[{"id":"good-model","type":"text","model_spec":{"name":"Good Model","privacy":"private","offline":false,"availableContextTokens":32768,"capabilities":{"supportsTeeAttestation":true},"pricing":{"input":{"usd":0.5},"output":{"usd":1.5}}}},{"id":"weird-future-model","type":"text","model_spec":{"name":"Broken","privacy":"experimental_new_tier"}}]}"#
         let models = try await Venice.models { _ in VeniceResponse(status: 200, headers: [:], body: AsyncThrowingStream { $0.yield(Data(json.utf8)); $0.finish() }) }
         #expect(models.count == 1); #expect(models[0].id == "good-model"); #expect(models[0].tier == .tee)
         #expect(Amount(dollars: "$10.50")?.units == 10_500_000); #expect(Amount(dollars: "0") == nil); #expect(Amount(dollars: "-5") == nil)
     }
-
     @Test func localModelTiersSelectByMacMemoryAndDecodeAdapter() throws {
         let loraFile = Manifest.Model.File(path: "Inkling-2-Mini-Uncensored-LoRA.gguf", size: 43_805_184, sha256: "42914b85c874e7fe249e93f0ac6e8abf08dc0bdf32aa1ec46c72714e64808f12", url: URL(string: "https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF/resolve/40886ab636cabb4decf4998224f790b462ab048e/Inkling-2-Mini-Uncensored-LoRA.gguf")!)
         let adapter = Manifest.Model.Adapter(name: "inkling-mini-uncensored-lora", label: "Unfiltered (AtomicChat LoRA)", file: loraFile)
@@ -99,7 +90,6 @@ struct StateMachineTests {
         #expect(bestModel(ramGiB: 8, graphicsGiB: 5) == nil); #expect(bestLlamaModel(ramGiB: 8, graphicsGiB: 5) == nil)
         #expect(manifest.answerCheck(qwen, hardware: Checks.Hardware(appleSilicon: false, memory: 32 << 30, graphicsLimit: 24 << 30)).1?.reason == .unsupportedHardware)
     }
-
     @Test func keychainServiceIdentifiersAreStrictlyIsolated() {
         let services = [Keychain.service, WalletKeychain.service, VeniceWalletKeychain.service, ProviderKeychain.near.service, ProviderKeychain.venice.service]
         #expect(Set(services).count == services.count); #expect(WalletKeychain.service != VeniceWalletKeychain.service); #expect(KeychainStore.accessGroup == "367G3Z7G3J.sh.regents.cloak")
@@ -117,13 +107,11 @@ struct StateMachineTests {
         FileManager.default.createFile(atPath: keychainsDir.appending(path: "login.keychain-db").path, contents: Data())
         #expect(KeychainStore.shouldSkipLegacyKeychain(isDev: true, environment: ["CFFIXED_USER_HOME": tempHome.path]) == false); #expect(KeychainStore.shouldSkipLegacyKeychain(isDev: true, environment: ["HOME": tempHome.path]) == false)
     }
-
     @Test func amountParsingRejectsInvalidAndZeroInputs() {
         #expect(Amount(dollars: "") == nil); #expect(Amount(dollars: "   ") == nil); #expect(Amount(dollars: "abc") == nil); #expect(Amount(dollars: "0") == nil)
         #expect(Amount(dollars: "0.00") == nil); #expect(Amount(dollars: "-10") == nil); #expect(Amount(dollars: "1.2345678") == nil)
         #expect(Amount(dollars: "$5")?.units == 5_000_000); #expect(Amount(dollars: "5.25")?.units == 5_250_000)
     }
-
     @Test func startStepsAndWidgetBridgeActionURLs() {
         #expect(Supervisor.StartStep.allCases == [.checking, .tor, .rewriter, .guest, .verifying])
         for step in Supervisor.StartStep.allCases {
@@ -133,7 +121,6 @@ struct StateMachineTests {
         for command in WidgetCommand.allCases { #expect(WidgetBridge.command(from: WidgetBridge.actionURL(for: command)) == command) }
         #expect(WidgetBridge.command(from: URL(string: "https://regents.sh/cloak")!) == nil); #expect(WidgetBridge.command(from: URL(string: "cloak://action/unknown")!) == nil)
     }
-
     @Test func localLlamaPreservesThinkingAcrossTurns() throws {
         let data = try #require(LocalLlama.request([.user("Pick a secret number."), .assistant("42.", thinking: "I will pick 42 as the answer."), .user("Why did you pick it?")]))
         let obj = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any]); let msgs = try #require(obj["messages"] as? [[String: Any]])
@@ -146,7 +133,6 @@ struct StateMachineTests {
         let legacy = try JSONDecoder().decode(Turn.self, from: Data(#"{"id":"00000000-0000-0000-0000-000000000001","original":"Old Q","answer":"Old A"}"#.utf8))
         #expect(legacy.answer == "Old A"); #expect(legacy.thinking == nil)
     }
-
     @Test func nearTraceExporterOnlyExportsAnsweredNearChatsInTrajectoryFormat() throws {
         var local = Conversation(turns: [Turn(original: "Hello", reworded: nil, answer: "Hi")]); local.llama = true; #expect(throws: NearTraceExporter.Failure.notNearChat) { _ = try NearTraceExporter.encode(local) }
         var token = Conversation(turns: [Turn(original: "Hello", reworded: "Reworded", answer: "Hi")]); token.token = true; #expect(throws: NearTraceExporter.Failure.notNearChat) { _ = try NearTraceExporter.encode(token) }
@@ -167,7 +153,6 @@ struct StateMachineTests {
         #expect(timestamps[0] < timestamps[1] && timestamps[1] < timestamps[2] && timestamps[2] < timestamps[3])
         #expect(NearTraceExporter.scan(in: tempDir)[nearChat.id]?.turnCount == 2); try NearTraceExporter.remove(conversationID: nearChat.id, from: tempDir); #expect(NearTraceExporter.scan(in: tempDir).isEmpty)
     }
-
     @Test @MainActor func coverLogAppendsPersistsAndClearsLastHourOrAll() throws {
         let tempDir = Self.tempDir("cloak-cover-test"); defer { try? FileManager.default.removeItem(at: tempDir) }
         let file = tempDir.appending(path: "cover-log.jsonl"), now = Date(timeIntervalSince1970: 1_795_500_000)
@@ -178,7 +163,6 @@ struct StateMachineTests {
         reloaded.clearAll(); #expect(reloaded.entries.isEmpty); #expect(!FileManager.default.fileExists(atPath: file.path))
         #expect(CoverTraffic.defaultPool.count == 58); #expect(CoverTraffic.defaultPool.allSatisfy { $0.hasPrefix("https://") })
     }
-
     @Test("Payer prefers recent quality-for-cost default model over alphabetical lowest-cap fallback")
     @MainActor func payerPrefersKnownDefaultModel() async throws {
         func queueReturning(_ bodyJSON: String) -> PayQueue { let env = try! JSONSerialization.data(withJSONObject: ["status": 200, "body": bodyJSON]); return PayQueue(line: { _, _ in Self.payStream(.answer(env)) }) }
@@ -187,7 +171,6 @@ struct StateMachineTests {
         let explicitPayer = Payer(queue: queueReturning(catalog), running: { true }, expiry: nil, keep: { _ in }, chosen: { "anthropic/claude-opus-5.5" }); try await explicitPayer.loadModels(); #expect(explicitPayer.model == "anthropic/claude-opus-5.5")
         let fallbackPayer = Payer(queue: queueReturning(#"{"data":[{"id":"custom/high-cap","oa_request_limit_micro_usd":3000000},{"id":"custom/low-cap","oa_request_limit_micro_usd":1000000}]}"#), running: { true }, expiry: nil, keep: { _ in }, chosen: { nil }); try await fallbackPayer.loadModels(); #expect(fallbackPayer.model == "custom/low-cap")
     }
-
     @Test("Markdown and LatexMath parse display/inline LaTeX without breaking currency or code")
     func markdownAndLatexParsing() {
         let einstein = "Sure — here's Einstein's field equations:\n\n\\[\nG_{\\mu\\nu}\n= R_{\\mu\\nu} - \\frac{1}{2} R g_{\\mu\\nu}\n= \\frac{8\\pi G}{c^4} T_{\\mu\\nu}\n\\]\n\nwhere \\(G_{\\mu\\nu}\\) is the Einstein tensor and \\(T_{\\mu\\nu}\\) is stress-energy."
@@ -204,7 +187,6 @@ struct StateMachineTests {
         if case .math(let sumLatex) = alignedBlocks[0] { #expect(LatexMath.parse(sumLatex).contains { if case .script(.bigOp("∑", _), _, _, true) = $0 { return true }; return false }) } else { Issue.record("Expected $$ block") }
         if case .math(let maxwellLatex) = alignedBlocks[1] { #expect(LatexMath.parse(maxwellLatex).contains { if case .matrix(kind: .aligned, let rows) = $0 { return rows.count == 2 }; return false }) } else { Issue.record("Expected aligned block") }
     }
-
     @Test func localContextMemoryFolderSearchAndBuilder() async throws {
         let fm = FileManager.default, root = Self.tempDir("cloak-local-context-test"); defer { try? fm.removeItem(at: root) }
         let memDir = root.appending(path: "mem", directoryHint: .isDirectory), hermesDir = root.appending(path: "hermes", directoryHint: .isDirectory), docsDir = root.appending(path: "docs", directoryHint: .isDirectory)
@@ -235,7 +217,6 @@ struct StateMachineTests {
         #expect(built.contains("[Local Context — stays strictly on this Mac")); #expect(built.contains("## This Mac")); #expect(built.contains("Prefers concise Swift answers.")); #expect(built.contains("docs/roadmap.md")); #expect(built.contains("notes.txt"))
         #expect(LocalContextBuilder.inject(built, into: "Summarize the roadmap").hasSuffix("User message:\nSummarize the roadmap"))
     }
-
     @Test func offlineDatasetsScaleProgressivelyAndComputeMissingDeltas() {
         for dataset in OfflineDataset.all {
             #expect(dataset.minLevel == 1); #expect(dataset.maxLevel >= 1); var prev: Int64 = 0
@@ -248,7 +229,6 @@ struct StateMachineTests {
         #expect(devdocs.missingBytes(upTo: 2, installed: level1Files) == devdocs.totalBytes(upTo: 2) - devdocs.totalBytes(upTo: 1))
         #expect(devdocs.highestCompleteLevel(installed: Set(devdocs.files(upTo: 4).map(\.installedName))) == 4)
     }
-
     @Test func localAttachmentEnforcesSymlinkAndDirectoryGuards() throws {
         let dir = Self.tempDir("cloak-attach-guard"); try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(at: dir) }
         let sub = dir.appending(path: "subdir"); try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
@@ -259,7 +239,6 @@ struct StateMachineTests {
         let valid = dir.appending(path: "note.txt"), validLink = dir.appending(path: "alias.txt")
         try "hello private world".write(to: valid, atomically: true, encoding: .utf8); try FileManager.default.createSymbolicLink(at: validLink, withDestinationURL: valid); #expect(try LocalAttachment.from(url: validLink).text == "hello private world")
     }
-
     @Test func remoteSerializesConcurrentTempoOperations() async throws {
         let dir = Self.tempDir("cloak-tempo-serial"); try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(at: dir) }
         let store = DepositStore(folder: dir, key: SymmetricKey(size: .bits256)), inFlight = Mutex<Int>(0), maxConcurrent = Mutex<Int>(0)
@@ -272,7 +251,6 @@ struct StateMachineTests {
         async let r1 = Remote.complete(body, identity: "a", key: key, deposits: store, exchange: exchange); async let r2 = Remote.complete(body, identity: "b", key: key, deposits: store, exchange: exchange)
         _ = try await (r1, r2); #expect(maxConcurrent.withLock { $0 } == 1)
     }
-
     @Test func approvedFolderSearchStreamsLargeDevDocsJSON() throws {
         let root = Self.tempDir("cloak-devdocs"), devdocs = root.appending(path: "devdocs"); try FileManager.default.createDirectory(at: devdocs, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(at: root) }
         let payload = String(repeating: "{\"doc\":\"padding text for streaming search\"}\n", count: 14_000) + "{\"entry\":\"rust_ownership_borrow_checker\",\"body\":\"Every value in Rust has a single owner.\"}\n"
@@ -280,7 +258,6 @@ struct StateMachineTests {
         let matches = ApprovedFolderSearch.search(query: "rust_ownership_borrow_checker", folders: [devdocs.path])
         #expect(matches.count == 1); #expect(matches[0].relativePath == "devdocs/rust.json"); #expect(matches[0].snippet.contains("single owner"))
     }
-
     @Test func payerHandlesRevertedWithdrawalAndFailedFinalizing() throws {
         let viewWithNote = try JSONDecoder.pay.decode(DepositView.self, from: Data(#"{"wallet":{"has_note":true,"pending_request":false,"note":{"note_id":7,"expiry_ts":1800000000}},"chain":{"block":1,"time":1700000000,"paused":false,"balance_wei":"1000000000000000","note":{"status":"active","expiry_ts":1800000000}}}"#.utf8))
         let fundingReady = try JSONDecoder.pay.decode(FundingStatus.self, from: Data(#"{"address":"0x1111111111111111111111111111111111111111","chain_id":1,"eth_balance":"1000000000000000","phase":"ready"}"#.utf8))
@@ -290,7 +267,6 @@ struct StateMachineTests {
         #expect(Payer.state(view: viewWithNote, funding: fundingFailedFinalizing, withdrawal: withdrawalReady, sending: false) == .depositing("failed_finalizing"))
         #expect(Payer.state(view: viewWithNote, funding: fundingReady, withdrawal: withdrawalReverted, sending: false) == .withdrawing("reverted"))
     }
-
     @Test func conversationLastTokenProviderDetectsHistoryAndLegacyChats() throws {
         var empty = Conversation(); empty.token = true; #expect(empty.lastTokenProvider == nil)
         var draftOnly = Conversation(turns: [Turn(original: "Hello", reworded: "Hi")]); draftOnly.token = true; #expect(draftOnly.lastTokenProvider == nil)
@@ -300,7 +276,6 @@ struct StateMachineTests {
         let decoded = try JSONDecoder().decode(Conversation.self, from: JSONEncoder().encode(legacyVenice)); #expect(decoded.tokenProvider == "boundless"); #expect(decoded.lastTokenProvider == "boundless")
         var agentThread = Conversation(turns: [Turn(original: "List files", reworded: nil, answer: "Done", steps: [])]); agentThread.token = true; #expect(agentThread.lastTokenProvider == nil)
     }
-
     @Test @MainActor func payerWithdrawalFeePreviewCancelsWithoutLockingDeposit() async throws {
         let calledPaths = Mutex<[String]>([])
         let routes: [String: String] = [
@@ -324,13 +299,11 @@ struct StateMachineTests {
         payer.cancelReview(); #expect(payer.withdrawalPreview == nil); #expect(payer.state == .ready)
         let estimate = try #require(await payer.estimateWithdrawalFee()); #expect(estimate.shortfallWei == "450000000000000"); #expect(!calledPaths.withLock { $0 }.contains("POST /admin/withdrawal/quote"))
     }
-
     @Test func devFlavorIsolatesAllKeychainServicesFromProduction() {
         let baseServices = ["sh.regents.cloak.conversations", "sh.regents.cloak.paydisk", "sh.regents.cloak.wallet", "sh.regents.cloak.venice-wallet", "sh.regents.cloak.near", "sh.regents.cloak.venice"]
         for base in baseServices { #expect(KeychainStore.service(base, isDev: false) == base); #expect(KeychainStore.service(base, isDev: true) == "\(base).dev") }
         #expect(Set(baseServices.map { KeychainStore.service($0, isDev: true) }).isDisjoint(with: Set(baseServices)))
     }
-
     @Test func diagnosticReportRedactsSecretsAndParsesIpsCrash() throws {
         let redacted = DiagnosticReport.redact("path=/Users/alice/Library/Application Support/Regents Cloak/wallet\nwallet=0x1234567890abcdef1234567890abcdef12345678\nkey=0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789\nauth=Bearer sk-secret-token-1234567890\nemail=alice@example.com\nremote=203.0.113.42 local=127.0.0.1")
         #expect(!redacted.contains("alice")); #expect(redacted.contains("/Users/<redacted>/Library")); #expect(!redacted.contains("1234567890abcdef1234567890abcdef12345678")); #expect(redacted.contains("0x<redacted-address>"))
@@ -342,7 +315,6 @@ struct StateMachineTests {
         try (#"{"app_name":"RegentsCloak"}"# + "\n" + #"{"procName":"RegentsCloak","procPath":"/Users/a/scratch/Cloak Dev.app/Contents/MacOS/RegentsCloak","bundleInfo":{"CFBundleIdentifier":"sh.regents.cloak.dev"}}"#).write(to: crashDir.appending(path: "RegentsCloak-2026-12-07.ips"), atomically: true, encoding: .utf8)
         #expect(DiagnosticReport.latestCrash(in: crashDir, bundleIdentifier: "sh.regents.cloak") == nil); #expect(DiagnosticReport.latestCrash(in: crashDir, bundleIdentifier: "sh.regents.cloak.dev") != nil)
     }
-
     @Test func supervisorRefusesVerifyAndDirectCloudOutsideAllowedSecurityProfile() async throws {
         let dir = Self.tempDir("cloak-sm-profile"); defer { try? FileManager.default.removeItem(at: dir) }
         let qwen = Manifest.Model(name: "qwen", label: "Qwen", memory: 6 << 30, files: [])
@@ -355,12 +327,10 @@ struct StateMachineTests {
             do { _ = try await supervisor.veniceDirect(Data()); Issue.record("veniceDirect must fail closed when allowStart=\(startAllowed), allowDirectCloud=\(directAllowed)") } catch { #expect(String(describing: error).contains("blocked by the current security profile")) }
         }
     }
-
     @Test func doorPostDispatchStoppedIsNotDefinitePreChargeFailure() {
         #expect(!Door.isDefinitePreChargeFailure(Failure(503, "stopped", "Cloak stopped mid-request"))); #expect(!Door.isDefinitePreChargeFailure(Failure(502, "upstream_error", "Upstream dropped")))
         #expect(Door.isDefinitePreChargeFailure(Failure(402, "payment_required", "Insufficient balance"))); #expect(Door.isDefinitePreChargeFailure(Failure(500, "no_funds", "No funds"))); #expect(Door.isDefinitePreChargeFailure(Failure(500, "model_not_found", "Unknown model")))
     }
-
     private nonisolated static func tempDir(_ prefix: String) -> URL { FileManager.default.temporaryDirectory.appending(path: "\(prefix)-\(UUID().uuidString.prefix(8))") }
     private nonisolated static func payStream(_ frames: Pay.Event...) -> AsyncThrowingStream<Pay.Event, Error> { AsyncThrowingStream { c in for f in frames { c.yield(f) }; c.finish() } }
     private nonisolated static func answerFrame(_ status: Int, _ body: String) -> Pay.Event { .answer((try? JSONEncoder().encode(PayFrame.Answer(status: status, body: body))) ?? Data()) }

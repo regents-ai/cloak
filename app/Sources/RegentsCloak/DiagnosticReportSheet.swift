@@ -89,7 +89,7 @@ struct DiagnosticReportSheet: View {
             let sw = ShieldedWallet.shared
             let swPhase: String = switch sw.phase {
             case .closed: "closed"; case .noWallet: "no_wallet"; case .needsTestChain: "needs_test_chain"
-            case .opening: "opening"; case .ready: "ready"; case .failed: "failed"
+            case .opening: "opening"; case .ready: "ready"; case .locked: "locked"; case .failed: "failed"
             }
             let swTor: String = switch sw.torPosture {
             case .offline: "offline"; case .bootstrapping: "bootstrapping"; case .connected: "connected"

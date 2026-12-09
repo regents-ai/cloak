@@ -1,0 +1,2 @@
+{"state":{"chatProc":false,"rewriterProc":false,"chatIdle":false,"rewriterIdle":false,"kvKey":"init","overBudgetViol":false,"orphanEvictViol":false,"zeroKeyViol":false}}
+{"action":"ShredKvCache","state":{"kvKey":"zero","zeroKeyViol":true}}

@@ -314,7 +314,8 @@ struct PrivateInboxView: View {
         errorBanner = nil; errorOffersModelsLink = false
         do {
             let savedURL = try PrivateInboxStore.shared.saveToApprovedLibraryFolder(item: item, folderPath: folderPath, approvedFolders: approvedFolders)
-            Task.detached(priority: .utility) { _ = LocalFolderRAGIndex.shared.indexReport(folders: [folderPath]) }
+            let foldersToIndex = approvedFolders
+            Task.detached(priority: .utility) { _ = LocalFolderRAGIndex.shared.indexReport(folders: foldersToIndex) }
             notifyChange()
             statusOffersProfileLink = false
             statusBanner = "Saved \(savedURL.lastPathComponent) to Library folder \(URL(filePath: folderPath).lastPathComponent)."

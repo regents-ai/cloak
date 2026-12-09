@@ -82,7 +82,7 @@ use cloak_core::{
     SpendLedger, SpendPolicyPatch as CoreSpendPatch, StreamingUnscrubber, TorManager,
     UserModelOverride, UserModelOverridesReport, WalletKind, autofit_context_tokens,
     check_model_updates, default_models_dir, delete_model_files,
-    delete_model_preserving_shared_sidecars, detect_system_memory_gib, download_files,
+    delete_model_preserving_shared_sidecars, detect_system_memory_gib,
     export_spend_receipts_csv, export_spend_receipts_json, find_curated_model, format_diem,
     format_micro_usd, generate_app_api_key, inspect_adapter_on_disk, inspect_model_on_disk,
     is_safe_model_id, is_valid_evm_address, is_valid_relay_request_id, load_curated_catalog,
@@ -290,8 +290,16 @@ impl HeavyLeaseGuard {
         model_id: &str,
         estimated_bytes: u64,
     ) -> Self {
-        governor.acquire_heavy(kind, model_id, estimated_bytes, Instant::now());
-        Self { governor, kind }
+        Self::acquire_with_plan(governor, kind, model_id, estimated_bytes).0
+    }
+    pub(crate) fn acquire_with_plan(
+        governor: Arc<cloak_core::MemoryGovernor>,
+        kind: cloak_core::HeavyModelKind,
+        model_id: &str,
+        estimated_bytes: u64,
+    ) -> (Self, cloak_core::AcquireHeavyPlan) {
+        let plan = governor.acquire_heavy(kind, model_id, estimated_bytes, Instant::now());
+        (Self { governor, kind }, plan)
     }
 }
 
@@ -1978,7 +1986,7 @@ enum CloudPrepareOutcome { Ready(Box<CloudRequest>), NeuralPiiBlocked { reason: 
 
 fn prepare_cloud_request(request: &ChatTurnRequest, cfg: &CloakConfig, turn: &PreparedTurn, neural_pii: &cloak_core::NeuralPiiManager) -> Result<CloudPrepareOutcome, AppError> {
     let scrub_secrets = request.allow_scrub_and_send && turn.scrub.secret_count > 0;
-    let messages = cloud_chat_messages(turn.rag_context.as_deref(), turn.history, turn.prompt, scrub_secrets);
+    let messages = cloud_chat_messages(None, turn.history, turn.prompt, scrub_secrets);
     let mut asked = json!({ "model": request.model, "messages": messages, "stream": request.route == DoorRoute::Venice });
     if request.route == DoorRoute::Venice {
         asked["venice_parameters"] = json!({ "include_venice_system_prompt": false, "strip_thinking_response": true, "enable_web_search": "off" });
@@ -1996,8 +2004,7 @@ fn prepare_cloud_request(request: &ChatTurnRequest, cfg: &CloakConfig, turn: &Pr
     };
     let pays = request.pays.unwrap_or(cfg.venice_pays);
     let (spending_method, spending_detail) = request.route.spending(pays);
-    let mut note_files = Vec::new();
-    for h in &turn.rag_hits { if !note_files.contains(&h.relative_path) { note_files.push(h.relative_path.clone()); } }
+    let note_files = Vec::new();
     let fw = &cfg.firewall_snapshot;
     let sent = SentRequestDto {
         turn_id: request.turn_id.to_string(),
@@ -2966,7 +2973,11 @@ async fn run_download(app: &AppHandle, runtime: &CloakRuntime, id: &str, name: &
     emit_progress(already, already as f64 / total_bytes.max(1) as f64 * 100.0, "downloading", format!("Starting download of {name}…"));
     let (app_p, name_p) = (app.clone(), name.to_string());
     let throttle = Arc::new(Mutex::new((Instant::now().checked_sub(Duration::from_secs(1)).unwrap_or_else(Instant::now), -1.0_f64, usize::MAX)));
-    let download = download_files(&models_dir, id, files, move |prog| {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let reuse_roots = cloak_core::local_weight_search_roots(&models_dir);
+    let download = cloak_core::download_files_with_cancel(
+        &models_dir, id, files, DEFAULT_HUGGINGFACE_BASE_URL, &reuse_roots,
+        cloak_core::PARALLEL_DOWNLOAD_THRESHOLD_BYTES, Some(Arc::clone(&cancel)), move |prog| {
         if prog.reused { session_log::note("model", format!("used {} already on this PC", prog.file_path)); }
         let pct = ((prog.overall_bytes_downloaded as f64) / (prog.overall_total_bytes.max(1) as f64) * 100.0).clamp(0.0, 99.9);
         let should_emit = throttle.lock().is_ok_and(|mut st| {
@@ -2986,7 +2997,7 @@ async fn run_download(app: &AppHandle, runtime: &CloakRuntime, id: &str, name: &
             });
         }
     });
-    let outcome = tokio::select! { result = download => Ok(result), Ok(stop) = stop_rx => Err(stop) };
+    let outcome = tokio::select! { result = download => Ok(result), Ok(stop) = stop_rx => { cancel.store(true, Ordering::SeqCst); Err(stop) } };
     let result = match outcome {
         Ok(r) => r,
         Err(stop) => {
@@ -3198,7 +3209,8 @@ pub(crate) async fn run_taskmarket_action(rt: &CloakRuntime, action: &str, param
             let p: P = tm_parse(params)?;
             let ceiling = c.journal.get(p.op_id).map(|o| o.approved_max_micro_usd).unwrap_or(0);
             let adp = c.build_adapter(ceiling).map_err(taskmarket_err)?;
-            tm_val(c.resume_operation(p.op_id, adp.as_ref(), p.caller_auth.as_ref()).await.map_err(taskmarket_err)?)
+            let fallback_auth = if p.caller_auth.is_none() { c.load_vault_signer().ok().flatten().and_then(|s| s.caller_auth(&format!("taskmarket:resume:{}", p.op_id)).ok()) } else { None };
+            tm_val(c.resume_operation(p.op_id, adp.as_ref(), p.caller_auth.as_ref().or(fallback_auth.as_ref())).await.map_err(taskmarket_err)?)
         }
         "cancel_op" => {
             #[derive(serde::Deserialize)] #[serde(rename_all = "camelCase")] struct P { op_id: Uuid }
@@ -3753,11 +3765,12 @@ fn toggle_command_wheel_window(app: &AppHandle, hold_mode: bool) -> Result<(), A
 #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 fn apply_memory_pressure(app: Option<&AppHandle>, rt: &CloakRuntime, level: cloak_core::MemoryPressureLevel) {
     if level == cloak_core::MemoryPressureLevel::Normal { return; }
-    let (evicted_heavy, _evicted_aux) = rt.memory_governor.handle_memory_pressure(level);
+    let (evicted_heavy, _evicted_aux) = rt.memory_governor.handle_memory_pressure_all(level);
     rt.rewording.stop();
+    rt.memory_governor.clear_heavy(Some(cloak_core::HeavyModelKind::Rewriter));
     let _ = rt.supertonic_voice.unload_if_idle(Duration::ZERO);
     let _ = rt.neural_pii.unload_if_idle(Duration::ZERO);
-    if level == cloak_core::MemoryPressureLevel::Critical || evicted_heavy == Some(cloak_core::HeavyModelKind::LocalChat)
+    if level == cloak_core::MemoryPressureLevel::Critical || evicted_heavy.contains(&cloak_core::HeavyModelKind::LocalChat)
     { let _ = rt.managed_llama.stop(); rt.memory_governor.clear_heavy(Some(cloak_core::HeavyModelKind::LocalChat)); }
     if rt.hyperv_supervisor.reclaim_idle_memory().is_ok() { rt.vm_memory_reclaimed.store(true, Ordering::SeqCst); }
     #[cfg(target_os = "linux")]
@@ -4159,20 +4172,21 @@ pub fn run() {
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
                     tick.tick().await;
-                    let (evicted_heavy, evicted_aux) = mem_rt.memory_governor.sweep_idle(Instant::now());
-                    match evicted_heavy {
-                        Some(cloak_core::HeavyModelKind::LocalChat) => {
-                            let rt = Arc::clone(&mem_rt);
-                            let _ = tokio::task::spawn_blocking(move || rt.managed_llama.stop()).await;
-                            let _ = mem_rt.point_local_upstream();
-                            session_log::note("memory", "evicted idle local model via MemoryGovernor");
+                    let (evicted_heavy, evicted_aux) = mem_rt.memory_governor.sweep_idle_all(Instant::now());
+                    for (kind, _model_id) in evicted_heavy {
+                        match kind {
+                            cloak_core::HeavyModelKind::LocalChat => {
+                                let rt = Arc::clone(&mem_rt);
+                                let _ = tokio::task::spawn_blocking(move || rt.managed_llama.stop()).await;
+                                let _ = mem_rt.point_local_upstream();
+                                session_log::note("memory", "evicted idle local model via MemoryGovernor");
+                            }
+                            cloak_core::HeavyModelKind::Rewriter => {
+                                let rt = Arc::clone(&mem_rt);
+                                let _ = tokio::task::spawn_blocking(move || rt.rewording.stop()).await;
+                                session_log::note("memory", "evicted idle rewriter model via MemoryGovernor");
+                            }
                         }
-                        Some(cloak_core::HeavyModelKind::Rewriter) => {
-                            let rt = Arc::clone(&mem_rt);
-                            let _ = tokio::task::spawn_blocking(move || rt.rewording.stop()).await;
-                            session_log::note("memory", "evicted idle rewriter model via MemoryGovernor");
-                        }
-                        None => {}
                     }
                     let _ = mem_rt.supertonic_voice.unload_if_idle(cloak_core::DEFAULT_AUXILIARY_IDLE_TIMEOUT);
                     let _ = mem_rt.neural_pii.unload_if_idle(cloak_core::DEFAULT_AUXILIARY_IDLE_TIMEOUT);
@@ -4224,6 +4238,7 @@ pub fn run() {
             clipboard_guard::spawn_clipboard_secret_guard(app.handle().clone(), Arc::clone(&runtime), Arc::clone(&clipboard_guard));
             cover_traffic::spawn_cover_traffic(app.handle().clone(), Arc::clone(&runtime));
             net_telemetry::spawn_network_telemetry_watcher(app.handle().clone(), Arc::clone(&runtime), Arc::clone(&shielded_wallet), Arc::clone(&net_telemetry_state));
+            shielded_wallet::ShieldedWalletManager::spawn_idle_and_sleep_lock_watcher(app.handle().clone(), Arc::clone(&shielded_wallet));
             control::start(app.handle(), Arc::clone(&runtime));
             Ok(())
         }).invoke_handler(tauri::generate_handler![
@@ -4700,8 +4715,7 @@ mod tests {
         let cfg = rt.door_state.config();
         let req = ChatTurnRequest { prompt: "What is the launch codename?".into(), history: Vec::new(), use_rag: true, ..cloud_turn_with_secret_in_history(false) };
         let with_notes = prep_cloud(&rt, &req, &cfg).await;
-        assert_eq!(with_notes.sent.note_files, ["launch.md"]);
-        assert!(String::from_utf8_lossy(&with_notes.body).contains("Bluefinch"));
+        assert!(with_notes.sent.note_files.is_empty() && !String::from_utf8_lossy(&with_notes.body).contains("Bluefinch"));
         let continued = prep_cloud(&rt, &ChatTurnRequest { continued: true, ..req }, &cfg).await;
         assert!(continued.sent.note_files.is_empty() && !String::from_utf8_lossy(&continued.body).contains("Bluefinch"));
     }

@@ -29,7 +29,11 @@ sandbox/mode isolation, and fail-closed proof before sending):
   25. TaskmarketArtifactUpload  — approved SHA-256 freshness, non-empty submit body on artifact reuse, honest binary leak scan, 24h R2 expiry re-upload
   26. TaskmarketEventCursor     — (baseUrl, chainId, wallet) cursor scoping, atomic persist-before-advance, bounded event & notification queues
   27. TaskmarketSupervisionGate — fail-closed SecurityProfile & Tor across resume/MCP, paused blocks new commitments only, server-verified withdrawal pin, non-destructive wallet create
-  28. OpenShell Z3 Policies     — 6 formal containment checks (0 undecided) on Cloak's Pi guest & read-only boundary YAML
+  28. TaskmarketExecutionAndGuardrails — post-dispatch ambiguity lock, paused/pin/fee guardrails, HTTP 402 resume liveness
+  29. DarkbloomAndSglQoS        — SecurityProfile earn gate, burst yield preservation, install close liveness
+  30. MemoryGovernorAndKvCache  — single-acquire heavy eviction, sweep_idle_all non-orphan, non-zero sealed KV shred key
+  31. ParallelDownloadLifecycle — manifest-accurate paused progress, Range task abort on stop, SHA-256 before commit
+  32. OpenShell Z3 Policies     — 6 formal containment checks (0 undecided) on Cloak's Pi guest & read-only boundary YAML
 """
 
 from __future__ import annotations
@@ -177,6 +181,22 @@ MODEL_CHECKS = [
     ("TaskmarketSupervisionGate", "TaskmarketGateUnsafePausedBypass", 12, "invariant", "PausedBlocksNewCommitmentsOnly"),
     ("TaskmarketSupervisionGate", "TaskmarketGateUnsafeSelfVerifyPin", 12, "invariant", "WithdrawalPinServerVerifiedBeforeSign"),
     ("TaskmarketSupervisionGate", "TaskmarketGateUnsafeWalletOverwrite", 12, "invariant", "NoOverwriteExistingSealedWallet"),
+    ("TaskmarketExecutionAndGuardrails", "TaskmarketExecutionAndGuardrails", 0, "ok", None),
+    ("TaskmarketExecutionAndGuardrails", "TaskmarketUnsafePostDispatchRelease", 12, "invariant", "NoPostDispatchReleaseBypass"),
+    ("TaskmarketExecutionAndGuardrails", "TaskmarketUnsafePausedOrUnpinned", 12, "invariant", "PausedAndPinEnforced"),
+    ("TaskmarketExecutionAndGuardrails", "TaskmarketUnsafeResumeStuck", 13, "liveness", "ReconcilingEventuallyResolves"),
+    ("DarkbloomAndSglQoS", "DarkbloomAndSglQoS", 0, "ok", None),
+    ("DarkbloomAndSglQoS", "DarkbloomQoSUnsafeProfileBypass", 12, "invariant", "NoEarnOutsidePrivateCloud"),
+    ("DarkbloomAndSglQoS", "DarkbloomQoSUnsafeBurstWipe", 12, "invariant", "BurstYieldPreservesEarnIntent"),
+    ("DarkbloomAndSglQoS", "DarkbloomQoSUnsafeInstallStuck", 13, "liveness", "InstallEventuallyResolves"),
+    ("MemoryGovernorAndKvCache", "MemoryGovernorAndKvCache", 0, "ok", None),
+    ("MemoryGovernorAndKvCache", "MemoryGovernorUnsafeDoubleAcquire", 12, "invariant", "NoDualHeavyOverBudget"),
+    ("MemoryGovernorAndKvCache", "MemoryGovernorUnsafeOrphanEvict", 12, "invariant", "NoOrphanedHeavyProcess"),
+    ("MemoryGovernorAndKvCache", "MemoryGovernorUnsafeZeroKvKey", 12, "invariant", "NoAllZeroSealedKvKey"),
+    ("ParallelDownloadLifecycle", "ParallelDownloadLifecycle", 0, "ok", None),
+    ("ParallelDownloadLifecycle", "ParallelDownloadUnsafePreallocPercent", 12, "invariant", "PausedProgressReflectsCompletedSegments"),
+    ("ParallelDownloadLifecycle", "ParallelDownloadUnsafeTaskLeak", 12, "invariant", "NoLeakedRangeTasksAfterStop"),
+    ("ParallelDownloadLifecycle", "ParallelDownloadUnsafeUnverifiedCommit", 12, "invariant", "NoCommitWithoutSha256"),
 ]
 
 CONFORM_CHECKS = [
@@ -455,6 +475,26 @@ CONFORM_CHECKS = [
     ("TaskmarketSupervisionGate", "TaskmarketGateUnsafeSelfVerifyPin", "taskmarket-gate-self-verify-bug.jsonl", 12, "WithdrawalPinServerVerifiedBeforeSign"),
     ("TaskmarketSupervisionGate", "TaskmarketSupervisionGate", "taskmarket-gate-wallet-overwrite-bug.jsonl", 20, None),
     ("TaskmarketSupervisionGate", "TaskmarketGateUnsafeWalletOverwrite", "taskmarket-gate-wallet-overwrite-bug.jsonl", 12, "NoOverwriteExistingSealedWallet"),
+    ("TaskmarketExecutionAndGuardrails", "TaskmarketExecutionAndGuardrails", "taskmarket-valid.jsonl", 0, None),
+    ("TaskmarketExecutionAndGuardrails", "TaskmarketExecutionAndGuardrails", "taskmarket-release-bug.jsonl", 20, None),
+    ("TaskmarketExecutionAndGuardrails", "TaskmarketUnsafePostDispatchRelease", "taskmarket-release-bug.jsonl", 12, "NoPostDispatchReleaseBypass"),
+    ("TaskmarketExecutionAndGuardrails", "TaskmarketExecutionAndGuardrails", "taskmarket-paused-bug.jsonl", 20, None),
+    ("TaskmarketExecutionAndGuardrails", "TaskmarketUnsafePausedOrUnpinned", "taskmarket-paused-bug.jsonl", 12, "PausedAndPinEnforced"),
+    ("DarkbloomAndSglQoS", "DarkbloomAndSglQoS", "darkbloom-qos-valid.jsonl", 0, None),
+    ("DarkbloomAndSglQoS", "DarkbloomAndSglQoS", "darkbloom-qos-profile-bug.jsonl", 20, None),
+    ("DarkbloomAndSglQoS", "DarkbloomQoSUnsafeProfileBypass", "darkbloom-qos-profile-bug.jsonl", 12, "NoEarnOutsidePrivateCloud"),
+    ("DarkbloomAndSglQoS", "DarkbloomAndSglQoS", "darkbloom-qos-burst-bug.jsonl", 20, None),
+    ("DarkbloomAndSglQoS", "DarkbloomQoSUnsafeBurstWipe", "darkbloom-qos-burst-bug.jsonl", 12, "BurstYieldPreservesEarnIntent"),
+    ("MemoryGovernorAndKvCache", "MemoryGovernorAndKvCache", "memory-kv-valid.jsonl", 0, None),
+    ("MemoryGovernorAndKvCache", "MemoryGovernorAndKvCache", "memory-kv-zero-key-bug.jsonl", 20, None),
+    ("MemoryGovernorAndKvCache", "MemoryGovernorUnsafeZeroKvKey", "memory-kv-zero-key-bug.jsonl", 12, "NoAllZeroSealedKvKey"),
+    ("MemoryGovernorAndKvCache", "MemoryGovernorAndKvCache", "memory-kv-orphan-bug.jsonl", 20, None),
+    ("MemoryGovernorAndKvCache", "MemoryGovernorUnsafeOrphanEvict", "memory-kv-orphan-bug.jsonl", 12, "NoOrphanedHeavyProcess"),
+    ("ParallelDownloadLifecycle", "ParallelDownloadLifecycle", "parallel-download-valid.jsonl", 0, None),
+    ("ParallelDownloadLifecycle", "ParallelDownloadLifecycle", "parallel-download-prealloc-bug.jsonl", 20, None),
+    ("ParallelDownloadLifecycle", "ParallelDownloadUnsafePreallocPercent", "parallel-download-prealloc-bug.jsonl", 12, "PausedProgressReflectsCompletedSegments"),
+    ("ParallelDownloadLifecycle", "ParallelDownloadLifecycle", "parallel-download-leak-bug.jsonl", 20, None),
+    ("ParallelDownloadLifecycle", "ParallelDownloadUnsafeTaskLeak", "parallel-download-leak-bug.jsonl", 12, "NoLeakedRangeTasksAfterStop"),
 ]
 
 POLICY_BOUNDARY = "cloak-guest-boundary.yaml"

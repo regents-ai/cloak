@@ -1,0 +1,9 @@
+{"state":{"phase":"idle","completedSegs":0,"reportedPct":0,"rangeTasksAlive":false,"shaVerified":false,"preallocBugViol":false,"taskLeakViol":false,"unverifiedCommitViol":false}}
+{"action":"StartDownload","state":{"phase":"downloading","rangeTasksAlive":true}}
+{"action":"CompleteSegment","state":{"completedSegs":1,"reportedPct":50}}
+{"action":"PauseDownload","state":{"phase":"paused","rangeTasksAlive":false,"reportedPct":50}}
+{"action":"StartDownload","state":{"phase":"downloading","rangeTasksAlive":true}}
+{"action":"CompleteSegment","state":{"completedSegs":2,"reportedPct":100}}
+{"action":"BeginVerify","state":{"phase":"verifying","rangeTasksAlive":false}}
+{"action":"VerifySha256","state":{"shaVerified":true}}
+{"action":"CommitFinal","state":{"phase":"complete"}}

@@ -1,0 +1,6 @@
+{"state":{"paused":false,"destPinned":true,"opPhase":"idle","resState":"none","postDispatchReleaseViol":false,"guardrailBypassViol":false}}
+{"action":"PrepareOp","state":{"opPhase":"prepared","resState":"reserved"}}
+{"action":"ApproveOp","state":{"opPhase":"approved"}}
+{"action":"DispatchOp","state":{"opPhase":"dispatched"}}
+{"action":"DispatchNetworkError","state":{"opPhase":"reconciling","resState":"ambiguous"}}
+{"action":"ResumeResolve","state":{"opPhase":"failed","resState":"released"}}

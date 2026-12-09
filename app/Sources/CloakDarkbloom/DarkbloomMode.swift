@@ -276,6 +276,7 @@ public final class DarkbloomMode {
         isWindowOpen = false; isFollowing = false; refreshingModels = false; modelRefreshError = nil; shownKey = nil
         for t in [following, pricingTask, capabilitiesTask, modelRefreshTask, earningsTask] { t?.cancel() }
         following = nil; pricingTask = nil; capabilitiesTask = nil; modelRefreshTask = nil; earningsTask = nil
+        if case .installing = runtime { runtime = .offline }
         if isMonitoringQoS { rescheduleQoSBoundaryTimer() }
     }
 
@@ -365,14 +366,29 @@ public final class DarkbloomMode {
         localBurstResumeTask?.cancel(); localBurstResumeTask = nil; lastHandoffNote = reason
         if alsoServe, isOn, !localBurstYielded { localBurstYielded = true; stop() }
     }
+    public func enforceSecurityProfile(allowsNetworkServing: Bool) {
+        guard !allowsNetworkServing else { return }
+        localBurstResumeTask?.cancel(); localBurstResumeTask = nil
+        let hadNetworkIntent = alsoServe || servingMode == .network || pausedByQoS || localBurstYielded
+        alsoServe = false; pausedByQoS = false; localBurstYielded = false
+        if servingMode == .network { setServingMode(.localOnly) }
+        else if hadNetworkIntent, isOn { stop() }
+    }
+
     public func endLocalPriorityBurst(resumeAfterSeconds: Double = 30) {
         guard localBurstYielded else { return }
         localBurstResumeTask?.cancel()
         localBurstResumeTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(max(1, resumeAfterSeconds)))
             guard let self, !Task.isCancelled, self.localBurstYielded else { return }
-            self.localBurstYielded = false; self.lastHandoffNote = "Resumed Darkbloom Earn after local coding burst."
-            if self.alsoServe, !self.isOn, self.startBlock == nil { self.start() }
+            self.localBurstYielded = false
+            var condition = self.parts.hostCondition()
+            if condition.selectedModelMemoryGB == nil { condition.selectedModelMemoryGB = self.selectedModelMemoryGB }
+            if case .pause = ServingQoS.evaluate(policy: self.parts.qosPolicy(), condition: condition) {
+                self.pausedByQoS = true; return
+            }
+            self.lastHandoffNote = "Resumed Darkbloom Earn after local coding burst."
+            if self.alsoServe, !self.pausedByQoS, !self.isOn, self.startBlock == nil { self.start() }
         }
     }
 
@@ -390,7 +406,7 @@ public final class DarkbloomMode {
         case .allow:
             if pausedByQoS {
                 if isDrainingStop { if isMonitoringQoS { rescheduleQoSBoundaryTimer(overrideDelay: parts.reconnectDelay) }; return (false, true) }
-                pausedByQoS = false; if alsoServe, !isOn, startBlock == nil { start() }
+                pausedByQoS = false; if alsoServe, !localBurstYielded, !isOn, startBlock == nil { start() }
             }
         }
         return (false, false)
@@ -466,7 +482,7 @@ public final class DarkbloomMode {
         guard let freshSnapshot, !Task.isCancelled else { return }
         let freshSetup = await parts.readSetup(freshSnapshot.endpoint != nil); guard !Task.isCancelled else { return }
         setup = freshSetup; snapshot = freshSnapshot; lastSetupState = freshSnapshot.state; lastSetupReadAt = .now
-        if !starting, !pausedByQoS { _ = syncAlsoServe(snapshot: freshSnapshot, setup: freshSetup) }
+        if !starting, !pausedByQoS, !localBurstYielded { _ = syncAlsoServe(snapshot: freshSnapshot, setup: freshSetup) }
     }
 
     private func stopForQoS() async {
@@ -574,7 +590,7 @@ public final class DarkbloomMode {
             lastChangeFromCLI = true
         }
         observedServingSignature = sig; refreshEarnings()
-        if !starting, !linkInFlight, !linkJustSucceeded, !pausedByQoS, syncAlsoServe(snapshot: snapshot, setup: setup), failure != nil { failure = nil }
+        if !starting, !linkInFlight, !linkJustSucceeded, !pausedByQoS, !localBurstYielded, syncAlsoServe(snapshot: snapshot, setup: setup), failure != nil { failure = nil }
         evaluateQoS()
         for (opID, failingWords) in asked {
             guard let op = snapshot.operations.first(where: { $0.id == opID }), op.state != "running" else { continue }

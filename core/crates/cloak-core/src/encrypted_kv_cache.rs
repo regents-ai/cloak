@@ -116,7 +116,7 @@ impl EncryptedKvCache {
         }
         let mut km = self.key.lock().unwrap_or_else(|e| e.into_inner());
         km.key.zeroize();
-        if km.ephemeral { km.key = random_key(); }
+        km.key = random_key();
         Ok(removed)
     }
 

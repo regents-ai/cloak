@@ -158,7 +158,7 @@ export function QuickBarWindow({ onCloseBrowserPreview }: { onCloseBrowserPrevie
       setTurn({ id, model });
       if (sendRoute === "local") { await startAnswerModel(); if (!current()) return; }
       const response = await cloakIpc.sendChatTurn(
-        { turnId: id, chatId: crypto.randomUUID(), route: sendRoute, model, prompt: question, wording: { kind: "asWritten" }, history: [], attachments: [], allowScrubAndSend: false, useRag: searchFolders },
+        { turnId: id, chatId: crypto.randomUUID(), route: sendRoute, model, prompt: question, wording: { kind: "asWritten" }, history: [], attachments: [], allowScrubAndSend: false, useRag: sendRoute === "local" && searchFolders },
         (piece) => { if (current()) setAnswer((t) => t + piece); },
       );
       if (current()) setReply(response);

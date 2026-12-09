@@ -67,6 +67,23 @@ private struct WalletScreens: View {
                     } footer: { ShieldedWalletOfflineNote(wallet: wallet) }
                 }.formStyle(.grouped)
             }
+        case .locked(let reason):
+            VStack(spacing: 0) {
+                NetworkTrafficTopStrip(title: "Private Funds")
+                Form {
+                    Section {
+                        VStack(spacing: 14) {
+                            Image(systemName: "lock.fill").font(.system(size: 32)).foregroundStyle(.tint)
+                            Text("Private Funds Locked").font(.headline)
+                            Text(reason).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                            Text("Your keys stay sealed in Keychain — no seed phrase or viewing key needed.").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                            if let err = wallet.lockError { Text(err).font(.caption).foregroundStyle(.red) }
+                            Button(wallet.unlocking ? "Unlocking…" : "Unlock with Touch ID / Password") { wallet.unlock() }
+                                .buttonStyle(.borderedProminent).controlSize(.large).disabled(wallet.unlocking)
+                        }.frame(maxWidth: .infinity).padding(.vertical, 28)
+                    }
+                }.formStyle(.grouped)
+            }
         case .ready(let opened): WalletForm(wallet: wallet, opened: opened, termsAcceptedAt: termsAcceptedAt, selectedTab: $selectedTab)
         case .failed(let message):
             VStack(spacing: 0) {

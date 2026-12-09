@@ -229,9 +229,7 @@ extension AppDelegate {
                     Task { await self.madeChat?.arcMode.refresh() }
                 }
                 #if DARKBLOOM
-                if !profile.allowsNetworkServing, let dm = self.madeDarkbloomMode, dm.servingMode == .network {
-                    dm.setServingMode(.localOnly)
-                }
+                self.madeDarkbloomMode?.enforceSecurityProfile(allowsNetworkServing: profile.allowsNetworkServing)
                 #endif
                 if profile == .localOnly { self.madeChat?.phone.stop() }
                 self.madeChat?.phone.syncBonjour(settings: .standard)

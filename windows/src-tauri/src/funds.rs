@@ -356,12 +356,16 @@ pub async fn top_up_venice_credit(
     })?;
     let cfg = runtime.door_state.config();
     ensure_token_wallet(&cfg, runtime.vm_sender().is_some())?;
-    if cfg.venice_uncertain_top_up.is_some() {
-        return Err(AppError::Runtime("An earlier Venice top-up has an uncertain status. Check your Base USDC and Venice credit balances and clear the alert before trying again.".to_string()));
+    let now_unix = Utc::now().timestamp().max(0) as u64;
+    if let Some(g) = &cfg.venice_uncertain_top_up {
+        if now_unix < g.expires_at_unix {
+            return Err(AppError::Runtime("An earlier Venice top-up has an uncertain status. Check your Base USDC and Venice credit balances and clear the alert before trying again.".to_string()));
+        }
+        let cleared = runtime.door_state.update_config(|c| c.venice_uncertain_top_up = None);
+        let _ = runtime.save_config_and_sync(&cleared);
     }
     let (addr, key) = wallet_addr_and_key(&runtime, WalletKind::Venice, "Create a Venice wallet first.")?;
     let sender = runtime.ensure_sender_client().await?;
-    let now_unix = Utc::now().timestamp().max(0) as u64;
     let persisted = runtime.door_state.update_config(|c| {
         c.venice_uncertain_top_up = Some(cloak_core::VeniceTopUpGuard {
             address: addr.clone(), amount_micro_usd, started_at_unix: now_unix, expires_at_unix: now_unix.saturating_add(300),

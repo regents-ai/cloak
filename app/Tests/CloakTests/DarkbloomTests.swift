@@ -1,7 +1,6 @@
 import CloakDarkbloom
 import Foundation
 import Testing
-
 @Suite
 @MainActor
 struct DarkbloomTests {
@@ -33,23 +32,19 @@ struct DarkbloomTests {
             pollInterval: .milliseconds(20), reconnectDelay: reconnectDelay
         )
     }
-
     @Test func cloudEarningsDecodesLivePayloadsAndFormatsMicroUSDExactly() throws {
         let cloudJSON = Data(#"{"linked":true,"earnings_complete":true,"account_id":"acct_redacted","earnings_since":1795219200,"local_day_micro_usd":null,"observed_at":1795741958.025741,"settled_records":"8802","balance_micro_usd":"15921027","local_earnings_micro_usd":null,"lifetime_micro_usd":"4921027","week_micro_usd":"12888","local_lifetime_micro_usd":null}"#.utf8)
         let decoded = try JSONDecoder.darkbloom.decode(DarkbloomCloudEarnings.self, from: cloudJSON)
         #expect(decoded.linked == true); #expect(decoded.balanceMicroUsd == 15_921_027); #expect(decoded.lifetimeMicroUsd == 4_921_027)
         #expect(decoded.weekMicroUsd == 12_888); #expect(decoded.settledRecords == 8_802); #expect(decoded.earningsComplete == true); #expect(decoded.localDayMicroUsd == nil)
-
         #expect(DarkbloomCloudEarnings.formatMicroUSD(0) == "$0.00"); #expect(DarkbloomCloudEarnings.formatMicroUSD(1) == "<$0.0001")
         #expect(DarkbloomCloudEarnings.formatMicroUSD(50) == "$0.0001"); #expect(DarkbloomCloudEarnings.formatMicroUSD(12_888) == "$0.0129")
         #expect(DarkbloomCloudEarnings.formatMicroUSD(50_000) == "$0.05"); #expect(DarkbloomCloudEarnings.formatMicroUSD(99_950) == "$0.10")
         #expect(DarkbloomCloudEarnings.formatMicroUSD(100_000) == "$0.10"); #expect(DarkbloomCloudEarnings.formatMicroUSD(4_921_027) == "$4.92")
         #expect(DarkbloomCloudEarnings.formatMicroUSD(15_921_027) == "$15.92")
-
         let activity = try JSONDecoder.darkbloom.decode(DarkbloomSnapshot.Activity.self, from: Data(#"{"started_at":1795740000,"requests":"42","processed_output_tokens":"12500","earnings_micro_usd":"245000"}"#.utf8))
         #expect(activity.resolvedRequests == 42); #expect(activity.resolvedTokens == 12_500); #expect(activity.earningsMicroUsd == 245_000)
     }
-
     @Test func hostSupportsEnforcesM5GLM5NextAndFailsClosedOnUnknownTags() {
         let gib: UInt64 = 1_073_741_824
         #expect(Darkbloom.hostSupports(requiredCapabilities: [], cpuBrand: "Apple M4 Max", physicalMemoryBytes: 48 * gib))
@@ -62,13 +57,11 @@ struct DarkbloomTests {
         #expect(Darkbloom.hostSupports(requiredCapabilities: ["apple_m5", "mlx_nax", "glm5_next_v1"], cpuBrand: "Apple M5 Ultra", physicalMemoryBytes: 512 * gib))
         #expect(!Darkbloom.hostSupports(requiredCapabilities: ["future_neural_v2"], cpuBrand: "Apple M5 Ultra", physicalMemoryBytes: 512 * gib))
     }
-
     @Test func setupRouteReleaseVersionAndReasonsRedaction() {
         let toml = "[network]\nroute = \"ignored\"\n\n[local]\nbind = \"127.0.0.1\"\nroute = \"this-mac\" # keep local"
         #expect(DarkbloomSetup.route(in: toml) == "this-mac")
         #expect(DarkbloomSetup.loopback("127.0.0.1")); #expect(DarkbloomSetup.loopback("::1")); #expect(!DarkbloomSetup.loopback("0.0.0.0"))
         #expect(Darkbloom.release("0.10.19") == [0, 10, 19]); #expect(Darkbloom.release("v0.10.19") == nil); #expect(Darkbloom.release("0.10") == nil)
-
         let syntheticStripe = "sk_" + "live_" + "supersecret1234567890abcdef"
         var reasons = DarkbloomReasons()
         reasons.hear("Starting...")
@@ -78,7 +71,6 @@ struct DarkbloomTests {
         #expect(!cleaned.contains("sk_" + "live_")); #expect(!cleaned.contains("abcdef123456"))
         #expect(!cleaned.contains("code=secret")); #expect(cleaned.contains("https://api.darkbloom.dev/auth"))
     }
-
     @Test(.timeLimit(.minutes(1)))
     func modeLinkToServeConcurrentActionsAndAccountSignIn() async throws {
         let (events, emit) = AsyncThrowingStream.makeStream(of: DarkbloomSnapshot.self); defer { emit.finish() }
@@ -107,30 +99,23 @@ struct DarkbloomTests {
             state: { () async throws(DarkbloomError) in initial }, cloud: { () async throws(DarkbloomError) in try await rec.readCloud() },
             endpointKey: { () async throws(DarkbloomError) in "local-secret-key" }, act: { action throws(DarkbloomError) in await rec.recordAction(action) }, events: { events })
         let mode = DarkbloomMode(parts: Self.makeParts(client: client, snapshot: { initial }, run: { _, args, _ throws(DarkbloomFailure) in await rec.recordRun(args) }, capture: { _, _ in "ok" }))
-
         mode.open(); await Self.until { mode.connected && mode.state == .stopped }; #expect(mode.state == .stopped)
         mode.setServingMode(.network); await Self.until { await rec.actions.contains(.link) }; #expect(mode.alsoServe == true)
-
         var linkedSnap = initial; linkedSnap.linked = true; linkedSnap.accountRevision = "rev-2"
         linkedSnap.operations = [DarkbloomSnapshot.Operation(id: "op-link", action: "link", state: "succeeded")]; emit.yield(linkedSnap)
         await Self.until { mode.cloudEarnings?.balanceMicroUsd == 15_921_027 }; await Self.until { !(await rec.startedArgs.isEmpty) }
         #expect(await rec.startedArgs.first == ["start", "--me-first", "--route", "this-mac", "--bind", "127.0.0.1", "--model", "ternary-bonsai-2-27b"])
-
         var runningLinkAndServe = linkedSnap; runningLinkAndServe.state = "running"
         runningLinkAndServe.operations = [DarkbloomSnapshot.Operation(id: "op-link-2", action: "link", state: "running")]; emit.yield(runningLinkAndServe)
         await Self.until { mode.snapshot?.state == "running" }
-
         mode.setServingMode(.off)
         await Self.until { let acts = await rec.actions; return acts.contains(.cancel(operation: "op-link-2")) && acts.contains(.stop) }
-
         var stopFailedSnap = linkedSnap; stopFailedSnap.state = "running"
         stopFailedSnap.operations = [DarkbloomSnapshot.Operation(id: "op-cancel", action: "cancel", state: "succeeded"), DarkbloomSnapshot.Operation(id: "op-stop", action: "stop", state: "failed", message: "Daemon busy")]
         emit.yield(stopFailedSnap)
         await Self.until { mode.state == .failed(DarkbloomFailure("Couldn't stop", detail: "Daemon busy")) }
-
         await rec.setCloudResult(.failure(.refused("Sign in to view account earnings"))); mode.refreshEarnings(force: true)
         await Self.until { mode.cloudEarningsError == "Sign in to view account earnings" }
-
         await rec.setCloudResult(.success(DarkbloomCloudEarnings(linked: true, balanceMicroUsd: 20_000_000))); mode.signInAccount()
         await Self.until { await rec.actions.contains(.accountSignIn) }
         var signedInSnap = linkedSnap; signedInSnap.accountRevision = "rev-3"
@@ -138,7 +123,6 @@ struct DarkbloomTests {
         await Self.until { mode.cloudEarningsError == nil && mode.cloudEarnings?.balanceMicroUsd == 20_000_000 }
         mode.close()
     }
-
     @Test(.timeLimit(.minutes(1)))
     func modeRejectsIneligibleModelAndClearsKeyOnClose() async {
         let (events, emit) = AsyncThrowingStream.makeStream(of: DarkbloomSnapshot.self); defer { emit.finish() }
@@ -152,20 +136,16 @@ struct DarkbloomTests {
             act: { action throws(DarkbloomError) in if case .download(let m) = action { return DarkbloomSnapshot.Operation(id: "op-dl-bad", action: "download", state: "running", model: m) }; return DarkbloomSnapshot.Operation(id: "op-other", action: "stop", state: "succeeded") },
             events: { events })
         let mode = DarkbloomMode(parts: Self.makeParts(client: client, snapshot: { initial }, loadChosenModel: { savedChoice }, saveChosenModel: { savedChoice = $0 }))
-
         mode.open(); await Self.until { mode.connected }
         await mode.showKey(); #expect(mode.shownKey == "db-local-key-123")
-
         mode.downloadModel("m5-only-model"); try? await Task.sleep(for: .milliseconds(20))
         var failedDownload = initial
         failedDownload.operations = [DarkbloomSnapshot.Operation(id: "op-dl-bad", action: "download", state: "failed", message: "Model is permanently ineligible (missing runtime capabilities)", model: "m5-only-model")]
         emit.yield(failedDownload)
         await Self.until { mode.rejectedModelIDs.contains("m5-only-model") }
         #expect(mode.chosenModelID == nil); #expect(savedChoice == nil); #expect(mode.eligibleModels.map(\.id) == ["good-model"])
-
         mode.close(); #expect(mode.shownKey == nil); await mode.showKey(); #expect(mode.shownKey == nil)
     }
-
     @Test("On-demand routable Darkbloom model reports .serving rather than staying stuck on .loading")
     @MainActor
     func onDemandRoutableModelReportsServingNotLoading() async {
@@ -175,12 +155,10 @@ struct DarkbloomTests {
         let client = DarkbloomControlClient(state: { () async throws(DarkbloomError) in initial }, cloud: { () async throws(DarkbloomError) in DarkbloomCloudEarnings(linked: true) }, endpointKey: { () async throws(DarkbloomError) in nil }, act: { _ throws(DarkbloomError) in DarkbloomSnapshot.Operation(id: "noop", action: "noop", state: "succeeded") }, events: { events })
         let setup = DarkbloomSetup(job: .init(mode: .both, bind: "127.0.0.1:8001", models: ["ternary-bonsai-2-27b"], loaded: true, running: true, runsAtLoad: false))
         let mode = DarkbloomMode(parts: Self.makeParts(client: client, snapshot: { initial }, isDaemonAlive: { true }, readSetup: { _ in setup }))
-
         mode.open(); await Self.until { mode.connected }; #expect(mode.state == .serving)
         var warming = initial; warming.providerStatus = "offline"; warming.models[0].registration = "none"; emit.yield(warming)
         await Self.until { mode.state == .loading }; #expect(mode.state == .loading); mode.close()
     }
-
     @Test("Background QoS pauses and resumes Darkbloom on battery/Low Power Mode even when Settings is closed")
     @MainActor
     func backgroundQoSPausesAndResumesWhileSettingsClosedAndHandlesDrain() async {
@@ -218,27 +196,20 @@ struct DarkbloomTests {
             run: { _, args, _ throws(DarkbloomFailure) in if args.first == "start" { host.recordStart(); host.setDaemon(state: "running", jobRunning: true) } },
             readSetup: { _ in host.snapshotAndSetup(model: model).1 }, qosPolicy: { .default }, hostCondition: { host.readCondition() }, reconnectDelay: .milliseconds(30)))
         defer { mode.stopBackgroundQoSMonitoring() }
-
         mode.open(); await Self.until { mode.connected && mode.alsoServe && mode.isOn }
         mode.startBackgroundQoSMonitoring(signals: signals); mode.close()
-
         host.setCondition(ServingHostCondition(onBattery: true, lowPowerMode: false, thermal: .nominal, hour: 14)); signal.yield(())
         await Self.until { mode.pausedByQoS && host.counts().stops == 1 }; #expect(mode.qosDecision == .pause(reason: .onBattery))
-
         host.setCondition(ServingHostCondition(onBattery: false, lowPowerMode: false, thermal: .nominal, hour: 14)); signal.yield(())
         try? await Task.sleep(for: .milliseconds(20)); #expect(mode.pausedByQoS == true); #expect(host.counts().starts == 0)
-
         host.setDaemon(state: "stopped", jobRunning: false)
         await Self.until { !mode.pausedByQoS && host.counts().starts == 1 }; #expect(mode.qosDecision == .allow)
-
         host.setCondition(ServingHostCondition(onBattery: false, lowPowerMode: true, thermal: .nominal, hour: 14)); signal.yield(())
         await Self.until { mode.pausedByQoS && host.counts().stops == 2 }; #expect(mode.qosDecision == .pause(reason: .lowPowerMode))
-
         host.setDaemon(state: "stopped", jobRunning: false)
         host.setCondition(ServingHostCondition(onBattery: false, lowPowerMode: false, thermal: .nominal, hour: 14)); signal.yield(())
         await Self.until { !mode.pausedByQoS && host.counts().starts == 2 }
     }
-
     @Test("Background QoS does zero control API or binary probes when Darkbloom is not alive")
     @MainActor
     func backgroundQoSDoesZeroControlCallsWhenDaemonIsNotAlive() async {
@@ -258,12 +229,10 @@ struct DarkbloomTests {
             client: client, snapshot: { dummy }, find: { () async throws(DarkbloomFailure) in counter.incFind(); return .missing },
             hostCondition: { ServingHostCondition(onBattery: true, thermal: .nominal, hour: 14) }))
         defer { mode.stopBackgroundQoSMonitoring() }
-
         mode.startBackgroundQoSMonitoring(signals: signals); signal.yield(()); signal.yield(())
         await Self.until { mode.qosDecision == .pause(reason: .onBattery) }
         #expect(mode.qosDecision == .pause(reason: .onBattery)); #expect(counter.read().find == 0); #expect(counter.read().state == 0)
     }
-
     private static func until(_ condition: @MainActor () async -> Bool) async {
         for _ in 0..<200 { if await condition() { return }; try? await Task.sleep(for: .milliseconds(10)) }
     }

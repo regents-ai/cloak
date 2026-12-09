@@ -136,7 +136,10 @@ export function useChatHistory() {
   async function change(saving: boolean): Promise<boolean> {
     commit((s) => ({ ...s, busy: true }));
     const storedChats = saving ? [] : latest.current.list.filter((c) => c.stored), turnIds = storedChats.flatMap(receiptTurnIds);
-    for (const c of storedChats) if (c.pending) void cloakIpc.stopChatTurn(c.pending.turnId).catch(() => {});
+    for (const c of storedChats) {
+      if (c.pending) void cloakIpc.stopChatTurn(c.pending.turnId).catch(() => {});
+      if (c.pending?.steps) void cloakIpc.stopAgentTask(c.id).catch(() => {});
+    }
     try {
       await write(() => cloakIpc.setChatSaving(saving, turnIds));
       if (!saving) forgetAttachments(storedChats);

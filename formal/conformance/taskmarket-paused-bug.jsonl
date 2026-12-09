@@ -1,0 +1,2 @@
+{"state":{"paused":true,"destPinned":false,"opPhase":"idle","resState":"none","postDispatchReleaseViol":false,"guardrailBypassViol":false}}
+{"action":"PrepareOp","state":{"opPhase":"prepared","resState":"reserved","guardrailBypassViol":true}}

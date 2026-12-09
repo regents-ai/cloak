@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cloak_core::{ModelFileSpec, download_files, sha256_file_hex};
+use cloak_core::{ModelFileSpec, sha256_file_hex};
 use ort::session::Session;
 use ort::value::Tensor;
 use rand::Rng;
@@ -155,8 +155,13 @@ impl SupertonicVoiceManager {
         }).collect();
 
         let mut last_emit = Instant::now();
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let outcome = {
-            let dl = download_files(models_dir, id, &files, |p| {
+            let reuse_roots = cloak_core::local_weight_search_roots(models_dir);
+            let dl = cloak_core::download_files_with_cancel(
+                models_dir, id, &files, cloak_core::DEFAULT_HUGGINGFACE_BASE_URL,
+                &reuse_roots, cloak_core::PARALLEL_DOWNLOAD_THRESHOLD_BYTES,
+                Some(Arc::clone(&cancel)), |p| {
                 self.update_progress(p.overall_bytes_downloaded, Some(&p.file_path));
                 if last_emit.elapsed() >= Duration::from_millis(150) || p.file_bytes_downloaded >= p.file_total_bytes {
                     on_progress(&self.status());
@@ -165,7 +170,7 @@ impl SupertonicVoiceManager {
             });
             tokio::select! {
                 biased;
-                stop = &mut stop_rx => Err(stop.unwrap_or(VoiceDownloadStop::Pause)),
+                stop = &mut stop_rx => { cancel.store(true, std::sync::atomic::Ordering::SeqCst); Err(stop.unwrap_or(VoiceDownloadStop::Pause)) }
                 res = dl => Ok(res),
             }
         };
@@ -477,9 +482,11 @@ fn scan_disk_state(root: &Path) -> (OfflineVoiceState, u64) {
             downloaded += pin.bytes; has_any = true; continue;
         }
         all_present = false;
-        if let Ok(m) = fs::metadata(part_path_for(&dest)) && m.is_file() {
-            downloaded += m.len().min(pin.bytes);
-            if m.len() > 0 { has_any = true; }
+        let part = part_path_for(&dest);
+        if part.is_file() {
+            let got = cloak_core::partial_downloaded_bytes(&part, pin.bytes);
+            downloaded += got;
+            if got > 0 { has_any = true; }
         }
     }
     if all_present { (OfflineVoiceState::Installed, SUPERTONIC_TOTAL_BYTES) }

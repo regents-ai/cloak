@@ -117,16 +117,19 @@ export function PrivacyPoolsPanel({
   };
 
   const runPanelOp = async (kind: "prewarm" | "sync" | "reconcile", fn: () => Promise<PrivacyPoolsLiveStateDto>, msg: string) => {
+    const seq = ++refreshSeqRef.current;
     setBusyOp(kind); setErrorMsg(null); setArtifactProg(null);
     try {
       const next = await fn();
+      if (refreshSeqRef.current !== seq) return;
       setState(next);
       onAnnounce(msg);
       if (kind === "sync") {
         const ps = await shieldedWalletIpc.poolStats("privacy_pools_v2").catch(() => null);
-        if (ps) setPoolStats(ps);
+        if (refreshSeqRef.current === seq && ps) setPoolStats(ps);
       }
-    } catch (err) { setErrorMsg(errText(err)); } finally { setBusyOp(null); setArtifactProg(null); }
+    } catch (err) { if (refreshSeqRef.current === seq) setErrorMsg(errText(err)); }
+    finally { if (refreshSeqRef.current === seq) { setBusyOp(null); setArtifactProg(null); } }
   };
 
   const handlePrepare = async (e: React.FormEvent) => {

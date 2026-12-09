@@ -6,12 +6,10 @@ import Foundation
 import Network
 import os
 import Testing
-
 @Suite("CloakDoor Zero-Leakage Boundary E2E Tests")
 @MainActor
 struct CloakDoorFixBoundaryTests {
     private nonisolated static let modelsPayload = #"{"object":"list","data":[{"id":"qwen/qwen3-coder","object":"model","owned_by":"mock-upstream"}]}"#
-
     @Test(.timeLimit(.minutes(1)))
     func t2SecretHardBlockAnthropicAndOpenAISendsZeroUpstreamBytes() async throws {
         let mockUpstream = try await LoopbackMockUpstreamServer.start { _ in
@@ -21,16 +19,13 @@ struct CloakDoorFixBoundaryTests {
         defer { mockUpstream.stop() }
         let (door, folder, pass) = try await Self.makeBoundaryDoor(upstreamPort: mockUpstream.port, policyProvider: { PrivacyShieldPolicy(blockSecrets: true, maskEntities: true, neuralPII: false, privateTerms: ["Northstar Holdings"]) })
         defer { try? FileManager.default.removeItem(at: folder) }
-
         let syntheticStripe = "sk_live_" + "CloakDemoSyntheticKey00001", syntheticAWS = "AKIA" + "IOSFODNN7EXAMPLE"
         let syntheticPEM = "\("-----BEGIN " + "OPENSSH PRIVATE KEY-----")\\nb3BlbnNzaC1rZXktdjEAAAAACmNsb2FrLWRlbW8=\\n\("-----END " + "OPENSSH PRIVATE KEY-----")"
         let leakedEnvContent = "STRIPE_KEY=\(syntheticStripe)\\nAWS_ACCESS_KEY_ID=\(syntheticAWS)\\nSSH_KEY=\(syntheticPEM)"
-
         let anthropicPayload = #"{"model":"claude-sonnet-4-6","max_tokens":128,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"toolu_env_1","name":"read_file","input":{"path":".env.fixture"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_env_1","content":"\#(leakedEnvContent)"},{"type":"text","text":"Inspect the fixture file."}]}]}"#
         let anthropicResp = try await Self.httpPost(port: door.port, path: "/v1/messages", apiKeyHeader: "x-api-key: \(pass)", body: anthropicPayload)
         #expect(anthropicResp.status == 400); #expect(anthropicResp.body.contains("invalid_request_error")); #expect(anthropicResp.body.contains("Nothing sent."))
         #expect(anthropicResp.body.contains("Stripe Live Key")); #expect(anthropicResp.body.contains("AWS Access Key")); #expect(anthropicResp.body.contains("Private Key (PEM)"))
-
         let openAIPayload = #"{"model":"qwen/qwen3-coder","messages":[{"role":"user","content":"Review the environment dump."},{"role":"tool","tool_call_id":"call_env_1","content":"\#(leakedEnvContent)"}]}"#
         let openAIResp = try await Self.httpPost(port: door.port, path: "/v1/chat/completions", apiKeyHeader: "Authorization: Bearer \(pass)", body: openAIPayload)
         #expect(openAIResp.status == 400)
@@ -39,14 +34,12 @@ struct CloakDoorFixBoundaryTests {
         #expect(errorObj["code"] as? String == "secret_blocked"); #expect(errorObj["type"] as? String == "secret_blocked")
         let errorMessage = try #require(errorObj["message"] as? String)
         #expect(errorMessage.contains("Stripe Live Key") && errorMessage.contains("AWS Access Key") && errorMessage.contains("Private Key (PEM)"))
-
         let recorded = mockUpstream.snapshot()
         #expect(recorded.requestCount == 0); #expect(recorded.totalBytes == 0)
         let summary = ActivityDashboardSummary.build(apps: door.apps, requests: door.requests, auditEvents: [], activeGrants: [], spendSnapshot: .empty, defaultRoute: .near)
         #expect(summary.totalSecretsBlocked == 2)
         await door.close()
     }
-
     @Test(.timeLimit(.minutes(1)))
     func t3ReversiblePIIMaskingZeroRawWireLeakageAndToolCallArgumentsStayMasked() async throws {
         let mockUpstream = try await LoopbackMockUpstreamServer.start { _ in
@@ -62,22 +55,18 @@ struct CloakDoorFixBoundaryTests {
         defer { mockUpstream.stop() }
         let (door, folder, pass) = try await Self.makeBoundaryDoor(upstreamPort: mockUpstream.port, policyProvider: { PrivacyShieldPolicy(blockSecrets: true, maskEntities: true, neuralPII: false, privateTerms: ["Northstar Holdings"]) })
         defer { try? FileManager.default.removeItem(at: folder) }
-
         let notesProse = "Owner: alex.mercer@northstar.example | Client: Northstar Holdings | Host: 10.42.8.19 | Path: /Users/alex/private-repo"
         let rawCanaries = ["alex.mercer@northstar.example", "Northstar Holdings", "10.42.8.19", "/Users/alex/private-repo", "/Users/alex"]
         let expectedPlaceholders = ["[EMAIL_1]", "[ENTITY_1]", "[IP_1]", "[PATH_1]"]
-
         let openAIResp = try await Self.httpPost(port: door.port, path: "/v1/chat/completions", apiKeyHeader: "Authorization: Bearer \(pass)", body: #"{"model":"qwen/qwen3-coder","messages":[{"role":"user","content":"\#(notesProse)"}]}"#)
         #expect(openAIResp.status == 200)
         let openAIJSON = try #require(try JSONSerialization.jsonObject(with: Data(openAIResp.body.utf8)) as? [String: Any])
         let message = try #require((openAIJSON["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any])
         let restoredContent = try #require(message["content"] as? String)
         #expect(restoredContent.contains("alex.mercer@northstar.example") && restoredContent.contains("Northstar Holdings") && restoredContent.contains("10.42.8.19") && restoredContent.contains("/Users/alex/private-repo"))
-
         let toolArgs = try #require(((message["tool_calls"] as? [[String: Any]])?.first?["function"] as? [String: Any])?["arguments"] as? String)
         for p in expectedPlaceholders { #expect(toolArgs.contains(p), "Expected placeholder \(p) to stay un-restored in OpenAI tool_calls") }
         for c in rawCanaries { #expect(!toolArgs.contains(c), "Raw canary \(c) must NEVER be restored into OpenAI tool_calls arguments") }
-
         let anthropicResp = try await Self.httpPost(port: door.port, path: "/v1/messages", apiKeyHeader: "x-api-key: \(pass)", body: #"{"model":"claude-sonnet-4-6","max_tokens":256,"messages":[{"role":"user","content":"\#(notesProse)"}]}"#)
         #expect(anthropicResp.status == 200)
         let anthropicJSON = try #require(try JSONSerialization.jsonObject(with: Data(anthropicResp.body.utf8)) as? [String: Any])
@@ -87,7 +76,6 @@ struct CloakDoorFixBoundaryTests {
         let cmd = try #require((blocks.first { ($0["type"] as? String) == "tool_use" }?["input"] as? [String: Any])?["cmd"] as? String)
         for p in expectedPlaceholders { #expect(cmd.contains(p), "Expected placeholder \(p) to stay un-restored in Anthropic tool_use input") }
         for c in rawCanaries { #expect(!cmd.contains(c), "Raw canary \(c) must NEVER be restored into Anthropic tool_use input") }
-
         let recorded = mockUpstream.snapshot()
         #expect(recorded.requestCount == 2); #expect(recorded.totalBytes > 0)
         for (idx, rawText) in recorded.rawRequestsUTF8.enumerated() {
@@ -96,7 +84,6 @@ struct CloakDoorFixBoundaryTests {
         }
         await door.close()
     }
-
     @Test(.timeLimit(.minutes(1)))
     func t4NeuralPIIFailClosedSendsZeroBytesAndExplicitDegradedEmitsHeader() async throws {
         let mockUpstream = try await LoopbackMockUpstreamServer.start { _ in
@@ -106,16 +93,13 @@ struct CloakDoorFixBoundaryTests {
         let policyBox = PolicyBox(PrivacyShieldPolicy(blockSecrets: true, maskEntities: true, neuralPII: true, neuralPIIFailurePolicy: .block, privateTerms: ["Northstar Holdings"]))
         let (door, folder, pass) = try await Self.makeBoundaryDoor(upstreamPort: mockUpstream.port, policyProvider: { policyBox.current }, neuralDetector: { _ in throw NeuralDetectionError.modelNotLoaded(status: "not downloaded") })
         defer { try? FileManager.default.removeItem(at: folder) }
-
         let openAIPayload = #"{"model":"qwen/qwen3-coder","messages":[{"role":"user","content":"Email alex.mercer@northstar.example regarding Northstar Holdings."}]}"#
         let anthropicPayload = #"{"model":"claude-sonnet-4-6","max_tokens":64,"messages":[{"role":"user","content":"Email alex.mercer@northstar.example regarding Northstar Holdings."}]}"#
-
         let blockedOpenAI = try await Self.httpPost(port: door.port, path: "/v1/chat/completions", apiKeyHeader: "Authorization: Bearer \(pass)", body: openAIPayload)
         #expect(blockedOpenAI.status == 503); #expect(blockedOpenAI.body.contains("neural_pii_unavailable")); #expect(blockedOpenAI.headers["x-cloak-privacy-mode"] == nil)
         let blockedAnthropic = try await Self.httpPost(port: door.port, path: "/v1/messages", apiKeyHeader: "x-api-key: \(pass)", body: anthropicPayload)
         #expect(blockedAnthropic.status == 503); #expect(blockedAnthropic.body.contains("api_error")); #expect(blockedAnthropic.headers["x-cloak-privacy-mode"] == nil)
         #expect(mockUpstream.snapshot().requestCount == 0); #expect(mockUpstream.snapshot().totalBytes == 0)
-
         policyBox.setFailurePolicy(.allowDegradedRegexOnly)
         let degradedOpenAI = try await Self.httpPost(port: door.port, path: "/v1/chat/completions", apiKeyHeader: "Authorization: Bearer \(pass)", body: openAIPayload)
         #expect(degradedOpenAI.status == 200); #expect(degradedOpenAI.headers["x-cloak-privacy-mode"] == "degraded-regex-only")
@@ -123,7 +107,6 @@ struct CloakDoorFixBoundaryTests {
         let degradedAnthropic = try await Self.httpPost(port: door.port, path: "/v1/messages", apiKeyHeader: "x-api-key: \(pass)", body: anthropicPayload)
         #expect(degradedAnthropic.status == 200); #expect(degradedAnthropic.headers["x-cloak-privacy-mode"] == "degraded-regex-only")
         #expect(degradedAnthropic.body.contains("alex.mercer@northstar.example") && degradedAnthropic.body.contains("Northstar Holdings"))
-
         let degradedRecorded = mockUpstream.snapshot()
         #expect(degradedRecorded.requestCount == 2)
         for rawText in degradedRecorded.rawRequestsUTF8 {
@@ -132,14 +115,12 @@ struct CloakDoorFixBoundaryTests {
         }
         await door.close()
     }
-
     private final class PolicyBox: Sendable {
         private let state: OSAllocatedUnfairLock<PrivacyShieldPolicy>
         init(_ policy: PrivacyShieldPolicy) { self.state = OSAllocatedUnfairLock(initialState: policy) }
         var current: PrivacyShieldPolicy { state.withLock { $0 } }
         func setFailurePolicy(_ failurePolicy: NeuralPIIFailurePolicy) { state.withLock { $0.neuralPIIFailurePolicy = failurePolicy } }
     }
-
     private static func makeBoundaryDoor(upstreamPort: UInt16, policyProvider: @escaping @Sendable () -> PrivacyShieldPolicy, neuralDetector: NeuralSpanDetector? = nil) async throws -> (door: Door, folder: URL, pass: String) {
         let folder = FileManager.default.temporaryDirectory.appending(path: "cloak-fix-boundary-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -151,7 +132,6 @@ struct CloakDoorFixBoundaryTests {
         await door.open(); try #require(door.state == .open)
         return (door, folder, try #require(await door.add("CodingAgentBoundaryTest")))
     }
-
     private static func forwardToMockUpstream(port: UInt16, body: Data) async throws -> Data {
         var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/v1/chat/completions")!)
         req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.httpBody = body
@@ -159,7 +139,6 @@ struct CloakDoorFixBoundaryTests {
         let session = URLSession(configuration: cfg); defer { session.invalidateAndCancel() }
         return try await session.data(for: req).0
     }
-
     private static func httpPost(port: UInt16, path: String, apiKeyHeader: String, body: String) async throws -> (status: Int, headers: [String: String], body: String) {
         var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port)\(path)")!)
         req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -173,17 +152,14 @@ struct CloakDoorFixBoundaryTests {
         return (http?.statusCode ?? 0, lowerHeaders, String(decoding: data, as: UTF8.self))
     }
 }
-
 private final class LoopbackMockUpstreamServer: Sendable {
     struct Snapshot: Sendable { let requestCount, totalBytes: Int; let rawRequestsUTF8: [String] }
     private struct State { var port: UInt16 = 0, requestCount = 0, totalBytes = 0, rawRequestsUTF8: [String] = [] }
     var port: UInt16 { state.withLock { $0.port } }
     private let listener: NWListener, queue: DispatchQueue, state = OSAllocatedUnfairLock(initialState: State()), responder: @Sendable (Data) -> Data
-
     private init(listener: NWListener, queue: DispatchQueue, responder: @escaping @Sendable (Data) -> Data) {
         self.listener = listener; self.queue = queue; self.responder = responder
     }
-
     static func start(responder: @escaping @Sendable (Data) -> Data) async throws -> LoopbackMockUpstreamServer {
         let params = NWParameters.tcp; params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         params.allowLocalEndpointReuse = false; params.acceptLocalOnly = true
@@ -205,11 +181,9 @@ private final class LoopbackMockUpstreamServer: Sendable {
         }
         server.state.withLock { $0.port = boundPort }; return server
     }
-
     func snapshot() -> Snapshot { state.withLock { Snapshot(requestCount: $0.requestCount, totalBytes: $0.totalBytes, rawRequestsUTF8: $0.rawRequestsUTF8) } }
     func stop() { listener.cancel() }
     private func handle(_ c: NWConnection) { c.start(queue: queue); readHTTPRequest(on: c, accumulated: Data()) }
-
     private func readHTTPRequest(on connection: NWConnection, accumulated: Data) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] chunk, _, isComplete, error in
             guard let self else { connection.cancel(); return }
@@ -229,12 +203,10 @@ private final class LoopbackMockUpstreamServer: Sendable {
             self.readHTTPRequest(on: connection, accumulated: buffer)
         }
     }
-
     private func record(_ buffer: Data) {
         let count = buffer.count, text = String(decoding: buffer, as: UTF8.self)
         state.withLock { $0.requestCount += 1; $0.totalBytes += count; $0.rawRequestsUTF8.append(text) }
     }
-
     private static func parseContentLength(_ head: String) -> Int {
         for line in head.split(separator: "\r\n").dropFirst() {
             let p = line.split(separator: ":", maxSplits: 1)

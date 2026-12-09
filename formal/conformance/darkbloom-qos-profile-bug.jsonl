@@ -1,0 +1,5 @@
+{"state":{"profile":"privateCloud","phase":"offline","alsoServe":false,"pausedByQoS":false,"burstYielded":false,"profileBypassViol":false,"burstWipeViol":false}}
+{"action":"StartInstall","state":{"phase":"installing"}}
+{"action":"FinishOrCancelInstall","state":{"phase":"ready"}}
+{"action":"EnableServing","state":{"phase":"serving","alsoServe":true}}
+{"action":"DowngradeProfile","state":{"profile":"localOnly","profileBypassViol":true}}

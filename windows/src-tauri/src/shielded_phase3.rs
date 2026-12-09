@@ -663,6 +663,10 @@ impl Phase3ExecutionLedger {
         }
     }
     pub fn clear_pending(&self) { if let Ok(mut g) = self.inner.lock() { g.pending.clear(); } }
+    pub fn reset(&self) {
+        if let Ok(mut g) = self.inner.lock() { g.consumed_quote_hashes.clear(); g.used_ephemeral_addresses.clear(); g.pending.clear(); }
+        let _ = fs::remove_file(&self.file_path);
+    }
 }
 
 #[cfg(test)]

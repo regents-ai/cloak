@@ -92,7 +92,7 @@ public enum FeedbackSubmitter {
         _ submission: FeedbackSubmissionRequest, securityProfile: SecurityProfile,
         endpoint: URL = resolvedEndpoint(), boundary: String = "CloakFeedback-\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
     ) throws(FeedbackSubmitError) -> URLRequest {
-        if securityProfile == .localOnly { throw .blockedByLocalOnlyProfile }
+        if securityProfile != .privateCloud { throw .blockedByLocalOnlyProfile }
         let trimmed = String(submission.message.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxMessageCharacters))
         if trimmed.isEmpty && submission.attachments.isEmpty { throw .emptySubmission }
         let findings = PrivacyShield.detectSecrets(in: trimmed)

@@ -88,6 +88,7 @@ public final class NetworkTrafficMonitor {
     public func stop() { running = false; pollTask?.cancel(); pollTask = nil; teardownNettop() }
 
     private func teardownNettop() {
+        frameReceived.withLock { $0 = false }
         if let pipe = stdinPipe { stdinPipe = nil; try? pipe.fileHandleForWriting.close() }
         if let p = nettopProcess { nettopProcess = nil; if p.isRunning { p.terminate() } }
     }
@@ -129,10 +130,13 @@ public final class NetworkTrafficMonitor {
     }
 
     private func sampleOnce() async {
-        if nettopProcess?.isRunning != true, Date.now >= nextRespawnAt { spawnNettopWatcher() }
+        if nettopProcess?.isRunning != true {
+            frameReceived.withLock { $0 = false }
+            if Date.now >= nextRespawnAt { spawnNettopWatcher() }
+        }
         let policy = policyProvider?() ?? PolicyInput(profileRaw: "privateCloud", cloudTorRunning: false, cloudTorStarting: false, walletTorRunning: false, walletTorStarting: false, knownTorPIDs: [])
         let frame = latestFrame.withLock { $0 }, gotFrame = frameReceived.withLock { $0 }, rootPID = getpid()
-        if gotFrame { respawnBackoff = 5 }
+        if gotFrame && nettopProcess?.isRunning == true { respawnBackoff = 5 }
         let scanVM = pollTick % 5 == 0; pollTick &+= 1; let prevVMs = cachedVMPIDs
         let (tree, sockets, nextVMs) = await Task.detached(priority: .utility) {
             let (pids, vms) = Self.collectProcessTree(root: rootPID, scanVM: scanVM, cachedVMs: prevVMs)

@@ -212,7 +212,7 @@ impl ZkApiClient {
 
     async fn carry_on(&self, wallet: &mut ZkApiWallet, allow_revert_reset: bool) -> Result<bool, DoorFailure> {
         let mut transitioned = false;
-        let funding_moving = |p: &str| matches!(p, "deposit_pending" | "confirming");
+        let funding_moving = |p: &str| matches!(p, "approval_pending" | "deposit_pending" | "confirming");
         if (funding_moving(&wallet.funding.phase) || (allow_revert_reset && wallet.funding.phase == "reverted"))
             && let Some(amount) = wallet.funding.amount
         {
@@ -345,6 +345,7 @@ impl ZkApiWallet {
                     _ => ZkApiState::Failed { phase: stage.into() },
                 };
             }
+            "reverted" => return ZkApiState::Depositing { stage: "reverted".into() },
             other => return ZkApiState::Failed { phase: other.into() },
         }
         match withdrawal.phase.as_str() {

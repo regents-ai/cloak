@@ -425,6 +425,9 @@ func (s *server) control(c command) (any, error) {
 			return nil, errors.New("enter the desktop’s HTTPS Tailscale address")
 		}
 		db.TailscaleOrigin = strings.TrimRight(c.Server, "/")
+	case "mesh-lock":
+		s.meshLocked = true
+		return struct{}{}, nil
 	case "mesh-unlock":
 		s.meshLocked = false
 		return struct{}{}, nil

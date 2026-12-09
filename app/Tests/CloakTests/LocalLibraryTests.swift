@@ -4,7 +4,6 @@ import CloakControl
 import Foundation
 import PDFKit
 import Testing
-
 @Suite("Local AI Library Indexing, Permissions, Citations, and Grounding")
 struct LocalLibraryTests {
     @Test("Places.isDevBundleIdentifier recognizes dev flavors and excludes production")
@@ -16,7 +15,6 @@ struct LocalLibraryTests {
         #expect(!Places.isDevBundleIdentifier("sh.regents.cloak.development"))
         #expect(!Places.isDevBundleIdentifier(nil))
     }
-
     @Test("LocalFolderRAGIndex indexes .md/.txt/.pdf, excludes .env secrets, and prunes removed folders")
     func indexingSearchCitationsAndFolderRemoval() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "cloak-library-test-\(UUID().uuidString)")
@@ -26,37 +24,30 @@ struct LocalLibraryTests {
         try FileManager.default.createDirectory(at: folderA, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: folderB, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-
         try """
         # Residential Lease
         Monthly rent is $2,400 due on the 1st of each month.
         Pets are allowed with landlord approval.
         """.write(to: folderA.appending(path: "lease.md"), atomically: true, encoding: .utf8)
-
         try """
         Policy Number: POL-88421
         Roadside assistance covers towing up to 100 miles.
         """.write(to: folderA.appending(path: "insurance-policy.txt"), atomically: true, encoding: .utf8)
-
         try "SECRET_API_KEY=sk-test-never-index\n".write(
             to: folderA.appending(path: ".env"), atomically: true, encoding: .utf8
         )
         try "DB_PASS=supersecret\n".write(
             to: folderA.appending(path: "secrets.yaml"), atomically: true, encoding: .utf8
         )
-
         let pdfData = try makeVectorPDF(text: "Car Service Invoice\nBrake pads replaced and synthetic oil change completed on 2026-11-18.")
         try pdfData.write(to: folderA.appending(path: "car-service.pdf"))
-
         try """
         Summer itinerary: Arrive in Kyoto on October 12 for three nights.
         """.write(to: folderB.appending(path: "trip-plan.md"), atomically: true, encoding: .utf8)
-
         let rag = LocalFolderRAGIndex(databaseURL: dbURL)
         let reportBoth = rag.indexReport(folders: [folderA.path, folderB.path])
         #expect(reportBoth.stats.fileCount == 4)
         #expect(!reportBoth.hasAccessIssues)
-
         // Secret files never appear in searches.
         let secretHits = rag.search(
             query: "SECRET_API_KEY DB_PASS supersecret",
@@ -65,7 +56,6 @@ struct LocalLibraryTests {
             includeWikilinkNeighbors: false
         )
         #expect(secretHits.isEmpty)
-
         // PDF search returns p.1 citation and verifies original PDF selection.
         let pdfHits = rag.search(
             query: "brake oil change",
@@ -82,7 +72,6 @@ struct LocalLibraryTests {
                 Issue.record("Expected verified PDF selection from LocalLibraryOriginal.read")
             }
         }
-
         // Line-cited Markdown original verification works.
         let leaseHits = rag.search(
             query: "monthly rent",
@@ -101,7 +90,6 @@ struct LocalLibraryTests {
             // Fails closed when the folder is no longer approved.
             #expect(LocalLibraryOriginal.read(leaseHit, folders: [folderB.path]) == nil)
         }
-
         // Removing FolderB prunes FolderB chunks immediately on re-index.
         let kyotoBefore = rag.search(
             query: "Kyoto itinerary",
@@ -110,7 +98,6 @@ struct LocalLibraryTests {
             includeWikilinkNeighbors: false
         )
         #expect(!kyotoBefore.isEmpty)
-
         let reportAfterRemove = rag.indexReport(folders: [folderA.path])
         #expect(reportAfterRemove.stats.fileCount == 3)
         let kyotoAfter = rag.search(
@@ -121,7 +108,6 @@ struct LocalLibraryTests {
         )
         #expect(kyotoAfter.isEmpty)
     }
-
     @Test("LocalFolderRAGIndex resolves ancestor symlinks while blocking missing, unreadable, and leaf-swapped files")
     func symlinkCanonicalizationAndAccessChecks() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "cloak-lib-perm-\(UUID().uuidString)")
@@ -137,12 +123,10 @@ struct LocalLibraryTests {
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lockedDir.path)
             try? FileManager.default.removeItem(at: root)
         }
-
         let noteURL = realDir.appending(path: "handbook.md")
         try "Onboarding checklist: finish safety training on day one.".write(
             to: noteURL, atomically: true, encoding: .utf8
         )
-
         // Lock folder permissions (skip on root/euid=0 if running elevated).
         if geteuid() != 0 {
             try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: lockedDir.path)
@@ -154,7 +138,6 @@ struct LocalLibraryTests {
         }
         #expect(LocalFolderRAGIndex.probeFolderAccess(missingDir.path) == .missing)
         #expect(LocalFolderRAGIndex.probeFolderAccess(realDir.path) == .readable)
-
         let rag = LocalFolderRAGIndex(databaseURL: dbURL)
         let report = rag.indexReport(folders: [aliasDir.path, missingDir.path, lockedDir.path])
         #expect(report.stats.fileCount == 1)
@@ -162,7 +145,6 @@ struct LocalLibraryTests {
         if geteuid() != 0 {
             #expect(report.unreadableFolders.contains(LocalFolderRAGIndex.canonicalPath(lockedDir.path)))
         }
-
         // Query using alias path still resolves original file via real path OR alias path.
         let hits = rag.search(
             query: "safety training checklist",
@@ -174,13 +156,11 @@ struct LocalLibraryTests {
         if let hit = hits.first {
             #expect(LocalLibraryOriginal.read(hit, folders: [aliasDir.path]) != nil)
             #expect(LocalLibraryOriginal.read(hit, folders: [realDir.path]) != nil)
-
             // Modify source file -> fail-closed staleness check returns nil.
             try "Changed completely.".write(to: noteURL, atomically: true, encoding: .utf8)
             #expect(LocalLibraryOriginal.read(hit, folders: [realDir.path]) == nil)
         }
     }
-
     @Test("LocalLibraryGrounding bounds prompts cleanly and extracts valid citation indices")
     func groundingPromptAndCitationParsing() {
         let hits = (1...8).map { i in
@@ -196,17 +176,14 @@ struct LocalLibraryTests {
         let bounded = LocalLibraryGrounding.boundedPassages(from: hits, maxCount: 6, maxTotalCharacters: 4_500)
         #expect(!bounded.isEmpty)
         #expect(bounded.count <= 6)
-
         let prompt = LocalLibraryGrounding.synthesisPrompt(question: "What is the deductible?", hits: Array(hits.prefix(3)))
         #expect(prompt.contains("[1] Folder/doc1.md (L1-L5)"))
         #expect(prompt.contains("[3] Folder/doc3.md (L1-L5)"))
         #expect(prompt.contains("What is the deductible?"))
-
         #expect(LocalLibraryGrounding.extractCitationIndices(from: "Rent is $2,400 [2], and pets need approval [1, 2]. [99] [0]", upperBound: 3) == [2, 1])
         #expect(LocalLibraryGrounding.parseSelectionIndices(from: "1, 3, 2, 1", upperBound: 4) == [1, 3, 2])
         #expect(LocalLibraryGrounding.parseSelectionIndices(from: "NONE", upperBound: 4) == [])
     }
-
     private func makeVectorPDF(text: String) throws -> Data {
         let data = NSMutableData()
         var mediaBox = CGRect(x: 0, y: 0, width: 612, height: 792)

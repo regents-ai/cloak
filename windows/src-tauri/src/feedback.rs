@@ -89,8 +89,8 @@ fn prepare_image(input: &FeedbackImageInput) -> Result<PreparedImage, AppError> 
 }
 
 fn validate_and_build_multipart(input: &FeedbackSubmitInput, profile: SecurityProfile, boundary: &str) -> Result<Vec<u8>, AppError> {
-    if profile == SecurityProfile::LocalOnly {
-        return Err(AppError::SecurityProfileBlocked("Sending feedback is blocked in Local only mode. Switch Security Profile to send directly.".into()));
+    if profile != SecurityProfile::PrivateCloud {
+        return Err(AppError::SecurityProfileBlocked("Direct feedback is blocked outside Cloud allowed mode. Switch Security Profile to send directly.".into()));
     }
     let trimmed: String = input.message.trim().chars().take(MAX_MESSAGE_CHARS).collect();
     if trimmed.is_empty() && input.images.is_empty() { return Err(AppError::InvalidInput("Enter feedback text or attach an image before sending.".into())); }

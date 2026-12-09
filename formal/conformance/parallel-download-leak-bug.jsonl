@@ -1,0 +1,3 @@
+{"state":{"phase":"idle","completedSegs":0,"reportedPct":0,"rangeTasksAlive":false,"shaVerified":false,"preallocBugViol":false,"taskLeakViol":false,"unverifiedCommitViol":false}}
+{"action":"StartDownload","state":{"phase":"downloading","rangeTasksAlive":true}}
+{"action":"PauseDownload","state":{"phase":"paused","rangeTasksAlive":true,"reportedPct":0,"taskLeakViol":true}}

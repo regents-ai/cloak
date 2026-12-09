@@ -16,6 +16,7 @@ export const shieldedWalletIpc = {
   create: (phrase: string): Promise<SW.ShieldedWalletStatusDto> => sw("create", { phrase }),
   importSecret: (kind: "phrase" | "viewingKey", secretValue: string): Promise<SW.ShieldedWalletStatusDto> => sw("import", { kind, secretValue }),
   open: (): Promise<SW.ShieldedWalletStatusDto> => sw("open"),
+  unlock: (): Promise<SW.ShieldedWalletStatusDto> => sw("unlock"),
   close: (): Promise<SW.ShieldedWalletStatusDto> => sw("close"),
   sync: (): Promise<SW.ShieldedWalletStatusDto> => sw("sync"),
   quote: (action: SW.ShieldedAction): Promise<SW.ShieldedQuoteHandleDto> => sw("quote", { action }),

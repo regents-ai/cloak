@@ -1,3 +1,4 @@
+import AppKit
 import CloakChat
 import CloakControl
 import Darwin
@@ -98,7 +99,7 @@ struct ShieldedWalletNetworkConfig {
 @Observable
 final class ShieldedWallet {
     static let shared = ShieldedWallet()
-    enum Phase { case closed, noWallet, needsTestChain, opening, ready(ShieldedWalletOpened), failed(String) }
+    enum Phase { case closed, noWallet, needsTestChain, opening, locked(String), ready(ShieldedWalletOpened), failed(String) }
     enum TorPosture: Equatable { case offline, bootstrapping, connected, directClearnet, failed(String) }
     enum Place { case sync, testFunds, testChain, recoveryPhrase, forget, artifacts, privacyPools }
     enum PPBusyKind: Equatable { case prewarm, sync, reconcile }
@@ -134,7 +135,14 @@ final class ShieldedWallet {
     private(set) var testChainMetadata: ShieldedTestChainMetadata?
     private(set) var problem: Problem?
     private(set) var startingTestChain = false
+    private(set) var unlocking = false
+    private(set) var lockError: String?
     private(set) var visit = 0
+
+    private static let idleLockSeconds: TimeInterval = 3_600
+    @ObservationIgnored private var lastActivityAt: Date = .now
+    @ObservationIgnored private var idleLockTask: Task<Void, Never>?
+    @ObservationIgnored private var sleepObserversInstalled = false
 
     @ObservationIgnored private var showing = false
     @ObservationIgnored private var standaloneOpen = false
@@ -245,11 +253,64 @@ final class ShieldedWallet {
     }
     private func syncOpenState() { if settingsPaneOpen { open() } else { close() } }
     func securityProfileChanged() { endSession(); reopen() }
-    func open() { guard !showing else { return }; showing = true; reopen() }
+    func open() {
+        guard !showing else { return }
+        installSleepObservers(); showing = true; touchActivity()
+        if case .locked = phase { return }
+        reopen()
+    }
     func close() {
         showing = false; sessionGeneration += 1; syncs = 0; faucets = 0; prewarming = false; ppBusyKind = nil; ppRefreshing = false; startingTestChain = false
+        idleLockTask?.cancel(); idleLockTask = nil
         ShieldedWalletClipboard.shared.clearNowIfOwned(); stopEngine(); stopTor(); stopWatching()
+        if case .locked = phase { resetSnapshots(); artifactProgress = nil; visit += 1; return }
         phase = .closed; resetSnapshots(); artifactProgress = nil; visit += 1
+    }
+    func touchActivity() { lastActivityAt = .now; armIdleLockTimer() }
+    func lock(reason: String) {
+        switch phase { case .ready, .opening: break; default: return }
+        sessionGeneration += 1; syncs = 0; faucets = 0; prewarming = false; ppBusyKind = nil; ppRefreshing = false
+        idleLockTask?.cancel(); idleLockTask = nil; lockError = nil
+        ShieldedWalletClipboard.shared.clearNowIfOwned(); stopEngine(); stopTor()
+        phase = .locked(reason); resetSnapshots(); artifactProgress = nil; visit += 1
+    }
+    func unlock() {
+        guard !unlocking else { return }
+        unlocking = true; lockError = nil
+        Task {
+            defer { unlocking = false }
+            do {
+                try await authenticateOwner(reason: "Unlock Cloak Private Funds")
+                touchActivity(); reopen()
+            } catch {
+                lockError = Self.message(for: error) ?? "Unlock was canceled."
+            }
+        }
+    }
+    private func installSleepObservers() {
+        guard !sleepObserversInstalled else { return }; sleepObserversInstalled = true
+        let nc = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+            nc.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { ShieldedWallet.shared.lock(reason: "Locked when Mac went to sleep") }
+            }
+        }
+    }
+    private func armIdleLockTimer() {
+        idleLockTask?.cancel()
+        idleLockTask = Task { [weak self] in
+            var lastTick = Date.now
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                guard !Task.isCancelled, let self else { break }
+                let now = Date.now
+                if now.timeIntervalSince(lastTick) >= 120 { self.lock(reason: "Locked when Mac went to sleep"); break }
+                lastTick = now
+                if now.timeIntervalSince(self.lastActivityAt) >= Self.idleLockSeconds {
+                    self.lock(reason: "Locked after 60 minutes of inactivity"); break
+                }
+            }
+        }
     }
     private func resetSnapshots() {
         snapshot = nil; poolSnapshot = nil; notesSnapshot = nil; activitySnapshot = nil; ephemeralVaults = []; latestAudit = nil
@@ -284,6 +345,7 @@ final class ShieldedWallet {
     }
     func add(_ secret: ShieldedWalletSecret) async throws {
         var data = try ShieldedWalletJSON.value(secret); defer { Places.zeroize(&data) }
+        if try ShieldedWalletVault.exists() { throw ShieldedWalletProblem.walletSaved }
         let cfg = try activeNetworkConfig(), folder = try preparedFolder()
         let e = try await ShieldedWalletEngine.start(network: nil, allowArtifactLoopback: true); defer { e.end() }
         _ = try await e.open(secret: data, network: cfg.json, stateDirectory: folder)
@@ -602,6 +664,7 @@ final class ShieldedWallet {
 
     private func engine() async throws -> ShieldedWalletEngine {
         guard showing else { throw CancellationError() }
+        touchActivity()
         if transportDecision == .torRequired, tor?.isRunning != true { stopTor(); stopEngine() }
         if let live, !live.isRunning { stopEngine() }
         let cur = session ?? startSession()
@@ -658,7 +721,7 @@ final class ShieldedWallet {
         do {
             let opened = try await eng.open(secret: secret, network: cfg.json, stateDirectory: folder, requirePrewarmedArtifacts: requirePrewarmedArtifacts)
             try Task.checkCancellation(); guard showing else { throw CancellationError() }
-            live = eng; artifactStatus = opened.artifacts; phase = .ready(opened)
+            live = eng; artifactStatus = opened.artifacts; phase = .ready(opened); touchActivity()
             apply(opened.snapshot, justSaved: false)
             syncedCheckpointBlock = max(opened.syncedBlock ?? 0, opened.snapshot?.block ?? 0)
             return eng

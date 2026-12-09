@@ -27,6 +27,7 @@ export interface ShieldedWalletStatusDto {
   devEnabled: boolean; hasWallet: boolean; network: ShieldedWalletNetwork; transportMode: TransportMode; torSocksAddr: string | null;
   isOpen: boolean; opened: ShieldedOpenedDto | null; snapshot: ShieldedSnapshotDto | null; savedAt: string | null;
   sidecarPresent: boolean; sidecarVerified: boolean; sidecarMessage: string | null;
+  locked?: boolean; lockReason?: string | null;
 }
 export type ShieldedAction =
   | { kind: "deposit"; token: string | null; amount: string }
@@ -47,7 +48,8 @@ export interface ShieldedSentDto { transactions: string[]; snapshot: ShieldedSna
 export type ShieldedProgressEventDto =
   | { kind: "block"; block: number; target: number }
   | { kind: "step"; step: string }
-  | { kind: "artifact"; circuit: string; done: number; total: number };
+  | { kind: "artifact"; circuit: string; done: number; total: number }
+  | { kind: "locked"; reason: string };
 export interface PoolTreeStatDto { treeNumber: number; depositCount: number; fillPercent: number; isCurrent: boolean; }
 export interface PoolSizeRangeBucketDto { minDecimal: string; maxDecimal: string; depositCount: number; exitCount: number; byTree?: Record<string, number>; }
 export interface PoolExactAmountStatDto { amountDecimal: string; depositCount: number; depositCount30d: number; exitCount: number; exitCount30d: number; depositsByTree?: Record<string, number>; }

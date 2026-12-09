@@ -57,7 +57,7 @@ export function ShieldedWalletView({ platform, termsAccepted, termsAcceptedAt, o
   const [phase2Error, setPhase2Error] = useState<string | null>(null), [stealth, setStealth] = useState<StealthAddressInfoDto | null>(null), [advisory, setAdvisory] = useState<Bn254AdvisoryDto | null>(null), [advisoryOpen, setAdvisoryOpen] = useState(false);
   const [subTab, setSubTab] = useState<SubTab>("overview"), [fundsRail, setFundsRail] = useState<"evm" | "zcash">("evm"), [syncing, setSyncing] = useState(false), [syncSeq, setSyncSeq] = useState(0), [syncProgress, setSyncProgress] = useState<{ block: number; target: number } | null>(null);
   const [prewarming, setPrewarming] = useState(false), [artifactProg, setArtifactProg] = useState<{ circuit: string; done: number; total: number } | null>(null);
-  const [loadingPhase2, setLoadingPhase2] = useState(false), [errorMsg, setErrorMsg] = useState<string | null>(null), [notesDrawerOpen, setNotesDrawerOpen] = useState(false);
+  const [loadingPhase2, setLoadingPhase2] = useState(false), [unlocking, setUnlocking] = useState(false), [errorMsg, setErrorMsg] = useState<string | null>(null), [notesDrawerOpen, setNotesDrawerOpen] = useState(false);
   const [actionModal, setActionModal] = useState<{ kind: ShieldedActionKind; initialAmount?: string } | null>(null), [modal, setModal] = useState<ActiveModal>(null);
   const [create, setCreate] = useState<{ active: boolean; phrase: string | null; confirmed: boolean; busy: boolean }>({ active: false, phrase: null, confirmed: false, busy: false });
   const [imp, setImp] = useState<{ kind: "phrase" | "viewingKey"; secret: string; busy: boolean; error: string | null }>({ kind: "phrase", secret: "", busy: false, error: null });
@@ -86,12 +86,22 @@ export function ShieldedWalletView({ platform, termsAccepted, termsAcceptedAt, o
     if (!termsAccepted) return;
     try {
       setErrorMsg(null); let next = await shieldedWalletIpc.status();
-      if (next.hasWallet && !next.isOpen && next.sidecarVerified) { try { next = await shieldedWalletIpc.open(); } catch (e) { setErrorMsg(errText(e)); } }
-      setStatus(next); if (next.hasWallet && next.isOpen) void refreshPhase2();
+      if (next.hasWallet && !next.isOpen && !next.locked && next.sidecarVerified) { try { next = await shieldedWalletIpc.open(); } catch (e) { setErrorMsg(errText(e)); } }
+      setStatus(next); if (next.hasWallet && next.isOpen && !next.locked) void refreshPhase2();
     } catch (err) { setErrorMsg(errText(err)); }
   }, [termsAccepted, refreshPhase2]);
   useEffect(() => { if (termsAccepted) void refreshStatus(); return () => { setRevealedPhrase(null); void shieldedWalletIpc.clearClipboard().catch(() => {}); }; }, [termsAccepted, refreshStatus]);
-  useTauriEvent(shieldedWalletIpc.onProgress, (evt) => { if (evt.kind === "block") setSyncProgress({ block: evt.block, target: evt.target }); if (evt.kind === "artifact") setArtifactProg({ circuit: evt.circuit, done: evt.done, total: evt.total }); });
+  useTauriEvent(shieldedWalletIpc.onProgress, (evt) => {
+    if (evt.kind === "block") setSyncProgress({ block: evt.block, target: evt.target });
+    if (evt.kind === "artifact") setArtifactProg({ circuit: evt.circuit, done: evt.done, total: evt.total });
+    if (evt.kind === "locked") { setRevealedPhrase(null); void refreshStatus(); }
+  });
+  const handleUnlock = async () => {
+    if (unlocking) return;
+    setUnlocking(true); setErrorMsg(null);
+    try { const next = await shieldedWalletIpc.unlock(); setStatus(next); if (next.isOpen) void refreshPhase2(); onAnnounce("Cloak Private Funds unlocked"); }
+    catch (err) { setErrorMsg(errText(err)); } finally { setUnlocking(false); }
+  };
   const runSafe = async (fn: () => Promise<void>) => { setErrorMsg(null); try { await fn(); } catch (err) { setErrorMsg(errText(err)); } };
   const handleSelectNetwork = (network: ShieldedWalletNetwork) => void runSafe(async () => {
     phase2SeqRef.current += 1; setRevealedPhrase(null); setStealth(null); setSyncing(false); setSyncProgress(null); setPrewarming(false); setArtifactProg(null);
@@ -133,6 +143,15 @@ export function ShieldedWalletView({ platform, termsAccepted, termsAcceptedAt, o
   if (!status && fundsRail === "evm") return <div role="status" className="mx-auto flex max-w-[880px] items-center gap-2 py-12 text-[13px] text-sec"><Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /><span>Loading Cloak Private Funds…</span></div>;
   if (fundsRail === "zcash") return (<div className="mx-auto max-w-[880px] space-y-5 pb-16"><header className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-2"><h1 className="text-[22px] font-semibold tracking-tight">Cloak Private Funds</h1><StatusPill tone="amber">Beta</StatusPill></div><SegmentedControl<"evm" | "zcash"> ariaLabel="Private Funds rail" value={fundsRail} onChange={setFundsRail} options={[{ value: "evm", label: "EVM Shielded" }, { value: "zcash", label: "Zcash (ZEC)" }]} /></header><ZcashWalletView platform={platform} onOpenPrivateCloud={onOpenPrivateCloud} onOpenGeneral={onOpenGeneral} onAnnounce={onAnnounce} /></div>);
   if (!status) return null;
+  if (status.locked) return (
+    <div className="mx-auto max-w-[640px] space-y-4 py-8"><section className="cloak-card p-6 text-center space-y-3">
+      <Lock aria-hidden="true" className="mx-auto h-8 w-8 text-sec" /><h1 className="text-[18px] font-semibold">Private Funds Locked</h1>
+      <p className="text-[12.5px] text-sec">{status.lockReason ?? "Locked after sleep or 60 minutes of inactivity."}</p>
+      <p className="text-[12px] text-muted">Your keys remain sealed in {vaultName} — no seed phrase or viewing key needed.</p>
+      <TechnicalErrorBanner error={errorMsg} />
+      <button type="button" className="cloak-btn-primary" disabled={unlocking} onClick={() => void handleUnlock()}>{unlocking ? "Unlocking…" : platform === "windows" ? "Unlock with Windows Hello" : "Unlock with System Authentication"}</button>
+    </section></div>
+  );
   const chains = phase2.chains?.chains ?? FALLBACK_SHIELDED_CHAINS, selectableChains = chains.filter((c) => c.chainId !== 31337 && (c.hasNativeRailgunPool || PPV2_CHAINS.has(c.chainId))), bridgeChains = chains.filter((c) => !c.hasNativeRailgunPool && !PPV2_CHAINS.has(c.chainId));
   const onlineAllowed = status.transportMode === "tor" || status.transportMode === "directDegraded", activeChainId = networkKeyToChainId(status.network);
   const tMeta = status.transportMode === "tor" ? null : transportMeta(status.transportMode, platform), TransportIcon = tMeta?.Icon ?? null;

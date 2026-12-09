@@ -592,7 +592,7 @@ fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
         "taskmarket.update_config" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, #[serde(flatten)] patch: TaskmarketConfigPatch); let mut c = open(p.data_dir)?; c.update_config(p.patch).map_err(tm_err)?; val(c.snapshot()) }
         "taskmarket.update_grant" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, #[serde(flatten)] patch: DeviceGrantPatch); let mut c = open(p.data_dir)?; c.update_grant(p.patch).map_err(tm_err)?; val(c.snapshot()) }
         "taskmarket.pin_withdrawal" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, chain_id: u64, address: String); val(open(p.data_dir)?.pin_withdrawal(p.chain_id, p.address).map_err(tm_err)?) }
-        "taskmarket.create_wallet" => val(open(ffi_params!(default params; data_dir: Option<PathBuf>).data_dir)?.create_dedicated_wallet().map_err(tm_err)?),
+        "taskmarket.create_wallet" => { let mut c = open(ffi_params!(default params; data_dir: Option<PathBuf>).data_dir)?; val(if c.wallet_status().key_stored_in_vault { c.wallet_status() } else { c.create_dedicated_wallet().map_err(tm_err)? }) }
         "taskmarket.import_wallet" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, private_key_hex: String); val(open(p.data_dir)?.import_dedicated_wallet(p.private_key_hex).map_err(tm_err)?) }
         "taskmarket.verify_withdrawal" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, chain_id: u64, server_reported: Option<String>, caller_auth: Option<CallerAuth>);
@@ -691,7 +691,8 @@ fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, op_id: Uuid, caller_auth: Option<CallerAuth>);
             let mut c = open(p.data_dir)?;
             let adp = c.build_adapter(c.journal.get(p.op_id).map(|o| o.approved_max_micro_usd).unwrap_or(0)).map_err(tm_err)?;
-            val(ffi_runtime().block_on(c.resume_operation(p.op_id, adp.as_ref(), p.caller_auth.as_ref())).map_err(tm_err)?)
+            let fallback_auth = if p.caller_auth.is_none() { c.load_vault_signer().ok().flatten().and_then(|s| s.caller_auth(&format!("taskmarket:resume:{}", p.op_id)).ok()) } else { None };
+            val(ffi_runtime().block_on(c.resume_operation(p.op_id, adp.as_ref(), p.caller_auth.as_ref().or(fallback_auth.as_ref()))).map_err(tm_err)?)
         }
         "taskmarket.cancel_op" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, op_id: Uuid); val(open(p.data_dir)?.cancel_op(p.op_id).map_err(tm_err)?) }
         "taskmarket.legal_status" => { let c = open(ffi_params!(default params; data_dir: Option<PathBuf>).data_dir)?; let adp = c.build_adapter(0).map_err(tm_err)?; val(ffi_runtime().block_on(c.get_legal_status(adp.as_ref())).map_err(tm_err)?) }

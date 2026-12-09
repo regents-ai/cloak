@@ -234,13 +234,14 @@ public final class ExpiryGuard {
                 return
             }
             deferredExpiry = nil; deferredAt = nil; deferredBalanceWei = nil
-            attemptedExpiry = expiry; isExecutingAutoWithdraw = true
+            isExecutingAutoWithdraw = true
             defer { isExecutingAutoWithdraw = false }
             logger.notice("auto-withdrawing zkAPI deposit approaching expiry")
             guard await parts.quoteWithdrawal() else {
                 parts.notifyAttention("Cloak couldn't prepare your automatic Anon Inference withdrawal. Open Funds to withdraw before expiry.")
                 return
             }
+            attemptedExpiry = expiry
             if let block = parts.withdrawalConfirmBlock() {
                 parts.cancelReview()
                 logger.notice("auto-withdraw blocked: \(String(describing: block), privacy: .public)")

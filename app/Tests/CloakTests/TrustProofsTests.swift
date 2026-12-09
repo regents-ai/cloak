@@ -3,18 +3,15 @@
 import CryptoKit
 import Foundation
 import Testing
-
 @Suite
 struct TrustProofsTests {
     @Test func releaseVerificationInspectsUnsignedAdhocAndTamperedBundles() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("cloak-tp-test-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: root) }
-
         let appURL = root.appendingPathComponent("TestCloak.app")
         let macOSDir = appURL.appendingPathComponent("Contents/MacOS")
         try fm.createDirectory(at: macOSDir, withIntermediateDirectories: true)
-
         let plist: [String: Any] = [
             "CFBundleIdentifier": "sh.regents.cloak.test",
             "CFBundleName": "TestCloak",
@@ -25,10 +22,8 @@ struct TrustProofsTests {
         ]
         let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
         try plistData.write(to: appURL.appendingPathComponent("Contents/Info.plist"))
-
         let binURL = macOSDir.appendingPathComponent("RegentsCloak")
         try fm.copyItem(at: URL(fileURLWithPath: "/bin/echo"), to: binURL)
-
         // Unsigned binary / bundle reports `.unsigned`.
         let unsigned = await ReleaseVerification.inspectBundle(at: appURL)
         #expect(unsigned.releaseVersion == "0.6.11")
@@ -36,13 +31,11 @@ struct TrustProofsTests {
         #expect(unsigned.releaseTag == "0.6.11-381")
         #expect(!unsigned.hasEmbeddedCLI)
         #expect(unsigned.binarySHA256 == ReleaseVerification.sha256Hex(of: binURL))
-
         // Add embedded `cloak` CLI binary and ad-hoc sign the app bundle.
         let cliURL = macOSDir.appendingPathComponent("cloak")
         try fm.copyItem(at: URL(fileURLWithPath: "/bin/echo"), to: cliURL)
         try runCodesign(args: ["--force", "--sign", "-", cliURL.path])
         try runCodesign(args: ["--force", "--sign", "-", appURL.path])
-
         let adhoc = await ReleaseVerification.inspectBundle(at: appURL)
         #expect(adhoc.signaturePosture == .adhoc)
         #expect(adhoc.signaturePosture.isSignedAndValid)
@@ -56,13 +49,11 @@ struct TrustProofsTests {
         let relCmd = adhoc.verificationCommands.first { $0.label.hasPrefix("Release signature") }?.command
         #expect(relCmd?.contains("--public-key <RELEASE_KEY_BASE64>") == true)
         #expect(relCmd?.contains("Regents-Cloak-0.6.11-381.dmg") == true)
-
         // Tampering with Info.plist invalidates the sealed signature on disk.
         var tamperedPlist = plist
         tamperedPlist["CFBundleName"] = "TamperedCloak"
         let tamperedData = try PropertyListSerialization.data(fromPropertyList: tamperedPlist, format: .xml, options: 0)
         try tamperedData.write(to: appURL.appendingPathComponent("Contents/Info.plist"))
-
         let tampered = await ReleaseVerification.inspectBundle(at: appURL)
         if case .invalid = tampered.signaturePosture {
             #expect(!tampered.signaturePosture.isSignedAndValid)
@@ -70,13 +61,11 @@ struct TrustProofsTests {
             Issue.record("Expected `.invalid` signature posture after tampering Info.plist, got \(tampered.signaturePosture)")
         }
     }
-
     @Test func receiptBundleExportIsOwnerOnlyRedactedAndDetectsTampering() throws {
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent("cloak-receipt-test-\(UUID().uuidString)")
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: dir) }
-
         let turnID = UUID()
         let rawSecretValue = "alice.secret@example.org"
         let prepared = PreparedCloudRequest(
@@ -108,7 +97,6 @@ struct TrustProofsTests {
             responseHash: "resphash")
         var receipt = SentCloudReceipt(from: prepared, sentAt: Date(timeIntervalSince1970: 1_780_000_000))
         receipt.nearSignature = sig
-
         let bundle = CloudReceiptBundleExporter.makeBundle(
             receipts: [receipt],
             build: CloudReceiptBundle.BuildPosture(
@@ -122,35 +110,28 @@ struct TrustProofsTests {
                 tlsKeyExchange: "X25519MLKEM768",
                 isHybridPostQuantumTLS: true),
             exportedAt: Date(timeIntervalSince1970: 1_780_000_005))
-
         let outURL = dir.appendingPathComponent("receipts.json")
         try CloudReceiptBundleExporter.saveOwnerOnly(bundle, to: outURL)
-
         let attrs = try fm.attributesOfItem(atPath: outURL.path)
         let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue
         #expect(perms == 0o600)
-
         let rawJSON = try String(contentsOf: outURL, encoding: .utf8)
         #expect(!rawJSON.contains(rawSecretValue))
         #expect(rawJSON.contains("cloud-api.near.ai"))
-
         let verified = try CloudReceiptBundleExporter.verifyFile(at: outURL)
         #expect(verified.isValid)
         #expect(verified.digestMatches)
         #expect(!verified.unsupportedSchemaVersion)
         #expect(verified.verifiedNearSignatureCount == 1)
         #expect(verified.bundle.entries.first?.replacedKinds == ["EMAIL"])
-
         // Tamper 1 field on disk and ensure SHA-256 verification fails.
         let tamperedJSON = rawJSON.replacingOccurrences(of: "\"replacementCount\" : 1", with: "\"replacementCount\" : 0")
         #expect(tamperedJSON != rawJSON)
         try tamperedJSON.write(to: outURL, atomically: true, encoding: .utf8)
-
         let tamperedResult = try CloudReceiptBundleExporter.verifyFile(at: outURL)
         #expect(!tamperedResult.isValid)
         #expect(!tamperedResult.digestMatches)
     }
-
     @Test func formalCatalogReflectsRealRepoSpecsAndZ3Coverage() {
         #expect(FormalVerificationCatalog.stateMachines.count == 19)
         #expect(FormalVerificationCatalog.tlaConfigCount == 89)
@@ -171,7 +152,6 @@ struct TrustProofsTests {
         #expect(FormalVerificationCatalog.stateMachines.contains { $0.id == "SurplusPaymentAndPrivacy" })
         #expect(FormalVerificationCatalog.stateMachines.contains { $0.id == "KeychainKeySafety" })
         #expect(FormalVerificationCatalog.containmentPolicies.count == 2)
-
         for spec in FormalVerificationCatalog.containmentPolicies {
             #expect(!spec.mappedCode.contains("guest/init "))
             #expect(spec.mappedCode.contains("guest/image/init"))
@@ -180,7 +160,6 @@ struct TrustProofsTests {
         #expect(UnifiedBalanceSummary.formatUSD(.max).hasPrefix("$"))
         #expect(UnifiedBalanceSummary.formatUSD(4_999) == "<$0.01")
     }
-
     private func runCodesign(args: [String]) throws {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")

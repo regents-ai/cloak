@@ -1,0 +1,4 @@
+{"state":{"chatProc":false,"rewriterProc":false,"chatIdle":false,"rewriterIdle":false,"kvKey":"init","overBudgetViol":false,"orphanEvictViol":false,"zeroKeyViol":false}}
+{"action":"AcquireRewriter","state":{"rewriterProc":true,"rewriterIdle":false}}
+{"action":"MarkIdle","state":{"chatIdle":false,"rewriterIdle":true}}
+{"action":"SweepIdle","state":{"rewriterProc":false,"rewriterIdle":false,"orphanEvictViol":true}}

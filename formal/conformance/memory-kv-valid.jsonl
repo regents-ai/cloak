@@ -1,0 +1,6 @@
+{"state":{"chatProc":false,"rewriterProc":false,"chatIdle":false,"rewriterIdle":false,"kvKey":"init","overBudgetViol":false,"orphanEvictViol":false,"zeroKeyViol":false}}
+{"action":"StartChat","state":{"chatProc":true,"chatIdle":false}}
+{"action":"AcquireRewriter","state":{"rewriterProc":true,"rewriterIdle":false,"chatProc":false,"chatIdle":false}}
+{"action":"MarkIdle","state":{"chatIdle":false,"rewriterIdle":true}}
+{"action":"SweepIdle","state":{"rewriterProc":false,"rewriterIdle":false}}
+{"action":"ShredKvCache","state":{"kvKey":"rotated"}}

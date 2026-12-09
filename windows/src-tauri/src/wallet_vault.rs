@@ -139,17 +139,18 @@ impl ShieldedWalletVault {
 
     pub fn forget_all(&self) -> Result<(), WalletVaultError> {
         let folder = self.prepare_folder()?;
+        match fs::remove_file(self.vault_path()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(WalletVaultError::NotFound),
+            Err(_) => return Err(WalletVaultError::CleanupFailed),
+        }
         for entry in fs::read_dir(&folder).map_err(|_| WalletVaultError::CleanupFailed)? {
             let p = entry.map_err(|_| WalletVaultError::CleanupFailed)?.path();
             if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("state") || e.eq_ignore_ascii_case("state2")) {
                 fs::remove_file(&p).map_err(|_| WalletVaultError::CleanupFailed)?;
             }
         }
-        match fs::remove_file(self.vault_path()) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(WalletVaultError::NotFound),
-            Err(_) => Err(WalletVaultError::CleanupFailed),
-        }
+        Ok(())
     }
 
     fn profile_hash_hex(&self) -> String { hex::encode(Sha256::digest(self.entropy_bytes())) }

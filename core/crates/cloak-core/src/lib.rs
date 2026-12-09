@@ -143,7 +143,8 @@ pub use models::{
     download_files_with_cancel, download_model_files, download_model_files_from_base,
     find_curated_model, inspect_adapter_on_disk, inspect_model_on_disk, inspect_rewording_model,
     is_safe_model_id, load_curated_catalog, load_user_model_overrides, local_weight_search_roots,
-    parse_curated_catalog_json, parse_user_model_overrides_toml, recommended_for_hardware,
+    parse_curated_catalog_json, parse_user_model_overrides_toml, partial_downloaded_bytes,
+    recommended_for_hardware,
     reuse_cached_model_file, rewording_model, rewording_model_for_tier, scan_installed_models,
     verify_adapter, verify_rewording_model,
 };

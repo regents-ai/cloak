@@ -61,9 +61,15 @@ impl CloakRuntime {
         let deadline = rewrite::deadline(characters);
         let est_bytes = rewording_model().map(|p| p.total_bytes.max(1_073_741_824)).unwrap_or(2_147_483_648);
         let model_id = rewording_model().map(|p| p.name).unwrap_or_else(|_| "rewording-model".to_string());
-        let _lease = crate::HeavyLeaseGuard::acquire(
+        let (_lease, plan) = crate::HeavyLeaseGuard::acquire_with_plan(
             Arc::clone(&self.memory_governor), cloak_core::HeavyModelKind::Rewriter, &model_id, est_bytes,
         );
+        let evict_local = plan.evict_previous == Some(cloak_core::HeavyModelKind::LocalChat)
+            || plan.evict_models.iter().any(|(k, _)| *k == cloak_core::HeavyModelKind::LocalChat);
+        if evict_local {
+            let _ = self.managed_llama.stop();
+            self.memory_governor.clear_heavy(Some(cloak_core::HeavyModelKind::LocalChat));
+        }
         let outcome = tokio::select! {
             biased;
             () = self.rewording.stopped.notified() => Err(RewriteStop::Stopped),
@@ -119,19 +125,10 @@ impl CloakRuntime {
         cfg.startup_timeout = startup;
         cfg.sleep_idle = self.door_state.config().free_memory.after();
         cfg.chat_template = Some(ChatTemplate { file: pin.dir(&models_dir).join("chat_template.jinja"), kwargs: pin.chat_template_kwargs });
-        let est_bytes = pin.total_bytes.max(1_073_741_824);
-        let plan = self.memory_governor.acquire_heavy(cloak_core::HeavyModelKind::Rewriter, &pin.name, est_bytes, Instant::now());
-        let evict_local = plan.evict_previous == Some(cloak_core::HeavyModelKind::LocalChat)
-            || plan.evict_models.iter().any(|(k, _)| *k == cloak_core::HeavyModelKind::LocalChat);
-        if evict_local {
-            let _ = self.managed_llama.stop();
-            self.memory_governor.clear_heavy(Some(cloak_core::HeavyModelKind::LocalChat));
-        }
         let status = self.rewording.worker.start(cfg).await.inspect_err(|e| {
             self.memory_governor.clear_heavy(Some(cloak_core::HeavyModelKind::Rewriter));
             fail(e);
         }).ok()?;
-        self.memory_governor.release_heavy_model(cloak_core::HeavyModelKind::Rewriter, &pin.name, Instant::now());
         session_log::note("reword", format!("started the rewording model, {}", status.summary));
         status.base_url
     }

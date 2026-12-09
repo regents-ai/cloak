@@ -2,7 +2,6 @@
 import Foundation
 import Synchronization
 import Testing
-
 /// Proof before sending and money, for Venice: stand-in transport, test-only keys/signers, never the network.
 struct VeniceTests {
     final class StandIn: Sendable {
@@ -18,7 +17,6 @@ struct VeniceTests {
         }
         var sent: [VeniceRequest] { requests.withLock { $0 } }
     }
-
     static let list = #"""
         {"data":[
         {"id":"llama-3.3-70b","type":"text","model_spec":{"name":"Llama 3.3 70B","privacy":"private","offline":false,"availableContextTokens":131072,"capabilities":{"supportsTeeAttestation":false,"supportsE2EE":false},"pricing":{"input":{"usd":0.7,"diem":0.7},"output":{"usd":2.8,"diem":2.8}}}},
@@ -28,7 +26,6 @@ struct VeniceTests {
         {"id":"resting","type":"text","model_spec":{"name":"Resting","privacy":"private","offline":true,"availableContextTokens":32768,"capabilities":{"supportsTeeAttestation":false,"supportsE2EE":false},"pricing":{"input":{"usd":0.1,"diem":0.1},"output":{"usd":0.2,"diem":0.2}}}}
         ],"object":"list","type":"text"}
         """#
-
     static func stream(model: String) -> String {
         [
             #"{"id":"c","model":"\#(model)","choices":[{"index":0,"delta":{"role":"assistant","content":"pong"},"finish_reason":"stop"}]}"#,
@@ -36,32 +33,27 @@ struct VeniceTests {
             "[DONE]",
         ].map { "data: \($0)\n\n" }.joined()
     }
-
     static func venice(_ request: VeniceRequest) -> (status: Int, headers: [String: String], body: String) {
         if request.url.path == "/api/v1/models" { return (200, [:], list) }
         let model = (try? JSONSerialization.jsonObject(with: request.body ?? Data()) as? [String: Any])?["model"] as? String ?? ""
         return (200, [:], stream(model: model))
     }
-
     static func ask(_ venice: Venice, _ chat: VeniceChat, earlier: Bool = false) async throws(VeniceStop) -> VeniceAnswer {
         let turn = Turn(original: "now, as written", reworded: "now, reworded")
         let turns = earlier ? [Turn(original: "first, as written", reworded: "first, reworded", answer: "first answer"), turn] : [turn]
         return try await venice.ask(chat, turn: turn.id, in: Conversation(turns: turns), partial: { _ in })
     }
-
     static let refusals: [(VeniceChat, VeniceStop.Kind)] = [
         (VeniceChat(model: "retired-long-ago", tier: .private), .gone), (VeniceChat(model: "gemma-4-uncensored", tier: .private), .gone),
         (VeniceChat(model: "llama-3.3-70b", tier: .tee), .tierChanged), (VeniceChat(model: "e2ee-glm-5-3-flash", tier: .private), .tierChanged),
         (VeniceChat(model: "gemini-4-carbon", tier: .private), .tierChanged), (VeniceChat(model: "resting", tier: .private), .busy),
     ]
-
     @Test(arguments: refusals)
     func chatWhoseModelMovedSendsNothing(chat: VeniceChat, kind: VeniceStop.Kind) async throws {
         let standIn = StandIn(answer: Self.venice)
         let stop = await #expect(throws: VeniceStop.self) { try await Self.ask(Venice(auth: .key("sk-test"), transport: standIn.transport), chat) }
         #expect(stop?.kind == kind); #expect(stop?.sent == false); #expect(standIn.sent.map(\.description) == ["GET /api/v1/models"]); #expect(standIn.sent.first?.headers == [:])
     }
-
     @Test func chatCarriesExactlyItsFields() async throws {
         let standIn = StandIn(answer: Self.venice)
         let answer = try await Self.ask(Venice(auth: .key("sk-test"), transport: standIn.transport), VeniceChat(model: "llama-3.3-70b", tier: .private), earlier: true)
@@ -71,7 +63,6 @@ struct VeniceTests {
         #expect(chat.headers == ["authorization": "Bearer sk-test", "content-type": "application/json"])
         #expect(String(decoding: try #require(chat.body), as: UTF8.self) == #"{"messages":[{"content":"first, reworded","role":"user"},{"content":"first answer","role":"assistant"},{"content":"now, reworded","role":"user"}],"model":"llama-3.3-70b","stream":true,"venice_parameters":{"enable_web_search":"off","include_venice_system_prompt":false,"strip_thinking_response":true}}"#)
     }
-
     @Test(arguments: [400, 401, 402, 403, 404, 413, 429, 500, 503])
     func keyNeverInAStop(status: Int) async throws {
         let key = "VENICE-INFERENCE-KEY-test-only"
@@ -87,17 +78,14 @@ struct VeniceTests {
         for req in standIn.sent { #expect(!String(describing: req).contains(key)); #expect(!String(reflecting: req).contains(key)) }
         #expect(!String(describing: venice.auth).contains(key)); #expect(!String(reflecting: venice.auth).contains(key))
     }
-
     @Test func keyNeverInAStopMidway() async throws {
         let key = "VENICE-INFERENCE-KEY-test-only"
         let standIn = StandIn { $0.url.path == "/api/v1/models" ? (200, [:], Self.list) : (200, [:], #"data: {"error":{"message":"\#(key)","type":"\#(key)","code":"\#(key)","param":null}}"# + "\n\ndata: [DONE]\n\n") }
         let stop = await #expect(throws: VeniceStop.self) { try await Self.ask(Venice(auth: .key(key), transport: standIn.transport), VeniceChat(model: "llama-3.3-70b", tier: .private)) }
         #expect(stop?.kind == .failed); #expect(stop.map { !String(reflecting: $0).contains(key) } == true)
     }
-
     static let address = "0x1234567890AbcdEF1234567890aBcdef12345678"
     static let signature = "0x" + String(repeating: "5a", count: 65)
-
     @Test func signInIsVenicesExample() async throws {
         let signed = Mutex<[String]>([])
         let signer = VeniceSigner(address: Self.address, personal: { m in signed.withLock { $0.append(m) }; return Self.signature }, typed: { _ in Issue.record("a sign-in signs no typed data"); return "" })
@@ -106,13 +94,10 @@ struct VeniceTests {
         let json = #"{"domain":"api.venice.ai","address":"0x1234567890AbcdEF1234567890aBcdef12345678","statement":"Sign in to Venice AI","uri":"https://api.venice.ai/api/v1/chat/completions","version":"1","nonce":"8f3b2c1d0e9a8b7c6d5e4f3a2b1c0d9e","issuedAt":"2026-11-20T12:00:00.000Z","expirationTime":"2026-11-20T12:05:00.000Z","chainId":"eip155:8453","type":"eip191","signature":"\#(Self.signature)"}"#
         #expect(header == Data(json.utf8).base64EncodedString())
     }
-
     static func terms(base: String) -> String {
         #"{"x402Version":2,"accepts":[{"scheme":"exact","network":"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp","amount":"5000000","asset":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","payTo":"8qUL23aSj7mDWdoLMXGHFvnVCT9wd7jXcysiekroADEL","maxTimeoutSeconds":300,"extra":{"feePayer":"BFK9TLC3edb13K6v4YyH3DwPb5DSUpkWvb7XnqCL9b4F"}},\#(base)]}"#
     }
-
     static let base = #"{"scheme":"exact","network":"eip155:8453","amount":"5000000","asset":"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913","payTo":"0x2670B922ef37C7Df47158725C0CC407b5382293F","maxTimeoutSeconds":300,"extra":{"name":"USD Coin","version":"2"}}"#
-
     @Test func topUpPaysExactlyAsVenicesExample() async throws {
         let standIn = StandIn { $0.headers["payment-signature"] == nil ? (402, [:], Self.terms(base: Self.base)) : (200, [:], #"{"success":true,"data":{"walletAddress":"\#(Self.address)","amountCredited":5,"newBalance":17.5,"paymentId":"payment_1"}}"#) }
         let typed = Mutex<[Data]>([])
@@ -128,7 +113,6 @@ struct VeniceTests {
         #expect(standIn.sent.map(\.headers) == [[:], ["payment-signature": Data(payment.utf8).base64EncodedString()]])
         #expect(standIn.sent.allSatisfy { $0.body == nil && $0.url.absoluteString == "https://api.venice.ai/api/v1/x402/top-up" })
     }
-
     @Test(arguments: [
         #"{"scheme":"exact","network":"eip155:1","amount":"5000000","asset":"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913","payTo":"0x2670B922ef37C7Df47158725C0CC407b5382293F","maxTimeoutSeconds":300,"extra":{"name":"USD Coin","version":"2"}}"#,
         #"{"scheme":"exact","network":"eip155:8453","amount":"5000000","asset":"0x0000000000000000000000000000000000000001","payTo":"0x2670B922ef37C7Df47158725C0CC407b5382293F","maxTimeoutSeconds":300,"extra":{"name":"USD Coin","version":"2"}}"#,
@@ -139,9 +123,7 @@ struct VeniceTests {
         let stop = await #expect(throws: VeniceStop.self) { try await Venice(auth: .key("sk-test"), transport: standIn.transport).topUpTerms() }
         #expect(stop?.kind == .notUSDC); #expect(standIn.sent.count == 1)
     }
-
     static let challenge = #"{"x402Version":2,"error":"Authentication required","resource":{"url":"https://api.venice.ai/api/v1/chat/completions","description":"Venice API","mimeType":"application/json"},"accepts":[{"scheme":"exact","network":"eip155:8453","amount":"10000000","asset":"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913","payTo":"0x2670b922ef37c7df47158725c0cc407b5382293f","maxTimeoutSeconds":300,"extra":{"name":"USD Coin","version":"2"}},{"scheme":"exact","network":"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp","amount":"10000000","asset":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","payTo":"8qUL23aSj7mDWdoLMXGHFvnVCT9wd7jXcysiekroADEL","maxTimeoutSeconds":300,"extra":{"name":"USD Coin","version":"2","feePayer":"BFK9TLC3edb13K6v4YyH3DwPb5DSUpkWvb7XnqCL9b4F"}}],"extensions":{"sign-in-with-x":{"info":{"domain":"api.venice.ai","uri":"https://api.venice.ai/api/v1/chat/completions","version":"1","nonce":"02a34e25e4c4c78eba36bdd0be6642bb","issuedAt":"2026-11-20T22:57:45.626Z","expirationTime":"2026-11-20T23:02:45.626Z","statement":"Sign in to Venice AI"},"supportedChains":[{"chainId":"eip155:8453","type":"eip191"},{"chainId":"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp","type":"ed25519"}],"schema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"domain":{"type":"string"},"address":{"type":"string"},"statement":{"type":"string"},"uri":{"type":"string","format":"uri"},"version":{"type":"string"},"chainId":{"type":"string"},"type":{"type":"string"},"nonce":{"type":"string"},"issuedAt":{"type":"string","format":"date-time"},"expirationTime":{"type":"string","format":"date-time"},"notBefore":{"type":"string","format":"date-time"},"requestId":{"type":"string"},"resources":{"type":"array","items":{"type":"string","format":"uri"}},"signature":{"type":"string"}},"required":["domain","address","uri","version","chainId","type","nonce","issuedAt","signature"]}}},"authOptions":{"apiKey":{"header":"Authorization: Bearer YOUR_API_KEY","getKey":"https://venice.ai/settings/api","docs":"https://docs.venice.ai/api-reference"},"x402Wallet":{"header":"SIGN-IN-WITH-X","legacyHeader":"X-Sign-In-With-X","topUp":"POST /api/v1/x402/top-up","docs":"https://docs.venice.ai/api-reference/endpoint/x402/top-up"}}}"#
-
     @Test func challengeIsNeverNoBalance() async throws {
         let signer = VeniceSigner(address: Self.address, personal: { _ in Self.signature }, typed: { _ in Issue.record("nothing here pays"); return "" })
         for (auth, kind) in [(VeniceAuth.key("sk-test"), VeniceStop.Kind.key), (.wallet(signer), .signIn)] {
@@ -154,14 +136,12 @@ struct VeniceTests {
             }
         }
     }
-
     @Test func realTopUpTermsRead() async throws {
         let terms = #"{"x402Version":2,"accepts":[{"scheme":"exact","network":"eip155:8453","amount":"5000000","asset":"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913","payTo":"0x2670b922ef37c7df47158725c0cc407b5382293f","maxTimeoutSeconds":300,"extra":{"name":"USD Coin","version":"2"}},{"scheme":"exact","network":"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp","amount":"5000000","asset":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","payTo":"8qUL23aSj7mDWdoLMXGHFvnVCT9wd7jXcysiekroADEL","maxTimeoutSeconds":300,"extra":{"name":"USD Coin","version":"2","feePayer":"BFK9TLC3edb13K6v4YyH3DwPb5DSUpkWvb7XnqCL9b4F"}}]}"#
         let standIn = StandIn { _ in (402, ["payment-required": Data(terms.utf8).base64EncodedString()], terms) }
         let read = try await Venice(auth: .key("sk-test"), transport: standIn.transport).topUpTerms()
         #expect(read == VeniceTopUpTerms(payTo: "0x2670b922ef37c7df47158725c0cc407b5382293f", least: Amount(units: 5_000_000), timeout: 300, name: "USD Coin", version: "2"))
     }
-
     @Test func topUpRefusesBelowMinimumWithoutSigning() async {
         let signed = Mutex(false), standIn = StandIn { _ in (200, [:], "{}") }
         let signer = VeniceSigner(address: Self.address, personal: { _ in "" }, typed: { _ in signed.withLock { $0 = true }; return Self.signature })
@@ -169,7 +149,6 @@ struct VeniceTests {
         let stop = await #expect(throws: VeniceStop.self) { try await Venice(auth: .wallet(signer), transport: standIn.transport).topUp(Amount(units: 1_000_000), on: terms, by: signer) }
         #expect(stop?.kind == .belowLeast); #expect(stop?.sent == false); #expect(!signed.withLock { $0 }); #expect(standIn.sent.isEmpty)
     }
-
     @Test func topUpSigningFailureMarksNothingSent() async {
         struct SignBoom: Error {}
         let standIn = StandIn { _ in (200, [:], "{}") }, signer = VeniceSigner(address: Self.address, personal: { _ in "" }, typed: { _ in throw SignBoom() })
@@ -177,7 +156,6 @@ struct VeniceTests {
         let stop = await #expect(throws: VeniceStop.self) { try await Venice(auth: .wallet(signer), transport: standIn.transport).topUp(Amount(units: 5_000_000), on: terms, by: signer) }
         #expect(stop?.kind == .signing); #expect(stop?.sent == false); #expect(standIn.sent.isEmpty)
     }
-
     @Test(arguments: [(400, VeniceStop.Kind.paymentRefused), (402, VeniceStop.Kind.paymentRefused), (500, VeniceStop.Kind.failed), (503, VeniceStop.Kind.failed)])
     func topUpHttpFailuresMarkSentTrue(status: Int, expected: VeniceStop.Kind) async {
         let standIn = StandIn { _ in (status, [:], #"{"error":"nope"}"#) }, signer = VeniceSigner(address: Self.address, personal: { _ in "" }, typed: { _ in Self.signature })
@@ -185,7 +163,6 @@ struct VeniceTests {
         let stop = await #expect(throws: VeniceStop.self) { try await Venice(auth: .wallet(signer), transport: standIn.transport).topUp(Amount(units: 5_000_000), on: terms, by: signer) }
         #expect(stop?.kind == expected); #expect(stop?.sent == true)
     }
-
     @Test func midStreamDropMarksSentTrue() async {
         struct Drop: Error {}
         let venice = Venice(auth: .key("sk-test")) { req in
@@ -195,7 +172,6 @@ struct VeniceTests {
         let stop = await #expect(throws: VeniceStop.self) { try await Self.ask(venice, VeniceChat(model: "llama-3.3-70b", tier: .private)) }
         #expect(stop?.kind == .unreachable); #expect(stop?.sent == true)
     }
-
     @Test func topUpGuardStaysPendingWhenBalancesUnchangedBeforeExpiry() throws {
         let start = Date(timeIntervalSince1970: 1_800_000_000)
         let guardState = VeniceTopUpGuard(address: "0x1111111111111111111111111111111111111111", amount: Amount(units: 5_000_000), beforeUsdc: Amount(units: 20_000_000), beforeCredit: 1.50, submittedAt: start, timeoutSeconds: 300)

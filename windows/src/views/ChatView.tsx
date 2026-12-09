@@ -53,7 +53,7 @@ interface ChatViewProps {
   onStartAgain: (part: StopPart) => Promise<void>; onStartCloak: (stop: AbortSignal) => Promise<void>;
   onAnnounce: (msg: string) => void; openRequest: ChatOpenRequest | null; onOpenRequestHandled: () => void;
 }
-export type ChatOpenRequest = { kind: "new"; route: DoorRoute | null } | { kind: "compose"; text: string };
+export type ChatOpenRequest = { kind: "new"; route: DoorRoute | null } | { kind: "compose"; text: string; route?: DoorRoute };
 
 const WINDOW_STEP = 40;
 const CLOUD_DROP_NOTICE = "Attachments stay on this PC. Drop files in a Local AI chat, or paste a reviewed text excerpt here.";
@@ -416,7 +416,7 @@ export function ChatView({
   const openedRequest = useRef<ChatOpenRequest | null>(null);
   const onOpenRequest = useEffectEvent((req: ChatOpenRequest) => {
     if (openedRequest.current === req) return; openedRequest.current = req;
-    if (req.kind === "compose") { history.setAgentOn(false); history.newChat(); setPrompt((d) => (d.trim() === "" ? req.text : `${d}\n\n${req.text}`)); requestAnimationFrame(() => composerRef.current?.focus()); }
+    if (req.kind === "compose") { history.setAgentOn(false); history.newChat(); if (req.route) setPickedRoute(req.route); setPrompt((d) => (d.trim() === "" ? req.text : `${d}\n\n${req.text}`)); requestAnimationFrame(() => composerRef.current?.focus()); }
     else if (req.route === null) startNewChat(); else openNewChat(req.route);
     onOpenRequestHandled();
   });

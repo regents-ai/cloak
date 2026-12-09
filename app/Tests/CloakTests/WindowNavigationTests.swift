@@ -4,7 +4,6 @@ import CloakFFI
 import CloakSupervisor
 import Foundation
 import Testing
-
 @Suite("Window Navigation, Local Work & Fail-Closed Spend Persistence")
 struct WindowNavigationTests {
     @Test("All 6 operational spheres have unique titles, symbols, and shortcut digits")
@@ -18,7 +17,6 @@ struct WindowNavigationTests {
         #expect(CloakSphere.localWork.railLabel == "Work")
         #expect(CloakSphere.localWork.fullTitle == "Local Work")
     }
-
     @Test("SpendLedger fails closed and rolls back in-memory reservation when ledger path is unwriteable")
     func spendLedgerFailsClosedOnPersistenceError() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cloak-spend-ro-\(UUID().uuidString)")
@@ -28,7 +26,6 @@ struct WindowNavigationTests {
         let blockerFile = dir.appendingPathComponent("not-a-directory")
         try Data("block".utf8).write(to: blockerFile)
         let unwriteableFile = blockerFile.appendingPathComponent("spend-receipts.json")
-
         let ledger = SpendLedger(file: unwriteableFile)
         let quote = SpendQuote(
             idempotencyKey: "persist-fail-1", service: "Taskmarket", provider: "taskmarket",
@@ -42,7 +39,6 @@ struct WindowNavigationTests {
         #expect(!reason.isEmpty)
         #expect(await ledger.allReceipts().isEmpty)
         #expect(await ledger.snapshot().reservedMicroUSD == 0)
-
         // Also verify a failed settle() persistence blocks subsequent authorizations fail-closed.
         let liveDir = dir.appendingPathComponent("live-ro")
         try FileManager.default.createDirectory(at: liveDir, withIntermediateDirectories: true)
@@ -64,7 +60,6 @@ struct WindowNavigationTests {
             return
         }
     }
-
     @Test("CloakFFI taskmarket.snapshot round-trips with XMTP excluded and default gate closed")
     func taskmarketSnapshotFFIRoundTrip() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cloak-tm-ffi-\(UUID().uuidString)")
@@ -80,7 +75,6 @@ struct WindowNavigationTests {
         #expect(snap.capabilities.stake == "unsupported")
         #expect(snap.capabilities.paidBid == "unsupported")
     }
-
     @Test("CloakFFI taskmarket.create_wallet creates vault-sealed checksummed wallet with zero plaintext key")
     func taskmarketCreateWalletVaultSealedZeroPlaintext() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cloak-tm-wallet-\(UUID().uuidString)")
@@ -108,7 +102,6 @@ struct WindowNavigationTests {
             }
         }
     }
-
     @Test("Window clamping prevents sidebars from squishing below legible floors")
     func windowMinSizeClampsSquishedFrames() {
         let squishedMain = CloakWindowMinSize.clamp(
@@ -118,7 +111,6 @@ struct WindowNavigationTests {
         )
         #expect(squishedMain.width == 860)
         #expect(squishedMain.height == 540)
-
         let normalMain = CloakWindowMinSize.clamp(
             width: 1200, height: 780,
             minWidth: CloakWindowMinSize.mainWindowWidth,
@@ -126,7 +118,6 @@ struct WindowNavigationTests {
         )
         #expect(normalMain.width == 1200)
         #expect(normalMain.height == 780)
-
         let squishedSettings = CloakWindowMinSize.clamp(
             width: 240, height: 300,
             minWidth: CloakWindowMinSize.settingsWidth,
@@ -134,7 +125,6 @@ struct WindowNavigationTests {
         )
         #expect(squishedSettings.width == 700)
         #expect(squishedSettings.height == 480)
-
         let squishedPopout = CloakWindowMinSize.clamp(
             width: 200, height: 220,
             minWidth: CloakWindowMinSize.popoutChatWidth,
@@ -142,7 +132,6 @@ struct WindowNavigationTests {
         )
         #expect(squishedPopout.width == 480)
         #expect(squishedPopout.height == 460)
-
         let squishedCredits = CloakWindowMinSize.clamp(
             width: 120, height: 200,
             minWidth: CloakWindowMinSize.creditsWidth,
@@ -150,7 +139,6 @@ struct WindowNavigationTests {
         )
         #expect(squishedCredits.width == 600)
         #expect(squishedCredits.height == 520)
-
         let squishedDarkbloom = CloakWindowMinSize.clamp(
             width: 140, height: 180,
             minWidth: CloakWindowMinSize.darkbloomWidth,
@@ -159,26 +147,21 @@ struct WindowNavigationTests {
         #expect(squishedDarkbloom.width == 520)
         #expect(squishedDarkbloom.height == 560)
     }
-
     @Test("Navigation return link, collapsible chat drawer, and single-conversation pop-out transitions")
     func navigationLifecycleTransitions() {
         var state = CloakNavigationState()
         #expect(state.sphere == .chat)
         #expect(state.chatDrawerOpen)
         #expect(state.poppedOutConversationID == nil)
-
         state.toggleChatDrawer()
         #expect(!state.chatDrawerOpen)
-
         let backToFiles = CloakReturnLink(sphere: .local, localPageRaw: "Files & Search", label: "Files & Search")
         state.navigate(to: .local, returnTo: backToFiles)
         #expect(state.returnLink == backToFiles)
-
         let followed = state.followReturnLink()
         #expect(followed == backToFiles)
         #expect(state.sphere == .local)
         #expect(state.returnLink == nil)
-
         let threadA = UUID()
         let threadB = UUID()
         state.popOutConversation(threadA)
@@ -186,18 +169,15 @@ struct WindowNavigationTests {
         let closedOther = state.handleDeletedConversation(threadB)
         #expect(!closedOther)
         #expect(state.poppedOutConversationID == threadA)
-
         let returned = state.dockConversation()
         #expect(returned == threadA)
         #expect(state.poppedOutConversationID == nil)
         #expect(state.sphere == .chat)
-
         state.popOutConversation(threadB)
         let closedActive = state.handleDeletedConversation(threadB)
         #expect(closedActive)
         #expect(state.poppedOutConversationID == nil)
     }
-
     @Test("NetworkTrafficMonitor parses nettop rows and flags Local Only and Tor Only leaks")
     func networkTelemetryParsesNettopAndDetectsLeaks() {
         let row = NetworkTrafficMonitor.parseNettopLine("python3.14.5855,25863,9547,")

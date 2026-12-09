@@ -426,6 +426,7 @@ camel_struct!(pub struct ShieldedWalletStatusDto {
     pub transport_mode: TransportModeDto, pub tor_socks_addr: Option<String>, pub is_open: bool,
     pub opened: Option<ShieldedOpenedDto>, pub snapshot: Option<Value>, pub saved_at: Option<String>,
     pub sidecar_present: bool, pub sidecar_verified: bool, pub sidecar_message: Option<String>,
+    pub locked: bool, pub lock_reason: Option<String>,
 });
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -433,6 +434,7 @@ pub enum ShieldedProgressEventDto {
     Block { block: u64, target: u64 },
     Step { step: String },
     Artifact { circuit: String, done: u32, total: u32 },
+    Locked { reason: String },
 }
 camel_struct!(pub struct ShieldedQuoteHandleDto { pub quote_id: String, pub quote: Value });
 camel_struct!(pub struct ShieldedActivityEntryDto {
@@ -931,6 +933,9 @@ pub struct ShieldedWalletManager {
     dev_toggle_override: Mutex<Option<bool>>, session: tokio::sync::Mutex<Option<LiveSession>>,
     active_child_pid: Arc<AtomicU32>, active_tunnel_shutdown: Mutex<Option<watch::Sender<bool>>>,
     clipboard: Mutex<Option<Arc<AutoClearClipboard>>>, phase3_ledger: Phase3ExecutionLedger,
+    session_generation: std::sync::atomic::AtomicU64,
+    locked_reason: Mutex<Option<String>>,
+    last_activity_unix: std::sync::atomic::AtomicI64,
 }
 impl ShieldedWalletManager {
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
@@ -943,7 +948,40 @@ impl ShieldedWalletManager {
             network: Mutex::new(saved_net), dev_toggle_override: Mutex::new(saved_dev),
             session: tokio::sync::Mutex::new(None), active_child_pid: Arc::new(AtomicU32::new(0)),
             active_tunnel_shutdown: Mutex::new(None), clipboard: Mutex::new(None),
+            session_generation: std::sync::atomic::AtomicU64::new(0),
+            locked_reason: Mutex::new(None),
+            last_activity_unix: std::sync::atomic::AtomicI64::new(chrono::Utc::now().timestamp()),
         }
+    }
+    pub fn touch_activity(&self) { self.last_activity_unix.store(chrono::Utc::now().timestamp(), Ordering::Relaxed); }
+    pub fn session_generation(&self) -> u64 { self.session_generation.load(Ordering::SeqCst) }
+    pub fn lock_reason(&self) -> Option<String> { self.locked_reason.lock().ok().and_then(|g| g.clone()) }
+    pub fn clear_lock(&self) { if let Ok(mut g) = self.locked_reason.lock() { *g = None; } self.touch_activity(); }
+    pub async fn lock_session(&self, app: Option<&AppHandle>, reason: impl Into<String>) {
+        let reason = reason.into();
+        let has_live = self.session.lock().await.is_some();
+        if !has_live { return; }
+        if let Ok(mut g) = self.locked_reason.lock() { *g = Some(reason.clone()); }
+        self.stop_session().await;
+        if let Some(a) = app { let _ = a.emit(EVENT_SHIELDED_WALLET_PROGRESS, ShieldedProgressEventDto::Locked { reason }); }
+    }
+    pub fn spawn_idle_and_sleep_lock_watcher(app: AppHandle, wallet: Arc<Self>) {
+        tauri::async_runtime::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(30));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut last_wall = chrono::Utc::now().timestamp();
+            loop {
+                tick.tick().await;
+                let now = chrono::Utc::now().timestamp();
+                let jumped = now.saturating_sub(last_wall) >= 120;
+                last_wall = now;
+                if wallet.active_child_pid.load(Ordering::Relaxed) == 0 { continue; }
+                if jumped { wallet.lock_session(Some(&app), "Locked when this device went to sleep").await; }
+                else if now.saturating_sub(wallet.last_activity_unix.load(Ordering::Relaxed)) >= 3_600 {
+                    wallet.lock_session(Some(&app), "Locked after 60 minutes of inactivity").await;
+                }
+            }
+        });
     }
     fn record_active_handles(&self, client: &ShieldedEngineClient) {
         self.active_child_pid.store(client.child_pid().unwrap_or(0), Ordering::SeqCst);
@@ -970,6 +1008,7 @@ impl ShieldedWalletManager {
     }
     pub fn current_network(&self) -> ShieldedWalletNetwork { self.network.lock().map(|g| *g).unwrap_or(ShieldedChainId::Ethereum) }
     pub fn set_network(&self, next: ShieldedWalletNetwork) {
+        self.session_generation.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut g) = self.network.lock() { *g = next; }
         let _ = write_owner_only_atomically(&self.data_dir.join("Shielded Wallet").join("network.txt"), next.network_name().as_bytes());
     }
@@ -1025,9 +1064,11 @@ impl ShieldedWalletManager {
             }
             None => (false, None, None, None),
         };
-        Ok(ShieldedWalletStatusDto { dev_enabled, has_wallet: self.vault.exists().unwrap_or(false), network: self.current_network(), transport_mode, tor_socks_addr: tor.map(|a| a.to_string()), is_open, opened, snapshot, saved_at, sidecar_present, sidecar_verified, sidecar_message })
+        let lock_reason = self.lock_reason();
+        Ok(ShieldedWalletStatusDto { dev_enabled, has_wallet: self.vault.exists().unwrap_or(false), network: self.current_network(), transport_mode, tor_socks_addr: tor.map(|a| a.to_string()), is_open, opened, snapshot, saved_at, sidecar_present, sidecar_verified, sidecar_message, locked: lock_reason.is_some(), lock_reason })
     }
     pub async fn stop_session(&self) {
+        self.session_generation.fetch_add(1, Ordering::SeqCst);
         self.terminate_active_handles();
         if let Some(mut live) = self.session.lock().await.take() { live.client.stop(); }
         self.terminate_active_handles();
@@ -1054,6 +1095,10 @@ impl ShieldedWalletManager {
         Ok((ShieldedEngineClient::new(Box::new(ChildWalletTransport::spawn(&verified, tunnel, test_port, &self.data_dir)?)), mode))
     }
     async fn ensure_open_session(&self, runtime: &CloakRuntime, require_online: bool) -> Result<(), AppError> {
+        if let Some(reason) = self.lock_reason() {
+            return Err(AppError::InvalidInput(format!("Private Funds is locked ({reason}). Unlock with system authentication to continue.")));
+        }
+        self.touch_activity();
         let (network, (desired_mode, _)) = (self.current_network(), self.compute_transport_status(runtime));
         let mut guard = self.session.lock().await;
         if let Some(live) = guard.as_mut() {
@@ -1206,6 +1251,13 @@ pub async fn shielded_wallet_call(
             w.stop_session().await; let _ = w.ensure_open_session(rt, false).await; to_val(w.status(rt).await?)
         }
         "open" => { require_terms()?; w.ensure_open_session(rt, false).await?; to_val(w.status(rt).await?) }
+        "unlock" => {
+            require_terms()?;
+            require_owner(&app, "Confirm it's you to unlock Cloak Private Funds.", "Unlock was canceled.").await?;
+            w.clear_lock();
+            w.ensure_open_session(rt, false).await?;
+            to_val(w.status(rt).await?)
+        }
         "close" => { w.stop_session().await; to_val(w.status(rt).await?) }
         "sync" => {
             require_terms()?;
@@ -1258,7 +1310,7 @@ pub async fn shielded_wallet_call(
                 ShieldedSecret::ViewingKey(_) => Err(AppError::InvalidInput("This wallet was added with a viewing key, so it has no recovery phrase.".into())),
             }
         }
-        "forget" => { w.stop_session().await; w.vault.forget_all().map_err(vault_err)?; clear_custody_metadata(&w.data_dir); to_val(w.status(rt).await?) }
+        "forget" => { w.stop_session().await; w.clear_lock(); w.vault.forget_all().map_err(vault_err)?; w.phase3_ledger.reset(); clear_custody_metadata(&w.data_dir); to_val(w.status(rt).await?) }
         "poolStats" => {
             let net = w.current_network();
             let proto = p.get("protocol").and_then(Value::as_str).map(str::to_string);
@@ -1405,7 +1457,11 @@ pub async fn shielded_wallet_call(
         "sweepEphemeral" => {
             require_terms()?;
             let req: SweepEphemeralRequestDto = parse_payload(Some(p))?;
+            let (pre_gen, pre_net) = (w.session_generation(), w.current_network());
             require_owner(&app, "Confirm it's you to sweep ephemeral funds back to your shielded 0zk address.", "Owner verification was canceled, so the ephemeral sweep was not sent.").await?;
+            if w.session_generation() != pre_gen || w.current_network() != pre_net {
+                return Err(AppError::InvalidInput("Network or wallet session changed during verification. Review the ephemeral vault again.".into()));
+            }
             w.ensure_open_session(rt, true).await?;
             let (own_0zk, res_opt) = w.with_live_session("Sweep ephemeral", move |live| {
                 let own_0zk = live.opened.private_address.clone();

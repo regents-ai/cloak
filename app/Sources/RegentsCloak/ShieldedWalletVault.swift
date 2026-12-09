@@ -110,10 +110,10 @@ enum ShieldedWalletVault {
                 transport: metadata.transport, firmwareVersion: metadata.firmwareVersion, appVersion: metadata.appVersion,
                 accountIndex: metadata.accountIndex, derivationPath: metadata.derivationPath,
                 deviceAddress: metadata.deviceAddress, secureEnclaveWrapped: true)
-            if let envelope = try? ShieldedSecureEnclaveWrapper.sealWithSecureEnclave(plaintext: secret, keyTag: secureEnclaveKeyTag, metadata: metaWithSE),
-               let encoded = try? JSONEncoder().encode(envelope) {
-                payloadToStore = encoded; effectiveMeta = metaWithSE
-            }
+            do {
+                let envelope = try ShieldedSecureEnclaveWrapper.sealWithSecureEnclave(plaintext: secret, keyTag: secureEnclaveKeyTag, metadata: metaWithSE)
+                payloadToStore = try JSONEncoder().encode(envelope); effectiveMeta = metaWithSE
+            } catch { throw .keychain }
         }
         defer { Places.zeroize(&payloadToStore) }
         let status = KeychainStore.addUnique(base: item, label: "Cloak shielded wallet (USB hardware-derived)", data: payloadToStore)

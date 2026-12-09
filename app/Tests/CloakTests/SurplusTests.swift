@@ -3,16 +3,13 @@ import CloakDoor
 import Foundation
 import Synchronization
 import Testing
-
 @Suite("Surplus Intelligence")
 struct SurplusTests {
     private static let samplePayTo = "0x0F99fc0CBD7A114b2DA171FDa5A0167858f7afC2"
     private static let sampleFrom = "0x1111111111111111111111111111111111111111"
-
     private static func stream(_ text: String) -> AsyncThrowingStream<Data, any Error> {
         AsyncThrowingStream { if !text.isEmpty { $0.yield(Data(text.utf8)) }; $0.finish() }
     }
-
     private static func sample402Header(amount: String = "3301", network: String = "eip155:8453", asset: String = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", payTo: String = samplePayTo, timeout: Int = 120, scheme: String = "exact") -> String {
         let obj: [String: Any] = [
             "x402Version": 2,
@@ -21,7 +18,6 @@ struct SurplusTests {
         ]
         return try! JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]).base64EncodedString()
     }
-
     @Test("Model and provider catalog decode live schema and fail-closed ZDR flags")
     func decodesCatalogAndFailsClosedOnZDR() async throws {
         let modelsJSON = #"{"data":[{"id":"claude-opus-4.6","name":"Claude Opus 4.6","provider":"Anthropic","context_length":1000000,"architecture":{"output_modalities":["text"]},"pricing":{"prompt":"0.0000050000","completion":"0.0000250000"},"supported_features":["streaming","tools","reasoning"]},{"id":"image-only-model","name":"Image Model","provider":"Media","architecture":{"output_modalities":["image"]}}]}"#
@@ -39,19 +35,16 @@ struct SurplusTests {
         #expect(models.count == 1 && models[0].id == "claude-opus-4.6" && models[0].inputPerMillion == Decimal(5) && models[0].outputPerMillion == Decimal(25) && models[0].bestDiscountPct == 86.53 && models[0].supportsReasoning == true)
         let catalog = try await Surplus.providers(transport: transport)
         #expect(catalog.zdrRoutingAvailable == false && catalog.minPrivacyAvailable == false && catalog.trustedCount == 1)
-
         #expect(throws: SurplusStop.self) { try SurplusChat(model: "claude-opus-4.6", pays: .wallet, requireZDR: true).check(in: models, providers: catalog) }
         #expect(throws: SurplusStop.self) { try SurplusChat(model: "claude-opus-4.6", pays: .wallet, privacyLevel: .protected).check(in: models, providers: catalog) }
         try SurplusChat(model: "claude-opus-4.6", pays: .wallet, privacyLevel: .default).check(in: models, providers: catalog)
     }
-
     @Test("x402 402 challenge parser rejects non-Base, non-USDC, invalid payTo, and bad timeouts")
     func rejectsInvalid402Challenges() {
         for hdr in [Self.sample402Header(network: "eip155:1"), Self.sample402Header(asset: "0x0000000000000000000000000000000000000001"), Self.sample402Header(payTo: "not-an-address"), Self.sample402Header(timeout: 5), Self.sample402Header(amount: "0")] {
             #expect(throws: SurplusStop.self) { _ = try SurplusWallet.parseChallenge(headers: ["payment-required": hdr], body: Data()) }
         }
     }
-
     @Test("x402 spend cap blocks before signing when 402 quote exceeds per-turn limit")
     func spendCapBlocksBeforeSigning() async {
         let signCount = Mutex(0)
@@ -65,7 +58,6 @@ struct SurplusTests {
         } catch let stop { #expect(stop.kind == .exceedsTurnSpendCap && stop.sent == false) }
         #expect(signCount.withLock { $0 } == 0)
     }
-
     @Test("Keyless x402 exact flow signs EIP-3009, streams SSE, and extracts route/savings receipt")
     func x402HappyPathAndReceiptExtraction() async throws {
         let seenPaymentHeader = Mutex<String?>(nil), seenSupportHint = Mutex<String?>(nil), signedCallbackCount = Mutex(0), callCount = Mutex(0)
@@ -89,21 +81,17 @@ struct SurplusTests {
         var conv = Conversation(); let turn = Turn(original: "Say hi", reworded: nil); conv.turns.append(turn)
         let client = Surplus(auth: .wallet(signer), transport: transport, random: { Array(repeating: 0x42, count: $0) })
         let answer = try await client.ask(SurplusChat(model: "claude-opus-4.6", pays: .wallet), turn: turn.id, in: conv, maxTurnCapMicroUSD: 250_000, onSigning: { _ in signedCallbackCount.withLock { $0 += 1 } }, partial: { _ in })
-
         #expect(answer.text == "Hello Surplus!" && answer.promptTokens == 10 && answer.answerTokens == 4)
         #expect(signedCallbackCount.withLock { $0 } == 1 && seenSupportHint.withLock { $0 } == "off")
         #expect(answer.receipt.requestID == "01M94SURPLUSREQ" && answer.receipt.providerFamily == "anthropic" && answer.receipt.buyerCostMicro == 1200 && answer.receipt.listCostMicro == 10000 && answer.receipt.savingsPercent == 88 && answer.receipt.paymentTxHash == "0xbase_tx_hash_1234")
-
         let hdr = try #require(seenPaymentHeader.withLock { $0 }); let dec = try #require(Data(base64Encoded: hdr))
         let payload = try #require(try JSONSerialization.jsonObject(with: dec) as? [String: Any])
         #expect(payload["x402Version"] as? Int == 2)
         let accepted = try #require(payload["accepted"] as? [String: Any])
         #expect(accepted["scheme"] as? String == "exact" && accepted["network"] as? String == "eip155:8453" && accepted["amount"] as? String == "3301")
-
         let report = answer.receipt.mismatchReportText()
         #expect(report.contains("01M94SURPLUSREQ") && report.contains("anthropic") && report.contains("claude-opus-4.6") && !report.contains("Say hi") && !report.contains("0x" + String(repeating: "ab", count: 65)))
     }
-
     @Test("SurplusPaymentGuard blocks duplicate nonce until settled or expired")
     func paymentGuardLifecycle() throws {
         let start = Date(timeIntervalSince1970: 1_700_000_000)
@@ -114,7 +102,6 @@ struct SurplusTests {
         #expect(restored.evaluate(usdc: Amount(units: 95_000), now: start.addingTimeInterval(30)) == .settled)
         #expect(restored.evaluate(usdc: Amount(units: 100_000), now: start.addingTimeInterval(155)) == .expiredUnchanged)
     }
-
     @Test("SurplusRequest and SurplusAuth redact secrets and bodies in logs")
     func redactsSecretsInDescriptions() {
         let req = SurplusRequest(method: "POST", url: URL(string: "https://api.surplusintelligence.ai/v1/chat/completions")!, headers: ["authorization": "Bearer inf_super_secret_key_999"], body: Data("{\"messages\":[{\"content\":\"PRIVATE_SSN_123\"}]}".utf8))
@@ -122,20 +109,17 @@ struct SurplusTests {
         let auth = SurplusAuth.key("inf_super_secret_key_999")
         #expect(String(describing: auth) == "key" && !String(reflecting: auth).contains("inf_super_secret_key_999"))
     }
-
     @Test("SecurityProfile blocks Surplus under localOnly and anonCloud across router and balances")
     func securityProfileEnforcesSurplusIsolation() {
         let avail = PrivateCloudAvailability(surplusReady: true)
         #expect(SmartPrivateRouter.plan(preset: .fast, availability: avail, profile: .localOnly).orderedRails.isEmpty)
         #expect(!SmartPrivateRouter.plan(preset: .fast, availability: avail, profile: .anonCloud).orderedRails.contains(.surplus))
         #expect(SmartPrivateRouter.plan(preset: .fast, availability: avail, profile: .privateCloud).orderedRails == [.surplus])
-
         let summaryPrivate = UnifiedBalanceSummary(inputs: .init(profile: .privateCloud, surplusWalletMicroUSD: 4_250_000))
         #expect(summaryPrivate.totalSpendableMicroUSD == 4_250_000 && summaryPrivate.providers.contains(where: { $0.id == .surplus && $0.isReady }))
         let summaryAnon = UnifiedBalanceSummary(inputs: .init(profile: .anonCloud, surplusWalletMicroUSD: 4_250_000))
         #expect(summaryAnon.totalSpendableMicroUSD == 0 && !summaryAnon.providers.contains(where: { $0.id == .surplus }))
     }
-
     @Test("Route integrity probe detects matching and mismatched echoed models")
     func probeDetectsModelMatchAndMismatch() async throws {
         let chat = SurplusChat(model: "claude-sonnet-4.5", pays: .key)
@@ -144,12 +128,10 @@ struct SurplusTests {
         let badProbe = try await Surplus(auth: .key("inf_test"), transport: { _ in SurplusResponse(status: 200, headers: ["x-request-id": "req_probe_2"], body: Self.stream(#"{"model":"gpt-4o-mini","choices":[{"message":{"content":"PONG"}}]}"#)) }).probeRoute(chat: chat)
         #expect(badProbe.modelMatched == false && badProbe.echoedModel == "gpt-4o-mini")
     }
-
     @Test("Permit2 upto challenge parsing, decimal uint256 nonce, EIP-712 payload, and fallback")
     func permit2UptoSigningAndFallback() async throws {
         #expect(SurplusWallet.decimalUint256(from: [0]) == "0" && SurplusWallet.decimalUint256(from: [0x01, 0x00]) == "256" && SurplusWallet.decimalUint256(from: [0xff, 0xff]) == "65535")
         #expect(SurplusWallet.decimalUint256(from: Array(repeating: 0xff, count: 32)) == "115792089237316195423570985008687907853269984665640564039457584007913129639935")
-
         let dualChallenge: [String: Any] = [
             "x402Version": 2, "resource": ["url": "https://api.surplusintelligence.ai/v1/chat/completions", "mimeType": "application/json"],
             "accepts": [
@@ -161,13 +143,11 @@ struct SurplusTests {
         #expect(try SurplusWallet.parseChallenge(headers: ["payment-required": dualHeader], body: Data(), preferUpto: false).scheme == "exact")
         let uptoTerms = try SurplusWallet.parseChallenge(headers: ["payment-required": dualHeader], body: Data(), preferUpto: true)
         #expect(uptoTerms.scheme == "upto" && uptoTerms.facilitatorAddress == Self.samplePayTo)
-
         let p2Transfer = SurplusPermit2Transfer(from: Self.sampleFrom, amount: Amount(units: 3301), nonce: "42", deadline: 1_800_000_120, to: Self.samplePayTo, facilitator: Self.samplePayTo, validAfter: 0)
         let typedObj = try #require(try JSONSerialization.jsonObject(with: SurplusWallet.permit2Authorization(p2Transfer)) as? [String: Any])
         #expect(typedObj["primaryType"] as? String == "PermitWitnessTransferFrom")
         let domain = try #require(typedObj["domain"] as? [String: Any])
         #expect(domain["name"] as? String == "Permit2" && domain["chainId"] as? Int == 8453 && domain["verifyingContract"] as? String == SurplusWallet.permit2Contract && domain["version"] == nil)
-
         let seenPermit2Sign = Mutex(0), seenExactSign = Mutex(0), seenHeader = Mutex<String?>(nil), callCount = Mutex(0)
         let signer = VeniceSigner(address: Self.sampleFrom, personal: { _ in "0x00" }, typed: { _ in seenExactSign.withLock { $0 += 1 }; return "0x" + String(repeating: "aa", count: 65) })
         let paymentResponseB64 = try JSONSerialization.data(withJSONObject: ["success": true, "transaction": "0xupto_settled_tx", "network": "eip155:8453", "payer": Self.sampleFrom, "amount": "940"]).base64EncodedString()
@@ -180,10 +160,8 @@ struct SurplusTests {
         var conv = Conversation(); let turn = Turn(original: "Test upto", reworded: nil); conv.turns.append(turn)
         let chat = SurplusChat(model: "deepseek/deepseek-chat", pays: .wallet)
         let client = Surplus(auth: .wallet(signer, permit2Typed: { _ in seenPermit2Sign.withLock { $0 += 1 }; return "0x" + String(repeating: "cc", count: 65) }), transport: transport, random: { Array(repeating: 0x01, count: $0) })
-
         let answer = try await client.ask(chat, turn: turn.id, in: conv, maxTurnCapMicroUSD: 250_000, preferPermit2Upto: true, permit2AllowanceMicroUSD: 25_000_000, partial: { _ in })
         #expect(answer.text == "Exact usage!" && seenPermit2Sign.withLock { $0 } == 1 && seenExactSign.withLock { $0 } == 0 && answer.receipt.paymentTxHash == "0xupto_settled_tx" && answer.receipt.buyerCostMicro == 940)
-
         let hdr = try #require(seenHeader.withLock { $0 }); let dec = try #require(Data(base64Encoded: hdr))
         let wire = try #require(try JSONSerialization.jsonObject(with: dec) as? [String: Any])
         #expect(wire["x402Version"] as? Int == 2 && (wire["accepted"] as? [String: Any])?["scheme"] as? String == "upto")
@@ -191,7 +169,6 @@ struct SurplusTests {
         #expect(p2Auth["spender"] as? String == SurplusWallet.uptoPermit2Proxy)
         let witness = try #require(p2Auth["witness"] as? [String: Any])
         #expect(witness["facilitator"] as? String == Self.samplePayTo && witness["validAfter"] as? String == "0")
-
         callCount.withLock { $0 = 0 }
         _ = try await client.ask(chat, turn: turn.id, in: conv, maxTurnCapMicroUSD: 250_000, preferPermit2Upto: true, permit2AllowanceMicroUSD: 1_000, partial: { _ in })
         #expect(seenExactSign.withLock { $0 } == 1)

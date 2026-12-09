@@ -491,6 +491,16 @@ pub fn rewording_model_for_tier(tier: RewordingTier) -> Result<RewordingModelSpe
 
 pub fn rewording_model() -> Result<RewordingModelSpec, ModelError> { rewording_model_for_tier(RewordingTier::Standard) }
 
+pub fn partial_downloaded_bytes(part_path: &Path, max_size: u64) -> u64 {
+    let ckpt_path = checkpoint_file_path(part_path);
+    if let Ok(bytes) = fs::read(&ckpt_path)
+        && let Ok(ckpt) = serde_json::from_slice::<ParallelCheckpoint>(&bytes)
+    {
+        return ckpt.segments.iter().map(|s| s.completed).sum::<u64>().min(max_size);
+    }
+    fs::metadata(part_path).map_or(0, |m| m.len().min(max_size))
+}
+
 pub fn inspect_rewording_model(models_dir: &Path, spec: &RewordingModelSpec) -> RewordingModelStatus {
     let dir = spec.dir(models_dir);
     let mut status = RewordingModelStatus { installed: true, downloaded_bytes: 0 };
@@ -498,7 +508,7 @@ pub fn inspect_rewording_model(models_dir: &Path, spec: &RewordingModelSpec) -> 
         let path = dir.join(&file.path);
         let done = if fs::metadata(&path).ok().filter(|m| m.is_file()).is_some_and(|m| m.len() == file.size) {
             file.size
-        } else { status.installed = false; fs::metadata(part_file_path(&path)).map_or(0, |m| m.len().min(file.size)) };
+        } else { status.installed = false; partial_downloaded_bytes(&part_file_path(&path), file.size) };
         status.downloaded_bytes = status.downloaded_bytes.saturating_add(done);
     }
     status
@@ -518,7 +528,8 @@ pub fn inspect_model_on_disk(models_dir: &Path, spec: CatalogModelSpec) -> Insta
     let (mut weights_path, mut mmproj_path) = (None, None);
     for file in &spec.files {
         let candidate = model_dir.join(&file.path);
-        if let Ok(meta) = fs::metadata(part_file_path(&candidate)) { partial_bytes = partial_bytes.saturating_add(meta.len()); }
+        let part = part_file_path(&candidate);
+        if part.is_file() { partial_bytes = partial_bytes.saturating_add(partial_downloaded_bytes(&part, file.size.max(u64::MAX / 2))); }
         match fs::metadata(&candidate) {
             Ok(meta) if meta.is_file() => {
                 installed_bytes = installed_bytes.saturating_add(meta.len());
@@ -742,6 +753,9 @@ async fn download_parallel_ranges<F: FnMut(ModelDownloadProgress)>(
             Ok::<(), ModelError>(())
         }));
     }
+    struct AbortOnDrop(Vec<tokio::task::JoinHandle<Result<(), ModelError>>>);
+    impl Drop for AbortOnDrop { fn drop(&mut self) { for h in &self.0 { h.abort(); } } }
+    let mut handles_guard = AbortOnDrop(handles);
     let mut last_ckpt = Instant::now();
     let save_ckpt = |base: &ParallelCheckpoint, counters: &[Arc<AtomicU64>]| {
         let updated = ParallelCheckpoint {
@@ -750,13 +764,18 @@ async fn download_parallel_ranges<F: FnMut(ModelDownloadProgress)>(
         };
         if let Ok(b) = serde_json::to_vec(&updated) { let _ = write_owner_only_atomically(ckpt_path, &b); }
     };
-    while handles.iter().any(|h| !h.is_finished()) {
+    while handles_guard.0.iter().any(|h| !h.is_finished()) {
+        if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+            for h in &handles_guard.0 { h.abort(); }
+            save_ckpt(&ckpt, &seg_progress);
+            return Err(ModelError::Cancelled);
+        }
         emit(progress_cb, total_counter.load(Ordering::Relaxed).min(file.size));
         if last_ckpt.elapsed() >= Duration::from_secs(2) { save_ckpt(&ckpt, &seg_progress); last_ckpt = Instant::now(); }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let mut first_err = None;
-    for h in handles {
+    for h in std::mem::take(&mut handles_guard.0) {
         match h.await {
             Ok(Ok(())) => {}
             Ok(Err(e)) => { first_err.get_or_insert(e); }

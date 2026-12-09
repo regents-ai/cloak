@@ -181,7 +181,7 @@ final class PhoneHandoff {
         }()
         let sw = ShieldedWallet.shared
         let tor: CloakCompanionWalletsSummary.TorPosture = switch sw.torPosture { case .offline, .failed: .offline; case .bootstrapping: .bootstrapping; case .connected: .connected; case .directClearnet: .direct }
-        let (shStatus, shAvail): (CloakCompanionWalletsSummary.ShieldedStatus, Bool) = switch sw.phase { case .ready: (.ready, true); case .closed, .opening, .needsTestChain: (.locked, false); case .noWallet, .failed: (.notConfigured, false) }
+        let (shStatus, shAvail): (CloakCompanionWalletsSummary.ShieldedStatus, Bool) = switch sw.phase { case .ready: (.ready, true); case .closed, .opening, .needsTestChain, .locked: (.locked, false); case .noWallet, .failed: (.notConfigured, false) }
         let shielded = CloakCompanionWalletsSummary.Shielded(status: shStatus, network: sw.network.title, chainID: sw.network.chainId, torPosture: tor, noteCount: sw.notesSnapshot?.notes.count ?? 0, shieldedBalanceText: sw.snapshot?.privateTokens.first.map { "\($0.symbol) shielded" }, isAvailable: shAvail)
 
         return CloakCompanionWalletsSummary(generatedAt: iso, deviceName: Host.current().localizedName ?? "Cloak on Mac", securityProfile: profile, totalSpendableMicroUSD: unified.totalSpendableMicroUSD, formattedTotalUSD: unified.formattedTotalUSD, isLowBalance: unified.isLowBalance, boundless: boundless, surplus: surplus, venice: venice, arc: arc, shielded: shielded)

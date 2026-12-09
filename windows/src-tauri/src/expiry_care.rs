@@ -172,7 +172,7 @@ impl Guard {
         let estimate = client.estimate_withdrawal_fee().await.ok();
         if !opted_in(&runtime.door_state.config(), expiry) || chat_busy(runtime) { return; }
         if let Some(notice) = fee_stop(estimate.as_ref()) {
-            let kind = match notice { Notice::NeedsFee => 1, Notice::NotPrepared => 2, _ => 3 };
+            let kind = match notice { Notice::NeedsFee => 1, Notice::NotPrepared => 2, Notice::NoFee => 3, Notice::Short(_) => 6, _ => 7 };
             return self.notify_once(expiry, kind, &wallet.funding.eth_balance, &notice).await;
         }
         let Ok(quote) = client.quote_withdrawal(&wallet).await else {

@@ -438,7 +438,12 @@ pub struct GatewayTransferRecord {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ArcBridgeSnapshot { pub pending_cctp_burns: Vec<PendingCctpBurn>, pub recent_gateway_transfers: Vec<GatewayTransferRecord> }
+pub struct ArcBridgeSnapshot {
+    pub pending_cctp_burns: Vec<PendingCctpBurn>,
+    pub recent_gateway_transfers: Vec<GatewayTransferRecord>,
+    #[serde(default)]
+    pub claimed_cctp_burn_hashes: Vec<String>,
+}
 
 /// Owner-only journal of Arc bridges kept across restarts (up to 10 CCTP burns & 10 Gateway transfers).
 #[derive(Debug, Clone)]
@@ -460,14 +465,18 @@ impl ArcBridgeJournal {
     pub fn record_cctp_burn(&mut self, entry: PendingCctpBurn) -> Result<(), StorageError> {
         self.store.mutate_and_persist("arc bridge journal", |snap| {
             let hash = entry.burn_tx_hash.clone();
-            upsert_capped_front(&mut snap.pending_cctp_burns, entry, Self::MAX_RECORDS, |b| {
-                b.burn_tx_hash.eq_ignore_ascii_case(&hash)
-            });
+            if snap.claimed_cctp_burn_hashes.iter().any(|h| h.eq_ignore_ascii_case(&hash)) { return; }
+            snap.pending_cctp_burns.retain(|b| !b.burn_tx_hash.eq_ignore_ascii_case(&hash));
+            snap.pending_cctp_burns.insert(0, entry);
         })
     }
     pub fn remove_cctp_burn(&mut self, burn_tx_hash: &str) -> Result<(), StorageError> {
         self.store.mutate_and_persist("arc bridge journal", |snap| {
             snap.pending_cctp_burns.retain(|b| !b.burn_tx_hash.eq_ignore_ascii_case(burn_tx_hash));
+            let lower = burn_tx_hash.to_ascii_lowercase();
+            if !snap.claimed_cctp_burn_hashes.iter().any(|h| h.eq_ignore_ascii_case(&lower)) {
+                snap.claimed_cctp_burn_hashes.push(lower);
+            }
         })
     }
     pub fn record_gateway_transfer(&mut self, entry: GatewayTransferRecord) -> Result<(), StorageError> {
@@ -795,13 +804,15 @@ mod tests {
         assert_eq!(kept.recent_gateway_transfers[0].status, "completed");
         assert_eq!(kept.recent_gateway_transfers[0].mint_tx_hash.as_deref(), Some(format!("0x{:064x}", 99).as_str()));
         assert_eq!(kept.recent_gateway_transfers[9].transfer_id, "transfer-2");
-        assert_eq!(kept.pending_cctp_burns.len(), ArcBridgeJournal::MAX_RECORDS);
+        assert_eq!(kept.pending_cctp_burns.len(), 12);
         assert_eq!(kept.pending_cctp_burns[0].amount_micro_units, 0);
         assert_eq!(kept.pending_cctp_burns[1].amount_micro_units, 2_000_010);
         assert!(reloaded.cctp_burn(&format!("0x{:064x}", 11)).is_some());
         reloaded.remove_cctp_burn(&format!("0x{:064x}", 11)).unwrap();
+        // Re-recording an already claimed burn must not resurrect it (NoDoubleClaim).
+        reloaded.record_cctp_burn(PendingCctpBurn { burn_tx_hash: format!("0x{:064x}", 11), recipient: RECIP.into(), amount_micro_units: 1, created_at: Utc::now() }).unwrap();
         let after_clear = ArcBridgeJournal::in_data_dir(dir.path());
-        assert_eq!(after_clear.snapshot().pending_cctp_burns.len(), 9);
+        assert_eq!(after_clear.snapshot().pending_cctp_burns.len(), 11);
         assert!(after_clear.cctp_burn(&format!("0x{:064X}", 11)).is_none());
         #[cfg(unix)]
         {
