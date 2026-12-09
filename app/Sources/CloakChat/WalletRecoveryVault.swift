@@ -1,7 +1,6 @@
 import CloakControl
 import CloakFFI
 import Foundation
-
 /// Portable, password-encrypted self-custodial EVM wallet recovery vault (`.cloakvault` v1),
 /// backed by `cloak-core::vault` (PBKDF2-HMAC-SHA512 + ChaCha20Poly1305 + k256 secp256k1/Keccak-256).
 /// INVARIANT: `.cloakvault` v1 exports ONLY EVM hex keys (`venice`, `surplus`, `tempo`, `arc`)
@@ -14,11 +13,9 @@ public enum WalletRecoveryVault {
     public static let minimumPassphraseLength = 12
     public static let fileExtension = "cloakvault"
     public static let zcashNonOverlapWarning = "EVM .cloakvault v1 backups cover Venice, Surplus, Boundless, and Arc keys only — they do not include Zcash 24-word recovery seeds."
-
     public enum WalletKind: String, Codable, CaseIterable, Identifiable, Sendable {
         case venice, surplus, tempo, arc
         public var id: String { rawValue }
-
         public var title: String {
             switch self {
             case .venice: "Venice Base Wallet"
@@ -27,7 +24,6 @@ public enum WalletRecoveryVault {
             case .arc: "Arc Mainnet Wallet"
             }
         }
-
         public var networkLabel: String {
             switch self {
             case .venice: "Base (chainID 8453 · USDC)"
@@ -36,7 +32,6 @@ public enum WalletRecoveryVault {
             case .arc: "Arc Mainnet (chainID 5042 · USDC)"
             }
         }
-
         public var chainID: UInt64 {
             switch self {
             case .venice, .surplus: PaymentNetwork.base.chainID
@@ -45,18 +40,15 @@ public enum WalletRecoveryVault {
             }
         }
     }
-
     public struct Entry: Codable, Equatable, Identifiable, Sendable {
         public let kind: WalletKind
         public let address: String
         public let chainID: UInt64
         public let privateKeyHex: String
         public var id: String { "\(kind.rawValue):\(address.lowercased())" }
-
         public init(kind: WalletKind, address: String, privateKeyHex: String) {
             self.kind = kind; self.address = address; self.chainID = kind.chainID; self.privateKeyHex = privateKeyHex
         }
-
         public var keyData: Data? {
             let trimmed = privateKeyHex.hasPrefix("0x") ? String(privateKeyHex.dropFirst(2)) : privateKeyHex
             guard trimmed.count == 64 else { return nil }
@@ -70,7 +62,6 @@ public enum WalletRecoveryVault {
             return out.count == 32 ? out : nil
         }
     }
-
     public struct Payload: Codable, Equatable, Sendable {
         public let exportedAt: Date
         public let entries: [Entry]
@@ -78,7 +69,6 @@ public enum WalletRecoveryVault {
             self.exportedAt = exportedAt; self.entries = entries
         }
     }
-
     public struct Envelope: Codable, Equatable, Sendable {
         public let format: String
         public let version: Int
@@ -87,7 +77,6 @@ public enum WalletRecoveryVault {
         public let saltBase64: String
         public let ciphertextBase64: String
     }
-
     public enum VaultError: LocalizedError, Equatable, Sendable {
         case emptyEntries
         case passphraseTooShort(minimum: Int)
@@ -95,7 +84,6 @@ public enum WalletRecoveryVault {
         case kdfFailed
         case invalidEnvelope(String)
         case authenticationFailed
-
         public var errorDescription: String? {
             switch self {
             case .emptyEntries: "No wallets are available to export."
@@ -107,13 +95,11 @@ public enum WalletRecoveryVault {
             }
         }
     }
-
     private struct SealReq: Encodable { let entries: [Entry]; let passphrase: String; let rounds: UInt32; let exportedAt: Date }
     private struct SealRes: Decodable { let vaultBase64: String }
     private struct OpenReq: Encodable { let vaultBase64: String; let passphrase: String }
     private struct DeriveReq: Encodable { let privateKeyHex: String }
     private struct DeriveRes: Decodable { let address: String }
-
     public static func seal(
         entries: [Entry],
         passphrase: String,
@@ -137,7 +123,6 @@ public enum WalletRecoveryVault {
             throw .invalidEnvelope(error.localizedDescription)
         }
     }
-
     public static func open(data: Data, passphrase: String) throws(VaultError) -> Payload {
         do {
             return try CloakFFI.invoke("vault.open", params: OpenReq(vaultBase64: data.base64EncodedString(), passphrase: passphrase))
@@ -147,18 +132,15 @@ public enum WalletRecoveryVault {
             throw .invalidEnvelope(error.localizedDescription)
         }
     }
-
     public static func write(_ data: Data, to url: URL) throws {
         try Places.writeOwnerOnlyAtomically(data, to: url)
     }
-
     public static func deriveEVMAddress(privateKey: Data) -> String? {
         guard privateKey.count == 32 else { return nil }
         let hex = privateKey.map { String(format: "%02x", $0) }.joined()
         let res: DeriveRes? = try? CloakFFI.invoke("vault.derive_evm_address", params: DeriveReq(privateKeyHex: hex))
         return res?.address
     }
-
     private static func mapError(_ msg: String) -> VaultError {
         if msg == "No wallets are available to export." { return .emptyEntries }
         if msg.hasPrefix("Use a recovery passphrase of at least ") { return .passphraseTooShort(minimum: minimumPassphraseLength) }
@@ -169,7 +151,6 @@ public enum WalletRecoveryVault {
         return .invalidEnvelope(msg)
     }
 }
-
 private extension String {
     func stripPrefix(_ prefix: String) -> String? {
         hasPrefix(prefix) ? String(dropFirst(prefix.count)) : nil

@@ -1,14 +1,11 @@
 import CloakChat
 import CloakControl
 import SwiftUI
-
 private enum PrivateFundsRail: String, CaseIterable, Identifiable { case evm = "EVM Shielded", zcash = "Zcash (ZEC)"; var id: Self { self } }
-
 struct ShieldedWalletView: View {
     static var isAvailable: Bool { true }
     var embeddedInSettings = true; var anonFundsTermsAccepted: Binding<Bool> = .constant(true); var anonFundsTermsAcceptedAt: Date? = nil; var onAcceptAnonFundsTerms: (() -> Void)? = nil
     @State private var rail: PrivateFundsRail = .evm
-
     var body: some View {
         Group {
             if !anonFundsTermsAccepted.wrappedValue {
@@ -29,13 +26,10 @@ struct ShieldedWalletView: View {
         }
     }
 }
-
 private enum WalletTab: String, CaseIterable, Identifiable { case overview = "Overview", privacyPools = "Privacy Pools", poolAndNotes = "Pool & Notes", swap = "Swap", fundAI = "Fund AI"; var id: Self { self } }
-
 private struct WalletScreens: View {
     let wallet: ShieldedWallet; var termsAcceptedAt: Date? = nil
     @State private var selectedTab: WalletTab = .overview; @State private var creating = false; @State private var adding = false; @State private var connectingHardware = false
-
     var body: some View {
         switch wallet.phase {
         case .closed, .opening:
@@ -89,7 +83,6 @@ private struct WalletScreens: View {
         }
     }
 }
-
 struct ShieldedNetworkSection: View {
     @Bindable var wallet: ShieldedWallet
     var body: some View {
@@ -104,20 +97,17 @@ struct ShieldedNetworkSection: View {
         }
     }
 }
-
 private struct TorPosturePill: View {
     let posture: ShieldedWallet.TorPosture
     var body: some View {
         switch posture { case .connected: EmptyView(); case .bootstrapping: ShieldedWalletPill(words: "Tor connecting…", color: .blue); case .directClearnet: ShieldedWalletPill(words: "Direct · no Tor", color: .orange); case .offline: ShieldedWalletPill(words: "Offline", color: .gray); case .failed: ShieldedWalletPill(words: "Tor failed", color: .red) }
     }
 }
-
 private struct WalletForm: View {
     private struct SheetLaunch: Identifiable { let id = UUID(); let kind: ShieldedWalletAction.Kind; let tokenSymbol, amount: String? }
     @Bindable var wallet: ShieldedWallet; let opened: ShieldedWalletOpened; var termsAcceptedAt: Date? = nil; @Binding var selectedTab: WalletTab
     @State private var sheetLaunch: SheetLaunch?; @State private var phrase: String?; @State private var showingNodes = false; @State private var showingAudit = false; @State private var showingEphemeralVaults = false; @State private var showingTerms = false
     @State private var advisoryExpanded = false; @State private var loadingPhrase = false; @State private var ephemeralVaultsError: String?
-
     var body: some View {
         VStack(spacing: 0) {
             SettingsSubTabBar(tabs: WalletTab.allCases, selection: $selectedTab, title: \.rawValue)
@@ -166,7 +156,6 @@ private struct WalletForm: View {
             }
         }
     }
-
     private var overviewForm: some View {
         Form {
             ShieldedNetworkSection(wallet: wallet)
@@ -201,14 +190,12 @@ private struct WalletForm: View {
             Section { ForgetButton(wallet: wallet); ProblemText(wallet: wallet, place: .forget) }
         }.formStyle(.grouped).task(id: opened.walletID) { await wallet.loadHardeningMetadataQuietly() }
     }
-
     private func viewOnlyUnavailableForm(feature: String) -> some View {
         Form {
             ShieldedNetworkSection(wallet: wallet)
             Section { VStack(alignment: .leading, spacing: 8) { Label("View-only wallet", systemImage: "eye").font(.headline); Text("\(feature) require spending keys. Add a wallet with a recovery phrase to sign transactions.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }.padding(.vertical, 6) }
         }.formStyle(.grouped)
     }
-
     private func baseRailgunUnavailableForm(feature: String) -> some View {
         Form {
             ShieldedNetworkSection(wallet: wallet)
@@ -222,7 +209,6 @@ private struct WalletForm: View {
         }.formStyle(.grouped)
     }
 }
-
 private struct ShieldedBn254AdvisoryRow: View {
     let advisory: ShieldedBn254Advisory; @Binding var isExpanded: Bool
     var body: some View {
@@ -240,7 +226,6 @@ private struct ShieldedBn254AdvisoryRow: View {
         }
     }
 }
-
 private struct PrivacyAndNodesSection: View {
     @Bindable var wallet: ShieldedWallet; let opened: ShieldedWalletOpened; @Binding var showingNodes: Bool; @State private var confirmDisableTor = false
     var body: some View {
@@ -273,7 +258,6 @@ private struct PrivacyAndNodesSection: View {
         }
     }
 }
-
 private struct PrivacyNodesSheet: View {
     @Bindable var wallet: ShieldedWallet; @Environment(\.dismiss) private var dismiss
     @State private var rpcsText = ""; @State private var broadcasterURL = ""; @State private var broadcasterAddress = ""; @State private var fallbackBroadcastersText = ""; @State private var contract7702 = ""; @State private var builderRPC = ""; @State private var requirePrewarmed = false; @State private var show7702 = false
@@ -294,7 +278,6 @@ private struct PrivacyNodesSheet: View {
         }
     }
 }
-
 private struct PrivateRow: View {
     let token: ShieldedWalletSnapshot.Private
     var body: some View {
@@ -307,7 +290,6 @@ private struct PrivateRow: View {
         }
     }
 }
-
 private struct ShieldedVaultHeroCard: View {
     let wallet: ShieldedWallet; let opened: ShieldedWalletOpened; let onAction: (ShieldedWalletAction.Kind) -> Void; let onOpenPrivacyPools: () -> Void; let onVerifyPrivacy: () -> Void
     var body: some View {
@@ -347,7 +329,6 @@ private struct ShieldedVaultHeroCard: View {
         }.padding(.vertical, 6)
     }
 }
-
 private struct SyncRow: View {
     let wallet: ShieldedWallet
     private var hasPausedCheckpoint: Bool { guard wallet.syncedCheckpointBlock > 0 else { return false }; guard let snap = wallet.snapshot, !snap.privateTokens.isEmpty else { return true }; return wallet.syncedCheckpointBlock > snap.block }
@@ -366,7 +347,6 @@ private struct SyncRow: View {
         let block = "Block \(snap.block.formatted())"; return wallet.savedAt.map { "\(block) · \($0.formatted(.relative(presentation: .named)))" } ?? block
     }
 }
-
 private struct ForgetButton: View {
     let wallet: ShieldedWallet; @State private var asking = false
     var body: some View {
@@ -374,7 +354,6 @@ private struct ForgetButton: View {
             .alert("Forget this wallet?", isPresented: $asking) { Button("Forget wallet", role: .destructive) { wallet.forget() }; Button("Cancel", role: .cancel) {} } message: { Text("You’ll need its recovery phrase or viewing key to add it again.") }
     }
 }
-
 private struct CreateWallet: View {
     let wallet: ShieldedWallet; let finish: () -> Void
     @State private var phrase: String?; @State private var revealed = false; @State private var problem: String?; @State private var saved = false; @State private var attempt = 0
@@ -401,7 +380,6 @@ private struct CreateWallet: View {
         }.formStyle(.grouped).task(id: attempt) { problem = nil; do { phrase = try await wallet.newPhrase() } catch { problem = ShieldedWallet.message(for: error) } }
     }
 }
-
 private struct AddWallet: View {
     let wallet: ShieldedWallet; @Environment(\.dismiss) private var dismiss
     @State private var kind = Kind.phrase; @State private var secret = ""; @State private var problem: String?; @State private var adding = false
@@ -423,7 +401,6 @@ private struct AddWallet: View {
         problem = nil; adding = true; Task { defer { adding = false }; do { try await wallet.add(entry); dismiss() } catch { problem = ShieldedWallet.message(for: error) } }
     }
 }
-
 private struct PhraseGrid: View {
     let words: [String]
     var body: some View {
@@ -432,10 +409,8 @@ private struct PhraseGrid: View {
         }.privacySensitive().padding(.vertical, 6)
     }
 }
-
 private struct ProblemText: View { let wallet: ShieldedWallet; let place: ShieldedWallet.Place; var body: some View { if let p = wallet.problem, p.place == place { ShieldedWalletProblemText(message: p.message) } } }
 struct ShieldedWalletOfflineNote: View { let wallet: ShieldedWallet; var body: some View { if !wallet.online { Text("Local only blocks all network access. Choose Anon only (Tor) or All modes in Settings to sync.") } } }
-
 struct ShieldedWalletProblemText: View {
     let message: String; @State private var showDetails = false
     private var isLong: Bool { message.count > 140 || message.contains("\n") }
@@ -454,14 +429,12 @@ struct ShieldedWalletProblemText: View {
         } else { Label(message, systemImage: "exclamationmark.circle.fill").font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
     }
 }
-
 struct ShieldedWalletPill: View {
     let words: String; let color: Color; @Environment(\.colorScheme) private var scheme
     static var testFunds: Self { Self(words: "Test funds", color: .purple) }
     private var ink: Color { (color == .secondary || color == .gray) ? .secondary : (scheme == .dark ? color.mix(with: .white, by: 0.25) : color.mix(with: .black, by: 0.38)) }
     var body: some View { Text(words).font(.caption2.weight(.semibold)).lineLimit(1).foregroundStyle(ink).padding(.horizontal, 7).padding(.vertical, 2).background(color.opacity(scheme == .dark ? 0.22 : 0.14), in: Capsule()).fixedSize() }
 }
-
 struct ShieldedCopyButton: View {
     let text: String; var sensitive = false; var label: String? = nil; var accessibilityCopyLabel: String? = nil; @State private var copied = false
     var body: some View {
@@ -470,7 +443,6 @@ struct ShieldedCopyButton: View {
         }.controlSize(.small).accessibilityLabel(accessibilityCopyLabel ?? label ?? "Copy").help(sensitive ? "Copy (this Mac only · clears automatically after 30s)" : "Copy (this Mac only)")
     }
 }
-
 struct ShieldedWalletAddress: View {
     let address: String; var sensitive = true; var wrappedFull = false; var copyLabel: String? = nil
     var body: some View {

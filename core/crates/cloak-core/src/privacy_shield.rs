@@ -1,26 +1,20 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
-
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
-
 use crate::neural_pii::{NeuralDetectionError, NeuralSpan, NeuralSpanDetector};
-
 macro_rules! static_regex {
     ($name:ident, $pat:expr) => { fn $name() -> &'static Regex { static RE: OnceLock<Regex> = OnceLock::new(); RE.get_or_init(|| Regex::new($pat).unwrap()) } };
 }
-
 /// Policy governing outbound cloud behavior when Neural PII is enabled and unavailable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum NeuralPIIFailurePolicy { #[default] #[serde(rename = "block")] Block, #[serde(rename = "allow_degraded_regex_only")] AllowDegradedRegexOnly }
-
 /// Configuration snapshot for `CloakDoor`'s pre-send Privacy Shield.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct PrivacyShieldPolicy { pub block_secrets: bool, pub mask_entities: bool, pub neural_pii: bool, pub neural_pii_failure_policy: NeuralPIIFailurePolicy, pub private_terms: Vec<String> }
-
 impl Default for PrivacyShieldPolicy {
     fn default() -> Self { Self { block_secrets: true, mask_entities: true, neural_pii: false, neural_pii_failure_policy: NeuralPIIFailurePolicy::Block, private_terms: Vec::new() } }
 }
@@ -32,12 +26,10 @@ impl PrivacyShieldPolicy {
         raw.split([',', '\n', '\r', ';']).map(str::trim).filter(|t| t.chars().count() >= 2 && seen.insert(t.to_lowercase())).map(str::to_string).collect()
     }
 }
-
 /// A deterministic pre-send secret tripwire match. Structurally never retains raw secret values.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SecretFinding { pub kind: String }
 impl SecretFinding { pub fn new(kind: impl Into<String>) -> Self { Self { kind: kind.into() } } }
-
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum PrivacyShieldError {
     #[error("{message}")] SecretBlocked { kinds: Vec<String>, message: String },
@@ -45,17 +37,13 @@ pub enum PrivacyShieldError {
     #[error("{0}")] InvalidJson(String),
     #[error("{0}")] EncodeFailed(String),
 }
-
 /// Result of applying `PrivacyShield` to an outbound OpenAI JSON request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestProtection { pub data: Vec<u8>, pub masked_count: usize, pub degraded_privacy_reason: Option<String> }
-
 /// Conversation/app-local reversible alias map kept strictly in memory.
 #[derive(Debug, Clone, Default)]
 pub struct RedactionMap { forward: HashMap<String, String>, reverse: BTreeMap<String, String>, counters: HashMap<String, usize> }
-
 struct EntityRule { kind: &'static str, case_insensitive: bool, may_match: fn(&str) -> bool, regex: fn() -> &'static Regex, accept: fn(&str, usize, usize, &str) -> bool }
-
 const ENTITY_RULES: &[EntityRule] = &[
     EntityRule { kind: "PATH", case_insensitive: false, may_match: |s| s.contains("/Users/") || s.contains("/home/"), regex: unix_home_path_regex, accept: |s, start, _, val| !is_alias_token(val) && !prev_byte_matches(s, start, is_ascii_word_byte) },
     EntityRule { kind: "PATH", case_insensitive: false, may_match: |s| [":\\Users\\", ":/Users/", ":\\users\\", ":/users/"].iter().any(|p| s.contains(p)), regex: windows_home_path_regex, accept: |s, start, _, val| !is_alias_token(val) && !prev_byte_matches(s, start, is_ascii_word_byte) },
@@ -64,7 +52,6 @@ const ENTITY_RULES: &[EntityRule] = &[
     EntityRule { kind: "ENS", case_insensitive: true, may_match: |s| contains_ascii_case_insensitive(s, ".eth"), regex: ens_regex, accept: |s, start, end, val| !is_alias_token(val) && !prev_byte_matches(s, start, is_ens_prev_byte) && !next_byte_matches(s, end, is_ens_next_byte) },
     EntityRule { kind: "IP", case_insensitive: true, may_match: has_digit_dot_digit, regex: ipv4_regex, accept: |s, start, end, val| !is_alias_token(val) && val != "127.0.0.1" && val != "0.0.0.0" && !val.starts_with("127.") && !prev_byte_matches(s, start, |b| b.is_ascii_digit() || b == b'.') && !next_byte_matches(s, end, |b| b.is_ascii_digit() || b == b'.') },
 ];
-
 impl RedactionMap {
     pub fn new() -> Self { Self::default() }
     pub fn is_empty(&self) -> bool { self.reverse.is_empty() }
@@ -72,7 +59,6 @@ impl RedactionMap {
     pub fn aliases(&self) -> &BTreeMap<String, String> { &self.reverse }
     pub fn mask(&mut self, text: &str, private_terms: &[String]) -> (String, usize) { self.mask_inner(text, private_terms, None).expect("regex-only masking cannot fail") }
     pub fn mask_with_neural(&mut self, text: &str, private_terms: &[String], neural: Option<&dyn NeuralSpanDetector>) -> Result<(String, usize), NeuralDetectionError> { self.mask_inner(text, private_terms, neural) }
-
     fn mask_inner(&mut self, text: &str, private_terms: &[String], neural: Option<&dyn NeuralSpanDetector>) -> Result<(String, usize), NeuralDetectionError> {
         if text.is_empty() { return Ok((String::new(), 0)); }
         let mut working = self.clone(); working.reserve_existing_aliases(text);
@@ -91,7 +77,6 @@ impl RedactionMap {
         if !working.reverse.is_empty() { let (u, c) = working.reapply_known_aliases(&current, false); current = u; total += c; }
         *self = working; Ok((current, total))
     }
-
     fn replace_neural_spans(&mut self, text: &str, spans: &[NeuralSpan]) -> (String, usize) {
         let alias_ranges = find_alias_ranges(text);
         let mut sorted: Vec<&NeuralSpan> = spans.iter().filter(|s| s.range.start < s.range.end && s.range.end <= text.len() && text.is_char_boundary(s.range.start) && text.is_char_boundary(s.range.end)).collect();
@@ -109,10 +94,8 @@ impl RedactionMap {
         if count == 0 { return (text.to_string(), 0); }
         out.push_str(&text[copied_up_to..]); (out, count)
     }
-
     pub fn apply_existing_aliases(&self, text: &str) -> String { if text.is_empty() || self.reverse.is_empty() { text.to_string() } else { self.reapply_known_aliases(text, true).0 } }
     pub fn restore(&self, text: &str) -> String { self.restore_counting(text).0 }
-
     pub fn restore_counting(&self, text: &str) -> (String, usize) {
         if self.reverse.is_empty() || text.is_empty() { return (text.to_string(), 0); }
         let bytes = text.as_bytes();
@@ -129,11 +112,9 @@ impl RedactionMap {
         if restored == 0 { return (text.to_string(), 0); }
         out.push_str(&text[copied_up_to..]); (out, restored)
     }
-
     pub fn is_alias_prefix(&self, candidate: &str) -> bool {
         candidate.starts_with('[') && !self.reverse.is_empty() && candidate.len() <= 28 && self.reverse.keys().any(|a| a.starts_with(candidate) && candidate.len() < a.len())
     }
-
     fn reserve_existing_aliases(&mut self, text: &str) {
         let bytes = text.as_bytes(); let mut cursor = 0usize;
         while let Some(rel) = bytes[cursor..].iter().position(|&b| b == b'[') {
@@ -147,7 +128,6 @@ impl RedactionMap {
             } else { cursor = open + 1; }
         }
     }
-
     fn alias(&mut self, original: &str, kind: &str, case_insensitive_key: bool, canonical_original: Option<&str>) -> String {
         let lookup_key = if case_insensitive_key { format!("{kind}:{}", original.to_lowercase()) } else { format!("{kind}:{original}") };
         if let Some(existing) = self.forward.get(&lookup_key) { return existing.clone(); }
@@ -157,7 +137,6 @@ impl RedactionMap {
         self.counters.insert(kind.to_string(), next); self.forward.insert(lookup_key, token.clone());
         self.reverse.insert(token.clone(), canonical_original.unwrap_or(original).to_string()); token
     }
-
     fn replace_private_terms(&mut self, text: &str, private_terms: &[String]) -> (String, usize) {
         let (mut canonical_by_lower, mut cleaned) = (HashMap::new(), Vec::new());
         for raw in private_terms {
@@ -171,7 +150,6 @@ impl RedactionMap {
             Some(Cow::Owned(self.alias(val, "ENTITY", true, canonical_by_lower.get(&val.to_lowercase()).map(String::as_str))))
         })
     }
-
     fn reapply_known_aliases(&self, text: &str, include_structured: bool) -> (String, usize) {
         if self.reverse.is_empty() { return (text.to_string(), 0); }
         const STRUCTURED: [&str; 5] = ["[PATH_", "[EMAIL_", "[ETH_", "[ENS_", "[IP_"];
@@ -193,7 +171,6 @@ impl RedactionMap {
         (current, total)
     }
 }
-
 /// Chunk-boundary-safe incremental alias restorer for streamed assistant responses.
 #[derive(Debug, Clone)]
 pub struct StreamingUnscrubber { map: RedactionMap, pending: String }
@@ -215,14 +192,12 @@ impl StreamingUnscrubber {
     }
     pub fn finish(&mut self) -> String { if self.pending.is_empty() { String::new() } else { let out = self.map.restore(&self.pending); self.pending.clear(); out } }
 }
-
 /// Deterministic pre-send Secret Tripwire and Reversible Alias Shield for `CloakDoor`.
 pub struct PrivacyShield;
 impl PrivacyShield {
     pub fn strip_invisible_smuggling_chars(text: &str) -> Cow<'_, str> {
         if text.is_ascii() || !text.chars().any(is_invisible_smuggling_char) { Cow::Borrowed(text) } else { Cow::Owned(text.chars().filter(|&c| !is_invisible_smuggling_char(c)).collect()) }
     }
-
     pub fn detect_secrets(text: &str) -> Vec<SecretFinding> {
         if text.len() < 12 { return Vec::new(); }
         let scan_text = Self::strip_invisible_smuggling_chars(text);
@@ -241,7 +216,6 @@ impl PrivacyShield {
         }
         findings
     }
-
     pub fn scrub_secrets(text: &str) -> (String, usize) {
         if text.len() < 12 { return (text.to_string(), 0); }
         let (mut current, mut total) = (Self::strip_invisible_smuggling_chars(text).into_owned(), 0usize);
@@ -259,7 +233,6 @@ impl PrivacyShield {
         }
         if total > 0 { (current, total) } else { (text.to_string(), 0) }
     }
-
     pub fn scan_request_json_for_secrets(body: &[u8]) -> Vec<SecretFinding> {
         let (mut seen, mut all) = (HashSet::new(), Vec::new());
         if scan_json_stream_for_secrets(body, &mut seen, &mut all).is_err() { return Self::detect_secrets(&String::from_utf8_lossy(body)); }
@@ -275,7 +248,6 @@ impl PrivacyShield {
     pub fn protect_request_json(body: &[u8], map: &mut RedactionMap, policy: &PrivacyShieldPolicy) -> Result<RequestProtection, PrivacyShieldError> {
         Self::protect_request_json_with_neural(body, map, policy, None)
     }
-
     pub fn protect_request_json_with_neural(body: &[u8], map: &mut RedactionMap, policy: &PrivacyShieldPolicy, neural_detector: Option<&dyn NeuralSpanDetector>) -> Result<RequestProtection, PrivacyShieldError> {
         let passthrough = |degraded_privacy_reason| RequestProtection { data: body.to_vec(), masked_count: 0, degraded_privacy_reason };
         if !policy.is_active() { return Ok(passthrough(None)); }
@@ -313,7 +285,6 @@ impl PrivacyShield {
         let encoded = serde_json::to_vec(&Value::Object(root)).map_err(|_| PrivacyShieldError::EncodeFailed("Blocked before sending: Privacy Shield could not re-encode the masked request.".into()))?;
         Ok(RequestProtection { data: encoded, masked_count: total_masked, degraded_privacy_reason })
     }
-
     /// Restores aliases ONLY inside human-facing assistant text, NEVER inside `tool_calls` or `function_call` arguments.
     pub fn restore_completion_json(completion: &[u8], map: &RedactionMap) -> (Vec<u8>, usize) {
         if map.is_empty() { return (completion.to_vec(), 0); }
@@ -332,9 +303,7 @@ impl PrivacyShield {
         serde_json::to_vec(&root).map_or_else(|_| (completion.to_vec(), 0), |b| (b, changed))
     }
 }
-
 // --- Secret Rules & Helpers ---
-
 struct SecretRule { kind: &'static str, regex: Regex, may_match: fn(&str) -> bool, filter: RuleFilter }
 #[derive(Clone, Copy)] enum RuleFilter { None, ExcludeAnthropicPrefix, BearerPlaceholderCheck }
 type SecretRuleSpec = (&'static str, &'static str, fn(&str) -> bool, RuleFilter);
@@ -354,7 +323,6 @@ const SECRET_RULE_SPECS: &[SecretRuleSpec] = &[
     ("Zcash Unified Viewing Key", r"(?i)\b(?:uview|uviewtest|uivk|uivktest)1[02-9ac-hj-np-z]{40,}\b", |s| s.as_bytes().contains(&b'1') && (contains_ascii_case_insensitive(s, "uview") || contains_ascii_case_insensitive(s, "uivk")), RuleFilter::None),
     ("Zcash Sapling Viewing Key", r"(?i)\bzxviews?(?:testsapling)?1[02-9ac-hj-np-z]{40,}\b", |s| s.as_bytes().contains(&b'1') && contains_ascii_case_insensitive(s, "zxview"), RuleFilter::None),
 ];
-
 struct Bip39Index { words: Vec<&'static [u8]>, offsets: [usize; 27] }
 fn bip39_index() -> &'static Bip39Index {
     static IDX: OnceLock<Bip39Index> = OnceLock::new();
@@ -370,12 +338,10 @@ fn bip39_index() -> &'static Bip39Index {
         Bip39Index { words, offsets }
     })
 }
-
 fn is_bip39_word(idx: &Bip39Index, lower: &[u8]) -> bool {
     let b = (lower[0] - b'a') as usize;
     idx.words[idx.offsets[b]..idx.offsets[b + 1]].binary_search(&lower).is_ok()
 }
-
 fn is_seed_separator(sep: &str) -> bool {
     let (b, mut i) = (sep.as_bytes(), 0);
     while i < b.len() && (b[i].is_ascii_whitespace() || b[i] == b',') { i += 1; }
@@ -385,7 +351,6 @@ fn is_seed_separator(sep: &str) -> bool {
     if !(1..=2).contains(&digits) || i >= b.len() || !matches!(b[i], b'.' | b')' | b':') { return false; }
     i += 1; i < b.len() && b[i..].iter().all(|c| c.is_ascii_whitespace())
 }
-
 fn find_bare_bip39_24_spans(text: &str, stop_at_first: bool) -> Vec<(usize, usize)> {
     if text.len() < 95 { return Vec::new(); }
     let (idx, bytes) = (bip39_index(), text.as_bytes());
@@ -419,15 +384,12 @@ fn find_bare_bip39_24_spans(text: &str, stop_at_first: bool) -> Vec<(usize, usiz
     if !run.is_empty() { flush(&mut run, &mut spans); }
     spans
 }
-
 fn secret_rules() -> &'static [SecretRule] {
     static RULES: OnceLock<Vec<SecretRule>> = OnceLock::new();
     RULES.get_or_init(|| SECRET_RULE_SPECS.iter().map(|&(kind, pat, may_match, filter)| SecretRule { kind, regex: Regex::new(pat).unwrap(), may_match, filter }).collect())
 }
-
 static_regex!(env_secret_regex, r#"(?i)\b[A-Z0-9_]{0,80}(?:API_KEY|SECRET_KEY|SECRET_ACCESS_KEY|PRIVATE_KEY|ACCESS_TOKEN|AUTH_TOKEN|API_TOKEN|CLIENT_SECRET|WEBHOOK_SECRET|JWT_SECRET|DATABASE_URL|MONGODB_URI|REDIS_URL|PASSWORD|MNEMONIC|SEED_PHRASE)["']?[ \t]*[:=][ \t]*\|?[ \t]*\n?[ \t]*["']?([^\s"'`,;)]{12,})"#);
 static_regex!(placeholder_prefix_regex, r"^(?:\[REDACTED_SECRET\]|\[[A-Z]+_\d+\]|<[^>]+>|\$\{?[A-Za-z0-9_]+\}?|(?i:cloak-[0-9a-f]{64}(?:\b|$)))");
-
 fn has_env_secret_hint(text: &str) -> bool {
     const HINTS: [&str; 14] = ["api_key", "secret_key", "secret_access_key", "private_key", "access_token", "auth_token", "api_token", "client_secret", "webhook_secret", "jwt_secret", "database_url", "mongodb_uri", "redis_url", "seed_phrase"];
     (text.as_bytes().contains(&b'_') && HINTS.iter().any(|h| contains_ascii_case_insensitive(text, h)))
@@ -523,7 +485,6 @@ fn scrub_secrets_in_value(value: &mut Value, count: &mut usize) {
         _ => {}
     }
 }
-
 struct NeuralMaskContext<'a> { detector: Option<&'a dyn NeuralSpanDetector>, failure_policy: NeuralPIIFailurePolicy, degraded_reason: Option<String> }
 impl<'a> NeuralMaskContext<'a> {
     fn blocked_err(reason: String) -> PrivacyShieldError { PrivacyShieldError::NeuralPiiUnavailable { message: format!("Blocked before sending: {reason} Download or load Smart masking in Firewall, or choose Send Regex-Only."), reason } }
@@ -551,7 +512,6 @@ impl<'a> NeuralMaskContext<'a> {
         Ok(replaced)
     }
 }
-
 fn mask_str_in_place(text: &mut String, map: &mut RedactionMap, terms: &[String]) -> usize { let (m, n) = map.mask(text, terms); if n > 0 { *text = m; } n }
 fn restore_in_place(text: &mut String, map: &RedactionMap) -> usize { let r = map.restore(text); if r != *text { *text = r; 1 } else { 0 } }
 fn mask_text_or_parts(val: &mut Value, require_text_type: bool, map: &mut RedactionMap, terms: &[String], neural: &mut NeuralMaskContext<'_>) -> Result<usize, PrivacyShieldError> {
@@ -628,9 +588,7 @@ fn mask_value_strings_recursively(val: &mut Value, map: &mut RedactionMap, terms
         _ => 0,
     }
 }
-
 // --- Entity Regexes, Scanning & Predicates ---
-
 static_regex!(alias_regex, r"\[(?:ENTITY|EMAIL|ETH|ENS|PATH|IP|PERSON|ORG|PHONE|ADDRESS|ID|FIN|DOB|USER)_\d+\]");
 static_regex!(unix_home_path_regex, r"/(?:Users|home)/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._@%+-]+)*");
 static_regex!(windows_home_path_regex, r"(?i)[A-Za-z]:(?:\\Users\\[A-Za-z0-9._-]+(?:\\[A-Za-z0-9._@%+-]+)*|/Users/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._@%+-]+)*)");
@@ -638,7 +596,6 @@ static_regex!(email_regex, r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+
 static_regex!(eth_address_regex, r"0[xX][0-9a-fA-F]{40}");
 static_regex!(ens_regex, r"(?i)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+eth");
 static_regex!(ipv4_regex, r"(?:(?:25[0-5]|2[0-4]\d|1?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|1?\d\d?)");
-
 fn scan_alias_close(bytes: &[u8], open: usize) -> Option<usize> {
     for (scan, &b) in bytes.iter().enumerate().take(bytes.len().min(open + 29)).skip(open + 1) {
         if b == b']' { return (scan - open >= 4).then_some(scan); }
@@ -695,13 +652,11 @@ fn contains_ascii_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
     false
 }
 fn has_digit_dot_digit(text: &str) -> bool { let b = text.as_bytes(); b.len() >= 7 && b.windows(3).any(|w| w[1] == b'.' && w[0].is_ascii_digit() && w[2].is_ascii_digit()) }
-
 #[cfg(test)]
 mod tests {
     use super::*;
     fn alias_for(map: &RedactionMap, original: &str) -> String { map.aliases().iter().find(|(_, v)| v.as_str() == original).unwrap().0.clone() }
     fn secret_kinds(text: &str) -> Vec<String> { PrivacyShield::detect_secrets(text).into_iter().map(|f| f.kind).collect() }
-
     #[test]
     fn detects_all_secret_classes_and_ignores_placeholders() {
         let (ant_key, oai_key, gh_classic) = (format!("sk-ant-api03-{}", "a".repeat(36)), format!("sk-proj-{}", "b".repeat(36)), format!("ghp_{}", "1234567890abcdef".repeat(2) + "1234"));
@@ -724,7 +679,6 @@ mod tests {
             assert!(PrivacyShield::detect_secrets(safe).is_empty(), "False positive: {safe}");
         }
     }
-
     #[test]
     fn redaction_map_masks_unix_and_windows_paths_and_restores_at_every_split() {
         let mut map = RedactionMap::new();
@@ -745,7 +699,6 @@ mod tests {
             assert_eq!(format!("{}{}{}", u.push(&a), u.push(&b), u.finish()), expected);
         }
     }
-
     #[test]
     fn restore_completion_json_never_rehydrates_tool_calls_arguments() {
         let mut map = RedactionMap::new();
@@ -760,7 +713,6 @@ mod tests {
         let args = msg["tool_calls"][0]["function"]["arguments"].as_str().unwrap();
         assert!(args.contains(&e_a) && args.contains(&eth_a) && !args.contains("Mira Vale") && !args.contains("0x0000000000000000000000000000000000000001"));
     }
-
     #[test]
     fn json_scan_and_scrub_fail_closed() {
         let key = "AKIAIOSFODNN7EXAMPLE";
@@ -772,7 +724,6 @@ mod tests {
         let malformed = format!("{{broken {key}").into_bytes();
         assert!(!PrivacyShield::scan_request_json_for_secrets(&malformed).is_empty() && PrivacyShield::scrub_secrets_in_request_json(&malformed).is_none());
     }
-
     #[test]
     fn preserves_literal_alias_tokens_and_blocks_data_uri_smuggling() {
         let mut map = RedactionMap::new();
@@ -784,7 +735,6 @@ mod tests {
         assert!(PrivacyShield::scan_request_json_for_secrets(&media).is_empty());
         assert!(matches!(PrivacyShield::protect_request_json(b"{not-json", &mut RedactionMap::new(), &PrivacyShieldPolicy::default()), Err(PrivacyShieldError::InvalidJson(_))));
     }
-
     struct StubNeuralDetector { result: Result<Vec<(&'static str, &'static str)>, NeuralDetectionError> }
     impl NeuralSpanDetector for StubNeuralDetector {
         fn check_ready(&self) -> Result<(), NeuralDetectionError> { self.result.as_ref().map(|_| ()).map_err(Clone::clone) }
@@ -792,7 +742,6 @@ mod tests {
             Ok(self.result.as_ref().map_err(Clone::clone)?.iter().filter_map(|(n, k)| text.find(n).map(|s| NeuralSpan { range: s..s + n.len(), kind: k })).collect())
         }
     }
-
     #[test]
     fn neural_pii_masks_restores_and_enforces_failure_policy() {
         let payload = serde_json::to_vec(&serde_json::json!({"model":"gpt-4o","messages":[{"role":"user","content":"Email Elena Rostova at elena@acme.example about Acme Corp."}]})).unwrap();
@@ -812,7 +761,6 @@ mod tests {
         let dw = String::from_utf8(deg.data).unwrap();
         assert!(deg.degraded_privacy_reason.is_some() && !dw.contains("elena@acme.example") && dw.contains("[EMAIL_1]") && dw.contains("Elena Rostova"));
     }
-
     #[test]
     fn detects_duplicate_json_keys_map_keys_metadata_arrays_and_responses_input() {
         let aws = "AKIAIOSFODNN7EXAMPLE";
@@ -828,7 +776,6 @@ mod tests {
         let wire = String::from_utf8(prot.data).unwrap();
         assert!(prot.masked_count >= 5 && ["alice@example.com", "bob@corp.example", "/Users/mira/secret.txt"].iter().all(|l| !wire.contains(l)));
     }
-
     #[test]
     fn blocks_zcash_keys_and_bare_24_word_bip39_without_prose_false_positives() {
         let zcash_samples = [

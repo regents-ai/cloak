@@ -18,10 +18,8 @@ use crate::clipboard_guard::{AutoClearClipboard, SystemClipboardBacking};
 use crate::shielded_wallet::{ShieldedWalletTunnel, TransportModeDto, TunnelEndpoint, TunnelUpstream, WalletNetworkPolicy, is_valid_domain_host, resolve_zcash_network_policy};
 use crate::zcash_vault::{StrictSecretStoreProtector, ZcashNetwork, ZcashRecoveryMetadata, ZcashSecretBackingDto, ZcashSeedRecord, ZcashVaultError, ZcashWalletVault};
 use crate::{AppError, CloakRuntime};
-
 const ZCASH_SCHEMA_VERSION: u32 = 1;
 const CLIPBOARD_CLEAR_DELAY: Duration = Duration::from_secs(30);
-
 pub fn parse_zatoshi_str(raw: &str) -> Option<u64> {
     let s = raw.trim(); if s.is_empty() || s.starts_with('-') || s.starts_with('+') { return None; }
     let (w, f) = s.split_once('.').unwrap_or((s, ""));
@@ -62,7 +60,6 @@ fn expected_zcash_pin() -> Option<String> {
         .or_else(|| option_env!("CLOAK_ZCASH_WALLET_SHA256").map(str::trim).filter(|h| is_hex64(h)).map(str::to_ascii_lowercase))
         .or_else(|| cfg!(debug_assertions).then(|| std::env::var("CLOAK_ZCASH_WALLET_SHA256").ok()).flatten().map(|e| e.trim().to_ascii_lowercase()).filter(|h| is_hex64(h)))
 }
-
 pub trait ZcashWorkerTransport: Send { fn send_line(&mut self, line: Zeroizing<Vec<u8>>) -> Result<Zeroizing<Vec<u8>>, AppError>; fn is_alive(&mut self) -> bool; fn stop(&mut self); }
 pub struct ChildZcashTransport { child: Child, stdin: Option<ChildStdin>, stdout: BufReader<ChildStdout>, _job: ProcessJobObject, tunnel: Option<ShieldedWalletTunnel> }
 impl ChildZcashTransport {
@@ -93,7 +90,6 @@ impl ZcashWorkerTransport for ChildZcashTransport {
     fn stop(&mut self) { self.stdin.take(); if let Some(t) = self.tunnel.take() { t.stop(); } if matches!(self.child.try_wait(), Ok(None)) { self._job.terminate_all(); let _ = self.child.kill(); let _ = self.child.wait(); } self._job.disarm(); }
 }
 impl Drop for ChildZcashTransport { fn drop(&mut self) { self.stop(); } }
-
 pub struct ZcashEngineClient { transport: Box<dyn ZcashWorkerTransport>, pub wallet_id: String, pub network: ZcashNetwork, pub session_generation: u64 }
 impl ZcashEngineClient {
     pub fn new(transport: Box<dyn ZcashWorkerTransport>, network: ZcashNetwork, wallet_id: impl Into<String>, session_generation: u64) -> Self { Self { transport, wallet_id: wallet_id.into(), network, session_generation } }
@@ -109,19 +105,16 @@ impl ZcashEngineClient {
         Err(AppError::Runtime(resp.get("error").and_then(|e| e.get("message")).and_then(Value::as_str).unwrap_or("Zcash operation failed.").to_string()))
     }
 }
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 struct ZcashPersistedConfig { #[serde(default)] zcash_allow_direct_without_tor: bool, #[serde(default)] custom_testnet_endpoint: Option<String>, #[serde(default)] custom_mainnet_endpoint: Option<String> }
 #[derive(Debug, Clone)] struct PendingZcashReview { review_id: String, session_generation: u64, route_epoch: String, network: ZcashNetwork, amount_zatoshis: u64, fee_zatoshis: u64, total_zatoshis: u64 }
 struct LiveZcashSession { client: ZcashEngineClient, network: ZcashNetwork, transport_mode: TransportModeDto, opened: Value, balances: Option<Value>, sync_state: Option<Value>, receive_address: Option<Value>, history: Vec<Value>, pending_txids: Vec<String>, route_epoch: String }
-
 camel_struct!(@plain pub struct ZcashWalletStatusDto {
     pub network: ZcashNetwork, pub mainnet_enabled: bool, pub has_wallet: bool, pub is_open: bool, pub state: String,
     pub transport_mode: TransportModeDto, pub zcash_allow_direct_without_tor: bool, pub endpoint: String, pub secret_backing: ZcashSecretBackingDto,
     pub sidecar_present: bool, pub sidecar_verified: bool, pub sidecar_message: Option<String>,
     pub opened: Option<Value>, pub balances: Option<Value>, pub sync_state: Option<Value>, pub receive_address: Option<Value>, pub history: Vec<Value>, pub pending_txids: Vec<String>,
 });
-
 pub struct ZcashWalletManager {
     data_dir: PathBuf, network: Mutex<ZcashNetwork>, config: Mutex<ZcashPersistedConfig>, session_gen: Mutex<u64>,
     route_epoch: Mutex<String>, reviews: Mutex<HashMap<String, PendingZcashReview>>, session: tokio::sync::Mutex<Option<LiveZcashSession>>, clipboard: Mutex<Option<Arc<AutoClearClipboard>>>,
@@ -175,7 +168,6 @@ impl ZcashWalletManager {
         Ok((ZcashEngineClient::new(Box::new(ChildZcashTransport::spawn(&bin, tunnel, &net_dir)?), net, "default", sgen), mode, route_epoch))
     }
 }
-
 fn zcash_vault_err(e: ZcashVaultError) -> AppError {
     match e {
         ZcashVaultError::MainnetDisabled | ZcashVaultError::LocalKeyFileForbidden => AppError::SecurityProfileBlocked(e.to_string()),
@@ -183,7 +175,6 @@ fn zcash_vault_err(e: ZcashVaultError) -> AppError {
         _ => AppError::Storage(e.to_string()),
     }
 }
-
 #[tauri::command]
 pub async fn zcash_wallet_call(op: String, payload: Option<Value>, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>, wallet: State<'_, Arc<ZcashWalletManager>>) -> Result<Value, AppError> {
     let (rt, w, p) = (&*runtime, &*wallet, payload.unwrap_or(Value::Null));
@@ -320,19 +311,16 @@ pub async fn zcash_wallet_call(op: String, payload: Option<Value>, app: AppHandl
         other => Err(AppError::InvalidInput(format!("Unknown Zcash wallet op '{other}'."))),
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
-
     struct MockZcashTransport { handler: Box<dyn Fn(&Value) -> Value + Send> }
     impl ZcashWorkerTransport for MockZcashTransport {
         fn send_line(&mut self, line: Zeroizing<Vec<u8>>) -> Result<Zeroizing<Vec<u8>>, AppError> { Ok(Zeroizing::new(serde_json::to_vec(&(self.handler)(&serde_json::from_slice(&line).unwrap())).unwrap())) }
         fn is_alive(&mut self) -> bool { true }
         fn stop(&mut self) {}
     }
-
     #[test]
     fn canonical_zcash_ipc_client_correlates_op_id_and_verifies_pin() {
         let mut client = ZcashEngineClient::new(Box::new(MockZcashTransport {
@@ -355,7 +343,6 @@ mod tests {
         let pin = hex::encode(Sha256::digest(b"zcash-worker-bin"));
         assert!(verify_zcash_sidecar_pin(&bin, None).is_err() && verify_zcash_sidecar_pin(&bin, Some(&"0".repeat(64))).is_err() && verify_zcash_sidecar_pin(&bin, Some(&pin)).unwrap() == pin);
     }
-
     #[test]
     fn live_real_binary_child_transport_and_engine_client_testnet_qa() {
         const PIN: &str = "0a83c4651006007f9f94971114389406776bcaebdb5442e2243ac608343fbd07";
@@ -364,7 +351,6 @@ mod tests {
         if let Some(build_pin) = crate::pins::expected_sha256(crate::pins::PINS, crate::pins::ZCASH_WALLET) { assert_eq!(build_pin, PIN); }
         assert_eq!(verify_zcash_sidecar_pin(&bin, Some(&expected)).unwrap(), expected);
         assert!(verify_zcash_sidecar_pin(&bin, Some(&"0".repeat(64))).is_err());
-
         let dir = tempfile::tempdir().unwrap();
         #[cfg(unix)] {
             let sym = dir.path().join("cloak-zcash-wallet-link");
@@ -388,14 +374,12 @@ mod tests {
         assert_eq!(client.call("LockWallet", json!({})).unwrap()["locked"], json!(true));
         assert_eq!(client.call("Disconnect", json!({})).unwrap()["disconnected"], json!(true));
         client.stop();
-
         let sqlite_files: Vec<PathBuf> = fs::read_dir(dir.path()).unwrap().filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().and_then(|s| s.to_str()) == Some("sqlite")).collect();
         assert!(!sqlite_files.is_empty());
         for db in sqlite_files {
             let raw = fs::read(&db).unwrap();
             assert!(!raw.windows(15).any(|w| w == b"SQLite format 3") && !raw.windows(ua.len()).any(|w| w == ua.as_bytes()) && !raw.windows(recv_ua.len()).any(|w| w == recv_ua.as_bytes()));
         }
-
         let mut client2 = ZcashEngineClient::new(Box::new(ChildZcashTransport::spawn(&bin, None, dir.path()).unwrap()), ZcashNetwork::Testnet, "default", 2);
         assert!(client2.call("OpenWallet", json!({ "dbKeyHex": wrong_key, "endpoint": null })).is_err());
         let reopened = client2.call("OpenWallet", json!({ "dbKeyHex": db_key, "endpoint": null })).unwrap();

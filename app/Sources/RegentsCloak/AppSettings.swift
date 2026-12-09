@@ -11,14 +11,12 @@ import Darwin
 import Observation
 import os
 import ServiceManagement
-
 /// Cloak's settings in `UserDefaults`: every key, default, `@Observable`
 /// notification, and `SecurityProfile` lock lives here.
 @MainActor
 @Observable
 final class AppSettings {
     static let standard = AppSettings(.standard)
-
     enum Key: String, CaseIterable {
         case freeMemory, shortcut, doorPort, neverReword, cover, review, savedChats
         case nearTor, nearModel, nearRequireSignature, tokenTor, boundlessAttribution
@@ -48,7 +46,6 @@ final class AppSettings {
         case completedCodingAgentQuickstart, pinnedChats, lastChat, releaseNotesSeen
         case pinnedLocalModels, persistEncryptedKVCache, yukonRunnerConfig
     }
-
     nonisolated static let currentWalletTermsVersion = 1
     nonisolated static let currentAnonFundsTermsVersion = 1
     nonisolated static let defaultFreeMemory = FreeMemory.twoMinutes
@@ -56,15 +53,11 @@ final class AppSettings {
     nonisolated static let defaultTokenTor = true
     nonisolated static let defaultDoorPort: UInt16 = Places.isDev ? 8743 : 8742
     nonisolated static let doorPorts: ClosedRange<Int> = 1024...65535
-
     private static let veniceUncertainTopUpKey = "veniceUncertainTopUp"
     private static let surplusUncertainPaymentKey = "surplusUncertainPayment"
-
     @ObservationIgnored private let defaults: UserDefaults
     init(_ defaults: UserDefaults) { self.defaults = defaults }
-
     // MARK: - Typed UserDefaults Helpers
-
     private func read<T>(_ kp: KeyPath<AppSettings, T>, _ load: (UserDefaults) -> T) -> T { access(keyPath: kp); return load(defaults) }
     private func bool(_ kp: KeyPath<AppSettings, Bool>, _ key: Key, default fallback: Bool = false) -> Bool { access(keyPath: kp); return defaults.object(forKey: key.rawValue) as? Bool ?? fallback }
     private func int(_ kp: KeyPath<AppSettings, Int>, _ key: Key, default fallback: Int = 0) -> Int { access(keyPath: kp); return defaults.object(forKey: key.rawValue) as? Int ?? fallback }
@@ -90,24 +83,19 @@ final class AppSettings {
     private func reset<T>(_ key: Key, _ kp: KeyPath<AppSettings, T>) {
         withMutation(keyPath: kp) { defaults.removeObject(forKey: key.rawValue) }
     }
-
     // MARK: - Core & Security Profile
-
     var freeMemory: FreeMemory { get { read(\.freeMemory, Self.freeMemory(in:)) } set { write(\.freeMemory, .freeMemory, newValue.rawValue) } }
     nonisolated static func freeMemory(in defaults: UserDefaults) -> FreeMemory {
         defaults.string(forKey: Key.freeMemory.rawValue).flatMap(FreeMemory.init) ?? defaultFreeMemory
     }
-
     var shortcut: Shortcut? {
         get { access(keyPath: \.shortcut); return defaults.data(forKey: Key.shortcut.rawValue).flatMap { try? PropertyListDecoder().decode(Shortcut.self, from: $0) } }
         set { withMutation(keyPath: \.shortcut) { defaults.set(try! newValue.map(PropertyListEncoder().encode), forKey: Key.shortcut.rawValue) } }
     }
-
     var doorPort: UInt16 {
         access(keyPath: \.doorPort)
         return (defaults.object(forKey: Key.doorPort.rawValue) as? Int).flatMap(UInt16.init(exactly:)) ?? Self.defaultDoorPort
     }
-
     var neverReword: Bool {
         get { access(keyPath: \.neverReword); return securityProfile.enforcesPromptRewriting ? false : defaults.bool(forKey: Key.neverReword.rawValue) }
         set {
@@ -116,12 +104,10 @@ final class AppSettings {
             if effective { review = false }
         }
     }
-
     var cover: Bool {
         get { access(keyPath: \.cover); return securityProfile.enforcesTorAndCover ? true : (defaults.object(forKey: Key.cover.rawValue) as? Bool ?? true) }
         set { write(\.cover, .cover, securityProfile.enforcesTorAndCover ? true : newValue) }
     }
-
     var securityProfile: SecurityProfile {
         get { read(\.securityProfile, Self.securityProfile(in:)) }
         set {
@@ -142,10 +128,8 @@ final class AppSettings {
     nonisolated static func securityProfile(in defaults: UserDefaults) -> SecurityProfile {
         defaults.string(forKey: Key.securityProfile.rawValue).flatMap(SecurityProfile.init(rawValue:)) ?? (Places.isWalletPreview ? .localOnly : .privateCloud)
     }
-
     var doorPaused: Bool { get { read(\.doorPaused, Self.doorPaused(in:)) } set { write(\.doorPaused, .doorPaused, newValue) } }
     nonisolated static func doorPaused(in defaults: UserDefaults) -> Bool { defaults.object(forKey: Key.doorPaused.rawValue) as? Bool ?? Places.isWalletPreview }
-
     nonisolated static func doorRouteRefusal(for route: Door.MacRoute, in defaults: UserDefaults) -> String? {
         let profile = securityProfile(in: defaults)
         return switch route {
@@ -159,7 +143,6 @@ final class AppSettings {
             profile.allowsTokenInference ? nil : profile.refusalMessage(for: route.providerName)
         }
     }
-
     var review: Bool { get { bool(\.review, .review, default: true) } set { write(\.review, .review, newValue); if newValue { neverReword = false } } }
     var savedChats: Bool { get { bool(\.savedChats, .savedChats, default: true) } set { write(\.savedChats, .savedChats, newValue) } }
     var nearTor: Bool { get { bool(\.nearTor, .nearTor) } set { write(\.nearTor, .nearTor, newValue) } }
@@ -233,7 +216,6 @@ final class AppSettings {
     nonisolated static func localReasoningEffort(in defaults: UserDefaults) -> LocalReasoningEffort {
         defaults.string(forKey: Key.localReasoningEffort.rawValue).flatMap(LocalReasoningEffort.init(rawValue:)) ?? .balanced
     }
-
     struct ExternalLocalSelection: Equatable, Sendable {
         let serverName: String; let baseURL: URL; let modelID: String
         var displayName: String {
@@ -242,9 +224,7 @@ final class AppSettings {
                 .replacingOccurrences(of: "_", with: " ")
         }
     }
-
     var externalLocalSelection: ExternalLocalSelection? { read(\.externalLocalSelection, Self.externalLocalSelection(in:)) }
-
     func selectExternalLocal(_ model: DiscoveredLocalModel?) {
         withMutation(keyPath: \.externalLocalSelection) {
             if let model, LocalServerDiscovery.isLoopback(model.baseURL) {
@@ -256,7 +236,6 @@ final class AppSettings {
             }
         }
     }
-
     nonisolated static func externalLocalSelection(in defaults: UserDefaults) -> ExternalLocalSelection? {
         guard let urlText = defaults.string(forKey: Key.externalLocalServerURL.rawValue),
               let url = URL(string: urlText), LocalServerDiscovery.isLoopback(url),
@@ -264,11 +243,8 @@ final class AppSettings {
         else { return nil }
         return ExternalLocalSelection(serverName: defaults.string(forKey: Key.externalLocalServerName.rawValue) ?? "Local Server", baseURL: url, modelID: modelID)
     }
-
     var smartPrivatePreset: SmartPrivatePreset { get { raw(\.smartPrivatePreset, .smartPrivatePreset, default: .fast) } set { write(\.smartPrivatePreset, .smartPrivatePreset, newValue.rawValue) } }
-
     // MARK: - Inference Serving QoS Guardrails
-
     var servingPauseOnBattery: Bool { get { bool(\.servingPauseOnBattery, .servingPauseOnBattery, default: true) } set { write(\.servingPauseOnBattery, .servingPauseOnBattery, newValue) } }
     var servingPauseOnHighThermal: Bool { get { bool(\.servingPauseOnHighThermal, .servingPauseOnHighThermal, default: true) } set { write(\.servingPauseOnHighThermal, .servingPauseOnHighThermal, newValue) } }
     var servingQuietHoursEnabled: Bool { get { bool(\.servingQuietHoursEnabled, .servingQuietHoursEnabled) } set { write(\.servingQuietHoursEnabled, .servingQuietHoursEnabled, newValue) } }
@@ -280,7 +256,6 @@ final class AppSettings {
     var servingIdleMaxRAMGB: Int { get { int(\.servingIdleMaxRAMGB, .servingIdleMaxRAMGB, default: 0) } set { write(\.servingIdleMaxRAMGB, .servingIdleMaxRAMGB, max(0, newValue)) } }
     var servingIdleAfterMinutes: Int { get { int(\.servingIdleAfterMinutes, .servingIdleAfterMinutes, default: 2) } set { write(\.servingIdleAfterMinutes, .servingIdleAfterMinutes, max(1, min(120, newValue))) } }
     var darkbloomLocalHandoff: Bool { get { bool(\.darkbloomLocalHandoff, .darkbloomLocalHandoff, default: true) } set { write(\.darkbloomLocalHandoff, .darkbloomLocalHandoff, newValue) } }
-
     #if DARKBLOOM
     nonisolated static func servingQoSPolicy(in defaults: UserDefaults) -> ServingQoSPolicy {
         ServingQoSPolicy(
@@ -296,12 +271,9 @@ final class AppSettings {
             idleAfterMinutes: (defaults.object(forKey: Key.servingIdleAfterMinutes.rawValue) as? Int) ?? 2)
     }
     #endif
-
     // MARK: - Providers & Funding Rails
-
     var vModel: String? { get { optString(\.vModel, .vModel) } set { write(\.vModel, .vModel, newValue) } }
     nonisolated static func vModel(in defaults: UserDefaults) -> String? { defaults.string(forKey: Key.vModel.rawValue) }
-
     var promptRewriting: PromptRewriting {
         get { neverReword ? .off : (review ? .review : .automatic) }
         set {
@@ -312,7 +284,6 @@ final class AppSettings {
             }
         }
     }
-
     var autoWithdrawBeforeExpiry: Bool { get { bool(\.autoWithdrawBeforeExpiry, .autoWithdrawBeforeExpiry) } set { write(\.autoWithdrawBeforeExpiry, .autoWithdrawBeforeExpiry, newValue) } }
     var payProvider: PayProvider { get { raw(\.payProvider, .payProvider, default: .boundless) } set { write(\.payProvider, .payProvider, newValue.rawValue) } }
     var veniceModel: VeniceChoice? { get { codable(\.veniceModel, key: Key.veniceModel.rawValue) } set { writeCodable(\.veniceModel, key: Key.veniceModel.rawValue, newValue) } }
@@ -323,7 +294,6 @@ final class AppSettings {
         set { write(\.veniceStakingWatchAddress, .veniceStakingWatchAddress, newValue.trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
     var veniceUncertainTopUp: VeniceTopUpGuard? { get { codable(\.veniceUncertainTopUp, key: Self.veniceUncertainTopUpKey) } set { writeCodable(\.veniceUncertainTopUp, key: Self.veniceUncertainTopUpKey, newValue) } }
-
     var surplusModel: SurplusChoice? { get { codable(\.surplusModel, key: Key.surplusModel.rawValue) } set { writeCodable(\.surplusModel, key: Key.surplusModel.rawValue, newValue) } }
     var surplusPays: SurplusChat.Pays { get { raw(\.surplusPays, .surplusPays, default: .wallet) } set { write(\.surplusPays, .surplusPays, newValue.rawValue) } }
     var surplusPrivacyLevel: SurplusPrivacyLevel { get { raw(\.surplusPrivacyLevel, .surplusPrivacyLevel, default: .default) } set { write(\.surplusPrivacyLevel, .surplusPrivacyLevel, newValue.rawValue) } }
@@ -336,9 +306,7 @@ final class AppSettings {
     }
     var surplusPreferExactUsage: Bool { get { bool(\.surplusPreferExactUsage, .surplusPreferExactUsage, default: true) } set { write(\.surplusPreferExactUsage, .surplusPreferExactUsage, newValue) } }
     var surplusUncertainPayment: SurplusPaymentGuard? { get { codable(\.surplusUncertainPayment, key: Self.surplusUncertainPaymentKey) } set { writeCodable(\.surplusUncertainPayment, key: Self.surplusUncertainPaymentKey, newValue) } }
-
     // MARK: - Local Access (opt-in, Local Mode only)
-
     var localShareMacInfo: Bool { get { bool(\.localShareMacInfo, .localShareMacInfo) } set { write(\.localShareMacInfo, .localShareMacInfo, newValue) } }
     var localUseMemory: Bool { get { read(\.localUseMemory, Self.localUseMemory(in:)) } set { write(\.localUseMemory, .localUseMemory, newValue) } }
     nonisolated static func localUseMemory(in defaults: UserDefaults) -> Bool { defaults.bool(forKey: Key.localUseMemory.rawValue) }
@@ -362,7 +330,6 @@ final class AppSettings {
     var localUseCalendar: Bool { get { bool(\.localUseCalendar, .localUseCalendar) } set { write(\.localUseCalendar, .localUseCalendar, newValue) } }
     var localUseReminders: Bool { get { bool(\.localUseReminders, .localUseReminders) } set { write(\.localUseReminders, .localUseReminders, newValue) } }
     var localUseContacts: Bool { get { bool(\.localUseContacts, .localUseContacts) } set { write(\.localUseContacts, .localUseContacts, newValue) } }
-
     var localContextOptions: LocalContextOptions {
         LocalContextOptions(
             shareMacInfo: localShareMacInfo, useMemory: localUseMemory, syncHermesMemory: localSyncHermesMemory,
@@ -370,7 +337,6 @@ final class AppSettings {
             approvedFolders: ProjectProfileResolver.effectiveApprovedFolders(active: activeProjectProfile, globalFolders: localApprovedFolders),
             useCalendar: localUseCalendar, useReminders: localUseReminders, useContacts: localUseContacts)
     }
-
     var activeLocalContextSummary: [String] {
         var names: [String] = []
         if let project = activeProjectProfile { names.append("Project: \(project.name)") }
@@ -387,9 +353,7 @@ final class AppSettings {
         if localUseContacts { names.append("Contacts") }
         return names
     }
-
     // MARK: - Saved Project Profiles
-
     var projectProfiles: [ProjectProfile] {
         get { read(\.projectProfiles, Self.projectProfiles(in:)) }
         set { withMutation(keyPath: \.projectProfiles) { if let d = try? JSONEncoder().encode(newValue) { defaults.set(d, forKey: Key.projectProfiles.rawValue) } } }
@@ -401,7 +365,6 @@ final class AppSettings {
     nonisolated static func activeProjectProfileID(in defaults: UserDefaults) -> UUID? { defaults.string(forKey: Key.activeProjectProfileID.rawValue).flatMap(UUID.init(uuidString:)) }
     var activeProjectProfile: ProjectProfile? { activeProjectProfileID.flatMap { id in projectProfiles.first { $0.id == id } } }
     nonisolated static func activeProjectProfile(in defaults: UserDefaults) -> ProjectProfile? { activeProjectProfileID(in: defaults).flatMap { id in projectProfiles(in: defaults).first { $0.id == id } } }
-
     func saveProjectProfile(_ profile: ProjectProfile) {
         var next = projectProfiles, updated = profile; updated.updatedAt = .now
         if let idx = next.firstIndex(where: { $0.id == updated.id }) { next[idx] = updated } else { next.append(updated) }
@@ -421,21 +384,17 @@ final class AppSettings {
         case .keepCurrent, .near, .venice, .surplus, .boundless, .zkapi: break
         }
     }
-
     var depositExpires: Date? { get { access(keyPath: \.depositExpires); return defaults.object(forKey: Key.depositExpires.rawValue) as? Date } set { write(\.depositExpires, .depositExpires, newValue) } }
-
     enum PortRefusal: Error, Equatable {
         case outOfRange, taken
         var words: String { self == .outOfRange ? "Use a number from 1024 to 65535." : "Another app is using this port." }
     }
-
     func choose(port text: String, open: UInt16?) throws(PortRefusal) {
         guard let number = Int(text.trimmingCharacters(in: .whitespaces)), Self.doorPorts.contains(number) else { throw .outOfRange }
         let port = UInt16(number)
         guard port == doorPort || port == open || Self.isFree(port) else { throw .taken }
         write(\.doorPort, .doorPort, number)
     }
-
     nonisolated static func isFree(_ port: UInt16) -> Bool {
         let probe = socket(AF_INET, SOCK_STREAM, 0)
         guard probe >= 0 else { return false }
@@ -447,19 +406,15 @@ final class AppSettings {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(probe, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 }
         }
     }
-
     var walletTermsVersion: Int { get { int(\.walletTermsVersion, .walletTermsVersion) } set { write(\.walletTermsVersion, .walletTermsVersion, newValue) } }
     var walletTermsAcceptedAt: Date? { get { access(keyPath: \.walletTermsAcceptedAt); return defaults.object(forKey: Key.walletTermsAcceptedAt.rawValue) as? Date } set { write(\.walletTermsAcceptedAt, .walletTermsAcceptedAt, newValue) } }
     var walletTermsAccepted: Bool { walletTermsVersion >= Self.currentWalletTermsVersion }
     func acceptWalletTerms() { walletTermsVersion = Self.currentWalletTermsVersion; walletTermsAcceptedAt = .now }
-
     var anonFundsTermsVersion: Int { get { int(\.anonFundsTermsVersion, .anonFundsTermsVersion) } set { write(\.anonFundsTermsVersion, .anonFundsTermsVersion, newValue) } }
     var anonFundsTermsAcceptedAt: Date? { get { access(keyPath: \.anonFundsTermsAcceptedAt); return defaults.object(forKey: Key.anonFundsTermsAcceptedAt.rawValue) as? Date } set { write(\.anonFundsTermsAcceptedAt, .anonFundsTermsAcceptedAt, newValue) } }
     var anonFundsTermsAccepted: Bool { anonFundsTermsVersion >= Self.currentAnonFundsTermsVersion }
     func acceptAnonFundsTerms() { anonFundsTermsVersion = Self.currentAnonFundsTermsVersion; anonFundsTermsAcceptedAt = .now }
-
     // MARK: - Connected Apps & Firewall
-
     var doorPayment: DoorPayment { get { read(\.doorPayment, Self.doorPayment(in:)) } set { write(\.doorPayment, .doorPayment, newValue.rawValue) } }
     nonisolated static func doorPayment(in defaults: UserDefaults) -> DoorPayment { defaults.string(forKey: Key.doorPayment.rawValue).flatMap(DoorPayment.init) ?? .zkapi }
     var doorModel: String {
@@ -483,7 +438,6 @@ final class AppSettings {
         defaults.string(forKey: Key.doorNeuralPIIFailurePolicy.rawValue).flatMap(NeuralPIIFailurePolicy.init(rawValue:)) ?? .block
     }
     var doorPrivateTerms: String { get { string(\.doorPrivateTerms, .doorPrivateTerms) } set { write(\.doorPrivateTerms, .doorPrivateTerms, newValue) } }
-
     var firewallSnapshot: FirewallSettingsSnapshot {
         let rewriteMode: FirewallRewriteMode = switch promptRewriting { case .review: .review; case .automatic: .automatic; case .off: .off }
         return FirewallSettingsSnapshot(
@@ -494,7 +448,6 @@ final class AppSettings {
             boundlessAttribution: boundlessAttribution)
     }
     var firewallLevel: FirewallLevel { FirewallLevel.detect(from: firewallSnapshot) }
-
     func applyFirewallPreset(_ preset: FirewallPreset) {
         let next = FirewallLevel.applying(preset, to: firewallSnapshot)
         if next.securityProfile != securityProfile { securityProfile = next.securityProfile }
@@ -510,7 +463,6 @@ final class AppSettings {
         case .strict, .paranoid: if neural.isInstalledOnDisk { doorNeuralPII = true; neural.refreshInstallState(loadIfPresent: true) }
         }
     }
-
     var doorPrivacyPolicy: PrivacyShieldPolicy { Self.doorPrivacyPolicy(in: defaults) }
     nonisolated static func doorPrivacyPolicy(in defaults: UserDefaults) -> PrivacyShieldPolicy { doorPrivacyPolicy(forProjectID: nil, in: defaults).policy }
     nonisolated static func doorPrivacyPolicy(forProjectID projectID: UUID?, in defaults: UserDefaults) -> (policy: PrivacyShieldPolicy, projectName: String?) {
@@ -522,9 +474,7 @@ final class AppSettings {
             privateTerms: PrivacyShieldPolicy.parsePrivateTerms(rawTerms))
         return (policy, selectedProject?.name)
     }
-
     // MARK: - Local Voice & Spend Guardrails
-
     var localVoiceAutoSpeak: Bool { get { bool(\.localVoiceAutoSpeak, .localVoiceAutoSpeak) } set { write(\.localVoiceAutoSpeak, .localVoiceAutoSpeak, newValue) } }
     var yukonRunnerConfig: YukonRunnerConfig {
         get { access(keyPath: \.yukonRunnerConfig); return defaults.data(forKey: Key.yukonRunnerConfig.rawValue).flatMap { try? JSONDecoder().decode(YukonRunnerConfig.self, from: $0) } ?? YukonRunnerConfig() }
@@ -544,7 +494,6 @@ final class AppSettings {
     nonisolated static func spendAllowedNetworks(in defaults: UserDefaults) -> Set<PaymentNetwork.ID> {
         defaults.stringArray(forKey: Key.spendAllowedNetworks.rawValue).map { Set($0.compactMap(PaymentNetwork.ID.init(rawValue:))) } ?? Set(PaymentNetwork.ID.allCases)
     }
-
     nonisolated static func spendPolicy(in defaults: UserDefaults) -> SpendPolicy {
         let daily = defaults.string(forKey: Key.spendDailyLimitUSD.rawValue).map { ArcUSDC.parseUSD($0)?.microUnits ?? 0 } ?? SpendPolicy.defaultDailyLimitMicroUSD
         let monthly: UInt64? = if let raw = defaults.string(forKey: Key.spendMonthlyLimitUSD.rawValue) {
@@ -553,7 +502,6 @@ final class AppSettings {
         let perCall = defaults.string(forKey: Key.spendPerCallLimitUSD.rawValue).map { ArcUSDC.parseUSD($0)?.microUnits ?? 0 } ?? SpendPolicy.defaultPerCallLimitMicroUSD
         return SpendPolicy(enabled: defaults.bool(forKey: Key.spendGuardEnabled.rawValue), dailyLimitMicroUSD: daily, monthlyLimitMicroUSD: monthly, perCallLimitMicroUSD: perCall, allowedNetworks: spendAllowedNetworks(in: defaults))
     }
-
     func restore() {
         for key in Key.allCases {
             switch key {
@@ -585,9 +533,7 @@ final class AppSettings {
         }
     }
 }
-
 private extension String { var nilIfEmpty: String? { isEmpty ? nil : self } }
-
 enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
     case local, near, venice, surplus, tempo, zkapi
     var id: Self { self }
@@ -604,30 +550,25 @@ enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
         switch self { case .local: true; case .zkapi: profile.allowsZkAPI; case .near: profile.allowsNear; case .venice, .surplus, .tempo: profile.allowsTokenInference }
     }
 }
-
 enum PayProvider: String, CaseIterable, Identifiable {
     case venice, surplus, boundless
     var id: Self { self }
     var title: String { switch self { case .venice: "Venice (Base USDC)"; case .surplus: "Surplus (Base USDC / Key)"; case .boundless: "Boundless (Tempo USDC.e)" } }
     var shortTitle: String { switch self { case .venice: "Venice"; case .surplus: "Surplus"; case .boundless: "Boundless" } }
 }
-
 struct SurplusChoice: Codable, Equatable, Sendable { let id: String; let name: String }
 struct VeniceChoice: Codable, Equatable, Sendable { let id: String; let name: String; let tier: VeniceTier }
-
 enum PromptRewriting: String, CaseIterable, Identifiable {
     case review, automatic, off
     var id: Self { self }
     var title: String { switch self { case .review: "Review before sending"; case .automatic: "Automatic"; case .off: "Off (reduces privacy)" } }
 }
-
 enum FreeMemory: String, CaseIterable, Identifiable {
     case twoMinutes, fiveMinutes, fifteenMinutes, oneHour, never
     var id: Self { self }
     var title: String { switch self { case .twoMinutes: "After 2 minutes"; case .fiveMinutes: "After 5 minutes"; case .fifteenMinutes: "After 15 minutes"; case .oneHour: "After 1 hour"; case .never: "Never" } }
     var after: Duration? { switch self { case .twoMinutes: .seconds(120); case .fiveMinutes: .seconds(300); case .fifteenMinutes: .seconds(900); case .oneHour: .seconds(3600); case .never: nil } }
 }
-
 struct Shortcut: Codable, Equatable {
     let keyCode: UInt32; let modifiers: UInt32; let key: String
     init?(keyCode: UInt16, flags: NSEvent.ModifierFlags, key: String) {
@@ -647,7 +588,6 @@ struct Shortcut: Codable, Equatable {
         kVK_F1: "F1", kVK_F2: "F2", kVK_F3: "F3", kVK_F4: "F4", kVK_F5: "F5", kVK_F6: "F6", kVK_F7: "F7", kVK_F8: "F8", kVK_F9: "F9", kVK_F10: "F10", kVK_F11: "F11", kVK_F12: "F12",
     ]
 }
-
 @MainActor
 enum LoginItem {
     enum Stage: Equatable {

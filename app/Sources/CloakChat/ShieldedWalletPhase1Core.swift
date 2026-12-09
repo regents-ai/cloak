@@ -3,7 +3,6 @@ import Darwin
 import Foundation
 import Network
 import Security
-
 public struct ShieldedWalletProblem: Error, Equatable, Sendable {
     public let message: String
     public init(message: String) { self.message = message }
@@ -16,14 +15,12 @@ public struct ShieldedWalletProblem: Error, Equatable, Sendable {
     public static let torBootstrapFailed = Self(message: "Tor couldn’t bootstrap a circuit in time. Refusing clearnet fallback."), directDisallowed = Self(message: "Anon only requires Tor for every Shielded Wallet connection.")
     public static let authenticationCancelled = Self(message: "Touch ID or password confirmation was cancelled."), invalidChecksum = Self(message: "That Ethereum address has an invalid EIP-55 checksum. Check the capitalization.")
 }
-
 public enum ShieldedWalletTransportDecision: Equatable, Sendable { case offline, torRequired, directClearnetOptIn }
 public enum ShieldedWalletTransportPolicy {
     public static func decide(profile: SecurityProfile, allowDirectWithoutTor: Bool) -> ShieldedWalletTransportDecision {
         switch profile { case .localOnly: .offline; case .anonCloud: .torRequired; case .privateCloud: allowDirectWithoutTor ? .directClearnetOptIn : .torRequired }
     }
 }
-
 public enum ShieldedEIP55 {
     public enum Validation: Equatable, Sendable { case valid(checksummed: String), invalidChecksum(expected: String), invalidFormat }
     public static func validate(_ raw: String) -> Validation {
@@ -65,20 +62,17 @@ public enum ShieldedEIP55 {
     }
     @inline(__always) private static func rotl(_ x: UInt64, by n: UInt64) -> UInt64 { (x << n) | (x >> (64 - n)) }
 }
-
 public enum ShieldedWalletTransport: Sendable, Equatable { case tor(socketPath: String), directClearnet }
 public struct ShieldedWalletEndpoint: Hashable, Sendable {
     public let host: String; public let port: UInt16
     public init(host: String, port: UInt16 = 443) { self.host = host.lowercased(); self.port = port }
     public static func validatedTLSPort(_ port: UInt16) -> Bool { port == 443 || port == 9067 || port >= 1024 }
 }
-
 public final class ShieldedWalletTunnel: Sendable {
     public let port: UInt16; public let transport: ShieldedWalletTransport; private let listener: NWListener
     private static let queue = DispatchQueue(label: "sh.regents.cloak.shielded-wallet.tunnel"), headLimit = 8192
     private init(port: UInt16, transport: ShieldedWalletTransport, listener: NWListener) { self.port = port; self.transport = transport; self.listener = listener }
     public static func start(allowing hosts: Set<String>, transport: ShieldedWalletTransport) async throws -> ShieldedWalletTunnel { try await start(allowingEndpoints: Set(hosts.map { ShieldedWalletEndpoint(host: $0, port: 443) }), transport: transport) }
-
     public static func start(allowingEndpoints endpoints: Set<ShieldedWalletEndpoint>, transport: ShieldedWalletTransport) async throws -> ShieldedWalletTunnel {
         let normalized = Set(endpoints.compactMap { ep -> ShieldedWalletEndpoint? in
             let h = ep.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -100,10 +94,8 @@ public final class ShieldedWalletTunnel: Sendable {
         }
         return ShieldedWalletTunnel(port: port, transport: transport, listener: listener)
     }
-
     public func stop() { listener.cancel() }
     public struct ConnectRequest: Equatable, Sendable { public let host: String; public let port: UInt16; public let circuitTag: String? }
-
     public static func parseConnect(in head: Data, allowedPorts: Set<UInt16> = [443]) -> ConnectRequest? {
         guard let text = String(data: head, encoding: .utf8) else { return nil }
         let lines = text.components(separatedBy: "\r\n"), parts = (lines.first ?? "").components(separatedBy: " ")
@@ -116,13 +108,11 @@ public final class ShieldedWalletTunnel: Sendable {
         }
         return ConnectRequest(host: host, port: port, circuitTag: tag)
     }
-
     public static func isolationCredentials(tag: String?) -> (username: Data, password: Data) {
         var bytes = [UInt8](repeating: 0, count: 16); _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
         let nonce = bytes.map { String(format: "%02x", $0) }.joined()
         return (Data("sw-\((tag ?? "cloak").prefix(40))-\(nonce.prefix(16))".utf8.prefix(250)), Data(nonce.suffix(16).utf8))
     }
-
     private static func readHead(of client: NWConnection, buffered: Data, allowing endpoints: Set<ShieldedWalletEndpoint>, allowedPorts: Set<UInt16>, transport: ShieldedWalletTransport) {
         client.receive(minimumIncompleteLength: 1, maximumLength: headLimit - buffered.count) { content, _, isComplete, error in
             var buf = buffered; if let content { buf.append(content) }
@@ -137,7 +127,6 @@ public final class ShieldedWalletTunnel: Sendable {
             else { readHead(of: client, buffered: buf, allowing: endpoints, allowedPorts: allowedPorts, transport: transport) }
         }
     }
-
     private static func replyAndClose(_ client: NWConnection, status: String) { client.send(content: Data("HTTP/1.1 \(status)\r\nConnection: close\r\n\r\n".utf8), completion: .contentProcessed { _ in client.cancel() }) }
     private static func establishAndPump(client: NWConnection, upstream: NWConnection, early: Data) {
         client.send(content: Data("HTTP/1.1 200 Connection established\r\n\r\n".utf8), isComplete: false, completion: .contentProcessed { err in
@@ -198,7 +187,6 @@ public final class ShieldedWalletTunnel: Sendable {
     }
     private static func close(_ first: NWConnection, _ second: NWConnection) { for c in [first, second] { c.stateUpdateHandler = nil; c.cancel() } }
 }
-
 @MainActor public protocol ShieldedPasteboardBacking: AnyObject { var changeCount: Int { get }; func write(_ text: String, concealed: Bool) -> Int; func clear() }
 @MainActor public final class SystemShieldedPasteboard: ShieldedPasteboardBacking {
     private static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType"), concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")

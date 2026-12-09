@@ -19,7 +19,6 @@ import { shieldedWalletIpc } from "../lib/shieldedWalletIpc";
 import { deviceNoun, secretAccountLabel, secretBackingName, type CloakPlatform } from "../lib/platform";
 import { errText } from "../lib/format";
 import { useTauriEvent } from "../lib/hooks";
-
 type SubTab = "overview" | "privacyPools" | "swaps" | "fundAi" | "vaultsAudit" | "pool" | "activity";
 type ActiveModal = null | "import" | "forget" | "export" | "terms";
 const SUB_TABS: Array<{ id: SubTab; label: string; icon: typeof ShieldCheck }> = [
@@ -30,7 +29,6 @@ const SUB_TABS: Array<{ id: SubTab; label: string; icon: typeof ShieldCheck }> =
 const PPV2_CHAINS = new Set<number>([1, 8453, 11155111]);
 const ACTIVITY_FILTERS = [["all", "All"], ["deposit", "Shielded"], ["send", "Private sends"], ["withdraw", "Unshielded"]] as const;
 const ENTRY_STATUS_LABEL: Record<string, string> = { poi_standby: "POI standby", confirmed: "Confirmed", pending: "Pending", failed: "Failed" };
-
 function transportMeta(mode: Exclude<TransportMode, "tor">, platform: CloakPlatform): {
   pillTone: "amber" | "red" | "neutral"; pillLabel: string; bannerTone: "warn" | "err" | "neutral"; role?: "alert" | "status"; title?: string; body: string; cta: string; ctaTarget: "cloud" | "general"; Icon: typeof ShieldAlert;
 } {
@@ -38,7 +36,6 @@ function transportMeta(mode: Exclude<TransportMode, "tor">, platform: CloakPlatf
   if (mode === "torRequiredUnavailable") return { pillTone: "red", pillLabel: "Tor required", bannerTone: "err", role: "alert", title: "Network blocked until Tor is running", body: "Your security profile requires Tor SOCKS5 routing before Cloak Private Funds can connect.", cta: "Open Cloud & Credits", ctaTarget: "cloud", Icon: AlertTriangle };
   return { pillTone: "neutral", pillLabel: "Offline · Local Only", bannerTone: "neutral", body: `Allowed connections is set to Local ${deviceNoun(platform)} only. Network actions are hard-blocked; saved balances stay readable offline.`, cta: "Allowed connections…", ctaTarget: "general", Icon: Lock };
 }
-
 const PhraseGrid = ({ words }: { words: string[] }) => (
   <ol aria-label="Recovery phrase words" className="grid grid-cols-2 sm:grid-cols-3 gap-2 rounded-[8px] bg-subtle border border-hairline p-3">
     {words.map((word, idx) => <li key={`${idx}-${word}`} className="flex items-center gap-2 rounded-[6px] bg-card border border-hairline px-2.5 py-1.5"><span className="w-5 text-right text-[11px] tabular-nums text-muted">{idx + 1}</span><span className="font-mono-cloak text-[12.5px] font-medium">{word}</span></li>)}
@@ -53,7 +50,6 @@ const AddressRow = ({ label, address, badge, onCopy }: { label: string; address:
     <button type="button" aria-label={`Copy ${label} address`} className="cloak-btn-secondary inline-flex items-center gap-1.5 shrink-0" onClick={onCopy}><Copy aria-hidden="true" className="h-3.5 w-3.5" /><span>Copy</span></button>
   </div>
 );
-
 export function ShieldedWalletView({ platform, termsAccepted, termsAcceptedAt, onStateUpdated, onOpenPrivateCloud, onOpenGeneral, onAnnounce }: {
   platform: CloakPlatform; termsAccepted: boolean; termsAcceptedAt: string | null; onStateUpdated: (next: AppStateSnapshot) => void; onOpenPrivateCloud: () => void; onOpenGeneral: () => void; onAnnounce: (msg: string) => void;
 }) {
@@ -69,7 +65,6 @@ export function ShieldedWalletView({ platform, termsAccepted, termsAcceptedAt, o
   const [exp, setExp] = useState<{ format: "csv" | "json"; unredacted: boolean; busy: boolean }>({ format: "csv", unredacted: false, busy: false });
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]), phase2SeqRef = useRef(0), importInputId = useId(), importErrorId = useId();
   const dev = deviceNoun(platform), vaultName = secretBackingName(platform), acctLabel = secretAccountLabel(platform);
-
   const refreshPhase2 = useCallback(async () => {
     const seq = ++phase2SeqRef.current; setLoadingPhase2(true); setPhase2Error(null);
     try {
@@ -87,7 +82,6 @@ export function ShieldedWalletView({ platform, termsAccepted, termsAcceptedAt, o
       if (errs.length > 0) setPhase2Error(errs.join(" · "));
     } finally { if (phase2SeqRef.current === seq) setLoadingPhase2(false); }
   }, []);
-
   const refreshStatus = useCallback(async () => {
     if (!termsAccepted) return;
     try {
@@ -96,10 +90,8 @@ export function ShieldedWalletView({ platform, termsAccepted, termsAcceptedAt, o
       setStatus(next); if (next.hasWallet && next.isOpen) void refreshPhase2();
     } catch (err) { setErrorMsg(errText(err)); }
   }, [termsAccepted, refreshPhase2]);
-
   useEffect(() => { if (termsAccepted) void refreshStatus(); return () => { setRevealedPhrase(null); void shieldedWalletIpc.clearClipboard().catch(() => {}); }; }, [termsAccepted, refreshStatus]);
   useTauriEvent(shieldedWalletIpc.onProgress, (evt) => { if (evt.kind === "block") setSyncProgress({ block: evt.block, target: evt.target }); if (evt.kind === "artifact") setArtifactProg({ circuit: evt.circuit, done: evt.done, total: evt.total }); });
-
   const runSafe = async (fn: () => Promise<void>) => { setErrorMsg(null); try { await fn(); } catch (err) { setErrorMsg(errText(err)); } };
   const handleSelectNetwork = (network: ShieldedWalletNetwork) => void runSafe(async () => {
     phase2SeqRef.current += 1; setRevealedPhrase(null); setStealth(null); setSyncing(false); setSyncProgress(null); setPrewarming(false); setArtifactProg(null);
@@ -135,21 +127,17 @@ export function ShieldedWalletView({ platform, termsAccepted, termsAcceptedAt, o
     const next = e.key === "ArrowRight" ? (index + 1) % SUB_TABS.length : e.key === "ArrowLeft" ? (index - 1 + SUB_TABS.length) % SUB_TABS.length : e.key === "Home" ? 0 : e.key === "End" ? SUB_TABS.length - 1 : -1;
     if (next >= 0) { e.preventDefault(); setSubTab(SUB_TABS[next].id); tabRefs.current[next]?.focus(); }
   };
-
   const lockedNotesCount = useMemo(() => (phase2.notes?.notes ?? []).filter((n) => n.lockState !== "spendable").length, [phase2.notes]);
   const filteredActivity = useMemo(() => { const all = phase2.activity?.entries ?? []; return activityFilter === "all" ? all : all.filter((e) => e.kind === activityFilter); }, [phase2.activity, activityFilter]);
-
   if (!termsAccepted) return (<div className="mx-auto max-w-[880px] space-y-5 pb-16"><header className="space-y-1"><div className="flex flex-wrap items-center gap-2"><h1 className="text-[22px] font-semibold tracking-tight">Cloak Private Funds</h1><StatusPill tone="amber">Beta</StatusPill></div><p className="text-[12.5px] text-sec">Self-custodial RAILGUN v2 and Privacy Pools v2 shielded balances over Tor.</p></header><AnonFundsTermsGateCard platform={platform} onAccepted={onStateUpdated} onAnnounce={onAnnounce} /></div>);
   if (!status && fundsRail === "evm") return <div role="status" className="mx-auto flex max-w-[880px] items-center gap-2 py-12 text-[13px] text-sec"><Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /><span>Loading Cloak Private Funds…</span></div>;
   if (fundsRail === "zcash") return (<div className="mx-auto max-w-[880px] space-y-5 pb-16"><header className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-2"><h1 className="text-[22px] font-semibold tracking-tight">Cloak Private Funds</h1><StatusPill tone="amber">Beta</StatusPill></div><SegmentedControl<"evm" | "zcash"> ariaLabel="Private Funds rail" value={fundsRail} onChange={setFundsRail} options={[{ value: "evm", label: "EVM Shielded" }, { value: "zcash", label: "Zcash (ZEC)" }]} /></header><ZcashWalletView platform={platform} onOpenPrivateCloud={onOpenPrivateCloud} onOpenGeneral={onOpenGeneral} onAnnounce={onAnnounce} /></div>);
   if (!status) return null;
-
   const chains = phase2.chains?.chains ?? FALLBACK_SHIELDED_CHAINS, selectableChains = chains.filter((c) => c.chainId !== 31337 && (c.hasNativeRailgunPool || PPV2_CHAINS.has(c.chainId))), bridgeChains = chains.filter((c) => !c.hasNativeRailgunPool && !PPV2_CHAINS.has(c.chainId));
   const onlineAllowed = status.transportMode === "tor" || status.transportMode === "directDegraded", activeChainId = networkKeyToChainId(status.network);
   const tMeta = status.transportMode === "tor" ? null : transportMeta(status.transportMode, platform), TransportIcon = tMeta?.Icon ?? null;
   const checkpointBlock = status.opened?.syncedCheckpointBlock ?? null, isSynced = Boolean(status.snapshot), hasPausedCheckpoint = !isSynced && checkpointBlock !== null && checkpointBlock > 0, syncButtonLabel = hasPausedCheckpoint ? "Resume" : "Sync", artifacts = status.opened?.artifacts ?? null;
   const clipboardCopy = platform === "windows" ? "Hidden by default. Copied secrets are excluded from Windows Clipboard History and cleared after 30 seconds." : "Hidden by default. Copied secrets are automatically cleared from your clipboard after 30 seconds.";
-
   return (
     <div className="mx-auto max-w-[880px] space-y-5 pb-16">
       <header className="flex flex-wrap items-start justify-between gap-3">

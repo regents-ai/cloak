@@ -4,13 +4,11 @@ import CloakControl
 import LocalAuthentication
 import SwiftUI
 import UniformTypeIdentifiers
-
 struct WalletRecoverySheet: View {
     enum Mode: String, CaseIterable, Identifiable {
         case export = "Back Up", restore = "Restore"
         var id: Self { self }
     }
-
     let wallet: Wallet; let veniceMode: VeniceMode; var surplusMode: SurplusMode? = nil; let arcMode: ArcMode
     var onVaultSealed: (@MainActor (Data, [WalletRecoveryVault.WalletKind: String]) async -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
@@ -18,12 +16,10 @@ struct WalletRecoverySheet: View {
     @State private var passphrase = ""; @State private var confirmPassphrase = ""
     @State private var busy = false; @State private var errorMessage: String?; @State private var successMessage: String?
     @State private var selectedBackupURL: URL?; @State private var restorePassphrase = ""; @State private var unlockedPayload: WalletRecoveryVault.Payload?
-
     private var exportableWallets: [(kind: WalletRecoveryVault.WalletKind, address: String)] {
         [(.venice, veniceMode.presence.address), (.surplus, surplusMode?.presence.address), (.tempo, wallet.presence.address), (.arc, arcMode.presence.address)]
             .compactMap { k, a in a.map { (k, $0) } }
     }
-
     var body: some View {
         ActionSheetChrome(title: "Wallet Recovery", subtitle: "An encrypted backup of the wallet keys on this Mac.", symbol: "lock.shield", width: 580, height: 520) {
             InfoButton("Encryption", note: "PBKDF2-HMAC-SHA512 (600,000 rounds) with ChaChaPoly, in a file only you can read. It holds the Venice, Boundless and Arc wallet keys.")
@@ -43,7 +39,6 @@ struct WalletRecoverySheet: View {
         .onChange(of: mode) { errorMessage = nil; successMessage = nil }
         .onDisappear { passphrase = ""; confirmPassphrase = ""; restorePassphrase = ""; unlockedPayload = nil }
     }
-
     @ViewBuilder private var exportSections: some View {
         Section("Wallets") {
             if exportableWallets.isEmpty {
@@ -74,7 +69,6 @@ struct WalletRecoverySheet: View {
             } header: { Text("Encrypt & Save") } footer: { Text("Asks for Touch ID first. Keep the file and passphrase apart: Cloak can't recover a forgotten passphrase.") }
         }
     }
-
     @ViewBuilder private var restoreSections: some View {
         Section("Backup File") {
             HStack {
@@ -106,7 +100,6 @@ struct WalletRecoverySheet: View {
             } header: { Text("In Backup") } footer: { Text("Backed up \(payload.exportedAt.formatted(date: .abbreviated, time: .shortened)). Cloak never replaces a different wallet already on this Mac.") }
         }
     }
-
     private func existingStatus(for entry: WalletRecoveryVault.Entry) -> (label: String, tone: Tone, canImport: Bool) {
         let p: WalletPresence? = switch entry.kind { case .venice: veniceMode.presence; case .surplus: surplusMode?.presence; case .tempo: wallet.presence; case .arc: arcMode.presence }
         guard let p else { return ("Unavailable", .off, false) }
@@ -117,7 +110,6 @@ struct WalletRecoverySheet: View {
         case .unreadable: return ("Keychain locked", .attention, false)
         }
     }
-
     private func exportVault() {
         busy = true; errorMessage = nil; successMessage = nil
         let targets = exportableWallets, secretPass = passphrase
@@ -128,7 +120,6 @@ struct WalletRecoverySheet: View {
             do { guard try await ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Authenticate to export an encrypted backup of your Cloak wallet keys.") else { return } }
             catch let e as LAError where e.code == .userCancel || e.code == .appCancel || e.code == .systemCancel { return }
             catch { errorMessage = "Authentication failed."; return }
-
             let sealedData: Data
             do {
                 sealedData = try await Task.detached(priority: .userInitiated) {
@@ -139,7 +130,6 @@ struct WalletRecoverySheet: View {
                     return try WalletRecoveryVault.seal(entries: entries, passphrase: secretPass)
                 }.value
             } catch { errorMessage = error.localizedDescription; return }
-
             let panel = NSSavePanel()
             let tag = ISO8601DateFormatter.string(from: .now, timeZone: .current, formatOptions: [.withFullDate])
             panel.nameFieldStringValue = "Regents-Cloak-Wallets-\(tag).\(WalletRecoveryVault.fileExtension)"
@@ -153,14 +143,12 @@ struct WalletRecoverySheet: View {
             } catch { errorMessage = "Could not write backup file: \(error.localizedDescription)" }
         }
     }
-
     private func pickBackupFile() {
         let panel = NSOpenPanel(); panel.canChooseFiles = true; panel.canChooseDirectories = false; panel.allowsMultipleSelection = false
         if let t = UTType(filenameExtension: WalletRecoveryVault.fileExtension) { panel.allowedContentTypes = [t, .json] }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         selectedBackupURL = url; unlockedPayload = nil; errorMessage = nil; successMessage = nil
     }
-
     private func unlockBackup() {
         guard let url = selectedBackupURL else { return }
         busy = true; errorMessage = nil; successMessage = nil; let pass = restorePassphrase
@@ -172,7 +160,6 @@ struct WalletRecoverySheet: View {
             } catch { unlockedPayload = nil; errorMessage = error.localizedDescription }
         }
     }
-
     private func restoreMissingWallets(from payload: WalletRecoveryVault.Payload) {
         busy = true; errorMessage = nil; successMessage = nil
         Task {

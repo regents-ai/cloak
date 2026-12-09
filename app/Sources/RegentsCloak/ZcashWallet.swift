@@ -3,11 +3,9 @@ import CloakControl
 import CloakSupervisor
 import Foundation
 import LocalAuthentication
-
 @MainActor @Observable
 final class ZcashWallet {
     static let shared = ZcashWallet()
-
     enum State: Equatable {
         case locked, offline, synchronizing(height: UInt64, tip: UInt64), ready, pendingIncoming, pendingOutgoing, migrationRequired(String), networkDisagreement(String), outcomeUnknown(txids: [String])
         var label: String {
@@ -19,18 +17,15 @@ final class ZcashWallet {
             }
         }
     }
-
     private(set) var state: State = .locked; private(set) var hasWallet = false; private(set) var network: ZcashNetwork = .testnet
     private(set) var opened: ZcashWalletOpened?; private(set) var balances: ZcashBalances?; private(set) var syncState: ZcashSyncState?
     private(set) var receiveAddress: ZcashReceiveAddress?; private(set) var history: [ZcashHistoryItem] = []; private(set) var pendingReview: ZcashPreparedPayment?; private(set) var pendingTxids: [String] = []
     private(set) var proving = false; private(set) var busy = false; private(set) var torBootstrapping = false; var lastError: String?; private(set) var lastBroadcastNotice: String?
-
     @ObservationIgnored private let vault = ZcashWalletVault()
     @ObservationIgnored private var engine: ZcashWalletEngine?; @ObservationIgnored private var tor: ShieldedWalletTor?
     @ObservationIgnored private var sessionGen: UInt64 = 0; @ObservationIgnored private var routeEpoch = UUID().uuidString
     @ObservationIgnored private var reviewSessionGen: UInt64 = 0; @ObservationIgnored private var reviewRouteEpoch = ""; @ObservationIgnored private var activeTask: Task<Void, Never>?
     private static let directOptInKey = "zcashWalletAllowDirectWithoutTor", customEndpointPrefix = "zcashWalletCustomEndpoint."
-
     private init() { refreshLocalPresence() }
     var securityProfile: SecurityProfile { AppSettings.standard.securityProfile }
     var isTorLocked: Bool { securityProfile == .anonCloud }
@@ -52,11 +47,9 @@ final class ZcashWallet {
         guard let port = UInt16(s[s.index(after: idx)...]), !host.isEmpty, !host.contains("/"), !host.contains(where: \.isWhitespace), ShieldedWalletEndpoint.validatedTLSPort(port) else { return nil }
         return ShieldedWalletEndpoint(host: host, port: port)
     }
-
     var dataDirectory: URL { Places.support.appending(path: "Zcash Wallet/\(network.rawValue)") }
     var torDirectory: URL { Places.support.appending(path: "Zcash Wallet/tor") }
     var torPID: pid_t? { tor?.isRunning == true ? tor?.pid : nil }
-
     func refreshLocalPresence() {
         hasWallet = (try? vault.exists(network: network)) ?? false
         if !hasWallet { state = .locked; opened = nil; balances = nil; history = []; receiveAddress = nil; pendingReview = nil } else if !online && engine == nil { state = .offline }
@@ -68,7 +61,6 @@ final class ZcashWallet {
     func securityProfileChanged() { invalidateRouteAndLock() }
     func stopForQuit() { lock(); tor?.stop(); tor = nil }
     private func invalidateRouteAndLock() { routeEpoch = UUID().uuidString; pendingReview = nil; lock(); if !online { state = .offline } }
-
     func lock() {
         activeTask?.cancel(); activeTask = nil; proving = false; busy = false; pendingReview = nil; opened = nil; receiveAddress = nil
         ShieldedWalletClipboard.shared.clearNowIfOwned()
@@ -76,7 +68,6 @@ final class ZcashWallet {
         if transportDecision != .torRequired { tor?.stop(); tor = nil }
         state = online ? .locked : .offline
     }
-
     func runtimePackTransport() async throws -> PackDownloadTransport {
         switch transportDecision { case .offline: .offline; case .directClearnetOptIn: .direct; case .torRequired: .torUnixSocket(path: try await ensureTor().socketPath) }
     }
@@ -99,7 +90,6 @@ final class ZcashWallet {
         torBootstrapping = true; defer { torBootstrapping = false }
         let started = try await ShieldedWalletTor.start(executable: ShieldedWalletTor.bundledExecutable, dataDirectory: torDirectory); tor = started; return started
     }
-
     private func startEngine(online onlineSession: Bool) async throws -> ZcashWalletEngine {
         if let existing = engine, await existing.isRunning { return existing }
         guard let ep = activeEndpoint else { throw ZcashWalletError.invalidEndpoint }
@@ -118,12 +108,10 @@ final class ZcashWallet {
             engine = eng; return eng
         } catch { tunnel?.stop(); throw error }
     }
-
     private func authenticateOwner(reason: String) async throws {
         do { guard try await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) else { throw ZcashWalletError.authenticationCancelled } }
         catch let e as LAError where [.userCancel, .appCancel, .systemCancel].contains(e.code) { throw ZcashWalletError.authenticationCancelled }
     }
-
     func generateNewSeedForBackup() async throws -> ZcashCreatedWallet {
         if network == .mainnet && !ZcashNetwork.isMainnetEnabled { throw ZcashWalletError.mainnetDisabled }
         let (binURL, sha256) = try resolvedHelperBinary(), scratch = FileManager.default.temporaryDirectory.appending(path: "cloak-zcash-preview-\(UUID().uuidString)")

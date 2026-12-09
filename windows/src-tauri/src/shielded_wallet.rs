@@ -2,7 +2,6 @@
 //! SHA-256 fail-closed sidecar verification, sandboxed child + Job Object,
 //! loopback HTTP `CONNECT :443` host-allowlist tunnel over Tor SOCKS5 (`IsolateSOCKSAuth` + `ATYP=0x03`),
 //! JSON-RPC protocol framing, 30s guarded clipboard auto-clear, and unified Phase 2-4 IPC dispatch.
-
 use std::collections::HashSet;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
@@ -12,7 +11,6 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use cloak_core::{
@@ -28,7 +26,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use zeroize::Zeroizing;
-
 use crate::clipboard_guard::{AutoClearClipboard, SystemClipboardBacking};
 use crate::shielded_hw::{
     EngineHardwareDeriveReply, HW_CUSTODY_MODEL, HW_DISCLOSURE_SUMMARY, HardwareCustodyError,
@@ -50,7 +47,6 @@ use crate::shielded_phase3::{
 };
 use crate::wallet_vault::{ShieldedSecret, ShieldedWalletVault, WalletVaultError};
 use crate::{AppError, CloakRuntime};
-
 pub const EVENT_SHIELDED_WALLET_PROGRESS: &str = "cloak://shielded-wallet-progress";
 const TUNNEL_HEAD_LIMIT: usize = 8192;
 const CLIPBOARD_CLEAR_DELAY: Duration = Duration::from_secs(30);
@@ -64,16 +60,13 @@ const COMMON_ALLOWED_SERVICES: &[&str] = &[
     "relayer-v2-prod-149184580131.us-east1.run.app", "relayer-v2-staging-149184580131.us-east1.run.app",
     "gateway.pinata.cloud",
 ];
-
 // ---------------------------------------------------------------------------
 // Network Config, Dev Gate, SecurityProfile Policy & Sidecar SHA-256 Verifier
 // ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone)]
 pub struct ShieldedWalletNetworkConfig {
     pub network_json: Value, pub allowed_hosts: HashSet<String>, pub test_chain_port: Option<u16>, pub state_suffix: String,
 }
-
 fn build_network_config(net: ShieldedWalletNetwork, test_chain_file: &Path) -> Result<ShieldedWalletNetworkConfig, AppError> {
     let rpc_host = match net {
         ShieldedChainId::Ethereum => Some("ethereum-rpc.publicnode.com"),
@@ -107,21 +100,18 @@ fn build_network_config(net: ShieldedWalletNetwork, test_chain_file: &Path) -> R
         test_chain_port: Some(port), state_suffix: format!("-{chain_id}-{instance}"),
     })
 }
-
 camel_enum!(pub enum TransportModeDto { Offline, Tor, TorRequiredUnavailable, DirectDegraded });
 camel_struct!(pub struct ShieldedWalletDevStatusDto {
     pub enabled: bool, pub dev_toggle_available: bool, pub gate_source: String,
     pub sidecar_present: bool, pub sidecar_verified: bool, pub sidecar_message: Option<String>,
     pub transport_mode: TransportModeDto, pub tor_socks_addr: Option<String>,
 });
-
 fn env_truthy(val: &str) -> bool { matches!(val.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on") }
 pub fn compile_or_env_dev_flag() -> Option<&'static str> {
     if option_env!("CLOAK_SHIELDED_WALLET_DEV").is_some_and(env_truthy) { Some("compile-flag") }
     else if std::env::var("CLOAK_SHIELDED_WALLET_DEV").ok().as_deref().is_some_and(env_truthy) { Some("env") }
     else { None }
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WalletNetworkPolicy { Offline, TorSocks5(SocketAddr), DirectDegraded }
 impl WalletNetworkPolicy {
@@ -129,7 +119,6 @@ impl WalletNetworkPolicy {
         match self { Self::Offline => TransportModeDto::Offline, Self::TorSocks5(_) => TransportModeDto::Tor, Self::DirectDegraded => TransportModeDto::DirectDegraded }
     }
 }
-
 pub fn resolve_network_policy(profile: CoreSecurityProfile, token_tor_enabled: bool, tor_socks: Option<SocketAddr>) -> Result<WalletNetworkPolicy, AppError> {
     match profile {
         CoreSecurityProfile::LocalOnly => Ok(WalletNetworkPolicy::Offline),
@@ -141,7 +130,6 @@ pub fn resolve_network_policy(profile: CoreSecurityProfile, token_tor_enabled: b
         },
     }
 }
-
 /// Zcash funds transport parity with macOS `ShieldedWalletTransportPolicy`:
 /// `PrivateCloud` defaults to Tor-required (`zcash_allow_direct_without_tor == false`) and NEVER silently degrades to Direct.
 pub fn resolve_zcash_network_policy(profile: CoreSecurityProfile, zcash_allow_direct_without_tor: bool, tor_socks: Option<SocketAddr>) -> Result<WalletNetworkPolicy, AppError> {
@@ -152,10 +140,8 @@ pub fn resolve_zcash_network_policy(profile: CoreSecurityProfile, zcash_allow_di
         CoreSecurityProfile::PrivateCloud => tor_socks.map(WalletNetworkPolicy::TorSocks5).ok_or_else(|| AppError::SecurityProfileBlocked("Tor is required by default for Zcash Private Funds. Start Tor first, or explicitly opt into Direct mode.".into())),
     }
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedSidecar { pub path: PathBuf, pub sha256_hex: String }
-
 pub fn locate_wallet_sidecar() -> Option<PathBuf> {
     if let Ok(custom) = std::env::var("CLOAK_WALLET_BIN") {
         let p = PathBuf::from(custom.trim());
@@ -197,9 +183,7 @@ pub fn locate_wallet_sidecar() -> Option<PathBuf> {
     }
     None
 }
-
 fn is_valid_sha256_hex(raw: &str) -> bool { raw.len() == 64 && raw.bytes().all(|b| b.is_ascii_hexdigit()) }
-
 fn parse_checksum_manifest(contents: &str, file_name: &str) -> Option<String> {
     for line in contents.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         let mut parts = line.split_whitespace();
@@ -218,7 +202,6 @@ fn parse_checksum_manifest(contents: &str, file_name: &str) -> Option<String> {
     }
     None
 }
-
 fn expected_sha256_for_sidecar(path: &Path, allow_env: bool) -> Option<String> {
     if let Some(pin) = crate::pins::expected_sha256(crate::pins::PINS, crate::pins::WALLET) {
         if is_valid_sha256_hex(pin) { return Some(pin.to_ascii_lowercase()); }
@@ -234,7 +217,6 @@ fn expected_sha256_for_sidecar(path: &Path, allow_env: bool) -> Option<String> {
     }
     None
 }
-
 pub fn verify_sidecar_sha256(path: &Path, expected_hex: Option<&str>) -> Result<VerifiedSidecar, AppError> {
     let meta = fs::symlink_metadata(path).map_err(|_| AppError::Runtime("cloak-wallet sidecar binary was not found on disk.".into()))?;
     if meta.file_type().is_symlink() || !meta.is_file() {
@@ -249,21 +231,17 @@ pub fn verify_sidecar_sha256(path: &Path, expected_hex: Option<&str>) -> Result<
     }
     Ok(VerifiedSidecar { path: path.to_path_buf(), sha256_hex: actual })
 }
-
 // ---------------------------------------------------------------------------
 // Loopback Host-Allowlist Tunnel (HTTP CONNECT :443 -> Tor SOCKS5 / Direct)
 // ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TunnelUpstream { TorSocks5(SocketAddr), Direct }
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TunnelEndpoint { pub host: String, pub port: u16 }
 impl TunnelEndpoint {
     pub fn new(host: impl Into<String>, port: u16) -> Self { Self { host: host.into().trim().to_ascii_lowercase(), port } }
     pub fn is_valid_tls_port(port: u16) -> bool { port == 443 || port == 9067 || port >= 1024 }
 }
-
 pub struct ShieldedWalletTunnel { port: u16, shutdown_tx: watch::Sender<bool> }
 impl ShieldedWalletTunnel {
     pub async fn start(allowed_hosts: HashSet<String>, upstream: TunnelUpstream) -> Result<Self, AppError> {
@@ -301,21 +279,17 @@ impl ShieldedWalletTunnel {
     pub fn stop(&self) { let _ = self.shutdown_tx.send(true); }
 }
 impl Drop for ShieldedWalletTunnel { fn drop(&mut self) { self.stop(); } }
-
 pub(crate) fn is_valid_domain_host(host: &str) -> bool {
     !host.is_empty() && host.len() <= 253 && host.parse::<IpAddr>().is_err() && host.split('.').all(|l| {
         !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-')
             && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     })
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectRequest { pub host: String, pub port: u16, pub circuit_tag: Option<String> }
-
 pub fn parse_connect_request(head: &[u8]) -> Option<ConnectRequest> {
     parse_connect_request_with_ports(head, &HashSet::from([443]))
 }
-
 pub fn parse_connect_request_with_ports(head: &[u8], allowed_ports: &HashSet<u16>) -> Option<ConnectRequest> {
     let mut lines = std::str::from_utf8(head).ok()?.split("\r\n");
     let mut parts = lines.next()?.split(' ');
@@ -340,7 +314,6 @@ pub fn parse_connect_request_with_ports(head: &[u8], allowed_ports: &HashSet<u16
     }
     Some(ConnectRequest { host, port, circuit_tag })
 }
-
 fn isolation_credentials(circuit_tag: Option<&str>) -> (String, String) {
     let mut nonce = [0u8; 16];
     rand::rngs::OsRng.fill_bytes(&mut nonce);
@@ -349,7 +322,6 @@ fn isolation_credentials(circuit_tag: Option<&str>) -> (String, String) {
     let tag = if sanitized.is_empty() { "cloak" } else { &sanitized };
     (format!("sw-{tag}-{}", &nonce_hex[..16]), nonce_hex[16..].into())
 }
-
 async fn handle_tunnel_client(mut client: TcpStream, allowed_endpoints: Arc<HashSet<TunnelEndpoint>>, allowed_ports: Arc<HashSet<u16>>, upstream_mode: TunnelUpstream) {
     let (mut buf, mut chunk) = (Vec::with_capacity(1024), [0u8; 1024]);
     let head_end = loop {
@@ -378,12 +350,10 @@ async fn handle_tunnel_client(mut client: TcpStream, allowed_endpoints: Arc<Hash
     if !early.is_empty() && upstream.write_all(early).await.is_err() { return; }
     let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
 }
-
 async fn read_exact_to(stream: &mut TcpStream, buf: &mut [u8], secs: u64, msg: &str) -> io::Result<()> {
     tokio::time::timeout(Duration::from_secs(secs), stream.read_exact(buf)).await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, msg))?.map(|_| ())
 }
-
 async fn dial_socks5_domain(socks_addr: SocketAddr, host: &str, port: u16, circuit_tag: Option<&str>) -> io::Result<TcpStream> {
     let hb = host.as_bytes();
     if hb.is_empty() || hb.len() > 255 { return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid SOCKS5 hostname length")); }
@@ -393,7 +363,6 @@ async fn dial_socks5_domain(socks_addr: SocketAddr, host: &str, port: u16, circu
     let mut resp = [0u8; 2];
     read_exact_to(&mut stream, &mut resp, 15, "Tor SOCKS5 greeting timeout").await?;
     if resp != [0x05, 0x02] { return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Tor SOCKS5 proxy rejected IsolateSOCKSAuth authentication method")); }
-
     let (user, pass) = isolation_credentials(circuit_tag);
     let mut auth = Vec::with_capacity(3 + user.len() + pass.len());
     auth.extend_from_slice(&[0x01, user.len() as u8]); auth.extend_from_slice(user.as_bytes());
@@ -401,12 +370,10 @@ async fn dial_socks5_domain(socks_addr: SocketAddr, host: &str, port: u16, circu
     stream.write_all(&auth).await?;
     read_exact_to(&mut stream, &mut resp, 15, "Tor SOCKS5 auth timeout").await?;
     if resp != [0x01, 0x00] { return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Tor SOCKS5 proxy rejected isolation credentials")); }
-
     let mut req = Vec::with_capacity(7 + hb.len());
     req.extend_from_slice(&[0x05, 0x01, 0x00, 0x03, hb.len() as u8]);
     req.extend_from_slice(hb); req.extend_from_slice(&port.to_be_bytes());
     stream.write_all(&req).await?;
-
     let mut hdr = [0u8; 4];
     read_exact_to(&mut stream, &mut hdr, 30, "Tor SOCKS5 connect reply timeout").await?;
     if hdr[0] != 0x05 || hdr[1] != 0x00 { return Err(io::Error::new(io::ErrorKind::ConnectionRefused, format!("Tor SOCKS5 connect failed (code 0x{:02x})", hdr[1]))); }
@@ -423,11 +390,9 @@ async fn dial_socks5_domain(socks_addr: SocketAddr, host: &str, port: u16, circu
     read_exact_to(&mut stream, &mut drain, 15, "Tor SOCKS5 bound address timeout").await?;
     Ok(stream)
 }
-
 // ---------------------------------------------------------------------------
 // Core Protocol Types & Direct Phase 2 Value Normalizers
 // ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum ShieldedAction {
@@ -448,7 +413,6 @@ impl ShieldedAction {
         }
     }
 }
-
 camel_struct!(pub struct ShieldedOpenedDto {
     #[serde(rename = "walletID", alias = "walletId")] pub wallet_id: String,
     pub private_address: String, pub public_address: Option<String>, pub can_send: bool, pub snapshot: Option<Value>,
@@ -471,19 +435,16 @@ pub enum ShieldedProgressEventDto {
     Artifact { circuit: String, done: u32, total: u32 },
 }
 camel_struct!(pub struct ShieldedQuoteHandleDto { pub quote_id: String, pub quote: Value });
-
 camel_struct!(pub struct ShieldedActivityEntryDto {
     pub id: String, pub timestamp: String, pub kind: String, #[serde(default)] pub token: Option<String>,
     pub symbol: String, pub decimals: u8, pub amount_units: String, #[serde(default)] pub fee_units: Option<String>,
     #[serde(default)] pub counterparty: Option<String>, #[serde(default)] pub tx_hash: Option<String>,
     #[serde(default)] pub block_number: Option<u64>, pub status: String, #[serde(default)] pub memo: Option<String>,
 });
-
 fn v_get<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a Value> { keys.iter().find_map(|k| v.get(*k)).filter(|x| !x.is_null()) }
 fn v_str(v: &Value, keys: &[&str]) -> Option<String> { v_get(v, keys).and_then(Value::as_str).map(str::to_string).filter(|s| !s.trim().is_empty()) }
 fn v_u64(v: &Value, keys: &[&str]) -> Option<u64> { v_get(v, keys).and_then(|x| x.as_u64().or_else(|| x.as_i64().and_then(|n| u64::try_from(n).ok()))) }
 fn v_i64(v: &Value, keys: &[&str]) -> Option<i64> { v_get(v, keys).and_then(Value::as_i64) }
-
 fn default_decimals_for_symbol(symbol: &str) -> u8 {
     match symbol.trim().to_ascii_uppercase().as_str() { "USDC" | "USDT" | "USDC.E" => 6, "WBTC" => 8, _ => 18 }
 }
@@ -508,11 +469,9 @@ fn resolve_sym_dec(v: &Value) -> (String, u8) {
     let dec = v_u64(v, &["decimals"]).and_then(|d| u8::try_from(d).ok()).unwrap_or_else(|| default_decimals_for_symbol(&sym));
     (sym, dec)
 }
-
 fn pool_stats_unavailable(net: ShieldedWalletNetwork, reason: String) -> Value {
     json!({ "status": "unavailable", "reason": reason, "network": net.network_name(), "asOfBlock": null, "updatedAt": null, "isStale": false, "staleReason": null, "buckets": [], "totalShieldedEvents": 0, "disclaimer": POOL_DISCLAIMER })
 }
-
 fn normalize_pool_stats(p: &Value, network: ShieldedWalletNetwork) -> Value {
     let buckets: Vec<Value> = p.get("buckets").and_then(Value::as_array).into_iter().flatten().map(|b| {
         let (symbol, decimals) = resolve_sym_dec(b);
@@ -547,7 +506,6 @@ fn normalize_pool_stats(p: &Value, network: ShieldedWalletNetwork) -> Value {
         "aspApprovedLeafCount": v_u64(p, &["aspApprovedLeafCount", "asp_approved_leaf_count"]),
     })
 }
-
 fn normalize_notes(p: &Value) -> Value {
     let notes: Vec<Value> = p.get("notes").and_then(Value::as_array).into_iter().flatten().filter_map(|n| {
         let id = v_str(n, &["id"])?;
@@ -592,7 +550,6 @@ fn normalize_notes(p: &Value) -> Value {
     }).collect();
     json!({ "status": if notes.is_empty() { "empty" } else { "available" }, "reason": null, "asOfBlock": v_u64(p, &["asOfBlock", "as_of_block"]), "notes": notes })
 }
-
 fn normalize_activity(p: &Value) -> Value {
     let entries: Vec<Value> = p.get("entries").and_then(Value::as_array).into_iter().flatten().filter_map(|e| {
         let (id, raw_kind, status) = (v_str(e, &["id"])?, v_str(e, &["kind"])?, v_str(e, &["status"])?);
@@ -617,11 +574,9 @@ fn normalize_activity(p: &Value) -> Value {
     }).collect();
     json!({ "status": if entries.is_empty() { "empty" } else { "available" }, "reason": null, "entries": entries })
 }
-
 // ---------------------------------------------------------------------------
 // Engine Transport Seam & JSON-RPC Client
 // ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone)]
 pub struct EngineFailure { pub code: String, pub message: String }
 impl std::fmt::Display for EngineFailure {
@@ -631,9 +586,7 @@ pub enum EngineCallError { Failure(EngineFailure), Transport(String) }
 impl From<EngineCallError> for AppError {
     fn from(v: EngineCallError) -> Self { match v { EngineCallError::Failure(f) => AppError::Runtime(f.message), EngineCallError::Transport(m) => AppError::Runtime(m) } }
 }
-
 pub type ProgressSink = dyn Fn(ShieldedProgressEventDto) + Send + Sync;
-
 pub trait WalletEngineTransport: Send {
     fn request(&mut self, request_line: Zeroizing<Vec<u8>>, on_progress: Option<&ProgressSink>) -> Result<Value, EngineCallError>;
     fn is_alive(&mut self) -> bool;
@@ -641,7 +594,6 @@ pub trait WalletEngineTransport: Send {
     fn child_pid(&self) -> Option<u32> { None }
     fn tunnel_shutdown(&self) -> Option<watch::Sender<bool>> { None }
 }
-
 fn build_sidecar_proxy_env(tunnel_port: Option<u16>, test_chain_port: Option<u16>, artifact_port: u16) -> Vec<(&'static str, String)> {
     let mut bypass = Vec::with_capacity(4);
     if let Some(p) = test_chain_port { bypass.extend([format!("127.0.0.1:{p}"), format!("localhost:{p}")]); }
@@ -652,7 +604,6 @@ fn build_sidecar_proxy_env(tunnel_port: Option<u16>, test_chain_port: Option<u16
     else { env.extend([("HTTPS_PROXY", "http://127.0.0.1:9".into()), ("HTTP_PROXY", "http://127.0.0.1:9".into())]); }
     env
 }
-
 pub struct ChildWalletTransport {
     child: Child, stdin: Option<ChildStdin>, stdout: BufReader<ChildStdout>, _job: ProcessJobObject, tunnel: Option<ShieldedWalletTunnel>,
 }
@@ -722,9 +673,7 @@ impl WalletEngineTransport for ChildWalletTransport {
     fn tunnel_shutdown(&self) -> Option<watch::Sender<bool>> { self.tunnel.as_ref().map(|t| t.shutdown_handle()) }
 }
 impl Drop for ChildWalletTransport { fn drop(&mut self) { self.stop(); } }
-
 enum EngineLine { Progress(ShieldedProgressEventDto), Ok(Value), Error(EngineFailure) }
-
 fn parse_engine_line(bytes: &[u8]) -> Result<EngineLine, String> {
     let value: Value = serde_json::from_slice(bytes).map_err(|_| BAD_WALLET_REPLY.to_string())?;
     let map = value.as_object().filter(|m| m.len() == 1).ok_or_else(|| BAD_WALLET_REPLY.to_string())?;
@@ -752,7 +701,6 @@ fn parse_engine_line(bytes: &[u8]) -> Result<EngineLine, String> {
     }
     Err(BAD_WALLET_REPLY.into())
 }
-
 pub struct ShieldedEngineClient { transport: Box<dyn WalletEngineTransport> }
 impl ShieldedEngineClient {
     pub fn new(transport: Box<dyn WalletEngineTransport>) -> Self { Self { transport } }
@@ -760,7 +708,6 @@ impl ShieldedEngineClient {
     pub fn stop(&mut self) { self.transport.stop(); }
     pub fn child_pid(&self) -> Option<u32> { self.transport.child_pid() }
     pub fn tunnel_shutdown(&self) -> Option<watch::Sender<bool>> { self.transport.tunnel_shutdown() }
-
     fn decode_reply<T: DeserializeOwned>(val: Value, msg: &str) -> Result<T, AppError> {
         serde_json::from_value(val).map_err(|_| AppError::Runtime(msg.into()))
     }
@@ -781,7 +728,6 @@ impl ShieldedEngineClient {
         }
         Ok(None)
     }
-
     pub fn phrase(&mut self) -> Result<Zeroizing<String>, AppError> {
         let ok = self.call_simple("phrase", None)?;
         ok.get("phrase").and_then(Value::as_str).map(|s| Zeroizing::new(s.into())).ok_or_else(|| AppError::Runtime(BAD_WALLET_REPLY.into()))
@@ -922,11 +868,9 @@ impl ShieldedEngineClient {
         })
     }
 }
-
 // ---------------------------------------------------------------------------
 // CSV Formula-Injection Neutralization & Redacted-by-Default Export
 // ---------------------------------------------------------------------------
-
 pub fn csv_safe_cell(raw: &str) -> String {
     let needs_prefix = raw.trim_start_matches(' ').chars().next().is_some_and(|c| matches!(c, '=' | '+' | '-' | '@' | '\t' | '\r'));
     let neutralized = if needs_prefix { format!("'{raw}") } else { raw.to_string() };
@@ -959,17 +903,14 @@ pub fn format_activity_receipt_json(entries: &[ShieldedActivityEntryDto], includ
     }).collect();
     serde_json::to_string_pretty(&json!({ "schema": "regents-cloak.shielded-wallet-receipt.v1", "redacted": !include_unredacted, "exportedAt": chrono::Utc::now().to_rfc3339(), "entries": sanitized })).map_err(|e| AppError::Storage(e.to_string()))
 }
-
 // ---------------------------------------------------------------------------
 // Managed Application State (`ShieldedWalletManager`)
 // ---------------------------------------------------------------------------
-
 struct LiveSession {
     client: ShieldedEngineClient, network: ShieldedWalletNetwork, transport_mode: TransportModeDto,
     opened: ShieldedOpenedDto, snapshot: Option<Value>, state_file_v2: PathBuf, state_file: PathBuf,
     pending_quote: Option<(String, Value)>,
 }
-
 fn force_kill_pid(pid: u32) {
     if pid == 0 { return; }
     #[cfg(windows)]
@@ -985,14 +926,12 @@ fn force_kill_pid(pid: u32) {
         if let Ok(p) = i32::try_from(pid) && p > 0 { unsafe { let _ = kill(-p, 9); let _ = kill(p, 9); } }
     }
 }
-
 pub struct ShieldedWalletManager {
     data_dir: PathBuf, vault: ShieldedWalletVault, network: Mutex<ShieldedWalletNetwork>,
     dev_toggle_override: Mutex<Option<bool>>, session: tokio::sync::Mutex<Option<LiveSession>>,
     active_child_pid: Arc<AtomicU32>, active_tunnel_shutdown: Mutex<Option<watch::Sender<bool>>>,
     clipboard: Mutex<Option<Arc<AutoClearClipboard>>>, phase3_ledger: Phase3ExecutionLedger,
 }
-
 impl ShieldedWalletManager {
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
         let dir = data_dir.into();
@@ -1034,7 +973,6 @@ impl ShieldedWalletManager {
         if let Ok(mut g) = self.network.lock() { *g = next; }
         let _ = write_owner_only_atomically(&self.data_dir.join("Shielded Wallet").join("network.txt"), next.network_name().as_bytes());
     }
-
     fn missing_sidecar_message() -> String {
         let bin = if cfg!(windows) { "cloak-wallet.exe" } else { "cloak-wallet" };
         format!("{bin} sidecar binary is not installed in this build.")
@@ -1101,7 +1039,6 @@ impl ShieldedWalletManager {
         if let Ok(mut g) = self.session.try_lock() && let Some(mut live) = g.take() { live.client.stop(); }
         self.clear_clipboard_if_owned();
     }
-
     async fn spawn_engine_for_network(&self, runtime: &CloakRuntime, config: Option<&ShieldedWalletNetworkConfig>, require_online: bool) -> Result<(ShieldedEngineClient, TransportModeDto), AppError> {
         let verified = self.verify_and_locate_sidecar()?;
         let cfg = runtime.door_state.config();
@@ -1116,7 +1053,6 @@ impl ShieldedWalletManager {
         };
         Ok((ShieldedEngineClient::new(Box::new(ChildWalletTransport::spawn(&verified, tunnel, test_port, &self.data_dir)?)), mode))
     }
-
     async fn ensure_open_session(&self, runtime: &CloakRuntime, require_online: bool) -> Result<(), AppError> {
         let (network, (desired_mode, _)) = (self.current_network(), self.compute_transport_status(runtime));
         let mut guard = self.session.lock().await;
@@ -1144,7 +1080,6 @@ impl ShieldedWalletManager {
         *guard = Some(LiveSession { client, network, transport_mode: mode, opened, snapshot, state_file_v2, state_file, pending_quote: None });
         Ok(())
     }
-
     async fn with_live_session<T: Send + 'static, F: FnOnce(&mut LiveSession) -> Result<T, AppError> + Send + 'static>(&self, label: &str, f: F) -> Result<T, AppError> {
         let mut guard = self.session.lock().await;
         let Some(mut live) = guard.take() else { return Err(AppError::Runtime("Wallet session is not open.".into())); };
@@ -1152,7 +1087,6 @@ impl ShieldedWalletManager {
         if live.client.is_alive() { *guard = Some(live); }
         res
     }
-
     async fn live_or_unavail(
         &self, runtime: &CloakRuntime, label: &str, fallback: Value,
         f: impl FnOnce(&mut LiveSession) -> Result<Value, AppError> + Send + 'static,
@@ -1162,13 +1096,11 @@ impl ShieldedWalletManager {
         }
         self.with_live_session(label, f).await
     }
-
     async fn run_offline_engine<T: Send + 'static, F: FnOnce(&mut ShieldedEngineClient) -> Result<T, AppError> + Send + 'static>(&self, runtime: &CloakRuntime, label: &str, f: F) -> Result<T, AppError> {
         let (mut client, _) = self.spawn_engine_for_network(runtime, None, false).await?;
         tokio::task::spawn_blocking(move || { let r = f(&mut client); client.stop(); r }).await.map_err(|e| AppError::Runtime(format!("{label} worker failed: {e}")))?
     }
 }
-
 async fn require_owner(app: &AppHandle, prompt: &str, cancel_msg: &str) -> Result<(), AppError> {
     if !crate::funds::confirm_owner_for(app, prompt).await? { return Err(AppError::Vault(cancel_msg.into())); }
     Ok(())
@@ -1201,14 +1133,12 @@ fn enforce_device_policy(mut device: HardwareDeviceDto) -> HardwareDeviceDto {
     if let Some(reason) = local_err { device.version_allowed = false; if device.block_reason.is_none() { device.block_reason = Some(reason); } }
     device
 }
-
 fn parse_payload<T: DeserializeOwned>(payload: Option<Value>) -> Result<T, AppError> {
     serde_json::from_value(payload.unwrap_or(Value::Null)).map_err(|e| AppError::InvalidInput(format!("Invalid Shielded Wallet request: {e}")))
 }
 fn to_val<T: Serialize>(v: T) -> Result<Value, AppError> {
     serde_json::to_value(v).map_err(|e| AppError::Runtime(e.to_string()))
 }
-
 async fn execute_verified_phase3(
     w: &ShieldedWalletManager, label: &str, quote_id: String, verified_hash: String, ephemeral: Option<String>,
     run: impl FnOnce(&mut ShieldedEngineClient) -> Result<Value, AppError> + Send + 'static,
@@ -1221,23 +1151,19 @@ async fn execute_verified_phase3(
     w.phase3_ledger.mark_consumed(&quote_id, &verified_hash, ephemeral.as_deref());
     Ok(receipt)
 }
-
 // ---------------------------------------------------------------------------
 // Strictly-Scoped Tauri v2 Commands (2 dev-gate + 1 unified dispatch)
 // ---------------------------------------------------------------------------
-
 #[tauri::command]
 pub async fn shielded_wallet_dev_status(runtime: State<'_, Arc<CloakRuntime>>, wallet: State<'_, Arc<ShieldedWalletManager>>) -> Result<ShieldedWalletDevStatusDto, AppError> {
     Ok(wallet.dev_status(&runtime))
 }
-
 #[tauri::command]
 pub async fn shielded_wallet_set_dev_enabled(enabled: bool, runtime: State<'_, Arc<CloakRuntime>>, wallet: State<'_, Arc<ShieldedWalletManager>>) -> Result<ShieldedWalletDevStatusDto, AppError> {
     wallet.set_dev_enabled(enabled)?;
     if !enabled { wallet.stop_session().await; }
     Ok(wallet.dev_status(&runtime))
 }
-
 #[tauri::command]
 pub async fn shielded_wallet_call(
     op: String, payload: Option<Value>, app: AppHandle,
@@ -1537,7 +1463,6 @@ pub async fn shielded_wallet_call(
         other => Err(AppError::InvalidInput(format!("Unknown Cloak Private Funds op '{other}'."))),
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1545,7 +1470,6 @@ mod tests {
     use sha2::{Digest, Sha256};
     use std::collections::VecDeque;
     use std::sync::atomic::AtomicU64;
-
     #[test]
     fn sidecar_sha256_fails_closed_on_missing_or_mismatched_hash() {
         let dir = tempfile::tempdir().unwrap();
@@ -1556,7 +1480,6 @@ mod tests {
         assert_eq!(verify_sidecar_sha256(&bin, Some(&good_hash)).unwrap().sha256_hex, good_hash);
         assert_eq!(parse_checksum_manifest(&format!("{good_hash}  cloak-wallet-x86_64-pc-windows-msvc.exe\n"), "cloak-wallet-x86_64-pc-windows-msvc.exe").as_deref(), Some(good_hash.as_str()));
     }
-
     #[test]
     fn security_profile_network_policy_is_fail_closed() {
         let tor = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9050);
@@ -1566,7 +1489,6 @@ mod tests {
         assert_eq!(resolve_network_policy(CoreSecurityProfile::PrivateCloud, false, Some(tor)).unwrap(), WalletNetworkPolicy::TorSocks5(tor));
         assert!(resolve_network_policy(CoreSecurityProfile::PrivateCloud, true, None).is_err());
         assert_eq!(resolve_network_policy(CoreSecurityProfile::PrivateCloud, false, None).unwrap(), WalletNetworkPolicy::DirectDegraded);
-
         // Zcash funds transport parity: PrivateCloud defaults to Tor-required and NEVER silently degrades.
         assert_eq!(resolve_zcash_network_policy(CoreSecurityProfile::LocalOnly, false, Some(tor)).unwrap(), WalletNetworkPolicy::Offline);
         assert_eq!(resolve_zcash_network_policy(CoreSecurityProfile::LocalOnly, true, Some(tor)).unwrap(), WalletNetworkPolicy::Offline);
@@ -1577,7 +1499,6 @@ mod tests {
         assert_eq!(resolve_zcash_network_policy(CoreSecurityProfile::PrivateCloud, false, Some(tor)).unwrap(), WalletNetworkPolicy::TorSocks5(tor));
         assert_eq!(resolve_zcash_network_policy(CoreSecurityProfile::PrivateCloud, true, None).unwrap(), WalletNetworkPolicy::DirectDegraded);
     }
-
     #[tokio::test]
     async fn tunnel_endpoints_allow_443_and_9067_and_block_unlisted_ports() {
         let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1622,7 +1543,6 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), vec![("testnet.zec.rocks".into(), 443), ("lwd.testnet.example".into(), 9067)]);
         tunnel.stop();
     }
-
     #[test]
     fn parse_connect_host_enforces_443_and_valid_domain() {
         let host = |b: &[u8]| parse_connect_request(b).map(|r| r.host);
@@ -1631,7 +1551,6 @@ mod tests {
         assert_eq!(host(b"GET https://ethereum-rpc.publicnode.com HTTP/1.1"), None);
         assert_eq!(host(b"CONNECT 127.0.0.1:443 HTTP/1.1"), None);
     }
-
     #[tokio::test]
     async fn tunnel_enforces_host_allowlist_and_forwards_over_socks5_remote_dns() {
         let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1659,26 +1578,22 @@ mod tests {
         });
         let tunnel = ShieldedWalletTunnel::start(HashSet::from(["ppoi.fdi.network".into()]), TunnelUpstream::TorSocks5(socks_addr)).await.unwrap();
         let mut resp = vec![0u8; 64];
-
         let mut denied = TcpStream::connect(("127.0.0.1", tunnel.port())).await.unwrap();
         denied.write_all(b"CONNECT evil.example:443 HTTP/1.1\r\nHost: evil.example:443\r\n\r\n").await.unwrap();
         let n = denied.read(&mut resp).await.unwrap();
         assert!(String::from_utf8_lossy(&resp[..n]).starts_with("HTTP/1.1 403"));
-
         let mut c1 = TcpStream::connect(("127.0.0.1", tunnel.port())).await.unwrap();
         c1.write_all(b"CONNECT ppoi.fdi.network:443 HTTP/1.1\r\nHost: ppoi.fdi.network:443\r\n\r\n").await.unwrap();
         let n = c1.read(&mut resp).await.unwrap();
         assert!(String::from_utf8_lossy(&resp[..n]).starts_with("HTTP/1.1 200"));
         c1.write_all(b"PING").await.unwrap();
         let mut echo = [0u8; 4]; c1.read_exact(&mut echo).await.unwrap(); assert_eq!(&echo, b"PING");
-
         let auth_hdr = BASE64.encode("swap-circuit-7:x");
         let mut c2 = TcpStream::connect(("127.0.0.1", tunnel.port())).await.unwrap();
         c2.write_all(format!("CONNECT ppoi.fdi.network:443 HTTP/1.1\r\nHost: ppoi.fdi.network:443\r\nProxy-Authorization: Basic {auth_hdr}\r\n\r\n").as_bytes()).await.unwrap();
         let n = c2.read(&mut resp).await.unwrap();
         assert!(String::from_utf8_lossy(&resp[..n]).starts_with("HTTP/1.1 200"));
         c2.write_all(b"PONG").await.unwrap(); c2.read_exact(&mut echo).await.unwrap(); assert_eq!(&echo, b"PONG");
-
         socks_task.await.unwrap();
         let rec = seen.lock().unwrap();
         assert_eq!(rec.len(), 2);
@@ -1686,7 +1601,6 @@ mod tests {
         assert_eq!((rec[0].2.as_str(), rec[1].2.as_str()), ("ppoi.fdi.network", "ppoi.fdi.network"));
         tunnel.stop();
     }
-
     #[test]
     fn sidecar_proxy_env_omits_all_proxy_and_sets_artifact_and_no_proxy_ports() {
         let online = build_sidecar_proxy_env(Some(41_000), Some(8545), 52_000);
@@ -1696,7 +1610,6 @@ mod tests {
         let offline = build_sidecar_proxy_env(None, None, 53_000);
         assert!(offline.iter().any(|(k, v)| *k == "HTTPS_PROXY" && v == "http://127.0.0.1:9") && offline.iter().any(|(k, v)| *k == "HTTP_PROXY" && v == "http://127.0.0.1:9") && !offline.iter().any(|(k, _)| *k == "ALL_PROXY"));
     }
-
     struct MockEngineTransport { sent_lines: Vec<String>, responses: VecDeque<Vec<String>>, alive: bool }
     impl MockEngineTransport {
         fn new(responses: Vec<Vec<&str>>) -> Self {
@@ -1719,31 +1632,26 @@ mod tests {
         fn is_alive(&mut self) -> bool { self.alive }
         fn stop(&mut self) { self.alive = false; }
     }
-
     #[test]
     fn phase2_parsers_accept_verbatim_engine_protocol_rs_payloads() {
         let pool_json = json!({"ok":{"chainId":1,"asOfUnix":1_765_000_000i64,"staleAfterSeconds":900,"buckets":[{"tokenSymbol":"USDC","bucketAmountDecimal":"100","depositCount":14,"exitCount":9,"windowDays":30}],"isDistinctDepositorEstimate":false,"disclaimer":"Engine pool disclaimer"}}).to_string();
         let notes_json = json!({"ok":{"chainId":1,"asOfBlock":21_500_000u64,"asOfUnix":1_765_000_000i64,"notes":[{"id":"note-poi","tokenSymbol":"ETH","amountDecimal":"0.1","chainId":1,"lockReason":{"kind":"poiStandby","remainingSeconds":1800,"standbyEndsAtUnix":1_765_001_800i64},"receivedAtUnix":1_764_998_200i64,"commitmentPrefix":"0xabcd1234"},{"id":"note-spent","tokenSymbol":"ETH","amountDecimal":"0.5","chainId":1,"lockReason":{"kind":"spent"},"receivedAtUnix":1_764_900_000i64,"commitmentPrefix":"0xdeadbeef"}]}}).to_string();
         let activity_json = json!({"ok":{"chainId":1,"asOfUnix":1_765_000_000i64,"isEncryptedAtRest":true,"entries":[{"id":"act-1","kind":"transfer","tokenSymbol":"USDC","amountDecimal":"25.5","feeDecimal":"0.15","status":"confirmed","timestampUnix":1_765_000_000i64,"txHash":"0xfeedface","counterpartyLabel":"0zk1...9999","broadcastMode":"broadcaster"}]}}).to_string();
         let mut client = ShieldedEngineClient::new(Box::new(MockEngineTransport::new(vec![vec![&pool_json], vec![&notes_json], vec![&activity_json]])));
-
         let pool = client.pool_stats(ShieldedChainId::Ethereum).unwrap();
         assert_eq!((pool["status"].as_str(), pool["buckets"].as_array().unwrap().len(), pool["totalShieldedEvents"].as_u64()), (Some("available"), 1, Some(23)));
         assert_eq!((pool["buckets"][0]["symbol"].as_str(), pool["buckets"][0]["amountUnits"].as_str(), pool["buckets"][0]["depositCount"].as_u64(), pool["buckets"][0]["withdrawCount"].as_u64()), (Some("USDC"), Some("100000000"), Some(14), Some(9)));
         assert_eq!(pool["disclaimer"].as_str(), Some("Engine pool disclaimer"));
-
         let notes = client.notes_and_utxos().unwrap();
         assert_eq!((notes["status"].as_str(), notes["asOfBlock"].as_u64(), notes["notes"].as_array().unwrap().len()), (Some("available"), Some(21_500_000), 1));
         assert_eq!((notes["notes"][0]["symbol"].as_str(), notes["notes"][0]["amountUnits"].as_str(), notes["notes"][0]["lockState"].as_str()), (Some("ETH"), Some("100000000000000000"), Some("poiStandby")));
         assert!(notes["notes"][0]["unlocksAt"].is_string() && notes["notes"][0]["commitmentShort"].as_str() == Some("0xabcd1234"));
-
         let act = client.activity_history().unwrap();
         assert_eq!((act["status"].as_str(), act["entries"].as_array().unwrap().len()), (Some("available"), 1));
         assert_eq!((act["entries"][0]["symbol"].as_str(), act["entries"][0]["amountUnits"].as_str(), act["entries"][0]["feeUnits"].as_str()), (Some("USDC"), Some("25500000"), Some("150000")));
         assert_eq!((act["entries"][0]["counterparty"].as_str(), act["entries"][0]["txHash"].as_str()), (Some("0zk1...9999"), Some("0xfeedface")));
         assert!(act["entries"][0]["timestamp"].as_str().unwrap_or("").starts_with("2025-"));
     }
-
     #[test]
     fn engine_client_speaks_protocol_rs_and_handles_phase2_unavailable_gracefully() {
         let quote_ok = r#"{"ok":{"action":{"kind":"deposit","token":null,"amount":"100000000000000000"},"protocolFee":"250000000000000","arrives":"99750000000000000","networkFee":"2100000000000000","transactions":[{"gasLimit":"210000","maxFeePerGas":"10000000000","maxPriorityFeePerGas":"1000000000"}]}}"#;
@@ -1770,7 +1678,6 @@ mod tests {
         let notes = client.notes_and_utxos().unwrap();
         assert_eq!((notes["status"].as_str(), notes["notes"].as_array().unwrap().len(), notes["notes"][0]["lockState"].as_str()), (Some("available"), 1, Some("poiStandby")));
     }
-
     struct MockClipboard { seq: AtomicU64, contents: Mutex<Option<String>> }
     impl MockClipboard {
         fn new() -> Self { Self { seq: AtomicU64::new(1), contents: Mutex::new(None) } }
@@ -1782,7 +1689,6 @@ mod tests {
         fn current_marker(&self) -> u64 { self.seq.load(Ordering::SeqCst) }
         fn clear(&self) -> Result<(), String> { *self.contents.lock().unwrap() = None; self.seq.fetch_add(1, Ordering::SeqCst); Ok(()) }
     }
-
     #[tokio::test]
     async fn clipboard_auto_clear_respects_sequence_number_discipline() {
         let backing = Arc::new(MockClipboard::new());
@@ -1798,7 +1704,6 @@ mod tests {
         guard.copy_with_auto_clear("0zk1234", false).unwrap();
         assert!(guard.clear_now_if_owned() && backing.text().is_none());
     }
-
     #[test]
     fn csv_export_neutralizes_formula_injection_and_redacts_by_default() {
         assert_eq!(csv_safe_cell("=HYPERLINK(\"http://evil\")"), "\"'=HYPERLINK(\"\"http://evil\"\")\"");
@@ -1819,7 +1724,6 @@ mod tests {
         let unredacted = format_activity_csv(&entries, true);
         assert!(unredacted.contains("0x1111222233334444555566667777888899990000") && unredacted.contains("'=SUM(A1:A9)"));
     }
-
     #[test]
     fn phase3_multichain_configs_allowlist_canonical_rpc_and_bridge_hosts() {
         let dir = tempfile::tempdir().unwrap();
@@ -1834,7 +1738,6 @@ mod tests {
         assert_eq!(arc.network_json["chainID"], json!(5_042u64));
         assert!(arc.allowed_hosts.contains("rpc.arc.network"));
     }
-
     #[test]
     fn phase3_rpc_client_handles_graceful_fallback_and_alias_routing() {
         use crate::shielded_phase3::PrivateAiFundingTarget;
@@ -1854,7 +1757,6 @@ mod tests {
         let quote = client.private_ai_fund_quote(&ai_req).unwrap().expect("alias quote parsed");
         assert_eq!((quote.quote_id.as_str(), quote.target), ("ai-alias-1", PrivateAiFundingTarget::ZkapiEth));
     }
-
     #[test]
     fn phase4_rpc_client_handles_hardware_ephemeral_audit_and_graceful_fallbacks() {
         let inv = r#"{"error":{"code":"invalid-request","message":"unknown op"}}"#;
@@ -1866,7 +1768,6 @@ mod tests {
         let mut client = ShieldedEngineClient::new(Box::new(MockEngineTransport::new(vec![
             vec![inv], vec![&hw_devices_ok], vec![&hw_derive_ok], vec![&vaults_ok], vec![&sweep_ok], vec![&audit_ok], vec![inv], vec![inv],
         ])));
-
         let hw = client.hardware_devices(0).unwrap().expect("hw devices");
         assert!(hw.usb_only && hw.bluetooth_blocked && hw.devices.len() == 1 && hw.devices[0].model == "nano_x");
         let derive_req = HardwareDeriveRequestDto {
@@ -1887,7 +1788,6 @@ mod tests {
         let unavail = client.privacy_audit().unwrap();
         assert!(unavail["status"] == "unavailable" && unavail["report"].is_null());
     }
-
     #[test]
     fn v092_public_beta_gate_ppv2_hosts_artifact_progress_and_railoxide_pool_stats() {
         let dir = tempfile::tempdir().unwrap();
@@ -1897,14 +1797,12 @@ mod tests {
         assert!(COMMON_ALLOWED_SERVICES.contains(&"api-v2.0xbow.io"));
         assert!(COMMON_ALLOWED_SERVICES.contains(&"relayer-v2-prod-149184580131.us-east1.run.app"));
         assert!(COMMON_ALLOWED_SERVICES.contains(&"gateway.pinata.cloud"));
-
         match parse_engine_line(br#"{"progress":{"circuit":"deposit","done":1,"total":3}}"#).unwrap() {
             EngineLine::Progress(ShieldedProgressEventDto::Artifact { circuit, done, total }) => {
                 assert_eq!((circuit.as_str(), done, total), ("deposit", 1, 3));
             }
             _ => panic!("Expected Artifact progress event"),
         }
-
         let railoxide_pool = json!({
             "protocol": "privacy_pools_v2",
             "asOfBlock": 27_100_000u64,
@@ -1916,13 +1814,11 @@ mod tests {
         assert_eq!(norm["protocol"].as_str(), Some("privacy_pools_v2"));
         assert_eq!(norm["aspApprovedLeafCount"].as_u64(), Some(4_200));
         assert_eq!(norm["tokenStats"].as_array().map(Vec::len), Some(1));
-
         // Verify engine wire parity aliases: syncedBlock, tokens -> tokenStats, shield/privateTransfer/unshield activity kinds.
         let opened: ShieldedOpenedDto = serde_json::from_value(json!({
             "walletID": "w1", "privateAddress": "0zk1abc", "canSend": true, "syncedBlock": 12345u64
         })).unwrap();
         assert_eq!(opened.synced_checkpoint_block, Some(12345));
-
         let engine_pool = json!({
             "asOfBlock": 100u64, "buckets": [],
             "tokens": [{"tokenSymbol": "USDC", "poolBalanceDecimal": "10", "deposits24h": 1, "deposits30d": 1, "exits24h": 0, "exits30d": 0, "totalDeposits": 1, "totalExits": 0, "trees": [], "sizeRanges": [], "exactAmounts": []}]
@@ -1930,7 +1826,6 @@ mod tests {
         let norm_engine_pool = normalize_pool_stats(&engine_pool, ShieldedChainId::Ethereum);
         assert_eq!(norm_engine_pool["status"].as_str(), Some("available"));
         assert_eq!(norm_engine_pool["tokenStats"].as_array().map(Vec::len), Some(1));
-
         let act = normalize_activity(&json!({
             "entries": [
                 {"id": "1", "kind": "shield", "status": "confirmed", "symbol": "ETH", "amountUnits": "1"},

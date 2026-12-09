@@ -6,7 +6,6 @@ import Darwin
 import Foundation
 import os
 import Testing
-
 @Suite("Zcash Private Funds — Tunnel :9067, Vault Isolation, Mock IPC & Tor RuntimePack", .serialized)
 struct ZcashWalletTests {
     @Test("ShieldedWalletTunnel allows explicit :443 and :9067 endpoints and blocks unlisted ports/hosts with 403")
@@ -15,7 +14,6 @@ struct ZcashWalletTests {
         #expect(ShieldedWalletTunnel.parseConnect(in: Data("CONNECT lwd.testnet.example:80 HTTP/1.1\r\n".utf8), allowedPorts: [443, 9067]) == nil)
         #expect(ShieldedWalletEndpoint.validatedTLSPort(443) && ShieldedWalletEndpoint.validatedTLSPort(9067) && ShieldedWalletEndpoint.validatedTLSPort(8443))
         #expect(!ShieldedWalletEndpoint.validatedTLSPort(80) && !ShieldedWalletEndpoint.validatedTLSPort(22) && !ShieldedWalletEndpoint.validatedTLSPort(0))
-
         let mock = try MockUnixSocks5(); defer { mock.stop() }
         let tunnel = try await ShieldedWalletTunnel.start(allowingEndpoints: [ShieldedWalletEndpoint(host: "testnet.zec.rocks", port: 443), ShieldedWalletEndpoint(host: "lwd.testnet.example", port: 9067)], transport: .tor(socketPath: mock.socketPath)); defer { tunnel.stop() }
         for bad in ["CONNECT testnet.zec.rocks:9067 HTTP/1.1\r\n\r\n", "CONNECT lwd.testnet.example:443 HTTP/1.1\r\n\r\n", "CONNECT evil.example:9067 HTTP/1.1\r\n\r\n", "CONNECT testnet.zec.rocks:80 HTTP/1.1\r\n\r\n"] {
@@ -26,7 +24,6 @@ struct ZcashWalletTests {
         #expect(try sendConnect(port: tunnel.port, req: "CONNECT lwd.testnet.example:9067 HTTP/1.1\r\n\r\n").contains("200 Connection established"))
         #expect(mock.ports == [443, 9067])
     }
-
     @Test("ZcashWalletVault isolates Keychain namespace from EVM, enforces 24-word seed, separate 32-byte DB key, and Mainnet gate")
     func vaultIsolationAndConstraints() throws {
         let backing = InMemoryZcashKeychain(), vault = ZcashWalletVault(supportDirectory: URL(filePath: "/tmp/cloak-zcash-test-profile"), backing: backing)
@@ -49,7 +46,6 @@ struct ZcashWalletTests {
         try vault.delete(network: .testnet)
         #expect(try !vault.exists(network: .testnet) && vault.readDBKeyHex(network: .testnet) == nil)
     }
-
     @Test("ZcashZatoshis parses and formats exact integer zatoshis without floating-point drift")
     func integerZatoshiArithmetic() {
         #expect(ZcashZatoshis.parse("1") == 100_000_000 && ZcashZatoshis.parse("0.00000001") == 1 && ZcashZatoshis.parse("12.34567890") == 1_234_567_890)
@@ -57,7 +53,6 @@ struct ZcashWalletTests {
         #expect(ZcashZatoshis.format(100_000_001) == "1.00000001 ZEC" && ZcashZatoshis.format(50_000_000) == "0.50 ZEC")
         #expect(ZcashZatoshis.exactTotal(amount: 100, fee: 10_000) == 10_100 && ZcashZatoshis.exactTotal(amount: UInt64.max, fee: 1) == nil)
     }
-
     @Test("ZcashWalletEngine speaks canonical JSON-RPC, invokes beforeProving hook, and verifies SHA-256 pins")
     func engineMockIPCAndPinVerification() async throws {
         let provingHookCalled = OSAllocatedUnfairLock(initialState: false)
@@ -83,7 +78,6 @@ struct ZcashWalletTests {
         try SandboxedZcashTransport.verifyBinaryPin(at: tmpBin, expectedSHA256: goodPin)
         #expect(throws: ZcashWalletError.self) { try SandboxedZcashTransport.verifyBinaryPin(at: tmpBin, expectedSHA256: String(repeating: "0", count: 64)) }
     }
-
     @Test("RuntimePackManager enforces Tor/offline policy for anon_funds_zcash and verifies SHA-256 before install")
     @MainActor func runtimePackManagerTorPolicyForZcash() async throws {
         let socksDict = RuntimePackManager.proxyDictionary(for: .torSocks5(host: "127.0.0.1", port: 9050))
@@ -91,7 +85,6 @@ struct ZcashWalletTests {
         #expect(throws: Failure.self) { _ = try RuntimePackManager.makeSession(for: .offline) }
         #expect(throws: Failure.self) { _ = try RuntimePackManager.makeSession(for: .torRequiredUnavailable("Tor not running")) }
         #expect(throws: Failure.self) { _ = try RuntimePackManager.makeSession(for: .torUnixSocket(path: "/tmp/does-not-exist-\(UUID().uuidString).sock")) }
-
         let root = FileManager.default.temporaryDirectory.appending(path: "zcash-pack-\(UUID().uuidString)"); defer { try? FileManager.default.removeItem(at: root) }
         let bundleDir = root.appending(path: "bundle"), supportDir = root.appending(path: "support"), stage = root.appending(path: "stage")
         for d in [bundleDir, supportDir, stage.appending(path: "anon_funds_zcash")] { try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
@@ -104,11 +97,9 @@ struct ZcashWalletTests {
         let pack = Manifest.RuntimePack(id: .zcash, title: "Zcash", summary: "Zcash worker", archiveURL: URL(string: "https://example.invalid/zcash.tar.gz")!, archiveSize: archiveData.count, archiveSHA256: sha(archiveData), parts: [.zcashWallet])
         let manifest = Manifest(release: "0.9.6", build: "test", cloakMemory: 12 << 30, model: "qwen35-9b", answerModels: [Manifest.Model(name: "qwen35-9b", label: "Qwen", engine: .llama, memory: 8 << 30, files: [])], pins: [pin], runtimePacks: [pack])
         let layout = Layout(bundle: bundleDir, support: supportDir)
-
         let offlineMgr = RuntimePackManager(manifest: manifest, layout: layout, fundsTransportProvider: { _ in .offline })
         do { try await offlineMgr.ensureInstalled(.zcash); Issue.record("Expected offline refusal") } catch { #expect(error.reason == .partMissing) }
         #expect(!FileManager.default.fileExists(atPath: layout.installedRuntimeURL(pin).path))
-
         ZcashStubProtocol.payload = archiveData
         let stubCfg = URLSessionConfiguration.ephemeral; stubCfg.protocolClasses = [ZcashStubProtocol.self]
         let torMgr = RuntimePackManager(manifest: manifest, layout: layout, session: URLSession(configuration: stubCfg), fundsTransportProvider: { _ in .torSocks5(host: "127.0.0.1", port: 9050) })
@@ -117,7 +108,6 @@ struct ZcashWalletTests {
         #expect(torMgr.state(for: .zcash).isReady && installedBytes == binBytes)
         #expect((try FileManager.default.attributesOfItem(atPath: layout.installedRuntimeURL(pin).path)[.posixPermissions] as? NSNumber)?.intValue == 0o755)
     }
-
     @Test("Live macOS sandbox-exec (deny network*) testnet QA against real pinned cloak-zcash-wallet binary")
     func liveSandboxedRealBinaryTestnetQA() async throws {
         let env = ProcessInfo.processInfo.environment
@@ -129,13 +119,11 @@ struct ZcashWalletTests {
         let expectedPin = env["CLOAK_ZCASH_WALLET_SHA256"] ?? "0a83c4651006007f9f94971114389406776bcaebdb5442e2243ac608343fbd07"
         try SandboxedZcashTransport.verifyBinaryPin(at: binURL, expectedSHA256: expectedPin)
         #expect(throws: ZcashWalletError.self) { try SandboxedZcashTransport.verifyBinaryPin(at: binURL, expectedSHA256: String(repeating: "0", count: 64)) }
-
         let dir = FileManager.default.temporaryDirectory.appending(path: "cloak-zcash-live-qa-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: dir) }
         let sym = dir.appending(path: "symlink-worker"); try FileManager.default.createSymbolicLink(at: sym, withDestinationURL: binURL)
         #expect(throws: ZcashWalletError.self) { try SandboxedZcashTransport.verifyBinaryPin(at: sym, expectedSHA256: expectedPin) }
-
         let mockTor = try MockUnixSocks5(); defer { mockTor.stop() }
         let tunnel = try await ShieldedWalletTunnel.start(allowingEndpoints: [ShieldedWalletEndpoint(host: "testnet.zec.rocks", port: 443)], transport: .tor(socketPath: mockTor.socketPath))
         let transport = try SandboxedZcashTransport(binaryURL: binURL, expectedSHA256: expectedPin, tunnel: tunnel, dataDirectory: dir)
@@ -152,14 +140,12 @@ struct ZcashWalletTests {
         let exp = try await engine.exportRecovery(passphrase: "correct-horse-battery-staple-2026")
         #expect(exp.format == "regents-cloak-zcash-recovery" && exp.version == 1 && !exp.envelopeBase64.isEmpty)
         _ = try await engine.lockWallet(); _ = try await engine.disconnect(); await engine.stop()
-
         let sqliteFiles = (try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)).filter { $0.pathExtension == "sqlite" }
         #expect(!sqliteFiles.isEmpty)
         for dbURL in sqliteFiles {
             let raw = try Data(contentsOf: dbURL)
             #expect(raw.range(of: Data("SQLite format 3".utf8)) == nil && raw.range(of: Data(created.unifiedAddress.utf8)) == nil && raw.range(of: Data(recv.unifiedAddress.utf8)) == nil && raw.range(of: Data(created.mnemonic24.utf8)) == nil)
         }
-
         let transport2 = try SandboxedZcashTransport(binaryURL: binURL, expectedSHA256: expectedPin, tunnel: nil, dataDirectory: dir)
         let engine2 = ZcashWalletEngine(transport: transport2, network: .testnet, sessionGeneration: 2)
         await #expect(throws: ZcashWalletError.self) { _ = try await engine2.openWallet(dbKeyHex: wrongKeyHex, endpoint: nil) }
@@ -168,7 +154,6 @@ struct ZcashWalletTests {
         _ = try await engine2.disconnect(); await engine2.stop()
     }
 }
-
 private final class InMemoryZcashKeychain: ZcashKeychainBacking, @unchecked Sendable {
     private let lock = NSLock(); private var items: [String: Data] = [:]
     private func k(_ s: String, _ a: String) -> String { "\(s)|\(a)" }

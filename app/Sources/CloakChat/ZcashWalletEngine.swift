@@ -2,12 +2,10 @@ import CloakControl
 import CryptoKit
 import Darwin
 import Foundation
-
 public enum ZcashRPCOp: String, Codable, Sendable, CaseIterable {
     case WalletCapabilities, CreateWallet, RestoreWallet, OpenWallet, LockWallet, GetSyncState, StartSync, PauseSync, GetBalances, NewReceiveAddress
     case ValidatePaymentRequest, PreparePayment, AuthorizePayment, SignAndPersist, Broadcast, Reconcile, GetHistory, PrepareMigration, ApproveMigration, ResumeMigration, ExportRecovery, Disconnect
 }
-
 public struct ZcashCapabilities: Codable, Equatable, Sendable { public let workerVersion: String; public let protocolVersion: Int; public let networks: [String]; public let supportsSaplingSpends, sqlcipherEnforced: Bool }
 public struct ZcashWalletOpened: Codable, Equatable, Sendable { public let walletId, network, unifiedAddress: String; public let birthdayHeight: UInt64; public let useQsk: Bool?; public let pendingTxids: [String]? }
 public struct ZcashSyncState: Codable, Equatable, Sendable { public let status: String; public let syncedHeight, chainTipHeight: UInt64; public let updatedAt, networkDisagreement: String? }
@@ -24,12 +22,9 @@ public struct ZcashHistoryResult: Codable, Equatable, Sendable { public let item
 public struct ZcashRecoveryExport: Codable, Equatable, Sendable { public let format: String; public let version: Int; public let envelopeBase64: String }
 public struct ZcashAck: Codable, Equatable, Sendable { public let ok: Bool? }
 public struct ZcashCreatedWallet: Codable, Equatable, Sendable { public let walletId, mnemonic24, unifiedAddress: String; public let birthdayHeight: UInt64; public let useQsk: Bool }
-
 public protocol ZcashEngineTransport: Sendable { func sendLine(_ line: Data) async throws -> Data; func stop() async; var isRunning: Bool { get async } }
-
 public actor SandboxedZcashTransport: ZcashEngineTransport {
     private let process: Process; private let stdinHandle, stdoutHandle: FileHandle; private let tunnel: ShieldedWalletTunnel?; private var running = true; private var lineBuffer = Data()
-
     public static func verifyBinaryPin(at url: URL, expectedSHA256: String) throws(ZcashWalletError) {
         let exp = expectedSHA256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard exp.count == 64, exp.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { throw .pinVerificationFailed("missing or invalid SHA-256 pin") }
@@ -40,12 +35,10 @@ public actor SandboxedZcashTransport: ZcashEngineTransport {
         for i in 0..<min(a.count, e.count) { diff |= a[i] ^ e[i] }
         guard a.count == e.count && diff == 0 else { throw .pinVerificationFailed("SHA-256 mismatch (got \(actual.prefix(12)), expected \(exp.prefix(12)))") }
     }
-
     public static func sandboxPolicy(tunnelPort: UInt16?) -> String {
         let base = "(version 1)(allow default)(deny network*)(allow network-bind (local unix-socket))(allow network-inbound (local unix-socket))"
         return tunnelPort.map { base + "(allow network-outbound (remote tcp \"localhost:\($0)\"))" } ?? base
     }
-
     public init(binaryURL: URL, expectedSHA256: String, tunnel: ShieldedWalletTunnel?, dataDirectory: URL) throws(ZcashWalletError) {
         try Self.verifyBinaryPin(at: binaryURL, expectedSHA256: expectedSHA256)
         let reqPipe = Pipe(), resPipe = Pipe()
@@ -58,7 +51,6 @@ public actor SandboxedZcashTransport: ZcashEngineTransport {
         catch { if proc.isRunning { proc.terminate() }; throw .cannotStart }
         self.process = proc; self.stdinHandle = reqPipe.fileHandleForWriting; self.stdoutHandle = resPipe.fileHandleForReading; self.tunnel = tunnel
     }
-
     public var isRunning: Bool { running && process.isRunning }
     public func sendLine(_ line: Data) async throws -> Data {
         guard running && process.isRunning else { throw ZcashWalletError.stopped }
@@ -78,12 +70,10 @@ public actor SandboxedZcashTransport: ZcashEngineTransport {
         try? stdinHandle.close(); try? stdoutHandle.close(); tunnel?.stop(); if process.isRunning { process.terminate() }
     }
 }
-
 public actor ZcashWalletEngine {
     public static let schemaVersion = 1
     private let transport: any ZcashEngineTransport; private let beforeProving: (@Sendable () async -> Void)?
     public private(set) var walletId: String; public let network: ZcashNetwork; public private(set) var sessionGeneration: UInt64
-
     public init(transport: any ZcashEngineTransport, network: ZcashNetwork, walletId: String = "default", sessionGeneration: UInt64 = 1, beforeProving: (@Sendable () async -> Void)? = nil) {
         self.transport = transport; self.network = network; self.walletId = walletId; self.sessionGeneration = sessionGeneration; self.beforeProving = beforeProving
     }
@@ -91,12 +81,10 @@ public actor ZcashWalletEngine {
     public func bumpSessionGeneration() -> UInt64 { sessionGeneration += 1; return sessionGeneration }
     public func stop() async { await transport.stop() }
     public var isRunning: Bool { get async { await transport.isRunning } }
-
     private struct RPCRequest<P: Encodable>: Encodable { let schemaVersion: Int; let opId, walletId, network: String; let sessionGeneration: UInt64; let op: String; let params: P }
     private struct RPCErrorBody: Decodable { let code, message: String }
     private struct RPCResponse<R: Decodable>: Decodable { let schemaVersion: Int; let opId: String; let ok: Bool; let result: R?; let error: RPCErrorBody? }
     private struct EmptyParams: Encodable {}
-
     public func call<P: Encodable, R: Decodable>(_ op: ZcashRPCOp, params: P) async throws -> R {
         if op == .SignAndPersist, let beforeProving { await beforeProving() }
         let opId = UUID().uuidString
@@ -109,7 +97,6 @@ public actor ZcashWalletEngine {
         if let err = decoded.error { throw ZcashWalletError.worker(code: err.code, message: err.message) }
         throw ZcashWalletError.unreadable
     }
-
     public func capabilities() async throws -> ZcashCapabilities { try await call(.WalletCapabilities, params: EmptyParams()) }
     public func createWallet(dbKeyHex: String, endpoint: String?) async throws -> ZcashCreatedWallet { struct P: Encodable { let dbKeyHex: String; let endpoint: String? }; return try await call(.CreateWallet, params: P(dbKeyHex: dbKeyHex, endpoint: endpoint)) }
     public func restoreWallet(mnemonic24: String, dbKeyHex: String, birthdayHeight: UInt64?, useQsk: Bool?, endpoint: String?) async throws -> ZcashWalletOpened { struct P: Encodable { let mnemonic24, dbKeyHex: String; let birthdayHeight: UInt64?; let useQsk: Bool?; let endpoint: String? }; return try await call(.RestoreWallet, params: P(mnemonic24: mnemonic24, dbKeyHex: dbKeyHex, birthdayHeight: birthdayHeight, useQsk: useQsk, endpoint: endpoint)) }

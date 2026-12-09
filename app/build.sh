@@ -164,6 +164,12 @@ if [ "$pack_mode" = "full" ]; then
 		ditto "$vmlx_bundle" "$app/Contents/Resources/worker/mlx-swift_Cmlx.bundle"
 		sign_vmlx "$app/Contents/Resources/worker/cloak-worker-vmlx"
 	fi
+	zcash_bin="${CLOAK_ZCASH_WALLET_BIN:-wallet-zcash/target/release/cloak-zcash-wallet}"
+	if [ -f "$zcash_bin" ]; then
+		mkdir -p "$app/Contents/Resources/anon_funds_zcash"
+		install -m 0755 "$zcash_bin" "$app/Contents/Resources/anon_funds_zcash/cloak-zcash-wallet"
+		sign "$app/Contents/Resources/anon_funds_zcash/cloak-zcash-wallet"
+	fi
 else
 	rmdir "$app/Contents/Resources/guest" 2>/dev/null || true
 fi
