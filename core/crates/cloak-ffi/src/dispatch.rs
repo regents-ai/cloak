@@ -968,12 +968,27 @@ fn dispatch_opengradient(op: &str, params: Value) -> FfiResult {
         .map(PathBuf::from)
         .unwrap_or_else(default_data_dir);
     let tor = params.get("torSocksProxy").and_then(Value::as_str).map(str::to_string);
+    // Fail-closed default: missing or malformed profile defaults strictly to LocalOnly.
     let profile: SecurityProfile = params
         .get("profile")
         .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or(SecurityProfile::PrivateCloud);
+        .unwrap_or(SecurityProfile::LocalOnly);
     let via_tor = params.get("viaTor").and_then(Value::as_bool).unwrap_or(false);
-    let svc = cloak_door::providers::shared_opengradient_service(data_dir.clone(), tor);
+    let updates_tor = matches!(
+        op,
+        "opengradient.status"
+            | "opengradient.list_active_tees"
+            | "opengradient.opg_status"
+            | "opengradient.opg_approve_permit2"
+            | "opengradient.doctor"
+            | "opengradient.run_private_chat"
+            | "opengradient.run_verified_chat"
+    );
+    let svc = if updates_tor {
+        cloak_door::providers::shared_opengradient_service(data_dir.clone(), tor)
+    } else {
+        cloak_door::providers::shared_opengradient_service_existing_tor(data_dir.clone())
+    };
 
     match op {
         "opengradient.status" => {
@@ -1064,8 +1079,10 @@ fn dispatch_opengradient(op: &str, params: Value) -> FfiResult {
         "opengradient.run_private_chat" => {
             let body = params.get("body").cloned().ok_or_else(|| FfiError::invalid("body JSON is required"))?;
             let policy: SpendPolicy = params.get("spendPolicy").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
-            let mut ledger = cloak_core::SpendLedger::open(Some(data_dir.join("spend-ledger.json")), 200);
-            let res = ffi_runtime().block_on(svc.run_private_ohttp(profile, &body, via_tor, &policy, &mut ledger)).map_err(og_err)?;
+            let skip_inner = params.get("skipInnerSpendLedger").and_then(Value::as_bool).unwrap_or(false);
+            let ledger = (!skip_inner).then(|| crate::handles::shared_spend_ledger(data_dir.join("wallet").join("spend-receipts.json"), 10_000));
+            let sink = ledger.as_deref().map(|l| l as &dyn cloak_core::opengradient::service::OpenGradientSpendSink);
+            let res = ffi_runtime().block_on(svc.run_private_ohttp(profile, &body, via_tor, &policy, sink)).map_err(og_err)?;
             val(res)
         }
         "opengradient.run_verified_chat" => {
@@ -1074,8 +1091,10 @@ fn dispatch_opengradient(op: &str, params: Value) -> FfiResult {
             let key = Zeroizing::new(params.get("privateKeyHex").and_then(Value::as_str).ok_or_else(|| FfiError::invalid("privateKeyHex is required"))?.to_string());
             let sm = params.get("settlementMode").and_then(Value::as_str).and_then(OpenGradientSettlementMode::parse);
             let policy: SpendPolicy = params.get("spendPolicy").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
-            let mut ledger = cloak_core::SpendLedger::open(Some(data_dir.join("spend-ledger.json")), 200);
-            let res = ffi_runtime().block_on(svc.run_verified_x402(profile, &body, &key, addr, sm, via_tor, &policy, &mut ledger)).map_err(og_err)?;
+            let skip_inner = params.get("skipInnerSpendLedger").and_then(Value::as_bool).unwrap_or(false);
+            let ledger = (!skip_inner).then(|| crate::handles::shared_spend_ledger(data_dir.join("wallet").join("spend-receipts.json"), 10_000));
+            let sink = ledger.as_deref().map(|l| l as &dyn cloak_core::opengradient::service::OpenGradientSpendSink);
+            let res = ffi_runtime().block_on(svc.run_verified_x402(profile, &body, &key, addr, sm, via_tor, &policy, sink)).map_err(og_err)?;
             val(res)
         }
         "opengradient.recent_receipts" => val(svc.recent_receipts()),

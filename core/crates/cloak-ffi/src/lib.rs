@@ -561,11 +561,15 @@ mod tests {
         assert!(port > 0);
         assert!(started["result"]["authUrl"].as_str().unwrap().contains(&port.to_string()));
 
-        // Simulate browser CORS preflight + POST callback to the bound loopback port.
+        // M3 regression: missing profile fails closed to LocalOnly
+        let default_blocked = call("opengradient.status", json!({ "dataDir": dir.path() }));
+        assert_eq!(default_blocked["result"]["allowedInCurrentProfile"], false);
+
+        // Simulate cross-origin attack (must be rejected with 403) + legit browser CORS preflight + POST callback.
         use std::io::{Read, Write};
         let mut resp = [0u8; 512];
         let mut evil = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        evil.write_all(b"OPTIONS /callback HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example\r\n\r\n").unwrap();
+        evil.write_all(b"POST /callback HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example\r\nContent-Length: 2\r\n\r\n{}").unwrap();
         let n = evil.read(&mut resp).unwrap();
         assert!(String::from_utf8_lossy(&resp[..n]).starts_with("HTTP/1.1 403"));
 

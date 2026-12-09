@@ -448,11 +448,12 @@ pub fn parse_and_verify_sse_stream(
     sse_bytes: &[u8],
     signing_key_spki_der: &[u8],
     expected_tee_id: &str,
-) -> Result<(String, Value, VerifiedTeeProof), OpenGradientError> {
+) -> Result<(String, Vec<Value>, Option<String>, Value, VerifiedTeeProof), OpenGradientError> {
     let text = std::str::from_utf8(sse_bytes)
         .map_err(|_| OpenGradientError::VerificationFailed("decrypted SSE stream is not valid UTF-8".into()))?;
     let mut content = String::new();
     let mut tool_calls: BTreeMap<usize, Value> = BTreeMap::new();
+    let mut last_finish_reason: Option<String> = None;
     let mut verified: Option<(Value, VerifiedTeeProof)> = None;
 
     for raw_line in text.split('\n') {
@@ -486,6 +487,9 @@ pub fn parse_and_verify_sse_stream(
             continue;
         }
         content.push_str(&delta_text);
+        if let Some(fr) = choice.and_then(|c| c.get("finish_reason")).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            last_finish_reason = Some(fr.to_string());
+        }
         if let Some(frags) = delta_tcs {
             for f in frags {
                 let idx = f.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -502,8 +506,11 @@ pub fn parse_and_verify_sse_stream(
         if frame.get("tee_signature").and_then(Value::as_str).is_some()
             || frame.get("tee_output_hash").and_then(Value::as_str).is_some()
         {
-            let finish_reason = choice.and_then(|c| c.get("finish_reason")).and_then(Value::as_str);
-            let signed_content = if finish_reason == Some("tool_calls") && !tool_calls.is_empty() {
+            let eff_finish = choice
+                .and_then(|c| c.get("finish_reason"))
+                .and_then(Value::as_str)
+                .or(last_finish_reason.as_deref());
+            let signed_content = if eff_finish == Some("tool_calls") && !tool_calls.is_empty() {
                 let ordered: Vec<Value> = tool_calls.values().cloned().collect();
                 python_json_dumps_sorted(&Value::Array(ordered))
             } else {
@@ -517,5 +524,6 @@ pub fn parse_and_verify_sse_stream(
     let (final_frame, proof) = verified.ok_or_else(|| {
         OpenGradientError::VerificationFailed("stream ended without TEE signed final frame".into())
     })?;
-    Ok((content, final_frame, proof))
+    let ordered_tool_calls: Vec<Value> = tool_calls.into_values().collect();
+    Ok((content, ordered_tool_calls, last_finish_reason, final_frame, proof))
 }

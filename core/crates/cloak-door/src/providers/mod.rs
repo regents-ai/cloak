@@ -28,6 +28,7 @@ pub use deepinfra::{DEEPINFRA_API_BASE, DeepInfraHooks};
 pub use engy::{ENGY_API_BASE, EngyHooks, TOPLOC_UNVERIFIED_NOTE, extract_toploc_evidence};
 pub use opengradient::{
     map_opengradient_error, opengradient_models_openai_json, shared_opengradient_service,
+    shared_opengradient_service_existing_tor,
 };
 pub use openrouter::{
     OPENROUTER_API_BASE, OPENROUTER_AUTH_URL, OpenRouterHooks, OpenRouterPkceSession,

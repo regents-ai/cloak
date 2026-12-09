@@ -161,14 +161,24 @@ pub fn parse_opg_x402_challenge(
         if scheme != "upto" || network != OG_BASE_NETWORK || !asset.eq_ignore_ascii_case(OG_BASE_OPG_ADDRESS) {
             continue;
         }
+        let expected_pay = expected_tee_payment_address.trim();
+        let expected_hex = expected_pay.strip_prefix("0x").or_else(|| expected_pay.strip_prefix("0X")).unwrap_or("");
+        if expected_hex.len() != 40
+            || !expected_hex.bytes().all(|b| b.is_ascii_hexdigit())
+            || expected_hex.bytes().all(|b| b == b'0')
+        {
+            return Err(OpenGradientError::Payment(
+                "on-chain TEE paymentAddress is missing or zero; refusing x402 payment".into(),
+            ));
+        }
         let pay_to = opt
             .get("payTo")
             .or_else(|| opt.get("pay_to"))
             .and_then(Value::as_str)
             .ok_or_else(|| OpenGradientError::Payment("x402 option missing payTo".into()))?;
-        if !expected_tee_payment_address.is_empty() && !pay_to.eq_ignore_ascii_case(expected_tee_payment_address) {
+        if !pay_to.eq_ignore_ascii_case(expected_pay) {
             return Err(OpenGradientError::Payment(format!(
-                "x402 payTo {pay_to} does not match on-chain TEE paymentAddress {expected_tee_payment_address}"
+                "x402 payTo {pay_to} does not match on-chain TEE paymentAddress {expected_pay}"
             )));
         }
         let amt_str = opt
@@ -189,6 +199,11 @@ pub fn parse_opg_x402_challenge(
             .and_then(Value::as_str)
             .unwrap_or(SURPLUS_UPTO_PERMIT2_PROXY)
             .to_string();
+        if !spender.eq_ignore_ascii_case(SURPLUS_UPTO_PERMIT2_PROXY) {
+            return Err(OpenGradientError::Payment(format!(
+                "x402 Permit2 spender {spender} is not the canonical audited x402UptoPermit2Proxy ({SURPLUS_UPTO_PERMIT2_PROXY})"
+            )));
+        }
         let facilitator = extra
             .and_then(|e| e.get("facilitator").or_else(|| e.get("facilitatorAddress")))
             .and_then(Value::as_str)
@@ -320,21 +335,38 @@ pub async fn fetch_opg_wallet_status(
         .send()
         .await
         .map_err(|e| OpenGradientError::Payment(format!("Base RPC failed: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(OpenGradientError::Payment(format!("Base RPC returned HTTP {}", resp.status())));
+    }
     let arr: Vec<Value> = resp
         .json()
         .await
         .map_err(|e| OpenGradientError::Payment(format!("Base RPC invalid JSON: {e}")))?;
 
-    let hex_to_dec = |id: u64| -> String {
-        let h = arr.iter().find(|v| v.get("id").and_then(Value::as_u64) == Some(id))
-            .and_then(|v| v.get("result")).and_then(Value::as_str).unwrap_or("0x0");
-        let clean = h.strip_prefix("0x").unwrap_or(h);
+    let hex_to_dec = |id: u64| -> Result<String, OpenGradientError> {
+        let item = arr
+            .iter()
+            .find(|v| v.get("id").and_then(Value::as_u64) == Some(id))
+            .ok_or_else(|| OpenGradientError::Payment(format!("Base RPC batch missing response id={id}")))?;
+        if let Some(err) = item.get("error") && !err.is_null() {
+            return Err(OpenGradientError::Payment(format!("Base RPC error (id={id}): {err}")));
+        }
+        let h = item
+            .get("result")
+            .and_then(Value::as_str)
+            .ok_or_else(|| OpenGradientError::Payment(format!("Base RPC missing hex result for id={id}")))?;
+        let clean = h.strip_prefix("0x").or_else(|| h.strip_prefix("0X")).unwrap_or(h);
+        if clean.is_empty() || !clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(OpenGradientError::Payment(format!("Base RPC invalid hex result for id={id}")));
+        }
         let padded = if clean.len() % 2 == 1 { format!("0{clean}") } else { clean.to_string() };
-        hex::decode(padded).map(|b| decimal_uint256_from_bytes(&b)).unwrap_or_else(|_| "0".into())
+        let bytes = hex::decode(padded)
+            .map_err(|e| OpenGradientError::Payment(format!("Base RPC hex decode failed (id={id}): {e}")))?;
+        Ok(decimal_uint256_from_bytes(&bytes))
     };
-    let opg_bal = hex_to_dec(1);
-    let allow = hex_to_dec(2);
-    let eth_wei = hex_to_dec(3);
+    let opg_bal = hex_to_dec(1)?;
+    let allow = hex_to_dec(2)?;
+    let eth_wei = hex_to_dec(3)?;
     let has_gas = eth_wei.parse::<u128>().unwrap_or(0) >= 100_000_000_000_000; // >= 0.0001 ETH
 
     Ok(OpenGradientOpgWalletStatus {
@@ -372,6 +404,18 @@ pub async fn send_bounded_opg_permit2_approve(
     wallet_address: &str,
     amount_wei_decimal: &str,
 ) -> Result<String, OpenGradientError> {
+    let key_hex = wallet_key.trim().strip_prefix("0x").or_else(|| wallet_key.trim().strip_prefix("0X")).unwrap_or(wallet_key.trim());
+    let key_bytes: [u8; 32] = hex::decode(key_hex)
+        .ok()
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| OpenGradientError::Payment("invalid wallet private key".into()))?;
+    let derived = crate::vault::derive_evm_address_from_key(&key_bytes)
+        .ok_or_else(|| OpenGradientError::Payment("invalid secp256k1 wallet private key".into()))?;
+    if !derived.eq_ignore_ascii_case(wallet_address.trim()) {
+        return Err(OpenGradientError::Payment(
+            "OpenGradient wallet private key does not match expected walletAddress".into(),
+        ));
+    }
     let calldata = encode_opg_permit2_approve_calldata(amount_wei_decimal)?;
     // Fetch nonce & gas price via Base RPC
     let batch = json!([
@@ -385,10 +429,17 @@ pub async fn send_bounded_opg_permit2_approve(
         .send()
         .await
         .map_err(|e| OpenGradientError::Payment(format!("Base RPC gas/nonce query failed: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(OpenGradientError::Payment(format!("Base RPC gas/nonce query HTTP {}", resp.status())));
+    }
     let arr: Vec<Value> = resp.json().await.map_err(|e| OpenGradientError::Payment(e.to_string()))?;
     let parse_u64 = |id: u64| -> Result<u64, OpenGradientError> {
-        let h = arr.iter().find(|v| v.get("id").and_then(Value::as_u64) == Some(id))
-            .and_then(|v| v.get("result")).and_then(Value::as_str)
+        let item = arr.iter().find(|v| v.get("id").and_then(Value::as_u64) == Some(id))
+            .ok_or_else(|| OpenGradientError::Payment(format!("Base RPC missing response id={id}")))?;
+        if let Some(err) = item.get("error") && !err.is_null() {
+            return Err(OpenGradientError::Payment(format!("Base RPC error id={id}: {err}")));
+        }
+        let h = item.get("result").and_then(Value::as_str)
             .ok_or_else(|| OpenGradientError::Payment(format!("Base RPC missing result id={id}")))?;
         u64::from_str_radix(h.trim_start_matches("0x"), 16).map_err(|e| OpenGradientError::Payment(e.to_string()))
     };
@@ -402,6 +453,9 @@ pub async fn send_bounded_opg_permit2_approve(
         .send()
         .await
         .map_err(|e| OpenGradientError::Payment(format!("Base eth_sendRawTransaction failed: {e}")))?;
+    if !send_resp.status().is_success() {
+        return Err(OpenGradientError::Payment(format!("Base eth_sendRawTransaction HTTP {}", send_resp.status())));
+    }
     let body: Value = send_resp.json().await.map_err(|e| OpenGradientError::Payment(e.to_string()))?;
     if let Some(err) = body.get("error") && !err.is_null() {
         return Err(OpenGradientError::Payment(format!("Permit2 approval tx rejected: {err}")));

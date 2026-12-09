@@ -365,6 +365,7 @@ impl CloakRuntime {
             CompositeUpstreamAdapter::new(Arc::clone(&local_upstream), Arc::clone(&credentials), cloud_settings)
                 .with_near_client(Arc::new(|| Box::pin(near_client()))).with_cloak_tor(Arc::new(move || door_tor.socks_addr()))
                 .with_helper_sender(Arc::new(move || Box::pin(start_helper(Arc::clone(&door_helper), helper_dir.clone()))))
+                .with_data_dir(data_dir.clone())
                 .with_tempo_deposit_path(Some(data_dir.join("wallet").join("tempo-deposit.json")))
                 .with_tempo_gate(Arc::clone(&tempo_gate)).with_surplus_gate(Arc::clone(&surplus_gate)),
         );
@@ -1897,11 +1898,10 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
             }
             let body_val: Value = serde_json::from_slice(ctx.body).unwrap_or_else(|_| json!({}));
             let svc = opengradient::opengradient_service(rt);
-            let mut ledger = cloak_core::SpendLedger::open(Some(rt.data_dir.join("opengradient-spend-ledger.json")), 200);
             let res = if route == DoorRoute::OpenGradientPrivate {
                 unless_stopped(ctx.stopped, async {
                     ctx.announce();
-                    svc.run_private_ohttp(cfg.security_profile(), &body_val, via_tor, &cfg.spend_policy, &mut ledger).await
+                    svc.run_private_ohttp(cfg.security_profile(), &body_val, via_tor, &cfg.spend_policy, Some(&rt.door_state)).await
                 }).await
             } else {
                 let Some((addr, key)) = opengradient::opengradient_wallet(rt)? else {
@@ -1909,7 +1909,7 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
                 };
                 unless_stopped(ctx.stopped, async {
                     ctx.announce();
-                    svc.run_verified_x402(cfg.security_profile(), &body_val, &key, &addr, None, via_tor, &cfg.spend_policy, &mut ledger).await
+                    svc.run_verified_x402(cfg.security_profile(), &body_val, &key, &addr, None, via_tor, &cfg.spend_policy, Some(&rt.door_state)).await
                 }).await
             };
             match res {

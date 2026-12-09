@@ -163,42 +163,62 @@ struct OpenGradientPane: View {
             Text("Connects directly to an on-chain registered TEE with strict X.509 DER TLS certificate pinning, pays `$OPG` on Base via bounded Permit2 x402 from a dedicated isolated wallet, and verifies RSA-PSS locally.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if let addr = og.walletAddress {
-                copyableMonoRow("Isolated Base Wallet", value: addr)
-                if let w = og.opgWallet {
-                    LabeledContent("$OPG Balance", value: w.opgBalanceDisplay)
-                    let allowance = formatPermit2Allowance(w.permit2AllowanceDisplay)
-                    if allowance.isUnlimited {
-                        copyableMonoRow("Permit2 Allowance", value: w.permit2AllowanceDisplay, display: "Unlimited", tooltip: "Raw allowance: \(w.permit2AllowanceDisplay) OPG")
-                    } else {
-                        LabeledContent("Permit2 Allowance", value: allowance.display)
-                    }
-                    LabeledContent("Base ETH Gas", value: w.hasMinimumGas ? "Ready" : "Low ETH for Permit2 gas")
-                }
+            if !settings.walletTermsAccepted {
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        Text("Bounded $OPG cap:").font(.caption).foregroundStyle(.secondary)
-                        TextField("2.0", text: $opgCapDraft)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(minWidth: 90, maxWidth: 130)
-                        Spacer(minLength: 0)
-                    }
-                    if let capErr = opgCapError {
-                        Text(capErr).font(.caption).foregroundStyle(.red)
-                    }
-                    HStack(spacing: 8) {
-                        Button("Approve Permit2 Cap") { og.approvePermit2(opgCap: opgCapDraft.trimmingCharacters(in: .whitespacesAndNewlines)) }
-                            .controlSize(.small)
-                            .disabled(og.busyMessage != nil || opgCapError != nil)
-                        Button("Refresh Balances") { og.refreshOpgWalletStatus() }
+                    Label("Accept Beta Wallet Terms to create or spend from an isolated OpenGradient Base $OPG wallet.", systemImage: "exclamationmark.shield")
+                        .font(.callout).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Accept Beta Wallet Terms") { settings.acceptWalletTerms() }
+                        .buttonStyle(.cloakProminent).controlSize(.small)
+                }
+            } else {
+                if og.status?.paymentUncertainPending == true {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("Previous Base $OPG x402 payment status is pending reconciliation. Verify your Base $OPG balance before clearing this guard so Cloak never double-signs an ambiguous charge.", systemImage: "exclamationmark.triangle.fill")
+                            .font(.callout).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("I Checked My Balance — Clear Guard") { og.clearPaymentGuard() }
                             .controlSize(.small)
                             .disabled(og.busyMessage != nil)
                     }
                 }
-            } else {
-                Button("Create Isolated OpenGradient Base Wallet") { og.createIsolatedBaseWallet() }
-                    .buttonStyle(.cloakProminent).controlSize(.small)
-                    .disabled(og.busyMessage != nil)
+                if let addr = og.walletAddress {
+                    copyableMonoRow("Isolated Base Wallet", value: addr)
+                    if let w = og.opgWallet {
+                        LabeledContent("$OPG Balance", value: w.opgBalanceDisplay)
+                        let allowance = formatPermit2Allowance(w.permit2AllowanceDisplay)
+                        if allowance.isUnlimited {
+                            copyableMonoRow("Permit2 Allowance", value: w.permit2AllowanceDisplay, display: "Unlimited", tooltip: "Raw allowance: \(w.permit2AllowanceDisplay) OPG")
+                        } else {
+                            LabeledContent("Permit2 Allowance", value: allowance.display)
+                        }
+                        LabeledContent("Base ETH Gas", value: w.hasMinimumGas ? "Ready" : "Low ETH for Permit2 gas")
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Text("Bounded $OPG cap:").font(.caption).foregroundStyle(.secondary)
+                            TextField("2.0", text: $opgCapDraft)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(minWidth: 90, maxWidth: 130)
+                            Spacer(minLength: 0)
+                        }
+                        if let capErr = opgCapError {
+                            Text(capErr).font(.caption).foregroundStyle(.red)
+                        }
+                        HStack(spacing: 8) {
+                            Button("Approve Permit2 Cap") { og.approvePermit2(opgCap: opgCapDraft.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                                .controlSize(.small)
+                                .disabled(og.busyMessage != nil || opgCapError != nil || og.status?.paymentUncertainPending == true)
+                            Button("Refresh Balances") { og.refreshOpgWalletStatus() }
+                                .controlSize(.small)
+                                .disabled(og.busyMessage != nil)
+                        }
+                    }
+                } else {
+                    Button("Create Isolated OpenGradient Base Wallet") { og.createIsolatedBaseWallet() }
+                        .buttonStyle(.cloakProminent).controlSize(.small)
+                        .disabled(og.busyMessage != nil)
+                }
             }
             Picker("Proof Settlement Mode", selection: Binding(
                 get: { og.status?.settlementMode ?? "private" },
@@ -330,7 +350,7 @@ struct OpenGradientPane: View {
                 || og.models.isEmpty
                 || promptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || promptDraft.count > Self.maxPromptChars
-                || (verifiedX402 && og.walletAddress == nil)
+                || (verifiedX402 && (!settings.walletTermsAccepted || og.walletAddress == nil || og.status?.paymentUncertainPending == true))
         )
     }
 

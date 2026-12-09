@@ -952,8 +952,10 @@ public final class Door {
             await commitEstOrUnres(.walletPayment, rail: "Ethereum ETH deposit (zkAPI)", noteFn: { "Estimated \($0) compute value from token counts (settled in ETH from your zkAPI deposit)." }, detailFn: { "Estimated \($0) compute usage from zkAPI ETH deposit (reserved up to \(resStr))." },
                                    unres: .unresolvedZkAPI(reason: "provider omitted token counts"), unresDetail: "Usage unknown — Anon Inference omitted token counts (conservatively counted up to \(resStr)).")
         case .compat(let r):
-            let rail = "\(r.providerName) account (API key)"
-            await commitEstOrUnres(.accountCredit, rail: rail, noteFn: { "Estimated \($0) compute value from \(r.providerName) token counts (no wallet transfer)." }, detailFn: { "Estimated \($0) compute usage on \(r.providerName) (reserved up to \(resStr))." },
+            let isWallet = r == .openGradientVerified
+            let rail = isWallet ? "OpenGradient · Base $OPG x402" : "\(r.providerName) account (API key)"
+            let funding: SpendFundingKind = isWallet ? .walletPayment : .accountCredit
+            await commitEstOrUnres(funding, rail: rail, noteFn: { "Estimated \($0) compute value from \(r.providerName) token counts\(isWallet ? " (Base $OPG x402)" : " (no wallet transfer)")." }, detailFn: { "Estimated \($0) compute usage on \(r.providerName) (reserved up to \(resStr))." },
                                    unres: .unresolvedProvider(rail: rail, reason: "provider omitted cost or token counts"), unresDetail: "Usage unknown — \(r.providerName) omitted cost/tokens (conservatively counted up to \(resStr)).")
         }
         let entry = requests.first(where: { $0.id == ready.listed })
@@ -977,7 +979,7 @@ public final class Door {
                 switch ready.way {
                 case .venice(let p): e.sentReceipt?.usage = .unresolvedVenice(pays: p); case .surplus: e.sentReceipt?.usage = .unresolvedSurplus()
                 case .wallet: e.sentReceipt?.usage = .unresolvedBoundless(); case .near: e.sentReceipt?.usage = .unresolvedNear()
-                case .payer: e.sentReceipt?.usage = .unresolvedZkAPI(); case .compat(let r): e.sentReceipt?.usage = .unresolvedProvider(rail: "\(r.providerName) account (API key)"); case .local: break
+                case .payer: e.sentReceipt?.usage = .unresolvedZkAPI(); case .compat(let r): e.sentReceipt?.usage = .unresolvedProvider(rail: r == .openGradientVerified ? "OpenGradient · Base $OPG x402" : "\(r.providerName) account (API key)"); case .local: break
                 }
             }
             if let existing = e.sentReceipt?.spending {
@@ -996,6 +998,10 @@ public final class Door {
             "orbio_tor_not_qualified", "orbio_worker_unavailable", "orbio_trust_policy_outdated",
             "orbio_broker_blocked", "orbio_not_connected", "orbio_scope_required", "orbio_profile_blocked",
             "orbio_incognito_unavailable", "orbio_gateway_unavailable",
+            "opengradient_not_configured", "opengradient_tor_not_qualified",
+            "opengradient_profile_blocked", "opengradient_wallet_missing",
+            "opengradient_payment_pending", "opengradient_budget_rejected",
+            "opengradient_disallowed_url", "opengradient_unsupported",
         ].contains(error.code)
     }
     private nonisolated static func safeMicroUSD(tokens: Int, ratePerMillion: Double) -> UInt64 {

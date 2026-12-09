@@ -129,7 +129,11 @@ pub(crate) fn nothing_charged(failure: &DoorFailure) -> bool {
             | "redirect_refused" | "capability_unsupported" | "orbio_tor_not_qualified"
             | "orbio_worker_unavailable" | "orbio_trust_policy_outdated" | "orbio_broker_blocked"
             | "orbio_incognito_unavailable" | "orbio_gateway_unavailable" | "orbio_profile_blocked"
-            | "orbio_scope_required" | "orbio_not_connected")
+            | "orbio_scope_required" | "orbio_not_connected"
+            | "opengradient_not_configured" | "opengradient_tor_not_qualified"
+            | "opengradient_profile_blocked" | "opengradient_wallet_missing"
+            | "opengradient_payment_pending" | "opengradient_budget_rejected"
+            | "opengradient_disallowed_url" | "opengradient_unsupported")
 }
 
 #[cfg(test)]
