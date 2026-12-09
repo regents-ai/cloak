@@ -545,6 +545,19 @@ mod tests {
         assert_eq!(unwired["ok"], true);
         assert_eq!(unwired["result"]["changed"], true);
 
+        // Local AI Power FFI roundtrip: tool healing, lean mode, LoRA planner
+        let healed = call("local_ai.heal_tool_calls", json!({
+            "completionJson": r#"{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"README.md\"}}</tool_call>"}}]}"#,
+            "declaredTools": ["read_file"], "scanSecrets": true
+        }));
+        assert_eq!(healed["ok"], true);
+        assert_eq!(healed["result"]["healedCount"], 1);
+        let plan = call("local_ai.estimate_lora_plan", json!({
+            "modelWeightBytes": 8589934592u64, "contextLength": 4096, "hostRamBytes": 51539607552u64
+        }));
+        assert_eq!(plan["ok"], true);
+        assert_eq!(plan["result"]["fits"], true);
+
         // 2. Local GGUF offline inspection, side-by-side pinning, and Connected App spec export
         let mut raw = [b"GGUF".as_slice(), &3u32.to_le_bytes(), &16u64.to_le_bytes(), &2u64.to_le_bytes()].concat();
         let ps = |b: &mut Vec<u8>, s: &str| { b.extend_from_slice(&(s.len() as u64).to_le_bytes()); b.extend_from_slice(s.as_bytes()); };

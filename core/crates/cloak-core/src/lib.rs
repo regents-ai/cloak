@@ -41,6 +41,7 @@ pub mod hyperv_guest;
 mod hyperv_boot_files;
 pub mod knowledge_history;
 pub mod linux_sandbox;
+pub mod local_ai_power;
 pub mod local_models_studio;
 pub mod local_models_workflows;
 pub mod mcp_firewall;
@@ -158,6 +159,18 @@ pub use local_models_workflows::{
     detect_platform_isolation_posture, export_model_recipe_bundle,
     export_pinned_models_for_mobile_companion, import_model_recipe_bundle,
     narrow_owned_device_scope, prepare_cloud_escalation_bundle, run_extended_evaluation,
+};
+pub use local_ai_power::{
+    AppleSiliconLoraPlan, CompactionTurnInput, ContextBudgetReport, ContextBudgetRequest,
+    DataRecipeBuildReport, DataRecipeFormat, DataRecipeRequest, LeanLocalPruneOutcome,
+    LoadedAgentsFile, LoadedSkillReceipt, LocalGroundingRequest, LocalGroundingResult,
+    MAX_AGENTS_MD_BYTES, MAX_SKILL_THREAD_BYTES, QuantParetoRank, RecipeConversationInput,
+    RecipeTurnInput, SkillCatalogEntry, ToolHealOutcome, TraceWarning, build_compaction_prompt,
+    build_training_dataset, discover_skill_catalog, estimate_apple_silicon_lora_plan,
+    estimate_local_context_budget, extract_declared_tool_names, extract_explicit_skill_mentions,
+    fallback_extractive_compaction, heal_local_completion_tool_calls,
+    prune_request_for_lean_local, rank_gguf_candidates_pareto, resolve_local_grounding,
+    strip_leaked_tool_markup,
 };
 pub use mcp_firewall::{
     MCPAuditEntry, MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy,

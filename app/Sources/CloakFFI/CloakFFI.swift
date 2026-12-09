@@ -354,6 +354,71 @@ public struct HermesCloudAuditReportDTO: Codable, Equatable, Sendable {
     public let profileName: String; public let scannedFiles, secretFindingCount, piiFindingCount: Int
     public let clean: Bool; public let findings: [HermesCloudFindingDTO]; public let summary: String
 }
+public struct SkillCatalogEntryDTO: Codable, Equatable, Sendable, Identifiable {
+    public let name, description, source, path: String
+    public let userInvocable, disableModelInvocation: Bool; public let byteLen: Int
+    public var id: String { name }
+}
+public struct LoadedSkillReceiptDTO: Codable, Equatable, Sendable, Identifiable {
+    public let name, source, status, sha256Prefix: String; public let byteLen: Int; public let detail: String
+    public var id: String { "\(name):\(status):\(sha256Prefix)" }
+}
+public struct LoadedAgentsFileDTO: Codable, Equatable, Sendable, Identifiable {
+    public let label, sha256Prefix: String; public let byteLen: Int; public let truncated: Bool; public let blockedSecrets: [String]
+    public var id: String { label }
+}
+public struct LocalGroundingResultDTO: Codable, Equatable, Sendable {
+    public let injectedSystemBlock: String; public let loadedSkills: [LoadedSkillReceiptDTO]
+    public let loadedAgentsFiles: [LoadedAgentsFileDTO]; public let estimatedTokens: Int
+}
+public struct CompactionTurnInputDTO: Codable, Equatable, Sendable {
+    public let user: String; public let assistant: String?
+    public init(user: String, assistant: String?) { self.user = user; self.assistant = assistant }
+}
+public struct ContextBudgetReportDTO: Codable, Equatable, Sendable {
+    public let systemTokens, compactedSummaryTokens, recentTurnsTokens, totalTokens, contextWindow: Int
+    public let utilizationPct: Int; public let shouldAutoCompact: Bool; public let recommendedCompactTurnCount: Int
+}
+public struct ToolHealOutcomeDTO: Codable, Equatable, Sendable {
+    public let dataUtf8: String; public let healedCount, strippedMarkupCount, blockedExecutionCount: Int
+    public let blockedSecretKinds: [String]
+}
+public struct LeanLocalPruneOutcomeDTO: Codable, Equatable, Sendable {
+    public let dataUtf8: String; public let originalToolCount, keptToolCount: Int
+    public let droppedToolNames: [String]; public let estimatedTokensSaved: Int
+}
+public struct RecipeTurnInputDTO: Codable, Equatable, Sendable {
+    public let user: String; public let assistant, thinking, rejectedAssistant: String?
+    public init(user: String, assistant: String?, thinking: String? = nil, rejectedAssistant: String? = nil) {
+        self.user = user; self.assistant = assistant; self.thinking = thinking; self.rejectedAssistant = rejectedAssistant
+    }
+}
+public struct RecipeConversationInputDTO: Codable, Equatable, Sendable {
+    public let id, title: String; public let systemPrompt: String?; public let turns: [RecipeTurnInputDTO]
+    public init(id: String, title: String, systemPrompt: String? = nil, turns: [RecipeTurnInputDTO]) {
+        self.id = id; self.title = title; self.systemPrompt = systemPrompt; self.turns = turns
+    }
+}
+public struct TraceWarningDTO: Codable, Equatable, Sendable, Identifiable {
+    public let code, source, detail: String
+    public var id: String { "\(code):\(source):\(detail)" }
+}
+public struct DataRecipeBuildReportDTO: Codable, Equatable, Sendable {
+    public let format: String; public let rowCount, duplicateRowsDropped, secretsRedactedCount, piiEntitiesMaskedCount: Int
+    public let totalTokens, p50Tokens, p95Tokens: Int; public let datasetSha256: String; public let outputPath: String?
+    public let previewLines: [String]; public let warnings: [TraceWarningDTO]; public let mlxLoraCommand: String
+}
+public struct QuantParetoRankDTO: Codable, Equatable, Sendable, Identifiable {
+    public let candidateId, quantLabel, badge, rationale: String
+    public let isUnslothDynamic, isImatrix, fitsRam, fitsDisk, recommended: Bool; public let paretoScore: UInt32
+    public var id: String { candidateId }
+}
+public struct AppleSiliconLoraPlanDTO: Codable, Equatable, Sendable {
+    public let baseWeightsBytes, loraAdaptersBytes, optimizerStatesBytes, activationsKvBytes, totalRequiredBytes, usableGpuMemoryBytes: UInt64
+    public let fits, evictResidentChatFirst: Bool
+    public let recommendedRank, recommendedLoraLayers, recommendedBatchSize, recommendedMaxSeqLen: UInt32
+    public let summary, mlxCommand: String
+}
 
 public extension CloakFFI {
     static func inspectGGUF(at path: String) throws -> GGUFMetadata {
@@ -518,5 +583,79 @@ public extension CloakFFI {
     static func auditHermesCloudMigration(profileName: String? = nil, home: String) throws -> HermesCloudAuditReportDTO {
         struct R: Encodable { let profileName: String?; let home: String }
         return try invoke("agents.audit_hermes_cloud_migration", params: R(profileName: profileName, home: home))
+    }
+    static func listLocalSkills(homeDir: String, dataDir: String? = nil) throws -> [SkillCatalogEntryDTO] {
+        struct R: Encodable { let homeDir: String; let dataDir: String? }
+        return try invoke("local_ai.list_skills", params: R(homeDir: homeDir, dataDir: dataDir))
+    }
+    static func resolveLocalGrounding(
+        homeDir: String, dataDir: String, projectFolders: [String], threadUserMessages: [String],
+        contextWindowTokens: UInt32, includeAgentsMd: Bool = true
+    ) throws -> LocalGroundingResultDTO {
+        struct R: Encodable { let homeDir, dataDir: String; let projectFolders, threadUserMessages: [String]; let contextWindowTokens: UInt32; let includeAgentsMd: Bool }
+        return try invoke("local_ai.resolve_grounding", params: R(
+            homeDir: homeDir, dataDir: dataDir, projectFolders: projectFolders,
+            threadUserMessages: threadUserMessages, contextWindowTokens: contextWindowTokens, includeAgentsMd: includeAgentsMd
+        ))
+    }
+    static func estimateLocalContextBudget(
+        systemText: String, compactedSummary: String?, recentTurns: [CompactionTurnInputDTO],
+        draftPrompt: String?, contextWindow: UInt32
+    ) throws -> ContextBudgetReportDTO {
+        struct R: Encodable { let systemText: String; let compactedSummary: String?; let recentTurns: [CompactionTurnInputDTO]; let draftPrompt: String?; let contextWindow: UInt32 }
+        return try invoke("local_ai.context_budget", params: R(
+            systemText: systemText, compactedSummary: compactedSummary, recentTurns: recentTurns, draftPrompt: draftPrompt, contextWindow: contextWindow
+        ))
+    }
+    static func buildCompactionPrompt(turns: [CompactionTurnInputDTO], priorSummary: String?) throws -> String {
+        struct R: Encodable { let turns: [CompactionTurnInputDTO]; let priorSummary: String? }; struct O: Decodable { let prompt: String }
+        return try (invoke("local_ai.compaction_prompt", params: R(turns: turns, priorSummary: priorSummary)) as O).prompt
+    }
+    static func fallbackExtractiveCompaction(turns: [CompactionTurnInputDTO], priorSummary: String?, maxChars: Int = 1800) throws -> String {
+        struct R: Encodable { let turns: [CompactionTurnInputDTO]; let priorSummary: String?; let maxChars: Int }; struct O: Decodable { let summary: String }
+        return try (invoke("local_ai.fallback_compact", params: R(turns: turns, priorSummary: priorSummary, maxChars: maxChars)) as O).summary
+    }
+    static func healLocalToolCalls(completionJSON: String, declaredTools: [String], scanSecrets: Bool = true) throws -> ToolHealOutcomeDTO {
+        struct R: Encodable { let completionJson: String; let declaredTools: [String]; let scanSecrets: Bool }
+        return try invoke("local_ai.heal_tool_calls", params: R(completionJson: completionJSON, declaredTools: declaredTools, scanSecrets: scanSecrets))
+    }
+    static func stripLeakedToolMarkup(_ text: String) throws -> (cleaned: String, strippedCount: Int) {
+        struct R: Encodable { let text: String }; struct O: Decodable { let cleaned: String; let strippedCount: Int }
+        let out: O = try invoke("local_ai.strip_tool_markup", params: R(text: text))
+        return (out.cleaned, out.strippedCount)
+    }
+    static func pruneLeanLocalRequest(requestJSON: String, extraAllowed: [String] = []) throws -> LeanLocalPruneOutcomeDTO {
+        struct R: Encodable { let requestJson: String; let extraAllowed: [String] }
+        return try invoke("local_ai.prune_lean_local", params: R(requestJson: requestJSON, extraAllowed: extraAllowed))
+    }
+    static func buildLocalDataRecipe(
+        format: String, conversations: [RecipeConversationInputDTO], sourceFiles: [String], dataDir: String?,
+        includeTaskmarketPlaybooks: Bool, scrubSecrets: Bool, maskPII: Bool, privateWords: [String],
+        includeThinking: Bool, hostRamBytes: UInt64, outputPath: String?
+    ) throws -> DataRecipeBuildReportDTO {
+        struct R: Encodable {
+            let format: String; let conversations: [RecipeConversationInputDTO]; let sourceFiles: [String]; let dataDir: String?
+            let includeTaskmarketPlaybooks, scrubSecrets, maskPii: Bool; let privateWords: [String]
+            let includeThinking: Bool; let hostRamBytes: UInt64; let outputPath: String?
+        }
+        return try invoke("local_ai.build_data_recipe", params: R(
+            format: format, conversations: conversations, sourceFiles: sourceFiles, dataDir: dataDir,
+            includeTaskmarketPlaybooks: includeTaskmarketPlaybooks, scrubSecrets: scrubSecrets, maskPii: maskPII,
+            privateWords: privateWords, includeThinking: includeThinking, hostRamBytes: hostRamBytes, outputPath: outputPath
+        ))
+    }
+    static func rankGGUFPareto(candidates: [HfGgufCandidateDTO], hostRamBytes: UInt64, hostFreeDiskBytes: UInt64?) throws -> [QuantParetoRankDTO] {
+        struct R: Encodable { let candidates: [HfGgufCandidateDTO]; let hostRamBytes: UInt64; let hostFreeDiskBytes: UInt64? }
+        return try invoke("local_ai.rank_gguf_pareto", params: R(candidates: candidates, hostRamBytes: hostRamBytes, hostFreeDiskBytes: hostFreeDiskBytes))
+    }
+    static func estimateAppleSiliconLoraPlan(
+        modelWeightBytes: UInt64, contextLength: UInt32, hostRamBytes: UInt64,
+        residentChatBytes: UInt64 = 0, loraRank: UInt32 = 16, batchSize: UInt32 = 1, quantBits: UInt8 = 4
+    ) throws -> AppleSiliconLoraPlanDTO {
+        struct R: Encodable { let modelWeightBytes: UInt64; let contextLength: UInt32; let hostRamBytes, residentChatBytes: UInt64; let loraRank, batchSize: UInt32; let quantBits: UInt8 }
+        return try invoke("local_ai.estimate_lora_plan", params: R(
+            modelWeightBytes: modelWeightBytes, contextLength: contextLength, hostRamBytes: hostRamBytes,
+            residentChatBytes: residentChatBytes, loraRank: loraRank, batchSize: batchSize, quantBits: quantBits
+        ))
     }
 }

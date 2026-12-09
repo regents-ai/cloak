@@ -15,6 +15,9 @@ public struct Conversation: Codable, Identifiable, Sendable, Equatable {
     public var llama: Bool?
     public var continuedFromLocalID: UUID?
     public var continuedFromTitle: String?
+    public var compactedSummary: String?
+    public var compactedThroughTurnID: UUID?
+    public var compactedTurnCount: Int?
     public var draft: String?
 
     public init(

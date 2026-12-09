@@ -1,6 +1,7 @@
 import AppKit
 import CloakChat
 import CloakControl
+import CloakFFI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -50,6 +51,7 @@ struct Compose: View {
                 }.padding(.horizontal, 12).padding(.vertical, 6).glassEffect(.regular, in: .capsule).transition(.opacity.combined(with: .move(edge: .bottom)))
             }
             if llama, (!chat.localAttachments.isEmpty || chat.attachingLocalFiles || chat.localAttachmentError != nil) { attachmentsSection }
+            if llama { localSkillAndGroundingBar(conversation: conversation) }
             voiceBanner
             if !llama, let cloudNotice = chat.cloudComposerNotice {
                 InlineNoticeBanner(cloudNotice, tone: .attention, symbol: "exclamationmark.shield.fill") { chat.cloudComposerNotice = nil }
@@ -60,6 +62,7 @@ struct Compose: View {
         .padding(.horizontal, 16).padding(.vertical, 12)
         .animation(reduceMotion ? nil : Motion.settle, value: chat.picks.details)
         .animation(reduceMotion ? nil : Motion.settle, value: agentToast)
+        .onAppear { if chat.localSkillCatalog.isEmpty { chat.refreshLocalSkillCatalog() } }
         .onDisappear { agentToastTask?.cancel(); chat.voice.stopAll() }
     }
 
@@ -208,6 +211,9 @@ struct Compose: View {
                         activeCount: chat.settings.activeLocalContextSummary.count, supportsReasoningEffort: chat.localModelCapabilities.reasoningEffort,
                         effort: Binding(get: { chat.settings.localReasoningEffort }, set: { chat.settings.localReasoningEffort = $0 }),
                         onAttachFiles: { pickLocalFiles(for: chat) }, onOpenLocalAccess: showLocalAccessSettings)
+                    if let conversation, let budget = chat.localContextBudget(for: conversation), !conversation.turns.isEmpty {
+                        localContextMeterPill(conversation: conversation, budget: budget)
+                    }
                 }
                 if showTokenTor {
                     CompactPrivacyToggleButton(
@@ -270,5 +276,102 @@ struct Compose: View {
                 else { cont.resume(returning: nil) }
             }
         }
+    }
+
+    private var activeAtMentionQuery: String? {
+        guard let lastToken = chat.draft.split(whereSeparator: \.isWhitespace).last,
+              lastToken.hasPrefix("@"), !chat.draft.hasSuffix(" "), !chat.draft.hasSuffix("\n") else { return nil }
+        return String(lastToken.dropFirst()).lowercased()
+    }
+
+    private func insertSkillMention(_ name: String) {
+        if let atRange = chat.draft.range(of: "@", options: .backwards) {
+            chat.draft.replaceSubrange(atRange.lowerBound..., with: "@\(name) ")
+        } else {
+            chat.draft += (chat.draft.isEmpty || chat.draft.hasSuffix(" ") ? "" : " ") + "@\(name) "
+        }
+    }
+
+    @ViewBuilder
+    private func localSkillAndGroundingBar(conversation: Conversation?) -> some View {
+        let query = activeAtMentionQuery
+        let suggestions: [SkillCatalogEntryDTO] = {
+            guard let query else { return [] }
+            return chat.localSkillCatalog
+                .filter { $0.userInvocable && (query.isEmpty || $0.name.contains(query) || $0.description.lowercased().contains(query)) }
+                .prefix(6)
+                .map { $0 }
+        }()
+        let grounding = conversation.flatMap { chat.loadedGroundingByConversation[$0.id] }
+        if !suggestions.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    Text("Skills").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(suggestions) { skill in
+                        Button { insertSkillMention(skill.name) } label: {
+                            HStack(spacing: 4) {
+                                Text("@\(skill.name)").font(.caption.weight(.semibold))
+                                Text(skill.source).font(.caption2).foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Color.accentColor.opacity(0.12), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .tip(skill.description.isEmpty ? "\(skill.name) (\(skill.source))" : "\(skill.description) · \(skill.byteLen) B")
+                    }
+                }
+            }
+        } else if let grounding, (!grounding.loadedSkills.isEmpty || !grounding.loadedAgentsFiles.isEmpty) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(grounding.loadedSkills) { receipt in
+                        let ok = receipt.status == "loaded"
+                        HStack(spacing: 4) {
+                            Image(systemName: ok ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                                .font(.caption2).foregroundStyle(ok ? .green : .orange)
+                            Text("@\(receipt.name)").font(.caption2.weight(.medium))
+                            if ok && !receipt.sha256Prefix.isEmpty {
+                                Text(receipt.sha256Prefix.prefix(7)).font(.caption2.monospaced()).foregroundStyle(.tertiary)
+                            }
+                        }
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.05), in: Capsule())
+                        .tip(receipt.detail)
+                    }
+                    ForEach(grounding.loadedAgentsFiles) { af in
+                        let clean = af.blockedSecrets.isEmpty
+                        HStack(spacing: 4) {
+                            Image(systemName: clean ? "doc.text.fill" : "exclamationmark.shield.fill")
+                                .font(.caption2).foregroundStyle(clean ? Color.secondary : Color.orange)
+                            Text(af.label.split(separator: "/").last.map(String.init) ?? "AGENTS.md").font(.caption2.weight(.medium))
+                        }
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.05), in: Capsule())
+                        .tip(clean ? "\(af.label) · \(af.byteLen) B · sha256:\(af.sha256Prefix)" : "Blocked by Privacy Shield: \(af.blockedSecrets.joined(separator: ", "))")
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func localContextMeterPill(conversation: Conversation, budget: ContextBudgetReportDTO) -> some View {
+        let compacting = chat.compactingConversationID == conversation.id
+        let canCompact = budget.recommendedCompactTurnCount >= 1 && !compacting
+        let tone: Color = budget.utilizationPct >= 78 ? .orange : .secondary
+        HStack(spacing: 5) {
+            Text(String(format: "%.1fk / %.0fk", Double(budget.totalTokens) / 1000.0, Double(budget.contextWindow) / 1000.0))
+                .font(.caption2.monospacedDigit()).foregroundStyle(tone)
+            if compacting {
+                ProgressView().controlSize(.mini)
+            } else if canCompact {
+                Button("Compact") { chat.compactLocalConversation(conversation.id) }
+                    .buttonStyle(.borderless).font(.caption2.weight(.medium))
+                    .tip("Compacts older turns into a lossless rolling checkpoint ($0 on-device) while keeping every original message visible.")
+            }
+        }
+        .padding(.horizontal, 8).frame(minHeight: 24)
+        .background(Color.primary.opacity(0.04), in: Capsule())
+        .tip("Local context usage: \(budget.utilizationPct)% (\(budget.totalTokens) of \(budget.contextWindow) tokens). Auto-compacts losslessly at 78%.")
     }
 }

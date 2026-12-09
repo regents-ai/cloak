@@ -16,6 +16,7 @@ struct Turns: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var visibleTailCount = Turns.initialTailTurns
     @State private var windowedConversationID: UUID?
+    @State private var showingCompactedSummary = false
 
     var body: some View {
         let rewording = chat.rewording?.conversation == conversation.id ? chat.rewording : nil
@@ -36,6 +37,26 @@ struct Turns: View {
                             }.buttonStyle(.bordered).controlSize(.small)
                             Spacer()
                         }.padding(.bottom, 4)
+                    }
+                    if let summary = conversation.compactedSummary, !summary.isEmpty, mode == .llama {
+                        HStack(spacing: 8) {
+                            Image(systemName: "arrow.triangle.2.circlepath.circle.fill").font(.caption).foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Compacted \(conversation.compactedTurnCount ?? 0) earlier turns (lossless rolling window)").font(.caption.weight(.medium))
+                                Text("Older messages stay intact below; the local model sees the rolling checkpoint + recent turns.").font(.caption2).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 8)
+                            Button("Inspect") { showingCompactedSummary.toggle() }.buttonStyle(.link).font(.caption)
+                                .popover(isPresented: $showingCompactedSummary, arrowEdge: .bottom) {
+                                    ScrollView {
+                                        Text(summary).font(.caption).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                                    }.frame(width: 360, height: 220)
+                                }
+                            Button("Restore Full") { chat.clearLocalCompaction(conversation.id) }.buttonStyle(.link).font(.caption)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.10), lineWidth: 1))
                     }
                     if let sourceID = conversation.continuedFromLocalID {
                         HStack(spacing: 8) {

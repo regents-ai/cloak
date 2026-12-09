@@ -94,6 +94,7 @@ struct AppPolicySheet: View {
     let onClose: () -> Void
 
     @State private var localOnlyEdit: Bool?
+    @State private var leanLocalMode: Bool
     @State private var selectedRoute: Door.MacRoute?
     @State private var modelOverride: String
     @State private var allowedAlternatives: Set<Door.MacRoute>
@@ -106,6 +107,7 @@ struct AppPolicySheet: View {
     init(app: AgentApp, door: Door, settings: AppSettings, spendSummary: AppSpendSummary, onClose: @escaping () -> Void) {
         self.app = app; self.door = door; self.settings = settings; self.spendSummary = spendSummary; self.onClose = onClose
         _selectedRoute = State(initialValue: app.policy.route)
+        _leanLocalMode = State(initialValue: app.policy.leanLocalMode)
         _modelOverride = State(initialValue: app.policy.modelOverride ?? "")
         _allowedAlternatives = State(initialValue: Set(app.policy.allowedAlternatives))
         _dailyLimitUSD = State(initialValue: app.policy.dailyLimitMicroUSD.map(Self.plainUSDString) ?? "")
@@ -147,6 +149,13 @@ struct AppPolicySheet: View {
             Form {
                 Section("Destination") {
                     Toggle("Only use Local", isOn: Binding(get: { localOnlyEdit ?? app.policy.localOnly }, set: { localOnlyEdit = $0 }))
+                    Toggle(isOn: $leanLocalMode) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Lean Local Agent Mode")
+                            Text("On local models, trims bloated tool catalogs down to core coding tools (Bash, Read, Edit, Write, Glob/Grep & Context MCP) so 8B–32B models run faster and fit in context.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                     Picker("Run with", selection: $selectedRoute) {
                         Text("Default for all apps (\(settings.doorPayment.shortTitle))").tag(Door.MacRoute?.none)
                         Divider()
@@ -222,6 +231,7 @@ struct AppPolicySheet: View {
                     let orderedAlts = Door.MacRoute.allCases.filter { allowedAlternatives.contains($0) && $0 != effectiveRoute }
                     door.updateAppPolicy(app.id) { policy in
                         if let localOnlyEdit { policy.localOnly = localOnlyEdit }
+                        policy.leanLocalMode = leanLocalMode
                         policy.route = selectedRoute
                         policy.modelOverride = modelOverride.trimmingCharacters(in: .whitespacesAndNewlines)
                         policy.allowedAlternatives = orderedAlts

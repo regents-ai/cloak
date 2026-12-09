@@ -104,6 +104,9 @@ struct ChatView: View {
         .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: selection.chatDrawerOpen)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task { await chat.open() }
+        .sheet(item: $chat.exportingTraceConversation) { conv in
+            LocalDataRecipeSheet(settings: chat.settings, initialConversations: [conv], onClose: { chat.exportingTraceConversation = nil })
+        }
         .alert("Switch provider", isPresented: Binding(get: { chat.pendingProviderSwitch != nil && selection.poppedOutConversationID != chat.selection }, set: { if !$0 { chat.cancelProviderSwitch() } }), presenting: chat.pendingProviderSwitch) { _ in
             Button("New Chat") { chat.confirmProviderSwitchNewThread() }
             Button("Send All") { chat.confirmProviderSwitchSendContext() }

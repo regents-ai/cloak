@@ -156,7 +156,13 @@ private struct SidebarConversationRow: View {
                 Button("Open in New Window") { onPopOut(conversation.id) }
                 Divider()
             }
-            if !isEmpty { Button(pinWord) { chat.togglePin(conversation.id) }; Divider() }
+            if !isEmpty {
+                Button(pinWord) { chat.togglePin(conversation.id) }
+                if conversation.turns.contains(where: { $0.answer != nil }) {
+                    Button("Export Training Trace…") { chat.exportingTraceConversation = conversation }
+                }
+                Divider()
+            }
             if conversation.isNear, !unsaved, conversation.turns.contains(where: { $0.answer != nil }) {
                 if chat.nearMode.traces.isExported(conversation.id) { Button("Remove Exported Trace") { chat.nearMode.traces.remove(conversation.id) } }
                 else { Button("Export Trace") { chat.nearMode.traces.export(conversation) } }

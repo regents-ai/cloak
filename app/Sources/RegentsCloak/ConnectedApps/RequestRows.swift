@@ -118,6 +118,8 @@ struct RequestRow: View {
         if request.destination == nil, let model = request.model { items.append(model) }
         if let shielded = request.shielded, shielded > 0 { items.append(CloudRequestInspector.replacementSummary(count: shielded)) }
         if request.restoredPlaceholderCount > 0 { items.append("Names restored") }
+        if request.leanTokensSaved > 0 { items.append("Lean saved ~\(request.leanTokensSaved) tok") }
+        if request.healedToolCalls > 0 { items.append(request.healedToolCalls == 1 ? "1 tool call healed" : "\(request.healedToolCalls) tool calls healed") }
         if let reworded = request.reworded, reworded > 0 {
             items.append(reworded == 1 ? "1 message reworded" : "\(reworded.formatted()) messages reworded")
         }

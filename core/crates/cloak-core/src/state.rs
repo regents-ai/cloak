@@ -65,6 +65,8 @@ pub struct ConnectedAppPolicy {
     #[serde(default)]
     pub local_only: bool,
     #[serde(default)]
+    pub lean_local_mode: bool,
+    #[serde(default)]
     pub project_id: Option<Uuid>,
 }
 

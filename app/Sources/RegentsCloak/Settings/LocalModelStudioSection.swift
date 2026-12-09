@@ -34,6 +34,9 @@ struct LocalModelStudioSection: View {
     @State private var compareReport: ProfileComparisonReportDTO?
     @State private var showImportRecipe = false
     @State private var recipeDraft = ""
+    @State private var showingDataRecipe = false
+    @State private var paretoRanks: [QuantParetoRankDTO] = []
+    @State private var showLoraPlan = false
 
     private enum StudioFormat: String, CaseIterable, Identifiable {
         case gguf = "GGUF"
@@ -70,6 +73,8 @@ struct LocalModelStudioSection: View {
                     Label(studioFormat == .gguf ? "Import Local GGUF…" : "Import Local MLX Folder…", systemImage: studioFormat == .gguf ? "doc.badge.plus" : "folder.badge.plus")
                 }.controlSize(.small).disabled(busyAction != nil)
                 Button("Import Recipe…") { showImportRecipe.toggle() }.controlSize(.small)
+                Button { showingDataRecipe = true } label: { Label("Data Recipes…", systemImage: "cylinder.split.1x2") }.controlSize(.small)
+                    .tip("Build privacy-scrubbed ChatML, ShareGPT, DPO, or GRPO training JSONL from local files, chats, and Taskmarket playbooks.")
                 Spacer()
                 Button("Offline Readiness") { runOfflineReadinessCheck() }.controlSize(.small)
             }
@@ -213,6 +218,9 @@ struct LocalModelStudioSection: View {
             Text("Pinning installs each revision side-by-side without replacing your working configuration. Verified pins automatically export accurate limits to Connected Apps, Taskmarket, and paired Regents Mobile over E2EE LAN/Tailscale.")
         }
         .onAppear { loadPinnedStore(); isolationPosture = try? CloakFFI.platformIsolationPosture() }
+        .sheet(isPresented: $showingDataRecipe) {
+            LocalDataRecipeSheet(settings: settings, initialConversations: [], onClose: { showingDataRecipe = false })
+        }
     }
 
     @ViewBuilder
@@ -236,12 +244,28 @@ struct LocalModelStudioSection: View {
                 Text(reason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if insp.candidates.count > 1 {
+                let rankMap = Dictionary(uniqueKeysWithValues: paretoRanks.map { ($0.candidateId, $0) })
+                let bestRank = paretoRanks.first(where: \.recommended)
+                let currentID = selectedCandidateID ?? insp.selectedCandidateId ?? insp.candidates[0].id
+                if let best = bestRank {
+                    HStack(spacing: 6) {
+                        StatusPill(best.badge, .ready)
+                        Text(best.rationale).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                        Spacer()
+                        if best.candidateId != currentID {
+                            Button("Pick \(best.quantLabel)") { selectedCandidateID = best.candidateId; inspectHFRepo(preferredFile: best.candidateId) }
+                                .controlSize(.mini).buttonStyle(.bordered)
+                        }
+                    }
+                }
                 Picker("GGUF variant", selection: Binding(
-                    get: { selectedCandidateID ?? insp.selectedCandidateId ?? insp.candidates[0].id },
+                    get: { currentID },
                     set: { next in selectedCandidateID = next; inspectHFRepo(preferredFile: next) }
                 )) {
                     ForEach(insp.candidates) { c in
-                        Text("\(c.quantLabel) · \(c.filename)\(c.splitShardCount > 1 ? " (\(c.splitShardCount) shards)" : "")").tag(c.id)
+                        let r = rankMap[c.id]
+                        let tag = r.map { " [\($0.badge)]" } ?? ""
+                        Text("\(c.quantLabel)\(tag) · \(c.filename)\(c.splitShardCount > 1 ? " (\(c.splitShardCount) shards)" : "")").tag(c.id)
                     }
                 }.controlSize(.small)
             }
@@ -257,6 +281,7 @@ struct LocalModelStudioSection: View {
                         Text("Bounded inspection: \(stats.requestsUsed) Range request\(stats.requestsUsed == 1 ? "" : "s") · \(formatBytes(stats.bytesFetched)) read")
                             .font(.caption2).foregroundStyle(.tertiary).monospacedDigit()
                     }
+                    appleSiliconLoraPlanDisclosure(weightBytes: art.resourceEstimate.downloadBytesKnown ?? (4 * 1_073_741_824), contextLen: art.ggufMetadata?.contextLength ?? 4096)
                 }
                 HStack(spacing: 8) {
                     if let cand = insp.candidates.first(where: { $0.id == (selectedCandidateID ?? insp.selectedCandidateId) }), !cand.downloadSpecs.isEmpty, insp.compatibility.isInstallable, !insp.gated {
@@ -376,8 +401,9 @@ struct LocalModelStudioSection: View {
                     repoRef: ref, preferredFile: preferredFile, securityProfile: profile,
                     offlineSessionEnforced: offline, hostRamBytes: ram, hostFreeDiskBytes: free
                 )
+                let ranked = (try? CloakFFI.rankGGUFPareto(candidates: res.candidates, hostRamBytes: ram, hostFreeDiskBytes: free)) ?? []
                 await MainActor.run {
-                    inspection = res; selectedCandidateID = res.selectedCandidateId; busyAction = nil
+                    inspection = res; paretoRanks = ranked; selectedCandidateID = res.selectedCandidateId; busyAction = nil
                 }
             } catch {
                 await MainActor.run { errorText = error.localizedDescription; busyAction = nil }
@@ -422,6 +448,7 @@ struct LocalModelStudioSection: View {
                     Text("Download size: \(formatBytes(bytes)) · \(art.splitShardCount) shard(s)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 }
                 Text(art.resourceEstimate.fitSummary).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                appleSiliconLoraPlanDisclosure(weightBytes: art.resourceEstimate.downloadBytesKnown ?? (4 * 1_073_741_824), contextLen: art.mlxMetadata?.maxPositionEmbeddings ?? 4096)
                 HStack(spacing: 8) {
                     if !insp.downloadSpecs.isEmpty && insp.compatibility.isInstallable && !insp.gated {
                         Button("Install & Pin MLX Side-by-Side") { startInstallAndPin(artifact: art, specs: insp.downloadSpecs) }
@@ -665,5 +692,25 @@ struct LocalModelStudioSection: View {
 
     private func formatBytes(_ bytes: UInt64) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))), countStyle: .file)
+    }
+
+    @ViewBuilder
+    private func appleSiliconLoraPlanDisclosure(weightBytes: UInt64, contextLen: UInt32) -> some View {
+        if let plan = try? CloakFFI.estimateAppleSiliconLoraPlan(
+            modelWeightBytes: weightBytes, contextLength: contextLen, hostRamBytes: hardwareRamBytes, residentChatBytes: 4 * 1_073_741_824
+        ) {
+            DisclosureGroup("Apple Silicon MLX QLoRA Fit (\(plan.fits ? "Fits" : "Tight"))", isExpanded: $showLoraPlan) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(plan.summary).font(.caption2).foregroundStyle(plan.fits ? Color.secondary : .orange).fixedSize(horizontal: false, vertical: true)
+                    Text("Weights \(formatBytes(plan.baseWeightsBytes)) · LoRA r=\(plan.recommendedRank) \(formatBytes(plan.loraAdaptersBytes)) · AdamW \(formatBytes(plan.optimizerStatesBytes)) · Activations \(formatBytes(plan.activationsKvBytes))")
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
+                    HStack(spacing: 6) {
+                        Text(plan.mlxCommand).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
+                        Spacer(minLength: 4)
+                        CopyButton("Copy MLX LoRA Command", side: 20, text: plan.mlxCommand)
+                    }
+                }.padding(.top, 2)
+            }.font(.caption2.weight(.semibold))
+        }
     }
 }

@@ -384,6 +384,54 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
             let p = ffi_params!(params; profile_name: Option<String>, home: PathBuf);
             val(cloak_core::audit_hermes_profile_for_cloud(p.profile_name.as_deref(), &p.home))
         }
+        // ---- Local AI Power Features (Skills, AGENTS.md, Compaction, Tool Healing, Lean Mode, Data Recipes, Dynamic Quants, LoRA Plan) ----
+        "local_ai.list_skills" => {
+            let p = ffi_params!(params; home_dir: PathBuf, data_dir: Option<PathBuf>);
+            val(cloak_core::discover_skill_catalog(&p.home_dir, &p.data_dir.unwrap_or_else(default_data_dir)))
+        }
+        "local_ai.resolve_grounding" => {
+            let mut req: cloak_core::LocalGroundingRequest = serde_json::from_value(params).map_err(|e| FfiError::invalid(format!("invalid grounding params: {e}")))?;
+            if req.data_dir.as_os_str().is_empty() { req.data_dir = default_data_dir(); }
+            val(cloak_core::resolve_local_grounding(&req))
+        }
+        "local_ai.context_budget" => {
+            let req: cloak_core::ContextBudgetRequest = serde_json::from_value(params).map_err(|e| FfiError::invalid(format!("invalid context budget params: {e}")))?;
+            val(cloak_core::estimate_local_context_budget(&req))
+        }
+        "local_ai.compaction_prompt" => {
+            let p = ffi_params!(params; turns: Vec<cloak_core::CompactionTurnInput>, prior_summary: Option<String>);
+            Ok(json!({ "prompt": cloak_core::build_compaction_prompt(&p.turns, p.prior_summary.as_deref()) }))
+        }
+        "local_ai.fallback_compact" => {
+            let p = ffi_params!(params; turns: Vec<cloak_core::CompactionTurnInput>, prior_summary: Option<String>, max_chars: Option<usize>);
+            Ok(json!({ "summary": cloak_core::fallback_extractive_compaction(&p.turns, p.prior_summary.as_deref(), p.max_chars.unwrap_or(1800)) }))
+        }
+        "local_ai.heal_tool_calls" => {
+            let p = ffi_params!(params; completion_json: String, #[serde(default)] declared_tools: Vec<String>, #[serde(default = "default_true")] scan_secrets: bool);
+            val(cloak_core::heal_local_completion_tool_calls(p.completion_json.as_bytes(), &p.declared_tools, p.scan_secrets))
+        }
+        "local_ai.strip_tool_markup" => {
+            let p = ffi_params!(params; text: String);
+            let (cleaned, stripped_count) = cloak_core::strip_leaked_tool_markup(&p.text);
+            Ok(json!({ "cleaned": cleaned, "strippedCount": stripped_count }))
+        }
+        "local_ai.prune_lean_local" => {
+            let p = ffi_params!(params; request_json: String, #[serde(default)] extra_allowed: Vec<String>);
+            val(cloak_core::prune_request_for_lean_local(p.request_json.as_bytes(), &p.extra_allowed))
+        }
+        "local_ai.build_data_recipe" => {
+            let mut req: cloak_core::DataRecipeRequest = serde_json::from_value(params).map_err(|e| FfiError::invalid(format!("invalid data recipe params: {e}")))?;
+            if req.data_dir.is_none() { req.data_dir = Some(default_data_dir()); }
+            val(cloak_core::build_training_dataset(&req).map_err(|e| FfiError::failed("data_recipe_error", e))?)
+        }
+        "local_ai.rank_gguf_pareto" => {
+            let p = ffi_params!(params; candidates: Vec<cloak_core::HfGgufCandidate>, host_ram_bytes: u64, host_free_disk_bytes: Option<u64>);
+            val(cloak_core::rank_gguf_candidates_pareto(&p.candidates, p.host_ram_bytes, p.host_free_disk_bytes))
+        }
+        "local_ai.estimate_lora_plan" => {
+            let p = ffi_params!(params; model_weight_bytes: u64, context_length: u32, host_ram_bytes: u64, #[serde(default)] resident_chat_bytes: u64, #[serde(default = "default_lora_rank")] lora_rank: u32, #[serde(default = "default_one_u32")] batch_size: u32, #[serde(default = "default_quant_bits")] quant_bits: u8);
+            val(cloak_core::estimate_apple_silicon_lora_plan(p.model_weight_bytes, p.context_length, p.host_ram_bytes, p.resident_chat_bytes, p.lora_rank, p.batch_size, p.quant_bits))
+        }
         "mcp_firewall.tokenize_tool_name" => val(MCPFirewallPolicy::tokenize_tool_name(&ffi_params!(params; name: String).name)),
         "mcp_firewall.is_likely_mutating_tool" => Ok(json!({ "mutating": MCPFirewallPolicy::is_likely_mutating_tool(&ffi_params!(params; name: String).name) })),
         "mcp_firewall.config_snippet" => {
@@ -1004,3 +1052,7 @@ fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
         _ => Err(FfiError::new("unknown_op", format!("unsupported cloak-ffi op: {op}"))),
     }
 }
+
+fn default_lora_rank() -> u32 { 16 }
+fn default_one_u32() -> u32 { 1 }
+fn default_quant_bits() -> u8 { 4 }

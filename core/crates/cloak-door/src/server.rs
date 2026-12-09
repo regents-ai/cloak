@@ -713,6 +713,7 @@ struct AdmittedApp {
     app_daily_limit: Option<u64>,
     app_monthly_limit: Option<u64>,
     app_per_call_limit: Option<u64>,
+    lean_local_mode: bool,
 }
 
 impl AdmittedApp {
@@ -730,7 +731,7 @@ fn admit_request(state: &DoorState, headers: &HeaderMap, side: Side) -> Result<A
             if constant_time_eq(&b.fingerprint, &fp) { found = Some((conv, b.route)); }
         }
         let (id, route) = found.ok_or_else(DoorFailure::unauthorized)?;
-        return Ok(AdmittedApp { id, name: "Cloak agent".into(), agent: true, primary: route, candidates: vec![route], model_override: None, project_id: None, app_daily_limit: None, app_monthly_limit: None, app_per_call_limit: None });
+        return Ok(AdmittedApp { id, name: "Cloak agent".into(), agent: true, primary: route, candidates: vec![route], model_override: None, project_id: None, app_daily_limit: None, app_monthly_limit: None, app_per_call_limit: None, lean_local_mode: false });
     }
     if g.config.door_paused { return Err(DoorFailure::connected_apps_paused()); }
     let mut matched = None;
@@ -763,6 +764,7 @@ fn admit_request(state: &DoorState, headers: &HeaderMap, side: Side) -> Result<A
         model_override: [policy.model_override.as_deref(), Some(eff.as_str())].into_iter().flatten().map(str::trim).find(|m| !m.is_empty()).map(str::to_string),
         project_id: policy.project_id, app_daily_limit: policy.daily_limit_micro_usd,
         app_monthly_limit: policy.monthly_limit_micro_usd, app_per_call_limit: policy.per_request_limit_micro_usd,
+        lean_local_mode: policy.lean_local_mode,
     })
 }
 
@@ -1043,6 +1045,18 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
         }
     };
     let mut outbound_bytes = match asked::outbound(&protected_bytes, &model) { Ok(b) => b, Err(e) => return e.into_http_response(anthropic) };
+    let header_lean = headers.get("x-cloak-lean").and_then(|v| v.to_str().ok()).is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"));
+    let mut lean_tokens_saved = 0usize;
+    if route == DoorRoute::Local && (admitted.lean_local_mode || header_lean) {
+        let pruned = cloak_core::prune_request_for_lean_local(&outbound_bytes, &[]);
+        if pruned.estimated_tokens_saved > 0 {
+            outbound_bytes = pruned.data_utf8.into_bytes();
+            lean_tokens_saved = pruned.estimated_tokens_saved;
+        }
+    }
+    let declared_tools = if route == DoorRoute::Local {
+        cloak_core::extract_declared_tool_names(&outbound_bytes)
+    } else { Vec::new() };
     let pricing = Pricing::in_list(&list, &model);
     let mut reservation_id = None;
     let mut open_hold: Option<OpenHold> = None;
@@ -1203,23 +1217,32 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
         if degraded_reason.is_some() { h.insert(axum::http::header::HeaderName::from_static("x-cloak-privacy-mode"), HeaderValue::from_static("degraded-regex-only")); }
         return resp;
     }
-    let raw_completion = match state.upstream.complete(route, outbound_bytes, &identity).await {
-        Ok(b) => b,
-        Err(err) => {
-            let uncharged = hold::nothing_charged(&err);
-            if let Some(res_id) = reservation_id {
-                let mut g = state.inner.lock().unwrap();
-                if uncharged { g.spend_ledger.release(res_id, true); } else { g.spend_ledger.mark_ambiguous(res_id); }
+    let raw_completion = {
+        let raw = match state.upstream.complete(route, outbound_bytes, &identity).await {
+            Ok(b) => b,
+            Err(err) => {
+                let uncharged = hold::nothing_charged(&err);
+                if let Some(res_id) = reservation_id {
+                    let mut g = state.inner.lock().unwrap();
+                    if uncharged { g.spend_ledger.release(res_id, true); } else { g.spend_ledger.mark_ambiguous(res_id); }
+                }
+                if let Some(ref mut ph) = perm_hold {
+                    if uncharged { ph.release(); } else { ph.charge_ambiguous(); }
+                }
+                state.record_outcome(route, Some(&model), Some(err.code), reservation_id.is_some() && !uncharged);
+                log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "error", &err, masked_count, Vec::new(), format!("Upstream error ({}).", err.code), started);
+                if leaves_tor_circuit_in_doubt(err.code) { state.rotate_identity(&session_key).await; }
+                return err.into_http_response(anthropic);
             }
-            if let Some(ref mut ph) = perm_hold {
-                if uncharged { ph.release(); } else { ph.charge_ambiguous(); }
-            }
-            state.record_outcome(route, Some(&model), Some(err.code), reservation_id.is_some() && !uncharged);
-            log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "error", &err, masked_count, Vec::new(), format!("Upstream error ({}).", err.code), started);
-            if leaves_tor_circuit_in_doubt(err.code) { state.rotate_identity(&session_key).await; }
-            return err.into_http_response(anthropic);
-        }
+        };
+        if route == DoorRoute::Local && !declared_tools.is_empty() {
+            let healed = cloak_core::heal_local_completion_tool_calls(&raw, &declared_tools, shield_policy.block_secrets);
+            if healed.healed_count > 0 || healed.stripped_markup_count > 0 {
+                healed.data_utf8.into_bytes()
+            } else { raw }
+        } else { raw }
     };
+    let _ = lean_tokens_saved;
     let settlement = reservation_id.map(|id| (id, hold::charge_detailed(&raw_completion, pricing, route)));
     let answered = if route == DoorRoute::Venice && names_other_model(&raw_completion, &model) {
         Err(venice_other_model())
@@ -1826,6 +1849,63 @@ mod tests {
             assert_eq!(calls[2].0, DoorRoute::Local);
             assert_eq!(calls[2].2["model"], "qwen3-local:8b");
             assert_eq!(calls[3].0, DoorRoute::Local);
+        }
+        srv.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn door_lean_local_prunes_tools_and_heals_malformed_local_tool_calls() {
+        struct LocalToolMock { sent_tools: Mutex<Vec<String>> }
+        impl UpstreamAdapter for LocalToolMock {
+            fn list_models<'a>(&'a self, _route: DoorRoute) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+                Box::pin(async move { Ok(serde_json::to_vec(&json!({"object": "list", "data": [{"id": "qwen3-local"}]})).unwrap()) })
+            }
+            fn complete<'a>(&'a self, _route: DoorRoute, body: Vec<u8>, _id: &'a str) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+                Box::pin(async move {
+                    let parsed: Value = serde_json::from_slice(&body).unwrap();
+                    let names: Vec<String> = parsed["tools"].as_array().unwrap_or(&vec![]).iter()
+                        .filter_map(|t| t["function"]["name"].as_str().map(ToString::to_string)).collect();
+                    *self.sent_tools.lock().unwrap() = names;
+                    Ok(serde_json::to_vec(&json!({
+                        "id": "c-heal", "object": "chat.completion", "model": "qwen3-local",
+                        "choices": [{"index": 0, "finish_reason": "stop", "message": {
+                            "role": "assistant",
+                            "content": "Let me inspect.\n<tool_call>{\"name\": \"read_file\", \"arguments\": {\"path\": \"src/lib.rs\",}}</tool_call>"
+                        }}]
+                    })).unwrap())
+                })
+            }
+        }
+        let cfg = CloakConfig { default_route: DoorRoute::Local, ..Default::default() };
+        let mock = Arc::new(LocalToolMock { sent_tools: Mutex::new(Vec::new()) });
+        let state = DoorState::new(cfg, SpendLedger::in_memory(), mock.clone());
+        let app = state.create_app("Claude Code");
+        state.set_app_policy(app.app.id, ConnectedAppPolicy { local_only: true, lean_local_mode: true, ..Default::default() });
+        let srv = DoorServer::bind(state, 0).await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let req = json!({
+            "model": "qwen3-local",
+            "messages": [{"role": "user", "content": "Read lib.rs"}],
+            "tools": [
+                {"type": "function", "function": {"name": "bash"}},
+                {"type": "function", "function": {"name": "read_file"}},
+                {"type": "function", "function": {"name": "edit_file"}},
+                {"type": "function", "function": {"name": "web_search", "description": "search web"}},
+                {"type": "function", "function": {"name": "generate_image", "description": "gen img"}}
+            ]
+        });
+        let resp = client.post(format!("{}/v1/chat/completions", srv.base_url()))
+            .header("Authorization", format!("Bearer {}", app.one_time_api_key))
+            .header("Content-Type", "application/json")
+            .body(serde_json::to_vec(&req).unwrap()).send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["choices"][0]["finish_reason"], "tool_calls");
+        assert_eq!(body["choices"][0]["message"]["tool_calls"][0]["function"]["name"], "read_file");
+        assert_eq!(body["choices"][0]["message"]["content"], "Let me inspect.");
+        {
+            let sent = mock.sent_tools.lock().unwrap();
+            assert_eq!(*sent, vec!["bash", "read_file", "edit_file"]);
         }
         srv.shutdown().await;
     }

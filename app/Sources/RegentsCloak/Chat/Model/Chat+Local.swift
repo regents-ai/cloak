@@ -1,4 +1,5 @@
 import CloakChat
+import CloakFFI
 import CloakSupervisor
 import Foundation
 import os
@@ -45,7 +46,19 @@ extension Chat {
         let external = settings.externalLocalSelection, builtInModel = answerDownload?.model
         guard external != nil || builtInModel != nil else { return }
         let supportsImages = localModelSupportsImages
-        let priorMessages: [LocalMessage] = conversation.turns[..<index].flatMap { earlier -> [LocalMessage] in
+        let priorSlice: ArraySlice<Turn>
+        if let throughID = conversation.compactedThroughTurnID,
+           let throughIdx = conversation.turns[..<index].firstIndex(where: { $0.id == throughID }) {
+            priorSlice = conversation.turns[(throughIdx + 1)..<index]
+        } else {
+            priorSlice = conversation.turns[..<index]
+        }
+        let compactedHeader: [LocalMessage] = {
+            guard let summary = conversation.compactedSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty else { return [] }
+            let count = conversation.compactedTurnCount ?? 0
+            return [.assistant("[Compacted checkpoint of \(count) earlier turns]\n\(summary)")]
+        }()
+        let priorMessages: [LocalMessage] = compactedHeader + priorSlice.flatMap { earlier -> [LocalMessage] in
             guard let answer = earlier.answer else { return earlier.handoffReviewedUser == true ? [.user(earlier.original)] : [] }
             if earlier.handoffAssistantOnly == true { return [.assistant(answer)] }
             let earlierAttachments = turnLocalAttachments[earlier.id] ?? []
@@ -55,9 +68,14 @@ extension Chat {
             return [.user(userContent, images: earlierImages), .assistant(answer, thinking: earlier.thinking)]
         }
         let promptText = conversation.turns[index].original
+        let threadUserPrompts = conversation.turns[...index].map(\.original)
         let contextOptions = settings.localContextOptions
         let projectNotesBlock = settings.activeProjectProfile?.localContextBlock
         let modelName = activeModelName(for: .llama, conversation: conversation)
+        let ctxWindow = localContextWindowTokens()
+        let homePath = FileManager.default.homeDirectoryForCurrentUser.path
+        let dataDirPath = Launch.layout.support.path
+        let approvedFolders = contextOptions.approvedFolders
         let attachments = turnLocalAttachments[turn] ?? []
         let currentImages: [Data] = supportsImages ? attachments.compactMap(\.imageData) : []
         let reasoningEffort = settings.localReasoningEffort
@@ -66,14 +84,20 @@ extension Chat {
         let warm = external != nil || builtInModel.map { supervisor.isLocalModelWarm($0, lora: lora) } == true
         let task = Task { [weak self] in
             guard let self else { return }
+            let grounding = await Task.detached(priority: .userInitiated) {
+                try? CloakFFI.resolveLocalGrounding(
+                    homeDir: homePath, dataDir: dataDirPath, projectFolders: approvedFolders,
+                    threadUserMessages: threadUserPrompts, contextWindowTokens: ctxWindow, includeAgentsMd: true
+                )
+            }.value
+            if let grounding {
+                self.loadedGroundingByConversation[id] = grounding
+            }
             let builtContext = await LocalContextBuilder.build(
                 query: promptText, options: contextOptions, attachments: attachments, visionIncluded: supportsImages)
-            let localContext: String? = switch (projectNotesBlock, builtContext) {
-            case (let notes?, let ctx?): "\(notes)\n\n\(ctx)"
-            case (let notes?, nil): notes
-            case (nil, let ctx?): ctx
-            case (nil, nil): nil
-            }
+            let groundingBlock = grounding?.injectedSystemBlock.trimmingCharacters(in: .whitespacesAndNewlines)
+            let localParts = [groundingBlock?.isEmpty == false ? groundingBlock : nil, projectNotesBlock, builtContext].compactMap { $0 }
+            let localContext: String? = localParts.isEmpty ? nil : localParts.joined(separator: "\n\n")
             let messages = priorMessages + [.user(LocalContextBuilder.inject(localContext, into: promptText), images: currentImages)]
             let result: Result<LocalAnswer, AnswerStop>
             if let external {
@@ -197,16 +221,105 @@ extension Chat {
               let index = conversation.turns.firstIndex(where: { $0.id == turn }) else { return }
         switch result {
         case .success(let reply):
-            conversation.turns[index].answer = reply.text
+            let cleanedText = (try? CloakFFI.stripLeakedToolMarkup(reply.text).cleaned) ?? reply.text
+            conversation.turns[index].answer = cleanedText
             conversation.turns[index].handoffSourceDevice = nil
             conversation.turns[index].handoffAnswerID = UUID()
             conversation.turns[index].handoffModel = model
             conversation.turns[index].thinking = reply.thinking
             update(conversation)
             answerArrived(turn, in: id)
-            if settings.localVoiceAutoSpeak, selection == id, !Self.isBlank(reply.text) { voice.speak(reply.text, turnID: turn) }
+            if settings.localVoiceAutoSpeak, selection == id, !Self.isBlank(cleanedText) { voice.speak(cleanedText, turnID: turn) }
+            if let budget = localContextBudget(for: conversation), budget.shouldAutoCompact, compactingConversationID == nil {
+                compactLocalConversation(id)
+            }
         case .failure(let stop):
             answerStops[turn] = stop
         }
+    }
+
+    func refreshLocalSkillCatalog() {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let dataDir = Launch.layout.support.path
+        Task.detached(priority: .utility) {
+            let skills = (try? CloakFFI.listLocalSkills(homeDir: home, dataDir: dataDir)) ?? []
+            await MainActor.run { [weak self] in self?.localSkillCatalog = skills }
+        }
+    }
+
+    func localContextWindowTokens() -> UInt32 {
+        if let rec = LocalModelCatalog.builtInRecord(for: answerDownload?.model.name), rec.testedContextTokens > 0 {
+            return UInt32(rec.testedContextTokens)
+        }
+        return 32_768
+    }
+
+    func localContextBudget(for conversation: Conversation) -> ContextBudgetReportDTO? {
+        guard conversation.isLlama else { return nil }
+        let startIdx: Int = {
+            guard let throughID = conversation.compactedThroughTurnID,
+                  let idx = conversation.turns.firstIndex(where: { $0.id == throughID }) else { return 0 }
+            return min(idx + 1, conversation.turns.count)
+        }()
+        let activeTurns = conversation.turns[startIdx...].map { CompactionTurnInputDTO(user: $0.original, assistant: $0.answer) }
+        let sysText = loadedGroundingByConversation[conversation.id]?.injectedSystemBlock ?? ""
+        return try? CloakFFI.estimateLocalContextBudget(
+            systemText: sysText, compactedSummary: conversation.compactedSummary,
+            recentTurns: activeTurns, draftPrompt: selection == conversation.id ? draft : nil,
+            contextWindow: localContextWindowTokens()
+        )
+    }
+
+    func compactLocalConversation(_ id: UUID, keepRecent: Int = 2) {
+        guard compactingConversationID == nil,
+              let conv = conversations.first(where: { $0.id == id && $0.isLlama }) else { return }
+        let startIdx: Int = {
+            guard let throughID = conv.compactedThroughTurnID,
+                  let idx = conv.turns.firstIndex(where: { $0.id == throughID }) else { return 0 }
+            return min(idx + 1, conv.turns.count)
+        }()
+        let answeredCount = conv.turns[startIdx...].filter { $0.answer != nil }.count
+        guard answeredCount > keepRecent else { return }
+        let compactCount = answeredCount - keepRecent
+        let slice = Array(conv.turns[startIdx..<(startIdx + compactCount)])
+        guard let lastCompacted = slice.last else { return }
+        let inputs = slice.map { CompactionTurnInputDTO(user: $0.original, assistant: $0.answer) }
+        let prior = conv.compactedSummary
+        let totalCompacted = (conv.compactedTurnCount ?? 0) + slice.count
+        let external = settings.externalLocalSelection, builtIn = answerDownload?.model, lora = activeUnfilteredLora
+        compactingConversationID = id
+        Task { [weak self] in
+            guard let self else { return }
+            defer { if self.compactingConversationID == id { self.compactingConversationID = nil } }
+            var summary: String?
+            if let prompt = try? CloakFFI.buildCompactionPrompt(turns: inputs, priorSummary: prior) {
+                if let external {
+                    if let raw = try? await Self.completeExternal(external, messages: [.user(prompt)], reasoningEffort: .fast, includeRich: false, maxTokens: 450),
+                       let root = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
+                       let choices = root["choices"] as? [[String: Any]],
+                       let text = (choices.first?["message"] as? [String: Any])?["content"] as? String,
+                       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        summary = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                } else if let model = builtIn, self.supervisor.isLocalModelWarm(model, lora: lora) {
+                    if let ans = try? await self.supervisor.answer([.user(prompt)], with: model, lora: lora, reasoningEffort: .fast, onStage: { _ in }, onPartial: { _ in }),
+                       !ans.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        summary = ans.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                }
+            }
+            let finalSummary = summary ?? (try? CloakFFI.fallbackExtractiveCompaction(turns: inputs, priorSummary: prior)) ?? ""
+            guard !finalSummary.isEmpty, var latest = self.conversations.first(where: { $0.id == id }) else { return }
+            latest.compactedSummary = finalSummary
+            latest.compactedThroughTurnID = lastCompacted.id
+            latest.compactedTurnCount = totalCompacted
+            self.update(latest)
+        }
+    }
+
+    func clearLocalCompaction(_ id: UUID) {
+        guard var conv = conversations.first(where: { $0.id == id }) else { return }
+        conv.compactedSummary = nil; conv.compactedThroughTurnID = nil; conv.compactedTurnCount = nil
+        update(conv)
     }
 }

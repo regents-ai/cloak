@@ -12,7 +12,7 @@ import os
 public struct AgentAppPolicy: Codable, Sendable, Equatable {
     public var route: Door.MacRoute?, modelOverride: String?, allowedAlternatives: [Door.MacRoute]
     public var dailyLimitMicroUSD, monthlyLimitMicroUSD, perRequestLimitMicroUSD: UInt64?
-    public var projectID: UUID?; public var isPaused: Bool, pinnedToMenuBar = false, localOnly = false
+    public var projectID: UUID?; public var isPaused: Bool, pinnedToMenuBar = false, localOnly = false, leanLocalMode = false
     public static let `default` = AgentAppPolicy()
 
     public init(route: Door.MacRoute? = nil, modelOverride: String? = nil, allowedAlternatives: [Door.MacRoute] = [],
@@ -30,6 +30,7 @@ public struct AgentAppPolicy: Codable, Sendable, Equatable {
                   projectID: try v.decodeIfPresent(UUID.self, forKey: .projectID), isPaused: try v.decode(Bool.self, forKey: .isPaused))
         pinnedToMenuBar = try v.decodeIfPresent(Bool.self, forKey: .pinnedToMenuBar) ?? false
         localOnly = try v.decodeIfPresent(Bool.self, forKey: .localOnly) ?? false
+        leanLocalMode = try v.decodeIfPresent(Bool.self, forKey: .leanLocalMode) ?? false
     }
 }
 
@@ -58,6 +59,7 @@ public struct AgentRequest: Identifiable, Sendable {
     public let id = UUID(), sender: Sender, senderName: String?, started = Date.now; private let clock = ContinuousClock.now
     public internal(set) var route: Door.MacRoute?, destination, model, blockedSecret, privacyDegraded, projectName: String?
     public internal(set) var reworded, shielded: Int?; public internal(set) var restoredPlaceholderCount = 0
+    public internal(set) var leanTokensSaved = 0, healedToolCalls = 0
     public internal(set) var reservedMicroUSD, chargedMicroUSD: UInt64?; public internal(set) var spendStatus: SpendReceipt.Status?
     public internal(set) var sentReceipt: SentCloudReceipt?; public internal(set) var stage = Stage.rewording, took: Duration?, messages: [Message] = []
     public init(sender: Sender, senderName: String? = nil) { self.sender = sender; self.senderName = senderName }
@@ -206,6 +208,7 @@ public final class Door {
         enum WireFormat: Sendable { case chatCompletions, anthropic(model: String), responses(model: String) }
         let app: UUID, sessionKey: SessionKey, listed: AgentRequest.ID, body: Data, identity: String, streaming: Bool, wire: WireFormat
         let reservationID, permissionHoldID: UUID?, estimatedMaxMicroUSD: UInt64, pricing: ModelPricing?, restoreAliases: Bool, degradedPrivacyReason: String?, way: Way
+        let declaredTools: [String], scanSecretsOnHeal: Bool
     }
     private enum RequestWire: Sendable { case chatCompletions, anthropic, responses }
     private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
@@ -735,6 +738,15 @@ public final class Door {
         }
 
         var outboundBody = asked.body(messages, modelOverride: effectiveModel == asked.model ? nil : effectiveModel)
+        let headerLean = ["1", "true", "yes", "on"].contains((request.headers["x-cloak-lean"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        if route == .local, (appRecord?.policy.leanLocalMode == true || headerLean),
+           let rawReqStr = String(data: outboundBody, encoding: .utf8),
+           let pruned = try? CloakFFI.pruneLeanLocalRequest(requestJSON: rawReqStr),
+           pruned.estimatedTokensSaved > 0 {
+            outboundBody = Data(pruned.dataUtf8.utf8)
+            note(listed) { $0.leanTokensSaved = pruned.estimatedTokensSaved }
+        }
+        let declaredTools: [String] = route == .local ? Self.extractDeclaredToolNames(from: outboundBody) : []
         var restoreAliases = false, effectivePolicy = policy, degradedReason: String?, appliedMap = RedactionMap(), maskedCount = 0
         if route == .local { effectivePolicy.neuralPII = false; if reroutedLocal { effectivePolicy.blockSecrets = false } }
         if effectivePolicy.isActive {
@@ -774,7 +786,8 @@ public final class Door {
         }
         let readyWire: Ready.WireFormat = switch wire { case .chatCompletions: .chatCompletions; case .anthropic: .anthropic(model: clientModel); case .responses: .responses(model: clientModel) }
         return Ready(app: app, sessionKey: sessionKey, listed: listed, body: outboundBody, identity: identity, streaming: asked.streaming, wire: readyWire, reservationID: resID, permissionHoldID: holdID,
-                     estimatedMaxMicroUSD: estMax, pricing: pricing, restoreAliases: restoreAliases, degradedPrivacyReason: degradedReason, way: way)
+                     estimatedMaxMicroUSD: estMax, pricing: pricing, restoreAliases: restoreAliases, degradedPrivacyReason: degradedReason, way: way,
+                     declaredTools: declaredTools, scanSecretsOnHeal: policy.blockSecrets)
     }
 
     private func authorizeSpendIfCloud(route: MacRoute, way: Ready.Way, outboundBody: inout Data, pricing: ModelPricing?, app: UUID, side: Side, appRecord: AgentApp?, listed: AgentRequest.ID, effectivePolicy: PrivacyShieldPolicy) async throws(Failure) -> (UInt64, UUID?, UUID?, String, String) {
@@ -903,6 +916,13 @@ public final class Door {
                 catch { logger.error("door \(r.rawValue, privacy: .public) failed: \(String(describing: error), privacy: .private)"); throw Failure(502, "provider_failed", error.localizedDescription) }
             }
             providerResponded = true; var completionData = completion
+            if ready.way.route == .local, !ready.declaredTools.isEmpty,
+               let compStr = String(data: completionData, encoding: .utf8),
+               let healed = try? CloakFFI.healLocalToolCalls(completionJSON: compStr, declaredTools: ready.declaredTools, scanSecrets: ready.scanSecretsOnHeal),
+               healed.healedCount > 0 || healed.strippedMarkupCount > 0 {
+                completionData = Data(healed.dataUtf8.utf8)
+                if healed.healedCount > 0 { note(ready.listed) { $0.healedToolCalls = healed.healedCount } }
+            }
             if ready.restoreAliases, let map = redactionMaps[ready.sessionKey], !map.isEmpty {
                 let (restored, count) = PrivacyShield.restoreCompletionJSON(completionData, map: map); completionData = restored
                 if count > 0 { note(ready.listed) { $0.restoredPlaceholderCount = count; $0.sentReceipt?.restoredPlaceholderCount = count } }
@@ -1087,6 +1107,11 @@ public final class Door {
     private static func orderedIDs(_ list: Data) -> [String]? {
         guard let data = try? GoJSON.read([UInt8](list)).members?["data"], case .array(let models) = data.value else { return nil }
         return models.compactMap { if case .string(let id)? = $0.members?["id"]?.value { id } else { nil } }
+    }
+    private nonisolated static func extractDeclaredToolNames(from body: Data) -> [String] {
+        guard let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let tools = root["tools"] as? [[String: Any]] else { return [] }
+        return tools.compactMap { (($0["function"] as? [String: Any])?["name"] as? String) ?? ($0["name"] as? String) }
     }
 }
 

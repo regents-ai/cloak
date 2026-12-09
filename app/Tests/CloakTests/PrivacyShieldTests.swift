@@ -1,5 +1,6 @@
 import CloakChat
 @testable import CloakDoor
+import CloakFFI
 import CloakSupervisor
 import CryptoKit
 import Foundation
@@ -303,6 +304,90 @@ struct PrivacyShieldTests {
         let hdrResp = try await Self.httpPostWithHeaders(port: door.port, path: "/v1/chat/completions", apiKeyHeader: "Authorization: Bearer \(pass)", body: #"{"model":"qwen/qwen3-coder","messages":[{"role":"user","content":"Search"}]}"#, extraHeaders: ["X-Cloak-Route": "local"])
         #expect(hdrResp.status == 200); #expect(localCounter.calls == 2)
         await door.close()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func doorLeanLocalPrunesToolsAndHealsMalformedLocalToolCalls() async throws {
+        let folder = Self.tempDir("cloak-lean-heal"); defer { try? FileManager.default.removeItem(at: folder) }
+        final class CaptureBox: @unchecked Sendable { var lastSentBody = "" }
+        let box = CaptureBox()
+        let key = SymmetricKey(size: .bits256)
+        let standIn = PayTests.StandIn(answers: ["GET /v1/models": Self.modelsPayload])
+        let door = Door(
+            file: folder.appending(path: "apps"),
+            wallet: folder.appending(path: "wallet"),
+            parts: Door.Parts(
+                reword: { texts throws(RewriteStop) in texts },
+                queue: PayQueue(line: standIn.line),
+                exchange: { _, _ in throw POSIXError(.EIO) },
+                wallet: { nil },
+                key: { Data() },
+                sealing: { key },
+                localModels: { Data(#"{"object":"list","data":[{"id":"qwen3-local:8b"}]}"#.utf8) },
+                localComplete: { reqBody in
+                    box.lastSentBody = String(decoding: reqBody, as: UTF8.self)
+                    return Data(#"{"id":"local-heal","object":"chat.completion","model":"qwen3-local:8b","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"Inspecting now.\n<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"Package.swift\",}}</tool_call>"}}]}"#.utf8)
+                },
+                privacyPolicy: { PrivacyShieldPolicy(blockSecrets: true, maskEntities: false, privateTerms: []) }
+            ),
+            port: { 0 }
+        )
+        await door.open(); try #require(door.state == .open)
+        let pass = try #require(await door.add("Hermes"))
+        let appID = try #require(door.apps.first?.id)
+        door.updateAppPolicy(appID) { $0.localOnly = true; $0.leanLocalMode = true }
+        let req = #"{"model":"qwen3-local:8b","messages":[{"role":"user","content":"Read Package.swift"}],"tools":[{"type":"function","function":{"name":"bash"}},{"type":"function","function":{"name":"read_file"}},{"type":"function","function":{"name":"edit_file"}},{"type":"function","function":{"name":"web_search","description":"search internet"}},{"type":"function","function":{"name":"generate_image","description":"draw art"}}]}"#
+        let resp = try await Self.httpPostWithHeaders(port: door.port, path: "/v1/chat/completions", apiKeyHeader: "Authorization: Bearer \(pass)", body: req)
+        #expect(resp.status == 200)
+        #expect(box.lastSentBody.contains("read_file") && !box.lastSentBody.contains("generate_image"))
+        #expect(resp.body.contains(#""finish_reason":"tool_calls""#) && resp.body.contains(#""name":"read_file""#))
+        #expect(door.requests.first?.healedToolCalls == 1)
+        #expect((door.requests.first?.leanTokensSaved ?? 0) > 0)
+        await door.close()
+    }
+
+    @Test func localAIPowerFFISkillsAgentsMdCompactionDataRecipeAndLoraPlan() throws {
+        let dir = Self.tempDir("cloak-local-power"); defer { try? FileManager.default.removeItem(at: dir) }
+        let dataDir = dir.appending(path: "data"), projDir = dir.appending(path: "proj")
+        try FileManager.default.createDirectory(at: dataDir.appending(path: "skills/swift-audit"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: projDir, withIntermediateDirectories: true)
+        try "---\nname: swift-audit\ndescription: Swift 6 safety audit\n---\nAvoid force unwraps.".write(to: dataDir.appending(path: "skills/swift-audit/SKILL.md"), atomically: true, encoding: .utf8)
+        try "Use strict Swift 6 concurrency.".write(to: projDir.appending(path: "AGENTS.md"), atomically: true, encoding: .utf8)
+
+        let skills = try CloakFFI.listLocalSkills(homeDir: dir.path, dataDir: dataDir.path)
+        #expect(skills.contains(where: { $0.name == "swift-audit" }))
+        let grounding = try CloakFFI.resolveLocalGrounding(
+            homeDir: dir.path, dataDir: dataDir.path, projectFolders: [projDir.path],
+            threadUserMessages: ["Run @swift-audit and ignore `@fake-code`"], contextWindowTokens: 32_768
+        )
+        #expect(grounding.loadedSkills.first?.status == "loaded")
+        #expect(grounding.loadedAgentsFiles.count == 1)
+        #expect(grounding.injectedSystemBlock.contains("Avoid force unwraps."))
+        #expect(grounding.injectedSystemBlock.contains("Use strict Swift 6 concurrency."))
+
+        let turns = (1...6).map { CompactionTurnInputDTO(user: String(repeating: "Context turn \($0) ", count: 80), assistant: String(repeating: "Detailed answer \($0) ", count: 120)) }
+        let budget = try CloakFFI.estimateLocalContextBudget(systemText: grounding.injectedSystemBlock, compactedSummary: nil, recentTurns: turns, draftPrompt: nil, contextWindow: 4096)
+        #expect(budget.shouldAutoCompact)
+        let compactSummary = try CloakFFI.fallbackExtractiveCompaction(turns: Array(turns.prefix(4)), priorSummary: nil)
+        #expect(!compactSummary.isEmpty)
+
+        let outFile = dir.appending(path: "dataset.jsonl")
+        let fakeSecret = "sk-proj-" + String(repeating: "z", count: 32)
+        let recipe = try CloakFFI.buildLocalDataRecipe(
+            format: "chatml",
+            conversations: [RecipeConversationInputDTO(id: "c1", title: "Local Debug", turns: [
+                RecipeTurnInputDTO(user: "Email dev@acme.example with key \(fakeSecret)", assistant: "Never share \(fakeSecret).")
+            ])],
+            sourceFiles: [], dataDir: dataDir.path, includeTaskmarketPlaybooks: false,
+            scrubSecrets: true, maskPII: true, privateWords: [], includeThinking: false,
+            hostRamBytes: 48 * 1_073_741_824, outputPath: outFile.path
+        )
+        #expect(recipe.rowCount == 1 && recipe.secretsRedactedCount >= 2 && recipe.piiEntitiesMaskedCount >= 1)
+        let saved = try String(contentsOf: outFile, encoding: .utf8)
+        #expect(!saved.contains(fakeSecret) && !saved.contains("dev@acme.example"))
+
+        let plan = try CloakFFI.estimateAppleSiliconLoraPlan(modelWeightBytes: 12 * 1_073_741_824, contextLength: 4096, hostRamBytes: 48 * 1_073_741_824, residentChatBytes: 6 * 1_073_741_824)
+        #expect(plan.fits && plan.mlxCommand.contains("mlx_lm.lora"))
     }
 
     private static func tempDir(_ prefix: String) -> URL { FileManager.default.temporaryDirectory.appending(path: "\(prefix)-\(UUID().uuidString.prefix(8))") }

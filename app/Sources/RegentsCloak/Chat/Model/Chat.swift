@@ -1,5 +1,6 @@
 import CloakChat
 import CloakDoor
+import CloakFFI
 import CloakSupervisor
 import Foundation
 import Observation
@@ -238,6 +239,10 @@ final class Chat {
     var chooseModelWhenOpened = false
     @ObservationIgnored var showWhenOpened: UUID?
     var showingTour = false
+    var localSkillCatalog: [SkillCatalogEntryDTO] = []
+    var loadedGroundingByConversation: [UUID: LocalGroundingResultDTO] = [:]
+    var compactingConversationID: UUID?
+    var exportingTraceConversation: Conversation?
 
     var waitingQuestion: WaitingQuestion?
     @ObservationIgnored var waitingWatch: Task<Void, Never>?
