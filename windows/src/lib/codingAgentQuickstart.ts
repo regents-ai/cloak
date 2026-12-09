@@ -9,7 +9,7 @@ export interface QuickstartBadgeState { completed: boolean; reduceMotion: boolea
 export const QUICKSTART_STEPS: readonly QuickstartStepMeta[] = (
   [["connect", 1, "Connect", "Connect Your Coding Agent"], ["verifySecret", 2, "Intercept", "Verify Secret Interception"], ["inspectOutbound", 3, "Inspect", "Inspect What Was Sent Onward"]] as const
 ).map(([id, stepNumber, shortTitle, title]) => ({ id, stepNumber, shortTitle, title }));
-export const FEATURED_CODING_AGENT_IDS: readonly string[] = ["claude-code", "antigravity", "codex", "opencode", "goose", "grok-build"] as const;
+export const FEATURED_CODING_AGENT_IDS: readonly string[] = ["claude-code", "antigravity", "codex", "opencode", "goose", "grok-build", "hermes"] as const;
 
 export const getQuickstartBadgeState = (completed: boolean, reduceMotion: boolean): QuickstartBadgeState => ({
   completed, reduceMotion, showsAccentHalo: false, animatesShimmer: false,

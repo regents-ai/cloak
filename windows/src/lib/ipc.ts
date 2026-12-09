@@ -180,4 +180,8 @@ export const cloakIpc = {
   runLocalModelExtendedEval: (baseUrl: string, modelId: string, artifactId: string): Promise<T.ExtendedEvalSummaryDto> => rpc("run_local_model_extended_eval", { baseUrl, modelId, artifactId }),
   compareLocalModelProfiles: (prompt: string, baselineArtifactId: string, baselineBaseUrl: string, baselineModelId: string, candidateArtifactId: string, candidateBaseUrl: string, candidateModelId: string): Promise<T.ProfileComparisonReportDto> => rpc("compare_local_model_profiles", { prompt, baselineArtifactId, baselineBaseUrl, baselineModelId, candidateArtifactId, candidateBaseUrl, candidateModelId }),
   checkLocalOfflineReadiness: (workflowName: string, requiresRagFolders = false, requiresOfflineDataset = false): Promise<T.OfflineReadinessReportDto> => rpc("check_local_offline_readiness", { workflowName, requiresRagFolders, requiresOfflineDataset }),
+  getHermesStatus: (): Promise<T.HermesInstallationStatusDto> => rpc("get_hermes_status"),
+  wireHermesPrivacy: (options?: T.HermesWireOptionsDto): Promise<T.HermesWireOutcomeDto> => rpc("wire_hermes_privacy", { options: options ?? null }),
+  unwireHermesPrivacy: (profileName?: string | null): Promise<boolean> => rpc("unwire_hermes_privacy", { profileName: profileName ?? null }),
+  auditHermesCloudMigration: (profileName?: string | null): Promise<T.HermesCloudAuditReportDto> => rpc("audit_hermes_cloud_migration", { profileName: profileName ?? null }),
 };

@@ -257,6 +257,54 @@ struct PrivacyShieldTests {
         await door.close()
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func doorHermesSessionAffinityPreservesCacheControlAndRoutesLocalAux() async throws {
+        let folder = Self.tempDir("cloak-hermes-session"); defer { try? FileManager.default.removeItem(at: folder) }
+        let completionJSON = #"{"id":"chatcmpl-hermes","object":"chat.completion","model":"qwen/qwen3-coder","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"Handled [EMAIL_1]."}}],"usage":{"prompt_tokens":16,"completion_tokens":8}}"#
+        let standIn = PayTests.StandIn(answers: ["GET /v1/models": Self.modelsPayload, "R": completionJSON])
+        final class LocalCounter: @unchecked Sendable { var calls = 0 }
+        let localCounter = LocalCounter()
+        let key = SymmetricKey(size: .bits256)
+        let door = Door(
+            file: folder.appending(path: "apps"),
+            wallet: folder.appending(path: "wallet"),
+            parts: Door.Parts(
+                reword: { texts throws(RewriteStop) in texts },
+                queue: PayQueue(line: standIn.line),
+                exchange: { _, _ in throw POSIXError(.EIO) },
+                wallet: { nil },
+                key: { Data() },
+                sealing: { key },
+                localModels: { Data(#"{"object":"list","data":[{"id":"qwen3-local:8b"}]}"#.utf8) },
+                localComplete: { _ in
+                    localCounter.calls += 1
+                    return Data(#"{"id":"local-aux","object":"chat.completion","model":"qwen3-local:8b","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"Local summary ok."}}]}"#.utf8)
+                },
+                privacyPolicy: { PrivacyShieldPolicy(blockSecrets: true, maskEntities: true, privateTerms: []) }
+            ),
+            port: { 0 }
+        )
+        await door.open(); try #require(door.state == .open); let pass = try #require(await door.add("Hermes"))
+        // Session A with Hermes prompt-cache multi-part content array + cache_control
+        let payloadA = #"{"model":"qwen/qwen3-coder","messages":[{"role":"system","content":[{"type":"text","text":"Scaffold for alice@acme.example","cache_control":{"type":"ephemeral"}},{"type":"text","text":"Tail"}]},{"role":"user","content":"Check alice@acme.example"}]}"#
+        let respA = try await Self.httpPostWithHeaders(port: door.port, path: "/v1/chat/completions", apiKeyHeader: "Authorization: Bearer \(pass)", body: payloadA, extraHeaders: ["X-Cloak-Session-Id": "hermes-a"])
+        #expect(respA.status == 200); #expect(respA.body.contains("Handled alice@acme.example."))
+        // Session B with different email must get its own isolated [EMAIL_1]
+        let payloadB = #"{"model":"qwen/qwen3-coder","messages":[{"role":"user","content":"Check bob@beta.example"}]}"#
+        let respB = try await Self.httpPostWithHeaders(port: door.port, path: "/v1/chat/completions", apiKeyHeader: "Authorization: Bearer \(pass)", body: payloadB, extraHeaders: ["X-Cloak-Session-Id": "hermes-b"])
+        #expect(respB.status == 200); #expect(respB.body.contains("Handled bob@beta.example."))
+        let frames = standIn.frames.compactMap(\.request)
+        try #require(frames.count == 2)
+        #expect(frames[0].body.contains(#""cache_control""#) && frames[0].body.contains("[EMAIL_1]") && !frames[0].body.contains("alice@acme.example"))
+        #expect(frames[1].body.contains("[EMAIL_1]") && !frames[1].body.contains("bob@beta.example"))
+        // Hybrid local auxiliary split via model="cloak-local-only" and X-Cloak-Route: local
+        let auxResp = try await Self.httpPostWithHeaders(port: door.port, path: "/v1/chat/completions", apiKeyHeader: "Authorization: Bearer \(pass)", body: #"{"model":"cloak-local-only","messages":[{"role":"user","content":"Compress"}]}"#)
+        #expect(auxResp.status == 200); #expect(auxResp.body.contains("Local summary ok."))
+        let hdrResp = try await Self.httpPostWithHeaders(port: door.port, path: "/v1/chat/completions", apiKeyHeader: "Authorization: Bearer \(pass)", body: #"{"model":"qwen/qwen3-coder","messages":[{"role":"user","content":"Search"}]}"#, extraHeaders: ["X-Cloak-Route": "local"])
+        #expect(hdrResp.status == 200); #expect(localCounter.calls == 2)
+        await door.close()
+    }
+
     private static func tempDir(_ prefix: String) -> URL { FileManager.default.temporaryDirectory.appending(path: "\(prefix)-\(UUID().uuidString.prefix(8))") }
     private static func makeDoor(in folder: URL, standIn: PayTests.StandIn, policy: @escaping @Sendable () -> PrivacyShieldPolicy, neuralDetector: NeuralSpanDetector? = nil) -> Door {
         let key = SymmetricKey(size: .bits256)
@@ -265,9 +313,11 @@ struct PrivacyShieldTests {
     private static func httpPost(port: UInt16, path: String, apiKeyHeader: String, body: String) async throws -> (status: Int, body: String) {
         let res = try await httpPostWithHeaders(port: port, path: path, apiKeyHeader: apiKeyHeader, body: body); return (res.status, res.body)
     }
-    private static func httpPostWithHeaders(port: UInt16, path: String, apiKeyHeader: String, body: String) async throws -> (status: Int, headers: [String: String], body: String) {
+    private static func httpPostWithHeaders(port: UInt16, path: String, apiKeyHeader: String, body: String, extraHeaders: [String: String] = [:]) async throws -> (status: Int, headers: [String: String], body: String) {
         var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port)\(path)")!); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let parts = apiKeyHeader.split(separator: ":", maxSplits: 1); req.setValue(String(parts[1]).trimmingCharacters(in: .whitespaces), forHTTPHeaderField: String(parts[0])); req.httpBody = Data(body.utf8)
+        let parts = apiKeyHeader.split(separator: ":", maxSplits: 1); req.setValue(String(parts[1]).trimmingCharacters(in: .whitespaces), forHTTPHeaderField: String(parts[0]))
+        for (k, v) in extraHeaders { req.setValue(v, forHTTPHeaderField: k) }
+        req.httpBody = Data(body.utf8)
         let config = URLSessionConfiguration.ephemeral; config.connectionProxyDictionary = [:]; let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
         let (data, response) = try await session.data(for: req); let http = response as? HTTPURLResponse
         let lowerHeaders = Dictionary(uniqueKeysWithValues: (http?.allHeaderFields ?? [:]).map { (String(describing: $0.key).lowercased(), String(describing: $0.value)) })

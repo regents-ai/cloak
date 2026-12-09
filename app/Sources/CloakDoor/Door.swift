@@ -197,13 +197,14 @@ public final class Door {
     private enum Routing { case preparing, dropped, sending, unread, answered }
     private enum Routed: Sendable { case answer(HTTPResponse), stopped(AgentRequest.ID, Failure), ready(Ready), sent(AgentRequest.ID, Result<HTTPResponse, Failure>), ended }
     private struct ModelPricing: Sendable, Equatable { let protocolCapMicroUSD: UInt64?, inputPerMillionUSD, outputPerMillionUSD: Double? }
+    private struct SessionKey: Hashable, Sendable { let app: UUID; let session: String? }
     private struct Ready: Sendable {
         enum Way: Sendable {
             case payer, wallet(DepositStore), local, near, venice(VeniceChat.Pays), surplus, compat(MacRoute)
             var route: MacRoute { switch self { case .payer: .zkapi; case .wallet: .tempo; case .local: .local; case .near: .near; case .venice: .venice; case .surplus: .surplus; case .compat(let r): r } }
         }
         enum WireFormat: Sendable { case chatCompletions, anthropic(model: String), responses(model: String) }
-        let app: UUID, listed: AgentRequest.ID, body: Data, identity: String, streaming: Bool, wire: WireFormat
+        let app: UUID, sessionKey: SessionKey, listed: AgentRequest.ID, body: Data, identity: String, streaming: Bool, wire: WireFormat
         let reservationID, permissionHoldID: UUID?, estimatedMaxMicroUSD: UInt64, pricing: ModelPricing?, restoreAliases: Bool, degradedPrivacyReason: String?, way: Way
     }
     private enum RequestWire: Sendable { case chatCompletions, anthropic, responses }
@@ -215,11 +216,12 @@ public final class Door {
     @ObservationIgnored private var access = Access.unread; @ObservationIgnored private var listener: NWListener?; @ObservationIgnored private var openWaiters: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private let file: URL; @ObservationIgnored private let walletFolder: URL; @ObservationIgnored private let parts: Parts; @ObservationIgnored private let chosen: () -> UInt16; @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "door")
     @ObservationIgnored private var preparingCancels: [UUID: (app: UUID, cancel: () -> Void, blockCloud: () -> Void)] = [:]
-    @ObservationIgnored private var memories: [UUID: Memory] = [:]; @ObservationIgnored private var redactionMaps: [UUID: RedactionMap] = [:]; @ObservationIgnored private var probeFingerprint: Data?
-    @ObservationIgnored private var memoryTurns: [UUID: Task<Void, Never>] = [:]; @ObservationIgnored private var appFlush: Task<Void, Never>?; @ObservationIgnored private var modelsCache: [MacRoute: (data: Data, at: Date)] = [:]
+    @ObservationIgnored private var memories: [SessionKey: Memory] = [:]; @ObservationIgnored private var memorySessionOrder: [SessionKey] = []
+    @ObservationIgnored private var redactionMaps: [SessionKey: RedactionMap] = [:]; @ObservationIgnored private var redactionSessionOrder: [SessionKey] = []; @ObservationIgnored private var probeFingerprint: Data?
+    @ObservationIgnored private var memoryTurns: [SessionKey: Task<Void, Never>] = [:]; @ObservationIgnored private var appFlush: Task<Void, Never>?; @ObservationIgnored private var modelsCache: [MacRoute: (data: Data, at: Date)] = [:]
     @ObservationIgnored private var boxes: [UUID: (pass: String, fingerprint: Data, payment: Payment)] = [:]
 
-    private static let probeAppID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, modelsCacheTTL: TimeInterval = 60
+    private static let probeAppID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, modelsCacheTTL: TimeInterval = 60, maxSessionScopes = 64
     private static let cloudSwitchedOff = Failure(403, "private_cloud_off", "Private cloud was switched off for this app before sending. Try the request again.")
     private static let unreadable = Failure(502, "invalid_upstream_response", "The provider's answer did not read.")
     private nonisolated static let fallbackInputPerMillionUSD = 5.0, fallbackOutputPerMillionUSD = 15.0, defaultUnboundedOutputTokens = 4_096, minAllowedOutputTokens = 64
@@ -307,7 +309,9 @@ public final class Door {
 
     public func remove(_ id: UUID) {
         guard case .read(let key?) = access, keep(apps.filter { $0.id != id }, key: key) else { return }
-        memories[id] = nil; redactionMaps[id] = nil; permissionCenter.revokeAll(for: id)
+        memories = memories.filter { $0.key.app != id }; memorySessionOrder.removeAll { $0.app == id }
+        redactionMaps = redactionMaps.filter { $0.key.app != id }; redactionSessionOrder.removeAll { $0.app == id }
+        permissionCenter.revokeAll(for: id)
     }
 
     private func keep(_ apps: [AgentApp], key: SymmetricKey) -> Bool {
@@ -354,19 +358,46 @@ public final class Door {
     public func close() async {
         listener?.cancel(); listener = nil; if state == .open { logger.info("door closed") }
         state = .closed; opened = nil; resumeOpenWaiters()
-        for c in boxes.keys { memories[c] = nil; memoryTurns[c] = nil }
-        redactionMaps = [:]; probeFingerprint = nil; boxes = [:]
+        for c in boxes.keys {
+            memories = memories.filter { $0.key.app != c }; memorySessionOrder.removeAll { $0.app == c }
+            memoryTurns = memoryTurns.filter { $0.key.app != c }
+        }
+        redactionMaps = [:]; redactionSessionOrder = []; probeFingerprint = nil; boxes = [:]
         let active = Array(serving.values); active.forEach { $0.cancel() }; for t in active { await t.value }
         if let pending = appFlush { pending.cancel(); appFlush = nil; if case .read(let key?) = access { try? AgentStore(file: file, key: key).save(apps) } }
     }
 
-    private func rewriteInOrder(for app: UUID, asked: Asked) async throws(Failure) -> (identity: String, messages: [[UInt8]]) {
-        let prev = memoryTurns[app], (done, release) = AsyncStream<Void>.makeStream(), marker = Task { for await _ in done {} }
-        memoryTurns[app] = marker; defer { release.finish(); if memoryTurns[app] == marker { memoryTurns[app] = nil } }
+    private static func sanitizedSessionID(from headers: [String: String]) -> String? {
+        guard let raw = headers["x-cloak-session-id"]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let clean = String(raw.unicodeScalars.filter { $0.isASCII && $0.value >= 0x21 && $0.value <= 0x7E }.prefix(128))
+        return clean.isEmpty ? nil : clean
+    }
+
+    private static func requestsLocalOnly(headers: [String: String], model: String) -> Bool {
+        let hdr = headers["x-cloak-route"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "local"
+        let lower = model.lowercased()
+        return hdr || lower == "cloak-local-only" || lower == "cloak/cloak-local-only"
+    }
+
+    private func touchRedactionSession(_ key: SessionKey) {
+        guard key.session != nil else { return }
+        redactionSessionOrder.removeAll { $0 == key }; redactionSessionOrder.append(key)
+        while redactionSessionOrder.count > Self.maxSessionScopes { redactionMaps.removeValue(forKey: redactionSessionOrder.removeFirst()) }
+    }
+
+    private func touchMemorySession(_ key: SessionKey) {
+        guard key.session != nil else { return }
+        memorySessionOrder.removeAll { $0 == key }; memorySessionOrder.append(key)
+        while memorySessionOrder.count > Self.maxSessionScopes { memories.removeValue(forKey: memorySessionOrder.removeFirst()) }
+    }
+
+    private func rewriteInOrder(for sessionKey: SessionKey, asked: Asked) async throws(Failure) -> (identity: String, messages: [[UInt8]]) {
+        let prev = memoryTurns[sessionKey], (done, release) = AsyncStream<Void>.makeStream(), marker = Task { for await _ in done {} }
+        memoryTurns[sessionKey] = marker; defer { release.finish(); if memoryTurns[sessionKey] == marker { memoryTurns[sessionKey] = nil } }
         if let prev { await prev.value }; guard !Task.isCancelled else { throw Failure(503, "cloak_stopped", "Cloak was paused or stopped.") }
-        var memory = memories[app] ?? Memory(); let identity = memory.identity(for: asked.messages)
+        var memory = memories[sessionKey] ?? Memory(); let identity = memory.identity(for: asked.messages)
         let (messages, transcript) = try await memory.rewrite(asked, reword: parts.reword); memory.transcript = transcript
-        if apps.contains(where: { $0.id == app }) || boxes[app] != nil { memories[app] = memory }
+        if apps.contains(where: { $0.id == sessionKey.app }) || boxes[sessionKey.app] != nil { memories[sessionKey] = memory; touchMemorySession(sessionKey) }
         return (identity, messages)
     }
 
@@ -375,7 +406,7 @@ public final class Door {
         let p = Pass.make(); boxes[conversation] = (p, Pass.fingerprint(p), payment); return p
     }
     public func reworded(for conversation: UUID) -> String? {
-        guard boxes[conversation] != nil, let user = memories[conversation]?.transcript.last(where: { $0.user != nil })?.user else { return nil }
+        guard boxes[conversation] != nil, let user = memories[SessionKey(app: conversation, session: nil)]?.transcript.last(where: { $0.user != nil })?.user else { return nil }
         return Self.text(ofUser: user)
     }
     private nonisolated static func text(ofUser message: [UInt8]) -> String? {
@@ -444,7 +475,7 @@ public final class Door {
                 preparingCancels[preparingID] = (app: app, cancel: { [weak self] in pausedWhilePreparing = true; routeTask.cancel(); connection.cancel(); _ = self }, blockCloud: { cloudBlockedWhilePreparing = true })
             }
             group.addTask { await routeTask.value }
-            var stage = Routing.preparing, activeSendTask: Task<Routed, Never>?, activeSendIsLocal = false
+            var stage = Routing.preparing, activeSendTask: Task<Routed, Never>?, activeSendIsLocal = false, activeSessionKey = SessionKey(app: app, session: nil)
             while let routed = await group.next() {
                 switch routed {
                 case .ended:
@@ -475,12 +506,12 @@ public final class Door {
                     else if cloudBlockedWhilePreparing, ready.way.route.isCloud { Self.cloudSwitchedOff } else { nil }
                     if let refusal { await releaseBeforeSend(ready, endStage: .stopped(refusal.message), clearReceipt: true); await finish(refusal.response(anthropic: isAnthropic), at: &stage); continue }
                     guard stage == .preparing else { await releaseBeforeSend(ready, endStage: .left(paid: false), clearReceipt: false); continue }
-                    stage = .sending; activeSendIsLocal = (ready.way.route == .local); note(ready.listed) { $0.stage = .sending }
+                    stage = .sending; activeSendIsLocal = (ready.way.route == .local); activeSessionKey = ready.sessionKey; note(ready.listed) { $0.stage = .sending }
                     let sendTask = Task { await self.send(ready) }; activeSendTask = sendTask; group.addTask { await sendTask.value }
                 case .sent(let listed, .success(let res)):
                     activeSendTask = nil; note(listed) { $0.end(stage == .unread ? .left(paid: true) : (stage == .dropped ? .left(paid: false) : .answered)) }; await finish(res, at: &stage)
                 case .sent(let listed, .failure(let f)):
-                    activeSendTask = nil; if ["tor_down", "tor_exit_blocked", "failed", "timed_out"].contains(f.code) { memories[app]?.rotateIdentity() }
+                    activeSendTask = nil; if ["tor_down", "tor_exit_blocked", "failed", "timed_out"].contains(f.code) { memories[activeSessionKey]?.rotateIdentity() }
                     note(listed) { $0.end(stage == .dropped ? .left(paid: false) : .stopped(f.message)) }; await finish(f.response(anthropic: isAnthropic), at: &stage)
                 }
             }
@@ -529,8 +560,8 @@ public final class Door {
         return list
     }
 
-    private func resolveRouteAndModels(primary: MacRoute, for app: UUID, from side: Side) async throws(Failure) -> (route: MacRoute, modelList: Data, ordered: [String]) {
-        let candidates = candidateRoutes(primary: primary, for: app, from: side); var firstRefusal: String?, firstFailure: Failure?
+    private func resolveRouteAndModels(primary: MacRoute, for app: UUID, from side: Side, forceLocalOnly: Bool = false) async throws(Failure) -> (route: MacRoute, modelList: Data, ordered: [String]) {
+        let candidates = forceLocalOnly ? [.local] : candidateRoutes(primary: primary, for: app, from: side); var firstRefusal: String?, firstFailure: Failure?
         for c in candidates {
             if c.isCloud, side == .mac, apps.first(where: { $0.id == app })?.policy.localOnly == true { continue }
             if let r = parts.routeAllowed(c) { firstRefusal = firstRefusal ?? r; continue }
@@ -651,6 +682,9 @@ public final class Door {
         note(listed) { $0.model = clientModel; $0.projectName = projectName }
 
         var effectivePrimary = primaryRoute, scrubbedCount = 0, reroutedLocal = false
+        let forceLocalAux = Self.requestsLocalOnly(headers: request.headers, model: clientModel)
+        let sessionKey = SessionKey(app: app, session: Self.sanitizedSessionID(from: request.headers))
+        if forceLocalAux { effectivePrimary = .local }
         if policy.blockSecrets {
             var findings = PrivacyShield.scanRequestJSONForSecrets(Data(openAIBytes))
             if wire != .chatCompletions { let seen = Set(findings.map(\.kind)); findings += PrivacyShield.scanRequestJSONForSecrets(Data(body)).filter { !seen.contains($0.kind) } }
@@ -673,9 +707,10 @@ public final class Door {
             }
         }
 
-        let resolved = try await resolveRouteAndModels(primary: effectivePrimary, for: app, from: side), route = resolved.route; note(listed) { $0.route = route }
+        let resolved = try await resolveRouteAndModels(primary: effectivePrimary, for: app, from: side, forceLocalOnly: forceLocalAux || reroutedLocal), route = resolved.route; note(listed) { $0.route = route }
         let appForced = appRecord?.policy.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines), globalForced = parts.forcedModel()?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let forced = (appForced?.isEmpty == false ? appForced : nil) ?? (globalForced?.isEmpty == false ? globalForced : nil)
+        let rawForced = (appForced?.isEmpty == false ? appForced : nil) ?? (globalForced?.isEmpty == false ? globalForced : nil)
+        let forced = (forceLocalAux && primaryRoute.isCloud) ? nil : rawForced
         let effectiveModel = try resolveModel(route: route, askedModel: asked.model, ordered: resolved.ordered, forced: forced, side: side, anthropic: wire == .anthropic)
         let destination = "\(route.providerName) · \(effectiveModel.split(separator: "/").last.map(String.init) ?? effectiveModel)"
         note(listed) { $0.destination = destination; if effectiveModel != clientModel { $0.model = "\(clientModel) → \(effectiveModel)" } }
@@ -684,7 +719,7 @@ public final class Door {
         if route == .local || route == .near {
             identity = route == .local ? "local" : "near"; messages = asked.messages.map { Array(asked.bytes[$0.value.span]) }; rewrittenLocally = false; note(listed) { $0.reworded = 0 }
         } else {
-            (identity, messages) = try await rewriteInOrder(for: app, asked: asked); let count = asked.messages.count { $0.draft != nil }; rewrittenLocally = count > 0; note(listed) { $0.reworded = count }
+            (identity, messages) = try await rewriteInOrder(for: sessionKey, asked: asked); let count = asked.messages.count { $0.draft != nil }; rewrittenLocally = count > 0; note(listed) { $0.reworded = count }
         }
         let pairs = await Self.pairs(asked, sent: messages); if let idx = requests.firstIndex(where: { $0.id == listed }), idx < Self.latest { requests[idx].messages = pairs }
 
@@ -703,14 +738,14 @@ public final class Door {
         var restoreAliases = false, effectivePolicy = policy, degradedReason: String?, appliedMap = RedactionMap(), maskedCount = 0
         if route == .local { effectivePolicy.neuralPII = false; if reroutedLocal { effectivePolicy.blockSecrets = false } }
         if effectivePolicy.isActive {
-            var map = redactionMaps[app] ?? RedactionMap()
+            var map = redactionMaps[sessionKey] ?? RedactionMap()
             let prot: PrivacyShield.RequestProtection
             do throws(Failure) { prot = try PrivacyShield.protectRequestJSONWithPolicy(outboundBody, map: &map, policy: effectivePolicy, neuralDetector: effectivePolicy.neuralPII ? parts.neuralDetector : nil) }
             catch { if error.code == "secret_blocked" { note(listed) { $0.blockedSecret = error.message } } else if error.code == "neural_pii_unavailable" { note(listed) { $0.privacyDegraded = error.message } }; throw error }
             outboundBody = prot.data; degradedReason = prot.degradedNeuralReason; maskedCount = prot.maskedCount; appliedMap = map
             if let degradedReason { note(listed) { $0.privacyDegraded = degradedReason } }
             if effectivePolicy.maskEntities {
-                if !map.isEmpty { redactionMaps[app] = map; restoreAliases = true }
+                if !map.isEmpty { redactionMaps[sessionKey] = map; touchRedactionSession(sessionKey); restoreAliases = true }
                 if prot.maskedCount > 0 {
                     let snapMap = map, totalShielded = scrubbedCount + prot.maskedCount
                     note(listed) { e in e.shielded = totalShielded; e.messages = e.messages.map { AgentRequest.Message(written: $0.written, sent: snapMap.applyExistingAliases(to: $0.sent)) } }
@@ -738,7 +773,7 @@ public final class Door {
             note(listed) { $0.sentReceipt = SentCloudReceipt(from: prepared, sentAt: .now) }
         }
         let readyWire: Ready.WireFormat = switch wire { case .chatCompletions: .chatCompletions; case .anthropic: .anthropic(model: clientModel); case .responses: .responses(model: clientModel) }
-        return Ready(app: app, listed: listed, body: outboundBody, identity: identity, streaming: asked.streaming, wire: readyWire, reservationID: resID, permissionHoldID: holdID,
+        return Ready(app: app, sessionKey: sessionKey, listed: listed, body: outboundBody, identity: identity, streaming: asked.streaming, wire: readyWire, reservationID: resID, permissionHoldID: holdID,
                      estimatedMaxMicroUSD: estMax, pricing: pricing, restoreAliases: restoreAliases, degradedPrivacyReason: degradedReason, way: way)
     }
 
@@ -868,7 +903,7 @@ public final class Door {
                 catch { logger.error("door \(r.rawValue, privacy: .public) failed: \(String(describing: error), privacy: .private)"); throw Failure(502, "provider_failed", error.localizedDescription) }
             }
             providerResponded = true; var completionData = completion
-            if ready.restoreAliases, let map = redactionMaps[ready.app], !map.isEmpty {
+            if ready.restoreAliases, let map = redactionMaps[ready.sessionKey], !map.isEmpty {
                 let (restored, count) = PrivacyShield.restoreCompletionJSON(completionData, map: map); completionData = restored
                 if count > 0 { note(ready.listed) { $0.restoredPlaceholderCount = count; $0.sentReceipt?.restoredPlaceholderCount = count } }
             }

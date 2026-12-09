@@ -127,6 +127,13 @@ const RPC_HANDLERS: Record<string, (args?: Record<string, unknown>) => unknown> 
   scrub_preview: (a) => { const raw = String(a?.text ?? ""), has = /sk-[A-Za-z0-9_-]{8,}/.test(raw); return { scrubbed: raw.replace(/sk-[A-Za-z0-9_-]{8,}/g, "[REDACTED_SECRET]"), secretCount: has ? 1 : 0, secretKinds: has ? ["OpenAI API Key"] : [], entityCount: 0 } satisfies T.ScrubPreviewResult; },
   send_chat_turn: (a) => { const req = a?.request as T.ChatTurnRequest | undefined; return { id: req?.turnId ?? "preview-turn", route: req?.route ?? "local", model: req?.model ?? "cloak-local", reply: "Preview mode: start the Regents Cloak desktop app to run live local or cloud inference.", blocked: false, blockReason: null, failure: null, stopped: false, secretKinds: [], entitiesMasked: 0, costMicroUsd: 0, tokens: null, restoredCount: 0, nearSignature: null, sentRequest: null, guarantees: ["Preview only"], timestamp: new Date().toISOString() } satisfies T.ChatTurnResponse; },
   taskmarket_action: (a) => handleTaskmarket(String(a?.action ?? ""), (a?.params ?? {}) as Record<string, unknown>),
+  get_hermes_status: () => ({ detected: true, hasDesktopApp: true, desktopAppPath: "/Applications/Hermes.app", desktopVariant: "full", hasCli: true, cliPath: "/usr/local/bin/hermes", activeProfile: "default", profiles: [{ name: "default", homeDir: "~/.hermes", configPath: "~/.hermes/config.yaml", isActive: true, providerWired: false, activeModelRouted: false, localAuxEnabled: false, contextMcpWired: false, pluginInstalled: false, hasMemories: true }] }) satisfies T.HermesInstallationStatusDto,
+  wire_hermes_privacy: (a) => {
+    const o = (a?.options ?? {}) as T.HermesWireOptionsDto;
+    return { profileName: o.profileName ?? "default", configPath: "~/.hermes/config.yaml", pluginPath: "~/.hermes/plugins/model-providers/cloak", wire: { toolId: "hermes", toolName: "Hermes", mode: "nativeConfig", configPath: "~/.hermes/config.yaml", summary: "Privacy ON for Hermes (preview).", launchHint: "Open Hermes Desktop or run `hermes`." }, activeModelSwitched: o.switchActiveModel ?? true, localAuxEnabled: Boolean(o.localAuxEnabled) } satisfies T.HermesWireOutcomeDto;
+  },
+  unwire_hermes_privacy: () => true,
+  audit_hermes_cloud_migration: (a) => ({ profileName: (a?.profileName as string | null) ?? "default", scannedFiles: 2, secretFindingCount: 0, piiFindingCount: 0, clean: true, findings: [], summary: "Scanned 2 file(s) in Hermes profile `default`: no secrets or personal identifiers detected (.env excluded)." }) satisfies T.HermesCloudAuditReportDto,
 };
 
 export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): TRes {

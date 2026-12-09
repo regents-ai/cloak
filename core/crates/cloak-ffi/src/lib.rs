@@ -518,6 +518,33 @@ mod tests {
         assert_eq!(off["result"]["verdict"], "offlineSessionLeak");
         assert_eq!(off["result"]["isAnomaly"], true);
 
+        // Hermes 1.0.0 FFI status -> wire -> audit -> unwire roundtrip in temp home
+        let h_home = tmp.path().join("hermes-home");
+        std::fs::create_dir_all(h_home.join(".hermes/memories")).unwrap();
+        std::fs::write(h_home.join(".hermes/memories/USER.md"), "Email dev@hermes.example\n").unwrap();
+        let st = call("agents.hermes_status", json!({
+            "home": h_home, "openaiBaseUrl": "http://127.0.0.1:8742/v1",
+            "contextMcpUrl": "http://127.0.0.1:8742/v1/context/mcp", "searchDirs": [], "checkAppBundles": false
+        }));
+        assert_eq!(st["ok"], true);
+        assert_eq!(st["result"]["detected"], true);
+        let wired = call("agents.wire_hermes", json!({
+            "home": h_home, "dataDir": tmp.path().join("data"), "apiKey": "cloak-test-key",
+            "baseUrl": "http://127.0.0.1:8742", "openaiBaseUrl": "http://127.0.0.1:8742/v1",
+            "contextMcpUrl": "http://127.0.0.1:8742/v1/context/mcp",
+            "options": { "switchActiveModel": true, "wireContextMcp": true, "localAuxEnabled": true, "installPlugin": true }
+        }));
+        assert_eq!(wired["ok"], true);
+        assert_eq!(wired["result"]["activeModelSwitched"], true);
+        assert_eq!(wired["result"]["localAuxEnabled"], true);
+        let audit = call("agents.audit_hermes_cloud_migration", json!({ "home": h_home }));
+        assert_eq!(audit["ok"], true);
+        assert_eq!(audit["result"]["clean"], false);
+        assert!(audit["result"]["piiFindingCount"].as_u64().unwrap() >= 1);
+        let unwired = call("agents.unwire_hermes", json!({ "home": h_home }));
+        assert_eq!(unwired["ok"], true);
+        assert_eq!(unwired["result"]["changed"], true);
+
         // 2. Local GGUF offline inspection, side-by-side pinning, and Connected App spec export
         let mut raw = [b"GGUF".as_slice(), &3u32.to_le_bytes(), &16u64.to_le_bytes(), &2u64.to_le_bytes()].concat();
         let ps = |b: &mut Vec<u8>, s: &str| { b.extend_from_slice(&(s.len() as u64).to_le_bytes()); b.extend_from_slice(s.as_bytes()); };

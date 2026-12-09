@@ -149,16 +149,69 @@ impl UpstreamAdapter for LoopbackUpstreamAdapter {
     }
 }
 
+type SessionKey = (Uuid, Option<String>);
+const MAX_SESSION_SCOPES: usize = 64;
+
+fn extract_session_id(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get("x-cloak-session-id")?.to_str().ok()?.trim();
+    if raw.is_empty() { return None; }
+    let clean: String = raw.chars().filter(|c| c.is_ascii_graphic()).take(128).collect();
+    (!clean.is_empty()).then_some(clean)
+}
+
+fn requests_local_only(headers: &HeaderMap, requested_model: &str) -> bool {
+    let hdr = headers
+        .get("x-cloak-route")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("local"));
+    hdr || requested_model.eq_ignore_ascii_case("cloak-local-only")
+        || requested_model.eq_ignore_ascii_case("cloak/cloak-local-only")
+}
+
 struct DoorInner {
     config: CloakConfig,
     apps: Vec<ConnectedAppRecord>,
     spend_ledger: SpendLedger,
-    redaction_maps: HashMap<Uuid, RedactionMap>,
+    redaction_maps: HashMap<SessionKey, RedactionMap>,
+    redaction_session_order: VecDeque<SessionKey>,
     activity: VecDeque<ActivityEntryDto>,
     models_cache: HashMap<DoorRoute, (Instant, Vec<u8>)>,
     provider_health: ProviderHealth,
     boxes: HashMap<Uuid, AgentBox>,
-    memories: HashMap<Uuid, Arc<tokio::sync::Mutex<Memory>>>,
+    memories: HashMap<SessionKey, Arc<tokio::sync::Mutex<Memory>>>,
+    memory_session_order: VecDeque<SessionKey>,
+}
+
+impl DoorInner {
+    fn touch_redaction_map(&mut self, key: &SessionKey) -> &mut RedactionMap {
+        if key.1.is_some() {
+            if let Some(pos) = self.redaction_session_order.iter().position(|k| k == key) {
+                self.redaction_session_order.remove(pos);
+            }
+            self.redaction_session_order.push_back(key.clone());
+            while self.redaction_session_order.len() > MAX_SESSION_SCOPES {
+                if let Some(oldest) = self.redaction_session_order.pop_front() {
+                    self.redaction_maps.remove(&oldest);
+                }
+            }
+        }
+        self.redaction_maps.entry(key.clone()).or_default()
+    }
+
+    fn touch_memory(&mut self, key: &SessionKey) -> Arc<tokio::sync::Mutex<Memory>> {
+        if key.1.is_some() {
+            if let Some(pos) = self.memory_session_order.iter().position(|k| k == key) {
+                self.memory_session_order.remove(pos);
+            }
+            self.memory_session_order.push_back(key.clone());
+            while self.memory_session_order.len() > MAX_SESSION_SCOPES {
+                if let Some(oldest) = self.memory_session_order.pop_front() {
+                    self.memories.remove(&oldest);
+                }
+            }
+        }
+        Arc::clone(self.memories.entry(key.clone()).or_default())
+    }
 }
 
 struct AgentBox { pass: String, fingerprint: [u8; 32], route: DoorRoute }
@@ -178,8 +231,10 @@ impl DoorState {
         Self {
             inner: Arc::new(Mutex::new(DoorInner {
                 config, apps: Vec::new(), spend_ledger, redaction_maps: HashMap::new(),
+                redaction_session_order: VecDeque::new(),
                 activity: VecDeque::with_capacity(MAX_ACTIVITY_ENTRIES), models_cache: HashMap::new(),
-                provider_health: ProviderHealth::default(), boxes: HashMap::new(), memories: HashMap::new(),
+                provider_health: ProviderHealth::default(), boxes: HashMap::new(),
+                memories: HashMap::new(), memory_session_order: VecDeque::new(),
             })),
             upstream, reworder: Arc::default(), context_backend: Arc::default(), neural_pii: Arc::default(),
             decision_engine: Arc::new(DecisionEngine::default()),
@@ -216,8 +271,10 @@ impl DoorState {
         let mut g = self.inner.lock().unwrap();
         let before = g.apps.len();
         g.apps.retain(|a| a.id != app_id);
-        g.redaction_maps.remove(&app_id);
-        g.memories.remove(&app_id);
+        g.redaction_maps.retain(|(id, _), _| *id != app_id);
+        g.redaction_session_order.retain(|(id, _)| *id != app_id);
+        g.memories.retain(|(id, _), _| *id != app_id);
+        g.memory_session_order.retain(|(id, _)| *id != app_id);
         g.apps.len() != before
     }
     pub fn list_recent_activity(&self) -> Vec<ActivityEntryDto> { self.inner.lock().unwrap().activity.iter().cloned().collect() }
@@ -336,18 +393,19 @@ impl DoorState {
             Some(cloud_switched_off())
         } else { None }
     }
-    async fn reworded(&self, id: Uuid, asked: &Asked) -> Result<(String, Vec<Value>), DoorFailure> {
+    async fn reworded(&self, session_key: &SessionKey, asked: &Asked) -> Result<(String, Vec<Value>), DoorFailure> {
         let Some(reword) = self.reworder.get() else { return Err(RewriteStop::Stopped.into()); };
         let mem = {
             let mut g = self.inner.lock().unwrap();
+            let id = session_key.0;
             if g.apps.iter().any(|a| a.id == id) || g.boxes.contains_key(&id) {
-                Arc::clone(g.memories.entry(id).or_default())
+                g.touch_memory(session_key)
             } else { Arc::default() }
         };
         mem.lock().await.rewrite(asked, reword).await
     }
-    async fn rotate_identity(&self, id: Uuid) {
-        let mem = self.inner.lock().unwrap().memories.get(&id).cloned();
+    async fn rotate_identity(&self, session_key: &SessionKey) {
+        let mem = self.inner.lock().unwrap().memories.get(session_key).cloned();
         if let Some(m) = mem { m.lock().await.rotate_identity(); }
     }
 }
@@ -467,14 +525,19 @@ impl GuestDoor {
     }
     pub fn reworded(&self, conversation: Uuid) -> Option<String> {
         let g = self.state.inner.lock().unwrap();
-        g.boxes.contains_key(&conversation).then(|| g.memories.get(&conversation)?.try_lock().ok()?.reworded()).flatten()
+        g.boxes.contains_key(&conversation).then(|| g.memories.get(&(conversation, None))?.try_lock().ok()?.reworded()).flatten()
     }
     pub fn line(&self) -> GuestLine { self.line.clone() }
     pub fn close(self) {
         {
             let mut g = self.state.inner.lock().unwrap();
             let inner = &mut *g;
-            for (conv, _) in inner.boxes.drain() { inner.redaction_maps.remove(&conv); inner.memories.remove(&conv); }
+            for (conv, _) in inner.boxes.drain() {
+                inner.redaction_maps.retain(|(id, _), _| *id != conv);
+                inner.redaction_session_order.retain(|(id, _)| *id != conv);
+                inner.memories.retain(|(id, _), _| *id != conv);
+                inner.memory_session_order.retain(|(id, _)| *id != conv);
+            }
         }
         let _ = self.closed.send(());
     }
@@ -927,6 +990,15 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
             return secret_refused(&state, &admitted, requested_model, endpoint, started, kinds, msg).into_http_response(anthropic);
         }
     }
+    let session_key: SessionKey = (admitted.id, extract_session_id(&headers));
+    let mut admitted = admitted;
+    if requests_local_only(&headers, &requested_model) {
+        if admitted.primary.is_cloud() {
+            admitted.model_override = None;
+        }
+        admitted.primary = DoorRoute::Local;
+        admitted.candidates = vec![DoorRoute::Local];
+    }
     let exec_req = serde_json::from_slice::<Value>(&openai_bytes)
         .map(|v| extract_execution_requirements(&v, endpoint, false))
         .unwrap_or_default();
@@ -940,7 +1012,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
     };
     let model_label = if model == requested_model { requested_model.clone() } else { format!("{requested_model} → {model}") };
     let (shield_input, reworded, identity) = if route.rewords() {
-        match state.reworded(admitted.id, &asked).await.and_then(|(id, msgs)| Ok((asked::with_messages(&openai_bytes, msgs)?, id))) {
+        match state.reworded(&session_key, &asked).await.and_then(|(id, msgs)| Ok((asked::with_messages(&openai_bytes, msgs)?, id))) {
             Ok((b, id)) => (b, asked.drafts(), id),
             Err(err) => {
                 log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "error", &err, 0, Vec::new(), err.message.clone(), started);
@@ -953,7 +1025,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
     let neural = state.neural_pii.get().cloned();
     let (protected_bytes, masked_count, degraded_reason) = {
         let mut g = state.inner.lock().unwrap();
-        let map = g.redaction_maps.entry(admitted.id).or_default();
+        let map = g.touch_redaction_map(&session_key);
         match PrivacyShield::protect_request_json_with_neural(&shield_input, map, &shield_policy, neural.as_deref()) {
             Ok(p) => (p.data, p.masked_count, p.degraded_privacy_reason),
             Err(PrivacyShieldError::SecretBlocked { kinds, message }) => {
@@ -1064,7 +1136,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
     }
     let is_streaming_compat = streaming && matches!(wire, WireFormat::ChatCompletions) && matches!(route, DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes);
     if is_streaming_compat {
-        let map = shield_policy.mask_entities.then(|| state.inner.lock().unwrap().redaction_maps.get(&admitted.id).cloned()).flatten();
+        let map = shield_policy.mask_entities.then(|| state.inner.lock().unwrap().redaction_maps.get(&session_key).cloned()).flatten();
         let mut rx = match state.upstream.complete_stream(route, outbound_bytes, &identity, map).await {
             Ok(rx) => rx,
             Err(err) => {
@@ -1144,7 +1216,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
             }
             state.record_outcome(route, Some(&model), Some(err.code), reservation_id.is_some() && !uncharged);
             log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "error", &err, masked_count, Vec::new(), format!("Upstream error ({}).", err.code), started);
-            if leaves_tor_circuit_in_doubt(err.code) { state.rotate_identity(admitted.id).await; }
+            if leaves_tor_circuit_in_doubt(err.code) { state.rotate_identity(&session_key).await; }
             return err.into_http_response(anthropic);
         }
     };
@@ -1152,7 +1224,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
     let answered = if route == DoorRoute::Venice && names_other_model(&raw_completion, &model) {
         Err(venice_other_model())
     } else {
-        let map = shield_policy.mask_entities.then(|| state.inner.lock().unwrap().redaction_maps.get(&admitted.id).cloned()).flatten();
+        let map = shield_policy.mask_entities.then(|| state.inner.lock().unwrap().redaction_maps.get(&session_key).cloned()).flatten();
         let (final_openai, restored) = match map {
             Some(m) => PrivacyShield::restore_completion_json(&raw_completion, &m),
             None => (raw_completion, 0),
@@ -1660,5 +1732,101 @@ mod tests {
         assert!(resp2.text().await.unwrap().contains("unsupported_capability"));
         assert_eq!(*mock_none.last_route.lock().unwrap(), None);
         srv2.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn hermes_session_affinity_preserves_cache_control_and_routes_local_aux() {
+        struct CaptureUpstream {
+            calls: Mutex<Vec<(DoorRoute, String, Value)>>,
+        }
+        impl UpstreamAdapter for CaptureUpstream {
+            fn list_models<'a>(&'a self, route: DoorRoute) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+                Box::pin(async move {
+                    let id = if route == DoorRoute::Local { "qwen3-local:8b" } else { "cloud-hermes" };
+                    Ok(serde_json::to_vec(&json!({"object": "list", "data": [{"id": id}]})).unwrap())
+                })
+            }
+            fn complete<'a>(&'a self, route: DoorRoute, body: Vec<u8>, identity: &'a str) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+                Box::pin(async move {
+                    let parsed: Value = serde_json::from_slice(&body).unwrap();
+                    self.calls.lock().unwrap().push((route, identity.to_string(), parsed));
+                    Ok(serde_json::to_vec(&json!({
+                        "id": "c-hermes", "object": "chat.completion", "model": "cloud-hermes",
+                        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "Ack [EMAIL_1]."}}]
+                    })).unwrap())
+                })
+            }
+        }
+        let mut cfg = CloakConfig::default();
+        cfg.set_security_profile(SecurityProfile::PrivateCloud);
+        cfg.default_route = DoorRoute::Venice;
+        let up = Arc::new(CaptureUpstream { calls: Mutex::new(Vec::new()) });
+        let state = DoorState::new(cfg, SpendLedger::in_memory(), up.clone());
+        state.set_reworder(Arc::new(|t| Box::pin(async move { Ok(t) })));
+        let key = state.create_app("Hermes").one_time_api_key;
+        let srv = DoorServer::bind(state, 0).await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let req_a = json!({
+            "model": "cloak",
+            "messages": [
+                {"role": "system", "content": [
+                    {"type": "text", "text": "System scaffold for alice@acme.example", "cache_control": {"type": "ephemeral"}},
+                    {"type": "text", "text": "Dynamic tail"}
+                ]},
+                {"role": "user", "content": "Reply to alice@acme.example"}
+            ]
+        });
+        let r_a1 = client.post(format!("{}/v1/chat/completions", srv.base_url()))
+            .header("Authorization", format!("Bearer {key}"))
+            .header("X-Cloak-Session-Id", "hermes-session-a")
+            .header("Content-Type", "application/json")
+            .body(serde_json::to_vec(&req_a).unwrap()).send().await.unwrap();
+        assert_eq!(r_a1.status(), 200);
+        assert!(r_a1.text().await.unwrap().contains("Ack alice@acme.example."));
+
+        let req_b = json!({
+            "model": "cloak",
+            "messages": [{"role": "user", "content": "Ping bob@beta.example"}]
+        });
+        let r_b1 = client.post(format!("{}/v1/chat/completions", srv.base_url()))
+            .header("Authorization", format!("Bearer {key}"))
+            .header("X-Cloak-Session-Id", "hermes-session-b")
+            .header("Content-Type", "application/json")
+            .body(serde_json::to_vec(&req_b).unwrap()).send().await.unwrap();
+        assert_eq!(r_b1.status(), 200);
+        assert!(r_b1.text().await.unwrap().contains("Ack bob@beta.example."));
+
+        let aux_req = json!({"model": "cloak-local-only", "messages": [{"role": "user", "content": "Compress context"}]});
+        let r_aux = client.post(format!("{}/v1/chat/completions", srv.base_url()))
+            .header("Authorization", format!("Bearer {key}"))
+            .header("X-Cloak-Session-Id", "hermes-session-a")
+            .header("Content-Type", "application/json")
+            .body(serde_json::to_vec(&aux_req).unwrap()).send().await.unwrap();
+        assert_eq!(r_aux.status(), 200);
+
+        let hdr_local = json!({"model": "cloak", "messages": [{"role": "user", "content": "Search local"}]});
+        let r_hdr = client.post(format!("{}/v1/chat/completions", srv.base_url()))
+            .header("Authorization", format!("Bearer {key}"))
+            .header("X-Cloak-Route", "local")
+            .header("Content-Type", "application/json")
+            .body(serde_json::to_vec(&hdr_local).unwrap()).send().await.unwrap();
+        assert_eq!(r_hdr.status(), 200);
+
+        {
+            let calls = up.calls.lock().unwrap();
+            assert_eq!(calls.len(), 4);
+            let sys_parts = calls[0].2["messages"][0]["content"].as_array().expect("content array must stay array");
+            assert_eq!(sys_parts.len(), 2);
+            assert_eq!(sys_parts[0]["cache_control"]["type"], "ephemeral");
+            assert!(sys_parts[0]["text"].as_str().unwrap().contains("[EMAIL_1]"));
+            assert!(!sys_parts[0]["text"].as_str().unwrap().contains("alice@acme.example"));
+            assert_ne!(calls[0].1, calls[1].1, "distinct X-Cloak-Session-Id sessions must use distinct Tor stream identities");
+            assert!(calls[1].2["messages"][0]["content"].as_str().unwrap().contains("[EMAIL_1]"));
+            assert_eq!(calls[2].0, DoorRoute::Local);
+            assert_eq!(calls[2].2["model"], "qwen3-local:8b");
+            assert_eq!(calls[3].0, DoorRoute::Local);
+        }
+        srv.shutdown().await;
     }
 }

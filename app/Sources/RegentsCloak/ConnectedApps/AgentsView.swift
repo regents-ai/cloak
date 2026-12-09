@@ -1,5 +1,6 @@
 import CloakChat
 import CloakDoor
+import CloakFFI
 import CloakSupervisor
 import SwiftUI
 
@@ -45,6 +46,16 @@ struct AgentsView: View {
     @State var yukonInstallingSkill = false
     @State var yukonTools = YukonToolStatus(yukonPath: nil, regentsPath: nil)
     @State var yukonNote: String?
+    @State var hermesStatus: HermesInstallationStatusDTO?
+    @State var hermesSelectedProfile = "default"
+    @State var hermesLocalAux = false
+    @State var hermesWireMCP = true
+    @State var hermesBusy = false
+    @State var showHermesOptions = false
+    @State var hermesAuditing = false
+    @State var hermesAuditReport: HermesCloudAuditReportDTO?
+    @State var hermesNote: String?
+    @State var hermesError: String?
     @ScaledMetric(relativeTo: .callout) private var toolSymbolWidth: CGFloat = 18
 
     private var anyAppUsesNoVMRail: Bool {
@@ -72,6 +83,7 @@ struct AgentsView: View {
         ScrollViewReader { proxy in
             Form {
                 appsSection(line: line, snapshot: snapshot, dailyLimit: dailyLimit)
+                hermesPrivacySection(line: line)
                 firewallSection(snapshot: snapshot)
                 yukonRunnerSection(line: line)
                 activitySection
@@ -81,7 +93,7 @@ struct AgentsView: View {
             .onChange(of: ArrivalCueStore.shared.activeToken) { _, _ in handleFirewallArrival(proxy: proxy) }
         }
         .task {
-            await door.load(); await door.refreshSpendSnapshot(); await refreshDetectedTools(); await refreshYukonState()
+            await door.load(); await door.refreshSpendSnapshot(); await refreshDetectedTools(); await refreshHermesState(); await refreshYukonState()
             openPendingRequestIfNeeded()
             if case .refused = line { showAdvancedDetails = true }
         }
@@ -258,7 +270,7 @@ struct AgentsView: View {
         if let wireError { Text(wireError).font(.caption).foregroundStyle(.orange) }
     }
 
-    private func refreshDetectedTools() async {
+    func refreshDetectedTools() async {
         let baseURL = door.baseURL, openAIBaseURL = door.address, contextMCPURL = door.contextMCPURL, registeredApps = door.apps
         let (tools, wired, mcpWired) = await Task.detached(priority: .utility) {
             let found = LocalToolDetector.detectInstalled()

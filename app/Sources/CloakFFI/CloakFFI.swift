@@ -325,6 +325,35 @@ public struct CloudEscalationBundleDTO: Codable, Equatable, Sendable {
     public let completenessWarning: String?; public let spendLimitMicroUsd: UInt64?
     public let singleTurnOnly: Bool; public let approvalFingerprint: String
 }
+public struct HermesProfileStatusDTO: Codable, Equatable, Sendable, Identifiable {
+    public let name, homeDir, configPath: String
+    public let isActive, providerWired, activeModelRouted, localAuxEnabled, contextMcpWired, pluginInstalled, hasMemories: Bool
+    public var id: String { name }
+}
+public struct HermesInstallationStatusDTO: Codable, Equatable, Sendable {
+    public let detected, hasDesktopApp: Bool; public let desktopAppPath, desktopVariant: String?
+    public let hasCli: Bool; public let cliPath: String?; public let activeProfile: String
+    public let profiles: [HermesProfileStatusDTO]
+}
+public struct HermesWireOptionsDTO: Codable, Equatable, Sendable {
+    public let profileName: String?; public let switchActiveModel, wireContextMcp, localAuxEnabled, installPlugin: Bool
+    public init(profileName: String? = nil, switchActiveModel: Bool = true, wireContextMcp: Bool = true, localAuxEnabled: Bool = false, installPlugin: Bool = true) {
+        self.profileName = profileName; self.switchActiveModel = switchActiveModel; self.wireContextMcp = wireContextMcp
+        self.localAuxEnabled = localAuxEnabled; self.installPlugin = installPlugin
+    }
+}
+public struct HermesWireOutcomeDTO: Codable, Equatable, Sendable {
+    public let profileName, configPath: String; public let pluginPath: String?
+    public let activeModelSwitched, localAuxEnabled: Bool
+}
+public struct HermesCloudFindingDTO: Codable, Equatable, Sendable, Identifiable {
+    public let relativePath, severity, category, detail: String
+    public var id: String { "\(relativePath):\(category):\(detail)" }
+}
+public struct HermesCloudAuditReportDTO: Codable, Equatable, Sendable {
+    public let profileName: String; public let scannedFiles, secretFindingCount, piiFindingCount: Int
+    public let clean: Bool; public let findings: [HermesCloudFindingDTO]; public let summary: String
+}
 
 public extension CloakFFI {
     static func inspectGGUF(at path: String) throws -> GGUFMetadata {
@@ -466,5 +495,28 @@ public extension CloakFFI {
     @discardableResult
     static func shredKVCache(dir: String? = nil) throws -> Int {
         struct R: Encodable { let dir: String? }; struct O: Decodable { let shredded: Int }; return try (invoke("kv_cache.shred_all", params: R(dir: dir)) as O).shredded
+    }
+    static func hermesStatus(
+        home: String, openAIBaseURL: String, contextMCPURL: String,
+        searchDirs: [String]? = nil, checkAppBundles: Bool = true
+    ) throws -> HermesInstallationStatusDTO {
+        struct R: Encodable { let home, openaiBaseUrl, contextMcpUrl: String; let searchDirs: [String]?; let checkAppBundles: Bool }
+        return try invoke("agents.hermes_status", params: R(home: home, openaiBaseUrl: openAIBaseURL, contextMcpUrl: contextMCPURL, searchDirs: searchDirs, checkAppBundles: checkAppBundles))
+    }
+    static func wireHermes(
+        options: HermesWireOptionsDTO, apiKey: String, baseURL: String, openAIBaseURL: String,
+        contextMCPURL: String, home: String, backupDir: String? = nil
+    ) throws -> HermesWireOutcomeDTO {
+        struct R: Encodable { let options: HermesWireOptionsDTO; let apiKey, baseUrl, openaiBaseUrl, contextMcpUrl, home: String; let backupDir: String? }
+        return try invoke("agents.wire_hermes", params: R(options: options, apiKey: apiKey, baseUrl: baseURL, openaiBaseUrl: openAIBaseURL, contextMcpUrl: contextMCPURL, home: home, backupDir: backupDir))
+    }
+    @discardableResult
+    static func unwireHermes(profileName: String? = nil, home: String, backupDir: String? = nil) throws -> Bool {
+        struct R: Encodable { let profileName: String?; let home: String; let backupDir: String? }; struct O: Decodable { let changed: Bool }
+        return try (invoke("agents.unwire_hermes", params: R(profileName: profileName, home: home, backupDir: backupDir)) as O).changed
+    }
+    static func auditHermesCloudMigration(profileName: String? = nil, home: String) throws -> HermesCloudAuditReportDTO {
+        struct R: Encodable { let profileName: String?; let home: String }
+        return try invoke("agents.audit_hermes_cloud_migration", params: R(profileName: profileName, home: home))
     }
 }

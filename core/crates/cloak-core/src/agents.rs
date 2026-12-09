@@ -55,7 +55,19 @@ impl LocalToolDetector {
         ToolSpec { id: "pi", name: "Pi", binaries: &["pi"], mac_app_bundles: &[], windows_app_rel_paths: &[], linux_config_rel_paths: &[".pi/agent"], config_rel_paths: &[".pi/agent"] },
         cli_tool("prime-agent", "Prime Agent", &["prime-agent"]),
         cli_tool("fx", "fx (Vercel Labs)", &["fx"]),
-        cli_tool("hermes", "Hermes", &["hermes"]),
+        ToolSpec {
+            id: "hermes",
+            name: "Hermes",
+            binaries: &["hermes", "hermes-light"],
+            mac_app_bundles: &["/Applications/Hermes.app", "/Applications/Hermes Agent.app", "/Applications/Hermes Light.app"],
+            windows_app_rel_paths: &[
+                r"AppData\Local\Programs\Hermes\Hermes.exe",
+                r"AppData\Local\Programs\Hermes Agent\Hermes Agent.exe",
+                r"AppData\Local\Programs\Hermes Light\Hermes Light.exe",
+            ],
+            linux_config_rel_paths: &[".hermes", ".config/Hermes"],
+            config_rel_paths: &[".hermes"],
+        },
         cli_tool("aider", "Aider", &["aider"]),
         ToolSpec {
             id: "cline",
@@ -341,6 +353,7 @@ impl AgentAutoWirer {
                 .is_ok_and(|t| t.contains(Self::MANAGED_START) && t.contains(base_url)),
             "codex" => fs::read_to_string(home.join(".codex/config.toml"))
                 .is_ok_and(|t| t.contains(Self::MANAGED_START) && t.contains(openai_base_url)),
+            "hermes" => crate::hermes::is_hermes_wired(base_url, openai_base_url, home),
             _ => {
                 let matches_url = |t: &str| t.contains(openai_base_url) || t.contains(base_url);
                 AGENT_EXTS.iter().any(|ext| {
@@ -360,6 +373,9 @@ impl AgentAutoWirer {
             "goose" => fs::read_to_string(goose_config_path(home, TargetShell::current())).ok()?.lines().find_map(|line| {
                 let rest = line.trim().strip_prefix("OPENAI_API_KEY:")?.trim().trim_matches(['"', '\'']);
                 (!rest.is_empty()).then(|| rest.to_string())
+            }),
+            "hermes" => crate::hermes::wired_hermes_api_key(home).or_else(|| {
+                AGENT_EXTS.iter().find_map(|ext| extract_api_key_from_env_text(&fs::read_to_string(home.join(format!(".cloak/agents/hermes.{ext}"))).ok()?))
             }),
             _ => AGENT_EXTS.iter().find_map(|ext| {
                 let text = fs::read_to_string(home.join(format!(".cloak/agents/{tool_id}.{ext}"))).ok()?;
@@ -589,9 +605,16 @@ impl AgentAutoWirer {
                     launch_hint: Some(hint),
                 })
             }
+            "hermes" => {
+                let mcp_url = format!("{}/v1/context/mcp", base_url.trim_end_matches('/'));
+                let out = crate::hermes::wire_hermes(
+                    &crate::hermes::HermesWireOptions::default(),
+                    base_url, openai_base_url, &mcp_url, api_key, home, Some(backups), shell, model_spec,
+                )?;
+                Ok(out.wire)
+            }
             id => {
                 let (vars, cmd, extra): (Vec<(&str, &str)>, &str, Option<String>) = match id {
-                    "hermes" => (vec![("OPENAI_BASE_URL", openai_base_url), ("OPENAI_API_KEY", api_key)], "hermes", None),
                     "aider" => (vec![("OPENAI_API_BASE", openai_base_url), ("OPENAI_BASE_URL", openai_base_url), ("OPENAI_API_KEY", api_key)], "aider --model openai/cloak", None),
                     "cline" => (vec![("OPENAI_BASE_URL", openai_base_url), ("OPENAI_API_KEY", api_key), ("ANTHROPIC_BASE_URL", base_url), ("ANTHROPIC_API_KEY", api_key)], "cline", Some(format!("(or set OpenAI-Compatible Base URL to {openai_base_url})"))),
                     "continue" => (vec![("OPENAI_BASE_URL", openai_base_url), ("OPENAI_API_KEY", api_key)], "cn", Some(format!("(or set apiBase: {openai_base_url} in ~/.continue/config.yaml)"))),
@@ -624,13 +647,14 @@ impl AgentAutoWirer {
             "pi" => restore_provider_entry(&home.join(".pi/agent/models.json"), "providers", "cloak", &backups.join("pi.json"))?,
             "prime-agent" => restore_provider_entry(&home.join(".prime/agent/models.json"), "providers", "cloak", &backups.join("prime-agent.json"))?,
             "fx" => restore_provider_entry(&home.join(".fx/settings.json"), "providers", "cloak", &backups.join("fx.json"))? | remove_env_profiles("fx", home),
+            "hermes" => crate::hermes::unwire_hermes(None, home, Some(backups))?,
             _ => remove_env_profiles(tool_id, home),
         };
         if Self::unwire_context_mcp(tool_id, home, Some(backups)).unwrap_or(false) { changed = true; }
         Ok(changed)
     }
     pub fn supports_native_context_mcp(tool_id: &str) -> bool {
-        matches!(tool_id, "claude-code" | "antigravity" | "opencode" | "codex")
+        matches!(tool_id, "claude-code" | "antigravity" | "opencode" | "codex" | "hermes")
     }
     pub fn is_context_mcp_wired(tool_id: &str, context_mcp_url: &str, home: &Path) -> bool {
         let srv = Self::CONTEXT_MCP_SERVER_NAME;
@@ -640,6 +664,7 @@ impl AgentAutoWirer {
             "opencode" => json_str_at(&home.join(".config/opencode/opencode.json"), &["mcp", srv, "url"]).as_deref() == Some(context_mcp_url),
             "codex" => fs::read_to_string(home.join(".codex/config.toml"))
                 .is_ok_and(|t| t.contains(Self::MCP_MANAGED_START) && t.contains(context_mcp_url)),
+            "hermes" => crate::hermes::is_hermes_context_mcp_wired(context_mcp_url, home),
             _ => json_str_at(&home.join(format!(".cloak/agents/{tool_id}-mcp.json")), &["mcpServers", srv, "url"]).as_deref() == Some(context_mcp_url),
         }
     }
@@ -687,6 +712,7 @@ impl AgentAutoWirer {
                 merge_managed_block_with_markers(&target, Self::MCP_MANAGED_START, Self::MCP_MANAGED_END, &block, &backups.join("codex-mcp.json"))?;
                 Ok(make(&target, "Added `[mcp_servers.cloak_context]` to ~/.codex/config.toml (uses CLOAK_CODEX_API_KEY).".into()))
             }
+            "hermes" => crate::hermes::wire_hermes_context_mcp(None, context_mcp_url, api_key, home, Some(backups)),
             _ => {
                 let dir = home.join(".cloak/agents");
                 storage::make_owner_only_dir(&dir)?;
@@ -707,6 +733,7 @@ impl AgentAutoWirer {
             "antigravity" => restore_provider_entry(&home.join(".gemini/config/mcp_config.json"), "mcpServers", srv, &backups.join("antigravity-mcp.json")),
             "opencode" => restore_provider_entry(&home.join(".config/opencode/opencode.json"), "mcp", srv, &backups.join("opencode-mcp.json")),
             "codex" => remove_managed_block_with_markers(&home.join(".codex/config.toml"), Self::MCP_MANAGED_START, Self::MCP_MANAGED_END, &backups.join("codex-mcp.json")),
+            "hermes" => crate::hermes::unwire_hermes_context_mcp(None, home, Some(backups)),
             _ => {
                 let target = home.join(format!(".cloak/agents/{tool_id}-mcp.json"));
                 if !target.exists() { return Ok(false); }
@@ -815,6 +842,19 @@ fn write_fish_agent_file(dir: &Path, tool_id: &str, vars: &[(&str, &str)]) -> Re
     }
     storage::write_owner_only_atomically(&file, content.as_bytes())?;
     Ok(file)
+}
+
+pub(crate) fn write_env_profiles_for_tool(
+    tool_id: &str,
+    vars: &[(&str, &str)],
+    home: &Path,
+    shell: TargetShell,
+) -> Result<PathBuf, AgentError> {
+    write_env_profiles(tool_id, vars, home, shell)
+}
+
+pub(crate) fn remove_env_profiles_for_tool(tool_id: &str, home: &Path) -> bool {
+    remove_env_profiles(tool_id, home)
 }
 
 fn write_env_profiles(

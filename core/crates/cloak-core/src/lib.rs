@@ -35,6 +35,7 @@ pub mod encrypted_kv_cache;
 pub mod firewall;
 pub mod firewall_demo;
 pub mod gguf;
+pub mod hermes;
 pub mod hyperv_guest;
 #[cfg(windows)]
 mod hyperv_boot_files;
@@ -77,6 +78,13 @@ pub use agent_task::{
 pub use agents::{
     AgentAutoWirer, AgentError, DetectedCodingTool, LocalToolDetector, TargetShell, ToolSpec,
     WireOutcome, WiringMode,
+};
+pub use hermes::{
+    HERMES_SESSION_AFFINITY_HEADER, HermesCloudAuditReport, HermesCloudFinding,
+    HermesInstallationStatus, HermesProfileStatus, HermesWireOptions, HermesWireOutcome,
+    audit_hermes_profile_for_cloud, detect_hermes_installation, hermes_home_for_profile,
+    is_hermes_context_mcp_wired, is_hermes_wired, read_active_profile, unwire_hermes,
+    unwire_hermes_context_mcp, wire_hermes, wire_hermes_context_mcp, wired_hermes_api_key,
 };
 pub use attachments::{
     PdfPages, extract_docx_text, extract_odt_text, extract_rtf_text, inspect_image_attachment,

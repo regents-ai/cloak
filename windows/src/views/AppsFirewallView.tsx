@@ -4,7 +4,7 @@ import {
   DOOR_ROUTE_META, FIREWALL_PRESET_META, firstStop, formatMicroUsd, formatMicroUsdInput, formatRelativeTime, parseUsdToMicro, routeAllowedInProfile,
   type ActivityEntryDto, type AppRulesDto, type AppStateSnapshot, type ConnectedAppDto, type CreatedAppResponse, type DetectedCodingTool,
   type DoorConnectionCheck, type DoorRefusal, type DoorRoute, type DoorState, type FirewallPreset, type FirewallRewriteMode, type FirewallRulePatch,
-  type NeuralPiiStatusSnapshot, type Phase3RuntimeStatusDto, type SpendPolicyPatch, type WireOutcome,
+  type HermesCloudAuditReportDto, type HermesInstallationStatusDto, type NeuralPiiStatusSnapshot, type Phase3RuntimeStatusDto, type SpendPolicyPatch, type WireOutcome,
 } from "../types/cloak";
 import { errText } from "../lib/format";
 import { useAsyncAction, useKeyedAsync } from "../lib/hooks";
@@ -54,7 +54,13 @@ export function AppsFirewallView({
   const [toolFilter, setToolFilter] = useState<"all" | "wired" | "wsl">("all"), [toolTestMap, setToolTestMap] = useState<Record<string, DoorConnectionCheck>>({});
   const [lastWire, setLastWire] = useState<WireOutcome | null>(null), [connecting, setConnecting] = useState(false);
   const [inspecting, setInspecting] = useState<ActivityEntryDto | null>(null), [rulesAppId, setRulesAppId] = useState<string | null>(null);
-  const [disc, setDisc] = useState({ route: false, spend: false, rules: false, advanced: state.door.state === "refused" });
+  const [disc, setDisc] = useState({ route: false, spend: false, rules: false, hermes: false, advanced: state.door.state === "refused" });
+  const [hermes, setHermes] = useState<HermesInstallationStatusDto | null>(null);
+  const [hermesProfile, setHermesProfile] = useState("default");
+  const [hermesLocalAux, setHermesLocalAux] = useState(false);
+  const [hermesWireMcp, setHermesWireMcp] = useState(true);
+  const [hermesAudit, setHermesAudit] = useState<HermesCloudAuditReportDto | null>(null);
+  const [hermesMsg, setHermesMsg] = useState<string | null>(null);
   const initDrafts = () => ({ words: state.privateWords, model: state.doorModel, port: String(state.doorPort), daily: formatMicroUsdInput(state.spendPolicy.dailyLimitMicroUsd), monthly: state.spendPolicy.monthlyLimitMicroUsd !== null ? formatMicroUsdInput(state.spendPolicy.monthlyLimitMicroUsd) : "", perCall: formatMicroUsdInput(state.spendPolicy.perCallLimitMicroUsd) });
   const [drafts, setDrafts] = useState(initDrafts), [spendErr, setSpendErr] = useState<string | null>(null), [doorCheck, setDoorCheck] = useState<DoorConnectionCheck | null>(null);
   const [confirmReset, setConfirmReset] = useState(false), [neural, setNeural] = useState<NeuralPiiStatusSnapshot | null>(null);
@@ -67,8 +73,20 @@ export function AppsFirewallView({
     await cloakIpc.setDoorPort(port); await onRefreshAll(); onAnnounce(`Port ${port} saved. Connect your apps again.`);
   });
   const refreshNeural = useCallback(async () => { try { setNeural(await cloakIpc.getNeuralPiiStatus()); } catch { /* keep last */ } }, []);
+  const refreshHermes = useCallback(async () => {
+    try {
+      const s = await cloakIpc.getHermesStatus();
+      setHermes(s);
+      const prof = s.profiles.find((p) => p.name === hermesProfile) ?? s.profiles.find((p) => p.isActive) ?? s.profiles[0];
+      if (prof) {
+        if (!s.profiles.some((p) => p.name === hermesProfile)) setHermesProfile(prof.name);
+        if (prof.providerWired) { setHermesLocalAux(prof.localAuxEnabled); setHermesWireMcp(prof.contextMcpWired); }
+      }
+    } catch { /* keep last */ }
+  }, [hermesProfile]);
   useEffect(() => { if (requestedTab) setActiveTab(requestedTab.tab); }, [requestedTab]);
   useEffect(() => { void refreshNeural(); }, [refreshNeural, state.neuralPii]);
+  useEffect(() => { void refreshHermes(); }, [refreshHermes, state.doorPort]);
   useEffect(() => { portAct.clearError(); setDrafts(initDrafts()); }, [state.privateWords, state.doorModel, state.doorPort, state.spendPolicy.dailyLimitMicroUsd, state.spendPolicy.monthlyLimitMicroUsd, state.spendPolicy.perCallLimitMicroUsd]);
 
   const setDraft = (p: Partial<typeof drafts>) => setDrafts((d) => ({ ...d, ...p })), toggleDisc = (k: keyof typeof disc) => setDisc((p) => ({ ...p, [k]: !p[k] }));
@@ -77,7 +95,25 @@ export function AppsFirewallView({
   const filteredTools = toolFilter === "wired" ? tools.filter((t) => t.wired) : toolFilter === "wsl" ? tools.filter((t) => t.wsl) : tools;
   const runNeuralModel = (op: () => Promise<NeuralPiiStatusSnapshot>, msg: string) => void neuralAct.run(async () => { try { setNeural(await op()); await onRefreshAll(); onAnnounce(msg); } catch (err) { await refreshNeural(); throw err; } });
   const toggleNeural = (on: boolean) => (on && neural && !neural.isInstalledOnDisk) ? runNeuralModel(cloakIpc.downloadNeuralPiiModel, "Smart masking model downloaded and loaded") : void neuralAct.run(async () => { await onUpdateRule({ neuralPii: on }); await refreshNeural(); onAnnounce(on ? "Smart masking enabled" : "Smart masking turned off"); });
-  const runTool = (tool: DetectedCodingTool, wire: boolean) => void wireOp.run(`wire:${tool.id}`, async () => { if (wire) setLastWire(await cloakIpc.wireCodingTool(tool.id)); else await cloakIpc.unwireCodingTool(tool.id); await onRefreshAll(); onAnnounce(wire ? `Connected ${tool.name} through Cloak` : `Disconnected ${tool.name} and restored its settings`); });
+  const runTool = (tool: DetectedCodingTool, wire: boolean) => void wireOp.run(`wire:${tool.id}`, async () => { if (wire) setLastWire(await cloakIpc.wireCodingTool(tool.id)); else await cloakIpc.unwireCodingTool(tool.id); await onRefreshAll(); await refreshHermes(); onAnnounce(wire ? `Connected ${tool.name} through Cloak` : `Disconnected ${tool.name} and restored its settings`); });
+  const activeHermesProf = hermes?.profiles.find((p) => p.name === hermesProfile) ?? hermes?.profiles.find((p) => p.isActive) ?? hermes?.profiles[0] ?? null;
+  const hermesProtected = Boolean(activeHermesProf?.providerWired);
+  const applyHermesPrivacy = (enable: boolean, opts?: { localAux?: boolean; wireMcp?: boolean; profile?: string }) =>
+    void miscOp.run("hermes", async () => {
+      const target = opts?.profile ?? hermesProfile;
+      const localAux = opts?.localAux ?? hermesLocalAux;
+      const wireMcp = opts?.wireMcp ?? hermesWireMcp;
+      if (enable) {
+        const res = await cloakIpc.wireHermesPrivacy({ profileName: target, switchActiveModel: true, wireContextMcp: wireMcp, localAuxEnabled: localAux, installPlugin: true });
+        setHermesMsg(`Privacy ON for Hermes (${res.profileName}) — prompt caching preserved.`);
+        onAnnounce(`Privacy enabled for Hermes (${res.profileName})`);
+      } else {
+        await cloakIpc.unwireHermesPrivacy(target);
+        setHermesMsg(`Restored previous Hermes config for profile ${target}.`);
+        onAnnounce(`Restored Hermes config (${target})`);
+      }
+      await onRefreshAll(); await refreshHermes();
+    });
   const runAppOp = (fn: () => Promise<unknown>, msg: string) => void miscOp.run("app", async () => { await fn(); await onRefreshAll(); onAnnounce(msg); });
   const commitSpendCap = async (kind: keyof typeof SPEND_META, raw: string) => {
     const t = raw.trim(); setSpendErr(null);
@@ -182,6 +218,83 @@ export function AppsFirewallView({
                 <ToggleRow title="Smart Private Cloud failover" description="If a cloud provider is busy or down, Cloak tries the next one your Allowed connections permit. Never goes beyond Local PC only or zkAPI only." checked={state.smartAutoFailover} disabled={state.securityProfile !== "privateCloud"} onChange={(next) => void onSetDefaultRoute(state.defaultRoute, next)} />
               </Disclosure>
             </div>
+          </SectionCard>
+
+          <SectionCard
+            headingId="card-hermes-heading"
+            title="Hermes Agent 1.0"
+            className="p-5 space-y-3.5"
+            actions={<StatusPill tone={hermesProtected ? "green" : "neutral"}>{miscOp.busyKey === "hermes" ? "Updating…" : hermesProtected ? "Protected" : hermes?.detected ? "Detected" : "Not installed"}</StatusPill>}
+          >
+            <ToggleRow
+              title={hermesProtected ? "Privacy On" : "Turn on privacy for Hermes"}
+              description={`${hermes?.hasDesktopApp && hermes?.hasCli ? "Desktop + CLI detected" : hermes?.hasDesktopApp ? "Hermes Desktop detected" : hermes?.hasCli ? "Hermes CLI detected" : "Works with Hermes Desktop 1.0 & CLI (~/.hermes/config.yaml)"} · Profile: ${activeHermesProf?.name ?? hermesProfile} · Reversible backup`}
+              checked={hermesProtected}
+              disabled={miscOp.busyKey === "hermes"}
+              onChange={(next) => applyHermesPrivacy(next)}
+            />
+            {hermesProtected && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <StatusPill tone="green">Prompt cache preserved</StatusPill>
+                {activeHermesProf?.contextMcpWired && <StatusPill tone="green">Context MCP</StatusPill>}
+                {activeHermesProf?.localAuxEnabled && <StatusPill tone="green">Local aux $0</StatusPill>}
+              </div>
+            )}
+            {hermesMsg && <p className="text-[12px] text-sec">{hermesMsg}</p>}
+            {miscOp.error && miscOp.busyKey === null && <p role="alert" className="text-[12px] text-err">{miscOp.error}</p>}
+            <Disclosure title="Options & Cloud Audit" open={disc.hermes} onToggle={() => toggleDisc("hermes")}>
+              <div className="space-y-3">
+                {hermes && hermes.profiles.length > 1 && (
+                  <CtrlRow id="hermes-profile-select" label="Hermes profile" desc="Choose which Hermes profile to protect or audit.">
+                    <select id="hermes-profile-select" value={hermesProfile} onChange={(e) => { const n = e.target.value; setHermesProfile(n); const p = hermes.profiles.find((x) => x.name === n); if (p?.providerWired) { setHermesLocalAux(p.localAuxEnabled); setHermesWireMcp(p.contextMcpWired); } }} className="cloak-input min-w-[170px]">
+                      {hermes.profiles.map((p) => <option key={p.name} value={p.name}>{p.isActive ? `${p.name} (active)` : p.name}</option>)}
+                    </select>
+                  </CtrlRow>
+                )}
+                <ToggleRow
+                  title="Keep background tasks on Local AI ($0)"
+                  description="Routes Hermes context compression & session search to your local model via cloak-local-only."
+                  checked={hermesLocalAux}
+                  disabled={miscOp.busyKey === "hermes"}
+                  onChange={(next) => { setHermesLocalAux(next); if (hermesProtected) applyHermesPrivacy(true, { localAux: next }); }}
+                />
+                <ToggleRow
+                  bordered
+                  title="Permissioned Desktop Vault (MCP)"
+                  description="Exposes Cloak's localhost Context MCP with per-scope approval prompts. Never exposes wallets or keys."
+                  checked={hermesWireMcp}
+                  disabled={miscOp.busyKey === "hermes"}
+                  onChange={(next) => { setHermesWireMcp(next); if (hermesProtected) applyHermesPrivacy(true, { wireMcp: next }); }}
+                />
+                <ToggleRow
+                  bordered
+                  title="Share Cloak memory with Hermes"
+                  description="Syncs USER.md and MEMORY.md locally between Cloak and Hermes."
+                  checked={state.localSyncHermesMemory}
+                  onChange={(localSyncHermesMemory) => void cloakIpc.updateSettings({ localSyncHermesMemory }).then(() => onRefreshAll())}
+                />
+                <div className="border-t border-hairline pt-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      disabled={miscOp.busyKey === "hermes-audit"}
+                      className="cloak-btn-secondary"
+                      onClick={() => void miscOp.run("hermes-audit", async () => { const r = await cloakIpc.auditHermesCloudMigration(hermesProfile); setHermesAudit(r); onAnnounce(r.summary); })}
+                    >
+                      {miscOp.busyKey === "hermes-audit" ? "Auditing…" : "Audit Profile for Cloud Migration"}
+                    </button>
+                    <span className="text-[11px] text-muted">Read-only · skips .env · remote Hermes Cloud runs on Nous servers</span>
+                  </div>
+                  {hermesAudit && (
+                    <AlertBanner tone={hermesAudit.clean ? "ok" : "warn"} title={hermesAudit.summary}>
+                      {hermesAudit.findings.slice(0, 6).map((f, i) => (
+                        <p key={`${f.relativePath}-${i}`} className="text-[11.5px] text-sec">• <code className="font-mono-cloak">{f.relativePath}</code>: {f.detail}</p>
+                      ))}
+                    </AlertBanner>
+                  )}
+                </div>
+              </div>
+            </Disclosure>
           </SectionCard>
 
           <SectionCard headingId="card-firewall-heading" title="Cloak Firewall" className="p-5 space-y-4" actions={state.firewallLevel === "custom" ? (<><StatusPill tone="amber" icon={<SlidersHorizontal aria-hidden="true" className="h-3 w-3" />}>Custom</StatusPill><button type="button" onClick={() => void onApplyPreset("standard")} className="cloak-btn-secondary">Reset</button></>) : <StatusPill tone="green" icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>{FIREWALL_PRESET_META[state.firewallLevel].title}</StatusPill>}>

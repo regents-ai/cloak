@@ -810,6 +810,36 @@ impl CloakRuntime {
         let removed = self.remove_apps_matching_tool(spec.id, spec.name)?;
         Ok(restored || removed)
     }
+    pub fn hermes_status_internal(&self) -> cloak_core::HermesInstallationStatus {
+        let port = self.door_port();
+        cloak_core::detect_hermes_installation(&self.home_dir, &format!("http://127.0.0.1:{port}/v1"), &format!("http://127.0.0.1:{port}/v1/context/mcp"), None, true)
+    }
+    pub fn wire_hermes_privacy_internal(&self, options: cloak_core::HermesWireOptions) -> Result<cloak_core::HermesWireOutcome, AppError> {
+        let port = self.door_port();
+        let (base_url, openai_base_url, mcp_url) = (format!("http://127.0.0.1:{port}"), format!("http://127.0.0.1:{port}/v1"), format!("http://127.0.0.1:{port}/v1/context/mcp"));
+        let existing_key = cloak_core::wired_hermes_api_key(&self.home_dir).filter(|k| self.door_state.list_apps().iter().any(|a| a.name == "Hermes") && !k.is_empty());
+        let api_key = match existing_key {
+            Some(k) => k,
+            None => {
+                let _ = self.remove_apps_matching_tool("hermes", "Hermes")?;
+                let created = self.create_connected_app_internal("Hermes".into())?;
+                if let Ok(id) = Uuid::parse_str(&created.app.id) && let Ok(mut links) = self.tool_app_links.lock() { links.insert("hermes".into(), id); }
+                created.one_time_api_key
+            }
+        };
+        let pin_store = cloak_core::PinnedArtifactStore::open(&self.data_dir);
+        let active_spec = pin_store.data.active_artifact_id.as_deref().and_then(|id| pin_store.export_connected_app_spec(id));
+        cloak_core::wire_hermes(&options, &base_url, &openai_base_url, &mcp_url, &api_key, &self.home_dir, Some(&self.backups_dir()), cloak_core::TargetShell::current(), active_spec.as_ref())
+            .map_err(logged("apps", AppError::AgentWire))
+    }
+    pub fn unwire_hermes_privacy_internal(&self, profile_name: Option<String>) -> Result<bool, AppError> {
+        let restored = cloak_core::unwire_hermes(profile_name.as_deref(), &self.home_dir, Some(&self.backups_dir())).map_err(logged("apps", AppError::AgentWire))?;
+        let removed = self.remove_apps_matching_tool("hermes", "Hermes")?;
+        Ok(restored || removed)
+    }
+    pub fn audit_hermes_cloud_migration_internal(&self, profile_name: Option<String>) -> cloak_core::HermesCloudAuditReport {
+        cloak_core::audit_hermes_profile_for_cloud(profile_name.as_deref(), &self.home_dir)
+    }
 
     pub async fn compute_wallet_balances(&self) -> Result<ChainBalanceSummaryDto, AppError> {
         let (cfg, (mut addrs, has_near, has_venice)) = (self.door_state.config(), {
@@ -1349,6 +1379,8 @@ rt_cmds! { emit
     };
     wire_coding_tool(tool_id: String) -> WireOutcome, |_app, rt| { let r = Arc::clone(rt); tokio::task::spawn_blocking(move || r.wire_coding_tool_internal(&tool_id)).await? };
     unwire_coding_tool(tool_id: String) -> bool, |_app, rt| { let r = Arc::clone(rt); tokio::task::spawn_blocking(move || r.unwire_coding_tool_internal(&tool_id)).await? };
+    wire_hermes_privacy(options: Option<cloak_core::HermesWireOptions>) -> cloak_core::HermesWireOutcome, |_app, rt| { let r = Arc::clone(rt); tokio::task::spawn_blocking(move || r.wire_hermes_privacy_internal(options.unwrap_or_default())).await? };
+    unwire_hermes_privacy(profile_name: Option<String>) -> bool, |_app, rt| { let r = Arc::clone(rt); tokio::task::spawn_blocking(move || r.unwire_hermes_privacy_internal(profile_name)).await? };
     create_connected_app(name: String) -> CreatedAppResponse, |_app, rt| rt.create_connected_app_internal(validate_label_name(&name, "App")?);
     remove_connected_app(app_id: String) -> bool, |_app, rt| rt.remove_connected_app_internal(parse_app_id(&app_id)?);
     set_app_pinned(app_id: String, pinned: bool) -> (), |_app, rt| rt.update_app_policy(parse_app_id(&app_id)?, |p| p.pinned_to_menu_bar = pinned);
@@ -1387,6 +1419,8 @@ blocking_rt_cmd!(detect_coding_tools() -> Vec<DetectedCodingTool>, |rt| {
     for t in LocalToolDetector::detect_wsl_tools() { if seen.insert((t.id.clone(), t.wsl)) { combined.push(t); } }
     Ok(combined)
 });
+blocking_rt_cmd!(get_hermes_status() -> cloak_core::HermesInstallationStatus, |rt| Ok(rt.hermes_status_internal()));
+blocking_rt_cmd!(audit_hermes_cloud_migration(profile_name: Option<String>) -> cloak_core::HermesCloudAuditReport, |rt| Ok(rt.audit_hermes_cloud_migration_internal(profile_name)));
 
 rt_cmds! { async
     smart_private_suggestions() -> Vec<SmartPrivateSuggestionDto>, |rt| rt.smart_private_suggestions().await;
@@ -3326,7 +3360,7 @@ pub fn run() {
             websites::start_website_import, websites::control_website_import, websites::list_websites, websites::save_website, websites::read_website, websites::remove_website,
             get_app_state, update_settings, set_security_profile, apply_firewall_preset, update_firewall_rule, update_spend_policy, set_door_port, open_door_again,
             clear_spend_receipts, reveal_ledger_backup, reset_spend_ledger, get_cloud_spend_summary, export_cloud_spend_report, restore_defaults, set_chat_model, set_default_route,
-            detect_coding_tools, wire_coding_tool, unwire_coding_tool, test_door_connection, list_connected_apps, create_connected_app, remove_connected_app, set_app_pinned, set_app_paused, set_app_rules,
+            detect_coding_tools, wire_coding_tool, unwire_coding_tool, get_hermes_status, wire_hermes_privacy, unwire_hermes_privacy, audit_hermes_cloud_migration, test_door_connection, list_connected_apps, create_connected_app, remove_connected_app, set_app_pinned, set_app_paused, set_app_rules,
             list_recent_activity, scrub_preview, send_chat_turn, review_chat_turn, stop_chat_turn, get_neural_pii_status, download_neural_pii_model, remove_neural_pii_model,
             trust_proofs::export_chat_receipt, discover_local_servers, set_local_server, upsert_project_profile, delete_project_profile, set_active_project_profile,
             workspace_voice::list_voice_notes, workspace_voice::save_voice_transcript, workspace_voice::summarize_voice_note, workspace_voice::transcribe_voice_wav, workspace_voice::delete_voice_note,

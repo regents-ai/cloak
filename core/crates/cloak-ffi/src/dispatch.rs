@@ -353,6 +353,37 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
             let p = ffi_params!(params; tool_id: String, home: PathBuf, backup_dir: Option<PathBuf>);
             Ok(json!({ "changed": AgentAutoWirer::unwire_context_mcp(&p.tool_id, &p.home, p.backup_dir.as_deref()).map_err(|e| FfiError::failed("agent_error", e))? }))
         }
+        "agents.hermes_status" => {
+            let p = ffi_params!(params; home: PathBuf, openai_base_url: String, context_mcp_url: String, search_dirs: Option<Vec<PathBuf>>, #[serde(default = "default_true")] check_app_bundles: bool);
+            val(cloak_core::detect_hermes_installation(&p.home, &p.openai_base_url, &p.context_mcp_url, p.search_dirs.as_deref(), p.check_app_bundles))
+        }
+        "agents.wire_hermes" => {
+            let p = ffi_params!(params; options: Option<cloak_core::HermesWireOptions>, api_key: String, base_url: String, openai_base_url: String, context_mcp_url: String, home: PathBuf, backup_dir: Option<PathBuf>, shell: Option<TargetShell>, data_dir: Option<PathBuf>, model_spec: Option<ConnectedAppModelSpec>);
+            let key = Zeroizing::new(p.api_key);
+            let resolved_spec = p.model_spec.or_else(|| {
+                let store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
+                store.data.active_artifact_id.as_deref().and_then(|id| store.export_connected_app_spec(id))
+            });
+            val(cloak_core::wire_hermes(
+                &p.options.unwrap_or_default(),
+                &p.base_url,
+                &p.openai_base_url,
+                &p.context_mcp_url,
+                &key,
+                &p.home,
+                p.backup_dir.as_deref(),
+                p.shell.unwrap_or_else(TargetShell::current),
+                resolved_spec.as_ref(),
+            ).map_err(|e| FfiError::failed("agent_error", e))?)
+        }
+        "agents.unwire_hermes" => {
+            let p = ffi_params!(params; profile_name: Option<String>, home: PathBuf, backup_dir: Option<PathBuf>);
+            Ok(json!({ "changed": cloak_core::unwire_hermes(p.profile_name.as_deref(), &p.home, p.backup_dir.as_deref()).map_err(|e| FfiError::failed("agent_error", e))? }))
+        }
+        "agents.audit_hermes_cloud_migration" => {
+            let p = ffi_params!(params; profile_name: Option<String>, home: PathBuf);
+            val(cloak_core::audit_hermes_profile_for_cloud(p.profile_name.as_deref(), &p.home))
+        }
         "mcp_firewall.tokenize_tool_name" => val(MCPFirewallPolicy::tokenize_tool_name(&ffi_params!(params; name: String).name)),
         "mcp_firewall.is_likely_mutating_tool" => Ok(json!({ "mutating": MCPFirewallPolicy::is_likely_mutating_tool(&ffi_params!(params; name: String).name) })),
         "mcp_firewall.config_snippet" => {
