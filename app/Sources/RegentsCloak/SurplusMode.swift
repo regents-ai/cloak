@@ -59,6 +59,8 @@ final class SurplusMode {
 
     private func setUncertainPayment(_ value: SurplusPaymentGuard?) { uncertainPayment = value; settings.surplusUncertainPayment = value }
     var running: Bool { settings.securityProfile.allowsTokenInference && settings.walletTermsAccepted && (!settings.tokenTor || supervisor.phase == .running) }
+    var isBaseNetworkBlocked: Bool { let p = AppSettings.spendPolicy(in: .standard); return p.enabled && !p.allowedNetworks.contains(.base) }
+    private static let baseBlockedMessage = "Blocked by Spend Guardrails: Base is disabled under Settings → Connected Apps → Allowed networks."
     var working: Int { reading + (probing ? 1 : 0) + (approvingPermit2 ? 1 : 0) + (presence == .creating ? 1 : 0) }
     var exactUsageActive: Bool { settings.surplusPreferExactUsage && (permit2Allowance?.units ?? 0) > 0 }
 
@@ -86,6 +88,7 @@ final class SurplusMode {
 
     func approvePermit2(capMicroUSD: UInt64) async {
         guard running, !approvingPermit2, !paymentUncertain, presence.address != nil else { return }
+        if isBaseNetworkBlocked { permit2Stop = RemoteStop(code: .walletRefused, detail: Self.baseBlockedMessage); return }
         approvingPermit2 = true; permit2Stop = nil; permit2ApprovalTx = nil; defer { approvingPermit2 = false }
         do throws(RemoteStop) {
             let r = try await Remote.surplusPermit2Approve(amount: Amount(units: capMicroUSD), key: { try SurplusWalletKeychain.key() }, exchange: exchange)
@@ -118,7 +121,7 @@ final class SurplusMode {
         guard settings.securityProfile.allowsTokenInference else { return false }
         switch settings.surplusPays {
         case .key: return hasKey == true && (keyAccount?.canSpend ?? true)
-        case .wallet: return presence.address != nil && (funds?.units ?? 0) > 0 && !paymentUncertain
+        case .wallet: return !isBaseNetworkBlocked && presence.address != nil && (funds?.units ?? 0) > 0 && !paymentUncertain
         }
     }
 
@@ -133,6 +136,7 @@ final class SurplusMode {
             if hasKey != true { return "Add your Surplus buyer API key (inf_…) in Settings → Cloud → Surplus." }
             return keyAccount?.canSpend == false ? "Your Surplus account balance is empty." : nil
         case .wallet:
+            if isBaseNetworkBlocked { return Self.baseBlockedMessage }
             if paymentUncertain { return "Waiting for an earlier signed Base USDC payment to clear before signing another." }
             switch presence {
             case .looking: return "Checking Surplus Base wallet…"
@@ -228,7 +232,7 @@ final class SurplusMode {
 
     private static func isDefinitivePreSettlementRejection(_ kind: SurplusStop.Kind) -> Bool {
         switch kind {
-        case .badKey, .noFunds, .zdrUnavailable, .privacyLevelUnavailable, .modelGone, .notUSDC, .exceedsTurnSpendCap, .permit2AllowanceRequired: true
+        case .badKey, .noFunds, .zdrUnavailable, .privacyLevelUnavailable, .modelGone, .notUSDC, .exceedsTurnSpendCap, .networkNotAllowed, .permit2AllowanceRequired: true
         default: false
         }
     }
@@ -240,6 +244,7 @@ final class SurplusMode {
             guard let key = try? ProviderKeychain.surplus.key(), !key.isEmpty else { throw SurplusStop(.badKey, sent: false, missingKeyDetail) }
             return (.key(key), false, allowance)
         case .wallet:
+            if isBaseNetworkBlocked { throw SurplusStop(.networkNotAllowed, sent: false, Self.baseBlockedMessage) }
             guard !walletSendInFlight else { throw SurplusStop(.uncertainPaymentPending, sent: false, "another Surplus wallet payment is already in progress") }
             if let existing = uncertainPayment {
                 if existing.expiresAt > .now { throw SurplusStop(.uncertainPaymentPending, sent: false, "earlier signed x402 authorization still pending") }
@@ -272,7 +277,7 @@ final class SurplusMode {
         do throws(SurplusStop) {
             let answer = try await Surplus(auth: auth, transport: transport(identity)).ask(
                 config, turn: turn, in: conversation, cachedModels: models, providers: providerCatalog,
-                maxTurnCapMicroUSD: effectiveTurnCapMicroUSD(), preferPermit2Upto: exactUsageActive, permit2AllowanceMicroUSD: allowance,
+                maxTurnCapMicroUSD: effectiveTurnCapMicroUSD(), spendPolicy: AppSettings.spendPolicy(in: .standard), preferPermit2Upto: exactUsageActive, permit2AllowanceMicroUSD: allowance,
                 onSigning: { [weak self] terms in await MainActor.run { signedTerms = terms; self?.recordSignedPayment(address: walletAddr, beforeFunds: beforeFunds, terms: terms) } },
                 partial: { [weak self] text in Task { @MainActor [weak self] in guard let self, self.partial[turn]?.press == press else { return }; self.partial[turn] = Partial(press: press, text: text); onPartial(text) } }
             )
@@ -305,7 +310,7 @@ final class SurplusMode {
         do throws(SurplusStop) {
             let result = try await Surplus(auth: acquired.auth, transport: transport(probeIdentity)).probeRoute(
                 chat: config, providers: providerCatalog, maxTurnCapMicroUSD: min(effectiveTurnCapMicroUSD(), 50_000),
-                preferPermit2Upto: exactUsageActive, permit2AllowanceMicroUSD: acquired.allowanceMicro,
+                spendPolicy: AppSettings.spendPolicy(in: .standard), preferPermit2Upto: exactUsageActive, permit2AllowanceMicroUSD: acquired.allowanceMicro,
                 onSigning: { [weak self] terms in await MainActor.run { signedTerms = terms; self?.recordSignedPayment(address: walletAddr, beforeFunds: beforeFunds, terms: terms) } })
             if signedTerms != nil { setUncertainPayment(nil) }
             probeResult = result; probeStop = nil; Task { await refreshBalances() }
@@ -331,7 +336,7 @@ final class SurplusMode {
         do throws(SurplusStop) {
             let res = try await Surplus(auth: auth, transport: clientTransport).complete(
                 body: body, chat: chatConfig, providers: catalog, maxTurnCapMicroUSD: effectiveTurnCapMicroUSD(),
-                preferPermit2Upto: settings.surplusPreferExactUsage && allowance > 0, permit2AllowanceMicroUSD: allowance,
+                spendPolicy: AppSettings.spendPolicy(in: .standard), preferPermit2Upto: settings.surplusPreferExactUsage && allowance > 0, permit2AllowanceMicroUSD: allowance,
                 onSigning: { [weak self] terms in await MainActor.run { signedTerms = terms; self?.recordSignedPayment(address: walletAddr, beforeFunds: beforeFunds, terms: terms) } })
             if signedTerms != nil { setUncertainPayment(nil); Task { await refreshBalances() } }
             return res.data
@@ -341,8 +346,8 @@ final class SurplusMode {
         }
     }
 
-    func effectiveTurnCapMicroUSD() -> UInt64 {
-        let localCap = settings.surplusMaxTurnMicroUSD, global = AppSettings.spendPolicy(in: .standard)
-        return global.enabled ? min(localCap, global.perCallLimitMicroUSD) : localCap
+    nonisolated static func effectiveTurnCapMicroUSD(surplusMaxTurnMicroUSD: UInt64, spendPolicy: SpendPolicy) -> UInt64 {
+        spendPolicy.enabled ? min(surplusMaxTurnMicroUSD, spendPolicy.perCallLimitMicroUSD) : surplusMaxTurnMicroUSD
     }
+    func effectiveTurnCapMicroUSD() -> UInt64 { Self.effectiveTurnCapMicroUSD(surplusMaxTurnMicroUSD: settings.surplusMaxTurnMicroUSD, spendPolicy: AppSettings.spendPolicy(in: .standard)) }
 }

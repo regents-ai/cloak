@@ -52,7 +52,7 @@ pub(crate) fn shared_spend_ledger(path: PathBuf, max_stored_receipts: usize) -> 
     if let Some(existing) = g.get(&key).and_then(Weak::upgrade) {
         return existing;
     }
-    let created = Arc::new(Mutex::new(SpendLedger::open(Some(path), max_stored_receipts)));
+    let created = Arc::new(Mutex::new(SpendLedger::open_live(Some(path), max_stored_receipts)));
     g.insert(key, Arc::downgrade(&created));
     created
 }
@@ -77,11 +77,11 @@ pub fn open(kind: &str, config: Value) -> FfiResult<u64> {
         "spend_ledger" => {
             let c = ffi_params!(default config; in_memory: Option<bool>, path: Option<PathBuf>, max_stored_receipts: Option<usize>);
             let cap = c.max_stored_receipts.unwrap_or(if c.in_memory.unwrap_or(false) { 200 } else { 10_000 });
-            let shared = match (c.in_memory.unwrap_or(false), c.path) {
-                (false, Some(path)) => shared_spend_ledger(path, cap),
-                _ => Arc::new(Mutex::new(SpendLedger::open(None, cap))),
+            let ledger = match (c.in_memory.unwrap_or(false), c.path) {
+                (false, Some(path)) => SpendLedger::open(Some(path), cap),
+                _ => SpendLedger::open(None, cap),
             };
-            HandleInner::SpendLedger(shared)
+            HandleInner::SpendLedger(Arc::new(Mutex::new(ledger)))
         }
         "permissions" => HandleInner::Permissions(PermissionCenter::open(&ffi_params!(config; data_dir: PathBuf).data_dir)),
         "ai_profile" => HandleInner::AiProfile(AiProfileStore::open(&ffi_params!(config; data_dir: PathBuf).data_dir)),

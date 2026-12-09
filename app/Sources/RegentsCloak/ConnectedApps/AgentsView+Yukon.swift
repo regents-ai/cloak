@@ -30,7 +30,7 @@ extension AgentsView {
                 }.controlSize(.small).disabled(yukonInstallingSkill)
                 if yukonSkillInstalled { StatusPill("Skill installed", .ready) }
                 Spacer(minLength: 4)
-                CopyButton("Copy Guarded Command", side: 22, text: yukonCommandText(cfg))
+                CopyButton("Copy Guarded Command", side: 22, concealed: true, text: yukonCommandText(cfg)).disabled(decision != .allow)
                 Button("Personal Fleets") {
                     if let url = URL(string: "https://regents.sh/keyfleet/personal") { NSWorkspace.shared.open(url) }
                 }.controlSize(.small).buttonStyle(.borderless)
@@ -116,8 +116,9 @@ extension AgentsView {
     }
 
     private func yukonCommandText(_ cfg: YukonRunnerConfig) -> String {
-        let key = AgentAutoWirer.wiredAPIKey(toolID: cfg.agentCLI == "claude" ? "claude-code" : cfg.agentCLI) ?? "<cloak-app-key>"
-        return YukonRunner.launchCommand(config: cfg, doorPort: settings.doorPort, apiKey: key)
+        let toolID = cfg.agentCLI == "claude" ? "claude-code" : cfg.agentCLI
+        let key = AgentAutoWirer.wiredAPIKey(toolID: toolID).flatMap { k in door.apps.contains { $0.matches(apiKey: k) } ? k : nil } ?? "<cloak-app-key>"
+        return YukonRunner.launchCommand(config: cfg, doorPort: settings.doorPort, apiKey: key, bundleID: Bundle.main.bundleIdentifier ?? "sh.regents.cloak")
     }
 
     private func installYukonSkill() {

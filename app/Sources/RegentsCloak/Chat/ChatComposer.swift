@@ -60,7 +60,7 @@ struct Compose: View {
             if !llama, let cloudNotice = chat.cloudComposerNotice {
                 InlineNoticeBanner(cloudNotice, tone: .attention, symbol: "exclamationmark.shield.fill") { chat.cloudComposerNotice = nil }
             }
-            inputBubble(label: label, llama: llama, agent: agent, sends: sends, running: running, answering: answering, conversation: conversation)
+            inputBubble(mode: mode, label: label, llama: llama, agent: agent, sends: sends, running: running, answering: answering, conversation: conversation)
             bottomControls(mode: mode, agent: agent, near: near, llama: llama, neverReword: neverReword, conversation: conversation)
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
@@ -153,7 +153,7 @@ struct Compose: View {
         }
     }
 
-    private func inputBubble(label: String, llama: Bool, agent: Bool, sends: Bool, running: Bool, answering: Bool, conversation: Conversation?) -> some View {
+    private func inputBubble(mode: Chat.Kind, label: String, llama: Bool, agent: Bool, sends: Bool, running: Bool, answering: Bool, conversation: Conversation?) -> some View {
         HStack(alignment: .bottom, spacing: 8) {
             TextBox(text: $chat.draft, label: label, maxHeight: 160, autofocus: true, focusTrigger: FocusKey(selection: conversation?.id ?? chat.selection, tick: chat.composerFocus), submit: { ensureTargetSelected(); chat.submit() }) { urls in
                 if llama { ensureTargetSelected(); chat.attachLocalFiles(urls) } else { chat.cloudComposerNotice = Self.attachmentsStayHere }
@@ -163,11 +163,12 @@ struct Compose: View {
             }
             VoiceMicButton(voice: chat.voice) { chat.voice.toggleDictation(currentDraft: { chat.draft }) { chat.draft = $0 } }.padding(.bottom, 2)
             if !llama && !agent && !Chat.isBlank(chat.draft) {
+                let mustRewrite = chat.requiresLocalRewrite(for: mode)
                 Button { ensureTargetSelected(); chat.openDraftCloudReview() } label: {
                     Image(systemName: "eye").font(.body.weight(.medium)).foregroundStyle(.secondary).frame(width: 28, height: 28)
                 }
-                .buttonStyle(.tactile(Circle(), pressScale: 0.92)).accessibilityLabel("Review cloud request").padding(.bottom, 2)
-                .tip("Review cloud request — inspect destination, outgoing text, replacements, included context, and spending before sending.")
+                .buttonStyle(.tactile(Circle(), pressScale: 0.92)).accessibilityLabel("Review cloud request").disabled(mustRewrite && !chat.canReword).padding(.bottom, 2)
+                .tip(mustRewrite ? "Rewrite locally and review cloud request before sending." : "Review cloud request — inspect destination, outgoing text, replacements, included context, and spending before sending.")
             }
             if running || answering, let conversation {
                 Button("Stop", systemImage: "stop.fill") { if llama { chat.stopAnswer(in: conversation.id) } else { chat.agent.stop(conversation.id) } }

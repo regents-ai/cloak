@@ -7,28 +7,28 @@ use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, proce
 #[derive(Deserialize)] #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request { Passages, Model, Selected { ids: Vec<usize> }, Failed }
 
-fn build_workspace_agent_command(helper: &Path) -> Command {
+fn build_workspace_agent_command(helper: &Path) -> Result<(Command, Option<tempfile::TempDir>), String> {
     #[cfg(target_os = "linux")] {
+        let scratch = tempfile::Builder::new().prefix("cloak-ws-agent-").tempdir().map_err(|_| "Could not create isolated workspace-agent scratch directory.".to_string())?;
+        let _ = cloak_core::make_owner_only_dir(scratch.path());
         let caps = cloak_core::probe_linux_sandbox_capabilities();
-        let mut policy = cloak_core::LinuxSandboxPolicy::zero_egress_worker(helper.parent().unwrap_or_else(|| Path::new("/")).to_path_buf(), Vec::new(), std::env::temp_dir());
-        policy.require_landlock = false;
+        let mut policy = cloak_core::LinuxSandboxPolicy::zero_egress_worker(helper.parent().unwrap_or_else(|| Path::new("/")).to_path_buf(), Vec::new(), scratch.path().to_path_buf());
+        policy.require_landlock = true;
         if caps.bwrap_path.is_some() && caps.unprivileged_userns_allowed != Some(false) && let Ok(std_cmd) = cloak_core::wrap_command_with_bwrap(&policy, helper, &[]) {
             crate::session_log::note("sandbox", "wrapping workspace-agent with bubblewrap (--unshare-net)");
-            return Command::from(std_cmd);
+            return Ok((Command::from(std_cmd), Some(scratch)));
         }
         crate::session_log::note("sandbox", format!("workspace-agent running without bubblewrap: {}", caps.summary));
         let mut cmd = Command::new(helper);
-        if let Err(err) = cloak_core::configure_command_landlock(cmd.as_std_mut(), &policy) {
-            crate::session_log::note("sandbox", format!("workspace-agent Landlock fallback skipped: {err}"));
-            cloak_core::configure_child_death_signal(cmd.as_std_mut());
-        }
-        cmd
+        cloak_core::configure_command_landlock(cmd.as_std_mut(), &policy)
+            .map_err(|err| format!("Refused to run the local source-selection helper without Linux sandbox isolation ({err}). Install bubblewrap or enable Landlock."))?;
+        Ok((cmd, Some(scratch)))
     }
     #[cfg(not(target_os = "linux"))] {
         let mut cmd = Command::new(helper);
         #[cfg(windows)] cmd.creation_flags(0x0800_0000);
         cloak_core::configure_child_death_signal(cmd.as_std_mut());
-        cmd
+        Ok((cmd, None))
     }
 }
 
@@ -50,7 +50,7 @@ where Fut: Future<Output = Result<Value, String>> {
     if !(1..=24).contains(&count) || question.trim().is_empty() || question.len() > 32_768 { return Err("Choose up to 24 passages and enter a question.".into()); }
     valid()?;
     if *revoked.borrow() { return Err("The source selection was stopped.".into()); }
-    let mut command = build_workspace_agent_command(helper);
+    let (mut command, _scratch) = build_workspace_agent_command(helper)?;
     command.env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
     let mut child = command.spawn().map_err(|_| "The local source-selection helper is unavailable.")?;
     let _job = child.id().and_then(|pid| cloak_core::ProcessJobObject::attach_pid(pid).ok());

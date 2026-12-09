@@ -206,6 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var orbioMode = OrbioMode()
     lazy var updates = Updates()
     lazy var openGradientMode = OpenGradientMode()
+    let spendLedger = SpendLedger(file: Launch.layout.wallet.appending(path: "spend-receipts.json"))
     lazy var door: Door = makeDoor()
     var doorTurn: Task<Void, Never>?
     var server: ControlServer?
@@ -405,10 +406,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     if let mode = await MainActor.run(body: { self.madeChat?.surplusMode }) {
                         return try await mode.completeForDoor(body: body, identity: identity)
                     }
-                    let (useTor, pays, privacyLevel, requireZDR, trustedOnly, objective, capMicro, preferExactUsage, existingGuard) = await MainActor.run {
+                    let (useTor, pays, privacyLevel, requireZDR, trustedOnly, objective, capMicro, spendPolicy, preferExactUsage, existingGuard) = await MainActor.run {
                         let s = AppSettings.standard, policy = AppSettings.spendPolicy(in: .standard)
-                        let cap = policy.enabled ? min(s.surplusMaxTurnMicroUSD, policy.perCallLimitMicroUSD) : s.surplusMaxTurnMicroUSD
-                        return (s.tokenTor, s.surplusPays, s.surplusPrivacyLevel, s.surplusRequireZDR, s.surplusTrustedOnly, s.surplusRouteObjective, cap, s.surplusPreferExactUsage, s.surplusUncertainPayment)
+                        let cap = SurplusMode.effectiveTurnCapMicroUSD(surplusMaxTurnMicroUSD: s.surplusMaxTurnMicroUSD, spendPolicy: policy)
+                        return (s.tokenTor, s.surplusPays, s.surplusPrivacyLevel, s.surplusRequireZDR, s.surplusTrustedOnly, s.surplusRouteObjective, cap, policy, s.surplusPreferExactUsage, s.surplusUncertainPayment)
                     }
                     let exchange = makeExchange(useTor), transport = makeSurplusTransport(useTor, identity)
                     let auth: SurplusAuth; var allowanceMicro: UInt64 = 0; var walletAddress: String?; var beforeFunds: Amount?
@@ -432,7 +433,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     do {
                         let result = try await Surplus(auth: auth, transport: transport).complete(
                             body: body, chat: chatConfig, providers: catalog, maxTurnCapMicroUSD: capMicro,
-                            preferPermit2Upto: preferExactUsage && allowanceMicro > 0, permit2AllowanceMicroUSD: allowanceMicro,
+                            spendPolicy: spendPolicy, preferPermit2Upto: preferExactUsage && allowanceMicro > 0, permit2AllowanceMicroUSD: allowanceMicro,
                             onSigning: { terms in
                                 signedFlag.withLock { $0 = true }
                                 await MainActor.run {
@@ -446,7 +447,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     } catch let stop as SurplusStop {
                         if signedFlag.withLock({ $0 }) {
                             switch stop.kind {
-                            case .badKey, .noFunds, .zdrUnavailable, .privacyLevelUnavailable, .modelGone, .notUSDC, .exceedsTurnSpendCap, .permit2AllowanceRequired:
+                            case .badKey, .noFunds, .zdrUnavailable, .privacyLevelUnavailable, .modelGone, .notUSDC, .exceedsTurnSpendCap, .networkNotAllowed, .permit2AllowanceRequired:
                                 await MainActor.run { AppSettings.standard.surplusUncertainPayment = nil }
                             default: break
                             }
@@ -467,7 +468,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 },
                 forcedModel: { AppSettings.doorModel(in: .standard) },
-                spendLedger: SpendLedger(file: Launch.layout.wallet.appending(path: "spend-receipts.json")),
+                spendLedger: spendLedger,
                 spendPolicy: { AppSettings.spendPolicy(in: .standard) },
                 privacyPolicy: { AppSettings.doorPrivacyPolicy(in: .standard) },
                 privacyPolicyForProject: { AppSettings.doorPrivacyPolicy(forProjectID: $0, in: .standard) },

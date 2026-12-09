@@ -52,7 +52,8 @@ camel_struct!(pub struct PhoneCompanionStatusDto {
     pub approvals: Vec<PhoneRemoteApprovalDto>, #[serde(default)] pub devices: Vec<PhonePairedDeviceDto>, pub problem: Option<String>,
 });
 camel_struct!(pub struct PhonePairingInviteDto {
-    pub url: String, pub invite: String, pub lan_origin: Option<String>, pub tailscale_origin: Option<String>, pub fingerprint: String, pub expires_at: String,
+    pub url: String, pub invite: String, pub lan_origin: Option<String>, pub tailscale_origin: Option<String>,
+    pub fingerprint: String, pub expires_at: String, #[serde(default, skip_serializing_if = "Option::is_none")] pub spki_pin: Option<String>,
 });
 
 // Internal Go helper wire payloads
@@ -153,8 +154,8 @@ impl PhoneCompanionRuntime {
             if let Some(parent) = store_path.parent() { let _ = fs::create_dir_all(parent); }
             let mut cmd = Command::new(&binary);
             cmd.arg(&store_path).arg(&device).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-            platform_io::configure_hidden_std(&mut cmd);
-            let mut child = cmd.spawn().map_err(|e| { key.zeroize(); session_log::note("phone", format!("spawn cloak-handoff failed: {e}")); "Could not start the bundled iPhone companion service.".to_string() })?;
+            #[cfg(windows)] { use std::os::windows::process::CommandExt; cmd.creation_flags(platform_io::CREATE_NO_WINDOW); }
+            let mut child = cloak_core::spawn_managed_child(cmd).map_err(|e| { key.zeroize(); session_log::note("phone", format!("spawn cloak-handoff failed: {e}")); "Could not start the bundled iPhone companion service.".to_string() })?;
             let (job, input, output) = (
                 ProcessJobObject::attach_pid(child.id()).ok(),
                 child.stdin.take().ok_or("iPhone companion stdin unavailable.")?,
@@ -463,7 +464,7 @@ pub fn detect_primary_lan_ipv4() -> Option<Ipv4Addr> {
         is_usable_lan_ipv4(*addr.ip()).then_some(*addr.ip())
     })
 }
-pub fn detect_primary_lan_origin(port: u16) -> Option<String> { detect_primary_lan_ipv4().map(|ip| format!("http://{ip}:{port}")) }
+pub fn detect_primary_lan_origin(port: u16) -> Option<String> { detect_primary_lan_ipv4().map(|ip| format!("https://{ip}:{port}")) }
 pub fn is_usable_lan_ipv4(ip: Ipv4Addr) -> bool {
     if ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || ip.is_multicast() { return false; }
     let [a, b, _, _] = ip.octets();
@@ -540,9 +541,11 @@ tauri_rt_cmd!(pub create_phone_pairing_invite(tailscale_origin: Option<String>) 
     if let Some(ref ts) = clean_ts { cmd["server"] = Value::String(ts.clone()); }
     let res = rt.phone_companion.run_cmd(cmd).await?;
     let url = res.get("url").and_then(Value::as_str).ok_or_else(|| AppError::Runtime("Pairing URL missing from handoff response.".into()))?.to_string();
+    let lan_origin = res.get("lan").and_then(Value::as_str).map(str::to_string).or(lan_origin);
+    let spki_pin = res.get("spkiPin").and_then(Value::as_str).map(str::to_string);
     Ok(PhonePairingInviteDto {
         url, invite: res.get("invite").and_then(Value::as_str).unwrap_or_default().into(), lan_origin, tailscale_origin: clean_ts,
-        fingerprint, expires_at: res.get("expiresAt").and_then(Value::as_str).unwrap_or_default().into(),
+        fingerprint, expires_at: res.get("expiresAt").and_then(Value::as_str).unwrap_or_default().into(), spki_pin,
     })
 });
 companion_status_cmd!(approve_phone_pairing(request_id: String) => (true, true) json!({ "command": "approve", "id": request_id }));
@@ -554,10 +557,14 @@ tauri_rt_cmd!(pub stage_phone_guardian_vault(passphrase: String) -> PhoneCompani
     if passphrase.trim().chars().count() < WalletRecoveryVault::MINIMUM_PASSPHRASE_LENGTH {
         return Err(AppError::InvalidInput(format!("Use a recovery passphrase of at least {} characters.", WalletRecoveryVault::MINIMUM_PASSPHRASE_LENGTH)));
     }
-    let entries: Vec<VaultEntry> = {
+    let mut entries: Vec<VaultEntry> = {
         let g = lock_state(&rt.credentials)?;
-        WalletKind::ALL.into_iter().filter_map(|k| Some(VaultEntry::new(k, g.wallet_address_for_kind(k)?.to_string(), g.wallet_private_key_for_kind(k)?.to_string()))).collect()
+        g.list_wallets().into_iter().filter_map(|w| {
+            let (addr, key) = g.wallet_private_key_by_id(w.id)?;
+            Some(VaultEntry::new(w.kind, addr.to_string(), key.to_string()))
+        }).collect()
     };
+    if let Ok(Some(tm)) = cloak_core::TaskmarketController::export_wallet_entry_in(&rt.data_dir) { entries.push(tm); }
     if entries.is_empty() { return Err(AppError::InvalidInput("Create at least one local wallet in Funds before syncing an iPhone Guardian backup.".into())); }
     let dev = device_display_name();
     let bundle = tokio::task::spawn_blocking(move || build_guardian_bundle_value(&entries, &passphrase, &dev, WalletRecoveryVault::DEFAULT_ROUNDS))

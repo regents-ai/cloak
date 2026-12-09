@@ -81,3 +81,19 @@ public enum SecurityProfile: String, CaseIterable, Identifiable, Codable, Sendab
         return "\(feature) is off under \(title). Choose \(req.title) in Settings → General → Connections."
     }
 }
+
+public enum ChatGuaranteePosture {
+    public struct Local: Equatable, Sendable { public let summaryText: String, rowTitle: String, rowState: String, rowDetail: String, isExternal: Bool }
+    public struct TokenAccount: Equatable, Sendable { public let state: String, detail: String, usesProviderAccount: Bool }
+    public static func local(externalServerName: String?, externalHost: String? = nil) -> Local {
+        guard let name = externalServerName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
+            return Local(summaryText: "Fully local", rowTitle: "Network", rowState: "None", rowDetail: "Runs on this Mac with zero network calls, zero account, and zero cost.", isExternal: false)
+        }
+        return Local(summaryText: "External local server", rowTitle: "Server", rowState: "External local", rowDetail: "Prompts go to \(name) on this Mac (\(externalHost ?? "127.0.0.1")). Cloak cannot verify whether \(name) or its tools forward requests off this Mac.", isExternal: true)
+    }
+    public static func tokenAccount(isVenice: Bool, venicePays: VeniceChat.Pays, isSurplus: Bool, surplusPays: SurplusChat.Pays) -> TokenAccount {
+        if isVenice, venicePays == .key { return TokenAccount(state: "Venice key", detail: "Prompts are billed to your Venice API key account (DIEM / credits) and can be linked to that account.", usesProviderAccount: true) }
+        if isSurplus, surplusPays == .key { return TokenAccount(state: "Surplus key", detail: "Prompts are billed to your Surplus API key account and can be linked to that account.", usesProviderAccount: true) }
+        return TokenAccount(state: "None", detail: "Paid per prompt from a dedicated wallet on this Mac, with no provider account or credit card.", usesProviderAccount: false)
+    }
+}

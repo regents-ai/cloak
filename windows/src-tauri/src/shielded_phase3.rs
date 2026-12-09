@@ -249,9 +249,9 @@ impl QuoteVerifier {
     fn check_floor(&mut self, actual: u128, raw: &str, base: u128, keep_bps: i32, code: &str, label: &str) {
         if let Some(floor) = mul_div_u128(base, u128::try_from(keep_bps.max(0)).unwrap_or(0), 10_000) && actual < floor { self.reject(code, format!("Minimum received ({raw}) is below the {label} ({}).", format_e18_compact(floor))); }
     }
-    fn check_tor(&mut self, required: bool, circuit: Option<&str>, msg: &str) {
+    fn check_tor(&mut self, required: bool, tor_active: bool, circuit: Option<&str>, msg: &str) {
         let t = circuit.unwrap_or("").trim();
-        self.require(!required || (t.len() >= 8 && !t.chars().any(char::is_whitespace)), "missing_isolated_tor_circuit", msg);
+        self.require(!required || (tor_active && t.len() >= 8 && !t.chars().any(char::is_whitespace)), "missing_isolated_tor_circuit", msg);
     }
     fn check_oracle(&mut self, o: &ChainlinkOracleReferenceDto, now: i64) {
         self.check_eip55(&[("chainlinkOracle.feedAddress", Some(&o.feed_address))]);
@@ -266,7 +266,8 @@ impl QuoteVerifier {
     }
 }
 
-pub fn verify_private_swap_quote(quote: &PrivateSwapQuoteDto, req: &PrivateSwapQuoteRequestDto, profile: CoreSecurityProfile, token_tor: bool, consumed: &HashSet<String>, now_unix: i64, policy: SwapVerificationPolicy) -> PrivateSwapVerificationDto {
+#[allow(clippy::too_many_arguments)]
+pub fn verify_private_swap_quote(quote: &PrivateSwapQuoteDto, req: &PrivateSwapQuoteRequestDto, profile: CoreSecurityProfile, token_tor: bool, tor_active: bool, consumed: &HashSet<String>, now_unix: i64, policy: SwapVerificationPolicy) -> PrivateSwapVerificationDto {
     let mut v = QuoteVerifier(Vec::new());
     v.require(profile.allows_any_cloud(), "profile_blocked", "Swaps are blocked under 'Local PC only'. Switch Allowed connections in General.");
     v.require(quote.source_chain_id == req.source_chain_id, "source_chain_mismatch", format!("Quote source chain ({}) does not match requested chain ({}).", quote.source_chain_id.display_name(), req.source_chain_id.display_name()));
@@ -289,7 +290,7 @@ pub fn verify_private_swap_quote(quote: &PrivateSwapQuoteDto, req: &PrivateSwapQ
     let oracle_deviation_bps = v.check_pos(&quote.chainlink_oracle.reference_rate_decimal, "Chainlink reference rate must be a positive decimal number.")
         .and_then(|rate| quote_sell.zip(expected_buy).and_then(|(qs, exp)| shortfall_bps_ceil(mul_div_u128(qs, rate, DECIMAL_UNIT)?, exp)))
         .inspect(|&dev| v.require(dev <= policy.max_oracle_deviation_bps, "oracle_rate_divergence", format!("Quoted output diverges {:.2}% below Chainlink reference rate (max {:.2}%).", f64::from(dev) / 100.0, f64::from(policy.max_oracle_deviation_bps) / 100.0)));
-    v.check_tor(profile.enforces_tor_and_cover() || token_tor || policy.require_isolated_tor_circuit, quote.isolated_tor_circuit_id.as_deref(), "An isolated Tor circuit is required before executing a private swap.");
+    v.check_tor(profile.enforces_tor_and_cover() || token_tor || policy.require_isolated_tor_circuit, tor_active, quote.isolated_tor_circuit_id.as_deref(), "An isolated Tor circuit is required before executing a private swap.");
     let expected_hash = quote.compute_canonical_sha256();
     v.check_expiry_and_hash(now_unix, quote.expires_at_unix, "This swap quote has expired. Request a fresh quote before confirming.", &expected_hash, &quote.exact_quote_sha256, consumed, "This quote hash was already submitted. Request a fresh quote.");
     let approved = v.0.is_empty();
@@ -297,10 +298,10 @@ pub fn verify_private_swap_quote(quote: &PrivateSwapQuoteDto, req: &PrivateSwapQ
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn verify_private_ai_fund_quote(quote: &PrivateAiFundQuoteDto, req: &PrivateAiFundQuoteRequestDto, profile: CoreSecurityProfile, token_tor: bool, used_ephemerals: &HashSet<String>, known_public_eoas: &HashSet<String>, consumed: &HashSet<String>, now_unix: i64, policy: AiFundVerificationPolicy) -> PrivateAiFundVerificationDto {
+pub fn verify_private_ai_fund_quote(quote: &PrivateAiFundQuoteDto, req: &PrivateAiFundQuoteRequestDto, profile: CoreSecurityProfile, token_tor: bool, tor_active: bool, used_ephemerals: &HashSet<String>, known_public_eoas: &HashSet<String>, consumed: &HashSet<String>, now_unix: i64, policy: AiFundVerificationPolicy) -> PrivateAiFundVerificationDto {
     let mut v = QuoteVerifier(Vec::new());
     v.require(req.target.is_allowed(profile), "profile_blocked", "This AI funding rail is blocked by your current Allowed connections profile.");
-    v.check_tor(profile.enforces_tor_and_cover() || token_tor || req.require_isolated_tor_circuit || policy.require_isolated_tor_circuit, Some(&quote.isolated_tor_circuit_id), "An isolated Tor circuit is required for Private AI funding.");
+    v.check_tor(profile.enforces_tor_and_cover() || token_tor || req.require_isolated_tor_circuit || policy.require_isolated_tor_circuit, tor_active, Some(&quote.isolated_tor_circuit_id), "An isolated Tor circuit is required for Private AI funding.");
     let norm_eph = normalize_eip55_address(&quote.fresh_ephemeral_address, false);
     match norm_eph.as_ref() {
         Some(norm) => {
@@ -406,8 +407,9 @@ mod tests {
         let sreq = PrivateSwapQuoteRequestDto { source_chain_id: ShieldedChainId::Ethereum, destination_chain_id: ShieldedChainId::Base, sell_token_symbol: "USDC".into(), sell_token_address: Some(USDC.into()), buy_token_symbol: "ETH".into(), buy_token_address: Some(WETH.into()), sell_amount_decimal: "2500".into(), max_slippage_bps: 50, preferred_rail: Some(ShieldedBridgeRail::Across), recipient_address: None };
         let mut sgood = PrivateSwapQuoteDto { quote_id: "swap-q-1".into(), rail: ShieldedBridgeRail::Across, source_chain_id: ShieldedChainId::Ethereum, destination_chain_id: ShieldedChainId::Base, sell_token_symbol: "USDC".into(), sell_token_address: Some(USDC.into()), buy_token_symbol: "ETH".into(), buy_token_address: Some(WETH.into()), sell_amount_decimal: "2500".into(), expected_buy_amount_decimal: "0.998".into(), min_buy_amount_decimal: "0.994".into(), fee_decimal: "3.50".into(), slippage_bps: 40, price_impact_bps: 18, chainlink_oracle: oracle("USDC / ETH", "0.0004", now - 120, "18446744073709551617"), isolated_tor_circuit_id: Some("tor-circ-9f8e7d6c".into()), router_address: Some(COW.into()), recipient_address: None, expires_at_unix: now + 120, exact_quote_sha256: String::new() };
         sgood.exact_quote_sha256 = sgood.compute_canonical_sha256();
-        let sres = verify_private_swap_quote(&sgood, &sreq, CoreSecurityProfile::PrivateCloud, true, &empty, now, SwapVerificationPolicy::default());
+        let sres = verify_private_swap_quote(&sgood, &sreq, CoreSecurityProfile::PrivateCloud, true, true, &empty, now, SwapVerificationPolicy::default());
         assert!(sres.approved && sres.verified_quote_sha256.as_deref() == Some(sgood.exact_quote_sha256.as_str()), "unexpected: {:?}", sres.reasons);
+        assert!(verify_private_swap_quote(&sgood, &sreq, CoreSecurityProfile::PrivateCloud, false, false, &empty, now, SwapVerificationPolicy::default()).reasons.iter().any(|r| r.code == "missing_isolated_tor_circuit"));
         type MutFn = fn(&mut PrivateSwapQuoteDto, i64);
         for &(code, prof, rehash, dt, replay, mutate) in &[
             ("profile_blocked", CoreSecurityProfile::LocalOnly, false, 0, false, (|_, _| {}) as MutFn),
@@ -423,7 +425,7 @@ mod tests {
             let mut q = sgood.clone(); mutate(&mut q, now);
             if rehash { q.exact_quote_sha256 = q.compute_canonical_sha256(); }
             let consumed = if replay { HashSet::from([sgood.exact_quote_sha256.clone()]) } else { HashSet::new() };
-            let r = verify_private_swap_quote(&q, &sreq, prof, true, &consumed, now + dt, SwapVerificationPolicy::default());
+            let r = verify_private_swap_quote(&q, &sreq, prof, true, true, &consumed, now + dt, SwapVerificationPolicy::default());
             assert!(!r.approved && r.reasons.iter().any(|x| x.code == code), "expected {code}, got {:?}", r.reasons);
         }
 
@@ -431,8 +433,9 @@ mod tests {
         let mut agood = PrivateAiFundQuoteDto { quote_id: "ai-q-1".into(), target: PrivateAiFundingTarget::VeniceBaseUsdc, source_chain_id: ShieldedChainId::Ethereum, destination_chain_id: ShieldedChainId::Base, source_token_symbol: "USDC".into(), source_token_address: Some(USDC.into()), source_amount_decimal: "25".into(), destination_token_symbol: "USDC".into(), fresh_ephemeral_address: EPH.into(), address_index: 7, isolated_tor_circuit_id: "tor-ai-1a2b3c4d".into(), route_summary: "Ethereum Shielded USDC -> Across -> Base Ephemeral USDC".into(), estimated_ai_credits_usd: "24.65".into(), min_received_decimal: "24.50".into(), fee_decimal: "0.35".into(), chainlink_reference_rate_decimal: "1.0".into(), chainlink_oracle: oracle("USDC / USD", "1.0", now - 60, "991"), expires_at_unix: now + 120, exact_quote_sha256: String::new(), privacy_guarantees: vec!["Funded from shielded RAILGUN pool over an isolated Tor circuit.".into()], residual_risks: vec!["Exact deposit timing and amount remain visible on the public Base destination.".into()], destination_deposit_address: None };
         agood.exact_quote_sha256 = agood.compute_canonical_sha256();
         let eoas = HashSet::from([EOA.to_ascii_lowercase()]);
-        let check = |q: &PrivateAiFundQuoteDto, r: &PrivateAiFundQuoteRequestDto, p, used: &HashSet<String>| verify_private_ai_fund_quote(q, r, p, true, used, &eoas, &empty, now, AiFundVerificationPolicy::default());
+        let check = |q: &PrivateAiFundQuoteDto, r: &PrivateAiFundQuoteRequestDto, p, used: &HashSet<String>| verify_private_ai_fund_quote(q, r, p, true, true, used, &eoas, &empty, now, AiFundVerificationPolicy::default());
         assert!(check(&agood, &areq, CoreSecurityProfile::PrivateCloud, &empty).approved);
+        assert!(verify_private_ai_fund_quote(&agood, &areq, CoreSecurityProfile::PrivateCloud, false, false, &empty, &eoas, &empty, now, AiFundVerificationPolicy::default()).reasons.iter().any(|r| r.code == "missing_isolated_tor_circuit"));
         assert!(check(&agood, &areq, CoreSecurityProfile::AnonCloud, &empty).reasons.iter().any(|r| r.code == "profile_blocked"));
         assert!(check(&agood, &areq, CoreSecurityProfile::PrivateCloud, &HashSet::from([EPH.to_ascii_lowercase()])).reasons.iter().any(|r| r.code == "ephemeral_address_reused"));
         let mut eoa_col = agood.clone(); eoa_col.fresh_ephemeral_address = EOA.into(); eoa_col.exact_quote_sha256 = eoa_col.compute_canonical_sha256();

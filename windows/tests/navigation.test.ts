@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   CLOUD_PROVIDER_GROUPS, CLOUD_PROVIDER_URLS, LOCAL_PILLARS, OPERATIONAL_SPHERES, SETTINGS_SPHERE_META, SETTINGS_TABS,
-  allowedCloudTabsForProfile, pillarForLocalPage, resolveCloudTab, resolveScreenRoute, sphereFullTitle, updatesPausedTitle,
+  allowedCloudTabsForProfile, localPillarsForPlatform, pillarForLocalPage, resolveCloudTab, resolveScreenRoute, sphereFullTitle, updatesPausedTitle,
 } from "../src/lib/navigation.ts";
 import { shortcutFor } from "../src/lib/shortcuts.ts";
 import { IDLE_NETWORK_TELEMETRY, buildWavePath, formatCompactBytes, formatCompactRate, isPolicyAnomaly, sigilPresentation } from "../src/lib/networkTelemetry.ts";
@@ -45,6 +45,8 @@ test("Local pillars and sub-pages map cleanly without nested sidebars", () => {
   assert.equal(pillarForLocalPage("archive"), "offlinePacks");
   assert.equal(pillarForLocalPage("localAccess"), "offlinePacks");
   assert.equal(pillarForLocalPage("overview"), "offlinePacks");
+  assert.equal(localPillarsForPlatform("windows").find((p) => p.id === "voiceMedia")?.label, "Voice & Media");
+  assert.equal(localPillarsForPlatform("linux").find((p) => p.id === "voiceMedia")?.label, "Translate");
 });
 
 test("Cloud AI tabs filter live by security profile", () => {

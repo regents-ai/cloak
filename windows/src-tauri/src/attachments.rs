@@ -249,5 +249,9 @@ mod tests {
             assert_eq!((std::fs::read(rdir.path().join("args")).unwrap(), std::fs::read(rdir.path().join("recording")).unwrap()), (command(include_str!("media-transcript.ps1")), path.as_os_str().as_bytes().to_vec()));
             for line in std::fs::read_to_string(rdir.path().join("environment")).unwrap().lines() { assert!(line.starts_with("CLOAK_MEDIA_PATH=") || !(line.contains(HOSTILE) || line.contains("whoami"))); }
         }
+        let bomb = dir.path().join("nested-bomb.pdf");
+        let mut bad = b"%PDF-1.4\n1 0 obj\n".to_vec(); bad.extend(std::iter::repeat_n(b'[', 500)); bad.extend(b"\nendobj\n");
+        std::fs::write(&bomb, bad).unwrap();
+        assert!(matches!(read(&bomb, None), Err(AppError::InvalidInput(_))));
     }
 }

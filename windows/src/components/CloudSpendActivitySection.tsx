@@ -15,7 +15,7 @@ const providerTitle = (raw: string) => { const l = raw.toLowerCase(); return l.i
 export function CloudSpendActivitySection({ recentReceipts, onAnnounce }: { recentReceipts: SpendReceiptDto[]; onAnnounce: (msg: string) => void }) {
   const [timeframe, setTimeframe] = useState<Timeframe>("30d"), [provider, setProvider] = useState<ProviderFilter>("all"), [receiptLimit, setReceiptLimit] = useState(8);
   const [summary, setSummary] = useState<CloudSpendSummaryDto | null>(null), [exportNote, setExportNote] = useState<string | null>(null);
-  const loadAct = useAsyncAction(async () => { try { setSummary(await cloakIpc.getCloudSpendSummary(timeframe, provider)); } catch { /* Non-fatal */ } });
+  const loadAct = useAsyncAction(async () => setSummary(await cloakIpc.getCloudSpendSummary(timeframe, provider)));
   const exportAct = useAsyncAction(async (fmt: "csv" | "json") => {
     setExportNote(null);
     const res = await cloakIpc.exportCloudSpendReport(fmt, timeframe, provider);
@@ -38,11 +38,12 @@ export function CloudSpendActivitySection({ recentReceipts, onAnnounce }: { rece
         <div className="w-[430px] max-w-full"><SegmentedControl<ProviderFilter> ariaLabel="Spend activity provider filter" value={provider} onChange={(next) => { setProvider(next); setReceiptLimit(8); }} options={[{ value: "all", label: "All" }, { value: "venice", label: "Venice" }, { value: "surplus", label: "Surplus" }, { value: "boundless", label: "Boundless" }, { value: "near", label: "NEAR" }, { value: "zkapi", label: "zkAPI" }]} /></div>
       </div>
       <MetricStrip cols="grid-cols-1 sm:grid-cols-2 lg:grid-cols-4" items={[
-        { label: "Venice DIEM credits", value: fmtDiem(summary?.diemCreditsMicroUsd ?? 0), sub: `≈ ${formatMicroUsd(summary?.diemCreditsMicroUsd ?? 0)} compute value` },
-        { label: "Account USD credits", value: formatMicroUsd(summary?.accountCreditsUsdMicroUsd ?? 0), sub: "Venice / NEAR account billing" },
-        { label: "Wallet stablecoins", value: formatMicroUsd(summary?.walletStablecoinMicroUsd ?? 0), sub: "Base USDC · Tempo USDC.e" },
-        { label: "Unresolved / Unknown", value: summary?.unresolvedCount ? `${formatInt(summary.unresolvedCount)} unresolved` : "None", sub: summary ? `${formatInt(summary.reportedCount)} reported · ${formatInt(summary.estimatedCount)} estimated` : "Never miscounted as settled" },
+        { label: "Venice DIEM credits", value: summary ? fmtDiem(summary.diemCreditsMicroUsd) : (loadAct.error ? "Unknown" : "—"), sub: summary ? `≈ ${formatMicroUsd(summary.diemCreditsMicroUsd)} compute value` : (loadAct.error ? "Balance unavailable" : "Loading…") },
+        { label: "Account USD credits", value: summary ? formatMicroUsd(summary.accountCreditsUsdMicroUsd) : (loadAct.error ? "Unknown" : "—"), sub: "Venice / NEAR account billing" },
+        { label: "Wallet stablecoins", value: summary ? formatMicroUsd(summary.walletStablecoinMicroUsd) : (loadAct.error ? "Unknown" : "—"), sub: "Base USDC · Tempo USDC.e" },
+        { label: "Unresolved / Unknown", value: summary ? (summary.unresolvedCount ? `${formatInt(summary.unresolvedCount)} unresolved` : "None") : (loadAct.error ? "Unknown" : "—"), sub: summary ? `${formatInt(summary.reportedCount)} reported · ${formatInt(summary.estimatedCount)} estimated` : "Never miscounted as settled" },
       ]} />
+      {loadAct.error && <p role="alert" className="text-[12px] text-warn">Couldn&apos;t load spend summary: {loadAct.error}</p>}
       {breakdowns.length > 0 && (
         <div className="space-y-2">
           <p className="text-[12px] font-medium text-sec">Breakdown by provider</p>

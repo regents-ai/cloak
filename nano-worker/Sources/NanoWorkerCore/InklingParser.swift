@@ -47,6 +47,7 @@ public enum InklingParser {
               (obj["name"] as? String) == toolName, let args = obj["args"] as? [String: Any],
               let argsData = try? JSONSerialization.data(withJSONObject: args, options: [.sortedKeys, .withoutEscapingSlashes]),
               let argsString = String(data: argsData, encoding: .utf8) else { return nil }
-        return Conversation.ToolCallWire(id: "call_\(index)", type: "function", function: .init(name: toolName, arguments: argsString))
+        let callID = "call_\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16))_\(index)"
+        return Conversation.ToolCallWire(id: callID, type: "function", function: .init(name: toolName, arguments: argsString))
     }
 }

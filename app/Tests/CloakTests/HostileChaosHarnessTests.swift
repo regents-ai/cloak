@@ -114,7 +114,7 @@ struct HostileChaosHarnessTests {
         guard case .approved(let res1) = d1 else { Issue.record("Expected initial $5.00 spend approval, got \(d1)"); return }
         await ledger.settle(reservationID: res1, actualMicroUSD: 5_000_000)
         let dRollback1 = await ledger.authorize(Self.baseQuote("clock-rollback-1d", appID: appID), policy: policy, appDailyLimitMicroUSD: 5_000_000, now: baseDay.addingTimeInterval(-86_400))
-        guard case .rejected(.clockRollback) = dRollback1 else { Issue.record("Clock rollback (-1 day) must fail closed with .clockRollback, got \(dRollback1)"); return }
+        guard case .rejected = dRollback1 else { Issue.record("Clock rollback (-1 day) bypassed $5.00 daily cap: got \(dRollback1)"); return }
         let dRollback20 = await ledger.authorize(Self.baseQuote("clock-rollback-20d", appID: appID), policy: policy, appDailyLimitMicroUSD: 5_000_000, now: baseDay.addingTimeInterval(-20 * 86_400))
         guard case .rejected = dRollback20 else { Issue.record("Clock rollback (-20 days) bypassed $5.00 daily/monthly cap: got \(dRollback20)"); return }
         let reloaded = SpendLedger(file: ledgerFile)

@@ -5,7 +5,7 @@ import { rpc } from "../lib/rpc";
 import { errText, formatInt } from "../lib/format";
 import { useAsyncAction } from "../lib/hooks";
 import { deviceNoun } from "../lib/platform";
-import { LOCAL_PILLARS, pillarForLocalPage, type LocalPage, type LocalPillar } from "../lib/navigation";
+import { localPillarsForPlatform, pillarForLocalPage, type LocalPage, type LocalPillar } from "../lib/navigation";
 import { SECURITY_PROFILE_META, formatRelativeTime, type AppSettingsPatch, type AppStateSnapshot, type DiscoveredLocalServerDto, type KnowledgeSnapshotMeta, type RagFolderDto, type RagHitDto } from "../types/cloak";
 import { Disclosure, SegmentedControl, StatusPill } from "../components/Controls";
 import { FormRow, KvList, MetricStrip, SectionCard, SubtlePanel, ToggleRow } from "../components/primitives";
@@ -110,7 +110,7 @@ export default function LocalWorkspaceView({
   const [original, setOriginal] = useState<{ name: string; citation: string; text: string } | null>(null), [recipes, setRecipes] = useState<Recipe[]>([]), [recipeName, setRecipeName] = useState(""), [showTools, setShowTools] = useState(false);
 
   const op = useAsyncAction(async (fn: () => Promise<void>) => { setStatus(""); await fn(); });
-  const activePillar: LocalPillar = pillarForLocalPage(page), pillarMeta = LOCAL_PILLARS.find((p) => p.id === activePillar) ?? LOCAL_PILLARS[0];
+  const pillars = localPillarsForPlatform(state.platform), activePillar: LocalPillar = pillarForLocalPage(page), pillarMeta = pillars.find((p) => p.id === activePillar) ?? pillars[0];
   const folderId = folders.find((f) => f.id === selected)?.id ?? folders[0]?.id ?? "", native = isTauriRuntime();
   useEffect(() => { if (requestedPage) setPage(requestedPage.page); }, [requestedPage]);
   useEffect(() => { if (native) void rpc<Recipe[]>("recipe_list").then(setRecipes).catch((e) => op.setError(errText(e))); }, [native]);
@@ -128,14 +128,14 @@ export default function LocalWorkspaceView({
           <h1 className="text-[22px] font-semibold tracking-tight">Local</h1>
           {page === "library" && <button type="button" className="cloak-btn-secondary" disabled={op.busy || !native} onClick={() => void op.run(async () => { const p = await pickFolderDialog(); if (!p) return; const a = await cloakIpc.addRagFolder(p); await refreshFolders(); select(a.id); setStatus(`Added ${a.name}.`); })}>Add folder</button>}
         </div>
-        <div className="max-w-[760px]"><SegmentedControl<LocalPillar> ariaLabel="Local section" value={activePillar} onChange={(next) => { const t = LOCAL_PILLARS.find((p) => p.id === next); if (t && next !== activePillar) setPage(t.defaultPage); }} options={LOCAL_PILLARS.map((p) => ({ value: p.id, label: p.label }))} /></div>
+        <div className="max-w-[760px]"><SegmentedControl<LocalPillar> ariaLabel="Local section" value={activePillar} onChange={(next) => { const t = pillars.find((p) => p.id === next); if (t && next !== activePillar) setPage(t.defaultPage); }} options={pillars.map((p) => ({ value: p.id, label: p.label }))} /></div>
         {pillarMeta.subPages.length > 1 && <div role="radiogroup" aria-label={`${pillarMeta.label} pages`} className="flex flex-wrap items-center gap-1.5">{pillarMeta.subPages.map((sub) => <button key={sub.id} type="button" role="radio" aria-checked={page === sub.id} onClick={() => setPage(sub.id)} className={`rounded-full px-3 py-1 text-[12px] font-medium cursor-pointer ${page === sub.id ? "bg-active border border-strong text-ink shadow-[0_1px_2px_rgba(0,0,0,0.08)]" : "bg-subtle border border-hairline text-sec hover:bg-hover hover:border-strong hover:text-ink"}`}>{sub.label}</button>)}</div>}
       </header>
 
       <Suspense fallback={null}>
         {page === "models" && <LocalModelsView embedded state={state} localServers={localServers} onRefreshServers={refreshServers} onStateUpdated={onStateUpdated} onAnnounce={onAnnounce} />}
         {page === "websites" && <WebsitesView localModel={state.defaultModel} />}
-        {page === "voice" && <WindowsWorkspaceTools folders={folders} onOpenInChat={onOpenInChat} />}
+        {page === "voice" && <WindowsWorkspaceTools platform={state.platform} folders={folders} onOpenInChat={onOpenInChat} />}
         {page === "inbox" && <PrivateInboxPanel folders={folders} onPromoted={() => void refreshFolders()} onAnnounce={notify} />}
         {page === "aiProfile" && <AiProfilePanel onAnnounce={notify} />}
         {page === "datasets" && <OfflineData folders={folders} refresh={refreshFolders} />}

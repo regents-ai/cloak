@@ -123,7 +123,7 @@ impl DoorRoute {
             Self::Engy => "Engy SN53 · Direct ZDR / TOPLOC",
             Self::DeepInfra => "DeepInfra · Direct Open-Model Key",
             Self::AkashMl => "AkashML · Managed Direct Key",
-            Self::Chutes => "Chutes SN64 · Attested ML-KEM-768 E2EE",
+            Self::Chutes => "Chutes SN64 · Standard HTTPS",
             Self::OrbioIncognito => "Orbio Incognito · Attested Private Text",
             Self::OrbioGateway => "Orbio Gateway · Standard Cloud (OAuth)",
             Self::OpenGradientPrivate => "OpenGradient Private · Confidential OHTTP",
@@ -132,7 +132,7 @@ impl DoorRoute {
     }
 
     pub const fn rewords(self) -> bool {
-        matches!(self, Self::Venice | Self::Tempo | Self::Surplus | Self::Zkapi | Self::PrimeInference | Self::OpenRouter | Self::Engy | Self::DeepInfra | Self::AkashMl | Self::OrbioGateway | Self::OpenGradientVerified)
+        matches!(self, Self::Venice | Self::Tempo | Self::Surplus | Self::Zkapi | Self::PrimeInference | Self::OpenRouter | Self::Engy | Self::DeepInfra | Self::AkashMl | Self::Chutes | Self::OrbioGateway | Self::OpenGradientVerified)
     }
 
     pub const fn uses_spend_ledger(self) -> bool { !matches!(self, Self::Local) }

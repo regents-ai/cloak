@@ -96,11 +96,14 @@ public enum LatexMath {
 
     // MARK: - LaTeX AST Parser
 
+    public static let maxNestingDepth = 40
+
     public static func parse(_ source: String) -> [Node] { var p = Parser(source); return p.parseTopLevel() }
 
     private struct Parser {
-        private let chars: [Character]; private var index = 0
-        init(_ source: String) { self.chars = Array(source) }
+        private let source: String; private let chars: [Character]; private var index = 0
+        private var depth = 0; private var overflowed = false
+        init(_ source: String) { self.source = source; self.chars = Array(source) }
         private var isAtEnd: Bool { index >= chars.count }
         private func peek(_ offset: Int = 0) -> Character? { let p = index + offset; return p < chars.count ? chars[p] : nil }
         @discardableResult private mutating func advance() -> Character { let c = chars[index]; index += 1; return c }
@@ -108,17 +111,20 @@ public enum LatexMath {
 
         mutating func parseTopLevel() -> [Node] {
             var lines: [[Node]] = []
-            while !isAtEnd {
+            while !isAtEnd && !overflowed {
                 lines.append(parseExpression(stoppingAt: ["\\\\"])); skipWS()
                 if peek() == "\\", peek(1) == "\\" { advance(); advance(); _ = parseOptionalBracketGroup() } else { break }
             }
+            if overflowed { return [.text(source, style: .roman)] }
             let nonEmpty = lines.filter { !$0.isEmpty }
             return nonEmpty.count > 1 ? [.matrix(kind: .gathered, rows: nonEmpty.map { [$0] })] : (nonEmpty.first ?? [])
         }
 
         mutating func parseExpression(stoppingAt stops: Set<String>) -> [Node] {
+            guard !overflowed else { return [] }; depth += 1; defer { depth -= 1 }
+            if depth > LatexMath.maxNestingDepth { overflowed = true; index = chars.count; return [] }
             var nodes: [Node] = []
-            while !isAtEnd {
+            while !isAtEnd && !overflowed {
                 skipWS(); guard let c = peek() else { break }
                 if (c == "}" && stops.contains("}")) || (c == "&" && stops.contains("&")) || (c == "]" && stops.contains("]")) { break }
                 if c == "\\", peek(1) == "\\", stops.contains("\\\\") { break }
@@ -164,6 +170,8 @@ public enum LatexMath {
         }
 
         private mutating func parseGroupOrAtom() -> [Node] {
+            guard !overflowed else { return [] }; depth += 1; defer { depth -= 1 }
+            if depth > LatexMath.maxNestingDepth { overflowed = true; index = chars.count; return [] }
             skipWS(); guard let c = peek() else { return [] }
             if c == "{" { advance(); let inner = parseExpression(stoppingAt: ["}"]); if peek() == "}" { advance() }; return inner }
             return parseAtom().map { [$0] } ?? []
@@ -276,13 +284,16 @@ public enum LatexMath {
 
     public static func inlineRuns(_ source: String) -> [InlineRun] { inlineRuns(from: parse(source)) }
 
-    public static func inlineRuns(from nodes: [Node], role: InlineRole = .normal) -> [InlineRun] {
+    public static func inlineRuns(from nodes: [Node], role: InlineRole = .normal) -> [InlineRun] { inlineRuns(from: nodes, role: role, depth: 0) }
+    private static func inlineRuns(from nodes: [Node], role: InlineRole, depth: Int) -> [InlineRun] {
+        guard depth <= maxNestingDepth else { return [InlineRun(text: "…", role: role)] }
         var out: [InlineRun] = []
         func appendRun(_ text: String, italic: Bool = false, bold: Bool = false, monospaced: Bool = false, role: InlineRole = role) {
             guard !text.isEmpty else { return }
             if let last = out.last, last.italic == italic, last.bold == bold, last.monospaced == monospaced, last.role == role { out[out.count - 1].text += text }
             else { out.append(InlineRun(text: text, italic: italic, bold: bold, monospaced: monospaced, role: role)) }
         }
+        let next = depth + 1
         for node in nodes {
             switch node {
             case .symbol(let s, let italic): appendRun(s, italic: italic)
@@ -291,24 +302,24 @@ public enum LatexMath {
             case .bigOp(let op, _): appendRun(op)
             case .text(let s, let style): appendRun(s, italic: style == .italic || style == .calligraphic, bold: style == .bold, monospaced: style == .monospace)
             case .script(let base, let sub, let sup, _):
-                out += inlineRuns(from: [base], role: role)
-                if let sub, !sub.isEmpty { out += inlineRuns(from: sub, role: .sub) }
-                if let sup, !sup.isEmpty { out += inlineRuns(from: sup, role: .sup) }
+                out += inlineRuns(from: [base], role: role, depth: next)
+                if let sub, !sub.isEmpty { out += inlineRuns(from: sub, role: .sub, depth: next) }
+                if let sup, !sup.isEmpty { out += inlineRuns(from: sup, role: .sup, depth: next) }
             case .fraction(let num, let den, let hasBar):
-                let numRuns = inlineRuns(from: num, role: role), denRuns = inlineRuns(from: den, role: role)
+                let numRuns = inlineRuns(from: num, role: role, depth: next), denRuns = inlineRuns(from: den, role: role, depth: next)
                 if hasBar, let pretty = commonFraction(numRuns.map(\.text).joined(), denRuns.map(\.text).joined()) { appendRun(pretty) } else {
                     if num.count > 1 && hasBar { appendRun("(") }; out += numRuns; if num.count > 1 && hasBar { appendRun(")") }
                     appendRun(hasBar ? "/" : " choose ")
                     if den.count > 1 && hasBar { appendRun("(") }; out += denRuns; if den.count > 1 && hasBar { appendRun(")") }
                 }
             case .radical(let idx, let body):
-                if let idx, !idx.isEmpty { out += inlineRuns(from: idx, role: .sup) }
-                appendRun("√("); out += inlineRuns(from: body, role: role); appendRun(")")
+                if let idx, !idx.isEmpty { out += inlineRuns(from: idx, role: .sup, depth: next) }
+                appendRun("√("); out += inlineRuns(from: body, role: role, depth: next); appendRun(")")
             case .accent(let kind, let body):
                 let comb: String = switch kind { case .hat: "\u{0302}"; case .bar: "\u{0304}"; case .vec: "\u{20D7}"; case .dot: "\u{0307}"; case .ddot: "\u{0308}"; case .tilde: "\u{0303}"; case .underline: "\u{0332}" }
-                var inner = inlineRuns(from: body, role: role); if !inner.isEmpty { inner[inner.count - 1].text += comb }; out += inner
+                var inner = inlineRuns(from: body, role: role, depth: next); if !inner.isEmpty { inner[inner.count - 1].text += comb }; out += inner
             case .delimited(let l, let r, let body):
-                if !l.isEmpty { appendRun(l) }; out += inlineRuns(from: body, role: role); if !r.isEmpty { appendRun(r) }
+                if !l.isEmpty { appendRun(l) }; out += inlineRuns(from: body, role: role, depth: next); if !r.isEmpty { appendRun(r) }
             case .matrix(let kind, let rows):
                 let (open, close): (String, String) = switch kind {
                 case .paren: ("(", ")"); case .bracket: ("[", "]"); case .brace: ("{", "}")
@@ -317,11 +328,11 @@ public enum LatexMath {
                 if !open.isEmpty { appendRun(open) }
                 for (rIdx, row) in rows.enumerated() {
                     if rIdx > 0 { appendRun("; ") }
-                    for (cIdx, cell) in row.enumerated() { if cIdx > 0 { appendRun(", ") }; out += inlineRuns(from: cell, role: role) }
+                    for (cIdx, cell) in row.enumerated() { if cIdx > 0 { appendRun(", ") }; out += inlineRuns(from: cell, role: role, depth: next) }
                 }
                 if !close.isEmpty { appendRun(close) }
             case .space(let w): if w > 0 { appendRun(" ") }
-            case .group(let inner): out += inlineRuns(from: inner, role: role)
+            case .group(let inner): out += inlineRuns(from: inner, role: role, depth: next)
             }
         }
         return out

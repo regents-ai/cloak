@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AudioWaveform, CircleCheck, Image as ImageIcon, Mic } from "lucide-react";
 import type { RagFolderDto, VoiceNoteDto, VoiceNoteSource } from "../types/cloak";
 import { StatusPill } from "../components/Controls";
-import { CopyButton, FormRow, ShowMoreFooter } from "../components/primitives";
+import { CopyButton, FormRow, ShowMoreFooter, SubtlePanel } from "../components/primitives";
+import type { CloakPlatform } from "../lib/platform";
 import { decodeAudioFileToWav, recordVoice } from "../lib/voiceCapture";
 import { cloakIpc, isTauriRuntime, plural } from "../lib/ipc";
 import { rpc } from "../lib/rpc";
@@ -143,8 +144,17 @@ function MediaSearch({ folders }: { folders: RagFolderDto[] }) {
   );
 }
 
-export default function WindowsWorkspaceTools({ folders, onOpenInChat }: { folders: RagFolderDto[]; onOpenInChat?: (text: string) => void }) {
-  const tabs = ["Voice Inbox", "Translate", "Media Search"] as const, [current, select] = useState<(typeof tabs)[number]>("Voice Inbox");
+export default function WindowsWorkspaceTools({ platform = "windows", folders, onOpenInChat }: { platform?: CloakPlatform; folders: RagFolderDto[]; onOpenInChat?: (text: string) => void }) {
+  const isWindows = platform === "windows", tabs = ["Voice Inbox", "Translate", "Media Search"] as const, [current, select] = useState<(typeof tabs)[number]>(isWindows ? "Voice Inbox" : "Translate");
+  if (!isWindows) {
+    return (
+      <div className="mx-auto max-w-[820px] space-y-5 pb-8">
+        <h1 className="text-2xl font-semibold">Workspace tools</h1>
+        <SubtlePanel className="text-[12.5px] text-sec">Voice Inbox transcription and offline Media Search require Windows and are not available on Linux.</SubtlePanel>
+        <Translate />
+      </div>
+    );
+  }
   return (
     <div className="mx-auto max-w-[820px] space-y-5 pb-8">
       <h1 className="text-2xl font-semibold">Workspace tools</h1>

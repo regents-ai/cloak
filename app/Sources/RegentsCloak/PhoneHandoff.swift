@@ -24,7 +24,7 @@ final class PhoneHandoff {
             self.command = command; self.key = key; self.id = id; self.transfer = transfer; self.server = server; self.lan = lan; self.bonjour = bonjour; self.fingerprint = fingerprint
         }
     }
-    private struct Invitation: Decodable { let url: URL; let qrPNG: Data; let lan, server: String? }
+    private struct Invitation: Decodable { let url: URL; let qrPNG: Data; let lan, server, spkiPin: String? }
 
     @ObservationIgnored private var host: PhoneScreenshotHost?
     @ObservationIgnored private let bonjour = CloakBonjourAdvertiser()
@@ -189,7 +189,7 @@ final class PhoneHandoff {
         }()
         let arc: CloakCompanionWalletsSummary.Arc = {
             guard cloud else { return .init(status: .disabled, depositAddress: nil, erc20BalanceMicroUSD: 0, gatewayBalanceMicroUSD: 0, totalMicroUSD: 0, pendingCCTPBurns: 0, bridgeAvailable: false, canRefill: false) }
-            let erc20 = chat.arcMode.status?.erc20Units.units ?? 0, gw = (chat.arcMode.status?.gatewayArcUnits.units ?? 0) &+ (chat.arcMode.status?.gatewayBaseUnits.units ?? 0) &+ (chat.arcMode.status?.gatewayEthUnits.units ?? 0)
+            let erc20 = chat.arcMode.status?.erc20Units.units ?? 0, gw = (chat.arcMode.status?.gatewayArcUnits?.units ?? 0) &+ (chat.arcMode.status?.gatewayBaseUnits?.units ?? 0) &+ (chat.arcMode.status?.gatewayEthUnits?.units ?? 0)
             let addr = sanitizedAddress(chat.arcMode.presence.address), burns = chat.arcMode.queuedCCTPBurns.count
             let st: CloakCompanionWalletsSummary.ArcStatus = if case .absent = chat.arcMode.presence { .notCreated } else if chat.arcMode.activeAction != nil { .bridging } else if burns > 0 { .pendingAttestation } else { .idle }
             return .init(status: st, depositAddress: addr, erc20BalanceMicroUSD: erc20, gatewayBalanceMicroUSD: gw, totalMicroUSD: erc20 &+ gw, pendingCCTPBurns: burns, bridgeAvailable: addr != nil, canRefill: addr != nil)

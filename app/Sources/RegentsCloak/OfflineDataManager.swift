@@ -211,7 +211,7 @@ private final class ResumableDownloadDelegate: NSObject, URLSessionDataDelegate,
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, any Error>?
     private var task: URLSessionDataTask?; private var handle: FileHandle?
-    private var written: Int64 = 0; private var lastReported: Int64 = 0; private var cancelled = false; private var failed = false
+    private var written: Int64 = 0; private var lastReported: Int64 = 0; private var cancelled = false; private var failed = false; private var writeError: (any Error)?
 
     init(destination: URL, partURL: URL, validatorURL: URL, existingBytes: Int64, onBytes: @escaping @Sendable (Int64) -> Void) {
         self.destination = destination; self.partURL = partURL; self.validatorURL = validatorURL; self.existingBytes = existingBytes; self.onBytes = onBytes
@@ -265,18 +265,25 @@ private final class ResumableDownloadDelegate: NSObject, URLSessionDataDelegate,
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        let report: Int64? = lock.withLock {
-            guard !cancelled, !failed, let handle else { return nil }
+        let out: (report: Int64?, failure: (any Error)?, cancelTask: URLSessionDataTask?) = lock.withLock {
+            guard !cancelled, !failed, let handle else { return (nil, nil, nil) }
             do {
                 try handle.write(contentsOf: data); written += Int64(data.count)
-                if written - lastReported >= 128 * 1024 { lastReported = written; return written }
-                return nil
-            } catch { failed = true; task?.cancel(); return nil }
+                if written - lastReported >= 128 * 1024 { lastReported = written; return (written, nil, nil) }
+                return (nil, nil, nil)
+            } catch {
+                let ns = error as NSError
+                let err: any Error = (ns.code == NSFileWriteOutOfSpaceError || ns.code == Int(ENOSPC))
+                    ? NSError(domain: "sh.regents.cloak.offline", code: Int(ENOSPC), userInfo: [NSLocalizedDescriptionKey: "Not enough free disk space to download \(destination.lastPathComponent). Free up space and click Download to resume."]) : error
+                failed = true; writeError = err; return (nil, err, task)
+            }
         }
-        if let report { onBytes(report) }
+        if let err = out.failure { finish(.failure(err)); out.cancelTask?.cancel(); return }
+        if let report = out.report { onBytes(report) }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        if let err = lock.withLock({ writeError }) { finish(.failure(err)); return }
         if let error { finish(.failure((error as NSError).code == NSURLErrorCancelled ? CancellationError() : error)); return }
         let total = lock.withLock { () -> Int64 in try? handle?.close(); handle = nil; return written }
         onBytes(total)

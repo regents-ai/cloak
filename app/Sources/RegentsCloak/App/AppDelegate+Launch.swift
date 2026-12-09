@@ -215,6 +215,7 @@ extension AppDelegate {
         #endif
         NSApp.servicesProvider = servicesProvider
         Task { [unowned self, supervisor] in
+            var wasLocalOnly = false
             for await profile in Observations({ AppSettings.standard.securityProfile }) {
                 if !profile.allowsAnyCloud,
                    supervisor.phase == .running || supervisor.phase.state == .preparing || supervisor.phase == .stopping(.restart) {
@@ -236,8 +237,20 @@ extension AppDelegate {
                 #if DARKBLOOM
                 self.madeDarkbloomMode?.enforceSecurityProfile(allowsNetworkServing: profile.allowsNetworkServing)
                 #endif
-                if profile == .localOnly { self.madeChat?.phone.stop() }
-                self.madeChat?.phone.syncBonjour(settings: .standard)
+                if profile == .localOnly { wasLocalOnly = true; self.madeChat?.phone.stop() } else {
+                    self.madeChat?.phone.syncBonjour(settings: .standard)
+                    let chatFolder = Launch.layout.conversations
+                    if wasLocalOnly {
+                        wasLocalOnly = false
+                        if FileManager.default.fileExists(atPath: chatFolder.appending(path: "phone-handoff.sealed").path) {
+                            Task { [weak self] in
+                                guard let self else { return }
+                                if let phone = self.madeChat?.phone { await phone.refresh() }
+                                else if let key = try? await Keychain.find() { self.conversations.phone.configure(folder: chatFolder, key: key, settings: .standard); self.conversations.phone.attachCompanion(chat: self.conversations) }
+                            }
+                        }
+                    }
+                }
             }
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self, supervisor] _ in
@@ -263,7 +276,7 @@ extension AppDelegate {
                 orbioMode.handleOAuthCallback(url: url)
                 showPrivateCloudSettings(.orbio)
             } else if url.scheme == "cloak", url.host == "credits" { showCredits() }
-            else if let command = WidgetBridge.command(from: url) { handleWidgetCommand(command) }
+            else if let command = WidgetBridge.command(from: url) { handleExternalURLCommand(command, authenticated: WidgetBridge.hasValidToken(in: url)) }
         }
     }
 
@@ -286,6 +299,7 @@ extension AppDelegate {
         ZcashWallet.shared.stopForQuit()
         madeChat?.keepDraft()
         #if DARKBLOOM
+        let darkbloomToStop = madeDarkbloomMode
         darkbloomQoSMonitor.stop(mode: madeDarkbloomMode)
         #endif
         near.stop()
@@ -294,6 +308,9 @@ extension AppDelegate {
         supervisor.quit { [server, door, logger] in
             server?.close()
             Task {
+                #if DARKBLOOM
+                await darkbloomToStop?.stopNetworkServingForQuit()
+                #endif
                 await pendingDoor?.value
                 await door.close()
                 logger.notice("quit")

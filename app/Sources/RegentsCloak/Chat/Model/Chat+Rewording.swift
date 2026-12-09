@@ -45,19 +45,21 @@ extension Chat {
         switch result {
         case .success(let reworded):
             let turn: UUID
-            if case .again(let again) = asked, let index = conversation.turns.firstIndex(where: { $0.id == again }) {
+            if case .again(let again, _) = asked, let index = conversation.turns.firstIndex(where: { $0.id == again }) {
                 conversation.turns[index].reworded = reworded; turn = again
             } else {
-                if case .new(_, _, let mode, _, _) = asked { mark(&conversation, as: mode) }
+                if case .new(_, _, let mode, _, _, _) = asked { mark(&conversation, as: mode) }
                 let new = Turn(original: original, reworded: reworded)
                 conversation.turns.append(new); opened = new.id; turn = new.id
             }
             update(conversation)
-            if case .new(_, _, _, true, let approvedProvider) = asked { send(turn, in: id, approvedProvider: approvedProvider) }
+            if case .new(_, _, _, true, _, let approvedProvider) = asked { send(turn, in: id, approvedProvider: approvedProvider) }
+            else if case .new(_, _, _, false, true, _) = asked { openCloudReview(for: turn, in: id) }
+            else if case .again(_, true) = asked { openCloudReview(for: turn, in: id) }
         case .failure(let reason):
             switch asked {
-            case .again(let turn): stops[id] = Stop(reason: reason, turn: turn)
-            case .new(let written, let picked, _, _, _):
+            case .again(let turn, _): stops[id] = Stop(reason: reason, turn: turn)
+            case .new(let written, let picked, _, _, _, _):
                 stops[id] = Stop(reason: reason, turn: nil, back: Back(draft: written, picks: picked))
                 giveBack()
             }

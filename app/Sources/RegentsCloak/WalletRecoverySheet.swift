@@ -132,12 +132,10 @@ struct WalletRecoverySheet: View {
                 sealedData = try await Task.detached(priority: .userInitiated) {
                     let entries: [WalletRecoveryVault.Entry] = try targets.map { item in
                         if item.kind == .taskmarket {
-                            struct DirReq: Encodable { let dataDir: String }
-                            struct TmEntry: Decodable { let address: String; let chainId: UInt64; let privateKeyHex: String }
-                            guard let tm: TmEntry? = try CloakFFI.invoke("taskmarket.export_wallet_entry", params: DirReq(dataDir: dataDir)), let tm else {
+                            guard let tm = WalletRecoveryVault.exportTaskmarketEntry(dataDir: dataDir) else {
                                 throw WalletRecoveryVault.VaultError.invalidEntry("Taskmarket wallet is not sealed in vault.")
                             }
-                            return WalletRecoveryVault.Entry(kind: .taskmarket, address: tm.address, privateKeyHex: tm.privateKeyHex, chainID: tm.chainId)
+                            return tm
                         }
                         let bytes: Data = switch item.kind { case .venice: try VeniceWalletKeychain.key(); case .surplus: try SurplusWalletKeychain.key(); case .tempo: try WalletKeychain.key(); case .arc: try ArcWalletKeychain.key(); case .opengradient: try OpenGradientWalletKeychain.key(); case .taskmarket: Data() }
                         return WalletRecoveryVault.Entry(kind: item.kind, address: item.address, privateKeyHex: "0x" + bytes.map { String(format: "%02x", $0) }.joined())
@@ -190,9 +188,7 @@ struct WalletRecoverySheet: View {
                     case .tempo: try await WalletKeychain.store(key: keyData, address: entry.address)
                     case .arc: try await ArcWalletKeychain.store(key: keyData, address: entry.address)
                     case .opengradient: try await OpenGradientWalletKeychain.store(key: keyData, address: entry.address)
-                    case .taskmarket:
-                        struct ImportReq: Encodable { let dataDir, privateKeyHex: String }
-                        let _: TMWalletStatus = try CloakFFI.invoke("taskmarket.import_wallet", params: ImportReq(dataDir: Launch.layout.support.path, privateKeyHex: entry.privateKeyHex))
+                    case .taskmarket: try WalletRecoveryVault.importTaskmarketWallet(privateKeyHex: entry.privateKeyHex, dataDir: Launch.layout.support.path)
                     }
                     restored += 1
                 } catch { failure = "Failed restoring \(entry.kind.title): \(error.localizedDescription)"; break }

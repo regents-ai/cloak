@@ -407,13 +407,17 @@ struct Wallet {
     railgun: Railgun,
     last_snapshot: Option<Snapshot>,
     meta: WalletMeta,
-    /// Single unconsumed quote issued by `quote()` (enforces exact binding & single-use).
-    pending_quote: Option<Quote>,
+    /// Single unconsumed quote issued by `quote()` plus issuance unix timestamp (single-use & TTL-bound).
+    pending_quote: Option<(Quote, u64)>,
+    stuck_self_eoa: Option<StuckSelfEoa>,
     pending_swap_quotes: BTreeMap<String, PrivateSwapQuote>,
     pending_across_quotes: BTreeMap<String, AcrossQuoteMeta>,
     pending_ai_fund_quotes: BTreeMap<String, PrivateAIFundingQuote>,
     pp_live: Option<crate::privacy_pools_live::PrivacyPoolsLiveSession>,
 }
+
+#[derive(Clone)]
+struct StuckSelfEoa { action: Action, nonce: u64, max_fee: u128, priority_fee: u128 }
 
 /// Across v3 quote parameters captured at quote time for exact `SpokePool.depositV3` encoding.
 #[derive(Clone, Debug)]
@@ -535,6 +539,7 @@ impl Wallet {
             last_snapshot: snapshot,
             meta,
             pending_quote: None,
+            stuck_self_eoa: None,
             pending_swap_quotes: BTreeMap::new(),
             pending_across_quotes: BTreeMap::new(),
             pending_ai_fund_quotes: BTreeMap::new(),
@@ -575,11 +580,12 @@ impl Wallet {
         }
         let (fee_output, broadcaster_spec, relay7702_spec) =
             self.validate_broadcast_options(&chosen, options)?;
-        if let Some(ref key) = options.retry_recovery_key {
+        let matched_retry = self.matching_retry_key(&chosen.action(), options.mode, options.retry_recovery_key.as_deref());
+        if let Some(ref key) = matched_retry {
             self.ensure_retry_not_already_spent(key).await?;
         }
         crate::privacy_rail::ensure_recovery_complete(self.meta.recovery_complete)?;
-        self.check_funds(&chosen, owner, fee_output.as_ref()).await?;
+        self.check_funds(&chosen, owner, fee_output.as_ref(), matched_retry.as_deref()).await?;
 
         let used = match &chosen {
             Move::Deposit { token, amount } => {
@@ -595,11 +601,19 @@ impl Wallet {
                 });
                 let spends = self.spends(*token, *amount, to, fee_output.as_ref(), adapt).await?;
                 let dummy = self.railgun.prove_dummy(&spends, &mut rand::rng()).await?;
+                let (_, dummy_nfs) = extract_nullifiers(&dummy.proved_operations);
+                ensure_no_inflight_nullifier_collision(&self.meta.recovery_rows, &dummy_nfs, matched_retry.as_deref())?;
                 vec![chain::estimate_gas(self.rpc.primary(), dummy.tx_data.from(VERIFICATION_BYPASS)).await?]
             }
         };
 
-        let (max_fee, priority_fee) = chain::fees(self.rpc.primary()).await?;
+        let (mut max_fee, mut priority_fee) = chain::fees(self.rpc.primary()).await?;
+        if options.mode == BroadcastMode::SelfEoa
+            && let Some((_, pm, pt)) = self.active_replacement_target(&chosen.action(), owner, matched_retry.as_deref()).await
+        {
+            priority_fee = priority_fee.max(chain::bump_replacement_fee(pt));
+            max_fee = max_fee.max(chain::bump_replacement_fee(pm)).max(priority_fee);
+        }
         let gas: Vec<GasFigures> = used
             .into_iter()
             .map(|u| GasFigures { limit: u + u / 5, max_fee, priority_fee })
@@ -651,7 +665,7 @@ impl Wallet {
             oracle_sanity,
             retry_recovery_key: options.retry_recovery_key.clone(),
         };
-        self.pending_quote = Some(quote.clone());
+        self.pending_quote = Some((quote.clone(), unix_now()));
         Ok(quote)
     }
 
@@ -679,9 +693,10 @@ impl Wallet {
         let (fee_output, broadcaster_spec, relay7702_spec) =
             self.validate_broadcast_options(&chosen, &options)?;
 
+        let matched_retry = self.matching_retry_key(&quote.action, quote.broadcast_mode, quote.retry_recovery_key.as_deref());
         self.rpc.check_chain(self.network.chain_id()).await?;
         crate::privacy_rail::ensure_recovery_complete(self.meta.recovery_complete)?;
-        self.check_funds(&chosen, owner, fee_output.as_ref()).await?;
+        self.check_funds(&chosen, owner, fee_output.as_ref(), matched_retry.as_deref()).await?;
         if terms != self.protocol_fee_and_arrives(&chosen).await? {
             return Err(out_of_date());
         }
@@ -698,13 +713,14 @@ impl Wallet {
             }
         }
 
-        if self.pending_quote.as_ref() != Some(quote) {
-            return Err(out_of_date());
+        match &self.pending_quote {
+            Some((q, issued)) if q == quote && quote_is_fresh(*issued, unix_now()) => {}
+            _ => { self.pending_quote = None; return Err(out_of_date()); }
         }
         // Consume single-use quote before proving/submitting so replay can never double-broadcast.
         self.pending_quote = None;
 
-        let retry_prev_nullifiers = match &quote.retry_recovery_key {
+        let retry_prev_nullifiers = match &matched_retry {
             Some(key) => Some(self.ensure_retry_not_already_spent(key).await?),
             None => None,
         };
@@ -729,24 +745,62 @@ impl Wallet {
                         (vec![proved.tx_data], proved.proved_operations)
                     }
                 };
-                let priced = transactions
-                    .into_iter()
-                    .zip(&gas)
-                    .map(|(tx, g)| {
-                        tx.from(owner)
-                            .gas_limit(g.limit)
-                            .max_fee_per_gas(g.max_fee)
-                            .max_priority_fee_per_gas(g.priority_fee)
-                    })
-                    .collect();
-                let outcome = self.submit(&signer, priced, report).await;
-                if let Err(ref err) = outcome
-                    && matches!(err.code, Code::Rejected | Code::Reverted)
-                {
-                    self.railgun.discard(&operations).await;
+                let (_, live_tip, live_base) = match chain::fees_with_base(self.rpc.primary()).await {
+                    Ok(f) => f, Err(e) => { self.railgun.discard(&operations).await; return Err(e); }
+                };
+                let replace = self.active_replacement_target(&quote.action, owner, matched_retry.as_deref()).await;
+                let mut priced = Vec::with_capacity(transactions.len());
+                let (mut final_max, mut final_tip) = (0u128, 0u128);
+                for (tx, g) in transactions.into_iter().zip(&gas) {
+                    let (mf, pf) = match chain::reprice_for_broadcast(g.max_fee, g.priority_fee, live_base, live_tip, replace.map(|(_, pm, pt)| (pm, pt))) {
+                        Ok(p) => p, Err(e) => { self.railgun.discard(&operations).await; return Err(e); }
+                    };
+                    if final_max == 0 { (final_max, final_tip) = (mf, pf); }
+                    priced.push(tx.from(owner).gas_limit(g.limit).max_fee_per_gas(mf).max_priority_fee_per_gas(pf));
                 }
-                let hashes: Vec<String> = outcome?.iter().map(ToString::to_string).collect();
-                self.finalize_sent(quote, &quote.protocol_fee, hashes, BroadcastMode::SelfEoa, None, None, 0).await
+                let prior_row = matched_retry.as_deref().and_then(|k| self.meta.recovery_rows.get(k).cloned());
+                let recovery_key = if !operations.is_empty() {
+                    let (tree, nfs) = extract_nullifiers(&operations);
+                    let guard = ensure_no_inflight_nullifier_collision(&self.meta.recovery_rows, &nfs, matched_retry.as_deref())
+                        .and_then(|()| retry_prev_nullifiers.as_deref().map_or(Ok(()), |p| broadcast::require_shared_nullifier(p, &nfs)));
+                    if let Err(e) = guard { self.railgun.discard(&operations).await; return Err(e); }
+                    let rk = self.commit_recovery_row(&quote.action, BroadcastMode::SelfEoa, tree, nfs, None, Some(final_max.to_string()), None, &operations).await?;
+                    if let Some(row) = self.meta.recovery_rows.get_mut(&rk) { row.nonce = replace.map(|(n, _, _)| n); row.priority_fee = Some(final_tip); }
+                    Some(rk)
+                } else { None };
+                if let Err(err) = chain::simulate(self.rpc.primary(), priced.clone()).await {
+                    self.rollback_self_eoa_row(recovery_key.as_deref(), matched_retry.as_deref(), prior_row, &operations).await;
+                    return Err(err);
+                }
+                report(Progress::Step { step: Step::Sending });
+                let (start_nonce, pending) = match chain::broadcast_at_nonce(self.rpc.primary(), &signer, self.network.chain_id(), priced, replace.map(|(n, _, _)| n)).await {
+                    Ok(res) => res,
+                    Err(err) => {
+                        if matches!(err.code, Code::Rejected) { self.rollback_self_eoa_row(recovery_key.as_deref(), matched_retry.as_deref(), prior_row, &operations).await; }
+                        return Err(err);
+                    }
+                };
+                if let Some(ref rk) = recovery_key && let Some(row) = self.meta.recovery_rows.get_mut(rk) {
+                    row.expected_tx_hash = pending.first().map(|p| format!("{:#x}", p.tx_hash()));
+                    row.nonce = Some(start_nonce); row.priority_fee = Some(final_tip);
+                    let _ = self.persist_metadata_if_saved();
+                }
+                report(Progress::Step { step: Step::Confirming });
+                let confirmed = match chain::confirm(pending).await {
+                    Ok(hashes) => hashes,
+                    Err(err) => {
+                        if matches!(err.code, Code::Reverted) {
+                            self.stuck_self_eoa = None;
+                            if let Some(ref rk) = recovery_key { self.abort_recovery_row(rk, &operations).await; } else { self.railgun.discard(&operations).await; }
+                        } else if matches!(err.code, Code::Network) {
+                            self.stuck_self_eoa = Some(StuckSelfEoa { action: quote.action.clone(), nonce: start_nonce, max_fee: final_max, priority_fee: final_tip });
+                        }
+                        return Err(err);
+                    }
+                };
+                self.stuck_self_eoa = None;
+                if let Some(ref mk) = matched_retry { self.meta.recovery_rows.remove(mk); }
+                self.finalize_sent(quote, &quote.protocol_fee, confirmed.iter().map(ToString::to_string).collect(), BroadcastMode::SelfEoa, recovery_key, None, 0).await
             }
 
             BroadcastMode::PublicBroadcaster => {
@@ -762,6 +816,10 @@ impl Wallet {
                 let mut proved = self.railgun.prove(&spends, &mut rand::rng()).await?;
                 let (tree, primary_nullifiers) = extract_nullifiers(&proved.proved_operations);
 
+                if let Err(err) = ensure_no_inflight_nullifier_collision(&self.meta.recovery_rows, &primary_nullifiers, matched_retry.as_deref()) {
+                    self.railgun.discard(&proved.proved_operations).await;
+                    return Err(err);
+                }
                 if let Some(prev_nfs) = &retry_prev_nullifiers
                     && let Err(err) = broadcast::require_shared_nullifier(prev_nfs, &primary_nullifiers)
                 {
@@ -1079,6 +1137,7 @@ impl Wallet {
                 Ok((Some(FeeOutput { to, token: fee_token, amount: fee_amount }), Some(spec), None))
             }
             BroadcastMode::RelayAdapt7702 => {
+                check_eip7702_live_allowed(self.network.is_test())?;
                 let spec = options.relay_adapt_7702.clone().ok_or_else(|| {
                     Failure::invalid_request(
                         "Configure a RelayAdapt7702 contract and block builder RPC first.",
@@ -1153,25 +1212,39 @@ impl Wallet {
         ops: &[ProvedOperation],
     ) -> Result<String, Failure> {
         let key = self.state.recovery_row_key(tree, &nullifiers);
-        self.meta.recovery_rows.insert(
-            key.clone(),
-            RecoveryRow {
-                action: action.clone(),
-                mode,
-                tree,
-                nullifiers,
-                broadcaster_url,
-                fee_cap,
-                created_at_unix: unix_now(),
-                expected_tx_hash,
-            },
-        );
+        self.meta.recovery_rows.insert(key.clone(), RecoveryRow {
+            action: action.clone(), mode, tree, nullifiers, broadcaster_url, fee_cap,
+            created_at_unix: unix_now(), expected_tx_hash, nonce: None, priority_fee: None,
+        });
         if let Err(err) = self.persist_metadata_if_saved() {
             self.meta.recovery_rows.remove(&key);
             self.railgun.discard(ops).await;
             return Err(err);
         }
         Ok(key)
+    }
+
+    async fn rollback_self_eoa_row(&mut self, rkey: Option<&str>, retry_key: Option<&str>, prior: Option<RecoveryRow>, ops: &[ProvedOperation]) {
+        if let (Some(rk), Some(mk), Some(old)) = (rkey, retry_key, prior) && rk == mk {
+            self.meta.recovery_rows.insert(rk.to_owned(), old);
+            let _ = self.persist_metadata_if_saved();
+            self.railgun.discard(ops).await;
+        } else if let Some(rk) = rkey { self.abort_recovery_row(rk, ops).await; } else { self.railgun.discard(ops).await; }
+    }
+
+    fn matching_retry_key(&self, action: &Action, mode: BroadcastMode, explicit: Option<&str>) -> Option<String> {
+        explicit.map(str::to_owned).or_else(|| (mode == BroadcastMode::SelfEoa).then(||
+            self.meta.recovery_rows.iter().find(|(_, r)| r.mode == BroadcastMode::SelfEoa && &r.action == action).map(|(k, _)| k.clone())
+        ).flatten())
+    }
+
+    async fn active_replacement_target(&mut self, action: &Action, owner: Address, retry_key: Option<&str>) -> Option<(u64, u128, u128)> {
+        let cand = self.stuck_self_eoa.as_ref().filter(|s| &s.action == action).map(|s| (s.nonce, s.max_fee, s.priority_fee)).or_else(||
+            retry_key.and_then(|k| self.meta.recovery_rows.get(k)).filter(|r| r.mode == BroadcastMode::SelfEoa)
+                .and_then(|r| Some((r.nonce?, r.fee_cap.as_deref()?.parse().ok()?, r.priority_fee.unwrap_or(1))))
+        )?;
+        if chain::latest_nonce(self.rpc.primary(), owner).await.ok()? == cand.0 { Some(cand) }
+        else { if self.stuck_self_eoa.as_ref().is_some_and(|s| s.nonce == cand.0) { self.stuck_self_eoa = None; } None }
     }
 
     async fn abort_recovery_row(&mut self, key: &str, ops: &[ProvedOperation]) {
@@ -1281,18 +1354,18 @@ impl Wallet {
     }
 
     async fn prune_confirmed_recovery_rows(&mut self) {
-        if self.meta.recovery_rows.is_empty() {
-            return;
-        }
+        if self.meta.recovery_rows.is_empty() { return; }
+        let latest = match self.keys.public.as_ref() { Some(s) => chain::latest_nonce(self.rpc.primary(), s.address()).await.ok(), None => None };
         let mut confirmed = Vec::new();
         for (key, row) in &self.meta.recovery_rows {
-            if matches!(self.any_nullifier_spent_hex(row.tree, &row.nullifiers).await, Ok(true)) {
-                confirmed.push(key.clone());
+            if matches!(self.any_nullifier_spent_hex(row.tree, &row.nullifiers).await, Ok(true)) { confirmed.push(key.clone()); continue; }
+            if row.mode == BroadcastMode::SelfEoa {
+                let rev = row.expected_tx_hash.as_deref().and_then(|s| s.parse::<B256>().ok());
+                let reverted = match rev { Some(h) => matches!(self.rpc.transaction_receipt(h).await, Ok(Some(r)) if !r.status()), None => false };
+                if reverted || row.nonce.zip(latest).is_some_and(|(n, l)| l > n) { confirmed.push(key.clone()); }
             }
         }
-        for key in confirmed {
-            self.meta.recovery_rows.remove(&key);
-        }
+        for key in confirmed { self.meta.recovery_rows.remove(&key); }
     }
 
     fn save_state(&self, snapshot: &Snapshot) -> Result<(), Failure> {
@@ -1694,7 +1767,8 @@ impl Wallet {
             .unwrap_or_else(|| {
                 if req.source_chain_id == req.destination_chain_id { "cow" } else { "across" }.to_owned()
             });
-        let circuit_id = random_id("cloak-swap")?;
+        let isolated_circuit = resolve_tor_circuit("cloak-swap", crate::http::has_active_proxy(), self.network.is_test())?;
+        let http_scope = isolated_circuit.as_deref().unwrap_or("direct-swap");
         let quote_id = random_id("swap-q")?;
 
         let mut across_meta: Option<AcrossQuoteMeta> = None;
@@ -1702,7 +1776,7 @@ impl Wallet {
             if let Some(swap_url) = self.network.test_chain().and_then(|t| t.swap_url.as_deref()) {
                 let ext = phase3_swap_ai::fetch_external_swap_quote(
                     swap_url,
-                    &circuit_id,
+                    http_scope,
                     &ExternalSwapQuoteRequest {
                         rail: &rail,
                         source_chain_id: req.source_chain_id,
@@ -1731,7 +1805,7 @@ impl Wallet {
                 let receiver = req.recipient_address.as_deref().and_then(hex_address).unwrap_or(preview);
                 let cow = real_rails::fetch_cow_quote(
                     req.source_chain_id,
-                    &circuit_id,
+                    http_scope,
                     preview,
                     receiver,
                     sell_addr,
@@ -1767,7 +1841,7 @@ impl Wallet {
                 let sell_units = parse_decimal_to_units(&req.sell_amount_decimal, sell_dec)?;
                 let net_sell = sell_units.saturating_sub(sell_units.saturating_mul(25) / 10_000);
                 let across = real_rails::fetch_across_suggested_fees(
-                    &circuit_id,
+                    http_scope,
                     req.source_chain_id,
                     req.destination_chain_id,
                     sell_addr,
@@ -1841,7 +1915,7 @@ impl Wallet {
             slippage_bps: req.max_slippage_bps,
             price_impact_bps,
             chainlink_oracle: oracle,
-            isolated_tor_circuit_id: Some(circuit_id),
+            isolated_tor_circuit_id: isolated_circuit,
             router_address: Some(router_addr),
             recipient_address: req.recipient_address.clone(),
             expires_at_unix: now_unix.saturating_add(QUOTE_LIFETIME_SECS),
@@ -1913,7 +1987,7 @@ impl Wallet {
         let circuit_id = quote
             .isolated_tor_circuit_id
             .clone()
-            .unwrap_or_else(|| "swap-isolated".to_owned());
+            .unwrap_or_else(|| "swap-direct".to_owned());
 
         let (tx_hash, mode) = if self.network.is_test() {
             let (hash, mode) = self
@@ -1986,12 +2060,10 @@ impl Wallet {
                 "ai source chain",
             ));
         }
-        if !req.require_isolated_tor_circuit {
-            return Err(Failure::rejected(
-                "Private AI funding requires an isolated Tor circuit.",
-                "ai tor required",
-            ));
-        }
+        if !req.require_isolated_tor_circuit { return Err(Failure::rejected("Private AI funding requires an isolated Tor circuit.", "ai tor required")); }
+        let Some(circuit_id) = resolve_tor_circuit("cloak-ai-fund", crate::http::has_active_proxy(), self.network.is_test())? else {
+            return Err(Failure::rejected("Private AI funding requires an active Tor proxy for circuit isolation.", "ai tor required"));
+        };
         if req.max_slippage_bps == 0 || req.max_slippage_bps > HARD_MAX_SLIPPAGE_BPS {
             return Err(Failure::rejected("Requested slippage exceeds the 3.00% safety ceiling.", "ai slippage"));
         }
@@ -2049,7 +2121,6 @@ impl Wallet {
         let rate_str = format_units_decimal(rate_e8, 8);
         let oracle = self.build_oracle_ref(feed_addr, pair_label, rate_str.clone(), &eth_reading, &usdc_reading);
         let quote_id = random_id("ai-fund-q")?;
-        let circuit_id = random_id("cloak-ai-fund")?;
         let src_upper = req.source_token_symbol.to_uppercase();
         let route_summary = match &destination_deposit_address {
             Some(dest) => format!("Shielded {src_upper} -> {rail} -> fresh ephemeral #{idx} -> provider deposit {dest}"),
@@ -2941,6 +3012,10 @@ impl Wallet {
     }
 
     async fn private_balances(&mut self) -> BTreeMap<Address, (U256, U256)> {
+        self.private_balances_excluding(None).await
+    }
+
+    async fn private_balances_excluding(&mut self, exclude_key: Option<&str>) -> BTreeMap<Address, (U256, U256)> {
         let mut held: BTreeMap<Address, (U256, U256)> = BTreeMap::new();
         for entry in self.railgun.balances(self.keys.railgun.address()).await {
             let AssetId::Erc20(token) = entry.asset else { continue };
@@ -2950,6 +3025,7 @@ impl Wallet {
                 Some(_) => *pending += U256::from(entry.amount),
             }
         }
+        apply_inflight_spend_locks(&mut held, &self.meta.recovery_rows, self.network.config().wrapped_base_token, exclude_key);
         held
     }
 
@@ -2983,6 +3059,7 @@ impl Wallet {
         chosen: &Move,
         owner: Address,
         fee_output: Option<&FeeOutput>,
+        exclude_recovery_key: Option<&str>,
     ) -> Result<(), Failure> {
         match chosen {
             Move::Deposit { token: None, amount } => {
@@ -3005,7 +3082,7 @@ impl Wallet {
             }
             Move::Spend { token, amount, .. } => {
                 let symbol = self.symbol(*token).await?;
-                let (available, pending) = self.private_balances().await.remove(token).unwrap_or_default();
+                let (available, pending) = self.private_balances_excluding(exclude_recovery_key).await.remove(token).unwrap_or_default();
                 let needed = U256::from(*amount) + U256::from(fee_output.map_or(0u128, |f| f.amount));
                 if available < needed {
                     return Err(short(if available + pending >= needed {
@@ -3315,17 +3392,61 @@ fn next_sync_cursor(cursor: u64, deployment_block: u64, step: u64, target: u64) 
     target.min(base.saturating_add(step.max(1)))
 }
 
+fn check_eip7702_live_allowed(is_test: bool) -> Result<(), Failure> {
+    if is_test { Ok(()) } else { Err(Failure::rejected("Sponsored EIP-7702 requires an external funded sponsor on live networks; use Public Broadcaster or Self-EOA.", "eip7702 live_unsupported")) }
+}
+fn quote_is_fresh(issued_at: u64, now: u64) -> bool { now.saturating_sub(issued_at) <= QUOTE_LIFETIME_SECS as u64 }
+fn resolve_tor_circuit(prefix: &str, proxy_active: bool, is_test: bool) -> Result<Option<String>, Failure> {
+    if proxy_active || is_test { Ok(Some(random_id(prefix)?)) } else { Ok(None) }
+}
+fn apply_inflight_spend_locks(held: &mut BTreeMap<Address, (U256, U256)>, rows: &BTreeMap<String, RecoveryRow>, wrapped_base: Address, exclude_key: Option<&str>) {
+    for (key, row) in rows {
+        if Some(key.as_str()) == exclude_key { continue; }
+        let (Action::Send { token, amount, .. } | Action::Withdraw { token, amount, .. }) = &row.action else { continue };
+        let Some(addr) = token.as_deref().map_or(Some(wrapped_base), hex_address) else { continue };
+        if let Ok(amt) = amount.parse::<u128>() && let Some((avail, pend)) = held.get_mut(&addr) {
+            let moved = (*avail).min(U256::from(amt));
+            *avail -= moved; *pend += moved;
+        }
+    }
+}
+fn ensure_no_inflight_nullifier_collision(rows: &BTreeMap<String, RecoveryRow>, nullifiers: &[String], exclude_key: Option<&str>) -> Result<(), Failure> {
+    if rows.iter().any(|(k, r)| Some(k.as_str()) != exclude_key && nullifiers.iter().any(|nf| r.nullifiers.contains(nf))) {
+        return Err(Failure::rejected("A pending private transaction is already using these notes. Sync before sending again.", "in_flight_nullifier"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod sync_cursor_tests {
-    use super::next_sync_cursor;
+    use super::*;
+    use alloy::primitives::address;
 
     #[test]
     fn skips_pre_deployment_blocks_and_resumes_from_saved_checkpoint() {
-        // Fresh Ethereum wallet starts past pre-deployment block 14,693,013 in one jump.
         assert_eq!(next_sync_cursor(0, 14_693_013, 100_000, 26_581_635), 14_793_012);
-        // Resumed wallet continues incrementally from its persisted checkpoint.
         assert_eq!(next_sync_cursor(19_400_000, 14_693_013, 100_000, 26_581_635), 19_500_000);
-        // Never overshoots target head block.
         assert_eq!(next_sync_cursor(26_550_000, 14_693_013, 100_000, 26_581_635), 26_581_635);
+    }
+
+    #[test]
+    fn hardening_guards_cover_7702_live_gate_quote_ttl_inflight_locks_and_tor_honesty() {
+        assert_eq!(check_eip7702_live_allowed(false).unwrap_err().place, "eip7702 live_unsupported");
+        assert!(check_eip7702_live_allowed(true).is_ok());
+        assert!(quote_is_fresh(1_000, 1_300) && !quote_is_fresh(1_000, 1_301));
+        let (usdc, weth) = (address!("0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"), address!("0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"));
+        let rows = BTreeMap::from([("k1".to_owned(), RecoveryRow {
+            action: Action::Send { token: Some(usdc.to_checksum(None)), amount: "100".into(), to: "0zk1".into() },
+            mode: BroadcastMode::SelfEoa, tree: 0, nullifiers: vec!["0xaa".into()], broadcaster_url: None,
+            fee_cap: Some("30".into()), created_at_unix: 1_000, expected_tx_hash: Some("0x11".into()), nonce: Some(7), priority_fee: Some(2),
+        })]);
+        let (mut held, mut held_retry) = (BTreeMap::from([(usdc, (U256::from(100u64), U256::ZERO))]), BTreeMap::from([(usdc, (U256::from(100u64), U256::ZERO))]));
+        apply_inflight_spend_locks(&mut held, &rows, weth, None);
+        apply_inflight_spend_locks(&mut held_retry, &rows, weth, Some("k1"));
+        assert_eq!((held[&usdc], held_retry[&usdc]), ((U256::ZERO, U256::from(100u64)), (U256::from(100u64), U256::ZERO)));
+        assert_eq!(ensure_no_inflight_nullifier_collision(&rows, &["0xaa".into()], None).unwrap_err().place, "in_flight_nullifier");
+        assert!(ensure_no_inflight_nullifier_collision(&rows, &["0xaa".into()], Some("k1")).is_ok());
+        assert_eq!((resolve_tor_circuit("cloak-swap", false, false).unwrap(), resolve_tor_circuit("cloak-ai-fund", false, false).unwrap()), (None, None));
+        assert!(resolve_tor_circuit("cloak-swap", true, false).unwrap().is_some_and(|id| id.starts_with("cloak-swap-")));
     }
 }

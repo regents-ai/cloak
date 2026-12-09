@@ -19,7 +19,10 @@ public struct ServingQoSPolicy: Codable, Equatable, Sendable {
         self.idleAfterMinutes = max(1, min(120, idleAfterMinutes))
     }
 
-    public var launchFlagSignature: String { "\(inUseComputePercent > 0)|\(inUseMaxRAMGB)|\(idleAfterMinutes)" }
+    public func launchFlagSignature(supportsComputeCap: Bool) -> String {
+        supportsComputeCap ? "\(inUseComputePercent > 0)|\(inUseComputePercent)|\(idleComputePercent)|\(inUseMaxRAMGB)|\(idleAfterMinutes)" : "\(inUseComputePercent > 0)|\(inUseMaxRAMGB)|\(idleAfterMinutes)"
+    }
+    public var launchFlagSignature: String { launchFlagSignature(supportsComputeCap: false) }
 }
 
 public struct ServingHostCondition: Equatable, Sendable {

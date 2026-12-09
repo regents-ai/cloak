@@ -138,6 +138,53 @@ impl UpstreamAdapter for LoopbackUpstreamAdapter {
             }
         })
     }
+    fn complete_stream<'a>(&'a self, route: DoorRoute, openai_body: Vec<u8>, _: &'a str, redaction_map: Option<RedactionMap>) -> BoxFuture<'a, Result<mpsc::Receiver<StreamEvent>, DoorFailure>> {
+        Box::pin(async move {
+            if route != DoorRoute::Local {
+                return Err(DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "route_unavailable", format!("{} cloud adapter is not attached to this CloakDoor instance.", route.provider_name())));
+            }
+            let client = self.local_client()?;
+            let mut val: Value = serde_json::from_slice(&openai_body).unwrap_or_else(|_| json!({}));
+            let model = val.get("model").and_then(Value::as_str).map(str::to_string);
+            if let Some(o) = val.as_object_mut() { o.insert("stream".into(), Value::Bool(true)); }
+            let stream_body = serde_json::to_vec(&val).unwrap_or(openai_body);
+            let mut resp = client.post_chat(&stream_body).await.map_err(|e| match e {
+                LocalServerError::ClientError { status, message } => DoorFailure::new(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), "local_request_error", message),
+                other => DoorFailure::new(StatusCode::BAD_GATEWAY, "local_failed", other.to_string()),
+            })?;
+            let is_sse = resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|ct| ct.contains("text/event-stream"));
+            let (tx, rx) = mpsc::channel(32);
+            tokio::spawn(async move {
+                if !is_sse {
+                    if let Ok(raw) = resp.bytes().await {
+                        let (final_bytes, _) = match redaction_map { Some(ref m) => PrivacyShield::restore_completion_json(&raw, m), None => (raw.to_vec(), 0) };
+                        if let Ok(parsed) = serde_json::from_slice::<Value>(&final_bytes) {
+                            let text = parsed.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or("").to_string();
+                            let finish = parsed.pointer("/choices/0/finish_reason").and_then(Value::as_str).unwrap_or("stop").to_string();
+                            let usage = parsed.get("usage").and_then(cloak_core::NormalizedTokenUsage::from_usage_value);
+                            if !text.is_empty() { let _ = tx.send(StreamEvent::TextDelta { text }).await; }
+                            let _ = tx.send(StreamEvent::Completed { finish_reason: finish, usage, cost: None, tool_calls: Vec::new() }).await;
+                            return;
+                        }
+                    }
+                    let _ = tx.send(StreamEvent::Failed { code: "local_failed".into(), message: "Local server returned an unreadable reply.".into() }).await;
+                    return;
+                }
+                let mut tr = crate::provider_stream::IncrementalSseTranslator::new("127.0.0.1", model, redaction_map);
+                let mut saw_done = false;
+                while let Ok(Some(chunk)) = resp.chunk().await {
+                    for ev in tr.push_bytes(&chunk) {
+                        if matches!(ev, StreamEvent::Completed { .. } | StreamEvent::Failed { .. }) { saw_done = true; }
+                        if tx.send(ev).await.is_err() { return; }
+                    }
+                }
+                if !saw_done {
+                    let _ = tx.send(StreamEvent::Completed { finish_reason: "stop".into(), usage: None, cost: None, tool_calls: Vec::new() }).await;
+                }
+            });
+            Ok(rx)
+        })
+    }
     fn embeddings<'a>(&'a self, route: DoorRoute, openai_body: Vec<u8>) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
         Box::pin(async move {
             match route {
@@ -171,6 +218,8 @@ fn requests_local_only(headers: &HeaderMap, requested_model: &str) -> bool {
 struct DoorInner {
     config: CloakConfig,
     apps: Vec<ConnectedAppRecord>,
+    apps_path: Option<PathBuf>,
+    apps_stamp: Option<(std::time::SystemTime, u64)>,
     spend_ledger: SpendLedger,
     redaction_maps: HashMap<SessionKey, RedactionMap>,
     redaction_session_order: VecDeque<SessionKey>,
@@ -230,7 +279,7 @@ impl DoorState {
     pub fn new(config: CloakConfig, spend_ledger: SpendLedger, upstream: Arc<dyn UpstreamAdapter>) -> Self {
         Self {
             inner: Arc::new(Mutex::new(DoorInner {
-                config, apps: Vec::new(), spend_ledger, redaction_maps: HashMap::new(),
+                config, apps: Vec::new(), apps_path: None, apps_stamp: None, spend_ledger, redaction_maps: HashMap::new(),
                 redaction_session_order: VecDeque::new(),
                 activity: VecDeque::with_capacity(MAX_ACTIVITY_ENTRIES), models_cache: HashMap::new(),
                 provider_health: ProviderHealth::default(), boxes: HashMap::new(),
@@ -239,6 +288,17 @@ impl DoorState {
             upstream, reworder: Arc::default(), context_backend: Arc::default(), neural_pii: Arc::default(),
             decision_engine: Arc::new(DecisionEngine::default()),
         }
+    }
+    /// Watches `connected-apps.json` on disk so keys registered by `cloak agents wire` work live (CRS-15).
+    pub fn with_apps_path(self, path: PathBuf) -> Self {
+        let mut g = self.inner.lock().unwrap();
+        g.apps_stamp = cloak_core::file_stamp(&path);
+        if let Ok(b) = std::fs::read(&path) && let Ok(disk) = serde_json::from_slice::<Vec<ConnectedAppRecord>>(&b) {
+            for rec in disk { if !g.apps.iter().any(|a| a.id == rec.id || a.key_sha256_hex == rec.key_sha256_hex) { g.apps.push(rec); } }
+        }
+        g.apps_path = Some(path);
+        drop(g);
+        self
     }
     pub fn decision_engine(&self) -> Arc<DecisionEngine> { Arc::clone(&self.decision_engine) }
     pub fn set_decision_model_url(&self, url: Option<String>) -> bool { self.decision_engine.set_local_url(url) }
@@ -808,6 +868,15 @@ fn admit_request(state: &DoorState, headers: &HeaderMap, side: Side) -> Result<A
         return Ok(AdmittedApp { id, name: "Cloak agent".into(), agent: true, primary: route, candidates: vec![route], model_override: None, project_id: None, app_daily_limit: None, app_monthly_limit: None, app_per_call_limit: None, lean_local_mode: false, thinking_budget_tokens: None, repetition_guard_enabled: true });
     }
     if g.config.door_paused { return Err(DoorFailure::connected_apps_paused()); }
+    if let Some(ref p) = g.apps_path {
+        let cur = cloak_core::file_stamp(p);
+        if cur != g.apps_stamp {
+            if let Ok(b) = std::fs::read(p) && let Ok(disk) = serde_json::from_slice::<Vec<ConnectedAppRecord>>(&b) {
+                for rec in disk { if !g.apps.iter().any(|a| a.id == rec.id || a.key_sha256_hex == rec.key_sha256_hex) { g.apps.push(rec); } }
+            }
+            g.apps_stamp = cur;
+        }
+    }
     let mut matched = None;
     for (idx, app) in g.apps.iter().enumerate() {
         if app.matches_key(&presented) { matched = Some(idx); }
@@ -1145,27 +1214,34 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
             }
         }
     } else {
-        (openai_bytes, 0, if route == DoorRoute::Local { "local" } else { "near" }.into())
+        // CDR-V1: Always supply a valid 64-hex Tor stream identity for cloud routes (never literal `"near"`).
+        (openai_bytes, 0, if route == DoorRoute::Local { "local".into() } else { crate::sender::fresh_64_hex_identity() })
     };
     let neural = state.neural_pii.get().cloned();
-    let (protected_bytes, masked_count, degraded_reason) = {
-        let mut g = state.inner.lock().unwrap();
-        let map = g.touch_redaction_map(&session_key);
-        match PrivacyShield::protect_request_json_with_neural(&shield_input, map, &shield_policy, neural.as_deref()) {
-            Ok(p) => (p.data, p.masked_count, p.degraded_privacy_reason),
-            Err(PrivacyShieldError::SecretBlocked { kinds, message }) => {
-                drop(g);
-                return secret_refused(&state, &admitted, model_label, endpoint, started, kinds, message).into_http_response(anthropic);
-            }
-            Err(PrivacyShieldError::NeuralPiiUnavailable { message, .. }) => {
-                drop(g);
-                let err = DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "neural_pii_unavailable", message.clone());
-                log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "blocked", &err, 0, Vec::new(), message, started);
-                return err.into_http_response(anthropic);
-            }
-            Err(PrivacyShieldError::InvalidJson(m)) => { drop(g); return DoorFailure::new(StatusCode::BAD_REQUEST, "invalid_json", m).into_http_response(anthropic); }
-            Err(PrivacyShieldError::EncodeFailed(m)) => { drop(g); return DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "shield_encode_failed", m).into_http_response(anthropic); }
+    // CDR-10: Offload synchronous neural PII detection onto `spawn_blocking` so Tokio workers never stall.
+    let map_in = state.inner.lock().unwrap().touch_redaction_map(&session_key).clone();
+    let policy_in = shield_policy.clone();
+    let protect_res = tokio::task::spawn_blocking(move || {
+        let mut map = map_in;
+        let res = PrivacyShield::protect_request_json_with_neural(&shield_input, &mut map, &policy_in, neural.as_deref());
+        (res, map)
+    }).await;
+    let (protected_bytes, masked_count, degraded_reason) = match protect_res {
+        Ok((Ok(p), updated_map)) => {
+            *state.inner.lock().unwrap().touch_redaction_map(&session_key) = updated_map;
+            (p.data, p.masked_count, p.degraded_privacy_reason)
         }
+        Ok((Err(PrivacyShieldError::SecretBlocked { kinds, message }), _)) => {
+            return secret_refused(&state, &admitted, model_label, endpoint, started, kinds, message).into_http_response(anthropic);
+        }
+        Ok((Err(PrivacyShieldError::NeuralPiiUnavailable { message, .. }), _)) => {
+            let err = DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "neural_pii_unavailable", message.clone());
+            log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "blocked", &err, 0, Vec::new(), message, started);
+            return err.into_http_response(anthropic);
+        }
+        Ok((Err(PrivacyShieldError::InvalidJson(m)), _)) => return DoorFailure::new(StatusCode::BAD_REQUEST, "invalid_json", m).into_http_response(anthropic),
+        Ok((Err(PrivacyShieldError::EncodeFailed(m)), _)) => return DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "shield_encode_failed", m).into_http_response(anthropic),
+        Err(_) => return DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "shield_task_failed", "Privacy shield task failed.").into_http_response(anthropic),
     };
     let mut outbound_bytes = match asked::outbound(&protected_bytes, &model) { Ok(b) => b, Err(e) => return e.into_http_response(anthropic) };
     let header_lean = headers.get("x-cloak-lean").and_then(|v| v.to_str().ok()).is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"));
@@ -1229,11 +1305,18 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                 return err.into_http_response(anthropic);
             }
             outbound_bytes = capped;
+            let was_rewritten = route.rewords() && reworded > 0;
+            let leaves_label = match (was_rewritten, shield_policy.mask_entities) {
+                (true, true) => "Rewritten & alias-shielded prompt",
+                (true, false) => "Rewritten prompt only",
+                (false, true) => "Original prompt (alias-shielded, not rewritten)",
+                (false, false) => "Original prompt (not rewritten)",
+            };
             let quote = SpendQuote {
                 idempotency_key: Uuid::new_v4().to_string(), app_id: admitted.app_id(),
                 service: format!("Connected App · {}", admitted.name), provider: provider.into(), recipient: None,
                 network, expected_chain_id: network.map(|n| n.chain_id()), funding_kind, asset: asset.into(), max_micro_usd: hold,
-                leaves_this_device: if shield_policy.mask_entities { "Rewritten & alias-shielded prompt" } else { "Rewritten prompt only" }.into(),
+                leaves_this_device: leaves_label.into(),
             };
             (
                 g.spend_ledger.authorize(&quote, &policy, admitted.app_daily_limit, admitted.app_monthly_limit, admitted.app_per_call_limit, Utc::now()),
@@ -1289,7 +1372,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
         log_door_failure(&state, &admitted, route, Some(model_label), endpoint, "blocked", &err, masked_count, Vec::new(), err.message.clone(), started);
         return err.into_http_response(anthropic);
     }
-    let is_streaming_compat = streaming && matches!(wire, WireFormat::ChatCompletions) && matches!(route, DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes | DoorRoute::OrbioGateway);
+    let is_streaming_compat = streaming && matches!(wire, WireFormat::ChatCompletions) && matches!(route, DoorRoute::Local | DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes | DoorRoute::OrbioGateway);
     if is_streaming_compat {
         let map = shield_policy.mask_entities.then(|| state.inner.lock().unwrap().redaction_maps.get(&session_key).cloned()).flatten();
         let mut rx = match state.upstream.complete_stream(route, outbound_bytes, &identity, map).await {
@@ -1308,8 +1391,13 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
         tokio::spawn(async move {
             let _hold = open_hold;
             let mut ph = perm_hold;
-            let mut settled = false;
+            let (mut settled, mut saw_output, mut uncharged_err) = (false, false, false);
             while let Some(ev) = rx.recv().await {
+                match &ev {
+                    StreamEvent::TextDelta { .. } | StreamEvent::ReasoningDelta { .. } | StreamEvent::ToolCallDelta { .. } => { saw_output = true; }
+                    StreamEvent::Failed { code, .. } if !saw_output && hold::is_uncharged_stream_error_code(code) => { uncharged_err = true; }
+                    _ => {}
+                }
                 if let StreamEvent::Completed { ref usage, .. } = ev {
                     if let Some(res_id) = reservation_id {
                         let synth = serde_json::to_vec(&json!({"usage": usage.as_ref().map(|u| json!({"prompt_tokens": u.prompt_tokens, "completion_tokens": u.completion_tokens}))})).unwrap_or_default();
@@ -1348,8 +1436,13 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                 if let Some(frame) = crate::provider_stream::encode_openai_sse_chunk(&m_id, &ev) && tx.send(Ok(bytes::Bytes::from(frame))).await.is_err() { break; }
             }
             if !settled {
-                if let Some(res_id) = reservation_id { st.inner.lock().unwrap().spend_ledger.mark_ambiguous_with_source(res_id, SpendCostSource::Unknown); }
-                if let Some(ref mut h) = ph { h.charge_ambiguous(); }
+                if uncharged_err {
+                    if let Some(res_id) = reservation_id { st.inner.lock().unwrap().spend_ledger.release(res_id, true); }
+                    if let Some(ref mut h) = ph { h.release(); }
+                } else {
+                    if let Some(res_id) = reservation_id { st.inner.lock().unwrap().spend_ledger.mark_ambiguous_with_source(res_id, SpendCostSource::Unknown); }
+                    if let Some(ref mut h) = ph { h.charge_ambiguous(); }
+                }
             }
         });
         struct RxStream(mpsc::Receiver<Result<bytes::Bytes, std::io::Error>>);

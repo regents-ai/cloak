@@ -41,9 +41,7 @@
   },
   "plugins": {
     "updater": {
-      "endpoints": [
-        "https://raw.githubusercontent.com/regents-ai/cloak/main/linux/beta-update.json"
-      ]
+      "endpoints": []
     }
   }
 }

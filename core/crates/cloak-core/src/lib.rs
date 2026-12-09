@@ -130,7 +130,7 @@ pub use hyperv_guest::{
     VSOCK_PORT_TOR, VmState, VmStatus, WinGuid, build_firecracker_balloon_patch_json,
     build_firecracker_balloon_put_json, build_hcs_compute_system_json,
     build_hcs_memory_modify_json, check_hyperv_preflight, validate_socks5_greeting,
-    vsock_port_to_hv_guid,
+    vsock_port_to_hv_guid, zkapi_supported_on_platform,
 };
 #[cfg(unix)]
 pub use hyperv_guest::send_firecracker_balloon_patch;
@@ -301,10 +301,12 @@ pub use state::{
     hash_api_key, sha256,
 };
 pub use storage::{
-    ProcessJobObject, SecretBacking, SecretStore, StorageError, append_owner_only_line,
-    command_line, configure_child_death_signal, default_config_dir, default_data_dir,
-    default_runtime_dir, make_owner_only_dir, set_owner_only_file_permissions, user_home_dir,
-    worker_sandbox_posture_summary, write_owner_only_atomically,
+    FINANCIAL_STATE_REL_PATHS, NON_FINANCIAL_DATA_REL_PATHS, ProcessJobObject, SecretBacking,
+    SecretBackingStatus, SecretStore, StorageError, append_owner_only_line, command_line,
+    configure_child_death_signal, default_config_dir, default_data_dir, default_runtime_dir,
+    file_stamp, make_owner_only_dir, purge_non_financial_app_data, set_owner_only_file_permissions,
+    spawn_managed_child, user_home_dir, with_file_lock, worker_sandbox_posture_summary,
+    write_owner_only_atomically,
 };
 pub use ai_profile::{
     AiProfileCategory, AiProfileData, AiProfileEntry, AiProfileEntryStatus, AiProfileError,
@@ -409,7 +411,7 @@ pub use taskmarket::{
     is_canonical_taskmarket_url, keccak256_0x_bytes, network_spec_for_chain,
     normalize_artifact_role, parse_rich_task_detail, parse_rich_task_list, parse_rich_task_summary,
     recommend_model_for_task, recommend_model_for_task_with_pins, run_narrow_checks, scan_artifact_for_leaks,
-    scan_brief_for_prompt_injection, sha256_hex_bytes, stage_and_check_artifact,
+    scan_brief_for_prompt_injection, sha256_hex_bytes, shared_spend_ledger_path, stage_and_check_artifact,
     validate_actor_payment_match, validate_network_gate, validate_network_gate_with_unix,
     verify_approval_freshness, verify_withdrawal_destination,
 };
@@ -422,11 +424,12 @@ pub use tor::{build_tor_args_with_unix_socket, default_tor_unix_socket_path};
 pub use tor_relay::{GuestSocket, TorRelay};
 pub use trust_bundle::{
     AttestationSummary as TrustAttestationSummary, BuildPosture as TrustBuildPosture,
-    FormalSpecItem, FormalVerificationCatalog, MAX_RECEIPT_FILE_BYTES, RECEIPT_SCHEMA_VERSION,
-    REDACTION_POLICY, ReceiptBundle, ReceiptBundleCheck, ReceiptEntry as TrustReceiptEntry,
-    ReceiptId, ReceiptTime, ReceiptUsageTotals, SignatureSummary as TrustSignatureSummary,
-    UsageSummary as TrustUsageSummary, formal_verification_catalog, mac_pretty_json, read_capped,
-    regents_account_trust_line, sha256_file_hex, sha256_hex, verify_receipt_bundle_bytes,
+    FormalSpecItem, FormalVerificationCatalog, MAX_RECEIPT_FILE_BYTES, PINNED_TAURI_UPDATER_PUBKEY,
+    RECEIPT_SCHEMA_VERSION, REDACTION_POLICY, ReceiptBundle, ReceiptBundleCheck,
+    ReceiptEntry as TrustReceiptEntry, ReceiptId, ReceiptTime, ReceiptUsageTotals,
+    SignatureSummary as TrustSignatureSummary, UsageSummary as TrustUsageSummary,
+    formal_verification_catalog, mac_pretty_json, read_capped, regents_account_trust_line,
+    sha256_file_hex, sha256_hex, verify_minisign_signature, verify_receipt_bundle_bytes,
     verify_receipt_bundle_file,
 };
 pub use vault::{

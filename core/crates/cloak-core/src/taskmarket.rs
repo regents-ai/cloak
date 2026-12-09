@@ -1070,7 +1070,7 @@ impl TaskmarketController {
             let mut config: TaskmarketConfig = load_json_or_default(&dir.join("config.json"))?;
             // Bug 1: Automatically fix legacy `(api.taskmarket.dev, 84532)` configs on load!
             if config.align_canonical_base_url() && dir.join("config.json").exists() { let _ = write_json(&dir.join("config.json"), &config); }
-            let journal = TaskmarketJournal::open(dir.join("journal.json"))?; let spend_ledger = SpendLedger::open(Some(spend_ledger_path), 500); let event_feed = EventFeedState::open(&dir.join("events.json"))?; let artifacts: BTreeMap<String, StagedArtifact> = load_json_or_default(&dir.join("artifacts.json"))?; let playbook: Vec<TaskPlaybookEntry> = load_json_or_default(&dir.join("playbook.json"))?;
+            let journal = TaskmarketJournal::open(dir.join("journal.json"))?; let spend_ledger = SpendLedger::open_live(Some(spend_ledger_path), 500); let event_feed = EventFeedState::open(&dir.join("events.json"))?; let artifacts: BTreeMap<String, StagedArtifact> = load_json_or_default(&dir.join("artifacts.json"))?; let playbook: Vec<TaskPlaybookEntry> = load_json_or_default(&dir.join("playbook.json"))?;
             let persisted_spend_error: PersistedSpendError = load_json_or_default(&dir.join(PERSIST_ERROR_FILE)).unwrap_or_default();
             Ok(Self { dir, config, journal, spend_ledger, event_feed, artifacts, playbook, persisted_spend_error: persisted_spend_error.error, })
         })

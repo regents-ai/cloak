@@ -222,7 +222,7 @@ public final class Door {
         }
         enum WireFormat: Sendable { case chatCompletions, anthropic(model: String), responses(model: String) }
         let app: UUID, sessionKey: SessionKey, listed: AgentRequest.ID, body: Data, identity: String, streaming: Bool, wire: WireFormat
-        let reservationID, permissionHoldID: UUID?, estimatedMaxMicroUSD: UInt64, pricing: ModelPricing?, restoreAliases: Bool, degradedPrivacyReason: String?, way: Way
+        let reservationID, permissionHoldID: UUID?, estimatedMaxMicroUSD: UInt64, pricing: ModelPricing?, restoreMap: RedactionMap?, degradedPrivacyReason: String?, way: Way
         let declaredTools: [String], scanSecretsOnHeal: Bool
     }
     private enum RequestWire: Sendable { case chatCompletions, anthropic, responses }
@@ -233,7 +233,7 @@ public final class Door {
     private var opened: UInt16?; private var serving: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var access = Access.unread; @ObservationIgnored private var listener: NWListener?; @ObservationIgnored private var openWaiters: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private let file: URL; @ObservationIgnored private let walletFolder: URL; @ObservationIgnored private let parts: Parts; @ObservationIgnored private let chosen: () -> UInt16; @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "door")
-    @ObservationIgnored private var preparingCancels: [UUID: (app: UUID, cancel: () -> Void, blockCloud: () -> Void)] = [:]
+    @ObservationIgnored private var preparingCancels: [UUID: (app: UUID, isMacUserApp: Bool, cancel: (Bool) -> Void, blockCloud: () -> Void)] = [:]
     @ObservationIgnored private var memories: [SessionKey: Memory] = [:]; @ObservationIgnored private var memorySessionOrder: [SessionKey] = []
     @ObservationIgnored private var redactionMaps: [SessionKey: RedactionMap] = [:]; @ObservationIgnored private var redactionSessionOrder: [SessionKey] = []; @ObservationIgnored private var probeFingerprint: Data?
     @ObservationIgnored private var memoryTurns: [SessionKey: Task<Void, Never>] = [:]; @ObservationIgnored private var appFlush: Task<Void, Never>?; @ObservationIgnored private var modelsCache: [MacRoute: (data: Data, at: Date)] = [:]
@@ -261,7 +261,7 @@ public final class Door {
     public func setPaused(_ paused: Bool) {
         guard isPaused != paused else { return }; isPaused = paused
         if paused {
-            let pending = Array(preparingCancels.values); preparingCancels.removeAll(); pending.forEach { $0.cancel() }
+            let pending = preparingCancels.filter { $0.value.isMacUserApp }; pending.keys.forEach { preparingCancels.removeValue(forKey: $0) }; pending.values.forEach { $0.cancel(false) }
             logger.notice("connected apps paused; cancelled \(pending.count, privacy: .public) queued request(s)")
         } else { logger.notice("connected apps resumed") }
     }
@@ -276,10 +276,10 @@ public final class Door {
         if let m = policy.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines) { policy.modelOverride = m.isEmpty ? nil : m }
         var seen: Set<MacRoute> = []; policy.allowedAlternatives = policy.allowedAlternatives.filter { $0 != policy.route && seen.insert($0).inserted }
         updated[index].policy = policy; guard keep(updated, key: key) else { return false }
-        if policy.localOnly && !previous.localOnly { for p in preparingCancels.values where p.app == id { p.blockCloud() } }
+        if policy.localOnly && !previous.localOnly { for p in preparingCancels.values where p.isMacUserApp && p.app == id { p.blockCloud() } }
         if !previous.isPaused && policy.isPaused {
-            let keys = preparingCancels.compactMap { $0.value.app == id ? $0.key : nil }
-            keys.forEach { preparingCancels.removeValue(forKey: $0)?.cancel() }
+            let keys = preparingCancels.compactMap { $0.value.isMacUserApp && $0.value.app == id ? $0.key : nil }
+            keys.forEach { preparingCancels.removeValue(forKey: $0)?.cancel(false) }
             logger.notice("paused app \(updated[index].name, privacy: .public); cancelled \(keys.count, privacy: .public) queued request(s)")
         }
         return true
@@ -376,12 +376,13 @@ public final class Door {
     public func close() async {
         listener?.cancel(); listener = nil; if state == .open { logger.info("door closed") }
         state = .closed; opened = nil; resumeOpenWaiters()
+        let pending = Array(preparingCancels.values); preparingCancels.removeAll(); pending.forEach { $0.cancel(true) }
+        let active = Array(serving.values); active.forEach { $0.cancel() }; for t in active { await t.value }
         for c in boxes.keys {
             memories = memories.filter { $0.key.app != c }; memorySessionOrder.removeAll { $0.app == c }
             memoryTurns = memoryTurns.filter { $0.key.app != c }
         }
         redactionMaps = [:]; redactionSessionOrder = []; probeFingerprint = nil; boxes = [:]
-        let active = Array(serving.values); active.forEach { $0.cancel() }; for t in active { await t.value }
         if let pending = appFlush { pending.cancel(); appFlush = nil; if case .read(let key?) = access { try? AgentStore(file: file, key: key).save(apps) } }
     }
 
@@ -493,12 +494,12 @@ public final class Door {
     private func routing(_ request: HTTPRequest, body: [UInt8], for app: UUID, route: MacRoute, from side: Side, on connection: some Link, since started: ContinuousClock.Instant) async {
         let isAnthropic = request.path.hasPrefix("/v1/messages"), preparingID = UUID()
         func finish(_ response: HTTPResponse, at stage: inout Routing) async { guard stage == .preparing || stage == .sending else { return }; await answer(response, on: connection, since: started); stage = .answered }
-        var pausedWhilePreparing = false, cloudBlockedWhilePreparing = false; defer { preparingCancels.removeValue(forKey: preparingID) }
+        var pausedWhilePreparing = false, stoppedWhilePreparing = false, cloudBlockedWhilePreparing = false; defer { preparingCancels.removeValue(forKey: preparingID) }
         await withTaskGroup(of: Routed.self) { group in
             group.addTask { await connection.ended(); return .ended }
             let routeTask = Task { await self.route(request, body: body, for: app, route: route, from: side) }
-            if side == .mac && app != Self.probeAppID {
-                preparingCancels[preparingID] = (app: app, cancel: { [weak self] in pausedWhilePreparing = true; routeTask.cancel(); connection.cancel(); _ = self }, blockCloud: { cloudBlockedWhilePreparing = true })
+            if app != Self.probeAppID {
+                preparingCancels[preparingID] = (app: app, isMacUserApp: side == .mac, cancel: { closing in if closing { stoppedWhilePreparing = true } else { pausedWhilePreparing = true }; routeTask.cancel(); connection.cancel() }, blockCloud: { cloudBlockedWhilePreparing = true })
             }
             group.addTask { await routeTask.value }
             var stage = Routing.preparing, activeSendTask: Task<Routed, Never>?, activeSendIsLocal = false, activeSessionKey = SessionKey(app: app, session: nil)
@@ -515,7 +516,8 @@ public final class Door {
                 case .answer(let res): preparingCancels.removeValue(forKey: preparingID); await finish(res, at: &stage)
                 case .stopped(let listed, let f):
                     preparingCancels.removeValue(forKey: preparingID)
-                    if pausedWhilePreparing {
+                    if stoppedWhilePreparing { note(listed) { $0.end(.stopped("Cloak stopped before send.")) }; await finish(Failure.stopped.response(anthropic: isAnthropic), at: &stage) }
+                    else if pausedWhilePreparing {
                         let appOnly = apps.first(where: { $0.id == app })?.policy.isPaused == true && !isPaused
                         note(listed) { $0.end(.stopped(appOnly ? "App paused before send." : "Connected apps paused before send.")) }
                         await finish(Failure(503, appOnly ? "app_paused" : "connected_apps_paused", appOnly ? "This app is paused in Cloak. Resume it in Connected Apps to send new requests." : "Connected apps are paused in Cloak.").response(anthropic: isAnthropic), at: &stage)
@@ -526,7 +528,9 @@ public final class Door {
                 case .ready(let ready):
                     preparingCancels.removeValue(forKey: preparingID)
                     let appPaused = side == .mac && app != Self.probeAppID && (apps.first(where: { $0.id == app })?.policy.isPaused == true)
-                    let refusal: Failure? = if side == .mac && app != Self.probeAppID && (isPaused || appPaused || pausedWhilePreparing) {
+                    let refusal: Failure? = if stoppedWhilePreparing || state != .open || Task.isCancelled {
+                        Failure.stopped
+                    } else if side == .mac && app != Self.probeAppID && (isPaused || appPaused || pausedWhilePreparing) {
                         appPaused && !isPaused ? Failure(503, "app_paused", "This app is paused in Cloak. Resume it in Connected Apps to send new requests.") : Failure(503, "connected_apps_paused", "Connected apps are paused in Cloak. Resume connected apps to send new requests.")
                     } else if let r = parts.routeAllowed(ready.way.route) { Failure(403, "security_profile_blocked", r) }
                     else if cloudBlockedWhilePreparing, ready.way.route.isCloud { Self.cloudSwitchedOff } else { nil }
@@ -800,7 +804,7 @@ public final class Door {
             outboundBody = Data(capped.dataUtf8.utf8)
         }
         let declaredTools: [String] = route == .local ? Self.extractDeclaredToolNames(from: outboundBody) : []
-        var restoreAliases = false, effectivePolicy = policy, degradedReason: String?, appliedMap = RedactionMap(), maskedCount = 0
+        var restoreMap: RedactionMap?, effectivePolicy = policy, degradedReason: String?, appliedMap = RedactionMap(), maskedCount = 0
         if route == .local { effectivePolicy.neuralPII = false; if reroutedLocal { effectivePolicy.blockSecrets = false } }
         if effectivePolicy.isActive {
             var map = redactionMaps[sessionKey] ?? RedactionMap()
@@ -810,14 +814,14 @@ public final class Door {
             outboundBody = prot.data; degradedReason = prot.degradedNeuralReason; maskedCount = prot.maskedCount; appliedMap = map
             if let degradedReason { note(listed) { $0.privacyDegraded = degradedReason } }
             if effectivePolicy.maskEntities {
-                if !map.isEmpty { redactionMaps[sessionKey] = map; touchRedactionSession(sessionKey); restoreAliases = true }
+                if !map.isEmpty { redactionMaps[sessionKey] = map; touchRedactionSession(sessionKey); restoreMap = map }
                 if prot.maskedCount > 0 {
                     let snapMap = map, totalShielded = scrubbedCount + prot.maskedCount
                     note(listed) { e in e.shielded = totalShielded; e.messages = e.messages.map { AgentRequest.Message(written: $0.written, sent: snapMap.applyExistingAliases(to: $0.sent)) } }
                 }
             }
         }
-        guard !Task.isCancelled else { throw .stopped }
+        guard !Task.isCancelled, state == .open else { throw .stopped }
 
         var pricing = Self.modelPricing(in: resolved.modelList, for: effectiveModel)
         if route == .near && pricing == nil, let fb = NearModel.defaultCatalog.first(where: { $0.id == effectiveModel }), let i = fb.inputPricePerMillion, let o = fb.outputPricePerMillion {
@@ -834,12 +838,12 @@ public final class Door {
                 outgoingText: outText, wireMessages: wireMsgs, replacements: reps, replacementCount: max(maskedCount, reps.count),
                 includedContext: CloudIncludedContext(priorTurnCount: max(0, wireMsgs.count - 1), projectName: projectName, privateTermsCount: effectivePolicy.privateTerms.count,
                                                       localContextExcludedNote: "Sent by \(appRecord?.name ?? "Connected App") through Cloak. Cloak applied the Firewall before sending."),
-                spending: CloudSpendingSummary(method: spendMethod, detail: spendDetail), rewrittenLocally: rewrittenLocally, restoresInReply: restoreAliases, degradedNotice: degradedReason)
+                spending: CloudSpendingSummary(method: spendMethod, detail: spendDetail), rewrittenLocally: rewrittenLocally, restoresInReply: restoreMap != nil, degradedNotice: degradedReason)
             note(listed) { $0.sentReceipt = SentCloudReceipt(from: prepared, sentAt: .now) }
         }
         let readyWire: Ready.WireFormat = switch wire { case .chatCompletions: .chatCompletions; case .anthropic: .anthropic(model: clientModel); case .responses: .responses(model: clientModel) }
         return Ready(app: app, sessionKey: sessionKey, listed: listed, body: outboundBody, identity: identity, streaming: asked.streaming, wire: readyWire, reservationID: resID, permissionHoldID: holdID,
-                     estimatedMaxMicroUSD: estMax, pricing: pricing, restoreAliases: restoreAliases, degradedPrivacyReason: degradedReason, way: way,
+                     estimatedMaxMicroUSD: estMax, pricing: pricing, restoreMap: restoreMap, degradedPrivacyReason: degradedReason, way: way,
                      declaredTools: declaredTools, scanSecretsOnHeal: policy.blockSecrets)
     }
 
@@ -964,7 +968,7 @@ public final class Door {
                 catch let s as SurplusStop {
                     if !s.sent { definitePreCharge = true }; logger.error("door Surplus stopped: \(s.kind.rawValue, privacy: .public) \(s.text, privacy: .private)")
                     if s.kind == .badKey { throw Failure(401, "surplus_auth_failed", s.text) }
-                    if [.noFunds, .exceedsTurnSpendCap, .permit2AllowanceRequired].contains(s.kind) { throw Failure(402, "surplus_\(s.kind.rawValue)", s.text) }
+                    if [.noFunds, .exceedsTurnSpendCap, .networkNotAllowed, .permit2AllowanceRequired].contains(s.kind) { throw Failure(402, "surplus_\(s.kind.rawValue)", s.text) }
                     throw Failure(s.sent ? 502 : 503, "surplus_\(s.kind.rawValue)", s.text)
                 } catch let f as Failure { if f.code == "surplus_unavailable" { definitePreCharge = true }; throw f }
                 catch { logger.error("door Surplus completion failed: \(String(describing: error), privacy: .private)"); throw Failure(502, "surplus_failed", error.localizedDescription) }
@@ -988,7 +992,7 @@ public final class Door {
                 completionData = Data(guarded.dataUtf8.utf8)
                 note(ready.listed) { $0.loopTrimmedTokens = guarded.trimmedTokens }
             }
-            if ready.restoreAliases, let map = redactionMaps[ready.sessionKey], !map.isEmpty {
+            if let map = ready.restoreMap ?? redactionMaps[ready.sessionKey], !map.isEmpty {
                 let (restored, count) = PrivacyShield.restoreCompletionJSON(completionData, map: map); completionData = restored
                 if count > 0 { note(ready.listed) { $0.restoredPlaceholderCount = count; $0.sentReceipt?.restoredPlaceholderCount = count } }
             }

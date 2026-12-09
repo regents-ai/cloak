@@ -7,7 +7,7 @@ import {
 import { Disclosure, HoldToConfirmButton, Modal, SegmentedControl, StatusPill } from "../components/Controls";
 import { AlertBanner, ConfirmActionBar, FormRow, SectionCard, ShowMoreFooter, SubtlePanel, TechnicalErrorBanner } from "../components/primitives";
 import { AnonFundsTermsGateCard, AnonFundsTermsModal } from "../components/TermsGate";
-import type { AppStateSnapshot } from "../types/cloak";
+import type { AppStateSnapshot, SecretBackingDto } from "../types/cloak";
 import type {
   ActivityHistoryResponseDto, Bn254AdvisoryDto, NotesAndUtxosResponseDto, PoolStatsResponseDto,
   ShieldedActionKind, ShieldedActivityEntryDto, ShieldedWalletNetwork, ShieldedWalletStatusDto,
@@ -98,9 +98,9 @@ function WalletModals({ modal, vaultName, dev, entries, onClose, onImported, onF
 }
 
 export function ShieldedWalletView({
-  platform, termsAccepted, termsAcceptedAt, onStateUpdated, onOpenPrivateCloud, onOpenGeneral, onAnnounce,
+  platform, secretBacking, termsAccepted, termsAcceptedAt, onStateUpdated, onOpenPrivateCloud, onOpenGeneral, onAnnounce,
 }: {
-  platform: CloakPlatform; termsAccepted: boolean; termsAcceptedAt: string | null;
+  platform: CloakPlatform; secretBacking?: SecretBackingDto | null; termsAccepted: boolean; termsAcceptedAt: string | null;
   onStateUpdated: (next: AppStateSnapshot) => void; onOpenPrivateCloud: () => void; onOpenGeneral: () => void; onAnnounce: (msg: string) => void;
 }) {
   const [status, setStatus] = useState<ShieldedWalletStatusDto | null>(null);
@@ -114,7 +114,8 @@ export function ShieldedWalletView({
   const [create, setCreate] = useState<{ active: boolean; phrase: string | null; confirmed: boolean }>({ active: false, phrase: null, confirmed: false });
   const [revealedPhrase, setRevealedPhrase] = useState<string | null>(null), [activityFilter, setActivityFilter] = useState<"all" | "deposit" | "send" | "withdraw">("all"), [activityLimit, setActivityLimit] = useState(50);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]), phase2SeqRef = useRef(0), syncSeqRef = useRef(0);
-  const dev = deviceNoun(platform), vaultName = secretBackingName(platform), acctLabel = secretAccountLabel(platform);
+  const dev = deviceNoun(platform), sb = status?.secretBacking ?? secretBacking ?? null, vaultDegraded = Boolean(sb?.degradedFallback);
+  const vaultName = sb?.backingLabel || secretBackingName(platform), acctLabel = vaultDegraded ? vaultName : secretAccountLabel(platform);
 
   const refreshPhase2 = useCallback(async () => {
     const seq = ++phase2SeqRef.current; setLoadingPhase2(true); setPhase2Error(null);
@@ -231,6 +232,7 @@ export function ShieldedWalletView({
         </div>
       </header>
       {tMeta && TransportIcon && <AlertBanner tone={tMeta.bannerTone} role={tMeta.role} icon={<TransportIcon aria-hidden="true" className="h-4 w-4" />} title={tMeta.title} actions={<button type="button" className="cloak-btn-secondary" onClick={tMeta.ctaTarget === "cloud" ? onOpenPrivateCloud : onOpenGeneral}>{tMeta.cta}</button>}><p className="text-sec">{tMeta.body(dev)}</p></AlertBanner>}
+      {vaultDegraded && <AlertBanner tone="warn" role="alert" title={vaultName}><p className="text-sec">{sb?.warning || "OS keyring is unavailable; your recovery phrase is sealed with an owner-only local key file rather than your system keyring."}</p></AlertBanner>}
       {!status.sidecarVerified && status.sidecarMessage && <AlertBanner tone="warn" role="alert" title="Engine binary not staged or SHA-256 unverified"><p className="text-sec">{status.sidecarMessage}</p></AlertBanner>}
       <TechnicalErrorBanner error={errorMsg} />
 
@@ -267,7 +269,7 @@ export function ShieldedWalletView({
             <div className="space-y-4">
               <section className="cloak-card p-8 text-center space-y-4">
                 <div className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-[12px] bg-subtle border border-hairline"><Lock aria-hidden="true" className="h-6 w-6" /></div>
-                <div className="mx-auto max-w-md space-y-1.5"><h2 className="text-[16px] font-semibold tracking-tight">Hold and send USDC and ETH privately</h2><p className="text-[13px] text-sec">Keys stay sealed to {acctLabel} ({vaultName}) and never leave this {dev}.</p></div>
+                <div className="mx-auto max-w-md space-y-1.5"><h2 className="text-[16px] font-semibold tracking-tight">Hold and send USDC and ETH privately</h2><p className="text-[13px] text-sec">{vaultDegraded ? `OS keyring unavailable — keys use ${vaultName} on this ${dev}.` : `Keys stay sealed to ${acctLabel} (${vaultName}) and never leave this ${dev}.`}</p></div>
                 <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
                   <button type="button" className="cloak-btn-primary" disabled={!status.sidecarVerified} onClick={async () => { setCreate({ active: true, phrase: null, confirmed: false }); setErrorMsg(null); try { setCreate({ active: true, phrase: await shieldedWalletIpc.newPhrase(), confirmed: false }); } catch (err) { setErrorMsg(errText(err)); setCreate({ active: false, phrase: null, confirmed: false }); } }}>Create wallet</button>
                   <button type="button" className="cloak-btn-secondary" disabled={!status.sidecarVerified} onClick={() => setModal("import")}>Add existing</button>

@@ -163,18 +163,21 @@ pub async fn arc_status(network: &Network, address: Address) -> Result<Value, St
     );
     let native_wei = native_res?;
     let erc20_units = u128::try_from(erc20_res?).map_err(|_| Stop::failed("Arc ERC-20 USDC balance exceeds u128"))?;
-    let gw = gw_res.unwrap_or_default();
-    Ok(json!({
-        "chainId": ARC_CHAIN_ID,
-        "blockNumber": block_res?,
-        "nativeWei": native_wei.to_string(),
-        "erc20Units": Amount(erc20_units),
-        "baseUsdcUnits": base_res.ok().map(Amount),
-        "gatewayArcUnits": Amount(gw.arc),
-        "gatewayBaseUnits": Amount(gw.base),
-        "gatewayEthUnits": Amount(gw.ethereum),
-        "cctpArcToBaseFastFeeBps": iris_res.ok(),
-    }))
+    Ok(format_arc_status_json(block_res?, native_wei, erc20_units, base_res.ok(), gw_res, iris_res.ok()))
+}
+
+fn format_arc_status_json(block_number: u64, native_wei: U256, erc20_units: u128, base_usdc: Option<u128>, gw_res: Result<GatewayBalanceSummary, Stop>, iris_fee_bps: Option<u64>) -> Value {
+    let (gw_avail, gw_arc, gw_base, gw_eth, gw_err) = match gw_res {
+        Ok(gw) => (true, Some(Amount(gw.arc)), Some(Amount(gw.base)), Some(Amount(gw.ethereum)), None),
+        Err(e) => (false, None, None, None, Some(e.detail)),
+    };
+    json!({
+        "chainId": ARC_CHAIN_ID, "blockNumber": block_number, "nativeWei": native_wei.to_string(),
+        "erc20Units": Amount(erc20_units), "baseUsdcUnits": base_usdc.map(Amount),
+        "gatewayBalancesAvailable": gw_avail, "gatewayError": gw_err,
+        "gatewayArcUnits": gw_arc, "gatewayBaseUnits": gw_base, "gatewayEthUnits": gw_eth,
+        "cctpArcToBaseFastFeeBps": iris_fee_bps,
+    })
 }
 
 async fn read_base_usdc(network: &Network, address: Address) -> Result<u128, Stop> {
@@ -224,7 +227,7 @@ async fn fetch_gateway_balances(network: &Network, address: Address) -> Result<G
         .json().await.map_err(|e| Stop::failed(format!("Circle Gateway balances JSON: {e}")))?;
     let mut sum = GatewayBalanceSummary::default();
     for item in parsed.balances {
-        let m = parse_decimal_usdc_micros(&item.balance);
+        let m = parse_decimal_usdc_micros_checked(&item.balance, false)?;
         match item.domain { ARC_DOMAIN => sum.arc = m, BASE_DOMAIN => sum.base = m, ETH_DOMAIN => sum.ethereum = m, _ => {} }
     }
     Ok(sum)
@@ -653,5 +656,10 @@ mod tests {
         let mut v1 = msg.clone();
         v1[0..4].copy_from_slice(&0u32.to_be_bytes());
         assert_eq!((cctp_v2_message_nonce(&v1), cctp_v2_message_nonce(&msg[..43])), (None, None));
+        // GHF-6: Gateway balance failure must report unavailable (null), never coerce to "0".
+        let err_doc = format_arc_status_json(1, U256::ZERO, 500, None, Err(Stop::failed("gateway timeout")), None);
+        assert_eq!((&err_doc["gatewayBalancesAvailable"], &err_doc["gatewayArcUnits"], &err_doc["gatewayError"]), (&json!(false), &json!(null), &json!("gateway timeout")));
+        let ok_doc = format_arc_status_json(1, U256::ZERO, 500, Some(10), Ok(GatewayBalanceSummary { arc: 123, base: 45, ethereum: 6 }), Some(1));
+        assert_eq!((&ok_doc["gatewayBalancesAvailable"], &ok_doc["gatewayArcUnits"]), (&json!(true), &json!("123")));
     }
 }

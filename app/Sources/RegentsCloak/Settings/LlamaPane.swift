@@ -359,65 +359,42 @@ struct LlamaPane: View {
     }
 
     private func inspectInstalledGGUFs() {
-        let targets: [(String, [String])] = downloads
-            .filter { !$0.rewords && $0.state == .installed }
-            .map { m in
-                let dir = Launch.layout.model(m.model)
-                return (m.model.name, m.model.files.filter { $0.path.lowercased().hasSuffix(".gguf") }.map { dir.appending(path: $0.path).path })
-            }
+        let targets: [(String, [String])] = downloads.filter { !$0.rewords && $0.state == .installed }.map { m in
+            let dir = Launch.layout.model(m.model)
+            return (m.model.name, m.model.files.filter { $0.path.lowercased().hasSuffix(".gguf") }.map { dir.appending(path: $0.path).path })
+        }
         Task.detached(priority: .utility) {
             var found: [String: [String]] = [:]
-            for (name, paths) in targets {
-                for p in paths {
-                    if let meta = try? CloakFFI.inspectGGUF(at: p) {
-                        for b in meta.displayBadges where !(found[name]?.contains(b) ?? false) { found[name, default: []].append(b) }
-                    }
-                }
-            }
-            let result = found
-            await MainActor.run { ggufBadges = result }
+            for (name, paths) in targets { for p in paths { if let meta = try? CloakFFI.inspectGGUF(at: p) { for b in meta.displayBadges where !(found[name]?.contains(b) ?? false) { found[name, default: []].append(b) } } } }
+            let result = found; await MainActor.run { ggufBadges = result }
         }
     }
-
     private func checkModelUpdates() {
         guard settings.securityProfile != .localOnly, !checkingUpdates else { return }
         let profile = settings.securityProfile.rawValue, modelsDir = Launch.layout.support.appending(path: "models").path
         checkingUpdates = true
         Task.detached(priority: .utility) {
             let list = (try? CloakFFI.checkModelUpdates(profile: profile, modelsDir: modelsDir)) ?? []
-            var map: [String: ModelUpdateInfo] = [:]
-            for item in list where item.updateAvailable { map[item.modelId] = item }
-            let result = map
+            let result = Dictionary(uniqueKeysWithValues: list.filter(\.updateAvailable).map { ($0.modelId, $0) })
             await MainActor.run { updatesByModel = result; checkingUpdates = false }
         }
     }
-
-    private func loadUserOverrides() {
-        overridesReport = try? CloakFFI.loadUserModelOverrides()
-    }
-
+    private func loadUserOverrides() { overridesReport = try? CloakFFI.loadUserModelOverrides() }
     private func openUserOverridesFile() {
         let rep = try? CloakFFI.loadUserModelOverrides()
         let url = rep?.path.map { URL(filePath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: ".config/regents-cloak/models.user.toml")
         if !FileManager.default.fileExists(atPath: url.path) {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let template = "# Regents Cloak custom local model overrides\n# [models.my-custom-gguf]\n# display_name = \"My Custom Model\"\n# gguf_path = \"/path/to/model.gguf\"\n# ctx_size = 16384\n# cache_type_k = \"q8_0\"\n# cache_type_v = \"q8_0\"\n# pinned = true\n"
-            try? Data(template.utf8).write(to: url, options: .atomic)
+            let tpl = "# Regents Cloak custom local model overrides\n# [models.my-custom-gguf]\n# display_name = \"My Custom Model\"\n# gguf_path = \"/path/to/model.gguf\"\n# ctx_size = 16384\n# cache_type_k = \"q8_0\"\n# cache_type_v = \"q8_0\"\n# pinned = true\n"
+            try? Data(tpl.utf8).write(to: url, options: .atomic)
         }
-        NSWorkspace.shared.open(url)
-        loadUserOverrides()
+        NSWorkspace.shared.open(url); loadUserOverrides()
     }
-
     private func refresh() { freeDiskBytes = MacHardwareProfile.availableDiskBytes(at: Launch.layout.support); downloads.forEach { $0.refreshAsync() }; adapterDownloads.values.forEach { $0.refreshAsync() } }
     private func refreshMatrix() {
-        let hw = MacHardwareProfile.current
-        let tier: UInt8 = switch hw.tier { case .base: 0; case .pro: 1; case .max: 2; case .ultra: 3 }
-        let diskGiB = freeDiskBytes.map { UInt32(min($0 / 1_000_000_000, UInt64(UInt32.max))) }
-        let dir = Launch.layout.support.path
-        Task.detached(priority: .utility) {
-            let res = try? CloakFFI.resolveModelMatrix(dataDir: dir, platform: "macos", ramGiB: UInt32(hw.memoryGiB), backend: "metal", chipTier: tier, freeDiskGiB: diskGiB)
-            await MainActor.run { matrixResolution = res }
-        }
+        let hw = MacHardwareProfile.current, tier: UInt8 = switch hw.tier { case .base: 0; case .pro: 1; case .max: 2; case .ultra: 3 }
+        let diskGiB = freeDiskBytes.map { UInt32(min($0 / 1_000_000_000, UInt64(UInt32.max))) }, dir = Launch.layout.support.path
+        Task.detached(priority: .utility) { let res = try? CloakFFI.resolveModelMatrix(dataDir: dir, platform: "macos", ramGiB: UInt32(hw.memoryGiB), backend: "metal", chipTier: tier, freeDiskGiB: diskGiB); await MainActor.run { matrixResolution = res } }
     }
     private static func statusPill(_ status: TestedModelRecord.QualificationStatus) -> StatusPill {
         let tone: Tone = switch status { case .verifiedDefault, .verifiedAlternative: .ready; case .evaluationCandidate: .off; case .experimentalEngine: .attention }

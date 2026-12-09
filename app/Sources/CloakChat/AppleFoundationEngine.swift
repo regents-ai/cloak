@@ -106,14 +106,56 @@ public enum AppleFoundationEngine {
         return (finalText, LocalLibraryGrounding.extractCitationIndices(from: finalText, upperBound: chosenHits.count), chosenHits)
     }
 
+    public struct BoundedPrompt: Equatable, Sendable { public let prompt: String; public let truncatedContext: Bool, includedProfile: Bool, includedFolders: Bool }
+
+    public static func boundedPrompt(userPrompt: String, attachedContext: String? = nil, profileContext: String? = nil, folderContext: String? = nil, maxCharacters: Int = maxGroundedCharacters) -> BoundedPrompt {
+        let cap = max(1, maxCharacters), cut = "\n… [truncated]"
+        let q = userPrompt.trimmingCharacters(in: .whitespacesAndNewlines), clip = attachedContext?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let prof = profileContext?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "", fold = folderContext?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let primary = q.isEmpty ? clip : q, secondary = q.isEmpty ? "" : clip
+        var truncated = primary.count > cap, body = truncated ? String(primary.prefix(cap)) : primary
+        if !secondary.isEmpty {
+            let avail = cap - body.count - 10
+            if avail >= secondary.count { body += "\n\n```\n\(secondary)\n```" }
+            else if avail > cut.count + 20 { body += "\n\n```\n\(String(secondary.prefix(avail - cut.count)))\(cut)\n```"; truncated = true }
+            else { truncated = true }
+        }
+        let fOpen = "[Local Folder Context (RAG)]\n", fClose = "\n[/Local Folder Context]\n\n", pOpen = "[Portable AI Profile (Local Only)]\n", pClose = "\n[/Portable AI Profile]\n\n"
+        let aux = max(0, cap - body.count), fOver = fold.isEmpty ? 0 : fOpen.count + fClose.count, pOver = prof.isEmpty ? 0 : pOpen.count + pClose.count
+        func trim(_ s: String, _ b: Int) -> (String?, Bool) {
+            guard !s.isEmpty, b >= 40 else { return (nil, !s.isEmpty) }
+            return s.count <= b ? (s, false) : (b > cut.count + 20 ? (String(s.prefix(b - cut.count)) + cut, true) : (nil, true))
+        }
+        var foldOut: String?, profOut: String?
+        if !fold.isEmpty && !prof.isEmpty {
+            let avail = max(0, aux - fOver - pOver), pT = min(prof.count, avail / 3), fB = min(fold.count, max(0, avail - pT))
+            let (f, ft) = trim(fold, fB), (p, pt) = trim(prof, max(0, avail - fB)); foldOut = f; profOut = p; if ft || pt { truncated = true }
+        } else if !fold.isEmpty { let (f, ft) = trim(fold, max(0, aux - fOver)); foldOut = f; if ft { truncated = true } }
+        else if !prof.isEmpty { let (p, pt) = trim(prof, max(0, aux - pOver)); profOut = p; if pt { truncated = true } }
+        let out = (foldOut.map { "\(fOpen)\($0)\(fClose)" } ?? "") + (profOut.map { "\(pOpen)\($0)\(pClose)" } ?? "") + body
+        return BoundedPrompt(prompt: out, truncatedContext: truncated, includedProfile: profOut != nil, includedFolders: foldOut != nil)
+    }
+
+    public static func boundRawPrompt(_ prompt: String, maxCharacters: Int = maxGroundedCharacters) -> String {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines); guard trimmed.count > maxCharacters else { return trimmed }
+        var rest = trimmed
+        func extract(_ open: String, _ close: String) -> String? {
+            guard let s = rest.range(of: open), let e = rest.range(of: close, range: s.upperBound..<rest.endIndex) else { return nil }
+            let inner = String(rest[s.upperBound..<e.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            rest.removeSubrange(s.lowerBound..<e.upperBound); rest = rest.trimmingCharacters(in: .whitespacesAndNewlines); return inner
+        }
+        let folders = extract("[Local Folder Context (RAG)]", "[/Local Folder Context]"), profile = extract("[Portable AI Profile (Local Only)]", "[/Portable AI Profile]")
+        guard folders != nil || profile != nil else { return String(trimmed.prefix(maxCharacters)) }
+        return boundedPrompt(userPrompt: rest, profileContext: profile, folderContext: folders, maxCharacters: maxCharacters).prompt
+    }
+
     public static func answerPrompt(_ prompt: String, onPartial: (@Sendable (String) -> Void)? = nil) async throws -> String {
         try requireAvailable()
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw AppleFoundationError(message: "Enter a prompt first.") }
-        let bounded = trimmed.count > maxGroundedCharacters ? String(trimmed.prefix(maxGroundedCharacters)) : trimmed
         return try await streamText(
             instructions: "Answer concisely, accurately, and directly on this Mac. If provided local folder excerpts or AI Profile context, use them faithfully and never invent missing facts.",
-            prompt: bounded, onPartial: onPartial)
+            prompt: boundRawPrompt(trimmed, maxCharacters: maxGroundedCharacters), onPartial: onPartial)
     }
 
     public static func extractProfileCandidates(

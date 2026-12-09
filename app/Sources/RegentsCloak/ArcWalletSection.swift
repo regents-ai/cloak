@@ -119,10 +119,17 @@ struct ArcFundsSections: View {
                 }
                 LabeledContent("Gateway") {
                     if let st = arc.status {
-                        VStack(alignment: .trailing, spacing: 2) {
-                            Text("\(st.gatewayTotalUSDC.formattedUSD) USDC").monospacedDigit()
-                            let ethPart = st.gatewayEthUnits.units > 0 ? " · Eth \(ArcUSDC(microUnits: st.gatewayEthUnits.units).formattedUSD)" : ""
-                            Text("Arc \(ArcUSDC(microUnits: st.gatewayArcUnits.units).formattedUSD) · Base \(ArcUSDC(microUnits: st.gatewayBaseUnits.units).formattedUSD)\(ethPart)").font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                        if let total = st.gatewayTotalUSDC {
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text("\(total.formattedUSD) USDC").monospacedDigit()
+                                let ethPart = (st.gatewayEthUnits?.units ?? 0) > 0 ? " · Eth \(ArcUSDC(microUnits: st.gatewayEthUnits?.units ?? 0).formattedUSD)" : ""
+                                Text("Arc \(ArcUSDC(microUnits: st.gatewayArcUnits?.units ?? 0).formattedUSD) · Base \(ArcUSDC(microUnits: st.gatewayBaseUnits?.units ?? 0).formattedUSD)\(ethPart)").font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                            }
+                        } else {
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text("Unavailable").foregroundStyle(.orange)
+                                if let err = st.gatewayError, !err.isEmpty { Text(err).font(.caption2).foregroundStyle(.secondary).lineLimit(2) }
+                            }
                         }
                     } else { Text("—").foregroundStyle(.secondary) }
                 }

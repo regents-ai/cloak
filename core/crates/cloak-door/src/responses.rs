@@ -267,21 +267,19 @@ fn translate_input_item(item: &Value, messages: &mut Vec<Value>) -> Result<(), D
             return Ok(());
         }
         "function_call" => {
-            let call_id = obj
-                .get("call_id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty()).ok_or_else(|| DoorFailure::invalid("function_call requires call_id."))?;
-            let name = obj
-                .get("name")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty()).ok_or_else(|| DoorFailure::invalid("function_call requires name."))?;
-            let arguments = obj.get("arguments").and_then(Value::as_str)
-                .unwrap_or("{}");
-            messages.push(json!({
-                "role": "assistant",
-                "content": null,
-                "tool_calls": [{"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}]
-            }));
+            let call_id = obj.get("call_id").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| DoorFailure::invalid("function_call requires call_id."))?;
+            let name = obj.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| DoorFailure::invalid("function_call requires name."))?;
+            let arguments = obj.get("arguments").and_then(Value::as_str).unwrap_or("{}");
+            let tc = json!({"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}});
+            // CDR-6: Merge consecutive parallel `function_call` items into one assistant message's `tool_calls`.
+            if let Some(Value::Object(prev)) = messages.last_mut()
+                && prev.get("role").and_then(Value::as_str) == Some("assistant")
+            {
+                if let Some(Value::Array(arr)) = prev.get_mut("tool_calls") { arr.push(tc); }
+                else { prev.insert("tool_calls".into(), Value::Array(vec![tc])); }
+            } else {
+                messages.push(json!({"role": "assistant", "content": null, "tool_calls": [tc]}));
+            }
             return Ok(());
         }
         "input_text" | "text" if obj.get("role").is_none() => {
@@ -381,7 +379,9 @@ mod tests {
             "input": [
                 {"role": "user", "content": [{"type": "input_text", "text": "Inspect repo"}]},
                 {"type": "function_call", "call_id": "call_1", "name": "shell", "arguments": "{\"cmd\":\"ls\"}"},
-                {"type": "function_call_output", "call_id": "call_1", "output": "README.md"}
+                {"type": "function_call", "call_id": "call_1b", "name": "read", "arguments": "{\"path\":\"README.md\"}"},
+                {"type": "function_call_output", "call_id": "call_1", "output": "README.md"},
+                {"type": "function_call_output", "call_id": "call_1b", "output": "# Cloak"}
             ],
             "tools": [{"type": "function", "name": "shell", "description": "Run command", "parameters": {"type": "object"}}],
             "tool_choice": {"type": "function", "name": "shell"},
@@ -394,8 +394,10 @@ mod tests {
         let oai: Value = serde_json::from_slice(&tr.openai_bytes).unwrap();
         assert_eq!(oai["messages"][0]["role"], "system");
         assert_eq!(oai["messages"][1]["content"], "Inspect repo");
+        assert_eq!(oai["messages"][2]["tool_calls"].as_array().unwrap().len(), 2);
         assert_eq!(oai["messages"][2]["tool_calls"][0]["function"]["name"], "shell");
-        assert_eq!(oai["messages"][3]["role"], "tool");
+        assert_eq!(oai["messages"][2]["tool_calls"][1]["function"]["name"], "read");
+        assert_eq!((&oai["messages"][3]["role"], &oai["messages"][4]["role"]), (&json!("tool"), &json!("tool")));
         assert_eq!(oai["max_tokens"], 512);
         assert_eq!(oai["tools"][0]["function"]["name"], "shell");
         assert_eq!(oai["tool_choice"]["function"]["name"], "shell");

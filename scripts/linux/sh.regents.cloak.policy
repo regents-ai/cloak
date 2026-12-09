@@ -7,13 +7,27 @@
   <vendor_url>https://regents.sh</vendor_url>
 
   <action id="sh.regents.cloak.reveal-key">
-    <description>Show wallet private key in Regents Cloak</description>
-    <message>Confirm it is you to show this wallet's private key in Regents Cloak.</message>
+    <description>Show wallet private key or recovery phrase in Regents Cloak</description>
+    <message>Confirm it is you to show this wallet's private key or recovery phrase in Regents Cloak.</message>
     <icon_name>security-high</icon_name>
-    <defaults>
-      <allow_any>auth_self</allow_any>
-      <allow_inactive>auth_self</allow_inactive>
-      <allow_active>auth_self</allow_active>
-    </defaults>
+    <defaults><allow_any>auth_self</allow_any><allow_inactive>auth_self</allow_inactive><allow_active>auth_self</allow_active></defaults>
+  </action>
+  <action id="sh.regents.cloak.authorize-tx">
+    <description>Authorize a wallet transaction in Regents Cloak</description>
+    <message>Confirm it is you to sign and send this wallet transaction in Regents Cloak.</message>
+    <icon_name>security-high</icon_name>
+    <defaults><allow_any>auth_self</allow_any><allow_inactive>auth_self</allow_inactive><allow_active>auth_self</allow_active></defaults>
+  </action>
+  <action id="sh.regents.cloak.export-vault">
+    <description>Export encrypted wallet backup in Regents Cloak</description>
+    <message>Confirm it is you to export your encrypted Cloak wallet backup.</message>
+    <icon_name>security-high</icon_name>
+    <defaults><allow_any>auth_self</allow_any><allow_inactive>auth_self</allow_inactive><allow_active>auth_self</allow_active></defaults>
+  </action>
+  <action id="sh.regents.cloak.unlock-wallet">
+    <description>Unlock Private Funds wallet in Regents Cloak</description>
+    <message>Confirm it is you to unlock your Cloak Private Funds wallet.</message>
+    <icon_name>security-high</icon_name>
+    <defaults><allow_any>auth_self</allow_any><allow_inactive>auth_self</allow_inactive><allow_active>auth_self</allow_active></defaults>
   </action>
 </policyconfig>

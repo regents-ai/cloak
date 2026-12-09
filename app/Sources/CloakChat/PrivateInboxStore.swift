@@ -53,6 +53,12 @@ public struct PrivateInboxError: LocalizedError, Equatable, Sendable {
     public let message: String; public init(_ message: String) { self.message = message }; public var errorDescription: String? { message }
 }
 
+public struct PrivateStoreError: LocalizedError, Equatable, Sendable {
+    public let message: String, quarantinedFile: URL?
+    public init(message: String, quarantinedFile: URL? = nil) { self.message = message; self.quarantinedFile = quarantinedFile }
+    public var errorDescription: String? { message }
+}
+
 enum PrivateJSONDirectory {
     static func prepare(_ folder: URL) throws {
         let fm = FileManager.default
@@ -62,9 +68,16 @@ enum PrivateJSONDirectory {
         let neverIndex = folder.appending(path: ".metadata_never_index")
         if !fm.fileExists(atPath: neverIndex.path) { fm.createFile(atPath: neverIndex.path, contents: Data(), attributes: [.posixPermissions: 0o600]) }
     }
-    static func load<T: Decodable>(_ type: T.Type, from file: URL, default fallback: T) -> T {
-        guard let data = try? Data(contentsOf: file) else { return fallback }
-        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601; return (try? dec.decode(T.self, from: data)) ?? fallback
+    static func loadChecked<T: Decodable>(_ type: T.Type, from file: URL, default fallback: T, label: String) -> (value: T, corruption: CorruptLedgerState?) {
+        guard FileManager.default.fileExists(atPath: file.path) else { return (fallback, nil) }
+        let data: Data; do { data = try Data(contentsOf: file) } catch { return (fallback, CorruptLedgerState(quarantinedFile: nil, reason: "Unreadable \(label): \(error.localizedDescription)")) }
+        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+        do { return (try dec.decode(T.self, from: data), nil) } catch { return (fallback, CorruptLedgerState(quarantinedFile: CorruptFileQuarantine.save(data, beside: file), reason: "Corrupt \(label) (\(data.count) bytes): \(error.localizedDescription)")) }
+    }
+    static func loadStrict<T: Decodable>(_ type: T.Type, from file: URL, default fallback: T, label: String) throws -> T {
+        let (v, c) = loadChecked(type, from: file, default: fallback, label: label)
+        if let c { throw PrivateStoreError(message: "\(label) file is unreadable and was preserved untouched.\(c.quarantinedFile.map { " Backup saved to \($0.lastPathComponent)." } ?? "") Repair or remove the corrupt file before saving.", quarantinedFile: c.quarantinedFile) }
+        return v
     }
     static func save<T: Encodable>(_ value: T, to file: URL, in folder: URL) throws {
         try prepare(folder)
@@ -79,7 +92,8 @@ public final class PrivateInboxStore: @unchecked Sendable {
     public let folder: URL; private var fileURL: URL { folder.appending(path: "items.json") }; private let lock = NSLock()
 
     public init(folder: URL = PrivateInboxStore.defaultFolder) { self.folder = folder }
-    public func loadAll() -> [PrivateInboxItem] { lock.withLock { PrivateJSONDirectory.load([PrivateInboxItem].self, from: fileURL, default: []) } }
+    public func loadChecked() -> (items: [PrivateInboxItem], corruption: CorruptLedgerState?) { lock.withLock { let r = PrivateJSONDirectory.loadChecked([PrivateInboxItem].self, from: fileURL, default: [], label: "Private Inbox"); return (r.value, r.corruption) } }
+    public func loadAll() -> [PrivateInboxItem] { loadChecked().items }
     public func pendingCount() -> Int { loadAll().count { $0.status == .inbox } }
 
     @discardableResult
@@ -118,7 +132,7 @@ public final class PrivateInboxStore: @unchecked Sendable {
     }
 
     public func delete(id: UUID) throws { try mutate { $0.removeAll { $0.id == id }; return true } }
-    public func replaceAll(_ items: [PrivateInboxItem]) throws { try lock.withLock { try PrivateJSONDirectory.save(items.sorted { $0.createdAt > $1.createdAt }, to: fileURL, in: folder) } }
+    public func replaceAll(_ items: [PrivateInboxItem]) throws { try lock.withLock { _ = try PrivateJSONDirectory.loadStrict([PrivateInboxItem].self, from: fileURL, default: [], label: "Private Inbox"); try PrivateJSONDirectory.save(items.sorted { $0.createdAt > $1.createdAt }, to: fileURL, in: folder) } }
 
     @discardableResult
     public func stageInProfileReviewQueue(item: PrivateInboxItem, category: AIProfileCategory, text: String, profileStore: PortableAIProfileStore = .shared) throws -> AIProfileItem {
@@ -151,7 +165,7 @@ public final class PrivateInboxStore: @unchecked Sendable {
     }
 
     private func mutate(_ edit: (inout [PrivateInboxItem]) -> Bool) throws {
-        try lock.withLock { var items = PrivateJSONDirectory.load([PrivateInboxItem].self, from: fileURL, default: []); if edit(&items) { try PrivateJSONDirectory.save(items, to: fileURL, in: folder) } }
+        try lock.withLock { var items = try PrivateJSONDirectory.loadStrict([PrivateInboxItem].self, from: fileURL, default: [], label: "Private Inbox"); if edit(&items) { try PrivateJSONDirectory.save(items, to: fileURL, in: folder) } }
     }
 
     private static func safeFilenameSlug(from title: String) -> String {

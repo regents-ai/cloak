@@ -100,9 +100,10 @@ export function GeneralView({
     onPhase3StatusUpdated(next); onAnnounce(run ? (kind === "tor" ? "Tor stopped" : "Sealed VM stopped") : (kind === "tor" ? next.torSummary : next.vmSummary));
   });
   const torPct = phase3Status && Number.isFinite(phase3Status.torBootstrapPercent) ? Math.max(0, Math.min(100, Math.round(phase3Status.torBootstrapPercent))) : 0;
+  const vmUnsupported = state.platform === "linux";
   const daemonRows = [
     { kind: "tor" as const, label: "Tor", state: phase3Status?.torState, text: phase3Status?.torState === "running" ? "Connected" : phase3Status?.torState === "bootstrapping" ? `Connecting ${torPct}%` : "Stopped", start: "Start Tor", stop: "Stop Tor", blocked: false },
-    { kind: "vm" as const, label: "Sealed VM", state: phase3Status?.vmState, text: phase3Status?.vmState === "running" ? "Running" : "Stopped", start: "Start Sealed VM", stop: "Stop VM", blocked: phase3Status?.vmState !== "running" && !phase3Status?.hypervPreflight?.ready },
+    { kind: "vm" as const, label: "Sealed VM", state: phase3Status?.vmState, text: vmUnsupported ? "Unavailable" : phase3Status?.vmState === "running" ? "Running" : "Stopped", start: "Start Sealed VM", stop: "Stop VM", blocked: vmUnsupported || (phase3Status?.vmState !== "running" && !phase3Status?.hypervPreflight?.ready) },
   ];
 
   return (

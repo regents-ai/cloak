@@ -412,7 +412,7 @@ struct TrustProofsSheet: View {
             if result.isValid {
                 verifyFilePassed = true
                 let usageBit = result.bundle.usageSummaryLine.map { ", usage: \($0)" } ?? ""
-                verifyFileNotice = "Verified \(fileURL.lastPathComponent): SHA-256 intact (\(result.bundle.entries.count) receipt\(result.bundle.entries.count == 1 ? "" : "s")\(usageBit), build \(result.bundle.build.release), digest \(result.bundle.bundleSHA256.prefix(12))…)."
+                verifyFileNotice = "Hash intact for \(fileURL.lastPathComponent): unkeyed SHA-256 only (not cryptographically signed; \(result.bundle.entries.count) receipt\(result.bundle.entries.count == 1 ? "" : "s")\(usageBit), build \(result.bundle.build.release), digest \(result.bundle.bundleSHA256.prefix(12))…)."
             } else if result.unsupportedSchemaVersion {
                 verifyFilePassed = false; verifyFileNotice = "Unsupported schema version \(result.bundle.schemaVersion) in \(fileURL.lastPathComponent)."
             } else {

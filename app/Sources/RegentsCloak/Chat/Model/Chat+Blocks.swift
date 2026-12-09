@@ -47,7 +47,9 @@ extension Chat {
     }
 
     func sendBlock(_ turn: Turn, in mode: Kind, for conversation: Conversation? = nil) -> String? {
-        if let reworded = turn.reworded, Self.isBlank(reworded) { return "Reword it to send." }
+        if settings.securityProfile.enforcesPromptRewriting, mode != .llama, mode != .near {
+            guard let reworded = turn.reworded, !Self.isBlank(reworded) else { return "Rewrite it to send under \(settings.securityProfile.title)." }
+        } else if let reworded = turn.reworded, Self.isBlank(reworded) { return "Reword it to send." }
         return baseSendBlock(in: mode, for: conversation)
     }
 

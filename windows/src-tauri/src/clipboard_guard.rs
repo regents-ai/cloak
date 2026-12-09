@@ -49,7 +49,12 @@ pub fn detect_clipboard_secret_kinds(text: &str) -> Vec<String> {
     use arboard::SetExtWindows;
     arboard::Clipboard::new().and_then(|mut cb| if sensitive { cb.set().exclude_from_monitoring().text(text) } else { cb.set_text(text) }).map_err(|e| e.to_string())
 }
-#[cfg(not(windows))] fn write_text_raw(app: &AppHandle, text: String, _sensitive: bool) -> Result<(), String> { app.clipboard().write_text(text).map_err(|e| e.to_string()) }
+#[cfg(target_os = "linux")] fn write_text_raw(app: &AppHandle, text: String, sensitive: bool) -> Result<(), String> {
+    use arboard::SetExtLinux;
+    let res = arboard::Clipboard::new().and_then(|mut cb| if sensitive { cb.set().exclude_from_history().text(text.clone()) } else { cb.set_text(text.clone()) });
+    res.or_else(|_| app.clipboard().write_text(text).map_err(|e| e.to_string())).map_err(|e| e.to_string())
+}
+#[cfg(not(any(windows, target_os = "linux")))] fn write_text_raw(app: &AppHandle, text: String, _sensitive: bool) -> Result<(), String> { app.clipboard().write_text(text).map_err(|e| e.to_string()) }
 #[cfg(any(not(windows), test))] fn hash_marker(text: &str) -> u64 {
     let d = ClipboardGuardState::hash_text(text); u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]])
 }

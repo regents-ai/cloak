@@ -67,6 +67,7 @@ final class QuickPrompt {
     @ObservationIgnored private let hand: (String) -> Void
     @ObservationIgnored private let instantAnswer: InstantAnswerHandler?
     @ObservationIgnored private var answerTask: Task<Void, Never>?
+    @ObservationIgnored private var answerGeneration: UInt64 = 0
     @ObservationIgnored private var resizeTask: Task<Void, Never>?
     @ObservationIgnored private var presentedAt: ContinuousClock.Instant?
 
@@ -117,7 +118,7 @@ final class QuickPrompt {
         panel.onResignKey = { [weak self] in
             guard let self else { return }
             if let presentedAt = self.presentedAt, presentedAt.duration(to: .now) < .milliseconds(350) { return }
-            if !self.voice.isListening && !self.state.isAnswering { self.dismiss() }
+            if !self.voice.isListening && !self.state.isAnswering && self.answerTask == nil { self.dismiss() }
         }
         panel.onEscape = { [weak self] in self?.dismiss() }
         madePanel = panel; madeHosting = hosting
@@ -176,7 +177,7 @@ final class QuickPrompt {
     }
 
     func dismiss() {
-        answerTask?.cancel(); answerTask = nil; resizeTask?.cancel(); resizeTask = nil
+        answerGeneration &+= 1; answerTask?.cancel(); answerTask = nil; resizeTask?.cancel(); resizeTask = nil
         if voice.isListening { voice.stopDictation() }
         madePanel?.orderOut(nil); state.reset()
     }
@@ -263,8 +264,10 @@ final class QuickPrompt {
         let caps = capabilities(); state.capabilities = caps
         let activeRoute: QuickBarRoute = (state.route == .privateCloud && caps.privateCloudProvider != nil) ? .privateCloud : .local
         state.route = activeRoute
+        let draftTrimmed = state.draft.trimmingCharacters(in: .whitespacesAndNewlines), attachedClip = state.attachedClipboard
         let foldersForRAG = (activeRoute == .local && state.searchFoldersEnabled) ? settings.localApprovedFolders : []
 
+        answerGeneration &+= 1; let gen = answerGeneration
         answerTask?.cancel()
         state.isAnswering = true
         state.statusNote = !foldersForRAG.isEmpty ? "Searching indexed folders…" : (activeRoute == .privateCloud ? "Asking \(caps.privateCloudProvider ?? "Private Cloud")…" : "Thinking on this Mac…")
@@ -273,23 +276,22 @@ final class QuickPrompt {
         let handler = instantAnswer!
         answerTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { if self.answerGeneration == gen { self.answerTask = nil } }
             do {
-                var enrichedPrompt = fullPrompt, ragHitCount = 0, usedAIProfile = false
-                if activeRoute == .local, self.state.useAIProfile,
-                   let profileBlock = PortableAIProfileStore.shared.load().contextBlock(categories: self.settings.localSharedProfileCategories, maxChars: 1_800) {
-                    usedAIProfile = true
-                    enrichedPrompt = "[Portable AI Profile (Local Only)]\n\(profileBlock)\n[/Portable AI Profile]\n\n\(enrichedPrompt)"
-                }
+                var profileBlock: String?, folderExcerpts: String?, ragHitCount = 0, usedAIProfile = false, contextTrimmed = false
+                if activeRoute == .local, self.state.useAIProfile { profileBlock = PortableAIProfileStore.shared.load().contextBlock(categories: self.settings.localSharedProfileCategories, maxChars: 1_800) }
                 if activeRoute == .local, !foldersForRAG.isEmpty {
-                    let hits = await Task.detached(priority: .userInitiated) {
-                        LocalFolderRAGIndex.shared.search(query: fullPrompt, folders: foldersForRAG, limit: 4, maxTotalCharacters: 4_000)
-                    }.value
-                    guard !Task.isCancelled else { return }
-                    if !hits.isEmpty {
-                        ragHitCount = hits.count
-                        let excerpts = hits.map { "### \($0.formattedHeader)\n\($0.snippet)" }.joined(separator: "\n\n")
-                        enrichedPrompt = "[Local Folder Context (RAG)]\n\(excerpts)\n[/Local Folder Context]\n\n\(enrichedPrompt)"
-                    }
+                    let hits = await Task.detached(priority: .userInitiated) { LocalFolderRAGIndex.shared.search(query: fullPrompt, folders: foldersForRAG, limit: 4, maxTotalCharacters: 4_000) }.value
+                    guard !Task.isCancelled, self.answerGeneration == gen else { return }
+                    if !hits.isEmpty { ragHitCount = hits.count; folderExcerpts = hits.map { "### \($0.formattedHeader)\n\($0.snippet)" }.joined(separator: "\n\n") }
+                }
+                var enrichedPrompt = fullPrompt
+                if activeRoute == .local && caps.appleFoundationReady {
+                    let b = AppleFoundationEngine.boundedPrompt(userPrompt: draftTrimmed, attachedContext: attachedClip, profileContext: profileBlock, folderContext: folderExcerpts)
+                    enrichedPrompt = b.prompt; usedAIProfile = b.includedProfile; contextTrimmed = b.truncatedContext; if !b.includedFolders { ragHitCount = 0 }
+                } else {
+                    if let profileBlock { usedAIProfile = true; enrichedPrompt = "[Portable AI Profile (Local Only)]\n\(profileBlock)\n[/Portable AI Profile]\n\n\(enrichedPrompt)" }
+                    if let folderExcerpts { enrichedPrompt = "[Local Folder Context (RAG)]\n\(folderExcerpts)\n[/Local Folder Context]\n\n\(enrichedPrompt)" }
                 }
                 let outgoingPrompt: String; let localScrubCount: Int
                 if activeRoute == .privateCloud {
@@ -304,13 +306,13 @@ final class QuickPrompt {
                 }
                 let result = try await handler(outgoingPrompt, activeRoute, { [weak self] stage in
                     Task { @MainActor in
-                        guard let self, self.state.isAnswering, activeRoute == .local else { return }
+                        guard let self, self.answerGeneration == gen, self.state.isAnswering, activeRoute == .local else { return }
                         self.state.statusNote = stage == .startingModel ? "Loading local model…" : "Answering on this Mac…"
                     }
                 }, { [weak self] partial in
-                    Task { @MainActor in guard let self, self.state.isAnswering else { return }; self.state.answerText = partial }
+                    Task { @MainActor in guard let self, self.answerGeneration == gen, self.state.isAnswering else { return }; self.state.answerText = partial }
                 })
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.answerGeneration == gen else { return }
                 self.state.isAnswering = false; self.state.statusNote = nil
                 if let result {
                     self.state.answerText = result.text
@@ -323,16 +325,17 @@ final class QuickPrompt {
                         self.state.answerFooter = "\(provider)\(ragSuffix)\(usageSuffix)\(scrubNote)"
                     } else {
                         let profileSuffix = usedAIProfile ? " · AI Profile" : ""
+                        let trimSuffix = contextTrimmed ? " · Context trimmed" : ""
                         let engine = result.providerLabel.flatMap { $0.isEmpty ? nil : $0 } ?? "On this Mac"
-                        self.state.answerFooter = "\(engine)\(profileSuffix)\(ragSuffix)"
+                        self.state.answerFooter = "\(engine)\(profileSuffix)\(ragSuffix)\(trimSuffix)"
                     }
                 } else { self.dismiss(); self.hand(fullPrompt) }
-            } catch is CancellationError { self.state.isAnswering = false; self.state.statusNote = nil }
-            catch { self.state.isAnswering = false; self.state.statusNote = nil; self.state.errorText = error.localizedDescription }
+            } catch is CancellationError { guard self.answerGeneration == gen else { return }; self.state.isAnswering = false; self.state.statusNote = nil }
+            catch { guard self.answerGeneration == gen else { return }; self.state.isAnswering = false; self.state.statusNote = nil; if !Task.isCancelled { self.state.errorText = error.localizedDescription } }
         }
     }
 
-    private func stopAnswering() { answerTask?.cancel(); answerTask = nil; state.isAnswering = false; state.statusNote = nil }
+    private func stopAnswering() { answerGeneration &+= 1; answerTask?.cancel(); answerTask = nil; state.isAnswering = false; state.statusNote = nil }
     private func copyAnswerAndDismiss() {
         let text = state.answerText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }; Clipboard.copy(text); dismiss()

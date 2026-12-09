@@ -32,10 +32,11 @@ struct MathBlock: View {
 private struct MathNodesView: View {
     let nodes: [LatexMath.Node]
     let fontSize: CGFloat
+    var depth: Int = 0
 
     var body: some View {
         HStack(alignment: .center, spacing: 1) {
-            ForEach(nodes.indices, id: \.self) { MathNodeView(node: nodes[$0], fontSize: fontSize) }
+            ForEach(nodes.indices, id: \.self) { MathNodeView(node: nodes[$0], fontSize: fontSize, depth: depth) }
         }
     }
 }
@@ -43,8 +44,15 @@ private struct MathNodesView: View {
 private struct MathNodeView: View {
     let node: LatexMath.Node
     let fontSize: CGFloat
+    var depth: Int = 0
 
     var body: some View {
+        if depth >= LatexMath.maxNestingDepth { Text(verbatim: LatexMath.inlineRuns(from: [node]).map(\.text).joined()).font(mathFont(size: fontSize, italic: false)) }
+        else { nodeBody }
+    }
+
+    @ViewBuilder private var nodeBody: some View {
+        let next = depth + 1
         switch node {
         case .symbol(let text, let italic):
             Text(verbatim: text).font(mathFont(size: fontSize, italic: italic))
@@ -62,9 +70,9 @@ private struct MathNodeView: View {
         case .fraction(let numerator, let denominator, let hasBar):
             let childSize = max(10.5, fontSize * 0.84)
             VStack(spacing: hasBar ? 2 : 3) {
-                MathNodesView(nodes: numerator, fontSize: childSize).padding(.horizontal, 3)
+                MathNodesView(nodes: numerator, fontSize: childSize, depth: next).padding(.horizontal, 3)
                 if hasBar { Rectangle().fill(Color.primary.opacity(0.85)).frame(height: 1) }
-                MathNodesView(nodes: denominator, fontSize: childSize).padding(.horizontal, 3)
+                MathNodesView(nodes: denominator, fontSize: childSize, depth: next).padding(.horizontal, 3)
             }
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 3)
@@ -73,54 +81,55 @@ private struct MathNodeView: View {
         case .accent(let kind, let body):
             accentView(kind: kind, body: body)
         case .delimited(let left, let right, let body):
-            delimited(left: left, right: right, spacing: 2) { MathNodesView(nodes: body, fontSize: fontSize) }
+            delimited(left: left, right: right, spacing: 2) { MathNodesView(nodes: body, fontSize: fontSize, depth: next) }
         case .matrix(let kind, let rows):
             matrixView(kind: kind, rows: rows)
         case .space(let width):
             Spacer().frame(width: max(0, CGFloat(width)))
         case .group(let inner):
-            MathNodesView(nodes: inner, fontSize: fontSize)
+            MathNodesView(nodes: inner, fontSize: fontSize, depth: next)
         }
     }
 
     @ViewBuilder
     private func scriptView(base: LatexMath.Node, sub: [LatexMath.Node]?, sup: [LatexMath.Node]?, stacked: Bool) -> some View {
-        let scriptSize = max(9.5, fontSize * 0.68)
+        let scriptSize = max(9.5, fontSize * 0.68), next = depth + 1
         if stacked {
             VStack(spacing: 1) {
-                if let sup, !sup.isEmpty { MathNodesView(nodes: sup, fontSize: scriptSize) }
-                MathNodeView(node: base, fontSize: fontSize)
-                if let sub, !sub.isEmpty { MathNodesView(nodes: sub, fontSize: scriptSize) }
+                if let sup, !sup.isEmpty { MathNodesView(nodes: sup, fontSize: scriptSize, depth: next) }
+                MathNodeView(node: base, fontSize: fontSize, depth: next)
+                if let sub, !sub.isEmpty { MathNodesView(nodes: sub, fontSize: scriptSize, depth: next) }
             }
             .padding(.horizontal, 2)
         } else {
             HStack(alignment: .center, spacing: 0.5) {
-                MathNodeView(node: base, fontSize: fontSize)
+                MathNodeView(node: base, fontSize: fontSize, depth: next)
                 if let sup, !sup.isEmpty, let sub, !sub.isEmpty {
                     VStack(alignment: .leading, spacing: max(1, fontSize * 0.08)) {
-                        MathNodesView(nodes: sup, fontSize: scriptSize)
-                        MathNodesView(nodes: sub, fontSize: scriptSize)
+                        MathNodesView(nodes: sup, fontSize: scriptSize, depth: next)
+                        MathNodesView(nodes: sub, fontSize: scriptSize, depth: next)
                     }
                 } else if let sup, !sup.isEmpty {
-                    MathNodesView(nodes: sup, fontSize: scriptSize).offset(y: -fontSize * 0.36)
+                    MathNodesView(nodes: sup, fontSize: scriptSize, depth: next).offset(y: -fontSize * 0.36)
                 } else if let sub, !sub.isEmpty {
-                    MathNodesView(nodes: sub, fontSize: scriptSize).offset(y: fontSize * 0.32)
+                    MathNodesView(nodes: sub, fontSize: scriptSize, depth: next).offset(y: fontSize * 0.32)
                 }
             }
         }
     }
 
     private func radicalView(index: [LatexMath.Node]?, radicand: [LatexMath.Node]) -> some View {
-        HStack(alignment: .bottom, spacing: 0) {
+        let next = depth + 1
+        return HStack(alignment: .bottom, spacing: 0) {
             ZStack(alignment: .topLeading) {
                 RadicalHookShape()
                     .stroke(Color.primary.opacity(0.9), style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
                     .frame(width: max(10, fontSize * 0.65))
                 if let index, !index.isEmpty {
-                    MathNodesView(nodes: index, fontSize: max(8.5, fontSize * 0.56)).offset(x: 1, y: -2)
+                    MathNodesView(nodes: index, fontSize: max(8.5, fontSize * 0.56), depth: next).offset(x: 1, y: -2)
                 }
             }
-            MathNodesView(nodes: radicand, fontSize: fontSize)
+            MathNodesView(nodes: radicand, fontSize: fontSize, depth: next)
                 .padding(.horizontal, 4).padding(.top, 3)
                 .overlay(alignment: .top) { Rectangle().fill(Color.primary.opacity(0.9)).frame(height: 1.15) }
         }
@@ -130,11 +139,12 @@ private struct MathNodeView: View {
 
     @ViewBuilder
     private func accentView(kind: LatexMath.Accent, body: [LatexMath.Node]) -> some View {
+        let next = depth + 1
         switch kind {
         case .bar, .underline:
             VStack(spacing: 1) {
                 if kind == .bar { Rectangle().fill(Color.primary.opacity(0.9)).frame(height: 1) }
-                MathNodesView(nodes: body, fontSize: fontSize)
+                MathNodesView(nodes: body, fontSize: fontSize, depth: next)
                 if kind == .underline { Rectangle().fill(Color.primary.opacity(0.9)).frame(height: 1) }
             }
             .fixedSize(horizontal: true, vertical: false)
@@ -149,7 +159,7 @@ private struct MathNodeView: View {
     private func accentGlyph(_ glyph: String, size: CGFloat, weight: Font.Weight = .regular, spacing: CGFloat, body: [LatexMath.Node]) -> some View {
         VStack(spacing: spacing) {
             Text(glyph).font(.system(size: size, weight: weight, design: .serif))
-            MathNodesView(nodes: body, fontSize: fontSize)
+            MathNodesView(nodes: body, fontSize: fontSize, depth: depth + 1)
         }
     }
 
@@ -164,6 +174,7 @@ private struct MathNodeView: View {
 
     @ViewBuilder
     private func matrixView(kind: LatexMath.MatrixKind, rows: [[[LatexMath.Node]]]) -> some View {
+        let next = depth + 1
         let content = Grid(horizontalSpacing: kind == .aligned ? 4 : 12, verticalSpacing: 6) {
             ForEach(rows.indices, id: \.self) { rowIdx in
                 let row = rows[rowIdx]
@@ -172,7 +183,7 @@ private struct MathNodeView: View {
                         let alignment: HorizontalAlignment = kind == .aligned
                             ? (colIdx.isMultiple(of: 2) ? .trailing : .leading)
                             : (kind == .cases ? .leading : .center)
-                        MathNodesView(nodes: row[colIdx], fontSize: fontSize).gridColumnAlignment(alignment)
+                        MathNodesView(nodes: row[colIdx], fontSize: fontSize, depth: next).gridColumnAlignment(alignment)
                     }
                 }
             }

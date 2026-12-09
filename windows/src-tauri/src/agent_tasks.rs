@@ -85,6 +85,10 @@ camel_struct!(@de #[serde(deny_unknown_fields)] pub struct AgentTaskRequest { ch
 pub enum TaskUpdate { Step { step: AgentStep }, Reworded { text: String } }
 
 tauri_rt_cmd!(pub start_agent_task(request: AgentTaskRequest, on_update: Channel<TaskUpdate>) -> TaskEnd, |rt| {
+    #[cfg(target_os = "linux")]
+    { let _ = (rt, request, on_update); return Err(AppError::Runtime("Agent tasks require the Sealed VM, which is not yet available on Linux.".into())); }
+    #[cfg(not(target_os = "linux"))]
+    {
     if !matches!(request.route, DoorRoute::Zkapi | DoorRoute::Tempo | DoorRoute::Venice) {
         return Err(AppError::InvalidInput("Agent tasks run in zkAPI, Boundless, and Venice chats.".into()));
     }
@@ -98,6 +102,7 @@ tauri_rt_cmd!(pub start_agent_task(request: AgentTaskRequest, on_update: Channel
     let end = tokio::task::spawn_blocking(move || follow(&cloned, request, &halt, &on_update)).await;
     lock(&rt.agent_tasks.running).remove(&chat);
     Ok(end?)
+    }
 });
 tauri_sync_cmd!(pub stop_agent_task(runtime: State<'_, Arc<CloakRuntime>>, chat_id: Uuid) => {
     if let Some(halt) = lock(&runtime.agent_tasks.running).get(&chat_id) { halt.end(Why::Owner); }

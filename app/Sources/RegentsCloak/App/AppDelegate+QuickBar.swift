@@ -112,11 +112,13 @@ extension AppDelegate {
                         outgoingText = try redactionMap.maskStrict(text, privateTerms: privacyPolicy.privateTerms, neuralDetector: detector, failurePolicy: privacyPolicy.neuralPIIFailurePolicy, degradedReason: &degraded).masked
                     }
                     let payload: [String: Any] = ["messages": [["role": "user", "content": outgoingText]], "stream": false]
-                    let spendLedger = SpendLedger(file: Launch.layout.wallet.appending(path: "spend-receipts.json")), spendPolicy = AppSettings.spendPolicy(in: .standard)
+                    let spendLedger = self.spendLedger, spendPolicy = AppSettings.spendPolicy(in: .standard)
                     let providerSlug = provider == "NEAR AI" ? "near" : (provider == "Surplus" ? "surplus" : "venice")
                     let isAccountCredit = provider == "NEAR AI" || (provider == "Venice" && settings.venicePays == .key) || (provider == "Surplus" && settings.surplusPays == .key)
                     let networkID: PaymentNetwork.ID? = isAccountCredit ? nil : .base, spec = networkID.map(PaymentNetwork.network(for:))
-                    let estMaxMicroUSD: UInt64 = spendPolicy.enabled ? min(spendPolicy.perCallLimitMicroUSD, 50_000) : 50_000
+                    let effectiveSurplusCap = SurplusMode.effectiveTurnCapMicroUSD(surplusMaxTurnMicroUSD: settings.surplusMaxTurnMicroUSD, spendPolicy: spendPolicy)
+                    let baseEst: UInt64 = spendPolicy.enabled ? min(spendPolicy.perCallLimitMicroUSD, 50_000) : 50_000, estMaxMicroUSD: UInt64 = provider == "Surplus" ? min(baseEst, effectiveSurplusCap) : baseEst
+                    let preSnap: SpendSnapshot? = (provider == "Surplus" && spendPolicy.enabled) ? await spendLedger.snapshot() : nil
                     let quote = SpendQuote(
                         idempotencyKey: "quickbar-\(UUID().uuidString)", appID: nil, service: "Quick Bar · \(provider)", provider: providerSlug,
                         network: networkID, expectedChainID: spec?.chainID, asset: isAccountCredit ? "\(provider) credits" : (spec?.stableAsset ?? "USDC"),
@@ -128,9 +130,14 @@ extension AppDelegate {
                     case .idempotentReplay: throw LocalServerDiscovery.DiscoveryError.unreachable("Quick Bar payment authorization was already settled.")
                     case .rejected(let reason): throw LocalServerDiscovery.DiscoveryError.unreachable(reason.message)
                     }
+                    var surplusCap = effectiveSurplusCap
+                    if let preSnap, spendPolicy.enabled {
+                        surplusCap = min(surplusCap, preSnap.remainingTodayMicroUSD(limit: spendPolicy.dailyLimitMicroUSD))
+                        if let m = spendPolicy.monthlyLimitMicroUSD { surplusCap = min(surplusCap, preSnap.remainingThisMonthMicroUSD(limit: m)) }
+                    }
                     let responseData: Data, usageReceipt: CloudUsageReceipt?
                     do {
-                        (responseData, usageReceipt) = try await self.completeQuickBarCloud(provider: provider, payload: payload, settings: settings)
+                        (responseData, usageReceipt) = try await self.completeQuickBarCloud(provider: provider, payload: payload, settings: settings, surplusMaxTurnCapMicroUSD: surplusCap, spendPolicy: spendPolicy)
                     } catch {
                         let preCharge = (error as? NearStop).map { !$0.sent } ?? (error as? VeniceStop).map { !$0.sent } ?? (error as? SurplusStop).map { !$0.sent } ?? false
                         if preCharge { await spendLedger.release(reservationID: reservationID, failed: true) } else { await spendLedger.markAmbiguous(reservationID: reservationID) }
@@ -150,7 +157,7 @@ extension AppDelegate {
             hand: { [unowned self] text in conversations.compose(text); showChat() })
     }
 
-    private func completeQuickBarCloud(provider: String, payload: [String: Any], settings: AppSettings) async throws -> (Data, CloudUsageReceipt?) {
+    private func completeQuickBarCloud(provider: String, payload: [String: Any], settings: AppSettings, surplusMaxTurnCapMicroUSD: UInt64, spendPolicy: SpendPolicy) async throws -> (Data, CloudUsageReceipt?) {
         if provider == "NEAR AI" {
             let nearRoute: NearRoute
             if settings.nearTor {
@@ -202,14 +209,9 @@ extension AppDelegate {
                 requireZDR: settings.surplusRequireZDR, trustedOnly: settings.surplusTrustedOnly, routeObjective: settings.surplusRouteObjective)
             let catalog = try? await Surplus.providers(transport: transport)
             let surplusResult = try await Surplus(auth: auth, transport: transport).complete(
-                body: surplusData, chat: chatConfig, providers: catalog, maxTurnCapMicroUSD: settings.surplusMaxTurnMicroUSD)
-            let receipt = surplusResult.receipt.buyerCostMicro.map { micro in
-                CloudUsageReceipt(
-                    fundingKind: settings.surplusPays == .key ? .accountCredit : .walletPayment, costSource: .reported,
-                    status: .settled, computeValueMicroUSD: micro,
-                    railLabel: settings.surplusPays == .key ? "Surplus API key" : "Base USDC wallet (Surplus x402)",
-                    note: "Surplus order-book turn cost (\(UnifiedBalanceSummary.formatUSD(micro))).")
-            }
+                body: surplusData, chat: chatConfig, providers: catalog, maxTurnCapMicroUSD: surplusMaxTurnCapMicroUSD, spendPolicy: spendPolicy)
+            let tokens = Remote.parseTokens(from: surplusResult.data), matchedModel = madeChat?.surplusMode.models?.first { $0.id == chosenModel }
+            let receipt = CloudUsageReceipt.forSurplusCompletion(pays: settings.surplusPays, buyerCostMicro: surplusResult.receipt.buyerCostMicro, promptTokens: tokens?.input, answerTokens: tokens?.output, inputPerMillionUSD: matchedModel?.inputPerMillion, outputPerMillionUSD: matchedModel?.outputPerMillion)
             return (surplusResult.data, receipt)
         }
 

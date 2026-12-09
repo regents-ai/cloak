@@ -29,6 +29,7 @@ export interface ShieldedWalletStatusDto {
   isOpen: boolean; opened: ShieldedOpenedDto | null; snapshot: ShieldedSnapshotDto | null;
   savedAt: string | null; sidecarVerified: boolean; sidecarMessage: string | null;
   locked?: boolean; lockReason?: string | null;
+  secretBacking?: { backingLabel: string; degradedFallback: boolean; warning?: string | null } | null;
 }
 export type ShieldedAction = { kind: "deposit"; token: string | null; amount: string } | { kind: "send" | "withdraw"; token: string | null; amount: string; to: string };
 export interface LeanPcsWhirRequestDto { numVariables: number; syntheticSeedTag?: number; witnessClassification?: "synthetic_test_fixture" | "real_wallet_note"; }
@@ -77,7 +78,7 @@ export type PrivateAiFundQuoteResponseDto = Phase2Res<{
 }>;
 export interface PrivateAiFundExecuteRequestDto { quoteId: string; exactQuoteSha256: string; freshEphemeralAddress: string; isolatedTorCircuitId: string; }
 export interface PrivateAiFundExecuteResponseDto extends PrivateSwapExecuteResponseDto { freshEphemeralAddress: string; }
-export interface HardwareDeviceDto { deviceId: string; vendor: string; model: string; transport: string; firmwareVersion: string | null; appVersion: string | null; versionAllowed: boolean; blockReason: string | null; }
+export interface HardwareDeviceDto { deviceId: string; vendor: string; model: string; transport: string; firmwareVersion: string | null; appVersion: string | null; versionAllowed: boolean; versionVerified?: boolean; blockReason: string | null; }
 export type HardwareDevicesResponseDto = StatusRes<{
   engineSupported: boolean; usbOnly: boolean; bluetoothBlocked: boolean; custodyModel: string; challengeMessage: string; derivationPath: string;
   minimumVersions: Record<"ledgerEthereumApp" | "ledgerNanoSPlus" | "ledgerNanoX" | "ledgerStax" | "ledgerFlex" | "trezorOne" | "trezorModelT" | "trezorSafe3" | "trezorSafe5", string>;

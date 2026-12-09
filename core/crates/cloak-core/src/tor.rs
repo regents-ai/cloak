@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use crate::control::Reason;
 use crate::security_profile::DoorRoute;
-use crate::storage::{ ProcessJobObject, command_line, configure_child_death_signal, make_owner_only_dir };
+use crate::storage::{ ProcessJobObject, command_line, make_owner_only_dir };
 
 const EMBEDDED_COVER_JSON: &str = include_str!("../../../../reference/cover.json");
 pub const DEFAULT_BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(90);
@@ -261,8 +261,8 @@ impl TorManager {
         if let Some(ld) = build_tor_ld_library_path(&binary, std::env::var_os("LD_LIBRARY_PATH").as_deref()) {
             cmd.env("LD_LIBRARY_PATH", ld);
         }
-        configure_child_death_signal(&mut cmd);
-        let mut child = cmd.spawn().map_err(|e| TorError::SpawnFailed(e.to_string()))?;
+        let cmd_line = command_line(&cmd);
+        let mut child = crate::storage::spawn_managed_child(cmd).map_err(|e| TorError::SpawnFailed(e.to_string()))?;
         let job = ProcessJobObject::attach_pid(child.id()).ok();
         let stdout = child.stdout.take().ok_or_else(|| TorError::SpawnFailed("Tor stdout pipe unavailable".into()))?;
         let bootstrap = Arc::new((Mutex::new(SharedBootstrapState::default()), Condvar::new()));
@@ -276,7 +276,7 @@ impl TorManager {
             g.binary_path = Some(binary);
             g.bootstrap = Arc::clone(&bootstrap);
             g.last_error = None;
-            g.command = Some(command_line(&cmd));
+            g.command = Some(cmd_line);
         }
         let reader_state = Arc::clone(&bootstrap);
         std::thread::spawn(move || {

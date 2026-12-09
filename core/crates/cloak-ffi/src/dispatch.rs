@@ -466,112 +466,33 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
             let p = ffi_params!(params; tool_id: String, home: PathBuf, backup_dir: Option<PathBuf>);
             Ok(json!({ "changed": AgentAutoWirer::unwire_context_mcp(&p.tool_id, &p.home, p.backup_dir.as_deref()).map_err(|e| FfiError::failed("agent_error", e))? }))
         }
-        "agents.hermes_status" => {
-            let p = ffi_params!(params; home: PathBuf, openai_base_url: String, context_mcp_url: String, search_dirs: Option<Vec<PathBuf>>, #[serde(default = "default_true")] check_app_bundles: bool);
-            val(cloak_core::detect_hermes_installation(&p.home, &p.openai_base_url, &p.context_mcp_url, p.search_dirs.as_deref(), p.check_app_bundles))
-        }
+        "agents.hermes_status" => { let p = ffi_params!(params; home: PathBuf, openai_base_url: String, context_mcp_url: String, search_dirs: Option<Vec<PathBuf>>, #[serde(default = "default_true")] check_app_bundles: bool); val(cloak_core::detect_hermes_installation(&p.home, &p.openai_base_url, &p.context_mcp_url, p.search_dirs.as_deref(), p.check_app_bundles)) }
         "agents.wire_hermes" => {
             let p = ffi_params!(params; options: Option<cloak_core::HermesWireOptions>, api_key: String, base_url: String, openai_base_url: String, context_mcp_url: String, home: PathBuf, backup_dir: Option<PathBuf>, shell: Option<TargetShell>, data_dir: Option<PathBuf>, model_spec: Option<ConnectedAppModelSpec>);
             let key = Zeroizing::new(p.api_key);
-            let resolved_spec = p.model_spec.or_else(|| {
-                let store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
-                store.data.active_artifact_id.as_deref().and_then(|id| store.export_connected_app_spec(id))
-            });
-            val(cloak_core::wire_hermes(
-                &p.options.unwrap_or_default(),
-                &p.base_url,
-                &p.openai_base_url,
-                &p.context_mcp_url,
-                &key,
-                &p.home,
-                p.backup_dir.as_deref(),
-                p.shell.unwrap_or_else(TargetShell::current),
-                resolved_spec.as_ref(),
-            ).map_err(|e| FfiError::failed("agent_error", e))?)
+            let resolved_spec = p.model_spec.or_else(|| { let store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir)); store.data.active_artifact_id.as_deref().and_then(|id| store.export_connected_app_spec(id)) });
+            val(cloak_core::wire_hermes(&p.options.unwrap_or_default(), &p.base_url, &p.openai_base_url, &p.context_mcp_url, &key, &p.home, p.backup_dir.as_deref(), p.shell.unwrap_or_else(TargetShell::current), resolved_spec.as_ref()).map_err(|e| FfiError::failed("agent_error", e))?)
         }
-        "agents.unwire_hermes" => {
-            let p = ffi_params!(params; profile_name: Option<String>, home: PathBuf, backup_dir: Option<PathBuf>);
-            Ok(json!({ "changed": cloak_core::unwire_hermes(p.profile_name.as_deref(), &p.home, p.backup_dir.as_deref()).map_err(|e| FfiError::failed("agent_error", e))? }))
-        }
-        "agents.audit_hermes_cloud_migration" => {
-            let p = ffi_params!(params; profile_name: Option<String>, home: PathBuf);
-            val(cloak_core::audit_hermes_profile_for_cloud(p.profile_name.as_deref(), &p.home))
-        }
-        "agents.export_hermes_cloud_bundle" => {
-            let p = ffi_params!(params; profile_name: Option<String>, home: PathBuf, output_dir: PathBuf, #[serde(default = "default_true")] mask_pii: bool, #[serde(default)] private_words: Vec<String>);
-            val(cloak_core::export_hermes_cloud_migration_bundle(p.profile_name.as_deref(), &p.home, &p.output_dir, p.mask_pii, &p.private_words).map_err(|e| FfiError::failed("agent_error", e))?)
-        }
-        "agents.hermes_remote_mcp_status" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, security_profile: SecurityProfile, #[serde(default)] offline_session_enforced: bool);
-            val(cloak_core::hermes_remote_mcp_status(&p.data_dir.unwrap_or_else(default_data_dir), p.security_profile, p.offline_session_enforced))
-        }
-        "agents.hermes_remote_mcp_create" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, door_port: u16, label: String, ttl_minutes: u32, #[serde(default)] allow_memory: bool, #[serde(default)] allow_write_draft: bool, security_profile: SecurityProfile, #[serde(default)] offline_session_enforced: bool);
-            val(cloak_core::create_hermes_remote_mcp_lease(&p.data_dir.unwrap_or_else(default_data_dir), p.door_port, &p.label, p.ttl_minutes, p.allow_memory, p.allow_write_draft, p.security_profile, p.offline_session_enforced).map_err(|e| FfiError::failed("agent_error", e))?)
-        }
-        "agents.hermes_remote_mcp_revoke" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, lease_id: Option<String>);
-            Ok(json!({ "revoked": cloak_core::revoke_hermes_remote_mcp_lease(&p.data_dir.unwrap_or_else(default_data_dir), p.lease_id.as_deref()).map_err(|e| FfiError::failed("agent_error", e))? }))
-        }
-        "agents.hermes_remote_mcp_validate" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, token: String, security_profile: SecurityProfile, #[serde(default)] offline_session_enforced: bool);
-            let token = Zeroizing::new(p.token);
-            val(cloak_core::validate_hermes_remote_mcp_token(&p.data_dir.unwrap_or_else(default_data_dir), &token, p.security_profile, p.offline_session_enforced))
-        }
-        "agents.hermes_remote_mcp_scrub_and_record" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, lease_id: Uuid, json_utf8: String);
-            let (clean, n) = cloak_core::redact_remote_mcp_json_secrets(p.json_utf8.as_bytes());
-            cloak_core::record_hermes_remote_mcp_call(&p.data_dir.unwrap_or_else(default_data_dir), p.lease_id, n);
-            Ok(json!({ "jsonUtf8": String::from_utf8_lossy(&clean), "secretsRedacted": n }))
-        }
-        // ---- Local AI Power Features (Skills, AGENTS.md, Compaction, Tool Healing, Lean Mode, Data Recipes, Dynamic Quants, LoRA Plan) ----
-        "local_ai.list_skills" => {
-            let p = ffi_params!(params; home_dir: PathBuf, data_dir: Option<PathBuf>);
-            val(cloak_core::discover_skill_catalog(&p.home_dir, &p.data_dir.unwrap_or_else(default_data_dir)))
-        }
-        "local_ai.resolve_grounding" => {
-            let mut req: cloak_core::LocalGroundingRequest = serde_json::from_value(params).map_err(|e| FfiError::invalid(format!("invalid grounding params: {e}")))?;
-            if req.data_dir.as_os_str().is_empty() { req.data_dir = default_data_dir(); }
-            val(cloak_core::resolve_local_grounding(&req))
-        }
-        "local_ai.context_budget" => {
-            let req: cloak_core::ContextBudgetRequest = serde_json::from_value(params).map_err(|e| FfiError::invalid(format!("invalid context budget params: {e}")))?;
-            val(cloak_core::estimate_local_context_budget(&req))
-        }
-        "local_ai.compaction_prompt" => {
-            let p = ffi_params!(params; turns: Vec<cloak_core::CompactionTurnInput>, prior_summary: Option<String>);
-            Ok(json!({ "prompt": cloak_core::build_compaction_prompt(&p.turns, p.prior_summary.as_deref()) }))
-        }
-        "local_ai.fallback_compact" => {
-            let p = ffi_params!(params; turns: Vec<cloak_core::CompactionTurnInput>, prior_summary: Option<String>, max_chars: Option<usize>);
-            Ok(json!({ "summary": cloak_core::fallback_extractive_compaction(&p.turns, p.prior_summary.as_deref(), p.max_chars.unwrap_or(1800)) }))
-        }
-        "local_ai.heal_tool_calls" => {
-            let p = ffi_params!(params; completion_json: String, #[serde(default)] declared_tools: Vec<String>, #[serde(default = "default_true")] scan_secrets: bool);
-            val(cloak_core::heal_local_completion_tool_calls(p.completion_json.as_bytes(), &p.declared_tools, p.scan_secrets))
-        }
-        "local_ai.strip_tool_markup" => {
-            let p = ffi_params!(params; text: String);
-            let (cleaned, stripped_count) = cloak_core::strip_leaked_tool_markup(&p.text);
-            Ok(json!({ "cleaned": cleaned, "strippedCount": stripped_count }))
-        }
-        "local_ai.prune_lean_local" => {
-            let p = ffi_params!(params; request_json: String, #[serde(default)] extra_allowed: Vec<String>);
-            val(cloak_core::prune_request_for_lean_local(p.request_json.as_bytes(), &p.extra_allowed))
-        }
-        "local_ai.build_data_recipe" => {
-            let mut req: cloak_core::DataRecipeRequest = serde_json::from_value(params).map_err(|e| FfiError::invalid(format!("invalid data recipe params: {e}")))?;
-            if req.data_dir.is_none() { req.data_dir = Some(default_data_dir()); }
-            val(cloak_core::build_training_dataset(&req).map_err(|e| FfiError::failed("data_recipe_error", e))?)
-        }
-        "local_ai.rank_gguf_pareto" => {
-            let p = ffi_params!(params; candidates: Vec<cloak_core::HfGgufCandidate>, host_ram_bytes: u64, host_free_disk_bytes: Option<u64>);
-            val(cloak_core::rank_gguf_candidates_pareto(&p.candidates, p.host_ram_bytes, p.host_free_disk_bytes))
-        }
-        "local_ai.estimate_lora_plan" => {
-            let p = ffi_params!(params; model_weight_bytes: u64, context_length: u32, host_ram_bytes: u64, #[serde(default)] resident_chat_bytes: u64, #[serde(default = "default_lora_rank")] lora_rank: u32, #[serde(default = "default_one_u32")] batch_size: u32, #[serde(default = "default_quant_bits")] quant_bits: u8);
-            val(cloak_core::estimate_apple_silicon_lora_plan(p.model_weight_bytes, p.context_length, p.host_ram_bytes, p.resident_chat_bytes, p.lora_rank, p.batch_size, p.quant_bits))
-        }
+        "agents.unwire_hermes" => { let p = ffi_params!(params; profile_name: Option<String>, home: PathBuf, backup_dir: Option<PathBuf>); Ok(json!({ "changed": cloak_core::unwire_hermes(p.profile_name.as_deref(), &p.home, p.backup_dir.as_deref()).map_err(|e| FfiError::failed("agent_error", e))? })) }
+        "agents.audit_hermes_cloud_migration" => { let p = ffi_params!(params; profile_name: Option<String>, home: PathBuf); val(cloak_core::audit_hermes_profile_for_cloud(p.profile_name.as_deref(), &p.home)) }
+        "agents.export_hermes_cloud_bundle" => { let p = ffi_params!(params; profile_name: Option<String>, home: PathBuf, output_dir: PathBuf, #[serde(default = "default_true")] mask_pii: bool, #[serde(default)] private_words: Vec<String>); val(cloak_core::export_hermes_cloud_migration_bundle(p.profile_name.as_deref(), &p.home, &p.output_dir, p.mask_pii, &p.private_words).map_err(|e| FfiError::failed("agent_error", e))?) }
+        "agents.hermes_remote_mcp_status" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, security_profile: SecurityProfile, #[serde(default)] offline_session_enforced: bool); val(cloak_core::hermes_remote_mcp_status(&p.data_dir.unwrap_or_else(default_data_dir), p.security_profile, p.offline_session_enforced)) }
+        "agents.hermes_remote_mcp_create" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, door_port: u16, label: String, ttl_minutes: u32, #[serde(default)] allow_memory: bool, #[serde(default)] allow_write_draft: bool, security_profile: SecurityProfile, #[serde(default)] offline_session_enforced: bool); val(cloak_core::create_hermes_remote_mcp_lease(&p.data_dir.unwrap_or_else(default_data_dir), p.door_port, &p.label, p.ttl_minutes, p.allow_memory, p.allow_write_draft, p.security_profile, p.offline_session_enforced).map_err(|e| FfiError::failed("agent_error", e))?) }
+        "agents.hermes_remote_mcp_revoke" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, lease_id: Option<String>); Ok(json!({ "revoked": cloak_core::revoke_hermes_remote_mcp_lease(&p.data_dir.unwrap_or_else(default_data_dir), p.lease_id.as_deref()).map_err(|e| FfiError::failed("agent_error", e))? })) }
+        "agents.hermes_remote_mcp_validate" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, token: String, security_profile: SecurityProfile, #[serde(default)] offline_session_enforced: bool); let token = Zeroizing::new(p.token); val(cloak_core::validate_hermes_remote_mcp_token(&p.data_dir.unwrap_or_else(default_data_dir), &token, p.security_profile, p.offline_session_enforced)) }
+        "agents.hermes_remote_mcp_scrub_and_record" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, lease_id: Uuid, json_utf8: String); let (clean, n) = cloak_core::redact_remote_mcp_json_secrets(p.json_utf8.as_bytes()); cloak_core::record_hermes_remote_mcp_call(&p.data_dir.unwrap_or_else(default_data_dir), p.lease_id, n); Ok(json!({ "jsonUtf8": String::from_utf8_lossy(&clean), "secretsRedacted": n })) }
+        // ---- Local AI Power Features ----
+        "local_ai.list_skills" => { let p = ffi_params!(params; home_dir: PathBuf, data_dir: Option<PathBuf>); val(cloak_core::discover_skill_catalog(&p.home_dir, &p.data_dir.unwrap_or_else(default_data_dir))) }
+        "local_ai.resolve_grounding" => { let mut req: cloak_core::LocalGroundingRequest = serde_json::from_value(params).map_err(|e| FfiError::invalid(format!("invalid grounding params: {e}")))?; if req.data_dir.as_os_str().is_empty() { req.data_dir = default_data_dir(); } val(cloak_core::resolve_local_grounding(&req)) }
+        "local_ai.context_budget" => val(cloak_core::estimate_local_context_budget(&serde_json::from_value::<cloak_core::ContextBudgetRequest>(params).map_err(|e| FfiError::invalid(format!("invalid context budget params: {e}")))?)),
+        "local_ai.compaction_prompt" => { let p = ffi_params!(params; turns: Vec<cloak_core::CompactionTurnInput>, prior_summary: Option<String>); Ok(json!({ "prompt": cloak_core::build_compaction_prompt(&p.turns, p.prior_summary.as_deref()) })) }
+        "local_ai.fallback_compact" => { let p = ffi_params!(params; turns: Vec<cloak_core::CompactionTurnInput>, prior_summary: Option<String>, max_chars: Option<usize>); Ok(json!({ "summary": cloak_core::fallback_extractive_compaction(&p.turns, p.prior_summary.as_deref(), p.max_chars.unwrap_or(1800)) })) }
+        "local_ai.heal_tool_calls" => { let p = ffi_params!(params; completion_json: String, #[serde(default)] declared_tools: Vec<String>, #[serde(default = "default_true")] scan_secrets: bool); val(cloak_core::heal_local_completion_tool_calls(p.completion_json.as_bytes(), &p.declared_tools, p.scan_secrets)) }
+        "local_ai.strip_tool_markup" => { let (cleaned, stripped_count) = cloak_core::strip_leaked_tool_markup(&ffi_params!(params; text: String).text); Ok(json!({ "cleaned": cleaned, "strippedCount": stripped_count })) }
+        "local_ai.prune_lean_local" => { let p = ffi_params!(params; request_json: String, #[serde(default)] extra_allowed: Vec<String>); val(cloak_core::prune_request_for_lean_local(p.request_json.as_bytes(), &p.extra_allowed)) }
+        "local_ai.build_data_recipe" => { let mut req: cloak_core::DataRecipeRequest = serde_json::from_value(params).map_err(|e| FfiError::invalid(format!("invalid data recipe params: {e}")))?; if req.data_dir.is_none() { req.data_dir = Some(default_data_dir()); } val(cloak_core::build_training_dataset(&req).map_err(|e| FfiError::failed("data_recipe_error", e))?) }
+        "local_ai.rank_gguf_pareto" => { let p = ffi_params!(params; candidates: Vec<cloak_core::HfGgufCandidate>, host_ram_bytes: u64, host_free_disk_bytes: Option<u64>); val(cloak_core::rank_gguf_candidates_pareto(&p.candidates, p.host_ram_bytes, p.host_free_disk_bytes)) }
+        "local_ai.estimate_lora_plan" => { let p = ffi_params!(params; model_weight_bytes: u64, context_length: u32, host_ram_bytes: u64, #[serde(default)] resident_chat_bytes: u64, #[serde(default = "default_lora_rank")] lora_rank: u32, #[serde(default = "default_one_u32")] batch_size: u32, #[serde(default = "default_quant_bits")] quant_bits: u8); val(cloak_core::estimate_apple_silicon_lora_plan(p.model_weight_bytes, p.context_length, p.host_ram_bytes, p.resident_chat_bytes, p.lora_rank, p.batch_size, p.quant_bits)) }
         "local_ai.resolve_model_matrix" => {
             let p = ffi_params!(default params; data_dir: Option<PathBuf>, platform: Option<String>, ram_gib: Option<u32>, vram_gib: Option<u32>, backend: Option<String>, #[serde(default)] chip_tier: u8, free_disk_gib: Option<u32>);
             let (allowed, recommended) = cloak_core::ModelMatrixStore::new(&p.data_dir.unwrap_or_else(default_data_dir)).load_verified();
@@ -582,56 +503,23 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
             if p.backend.is_some() { q.backend = p.backend; }
             val(cloak_core::resolve_machine_model_matrix(&allowed, &recommended, &q))
         }
-        "local_ai.apply_thinking_budget" => {
-            let p = ffi_params!(params; request_json: String, budget_tokens: Option<u32>);
-            let (out, applied) = cloak_core::apply_thinking_budget_to_request(p.request_json.as_bytes(), p.budget_tokens);
-            Ok(json!({ "dataUtf8": String::from_utf8_lossy(&out), "applied": applied }))
-        }
-        "local_ai.cut_thought_continuation" => {
-            let p = ffi_params!(params; partial: String);
-            Ok(json!({ "continuation": cloak_core::build_cut_thought_continuation(&p.partial) }))
-        }
+        "local_ai.apply_thinking_budget" => { let p = ffi_params!(params; request_json: String, budget_tokens: Option<u32>); let (out, applied) = cloak_core::apply_thinking_budget_to_request(p.request_json.as_bytes(), p.budget_tokens); Ok(json!({ "dataUtf8": String::from_utf8_lossy(&out), "applied": applied })) }
+        "local_ai.cut_thought_continuation" => Ok(json!({ "continuation": cloak_core::build_cut_thought_continuation(&ffi_params!(params; partial: String).partial) })),
         "local_ai.guard_repetition_loop" => val(cloak_core::detect_and_trim_repetition_loop(&ffi_params!(params; text: String).text)),
-        "local_ai.guard_completion_loops" => {
-            let p = ffi_params!(params; completion_json: String);
-            let (out, saved) = cloak_core::guard_completion_json_loops(p.completion_json.as_bytes());
-            Ok(json!({ "dataUtf8": String::from_utf8_lossy(&out), "trimmedTokens": saved }))
-        }
-        "local_ai.scan_adoptable_weights" => {
-            let p = ffi_params!(params; home_dir: PathBuf, data_dir: Option<PathBuf>, host_ram_bytes: u64);
-            val(cloak_core::scan_adoptable_local_weights(&p.home_dir, &p.data_dir.unwrap_or_else(default_data_dir), p.host_ram_bytes))
-        }
-        "local_ai.adopt_weight_zero_copy" => {
-            let p = ffi_params!(params; source_path: PathBuf, data_dir: Option<PathBuf>, host_ram_bytes: u64, free_disk_bytes: Option<u64>);
-            val(cloak_core::adopt_local_weight_zero_copy(&p.source_path, &p.data_dir.unwrap_or_else(default_data_dir), p.host_ram_bytes, p.free_disk_bytes).map_err(|e| FfiError::failed("adopt_error", e))?)
-        }
-        "local_ai.import_agent_sessions" => {
-            let p = ffi_params!(params; home_dir: PathBuf, #[serde(default)] sources: Vec<String>, #[serde(default = "default_true")] scrub_secrets: bool, #[serde(default = "default_true")] mask_pii: bool, #[serde(default)] private_words: Vec<String>, max_sessions: Option<usize>);
-            val(cloak_core::import_external_agent_sessions(&p.home_dir, &p.sources, p.scrub_secrets, p.mask_pii, &p.private_words, p.max_sessions.unwrap_or(15)))
-        }
-        "local_ai.analyze_prefix_boundary" => {
-            let p = ffi_params!(params; prev_request: Option<Value>, curr_request: Value, usage: Option<Value>);
-            val(cloak_core::analyze_prefix_boundary(p.prev_request.as_ref(), &p.curr_request, p.usage.as_ref()))
-        }
-        "local_ai.lora_parse_metric" => {
-            let p = ffi_params!(params; line: String, total_iters: u32, step1_started_ms: Option<u64>, now_ms: u64);
-            val(cloak_core::parse_mlx_lora_metric_line(&p.line, p.total_iters, p.step1_started_ms, p.now_ms))
-        }
-        "local_ai.lora_evaluate_promotion" => {
-            let p = ffi_params!(params; base_pass_pct: f64, adapter_pass_pct: f64, base_tps: f64, adapter_tps: f64);
-            val(cloak_core::evaluate_lora_promotion(p.base_pass_pct, p.adapter_pass_pct, p.base_tps, p.adapter_tps))
-        }
-        "local_ai.speculative_qualify" => {
-            let p = ffi_params!(params; base_url: String, target_model: String, draft_model: String);
-            val(ffi_runtime().block_on(cloak_core::qualify_speculative_loopback(&p.base_url, &p.target_model, &p.draft_model)).map_err(|e| FfiError::failed("speculative_error", e))?)
-        }
+        "local_ai.guard_completion_loops" => { let (out, saved) = cloak_core::guard_completion_json_loops(ffi_params!(params; completion_json: String).completion_json.as_bytes()); Ok(json!({ "dataUtf8": String::from_utf8_lossy(&out), "trimmedTokens": saved })) }
+        "local_ai.scan_adoptable_weights" => { let p = ffi_params!(params; home_dir: PathBuf, data_dir: Option<PathBuf>, host_ram_bytes: u64); val(cloak_core::scan_adoptable_local_weights(&p.home_dir, &p.data_dir.unwrap_or_else(default_data_dir), p.host_ram_bytes)) }
+        "local_ai.adopt_weight_zero_copy" => { let p = ffi_params!(params; source_path: PathBuf, data_dir: Option<PathBuf>, host_ram_bytes: u64, free_disk_bytes: Option<u64>); val(cloak_core::adopt_local_weight_zero_copy(&p.source_path, &p.data_dir.unwrap_or_else(default_data_dir), p.host_ram_bytes, p.free_disk_bytes).map_err(|e| FfiError::failed("adopt_error", e))?) }
+        "local_ai.import_agent_sessions" => { let p = ffi_params!(params; home_dir: PathBuf, #[serde(default)] sources: Vec<String>, #[serde(default = "default_true")] scrub_secrets: bool, #[serde(default = "default_true")] mask_pii: bool, #[serde(default)] private_words: Vec<String>, max_sessions: Option<usize>); val(cloak_core::import_external_agent_sessions(&p.home_dir, &p.sources, p.scrub_secrets, p.mask_pii, &p.private_words, p.max_sessions.unwrap_or(15))) }
+        "local_ai.analyze_prefix_boundary" => { let p = ffi_params!(params; prev_request: Option<Value>, curr_request: Value, usage: Option<Value>); val(cloak_core::analyze_prefix_boundary(p.prev_request.as_ref(), &p.curr_request, p.usage.as_ref())) }
+        "local_ai.lora_parse_metric" => { let p = ffi_params!(params; line: String, total_iters: u32, step1_started_ms: Option<u64>, now_ms: u64); val(cloak_core::parse_mlx_lora_metric_line(&p.line, p.total_iters, p.step1_started_ms, p.now_ms)) }
+        "local_ai.lora_evaluate_promotion" => { let p = ffi_params!(params; base_pass_pct: f64, adapter_pass_pct: f64, base_tps: f64, adapter_tps: f64); val(cloak_core::evaluate_lora_promotion(p.base_pass_pct, p.adapter_pass_pct, p.base_tps, p.adapter_tps)) }
+        "local_ai.speculative_qualify" => { let p = ffi_params!(params; base_url: String, target_model: String, draft_model: String); val(ffi_runtime().block_on(cloak_core::qualify_speculative_loopback(&p.base_url, &p.target_model, &p.draft_model)).map_err(|e| FfiError::failed("speculative_error", e))?) }
         "local_ai.mcp_tool_defs" => val(cloak_core::local_ai_mcp_tool_definitions()),
         "local_ai.mcp_dispatch" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, home_dir: Option<PathBuf>, name: String, #[serde(default)] arguments: Value, profile: Option<SecurityProfile>);
             let dir = p.data_dir.unwrap_or_else(default_data_dir);
             let home = p.home_dir.or_else(cloak_core::user_home_dir).unwrap_or_else(|| dir.clone());
-            cloak_core::dispatch_local_ai_mcp_tool(&dir, &home, &p.name, &p.arguments, p.profile.unwrap_or(SecurityProfile::LocalOnly))
-                .map_err(|e| FfiError::failed("local_ai_mcp_error", e))
+            cloak_core::dispatch_local_ai_mcp_tool(&dir, &home, &p.name, &p.arguments, p.profile.unwrap_or(SecurityProfile::LocalOnly)).map_err(|e| FfiError::failed("local_ai_mcp_error", e))
         }
         "mcp_firewall.tokenize_tool_name" => val(MCPFirewallPolicy::tokenize_tool_name(&ffi_params!(params; name: String).name)),
         "mcp_firewall.is_likely_mutating_tool" => Ok(json!({ "mutating": MCPFirewallPolicy::is_likely_mutating_tool(&ffi_params!(params; name: String).name) })),
@@ -743,209 +631,64 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
             let cancelled = download_tasks().lock().unwrap_or_else(|e| e.into_inner()).get(&tid).is_some_and(|e| { e.cancel.store(true, Ordering::Relaxed); true });
             Ok(json!({ "cancelled": cancelled }))
         }
-        "models.inspect_local_gguf" => {
-            let p = ffi_params!(params; path: PathBuf, host_ram_bytes: Option<u64>, host_free_disk_bytes: Option<u64>);
-            let ram = p.host_ram_bytes.unwrap_or_else(|| detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824));
-            val(inspect_local_gguf_file(&p.path, ram, p.host_free_disk_bytes).map_err(|e| FfiError::failed("studio_error", e))?)
-        }
+        "models.inspect_local_gguf" => { let p = ffi_params!(params; path: PathBuf, host_ram_bytes: Option<u64>, host_free_disk_bytes: Option<u64>); val(inspect_local_gguf_file(&p.path, p.host_ram_bytes.unwrap_or_else(|| detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824)), p.host_free_disk_bytes).map_err(|e| FfiError::failed("studio_error", e))?) }
         "models.inspect_hf_repo" => {
-            let p = ffi_params!(params;
-                repo_ref: String,
-                preferred_file: Option<String>,
-                security_profile: Option<SecurityProfile>,
-                #[serde(default)] offline_session_enforced: bool,
-                base_url: Option<String>,
-                bearer_token: Option<String>,
-                host_ram_bytes: Option<u64>,
-                host_free_disk_bytes: Option<u64>
-            );
-            let cfg = HfInspectConfig {
-                security_profile: p.security_profile.unwrap_or(SecurityProfile::LocalOnly),
-                offline_session_enforced: p.offline_session_enforced,
-                base_url: p.base_url.unwrap_or_else(|| DEFAULT_HUGGINGFACE_BASE_URL.into()),
-                bearer_token: p.bearer_token,
-                host_ram_bytes: p.host_ram_bytes.unwrap_or_else(|| detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824)),
-                host_free_disk_bytes: p.host_free_disk_bytes,
-                is_apple_silicon: is_apple_silicon_host(),
-            };
+            let p = ffi_params!(params; repo_ref: String, preferred_file: Option<String>, security_profile: Option<SecurityProfile>, #[serde(default)] offline_session_enforced: bool, base_url: Option<String>, bearer_token: Option<String>, host_ram_bytes: Option<u64>, host_free_disk_bytes: Option<u64>);
+            let cfg = HfInspectConfig { security_profile: p.security_profile.unwrap_or(SecurityProfile::LocalOnly), offline_session_enforced: p.offline_session_enforced, base_url: p.base_url.unwrap_or_else(|| DEFAULT_HUGGINGFACE_BASE_URL.into()), bearer_token: p.bearer_token, host_ram_bytes: p.host_ram_bytes.unwrap_or_else(|| detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824)), host_free_disk_bytes: p.host_free_disk_bytes, is_apple_silicon: is_apple_silicon_host() };
             val(ffi_runtime().block_on(inspect_hf_gguf_repo(&p.repo_ref, p.preferred_file.as_deref(), &cfg)).map_err(|e| FfiError::failed("studio_error", e))?)
         }
         "models.search_hf_gguf" => {
-            let p = ffi_params!(params;
-                query: String,
-                limit: Option<usize>,
-                security_profile: Option<SecurityProfile>,
-                #[serde(default)] offline_session_enforced: bool,
-                base_url: Option<String>
-            );
-            let cfg = HfInspectConfig {
-                security_profile: p.security_profile.unwrap_or(SecurityProfile::LocalOnly),
-                offline_session_enforced: p.offline_session_enforced,
-                base_url: p.base_url.unwrap_or_else(|| DEFAULT_HUGGINGFACE_BASE_URL.into()),
-                ..Default::default()
-            };
+            let p = ffi_params!(params; query: String, limit: Option<usize>, security_profile: Option<SecurityProfile>, #[serde(default)] offline_session_enforced: bool, base_url: Option<String>);
+            let cfg = HfInspectConfig { security_profile: p.security_profile.unwrap_or(SecurityProfile::LocalOnly), offline_session_enforced: p.offline_session_enforced, base_url: p.base_url.unwrap_or_else(|| DEFAULT_HUGGINGFACE_BASE_URL.into()), ..Default::default() };
             val(ffi_runtime().block_on(search_hf_gguf_repos(&p.query, p.limit.unwrap_or(10), &cfg)).map_err(|e| FfiError::failed("studio_error", e))?)
         }
-        "models.list_pinned_artifacts" => {
-            let dir = ffi_params!(default params; data_dir: Option<PathBuf>).data_dir.unwrap_or_else(default_data_dir);
-            val(PinnedArtifactStore::open(&dir).data)
-        }
+        "models.list_pinned_artifacts" => val(PinnedArtifactStore::open(&ffi_params!(default params; data_dir: Option<PathBuf>).data_dir.unwrap_or_else(default_data_dir)).data),
         "models.pin_artifact" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, artifact: ModelArtifact, profile: Option<ExecutionProfile>, engine_build: Option<String>, backend: Option<String>);
-            let dir = p.data_dir.unwrap_or_else(default_data_dir);
-            let mut store = PinnedArtifactStore::open(&dir);
-            let prof = p.profile.unwrap_or_else(|| ExecutionProfile::default_for_artifact(
-                &p.artifact,
-                p.engine_build.unwrap_or_else(|| "built-in".into()),
-                p.backend.unwrap_or_else(|| format!("{:?}", detect_gpu_backend()).to_ascii_lowercase()),
-            ));
+            let mut store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
+            let prof = p.profile.unwrap_or_else(|| ExecutionProfile::default_for_artifact(&p.artifact, p.engine_build.unwrap_or_else(|| "built-in".into()), p.backend.unwrap_or_else(|| format!("{:?}", detect_gpu_backend()).to_ascii_lowercase())));
             let added = store.pin_side_by_side(p.artifact, prof).map_err(|e| FfiError::failed("studio_error", e))?;
             Ok(json!({ "addedSideBySide": added, "store": store.data }))
         }
-        "models.remove_pinned_artifact" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, artifact_id: String);
-            let mut store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
-            let removed = store.remove_artifact(&p.artifact_id).map_err(|e| FfiError::failed("studio_error", e))?;
-            Ok(json!({ "removed": removed, "store": store.data }))
-        }
-        "models.set_active_pinned_artifact" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, artifact_id: Option<String>);
-            let mut store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
-            store.set_active(p.artifact_id).map_err(|e| FfiError::failed("studio_error", e))?;
-            val(store.data)
-        }
+        "models.remove_pinned_artifact" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, artifact_id: String); let mut store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir)); let removed = store.remove_artifact(&p.artifact_id).map_err(|e| FfiError::failed("studio_error", e))?; Ok(json!({ "removed": removed, "store": store.data })) }
+        "models.set_active_pinned_artifact" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, artifact_id: Option<String>); let mut store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir)); store.set_active(p.artifact_id).map_err(|e| FfiError::failed("studio_error", e))?; val(store.data) }
         "models.smoke_check_loopback" => {
-            let p = ffi_params!(params;
-                data_dir: Option<PathBuf>,
-                base_url: String,
-                model_id: String,
-                artifact_id: String,
-                profile: Option<ExecutionProfile>,
-                hardware_summary: Option<String>,
-                #[serde(default)] cold_load: bool,
-                timeout_secs: Option<u64>,
-                #[serde(default)] run_json_fixture: bool,
-                #[serde(default = "default_true")] persist: bool
-            );
-            let dir = p.data_dir.unwrap_or_else(default_data_dir);
-            let mut store = PinnedArtifactStore::open(&dir);
-            let profile = match p.profile {
-                Some(pr) => pr,
-                None => store.data.profiles.iter().find(|pr| pr.artifact_id == p.artifact_id).cloned().unwrap_or_else(|| {
-                    let mut pr = ExecutionProfile {
-                        profile_id: format!("prof-{}", &p.artifact_id[..p.artifact_id.len().min(20)]),
-                        artifact_id: p.artifact_id.clone(), engine_name: "llama.cpp".into(), engine_build: "built-in".into(),
-                        backend: format!("{:?}", detect_gpu_backend()).to_ascii_lowercase(), context_length: 8_192,
-                        kv_cache_type_k: "q8_0".into(), kv_cache_type_v: "q8_0".into(), gpu_offload_layers: Some(-1),
-                        parallel_slots: 1, adapter_paths: Vec::new(), speculative_draft_id: None,
-                        chat_template_hash: None, temperature: Some(0.7), top_p: Some(0.95), seed: None, fingerprint: String::new(),
-                    };
-                    pr.refresh_fingerprint();
-                    pr
-                }),
-            };
-            let run = ffi_runtime().block_on(run_loopback_smoke_check(SmokeCheckRequest {
-                base_url: p.base_url, model_id: p.model_id, artifact_id: p.artifact_id.clone(),
-                profile, hardware_summary: p.hardware_summary.unwrap_or_else(|| "This device".into()),
-                cold_load: p.cold_load, timeout_secs: p.timeout_secs, run_json_fixture: p.run_json_fixture,
-            })).map_err(|e| FfiError::failed("studio_error", e))?;
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, base_url: String, model_id: String, artifact_id: String, profile: Option<ExecutionProfile>, hardware_summary: Option<String>, #[serde(default)] cold_load: bool, timeout_secs: Option<u64>, #[serde(default)] run_json_fixture: bool, #[serde(default = "default_true")] persist: bool);
+            let mut store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
+            let profile = p.profile.or_else(|| store.data.profiles.iter().find(|pr| pr.artifact_id == p.artifact_id).cloned()).unwrap_or_else(|| {
+                let mut pr = ExecutionProfile { profile_id: format!("prof-{}", &p.artifact_id[..p.artifact_id.len().min(20)]), artifact_id: p.artifact_id.clone(), engine_name: "llama.cpp".into(), engine_build: "built-in".into(), backend: format!("{:?}", detect_gpu_backend()).to_ascii_lowercase(), context_length: 8_192, kv_cache_type_k: "q8_0".into(), kv_cache_type_v: "q8_0".into(), gpu_offload_layers: Some(-1), parallel_slots: 1, adapter_paths: Vec::new(), speculative_draft_id: None, chat_template_hash: None, temperature: Some(0.7), top_p: Some(0.95), seed: None, fingerprint: String::new() };
+                pr.refresh_fingerprint(); pr
+            });
+            let run = ffi_runtime().block_on(run_loopback_smoke_check(SmokeCheckRequest { base_url: p.base_url, model_id: p.model_id, artifact_id: p.artifact_id.clone(), profile, hardware_summary: p.hardware_summary.unwrap_or_else(|| "This device".into()), cold_load: p.cold_load, timeout_secs: p.timeout_secs, run_json_fixture: p.run_json_fixture })).map_err(|e| FfiError::failed("studio_error", e))?;
             if p.persist { store.record_evaluation(run.clone()).map_err(|e| FfiError::failed("studio_error", e))?; }
-            let spec = store.export_connected_app_spec(&p.artifact_id);
-            Ok(json!({ "run": run, "connectedAppSpec": spec }))
+            Ok(json!({ "run": run, "connectedAppSpec": store.export_connected_app_spec(&p.artifact_id) }))
         }
-        "models.connected_app_spec" => {
-            let p = ffi_params!(default params; data_dir: Option<PathBuf>, artifact_id: Option<String>);
-            let store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
-            let target_id = p.artifact_id.or(store.data.active_artifact_id.clone());
-            val(target_id.as_deref().and_then(|id| store.export_connected_app_spec(id)))
-        }
-        "models.inspect_local_mlx" => {
-            let p = ffi_params!(params; dir: PathBuf, is_apple_silicon: Option<bool>, host_ram_bytes: Option<u64>, host_free_disk_bytes: Option<u64>);
-            let ram = p.host_ram_bytes.unwrap_or_else(|| detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824));
-            val(inspect_local_mlx_dir(&p.dir, p.is_apple_silicon.unwrap_or_else(is_apple_silicon_host), ram, p.host_free_disk_bytes).map_err(|e| FfiError::failed("studio_error", e))?)
-        }
+        "models.connected_app_spec" => { let p = ffi_params!(default params; data_dir: Option<PathBuf>, artifact_id: Option<String>); let store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir)); val(p.artifact_id.or(store.data.active_artifact_id.clone()).as_deref().and_then(|id| store.export_connected_app_spec(id))) }
+        "models.inspect_local_mlx" => { let p = ffi_params!(params; dir: PathBuf, is_apple_silicon: Option<bool>, host_ram_bytes: Option<u64>, host_free_disk_bytes: Option<u64>); val(inspect_local_mlx_dir(&p.dir, p.is_apple_silicon.unwrap_or_else(is_apple_silicon_host), p.host_ram_bytes.unwrap_or_else(|| detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824)), p.host_free_disk_bytes).map_err(|e| FfiError::failed("studio_error", e))?) }
         "models.inspect_hf_mlx_repo" => {
-            let p = ffi_params!(params;
-                repo_ref: String, security_profile: Option<SecurityProfile>, #[serde(default)] offline_session_enforced: bool,
-                base_url: Option<String>, bearer_token: Option<String>, is_apple_silicon: Option<bool>,
-                host_ram_bytes: Option<u64>, host_free_disk_bytes: Option<u64>
-            );
-            let cfg = HfInspectConfig {
-                security_profile: p.security_profile.unwrap_or(SecurityProfile::LocalOnly),
-                offline_session_enforced: p.offline_session_enforced,
-                base_url: p.base_url.unwrap_or_else(|| DEFAULT_HUGGINGFACE_BASE_URL.into()),
-                bearer_token: p.bearer_token,
-                host_ram_bytes: p.host_ram_bytes.unwrap_or_else(|| detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824)),
-                host_free_disk_bytes: p.host_free_disk_bytes,
-                is_apple_silicon: p.is_apple_silicon.unwrap_or_else(is_apple_silicon_host),
-            };
+            let p = ffi_params!(params; repo_ref: String, security_profile: Option<SecurityProfile>, #[serde(default)] offline_session_enforced: bool, base_url: Option<String>, bearer_token: Option<String>, is_apple_silicon: Option<bool>, host_ram_bytes: Option<u64>, host_free_disk_bytes: Option<u64>);
+            let cfg = HfInspectConfig { security_profile: p.security_profile.unwrap_or(SecurityProfile::LocalOnly), offline_session_enforced: p.offline_session_enforced, base_url: p.base_url.unwrap_or_else(|| DEFAULT_HUGGINGFACE_BASE_URL.into()), bearer_token: p.bearer_token, host_ram_bytes: p.host_ram_bytes.unwrap_or_else(|| detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824)), host_free_disk_bytes: p.host_free_disk_bytes, is_apple_silicon: p.is_apple_silicon.unwrap_or_else(is_apple_silicon_host) };
             val(ffi_runtime().block_on(inspect_hf_mlx_repo(&p.repo_ref, &cfg)).map_err(|e| FfiError::failed("studio_error", e))?)
         }
         "models.search_hf_mlx" => {
             let p = ffi_params!(params; query: String, limit: Option<usize>, security_profile: Option<SecurityProfile>, #[serde(default)] offline_session_enforced: bool, base_url: Option<String>);
-            let cfg = HfInspectConfig {
-                security_profile: p.security_profile.unwrap_or(SecurityProfile::LocalOnly),
-                offline_session_enforced: p.offline_session_enforced,
-                base_url: p.base_url.unwrap_or_else(|| DEFAULT_HUGGINGFACE_BASE_URL.into()),
-                ..Default::default()
-            };
+            let cfg = HfInspectConfig { security_profile: p.security_profile.unwrap_or(SecurityProfile::LocalOnly), offline_session_enforced: p.offline_session_enforced, base_url: p.base_url.unwrap_or_else(|| DEFAULT_HUGGINGFACE_BASE_URL.into()), ..Default::default() };
             val(ffi_runtime().block_on(search_hf_mlx_repos(&p.query, p.limit.unwrap_or(10), &cfg)).map_err(|e| FfiError::failed("studio_error", e))?)
         }
-        "models.extended_eval" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, #[serde(flatten)] req: ExtendedEvalRequest, #[serde(default = "default_true")] persist: bool);
-            let summary = ffi_runtime().block_on(run_extended_evaluation(p.req)).map_err(|e| FfiError::failed("studio_error", e))?;
-            if p.persist {
-                let mut store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
-                store.record_evaluation(summary.run.clone()).map_err(|e| FfiError::failed("studio_error", e))?;
-            }
-            val(summary)
-        }
-        "models.compare_profiles" => {
-            let req: CompareProfilesRequest = parse_params(params)?;
-            val(ffi_runtime().block_on(compare_two_profiles(req)).map_err(|e| FfiError::failed("studio_error", e))?)
-        }
+        "models.extended_eval" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, #[serde(flatten)] req: ExtendedEvalRequest, #[serde(default = "default_true")] persist: bool); let summary = ffi_runtime().block_on(run_extended_evaluation(p.req)).map_err(|e| FfiError::failed("studio_error", e))?; if p.persist { PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir)).record_evaluation(summary.run.clone()).map_err(|e| FfiError::failed("studio_error", e))?; } val(summary) }
+        "models.compare_profiles" => val(ffi_runtime().block_on(compare_two_profiles(parse_params::<CompareProfilesRequest>(params)?)).map_err(|e| FfiError::failed("studio_error", e))?),
         "models.context_inspector" => val(build_context_inspector_snapshot(&parse_params::<ContextInspectorInput>(params)?)),
         "models.platform_isolation_posture" => val(detect_platform_isolation_posture()),
-        "models.staged_workspace_create" => {
-            let p = ffi_params!(params; project_root: PathBuf, selected_rel_paths: Vec<String>, staging_root: Option<PathBuf>);
-            let root = p.staging_root.unwrap_or_else(|| default_data_dir().join("staged-workspaces"));
-            val(create_staged_workspace(&p.project_root, &p.selected_rel_paths, &root).map_err(|e| FfiError::failed("studio_error", e))?)
-        }
-        "models.staged_workspace_diff" => {
-            let p = ffi_params!(params; session: StagedWorkspaceSession);
-            let manifest = build_staged_diff_manifest(&p.session).map_err(|e| FfiError::failed("studio_error", e))?;
-            let mobile_summary = manifest.to_mobile_approval_summary();
-            Ok(json!({ "manifest": manifest, "mobileSummary": mobile_summary }))
-        }
-        "models.staged_workspace_apply" => {
-            let p = ffi_params!(params; session: StagedWorkspaceSession, approved_manifest_sha256: String);
-            val(apply_staged_diff(&p.session, &p.approved_manifest_sha256).map_err(|e| FfiError::failed("studio_error", e))?)
-        }
+        "models.staged_workspace_create" => { let p = ffi_params!(params; project_root: PathBuf, selected_rel_paths: Vec<String>, staging_root: Option<PathBuf>); val(create_staged_workspace(&p.project_root, &p.selected_rel_paths, &p.staging_root.unwrap_or_else(|| default_data_dir().join("staged-workspaces"))).map_err(|e| FfiError::failed("studio_error", e))?) }
+        "models.staged_workspace_diff" => { let manifest = build_staged_diff_manifest(&ffi_params!(params; session: StagedWorkspaceSession).session).map_err(|e| FfiError::failed("studio_error", e))?; let mobile = manifest.to_mobile_approval_summary(); Ok(json!({ "manifest": manifest, "mobileSummary": mobile })) }
+        "models.staged_workspace_apply" => { let p = ffi_params!(params; session: StagedWorkspaceSession, approved_manifest_sha256: String); val(apply_staged_diff(&p.session, &p.approved_manifest_sha256).map_err(|e| FfiError::failed("studio_error", e))?) }
         "models.offline_readiness" => val(check_offline_readiness(&parse_params::<OfflineReadinessInput>(params)?)),
         "models.prepare_cloud_escalation" => val(prepare_cloud_escalation_bundle(&parse_params::<EscalationBuildRequest>(params)?).map_err(|e| FfiError::failed("studio_error", e))?),
-        "models.export_mobile_mesh_models" => {
-            let dir = ffi_params!(default params; data_dir: Option<PathBuf>).data_dir.unwrap_or_else(default_data_dir);
-            val(export_pinned_models_for_mobile_companion(&PinnedArtifactStore::open(&dir)))
-        }
-        "models.export_recipe_bundle" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, artifact_id: String, source_device_label: Option<String>);
-            let store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
-            val(export_model_recipe_bundle(&store, &p.artifact_id, p.source_device_label.as_deref().unwrap_or("This device")).map_err(|e| FfiError::failed("studio_error", e))?)
-        }
-        "models.import_recipe_bundle" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, recipe_json: String);
-            let mut store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
-            let art = import_model_recipe_bundle(&mut store, &p.recipe_json).map_err(|e| FfiError::failed("studio_error", e))?;
-            Ok(json!({ "artifact": art, "store": store.data }))
-        }
-        "models.owned_device_scope_from_account" => {
-            let p = ffi_params!(params; profile: SecurityProfile, account: RegentsAccountSummary, #[serde(default)] selected_device_ids: Vec<String>);
-            val(build_owned_device_scope_from_regents_account(p.profile, &p.account, &p.selected_device_ids).map_err(|e| FfiError::failed("studio_error", e))?)
-        }
-        "models.narrow_owned_device_scope" => {
-            let p = ffi_params!(params; scope: OwnedDeviceScope, subset_device_ids: Vec<String>);
-            val(narrow_owned_device_scope(&p.scope, &p.subset_device_ids))
-        }
+        "models.export_mobile_mesh_models" => val(export_pinned_models_for_mobile_companion(&PinnedArtifactStore::open(&ffi_params!(default params; data_dir: Option<PathBuf>).data_dir.unwrap_or_else(default_data_dir)))),
+        "models.export_recipe_bundle" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, artifact_id: String, source_device_label: Option<String>); val(export_model_recipe_bundle(&PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir)), &p.artifact_id, p.source_device_label.as_deref().unwrap_or("This device")).map_err(|e| FfiError::failed("studio_error", e))?) }
+        "models.import_recipe_bundle" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, recipe_json: String); let mut store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir)); let art = import_model_recipe_bundle(&mut store, &p.recipe_json).map_err(|e| FfiError::failed("studio_error", e))?; Ok(json!({ "artifact": art, "store": store.data })) }
+        "models.owned_device_scope_from_account" => { let p = ffi_params!(params; profile: SecurityProfile, account: RegentsAccountSummary, #[serde(default)] selected_device_ids: Vec<String>); val(build_owned_device_scope_from_regents_account(p.profile, &p.account, &p.selected_device_ids).map_err(|e| FfiError::failed("studio_error", e))?) }
+        "models.narrow_owned_device_scope" => { let p = ffi_params!(params; scope: OwnedDeviceScope, subset_device_ids: Vec<String>); val(narrow_owned_device_scope(&p.scope, &p.subset_device_ids)) }
         "agents.wire_with_model_spec" => {
             let p = ffi_params!(params;
                 tool: DetectedCodingTool,
@@ -1124,8 +867,12 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
 fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
     let tm_err = |e: cloak_core::taskmarket::TaskmarketError| FfiError::failed("taskmarket_error", e);
     let open = |d: Option<PathBuf>| TaskmarketController::open(d.unwrap_or_else(default_data_dir)).map_err(tm_err);
+    let open_with_ledger = |d: Option<PathBuf>, lp: Option<PathBuf>| {
+        let dir = d.unwrap_or_else(default_data_dir);
+        match lp { Some(p) => TaskmarketController::open_with_spend_ledger(dir, p), None => TaskmarketController::open(dir) }.map_err(tm_err)
+    };
     match op {
-        "taskmarket.snapshot" => val(open(ffi_params!(default params; data_dir: Option<PathBuf>).data_dir)?.snapshot()),
+        "taskmarket.snapshot" => { let p = ffi_params!(default params; data_dir: Option<PathBuf>, spend_ledger_path: Option<PathBuf>); val(open_with_ledger(p.data_dir, p.spend_ledger_path)?.snapshot()) }
         "taskmarket.export_wallet_entry" => val(open(ffi_params!(default params; data_dir: Option<PathBuf>).data_dir)?.export_wallet_vault_entry().map_err(tm_err)?),
         "taskmarket.update_config" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, #[serde(flatten)] patch: TaskmarketConfigPatch); let mut c = open(p.data_dir)?; c.update_config(p.patch).map_err(tm_err)?; val(c.snapshot()) }
         "taskmarket.update_grant" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, #[serde(flatten)] patch: DeviceGrantPatch); let mut c = open(p.data_dir)?; c.update_grant(p.patch).map_err(tm_err)?; val(c.snapshot()) }
@@ -1217,8 +964,8 @@ fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
             val(open(p.data_dir)?.approve_op_with_biometric(p.op_id, p.artifact_id.as_deref(), p.biometric_verified).map_err(tm_err)?)
         }
         "taskmarket.execute_op" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, op_id: Uuid, #[serde(default)] private_key_hex: Option<String>, caller_auth: Option<CallerAuth>, spend_policy: Option<SpendPolicy>);
-            let mut c = open(p.data_dir)?;
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, spend_ledger_path: Option<PathBuf>, op_id: Uuid, #[serde(default)] private_key_hex: Option<String>, caller_auth: Option<CallerAuth>, spend_policy: Option<SpendPolicy>);
+            let mut c = open_with_ledger(p.data_dir, p.spend_ledger_path)?;
             let signer = match p.private_key_hex.filter(|k| !k.trim().is_empty()) {
                 Some(raw) => { let key = Zeroizing::new(raw); EvmSecp256k1Signer::from_private_key_hex(key.to_string()).map_err(tm_err)? }
                 None => c.load_vault_signer().map_err(tm_err)?.ok_or_else(|| FfiError::new("taskmarket_error", "No Taskmarket wallet configured in vault; create or import one first."))?,
@@ -1228,8 +975,8 @@ fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
             val(ffi_runtime().block_on(c.execute_op(p.op_id, adp.as_ref(), &signer, p.caller_auth.as_ref(), &p.spend_policy.unwrap_or_default())).map_err(tm_err)?)
         }
         "taskmarket.retry_op" => {
-            let p = ffi_params!(params; data_dir: Option<PathBuf>, op_id: Uuid, caller_auth: Option<CallerAuth>);
-            let mut c = open(p.data_dir)?;
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, spend_ledger_path: Option<PathBuf>, op_id: Uuid, caller_auth: Option<CallerAuth>);
+            let mut c = open_with_ledger(p.data_dir, p.spend_ledger_path)?;
             let adp = c.build_adapter(c.journal.get(p.op_id).map(|o| o.approved_max_micro_usd).unwrap_or(0)).map_err(tm_err)?;
             let fallback_auth = if p.caller_auth.is_none() { c.load_vault_signer().ok().flatten().and_then(|s| s.caller_auth(&format!("taskmarket:resume:{}", p.op_id)).ok()) } else { None };
             val(ffi_runtime().block_on(c.resume_operation(p.op_id, adp.as_ref(), p.caller_auth.as_ref().or(fallback_auth.as_ref()))).map_err(tm_err)?)
@@ -1241,7 +988,7 @@ fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
         "taskmarket.action_queue" => { let p = ffi_params!(default params; data_dir: Option<PathBuf>, limit: Option<u32>, cursor: Option<String>, caller_auth: Option<CallerAuth>); let c = open(p.data_dir)?; let adp = c.build_adapter(0).map_err(tm_err)?; ffi_runtime().block_on(c.get_action_queue(adp.as_ref(), p.limit.unwrap_or(20), p.cursor.as_deref(), p.caller_auth.as_ref())).map_err(tm_err) }
         "taskmarket.ack_notifications" => { let p = ffi_params!(default params; data_dir: Option<PathBuf>, #[serde(default)] ids: Vec<String>); let mut c = open(p.data_dir)?; let cleared = c.acknowledge_notifications(&p.ids).map_err(tm_err)?; Ok(json!({ "cleared": cleared, "snapshot": c.snapshot() })) }
         "taskmarket.terms_bounds" => { let p = ffi_params!(default params; data_dir: Option<PathBuf>, chain_id: Option<u64>); let c = open(p.data_dir)?; let adp = c.build_adapter(0).map_err(tm_err)?; ffi_runtime().block_on(adp.terms_bounds(p.chain_id.or(Some(c.config.chain_id)))).map_err(tm_err) }
-        "taskmarket.reset_corrupt_spend_ledger" => { let p = ffi_params!(default params; data_dir: Option<PathBuf>, #[serde(default)] carry_forward_spent_today_micro_usd: u64); let mut c = open(p.data_dir)?; c.acknowledge_and_reset_corrupt_spend_ledger(p.carry_forward_spent_today_micro_usd).map_err(tm_err)?; val(c.snapshot()) }
+        "taskmarket.reset_corrupt_spend_ledger" => { let p = ffi_params!(default params; data_dir: Option<PathBuf>, spend_ledger_path: Option<PathBuf>, #[serde(default)] carry_forward_spent_today_micro_usd: u64); let mut c = open_with_ledger(p.data_dir, p.spend_ledger_path)?; c.acknowledge_and_reset_corrupt_spend_ledger(p.carry_forward_spent_today_micro_usd).map_err(tm_err)?; val(c.snapshot()) }
         "taskmarket.stage_and_check_artifact" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, task_id: String, source_path: PathBuf, file_name: String, mime_type: String, role: Option<String>, #[serde(default)] checks: Vec<TaskCheckSpec>);
             val(open(p.data_dir)?.stage_artifact(&p.task_id, &p.source_path, &p.file_name, &p.mime_type, p.role.as_deref().unwrap_or("final"), &p.checks).map_err(tm_err)?)

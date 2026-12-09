@@ -68,6 +68,7 @@ camel_enum!(tagged "state" pub enum ChatTurnReviewDto {
 });
 
 pub_dtos! {
+    struct SecretBackingDto { backing_label: String, degraded_fallback: bool, #[serde(default, skip_serializing_if = "Option::is_none")] warning: Option<String> }
     struct SpendPolicyDto { enabled: bool, #[serde(alias = "dailyLimitMicroUSD")] daily_limit_micro_usd: u64, #[serde(alias = "monthlyLimitMicroUSD")] monthly_limit_micro_usd: Option<u64>, #[serde(alias = "perCallLimitMicroUSD")] per_call_limit_micro_usd: u64, allowed_networks: Vec<String> }
     struct SpendReceiptDto {
         id: String, timestamp: String, service: String, provider: String, network: String, asset: String, funding_kind: String, cost_source: String,
@@ -103,9 +104,12 @@ pub_dtos! {
         openrouter_require_zdr: bool, openrouter_allowed_hosts: Vec<String>, openrouter_attribution: bool,
         engy_require_zdr: bool, engy_allowed_regions: Vec<String>, engy_request_toploc: bool,
         chutes_e2ee_enabled: bool, offline_session_enforced: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")] config_load_error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] quarantined_config_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] secret_backing: Option<SecretBackingDto>,
     }
     struct ConnectedAppDto {
-        id: String, name: String, key_prefix: String, route: Option<DoorRoute>, effective_route: DoorRoute, local_only: bool, model_override: Option<String>,
+        id: String, name: String, key_prefix: String, route: Option<DoorRoute>, effective_route: DoorRoute, #[serde(default)] route_blocked: bool, local_only: bool, model_override: Option<String>,
         allowed_alternatives: Vec<DoorRoute>, paused: bool, pinned: bool, spent_today_micro_usd: u64, reserved_today_micro_usd: u64,
         spent_this_month_micro_usd: u64, reserved_this_month_micro_usd: u64, daily_limit_micro_usd: Option<u64>, monthly_limit_micro_usd: Option<u64>,
         per_request_limit_micro_usd: Option<u64>, #[serde(default)] project_id: Option<String>, created_at: String,
@@ -145,14 +149,14 @@ pub_dtos! {
     struct TripwirePromptEvent { id: String, app_name: String, destination: String, secret_kinds: Vec<String>, can_reroute_local: bool, timeout_seconds: u32 }
     struct DiscoveredLocalServerDto { kind: String, base_url: String, models: Vec<String>, effort_models: Vec<String>, active: bool, #[serde(default)] execution_locality: String, #[serde(default)] locality_note: String, #[serde(default)] target_evidence: Vec<cloak_door::TargetEvidence> }
     struct RagFolderDto { id: String, path: String, name: String, file_count: usize, chunk_count: usize, tag_count: usize, wikilink_count: usize, last_indexed_at: Option<String>, watching: bool }
-    struct ProviderCredentialsStatusDto { has_near_key: bool, has_venice_key: bool, has_surplus_key: bool, configured_providers: Vec<String>, provider_key_meta: BTreeMap<String, cloak_core::ProviderKeyMetadata>, near_sidecar_available: bool, near_sidecar_path: Option<String>, sender_sidecar_available: bool, tor_socks_available: bool, tor_socks_addr: Option<String>, active_local_server_url: Option<String> }
+    struct ProviderCredentialsStatusDto { has_near_key: bool, has_venice_key: bool, has_surplus_key: bool, configured_providers: Vec<String>, provider_key_meta: BTreeMap<String, cloak_core::ProviderKeyMetadata>, near_sidecar_available: bool, near_sidecar_path: Option<String>, sender_sidecar_available: bool, tor_socks_available: bool, tor_socks_addr: Option<String>, active_local_server_url: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] secret_backing: Option<SecretBackingDto> }
     struct SmartPrivateSuggestionDto { preset: SmartPrivatePreset, route: DoorRoute, ready: bool }
     #[derive(Default)] struct NearAttestationResultDto { ok: bool, model: String, model_servers: usize, gpus: usize, model_key_fingerprint: Option<String>, gateway_tls_sha256: Option<String>, tls_protocol: Option<String>, tls_key_exchange: Option<String>, hybrid_pqc: bool, summary: String }
     struct VeniceConnectionCheckDto { ok: bool, model_count: usize, sample_models: Vec<String>, via_tor: bool, latency_ms: u64, summary: String }
     struct UnifiedActivityEntryDto { id: String, timestamp: String, source: String, actor: String, status: String, title: String, detail: String, #[serde(default, skip_serializing_if = "Option::is_none")] cost_text: Option<String> }
     struct CloudActivityExportDto { filename: String, mime_type: String, content: String }
-    struct ChainBalanceRowDto { #[serde(flatten)] row: ChainBalanceRow, address: Option<String> }
-    struct ChainBalanceSummaryDto { total_formatted_usd: String, total_eth_text: Option<String>, is_eth_only: bool, is_low_balance: bool, exceeds_beta_guidance: bool, chains: Vec<ChainBalanceRowDto> }
+    struct ChainBalanceRowDto { #[serde(flatten)] row: ChainBalanceRow, address: Option<String>, #[serde(default)] unavailable: bool, #[serde(default, skip_serializing_if = "Option::is_none")] error: Option<String> }
+    struct ChainBalanceSummaryDto { total_formatted_usd: String, total_eth_text: Option<String>, is_eth_only: bool, is_low_balance: bool, exceeds_beta_guidance: bool, #[serde(default)] has_unavailable_chains: bool, chains: Vec<ChainBalanceRowDto> }
     struct BridgeQuoteRequestDto { origin: BridgeAsset, destination: BridgeAsset, amount_text: String, #[serde(default)] custom_recipient: Option<String> }
     struct BridgeExecuteRequestDto { request_id: String, #[serde(flatten)] quote: BridgeQuoteRequestDto }
     struct BridgeQuoteDto { request_id: String, origin: BridgeAsset, destination: BridgeAsset, amount_in_formatted: String, amount_in_symbol: String, amount_out_formatted: String, amount_out_symbol: String, fee_usd: String, eta_seconds: u64, gasless_permit: bool, deposit_address: String, privacy_notice: String, circle_note: Option<String> }
@@ -162,9 +166,9 @@ pub_dtos! {
     struct ManagedLlamaStatusDto { running: bool, model_id: Option<String>, model_name: Option<String>, base_url: Option<String>, gpu_backend: String, has_vision_mmproj: bool, summary: String, stop: Option<ModelStopDto> }
     struct ModelStopDto { model_id: String, title: String, remedy: String, fix: ModelFix }
     struct HyperVPreflightCheckItemDto { id: String, label: String, ok: bool, detail: String }
-    struct HyperVPreflightDto { ready: bool, os_supported: bool, os_version: String, vm_compute_available: bool, compute_core_dll_found: bool, guest_kernel_found: bool, guest_initrd_found: bool, payment_disk_found: bool, tor_binary_found: bool, nicless_guaranteed: bool, remediation_powershell: Option<String>, summary: String, checks: Vec<HyperVPreflightCheckItemDto> }
+    struct HyperVPreflightDto { ready: bool, os_supported: bool, os_version: String, vm_compute_available: bool, compute_core_dll_found: bool, guest_kernel_found: bool, guest_initrd_found: bool, payment_disk_found: bool, tor_binary_found: bool, nicless_guaranteed: bool, #[serde(default)] zkapi_supported: bool, remediation_powershell: Option<String>, summary: String, checks: Vec<HyperVPreflightCheckItemDto> }
     struct StopDto { title: String, remedy: String, start_again: bool }
-    struct Phase3RuntimeStatusDto { tor_state: String, tor_bootstrap_percent: u8, tor_summary: String, tor_socks_addr: Option<String>, tor_binary_path: Option<String>, cover_traffic_locked_on: bool, cover_target_count: usize, hyperv_preflight: HyperVPreflightDto, vm_state: String, vm_summary: String, zkapi_ready: bool, tor_stop: Option<StopDto>, vm_stop: Option<StopDto>, vm_last_check: Option<StartupCheck> }
+    struct Phase3RuntimeStatusDto { tor_state: String, tor_bootstrap_percent: u8, tor_summary: String, tor_socks_addr: Option<String>, tor_binary_path: Option<String>, cover_traffic_locked_on: bool, cover_target_count: usize, hyperv_preflight: HyperVPreflightDto, vm_state: String, vm_summary: String, zkapi_ready: bool, #[serde(default)] zkapi_supported: bool, tor_stop: Option<StopDto>, vm_stop: Option<StopDto>, vm_last_check: Option<StartupCheck> }
 }
 
 pub_dtos!(@plain
@@ -270,12 +274,19 @@ impl From<&CoreSpendSnapshot> for SpendSnapshot {
         }
     }
 }
+impl From<cloak_core::SecretBackingStatus> for SecretBackingDto {
+    fn from(s: cloak_core::SecretBackingStatus) -> Self { Self { backing_label: s.label, degraded_fallback: s.degraded_fallback, warning: s.warning } }
+}
 impl ConnectedAppDto {
-    pub fn from_core(app: &CoreConnectedAppDto, key_prefix: String, default_route: DoorRoute, profile: SecurityProfile, spend: AppSpendSummary) -> Self {
+    pub fn from_core(app: &CoreConnectedAppDto, key_prefix: String, default_route: DoorRoute, profile: SecurityProfile, smart_auto_failover: bool, spend: AppSpendSummary) -> Self {
         let (p, cand) = (&app.policy, app.policy.route.unwrap_or(default_route));
+        let (effective_route, route_blocked) = if p.local_only { (DoorRoute::Local, false) }
+            else if profile.allows_route(cand) { (cand, false) }
+            else if let Some(&alt) = p.allowed_alternatives.iter().find(|&&r| profile.allows_route(r)) { (alt, false) }
+            else if smart_auto_failover && cand.is_cloud() && profile.allows_route(DoorRoute::Zkapi) { (DoorRoute::Zkapi, false) }
+            else { (cand, true) };
         Self {
-            id: app.id.to_string(), name: app.name.clone(), key_prefix, route: p.route,
-            effective_route: if !p.local_only && profile.allows_route(cand) { cand } else { DoorRoute::Local },
+            id: app.id.to_string(), name: app.name.clone(), key_prefix, route: p.route, effective_route, route_blocked,
             local_only: p.local_only, model_override: p.model_override.clone(), allowed_alternatives: p.allowed_alternatives.clone(),
             paused: p.is_paused, pinned: p.pinned_to_menu_bar, spent_today_micro_usd: spend.spent_today_micro_usd,
             reserved_today_micro_usd: spend.reserved_micro_usd, spent_this_month_micro_usd: spend.spent_this_month_micro_usd,
@@ -330,9 +341,12 @@ impl ChainBalanceSummaryDto {
     pub fn from_core(s: ChainBalanceSummary, addrs: &ChainWalletAddresses) -> Self {
         let chains = s.chains.into_iter().map(|row| ChainBalanceRowDto {
             address: match row.id { ChainId::Arc => &addrs.arc, ChainId::Base => &addrs.base, ChainId::Tempo => &addrs.tempo, ChainId::Ethereum => &addrs.ethereum }.clone(),
-            row,
+            row, unavailable: false, error: None,
         }).collect();
-        Self { total_formatted_usd: s.total_formatted_usd, total_eth_text: s.total_eth_text, is_eth_only: s.is_eth_only, is_low_balance: s.is_low_balance, exceeds_beta_guidance: s.exceeds_beta_guidance, chains }
+        Self { total_formatted_usd: s.total_formatted_usd, total_eth_text: s.total_eth_text, is_eth_only: s.is_eth_only, is_low_balance: s.is_low_balance, exceeds_beta_guidance: s.exceeds_beta_guidance, has_unavailable_chains: false, chains }
+    }
+    pub fn mark_unavailable(&mut self, id: ChainId, err: String) {
+        if let Some(c) = self.chains.iter_mut().find(|c| c.row.id == id) { c.unavailable = true; c.error = Some(err); self.has_unavailable_chains = true; }
     }
 }
 impl BridgeQuoteDto {
@@ -406,18 +420,25 @@ impl ModelStopDto {
 }
 impl From<HyperVPreflightReport> for HyperVPreflightDto {
     fn from(r: HyperVPreflightReport) -> Self {
+        let zkapi_supported = cloak_core::zkapi_supported_on_platform(cloak_core::PlatformKind::current());
         let (vm_on, guest_ok, found) = (r.vm_platform_enabled && r.computecore_available, r.kernel_image_present && r.initrd_present, |p: bool| if p { "Installed" } else { "Missing" }.into());
-        let checks = [
-            ("os", "Windows version", r.supported_os, r.os_version.clone()), ("vmcompute", "Virtual Machine Platform", vm_on, if vm_on { "On" } else { "Off" }.into()),
-            ("guest", "VM files", guest_ok, found(guest_ok)), ("tor", "Tor", r.tor_binary_present, found(r.tor_binary_present)),
-            ("disk", "Payment disk", r.payment_disk_present, if r.payment_disk_present { "Ready" } else { "Not created yet" }.into()),
-            ("nicless", "Network card", true, "None. All traffic goes over Tor.".into()),
-        ].into_iter().map(|(id, label, ok, detail)| HyperVPreflightCheckItemDto { id: id.into(), label: label.into(), ok, detail }).collect();
+        let mk = |(id, label, ok, detail): (&str, &str, bool, String)| HyperVPreflightCheckItemDto { id: id.into(), label: label.into(), ok, detail };
+        let (checks, nicless_guaranteed, summary, remediation_powershell) = if cfg!(target_os = "linux") {
+            ([("os", "Platform", false, "Linux (Sealed VM runtime is not yet available on Linux)".into()), ("vmcompute", "Sealed VM", false, "Not yet available on Linux (Tor works independently)".into()),
+              ("tor", "Tor", r.tor_binary_present, found(r.tor_binary_present)), ("disk", "Payment disk", false, "Not yet available on Linux (zkAPI unavailable)".into()), ("nicless", "Network isolation", false, "Sealed VM not active on Linux".into())].into_iter().map(mk).collect(),
+             false, "The Sealed VM runtime and zkAPI are not yet available on Linux. Tor and local models work independently.".into(), None)
+        } else {
+            ([("os", "Windows version", r.supported_os, r.os_version.clone()), ("vmcompute", "Virtual Machine Platform", vm_on, if vm_on { "On" } else { "Off" }.into()),
+              ("guest", "VM files", guest_ok, found(guest_ok)), ("tor", "Tor", r.tor_binary_present, found(r.tor_binary_present)),
+              ("disk", "Payment disk", r.payment_disk_present, if r.payment_disk_present { "Ready" } else { "Not available on Windows yet (zkAPI unavailable)" }.into()),
+              ("nicless", "Network card", cfg!(windows), if cfg!(windows) { "None. All traffic goes over Tor." } else { "Sealed VM not active on this OS." }.into())].into_iter().map(mk).collect(),
+             cfg!(windows), r.summary, (!r.remediation_commands.is_empty()).then(|| r.remediation_commands.join("; ")))
+        };
         Self {
             ready: r.ready_to_boot, os_supported: r.supported_os, os_version: r.os_version, vm_compute_available: r.vm_platform_enabled,
             compute_core_dll_found: r.computecore_available, guest_kernel_found: r.kernel_image_present, guest_initrd_found: r.initrd_present,
-            payment_disk_found: r.payment_disk_present, tor_binary_found: r.tor_binary_present, nicless_guaranteed: true,
-            remediation_powershell: (!r.remediation_commands.is_empty()).then(|| r.remediation_commands.join("; ")), summary: r.summary, checks,
+            payment_disk_found: r.payment_disk_present, tor_binary_found: r.tor_binary_present, nicless_guaranteed, zkapi_supported,
+            remediation_powershell, summary, checks,
         }
     }
 }
@@ -426,10 +447,11 @@ impl Phase3RuntimeStatusDto {
     pub fn from_core(tor: TorStatus, cover_locked: bool, cover_targets: usize, preflight: HyperVPreflightReport, vm: VmStatus) -> Self {
         let tor_state = match tor.state { TorState::Bootstrapped => "running", TorState::Starting => "bootstrapping", TorState::Failed => "error", TorState::Stopped | TorState::Unavailable => "stopped" };
         let vm_state = match vm.state { VmState::Running => "running", VmState::Starting => "starting", VmState::Stopped => "stopped", VmState::Unavailable => "unavailable" };
+        let zkapi_supported = cloak_core::zkapi_supported_on_platform(cloak_core::PlatformKind::current());
         Self {
             tor_state: tor_state.into(), tor_bootstrap_percent: tor.bootstrap_percent, tor_summary: tor.summary, tor_socks_addr: tor.socks_addr,
             tor_binary_path: tor.binary_path, cover_traffic_locked_on: cover_locked, cover_target_count: cover_targets, hyperv_preflight: preflight.into(),
-            vm_state: vm_state.into(), vm_summary: vm.summary, zkapi_ready: tor.state == TorState::Bootstrapped && vm.zkapi_ready,
+            vm_state: vm_state.into(), vm_summary: vm.summary, zkapi_ready: zkapi_supported && tor.state == TorState::Bootstrapped && vm.zkapi_ready, zkapi_supported,
             tor_stop: tor.stop_reason.map(Into::into), vm_stop: vm.stop_reason.map(Into::into), vm_last_check: vm.last_check,
         }
     }

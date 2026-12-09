@@ -131,7 +131,7 @@ export function PrivateCloudView({
   useEffect(() => { if (requestedTab) setSelectedTab(requestedTab.tab); }, [requestedTab]);
   const [inspectOpen, setInspectOpen] = useState(false), [openAdv, setOpenAdv] = useState<Record<string, boolean>>({}), [walletLimit, setWalletLimit] = useState(50);
   const [creds, setCreds] = useState<ProviderCredentialsStatusDto | null>(null), [wallets, setWallets] = useState<VaultWalletDto[]>([]);
-  const [balances, setBalances] = useState<ChainBalanceSummaryDto | null>(null), [veniceCredit, setVeniceCredit] = useState<VeniceCreditBalanceDto | null>(null);
+  const [balances, setBalances] = useState<ChainBalanceSummaryDto | null>(null), [balError, setBalError] = useState<string | null>(null), [veniceCredit, setVeniceCredit] = useState<VeniceCreditBalanceDto | null>(null);
   const [providerDefs, setProviderDefs] = useState<ProviderDefinitionDto[]>([]), [compatNote, setCompatNote] = useState<string | null>(null), [pendingExternalUrl, setPendingExternalUrl] = useState<string | null>(null);
   const [primeTeamDraft, setPrimeTeamDraft] = useState(state.primeTeamId ?? ""), [orHostsDraft, setOrHostsDraft] = useState((state.openrouterAllowedHosts ?? []).join(", ")), [engyRegionsDraft, setEngyRegionsDraft] = useState((state.engyAllowedRegions ?? []).join(", "));
   const [modal, setModal] = useState<null | "bridge" | "arc" | "traces" | "terms" | "veniceTopUp" | "createWallet" | "exportVault" | "importVault">(null);
@@ -142,18 +142,19 @@ export function PrivateCloudView({
   const fw = state.firewallSnapshot, profile = state.securityProfile, termsAccepted = state.walletTermsAccepted;
   const allowedTabs = allowedCloudTabsForProfile(profile), activeTab = resolveCloudTab(selectedTab, profile), daemonAct = useKeyedAsync();
 
+  const readBalances = useCallback(async () => { try { const b = await cloakIpc.getWalletBalances(); setBalError(null); return b; } catch (err) { setBalError(errText(err)); return null; } }, []);
   const refreshBalAct = useAsyncAction(async (): Promise<VeniceCreditBalanceDto | null> => {
     const canReadVenice = profile === "privateCloud" && (termsAccepted || Boolean(creds?.hasVeniceKey));
     if (!termsAccepted && !canReadVenice) return null;
-    const [next, vc] = await Promise.all([termsAccepted ? cloakIpc.getWalletBalances().catch(() => null) : Promise.resolve(null), canReadVenice ? cloakIpc.getVeniceCreditBalance().catch(() => null) : Promise.resolve(null)]);
+    const [next, vc] = await Promise.all([termsAccepted ? readBalances() : Promise.resolve(null), canReadVenice ? cloakIpc.getVeniceCreditBalance().catch(() => null) : Promise.resolve(null)]);
     if (next) setBalances(next); if (vc) setVeniceCredit(vc); return vc;
   });
   const refreshBalances = useCallback(async () => (await refreshBalAct.run()) ?? null, [refreshBalAct.run]);
   const refreshCloudState = useCallback(async () => {
-    const [status, list, bal, p3] = await Promise.all([cloakIpc.getProviderCredentialsStatus(), cloakIpc.listVaultWallets(), termsAccepted ? cloakIpc.getWalletBalances().catch(() => null) : Promise.resolve(null), cloakIpc.getPhase3RuntimeStatus().catch(() => null)]);
+    const [status, list, bal, p3] = await Promise.all([cloakIpc.getProviderCredentialsStatus(), cloakIpc.listVaultWallets(), termsAccepted ? readBalances() : Promise.resolve(null), cloakIpc.getPhase3RuntimeStatus().catch(() => null)]);
     const vc = profile === "privateCloud" && (termsAccepted || status.hasVeniceKey) ? await cloakIpc.getVeniceCreditBalance().catch(() => null) : null;
     setCreds(status); onCredentialsUpdated(status); setWallets(list); if (bal) setBalances(bal); if (vc) setVeniceCredit(vc); if (p3) onPhase3StatusUpdated(p3);
-  }, [onCredentialsUpdated, onPhase3StatusUpdated, termsAccepted, profile]);
+  }, [onCredentialsUpdated, onPhase3StatusUpdated, readBalances, termsAccepted, profile]);
   useEffect(() => { void refreshCloudState(); }, [refreshCloudState, profile, termsAccepted]);
   useEffect(() => { void cloakIpc.listProviderDefinitions().then((list) => { if (Array.isArray(list)) setProviderDefs(list); }).catch(() => {}); }, []);
   useEffect(() => { setCompatNote(null); }, [activeTab]);
@@ -184,18 +185,19 @@ export function PrivateCloudView({
     setCreds(next); onCredentialsUpdated(next); onAnnounce(val ? "Provider key saved" : "Provider key cleared");
   };
 
-  const totalHeadline = balances ? (balances.isEthOnly ? `Total: ${balances.totalEthText ?? "0.0000 ETH"}` : `Total: ${balances.totalFormattedUsd}`) : "Total: $0.00";
+  const someBalUnavailable = Boolean(balances && (balances.hasUnavailableChains || balances.chains.some((c) => c.unavailable))), allBalUnavailable = Boolean(balances && balances.chains.length > 0 && balances.chains.every((c) => c.unavailable));
+  const totalHeadline = balances ? (allBalUnavailable ? "Total: Unknown" : `${balances.isEthOnly ? `Total: ${balances.totalEthText ?? "Unknown"}` : `Total: ${balances.totalFormattedUsd}`}${someBalUnavailable ? " (partial)" : ""}`) : (balError ? "Total: Unknown" : "Loading balances…");
   const secondaryEth = balances && !balances.isEthOnly && balances.totalEthText ? balances.totalEthText : null;
+  const isLinux = state.platform === "linux", zkapiUnsupported = isLinux || phase3Status?.zkapiSupported === false;
+  const sb = state.secretBacking ?? creds?.secretBacking ?? null;
   const cloudStop = phase3Status ? firstStop(phase3Status) : null, torStop = phase3Status?.torStop ?? null, vmStop = phase3Status?.vmStop ?? null, preflight = phase3Status?.hypervPreflight ?? null;
   const torWords = torStop ? `${torStop.title} ${torStop.remedy}` : (phase3Status?.torSummary ?? "Checking Tor status…");
   const vmWords = vmStop ? `${vmStop.title} ${vmStop.remedy}` : (phase3Status?.vmSummary ?? "Checking this PC…");
-  const remediation = preflight && !preflight.ready
-    ? state.platform === "linux" ? ["Linux KVM sealed microVM requires unprivileged /dev/kvm access. Grant your user KVM access with:", 'sudo usermod -aG kvm "$USER"', "Linux KVM group command"] as const
-      : preflight.remediationPowershell ? ["To turn on Hyper-V and Virtual Machine Platform, run this in PowerShell as administrator:", preflight.remediationPowershell, "Hyper-V PowerShell command"] as const : null
-    : null;
+  const remediation = !isLinux && preflight && !preflight.ready && preflight.remediationPowershell
+    ? ["To turn on Hyper-V and Virtual Machine Platform, run this in PowerShell as administrator:", preflight.remediationPowershell, "Hyper-V PowerShell command"] as const : null;
   const compatPill = (id: CompatTab) => creds?.configuredProviders?.includes(id) ? <StatusPill tone="green">Key saved</StatusPill> : <StatusPill tone="neutral">Not set</StatusPill>;
   const providerRowsByTab: Record<Exclude<CloudProviderTab, "wallets">, { title: string; rail: string; status: ReactNode }> = {
-    zkapi: { title: "Anon Inference", rail: "Pays in ETH with unlinkable ZK proofs over Tor", status: phase3Status?.zkapiReady ? <StatusPill tone="green">Ready</StatusPill> : <StatusPill tone="neutral">{phase3Status?.vmState === "running" ? "VM running" : "Stopped"}</StatusPill> },
+    zkapi: { title: "Anon Inference", rail: "Pays in ETH with unlinkable ZK proofs over Tor", status: zkapiUnsupported ? <StatusPill tone="amber">Unavailable</StatusPill> : phase3Status?.zkapiReady ? <StatusPill tone="green">Ready</StatusPill> : <StatusPill tone="neutral">{phase3Status?.vmState === "running" ? "VM running" : "Stopped"}</StatusPill> },
     boundless: { title: "Boundless", rail: "Pays per prompt in USDC.e on Tempo", status: creds?.senderSidecarAvailable ? <StatusPill tone="green">Ready</StatusPill> : <StatusPill tone="neutral">Unavailable</StatusPill> },
     surplus: { title: "Surplus", rail: creds?.hasSurplusKey && !wallets.some((w) => w.kind === "surplus") ? "Your Surplus API key" : "Discounted ZDR · Base USDC (x402) or API key", status: wallets.some((w) => w.kind === "surplus") ? <StatusPill tone="green">Wallet ready</StatusPill> : creds?.hasSurplusKey ? <StatusPill tone="green">Key saved</StatusPill> : <StatusPill tone="neutral">Not configured</StatusPill> },
     venice: { title: "Venice", rail: state.venicePays === "key" ? "Venice account — DIEM / USD credits" : "Pays in USDC on Base (x402)", status: state.venicePays === "key" ? (creds?.hasVeniceKey ? <StatusPill tone="green">Key saved</StatusPill> : <StatusPill tone="amber">Key missing</StatusPill>) : <StatusPill tone={veniceCredit?.walletCreditUsd ? "green" : "neutral"}>{veniceCredit?.walletCreditUsd != null ? `${dollarsToCents(veniceCredit.walletCreditUsd)} credit` : "Base USDC"}</StatusPill> },
@@ -250,7 +252,8 @@ export function PrivateCloudView({
                         <button type="button" disabled={refreshBalAct.busy} onClick={() => void refreshBalances()} aria-label="Refresh wallet balances" title="Refresh balances" className="cloak-btn-secondary inline-flex h-[31px] w-[31px] items-center justify-center p-0"><RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${refreshBalAct.busy ? "animate-spin" : ""}`} /></button>
                       </div>
                     </div>
-                    {balances?.chains.length ? <div className="divide-y divide-hairline border-t border-hairline">{balances.chains.map((c) => <div key={c.id} className="flex items-center justify-between gap-3 py-2.5"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-baseline gap-2"><span className="min-w-0 text-[13.5px] font-medium [overflow-wrap:anywhere]">{c.name}</span><span className="text-[12px] text-muted">{c.assetLabel}</span></div>{c.detailText && <p className="mt-0.5 min-w-0 text-[11.5px] tabular-nums text-sec [overflow-wrap:anywhere]">{c.detailText}</p>}</div><span className={`shrink-0 text-[13.5px] tabular-nums ${c.hasBalance ? "font-semibold text-ink" : "font-normal text-muted"}`}>{c.amountText}</span></div>)}</div> : null}
+                    {balances?.chains.length ? <div className="divide-y divide-hairline border-t border-hairline">{balances.chains.map((c) => <div key={c.id} className="flex items-center justify-between gap-3 py-2.5"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-baseline gap-2"><span className="min-w-0 text-[13.5px] font-medium [overflow-wrap:anywhere]">{c.name}</span><span className="text-[12px] text-muted">{c.assetLabel}</span></div>{(c.error || c.detailText) && <p className={`mt-0.5 min-w-0 text-[11.5px] tabular-nums [overflow-wrap:anywhere] ${c.unavailable ? "text-warn" : "text-sec"}`}>{c.error ?? c.detailText}</p>}</div><span className={`shrink-0 text-[13.5px] tabular-nums ${c.unavailable ? "font-medium text-warn" : c.hasBalance ? "font-semibold text-ink" : "font-normal text-muted"}`}>{c.unavailable ? "Unknown" : c.amountText}</span></div>)}</div> : null}
+                    {(balError || someBalUnavailable) && <p role="alert" className="text-[12px] text-warn">{balError ? `Couldn't read wallet balances (${balError}).` : "One or more chain balances couldn't be read — totals may be incomplete."}</p>}
                     <p className="flex min-h-[18px] items-center gap-1.5 text-[12px] text-warn">{balances?.isLowBalance ? <><AlertCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /><span>Running low. Add $5 to $20 to the wallet your chats use.</span></> : balances?.exceedsBetaGuidance ? <><ShieldCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /><span>Beta: keep wallet balances small ($5 to $20) and keep an encrypted wallet backup.</span></> : null}</p>
                   </section>
                   {profile === "privateCloud" && state.venicePays === "key" && creds?.hasVeniceKey && <section className="cloak-card p-4"><VeniceAccountCreditSection hasVeniceKey canReachCloud credit={veniceCredit} refreshing={refreshBalAct.busy} onRefresh={() => void refreshBalances()} /></section>}
@@ -280,7 +283,8 @@ export function PrivateCloudView({
                       <button type="button" disabled={!wallets.length} onClick={() => setModal("exportVault")} className="cloak-btn-secondary inline-flex items-center gap-1.5"><Download aria-hidden="true" className="h-3.5 w-3.5" />Export Backup…</button>
                       <button type="button" onClick={() => setModal("importVault")} className="cloak-btn-secondary inline-flex items-center gap-1.5"><Upload aria-hidden="true" className="h-3.5 w-3.5" />Import Backup…</button>
                     </>}>
-                      <p className="text-[12.5px] text-sec">Your wallets stay on this {deviceNoun(state.platform)}, encrypted to {secretAccountLabel(state.platform)}. Private keys never appear in logs, settings files or on screen.</p>
+                      {sb?.degradedFallback && <AlertBanner tone="warn" role="alert" title={sb.backingLabel || "Local key file fallback"}><p className="text-sec">{sb.warning || "OS keyring is unavailable; wallets are sealed with an owner-only local key file rather than your system keyring."}</p></AlertBanner>}
+                      <p className="text-[12.5px] text-sec">Your wallets stay on this {deviceNoun(state.platform)}, {sb?.degradedFallback ? `sealed with ${sb.backingLabel || "a local key file"} (OS keyring unavailable)` : `encrypted to ${secretAccountLabel(state.platform)}`}. Private keys never appear in logs, settings files or on screen.</p>
                       {!wallets.length ? <SubtlePanel className="p-4 text-[12.5px] text-sec">No wallets yet. Create one, or import a backup from Regents Cloak on Mac, Windows, or Linux.</SubtlePanel> : (
                         <div>
                           <div className="cloak-subtle divide-y divide-hairline">{wallets.slice(0, walletLimit).map((w) => { const m = VAULT_WALLET_KIND_META[w.kind]; return (
@@ -407,8 +411,8 @@ export function PrivateCloudView({
           )}
 
           {activeTab === "zkapi" && (
-            <ProviderCard title="Anon Inference (zkAPI)" rail="Ethereum Mainnet ETH · unlinkable ZK proofs" summary={`Runs in a sealed virtual machine on this ${deviceNoun(state.platform)} with no network card of its own. All its traffic goes over Tor, and its payment disk is encrypted.`}
-              status={phase3Status?.zkapiReady ? <StatusPill tone="green" icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>zkAPI Ready</StatusPill> : <StatusPill tone="amber" icon={<Lock aria-hidden="true" className="h-3 w-3" />}>{phase3Status?.vmState === "running" ? "VM running · zkAPI unavailable" : "VM stopped"}</StatusPill>}
+            <ProviderCard title="Anon Inference (zkAPI)" rail="Ethereum Mainnet ETH · unlinkable ZK proofs" summary={zkapiUnsupported ? "Sealed VM and zkAPI Anon Inference are not available on this platform yet. Tor still works for Boundless, Venice, Surplus, and NEAR AI." : `Runs in a sealed virtual machine on this ${deviceNoun(state.platform)} with no network card of its own. All its traffic goes over Tor, and its payment disk is encrypted.`}
+              status={zkapiUnsupported ? <StatusPill tone="amber" icon={<Lock aria-hidden="true" className="h-3 w-3" />}>Unavailable on {isLinux ? "Linux" : "this platform"}</StatusPill> : phase3Status?.zkapiReady ? <StatusPill tone="green" icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>zkAPI Ready</StatusPill> : <StatusPill tone="amber" icon={<Lock aria-hidden="true" className="h-3 w-3" />}>{phase3Status?.vmState === "running" ? "VM running · zkAPI unavailable" : "VM stopped"}</StatusPill>}
               advancedOpen={Boolean(openAdv.zkapi)} onToggleAdvanced={() => toggleAdv("zkapi")}
               advancedContent={<div className="space-y-3">
                 {phase3Status?.torBinaryPath && <p className="font-mono-cloak text-[11.5px] min-w-0 truncate text-muted" title={phase3Status.torBinaryPath}>Tor: {phase3Status.torBinaryPath}</p>}
@@ -422,20 +426,26 @@ export function PrivateCloudView({
                 </div>
                 <div className="space-y-1"><ProgressBar percent={phase3Status?.torBootstrapPercent ?? 0} label="Tor connection progress" /><div className="flex flex-wrap items-start justify-between gap-3 text-[11.5px]"><p className="min-h-12 min-w-0 flex-1 leading-4 line-clamp-3 text-sec" title={torWords}>{torStop ? <><span className="font-medium text-ink">{torStop.title}</span> {torStop.remedy}</> : torWords}</p><span className="inline-flex shrink-0 items-center gap-1 leading-4 font-medium text-ok"><Lock aria-hidden="true" className="h-3 w-3" />Cover traffic always on ({plural(phase3Status?.coverTargetCount ?? 0, "page", "pages")})</span></div></div>
               </SubtlePanel>
-              <SubtlePanel className="p-3.5 space-y-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <p className="text-[13px] font-semibold">Sealed VM</p>
-                    <p className="min-h-12 text-[11.5px] leading-4 line-clamp-3 text-sec" title={vmWords}>{vmStop ? <><span className="font-medium text-ink">{vmStop.title}</span> {vmStop.remedy}</> : vmWords}</p>
-                    <KvList className="space-y-0.5 text-[11.5px]" rows={[{ label: "Memory", value: memory ? (memory.total === null ? "Can't be measured" : formatBytes(memory.total)) : "Measuring…" }, { label: "Last check", value: lastCheckText(phase3Status?.vmLastCheck ?? null) }]} />
+              {zkapiUnsupported ? (
+                <AlertBanner tone="warn" title={isLinux ? "Sealed VM & zkAPI unavailable on Linux" : "zkAPI Anon Inference unavailable on this platform"}>
+                  <p className="text-sec">{isLinux ? "Linux builds do not ship a Sealed VM launcher yet. Use Tor above with Boundless, Venice, Surplus, or NEAR AI instead." : (phase3Status?.vmSummary || "The Sealed VM payment disk is not available in this build.")}</p>
+                </AlertBanner>
+              ) : <>
+                <SubtlePanel className="p-3.5 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p className="text-[13px] font-semibold">Sealed VM</p>
+                      <p className="min-h-12 text-[11.5px] leading-4 line-clamp-3 text-sec" title={vmWords}>{vmStop ? <><span className="font-medium text-ink">{vmStop.title}</span> {vmStop.remedy}</> : vmWords}</p>
+                      <KvList className="space-y-0.5 text-[11.5px]" rows={[{ label: "Memory", value: memory ? (memory.total === null ? "Can't be measured" : formatBytes(memory.total)) : "Measuring…" }, { label: "Last check", value: lastCheckText(phase3Status?.vmLastCheck ?? null) }]} />
+                    </div>
+                    <DaemonToggleBtn running={phase3Status?.vmState === "running"} busy={daemonAct.busyKey === "vm"} disabled={daemonAct.busyKey === "vm" || (phase3Status?.vmState !== "running" && !preflight?.ready)} stopLabel="Stop VM" startLabel={vmStop?.startAgain ? "Start Again" : "Start Sealed VM"} onClick={() => toggleDaemon("vm")} />
                   </div>
-                  <DaemonToggleBtn running={phase3Status?.vmState === "running"} busy={daemonAct.busyKey === "vm"} disabled={daemonAct.busyKey === "vm" || (phase3Status?.vmState !== "running" && !preflight?.ready)} stopLabel="Stop VM" startLabel={vmStop?.startAgain ? "Start Again" : "Start Sealed VM"} onClick={() => toggleDaemon("vm")} />
-                </div>
-                {(preflight?.checks.length ?? 0) > 0 && <ul className="grid gap-1.5 sm:grid-cols-2">{preflight!.checks.map((item) => <li key={item.id} className="flex items-start gap-2 rounded-[6px] border border-hairline bg-card px-2.5 py-2 text-[11.5px]">{item.ok ? <CheckCircle2 aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ok" /> : <XCircle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warn" />}<div className="min-w-0"><p className="font-medium leading-tight">{item.label}</p><p className="truncate text-[11px] text-muted" title={item.detail}>{item.detail}</p></div></li>)}</ul>}
-                {remediation && <div className="space-y-1.5"><p className="text-[11.5px] font-medium text-warn">{remediation[0]}</p><CopySnippet value={remediation[1]} label={remediation[2]} onCopied={onAnnounce} /></div>}
-                {phase3Error && <p role="alert" className="text-[12px] text-err">{phase3Error}</p>}
-              </SubtlePanel>
-              {termsAccepted ? <Suspense fallback={null}><ZkApiFundsSection vmRunning={phase3Status?.vmState === "running"} stop={cloudStop?.stop ?? null} starting={daemonAct.busyKey === (cloudStop?.part === "tor" ? "tor" : "vm")} onStartAgain={() => toggleDaemon(cloudStop?.part === "tor" ? "tor" : "vm")} autoWithdraw={state.autoWithdrawBeforeExpiry} onStateUpdated={onStateUpdated} onBalancesChanged={refreshBalances} onShowQr={(title, address, assetHint) => setQrTarget({ title, address, assetHint })} onAnnounce={onAnnounce} /></Suspense> : termsPrompt}
+                  {(preflight?.checks.length ?? 0) > 0 && <ul className="grid gap-1.5 sm:grid-cols-2">{preflight!.checks.map((item) => <li key={item.id} className="flex items-start gap-2 rounded-[6px] border border-hairline bg-card px-2.5 py-2 text-[11.5px]">{item.ok ? <CheckCircle2 aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ok" /> : <XCircle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warn" />}<div className="min-w-0"><p className="font-medium leading-tight">{item.label}</p><p className="truncate text-[11px] text-muted" title={item.detail}>{item.detail}</p></div></li>)}</ul>}
+                  {remediation && <div className="space-y-1.5"><p className="text-[11.5px] font-medium text-warn">{remediation[0]}</p><CopySnippet value={remediation[1]} label={remediation[2]} onCopied={onAnnounce} /></div>}
+                  {phase3Error && <p role="alert" className="text-[12px] text-err">{phase3Error}</p>}
+                </SubtlePanel>
+                {termsAccepted ? <Suspense fallback={null}><ZkApiFundsSection vmRunning={phase3Status?.vmState === "running"} stop={cloudStop?.stop ?? null} starting={daemonAct.busyKey === (cloudStop?.part === "tor" ? "tor" : "vm")} onStartAgain={() => toggleDaemon(cloudStop?.part === "tor" ? "tor" : "vm")} autoWithdraw={state.autoWithdrawBeforeExpiry} onStateUpdated={onStateUpdated} onBalancesChanged={refreshBalances} onShowQr={(title, address, assetHint) => setQrTarget({ title, address, assetHint })} onAnnounce={onAnnounce} /></Suspense> : termsPrompt}
+              </>}
             </ProviderCard>
           )}
         </>

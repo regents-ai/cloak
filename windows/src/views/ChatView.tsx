@@ -235,7 +235,7 @@ export function ChatView({
   const [providerSwitch, setProviderSwitch] = useState<{ chat: string; route: DoorRoute } | null>(null), chatStarted = messages.length > 0 || chat.unsent !== null || chat.rewording !== null;
   const route = (providerSwitch?.chat === chat.id ? providerSwitch.route : undefined) ?? messages.at(-1)?.route ?? chat.unsent?.resend.route ?? chat.rewording?.route ?? pickedRoute;
   const chatModel = route === "local" ? undefined : (messages.filter((m) => m.route === route).at(-1)?.model ?? (chat.unsent?.resend.route === route ? chat.unsent.resend.model : undefined));
-  const venicePays = messages.find((m) => m.route === "venice" && m.pays !== undefined)?.pays ?? state.venicePays, agentChat = chatStarted ? messages[0]?.agent === true : history.agentOn && hasAgent(route);
+  const venicePays = messages.find((m) => m.route === "venice" && m.pays !== undefined)?.pays ?? state.venicePays, agentChat = chatStarted ? messages[0]?.agent === true : state.platform !== "linux" && history.agentOn && hasAgent(route);
   const lastTask = messages.map((m) => m.role).lastIndexOf("user"), vmRunning = phase3Status?.vmState === "running";
   const runBlock = cloakRunning || (routeAllowedInProfile(route, state.securityProfile) && cloudStop === null && cloakStart === null) ? null : "Start Cloak to run.";
   const [ranChats, setRanChats] = useState<ReadonlySet<string>>(() => new Set()), [rewordingModel, setRewordingModel] = useState<RewordingModelDto | null>(null);
@@ -281,7 +281,7 @@ export function ChatView({
   useEffect(() => { if (!routeAllowedInProfile(pickedRoute, state.securityProfile)) setPickedRoute("local"); }, [pickedRoute, state.securityProfile]);
 
   const chatModes = useMemo(() => {
-    const ok = (r: DoorRoute) => routeAllowedInProfile(r, state.securityProfile);
+    const ok = (r: DoorRoute) => routeAllowedInProfile(r, state.securityProfile), zkapiSupported = state.platform !== "linux" && phase3Status?.zkapiSupported !== false;
     return [
       { route: "local" as DoorRoute, label: "Local AI", enabled: true, tooltip: "Answered on this PC, for free." },
       { route: "near" as DoorRoute, label: "NEAR TEE", enabled: ok("near"), tooltip: ok("near") ? "NEAR's sealed hardware, encrypted end to end." : ROUTE_OFF },
@@ -289,9 +289,9 @@ export function ChatView({
       { route: "surplus" as DoorRoute, label: "Surplus", enabled: ok("surplus"), tooltip: ok("surplus") ? "Discounted zero-retention routing across 500+ models via isolated Base USDC or Surplus API key." : ROUTE_OFF },
       ...(tempoAvailable ? [{ route: "tempo" as DoorRoute, label: "Boundless", enabled: ok("tempo"), tooltip: ok("tempo") ? "Boundless, paid per prompt in USDC.e." : ROUTE_OFF }] : []),
       ...COMPAT_ROUTES.filter((r) => credentialsStatus?.configuredProviders?.includes(r)).map((r) => ({ route: r as DoorRoute, label: DOOR_ROUTE_META[r].shortLabel, enabled: ok(r), tooltip: ok(r) ? SUGGESTED_PROVIDER[r] : ROUTE_OFF })),
-      { route: "zkapi" as DoorRoute, label: "zkAPI", enabled: ok("zkapi"), badge: zkapiReady ? "Live" : "VM stopped", tooltip: !ok("zkapi") ? ROUTE_OFF : cloakRunning ? `Anonymous, over Tor through the ${sealedVmName(state.platform)}.` : `Anonymous, over Tor through the ${sealedVmName(state.platform)}. Cloak starts when you send.` },
+      { route: "zkapi" as DoorRoute, label: "zkAPI", enabled: ok("zkapi") && zkapiSupported, badge: !zkapiSupported ? "Unavailable" : zkapiReady ? "Live" : "VM stopped", tooltip: !zkapiSupported ? "Sealed VM / zkAPI is not available on this platform yet." : !ok("zkapi") ? ROUTE_OFF : cloakRunning ? `Anonymous, over Tor through the ${sealedVmName(state.platform)}.` : `Anonymous, over Tor through the ${sealedVmName(state.platform)}. Cloak starts when you send.` },
     ];
-  }, [state.securityProfile, state.platform, tempoAvailable, zkapiReady, cloakRunning, credentialsStatus?.configuredProviders]);
+  }, [state.securityProfile, state.platform, phase3Status?.zkapiSupported, tempoAvailable, zkapiReady, cloakRunning, credentialsStatus?.configuredProviders]);
 
   const loadModels = (listRoute: CloudRoute): Promise<ModelLists[CloudRoute]> => {
     const running = loads.current.get(listRoute); if (running) return running;
@@ -702,7 +702,7 @@ export function ChatView({
               <textarea dir="auto" id="chat-composer" ref={composerRef} rows={3} value={prompt} onChange={(e) => setPrompt(e.target.value)} onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); void (agentChat ? submitTask() : sendTurn(false)); } }} placeholder={agentChat ? "Give the agent a task… (Ctrl+Enter to run)" : route === "local" ? "Ask anything locally on this PC… (Ctrl+Enter to send)" : `Message ${DOOR_ROUTE_META[route].label} behind Cloak Privacy Shield… (Ctrl+Enter to send)`} className="cloak-input w-full resize-none" />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  {!chatStarted && hasAgent(route) && <button type="button" role="switch" aria-checked={history.agentOn} title="Runs multi-step tasks inside the Sealed VM on this PC, paid the same way as this chat." onClick={() => history.setAgentOn(!history.agentOn)} className={`inline-flex items-center gap-1.5 rounded-full border bg-subtle px-2.5 py-1 text-[11.5px] font-medium text-ink cursor-pointer transition-colors hover:bg-hover ${history.agentOn ? "border-ok-border" : "border-hairline"}`}><span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${history.agentOn ? "bg-ok" : "border border-muted"}`} /><Hammer aria-hidden="true" className="h-3.5 w-3.5" />Agent</button>}
+                  {!chatStarted && state.platform !== "linux" && hasAgent(route) && <button type="button" role="switch" aria-checked={history.agentOn} title="Runs multi-step tasks inside the Sealed VM on this PC, paid the same way as this chat." onClick={() => history.setAgentOn(!history.agentOn)} className={`inline-flex items-center gap-1.5 rounded-full border bg-subtle px-2.5 py-1 text-[11.5px] font-medium text-ink cursor-pointer transition-colors hover:bg-hover ${history.agentOn ? "border-ok-border" : "border-hairline"}`}><span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${history.agentOn ? "bg-ok" : "border border-muted"}`} /><Hammer aria-hidden="true" className="h-3.5 w-3.5" />Agent</button>}
                   {agentChat && chatStarted && vmRunning && chat.pending === null && !ranChats.has(chat.id) && <span title={STARTS_FRESH} className="inline-flex items-center gap-1 text-[11.5px] text-muted"><Info aria-hidden="true" className="h-3.5 w-3.5" />Starts fresh<span className="sr-only">. {STARTS_FRESH}</span></span>}
                   {route === "local" && activeChoice?.effort && <EffortMenu effort={state.responseEffort} onChange={(e) => void onUpdateSettings({ responseEffort: e })} />}
                   {route === "local" && <button type="button" onClick={async () => { try { await attachFiles(await pickAttachmentFiles()); } catch (e) { fail(e); } }} title="Attach text, PDF, DOCX, ODT, RTF, photo, audio or video files (or drop them here)." className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-subtle px-2.5 py-1 text-[11.5px] font-medium text-sec cursor-pointer hover:bg-hover"><Paperclip aria-hidden="true" className="h-3.5 w-3.5" />{attachingRecordings > 0 ? "Transcribing…" : attaching > 0 ? "Reading…" : "Attach"}</button>}

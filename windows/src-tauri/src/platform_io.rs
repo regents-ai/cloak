@@ -58,6 +58,7 @@ pub fn open_folder_in_os(dir: &Path) -> Result<(), AppError> {
     #[cfg(all(not(windows), not(target_os = "macos")))] let status = std::process::Command::new("xdg-open").arg(dir).spawn();
     status.map(|_| ()).map_err(|_| AppError::InvalidInput("Couldn't open the folder.".into()))
 }
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub fn configure_hidden_std(cmd: &mut std::process::Command) {
     #[cfg(windows)] { use std::os::windows::process::CommandExt; cmd.creation_flags(CREATE_NO_WINDOW); }
     cloak_core::configure_child_death_signal(cmd);
@@ -74,11 +75,23 @@ pub fn open_sqlite(path: &Path, init_sql: &str) -> rusqlite::Result<Connection> 
     Ok(db)
 }
 
+pub fn write_export_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    if !parent.exists() { fs::create_dir_all(parent)?; }
+    let tmp = parent.join(format!(".cloak-export-{}.tmp", uuid::Uuid::new_v4()));
+    let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let _ = f.set_permissions(fs::Permissions::from_mode(0o600)); }
+    if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) { let _ = fs::remove_file(&tmp); return Err(e); }
+    drop(f); #[cfg(windows)] if path.exists() { let _ = fs::remove_file(path); }
+    fs::rename(&tmp, path).inspect_err(|_| { let _ = fs::remove_file(&tmp); })
+}
+
 pub async fn save_owner_only_dialog(app: AppHandle, title: &'static str, file_name: String, filter_name: &'static str, ext: &'static str, bytes: Vec<u8>, write_err: &'static str) -> Result<Option<String>, AppError> {
     tokio::task::spawn_blocking(move || {
         let Some(picked) = app.dialog().file().set_title(title).set_file_name(&file_name).add_filter(filter_name, &[ext]).blocking_save_file() else { return Ok(None); };
         let path = picked.into_path().map_err(|_| AppError::Storage("Cloak can't save files to that location.".into()))?;
-        write_owner_only_atomically(&path, &bytes).map_err(|_| AppError::Storage(write_err.into()))?;
+        write_export_atomically(&path, &bytes).map_err(|_| AppError::Storage(write_err.into()))?;
         Ok(Some(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(file_name)))
     }).await.map_err(|_| AppError::Storage("Saving stopped before it finished.".into()))?
 }
