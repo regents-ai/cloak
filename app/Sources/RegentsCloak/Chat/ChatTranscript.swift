@@ -38,11 +38,19 @@ struct Turns: View {
                             Spacer()
                         }.padding(.bottom, 4)
                     }
-                    if let summary = conversation.compactedSummary, !summary.isEmpty, mode == .llama {
+                    let compactionData: (summary: String, count: Int)? = {
+                        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+                        if BreakUIStore.shared.isActive, mode == .llama { return BreakUIStore.shared.compaction }
+                        #endif
+                        guard let s = conversation.compactedSummary, !s.isEmpty, mode == .llama else { return nil }
+                        return (s, conversation.compactedTurnCount ?? 0)
+                    }()
+                    if let compactionData {
+                        let summary = compactionData.summary
                         HStack(spacing: 8) {
                             Image(systemName: "arrow.triangle.2.circlepath.circle.fill").font(.caption).foregroundStyle(Color.accentColor).accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 1) {
-                                Text("Compacted \(conversation.compactedTurnCount ?? 0) earlier turns (lossless rolling window)").font(.caption.weight(.medium))
+                                Text("Compacted \(compactionData.count) earlier turns (lossless rolling window)").font(.caption.weight(.medium))
                                 Text("Older messages stay intact below; the local model sees the rolling checkpoint + recent turns.").font(.caption2).foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 8)

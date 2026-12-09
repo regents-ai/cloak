@@ -276,6 +276,9 @@ struct MainWorkspaceView: View {
             }
         }
         .bugReportCornerButton()
+        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+        .modifier(BreakUIToggleChrome())
+        #endif
     }
 
     private func followReturn() {

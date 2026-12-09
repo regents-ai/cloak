@@ -68,6 +68,18 @@ public struct AgentRequest: Identifiable, Sendable {
     public internal(set) var sentReceipt: SentCloudReceipt?; public internal(set) var stage = Stage.rewording, took: Duration?, messages: [Message] = []
     public init(sender: Sender, senderName: String? = nil) { self.sender = sender; self.senderName = senderName }
     mutating func end(_ stage: Stage) { self.stage = stage; took = clock.duration(to: .now) }
+    #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+    public static func breakUIFixture(
+        senderName: String, destination: String?, model: String?, leanTokensSaved: Int, healedToolCalls: Int,
+        loopTrimmedTokens: Int, cachedPromptTokens: Int?, cacheHitPercent: Int?, shielded: Int, restored: Int, reworded: Int, projectName: String?
+    ) -> AgentRequest {
+        var r = AgentRequest(sender: .agent, senderName: senderName)
+        r.route = .local; r.destination = destination; r.model = model; r.leanTokensSaved = leanTokensSaved; r.healedToolCalls = healedToolCalls
+        r.loopTrimmedTokens = loopTrimmedTokens; r.cachedPromptTokens = cachedPromptTokens; r.cacheHitPercent = cacheHitPercent
+        r.shielded = shielded > 0 ? shielded : nil; r.restoredPlaceholderCount = restored; r.reworded = reworded > 0 ? reworded : nil
+        r.projectName = projectName; r.stage = .answered; r.took = .milliseconds(4200); return r
+    }
+    #endif
 }
 
 struct AgentStore {

@@ -14,6 +14,11 @@ extension AppDelegate {
     private static let welcomed = "welcomed"
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+        if let i = CommandLine.arguments.firstIndex(of: "--break-ui-snapshot"), i + 1 < CommandLine.arguments.count {
+            BreakUISnapshotRunner.run(outDir: CommandLine.arguments[i + 1], app: self); NSApp.terminate(nil); return
+        }
+        #endif
         if PerfBench.isActive { PerfBench.launchCodeBeginMs = Speed.millisecondsSinceLaunch() }
         Speed.sinceLaunch("launch code begins")
         signal(SIGPIPE, SIG_IGN)

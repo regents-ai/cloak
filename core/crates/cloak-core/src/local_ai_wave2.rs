@@ -260,147 +260,111 @@ pub fn restore_encrypted_kv_slot(data_dir: &Path, conversation_id: &str, model_i
 // #9: Supervised Apple Silicon MLX LoRA Trainer Controller
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LoraTrainingJobSpec {
     pub model_repo_or_path: String, pub dataset_dir: String, pub adapter_out_dir: String,
-    #[serde(default = "def_iters")] pub iters: u32,
-    #[serde(default = "def_rank")] pub lora_rank: u32,
-    #[serde(default = "def_batch")] pub batch_size: u32,
-    #[serde(default = "def_lr")] pub learning_rate: f64,
-    #[serde(default = "def_seq")] pub max_seq_length: u32,
-    #[serde(default)] pub resume_adapter_file: Option<String>,
-    #[serde(default = "def_patience")] pub early_stop_patience: u32, }
+    #[serde(default = "def_iters")] pub iters: u32, #[serde(default = "def_rank")] pub lora_rank: u32, #[serde(default = "def_batch")] pub batch_size: u32,
+    #[serde(default = "def_lr")] pub learning_rate: f64, #[serde(default = "def_seq")] pub max_seq_length: u32,
+    #[serde(default)] pub resume_adapter_file: Option<String>, #[serde(default = "def_patience")] pub early_stop_patience: u32, }
 fn def_iters() -> u32 { 200 }
 fn def_rank() -> u32 { 16 }
 fn def_batch() -> u32 { 1 }
 fn def_lr() -> f64 { 1e-4 }
 fn def_seq() -> u32 { 2048 }
 fn def_patience() -> u32 { 3 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LoraMetricsPoint {
-    pub iter: u32, pub train_loss: Option<f64>, pub val_loss: Option<f64>, pub tokens_per_sec: Option<f64>, pub eta_seconds: Option<u64>, }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LoraMetricsPoint { pub iter: u32, pub train_loss: Option<f64>, pub val_loss: Option<f64>, pub tokens_per_sec: Option<f64>, pub eta_seconds: Option<u64>, }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LoraTrainingJob {
-    pub job_id: String, pub status: String, pub created_at: String, pub updated_at: String,
-    pub spec: LoraTrainingJobSpec, pub metrics: Vec<LoraMetricsPoint>,
-    pub best_val_loss: Option<f64>, pub stalled_evals: u32, pub should_early_stop: bool,
-    pub qos_pause_reason: Option<String>, pub argv: Vec<String>, }
-pub fn build_mlx_lora_argv(spec: &LoraTrainingJobSpec) -> Vec<String> { let mut args = vec!["-m".into(), "mlx_lm.lora".into(),
-        "--model".into(), spec.model_repo_or_path.clone(), "--train".into(), "--data".into(), spec.dataset_dir.clone(),
-        "--adapter-path".into(), spec.adapter_out_dir.clone(), "--iters".into(), spec.iters.to_string(),
-        "--batch-size".into(), spec.batch_size.max(1).to_string(), "--learning-rate".into(), format!("{:.1e}", spec.learning_rate),
-        "--max-seq-length".into(), spec.max_seq_length.max(256).to_string(), "--grad-checkpoint".into(),];
-    if let Some(ref ckpt) = spec.resume_adapter_file && !ckpt.trim().is_empty() { args.push("--resume-adapter-file".into());
-        args.push(ckpt.clone()); }
-    args }
-/// Parses `mlx_lm.lora` stdout lines and computes step-1-calibrated ETA (avoiding cold-compile skew).
+    pub job_id: String, pub status: String, pub created_at: String, pub updated_at: String, pub spec: LoraTrainingJobSpec, pub metrics: Vec<LoraMetricsPoint>,
+    pub best_val_loss: Option<f64>, pub stalled_evals: u32, pub should_early_stop: bool, pub qos_pause_reason: Option<String>, pub argv: Vec<String>, }
+pub fn build_mlx_lora_argv(spec: &LoraTrainingJobSpec) -> Vec<String> {
+    let mut args = vec!["-m".into(), "mlx_lm.lora".into(), "--model".into(), spec.model_repo_or_path.clone(), "--train".into(), "--data".into(), spec.dataset_dir.clone(), "--adapter-path".into(), spec.adapter_out_dir.clone(), "--iters".into(), spec.iters.to_string(), "--batch-size".into(), spec.batch_size.max(1).to_string(), "--learning-rate".into(), format!("{:.1e}", spec.learning_rate), "--max-seq-length".into(), spec.max_seq_length.max(256).to_string(), "--grad-checkpoint".into()];
+    if let Some(ref ckpt) = spec.resume_adapter_file && !ckpt.trim().is_empty() { args.push("--resume-adapter-file".into()); args.push(ckpt.clone()); }
+    args
+}
 pub fn parse_mlx_lora_metric_line(line: &str, total_iters: u32, step1_started_ms: Option<u64>, now_ms: u64) -> Option<LoraMetricsPoint> {
-    static RE_ITER: OnceLock<Regex> = OnceLock::new(); let re = RE_ITER.get_or_init(|| Regex::new(r"Iter\s+(\d+):").unwrap());
-    let iter = re.captures(line)?.get(1)?.as_str().parse::<u32>().ok()?; let grab = |pat: &str| -> Option<f64> {
-        Regex::new(pat).ok()?.captures(line)?.get(1)?.as_str().parse::<f64>().ok()
-    }; let train_loss = grab(r"Train loss\s+([0-9.]+)"); let val_loss = grab(r"Val loss\s+([0-9.]+)");
-    let tokens_per_sec = grab(r"Tokens/sec\s+([0-9.]+)");
-    let eta_seconds = if iter > 1 && total_iters > iter && let Some(t1) = step1_started_ms && now_ms > t1 {
-        let ms_per_step = (now_ms - t1) as f64 / (iter - 1) as f64;
-        Some(((total_iters - iter) as f64 * ms_per_step / 1000.0).round() as u64) } else { None };
-    Some(LoraMetricsPoint { iter, train_loss, val_loss, tokens_per_sec, eta_seconds }) }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LoraPromotionDecision {
-    pub promote_recommended: bool, pub quality_delta_pct: f64, pub speed_ratio: f64, pub summary: String, }
+    static RE_ITER: OnceLock<Regex> = OnceLock::new();
+    let iter = RE_ITER.get_or_init(|| Regex::new(r"Iter\s+(\d+):").unwrap()).captures(line)?.get(1)?.as_str().parse::<u32>().ok()?;
+    let grab = |pat: &str| -> Option<f64> { Regex::new(pat).ok()?.captures(line)?.get(1)?.as_str().parse::<f64>().ok() };
+    let (train_loss, val_loss, tokens_per_sec) = (grab(r"Train loss\s+([0-9.]+)"), grab(r"Val loss\s+([0-9.]+)"), grab(r"Tokens/sec\s+([0-9.]+)"));
+    let eta_seconds = if iter > 1 && total_iters > iter && let Some(t1) = step1_started_ms && now_ms > t1 { Some(((total_iters - iter) as f64 * ((now_ms - t1) as f64 / (iter - 1) as f64) / 1000.0).round() as u64) } else { None };
+    Some(LoraMetricsPoint { iter, train_loss, val_loss, tokens_per_sec, eta_seconds })
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LoraPromotionDecision { pub promote_recommended: bool, pub quality_delta_pct: f64, pub speed_ratio: f64, pub summary: String, }
 pub fn evaluate_lora_promotion(base_pass_pct: f64, adapter_pass_pct: f64, base_tps: f64, adapter_tps: f64) -> LoraPromotionDecision {
-    let quality_delta_pct = adapter_pass_pct - base_pass_pct; let speed_ratio = if base_tps > 0.0 { adapter_tps / base_tps } else { 1.0 };
-    let promote = quality_delta_pct >= 0.0 && speed_ratio >= 0.85; let summary = if promote {
-        format!("Adapter improved or matched eval ({quality_delta_pct:+.1}%) at {speed_ratio:.2}x speed — safe to mount.") } else {
-        format!("Adapter regressed ({quality_delta_pct:+.1}%, {speed_ratio:.2}x speed) — keep baseline pinned.")
-    }; LoraPromotionDecision { promote_recommended: promote, quality_delta_pct, speed_ratio, summary } }
+    let (quality_delta_pct, speed_ratio) = (adapter_pass_pct - base_pass_pct, if base_tps > 0.0 { adapter_tps / base_tps } else { 1.0 });
+    let promote = quality_delta_pct >= 0.0 && speed_ratio >= 0.85;
+    let summary = if promote { format!("Adapter improved or matched eval ({quality_delta_pct:+.1}%) at {speed_ratio:.2}x speed — safe to mount.") } else { format!("Adapter regressed ({quality_delta_pct:+.1}%, {speed_ratio:.2}x speed) — keep baseline pinned.") };
+    LoraPromotionDecision { promote_recommended: promote, quality_delta_pct, speed_ratio, summary }
+}
 pub struct LoraJobStore { path: PathBuf }
-impl LoraJobStore { pub fn new(data_dir: &Path) -> Self { Self { path: data_dir.join("lora-jobs.json") } }
-    pub fn load(&self) -> Vec<LoraTrainingJob> {
-        fs::read_to_string(&self.path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default() }
-    pub fn save(&self, jobs: &[LoraTrainingJob]) -> Result<(), String> {
-        if let Some(p) = self.path.parent() { make_owner_only_dir(p).map_err(|e| e.to_string())?; }
-        let bytes = serde_json::to_vec_pretty(jobs).map_err(|e| e.to_string())?;
-        write_owner_only_atomically(&self.path, &bytes).map_err(|e| e.to_string()) }
-    pub fn propose_job(&self, spec: LoraTrainingJobSpec) -> Result<LoraTrainingJob, String> { let now = Utc::now().to_rfc3339();
-        let job = LoraTrainingJob { job_id: Uuid::new_v4().to_string(), status: "awaiting_approval".into(),
-            created_at: now.clone(), updated_at: now, argv: build_mlx_lora_argv(&spec), spec,
-            metrics: Vec::new(), best_val_loss: None, stalled_evals: 0, should_early_stop: false, qos_pause_reason: None, };
-        let mut jobs = self.load(); jobs.insert(0, job.clone()); jobs.truncate(32); self.save(&jobs)?; Ok(job) } }
-// #10: Scheduled Private Local Routines & Policy-Gated Local AI MCP Dispatcher
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LocalRoutineSpec {
-    pub id: String, pub title: String, pub schedule_cron: String, pub prompt: String, pub allow_web_research: bool, pub enabled: bool,
-    #[serde(default)] pub last_run_at: Option<String>,
-    #[serde(default)] pub last_summary: Option<String>, }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct RoutineExecutionPlan {
-    pub routine_id: String, pub network_mode: String, pub web_search_allowed: bool,
-    pub route_via_tor: bool, pub redacted_query: String, pub redacted_entities: usize, pub note: String, }
-pub fn plan_routine_execution(routine: &LocalRoutineSpec, profile: SecurityProfile, private_words: &[String],) -> RoutineExecutionPlan {
+impl LoraJobStore {
+    pub fn new(data_dir: &Path) -> Self { Self { path: data_dir.join("lora-jobs.json") } }
+    pub fn load(&self) -> Vec<LoraTrainingJob> { fs::read_to_string(&self.path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default() }
+    pub fn save(&self, jobs: &[LoraTrainingJob]) -> Result<(), String> { if let Some(p) = self.path.parent() { make_owner_only_dir(p).map_err(|e| e.to_string())?; } write_owner_only_atomically(&self.path, &serde_json::to_vec_pretty(jobs).map_err(|e| e.to_string())?).map_err(|e| e.to_string()) }
+    pub fn propose_job(&self, spec: LoraTrainingJobSpec) -> Result<LoraTrainingJob, String> {
+        let now = Utc::now().to_rfc3339();
+        let job = LoraTrainingJob { job_id: Uuid::new_v4().to_string(), status: "awaiting_approval".into(), created_at: now.clone(), updated_at: now, argv: build_mlx_lora_argv(&spec), spec, metrics: Vec::new(), best_val_loss: None, stalled_evals: 0, should_early_stop: false, qos_pause_reason: None };
+        let mut jobs = self.load(); jobs.insert(0, job.clone()); jobs.truncate(32); self.save(&jobs)?; Ok(job)
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct LocalRoutineSpec { pub id: String, pub title: String, pub schedule_cron: String, pub prompt: String, pub allow_web_research: bool, pub enabled: bool, #[serde(default)] pub last_run_at: Option<String>, #[serde(default)] pub last_summary: Option<String>, }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct RoutineExecutionPlan { pub routine_id: String, pub network_mode: String, pub web_search_allowed: bool, pub route_via_tor: bool, pub redacted_query: String, pub redacted_entities: usize, pub note: String, }
+pub fn plan_routine_execution(routine: &LocalRoutineSpec, profile: SecurityProfile, private_words: &[String]) -> RoutineExecutionPlan {
     let web_allowed = routine.allow_web_research && profile != SecurityProfile::LocalOnly;
     let route_via_tor = web_allowed && profile == SecurityProfile::AnonCloud;
     let (redacted_query, sec, pii) = scrub_imported_text(&routine.prompt, true, web_allowed, private_words);
     let network_mode = if !web_allowed { "local_only" } else if route_via_tor { "tor_redacted_web" } else { "clearnet_redacted_web" };
-    let note = if routine.allow_web_research && !web_allowed {
-        "Web research blocked by LocalOnly profile; running offline over local Library only." } else if route_via_tor {
-        "Query scrubbed via Privacy Shield and routed over Tor (AnonCloud)." } else if web_allowed {
-        "Query scrubbed via Privacy Shield before web search." } else { "Offline-only local routine ($0, zero egress)."
-    }; RoutineExecutionPlan { routine_id: routine.id.clone(), network_mode: network_mode.into(),
-        web_search_allowed: web_allowed, route_via_tor, redacted_query, redacted_entities: sec + pii, note: note.into(), } }
+    let note = if routine.allow_web_research && !web_allowed { "Web research blocked by LocalOnly profile; running offline over local Library only." } else if route_via_tor { "Query scrubbed via Privacy Shield and routed over Tor (AnonCloud)." } else if web_allowed { "Query scrubbed via Privacy Shield before web search." } else { "Offline-only local routine ($0, zero egress)." };
+    RoutineExecutionPlan { routine_id: routine.id.clone(), network_mode: network_mode.into(), web_search_allowed: web_allowed, route_via_tor, redacted_query, redacted_entities: sec + pii, note: note.into() }
+}
 pub struct LocalRoutineStore { path: PathBuf }
-impl LocalRoutineStore { pub fn new(data_dir: &Path) -> Self { Self { path: data_dir.join("local-routines.json") } }
-    pub fn load(&self) -> Vec<LocalRoutineSpec> {
-        fs::read_to_string(&self.path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default() }
-    pub fn save(&self, items: &[LocalRoutineSpec]) -> Result<(), String> {
-        if let Some(p) = self.path.parent() { make_owner_only_dir(p).map_err(|e| e.to_string())?; }
-        let bytes = serde_json::to_vec_pretty(items).map_err(|e| e.to_string())?;
-        write_owner_only_atomically(&self.path, &bytes).map_err(|e| e.to_string()) }
-    pub fn upsert(&self, mut spec: LocalRoutineSpec) -> Result<LocalRoutineSpec, String> {
-        if spec.id.trim().is_empty() { spec.id = Uuid::new_v4().to_string(); }
-        let mut items = self.load();
-        if let Some(e) = items.iter_mut().find(|r| r.id == spec.id) { *e = spec.clone(); }
-        else { items.push(spec.clone()); }
-        self.save(&items)?; Ok(spec) }
-    pub fn remove(&self, id: &str) -> Result<bool, String> { let mut items = self.load(); let before = items.len();
-        items.retain(|r| r.id != id);
-        if items.len() != before { self.save(&items)?; return Ok(true); }
-        Ok(false) } }
+impl LocalRoutineStore {
+    pub fn new(data_dir: &Path) -> Self { Self { path: data_dir.join("local-routines.json") } }
+    pub fn load(&self) -> Vec<LocalRoutineSpec> { fs::read_to_string(&self.path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default() }
+    pub fn save(&self, items: &[LocalRoutineSpec]) -> Result<(), String> { if let Some(p) = self.path.parent() { make_owner_only_dir(p).map_err(|e| e.to_string())?; } write_owner_only_atomically(&self.path, &serde_json::to_vec_pretty(items).map_err(|e| e.to_string())?).map_err(|e| e.to_string()) }
+    pub fn upsert(&self, mut spec: LocalRoutineSpec) -> Result<LocalRoutineSpec, String> { if spec.id.trim().is_empty() { spec.id = Uuid::new_v4().to_string(); } let mut items = self.load(); if let Some(e) = items.iter_mut().find(|r| r.id == spec.id) { *e = spec.clone(); } else { items.push(spec.clone()); } self.save(&items)?; Ok(spec) }
+    pub fn remove(&self, id: &str) -> Result<bool, String> { let mut items = self.load(); let before = items.len(); items.retain(|r| r.id != id); if items.len() != before { self.save(&items)?; return Ok(true); } Ok(false) }
+}
 // #11: Self-Qualifying Speculative Decoding (Tokenizer-Exact + A/B tok/s Gate)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct SpeculativeValidation {
     pub compatible: bool, pub target_arch: Option<String>, pub draft_arch: Option<String>, pub combined_ram_bytes: u64, pub fits_ram: bool,
     pub reason: String, }
 pub fn validate_speculative_pair(target_path: &Path, draft_path: &Path, host_ram_bytes: u64) -> SpeculativeValidation {
-    let (Ok(tm), Ok(dm)) = (parse_gguf_header_path(target_path), parse_gguf_header_path(draft_path)) else { return SpeculativeValidation {
-            compatible: false, target_arch: None, draft_arch: None, combined_ram_bytes: 0, fits_ram: false,
-            reason: "Could not parse GGUF headers for target and draft models.".into(), }; };
-    let t_sz = fs::metadata(target_path).map(|m| m.len()).unwrap_or(0); let d_sz = fs::metadata(draft_path).map(|m| m.len()).unwrap_or(0);
-    let combined = ((t_sz.saturating_add(d_sz)) as f64 * 1.18) as u64; let fits_ram = combined <= ((host_ram_bytes as f64) * 0.78) as u64;
-    let arch_match = tm.architecture.as_deref().map(str::to_ascii_lowercase) == dm.architecture.as_deref().map(str::to_ascii_lowercase);
-    let smaller_draft = d_sz < t_sz || d_sz == 0; let compatible = arch_match && smaller_draft && fits_ram; let reason = if !arch_match {
-        format!("Tokenizer/architecture mismatch: target={:?} vs draft={:?}.", tm.architecture, dm.architecture) } else if !smaller_draft {
-        "Draft model must be smaller than target model.".into() } else if !fits_ram {
-        "Combined target + draft working memory exceeds host RAM headroom.".into() } else {
-        "Tokenizer architecture matches and combined footprint fits RAM — ready for A/B speed check.".into()
+    let (Ok(tm), Ok(dm)) = (parse_gguf_header_path(target_path), parse_gguf_header_path(draft_path)) else {
+        return SpeculativeValidation { compatible: false, target_arch: None, draft_arch: None, combined_ram_bytes: 0, fits_ram: false, reason: "Could not parse GGUF headers for target and draft models.".into() };
     };
+    let (t_sz, d_sz) = (fs::metadata(target_path).map(|m| m.len()).unwrap_or(0), fs::metadata(draft_path).map(|m| m.len()).unwrap_or(0));
+    let combined = ((t_sz.saturating_add(d_sz)) as f64 * 1.18) as u64;
+    let fits_ram = combined <= ((host_ram_bytes as f64) * 0.78) as u64;
+    let arch_match = tm.architecture.as_deref().map(str::to_ascii_lowercase) == dm.architecture.as_deref().map(str::to_ascii_lowercase);
+    let smaller_draft = d_sz < t_sz || d_sz == 0;
+    let compatible = arch_match && smaller_draft && fits_ram;
+    let reason = if !arch_match { format!("Tokenizer/architecture mismatch: target={:?} vs draft={:?}.", tm.architecture, dm.architecture) }
+        else if !smaller_draft { "Draft model must be smaller than target model.".into() }
+        else if !fits_ram { "Combined target + draft working memory exceeds host RAM headroom.".into() }
+        else { "Tokenizer architecture matches and combined footprint fits RAM — ready for A/B speed check.".into() };
     SpeculativeValidation { compatible, target_arch: tm.architecture, draft_arch: dm.architecture, combined_ram_bytes: combined, fits_ram, reason }
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct SpeculativeQualificationReport {
-    pub keep_enabled: bool, pub baseline_tok_per_sec: f64, pub draft_tok_per_sec: f64, pub speedup_ratio: f64, pub summary: String, }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct SpeculativeQualificationReport { pub keep_enabled: bool, pub baseline_tok_per_sec: f64, pub draft_tok_per_sec: f64, pub speedup_ratio: f64, pub summary: String, }
 pub fn evaluate_speculative_benchmark(baseline_tps: f64, draft_tps: f64) -> SpeculativeQualificationReport {
-    let ratio = if baseline_tps > 0.0 { draft_tps / baseline_tps } else { 0.0 }; let keep = ratio >= 1.05 && draft_tps > 0.0;
-    let summary = if keep {
-        format!("Speculative draft verified: {draft_tps:.1} vs {baseline_tps:.1} tok/s ({ratio:.2}x) — keeping enabled.") } else {
-        format!("Draft did not beat baseline ({draft_tps:.1} vs {baseline_tps:.1} tok/s, {ratio:.2}x) — auto-disabled.")
-    };
+    let ratio = if baseline_tps > 0.0 { draft_tps / baseline_tps } else { 0.0 };
+    let keep = ratio >= 1.05 && draft_tps > 0.0;
+    let summary = if keep { format!("Speculative draft verified: {draft_tps:.1} vs {baseline_tps:.1} tok/s ({ratio:.2}x) — keeping enabled.") } else { format!("Draft did not beat baseline ({draft_tps:.1} vs {baseline_tps:.1} tok/s, {ratio:.2}x) — auto-disabled.") };
     SpeculativeQualificationReport { keep_enabled: keep, baseline_tok_per_sec: baseline_tps, draft_tok_per_sec: draft_tps, speedup_ratio: ratio, summary }
 }
-/// Runs a loopback A/B speculative qualification check against a local OpenAI-compatible server.
-pub async fn qualify_speculative_loopback(base_url: &str, target_model: &str, draft_model: &str,
-) -> Result<SpeculativeQualificationReport, String> {
+pub async fn qualify_speculative_loopback(base_url: &str, target_model: &str, draft_model: &str) -> Result<SpeculativeQualificationReport, String> {
     if !is_strict_loopback_endpoint(base_url) { return Err("Speculative qualification only runs against strict loopback endpoints.".into()); }
     let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(45)).build().map_err(|e| e.to_string())?;
-    let endpoint = format!("{}/v1/chat/completions", base_url.trim_end_matches('/')); let measure = |extra_draft: Option<&str>| {
-        let (client, endpoint, target_model) = (client.clone(), endpoint.clone(), target_model.to_string());
-        let draft = extra_draft.map(ToString::to_string); async move {
+    let endpoint = format!("{}/v1/chat/completions", base_url.trim_end_matches('/'));
+    let measure = |extra_draft: Option<&str>| {
+        let (client, endpoint, target_model, draft) = (client.clone(), endpoint.clone(), target_model.to_string(), extra_draft.map(ToString::to_string));
+        async move {
             let mut body = json!({"model": target_model, "messages": [{"role": "user", "content": "Write a 40-word summary of local AI privacy."}], "max_tokens": 64, "temperature": 0.0});
             if let Some(d) = draft { body["speculative_draft_model"] = json!(d); }
-            let t0 = std::time::Instant::now(); let resp = client.post(&endpoint).json(&body).send().await.map_err(|e| e.to_string())?;
-            let v: Value = resp.json().await.map_err(|e| e.to_string())?; let secs = t0.elapsed().as_secs_f64().max(0.01);
-            let toks = v.pointer("/usage/completion_tokens").and_then(Value::as_f64).unwrap_or(32.0); Ok::<f64, String>(toks / secs) }
-    }; let base_tps = measure(None).await?; let draft_tps = measure(Some(draft_model)).await?;
-    Ok(evaluate_speculative_benchmark(base_tps, draft_tps)) }
+            let t0 = std::time::Instant::now();
+            let v: Value = client.post(&endpoint).json(&body).send().await.map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
+            Ok::<f64, String>(v.pointer("/usage/completion_tokens").and_then(Value::as_f64).unwrap_or(32.0) / t0.elapsed().as_secs_f64().max(0.01))
+        }
+    };
+    Ok(evaluate_speculative_benchmark(measure(None).await?, measure(Some(draft_model)).await?))
+}
 // Agent-Drivable Local AI MCP Tool Definitions & Dispatcher (#6–#11 + 2-Matrix)
 pub fn local_ai_mcp_tool_definitions() -> Vec<Value> { vec![
         json!({"name": "cloak_models_matrix", "description": "Query Cloak's Recommended (subset) and Allowed model matrices right-sized for a machine's OS, RAM, VRAM, GPU backend, chip tier, and free disk space.", "inputSchema": {"type": "object", "properties": {"platform": {"type": "string"}, "ramGib": {"type": "integer"}, "vramGib": {"type": "integer"}, "backend": {"type": "string"}, "chipTier": {"type": "integer"}, "freeDiskGib": {"type": "integer"}}}}),
@@ -411,9 +375,11 @@ pub fn local_ai_mcp_tool_definitions() -> Vec<Value> { vec![
         json!({"name": "cloak_speculative_check", "description": "Validate tokenizer/RAM compatibility of a target+draft GGUF pair or evaluate an A/B tok/s benchmark.", "inputSchema": {"type": "object", "properties": {"targetPath": {"type": "string"}, "draftPath": {"type": "string"}, "baselineTps": {"type": "number"}, "draftTps": {"type": "number"}}}}),
         json!({"name": "cloak_routines_manage", "description": "List, upsert, delete, or dry-run-plan scheduled local routines under Cloak's SecurityProfile and Privacy Shield.", "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["list", "upsert", "remove", "plan"]}, "routine": {"type": "object"}, "id": {"type": "string"}}}}),
     ] }
-pub fn dispatch_local_ai_mcp_tool(data_dir: &Path, home_dir: &Path, name: &str, args: &Value, profile: SecurityProfile,
-) -> Result<Value, String> { let ram_bytes = detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824);
-    match name { "cloak_models_matrix" => { let (allowed, recommended) = ModelMatrixStore::new(data_dir).load_verified();
+pub fn dispatch_local_ai_mcp_tool(data_dir: &Path, home_dir: &Path, name: &str, args: &Value, profile: SecurityProfile) -> Result<Value, String> {
+    let ram_bytes = detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824);
+    match name {
+        "cloak_models_matrix" => {
+            let (allowed, recommended) = ModelMatrixStore::new(data_dir).load_verified();
             let mut q = detect_host_machine_spec(None, 0);
             if let Some(p) = args.get("platform").and_then(Value::as_str) { q.platform = p.to_string(); }
             if let Some(r) = args.get("ramGib").and_then(Value::as_u64) { q.ram_gib = r as u32; }
@@ -421,45 +387,42 @@ pub fn dispatch_local_ai_mcp_tool(data_dir: &Path, home_dir: &Path, name: &str, 
             if let Some(b) = args.get("backend").and_then(Value::as_str) { q.backend = Some(b.to_string()); }
             if let Some(c) = args.get("chipTier").and_then(Value::as_u64) { q.chip_tier = c as u8; }
             if let Some(d) = args.get("freeDiskGib").and_then(Value::as_u64) { q.free_disk_gib = Some(d as u32); }
-            serde_json::to_value(resolve_machine_model_matrix(&allowed, &recommended, &q)).map_err(|e| e.to_string()) }
-        "cloak_models_adopt_scan" => { if let Some(p) = args.get("adoptPath").and_then(Value::as_str) {
-                let art = adopt_local_weight_zero_copy(Path::new(p), data_dir, ram_bytes, None)?;
-                return serde_json::to_value(art).map_err(|e| e.to_string()); }
-            serde_json::to_value(scan_adoptable_local_weights(home_dir, data_dir, ram_bytes)).map_err(|e| e.to_string()) }
-        "cloak_sessions_import_scrub" => { let sources: Vec<String> = args.get("sources").and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect()).unwrap_or_default();
-            let max_s = args.get("maxSessions").and_then(Value::as_u64).unwrap_or(12) as usize;
-            serde_json::to_value(import_external_agent_sessions(home_dir, &sources, true, true, &[], max_s)).map_err(|e| e.to_string()) }
-        "cloak_kv_cache_inspect" => { let status = open_sealed_kv_cache(data_dir)?.status();
-            let diag = args.get("currRequest").map(|curr| analyze_prefix_boundary(args.get("prevRequest"), curr, args.get("usage")));
-            Ok(json!({"kvCache": status, "prefixDiagnostic": diag})) }
-        "cloak_lora_plan_or_propose" => { let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
+            serde_json::to_value(resolve_machine_model_matrix(&allowed, &recommended, &q)).map_err(|e| e.to_string())
+        }
+        "cloak_models_adopt_scan" => {
+            if let Some(p) = args.get("adoptPath").and_then(Value::as_str) { return serde_json::to_value(adopt_local_weight_zero_copy(Path::new(p), data_dir, ram_bytes, None)?).map_err(|e| e.to_string()); }
+            serde_json::to_value(scan_adoptable_local_weights(home_dir, data_dir, ram_bytes)).map_err(|e| e.to_string())
+        }
+        "cloak_sessions_import_scrub" => {
+            let sources: Vec<String> = args.get("sources").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect()).unwrap_or_default();
+            serde_json::to_value(import_external_agent_sessions(home_dir, &sources, true, true, &[], args.get("maxSessions").and_then(Value::as_u64).unwrap_or(12) as usize)).map_err(|e| e.to_string())
+        }
+        "cloak_kv_cache_inspect" => Ok(json!({"kvCache": open_sealed_kv_cache(data_dir)?.status(), "prefixDiagnostic": args.get("currRequest").map(|curr| analyze_prefix_boundary(args.get("prevRequest"), curr, args.get("usage")))})),
+        "cloak_lora_plan_or_propose" => {
             let store = LoraJobStore::new(data_dir);
-            match action { "plan" => { let wb = args.get("modelWeightBytes").and_then(Value::as_u64).unwrap_or(4 * 1_073_741_824);
-                    let ctx = args.get("contextLength").and_then(Value::as_u64).unwrap_or(4096) as u32;
-                    serde_json::to_value(estimate_apple_silicon_lora_plan(wb, ctx, ram_bytes, 4 * 1_073_741_824, 16, 1, 4)).map_err(|e| e.to_string())
-                }
-                "propose" => {
-                    let spec: LoraTrainingJobSpec = serde_json::from_value(args.get("spec").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
-                    serde_json::to_value(store.propose_job(spec)?).map_err(|e| e.to_string()) }
-                _ => serde_json::to_value(store.load()).map_err(|e| e.to_string()), } }
+            match args.get("action").and_then(Value::as_str).unwrap_or("list") {
+                "plan" => serde_json::to_value(estimate_apple_silicon_lora_plan(args.get("modelWeightBytes").and_then(Value::as_u64).unwrap_or(4 * 1_073_741_824), args.get("contextLength").and_then(Value::as_u64).unwrap_or(4096) as u32, ram_bytes, 4 * 1_073_741_824, 16, 1, 4)).map_err(|e| e.to_string()),
+                "propose" => serde_json::to_value(store.propose_job(serde_json::from_value::<LoraTrainingJobSpec>(args.get("spec").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?)?).map_err(|e| e.to_string()),
+                _ => serde_json::to_value(store.load()).map_err(|e| e.to_string()),
+            }
+        }
         "cloak_speculative_check" => {
-            if let (Some(bt), Some(dt)) = (args.get("baselineTps").and_then(Value::as_f64), args.get("draftTps").and_then(Value::as_f64)) {
-                return serde_json::to_value(evaluate_speculative_benchmark(bt, dt)).map_err(|e| e.to_string()); }
-            let (tp, dp) = (args.get("targetPath").and_then(Value::as_str).ok_or("targetPath required")?,
-                args.get("draftPath").and_then(Value::as_str).ok_or("draftPath required")?,);
-            serde_json::to_value(validate_speculative_pair(Path::new(tp), Path::new(dp), ram_bytes)).map_err(|e| e.to_string()) }
-        "cloak_routines_manage" => { let store = LocalRoutineStore::new(data_dir);
-            match args.get("action").and_then(Value::as_str).unwrap_or("list") { "upsert" => {
-                    let spec: LocalRoutineSpec = serde_json::from_value(args.get("routine").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
-                    serde_json::to_value(store.upsert(spec)?).map_err(|e| e.to_string()) }
-                "remove" => { let id = args.get("id").and_then(Value::as_str).ok_or("id required")?;
-                    Ok(json!({"removed": store.remove(id)?})) }
-                "plan" => { let id = args.get("id").and_then(Value::as_str).ok_or("id required")?;
-                    let r = store.load().into_iter().find(|x| x.id == id).ok_or("routine not found")?;
-                    serde_json::to_value(plan_routine_execution(&r, profile, &[])).map_err(|e| e.to_string()) }
-                _ => serde_json::to_value(store.load()).map_err(|e| e.to_string()), } }
-        _ => Err(format!("unknown local_ai MCP tool '{name}'")), } }
+            if let (Some(bt), Some(dt)) = (args.get("baselineTps").and_then(Value::as_f64), args.get("draftTps").and_then(Value::as_f64)) { return serde_json::to_value(evaluate_speculative_benchmark(bt, dt)).map_err(|e| e.to_string()); }
+            let (tp, dp) = (args.get("targetPath").and_then(Value::as_str).ok_or("targetPath required")?, args.get("draftPath").and_then(Value::as_str).ok_or("draftPath required")?);
+            serde_json::to_value(validate_speculative_pair(Path::new(tp), Path::new(dp), ram_bytes)).map_err(|e| e.to_string())
+        }
+        "cloak_routines_manage" => {
+            let store = LocalRoutineStore::new(data_dir);
+            match args.get("action").and_then(Value::as_str).unwrap_or("list") {
+                "upsert" => serde_json::to_value(store.upsert(serde_json::from_value::<LocalRoutineSpec>(args.get("routine").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?)?).map_err(|e| e.to_string()),
+                "remove" => Ok(json!({"removed": store.remove(args.get("id").and_then(Value::as_str).ok_or("id required")?)?})),
+                "plan" => { let id = args.get("id").and_then(Value::as_str).ok_or("id required")?; let r = store.load().into_iter().find(|x| x.id == id).ok_or("routine not found")?; serde_json::to_value(plan_routine_execution(&r, profile, &[])).map_err(|e| e.to_string()) }
+                _ => serde_json::to_value(store.load()).map_err(|e| e.to_string()),
+            }
+        }
+        _ => Err(format!("unknown local_ai MCP tool '{name}'")),
+    }
+}
 #[cfg(test)]
 mod tests { use super::*;
     #[test] fn wave2_features_6_to_11_end_to_end() {

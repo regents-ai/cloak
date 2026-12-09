@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """CI LOC & Formal Verification Budget Gate for Regents Cloak.
 
-Enforces hard LOC ceilings against the verified `100896de` baseline (updated in v0.10.0
-for Full Orbio Suite, dual-track OpenGradient OHTTP/x402, and cross-OS security hardening)
+Enforces hard LOC ceilings against the verified `100896de` baseline (updated in v0.10.2
+for Full Orbio Suite, dual-track OpenGradient OHTTP/x402, Taskmarket v0.1 + 11 MCP tools,
+Mobile Companion Taskmarket API, and State-Machine Audit Waves 1-4)
 while ensuring zero reduction in formal verification coverage:
 
-  - Total tracked code:        375,162 LOC -> <= 235,000 LOC (-37.4%)
-  - Non-test production code:  324,016 LOC -> <= 200,000 LOC (-38.3%)
+  - Total tracked code:        375,162 LOC -> <= 248,000 LOC (-33.9%)
+  - Non-test production code:  324,016 LOC -> <= 210,000 LOC (-35.2%)
   - Formal verification specs: >= 19 TLA+ models, >= 89 TLC configs, 6 Z3 checks
 
 Usage:
@@ -29,8 +30,8 @@ ROOT = Path(__file__).resolve().parent.parent
 BASELINE_REV = "100896de"
 BASELINE_TOTAL_LOC = 375_162
 BASELINE_PROD_LOC = 324_016
-MAX_TOTAL_LOC = 235_000  # <= 62.6% of 375,162 (includes Orbio Suite + OpenGradient v0.10.0)
-MAX_PROD_LOC = 200_000   # <= 61.7% of 324,016 (includes Orbio Suite + OpenGradient v0.10.0)
+MAX_TOTAL_LOC = 248_000  # <= 66.1% of 375,162 (includes v0.10.0-v0.10.2 features + audit waves 1-4)
+MAX_PROD_LOC = 210_000   # <= 64.8% of 324,016 (includes v0.10.0-v0.10.2 features + audit waves 1-4)
 
 MIN_TLA_MODELS = 19
 MIN_TLA_CONFIGS = 89

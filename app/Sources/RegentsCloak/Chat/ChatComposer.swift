@@ -216,9 +216,12 @@ struct Compose: View {
                         activeCount: chat.settings.activeLocalContextSummary.count, supportsReasoningEffort: chat.localModelCapabilities.reasoningEffort,
                         effort: Binding(get: { chat.settings.localReasoningEffort }, set: { chat.settings.localReasoningEffort = $0 }),
                         onAttachFiles: { pickLocalFiles(for: chat) }, onOpenLocalAccess: showLocalAccessSettings)
-                    if let conversation, let budget = chat.localContextBudget(for: conversation), !conversation.turns.isEmpty {
-                        localContextMeterPill(conversation: conversation, budget: budget)
-                    }
+                    #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+                    let effBudget = BreakUIStore.shared.isActive ? BreakUIStore.shared.contextBudget : (conversation.flatMap { $0.turns.isEmpty ? nil : chat.localContextBudget(for: $0) })
+                    #else
+                    let effBudget = conversation.flatMap { $0.turns.isEmpty ? nil : chat.localContextBudget(for: $0) }
+                    #endif
+                    if let conversation, let budget = effBudget { localContextMeterPill(conversation: conversation, budget: budget) }
                 }
                 if showTokenTor {
                     CompactPrivacyToggleButton(
@@ -299,15 +302,26 @@ struct Compose: View {
 
     @ViewBuilder
     private func localSkillAndGroundingBar(conversation: Conversation?) -> some View {
+        let catalog: [SkillCatalogEntryDTO] = {
+            #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+            if BreakUIStore.shared.isActive { return BreakUIStore.shared.skills }
+            #endif
+            return chat.localSkillCatalog
+        }()
         let query = activeAtMentionQuery
         let suggestions: [SkillCatalogEntryDTO] = {
             guard let query else { return [] }
-            return chat.localSkillCatalog
+            return catalog
                 .filter { $0.userInvocable && (query.isEmpty || $0.name.contains(query) || $0.description.lowercased().contains(query)) }
                 .prefix(6)
                 .map { $0 }
         }()
-        let grounding = conversation.flatMap { chat.loadedGroundingByConversation[$0.id] }
+        let grounding: LocalGroundingResultDTO? = {
+            #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+            if BreakUIStore.shared.isActive { return BreakUIStore.shared.grounding }
+            #endif
+            return conversation.flatMap { chat.loadedGroundingByConversation[$0.id] }
+        }()
         if !suggestions.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
