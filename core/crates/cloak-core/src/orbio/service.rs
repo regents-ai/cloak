@@ -1069,6 +1069,61 @@ mod tests {
             policy::verify_worker_evidence_payload(Uuid::new_v4(), OrbioServingProvider::Near, "m", &empty),
             Err(OrbioError::VerificationFailed(_))
         ));
+
+        // Real @orbiodotso/incognito SDK object shapes (Phala TranscriptLine & NEAR NearCheck) MUST parse.
+        let phala_sdk = json!({
+            "receiptId": "rcpt_phala_1",
+            "model": "deepseek/deepseek-v3.2",
+            "usage": {"promptTokens": 120, "completionTokens": 45},
+            "evidence": {
+                "provider": "phala",
+                "attestationChecks": [
+                    {"id": "id-1", "section": "9.1(1)", "title": "Hardware quote", "status": "pass", "detail": "Intel TDX verified"},
+                    {"id": "id-5", "section": "9.1(5)", "title": "Key custody", "status": "skip", "reason": "not appraised"}
+                ],
+                "receiptChecks": [
+                    {"id": "receipt-1", "section": "9.3(1)", "title": "Receipt signature", "status": "pass"}
+                ],
+                "scope": {"upstreamEvidence": "attested-gateway-assertion", "composePinned": false, "keyCustodyAppraised": false}
+            }
+        });
+        let phala_rcpt = policy::verify_worker_evidence_payload(Uuid::new_v4(), OrbioServingProvider::Phala, "deepseek/deepseek-v3.2", &phala_sdk).unwrap();
+        assert_eq!(phala_rcpt.attestation_checks.len(), 2);
+        assert_eq!(phala_rcpt.receipt_checks.len(), 1);
+        assert!(!phala_rcpt.scope.key_custody_appraised);
+
+        let near_sdk = json!({
+            "receiptId": "rcpt_near_1",
+            "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            "evidence": {
+                "provider": "near",
+                "attestationChecks": [
+                    {"id": "tdx_quote", "status": "pass", "detail": "UpToDate"},
+                    {"id": "nvidia_gpu", "status": "pass"}
+                ],
+                "receiptChecks": [
+                    {"id": "sig", "status": "pass"}
+                ],
+                "scope": {"upstreamEvidence": "model-enclave-signature", "composePinned": false, "keyCustodyAppraised": false}
+            }
+        });
+        let near_rcpt = policy::verify_worker_evidence_payload(Uuid::new_v4(), OrbioServingProvider::Near, "deepseek-ai/DeepSeek-V4.1-Flash-1017", &near_sdk).unwrap();
+        assert_eq!(near_rcpt.attestation_checks.len(), 2);
+
+        // Any check object with status: "fail" MUST fail closed.
+        let near_fail = json!({
+            "evidence": {
+                "provider": "near",
+                "attestationChecks": [
+                    {"id": "tdx_quote", "status": "pass"},
+                    {"id": "nvidia_gpu", "status": "fail", "detail": "expired nonce"}
+                ]
+            }
+        });
+        assert!(matches!(
+            policy::verify_worker_evidence_payload(Uuid::new_v4(), OrbioServingProvider::Near, "m", &near_fail),
+            Err(OrbioError::VerificationFailed(_))
+        ));
     }
 
     #[tokio::test]

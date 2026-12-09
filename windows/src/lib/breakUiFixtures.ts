@@ -625,6 +625,7 @@ export function previewRpc<TRes>(cmd: string, args?: Record<string, unknown>): T
   if (cmd === "get_trust_proofs_snapshot") return { profile: state.securityProfile, hardware: { allowsNear: true, model: cfg.dataset === "worst" ? LONG_MODEL_ID : "deepseek-ai/DeepSeek-V3.1", nearTor: true, torRunning: true, helperInstalled: true, requireSignature: true, freshness: "tenMinutes", check: { checkedAt: cfg.dataset === "worst" ? BAD_ISO : NOW_ISO, modelServers: cfg.dataset === "worst" ? 1284 : 4, gpus: cfg.dataset === "worst" ? 1024 : 32, tlsProtocol: "TLSv1.3", tlsCipherSuite: "TLS_AES_256_GCM_SHA384", tlsKeyExchange: "X25519MLKEM768", postQuantum: true, viaTor: true }, checkStop: null, sessions: [] }, release: { version: "0.9.4", binarySha256: "9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f", signature: { status: "signed", detail: "Verified", signer: "Regents AI", thumbprint: "9f8e7d6c5b4a" }, updateKeyId: "minisign-2026", commands: [{ label: "Verify SHA-256", command: `sha256sum ${osPath(cfg.os, "regents-cloak-0.9.4.deb")}` }] }, expiry: { state: "deposit", expiresAt: cfg.dataset === "worst" ? BAD_ISO : FUTURE_3D }, expiryCare: { status: "scheduled", detail: cfg.dataset === "worst" ? `Scheduled via systemd user timer for ${LONG_EMAIL} — ${LONG_URL}` : "Reminders scheduled", autoWithdrawBeforeExpiry: true, reminders: [{ tag: "7d", fireAt: FUTURE_3D, title: "7 days left" }] }, receipts: [] } satisfies T.TrustProofsSnapshotDto as TRes;
   if (cmd === "get_provider_credentials_status") return { hasNearKey: cfg.dataset !== "empty", hasVeniceKey: cfg.dataset !== "empty", hasSurplusKey: cfg.dataset !== "empty", configuredProviders: cfg.dataset === "empty" ? [] : ["near", "venice", "surplus", "prime_inference", "openrouter"], nearSidecarAvailable: true, nearSidecarPath: osPath(cfg.os, "Cloak/sidecars/cloak-near"), senderSidecarAvailable: true, torSocksAvailable: cfg.dataset !== "empty", activeLocalServerUrl: state.localServerUrl } satisfies T.ProviderCredentialsStatusDto as TRes;
   if (cmd === "taskmarket_action") return handleTaskmarket(String(args?.action ?? ""), (args?.params ?? {}) as Record<string, unknown>, cfg) as TRes;
+  if (cmd === "orbio_action") return handleOrbio(String(args?.action ?? ""), (args?.params ?? {}) as Record<string, unknown>, cfg) as TRes;
   if (cmd === "set_security_profile") { if (args?.profile) { const p = args.profile as T.SecurityProfile; state = { ...state, securityProfile: p, firewallSnapshot: { ...state.firewallSnapshot, securityProfile: p } }; } return structuredClone(state) as TRes; }
   if (cmd === "apply_firewall_preset") { if (args?.preset) state = { ...state, firewallLevel: args.preset as T.FirewallPreset }; return structuredClone(state) as TRes; }
   if (cmd === "update_firewall_rule") { if (args?.patch) state = { ...state, firewallSnapshot: { ...state.firewallSnapshot, ...(args.patch as Partial<T.FirewallSettingsSnapshot>) } }; return structuredClone(state) as TRes; }
@@ -658,4 +659,127 @@ function handleTaskmarket(action: string, p: Record<string, unknown>, cfg: Previ
   if (action === "list_submissions") return { taskId: String(p.taskId ?? "task-w1"), count: 1, submissions: [{ submissionId: "sub-1", workerAddress: "0x90F8bf6A479f320ead074411a4B0e7944Ea8c9C1", status: "submitted", artifactCount: 1, artifacts: [] }] };
   if (action === "get_submission_manifest") return { taskId: String(p.taskId ?? "task-w1"), submissionId: "sub-1", artifacts: [{ key: "deliverables/result.pdf", fileName: LONG_FILE_PDF, mimeType: "application/pdf", sizeBytes: 10_485_760, role: "deliverable", sha256: "9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f", hasSha256: true }], allArtifactsHaveSha256: true };
   return structuredClone(tmSnap);
+}
+
+function handleOrbio(action: string, p: Record<string, unknown>, cfg: PreviewConfig): unknown {
+  const ds = cfg.dataset;
+  const worstChecks = [
+    `id-1 (9.1): pass — Intel TDX DCAP quote verified against ${LONG_URL}`,
+    `id-2 (9.1): pass — keyset digest 9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f`,
+    `id-3 (9.1): pass — Benachrichtigungseinstellungen · Đặng Thị Ngọc Hân · ${XSS_LITERAL}`,
+  ];
+  const makeReceipt = (i: number, provider: "phala" | "near" | "orbio-private", outcome: string): T.OrbioVerificationReceiptDto => ({
+    operationId: `9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e${String(i).padStart(2, "0")}`,
+    receiptId: `rcpt_${i}_9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f`,
+    servingProvider: provider,
+    model: i === 0 && ds === "worst" ? LONG_MODEL_ID : i === 1 ? "phala/deepseek-v4.1-flash-1017-uncensored" : "orbio/deepseek-v4.1-flash-uncensored",
+    protocol: provider === "phala" ? "Phala E2EE v2 (Gateway Attested)" : provider === "near" ? "NEAR E2EE v3 (TDX + NVIDIA GPU)" : "Orbio-Private E2EE v3 (Compose-Pinned)",
+    outcome,
+    scope: {
+      provider,
+      softwareTrust: provider === "orbio-private" ? "orbio" : provider,
+      keySource: provider === "phala" ? "https://inference.phala.com" : provider === "near" ? "https://cloud-api.near.ai" : "orbio-gateway-relay",
+      upstreamEvidence: provider === "phala" ? "attested-gateway-assertion" : "model-enclave-signature",
+      composePinned: provider === "orbio-private",
+      keyCustodyAppraised: false,
+      honestyNote: ds === "worst" ? `${LONG_DESC.slice(0, 420)} (${XSS_LITERAL})` : "Verified locally; key custody is not appraised.",
+    },
+    attestationChecks: ds === "worst" ? worstChecks : ["id-1: pass — hardware quote verified"],
+    receiptChecks: ds === "worst" ? [`receipt-1: pass — ${LONG_EMAIL}`] : ["receipt-1: pass — signature verified"],
+    promptTokens: ds === "worst" ? 1_048_576 : 420,
+    completionTokens: ds === "worst" ? 262_144 : 185,
+    costStatus: outcome === "evidenceVerified" ? "settled" : "costPending",
+    chargeNotice: outcome === "evidenceVerified" ? null : "Answer unavailable. Charge status pending.",
+    recordedAt: ds === "worst" ? (i === 0 ? FUTURE_3D : i === 1 ? EPOCH_ISO : BAD_ISO) : NOW_ISO,
+  });
+
+  if (action === "status") {
+    if (ds === "empty") {
+      return {
+        connection: { state: "disconnected", allowedInCurrentProfile: true, profileNotice: null, clientId: "orbio_app_5lT7ZcfV-CrUUIpb8hw2-w", grantedScopes: [], expiresAtUnix: null, keyInfo: null, uncertainReason: null },
+        incognitoWorkerReady: false, incognitoWorkerDetail: "Install Orbio Incognito runtime pack.", torQualified: false, recentReceipts: [], unresolvedOperations: 0,
+      } satisfies T.OrbioSuiteStatusDto;
+    }
+    if (ds === "one") {
+      return {
+        connection: { state: "connected", allowedInCurrentProfile: true, profileNotice: null, clientId: "orbio_app_5lT7ZcfV-CrUUIpb8hw2-w", grantedScopes: ["balance"], expiresAtUnix: Math.floor(Date.now() / 1000) + 3600, keyInfo: { balanceUsd: 1, usageUsd: 0, limitUsd: 10, appFeeBps: 1, label: "J", scopes: ["balance"], checkedAt: NOW_ISO }, uncertainReason: null },
+        incognitoWorkerReady: true, incognitoWorkerDetail: "Pinned Node + worker", torQualified: true, recentReceipts: [makeReceipt(1, "phala", "evidenceVerified")], unresolvedOperations: 1,
+      } satisfies T.OrbioSuiteStatusDto;
+    }
+    if (ds === "worst") {
+      return {
+        connection: {
+          state: "refreshUncertain", allowedInCurrentProfile: true, profileNotice: null, clientId: "orbio_app_5lT7ZcfV-CrUUIpb8hw2-w",
+          grantedScopes: ["balance", "inference", "tools", "social", "infra", "customer-feedback-from-enterprise-onboarding", "benachrichtigungseinstellungen", "org:read", "org:write", "audit:export", "billing:admin", "webhooks:manage"],
+          expiresAtUnix: 0,
+          keyInfo: { balanceUsd: 12_345_678.900000002, usageUsd: -42.5, limitUsd: Number.NaN, appFeeBps: 1284, label: `Aleksandra Wiśniewska-Kowalczyk · ${LONG_EMAIL}`, scopes: [], checkedAt: BAD_ISO },
+          uncertainReason: `Refresh failed against ${LONG_URL} for ${LONG_EMAIL} (${XSS_LITERAL}) — Paramètres de confidentialité et de sécurité.`,
+        },
+        incognitoWorkerReady: true, incognitoWorkerDetail: osPath(cfg.os, "runtime-packs/orbio_incognito/worker/src/worker.mjs"), torQualified: true,
+        recentReceipts: [makeReceipt(0, "phala", "evidenceVerified"), makeReceipt(1, "near", "unverifiedOutcomeUnknown"), makeReceipt(2, "orbio-private", "evidenceVerified")],
+        unresolvedOperations: 1284,
+        lastOauthError: `OAuth callback failed: ${LONG_URL} (${XSS_LITERAL})`,
+      };
+    }
+    if (ds === "huge") {
+      return {
+        connection: { state: "connected", allowedInCurrentProfile: true, profileNotice: null, clientId: "orbio_app_5lT7ZcfV-CrUUIpb8hw2-w", grantedScopes: ["balance", "inference", "tools", "social", "infra"], expiresAtUnix: Math.floor(Date.now() / 1000) + 3600, keyInfo: { balanceUsd: 1_284.5, usageUsd: 42.1, limitUsd: 5000, appFeeBps: 50, label: "Northwind", scopes: ["balance", "inference", "tools", "social", "infra"], checkedAt: NOW_ISO }, uncertainReason: null },
+        incognitoWorkerReady: true, incognitoWorkerDetail: "Ready", torQualified: true,
+        recentReceipts: Array.from({ length: 1000 }, (_, i) => makeReceipt(i, i % 3 === 0 ? "phala" : i % 3 === 1 ? "near" : "orbio-private", i % 10 === 0 ? "unverifiedOutcomeUnknown" : "evidenceVerified")),
+        unresolvedOperations: 100,
+      } satisfies T.OrbioSuiteStatusDto;
+    }
+    return {
+      connection: { state: "connected", allowedInCurrentProfile: true, profileNotice: null, clientId: "orbio_app_5lT7ZcfV-CrUUIpb8hw2-w", grantedScopes: ["balance", "inference"], expiresAtUnix: Math.floor(Date.now() / 1000) + 3600, keyInfo: { balanceUsd: 14.5, usageUsd: 1.25, limitUsd: 100, appFeeBps: 50, label: "Cloak", scopes: ["balance", "inference"], checkedAt: NOW_ISO }, uncertainReason: null },
+      incognitoWorkerReady: true, incognitoWorkerDetail: "Ready", torQualified: true, recentReceipts: [makeReceipt(1, "phala", "evidenceVerified")], unresolvedOperations: 0,
+    } satisfies T.OrbioSuiteStatusDto;
+  }
+  if (action === "list_private_models") {
+    if (ds === "empty") return [];
+    if (ds === "one") return [{ provider: "phala", id: "deepseek/deepseek-v3.2", name: "DeepSeek V3.2", contextLength: 163840, maxOutputTokens: 64000, inputUsdPerMtok: 1.0, outputUsdPerMtok: 1.0 }];
+    const count = ds === "huge" ? 1000 : ds === "worst" ? 12 : 4;
+    return Array.from({ length: count }, (_, i) => ({
+      provider: i % 3 === 0 ? "phala" : i % 3 === 1 ? "near" : "orbio-private",
+      id: i === 0 && ds === "worst" ? LONG_MODEL_ID : i % 3 === 0 ? `phala/model-${i}` : i % 3 === 1 ? `deepseek-ai/DeepSeek-V4.1-${i}` : "orbio/deepseek-v4.1-flash-uncensored",
+      name: i === 0 && ds === "worst" ? `Đặng Thị Ngọc Hân — Benachrichtigungseinstellungen (${XSS_LITERAL})` : `Private Model #${i + 1}`,
+      contextLength: 1_048_576, maxOutputTokens: 262_144, inputUsdPerMtok: 0.3, outputUsdPerMtok: 1.2,
+    }));
+  }
+  if (action === "list_gateway_models") {
+    if (ds === "empty") return [];
+    const count = ds === "huge" ? 1000 : ds === "one" ? 1 : ds === "worst" ? 25 : 6;
+    return Array.from({ length: count }, (_, i) => ({
+      id: i === 0 && ds === "worst" ? LONG_MODEL_ID : i === 1 && ds === "worst" ? `نور-الهدى-عبد-الرحمن/${LONG_TAG}` : `provider-${i}/model-${i}`,
+      name: `Gateway Model ${i + 1}`, contextLength: 131072, supportsTools: i % 2 === 0, supportsVision: i % 3 === 0, inputUsdPerMtok: 0.13, outputUsdPerMtok: 0.5,
+    }));
+  }
+  if (action === "list_tools") {
+    if (ds === "empty") return [];
+    const count = ds === "huge" ? 1000 : ds === "one" ? 1 : 6;
+    return Array.from({ length: count }, (_, i) => ({
+      name: i === 0 && ds === "worst" ? "social.post.enterprise.benachrichtigungseinstellungen.publish" : i === 0 ? "web.search" : `tool.item.${i}`,
+      description: i === 0 && ds === "worst" ? LONG_DESC.slice(0, 320) : "Hosted Orbio tool outside enclave.",
+      category: "general", requiresSocialScope: i === 0, requiresPublishConsent: i === 0, estimatedCostMicroUsd: i === 0 ? 18_700 : 5_500,
+    }));
+  }
+  if (action === "list_infra_tools") {
+    if (ds === "empty") return [];
+    const count = ds === "huge" ? 1000 : ds === "one" ? 1 : 6;
+    return Array.from({ length: count }, (_, i) => ({
+      name: i === 0 && ds === "worst" ? "workspace.enterprise.benachrichtigungseinstellungen.create" : i === 0 ? "infra.status" : `workspace.op.${i}`,
+      description: i === 0 && ds === "worst" ? LONG_DESC.slice(0, 300) : "Managed infrastructure action.",
+      mutatesRemoteState: i > 0, requiresExpiryConsent: i > 0,
+    }));
+  }
+  if (action === "run_private_text") {
+    const prov = (String(p.provider ?? "phala") as "phala" | "near" | "orbio-private");
+    return {
+      operationId: "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f", provider: prov, model: String(p.model ?? LONG_MODEL_ID),
+      text: ds === "worst" ? `${XSS_LITERAL}\n\n${LONG_URL}\n\n${LONG_DESC}` : "Attested private text response verified locally.",
+      reasoning: null, receipt: makeReceipt(0, prov, "evidenceVerified"),
+    } satisfies T.OrbioPrivateTextResultDto;
+  }
+  if (action === "call_tool") return { result: ds === "worst" ? { url: LONG_URL, email: LONG_EMAIL, html: XSS_LITERAL, raw: LONG_DESC } : { ok: true, hits: 3 } };
+  if (action === "call_infra") return { result: ds === "worst" ? { id: "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f", endpoint: LONG_URL } : { status: "ok" }, chargeNotice: ds === "worst" ? `Funded workspace active — ${LONG_URL}` : null };
+  return { ok: true };
 }
