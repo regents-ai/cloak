@@ -473,7 +473,7 @@ fn five_stage_aggregation_lifecycle_distinguishes_ack_verified_included_finalize
     {
         let valid_agg = cloak_lean_interop::aggregator::build_whir_aggregate_proof_hex(
             &spec,
-            &[deps_hex.clone()],
+            std::slice::from_ref(&deps_hex),
             b"valid-whir-proof",
         );
         let with_agg = MockTransport {

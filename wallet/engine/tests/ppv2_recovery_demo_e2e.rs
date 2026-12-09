@@ -107,7 +107,8 @@ async fn native_wallet_8_step_lost_response_recovery_and_independent_recipient_r
     let dep_a = be.authorize(&dep, &HostAuthorization { op_id: dep.op_id.clone(), approved_plan_sha256: dep.plan_sha256.clone(), owner_authenticated: true, custody_model: CustodyAuthorizationModel::HostEnforcedPerOpWithVolatileWorkerKeys }).await.unwrap();
     be.prove_and_submit(&dep_a).await.unwrap();
     let dep_label = be.vault_state().notes[0].label.clone();
-    { let mut g = chain.lock().unwrap(); g.asp.push(dep_label.clone()); let rs: Vec<&str> = g.asp.iter().map(String::as_str).collect(); g.asp_root = poseidon_root(&node, &rs); }
+    let dep_label_hash = sdk_eval(&node, &format!("const s=require('@0xbow/privacy-pools-v2-sdk');(async()=>{{const h=new s.PoseidonHashService();await h.initialize();const n=new s.NoteComputationService({{hashService:h,cryptoService:new s.CryptoService()}});process.stdout.write(BigInt(n.computeLabelHash(s.bigintToHex(BigInt('{dep_label}')))).toString());}})();"));
+    { let mut g = chain.lock().unwrap(); g.asp.push(dep_label_hash); let rs: Vec<&str> = g.asp.iter().map(String::as_str).collect(); g.asp_root = poseidon_root(&node, &rs); }
     be.capabilities_and_sync(&CapabilitiesSyncRequest { chain_id: 11_155_111, op_id: "sync-asp".into(), from_block: None }).await.unwrap();
     assert_eq!(be.balances_for_asset("ETH"), (1_000_000_000_000_000_000, 0));
     trace.push(r#"{"action":"AspBulkApprove","state":{"noteState":"aspApproved"}}"#.into());

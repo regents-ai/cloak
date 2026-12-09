@@ -3,6 +3,7 @@
 //! Emits structured JSON compatible with:
 //! - `ethereum/csp-benchmarks` (Ethproofs client-side proving schema), AND
 //! - `leanEthereum/leanBench` (hardware-grouped JSON dashboard schema),
+//!
 //! plus raw per-run timings, cold/warm separation, explicit `hiding_mode`, and peak RSS.
 
 use std::{
