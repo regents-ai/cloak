@@ -117,6 +117,7 @@ async fn phase1b_real_sepolia_deposit_ragequit_transact_abi_eip1559_and_base_ppr
         "changeNoteSecretHex": "0x00aabbccddeeff00112233445566778899aabbccddeeff001122334455667788",
         "contextHex": "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         "processorAddress": live_wd_quote["processor"], "transactParamsDataHex": live_wd_quote["feeCommitment"]["data"],
+        "payoutRecipientAddress": "0x000000000000000000000000000000000000dEaD",
         "signedFeeCommitment": live_wd_quote["feeCommitment"], "minUnderlyingOut": "59900000"
     }), &mut broker).await.unwrap();
     assert_eq!((&tx_res["localVerified"], &tx_res["pubSignalsCount"], &tx_res["ppRouterWithdrawSelector"]), (&json!(true), &json!(8), &json!(SELECTOR_PP_ROUTER_WITHDRAW_TO_UNDERLYING)));

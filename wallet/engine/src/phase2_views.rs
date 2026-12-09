@@ -434,7 +434,7 @@ pub async fn scan_privacy_pools_v2_stats(
     let vault_topic = B256::left_padding_from(vault_addr.as_slice());
     let start_block = head_block.saturating_sub(MAX_ONCHAIN_SCAN_SPAN).max(manifest.from_block);
     let day_blocks = blocks_per_day(manifest.chain_id);
-    let mut any_events = false;
+    let _ = local_notes;
 
     for (sym, (acc, addrs)) in &mut token_accs {
         if addrs.is_empty() {
@@ -461,7 +461,6 @@ pub async fn scan_privacy_pools_v2_stats(
                     if amount == 0 {
                         continue;
                     }
-                    any_events = true;
                     let blk = log.block_number.unwrap_or(head_block);
                     let age = head_block.saturating_sub(blk);
                     acc.record(amount, None, None, is_deposit, age <= day_blocks, age <= day_blocks.saturating_mul(30));
@@ -483,16 +482,6 @@ pub async fn scan_privacy_pools_v2_stats(
         }
     }
 
-    if !any_events && !local_notes.is_empty() {
-        for note in local_notes {
-            let sym = note.asset_symbol.to_uppercase();
-            if let Some((acc, _)) = token_accs.get_mut(&sym) {
-                let raw = if sym == "USDC" && acc.decimals == 18 { note.amount_raw.saturating_mul(1_000_000_000_000) } else { note.amount_raw };
-                acc.record(raw, None, None, true, true, true);
-            }
-        }
-    }
-
     let tokens = token_accs.into_values().map(|(acc, _)| acc.into_stats()).collect();
     finish_pool_stats(
         manifest.chain_id,
@@ -505,22 +494,17 @@ pub async fn scan_privacy_pools_v2_stats(
     )
 }
 
+/// Offline / unavailable `pool_stats` builder for Privacy Pools v2.
+/// Never substitutes the user's own local notes as crowd pool activity.
 pub fn build_ppv2_fallback_stats(
     chain_id: u64,
     as_of_block: u64,
     as_of_unix: i64,
     asp_approved_leaf_count: Option<u64>,
-    notes: &[PrivacyPoolsNoteRecord],
+    _notes: &[PrivacyPoolsNoteRecord],
 ) -> PoolStatsSnapshot {
-    let mut eth_acc = TokenAcc::new("ETH", 18, "0".to_owned());
-    let mut usdc_acc = TokenAcc::new("USDC", 6, "0".to_owned());
-    for n in notes {
-        if n.asset_symbol.eq_ignore_ascii_case("ETH") {
-            eth_acc.record(n.amount_raw, None, None, true, true, true);
-        } else if n.asset_symbol.eq_ignore_ascii_case("USDC") {
-            usdc_acc.record(n.amount_raw, None, None, true, true, true);
-        }
-    }
+    let eth_acc = TokenAcc::new("ETH", 18, "0".to_owned());
+    let usdc_acc = TokenAcc::new("USDC", 6, "0".to_owned());
     finish_pool_stats(
         chain_id,
         as_of_unix,
@@ -791,6 +775,6 @@ mod tests {
         let pp = build_ppv2_fallback_stats(8453, 55_000_000, 1_796_600_000, Some(1_234), &pp_notes);
         assert_eq!((pp.protocol.as_str(), pp.asp_approved_leaf_count, pp.as_of_block), ("privacy_pools_v2", Some(1_234), 55_000_000));
         let usdc = pp.tokens.iter().find(|t| t.token_symbol == "USDC").unwrap();
-        assert_eq!((usdc.total_deposits, usdc.exact_amounts[0].amount_decimal.as_str()), (1, "100"));
+        assert_eq!(usdc.total_deposits, 0, "local notes must never be reported as pool-wide crowd deposits");
     }
 }
