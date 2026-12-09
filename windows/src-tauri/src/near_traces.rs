@@ -1,28 +1,24 @@
 //! Opt-in NEAR AI Gateway trace export: writes Letta Trajectory v1 JSON files atomically
 //! with owner-only permissions into `<data_dir>/Traces/`.
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-
+use std::{fs, path::{Path, PathBuf}, sync::Arc};
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use cloak_core::{make_owner_only_dir, write_owner_only_atomically};
 use serde_json::Value;
 use tauri::{AppHandle, State};
 use uuid::Uuid;
-
-use crate::platform_io::open_folder_in_os;
-use crate::{AppError, CloakRuntime, sync_tray_and_emit};
+use crate::{AppError, CloakRuntime, platform_io, sync_tray_and_emit};
 
 camel_struct!(@de pub struct NearTraceTurnInput { pub sent: String, pub answer: String });
 camel_struct!(pub struct NearTraceFileDto { pub chat_id: String, pub turn_count: usize, pub bytes: u64, pub exported_at: String });
 camel_struct!(pub struct NearTracesSnapshotDto { pub share_traces: bool, pub traces_dir: String, pub exported: Vec<NearTraceFileDto> });
 
 const MAX_TRACE_READ_BYTES: u64 = 64 * 1024 * 1024;
+fn inv(msg: &str) -> AppError { AppError::InvalidInput(msg.into()) }
 pub fn traces_dir(data_dir: &Path) -> PathBuf { data_dir.join("Traces") }
 
 fn trace_file_path(data_dir: &Path, chat_id: &str) -> Result<(Uuid, PathBuf), AppError> {
-    let parsed = Uuid::parse_str(chat_id.trim()).map_err(|_| AppError::InvalidInput("This chat can't be exported.".to_string()))?;
+    let parsed = Uuid::parse_str(chat_id.trim()).map_err(|_| inv("This chat can't be exported."))?;
     Ok((parsed, traces_dir(data_dir).join(format!("{}.json", parsed.to_string().to_lowercase()))))
 }
 
@@ -31,9 +27,8 @@ pub fn encode_letta_trajectory_v1(model: &str, created_ms: i64, turns: &[NearTra
         let (s, a) = (t.sent.trim(), t.answer.trim());
         (!s.is_empty() && !a.is_empty()).then_some((s, a))
     }).collect();
-    if eligible.is_empty() { return Err(AppError::InvalidInput("Wait for at least one reply before exporting this chat.".to_string())); }
-    let base_secs = created_ms / 1000;
-    let resolved_model = if model.trim().is_empty() { cloak_door::DEFAULT_NEAR_MODEL } else { model.trim() };
+    if eligible.is_empty() { return Err(inv("Wait for at least one reply before exporting this chat.")); }
+    let (base_secs, resolved_model) = (created_ms / 1000, if model.trim().is_empty() { cloak_door::DEFAULT_NEAR_MODEL } else { model.trim() });
     let mut entries = Vec::with_capacity(1 + eligible.len() * 2);
     entries.push(serde_json::json!({ "model": resolved_model, "role": "meta", "source": "cloak" }));
     let mut step = 0i64;
@@ -48,35 +43,44 @@ pub fn encode_letta_trajectory_v1(model: &str, created_ms: i64, turns: &[NearTra
 }
 
 fn scan_traces_dir(dir: &Path) -> Vec<NearTraceFileDto> {
-    let mut out = Vec::new();
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+    let mut out: Vec<_> = fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|entry| {
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") { continue; }
-        let Some(uuid) = path.file_stem().and_then(|s| s.to_str()).and_then(|s| Uuid::parse_str(s).ok()) else { continue; };
-        let Ok(meta) = fs::symlink_metadata(&path) else { continue; };
-        if !meta.file_type().is_file() { continue; }
+        if path.extension().and_then(|e| e.to_str()) != Some("json") { return None; }
+        let uuid = path.file_stem().and_then(|s| s.to_str()).and_then(|s| Uuid::parse_str(s).ok())?;
+        let meta = fs::symlink_metadata(&path).ok().filter(|m| m.file_type().is_file())?;
         let bytes = meta.len();
         let exported_at = meta.modified().ok().map(|t| DateTime::<Utc>::from(t).to_rfc3339_opts(SecondsFormat::Secs, true)).unwrap_or_default();
-        let turn_count = (bytes <= MAX_TRACE_READ_BYTES).then(|| fs::read(&path).ok()).flatten()
-            .and_then(|raw| serde_json::from_slice::<Vec<Value>>(&raw).ok())
-            .map(|items| items.iter().filter(|v| v.get("role").and_then(Value::as_str) == Some("assistant")).count())
-            .unwrap_or(0);
-        out.push(NearTraceFileDto { chat_id: uuid.to_string().to_lowercase(), turn_count, bytes, exported_at });
-    }
-    out.sort_by(|a, b| b.exported_at.cmp(&a.exported_at));
+        let turn_count = (bytes <= MAX_TRACE_READ_BYTES).then(|| platform_io::read_json::<Vec<Value>>(&path)).flatten()
+            .map_or(0, |items| items.iter().filter(|v| v.get("role").and_then(Value::as_str) == Some("assistant")).count());
+        Some(NearTraceFileDto { chat_id: uuid.to_string().to_lowercase(), turn_count, bytes, exported_at })
+    }).collect();
+    out.sort_by(|a, b| platform_io::cmp_rfc3339_desc(&a.exported_at, &b.exported_at));
     out
 }
 
 pub fn read_traces_snapshot(runtime: &CloakRuntime) -> NearTracesSnapshotDto {
     let dir = traces_dir(&runtime.data_dir);
-    NearTracesSnapshotDto {
-        share_traces: runtime.door_state.config().near_share_traces,
-        traces_dir: dir.display().to_string(),
-        exported: scan_traces_dir(&dir),
-    }
+    NearTracesSnapshotDto { share_traces: runtime.door_state.config().near_share_traces, traces_dir: dir.display().to_string(), exported: scan_traces_dir(&dir) }
+}
+
+fn save_share_flag(app: &AppHandle, runtime: &CloakRuntime, enabled: bool) -> Result<(), AppError> {
+    let updated = runtime.door_state.update_config(|cfg| cfg.near_share_traces = enabled);
+    runtime.save_config_and_sync(&updated)?;
+    sync_tray_and_emit(app, &runtime.snapshot());
+    Ok(())
 }
 
 tauri_rt_cmd!(pub list_near_traces() -> NearTracesSnapshotDto, |rt| Ok(read_traces_snapshot(rt)));
+tauri_rt_cmd!(pub remove_near_trace(chat_id: String) -> NearTracesSnapshotDto, |rt| {
+    let (_, path) = trace_file_path(&rt.data_dir, &chat_id)?;
+    if path.exists() { fs::remove_file(&path).map_err(|_| inv("Couldn't remove the exported trace."))?; }
+    Ok(read_traces_snapshot(rt))
+});
+tauri_rt_cmd!(pub open_near_traces_folder() -> (), |rt| {
+    let dir = traces_dir(&rt.data_dir);
+    make_owner_only_dir(&dir).map_err(|_| inv("Couldn't open the Traces folder."))?;
+    platform_io::open_folder_in_os(&dir)
+});
 
 #[tauri::command]
 pub async fn export_near_trace(
@@ -85,51 +89,26 @@ pub async fn export_near_trace(
 ) -> Result<NearTracesSnapshotDto, AppError> {
     let (_, path) = trace_file_path(&runtime.data_dir, &chat_id)?;
     let bytes = encode_letta_trajectory_v1(&model, created_ms, &turns)?;
-    make_owner_only_dir(&traces_dir(&runtime.data_dir))
-        .map_err(|_| AppError::InvalidInput("Couldn't create the Traces folder. Check free space and try again.".to_string()))?;
-    write_owner_only_atomically(&path, &bytes)
-        .map_err(|_| AppError::InvalidInput("Couldn't save the trace. Check free space and try again.".to_string()))?;
-    if !runtime.door_state.config().near_share_traces {
-        let updated = runtime.door_state.update_config(|cfg| cfg.near_share_traces = true);
-        runtime.save_config_and_sync(&updated)?;
-        sync_tray_and_emit(&app, &runtime.snapshot());
-    }
+    make_owner_only_dir(&traces_dir(&runtime.data_dir)).map_err(|_| inv("Couldn't create the Traces folder. Check free space and try again."))?;
+    write_owner_only_atomically(&path, &bytes).map_err(|_| inv("Couldn't save the trace. Check free space and try again."))?;
+    if !runtime.door_state.config().near_share_traces { save_share_flag(&app, &runtime, true)?; }
     Ok(read_traces_snapshot(&runtime))
 }
-
-tauri_rt_cmd!(pub remove_near_trace(chat_id: String) -> NearTracesSnapshotDto, |rt| {
-    let (_, path) = trace_file_path(&rt.data_dir, &chat_id)?;
-    if path.exists() { fs::remove_file(&path).map_err(|_| AppError::InvalidInput("Couldn't remove the exported trace.".to_string()))?; }
-    Ok(read_traces_snapshot(rt))
-});
 
 #[tauri::command]
-pub async fn set_near_share_traces(
-    enabled: bool, delete_files: bool, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>,
-) -> Result<NearTracesSnapshotDto, AppError> {
+pub async fn set_near_share_traces(enabled: bool, delete_files: bool, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<NearTracesSnapshotDto, AppError> {
     let dir = traces_dir(&runtime.data_dir);
     if enabled {
-        make_owner_only_dir(&dir).map_err(|_| AppError::InvalidInput("Couldn't create the Traces folder. Check free space and try again.".to_string()))?;
+        make_owner_only_dir(&dir).map_err(|_| inv("Couldn't create the Traces folder. Check free space and try again."))?;
     } else if delete_files && dir.exists() {
-        let entries = fs::read_dir(&dir).map_err(|_| AppError::InvalidInput("Couldn't remove some exported traces.".to_string()))?;
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.extension().and_then(|e| e.to_str()) == Some("json") {
-                fs::remove_file(&p).map_err(|_| AppError::InvalidInput("Couldn't remove some exported traces.".to_string()))?;
-            }
+        let rm_err = |_| inv("Couldn't remove some exported traces.");
+        for p in fs::read_dir(&dir).map_err(rm_err)?.flatten().map(|e| e.path()).filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json")) {
+            fs::remove_file(&p).map_err(rm_err)?;
         }
     }
-    let updated = runtime.door_state.update_config(|cfg| cfg.near_share_traces = enabled);
-    runtime.save_config_and_sync(&updated)?;
-    sync_tray_and_emit(&app, &runtime.snapshot());
+    save_share_flag(&app, &runtime, enabled)?;
     Ok(read_traces_snapshot(&runtime))
 }
-
-tauri_rt_cmd!(pub open_near_traces_folder() -> (), |rt| {
-    let dir = traces_dir(&rt.data_dir);
-    make_owner_only_dir(&dir).map_err(|_| AppError::InvalidInput("Couldn't open the Traces folder.".to_string()))?;
-    open_folder_in_os(&dir)
-});
 
 #[cfg(test)]
 mod tests {
@@ -159,8 +138,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, traces.join(format!("{}.json", Uuid::new_v4()))).unwrap();
         fs::write(traces.join("notes.json"), "[]").unwrap();
         let (written, path) = trace_file_path(dir.path(), &Uuid::new_v4().to_string()).unwrap();
-        let bytes = encode_letta_trajectory_v1("", 0, &[NearTraceTurnInput { sent: "Hi".into(), answer: "Hello".into() }]).unwrap();
-        write_owner_only_atomically(&path, &bytes).unwrap();
+        write_owner_only_atomically(&path, &encode_letta_trajectory_v1("", 0, &[NearTraceTurnInput { sent: "Hi".into(), answer: "Hello".into() }]).unwrap()).unwrap();
         let listed = scan_traces_dir(&traces);
         assert_eq!((listed.len(), listed[0].chat_id.as_str(), listed[0].turn_count), (1, written.to_string().as_str(), 1));
         assert_eq!(fs::read_to_string(&outside).unwrap(), r#"[{"role":"assistant","content":"private"}]"#);

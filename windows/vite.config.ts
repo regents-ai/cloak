@@ -17,5 +17,10 @@ export default defineConfig({
     sourcemap: false,
     // Math fonts stay files: the app's content policy loads fonts only from the app itself.
     assetsInlineLimit: (file) => (/\.(woff2?|ttf)$/.test(file) ? false : undefined),
+    rollupOptions: {
+      output: {
+        manualChunks: (id) => (id.includes("node_modules/lucide-react/") ? "icons" : undefined),
+      },
+    },
   },
 });

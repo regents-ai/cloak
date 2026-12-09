@@ -51,6 +51,17 @@ def run_smoke_checks() -> list[CheckResult]:
     pp_rs, pp_life = read_text("wallet/engine/src/privacy_pools.rs"), read_text("wallet/engine/src/privacy_pools_lifecycle.rs")
     pp_reap = "impl Drop for SandboxedPrivacyPoolsWorker" in pp_rs and "self.child.kill()" in pp_rs and "evict_worker_if_idle" in pp_life
     checks.append(CheckResult("privacy_pools_worker_reap", pp_reap, "SandboxedPrivacyPoolsWorker Drop kill/wait + evict_worker_if_idle present" if pp_reap else "missing SandboxedPrivacyPoolsWorker Drop or idle eviction"))
+    def_timers = "interval_at(tokio::time::Instant::now() + Duration::from_secs(25)" in tauri_lib and "interval_at(tokio::time::Instant::now() + period" in tauri_lib
+    checks.append(CheckResult("tauri_deferred_startup_timers", def_timers, "daily updater & governor timers deferred off cold-boot tick 0" if def_timers else "background timers firing on cold-boot tick 0"))
+    mem_rs = read_text("windows/src-tauri/src/memory.rs")
+    trim_ok = "EmptyWorkingSet" in mem_rs and "malloc_trim" in mem_rs and "trim_process_memory()" in tauri_lib
+    checks.append(CheckResult("os_memory_trim_hooks", trim_ok, "Windows EmptyWorkingSet + Linux glibc malloc_trim wired on hibernation & eviction" if trim_ok else "missing OS heap/working-set trim hooks"))
+    ans_tsx = read_text("windows/src/components/AnswerText.tsx") + read_text("windows/src/components/AnswerTextBody.tsx")
+    katex_lazy = "katex/dist/katex.min.css" not in ans_tsx and "MathAnswerText" in ans_tsx
+    checks.append(CheckResult("lazy_katex_math_chunk", katex_lazy, "KaTeX CSS/JS lazy-loaded only when math syntax appears" if katex_lazy else "AnswerText eagerly loads KaTeX on every chat"))
+    app_tsx = read_text("windows/src/App.tsx")
+    iso_tel = "onNetworkTelemetry" not in app_tsx
+    checks.append(CheckResult("isolated_telemetry_renders", iso_tel, "NetworkTelemetry subscription isolated inside NetworkTrafficSigil (no 1Hz root re-renders)" if iso_tel else "App.tsx subscribes to 1Hz telemetry causing full-app re-renders"))
     return checks
 
 def sample_process_mib(pid: int) -> dict[str, float]:

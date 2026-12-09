@@ -1,105 +1,67 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { KeyRound, Play, QrCode, RefreshCw, ShieldCheck, Sparkles, Wallet } from "lucide-react";
 import {
   formatMicroUsd, parseUsdToMicro, type AppStateSnapshot, type ProviderCredentialsStatusDto,
   type SurplusPermit2Status, type SurplusPrivacyLevel, type SurplusProviderCatalog,
   type SurplusRouteObjective, type SurplusRouteProbeResult, type VaultWalletDto,
 } from "../types/cloak";
-import { errText } from "../lib/format";
 import { cloakIpc, SURPLUS_DEFAULT_MODEL } from "../lib/ipc";
-import { Disclosure, SegmentedControl, StatusPill, Switch } from "./Controls";
-import { AlertBanner, CopyButton, SectionCard, SubtlePanel } from "./primitives";
+import { useAsyncAction, useKeyedAsync } from "../lib/hooks";
+import { Disclosure, SegmentedControl, StatusPill } from "./Controls";
+import { AlertBanner, CopyButton, FormRow, SectionCard, SubtlePanel, ToggleRow } from "./primitives";
 
-const PRIVACY_LEVELS: Array<{ value: SurplusPrivacyLevel; label: string }> = [
-  { value: "none", label: "Default" }, { value: "seller_private", label: "Seller Private" },
-  { value: "zero_retention", label: "Zero Retention" }, { value: "confidential", label: "Confidential" },
-];
-const ROUTE_OBJECTIVES: Array<{ value: SurplusRouteObjective; label: string }> = [
-  { value: "price", label: "Cheapest" }, { value: "latency", label: "Fastest" },
-  { value: "reliability", label: "Reliable" }, { value: "cache", label: "Cache" },
-];
-
-interface SurplusProviderSectionProps {
-  state: AppStateSnapshot; creds: ProviderCredentialsStatusDto | null; surplusWallet: VaultWalletDto | null;
-  canReachCloud: boolean; onStateUpdated: (next: AppStateSnapshot) => void;
-  onCredentialsUpdated: (next: ProviderCredentialsStatusDto) => void; onCreateSurplusWallet: () => void;
-  onShowWalletQr: (wallet: VaultWalletDto) => void; onRevealWalletKey: (wallet: VaultWalletDto) => void;
-  onAnnounce: (msg: string) => void;
+/** Shared encrypted provider API key form used across NEAR AI, Venice, and Surplus. */
+export function ProviderApiKeyForm({ id, label, hasKey, placeholder, onSave, onClear, extra }: {
+  id: string; label: ReactNode; hasKey: boolean; placeholder?: string; onSave: (key: string) => Promise<void>; onClear: () => Promise<void>; extra?: ReactNode;
+}) {
+  const [draft, setDraft] = useState("");
+  const act = useAsyncAction(async (next: string | null) => { if (next === null) await onClear(); else { await onSave(next); setDraft(""); } });
+  return (
+    <form onSubmit={(e) => { e.preventDefault(); if (draft.trim() && !act.busy) void act.run(draft.trim()); }} className="space-y-2">
+      <label htmlFor={id} className="text-[12.5px] font-medium block">{label}</label>
+      <div className="flex flex-wrap gap-2">
+        <input id={id} type="password" autoComplete="off" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={hasKey ? "Saved encrypted. Paste a new key to replace it" : (placeholder ?? "Paste key. Saved encrypted and never shown again")} className="cloak-input flex-1 min-w-[220px]" />
+        <button type="submit" disabled={act.busy || !draft.trim()} className="cloak-btn-primary">{act.busy ? "Saving…" : "Save key"}</button>
+        {hasKey && <button type="button" disabled={act.busy} onClick={() => void act.run(null)} className="cloak-btn-secondary">Clear key</button>}
+        {extra}
+      </div>
+      {act.error && <p role="alert" className="text-[12px] text-err">{act.error}</p>}
+    </form>
+  );
 }
 
+const InlineField = ({ label, btn, onApply, children }: { label: string; btn: string; onApply: () => void; children: ReactNode }) => (
+  <FormRow label={label}><div className="flex gap-1.5">{children}<button type="button" className="cloak-btn-secondary shrink-0" onClick={onApply}>{btn}</button></div></FormRow>
+);
+const PRIVACY_LEVELS: Array<{ value: SurplusPrivacyLevel; label: string }> = [{ value: "none", label: "Default" }, { value: "seller_private", label: "Seller Private" }, { value: "zero_retention", label: "Zero Retention" }, { value: "confidential", label: "Confidential" }];
+const ROUTE_OBJECTIVES: Array<{ value: SurplusRouteObjective; label: string }> = [{ value: "price", label: "Cheapest" }, { value: "latency", label: "Fastest" }, { value: "reliability", label: "Reliable" }, { value: "cache", label: "Cache" }];
+
 export function SurplusProviderSection({
-  state, creds, surplusWallet, canReachCloud, onStateUpdated, onCredentialsUpdated,
-  onCreateSurplusWallet, onShowWalletQr, onRevealWalletKey, onAnnounce,
-}: SurplusProviderSectionProps) {
-  const [apiKeyDraft, setApiKeyDraft] = useState("");
-  const [savingKey, setSavingKey] = useState(false);
-  const [capDraft, setCapDraft] = useState(((state.surplusMaxTurnMicroUSD ?? 250_000) / 1_000_000).toFixed(2));
-  const [minDiscountDraft, setMinDiscountDraft] = useState(state.surplusMinDiscountPct != null ? String(state.surplusMinDiscountPct) : "");
-  const [providerPinDraft, setProviderPinDraft] = useState(state.surplusProviderPin ?? "");
-  const [providers, setProviders] = useState<SurplusProviderCatalog | null>(null);
-  const [permit2, setPermit2] = useState<SurplusPermit2Status | null>(null);
-  const [permit2Busy, setPermit2Busy] = useState(false);
-  const [probing, setProbing] = useState(false);
-  const [probeResult, setProbeResult] = useState<SurplusRouteProbeResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [showRouting, setShowRouting] = useState(false);
+  state, creds, surplusWallet, canReachCloud, onStateUpdated, onCredentialsUpdated, onCreateSurplusWallet, onShowWalletQr, onRevealWalletKey, onAnnounce,
+}: {
+  state: AppStateSnapshot; creds: ProviderCredentialsStatusDto | null; surplusWallet: VaultWalletDto | null; canReachCloud: boolean;
+  onStateUpdated: (next: AppStateSnapshot) => void; onCredentialsUpdated: (next: ProviderCredentialsStatusDto) => void;
+  onCreateSurplusWallet: () => void; onShowWalletQr: (wallet: VaultWalletDto) => void; onRevealWalletKey: (wallet: VaultWalletDto) => void; onAnnounce: (msg: string) => void;
+}) {
+  const [drafts, setDrafts] = useState({ cap: ((state.surplusMaxTurnMicroUSD ?? 250_000) / 1_000_000).toFixed(2), disc: state.surplusMinDiscountPct != null ? String(state.surplusMinDiscountPct) : "", pin: state.surplusProviderPin ?? "" });
+  const [providers, setProviders] = useState<SurplusProviderCatalog | null>(null), [permit2, setPermit2] = useState<SurplusPermit2Status | null>(null);
+  const [probeResult, setProbeResult] = useState<SurplusRouteProbeResult | null>(null), [showRouting, setShowRouting] = useState(false);
+  const act = useKeyedAsync();
 
-  const requireZdr = state.surplusRequireZdr ?? true, trustedOnly = state.surplusTrustedOnly ?? true;
-  const privacyLevel = state.surplusPrivacyLevel ?? "zero_retention", routeObjective = state.surplusRouteObjective ?? "price";
-  const preferPermit2 = state.surplusPreferPermit2Upto ?? false, uncertainPayment = state.surplusUncertainPayment ?? null;
-  const hasKey = creds?.hasSurplusKey ?? false;
-
-  useEffect(() => {
-    setCapDraft(((state.surplusMaxTurnMicroUSD ?? 250_000) / 1_000_000).toFixed(2));
-    setMinDiscountDraft(state.surplusMinDiscountPct != null ? String(state.surplusMinDiscountPct) : "");
-    setProviderPinDraft(state.surplusProviderPin ?? "");
-  }, [state.surplusMaxTurnMicroUSD, state.surplusMinDiscountPct, state.surplusProviderPin]);
-
-  const updateSettings = async (patch: {
-    privacyLevel?: SurplusPrivacyLevel; requireZdr?: boolean; trustedOnly?: boolean;
-    routeObjective?: SurplusRouteObjective; minDiscountPct?: number | null; providerPin?: string | null;
-    maxTurnMicroUSD?: number; preferPermit2Upto?: boolean;
-  }, msg?: string) => {
-    setError(null);
-    try {
-      onStateUpdated(await cloakIpc.updateSettings({
-        surplusPrivacyLevel: patch.privacyLevel, surplusRequireZdr: patch.requireZdr,
-        surplusTrustedOnly: patch.trustedOnly, surplusRouteObjective: patch.routeObjective,
-        surplusMinDiscountPct: patch.minDiscountPct, surplusProviderPin: patch.providerPin,
-        surplusMaxTurnMicroUSD: patch.maxTurnMicroUSD, surplusPreferPermit2Upto: patch.preferPermit2Upto,
-      }));
-      if (msg) onAnnounce(msg);
-    } catch (err) { setError(errText(err)); }
-  };
-  const handleSaveKey = async () => {
-    setSavingKey(true); setError(null);
-    try { const next = await cloakIpc.setSurplusApiKey(apiKeyDraft.trim() || null); onCredentialsUpdated(next); setApiKeyDraft(""); onAnnounce(next.hasSurplusKey ? "Saved Surplus API key." : "Cleared Surplus API key."); }
-    catch (err) { setError(errText(err)); } finally { setSavingKey(false); }
-  };
-  const runPermit2 = async (approve: boolean) => {
-    setPermit2Busy(true); setError(null);
-    try {
-      const tx = approve ? await cloakIpc.surplusPermit2Approve(50_000_000) : null;
-      setPermit2(await cloakIpc.surplusPermit2Status());
-      onAnnounce(tx ? `Approved Permit2 upto allowance (${tx.slice(0, 12)}…).` : "Checked Surplus Permit2 allowance.");
-    } catch (err) { setError(errText(err)); } finally { setPermit2Busy(false); }
-  };
-  const handleProbe = async () => {
-    setProbing(true); setError(null); setProbeResult(null);
-    try { const r = await cloakIpc.probeSurplusRoute(state.chatModels.surplus || SURPLUS_DEFAULT_MODEL); setProbeResult(r); onAnnounce(r.summary); }
-    catch (err) { setError(errText(err)); } finally { setProbing(false); }
-  };
+  useEffect(() => { setDrafts({ cap: ((state.surplusMaxTurnMicroUSD ?? 250_000) / 1_000_000).toFixed(2), disc: state.surplusMinDiscountPct != null ? String(state.surplusMinDiscountPct) : "", pin: state.surplusProviderPin ?? "" }); }, [state.surplusMaxTurnMicroUSD, state.surplusMinDiscountPct, state.surplusProviderPin]);
+  const patchSettings = (patch: Partial<import("../types/cloak").AppSettingsPatch>, msg?: string) => void act.run("settings", async () => { onStateUpdated(await cloakIpc.updateSettings(patch)); if (msg) onAnnounce(msg); });
+  const saveKey = async (key: string | null) => { const n = await cloakIpc.setSurplusApiKey(key); onCredentialsUpdated(n); onAnnounce(n.hasSurplusKey ? "Saved Surplus API key." : "Cleared Surplus API key."); };
+  const runPermit2 = (approve: boolean) => void act.run("permit2", async () => { const tx = approve ? await cloakIpc.surplusPermit2Approve(50_000_000) : null; setPermit2(await cloakIpc.surplusPermit2Status()); onAnnounce(tx ? `Approved Permit2 upto allowance (${tx.slice(0, 12)}…).` : "Checked Surplus Permit2 allowance."); });
+  const hasKey = creds?.hasSurplusKey ?? false, uncertain = state.surplusUncertainPayment ?? null;
 
   return (
-    <SectionCard headingId="surplus-provider-heading" title="Surplus Intelligence" icon={<Sparkles aria-hidden="true" className="h-4 w-4 text-info" />}
+    <SectionCard headingId="surplus-provider-heading" title="Surplus Intelligence" icon={<Sparkles aria-hidden="true" className="h-4 w-4 text-info" />} className="p-5 space-y-4"
       badge={<StatusPill tone={hasKey || surplusWallet ? "green" : "neutral"}>{surplusWallet ? "Isolated Base Wallet" : hasKey ? "API Key Saved" : "Not configured"}</StatusPill>}
       subtitle="Access discounted zero-retention inference across 500+ models via Base USDC x402 or an optional Surplus API key. Uses a strictly isolated Base wallet separate from Venice."
-      actions={<button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={!canReachCloud || probing || Boolean(uncertainPayment)} onClick={() => void handleProbe()}><Play aria-hidden="true" className="h-3.5 w-3.5" />{probing ? "Testing route…" : "Test Route ($0.05 cap)"}</button>}
-      className="p-5 space-y-4">
-      {uncertainPayment && (
-        <AlertBanner tone="warn" role="alert" title="Surplus payment status uncertain"
-          actions={<button type="button" className="cloak-btn-secondary shrink-0" onClick={async () => { setError(null); try { onStateUpdated(await cloakIpc.updateSettings({ clearSurplusUncertainPayment: true })); onAnnounce("Cleared Surplus uncertain payment guard."); } catch (err) { setError(errText(err)); } }}>Clear alert</button>}>
-          <p className="text-sec">A signed x402 payment up to {formatMicroUsd(uncertainPayment.amountMicroUsd)} did not confirm cleanly. Check your Surplus Base USDC balance before clearing to prevent accidental double spend.</p>
+      actions={<button type="button" className="cloak-btn-secondary inline-flex items-center gap-1.5" disabled={!canReachCloud || act.busyKey === "probe" || Boolean(uncertain)} onClick={() => void act.run("probe", async () => { setProbeResult(null); const r = await cloakIpc.probeSurplusRoute(state.chatModels.surplus || SURPLUS_DEFAULT_MODEL); setProbeResult(r); onAnnounce(r.summary); })}><Play aria-hidden="true" className="h-3.5 w-3.5" />{act.busyKey === "probe" ? "Testing route…" : "Test Route ($0.05 cap)"}</button>}>
+      {uncertain && (
+        <AlertBanner tone="warn" role="alert" title="Surplus payment status uncertain" actions={<button type="button" className="cloak-btn-secondary shrink-0" onClick={() => patchSettings({ clearSurplusUncertainPayment: true }, "Cleared Surplus uncertain payment guard.")}>Clear alert</button>}>
+          <p className="text-sec">A signed x402 payment up to {formatMicroUsd(uncertain.amountMicroUsd)} did not confirm cleanly. Check your Surplus Base USDC balance before clearing to prevent accidental double spend.</p>
         </AlertBanner>
       )}
 
@@ -117,78 +79,39 @@ export function SurplusProviderSection({
         {surplusWallet && <p className="font-mono-cloak text-[11.5px] break-all select-text text-sec">{surplusWallet.address}</p>}
       </SubtlePanel>
 
-      <div className="flex flex-wrap items-end gap-2">
-        <label className="min-w-[220px] flex-1 space-y-1">
-          <span className="flex items-center gap-1.5 text-[12px] font-medium text-sec"><KeyRound aria-hidden="true" className="h-3.5 w-3.5" />Optional Surplus API key {hasKey ? "(saved)" : ""}</span>
-          <input type="password" autoComplete="off" value={apiKeyDraft} onChange={(e) => setApiKeyDraft(e.target.value)}
-            placeholder={hasKey ? "Saved — enter new key to replace or leave blank to clear" : "si_live_… (optional when using Base USDC x402)"} className="cloak-input w-full" />
-        </label>
-        <button type="button" className="cloak-btn-secondary" disabled={savingKey || (!apiKeyDraft.trim() && !hasKey)} onClick={() => void handleSaveKey()}>
-          {savingKey ? "Saving…" : apiKeyDraft.trim() ? "Save key" : "Clear key"}
-        </button>
-      </div>
+      <ProviderApiKeyForm id="surplus-api-key-input" hasKey={hasKey} placeholder="si_live_… (optional when using Base USDC x402)"
+        label={<span className="inline-flex items-center gap-1.5 text-sec"><KeyRound aria-hidden="true" className="h-3.5 w-3.5" />Optional Surplus API key {hasKey ? "(saved)" : ""}</span>}
+        onSave={saveKey} onClear={() => saveKey(null)} />
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <SubtlePanel className="flex items-center justify-between gap-3 rounded-[9px]">
-          <div><p className="text-[12.5px] font-medium">Require Zero Data Retention</p><p className="text-[11.5px] text-sec">Routes via <code className="font-mono-cloak">/zdr/v1/chat/completions</code> + <code className="font-mono-cloak">x-si-require: data.zdr</code>.</p></div>
-          <Switch id="surplus-zdr-switch" label="Require Zero Data Retention" checked={requireZdr} onChange={(v) => void updateSettings({ requireZdr: v }, v ? "Surplus ZDR required." : "Surplus ZDR relaxed.")} />
-        </SubtlePanel>
-        <SubtlePanel className="flex items-center justify-between gap-3 rounded-[9px]">
-          <div><p className="text-[12.5px] font-medium">Trusted providers only</p><p className="text-[11.5px] text-sec">Prefer verified upstream partners in the Surplus marketplace.</p></div>
-          <Switch id="surplus-trusted-switch" label="Trusted providers only" checked={trustedOnly} onChange={(v) => void updateSettings({ trustedOnly: v })} />
-        </SubtlePanel>
+        <SubtlePanel className="rounded-[9px]"><ToggleRow title="Require Zero Data Retention" description={<>Routes via <code className="font-mono-cloak">/zdr/v1/chat/completions</code> + <code className="font-mono-cloak">x-si-require: data.zdr</code>.</>} checked={state.surplusRequireZdr ?? true} onChange={(v) => patchSettings({ surplusRequireZdr: v }, v ? "Surplus ZDR required." : "Surplus ZDR relaxed.")} /></SubtlePanel>
+        <SubtlePanel className="rounded-[9px]"><ToggleRow title="Trusted providers only" description="Prefer verified upstream partners in the Surplus marketplace." checked={state.surplusTrustedOnly ?? true} onChange={(v) => patchSettings({ surplusTrustedOnly: v })} /></SubtlePanel>
       </div>
 
-      <Disclosure title="Routing policy, per-turn cap & Permit2 exact billing" open={showRouting} onToggle={() => {
-        const next = !showRouting; setShowRouting(next);
-        if (next && !providers && canReachCloud) void cloakIpc.listSurplusProviders().then(setProviders).catch((err) => setError(errText(err)));
-      }}>
+      <Disclosure title="Routing policy, per-turn cap & Permit2 exact billing" open={showRouting} onToggle={() => { const n = !showRouting; setShowRouting(n); if (n && !providers && canReachCloud) void act.run("providers", async () => { setProviders(await cloakIpc.listSurplusProviders()); }); }}>
         <div className="space-y-3.5 pt-2">
-          <div className="space-y-1.5"><span className="block text-[12px] font-medium text-sec">Minimum privacy tier</span><SegmentedControl ariaLabel="Surplus minimum privacy tier" value={privacyLevel} options={PRIVACY_LEVELS} onChange={(v) => void updateSettings({ privacyLevel: v })} /></div>
-          <div className="space-y-1.5"><span className="block text-[12px] font-medium text-sec">Route objective</span><SegmentedControl ariaLabel="Surplus route objective" value={routeObjective} options={ROUTE_OBJECTIVES} onChange={(v) => void updateSettings({ routeObjective: v })} /></div>
+          <FormRow label="Minimum privacy tier"><SegmentedControl ariaLabel="Surplus minimum privacy tier" value={state.surplusPrivacyLevel ?? "zero_retention"} options={PRIVACY_LEVELS} onChange={(v) => patchSettings({ surplusPrivacyLevel: v })} /></FormRow>
+          <FormRow label="Route objective"><SegmentedControl ariaLabel="Surplus route objective" value={state.surplusRouteObjective ?? "price"} options={ROUTE_OBJECTIVES} onChange={(v) => patchSettings({ surplusRouteObjective: v })} /></FormRow>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <label className="space-y-1">
-              <span className="block text-[12px] font-medium text-sec">Per-turn cap (USD)</span>
-              <div className="flex gap-1.5">
-                <input type="text" inputMode="decimal" value={capDraft} onChange={(e) => setCapDraft(e.target.value)} className="cloak-input w-full" placeholder="0.25" />
-                <button type="button" className="cloak-btn-secondary shrink-0" onClick={() => {
-                  const micros = parseUsdToMicro(capDraft);
-                  if (!micros || micros <= 0) return setError("Enter a positive USD amount (e.g. 0.25).");
-                  void updateSettings({ maxTurnMicroUSD: micros }, `Updated Surplus per-turn cap to ${formatMicroUsd(micros)}.`);
-                }}>Save</button>
-              </div>
-            </label>
-            <label className="space-y-1">
-              <span className="block text-[12px] font-medium text-sec">Min discount % (1–99)</span>
-              <div className="flex gap-1.5">
-                <input type="number" min={1} max={99} value={minDiscountDraft} onChange={(e) => setMinDiscountDraft(e.target.value)} className="cloak-input w-full" placeholder="Any" />
-                <button type="button" className="cloak-btn-secondary shrink-0" onClick={() => {
-                  const raw = minDiscountDraft.trim(), parsed = raw === "" ? null : Number.parseInt(raw, 10);
-                  if (parsed !== null && (!Number.isInteger(parsed) || parsed < 1 || parsed > 99)) return setError("Minimum discount must be 1–99% or blank.");
-                  void updateSettings({ minDiscountPct: parsed }, "Updated Surplus minimum discount.");
-                }}>Set</button>
-              </div>
-            </label>
-            <label className="space-y-1">
-              <span className="block text-[12px] font-medium text-sec">Pin upstream provider</span>
-              <div className="flex gap-1.5">
-                <input type="text" value={providerPinDraft} onChange={(e) => setProviderPinDraft(e.target.value)} list="surplus-provider-pin-options" className="cloak-input w-full" placeholder="Auto" />
-                <datalist id="surplus-provider-pin-options">{providers?.providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</datalist>
-                <button type="button" className="cloak-btn-secondary shrink-0" onClick={() => void updateSettings({ providerPin: providerPinDraft.trim() || null }, "Updated Surplus provider pin.")}>Set</button>
-              </div>
-            </label>
+            <InlineField label="Per-turn cap (USD)" btn="Save" onApply={() => { const m = parseUsdToMicro(drafts.cap); if (!m || m <= 0) return act.setError("Enter a positive USD amount (e.g. 0.25)."); patchSettings({ surplusMaxTurnMicroUSD: m }, `Updated Surplus per-turn cap to ${formatMicroUsd(m)}.`); }}>
+              <input type="text" inputMode="decimal" value={drafts.cap} onChange={(e) => setDrafts((d) => ({ ...d, cap: e.target.value }))} className="cloak-input w-full" placeholder="0.25" />
+            </InlineField>
+            <InlineField label="Min discount % (1–99)" btn="Set" onApply={() => { const r = drafts.disc.trim(), p = r === "" ? null : Number.parseInt(r, 10); if (p !== null && (!Number.isInteger(p) || p < 1 || p > 99)) return act.setError("Minimum discount must be 1–99% or blank."); patchSettings({ surplusMinDiscountPct: p }, "Updated Surplus minimum discount."); }}>
+              <input type="number" min={1} max={99} value={drafts.disc} onChange={(e) => setDrafts((d) => ({ ...d, disc: e.target.value }))} className="cloak-input w-full" placeholder="Any" />
+            </InlineField>
+            <InlineField label="Pin upstream provider" btn="Set" onApply={() => patchSettings({ surplusProviderPin: drafts.pin.trim() || null }, "Updated Surplus provider pin.")}>
+              <input type="text" value={drafts.pin} onChange={(e) => setDrafts((d) => ({ ...d, pin: e.target.value }))} list="surplus-provider-pin-options" className="cloak-input w-full" placeholder="Auto" />
+              <datalist id="surplus-provider-pin-options">{providers?.providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</datalist>
+            </InlineField>
           </div>
           <SubtlePanel className="rounded-[9px] space-y-2.5">
-            <div className="flex items-center justify-between gap-3">
-              <div><p className="text-[12.5px] font-medium">Prefer Permit2 exact-usage billing (upto)</p><p className="text-[11.5px] text-sec">Off by default (gasless EIP-3009 exact). Turn on to pay exact actual tokens via one-time Uniswap Permit2 approval on Base.</p></div>
-              <Switch id="surplus-permit2-switch" label="Prefer Permit2 exact-usage billing" checked={preferPermit2} onChange={(v) => void updateSettings({ preferPermit2Upto: v })} />
-            </div>
+            <ToggleRow title="Prefer Permit2 exact-usage billing (upto)" description="Off by default (gasless EIP-3009 exact). Turn on to pay exact actual tokens via one-time Uniswap Permit2 approval on Base." checked={state.surplusPreferPermit2Upto ?? false} onChange={(v) => patchSettings({ surplusPreferPermit2Upto: v })} />
             {surplusWallet && (
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[12px]">
                 <span className="text-sec">{permit2 ? `Base USDC: ${formatMicroUsd(permit2.usdcBalanceMicroUsd)} · Permit2 allowance: ${formatMicroUsd(permit2.allowanceMicroUsd)}` : "Check Base USDC & Permit2 allowance status"}</span>
                 <div className="flex items-center gap-1.5">
-                  <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1" disabled={permit2Busy || !canReachCloud} onClick={() => void runPermit2(false)}><RefreshCw aria-hidden="true" className="h-3 w-3" />Check Allowance</button>
-                  <button type="button" className="cloak-btn-secondary" disabled={permit2Busy || !canReachCloud} onClick={() => void runPermit2(true)}>Approve $50 Permit2</button>
+                  <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1" disabled={act.busyKey === "permit2" || !canReachCloud} onClick={() => runPermit2(false)}><RefreshCw aria-hidden="true" className="h-3 w-3" />Check Allowance</button>
+                  <button type="button" className="cloak-btn-secondary" disabled={act.busyKey === "permit2" || !canReachCloud} onClick={() => runPermit2(true)}>Approve $50 Permit2</button>
                 </div>
               </div>
             )}
@@ -198,16 +121,10 @@ export function SurplusProviderSection({
 
       {probeResult && (
         <AlertBanner tone="ok" role="status" title={probeResult.summary}>
-          {probeResult.receipt && (
-            <p className="flex flex-wrap items-center gap-2 text-[11.5px] text-sec">
-              <span className="inline-flex items-center gap-1"><ShieldCheck aria-hidden="true" className="h-3.5 w-3.5" />Request {probeResult.receipt.requestId ?? "—"}</span>
-              {probeResult.receipt.discountPct != null && <span>· {Math.round(probeResult.receipt.discountPct)}% discount</span>}
-              {probeResult.receipt.paymentScheme && <span>· Scheme: {probeResult.receipt.paymentScheme}</span>}
-            </p>
-          )}
+          {probeResult.receipt && <p className="flex flex-wrap items-center gap-2 text-[11.5px] text-sec"><span className="inline-flex items-center gap-1"><ShieldCheck aria-hidden="true" className="h-3.5 w-3.5" />Request {probeResult.receipt.requestId ?? "—"}</span>{probeResult.receipt.discountPct != null && <span>· {Math.round(probeResult.receipt.discountPct)}% discount</span>}{probeResult.receipt.paymentScheme && <span>· Scheme: {probeResult.receipt.paymentScheme}</span>}</p>}
         </AlertBanner>
       )}
-      {error && <p role="alert" className="text-[12px] min-w-0 [overflow-wrap:anywhere] text-err">{error}</p>}
+      {act.error && <p role="alert" className="text-[12px] min-w-0 [overflow-wrap:anywhere] text-err">{act.error}</p>}
     </SectionCard>
   );
 }

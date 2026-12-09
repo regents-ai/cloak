@@ -50,3 +50,23 @@ export function useCopyText(onAnnounce?: (msg: string) => void) {
   }, [onAnnounce]);
   return { copiedKey, copy };
 }
+
+export function useKeyedAsync(onError?: (msg: string) => void) {
+  const [busyKey, setBusyKey] = useState<string | null>(null), [error, setError] = useState<string | null>(null);
+  const run = useCallback(async <T,>(key: string, fn: () => Promise<T>): Promise<T | undefined> => {
+    setBusyKey(key); setError(null);
+    try { return await fn(); }
+    catch (err) { const msg = errText(err); setError(msg); onError?.(msg); return undefined; }
+    finally { setBusyKey((cur) => (cur === key ? null : cur)); }
+  }, [onError]);
+  return { busyKey, busy: busyKey !== null, error, setError, clearError: useCallback(() => setError(null), []), run };
+}
+
+export function usePolling(enabled: boolean, intervalMs: number, fn: () => void | Promise<void>) {
+  const ref = useRef(fn); ref.current = fn;
+  useEffect(() => {
+    if (!enabled) return;
+    const id = window.setInterval(() => { void ref.current(); }, intervalMs);
+    return () => window.clearInterval(id);
+  }, [enabled, intervalMs]);
+}

@@ -112,7 +112,7 @@ impl ZcashWalletVault {
     }
     fn require_non_keyfile(p: &dyn ZcashVaultProtector) -> Result<SecretBacking, ZcashVaultError> { let b = p.backing(); if b == SecretBacking::LocalKeyFile { Err(ZcashVaultError::LocalKeyFileForbidden) } else { Ok(b) } }
     pub fn save_new_wallet(&self, record: &ZcashSeedRecord, protector: &dyn ZcashVaultProtector) -> Result<(), ZcashVaultError> {
-        let mut db_key = Zeroizing::new([0u8; 32]); rand::rngs::OsRng.fill_bytes(&mut *db_key); self.save_new_wallet_with_db_key(record, &*db_key, protector)
+        let mut db_key = Zeroizing::new([0u8; 32]); rand::rngs::OsRng.fill_bytes(&mut *db_key); self.save_new_wallet_with_db_key(record, &db_key, protector)
     }
     pub fn save_new_wallet_with_db_key(&self, record: &ZcashSeedRecord, db_key: &[u8; 32], protector: &dyn ZcashVaultProtector) -> Result<(), ZcashVaultError> {
         if self.network == ZcashNetwork::Mainnet && !ZcashNetwork::is_mainnet_enabled() { return Err(ZcashVaultError::MainnetDisabled); }

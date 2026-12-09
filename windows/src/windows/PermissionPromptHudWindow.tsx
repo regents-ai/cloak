@@ -4,24 +4,15 @@ import { AI_PROFILE_CATEGORIES, type AiProfileCategory, type ContextPermissionDe
 import { cloakIpc, isTauriRuntime } from "../lib/ipc";
 import { FailClosedHudShell, useHudPrompt } from "./FailClosedHudShell";
 
-const SAMPLE_PROMPT: ContextPermissionPrompt = {
-  promptId: "preview-perm-1", appId: "app-claude-code", appName: "Claude Code", scope: "read_ai_profile",
-  scopeTitle: "Read Portable AI Profile", detail: "Preview: requesting approved Portable AI Profile categories via MCP", timeoutSeconds: 25,
-};
+const SAMPLE_PROMPT: ContextPermissionPrompt = { promptId: "preview-perm-1", appId: "app-claude-code", appName: "Claude Code", scope: "read_ai_profile", scopeTitle: "Read Portable AI Profile", detail: "Preview: requesting approved Portable AI Profile categories via MCP", timeoutSeconds: 25 };
 const ALL_CATEGORIES = AI_PROFILE_CATEGORIES.map((c) => c.id);
 const DENY_DECISION: ContextPermissionDecision = { allowed: false, duration: null, allowedProfileCategories: [] };
 const respondPermission = (p: ContextPermissionPrompt, d: ContextPermissionDecision) => cloakIpc.respondPermissionPrompt(p.promptId, d);
 
-export function PermissionPromptHudWindow({
-  initialPrompt, onResolvedBrowserPreview,
-}: { initialPrompt?: ContextPermissionPrompt; onResolvedBrowserPreview?: (decision: ContextPermissionDecision) => void }) {
-  const [selectedCategories, setSelectedCategories] = useState<AiProfileCategory[]>(ALL_CATEGORIES);
-  const resetCategories = useCallback(() => setSelectedCategories(ALL_CATEGORIES), []);
-  const { prompt, acceptPrompt, decide, failClosed } = useHudPrompt({
-    initialPrompt, samplePrompt: SAMPLE_PROMPT, subscribe: cloakIpc.onPermissionPrompt,
-    resolveIpc: respondPermission, failClosedDecision: DENY_DECISION,
-    onIncoming: resetCategories, onResolvedBrowserPreview,
-  });
+export function PermissionPromptHudWindow({ initialPrompt, onResolvedBrowserPreview }: { initialPrompt?: ContextPermissionPrompt; onResolvedBrowserPreview?: (decision: ContextPermissionDecision) => void }) {
+  const [selected, setSelected] = useState<AiProfileCategory[]>(ALL_CATEGORIES);
+  const reset = useCallback(() => setSelected(ALL_CATEGORIES), []);
+  const { prompt, acceptPrompt, decide, failClosed } = useHudPrompt({ initialPrompt, samplePrompt: SAMPLE_PROMPT, subscribe: cloakIpc.onPermissionPrompt, resolveIpc: respondPermission, failClosedDecision: DENY_DECISION, onIncoming: reset, onResolvedBrowserPreview });
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -31,54 +22,28 @@ export function PermissionPromptHudWindow({
   }, [acceptPrompt]);
 
   if (!prompt) return null;
-  const isProfileScope = prompt.scope === "read_ai_profile";
-  const allowDisabled = isProfileScope && selectedCategories.length === 0;
-  const allow = (duration: "once" | "one_hour") =>
-    void decide({ allowed: true, duration, allowedProfileCategories: isProfileScope ? selectedCategories : [] });
+  const isProfile = prompt.scope === "read_ai_profile", allowDisabled = isProfile && selected.length === 0;
+  const allow = (duration: "once" | "one_hour") => void decide({ allowed: true, duration, allowedProfileCategories: isProfile ? selected : [] });
 
   return (
-    <FailClosedHudShell
-      promptKey={prompt.promptId} ariaLabel={`Permission request from ${prompt.appName}`}
-      timeoutSeconds={prompt.timeoutSeconds} minSeconds={5} paddingClass="p-4"
-      borderClass="border-strong" barColorVar="var(--status-blue)" onFailClosed={failClosed}
+    <FailClosedHudShell promptKey={prompt.promptId} ariaLabel={`Permission request from ${prompt.appName}`} timeoutSeconds={prompt.timeoutSeconds} minSeconds={5}
+      paddingClass="p-4" borderClass="border-strong" barColorVar="var(--status-blue)" onFailClosed={failClosed}
       icon={<ShieldCheck aria-hidden="true" className="mt-0.5 h-4.5 w-4.5 shrink-0 text-info" />}
       title={`${prompt.appName} requests local context`} subtitle={prompt.scopeTitle} subtitleClass="text-[12px] font-medium text-info"
-      body={
-        <>
-          <p className="text-[11.5px] leading-snug text-sec">{prompt.detail}</p>
-          {isProfileScope && (
-            <fieldset className="space-y-1">
-              <legend className="text-[11px] font-semibold text-muted">Allowed Portable AI Profile categories</legend>
-              <div className="flex flex-wrap gap-1.5">
-                {AI_PROFILE_CATEGORIES.map((cat) => {
-                  const checked = selectedCategories.includes(cat.id);
-                  return (
-                    <label key={cat.id} className={`inline-flex items-center gap-1 rounded-[6px] px-2 py-1 text-[11px] cursor-pointer border border-hairline ${checked ? "bg-active" : "bg-subtle"}`}>
-                      <input type="checkbox" checked={checked}
-                        onChange={() => setSelectedCategories((p) => (p.includes(cat.id) ? p.filter((c) => c !== cat.id) : [...p, cat.id]))} />
-                      <span>{cat.title}</span>
-                    </label>
-                  );
-                })}
-              </div>
-            </fieldset>
-          )}
-        </>
-      }
-      actions={
-        <>
-          <button type="button" onClick={failClosed}
-            className="inline-flex items-center gap-1 rounded-[7px] bg-[#c92a2a] px-3 py-1.5 text-[12px] font-semibold text-white cursor-pointer">
-            <ShieldBan aria-hidden="true" className="h-3.5 w-3.5" />Deny (Esc)
-          </button>
-          <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1 text-[12px]" disabled={allowDisabled} onClick={() => allow("once")}>
-            <Check aria-hidden="true" className="h-3.5 w-3.5" />Allow once
-          </button>
-          <button type="button" className="cloak-btn-primary ml-auto inline-flex items-center gap-1 text-[12px]" disabled={allowDisabled} onClick={() => allow("one_hour")}>
-            <Clock aria-hidden="true" className="h-3.5 w-3.5" />Allow 1 hour
-          </button>
-        </>
-      }
+      body={<>
+        <p className="text-[11.5px] leading-snug text-sec">{prompt.detail}</p>
+        {isProfile && (
+          <fieldset className="space-y-1">
+            <legend className="text-[11px] font-semibold text-muted">Allowed Portable AI Profile categories</legend>
+            <div className="flex flex-wrap gap-1.5">{AI_PROFILE_CATEGORIES.map((cat) => { const checked = selected.includes(cat.id); return <label key={cat.id} className={`inline-flex items-center gap-1 rounded-[6px] px-2 py-1 text-[11px] cursor-pointer border border-hairline ${checked ? "bg-active" : "bg-subtle"}`}><input type="checkbox" checked={checked} onChange={() => setSelected((p) => (p.includes(cat.id) ? p.filter((c) => c !== cat.id) : [...p, cat.id]))} /><span>{cat.title}</span></label>; })}</div>
+          </fieldset>
+        )}
+      </>}
+      actions={<>
+        <button type="button" onClick={failClosed} className="inline-flex items-center gap-1 rounded-[7px] bg-[#c92a2a] px-3 py-1.5 text-[12px] font-semibold text-white cursor-pointer"><ShieldBan aria-hidden="true" className="h-3.5 w-3.5" />Deny (Esc)</button>
+        <button type="button" className="cloak-btn-secondary inline-flex items-center gap-1 text-[12px]" disabled={allowDisabled} onClick={() => allow("once")}><Check aria-hidden="true" className="h-3.5 w-3.5" />Allow once</button>
+        <button type="button" className="cloak-btn-primary ml-auto inline-flex items-center gap-1 text-[12px]" disabled={allowDisabled} onClick={() => allow("one_hour")}><Clock aria-hidden="true" className="h-3.5 w-3.5" />Allow 1 hour</button>
+      </>}
     />
   );
 }

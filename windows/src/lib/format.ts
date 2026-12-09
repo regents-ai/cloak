@@ -20,3 +20,8 @@ export function formatTime(iso: string): string {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
+export const formatBytesProgress = (d: number, t: number) => `${(d / 1024 ** 3).toFixed(1)} of ${(t / 1024 ** 3).toFixed(1)} GB`;
+export const downloadWord = (phase: string | undefined) => (phase === "verifying" ? "Checking" : phase === "paused" ? "Paused" : "Downloading");
+export const formatGib = (bytes: number) => `${Math.round(bytes / 1024 ** 3)} GB`;
+export const memoryDetail = (m: { parts: Array<{ name: string; bytes: number | null }>; total: number | null }) => `${m.parts.map((p) => `${p.name} ${p.bytes === null ? "cannot be read" : formatBytes(p.bytes)}`).join(", ")}; ${m.total === null ? "no total, as a part cannot be read" : `${formatBytes(m.total)} in all`}`;
+export const lastCheckText = (c: { passed: boolean; at: string } | null) => (!c ? "Not yet" : `${c.passed ? "Passed" : "Failed"} at ${new Date(c.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`);

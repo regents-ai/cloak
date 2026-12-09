@@ -2,11 +2,9 @@
 //! and sealed `continued_from` link metadata.
 
 use std::path::Path;
-
 use cloak_core::SecretStore;
-use rusqlite::{Connection, TransactionBehavior, params};
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use rusqlite::{Connection, TransactionBehavior, params, params_from_iter};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 #[derive(Serialize)] pub struct SavedChats { saving: bool, chats: Vec<SavedChat> }
@@ -14,10 +12,13 @@ camel_struct!(@ser pub struct SavedChat { id: String, created: i64, messages: Ve
 #[derive(Debug, Clone, Serialize, Deserialize)] pub struct ChatLink { id: String, title: String }
 
 const LINK: &str = "continued-from";
+fn err_s<T, E: ToString>(r: Result<T, E>) -> Result<T, String> { r.map_err(|e| e.to_string()) }
+fn entropy(chat: &str, id: &str) -> Vec<u8> { format!("regents-cloak/chat/v1/{chat}/{id}").into_bytes() }
+fn opened<T: DeserializeOwned>(plain: Option<Vec<u8>>) -> Option<T> { serde_json::from_slice(&plain?).ok() }
 
-fn open(dir: &Path) -> rusqlite::Result<Connection> {
-    let mut db = Connection::open(dir.join("chat-history.sqlite3"))?;
-    prepare(&mut db)?;
+fn open_db(dir: &Path) -> Result<Connection, String> {
+    let mut db = err_s(Connection::open(dir.join("chat-history.sqlite3")))?;
+    err_s(prepare(&mut db))?;
     Ok(db)
 }
 
@@ -36,14 +37,15 @@ fn prepare(db: &mut Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
-fn entropy(chat: &str, id: &str) -> Vec<u8> { format!("regents-cloak/chat/v1/{chat}/{id}").into_bytes() }
-fn opened<T: DeserializeOwned>(plain: Option<Vec<u8>>) -> Option<T> { serde_json::from_slice(&plain?).ok() }
+fn seal_json(dir: &Path, chat: &str, id: &str, val: &impl Serialize) -> Result<Vec<u8>, String> {
+    let plain = err_s(serde_json::to_vec(val))?;
+    err_s(SecretStore::new(dir).protect(&plain, &entropy(chat, id)))
+}
 
 fn read(db: &mut Connection, unseal: impl Fn(&str, &str, &[u8]) -> Option<Vec<u8>>) -> rusqlite::Result<SavedChats> {
     let tx = db.transaction()?;
     let saving = tx.query_row("SELECT EXISTS (SELECT 1 FROM chat_saving)", [], |r| r.get(0))?;
-    let chats: Vec<(String, i64, Option<Vec<u8>>)> = tx
-        .prepare("SELECT id, created, continued_from FROM chats ORDER BY created DESC, rowid DESC")?
+    let chats: Vec<(String, i64, Option<Vec<u8>>)> = tx.prepare("SELECT id, created, continued_from FROM chats ORDER BY created DESC, rowid DESC")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
     let mut sealed = tx.prepare("SELECT id, sealed FROM chat_messages WHERE chat = ? ORDER BY rowid")?;
     let chats = chats.into_iter().map(|(id, created, link)| {
@@ -71,99 +73,69 @@ fn set_saving(db: &mut Connection, saving: bool) -> rusqlite::Result<()> {
 fn insert_message(db: &Connection, chat: &str, id: &str, sealed: &[u8]) -> rusqlite::Result<()> {
     db.execute("INSERT INTO chat_messages(id, chat, sealed) SELECT ?1, id, ?3 FROM chats WHERE id = ?2 ON CONFLICT(id) DO NOTHING", params![id, chat, sealed]).map(drop)
 }
-
 fn query_ids(db: &Connection, sql: &str, chat_id: Option<&str>) -> Vec<String> {
-    let Ok(mut stmt) = db.prepare(sql) else { return Vec::new(); };
-    match chat_id {
-        Some(c) => stmt.query_map([c], |r| r.get(0)).and_then(|rows| rows.collect()).unwrap_or_default(),
-        None => stmt.query_map([], |r| r.get(0)).and_then(|rows| rows.collect()).unwrap_or_default(),
-    }
+    db.prepare(sql).and_then(|mut s| s.query_map(params_from_iter(chat_id), |r| r.get(0))?.collect()).unwrap_or_default()
 }
 
 tauri_rt_cmd!(pub read_chats() -> Result<SavedChats, String>, |rt| {
-    let (store, mut db) = (SecretStore::new(&rt.data_dir), open(&rt.data_dir).map_err(|e| e.to_string())?);
-    read(&mut db, |chat, id, sealed| store.unprotect(sealed, &entropy(chat, id)).ok()).map_err(|e| e.to_string())
+    let (store, mut db) = (SecretStore::new(&rt.data_dir), open_db(&rt.data_dir)?);
+    err_s(read(&mut db, |chat, id, sealed| store.unprotect(sealed, &entropy(chat, id)).ok()))
 });
-
 tauri_rt_cmd!(pub create_chat(id: String, created: i64, continued_from: Option<ChatLink>) -> Result<bool, String>, |rt| {
-    let sealed_link = continued_from.map(|link| {
-        let plain = serde_json::to_vec(&link).map_err(|e| e.to_string())?;
-        SecretStore::new(&rt.data_dir).protect(&plain, &entropy(&id, LINK)).map_err(|e| e.to_string())
-    }).transpose()?;
-    create(&open(&rt.data_dir).map_err(|e| e.to_string())?, &id, created, sealed_link.as_deref()).map_err(|e| e.to_string())
+    let sealed_link = continued_from.as_ref().map(|link| seal_json(&rt.data_dir, &id, LINK, link)).transpose()?;
+    err_s(create(&open_db(&rt.data_dir)?, &id, created, sealed_link.as_deref()))
 });
-
 tauri_rt_cmd!(pub delete_chat(id: String, turn_ids: Option<Vec<String>>) -> Result<(), String>, |rt| {
     rt.forget_chat_identity(&id);
-    let db = open(&rt.data_dir).map_err(|e| e.to_string())?;
+    let db = open_db(&rt.data_dir)?;
     let mut ids = query_ids(&db, "SELECT id FROM chat_messages WHERE chat = ?1", Some(&id));
     if let Some(extra) = turn_ids { ids.extend(extra); }
-    delete(&db, &id).map_err(|e| e.to_string())?;
+    err_s(delete(&db, &id))?;
     rt.trust_state.remove_receipts_by_str(&ids);
     let _ = rt.shred_kv_cache_internal();
     Ok(())
 });
-
 tauri_rt_cmd!(pub set_chat_saving(saving: bool, turn_ids: Option<Vec<String>>) -> Result<(), String>, |rt| {
-    let mut db = open(&rt.data_dir).map_err(|e| e.to_string())?;
+    let mut db = open_db(&rt.data_dir)?;
     let mut saved_ids = if !saving { query_ids(&db, "SELECT id FROM chat_messages", None) } else { Vec::new() };
     if !saving && let Some(extra) = turn_ids { saved_ids.extend(extra); }
-    set_saving(&mut db, saving).map_err(|e| e.to_string())?;
-    if !saving {
-        rt.trust_state.remove_receipts_by_str(&saved_ids);
-        let _ = rt.shred_kv_cache_internal();
-    }
+    err_s(set_saving(&mut db, saving))?;
+    if !saving { rt.trust_state.remove_receipts_by_str(&saved_ids); let _ = rt.shred_kv_cache_internal(); }
     Ok(())
 });
-
 tauri_rt_cmd!(pub save_chat_message(chat: String, message: Value) -> Result<(), String>, |rt| {
     let id = message["id"].as_str().ok_or("Missing message ID")?;
-    let plain = serde_json::to_vec(&message).map_err(|e| e.to_string())?;
-    let sealed = SecretStore::new(&rt.data_dir).protect(&plain, &entropy(&chat, id)).map_err(|e| e.to_string())?;
-    insert_message(&open(&rt.data_dir).map_err(|e| e.to_string())?, &chat, id, &sealed).map_err(|e| e.to_string())
+    let sealed = seal_json(&rt.data_dir, &chat, id, &message)?;
+    err_s(insert_message(&open_db(&rt.data_dir)?, &chat, id, &sealed))
 });
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn saving_db() -> Connection {
-        let mut db = Connection::open_in_memory().unwrap();
-        prepare(&mut db).unwrap();
-        set_saving(&mut db, true).unwrap();
-        db
-    }
+    fn saving_db() -> Connection { let mut db = Connection::open_in_memory().unwrap(); prepare(&mut db).unwrap(); set_saving(&mut db, true).unwrap(); db }
+    fn rows(db: &Connection, tbl: &str) -> Vec<String> { query_ids(db, &format!("SELECT id FROM {tbl} ORDER BY id"), None) }
 
     #[test]
-    fn a_message_for_a_deleted_chat_is_not_written() {
+    fn chat_history_respects_deletions_and_saving_toggle() {
         let db = saving_db();
         assert!(create(&db, "a", 1, None).unwrap());
         delete(&db, "a").unwrap();
         insert_message(&db, "a", "late reply", b"sealed").unwrap();
-        assert!(query_ids(&db, "SELECT id FROM chats", None).is_empty() && query_ids(&db, "SELECT id FROM chat_messages", None).is_empty());
-    }
+        assert!(rows(&db, "chats").is_empty() && rows(&db, "chat_messages").is_empty());
 
-    #[test]
-    fn deleting_a_chat_keeps_the_others() {
-        let db = saving_db();
-        for (chat, msg) in [("a", "a1"), ("b", "b1"), ("c", "c1")] {
-            assert!(create(&db, chat, 1, None).unwrap());
-            insert_message(&db, chat, msg, b"sealed").unwrap();
-        }
-        delete(&db, "b").unwrap();
-        assert_eq!(query_ids(&db, "SELECT id FROM chats ORDER BY id", None), ["a", "c"]);
-        assert_eq!(query_ids(&db, "SELECT id FROM chat_messages ORDER BY id", None), ["a1", "c1"]);
-    }
+        let db2 = saving_db();
+        for (c, m) in [("a", "a1"), ("b", "b1"), ("c", "c1")] { assert!(create(&db2, c, 1, None).unwrap()); insert_message(&db2, c, m, b"sealed").unwrap(); }
+        delete(&db2, "b").unwrap();
+        assert_eq!((rows(&db2, "chats"), rows(&db2, "chat_messages")), (vec!["a".into(), "c".into()], vec!["a1".into(), "c1".into()]));
 
-    #[test]
-    fn nothing_is_written_while_saving_is_off() {
-        let mut db = saving_db();
-        assert!(create(&db, "a", 1, None).unwrap());
-        insert_message(&db, "a", "a1", b"sealed").unwrap();
-        set_saving(&mut db, false).unwrap();
-        assert!(query_ids(&db, "SELECT id FROM chats", None).is_empty() && query_ids(&db, "SELECT id FROM chat_messages", None).is_empty());
-        assert!(!create(&db, "b", 2, None).unwrap());
-        insert_message(&db, "b", "b1", b"sealed").unwrap();
-        assert!(query_ids(&db, "SELECT id FROM chat_messages", None).is_empty());
+        let mut db3 = saving_db();
+        assert!(create(&db3, "a", 1, None).unwrap());
+        insert_message(&db3, "a", "a1", b"sealed").unwrap();
+        set_saving(&mut db3, false).unwrap();
+        assert!(rows(&db3, "chats").is_empty() && rows(&db3, "chat_messages").is_empty());
+        assert!(!create(&db3, "b", 2, None).unwrap());
+        insert_message(&db3, "b", "b1", b"sealed").unwrap();
+        assert!(rows(&db3, "chat_messages").is_empty());
     }
 }

@@ -43,7 +43,13 @@ pub fn locate_zcash_sidecar() -> Option<PathBuf> {
         for d in dirs { let c = d.join(bin); if c.is_file() { return Some(c); } }
     }
     #[cfg(target_os = "linux")] for base in ["/usr/lib/Regents Cloak/binaries", "/usr/lib/regents-cloak/binaries"] { let c = Path::new(base).join(bin); if c.is_file() { return Some(c); } }
-    if let Ok(mut cwd) = std::env::current_dir() { for _ in 0..6 { let s = cwd.join("windows/src-tauri/target/cloud-binaries").join(bin); if s.is_file() { return Some(s); } if !cwd.pop() { break; } } }
+    if let Ok(mut cwd) = std::env::current_dir() {
+        for _ in 0..6 {
+            let s = cwd.join("windows/src-tauri/target/cloud-binaries").join(bin);
+            if s.is_file() { return Some(s); }
+            if !cwd.pop() { break; }
+        }
+    }
     None
 }
 fn is_hex64(s: &str) -> bool { s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) }
@@ -87,7 +93,12 @@ impl ZcashWorkerTransport for ChildZcashTransport {
         }
     }
     fn is_alive(&mut self) -> bool { matches!(self.child.try_wait(), Ok(None)) }
-    fn stop(&mut self) { self.stdin.take(); if let Some(t) = self.tunnel.take() { t.stop(); } if matches!(self.child.try_wait(), Ok(None)) { self._job.terminate_all(); let _ = self.child.kill(); let _ = self.child.wait(); } self._job.disarm(); }
+    fn stop(&mut self) {
+        self.stdin.take();
+        if let Some(t) = self.tunnel.take() { t.stop(); }
+        if matches!(self.child.try_wait(), Ok(None)) { self._job.terminate_all(); let _ = self.child.kill(); let _ = self.child.wait(); }
+        self._job.disarm();
+    }
 }
 impl Drop for ChildZcashTransport { fn drop(&mut self) { self.stop(); } }
 pub struct ZcashEngineClient { transport: Box<dyn ZcashWorkerTransport>, pub wallet_id: String, pub network: ZcashNetwork, pub session_generation: u64 }
@@ -133,7 +144,10 @@ impl ZcashWalletManager {
             .as_deref().and_then(parse_zcash_endpoint).unwrap_or_else(|| default_zcash_endpoint(network))
     }
     fn persist_config(&self) { if let Ok(cfg) = self.config.lock() && let Ok(b) = serde_json::to_vec_pretty(&*cfg) { let _ = write_owner_only_atomically(&self.data_dir.join("Zcash Wallet/config.json"), &b); } }
-    fn invalidate_reviews(&self) { if let Ok(mut r) = self.reviews.lock() { r.clear(); } if let Ok(mut e) = self.route_epoch.lock() { *e = uuid::Uuid::new_v4().to_string(); } }
+    fn invalidate_reviews(&self) {
+        if let Ok(mut r) = self.reviews.lock() { r.clear(); }
+        if let Ok(mut e) = self.route_epoch.lock() { *e = uuid::Uuid::new_v4().to_string(); }
+    }
     pub async fn stop_session(&self) { self.invalidate_reviews(); if let Some(mut l) = self.session.lock().await.take() { l.client.stop(); } self.clear_clipboard_if_owned(); }
     pub fn stop_session_blocking(&self) { self.invalidate_reviews(); if let Ok(mut g) = self.session.try_lock() && let Some(mut l) = g.take() { l.client.stop(); } self.clear_clipboard_if_owned(); }
     fn sidecar_probe(&self) -> (bool, bool, Option<String>) {
@@ -142,6 +156,28 @@ impl ZcashWalletManager {
     }
     fn transport_mode(&self, rt: &CloakRuntime) -> TransportModeDto {
         resolve_zcash_network_policy(rt.door_state.config().security_profile(), self.allow_direct_without_tor(), rt.tor_manager.socks_addr()).map_or(TransportModeDto::TorRequiredUnavailable, WalletNetworkPolicy::transport_mode)
+    }
+    async fn open_session_with(&self, rt: &CloakRuntime, net: ZcashNetwork, rpc_op: &'static str, mut params: Value) -> Result<(), AppError> {
+        let online = !matches!(self.transport_mode(rt), TransportModeDto::Offline | TransportModeDto::TorRequiredUnavailable);
+        let ep = self.active_endpoint(net);
+        params["endpoint"] = json!(online.then(|| format!("https://{}:{}", ep.host, ep.port)));
+        let (mut client, mode, route_epoch) = self.spawn_client(rt, net, online).await?;
+        let (client, opened, balances, receive_address, history, sync_state) = tokio::task::spawn_blocking(move || -> Result<_, AppError> {
+            let opened = client.call(rpc_op, params)?;
+            if let Some(id) = opened.get("walletId").and_then(Value::as_str) { client.wallet_id = id.to_string(); }
+            let (b, r, h, s) = (client.call("GetBalances", json!({})).ok(), client.call("NewReceiveAddress", json!({})).ok(), client.call("GetHistory", json!({ "limit": 50 })).ok().and_then(|v| v.get("items").and_then(Value::as_array).cloned()).unwrap_or_default(), client.call("GetSyncState", json!({})).ok());
+            Ok((client, opened, b, r, h, s))
+        }).await??;
+        let pending_txids = opened.get("pendingTxids").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        *self.session.lock().await = Some(LiveZcashSession { client, network: net, transport_mode: mode, opened, balances, sync_state, receive_address, history, pending_txids, route_epoch });
+        Ok(())
+    }
+    async fn with_live<T: Send + 'static>(&self, f: impl FnOnce(&mut LiveZcashSession) -> Result<T, AppError> + Send + 'static) -> Result<T, AppError> {
+        let mut guard = self.session.lock().await;
+        let mut live = guard.take().ok_or_else(|| AppError::Runtime("Unlock the Zcash wallet first.".into()))?;
+        let (mut live, res) = tokio::task::spawn_blocking(move || { let r = f(&mut live); (live, r) }).await?;
+        if live.client.is_alive() { *guard = Some(live); }
+        res
     }
     pub async fn status(&self, rt: &CloakRuntime) -> Result<ZcashWalletStatusDto, AppError> {
         let ((net, mode), (ep, (sidecar_present, sidecar_verified, sidecar_message)), has_wallet) = ((self.current_network(), self.transport_mode(rt)), (self.active_endpoint(self.current_network()), self.sidecar_probe()), ZcashWalletVault::new(&self.data_dir, self.current_network()).exists().unwrap_or(false));
@@ -198,13 +234,13 @@ pub async fn zcash_wallet_call(op: String, payload: Option<Value>, app: AppHandl
         "create" => {
             require_terms()?; let net = w.current_network(); let prot = make_prot(p.get("unlockPassphrase").and_then(Value::as_str))?;
             let vault = ZcashWalletVault::new(&w.data_dir, net); if vault.exists().map_err(zcash_vault_err)? { return Err(zcash_vault_err(ZcashVaultError::AlreadySaved)); }
-            let mut db_key = Zeroizing::new([0u8; 32]); rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut *db_key); let db_key_hex = Zeroizing::new(hex::encode(&*db_key));
+            let mut db_key = Zeroizing::new([0u8; 32]); rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut *db_key); let db_key_hex = Zeroizing::new(hex::encode(*db_key));
             let (mut client, _, _) = w.spawn_client(rt, net, false).await?;
             let created = tokio::task::spawn_blocking(move || { let r = client.call("CreateWallet", json!({ "dbKeyHex": &*db_key_hex, "endpoint": null })); client.stop(); r }).await??;
             let mnemonic = created.get("mnemonic24").and_then(Value::as_str).ok_or_else(|| AppError::Runtime("Worker did not return 24-word seed.".into()))?;
             let (bday, use_qsk) = (created.get("birthdayHeight").and_then(Value::as_u64).unwrap_or(0), created.get("useQsk").and_then(Value::as_bool).unwrap_or(true));
             let rec = ZcashSeedRecord::normalized(mnemonic, ZcashRecoveryMetadata { network: net, use_qsk, birthday_height: bday, birthday_anchor: None, derivation_scheme: "zip32-nu7-ironwood".into(), account_index: 0 }, None).map_err(zcash_vault_err)?;
-            if let Err(err) = vault.save_new_wallet_with_db_key(&rec, &*db_key, &prot) { let _ = vault.forget_all(); return Err(zcash_vault_err(err)); }
+            if let Err(err) = vault.save_new_wallet_with_db_key(&rec, &db_key, &prot) { let _ = vault.forget_all(); return Err(zcash_vault_err(err)); }
             Ok(json!({ "mnemonic24": rec.mnemonic24, "birthdayHeight": bday, "useQsk": use_qsk, "status": w.status(rt).await? }))
         }
         "restore" => {
@@ -212,60 +248,36 @@ pub async fn zcash_wallet_call(op: String, payload: Option<Value>, app: AppHandl
             let rec = ZcashSeedRecord::normalized(p.get("mnemonic24").and_then(Value::as_str).unwrap_or(""), ZcashRecoveryMetadata { network: net, use_qsk: true, birthday_height: bday.unwrap_or(0), birthday_anchor: None, derivation_scheme: "zip32-nu7-ironwood".into(), account_index: 0 }, p.get("bip39Passphrase").and_then(Value::as_str)).map_err(zcash_vault_err)?;
             let vault = ZcashWalletVault::new(&w.data_dir, net); vault.save_new_wallet(&rec, &prot).map_err(zcash_vault_err)?;
             let db_key = vault.read_db_key_hex(&prot).map_err(zcash_vault_err)?.ok_or_else(|| zcash_vault_err(ZcashVaultError::CorruptVault))?;
-            let online = !matches!(w.transport_mode(rt), TransportModeDto::Offline | TransportModeDto::TorRequiredUnavailable); let ep = w.active_endpoint(net); let ep_url = online.then(|| format!("https://{}:{}", ep.host, ep.port));
-            let (mut client, mode, route_epoch) = match w.spawn_client(rt, net, online).await { Ok(v) => v, Err(e) => { let _ = vault.forget_all(); return Err(e); } };
-            let m24 = Zeroizing::new(rec.mnemonic24.clone());
-            let res = tokio::task::spawn_blocking(move || -> Result<_, AppError> {
-                let opened = client.call("RestoreWallet", json!({ "mnemonic24": &*m24, "dbKeyHex": &*db_key, "birthdayHeight": bday, "useQsk": null, "endpoint": ep_url }))?;
-                if let Some(id) = opened.get("walletId").and_then(Value::as_str) { client.wallet_id = id.to_string(); }
-                let (b, r, h, s) = (client.call("GetBalances", json!({})).ok(), client.call("NewReceiveAddress", json!({})).ok(), client.call("GetHistory", json!({ "limit": 50 })).ok().and_then(|v| v.get("items").and_then(Value::as_array).cloned()).unwrap_or_default(), client.call("GetSyncState", json!({})).ok());
-                Ok((client, opened, b, r, h, s))
-            }).await?;
-            match res {
-                Ok((client, opened, balances, recv, history, sync_state)) => {
-                    let pending_txids = opened.get("pendingTxids").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
-                    *w.session.lock().await = Some(LiveZcashSession { client, network: net, transport_mode: mode, opened, balances, sync_state, receive_address: recv, history, pending_txids, route_epoch });
-                    to_v(w.status(rt).await?)
-                }
-                Err(e) => { let _ = vault.forget_all(); Err(e) }
-            }
+            if let Err(e) = w.open_session_with(rt, net, "RestoreWallet", json!({ "mnemonic24": &rec.mnemonic24, "dbKeyHex": &*db_key, "birthdayHeight": bday, "useQsk": null })).await { let _ = vault.forget_all(); return Err(e); }
+            to_v(w.status(rt).await?)
         }
         "unlock" => {
             require_terms()?; let net = w.current_network(); let prot = make_prot(p.get("unlockPassphrase").and_then(Value::as_str))?;
             let db_key = ZcashWalletVault::new(&w.data_dir, net).read_db_key_hex(&prot).map_err(zcash_vault_err)?.ok_or_else(|| zcash_vault_err(ZcashVaultError::NotFound))?;
-            let online = !matches!(w.transport_mode(rt), TransportModeDto::Offline | TransportModeDto::TorRequiredUnavailable); let ep = w.active_endpoint(net); let ep_url = online.then(|| format!("https://{}:{}", ep.host, ep.port));
-            let (mut client, mode, route_epoch) = w.spawn_client(rt, net, online).await?;
-            let (client, opened, balances, recv, history, sync_state) = tokio::task::spawn_blocking(move || -> Result<_, AppError> {
-                let opened = client.call("OpenWallet", json!({ "dbKeyHex": &*db_key, "endpoint": ep_url }))?;
-                if let Some(id) = opened.get("walletId").and_then(Value::as_str) { client.wallet_id = id.to_string(); }
-                let (b, r, h, s) = (client.call("GetBalances", json!({})).ok(), client.call("NewReceiveAddress", json!({})).ok(), client.call("GetHistory", json!({ "limit": 50 })).ok().and_then(|v| v.get("items").and_then(Value::as_array).cloned()).unwrap_or_default(), client.call("GetSyncState", json!({})).ok());
-                Ok((client, opened, b, r, h, s))
-            }).await??;
-            let pending_txids = opened.get("pendingTxids").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
-            *w.session.lock().await = Some(LiveZcashSession { client, network: net, transport_mode: mode, opened, balances, sync_state, receive_address: recv, history, pending_txids, route_epoch });
+            w.open_session_with(rt, net, "OpenWallet", json!({ "dbKeyHex": &*db_key })).await?;
             to_v(w.status(rt).await?)
         }
         "lock" => { w.stop_session().await; to_v(w.status(rt).await?) }
         "sync" | "pauseSync" => {
             require_terms()?; let rpc = if op == "sync" { "StartSync" } else { "PauseSync" };
-            let mut guard = w.session.lock().await; let Some(mut live) = guard.take() else { return Err(AppError::Runtime("Unlock the Zcash wallet first.".into())); };
-            let (mut live, res) = tokio::task::spawn_blocking(move || {
-                let st = live.client.call(rpc, json!({}));
-                if let Ok(ref s) = st { live.sync_state = Some(s.clone()); if let Ok(b) = live.client.call("GetBalances", json!({})) { live.balances = Some(b); } if let Ok(h) = live.client.call("GetHistory", json!({ "limit": 50 })) && let Some(a) = h.get("items").and_then(Value::as_array) { live.history = a.clone(); } }
-                (live, st)
+            w.with_live(move |live| {
+                let s = live.client.call(rpc, json!({}))?;
+                live.sync_state = Some(s);
+                if let Ok(b) = live.client.call("GetBalances", json!({})) { live.balances = Some(b); }
+                if let Ok(h) = live.client.call("GetHistory", json!({ "limit": 50 })) && let Some(a) = h.get("items").and_then(Value::as_array) { live.history = a.clone(); }
+                Ok(())
             }).await?;
-            if live.client.is_alive() { *guard = Some(live); }
-            res?; drop(guard); to_v(w.status(rt).await?)
+            to_v(w.status(rt).await?)
         }
         "preparePayment" => {
             require_terms()?; let recipient = p.get("recipient").and_then(Value::as_str).unwrap_or("").trim().to_string();
             let amount_zats = p.get("amountZatoshis").and_then(Value::as_u64).or_else(|| p.get("amountZec").and_then(Value::as_str).and_then(parse_zatoshi_str)).filter(|&v| v > 0).ok_or_else(|| AppError::InvalidInput("Enter a valid positive ZEC amount (integer zatoshis).".into()))?;
             let memo = p.get("memo").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-            let mut guard = w.session.lock().await; let Some(mut live) = guard.take() else { return Err(AppError::Runtime("Unlock the Zcash wallet first.".into())); };
-            let (sgen, epoch, net) = (live.client.session_generation, live.route_epoch.clone(), live.network);
-            let (mut live, prepared_res) = tokio::task::spawn_blocking(move || { let r = live.client.call("PreparePayment", json!({ "recipient": recipient, "amountZatoshis": amount_zats, "memo": memo, "routeEpoch": live.route_epoch })); (live, r) }).await?;
-            if live.client.is_alive() { *guard = Some(live); }
-            let prepared = prepared_res?; let review_id = prepared.get("reviewId").and_then(Value::as_str).ok_or_else(|| AppError::Runtime("Missing reviewId.".into()))?.to_string();
+            let (sgen, epoch, net, prepared) = w.with_live(move |live| {
+                let r = live.client.call("PreparePayment", json!({ "recipient": recipient, "amountZatoshis": amount_zats, "memo": memo, "routeEpoch": live.route_epoch }))?;
+                Ok((live.client.session_generation, live.route_epoch.clone(), live.network, r))
+            }).await?;
+            let review_id = prepared.get("reviewId").and_then(Value::as_str).ok_or_else(|| AppError::Runtime("Missing reviewId.".into()))?.to_string();
             let (fee_zats, total_zats) = (prepared.get("feeZatoshis").and_then(Value::as_u64).unwrap_or(0), prepared.get("totalZatoshis").and_then(Value::as_u64).unwrap_or(0));
             if amount_zats.checked_add(fee_zats) != Some(total_zats) { return Err(AppError::Runtime("Worker payment review total mismatch.".into())); }
             if let Ok(mut map) = w.reviews.lock() { map.insert(review_id.clone(), PendingZcashReview { review_id, session_generation: sgen, route_epoch: epoch, network: net, amount_zatoshis: amount_zats, fee_zatoshis: fee_zats, total_zatoshis: total_zats }); }
@@ -275,28 +287,26 @@ pub async fn zcash_wallet_call(op: String, payload: Option<Value>, app: AppHandl
             require_terms()?; let review_id = p.get("reviewId").and_then(Value::as_str).ok_or_else(|| AppError::InvalidInput("Missing reviewId.".into()))?.to_string();
             if !crate::funds::confirm_owner_for(&app, "Confirm it's you to sign and broadcast this Zcash shielded transaction.").await? { return Err(AppError::Vault("Owner verification was canceled, so the Zcash transaction was not sent.".into())); }
             let review = w.reviews.lock().map_err(|_| AppError::StateLock)?.remove(&review_id).ok_or_else(|| AppError::InvalidInput("Payment review expired or already consumed. Review again.".into()))?;
-            let mut guard = w.session.lock().await; let Some(mut live) = guard.take() else { return Err(AppError::Runtime("Zcash wallet session closed.".into())); };
-            if live.client.session_generation != review.session_generation || live.route_epoch != review.route_epoch || live.network != review.network || live.transport_mode != w.transport_mode(rt) || review.amount_zatoshis.checked_add(review.fee_zatoshis) != Some(review.total_zatoshis) {
-                *guard = Some(live); return Err(AppError::InvalidInput("Route, transport, network, or session changed after review. Review again.".into()));
-            }
-            let (mut live, out) = tokio::task::spawn_blocking(move || -> (_, Result<Value, AppError>) {
-                let res = (|| {
-                    let _ = live.client.call("AuthorizePayment", json!({ "reviewId": review.review_id, "approvalToken": format!("os-owner-{}", review.review_id) }))?;
-                    let signed = live.client.call("SignAndPersist", json!({ "reviewId": review.review_id }))?;
-                    if signed.get("durablyPersisted").and_then(Value::as_bool) != Some(true) { return Err(AppError::Runtime("Pre-broadcast durable journal commit failed; broadcast aborted.".into())); }
-                    let bc = live.client.call("Broadcast", json!({ "transactionIds": signed.get("transactionIds").cloned().unwrap_or_else(|| json!([])) }))?;
-                    if let Some(u) = bc.get("outcomeUnknown").and_then(Value::as_array) { live.pending_txids = u.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(); }
-                    Ok(bc)
-                })(); (live, res)
-            }).await?;
-            if live.client.is_alive() { *guard = Some(live); }
-            out
+            let cur_mode = w.transport_mode(rt);
+            w.with_live(move |live| {
+                if live.client.session_generation != review.session_generation || live.route_epoch != review.route_epoch || live.network != review.network || live.transport_mode != cur_mode || review.amount_zatoshis.checked_add(review.fee_zatoshis) != Some(review.total_zatoshis) {
+                    return Err(AppError::InvalidInput("Route, transport, network, or session changed after review. Review again.".into()));
+                }
+                let _ = live.client.call("AuthorizePayment", json!({ "reviewId": review.review_id, "approvalToken": format!("os-owner-{}", review.review_id) }))?;
+                let signed = live.client.call("SignAndPersist", json!({ "reviewId": review.review_id }))?;
+                if signed.get("durablyPersisted").and_then(Value::as_bool) != Some(true) { return Err(AppError::Runtime("Pre-broadcast durable journal commit failed; broadcast aborted.".into())); }
+                let bc = live.client.call("Broadcast", json!({ "transactionIds": signed.get("transactionIds").cloned().unwrap_or_else(|| json!([])) }))?;
+                if let Some(u) = bc.get("outcomeUnknown").and_then(Value::as_array) { live.pending_txids = u.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(); }
+                Ok(bc)
+            }).await
         }
         "reconcile" => {
-            require_terms()?; let mut guard = w.session.lock().await; let Some(mut live) = guard.take() else { return Err(AppError::Runtime("Unlock the Zcash wallet first.".into())); };
-            let (mut live, res) = tokio::task::spawn_blocking(move || { let r = live.client.call("Reconcile", json!({ "transactionIds": live.pending_txids.clone() })); if let Ok(ref v) = r && let Some(u) = v.get("outcomeUnknown").and_then(Value::as_array) { live.pending_txids = u.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(); } (live, r) }).await?;
-            if live.client.is_alive() { *guard = Some(live); }
-            res
+            require_terms()?;
+            w.with_live(|live| {
+                let v = live.client.call("Reconcile", json!({ "transactionIds": live.pending_txids.clone() }))?;
+                if let Some(u) = v.get("outcomeUnknown").and_then(Value::as_array) { live.pending_txids = u.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(); }
+                Ok(v)
+            }).await
         }
         "revealSeed" => {
             if !crate::funds::confirm_owner_for(&app, "Confirm it's you to reveal your isolated 24-word Zcash recovery seed.").await? { return Err(AppError::Vault("Owner verification was canceled; Zcash seed stays hidden.".into())); }

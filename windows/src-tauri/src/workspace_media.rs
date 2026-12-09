@@ -1,10 +1,10 @@
-use super::{CloakRuntime, noted};
+use std::{collections::BTreeSet, fs, path::{Component, Path, PathBuf}, sync::Arc};
+#[cfg(windows)] use std::collections::BTreeMap;
 use cloak_core::rag::media::{MediaCollection, digest, file_digest};
 use serde::Deserialize;
-#[cfg(windows)] use std::collections::BTreeMap;
-use std::{collections::BTreeSet, fs, path::{Component, Path, PathBuf}, sync::Arc};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
+use super::{CloakRuntime, noted};
 
 type Result<T> = std::result::Result<T, String>;
 const PIN: &str = include_str!("../../../media-worker/pack-windows.sha256");
@@ -19,12 +19,10 @@ fn verify_pack(pack: &Path) -> Result<()> {
     let bad = || BAD_PACK.to_string();
     let contents = fs::read(pack.join("files.sha256")).map_err(|_| "Select the Windows offline media pack to use this feature.")?;
     if digest(&contents) != PIN.trim() { return Err(bad()); }
-    let manifest = std::str::from_utf8(&contents).map_err(|_| bad())?;
     let mut expected = BTreeSet::from(["files.sha256".to_owned()]);
-    for line in manifest.lines() {
+    for line in std::str::from_utf8(&contents).map_err(|_| bad())?.lines() {
         let (hash, name) = line.split_once("  ").ok_or_else(bad)?;
-        if !Path::new(name).components().all(|c| matches!(c, Component::Normal(_))) || !expected.insert(name.to_owned()) { return Err(bad()); }
-        if file_digest(&pack.join(name)).map_err(|_| bad())? != hash { return Err(bad()); }
+        if !Path::new(name).components().all(|c| matches!(c, Component::Normal(_))) || !expected.insert(name.to_owned()) || file_digest(&pack.join(name)).map_err(|_| bad())? != hash { return Err(bad()); }
     }
     let (mut found, mut dirs) = (BTreeSet::new(), vec![pack.to_path_buf()]);
     while let Some(dir) = dirs.pop() {
@@ -37,8 +35,7 @@ fn verify_pack(pack: &Path) -> Result<()> {
             found.insert(p.strip_prefix(pack).map_err(|_| bad())?.to_string_lossy().replace('\\', "/"));
         }
     }
-    if found != expected { return Err(bad()); }
-    Ok(())
+    (found == expected).then_some(()).ok_or_else(bad)
 }
 
 #[tauri::command]
@@ -62,8 +59,7 @@ pub async fn choose_windows_media_pack(app: AppHandle, runtime: State<'_, Arc<Cl
         fs::write(temporary.path().join("files.sha256"), manifest).map_err(noted("media", UNCOPIED))?;
         verify_pack(temporary.path())?;
         if let Err(err) = fs::rename(temporary.path(), &installed) {
-            if installed.is_dir() { verify_pack(&installed)?; }
-            else { super::session_log::note("media", format!("{err:?}")); return Err(UNCOPIED.into()); }
+            if installed.is_dir() { verify_pack(&installed)?; } else { super::session_log::note("media", format!("{err:?}")); return Err(UNCOPIED.into()); }
         }
         Ok(true)
     }).await.map_err(noted("media", INTERRUPTED))?
@@ -73,15 +69,15 @@ fn collection(runtime: &CloakRuntime, id: &str) -> Result<PathBuf> {
     let db = runtime.rag_index.lock().map_err(|_| "Library is unavailable.")?;
     Ok(PathBuf::from(db.folder_summary(id).map_err(|e| e.to_string())?.ok_or("Select an approved Library folder.")?.path))
 }
+fn ensure_same_collection(runtime: &CloakRuntime, folder_id: &str, root: &Path, revoked: &tokio::sync::watch::Receiver<bool>) -> Result<()> {
+    if *revoked.borrow() || collection(runtime, folder_id)? != root { Err("The selected collection changed.".into()) } else { Ok(()) }
+}
 
 camel_struct!(@ser pub struct Match { path: String, digest: String, score: f64 });
 camel_struct!(@ser pub struct Search { matches: Vec<Match>, skipped: usize });
 #[cfg_attr(not(windows), allow(dead_code))] #[derive(Debug, Deserialize)] struct Rank { id: String, score: f64 }
 #[cfg_attr(not(windows), allow(dead_code))] #[derive(Debug, Deserialize)] #[serde(untagged)] enum WorkerOutput { Object { ranked: Vec<Rank> }, List(Vec<Rank>) }
-impl WorkerOutput {
-    #[cfg_attr(not(windows), allow(dead_code))]
-    fn into_ranked(self) -> Vec<Rank> { match self { Self::Object { ranked } | Self::List(ranked) => ranked } }
-}
+impl WorkerOutput { #[cfg_attr(not(windows), allow(dead_code))] fn into_ranked(self) -> Vec<Rank> { match self { Self::Object { ranked } | Self::List(ranked) => ranked } } }
 #[cfg(windows)] struct Staged { path: String, digest: String }
 
 #[tauri::command]
@@ -89,9 +85,7 @@ pub async fn search_windows_media(runtime: State<'_, Arc<CloakRuntime>>, folder_
     if query.trim().is_empty() || query.len() > 2048 { return Err("Enter a search phrase under 2 KB.".into()); }
     #[cfg(not(windows))] { let _ = (runtime, folder_id); Err("Media search needs Windows.".into()) }
     #[cfg(windows)] {
-        use std::process::Stdio;
-        let (root, pack) = (collection(&runtime, &folder_id)?, runtime.data_dir.join("qvac-media-v1"));
-        let mut revoked = runtime.workspace_runs.subscribe()?;
+        let (root, pack, mut revoked) = (collection(&runtime, &folder_id)?, runtime.data_dir.join("qvac-media-v1"), runtime.workspace_runs.subscribe()?);
         let (valid, source_root, source_pack) = (revoked.clone(), root.clone(), pack.clone());
         let (scratch, sources, skipped) = tokio::task::spawn_blocking(move || -> Result<_> {
             verify_pack(&source_pack)?;
@@ -107,34 +101,29 @@ pub async fn search_windows_media(runtime: State<'_, Arc<CloakRuntime>>, folder_
                 sources.insert(id, Staged { path, digest: digest(&bytes) });
             }
             if sources.is_empty() { return Err("No readable PNG screenshots or PCM WAV clips up to 10 seconds were found.".into()); }
-            let req = serde_json::to_vec(&serde_json::json!({ "query": query, "ids": sources.keys().collect::<Vec<_>>(), "cached": {}, "retain": [] }))
-                .map_err(noted("media", UNSTAGED))?;
+            let req = serde_json::to_vec(&serde_json::json!({ "query": query, "ids": sources.keys().collect::<Vec<_>>(), "cached": {}, "retain": [] })).map_err(noted("media", UNSTAGED))?;
             fs::write(scratch.path().join("request.json"), req).map_err(noted("media", UNSTAGED))?;
             Ok((scratch, sources, skipped))
         }).await.map_err(noted("media", INTERRUPTED))??;
-        if *revoked.borrow() || collection(&runtime, &folder_id)? != root { return Err("The selected collection changed.".into()); }
+        ensure_same_collection(&runtime, &folder_id, &root, &revoked)?;
         let mut child = tokio::process::Command::new(super::platform_io::system_powershell()?);
         child.env_clear();
         for key in ["SystemRoot", "WINDIR", "TEMP", "TMP", "LOCALAPPDATA", "USERPROFILE", "ProgramFiles", "ProgramFiles(x86)", "COMSPEC", "SystemDrive"] {
-            if let Some(value) = std::env::var_os(key) { child.env(key, value); }
+            if let Some(v) = std::env::var_os(key) { child.env(key, v); }
         }
         super::platform_io::configure_hidden_tokio(&mut child);
         child.env("CLOAK_MEDIA_PACK", pack).env("CLOAK_MEDIA_SCRATCH", scratch.path())
             .args(["-NoProfile", "-NonInteractive", "-Command", include_str!("media-appcontainer.ps1")])
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        let status = tokio::select! {
-            _ = revoked.changed() => return Err("The selected collection changed.".into()),
-            s = child.status() => s.map_err(|_| "Windows couldn't start media search. Try again.")?,
-        };
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        let status = tokio::select! { _ = revoked.changed() => return Err("The selected collection changed.".into()), s = child.status() => s.map_err(|_| "Windows couldn't start media search. Try again.")? };
         if !status.success() {
             return Err(match status.code() {
                 Some(36) => "Offline media search stopped on this Windows Server. Open the collection in Cloak on Windows 11, or use Library here to search indexed text.",
                 _ => { super::session_log::note("media", format!("media search stopped: {status}")); "Windows couldn't finish the media search. Try again." }
             }.into());
         }
-        if *revoked.borrow() || collection(&runtime, &folder_id)? != root { return Err("The selected collection changed.".into()); }
-        let ranked = serde_json::from_slice::<WorkerOutput>(&fs::read(scratch.path().join("result.json")).map_err(|_| "Media search produced no result.")?)
-            .map_err(|_| "Unreadable media results.")?.into_ranked();
+        ensure_same_collection(&runtime, &folder_id, &root, &revoked)?;
+        let ranked = serde_json::from_slice::<WorkerOutput>(&fs::read(scratch.path().join("result.json")).map_err(|_| "Media search produced no result.")?).map_err(|_| "Unreadable media results.")?.into_ranked();
         let (mut remaining, mut matches) = (sources, Vec::new());
         for item in ranked {
             let source = remaining.remove(&item.id).ok_or("Media search returned an unexpected result.")?;
@@ -155,21 +144,17 @@ pub async fn open_windows_media(runtime: State<'_, Arc<CloakRuntime>>, folder_id
         if digest(&bytes) != expected { return Err("The source changed. Search again.".into()); }
         Ok(bytes)
     }).await.map_err(noted("media", INTERRUPTED))??;
-    if *revoked.borrow() || collection(&runtime, &folder_id)? != root { return Err("The selected collection changed.".into()); }
+    ensure_same_collection(&runtime, &folder_id, &root, &revoked)?;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[cfg(test)]
 mod tests {
     use super::WorkerOutput;
-
     #[test]
     fn worker_output_parses_object_and_legacy_array() {
-        let obj: WorkerOutput = serde_json::from_str(r#"{"ranked":[{"id":"0","score":0.91},{"id":"1","score":0.22}],"embedded":{"0":[0.1]}}"#).unwrap();
-        let ranked = obj.into_ranked();
-        assert_eq!((ranked.len(), ranked[0].id.as_str()), (2, "0"));
-        let legacy: WorkerOutput = serde_json::from_str(r#"[{"id":"2","score":0.5}]"#).unwrap();
-        let legacy_ranked = legacy.into_ranked();
-        assert_eq!((legacy_ranked.len(), legacy_ranked[0].id.as_str()), (1, "2"));
+        let ranked = serde_json::from_str::<WorkerOutput>(r#"{"ranked":[{"id":"0","score":0.91},{"id":"1","score":0.22}],"embedded":{"0":[0.1]}}"#).unwrap().into_ranked();
+        let legacy = serde_json::from_str::<WorkerOutput>(r#"[{"id":"2","score":0.5}]"#).unwrap().into_ranked();
+        assert_eq!((ranked.len(), ranked[0].id.as_str(), legacy.len(), legacy[0].id.as_str()), (2, "0", 1, "2"));
     }
 }

@@ -1,21 +1,13 @@
 //! Local-only Chat attachments (text, PDF + OCR, RTF/DOCX/ODT, images + OCR, audio/video
 //! transcription via Windows PowerShell WinRT/Speech) and offline workspace translation.
 
-use std::fs::File;
-use std::io::Read;
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::Arc;
-use std::time::Duration;
-
+use std::{fs::File, io::Read, path::{Path, PathBuf}, process::Stdio, time::Duration};
 use cloak_core::{ProcessJobObject, extract_docx_text, extract_odt_text, extract_rtf_text, inspect_image_attachment, read_pdf_pages};
 use cloak_door::LocalLoopbackClient;
 use serde_json::json;
-use tauri::State;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-
 use crate::contract::{ChatAttachment, ChatAttachmentKind};
-use crate::{AppError, CloakRuntime, extract_assistant_text, noted, session_log};
+use crate::{AppError, extract_assistant_text, noted, platform_io, session_log};
 
 const MAX_CHARACTERS: usize = 12_000;
 const MAX_TRANSCRIPT_CHARACTERS: usize = 48_000;
@@ -29,37 +21,27 @@ const OCR_LIMIT: Duration = Duration::from_secs(240);
 const MOST_MEDIA_SECONDS: f64 = 4.0 * 3600.0;
 const MEDIA_OPENING: Duration = Duration::from_secs(120);
 
-#[cfg(windows)] fn powershell_path() -> Option<PathBuf> { crate::platform_io::system_powershell().ok() }
+#[cfg(windows)] fn powershell_path() -> Option<PathBuf> { platform_io::system_powershell().ok() }
 #[cfg(not(windows))] fn powershell_path() -> Option<PathBuf> { None }
-
 fn ps_command(powershell: &Path, script: &'static str) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(powershell);
-    #[cfg(windows)] cmd.creation_flags(crate::platform_io::CREATE_NO_WINDOW);
-    cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script])
-        .kill_on_drop(true).stdout(Stdio::piped()).stderr(Stdio::null());
+    platform_io::configure_hidden_tokio(&mut cmd);
+    cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]).stdout(Stdio::piped()).stderr(Stdio::null());
     cmd
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum Unread { NoReader, Failed(&'static str) }
+#[derive(Debug, PartialEq, Eq)] enum Unread { NoReader, Failed(&'static str) }
 impl Unread {
     fn words(&self) -> &'static str {
-        match self {
-            Self::NoReader => "Windows can't read text in pictures in your languages. Add a language in Windows language settings.",
-            Self::Failed(w) => w,
-        }
+        match self { Self::NoReader => "Windows can't read text in pictures in your languages. Add a language in Windows language settings.", Self::Failed(w) => w }
     }
 }
-
 async fn read_picture_text(powershell: Option<&Path>, file: &[u8], pages: Option<&[usize]>) -> Result<Vec<String>, Unread> {
     const START: &str = "Windows couldn't start its text reader.";
     const STOPPED: &str = "Windows' text reader stopped.";
     let mut cmd = ps_command(powershell.ok_or(Unread::Failed(START))?, include_str!("picture-text.ps1"));
     cmd.stdin(Stdio::piped());
-    match pages {
-        Some(p) => { cmd.env("CLOAK_PDF_PAGES", p.iter().map(usize::to_string).collect::<Vec<_>>().join(",")); }
-        None => { cmd.env_remove("CLOAK_PDF_PAGES"); }
-    }
+    match pages { Some(p) => { cmd.env("CLOAK_PDF_PAGES", p.iter().map(usize::to_string).collect::<Vec<_>>().join(",")); } None => { cmd.env_remove("CLOAK_PDF_PAGES"); } }
     let mut child = cmd.spawn().map_err(|_| Unread::Failed(START))?;
     let mut input = child.stdin.take().ok_or(Unread::Failed(STOPPED))?;
     let run = async {
@@ -75,113 +57,84 @@ async fn read_picture_text(powershell: Option<&Path>, file: &[u8], pages: Option
 }
 
 struct Transcript { seconds: f64, locale: String, phrases: Vec<(f64, String)> }
-
-#[derive(Debug, PartialEq, Eq)]
-enum Untranscribed { NoReader, Undecoded, Unmeasured, TooLong, Failed(&'static str) }
+#[derive(Debug, PartialEq, Eq)] enum Untranscribed { NoReader, Undecoded, Unmeasured, TooLong, Failed(&'static str) }
 impl Untranscribed {
     fn words(&self) -> &'static str {
         match self {
             Self::NoReader => "Windows has no English speech recognition on this PC. Add it in Windows language settings.",
-            Self::Undecoded => "Windows couldn't read its sound.",
-            Self::Unmeasured => "Windows couldn't tell how long it is.",
-            Self::TooLong => "It's longer than 4 hours.",
-            Self::Failed(w) => w,
+            Self::Undecoded => "Windows couldn't read its sound.", Self::Unmeasured => "Windows couldn't tell how long it is.",
+            Self::TooLong => "It's longer than 4 hours.", Self::Failed(w) => w,
         }
     }
-    fn ended(code: Option<i32>) -> Self {
-        match code { Some(2) => Self::NoReader, Some(3) => Self::Undecoded, Some(4) => Self::Unmeasured, _ => Self::Failed("Windows Speech stopped.") }
-    }
+    fn ended(code: Option<i32>) -> Self { match code { Some(2) => Self::NoReader, Some(3) => Self::Undecoded, Some(4) => Self::Unmeasured, _ => Self::Failed("Windows Speech stopped.") } }
 }
-
 async fn read_media_transcript(powershell: Option<&Path>, recording: &Path) -> Result<Transcript, Untranscribed> {
     const START: &str = "Windows couldn't start its speech reader.";
     const STOPPED: &str = "Windows Speech stopped.";
-    let ticks_to_secs = |t: &str| t.parse::<u64>().map(|v| v as f64 / 10_000_000.0).map_err(|_| Untranscribed::Failed(STOPPED));
+    let ticks = |t: &str| t.parse::<u64>().map(|v| v as f64 / 10_000_000.0).map_err(|_| Untranscribed::Failed(STOPPED));
     let mut cmd = ps_command(powershell.ok_or(Untranscribed::Failed(START))?, include_str!("media-transcript.ps1"));
     cmd.env("CLOAK_MEDIA_PATH", recording).stdin(Stdio::null());
     let mut child = cmd.spawn().map_err(|_| Untranscribed::Failed(START))?;
-    let _ends_with_cloak = child.id().and_then(|pid| ProcessJobObject::attach_pid(pid).ok()).ok_or(Untranscribed::Failed(START))?;
+    let _job = child.id().and_then(|pid| ProcessJobObject::attach_pid(pid).ok()).ok_or(Untranscribed::Failed(START))?;
     let mut said = BufReader::new(child.stdout.take().ok_or(Untranscribed::Failed(STOPPED))?);
     let slow = |_| Untranscribed::Failed("Windows Speech took too long.");
     let mut first = String::new();
     tokio::time::timeout(MEDIA_OPENING, async {
         if said.read_line(&mut first).await.map_err(|_| Untranscribed::Failed(STOPPED))? == 0 {
-            let status = child.wait().await.map_err(|_| Untranscribed::Failed(STOPPED))?;
-            return Err(Untranscribed::ended(status.code()));
+            return Err(Untranscribed::ended(child.wait().await.map_err(|_| Untranscribed::Failed(STOPPED))?.code()));
         }
         Ok(())
     }).await.map_err(slow)??;
     let (length, locale) = first.trim_end().split_once(' ').ok_or(Untranscribed::Failed(STOPPED))?;
-    let length = ticks_to_secs(length)?;
+    let length = ticks(length)?;
     if length > MOST_MEDIA_SECONDS { return Err(Untranscribed::TooLong); }
     let mut rest = String::new();
     tokio::time::timeout(MEDIA_OPENING + Duration::from_secs_f64(length * 2.0), async {
         said.read_to_string(&mut rest).await.map_err(|_| Untranscribed::Failed(STOPPED))?;
-        match child.wait().await.map_err(|_| Untranscribed::Failed(STOPPED))?.code() {
-            Some(0) => Ok(()), code => Err(Untranscribed::ended(code)),
-        }
+        match child.wait().await.map_err(|_| Untranscribed::Failed(STOPPED))?.code() { Some(0) => Ok(()), c => Err(Untranscribed::ended(c)) }
     }).await.map_err(slow)??;
     let mut phrases = Vec::new();
     for line in rest.lines() {
         let (at, words) = line.split_once(' ').ok_or(Untranscribed::Failed(STOPPED))?;
-        let words = words.trim();
-        if !words.is_empty() { phrases.push((ticks_to_secs(at)?, words.to_string())); }
+        if !words.trim().is_empty() { phrases.push((ticks(at)?, words.trim().to_string())); }
     }
-    Ok(Transcript { seconds: length, locale: locale.to_string(), phrases })
+    Ok(Transcript { seconds: length, locale: locale.into(), phrases })
 }
 
 #[tauri::command]
 pub async fn read_chat_attachment(path: String) -> Result<ChatAttachment, AppError> {
-    let powershell = powershell_path();
-    tokio::task::spawn_blocking(move || read(Path::new(&path), powershell.as_deref())).await?
+    let ps = powershell_path();
+    tokio::task::spawn_blocking(move || read(Path::new(&path), ps.as_deref())).await?
 }
-
-fn read_pictures(powershell: Option<&Path>, bytes: &[u8], pages: Option<&[usize]>) -> Result<Vec<String>, Unread> {
-    tokio::runtime::Handle::current().block_on(read_picture_text(powershell, bytes, pages))
-}
-fn note_unread(unread: &Unread) { session_log::note("attachments", format!("text in a picture went unread: {}", unread.words())); }
-fn clamp_text(raw: &str, most: usize) -> (String, bool) {
-    let t = raw.strip_prefix('\u{feff}').unwrap_or(raw).trim();
-    (t.chars().take(most).collect(), t.chars().count() > most)
-}
-fn length_words(seconds: f64) -> String {
-    let total = seconds.max(0.0).round() as u64;
-    let (h, m, s) = (total / 3600, total % 3600 / 60, total % 60);
-    if h > 0 { format!("{h}h {m}m") } else if m > 0 { format!("{m}m {s}s") } else { format!("{s}s") }
-}
-fn timestamp(seconds: f64, with_hours: bool) -> String {
-    let total = seconds.max(0.0).floor() as u64;
-    let (h, m, s) = (total / 3600, total % 3600 / 60, total % 60);
-    if with_hours || h > 0 { format!("{h:02}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}") }
-}
+fn read_pictures(ps: Option<&Path>, bytes: &[u8], pages: Option<&[usize]>) -> Result<Vec<String>, Unread> { tokio::runtime::Handle::current().block_on(read_picture_text(ps, bytes, pages)) }
+fn note_unread(u: &Unread) { session_log::note("attachments", format!("text in a picture went unread: {}", u.words())); }
+fn clamp_text(raw: &str, most: usize) -> (String, bool) { let t = raw.strip_prefix('\u{feff}').unwrap_or(raw).trim(); (t.chars().take(most).collect(), t.chars().count() > most) }
+fn hms(seconds: f64, round: bool) -> (u64, u64, u64) { let t = if round { seconds.max(0.0).round() } else { seconds.max(0.0).floor() } as u64; (t / 3600, t % 3600 / 60, t % 60) }
+fn length_words(seconds: f64) -> String { match hms(seconds, true) { (h, m, _) if h > 0 => format!("{h}h {m}m"), (0, m, s) if m > 0 => format!("{m}m {s}s"), (_, _, s) => format!("{s}s") } }
+fn timestamp(seconds: f64, with_hours: bool) -> String { let (h, m, s) = hms(seconds, false); if with_hours || h > 0 { format!("{h:02}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}") } }
 fn text_attachment(name: String, text: String, truncated: bool, kind: ChatAttachmentKind, detail: Option<String>) -> ChatAttachment {
     ChatAttachment { name, text, truncated, kind, detail, image_data_base64: None, image_mime_type: None }
 }
 
 fn read(path: &Path, powershell: Option<&Path>) -> Result<ChatAttachment, AppError> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
-    let unreadable = || AppError::InvalidInput(format!("Couldn't read \"{name}\"."));
-    let not_text = || AppError::InvalidInput(format!("\"{name}\" isn't a text file, PDF, document, photo or recording."));
-    let empty_err = || AppError::InvalidInput(format!("\"{name}\" has no text."));
+    let (unreadable, empty_err, not_text) = (
+        || AppError::InvalidInput(format!("Couldn't read \"{name}\".")),
+        || AppError::InvalidInput(format!("\"{name}\" has no text.")),
+        || AppError::InvalidInput(format!("\"{name}\" isn't a text file, PDF, document, photo or recording.")),
+    );
     let resolved = path.canonicalize().map_err(|_| unreadable())?;
     let ext = resolved.extension().or_else(|| path.extension()).map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if NOT_YET_READ.contains(&ext.as_str()) {
-        return Err(AppError::InvalidInput(format!("Cloak can't read \"{name}\" on this PC yet. Attach a text file, PDF, document, photo or recording.")));
-    }
+    if NOT_YET_READ.contains(&ext.as_str()) { return Err(AppError::InvalidInput(format!("Cloak can't read \"{name}\" on this PC yet. Attach a text file, PDF, document, photo or recording."))); }
     if resolved.is_dir() { return Err(not_text()); }
     let video = VIDEO_EXTENSIONS.contains(&ext.as_str());
     if video || AUDIO_EXTENSIONS.contains(&ext.as_str()) {
-        if File::open(&resolved).and_then(|f| f.metadata()).map_err(|_| unreadable())?.len() > MAX_RECORDING_BYTES {
-            return Err(AppError::InvalidInput(format!("Couldn't read \"{name}\" (over 500 MB).")));
-        }
-        let heard = tokio::runtime::Handle::current().block_on(read_media_transcript(powershell, path))
-            .map_err(|why| AppError::InvalidInput(format!("Couldn't transcribe \"{name}\". {}", why.words())))?;
+        if File::open(&resolved).and_then(|f| f.metadata()).map_err(|_| unreadable())?.len() > MAX_RECORDING_BYTES { return Err(AppError::InvalidInput(format!("Couldn't read \"{name}\" (over 500 MB)."))); }
+        let heard = tokio::runtime::Handle::current().block_on(read_media_transcript(powershell, path)).map_err(|w| AppError::InvalidInput(format!("Couldn't transcribe \"{name}\". {}", w.words())))?;
         if heard.phrases.is_empty() { return Err(AppError::InvalidInput(format!("Windows Speech found no words in \"{name}\"."))); }
         let (with_hours, length) = (heard.seconds >= 3600.0, length_words(heard.seconds));
         let lines: Vec<String> = heard.phrases.iter().map(|(at, w)| format!("[{}] {w}", timestamp(*at, with_hours))).collect();
-        let (kind, heading, scope, badge) = if video {
-            (ChatAttachmentKind::Video, "Video audio-track transcript", "audio track transcription only", "Audio track")
-        } else { (ChatAttachmentKind::Audio, "Audio transcript", "transcription only", "Transcript") };
+        let (kind, heading, scope, badge) = if video { (ChatAttachmentKind::Video, "Video audio-track transcript", "audio track transcription only", "Audio track") } else { (ChatAttachmentKind::Audio, "Audio transcript", "transcription only", "Transcript") };
         let (text, truncated) = clamp_text(&format!("{heading}: {name} ({length}, {}, Windows Speech, {scope}; no translation or speaker labels)\n\n{}", heard.locale, lines.join("\n")), MAX_TRANSCRIPT_CHARACTERS);
         return Ok(text_attachment(name, text, truncated, kind, Some(format!("{length} · {badge}"))));
     }
@@ -192,23 +145,17 @@ fn read(path: &Path, powershell: Option<&Path>) -> Result<ChatAttachment, AppErr
         let (mime, (w, h), b64) = inspect_image_attachment(&ext, &bytes).map_err(|r| AppError::InvalidInput(format!("Couldn't read \"{name}\" ({r}).")))?;
         let dims = format!("{w}×{h}");
         let seen = read_pictures(powershell, &bytes, None).inspect_err(note_unread).map(|t| t.concat()).unwrap_or_default();
-        let (text, truncated) = if seen.is_empty() { (String::new(), false) }
-            else { clamp_text(&format!("Image: {name} ({dims})\nExtracted content (on-device document OCR):\n{seen}"), MAX_CHARACTERS) };
+        let (text, truncated) = if seen.is_empty() { (String::new(), false) } else { clamp_text(&format!("Image: {name} ({dims})\nExtracted content (on-device document OCR):\n{seen}"), MAX_CHARACTERS) };
         let badge = if text.is_empty() { "Photo" } else { "Text" };
         return Ok(ChatAttachment { name, text, truncated, kind: ChatAttachmentKind::Image, detail: Some(format!("{dims} · {badge}")), image_data_base64: Some(b64), image_mime_type: Some(mime) });
     }
     if ext == "pdf" {
         let pages = read_pdf_pages(&bytes, MAX_CHARACTERS).map_err(|r| AppError::InvalidInput(format!("Couldn't read \"{name}\" ({r}).")))?;
         let to_read = pages.to_read();
-        let seen = if to_read.is_empty() { Ok(Vec::new()) } else {
-            read_pictures(powershell, &bytes, Some(&to_read)).inspect_err(note_unread).map(|t| to_read.iter().copied().zip(t).collect())
-        };
+        let seen = if to_read.is_empty() { Ok(Vec::new()) } else { read_pictures(powershell, &bytes, Some(&to_read)).inspect_err(note_unread).map(|t| to_read.iter().copied().zip(t).collect()) };
         let (text, truncated) = clamp_text(&pages.join(seen.as_deref().unwrap_or_default(), MAX_CHARACTERS), MAX_CHARACTERS);
-        if text.is_empty() {
-            return Err(match seen { Err(u) => AppError::InvalidInput(format!("Couldn't read the pages in \"{name}\". {}", u.words())), Ok(_) => empty_err() });
-        }
-        let n = pages.total;
-        return Ok(text_attachment(name, text, truncated, ChatAttachmentKind::Pdf, Some(format!("{n} {}", if n == 1 { "page" } else { "pages" }))));
+        if text.is_empty() { return Err(match seen { Err(u) => AppError::InvalidInput(format!("Couldn't read the pages in \"{name}\". {}", u.words())), Ok(_) => empty_err() }); }
+        return Ok(text_attachment(name, text, truncated, ChatAttachmentKind::Pdf, Some(format!("{} {}", pages.total, if pages.total == 1 { "page" } else { "pages" }))));
     }
     if matches!(ext.as_str(), "rtf" | "docx" | "odt") {
         let extracted = match ext.as_str() { "rtf" => extract_rtf_text(&bytes), "docx" => extract_docx_text(&bytes), _ => extract_odt_text(&bytes) }
@@ -223,25 +170,20 @@ fn read(path: &Path, powershell: Option<&Path>) -> Result<ChatAttachment, AppErr
 }
 
 fn decode(bytes: &[u8]) -> Option<String> {
-    let utf16 = |b: &[u8], unit: fn([u8; 2]) -> u16| (b.len() % 2 == 0).then(|| {
-        let units: Vec<u16> = b.chunks_exact(2).map(|p| unit([p[0], p[1]])).collect();
-        String::from_utf16(&units).ok()
-    }).flatten();
+    let utf16 = |b: &[u8], f: fn([u8; 2]) -> u16| (b.len() % 2 == 0).then(|| String::from_utf16(&b.chunks_exact(2).map(|p| f([p[0], p[1]])).collect::<Vec<_>>()).ok()).flatten();
     match bytes {
-        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
-        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes), [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
         _ if bytes[..bytes.len().min(4096)].contains(&0) => None,
         _ => Some(std::str::from_utf8(bytes).map(str::to_string).unwrap_or_else(|_| bytes.iter().map(|&b| char::from(b)).collect())),
     }
 }
 
-#[tauri::command]
-pub async fn translate_workspace_text(runtime: State<'_, Arc<CloakRuntime>>, text: String, from: String, to: String) -> Result<String, String> {
+tauri_rt_cmd!(pub translate_workspace_text(text: String, from: String, to: String) -> Result<String, String>, |rt| {
     const LANGS: [&str; 6] = ["English", "French", "Spanish", "German", "Italian", "Portuguese"];
     const UNTRANSLATED: &str = "The local model could not translate. Check Local Models and try again.";
     if !LANGS.contains(&from.as_str()) || !LANGS.contains(&to.as_str()) || from == to { return Err("Choose two different supported languages.".into()); }
     if text.trim().is_empty() || text.len() > 4096 { return Err("Enter text under 4 KB.".into()); }
-    let (mut revoked, status) = (runtime.workspace_runs.subscribe()?, runtime.managed_llama.status());
+    let (mut revoked, status) = (rt.workspace_runs.subscribe()?, rt.managed_llama.status());
     let endpoint = status.base_url.as_deref().filter(|_| status.running).ok_or("Start an installed instruction model in Local Models to translate offline.")?;
     let client = LocalLoopbackClient::new(endpoint).map_err(noted("translation", UNTRANSLATED))?;
     let body = serde_json::to_vec(&json!({
@@ -252,27 +194,22 @@ pub async fn translate_workspace_text(runtime: State<'_, Arc<CloakRuntime>>, tex
         _ = revoked.changed() => return Err("Workspace settings changed. Translate again.".into()),
         reply = client.chat_completions(&body) => reply.map_err(noted("translation", UNTRANSLATED))?,
     };
-    if *revoked.borrow() || runtime.managed_llama.status() != status { return Err("The local model or workspace settings changed. Translate again.".into()); }
+    if *revoked.borrow() || rt.managed_llama.status() != status { return Err("The local model or workspace settings changed. Translate again.".into()); }
     extract_assistant_text(&bytes).filter(|s| !s.trim().is_empty()).ok_or_else(|| "The model returned an empty translation.".into())
-}
+});
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::TempDirGuard;
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::PermissionsExt;
-
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
     const STUB: &str = "#!/bin/sh\ncd \"$(dirname \"$0\")\"\nprintf '%s\\0' \"$@\" > args\nprintf '%s' \"${CLOAK_PDF_PAGES-unset}\" > pages\nenv > environment\ncat > input\nprintf '[\"  Words on the page  \"]'\n";
-    const RECORDING_STUB: &str = "#!/bin/sh\ncd \"$(dirname \"$0\")\"\nprintf '%s\\0' \"$@\" > args\nprintf '%s' \"$CLOAK_MEDIA_PATH\" > recording\nenv > environment\ncat > input\nprintf '30000000 en-US\\n12000000 Words in the recording\\n'\n";
+    const REC_STUB: &str = "#!/bin/sh\ncd \"$(dirname \"$0\")\"\nprintf '%s\\0' \"$@\" > args\nprintf '%s' \"$CLOAK_MEDIA_PATH\" > recording\nenv > environment\ncat > input\nprintf '30000000 en-US\\n12000000 Words in the recording\\n'\n";
     const HOSTILE: &str = "'; Remove-Item -Recurse $HOME; \"$(Get-Date)\" & calc #";
     const HOSTILE_FOLDER: &str = "$(touch pwned); `whoami`";
 
     fn stand_in(dir: &Path, program: &str) -> PathBuf {
-        let stub = dir.join("powershell");
-        std::fs::write(&stub, program).unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-        stub
+        let s = dir.join("powershell"); std::fs::write(&s, program).unwrap(); std::fs::set_permissions(&s, std::fs::Permissions::from_mode(0o755)).unwrap(); s
     }
     fn command(script: &str) -> Vec<u8> { ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script].iter().flat_map(|a| a.bytes().chain([0])).collect() }
     fn scanned_pdf() -> Vec<u8> {
@@ -282,45 +219,33 @@ mod tests {
         let xref = pdf.len();
         pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).bytes());
         for off in offs { pdf.extend(format!("{off:010} 00000 n \n").bytes()); }
-        pdf.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).bytes());
-        pdf
+        pdf.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).bytes()); pdf
     }
-    fn photo() -> Vec<u8> { [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0].to_vec() }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_hostile_file_name_never_reaches_powershell() {
-        let dir = TempDirGuard::new("picture-text");
+    async fn hostile_attachment_and_recording_names_never_reach_powershell() {
+        let photo = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0].to_vec();
+        let (dir, rdir) = (TempDirGuard::new("picture-text"), TempDirGuard::new("media-transcript"));
         let (stub, folder, cmd) = (stand_in(dir.path(), STUB), dir.path().join(HOSTILE_FOLDER), command(include_str!("picture-text.ps1")));
         std::fs::create_dir(&folder).unwrap();
-        for (ext, bytes, pages) in [("pdf", scanned_pdf(), "0"), ("png", photo(), "unset")] {
-            let path = folder.join(format!("{HOSTILE}.{ext}"));
-            std::fs::write(&path, &bytes).unwrap();
+        for (ext, bytes, pages) in [("pdf", scanned_pdf(), "0"), ("png", photo, "unset")] {
+            let path = folder.join(format!("{HOSTILE}.{ext}")); std::fs::write(&path, &bytes).unwrap();
             let prog = stub.clone();
             let att = tokio::task::spawn_blocking(move || read(&path, Some(&prog))).await.unwrap().unwrap();
-            assert!(att.text.ends_with("\nWords on the page"), "{}", att.text);
-            assert_eq!((std::fs::read(dir.path().join("args")).unwrap(), std::fs::read_to_string(dir.path().join("pages")).unwrap(), std::fs::read(dir.path().join("input")).unwrap()), (cmd.clone(), pages.to_string(), bytes));
+            assert!(att.text.ends_with("\nWords on the page"));
+            assert_eq!((std::fs::read(dir.path().join("args")).unwrap(), std::fs::read_to_string(dir.path().join("pages")).unwrap(), std::fs::read(dir.path().join("input")).unwrap()), (cmd.clone(), pages.into(), bytes));
             let env = std::fs::read_to_string(dir.path().join("environment")).unwrap();
             assert!(!env.contains(HOSTILE) && !env.contains("whoami"));
         }
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_hostile_recording_name_never_reaches_a_command_line() {
-        let dir = TempDirGuard::new("media-transcript");
-        let (stub, folder) = (stand_in(dir.path(), RECORDING_STUB), dir.path().join(HOSTILE_FOLDER));
-        std::fs::create_dir(&folder).unwrap();
+        let (rstub, rfolder) = (stand_in(rdir.path(), REC_STUB), rdir.path().join(HOSTILE_FOLDER));
+        std::fs::create_dir(&rfolder).unwrap();
         for ext in ["m4a", "mp4"] {
-            let path = folder.join(format!("{HOSTILE}.{ext}"));
-            std::fs::write(&path, b"a recording").unwrap();
-            let (attached, prog) = (path.clone(), stub.clone());
+            let path = rfolder.join(format!("{HOSTILE}.{ext}")); std::fs::write(&path, b"a recording").unwrap();
+            let (attached, prog) = (path.clone(), rstub.clone());
             let att = tokio::task::spawn_blocking(move || read(&attached, Some(&prog))).await.unwrap().unwrap();
-            assert!(att.text.ends_with(")\n\n[00:01] Words in the recording"), "{}", att.text);
-            assert_eq!(std::fs::read(dir.path().join("args")).unwrap(), command(include_str!("media-transcript.ps1")));
-            assert_eq!(std::fs::read(dir.path().join("recording")).unwrap(), path.as_os_str().as_bytes());
-            assert!(std::fs::read(dir.path().join("input")).unwrap().is_empty());
-            for line in std::fs::read_to_string(dir.path().join("environment")).unwrap().lines() {
-                assert!(line.starts_with("CLOAK_MEDIA_PATH=") || !(line.contains(HOSTILE) || line.contains("whoami")), "{line}");
-            }
+            assert!(att.text.ends_with(")\n\n[00:01] Words in the recording") && std::fs::read(rdir.path().join("input")).unwrap().is_empty());
+            assert_eq!((std::fs::read(rdir.path().join("args")).unwrap(), std::fs::read(rdir.path().join("recording")).unwrap()), (command(include_str!("media-transcript.ps1")), path.as_os_str().as_bytes().to_vec()));
+            for line in std::fs::read_to_string(rdir.path().join("environment")).unwrap().lines() { assert!(line.starts_with("CLOAK_MEDIA_PATH=") || !(line.contains(HOSTILE) || line.contains("whoami"))); }
         }
     }
 }
