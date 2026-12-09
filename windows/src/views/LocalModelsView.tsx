@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { ArrowUpRight, BookOpen, CheckCircle2, Cpu, Download, FileCode2, FolderPlus, HardDrive, Hash, Link2, MemoryStick, Pause, Pin, Play, RefreshCw, Search, Server, ShieldAlert, Square, Trash2, X } from "lucide-react";
-import { FREE_MEMORY_OPTS, RESPONSE_EFFORT_META, formatRelativeTime, type AppStateSnapshot, type DiscoveredLocalServerDto, type EncryptedKvCacheStatusDto, type FreeMemory, type GgufCatalogSnapshotDto, type GgufModelStatusDto, type HfRepoInspectionDto, type HfSearchResponseDto, type ManagedLlamaStatusDto, type ModelArtifactDto, type ModelDownloadProgressEvent, type ModelUpdateInfoDto, type PinnedArtifactStoreDto, type RagFolderDto, type RagHitDto, type RagIndexSize, type ResponseEffort, type RewordingModelDto, type UnfilteredAdapterDto, type UserModelOverridesReportDto } from "../types/cloak";
+import { ArrowUpRight, BookOpen, CheckCircle2, Copy, Cpu, Download, FileCode2, FolderPlus, Gauge, HardDrive, Hash, Link2, MemoryStick, Pause, Pin, Play, RefreshCw, Search, Server, ShieldAlert, ShieldCheck, Square, Trash2, X } from "lucide-react";
+import { FREE_MEMORY_OPTS, RESPONSE_EFFORT_META, formatRelativeTime, type AppStateSnapshot, type DiscoveredLocalServerDto, type EncryptedKvCacheStatusDto, type ExtendedEvalSummaryDto, type FreeMemory, type GgufCatalogSnapshotDto, type GgufModelStatusDto, type HfRepoInspectionDto, type HfSearchResponseDto, type ManagedLlamaStatusDto, type ModelArtifactDto, type ModelDownloadProgressEvent, type ModelUpdateInfoDto, type OfflineReadinessReportDto, type PinnedArtifactStoreDto, type PlatformIsolationPostureDto, type ProfileComparisonReportDto, type RagFolderDto, type RagHitDto, type RagIndexSize, type ResponseEffort, type RewordingModelDto, type UnfilteredAdapterDto, type UserModelOverridesReportDto } from "../types/cloak";
 import { downloadWord, errText, formatBytes, formatBytesProgress, formatGib } from "../lib/format";
 export { downloadWord, formatBytesProgress } from "../lib/format";
 import { useKeyedAsync, useTauriEvent } from "../lib/hooks";
@@ -309,11 +309,19 @@ function ModelStudioSection({ state, localServers, onStateUpdated, onAnnounce }:
   const [repoInput, setRepoInput] = useState(""), [searchQuery, setSearchQuery] = useState("");
   const [inspection, setInspection] = useState<HfRepoInspectionDto | null>(null), [selectedCand, setSelectedCand] = useState<string>("");
   const [searchRes, setSearchRes] = useState<HfSearchResponseDto | null>(null), [pins, setPins] = useState<PinnedArtifactStoreDto | null>(null);
+  const [posture, setPosture] = useState<PlatformIsolationPostureDto | null>(null), [readiness, setReadiness] = useState<OfflineReadinessReportDto | null>(null);
+  const [extSummary, setExtSummary] = useState<Record<string, ExtendedEvalSummaryDto>>({});
+  const [showImportRecipe, setShowImportRecipe] = useState(false), [recipeDraft, setRecipeDraft] = useState("");
+  const [showCompare, setShowCompare] = useState(false), [comparePrompt, setComparePrompt] = useState("Summarize the trade-offs of running local quantized models in 3 bullet points.");
+  const [baseId, setBaseId] = useState(""), [candId, setCandId] = useState(""), [comparison, setComparison] = useState<ProfileComparisonReportDto | null>(null);
   const [msg, setMsg] = useState<string | null>(null), op = useKeyedAsync();
   const offline = Boolean(state.offlineSessionEnforced), onlineAllowed = !offline && state.securityProfile !== "anonCloud";
 
   const refreshPins = useCallback(async () => { try { setPins(await cloakIpc.listPinnedModelArtifacts()); } catch { /* preview */ } }, []);
-  useEffect(() => { void refreshPins(); }, [refreshPins]);
+  useEffect(() => {
+    void refreshPins();
+    void cloakIpc.getPlatformIsolationPosture().then(setPosture).catch(() => undefined);
+  }, [refreshPins]);
 
   const inspectRepo = (ref: string, preferred?: string | null) => {
     const trimmed = ref.trim();
@@ -340,11 +348,15 @@ function ModelStudioSection({ state, localServers, onStateUpdated, onAnnounce }:
   const activeSmokeServer = localServers.find((s) => s.active && s.models.length > 0) ?? localServers.find((s) => s.models.length > 0) ?? null;
 
   return (
-    <SectionCard headingId="studio-heading" title="Import & Pin GGUF Models" className="p-5 space-y-4" actions={
+    <SectionCard headingId="studio-heading" title="Import & Pin GGUF Models" className="p-5 space-y-4" actions={<>
+      <button type="button" disabled={op.busy} onClick={() => void op.run("readiness", async () => { setReadiness(await cloakIpc.checkLocalOfflineReadiness("Local chat & notes", false, false)); })} className="cloak-btn-secondary inline-flex items-center gap-1.5">
+        <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5" />{op.busyKey === "readiness" ? "Checking…" : "Offline Check"}
+      </button>
+      <button type="button" onClick={() => setShowImportRecipe((v) => !v)} className="cloak-btn-secondary">Import Recipe</button>
       <button type="button" disabled={op.busyKey === "local"} onClick={() => void importLocal()} className="cloak-btn-secondary inline-flex items-center gap-1.5">
         <FolderPlus aria-hidden="true" className="h-3.5 w-3.5" />{op.busyKey === "local" ? "Inspecting…" : "Import Local GGUF…"}
       </button>
-    }>
+    </>}>
       <ToggleRow title="Strict Offline Session" description="Blocks Hugging Face lookup and downloads while keeping installed models, cached metadata, and local GGUF import usable." checked={offline} onChange={(next) => void op.run("offline", async () => { onStateUpdated(await cloakIpc.updateSettings({ offlineSessionEnforced: next })); onAnnounce(next ? "Offline Session enabled" : "Offline Session disabled"); })} />
       <div className="grid gap-2 sm:grid-cols-2">
         <form className="flex gap-1.5" onSubmit={(e) => { e.preventDefault(); inspectRepo(repoInput); }}>
@@ -359,6 +371,33 @@ function ModelStudioSection({ state, localServers, onStateUpdated, onAnnounce }:
       <p className="text-[11.5px] text-sec">{offline ? "Offline Session is enabled. Turn it off above to access Hugging Face; local GGUF import remains available." : state.securityProfile === "anonCloud" ? "Direct Hugging Face lookups are paused under zkAPI only. Switch to Local PC only or Cloud allowed, or import a local GGUF." : "Direct HTTPS lookup to huggingface.co. Chat prompts are never sent."}</p>
       {op.error && <p role="alert" className="text-[12.5px] text-err">{op.error}</p>}
       {msg && <p className="text-[12px] text-sec">{msg}</p>}
+
+      {showImportRecipe && (
+        <SubtlePanel className="p-3 space-y-2 text-[12px]">
+          <p className="font-medium">Import Portable Model Recipe (JSON)</p>
+          <p className="text-[11.5px] text-sec">Reproduces another Cloak machine&apos;s pinned revision &amp; execution profile side-by-side (zero weights, prompts, or secrets).</p>
+          <textarea rows={3} value={recipeDraft} onChange={(e) => setRecipeDraft(e.target.value)} placeholder='Paste Cloak recipe JSON…' className="cloak-input font-mono-cloak w-full text-[11px]" />
+          <div className="flex justify-end gap-1.5">
+            <button type="button" onClick={() => setShowImportRecipe(false)} className="cloak-btn-secondary">Cancel</button>
+            <button type="button" disabled={op.busy || !recipeDraft.trim()} onClick={() => void op.run("imprecipe", async () => { const st = await cloakIpc.importModelRecipeBundle(recipeDraft); setPins(st); setRecipeDraft(""); setShowImportRecipe(false); setMsg("Imported portable model recipe side-by-side."); onAnnounce("Imported portable model recipe"); })} className="cloak-btn-primary">Pin Side-by-Side</button>
+          </div>
+        </SubtlePanel>
+      )}
+
+      {readiness && (
+        <SubtlePanel className="p-3 space-y-1.5 text-[12px]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold">Offline Workflow Readiness: {readiness.workflowName}</span>
+            <StatusPill tone={readiness.readyOffline ? "green" : "amber"}>{readiness.readyOffline ? "Ready Offline" : "Action Needed"}</StatusPill>
+          </div>
+          <ul className="space-y-1 text-[11.5px]">
+            {readiness.items.map((it) => (
+              <li key={it.id} className="flex items-start gap-2"><span className={it.ready ? "text-ok font-semibold" : "text-warn font-semibold"}>{it.ready ? "✓" : "!"}</span><span><strong>{it.label}:</strong> <span className="text-sec">{it.detail}</span></span></li>
+            ))}
+          </ul>
+          <p className="text-[11px] text-muted">{readiness.summary}</p>
+        </SubtlePanel>
+      )}
 
       {searchRes && searchRes.hits.length > 0 && (
         <div className="space-y-1.5">
@@ -421,19 +460,60 @@ function ModelStudioSection({ state, localServers, onStateUpdated, onAnnounce }:
                   <div className="flex items-center gap-1.5">
                     {!active && <button type="button" onClick={() => void op.run(`act:${art.artifactId}`, async () => { setPins(await cloakIpc.setActivePinnedModelArtifact(art.artifactId)); onAnnounce(`Active Connected Apps model set to ${art.displayName}`); })} className="cloak-btn-secondary">Set Active</button>}
                     <button type="button" disabled={!activeSmokeServer || op.busy} title={activeSmokeServer ? `Run Quick Smoke Check on ${activeSmokeServer.baseUrl}` : "Start a local server first"} onClick={() => activeSmokeServer && void op.run(`smoke:${art.artifactId}`, async () => { await cloakIpc.runLocalModelSmokeCheck(activeSmokeServer.baseUrl, activeSmokeServer.models[0], art.artifactId, true); await refreshPins(); onAnnounce(`Smoke check recorded for ${art.displayName}`); })} className="cloak-btn-secondary">{op.busyKey === `smoke:${art.artifactId}` ? "Checking…" : "Quick Smoke Check"}</button>
+                    <button type="button" disabled={!activeSmokeServer || op.busy} title="Warmup + 3 timed samples + JSON & tool fixtures" onClick={() => activeSmokeServer && void op.run(`ext:${art.artifactId}`, async () => { const s = await cloakIpc.runLocalModelExtendedEval(activeSmokeServer.baseUrl, activeSmokeServer.models[0], art.artifactId); setExtSummary((p) => ({ ...p, [art.artifactId]: s })); await refreshPins(); setMsg(`Extended bench complete for ${art.displayName} (${s.samplesCollected} samples, p50 ${s.p50Ms ?? "—"} ms).`); onAnnounce(`Extended bench recorded for ${art.displayName}`); })} className="cloak-btn-secondary inline-flex items-center gap-1"><Gauge aria-hidden="true" className="h-3 w-3" />{op.busyKey === `ext:${art.artifactId}` ? "Running…" : "Extended Bench"}</button>
+                    <button type="button" disabled={op.busy} title="Copy secret-free portable recipe JSON for another Cloak machine" onClick={() => void op.run(`exp:${art.artifactId}`, async () => { const json = await cloakIpc.exportModelRecipeBundle(art.artifactId); await navigator.clipboard.writeText(json).catch(() => undefined); setMsg(`Copied portable recipe for ${art.displayName} (zero weights, prompts, or secrets).`); onAnnounce(`Copied recipe for ${art.displayName}`); })} className="cloak-btn-secondary inline-flex items-center gap-1"><Copy aria-hidden="true" className="h-3 w-3" />Recipe</button>
                     <button type="button" aria-label={`Remove pin ${art.displayName}`} onClick={() => void op.run(`rm:${art.artifactId}`, async () => { setPins(await cloakIpc.removePinnedModelArtifact(art.artifactId)); })} className="cloak-btn-secondary"><Trash2 aria-hidden="true" className="h-3.5 w-3.5" /></button>
                   </div>
                 </div>
                 <p className={`text-[11.5px] ${art.filesVerified ? "text-ok" : "text-sec"}`}>{art.badgeText}</p>
                 <p className="text-[11.5px] text-sec tabular-nums">{art.resourceEstimate.fitSummary}</p>
                 {run ? (
-                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">{run.checks.map((c) => <StatusPill key={c.id} tone={c.outcome === "passed" ? "green" : c.outcome === "failed" ? "amber" : "neutral"}>{c.title}: {c.outcome}</StatusPill>)}{run.tokPerSec != null && <span className="text-[11px] tabular-nums text-sec">{run.tokPerSec.toFixed(1)} tok/s</span>}</div>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">{run.checks.map((c) => <StatusPill key={c.id} tone={c.outcome === "passed" ? "green" : c.outcome === "failed" ? "amber" : "neutral"}>{c.title}: {c.outcome}</StatusPill>)}{run.tokPerSec != null && <span className="text-[11px] tabular-nums text-sec">{run.tokPerSec.toFixed(1)} tok/s</span>}{extSummary[art.artifactId]?.p50Ms != null && <span className="text-[11px] tabular-nums text-muted">p50 {extSummary[art.artifactId].p50Ms} ms · p95 {extSummary[art.artifactId].p95Ms ?? "—"} ms</span>}</div>
                 ) : <p className="text-[11px] text-muted">Performance: Not measured on this device under current profile.</p>}
               </div>
             );
           })}
+          {pins.artifacts.length >= 2 && (
+            <Disclosure title="Side-by-Side Model Comparison" subtitle="Baseline stays untouched · Local API fees: $0" open={showCompare} onToggle={() => setShowCompare((v) => !v)}>
+              <div className="space-y-2.5 text-[12px]">
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <select aria-label="Baseline model" value={baseId || pins.artifacts[0].artifactId} onChange={(e) => setBaseId(e.target.value)} className="cloak-input">
+                    {pins.artifacts.map((a) => <option key={`b-${a.artifactId}`} value={a.artifactId}>Baseline: {a.displayName}</option>)}
+                  </select>
+                  <select aria-label="Candidate model" value={candId || pins.artifacts[1].artifactId} onChange={(e) => setCandId(e.target.value)} className="cloak-input">
+                    {pins.artifacts.map((a) => <option key={`c-${a.artifactId}`} value={a.artifactId}>Candidate: {a.displayName}</option>)}
+                  </select>
+                </div>
+                <div className="flex gap-1.5">
+                  <input value={comparePrompt} onChange={(e) => setComparePrompt(e.target.value)} placeholder="Prompt to run against both profiles…" className="cloak-input flex-1" />
+                  <button type="button" disabled={!activeSmokeServer || op.busy || !comparePrompt.trim()} onClick={() => activeSmokeServer && void op.run("cmp", async () => {
+                    const b = baseId || pins.artifacts[0].artifactId, c = candId || pins.artifacts[1].artifactId;
+                    setComparison(await cloakIpc.compareLocalModelProfiles(comparePrompt, b, activeSmokeServer.baseUrl, activeSmokeServer.models[0], c, activeSmokeServer.baseUrl, activeSmokeServer.models[0]));
+                  })} className="cloak-btn-primary shrink-0">{op.busyKey === "cmp" ? "Comparing…" : "Compare"}</button>
+                </div>
+                {comparison && (
+                  <div className="space-y-2">
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {[comparison.baseline, comparison.candidate].map((side, i) => (
+                        <SubtlePanel key={`${side.artifactId}-${i}`} className="p-2.5 space-y-1">
+                          <div className="flex items-center justify-between gap-1"><span className="font-semibold truncate">{side.label}</span><StatusPill tone={side.outcome === "passed" ? "green" : "amber"}>{side.outcome}</StatusPill></div>
+                          <p className="text-[11px] tabular-nums text-muted">{side.latencyMs} ms{side.tokPerSec != null ? ` · ${side.tokPerSec.toFixed(1)} tok/s` : ""}</p>
+                          <p className="text-[11.5px] whitespace-pre-wrap text-sec">{side.error ?? side.reply}</p>
+                        </SubtlePanel>
+                      ))}
+                    </div>
+                    <p className="text-[11px] text-muted">{comparison.costNote} {comparison.baselinePreservedNote}</p>
+                  </div>
+                )}
+              </div>
+            </Disclosure>
+          )}
         </div>
       )}
+      <div className="space-y-1 border-t border-hairline pt-2.5 text-[11px] text-muted">
+        <p>Verified pinned models sync automatically to Connected Apps, paired Regents Mobile App (E2EE LAN/Tailscale), and Taskmarket recommendations.</p>
+        {posture && <p><strong>Workspace isolation ({posture.platform}):</strong> {posture.mechanism} — {posture.note}</p>}
+      </div>
     </SectionCard>
   );
 }

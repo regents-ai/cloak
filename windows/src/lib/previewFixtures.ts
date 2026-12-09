@@ -44,6 +44,8 @@ const STATIC_RESPONSES: Record<string, unknown> = {
   get_kv_cache_status: kv("ephemeral"), shred_kv_cache: { shreddedCount: 0, status: kv("ephemeral") }, set_kv_cache_persistent: kv("sealed"),
   get_local_models_enhanced: { catalog: EMPTY_CATALOG, recommendedModelIds: [], pinnedModelIds: [], userOverrides: EMPTY_OVERRIDES, kvCache: kv("ephemeral") } satisfies T.LocalModelsEnhancedDto,
   list_pinned_model_artifacts: { artifacts: [], profiles: [], evaluations: [], activeArtifactId: null } satisfies T.PinnedArtifactStoreDto,
+  get_platform_isolation_posture: { platform: "windows", level: "stagingDirectoryOnly", mechanism: "Private staging workspace (Job Objects are process/resource limits only)", note: "Preview mode" } satisfies T.PlatformIsolationPostureDto,
+  check_local_offline_readiness: { workflowName: "Offline Local Chat", readyOffline: false, items: [], summary: "Preview mode" } satisfies T.OfflineReadinessReportDto,
   get_managed_llama_status: { running: false, modelId: null, modelName: null, baseUrl: null, gpuBackend: "cpu", hasVisionMmproj: false, summary: "Stopped (preview)", stop: null } satisfies T.ManagedLlamaStatusDto,
   get_provider_credentials_status: { hasNearKey: false, hasVeniceKey: false, hasSurplusKey: false, nearSidecarAvailable: false, nearSidecarPath: null, senderSidecarAvailable: false, torSocksAvailable: false, activeLocalServerUrl: null } satisfies T.ProviderCredentialsStatusDto,
   read_local_memory: { userMd: "", memoryMd: "", userLimit: 4000, memoryLimit: 8000, hasHermesMemories: false } satisfies T.LocalMemorySnapshotDto,

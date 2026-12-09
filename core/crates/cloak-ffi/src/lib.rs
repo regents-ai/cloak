@@ -544,5 +544,34 @@ mod tests {
         let blocked = call("models.search_hf_gguf", json!({ "query": "qwen3", "securityProfile": "localOnly", "offlineSessionEnforced": true }));
         assert_eq!(blocked["ok"], false);
         assert!(blocked["error"]["message"].as_str().unwrap().contains("Offline Session"));
+
+        // 4. Mobile companion export + portable recipe roundtrip + offline readiness + cloud escalation bundle
+        let mob = call("models.export_mobile_mesh_models", json!({ "dataDir": tmp.path() }));
+        assert_eq!(mob["ok"], true);
+        assert_eq!(mob["result"].as_array().unwrap().len(), 1);
+
+        let recipe = call("models.export_recipe_bundle", json!({ "dataDir": tmp.path(), "artifactId": art_id, "sourceDeviceLabel": "M4 Max" }));
+        assert_eq!(recipe["ok"], true);
+        let recipe_str = serde_json::to_string(&recipe["result"]).unwrap();
+        let tmp2 = tempfile::tempdir().unwrap();
+        let imp = call("models.import_recipe_bundle", json!({ "dataDir": tmp2.path(), "recipeJson": recipe_str }));
+        assert_eq!(imp["ok"], true);
+        assert_eq!(imp["result"]["artifact"]["filesVerified"], false);
+
+        let ready = call("models.offline_readiness", json!({
+            "workflowName": "Local Chat", "securityProfile": "localOnly", "offlineSessionEnforced": true,
+            "hasVerifiedLocalModel": true, "activeModelLabel": "Qwen3", "localEngineAvailable": true,
+            "ragFolderCount": 1, "requiresRagFolders": true, "offlineDatasetCount": 0, "requiresOfflineDataset": false
+        }));
+        assert_eq!(ready["result"]["readyOffline"], true);
+
+        let esc = call("models.prepare_cloud_escalation", json!({
+            "securityProfile": "privateCloud", "offlineSessionEnforced": false,
+            "destinationRoute": "near", "targetModel": "deepseek",
+            "selectedPrompt": "Compare those two options above", "earlierTurnsOmitted": 3
+        }));
+        assert_eq!(esc["ok"], true);
+        assert_eq!(esc["result"]["singleTurnOnly"], true);
+        assert!(esc["result"]["completenessWarning"].is_string());
     }
 }

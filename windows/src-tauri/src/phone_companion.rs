@@ -326,12 +326,23 @@ pub fn note_darkbloom_yield_for_mesh_turn(operation: &str, requested: bool) -> b
 fn handle_mesh_models(runtime: &Arc<CloakRuntime>) -> (u16, Option<Vec<u8>>) {
     let Ok(enhanced) = runtime.local_models_enhanced_internal() else { return (503, None); };
     let loaded_id = runtime.managed_llama.status().model_id;
-    let models: Vec<Value> = enhanced.catalog.models.into_iter().filter(|m| m.installed).map(|m| {
+    let mut models: Vec<Value> = enhanced.catalog.models.into_iter().filter(|m| m.installed).map(|m| {
         let mut caps = m.gguf_capabilities.clone();
         if m.has_vision_mmproj && !caps.iter().any(|c| c == "vision") { caps.push("vision".into()); }
         if caps.is_empty() { caps.push("chat".into()); }
         json!({ "id": m.id, "name": sanitize_model_label(&m.name), "family": m.role, "sizeBytes": m.total_bytes, "loaded": loaded_id.as_deref() == Some(m.id.as_str()), "pinned": m.pinned, "capabilities": caps, "quant": m.quant })
     }).collect();
+    // Merge verified user-pinned Studio GGUF/MLX models so paired Regents Mobile App sees them with accurate verified capabilities.
+    let pin_store = cloak_core::PinnedArtifactStore::open(&runtime.data_dir);
+    for pm in cloak_core::export_pinned_models_for_mobile_companion(&pin_store) {
+        if models.iter().any(|existing| existing.get("id").and_then(Value::as_str) == Some(pm.id.as_str())) { continue; }
+        models.push(json!({
+            "id": pm.id, "name": sanitize_model_label(&pm.name), "family": pm.family, "sizeBytes": pm.size_bytes,
+            "loaded": loaded_id.as_deref() == Some(pm.id.as_str()), "pinned": pm.pinned, "capabilities": pm.capabilities,
+            "contextWindow": pm.context_window, "commitSha": pm.commit_sha, "verifiedChecks": pm.verified_checks,
+            "measuredTokPerSec": pm.measured_tok_per_sec, "quant": if pm.apple_silicon_mlx { "MLX" } else { "GGUF" }
+        }));
+    }
     match serde_json::to_vec(&json!({ "models": models })) { Ok(b) if !contains_forbidden_leak(&String::from_utf8_lossy(&b)) => (200, Some(b)), _ => (500, None) }
 }
 async fn handle_mesh_embeddings(runtime: &Arc<CloakRuntime>, payload: Option<&Value>) -> (u16, Option<Vec<u8>>) {

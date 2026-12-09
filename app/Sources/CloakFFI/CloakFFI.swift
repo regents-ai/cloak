@@ -187,11 +187,18 @@ public struct EstimatedMemoryRangeDTO: Codable, Equatable, Sendable {
     public let fitsRamConservatively: Bool; public let fitsDisk: Bool?
     public let fitSummary, performanceStatus: String
 }
+public struct MlxSnapshotMetadataDTO: Codable, Equatable, Sendable {
+    public let modelType: String?; public let architectures: [String]
+    public let maxPositionEmbeddings, hiddenSize, numHiddenLayers, numKeyValueHeads, quantizationBits, quantizationGroupSize: UInt32?
+    public let shardCount: UInt32
+    public let hasTokenizer, hasChatTemplate, hasVisionConfig, hasVisionProcessor, requiresVlmFactory: Bool
+}
 public struct ModelArtifactDTO: Codable, Equatable, Sendable, Identifiable {
     public let artifactId, displayName, format: String
     public let provenance: ArtifactProvenanceDTO
     public let files: [ArtifactFileEntryDTO]
     public let ggufMetadata: GGUFMetadata?
+    public let mlxMetadata: MlxSnapshotMetadataDTO?
     public let splitShardCount: UInt32
     public let hasMmprojSibling: Bool
     public let compatibility: CompatibilityVerdictDTO
@@ -204,7 +211,7 @@ public struct ModelArtifactDTO: Codable, Equatable, Sendable, Identifiable {
     public func markedInstalled(localDir: String, installedAt: String) -> ModelArtifactDTO {
         ModelArtifactDTO(
             artifactId: artifactId, displayName: displayName, format: format, provenance: provenance,
-            files: files, ggufMetadata: ggufMetadata, splitShardCount: splitShardCount,
+            files: files, ggufMetadata: ggufMetadata, mlxMetadata: mlxMetadata, splitShardCount: splitShardCount,
             hasMmprojSibling: hasMmprojSibling, compatibility: compatibility, resourceEstimate: resourceEstimate,
             localDir: localDir, filesVerified: true, installedAt: installedAt,
             badgeText: "Pinned model version · Files verified · Installed for offline use"
@@ -277,6 +284,47 @@ public struct ModelDownloadProgressDetailDTO: Codable, Equatable, Sendable {
 public struct ModelDownloadTaskSnapshotDTO: Codable, Equatable, Sendable {
     public let taskId, modelId, status: String; public let progress: ModelDownloadProgressDetailDTO?; public let error: String?
 }
+public struct HfMlxInspectionDTO: Codable, Equatable, Sendable {
+    public let repoId, commitSha, browserUrl: String; public let gated: Bool; public let gatedNotice, license: String?
+    public let mlxMetadata: MlxSnapshotMetadataDTO?; public let artifact: ModelArtifactDTO?
+    public let downloadSpecs: [ModelFileSpecDTO]; public let missingIndexedShards: [String]
+    public let compatibility: CompatibilityVerdictDTO; public let privacyNotice: String
+}
+public struct ExtendedEvalSummaryDTO: Codable, Equatable, Sendable {
+    public let run: EvaluationRunDTO; public let warmupRuns, samplesCollected: UInt32
+    public let warmTtftMedianMs, p50Ms, p95Ms: UInt64?; public let decodeTokPerSecMedian: Double?
+}
+public struct CompareSideResultDTO: Codable, Equatable, Sendable {
+    public let label, artifactId, profileFingerprint, outcome, reply: String
+    public let latencyMs: UInt64; public let outputTokens: UInt64?; public let tokPerSec: Double?; public let error: String?
+}
+public struct ProfileComparisonReportDTO: Codable, Equatable, Sendable {
+    public let comparisonId, comparedAt, prompt: String
+    public let baseline, candidate: CompareSideResultDTO
+    public let localApiFeesUsd: Double; public let costNote: String
+    public let referenceRateNote: String?; public let baselinePreservedNote: String
+}
+public struct ReadinessCheckItemDTO: Codable, Equatable, Sendable, Identifiable {
+    public let id, label, detail: String; public let ready: Bool
+}
+public struct OfflineReadinessReportDTO: Codable, Equatable, Sendable {
+    public let workflowName: String; public let readyOffline: Bool; public let items: [ReadinessCheckItemDTO]; public let summary: String
+}
+public struct PlatformIsolationPostureDTO: Codable, Equatable, Sendable {
+    public let platform, level, mechanism, note: String
+}
+public struct MobileMeshPinnedModelDTO: Codable, Equatable, Sendable, Identifiable {
+    public let id, name, family, format: String; public let commitSha: String?; public let sizeBytes: UInt64
+    public let loaded, pinned, activeForConnectedApps, appleSiliconMlx: Bool
+    public let contextWindow: UInt32; public let capabilities, verifiedChecks: [String]; public let measuredTokPerSec: Double?
+}
+public struct CloudEscalationBundleDTO: Codable, Equatable, Sendable {
+    public let destinationRoute, destinationHost, targetModel, outboundPayload: String
+    public let includedSections, secretKinds, allowedFallbackRoutes: [String]
+    public let omittedEarlierTurns, secretsScrubbedCount, entitiesMaskedCount: Int
+    public let completenessWarning: String?; public let spendLimitMicroUsd: UInt64?
+    public let singleTurnOnly: Bool; public let approvalFingerprint: String
+}
 
 public extension CloakFFI {
     static func inspectGGUF(at path: String) throws -> GGUFMetadata {
@@ -341,6 +389,67 @@ public extension CloakFFI {
     static func cancelCustomModelDownload(taskID: String) throws -> Bool {
         struct R: Encodable { let taskId: String }; struct O: Decodable { let cancelled: Bool }
         return try (invoke("models.download_cancel", params: R(taskId: taskID)) as O).cancelled
+    }
+    static func inspectLocalMLX(dir: String, hostRamBytes: UInt64, hostFreeDiskBytes: UInt64? = nil) throws -> ModelArtifactDTO {
+        struct R: Encodable { let dir: String; let hostRamBytes: UInt64; let hostFreeDiskBytes: UInt64? }
+        return try invoke("models.inspect_local_mlx", params: R(dir: dir, hostRamBytes: hostRamBytes, hostFreeDiskBytes: hostFreeDiskBytes))
+    }
+    static func inspectHFMLXRepo(repoRef: String, securityProfile: String, offlineSessionEnforced: Bool, hostRamBytes: UInt64, hostFreeDiskBytes: UInt64? = nil) throws -> HfMlxInspectionDTO {
+        struct R: Encodable { let repoRef, securityProfile: String; let offlineSessionEnforced: Bool; let hostRamBytes: UInt64; let hostFreeDiskBytes: UInt64? }
+        return try invoke("models.inspect_hf_mlx_repo", params: R(repoRef: repoRef, securityProfile: securityProfile, offlineSessionEnforced: offlineSessionEnforced, hostRamBytes: hostRamBytes, hostFreeDiskBytes: hostFreeDiskBytes))
+    }
+    static func searchHFMLX(query: String, limit: Int = 8, securityProfile: String, offlineSessionEnforced: Bool) throws -> HfSearchResponseDTO {
+        struct R: Encodable { let query: String; let limit: Int; let securityProfile: String; let offlineSessionEnforced: Bool }
+        return try invoke("models.search_hf_mlx", params: R(query: query, limit: limit, securityProfile: securityProfile, offlineSessionEnforced: offlineSessionEnforced))
+    }
+    static func runExtendedEval(baseURL: String, modelID: String, artifactID: String, profile: ExecutionProfileDTO, hardwareSummary: String, dataDir: String? = nil) throws -> ExtendedEvalSummaryDTO {
+        struct R: Encodable { let dataDir: String?; let baseUrl, modelId, artifactId, hardwareSummary: String; let profile: ExecutionProfileDTO; let warmupRuns, sampleRuns: UInt32; let runJsonFixture, runToolFixture, persist: Bool }
+        return try invoke("models.extended_eval", params: R(dataDir: dataDir, baseUrl: baseURL, modelId: modelID, artifactId: artifactID, hardwareSummary: hardwareSummary, profile: profile, warmupRuns: 1, sampleRuns: 3, runJsonFixture: true, runToolFixture: true, persist: true))
+    }
+    static func compareProfiles(
+        prompt: String, baselineLabel: String, baselineArtifactID: String, baselineBaseURL: String, baselineModelID: String, baselineFingerprint: String,
+        candidateLabel: String, candidateArtifactID: String, candidateBaseURL: String, candidateModelID: String, candidateFingerprint: String
+    ) throws -> ProfileComparisonReportDTO {
+        struct T: Encodable { let label, artifactId, baseUrl, modelId, profileFingerprint: String }
+        struct R: Encodable { let prompt: String; let baseline, candidate: T; let maxTokens: UInt32; let referenceUsdPerMillionTokens: Double }
+        return try invoke("models.compare_profiles", params: R(
+            prompt: prompt,
+            baseline: T(label: baselineLabel, artifactId: baselineArtifactID, baseUrl: baselineBaseURL, modelId: baselineModelID, profileFingerprint: baselineFingerprint),
+            candidate: T(label: candidateLabel, artifactId: candidateArtifactID, baseUrl: candidateBaseURL, modelId: candidateModelID, profileFingerprint: candidateFingerprint),
+            maxTokens: 192, referenceUsdPerMillionTokens: 3.0
+        ))
+    }
+    static func checkOfflineReadiness(
+        workflowName: String, securityProfile: String, offlineSessionEnforced: Bool, hasVerifiedLocalModel: Bool,
+        activeModelLabel: String?, localEngineAvailable: Bool, ragFolderCount: Int, requiresRagFolders: Bool,
+        offlineDatasetCount: Int, requiresOfflineDataset: Bool
+    ) throws -> OfflineReadinessReportDTO {
+        struct R: Encodable {
+            let workflowName, securityProfile: String; let offlineSessionEnforced, hasVerifiedLocalModel: Bool
+            let activeModelLabel: String?; let localEngineAvailable: Bool; let ragFolderCount: Int
+            let requiresRagFolders: Bool; let offlineDatasetCount: Int; let requiresOfflineDataset: Bool
+        }
+        return try invoke("models.offline_readiness", params: R(
+            workflowName: workflowName, securityProfile: securityProfile, offlineSessionEnforced: offlineSessionEnforced,
+            hasVerifiedLocalModel: hasVerifiedLocalModel, activeModelLabel: activeModelLabel, localEngineAvailable: localEngineAvailable,
+            ragFolderCount: ragFolderCount, requiresRagFolders: requiresRagFolders, offlineDatasetCount: offlineDatasetCount, requiresOfflineDataset: requiresOfflineDataset
+        ))
+    }
+    static func platformIsolationPosture() throws -> PlatformIsolationPostureDTO {
+        try invoke("models.platform_isolation_posture")
+    }
+    static func mobileCompanionPinnedModels(dataDir: String? = nil) throws -> [MobileMeshPinnedModelDTO] {
+        struct R: Encodable { let dataDir: String? }; return try invoke("models.export_mobile_mesh_models", params: R(dataDir: dataDir))
+    }
+    static func exportModelRecipeJSON(artifactID: String, sourceDeviceLabel: String, dataDir: String? = nil) throws -> String {
+        let req = try encodeJSON(["dataDir": dataDir as Any, "artifactId": artifactID, "sourceDeviceLabel": sourceDeviceLabel].compactMapValues { v -> String? in v as? String })
+        let data = try invokeRawJSONData("models.export_recipe_bundle", rawParamsJSON: req)
+        return String(data: data, encoding: .utf8) ?? "{}"
+    }
+    static func importModelRecipeJSON(_ recipeJSON: String, dataDir: String? = nil) throws -> PinnedArtifactStoreDTO {
+        struct R: Encodable { let dataDir: String?; let recipeJson: String }
+        struct O: Decodable { let store: PinnedArtifactStoreDTO }
+        return try (invoke("models.import_recipe_bundle", params: R(dataDir: dataDir, recipeJson: recipeJSON)) as O).store
     }
     static func recommendedModels(ramBytes: UInt64, engineBuild: UInt32? = nil) throws -> [CatalogModelPick] {
         struct R: Encodable { let ramBytes: UInt64; let engineBuild: UInt32? }; return try invoke("models.recommended", params: R(ramBytes: ramBytes, engineBuild: engineBuild))

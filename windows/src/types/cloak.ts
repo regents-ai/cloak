@@ -178,6 +178,12 @@ export interface HfRepoInspectionDto {
 }
 export interface HfSearchHitDto { repoId: string; author: string; downloads: number; likes: number; gated: boolean; lastModified: string | null; tags: string[]; browserUrl: string; }
 export interface HfSearchResponseDto { query: string; hits: HfSearchHitDto[]; privacyNotice: string; }
+export interface ExtendedEvalSummaryDto { run: EvaluationRunDto; warmupRuns: number; samplesCollected: number; warmTtftMedianMs: number | null; decodeTokPerSecMedian: number | null; p50Ms: number | null; p95Ms: number | null; }
+export interface CompareSideResultDto { label: string; artifactId: string; profileFingerprint: string; outcome: string; reply: string; latencyMs: number; outputTokens: number | null; tokPerSec: number | null; error: string | null; }
+export interface ProfileComparisonReportDto { comparisonId: string; comparedAt: string; prompt: string; baseline: CompareSideResultDto; candidate: CompareSideResultDto; localApiFeesUsd: number; costNote: string; referenceRateNote: string | null; baselinePreservedNote: string; }
+export interface OfflineReadinessReportDto { workflowName: string; readyOffline: boolean; items: Array<{ id: string; label: string; ready: boolean; detail: string }>; summary: string; }
+export interface PlatformIsolationPostureDto { platform: string; level: string; mechanism: string; note: string; }
+export interface OwnedDeviceScopeDto { scopeId: string; createdAt: string; executionClassification: string; nonTransitive: boolean; approvedDevices: Array<{ deviceId: string; label: string; platform: string; boxPubKeyB64Url: string }>; }
 export interface MeshPeerConfigDto { id: string; name: string; baseUrl: string; spkiSha256Pin: string; ed25519PubkeyHex: string; hmacSecretHex?: string | null; tailscaleHost?: string | null; enabled: boolean; }
 export interface RewordingModelDto { id: string; name: string; state: "installed" | "notInstalled" | "downloading"; totalBytes: number; downloadedBytes: number; needsMemoryGb: number; fits: boolean; blocked: string | null; canReword: boolean; }
 export type RewordOutcomeDto = { outcome: "reworded"; texts: string[] } | { outcome: "stopped"; reason: "tooLong" | "timedOut" | "refused" | "cancelled" | "stopped"; title: string; detail: string };

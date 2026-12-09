@@ -86,6 +86,11 @@ struct LlamaCard: View {
             if let answer = turn.answer {
                 Pane(title: "Answer", count: nil, mark: .added) { AnswerText(text: answer) } accessory: {
                     HStack(spacing: 6) {
+                        Button { chat.branchLocalConversation(from: conversation, through: turn.id) } label: {
+                            Label("Branch", systemImage: "arrow.triangle.branch").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                                .padding(.horizontal, 7).padding(.vertical, 2).background(Color.primary.opacity(0.06), in: Capsule())
+                        }.buttonStyle(.plain)
+                            .tip("Create a fresh local branch up through this turn without altering the original chat — ideal for comparing a candidate pinned model.")
                         if chat.settings.securityProfile.allowsAnyCloud {
                             Button { chat.beginCloudContinuation(from: conversation, turn: turn) } label: {
                                 Label("Try a cloud model…", systemImage: "cloud").font(.caption2.weight(.medium)).foregroundStyle(.secondary)

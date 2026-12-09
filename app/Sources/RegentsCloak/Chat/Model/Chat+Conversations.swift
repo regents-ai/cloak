@@ -209,6 +209,32 @@ extension Chat {
         else { settings.pinnedChats.append(id) }
     }
 
+    /// Creates a new local branch from an existing local conversation through `turnID`,
+    /// preserving the original conversation untouched so a candidate model or alternate prompt can be tested safely.
+    func branchLocalConversation(from conversationID: UUID, through turnID: UUID) {
+        guard case .open(let store) = access,
+              let source = conversations.first(where: { $0.id == conversationID }),
+              kind(of: source) == .llama,
+              let cutIndex = source.turns.firstIndex(where: { $0.id == turnID }) else { return }
+        let copiedTurns = source.turns[...cutIndex].map { t in
+            Turn(
+                original: t.original, reworded: t.reworded, answer: t.answer, thinking: t.thinking,
+                steps: t.steps, nearSignature: t.nearSignature, surplusReceipt: t.surplusReceipt,
+                attachments: t.attachments, cloudUsage: t.cloudUsage, answeredAt: t.answeredAt
+            )
+        }
+        var branched = Conversation(turns: copiedTurns)
+        branched.llama = true
+        branched.handoffTitle = "Branch · \(source.title)"
+        conversations.insert(branched, at: 0)
+        if !ephemeralSession && settings.savedChats && !unsaved.contains(source.id) {
+            try? store.save(branched)
+        } else {
+            unsaved.insert(branched.id)
+        }
+        selection = branched.id
+    }
+
     func keepDraft() { guard let selection else { return }; keepDraft(in: selection, async: false) }
 
     func keepDraft(in id: UUID, async: Bool = false) {

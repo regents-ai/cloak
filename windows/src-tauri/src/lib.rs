@@ -2082,6 +2082,56 @@ rt_cmds! { blocking
         store.set_active(artifact_id).map_err(|e| AppError::InvalidInput(e.to_string()))?;
         Ok(store.data)
     };
+    export_model_recipe_bundle(artifact_id: String) -> String, |rt| {
+        let store = cloak_core::PinnedArtifactStore::open(&rt.data_dir);
+        let recipe = cloak_core::export_model_recipe_bundle(&store, &artifact_id, platform_io::platform_wire_name())
+            .map_err(|e| AppError::InvalidInput(e.to_string()))?;
+        serde_json::to_string_pretty(&recipe).map_err(|e| AppError::Storage(e.to_string()))
+    };
+    import_model_recipe_bundle(recipe_json: String) -> cloak_core::PinnedArtifactStoreData, |rt| {
+        let mut store = cloak_core::PinnedArtifactStore::open(&rt.data_dir);
+        cloak_core::import_model_recipe_bundle(&mut store, &recipe_json)
+            .map_err(|e| AppError::InvalidInput(e.to_string()))?;
+        Ok(store.data)
+    };
+    build_owned_device_scope(selected_device_ids: Vec<String>) -> cloak_core::OwnedDeviceScope, |rt| {
+        let profile = rt.door_state.config().security_profile();
+        let status = rt.regents_account.status(profile)?;
+        let acct = status.account.ok_or_else(|| AppError::InvalidInput("Connect a Regents Account in Cloud allowed mode to build an owned-device scope.".into()))?;
+        cloak_core::build_owned_device_scope_from_regents_account(profile, &acct, &selected_device_ids).map_err(|e| match e {
+            cloak_core::StudioError::PolicyBlocked(m) => AppError::SecurityProfileBlocked(m),
+            other => AppError::InvalidInput(other.to_string()),
+        })
+    };
+    check_local_offline_readiness(workflow_name: String, requires_rag_folders: Option<bool>, requires_offline_dataset: Option<bool>) -> cloak_core::OfflineReadinessReport, |rt| {
+        let cfg = rt.door_state.config();
+        let store = cloak_core::PinnedArtifactStore::open(&rt.data_dir);
+        let pinned_verified = store.data.active_artifact_id.as_deref()
+            .and_then(|id| store.data.artifacts.iter().find(|a| a.artifact_id == id && a.files_verified))
+            .or_else(|| store.data.artifacts.iter().find(|a| a.files_verified));
+        let curated_installed = scan_installed_models(&default_models_dir(&rt.data_dir), None)
+            .unwrap_or_default().into_iter().find(|m| m.installed);
+        let has_verified_local_model = pinned_verified.is_some() || curated_installed.is_some();
+        let active_model_label = pinned_verified.map(|a| a.display_name.clone())
+            .or_else(|| curated_installed.map(|m| m.spec.display_name));
+        let offline_root = rt.data_dir.join("offline-data");
+        let offline_dataset_count = fs::read_dir(&offline_root).into_iter().flatten().filter_map(|e| e.ok()).filter(|e| {
+            e.path().is_dir() && fs::read_dir(e.path()).into_iter().flatten().filter_map(|f| f.ok())
+                .any(|f| f.file_name().to_str().is_some_and(|n| !n.ends_with(".part") && !n.starts_with('.')))
+        }).count();
+        Ok(cloak_core::check_offline_readiness(&cloak_core::OfflineReadinessInput {
+            workflow_name,
+            security_profile: cfg.security_profile(),
+            offline_session_enforced: cfg.offline_session_enforced,
+            has_verified_local_model,
+            active_model_label,
+            local_engine_available: locate_llama_server().is_some() || cfg.local_server_url.is_some(),
+            rag_folder_count: rt.list_rag_folders_internal().map(|v| v.len()).unwrap_or(0),
+            requires_rag_folders: requires_rag_folders.unwrap_or(false),
+            offline_dataset_count,
+            requires_offline_dataset: requires_offline_dataset.unwrap_or(false),
+        }))
+    };
     get_phase3_runtime_status() -> Phase3RuntimeStatusDto, |rt| Ok(rt.phase3_runtime_status());
 }
 
@@ -2204,6 +2254,7 @@ rt_cmds! { async
             bearer_token,
             host_ram_bytes: cloak_core::detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824),
             host_free_disk_bytes: memory::available_disk_bytes(&models_dir),
+            is_apple_silicon: cloak_core::is_apple_silicon_host(),
         };
         cloak_core::inspect_hf_gguf_repo(&repo_ref, preferred_file.as_deref(), &hcfg).await.map_err(|e| match e {
             cloak_core::StudioError::PolicyBlocked(m) => AppError::SecurityProfileBlocked(m),
@@ -2244,6 +2295,57 @@ rt_cmds! { async
         store.record_evaluation(run.clone()).map_err(|e| AppError::Storage(e.to_string()))?;
         Ok(run)
     };
+    run_local_model_extended_eval(base_url: String, model_id: String, artifact_id: String) -> cloak_core::ExtendedEvalSummary, |rt| {
+        let mut store = cloak_core::PinnedArtifactStore::open(&rt.data_dir);
+        let profile = store.data.profiles.iter().find(|p| p.artifact_id == artifact_id).cloned().unwrap_or_else(|| {
+            let mut pr = cloak_core::ExecutionProfile {
+                profile_id: format!("prof-{}", &artifact_id[..artifact_id.len().min(20)]),
+                artifact_id: artifact_id.clone(), engine_name: "llama.cpp".into(), engine_build: "built-in".into(),
+                backend: format!("{:?}", cloak_core::detect_gpu_backend()).to_ascii_lowercase(), context_length: 8_192,
+                kv_cache_type_k: "q8_0".into(), kv_cache_type_v: "q8_0".into(), gpu_offload_layers: Some(-1),
+                parallel_slots: 1, adapter_paths: Vec::new(), speculative_draft_id: None,
+                chat_template_hash: None, temperature: Some(0.7), top_p: Some(0.95), seed: None, fingerprint: String::new(),
+            };
+            pr.refresh_fingerprint();
+            pr
+        });
+        let summary = cloak_core::run_extended_evaluation(cloak_core::ExtendedEvalRequest {
+            base_url, model_id, artifact_id, profile, hardware_summary: platform_io::platform_wire_name().into(),
+            warmup_runs: 1, sample_runs: 3, timeout_secs: None, run_json_fixture: true, run_tool_fixture: true, personal_prompts: Vec::new(),
+        }).await.map_err(|e| AppError::Runtime(e.to_string()))?;
+        store.record_evaluation(summary.run.clone()).map_err(|e| AppError::Storage(e.to_string()))?;
+        Ok(summary)
+    };
+}
+tauri_sync_cmd!(get_platform_isolation_posture() -> cloak_core::PlatformIsolationPosture => cloak_core::detect_platform_isolation_posture());
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn compare_local_model_profiles(
+    prompt: String,
+    baseline_artifact_id: String,
+    baseline_base_url: String,
+    baseline_model_id: String,
+    candidate_artifact_id: String,
+    candidate_base_url: String,
+    candidate_model_id: String,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<cloak_core::ProfileComparisonReport, AppError> {
+    let store = cloak_core::PinnedArtifactStore::open(&runtime.data_dir);
+    let label_fp = |aid: &str, fallback_label: &str| {
+        let lbl = store.data.artifacts.iter().find(|a| a.artifact_id == aid).map(|a| a.display_name.clone()).unwrap_or_else(|| fallback_label.into());
+        let fp = store.data.profiles.iter().find(|p| p.artifact_id == aid).map(|p| p.fingerprint.clone()).unwrap_or_default();
+        (lbl, fp)
+    };
+    let (base_lbl, base_fp) = label_fp(&baseline_artifact_id, &baseline_model_id);
+    let (cand_lbl, cand_fp) = label_fp(&candidate_artifact_id, &candidate_model_id);
+    cloak_core::compare_two_profiles(cloak_core::CompareProfilesRequest {
+        prompt,
+        baseline: cloak_core::CompareTargetInput { label: base_lbl, artifact_id: baseline_artifact_id, base_url: baseline_base_url, model_id: baseline_model_id, profile_fingerprint: base_fp },
+        candidate: cloak_core::CompareTargetInput { label: cand_lbl, artifact_id: candidate_artifact_id, base_url: candidate_base_url, model_id: candidate_model_id, profile_fingerprint: cand_fp },
+        max_tokens: Some(192),
+        timeout_secs: None,
+        reference_usd_per_million_tokens: None,
+    }).await.map_err(|e| AppError::Runtime(e.to_string()))
 }
 tauri_sync_cmd!(list_provider_definitions() -> Value => serde_json::to_value(cloak_core::ProviderRegistry::bundled().list()).unwrap_or_else(|_| json!([])));
 tauri_sync_cmd!(start_openrouter_pkce(callback_port: u16) -> Result<Value, AppError> => {
@@ -2446,7 +2548,8 @@ pub(crate) async fn run_taskmarket_action(rt: &CloakRuntime, action: &str, param
         TaskmarketCmd::RecommendModel { task, raw_task, host_ram_gib, installed_models } => {
             let detail = match (task, raw_task) { (Some(t), _) => t, (None, Some(r)) => cloak_core::parse_rich_task_detail(&r, Utc::now()), _ => return Err(AppError::InvalidInput("provide task or rawTask".into())) };
             let inst = installed_models.unwrap_or_else(|| scan_installed_models(&default_models_dir(&rt.data_dir), None).unwrap_or_default().into_iter().filter(|m| m.installed).map(|m| m.spec.id).collect());
-            tm_val(cloak_core::recommend_model_for_task(&detail, host_ram_gib.or_else(detect_system_memory_gib).unwrap_or(16), &inst))
+            let pin_store = cloak_core::PinnedArtifactStore::open(&rt.data_dir);
+            tm_val(cloak_core::recommend_model_for_task_with_pins(&detail, host_ram_gib.or_else(detect_system_memory_gib).unwrap_or(16), &inst, &pin_store))
         }
         TaskmarketCmd::RecordOutcome(req) => Ok(json!({ "entry": c.record_task_outcome(req)?, "leaderboard": c.model_leaderboard(), "playbookCount": c.playbook.len() })),
         TaskmarketCmd::MatchPlaybook { category, tags, limit } => Ok(json!({ "matches": c.match_playbook_examples(&category, &tags, limit.unwrap_or(5)), "leaderboard": c.model_leaderboard() })),
@@ -3247,6 +3350,7 @@ pub fn run() {
             list_vault_wallets, create_local_wallet, export_cloakvault, inspect_cloakvault, import_cloakvault, get_wallet_balances, quote_chain_bridge, execute_chain_bridge, list_bridge_transfers, refresh_bridge_transfer_status,
             list_gguf_catalog, get_local_models_enhanced, check_local_model_updates, toggle_pin_local_model, get_user_model_overrides, open_user_model_overrides, get_kv_cache_status, shred_kv_cache, set_kv_cache_persistent,
             list_pinned_model_artifacts, pin_model_artifact, remove_pinned_model_artifact, set_active_pinned_model_artifact, inspect_local_gguf, inspect_hf_gguf_repo, search_hf_gguf_repos, run_local_model_smoke_check, install_hf_model_artifact,
+            get_platform_isolation_posture, run_local_model_extended_eval, compare_local_model_profiles, check_local_offline_readiness, export_model_recipe_bundle, import_model_recipe_bundle, build_owned_device_scope,
             download_gguf_model, pause_gguf_download, cancel_gguf_download, download_unfiltered_adapter, delete_gguf_model, started_commands, show_gguf_model,
             get_managed_llama_status, start_managed_llama, stop_managed_llama, get_phase3_runtime_status, start_tor_daemon, stop_tor_daemon, start_zkapi_vm, stop_zkapi_vm,
             toggle_quick_bar, toggle_command_wheel, open_chat_with_draft, get_pinned_apps, set_pinned_app_cloud, open_main_window, open_new_chat, preview_tripwire_hud, resolve_tripwire_decision, prepare_for_update,

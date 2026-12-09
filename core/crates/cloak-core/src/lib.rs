@@ -41,6 +41,7 @@ mod hyperv_boot_files;
 pub mod knowledge_history;
 pub mod linux_sandbox;
 pub mod local_models_studio;
+pub mod local_models_workflows;
 pub mod mcp_firewall;
 pub mod memory_governor;
 pub mod models;
@@ -124,14 +125,31 @@ pub use local_models_studio::{
     ArtifactFileEntry, ArtifactFormat, ArtifactProvenance, BoundedRemoteRangeReader, CheckOutcome,
     CompatibilityVerdict, ConnectedAppModelSpec, DEFAULT_SMOKE_TIMEOUT_SECS, EstimatedMemoryRange,
     EvaluationCheckResult, EvaluationRun, ExecutionProfile, FOLLOWUP_RANGE_BYTES, HF_GATED_NOTICE,
-    HF_PRIVACY_NOTICE, HfGgufCandidate, HfInspectConfig, HfRepoInspection, HfSearchHit,
-    HfSearchResponse, INITIAL_RANGE_BYTES, MAX_REMOTE_INSPECT_BYTES, MAX_REMOTE_RANGE_REQUESTS,
-    ModelArtifact, PINNED_VERIFIED_BADGE, PinnedArtifactStore, PinnedArtifactStoreData,
-    REMOTE_INSPECT_TIMEOUT_SECS, RangeFetcher, RangeInspectStats, RangeResponse, RemoteRangeError,
-    SmokeCheckRequest, StudioError, classify_gguf_compatibility, detect_split_gguf_shard,
-    estimate_gguf_memory_range, inspect_hf_gguf_repo, inspect_local_gguf_file,
-    inspect_remote_gguf_with_fetcher, normalize_hf_repo_id, parse_content_range_header,
-    run_loopback_smoke_check, search_hf_gguf_repos,
+    HF_PRIVACY_NOTICE, HfGgufCandidate, HfInspectConfig, HfMlxInspection, HfRepoInspection,
+    HfSearchHit, HfSearchResponse, INITIAL_RANGE_BYTES, MAX_REMOTE_INSPECT_BYTES,
+    MAX_REMOTE_RANGE_REQUESTS, MlxSnapshotMetadata, ModelArtifact, PINNED_VERIFIED_BADGE,
+    PinnedArtifactStore, PinnedArtifactStoreData, REMOTE_INSPECT_TIMEOUT_SECS, RangeFetcher,
+    RangeInspectStats, RangeResponse, RemoteRangeError, SmokeCheckRequest, StudioError,
+    classify_gguf_compatibility, classify_mlx_compatibility, detect_split_gguf_shard,
+    estimate_gguf_memory_range, estimate_mlx_memory_range, inspect_hf_gguf_repo,
+    inspect_hf_mlx_repo, inspect_local_gguf_file, inspect_local_mlx_dir,
+    inspect_remote_gguf_with_fetcher, is_apple_silicon_host, is_strict_loopback_endpoint,
+    normalize_hf_repo_id, parse_content_range_header, run_loopback_smoke_check,
+    search_hf_gguf_repos, search_hf_mlx_repos,
+};
+pub use local_models_workflows::{
+    ApprovedOwnedDevice, CloudEscalationBundle, CompareProfilesRequest, CompareSideResult,
+    CompareTargetInput, ContextInspectorInput, ContextInspectorSnapshot, EscalationBuildRequest,
+    ExtendedEvalRequest, ExtendedEvalSummary, LocalModelRecipeBundle, MobileMeshPinnedModel,
+    MobileStagedApprovalSummary, OfflineReadinessInput, OfflineReadinessReport, OwnedDeviceScope,
+    PersonalPromptCheck, PlatformIsolationLevel, PlatformIsolationPosture, ProfileComparisonReport,
+    ReadinessCheckItem, StagedApplyOutcome, StagedDiffManifest, StagedFileChangeKind,
+    StagedFileDiff, StagedWorkspaceSession, apply_staged_diff, build_context_inspector_snapshot,
+    build_owned_device_scope_from_regents_account, build_staged_diff_manifest,
+    check_offline_readiness, compare_two_profiles, create_staged_workspace,
+    detect_platform_isolation_posture, export_model_recipe_bundle,
+    export_pinned_models_for_mobile_companion, import_model_recipe_bundle,
+    narrow_owned_device_scope, prepare_cloud_escalation_bundle, run_extended_evaluation,
 };
 pub use mcp_firewall::{
     MCPAuditEntry, MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy,
@@ -312,7 +330,7 @@ pub use taskmarket::{
     evaluate_admission, fetch_wallet_balance, fetch_wallet_balance_with_unix,
     is_canonical_taskmarket_url, keccak256_0x_bytes, network_spec_for_chain,
     normalize_artifact_role, parse_rich_task_detail, parse_rich_task_list, parse_rich_task_summary,
-    recommend_model_for_task, run_narrow_checks, scan_artifact_for_leaks,
+    recommend_model_for_task, recommend_model_for_task_with_pins, run_narrow_checks, scan_artifact_for_leaks,
     scan_brief_for_prompt_injection, sha256_hex_bytes, stage_and_check_artifact,
     validate_actor_payment_match, validate_network_gate, validate_network_gate_with_unix,
     verify_approval_freshness, verify_withdrawal_destination,

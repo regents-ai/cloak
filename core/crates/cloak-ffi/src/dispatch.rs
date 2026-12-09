@@ -17,7 +17,9 @@ use cloak_core::firewall::{FirewallLevel, FirewallPreset, FirewallSettingsSnapsh
 use cloak_core::firewall_demo::run_secret_firewall_demo;
 use cloak_core::gguf::parse_gguf_header_path;
 use cloak_core::library_archive::{IntelligenceBundle, open_archive_bytes, seal_intelligence_archive};
-use cloak_core::local_models_studio::{ConnectedAppModelSpec, ExecutionProfile, HfInspectConfig, ModelArtifact, PinnedArtifactStore, SmokeCheckRequest, inspect_hf_gguf_repo, inspect_local_gguf_file, run_loopback_smoke_check, search_hf_gguf_repos};
+use cloak_core::local_models_studio::{ConnectedAppModelSpec, ExecutionProfile, HfInspectConfig, ModelArtifact, PinnedArtifactStore, SmokeCheckRequest, inspect_hf_gguf_repo, inspect_hf_mlx_repo, inspect_local_gguf_file, inspect_local_mlx_dir, is_apple_silicon_host, run_loopback_smoke_check, search_hf_gguf_repos, search_hf_mlx_repos};
+use cloak_core::local_models_workflows::{CompareProfilesRequest, ContextInspectorInput, EscalationBuildRequest, ExtendedEvalRequest, OfflineReadinessInput, OwnedDeviceScope, StagedWorkspaceSession, apply_staged_diff, build_context_inspector_snapshot, build_owned_device_scope_from_regents_account, build_staged_diff_manifest, check_offline_readiness, compare_two_profiles, create_staged_workspace, detect_platform_isolation_posture, export_model_recipe_bundle, export_pinned_models_for_mobile_companion, import_model_recipe_bundle, narrow_owned_device_scope, prepare_cloud_escalation_bundle, run_extended_evaluation};
+use cloak_core::regents_account::RegentsAccountSummary;
 use cloak_core::mcp_firewall::{MCPFirewallEngine, MCPFirewallPolicy};
 use cloak_core::models::{DEFAULT_HUGGINGFACE_BASE_URL, ModelDownloadProgress, ModelFileSpec, OFFLINE_DATASETS_JSON, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, RewordingTier, TESTED_LOCAL_MODELS_JSON, check_model_updates, default_models_dir, default_user_overrides_path, delete_model_preserving_shared_sidecars, detect_gpu_backend, detect_system_memory_gib, download_files_with_cancel, find_curated_model, is_safe_model_id, load_curated_catalog, load_user_model_overrides, local_weight_search_roots, recommended_for_hardware, reuse_cached_model_file, rewording_model_for_tier, scan_installed_models};
 use cloak_core::neural_pii::{NeuralPiiManager, NeuralSpanDetector};
@@ -35,7 +37,7 @@ use cloak_core::spend_guard::{CloudSpendSummary, SpendPolicy, SpendReceipt, expo
 use cloak_core::state::SmartPrivatePreset;
 use cloak_core::storage::default_data_dir;
 use cloak_core::surplus::{SurplusChatPolicy, SurplusEip3009Transfer, SurplusPaymentResponse, SurplusPaymentScheme, SurplusPermit2Transfer, SurplusProviderCatalog, SurplusRouteObjective, SurplusTurnReceipt, SurplusX402Terms, build_surplus_chat_headers, build_surplus_model_id, eip3009_signing_digest, encode_exact_payment_signature_header, encode_permit2_payment_signature_header, filter_surplus_request_headers, is_allowed_surplus_url, permit2_signing_digest, recover_eth_signer, sign_eip3009_exact, sign_permit2_upto, surplus_chat_completions_path, validate_permit2_approval_cap};
-use cloak_core::taskmarket::{CallerAuth, DeviceGrantPatch, EvmSecp256k1Signer, PrepareOpRequest, RecordOutcomeRequest, RichTaskDetail, TaskCheckSpec, TaskFilter, TaskmarketConfigPatch, TaskmarketController, fetch_wallet_balance_with_unix, parse_rich_task_detail, parse_rich_task_list, recommend_model_for_task};
+use cloak_core::taskmarket::{CallerAuth, DeviceGrantPatch, EvmSecp256k1Signer, PrepareOpRequest, RecordOutcomeRequest, RichTaskDetail, TaskCheckSpec, TaskFilter, TaskmarketConfigPatch, TaskmarketController, fetch_wallet_balance_with_unix, parse_rich_task_detail, parse_rich_task_list, recommend_model_for_task_with_pins};
 use cloak_core::trust_bundle::{AttestationSummary, BuildPosture, ReceiptBundle, ReceiptEntry, formal_verification_catalog, sha256_hex, verify_receipt_bundle_bytes, verify_receipt_bundle_file};
 use cloak_core::vault::{VaultEntry, WalletRecoveryVault, derive_evm_address_from_key, is_valid_evm_address};
 use cloak_core::{AgentAutoWirer, DetectedCodingTool, LocalToolDetector, TargetShell};
@@ -484,6 +486,7 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
                 bearer_token: p.bearer_token,
                 host_ram_bytes: p.host_ram_bytes.unwrap_or_else(|| detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824)),
                 host_free_disk_bytes: p.host_free_disk_bytes,
+                is_apple_silicon: is_apple_silicon_host(),
             };
             val(ffi_runtime().block_on(inspect_hf_gguf_repo(&p.repo_ref, p.preferred_file.as_deref(), &cfg)).map_err(|e| FfiError::failed("studio_error", e))?)
         }
@@ -575,6 +578,93 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
             let store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
             let target_id = p.artifact_id.or(store.data.active_artifact_id.clone());
             val(target_id.as_deref().and_then(|id| store.export_connected_app_spec(id)))
+        }
+        "models.inspect_local_mlx" => {
+            let p = ffi_params!(params; dir: PathBuf, is_apple_silicon: Option<bool>, host_ram_bytes: Option<u64>, host_free_disk_bytes: Option<u64>);
+            let ram = p.host_ram_bytes.unwrap_or_else(|| detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824));
+            val(inspect_local_mlx_dir(&p.dir, p.is_apple_silicon.unwrap_or_else(is_apple_silicon_host), ram, p.host_free_disk_bytes).map_err(|e| FfiError::failed("studio_error", e))?)
+        }
+        "models.inspect_hf_mlx_repo" => {
+            let p = ffi_params!(params;
+                repo_ref: String, security_profile: Option<SecurityProfile>, #[serde(default)] offline_session_enforced: bool,
+                base_url: Option<String>, bearer_token: Option<String>, is_apple_silicon: Option<bool>,
+                host_ram_bytes: Option<u64>, host_free_disk_bytes: Option<u64>
+            );
+            let cfg = HfInspectConfig {
+                security_profile: p.security_profile.unwrap_or(SecurityProfile::LocalOnly),
+                offline_session_enforced: p.offline_session_enforced,
+                base_url: p.base_url.unwrap_or_else(|| DEFAULT_HUGGINGFACE_BASE_URL.into()),
+                bearer_token: p.bearer_token,
+                host_ram_bytes: p.host_ram_bytes.unwrap_or_else(|| detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824)),
+                host_free_disk_bytes: p.host_free_disk_bytes,
+                is_apple_silicon: p.is_apple_silicon.unwrap_or_else(is_apple_silicon_host),
+            };
+            val(ffi_runtime().block_on(inspect_hf_mlx_repo(&p.repo_ref, &cfg)).map_err(|e| FfiError::failed("studio_error", e))?)
+        }
+        "models.search_hf_mlx" => {
+            let p = ffi_params!(params; query: String, limit: Option<usize>, security_profile: Option<SecurityProfile>, #[serde(default)] offline_session_enforced: bool, base_url: Option<String>);
+            let cfg = HfInspectConfig {
+                security_profile: p.security_profile.unwrap_or(SecurityProfile::LocalOnly),
+                offline_session_enforced: p.offline_session_enforced,
+                base_url: p.base_url.unwrap_or_else(|| DEFAULT_HUGGINGFACE_BASE_URL.into()),
+                ..Default::default()
+            };
+            val(ffi_runtime().block_on(search_hf_mlx_repos(&p.query, p.limit.unwrap_or(10), &cfg)).map_err(|e| FfiError::failed("studio_error", e))?)
+        }
+        "models.extended_eval" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, #[serde(flatten)] req: ExtendedEvalRequest, #[serde(default = "default_true")] persist: bool);
+            let summary = ffi_runtime().block_on(run_extended_evaluation(p.req)).map_err(|e| FfiError::failed("studio_error", e))?;
+            if p.persist {
+                let mut store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
+                store.record_evaluation(summary.run.clone()).map_err(|e| FfiError::failed("studio_error", e))?;
+            }
+            val(summary)
+        }
+        "models.compare_profiles" => {
+            let req: CompareProfilesRequest = parse_params(params)?;
+            val(ffi_runtime().block_on(compare_two_profiles(req)).map_err(|e| FfiError::failed("studio_error", e))?)
+        }
+        "models.context_inspector" => val(build_context_inspector_snapshot(&parse_params::<ContextInspectorInput>(params)?)),
+        "models.platform_isolation_posture" => val(detect_platform_isolation_posture()),
+        "models.staged_workspace_create" => {
+            let p = ffi_params!(params; project_root: PathBuf, selected_rel_paths: Vec<String>, staging_root: Option<PathBuf>);
+            let root = p.staging_root.unwrap_or_else(|| default_data_dir().join("staged-workspaces"));
+            val(create_staged_workspace(&p.project_root, &p.selected_rel_paths, &root).map_err(|e| FfiError::failed("studio_error", e))?)
+        }
+        "models.staged_workspace_diff" => {
+            let p = ffi_params!(params; session: StagedWorkspaceSession);
+            let manifest = build_staged_diff_manifest(&p.session).map_err(|e| FfiError::failed("studio_error", e))?;
+            let mobile_summary = manifest.to_mobile_approval_summary();
+            Ok(json!({ "manifest": manifest, "mobileSummary": mobile_summary }))
+        }
+        "models.staged_workspace_apply" => {
+            let p = ffi_params!(params; session: StagedWorkspaceSession, approved_manifest_sha256: String);
+            val(apply_staged_diff(&p.session, &p.approved_manifest_sha256).map_err(|e| FfiError::failed("studio_error", e))?)
+        }
+        "models.offline_readiness" => val(check_offline_readiness(&parse_params::<OfflineReadinessInput>(params)?)),
+        "models.prepare_cloud_escalation" => val(prepare_cloud_escalation_bundle(&parse_params::<EscalationBuildRequest>(params)?).map_err(|e| FfiError::failed("studio_error", e))?),
+        "models.export_mobile_mesh_models" => {
+            let dir = ffi_params!(default params; data_dir: Option<PathBuf>).data_dir.unwrap_or_else(default_data_dir);
+            val(export_pinned_models_for_mobile_companion(&PinnedArtifactStore::open(&dir)))
+        }
+        "models.export_recipe_bundle" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, artifact_id: String, source_device_label: Option<String>);
+            let store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
+            val(export_model_recipe_bundle(&store, &p.artifact_id, p.source_device_label.as_deref().unwrap_or("This device")).map_err(|e| FfiError::failed("studio_error", e))?)
+        }
+        "models.import_recipe_bundle" => {
+            let p = ffi_params!(params; data_dir: Option<PathBuf>, recipe_json: String);
+            let mut store = PinnedArtifactStore::open(&p.data_dir.unwrap_or_else(default_data_dir));
+            let art = import_model_recipe_bundle(&mut store, &p.recipe_json).map_err(|e| FfiError::failed("studio_error", e))?;
+            Ok(json!({ "artifact": art, "store": store.data }))
+        }
+        "models.owned_device_scope_from_account" => {
+            let p = ffi_params!(params; profile: SecurityProfile, account: RegentsAccountSummary, #[serde(default)] selected_device_ids: Vec<String>);
+            val(build_owned_device_scope_from_regents_account(p.profile, &p.account, &p.selected_device_ids).map_err(|e| FfiError::failed("studio_error", e))?)
+        }
+        "models.narrow_owned_device_scope" => {
+            let p = ffi_params!(params; scope: OwnedDeviceScope, subset_device_ids: Vec<String>);
+            val(narrow_owned_device_scope(&p.scope, &p.subset_device_ids))
         }
         "agents.wire_with_model_spec" => {
             let p = ffi_params!(params;
@@ -819,8 +909,10 @@ fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
         "taskmarket.recommend_model" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, task: Option<RichTaskDetail>, raw_task: Option<Value>, host_ram_gib: Option<u64>, installed_models: Option<Vec<String>>);
             let detail = match (p.task, p.raw_task) { (Some(t), _) => t, (None, Some(r)) => parse_rich_task_detail(&r, Utc::now()), _ => return Err(FfiError::invalid("provide task or rawTask")) };
-            let inst = p.installed_models.unwrap_or_else(|| scan_installed_models(&default_models_dir(&p.data_dir.unwrap_or_else(default_data_dir)), None).unwrap_or_default().into_iter().filter(|m| m.installed).map(|m| m.spec.id).collect());
-            val(recommend_model_for_task(&detail, p.host_ram_gib.or_else(detect_system_memory_gib).unwrap_or(16), &inst))
+            let data_dir = p.data_dir.unwrap_or_else(default_data_dir);
+            let inst = p.installed_models.unwrap_or_else(|| scan_installed_models(&default_models_dir(&data_dir), None).unwrap_or_default().into_iter().filter(|m| m.installed).map(|m| m.spec.id).collect());
+            let pin_store = PinnedArtifactStore::open(&data_dir);
+            val(recommend_model_for_task_with_pins(&detail, p.host_ram_gib.or_else(detect_system_memory_gib).unwrap_or(16), &inst, &pin_store))
         }
         "taskmarket.record_outcome" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, #[serde(flatten)] req: RecordOutcomeRequest);

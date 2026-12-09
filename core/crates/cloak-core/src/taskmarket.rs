@@ -985,6 +985,50 @@ pub async fn fetch_wallet_balance_with_unix(
     let fits_hardware = host_ram_gib >= min_ram; let missing_capability = if !fits_hardware { Some(format!("Requires >= {min_ram} GiB RAM (host has {host_ram_gib} GiB)")) } else if has(&["audio-transcription", "video-editing"]) { Some("Native audio/video pipeline not bundled locally".into()) } else { None };
     ModelRecommendation { category: cat.into(), model_id: mid.into(), adapter_id: adp.map(str::to_string), rationale: rat.into(), estimated_compute_cost_usd: 0.0, estimated_latency_secs: lat, fits_hardware, installed: installed_models.iter().any(|m| m.eq_ignore_ascii_case(mid)), missing_capability }
 }
+
+/// Recommends a local model for a Taskmarket task, preferring a user-pinned verified GGUF/MLX
+/// artifact from `PinnedArtifactStore` whenever it fits RAM and has passed the relevant check
+/// (`json_schema` for data-extraction, `tools` for coding, vision projector/processor for vision).
+pub fn recommend_model_for_task_with_pins(
+    task: &RichTaskDetail,
+    host_ram_gib: u64,
+    installed_models: &[String],
+    pin_store: &crate::local_models_studio::PinnedArtifactStore,
+) -> ModelRecommendation {
+    let base = recommend_model_for_task(task, host_ram_gib, installed_models);
+    let required_cap: Option<&str> = match base.category.as_str() {
+        "data-extraction" => Some("json_schema"),
+        "coding" => Some("tools"),
+        "vision" => Some("vision"),
+        _ => None,
+    };
+    let host_ram_bytes = host_ram_gib.saturating_mul(1_073_741_824);
+    for art in &pin_store.data.artifacts {
+        if !art.files_verified || !art.compatibility.is_installable() { continue; }
+        if art.resource_estimate.max_ram_bytes > host_ram_bytes.saturating_mul(85) / 100 { continue; }
+        let Some(spec) = pin_store.export_connected_app_spec(&art.artifact_id) else { continue; };
+        let satisfies = match required_cap {
+            Some("json_schema") => spec.supports_json_schema,
+            Some("tools") => spec.supports_tool_use,
+            Some("vision") => spec.input_modalities.iter().any(|m| m == "image"),
+            _ => !spec.verified_checks.is_empty(),
+        };
+        if satisfies {
+            return ModelRecommendation {
+                category: base.category,
+                model_id: art.artifact_id.clone(),
+                adapter_id: None,
+                rationale: format!("Your verified pinned local model `{}` passed {} on this device ($0 local compute).", art.display_name, spec.verified_checks.join(", ")),
+                estimated_compute_cost_usd: 0.0,
+                estimated_latency_secs: base.estimated_latency_secs,
+                fits_hardware: true,
+                installed: true,
+                missing_capability: None,
+            };
+        }
+    }
+    base
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct TaskPlaybookEntry { pub id: Uuid, pub task_id: String, pub category: String, pub tags: Vec<String>, pub model_id: String, pub adapter_id: Option<String>, pub accepted: bool, pub rating: u8,
     pub net_reward_micro_usd: u64, pub bonus_micro_usd: u64, pub cloud_spend_micro_usd: u64, pub fees_micro_usd: u64, pub true_net_profit_micro_usd: i64, pub compute_secs: u64, pub winning_notes: String, pub recorded_at: DateTime<Utc>,
 }

@@ -39,6 +39,20 @@ const EXPERIMENTAL_GGUF_ARCHITECTURES: &[&str] = &[
     "mamba", "rwkv6", "rwkv7", "jamba", "lfm2", "bamba", "qwen2vl", "qwen2_5_vl", "qwen3vl",
     "llava", "glm4", "minicpm3", "baichuan", "cohere2", "exaone",
 ];
+const SUPPORTED_MLX_MODEL_TYPES: &[&str] = &[
+    "llama", "qwen2", "qwen2_5_vl", "qwen3", "qwen3_moe", "qwen3_vl", "qwen4_exp",
+    "gemma", "gemma2", "gemma3", "mistral", "mistral3", "phi3", "deepseek_v2", "deepseek_v3",
+    "cohere", "internlm2", "starcoder2", "smollm3", "gpt_oss", "olmo2", "granite",
+];
+const EXPERIMENTAL_MLX_MODEL_TYPES: &[&str] = &[
+    "mamba", "jamba", "lfm2", "minicpm", "glm4", "llava", "paligemma", "pixtral", "idefics3",
+];
+const MAX_MLX_CONFIG_BYTES: usize = 256 * 1024;
+const MAX_MLX_INDEX_BYTES: usize = 2 * 1024 * 1024;
+
+pub const fn is_apple_silicon_host() -> bool {
+    cfg!(all(target_os = "macos", target_arch = "aarch64"))
+}
 
 #[derive(Debug, Error)]
 pub enum StudioError {
@@ -362,6 +376,25 @@ pub struct EstimatedMemoryRange {
     pub performance_status: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MlxSnapshotMetadata {
+    pub model_type: Option<String>,
+    #[serde(default)] pub architectures: Vec<String>,
+    pub max_position_embeddings: Option<u32>,
+    pub hidden_size: Option<u32>,
+    pub num_hidden_layers: Option<u32>,
+    pub num_key_value_heads: Option<u32>,
+    pub quantization_bits: Option<u32>,
+    pub quantization_group_size: Option<u32>,
+    pub shard_count: u32,
+    pub has_tokenizer: bool,
+    pub has_chat_template: bool,
+    pub has_vision_config: bool,
+    pub has_vision_processor: bool,
+    pub requires_vlm_factory: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelArtifact {
@@ -371,6 +404,7 @@ pub struct ModelArtifact {
     pub provenance: ArtifactProvenance,
     pub files: Vec<ArtifactFileEntry>,
     pub gguf_metadata: Option<GgufMetadata>,
+    #[serde(default)] pub mlx_metadata: Option<MlxSnapshotMetadata>,
     pub split_shard_count: u32,
     pub has_mmproj_sibling: bool,
     pub compatibility: CompatibilityVerdict,
@@ -405,16 +439,19 @@ pub struct ExecutionProfile {
 
 impl ExecutionProfile {
     pub fn default_for_artifact(artifact: &ModelArtifact, engine_build: impl Into<String>, backend: impl Into<String>) -> Self {
-        let ctx = artifact.gguf_metadata.as_ref().and_then(|m| m.context_length).unwrap_or(8_192).clamp(2_048, 32_768);
+        let is_mlx = artifact.format == ArtifactFormat::MlxSnapshot;
+        let ctx = artifact.gguf_metadata.as_ref().and_then(|m| m.context_length)
+            .or_else(|| artifact.mlx_metadata.as_ref().and_then(|m| m.max_position_embeddings))
+            .unwrap_or(8_192).clamp(2_048, 32_768);
         let mut profile = Self {
             profile_id: format!("prof-{}", &artifact.artifact_id[..artifact.artifact_id.len().min(20)]),
             artifact_id: artifact.artifact_id.clone(),
-            engine_name: "llama.cpp".into(),
+            engine_name: if is_mlx { "vmlx-swift".into() } else { "llama.cpp".into() },
             engine_build: engine_build.into(),
-            backend: backend.into(),
+            backend: if is_mlx { "metal".into() } else { backend.into() },
             context_length: ctx,
-            kv_cache_type_k: "q8_0".into(),
-            kv_cache_type_v: "q8_0".into(),
+            kv_cache_type_k: if is_mlx { "ram_paged".into() } else { "q8_0".into() },
+            kv_cache_type_v: if is_mlx { "ram_paged".into() } else { "q8_0".into() },
             gpu_offload_layers: Some(-1),
             parallel_slots: 1,
             adapter_paths: Vec::new(),
@@ -606,10 +643,13 @@ impl PinnedArtifactStore {
         let prof = self.data.profiles.iter().find(|p| p.artifact_id == artifact_id);
         let ctx = prof.map(|p| p.context_length)
             .or_else(|| art.gguf_metadata.as_ref().and_then(|m| m.context_length))
+            .or_else(|| art.mlx_metadata.as_ref().and_then(|m| m.max_position_embeddings))
             .unwrap_or(8_192);
         let max_out = (ctx / 4).clamp(1_024, 16_384);
         let mut modalities = vec!["text".to_string()];
-        let has_vision = art.has_mmproj_sibling || art.gguf_metadata.as_ref().is_some_and(|m| m.has_vision_projector);
+        let has_vision = art.has_mmproj_sibling
+            || art.gguf_metadata.as_ref().is_some_and(|m| m.has_vision_projector)
+            || art.mlx_metadata.as_ref().is_some_and(|m| m.has_vision_config && m.has_vision_processor);
         let has_audio = art.gguf_metadata.as_ref().is_some_and(|m| m.has_audio_projector);
         if has_vision { modalities.push("image".into()); }
         if has_audio { modalities.push("audio".into()); }
@@ -800,6 +840,7 @@ pub fn inspect_local_gguf_file(
         provenance: ArtifactProvenance::LocalFile { path: path.to_string_lossy().into_owned() },
         files,
         gguf_metadata: Some(meta),
+        mlx_metadata: None,
         split_shard_count,
         has_mmproj_sibling,
         compatibility,
@@ -849,6 +890,7 @@ pub struct HfInspectConfig {
     pub bearer_token: Option<String>,
     pub host_ram_bytes: u64,
     pub host_free_disk_bytes: Option<u64>,
+    pub is_apple_silicon: bool,
 }
 
 impl Default for HfInspectConfig {
@@ -860,6 +902,7 @@ impl Default for HfInspectConfig {
             bearer_token: None,
             host_ram_bytes: detect_system_memory_gib().unwrap_or(16).saturating_mul(1_073_741_824),
             host_free_disk_bytes: None,
+            is_apple_silicon: is_apple_silicon_host(),
         }
     }
 }
@@ -1075,7 +1118,7 @@ pub async fn inspect_hf_gguf_repo(
         let looks_mlx = api.tags.iter().any(|t| t.eq_ignore_ascii_case("mlx"))
             || api.siblings.iter().any(|s| s.rfilename.ends_with(".safetensors"));
         let reason = if looks_mlx {
-            "Repository contains no GGUF weights (looks like Safetensors/MLX; Apple Silicon MLX snapshot support is planned for Milestone 1B).".into()
+            "Repository contains no GGUF weights (looks like Safetensors/MLX; switch format to MLX Snapshot on Apple Silicon Mac).".into()
         } else {
             "Repository contains no supported GGUF files.".into()
         };
@@ -1132,6 +1175,7 @@ pub async fn inspect_hf_gguf_repo(
         },
         files: selected.files.clone(),
         gguf_metadata: gguf_meta,
+        mlx_metadata: None,
         split_shard_count: selected.split_shard_count,
         has_mmproj_sibling: selected.has_mmproj_sibling,
         compatibility: compatibility.clone(),
@@ -1211,7 +1255,7 @@ pub struct SmokeCheckRequest {
     #[serde(default)] pub run_json_fixture: bool,
 }
 
-fn is_strict_loopback_endpoint(raw: &str) -> bool {
+pub fn is_strict_loopback_endpoint(raw: &str) -> bool {
     let trimmed = raw.trim();
     let Some(rest) = trimmed.strip_prefix("http://").or_else(|| trimmed.strip_prefix("https://")) else { return false; };
     let host_port = rest.split('/').next().unwrap_or("");
@@ -1387,6 +1431,381 @@ pub async fn run_loopback_smoke_check(req: SmokeCheckRequest) -> Result<Evaluati
         tok_per_sec,
         checks,
     })
+}
+
+// ---- Milestone 1B: Dedicated Apple Silicon MLX Snapshot Profile ----
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HfMlxInspection {
+    pub repo_id: String,
+    pub commit_sha: String,
+    pub browser_url: String,
+    pub gated: bool,
+    pub gated_notice: Option<String>,
+    pub license: Option<String>,
+    pub mlx_metadata: Option<MlxSnapshotMetadata>,
+    pub artifact: Option<ModelArtifact>,
+    pub download_specs: Vec<ModelFileSpec>,
+    pub missing_indexed_shards: Vec<String>,
+    pub compatibility: CompatibilityVerdict,
+    pub privacy_notice: String,
+}
+
+fn parse_mlx_config_json(raw: &[u8]) -> Result<MlxSnapshotMetadata, StudioError> {
+    let v: serde_json::Value = serde_json::from_slice(raw)?;
+    let model_type = v.get("model_type").and_then(|s| s.as_str()).map(str::to_string)
+        .or_else(|| v.pointer("/text_config/model_type").and_then(|s| s.as_str()).map(str::to_string));
+    let architectures = v.get("architectures").and_then(|a| a.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let pick_u32 = |keys: &[&str]| keys.iter().find_map(|k| v.get(*k).or_else(|| v.get("text_config").and_then(|t| t.get(*k))).and_then(|n| n.as_u64()).map(|n| n.min(u64::from(u32::MAX)) as u32));
+    let quant = v.get("quantization").or_else(|| v.get("quantization_config"));
+    let quantization_bits = quant.and_then(|q| q.get("bits")).and_then(|n| n.as_u64()).map(|n| n as u32);
+    let quantization_group_size = quant.and_then(|q| q.get("group_size")).and_then(|n| n.as_u64()).map(|n| n as u32);
+    let requires_vlm_factory = model_type.as_deref() == Some("qwen4_exp");
+    let has_vision_config = requires_vlm_factory || v.get("vision_config").is_some() || v.get("visual").is_some();
+    Ok(MlxSnapshotMetadata {
+        model_type, architectures,
+        max_position_embeddings: pick_u32(&["max_position_embeddings", "max_seq_len"]),
+        hidden_size: pick_u32(&["hidden_size", "n_embd"]),
+        num_hidden_layers: pick_u32(&["num_hidden_layers", "n_layer"]),
+        num_key_value_heads: pick_u32(&["num_key_value_heads", "num_attention_heads"]),
+        quantization_bits, quantization_group_size,
+        shard_count: 0, has_tokenizer: false, has_chat_template: false,
+        has_vision_config, has_vision_processor: false, requires_vlm_factory,
+    })
+}
+
+pub fn classify_mlx_compatibility(
+    meta: &MlxSnapshotMetadata,
+    is_apple_silicon: bool,
+    missing_shards: &[String],
+) -> CompatibilityVerdict {
+    if !is_apple_silicon {
+        return CompatibilityVerdict::Unsupported {
+            reason: "Apple Silicon macOS is required to run MLX snapshots locally (use a GGUF artifact on this device, or run MLX on a paired Apple Silicon Mac).".into(),
+        };
+    }
+    if meta.shard_count == 0 {
+        return CompatibilityVerdict::Unsupported { reason: "Snapshot contains no .safetensors weight shards.".into() };
+    }
+    if !missing_shards.is_empty() {
+        return CompatibilityVerdict::Unsupported {
+            reason: format!("Incomplete MLX snapshot: missing {} shard(s) referenced by model.safetensors.index.json ({}).", missing_shards.len(), missing_shards.iter().take(3).cloned().collect::<Vec<_>>().join(", ")),
+        };
+    }
+    if !meta.has_tokenizer {
+        return CompatibilityVerdict::MetadataIncomplete { reason: "Snapshot is missing tokenizer.json / tokenizer_config.json.".into() };
+    }
+    let Some(raw_ty) = meta.model_type.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return CompatibilityVerdict::MetadataIncomplete { reason: "config.json did not declare `model_type`.".into() };
+    };
+    let ty = raw_ty.to_ascii_lowercase();
+    if SUPPORTED_MLX_MODEL_TYPES.contains(&ty.as_str()) {
+        CompatibilityVerdict::Supported
+    } else if EXPERIMENTAL_MLX_MODEL_TYPES.contains(&ty.as_str()) {
+        CompatibilityVerdict::Experimental {
+            reason: format!("MLX model_type `{raw_ty}` is marked experimental in Cloak's vmlx-swift runner; verify with a Quick Smoke Check."),
+        }
+    } else {
+        CompatibilityVerdict::Unsupported {
+            reason: format!("MLX model_type `{raw_ty}` is not in Cloak's supported vmlx-swift profile."),
+        }
+    }
+}
+
+pub fn estimate_mlx_memory_range(
+    files: &[ArtifactFileEntry],
+    meta: Option<&MlxSnapshotMetadata>,
+    context_tokens: u32,
+    concurrency: u32,
+    host_ram_bytes: u64,
+    host_free_disk_bytes: Option<u64>,
+) -> EstimatedMemoryRange {
+    let synth_gguf = meta.map(|m| GgufMetadata {
+        context_length: m.max_position_embeddings,
+        block_count: m.num_hidden_layers,
+        embedding_length: m.hidden_size,
+        head_count_kv: m.num_key_value_heads,
+        ..Default::default()
+    });
+    estimate_gguf_memory_range(files, synth_gguf.as_ref(), context_tokens, "f16", "metal-mlx", concurrency, host_ram_bytes, host_free_disk_bytes)
+}
+
+fn parse_safetensors_index_shards(raw: &[u8]) -> Vec<String> {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(raw) else { return Vec::new(); };
+    let Some(map) = v.get("weight_map").and_then(|w| w.as_object()) else { return Vec::new(); };
+    let mut set = BTreeSet::new();
+    for val in map.values() {
+        if let Some(s) = val.as_str() { set.insert(s.to_string()); }
+    }
+    set.into_iter().collect()
+}
+
+fn is_mlx_support_file(name: &str) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    if lower == "config.json" || lower == "generation_config.json" || lower == "model.safetensors.index.json" { return Some("config"); }
+    if lower == "tokenizer.json" || lower == "tokenizer_config.json" || lower == "tokenizer.model" || lower == "special_tokens_map.json" || lower == "vocab.json" || lower == "merges.txt" || lower == "chat_template.jinja" || lower == "chat_template.json" { return Some("tokenizer"); }
+    if lower == "preprocessor_config.json" || lower == "processor_config.json" || lower == "video_preprocessor_config.json" { return Some("processor"); }
+    if lower.ends_with(".safetensors") { return Some("weights"); }
+    None
+}
+
+/// 100% offline inspection of a local Apple Silicon MLX snapshot directory.
+pub fn inspect_local_mlx_dir(
+    dir: &Path,
+    is_apple_silicon: bool,
+    host_ram_bytes: u64,
+    host_free_disk_bytes: Option<u64>,
+) -> Result<ModelArtifact, StudioError> {
+    if !dir.is_dir() {
+        return Err(StudioError::InvalidRef(format!("directory not found: {}", dir.display())));
+    }
+    let config_path = dir.join("config.json");
+    if !config_path.is_file() {
+        return Err(StudioError::InvalidRef("directory does not contain config.json (not an MLX snapshot)".into()));
+    }
+    let cfg_bytes = fs::read(&config_path)?;
+    if cfg_bytes.len() > MAX_MLX_CONFIG_BYTES {
+        return Err(StudioError::InvalidRef("config.json exceeds bounded inspection limit (256 KiB)".into()));
+    }
+    let mut meta = parse_mlx_config_json(&cfg_bytes)?;
+    let cfg_sha = hex::encode(Sha256::digest(&cfg_bytes));
+
+    let mut present_names = BTreeSet::new();
+    let mut files = Vec::new();
+    let mut shard_count = 0u32;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.path().is_file() { continue; }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if let Some(role) = is_mlx_support_file(&name) {
+            present_names.insert(name.clone());
+            if role == "weights" { shard_count += 1; }
+            let sz = entry.metadata().ok().map(|m| m.len());
+            let sha = if name == "config.json" { Some(cfg_sha.clone()) } else { None };
+            files.push(ArtifactFileEntry { path: name, size_bytes: sz, sha256: sha, role: role.into() });
+        }
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    meta.shard_count = shard_count;
+    meta.has_tokenizer = present_names.contains("tokenizer.json") || present_names.contains("tokenizer_config.json");
+    meta.has_chat_template = present_names.contains("chat_template.jinja") || present_names.contains("chat_template.json") || present_names.contains("tokenizer_config.json");
+    meta.has_vision_processor = present_names.contains("preprocessor_config.json") || present_names.contains("processor_config.json");
+
+    let mut missing_shards = Vec::new();
+    let index_path = dir.join("model.safetensors.index.json");
+    if index_path.is_file() && let Ok(idx_bytes) = fs::read(&index_path) && idx_bytes.len() <= MAX_MLX_INDEX_BYTES {
+        for req_shard in parse_safetensors_index_shards(&idx_bytes) {
+            if !present_names.contains(&req_shard) { missing_shards.push(req_shard); }
+        }
+    }
+    let compatibility = classify_mlx_compatibility(&meta, is_apple_silicon, &missing_shards);
+    let ctx = meta.max_position_embeddings.unwrap_or(8_192).clamp(2_048, 32_768);
+    let resource_estimate = estimate_mlx_memory_range(&files, Some(&meta), ctx, 1, host_ram_bytes, host_free_disk_bytes);
+    let folder_name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("mlx-snapshot").to_string();
+    let mut id_h = Sha256::new();
+    id_h.update(format!("{}|{}|{}", dir.display(), cfg_sha, shard_count).as_bytes());
+    let artifact_id = format!("local-mlx-{}", &hex::encode(id_h.finalize())[..16]);
+    Ok(ModelArtifact {
+        artifact_id,
+        display_name: folder_name,
+        format: ArtifactFormat::MlxSnapshot,
+        provenance: ArtifactProvenance::LocalFile { path: dir.to_string_lossy().into_owned() },
+        files,
+        gguf_metadata: None,
+        mlx_metadata: Some(meta),
+        split_shard_count: shard_count.max(1),
+        has_mmproj_sibling: false,
+        compatibility,
+        resource_estimate,
+        local_dir: Some(dir.to_string_lossy().into_owned()),
+        files_verified: missing_shards.is_empty() && shard_count > 0,
+        installed_at: Some(Utc::now()),
+        badge_text: PINNED_VERIFIED_BADGE.into(),
+    })
+}
+
+async fn fetch_bounded_small_file(
+    client: &reqwest::Client,
+    url: &str,
+    bearer_token: Option<&str>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, StudioError> {
+    let mut req = client.get(url);
+    if let Some(tok) = bearer_token.filter(|s| !s.trim().is_empty()) {
+        req = req.header(AUTHORIZATION, format!("Bearer {}", tok.trim()));
+    }
+    let mut resp = req.send().await.map_err(|e| StudioError::Network(e.to_string()))?;
+    if !resp.status().is_success() {
+        return Err(StudioError::Network(format!("HTTP {} fetching {}", resp.status().as_u16(), url)));
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| StudioError::Network(e.to_string()))? {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(StudioError::Network(format!("file exceeded bounded metadata limit ({max_bytes} bytes)")));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+/// Inspects an Apple Silicon MLX snapshot repository on Hugging Face (e.g. `mlx-community/...`),
+/// fetching ONLY bounded JSON metadata (`config.json` and optional `model.safetensors.index.json`),
+/// never downloading safetensors weights during inspection.
+pub async fn inspect_hf_mlx_repo(
+    repo_ref: &str,
+    config: &HfInspectConfig,
+) -> Result<HfMlxInspection, StudioError> {
+    check_provisioning_allowed(config.security_profile, config.offline_session_enforced, "Hugging Face MLX repository inspection")
+        .map_err(StudioError::PolicyBlocked)?;
+    let repo_id = normalize_hf_repo_id(repo_ref)?;
+    let base = config.base_url.trim_end_matches('/');
+    let browser_url = format!("https://huggingface.co/{repo_id}");
+    let client = build_hf_client()?;
+    let meta_url = format!("{base}/api/models/{repo_id}?blobs=true");
+    let mut req = client.get(&meta_url).header(ACCEPT, "application/json");
+    if let Some(tok) = config.bearer_token.as_deref().filter(|s| !s.trim().is_empty()) {
+        req = req.header(AUTHORIZATION, format!("Bearer {}", tok.trim()));
+    }
+    let resp = req.send().await.map_err(|e| StudioError::Network(e.to_string()))?;
+    let status = resp.status().as_u16();
+    if status == 401 || status == 403 {
+        return Ok(HfMlxInspection {
+            repo_id, commit_sha: String::new(), browser_url, gated: true,
+            gated_notice: Some(HF_GATED_NOTICE.into()), license: None, mlx_metadata: None, artifact: None,
+            download_specs: Vec::new(), missing_indexed_shards: Vec::new(),
+            compatibility: CompatibilityVerdict::Unsupported { reason: "Gated or private MLX repository requires Hugging Face approval/authentication.".into() },
+            privacy_notice: HF_PRIVACY_NOTICE.into(),
+        });
+    }
+    if status != 200 {
+        return Err(StudioError::Network(format!("Hugging Face API returned HTTP {status} for {repo_id}")));
+    }
+    let api: HfApiModelResponse = resp.json().await.map_err(|e| StudioError::Network(e.to_string()))?;
+    let commit_sha = api.sha.unwrap_or_default().trim().to_string();
+    if commit_sha.is_empty() {
+        return Err(StudioError::Network("Hugging Face API response omitted immutable commit SHA".into()));
+    }
+    let gated = match &api.gated {
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::String(s) => !s.trim().is_empty() && !s.eq_ignore_ascii_case("false"),
+        _ => false,
+    };
+    let license = api.card_data.as_ref().and_then(|c| c.get("license")).and_then(|v| v.as_str()).map(str::to_string)
+        .or_else(|| api.tags.iter().find_map(|t| t.strip_prefix("license:").map(str::to_string)));
+
+    let mut files = Vec::new();
+    let mut download_specs = Vec::new();
+    let mut present_names = BTreeSet::new();
+    let mut shard_count = 0u32;
+    for s in &api.siblings {
+        let Some(role) = is_mlx_support_file(&s.rfilename) else { continue; };
+        present_names.insert(s.rfilename.clone());
+        if role == "weights" { shard_count += 1; }
+        let sz = s.lfs.as_ref().and_then(|l| l.size).or(s.size);
+        let sha = s.lfs.as_ref().and_then(|l| l.oid.clone());
+        files.push(ArtifactFileEntry { path: s.rfilename.clone(), size_bytes: sz, sha256: sha.clone(), role: role.into() });
+        if let (Some(size), Some(sha256)) = (sz, sha) {
+            download_specs.push(ModelFileSpec {
+                path: s.rfilename.clone(), remote_path: s.rfilename.clone(),
+                source_repo: repo_id.clone(), source_revision: commit_sha.clone(), size, sha256,
+            });
+        }
+    }
+    if !present_names.contains("config.json") || shard_count == 0 {
+        let has_gguf = api.siblings.iter().any(|s| s.rfilename.to_ascii_lowercase().ends_with(".gguf"));
+        let reason = if has_gguf {
+            "Repository contains GGUF weights rather than an MLX safetensors snapshot; use the GGUF inspector.".into()
+        } else {
+            "Repository is missing config.json or .safetensors weight shards required for an MLX snapshot.".into()
+        };
+        return Ok(HfMlxInspection {
+            repo_id, commit_sha, browser_url, gated, gated_notice: gated.then(|| HF_GATED_NOTICE.into()), license,
+            mlx_metadata: None, artifact: None, download_specs: Vec::new(), missing_indexed_shards: Vec::new(),
+            compatibility: CompatibilityVerdict::Unsupported { reason }, privacy_notice: HF_PRIVACY_NOTICE.into(),
+        });
+    }
+
+    let cfg_url = format!("{base}/{repo_id}/resolve/{commit_sha}/config.json");
+    let cfg_bytes = fetch_bounded_small_file(&client, &cfg_url, config.bearer_token.as_deref(), MAX_MLX_CONFIG_BYTES).await?;
+    let mut meta = parse_mlx_config_json(&cfg_bytes)?;
+    meta.shard_count = shard_count;
+    meta.has_tokenizer = present_names.contains("tokenizer.json") || present_names.contains("tokenizer_config.json");
+    meta.has_chat_template = present_names.contains("chat_template.jinja") || present_names.contains("chat_template.json") || present_names.contains("tokenizer_config.json");
+    meta.has_vision_processor = present_names.contains("preprocessor_config.json") || present_names.contains("processor_config.json");
+
+    let mut missing_indexed_shards = Vec::new();
+    if present_names.contains("model.safetensors.index.json") {
+        let idx_url = format!("{base}/{repo_id}/resolve/{commit_sha}/model.safetensors.index.json");
+        if let Ok(idx_bytes) = fetch_bounded_small_file(&client, &idx_url, config.bearer_token.as_deref(), MAX_MLX_INDEX_BYTES).await {
+            for shard in parse_safetensors_index_shards(&idx_bytes) {
+                if !present_names.contains(&shard) { missing_indexed_shards.push(shard); }
+            }
+        }
+    }
+
+    let compatibility = classify_mlx_compatibility(&meta, config.is_apple_silicon, &missing_indexed_shards);
+    let ctx = meta.max_position_embeddings.unwrap_or(8_192).clamp(2_048, 32_768);
+    let resource_estimate = estimate_mlx_memory_range(&files, Some(&meta), ctx, 1, config.host_ram_bytes, config.host_free_disk_bytes);
+    let mut id_h = Sha256::new();
+    id_h.update(format!("mlx:{repo_id}@{commit_sha}").as_bytes());
+    let short_id = hex::encode(id_h.finalize())[..12].to_string();
+    let slug: String = repo_id.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+    let artifact_id = format!("mlx-{}-{}", slug.trim_matches('-').chars().take(28).collect::<String>(), short_id);
+    let quant_note = meta.quantization_bits.map(|b| format!(" ({b}-bit MLX)")).unwrap_or_else(|| " (MLX)".into());
+    let display_name = format!("{}{}", repo_id.split('/').next_back().unwrap_or(&repo_id), quant_note);
+
+    let artifact = ModelArtifact {
+        artifact_id, display_name, format: ArtifactFormat::MlxSnapshot,
+        provenance: ArtifactProvenance::HuggingFace { repo_id: repo_id.clone(), revision: commit_sha.clone(), gated, browser_url: browser_url.clone() },
+        files, gguf_metadata: None, mlx_metadata: Some(meta.clone()),
+        split_shard_count: shard_count, has_mmproj_sibling: false,
+        compatibility: compatibility.clone(), resource_estimate,
+        local_dir: None, files_verified: false, installed_at: None,
+        badge_text: format!("Pinned MLX commit {} · Not yet installed", &commit_sha[..commit_sha.len().min(10)]),
+    };
+
+    Ok(HfMlxInspection {
+        repo_id, commit_sha, browser_url, gated, gated_notice: gated.then(|| HF_GATED_NOTICE.into()), license,
+        mlx_metadata: Some(meta), artifact: Some(artifact), download_specs, missing_indexed_shards,
+        compatibility, privacy_notice: HF_PRIVACY_NOTICE.into(),
+    })
+}
+
+pub async fn search_hf_mlx_repos(
+    query: &str,
+    limit: usize,
+    config: &HfInspectConfig,
+) -> Result<HfSearchResponse, StudioError> {
+    check_provisioning_allowed(config.security_profile, config.offline_session_enforced, "Hugging Face MLX model search")
+        .map_err(StudioError::PolicyBlocked)?;
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(HfSearchResponse { query: String::new(), hits: Vec::new(), privacy_notice: HF_PRIVACY_NOTICE.into() });
+    }
+    let capped = limit.clamp(1, 20);
+    let client = build_hf_client()?;
+    let url = format!("{}/api/models", config.base_url.trim_end_matches('/'));
+    let resp = client.get(&url)
+        .query(&[("search", trimmed), ("filter", "mlx"), ("sort", "downloads"), ("direction", "-1"), ("limit", &capped.to_string())])
+        .header(ACCEPT, "application/json")
+        .send().await.map_err(|e| StudioError::Network(e.to_string()))?;
+    if !resp.status().is_success() {
+        return Err(StudioError::Network(format!("Hugging Face MLX search returned HTTP {}", resp.status().as_u16())));
+    }
+    let rows: Vec<HfApiSearchRow> = resp.json().await.map_err(|e| StudioError::Network(e.to_string()))?;
+    let hits = rows.into_iter().map(|r| {
+        let gated = match &r.gated {
+            serde_json::Value::Bool(b) => *b,
+            serde_json::Value::String(s) => !s.trim().is_empty() && !s.eq_ignore_ascii_case("false"),
+            _ => false,
+        };
+        let author = r.author.unwrap_or_else(|| r.id.split('/').next().unwrap_or("").to_string());
+        let browser_url = format!("https://huggingface.co/{}", r.id);
+        HfSearchHit { repo_id: r.id, author, downloads: r.downloads, likes: r.likes, gated, last_modified: r.last_modified, tags: r.tags.into_iter().take(6).collect(), browser_url }
+    }).collect();
+    Ok(HfSearchResponse { query: trimmed.to_string(), hits, privacy_notice: HF_PRIVACY_NOTICE.into() })
 }
 
 #[cfg(test)]
