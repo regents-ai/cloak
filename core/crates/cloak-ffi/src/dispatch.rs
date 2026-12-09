@@ -102,6 +102,100 @@ fn get_or_open_orbio_spend_ledger(dir: &std::path::Path) -> Arc<Mutex<cloak_core
     )
 }
 fn orbio_err(e: cloak_core::OrbioError) -> FfiError { FfiError::new(e.code(), e.to_string()) }
+fn opengradient_cli_auth_task() -> &'static Mutex<Option<tokio::task::JoinHandle<()>>> {
+    static T: OnceLock<Mutex<Option<tokio::task::JoinHandle<()>>>> = OnceLock::new();
+    T.get_or_init(|| Mutex::new(None))
+}
+fn allowed_opengradient_origin(origin: &str) -> bool {
+    matches!(
+        origin.trim().trim_end_matches('/').to_ascii_lowercase().as_str(),
+        "https://chat.opengradient.ai"
+            | "https://app.opengradient.ai"
+            | "https://hub.opengradient.ai"
+            | "https://opengradient.ai"
+            | "https://chat.memchat.io"
+            | "https://memchat.io"
+    )
+}
+async fn accept_opengradient_cli_auth(listener: tokio::net::TcpListener, svc: Arc<OpenGradientService>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for _ in 0..8 {
+        let Ok((mut stream, _)) = listener.accept().await else { return };
+        let mut buf = Vec::with_capacity(4096);
+        let mut chunk = [0u8; 4096];
+        let mut expected_len: Option<usize> = None;
+        while buf.len() < 32_768 {
+            let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk)).await else { break };
+            if n == 0 { break; }
+            buf.extend_from_slice(&chunk[..n]);
+            if expected_len.is_none()
+                && let Some(idx) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                let headers = String::from_utf8_lossy(&buf[..idx]);
+                if headers.starts_with("OPTIONS ") {
+                    expected_len = Some(idx + 4);
+                } else {
+                    let cl = headers.lines().find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok()).flatten()
+                    }).unwrap_or(0);
+                    expected_len = Some(idx + 4 + cl);
+                }
+            }
+            if expected_len.is_some_and(|want| buf.len() >= want) { break; }
+        }
+        if buf.is_empty() { continue; }
+        let req = String::from_utf8_lossy(&buf);
+        let Some(idx) = req.find("\r\n\r\n") else { continue };
+        let head = &req[..idx];
+        let req_line = head.lines().next().unwrap_or("");
+        let mut parts = req_line.split_whitespace();
+        let method = parts.next().unwrap_or("");
+        let path = parts.next().unwrap_or("").split('?').next().unwrap_or("");
+        let origin = head.lines().skip(1).find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("origin").then(|| v.trim())
+        });
+        let sec_fetch_site = head.lines().skip(1).find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("sec-fetch-site").then(|| v.trim())
+        });
+        let cors_header = match origin {
+            Some(o) if allowed_opengradient_origin(o) => format!("Access-Control-Allow-Origin: {o}\r\nVary: Origin\r\n"),
+            Some(_) => {
+                let deny = "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: 26\r\n\r\n{\"error\":\"invalid_origin\"}";
+                let _ = stream.write_all(deny.as_bytes()).await;
+                continue;
+            }
+            None if sec_fetch_site.is_some_and(|s| s.eq_ignore_ascii_case("cross-site")) => {
+                let deny = "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: 26\r\n\r\n{\"error\":\"invalid_origin\"}";
+                let _ = stream.write_all(deny.as_bytes()).await;
+                continue;
+            }
+            None => String::new(),
+        };
+        if path != "/callback" {
+            let nf = format!("HTTP/1.1 404 Not Found\r\n{cors_header}Content-Length: 0\r\n\r\n");
+            let _ = stream.write_all(nf.as_bytes()).await;
+            continue;
+        }
+        if method == "OPTIONS" {
+            let resp = format!("HTTP/1.1 204 No Content\r\n{cors_header}Access-Control-Allow-Methods: POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: 0\r\n\r\n");
+            let _ = stream.write_all(resp.as_bytes()).await;
+            continue;
+        }
+        if method == "POST" {
+            let body = &req[idx + 4..];
+            if let Ok(bundle) = serde_json::from_str::<Value>(body.trim()) && svc.ingest_cli_auth_bundle(&bundle).is_ok() {
+                let ok = format!("HTTP/1.1 200 OK\r\n{cors_header}Content-Type: application/json\r\nContent-Length: 11\r\n\r\n{{\"ok\":true}}");
+                let _ = stream.write_all(ok.as_bytes()).await;
+                return;
+            }
+        }
+        let bad = format!("HTTP/1.1 400 Bad Request\r\n{cors_header}Content-Length: 12\r\n\r\n{{\"ok\":false}}");
+        let _ = stream.write_all(bad.as_bytes()).await;
+    }
+}
 fn val<T: Serialize>(v: T) -> FfiResult { serde_json::to_value(v).map_err(|e| FfiError::failed("serialize", e)) }
 fn default_true() -> bool { true }
 
@@ -901,6 +995,37 @@ fn dispatch_opengradient(op: &str, params: Value) -> FfiResult {
         "opengradient.cli_auth_url" => {
             let port = params.get("callbackPort").and_then(Value::as_u64).unwrap_or(17661) as u16;
             Ok(json!({ "authUrl": OpenGradientService::build_cli_auth_url(port), "callbackPort": port }))
+        }
+        "opengradient.start_cli_auth" => {
+            if profile != SecurityProfile::PrivateCloud {
+                return Err(FfiError::new("profile_blocked", profile.refusal_message("OpenGradient")));
+            }
+            let port = params.get("callbackPort").and_then(Value::as_u64).unwrap_or(17661) as u16;
+            if let Some(prev) = opengradient_cli_auth_task().lock().unwrap_or_else(|e| e.into_inner()).take() {
+                prev.abort();
+            }
+            let (bound_port, auth_url) = ffi_runtime().block_on(async {
+                tokio::task::yield_now().await;
+                let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+                    Ok(l) => l,
+                    Err(_) if port != 0 => {
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        tokio::net::TcpListener::bind(("127.0.0.1", port))
+                            .await
+                            .map_err(|e| FfiError::failed("cli_auth_bind", format!("Could not listen on 127.0.0.1:{port} for OpenGradient sign-in: {e}")))?
+                    }
+                    Err(e) => return Err(FfiError::failed("cli_auth_bind", format!("Could not listen on 127.0.0.1:{port} for OpenGradient sign-in: {e}"))),
+                };
+                let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+                let auth_url = OpenGradientService::build_cli_auth_url(bound_port);
+                let svc_bg = Arc::clone(&svc);
+                let handle = tokio::spawn(async move {
+                    let _ = tokio::time::timeout(Duration::from_secs(120), accept_opengradient_cli_auth(listener, svc_bg)).await;
+                });
+                *opengradient_cli_auth_task().lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+                Ok::<_, FfiError>((bound_port, auth_url))
+            })?;
+            Ok(json!({ "authUrl": auth_url, "callbackPort": bound_port }))
         }
         "opengradient.ingest_cli_auth" => {
             let bundle = params.get("bundle").unwrap_or(&params);

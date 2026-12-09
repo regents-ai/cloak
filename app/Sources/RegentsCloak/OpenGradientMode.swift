@@ -61,6 +61,7 @@ final class OpenGradientMode {
     var progressStage: String?
     var busyMessage: String?
     var errorMessage: String?
+    private var cliAuthPollTask: Task<Void, Never>?
 
     var isPrivateConfigured: Bool { status?.authKind == "developerApiKey" || status?.authKind == "chatSession" }
     private var dataDirPath: String { Launch.layout.support.path }
@@ -112,10 +113,34 @@ final class OpenGradientMode {
     }
 
     func openBrowserCliAuth() {
-        struct Req: Encodable { let dataDir: String; let callbackPort: UInt16 }
-        struct Res: Decodable { let authUrl: String }
-        if let res: Res = try? CloakFFI.invoke("opengradient.cli_auth_url", params: Req(dataDir: dataDirPath, callbackPort: 17661)), let url = URL(string: res.authUrl) {
+        errorMessage = nil
+        cliAuthPollTask?.cancel()
+        struct Req: Encodable { let dataDir, profile: String; let callbackPort: UInt16 }
+        struct Res: Decodable { let authUrl: String; let callbackPort: UInt16 }
+        do {
+            let res: Res = try CloakFFI.invoke(
+                "opengradient.start_cli_auth",
+                params: Req(dataDir: dataDirPath, profile: profileRaw(), callbackPort: 17661)
+            )
+            guard let url = URL(string: res.authUrl) else {
+                errorMessage = "Invalid OpenGradient sign-in URL returned."
+                return
+            }
             NSWorkspace.shared.open(url)
+            doctorSummary = "Browser sign-in opened (listening on 127.0.0.1:\(res.callbackPort) for callback)…"
+            cliAuthPollTask = Task { [weak self] in
+                for _ in 0..<80 {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    guard !Task.isCancelled, let self else { return }
+                    self.refreshStatus()
+                    if self.status?.authKind == "chatSession" {
+                        self.doctorSummary = "OpenGradient CLI-Auth connected."
+                        return
+                    }
+                }
+            }
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 

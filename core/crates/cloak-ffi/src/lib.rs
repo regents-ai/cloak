@@ -550,5 +550,47 @@ mod tests {
         assert_eq!(bad_pin["ok"], false);
         let good_pin = call("opengradient.set_pcr_pin", json!({ "dataDir": dir.path(), "pcrHash": "0x1111111111111111111111111111111111111111111111111111111111111111" }));
         assert_eq!(good_pin["ok"], true);
+
+        let blocked_auth = call("opengradient.start_cli_auth", json!({ "dataDir": dir.path(), "profile": "localOnly", "callbackPort": 0 }));
+        assert_eq!(blocked_auth["ok"], false);
+        assert_eq!(blocked_auth["error"]["code"], "profile_blocked");
+
+        let started = call("opengradient.start_cli_auth", json!({ "dataDir": dir.path(), "profile": "privateCloud", "callbackPort": 0 }));
+        assert_eq!(started["ok"], true, "start_cli_auth failed: {started}");
+        let port = started["result"]["callbackPort"].as_u64().unwrap() as u16;
+        assert!(port > 0);
+        assert!(started["result"]["authUrl"].as_str().unwrap().contains(&port.to_string()));
+
+        // Simulate browser CORS preflight + POST callback to the bound loopback port.
+        use std::io::{Read, Write};
+        let mut resp = [0u8; 512];
+        let mut evil = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        evil.write_all(b"OPTIONS /callback HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example\r\n\r\n").unwrap();
+        let n = evil.read(&mut resp).unwrap();
+        assert!(String::from_utf8_lossy(&resp[..n]).starts_with("HTTP/1.1 403"));
+
+        let mut opt = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        opt.write_all(b"OPTIONS /callback HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://chat.opengradient.ai\r\n\r\n").unwrap();
+        let n = opt.read(&mut resp).unwrap();
+        let opt_s = String::from_utf8_lossy(&resp[..n]);
+        assert!(opt_s.starts_with("HTTP/1.1 204") && opt_s.contains("Access-Control-Allow-Origin: https://chat.opengradient.ai"));
+
+        let bad_sb = call("opengradient.ingest_cli_auth", json!({
+            "dataDir": dir.path(),
+            "type": "opengradient-cli-auth",
+            "access_token": "tok_bad",
+            "config": { "supabase_url": "https://attacker.evil" }
+        }));
+        assert_eq!(bad_sb["ok"], false);
+
+        let body = json!({ "type": "opengradient-cli-auth", "access_token": "tok_test_123", "user": { "email": "alice@example.com" } }).to_string();
+        let mut post = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(post, "POST /callback HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://chat.opengradient.ai\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
+        let n = post.read(&mut resp).unwrap();
+        assert!(String::from_utf8_lossy(&resp[..n]).starts_with("HTTP/1.1 200"));
+
+        let after = call("opengradient.status", json!({ "dataDir": dir.path(), "profile": "privateCloud" }));
+        assert_eq!(after["result"]["authKind"], "chatSession");
+        assert_eq!(after["result"]["accountEmail"], "alice@example.com");
     }
 }

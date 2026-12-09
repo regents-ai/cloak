@@ -344,12 +344,21 @@ impl OpenGradientService {
             let full = format!("{}{}", base.trim_end_matches('/'), OG_CHAT_OHTTP_PATH);
             validate_opengradient_relay_url(&full)?;
         }
+        let supabase_url = match cfg.and_then(|c| c.get("supabase_url")).and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+            Some(raw) => Some(validate_supabase_auth_url(raw)?.as_str().trim_end_matches('/').to_string()),
+            None => None,
+        };
         if let Some(rpc) = cfg.and_then(|c| c.get("tee_registry_rpc_url")).and_then(Value::as_str) {
             validate_registry_rpc_url(rpc)?;
+            let validated_addr = match cfg.and_then(|c| c.get("tee_registry_address")).and_then(Value::as_str) {
+                Some(addr) if crate::vault::is_valid_evm_address(addr) => Some(addr.to_string()),
+                Some(addr) => return Err(OpenGradientError::UnsupportedRequest(format!("invalid tee_registry_address '{addr}'"))),
+                None => None,
+            };
             let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
             s.registry_rpc_url = rpc.to_string();
-            if let Some(addr) = cfg.and_then(|c| c.get("tee_registry_address")).and_then(Value::as_str) {
-                s.registry_address = addr.to_string();
+            if let Some(addr) = validated_addr {
+                s.registry_address = addr;
             }
             let snap = s.clone();
             drop(s);
@@ -361,7 +370,7 @@ impl OpenGradientService {
         auth.refresh_token = refresh_token;
         auth.expires_at_unix = bundle.get("expires_at").and_then(Value::as_i64);
         auth.email = bundle.pointer("/user/email").and_then(Value::as_str).map(str::to_string);
-        auth.supabase_url = cfg.and_then(|c| c.get("supabase_url")).and_then(Value::as_str).map(str::to_string);
+        auth.supabase_url = supabase_url;
         auth.supabase_anon_key = cfg.and_then(|c| c.get("supabase_anon_key")).and_then(Value::as_str).map(str::to_string);
         auth.chat_api_base_url = chat_api_base;
         auth.refresh_uncertain_reason = None;
@@ -413,8 +422,9 @@ impl OpenGradientService {
         else {
             return Err(OpenGradientError::RefreshUncertain("session expired and refresh config missing".into()));
         };
+        let valid_sb = validate_supabase_auth_url(sb_url)?;
         let client = self.build_standard_http_client(via_tor)?;
-        let endpoint = format!("{}/auth/v1/token?grant_type=refresh_token", sb_url.trim_end_matches('/'));
+        let endpoint = format!("{}/auth/v1/token?grant_type=refresh_token", valid_sb.as_str().trim_end_matches('/'));
         let resp = match client
             .post(&endpoint)
             .header("apikey", anon_key)
@@ -905,6 +915,29 @@ fn reserve_spend(
         SpendDecision::IdempotentReplay { .. } => Err(OpenGradientError::BudgetRejected("duplicate spend authorization".into())),
         SpendDecision::Rejected(reason) => Err(OpenGradientError::BudgetRejected(format!("{reason:?}"))),
     }
+}
+
+fn validate_supabase_auth_url(raw: &str) -> Result<reqwest::Url, OpenGradientError> {
+    let url = reqwest::Url::parse(raw.trim())
+        .map_err(|e| OpenGradientError::DisallowedUrl(format!("invalid supabase_url: {e}")))?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
+        || url.query().is_some() || url.fragment().is_some() || url.port().is_some()
+        || !matches!(url.path(), "" | "/")
+    {
+        return Err(OpenGradientError::DisallowedUrl("supabase_url must be a clean https origin".into()));
+    }
+    let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
+        return Err(OpenGradientError::DisallowedUrl("supabase_url missing host".into()));
+    };
+    let ok = host.ends_with(".supabase.co")
+        || host == "opengradient.ai"
+        || host.ends_with(".opengradient.ai")
+        || host == "memchat.io"
+        || host.ends_with(".memchat.io");
+    if !ok {
+        return Err(OpenGradientError::DisallowedUrl(format!("supabase_url host '{host}' not allowlisted")));
+    }
+    Ok(url)
 }
 
 fn mark_ambiguous(
