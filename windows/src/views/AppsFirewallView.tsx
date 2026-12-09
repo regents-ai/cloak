@@ -397,7 +397,7 @@ export function AppsFirewallView({
                 <span className="text-[12px] font-medium block">Allowed networks</span>
                 <div className="flex flex-wrap gap-1.5">{PAYMENT_NETWORKS.map(([id, label, chain]) => { const on = state.spendPolicy.allowedNetworks.includes(id); return <button key={id} type="button" aria-pressed={on} title={chain} onClick={() => { const s = new Set(state.spendPolicy.allowedNetworks); on ? s.delete(id) : s.add(id); void onUpdateSpend({ allowedNetworks: [...s] }).catch((e) => setSpendErr(errText(e))); }} className={`rounded-full px-3 py-1 text-[12px] font-medium cursor-pointer transition-colors ${on ? "bg-cta text-cta-text" : "bg-card border border-strong text-sec"}`}>{label}</button>; })}</div>
               </div>
-              {state.securityProfile !== "localOnly" && <CtrlRow label="Funds"><button type="button" onClick={onOpenFunds} className="cloak-btn-secondary">Cloud &amp; Credits</button></CtrlRow>}
+              {state.securityProfile !== "localOnly" && <CtrlRow label="Funds"><button type="button" onClick={onOpenFunds} className="cloak-btn-secondary">Cloud AI</button></CtrlRow>}
               {state.spendSnapshot.recentReceipts.length > 0 && (
                 <div className="space-y-1.5 pt-1">
                   <CtrlRow label="Receipts"><button type="button" disabled={miscOp.isBusy("spend:clear")} onClick={() => runAppOp("spend:clear", cloakIpc.clearSpendReceipts, "Receipts cleared")} className="cloak-btn-secondary">Clear Receipts</button></CtrlRow>

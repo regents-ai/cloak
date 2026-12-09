@@ -266,6 +266,7 @@ function MainShell() {
   if (!state) return loadError ? <div role="alert" className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-ink"><CloakTileLogo size={36} /><p className="text-[14px] font-semibold">Cloak couldn’t load its settings</p><p className="max-w-md text-[12.5px] text-sec">{loadError}</p><button type="button" className="cloak-btn-primary" onClick={() => { setLoadError(null); void refreshAll(); }}>Try again</button></div> : <div className="flex h-full items-center justify-center text-[13px] text-sec">Loading Regents Cloak…</div>;
 
   const profileDotClass = state.securityProfile === "localOnly" ? "bg-ok" : state.securityProfile === "anonCloud" ? "bg-warn" : "bg-info";
+  const profileShortLabel = state.securityProfile === "localOnly" ? "Local" : state.securityProfile === "anonCloud" ? "Anon" : "All";
   const statusTooltip = `Security Profile: ${SECURITY_PROFILE_META[state.securityProfile].title} · ${state.doorPaused ? "Apps paused" : state.door.state === "open" ? `Apps ready (:${state.doorPort})` : "Apps stopped"} · Firewall: ${state.firewallLevel}`;
 
   return (
@@ -273,11 +274,11 @@ function MainShell() {
       <a href="#main-content" className="skip-link">Skip to main content</a>
       <aside aria-label="Primary navigation" className="flex w-[72px] shrink-0 flex-col items-center justify-between overflow-y-auto px-1.5 py-3 select-none bg-mica border-e border-hairline">
         <div className="flex w-full flex-col items-center gap-3">
-          <div className="flex flex-col items-center gap-0.5 pt-0.5" title={`Regents Cloak v0.9.4 · ${platformLabel(state.platform)}`}><CloakTileLogo size={26} /></div>
+          <div className="flex flex-col items-center gap-0.5 pt-0.5" title={`Regents Cloak v0.10.3 · ${platformLabel(state.platform)}`}><CloakTileLogo size={26} /></div>
           <nav aria-label="Cloak sections" className="flex w-full flex-col gap-1">{OPERATIONAL_SPHERES.map((item) => <RailButton key={item.id} label={item.railLabel} fullTitle={item.fullTitle} shortcutHint={item.shortcutHint} icon={SPHERE_ICONS[item.id]} active={sphere === item.id} badgeCount={item.id === "apps" ? apps.length : 0} badgeTone={state.doorPaused ? "warn" : "ok"} onClick={() => navigateTo(item.id)} />)}</nav>
         </div>
         <div className="flex w-full flex-col items-center gap-2 pt-2">
-          <button type="button" onClick={() => navigateTo("settings", { settingsTab: "status" })} aria-label={statusTooltip} title={statusTooltip} className="inline-flex h-6 w-6 items-center justify-center rounded-full cursor-pointer transition-colors hover:bg-hover"><span aria-hidden="true" className={`h-2 w-2 rounded-full ${profileDotClass}`} /></button>
+          <button type="button" onClick={() => navigateTo("settings", { settingsTab: "preferences" })} aria-label={statusTooltip} title={statusTooltip} className="inline-flex items-center gap-1 rounded-full bg-subtle px-2 py-0.5 text-[9.5px] font-medium text-sec cursor-pointer transition-colors hover:bg-hover hover:text-ink"><span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${profileDotClass}`} /><span>{profileShortLabel}</span></button>
           <button type="button" onClick={() => setTheme((p) => (p === "system" ? "dark" : p === "dark" ? "light" : "system"))} aria-label={`Appearance: ${theme}. Click to switch theme`} title={`Theme: ${theme}`} className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] cursor-pointer transition-colors duration-150 text-sec hover:bg-hover hover:text-ink">{theme === "dark" ? <Moon aria-hidden="true" className="h-3.5 w-3.5" /> : <Sun aria-hidden="true" className="h-3.5 w-3.5" />}</button>
           <RailButton label={SETTINGS_SPHERE_META.railLabel} fullTitle={SETTINGS_SPHERE_META.fullTitle} shortcutHint={SETTINGS_SPHERE_META.shortcutHint} icon={SPHERE_ICONS.settings} active={sphere === "settings"} onClick={() => navigateTo("settings", { settingsTab: "preferences" })} />
         </div>
@@ -317,7 +318,7 @@ function MainShell() {
       {(preview === "quickbar" || preview === "commandwheel") && <div className={`fixed inset-0 z-50 flex items-center justify-center p-4 ${preview === "quickbar" ? "bg-black/35" : "bg-black/20"}`} onMouseDown={(e) => { if (e.target === e.currentTarget) setActiveOverlay(null); }}><div className={preview === "quickbar" ? "h-[420px] w-[640px] max-w-full" : "h-[464px] w-[464px] max-w-full"}><Suspense fallback={null}>{preview === "quickbar" ? <QuickBarWindow onCloseBrowserPreview={() => setActiveOverlay(null)} /> : <CommandWheelWindow onCloseBrowserPreview={() => setActiveOverlay(null)} onBrowserAction={handleBrowserWheelAction} />}</Suspense></div></div>}
       {(preview === "tripwire" || preview === "permission") && <div className="fixed end-4 bottom-4 z-50 w-[440px] max-w-[calc(100vw-2rem)] max-h-[calc(100vh-2rem)]"><Suspense fallback={null}>{preview === "tripwire" ? <TripwireHudWindow onResolvedBrowserPreview={handleTripwireResolved} /> : <PermissionPromptHudWindow onResolvedBrowserPreview={handlePermissionResolved} />}</Suspense></div>}
       <button type="button" onClick={() => setActiveOverlay({ kind: "bugReport" })} aria-label="Feedback & Bug Report" title="Feedback & Bug Report" className="cloak-icon-btn fixed end-4 bottom-4 z-40 inline-flex h-8 w-8 items-center justify-center rounded-full border border-strong bg-card/95 text-sec shadow-[var(--shadow-float)] backdrop-blur hover:border-ink/30 hover:text-ink cursor-pointer"><Bug aria-hidden="true" className="h-4 w-4" /></button>
-      {bugReportOpen && <Suspense fallback={null}><FeedbackBugReportModal open={bugReportOpen} version="0.10.2" currentScreenLabel={sphereFullTitle(sphere)} onClose={() => setActiveOverlay(null)} onAnnounce={announce} /></Suspense>}
+      {bugReportOpen && <Suspense fallback={null}><FeedbackBugReportModal open={bugReportOpen} version="0.10.3" currentScreenLabel={sphereFullTitle(sphere)} onClose={() => setActiveOverlay(null)} onAnnounce={announce} /></Suspense>}
     </div>
   );
 }

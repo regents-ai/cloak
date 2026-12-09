@@ -118,7 +118,7 @@ export default function LocalWorkspaceView({
 
   const clearRes = () => { setOriginal(null); setHits([]); setReport([]); }, notify = (m: string) => { setStatus(m); onAnnounce(m); };
   const sourceBtn = (name: string, p: Passage) => <button type="button" className="cloak-btn-secondary max-w-full text-left [overflow-wrap:anywhere]" disabled={op.busy} onClick={() => { const seq = folderSeqRef.current; void op.run(async () => { setOriginal(null); const text = await rpc<string>("library_open_passage", { folderId, path: name, ...p }); if (folderSeqRef.current === seq) setOriginal({ name, citation: p.citation, text }); }); }}>{name} · {p.citation}</button>;
-  const FolderSelect = ({ empty }: { empty: string }) => <FormRow label="Collection"><select className="cloak-input w-full max-w-full min-w-0" value={folderId} disabled={op.busy || !folders.length || !native} onChange={(e) => { select(e.target.value); setStatus(""); }}>{!folders.length && <option value="">{empty}</option>}{folders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}</select></FormRow>;
+  const FolderSelect = ({ empty }: { empty: string }) => <FormRow label="Collection" htmlFor="local-collection-select"><select id="local-collection-select" className="cloak-input w-full max-w-full min-w-0" value={folderId} disabled={op.busy || !folders.length || !native} onChange={(e) => { select(e.target.value); setStatus(""); }}>{!folders.length && <option value="">{empty}</option>}{folders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}</select></FormRow>;
   const activeProject = state.projectProfiles.find((p) => p.id === state.activeProjectId) ?? null;
 
   return (
@@ -145,7 +145,7 @@ export default function LocalWorkspaceView({
 
       {page === "localAccess" && (
         <div className="space-y-4">
-          <SubtlePanel className="flex items-center gap-2.5 p-3.5 text-[12.5px] text-sec"><ShieldCheck aria-hidden="true" className="h-4 w-4 shrink-0 text-ok" /><span>Only Local chats use what you turn on here. NEAR AI, Cloud &amp; Credits, and Anon Inference never read it.</span></SubtlePanel>
+          <SubtlePanel className="flex items-center gap-2.5 p-3.5 text-[12.5px] text-sec"><ShieldCheck aria-hidden="true" className="h-4 w-4 shrink-0 text-ok" /><span>Only Local chats use what you turn on here. NEAR AI, Cloud AI, and Anon Inference never read it.</span></SubtlePanel>
           <SectionCard headingId="local-access-context-heading" title="Context" className="p-5 space-y-3">
             <ToggleRow title={`Share basic ${deviceNoun(state.platform)} info`} description={`Gives Local AI the time, this ${deviceNoun(state.platform)}'s model, chip, memory, ${state.platform === "linux" ? "Linux distro" : "Windows version"} and free disk space. Never usernames, serials or network addresses.`} checked={state.localShareMachineInfo} onChange={(v) => void onUpdateSettings({ localShareMachineInfo: v })} />
             <ToggleRow bordered title="Portable AI Profile" description="Shares approved items from selected AI Profile categories with Local chats." checked={state.localUseAiProfile ?? true} onChange={(v) => void onUpdateSettings({ localUseAiProfile: v })} />
@@ -159,14 +159,14 @@ export default function LocalWorkspaceView({
         <div className="space-y-4">
           <SectionCard title="Encrypted collection" className="p-5 space-y-3">
             <FolderSelect empty="Add a folder in Files & Search first" />
-            <FormRow label="Archive passphrase" hint="Use at least 12 characters for a new archive. Restoring creates a new folder."><input className="cloak-input" type="password" autoComplete="off" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} /></FormRow>
+            <FormRow label="Archive passphrase" htmlFor="local-archive-passphrase" hint="Use at least 12 characters for a new archive. Restoring creates a new folder."><input id="local-archive-passphrase" className="cloak-input" type="password" autoComplete="off" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} /></FormRow>
             <div className="flex flex-wrap gap-2">
               <button type="button" className="cloak-btn-secondary" disabled={!native || op.busy || !folderId || !passphrase} onClick={() => void op.run(async () => { if (await rpc<boolean>("library_export", { folderId, password: passphrase })) { setStatus("Encrypted collection saved."); setPassphrase(""); } })}>Export collection…</button>
               <button type="button" className="cloak-btn-secondary" disabled={!native || op.busy || !passphrase} onClick={() => void op.run(async () => { const r = await rpc<RagFolderDto | null>("library_restore", { password: passphrase }); if (r) { await refreshFolders(); select(r.id); setPassphrase(""); setStatus(`Restored ${r.name}.`); } })}>Restore collection…</button>
             </div>
           </SectionCard>
           <SectionCard title="Encrypted Intelligence Backup (v2)" className="p-5 space-y-3" subtitle={<>Seal your Portable AI Profile, local Memory (USER.md &amp; MEMORY.md), Projects, Recipes, and optional Private Inbox into a password-encrypted v2 <code className="font-mono-cloak">.cloaklibrary</code> archive wire-compatible with macOS.</>}>
-            <FormRow label="Intelligence archive passphrase"><input className="cloak-input" type="password" autoComplete="off" value={v2.passphrase} onChange={(e) => setV2((p) => ({ ...p, passphrase: e.target.value }))} placeholder="At least 12 characters" /></FormRow>
+            <FormRow label="Intelligence archive passphrase" htmlFor="local-v2-archive-passphrase"><input id="local-v2-archive-passphrase" className="cloak-input" type="password" autoComplete="off" value={v2.passphrase} onChange={(e) => setV2((p) => ({ ...p, passphrase: e.target.value }))} placeholder="At least 12 characters" /></FormRow>
             <div className="flex flex-wrap gap-4 text-[13px]">
               <label className="flex items-center gap-2"><input type="checkbox" checked={v2.includeInbox} onChange={(e) => setV2((p) => ({ ...p, includeInbox: e.target.checked }))} disabled={op.busy} />Include Private Inbox on export</label>
               <label className="flex items-center gap-2"><input type="checkbox" checked={v2.mergeProfile} onChange={(e) => setV2((p) => ({ ...p, mergeProfile: e.target.checked }))} disabled={op.busy} />Merge profile entries on restore</label>
@@ -207,9 +207,9 @@ export default function LocalWorkspaceView({
           {!native && <p className="text-[12.5px] text-sec">Open the Cloak desktop app to work with local folders.</p>}
           <section className="cloak-card space-y-3 p-5">
             <FolderSelect empty="Add a folder to begin" />
-            {recipes.length > 0 && <FormRow label="Recipe"><select className="cloak-input w-full max-w-full min-w-0" disabled={op.busy} value={recipeName} onChange={(e) => { setRecipeName(e.target.value); setReport([]); setJobResults([]); }}><option value="">Renewal review</option>{recipes.map((r) => <option key={r.title}>{r.title}</option>)}</select></FormRow>}
+            {recipes.length > 0 && <FormRow label="Recipe" htmlFor="local-recipe-select"><select id="local-recipe-select" className="cloak-input w-full max-w-full min-w-0" disabled={op.busy} value={recipeName} onChange={(e) => { setRecipeName(e.target.value); setReport([]); setJobResults([]); }}><option value="">Renewal review</option>{recipes.map((r) => <option key={r.title}>{r.title}</option>)}</select></FormRow>}
             <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); const seq = ++folderSeqRef.current; void op.run(async () => { clearRes(); const m = await rpc<RagHitDto[]>("library_search", { folderId, question }); if (folderSeqRef.current !== seq) return; setHits(m); setStatus(m.length ? `${plural(m.length, "matching passage", "matching passages")}.` : "No matching passages in this collection."); }); }}>
-              <FormRow label="Search question"><input className="cloak-input w-full" maxLength={2000} value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Search this collection" /></FormRow>
+              <FormRow label="Search question" htmlFor="local-search-question"><input id="local-search-question" className="cloak-input w-full" maxLength={2000} value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Search this collection" /></FormRow>
               <div className="flex flex-wrap gap-2">
                 <button type="submit" className="cloak-btn-primary" disabled={!native || op.busy || !folderId || !question.trim()}>Search</button>
                 <button type="button" className="cloak-btn-secondary" disabled={!native || op.busy || !folderId || !question.trim()} onClick={() => { const seq = ++folderSeqRef.current; void op.run(async () => { clearRes(); const a = await rpc<LibraryAnswer>("library_ask_local", { folderId, question }); if (folderSeqRef.current !== seq) return; setHits(a.passages); setStatus(a.method === "textSearch" ? `SmolLM2 uses Library text search. ${a.passages.length ? "Showing matching passages." : "No matching passages."} For model-selected passages, start Qwen3 4B in Local → Models.` : a.passages.length ? "The local model selected these original passages." : "No supporting passage was found."); }); }}>Ask local model</button>

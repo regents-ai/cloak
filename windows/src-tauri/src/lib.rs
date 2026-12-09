@@ -3698,7 +3698,7 @@ fn tray_menu<M: Manager<tauri::Wry>>(manager: &M, c: &TrayContents) -> tauri::Re
         &item("local", "Local")?, &item("apps", "Connected Apps")?, &item("toggle_pause", if c.door_paused { "Resume Connected Apps" } else { "Pause Connected Apps" })?,
         &item("private_funds", "Private Funds")?,
     ])?;
-    if c.allows_cloud { menu.append(&item("funds", "Cloud & Credits")?)?; }
+    if c.allows_cloud { menu.append(&item("funds", "Cloud AI")?)?; }
     menu.append(&item("settings", "Settings…")?)?;
     if c.allows_cloud { menu.append_items(&[&sep()?, &if c.tor_on { item("stop_tor", "Stop Tor")? } else { item("start_tor", "Start Tor")? }])?; }
     menu.append_items(&[

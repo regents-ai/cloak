@@ -141,7 +141,7 @@ def verify(executable, output):
         start = button(window, "Start Sealed VM")
         receipt["startClickedAtUtc"] = utc_now()
         start.invoke()
-        receipt["bootSummary"] = status_text(window, re.escape(RUNNING), 240)
+        receipt["bootSummary"] = status_text(window, r"The Sealed VM is running(?:\.| \(.*\)\.)", 240)
         receipt["runningAtUtc"] = utc_now()
         stop = button(window, "Stop VM")
         window.capture_as_image().save(output / "running.png")

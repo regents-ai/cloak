@@ -419,8 +419,8 @@ export function PrivateCloudView({
           )}
 
           {activeTab === "zkapi" && (
-            <ProviderCard title="Anon Inference (zkAPI)" rail="Ethereum Mainnet ETH · unlinkable ZK proofs" summary={zkapiUnsupported ? "Sealed VM and zkAPI Anon Inference are not available on this platform yet. Tor still works for Boundless, Venice, Surplus, and NEAR AI." : `Runs in a sealed virtual machine on this ${deviceNoun(state.platform)} with no network card of its own. All its traffic goes over Tor, and its payment disk is encrypted.`}
-              status={zkapiUnsupported ? <StatusPill tone="amber" icon={<Lock aria-hidden="true" className="h-3 w-3" />}>Unavailable on {isLinux ? "Linux" : "this platform"}</StatusPill> : phase3Status?.zkapiReady ? <StatusPill tone="green" icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>zkAPI Ready</StatusPill> : <StatusPill tone="amber" icon={<Lock aria-hidden="true" className="h-3 w-3" />}>{phase3Status?.vmState === "running" ? "VM running · zkAPI unavailable" : "VM stopped"}</StatusPill>}
+            <ProviderCard title="Anon Inference (zkAPI)" rail="Ethereum Mainnet ETH · unlinkable ZK proofs" summary={isLinux ? "Sealed VM and zkAPI Anon Inference are not available on Linux yet. Tor still works for Boundless, Venice, Surplus, and NEAR AI." : zkapiUnsupported ? "The Hyper-V Sealed VM isolates Tor-routed requests on this PC with no network card of its own. The encrypted zkAPI payment disk is currently macOS-only." : `Runs in a sealed virtual machine on this ${deviceNoun(state.platform)} with no network card of its own. All its traffic goes over Tor, and its payment disk is encrypted.`}
+              status={isLinux ? <StatusPill tone="amber" icon={<Lock aria-hidden="true" className="h-3 w-3" />}>Unavailable on Linux</StatusPill> : phase3Status?.zkapiReady ? <StatusPill tone="green" icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>zkAPI Ready</StatusPill> : <StatusPill tone="amber" icon={<Lock aria-hidden="true" className="h-3 w-3" />}>{phase3Status?.vmState === "running" ? "VM running · zkAPI macOS-only" : "VM stopped"}</StatusPill>}
               advancedOpen={Boolean(openAdv.zkapi)} onToggleAdvanced={() => toggleAdv("zkapi")}
               advancedContent={<div className="space-y-3">
                 {phase3Status?.torBinaryPath && <p className="font-mono-cloak text-[11.5px] min-w-0 truncate text-muted" title={phase3Status.torBinaryPath}>Tor: {phase3Status.torBinaryPath}</p>}
@@ -434,9 +434,9 @@ export function PrivateCloudView({
                 </div>
                 <div className="space-y-1"><ProgressBar percent={phase3Status?.torBootstrapPercent ?? 0} label="Tor connection progress" /><div className="flex flex-wrap items-start justify-between gap-3 text-[11.5px]"><p className="min-h-12 min-w-0 flex-1 leading-4 line-clamp-3 text-sec" title={torWords}>{torStop ? <><span className="font-medium text-ink">{torStop.title}</span> {torStop.remedy}</> : torWords}</p><span className="inline-flex shrink-0 items-center gap-1 leading-4 font-medium text-ok"><Lock aria-hidden="true" className="h-3 w-3" />Cover traffic always on ({plural(phase3Status?.coverTargetCount ?? 0, "page", "pages")})</span></div></div>
               </SubtlePanel>
-              {zkapiUnsupported ? (
-                <AlertBanner tone="warn" title={isLinux ? "Sealed VM & zkAPI unavailable on Linux" : "zkAPI Anon Inference unavailable on this platform"}>
-                  <p className="text-sec">{isLinux ? "Linux builds do not ship a Sealed VM launcher yet. Use Tor above with Boundless, Venice, Surplus, or NEAR AI instead." : (phase3Status?.vmSummary || "The Sealed VM payment disk is not available in this build.")}</p>
+              {isLinux ? (
+                <AlertBanner tone="warn" title="Sealed VM & zkAPI unavailable on Linux">
+                  <p className="text-sec">Linux builds do not ship a Sealed VM launcher yet. Use Tor above with Boundless, Venice, Surplus, or NEAR AI instead.</p>
                 </AlertBanner>
               ) : <>
                 <SubtlePanel className="p-3.5 space-y-3">
@@ -452,7 +452,11 @@ export function PrivateCloudView({
                   {remediation && <div className="space-y-1.5"><p className="text-[11.5px] font-medium text-warn">{remediation[0]}</p><CopySnippet value={remediation[1]} label={remediation[2]} onCopied={onAnnounce} /></div>}
                   {phase3Error && <p role="alert" className="text-[12px] text-err">{phase3Error}</p>}
                 </SubtlePanel>
-                {termsAccepted ? <Suspense fallback={null}><ZkApiFundsSection vmRunning={phase3Status?.vmState === "running"} stop={cloudStop?.stop ?? null} starting={daemonAct.isBusy(cloudStop?.part === "tor" ? "tor" : "vm")} onStartAgain={() => toggleDaemon(cloudStop?.part === "tor" ? "tor" : "vm")} autoWithdraw={state.autoWithdrawBeforeExpiry} onStateUpdated={onStateUpdated} onBalancesChanged={refreshBalances} onShowQr={(title, address, assetHint) => setQrTarget({ title, address, assetHint })} onAnnounce={onAnnounce} /></Suspense> : termsPrompt}
+                {zkapiUnsupported ? (
+                  <AlertBanner tone="warn" title="zkAPI payment disk is macOS-only for now">
+                    <p className="text-sec">The Hyper-V Sealed VM above isolates Tor-routed requests for Boundless, Venice, Surplus, and NEAR AI. Encrypted zkAPI payment disk deposits are currently macOS-only.</p>
+                  </AlertBanner>
+                ) : termsAccepted ? <Suspense fallback={null}><ZkApiFundsSection vmRunning={phase3Status?.vmState === "running"} stop={cloudStop?.stop ?? null} starting={daemonAct.isBusy(cloudStop?.part === "tor" ? "tor" : "vm")} onStartAgain={() => toggleDaemon(cloudStop?.part === "tor" ? "tor" : "vm")} autoWithdraw={state.autoWithdrawBeforeExpiry} onStateUpdated={onStateUpdated} onBalancesChanged={refreshBalances} onShowQr={(title, address, assetHint) => setQrTarget({ title, address, assetHint })} onAnnounce={onAnnounce} /></Suspense> : termsPrompt}
               </>}
             </ProviderCard>
           )}
