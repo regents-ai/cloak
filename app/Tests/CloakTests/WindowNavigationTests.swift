@@ -2,6 +2,7 @@ import CloakChat
 import CloakControl
 import CloakFFI
 import CloakSupervisor
+import Darwin
 import Foundation
 import Testing
 @Suite("Window Navigation, Local Work & Fail-Closed Spend Persistence")
@@ -194,5 +195,31 @@ struct WindowNavigationTests {
         #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "anonCloud", torState: .on, torBps: 1024, directBps: 0, externalSockets: [torSock]).0 == .torActive)
         #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "anonCloud", torState: .on, torBps: 1024, directBps: 64, externalSockets: [dirSock]).0 == .torOnlyDirectLeak)
         #expect(NetworkTrafficMonitor.evaluatePolicy(profileRaw: "privateCloud", torState: .off, torBps: 0, directBps: 128, externalSockets: [dirSock]).0 == .directActive)
+    }
+
+    @Test("NetworkTrafficMonitor uses in-process NetworkStatistics without spawning nettop")
+    @MainActor
+    func networkTelemetryUsesInProcessNStatWithZeroNettopChildren() async throws {
+        let monitor = NetworkTrafficMonitor()
+        monitor.start {
+            NetworkTrafficMonitor.PolicyInput(profileRaw: "localOnly", cloudTorRunning: false, cloudTorStarting: false, walletTorRunning: false, walletTorStarting: false, knownTorPIDs: [])
+        }
+        defer { monitor.stop() }
+        try await Task.sleep(for: .milliseconds(1_250))
+        #expect(monitor.snapshot.watcherActive)
+        #expect(monitor.snapshot.backend.contains("in-process"))
+        #expect(!monitor.snapshot.backend.contains("nettop"))
+        // Verify zero child /usr/bin/nettop processes were spawned under this process.
+        let needed = proc_listchildpids(getpid(), nil, 0)
+        var pids = [pid_t](repeating: 0, count: max(Int(needed) + 16, 16))
+        let count = pids.withUnsafeMutableBytes { proc_listchildpids(getpid(), $0.baseAddress, Int32($0.count)) }
+        for pid in pids.prefix(max(0, Int(count))) where pid > 0 {
+            var buf = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
+            let len = proc_pidpath(pid, &buf, UInt32(buf.count))
+            if len > 0 {
+                let path = String(decoding: buf.prefix(Int(len)), as: UTF8.self)
+                #expect(!path.hasSuffix("/nettop"), "NetworkTrafficMonitor must never spawn /usr/bin/nettop")
+            }
+        }
     }
 }

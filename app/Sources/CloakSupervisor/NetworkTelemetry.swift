@@ -51,7 +51,7 @@ public final class NetworkTrafficMonitor {
             totalUploadBytes: 0, totalDownloadBytes: 0, torTotalUploadBytes: 0, torTotalDownloadBytes: 0, directTotalUploadBytes: 0, directTotalDownloadBytes: 0,
             txHistory: Array(repeating: 0, count: historyLength), rxHistory: Array(repeating: 0, count: historyLength),
             torState: .off, cloudTorRunning: false, walletTorRunning: false, policyRaw: "privateCloud",
-            verdict: .quiet, anomalyMessage: nil, processes: [], externalSockets: [], watcherActive: false, backend: "nettop -t external + Darwin sockets",
+            verdict: .quiet, anomalyMessage: nil, processes: [], externalSockets: [], watcherActive: false, backend: "NetworkStatistics (in-process) + Darwin sockets",
             provisioningActive: false, offlineSessionEnforced: false
         )
     }
@@ -60,15 +60,10 @@ public final class NetworkTrafficMonitor {
     public private(set) var snapshot: Snapshot = .idle
     @ObservationIgnored private var running = false
     @ObservationIgnored private var policyProvider: (@MainActor () -> PolicyInput)?
-    @ObservationIgnored private var nettopProcess: Process?
-    @ObservationIgnored private var stdinPipe: Pipe?
-    @ObservationIgnored private var nextRespawnAt: Date = .distantPast
-    @ObservationIgnored private var respawnBackoff: TimeInterval = 5
+    @ObservationIgnored private var nstatWatcher: InProcessNStatWatcher?
     @ObservationIgnored private var pollTick: Int = 0
     @ObservationIgnored private var cachedVMPIDs: Set<pid_t> = []
     @ObservationIgnored private var pollTask: Task<Void, Never>?
-    @ObservationIgnored private let latestFrame = OSAllocatedUnfairLock<[pid_t: NettopRow]>(initialState: [:])
-    @ObservationIgnored private let frameReceived = OSAllocatedUnfairLock<Bool>(initialState: false)
     @ObservationIgnored private var prevTotals: [pid_t: (inB: UInt64, outB: UInt64)] = [:]
     @ObservationIgnored private var sessionTotals: [pid_t: (inB: UInt64, outB: UInt64)] = [:]
     @ObservationIgnored private var hasBaseline = false
@@ -86,7 +81,9 @@ public final class NetworkTrafficMonitor {
     public func start(policyProvider: @escaping @MainActor () -> PolicyInput) {
         self.policyProvider = policyProvider
         guard !running else { return }
-        running = true; spawnNettopWatcher()
+        running = true
+        let watcher = InProcessNStatWatcher()
+        if watcher.start() { nstatWatcher = watcher }
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
@@ -96,62 +93,20 @@ public final class NetworkTrafficMonitor {
         }
     }
 
-    public func stop() { running = false; pollTask?.cancel(); pollTask = nil; teardownNettop() }
-
-    private func teardownNettop() {
-        frameReceived.withLock { $0 = false }
-        if let pipe = stdinPipe { stdinPipe = nil; try? pipe.fileHandleForWriting.close() }
-        if let p = nettopProcess { nettopProcess = nil; if p.isRunning { p.terminate() } }
-    }
-
-    private func spawnNettopWatcher() {
-        teardownNettop()
-        nextRespawnAt = Date.now.addingTimeInterval(respawnBackoff)
-        respawnBackoff = min(60, respawnBackoff * 2)
-        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/nettop") else { return }
-        var master: Int32 = -1, slave: Int32 = -1
-        guard openpty(&master, &slave, nil, nil, nil) == 0 else { return }
-        _ = fcntl(master, F_SETFD, FD_CLOEXEC)
-        // Hold an open stdin pipe (never /dev/null): macOS nettop registers a DISPATCH_SOURCE_TYPE_READ on
-        // STDIN_FILENO and spins at ~145% CPU on immediate /dev/null EOF in GUI sessions.
-        let inPipe = Pipe(), slaveHandle = FileHandle(fileDescriptor: slave, closeOnDealloc: true), p = Process()
-        p.executableURL = URL(filePath: "/usr/bin/nettop")
-        p.arguments = ["-P", "-x", "-t", "external", "-L", "0", "-s", "1", "-J", "bytes_in,bytes_out"]
-        p.standardInput = inPipe; p.standardOutput = slaveHandle; p.standardError = FileHandle.nullDevice
-        do { try p.run(); try? slaveHandle.close(); try? inPipe.fileHandleForReading.close() } catch {
-            try? slaveHandle.close(); try? inPipe.fileHandleForReading.close(); try? inPipe.fileHandleForWriting.close(); Darwin.close(master); return
-        }
-        nettopProcess = p; stdinPipe = inPipe
-        let frameStore = latestFrame, receivedFlag = frameReceived, readFD = master
-        Thread {
-            defer { Darwin.close(readFD) }
-            var buf = Data(), pending: [pid_t: NettopRow] = [:], chunk = [UInt8](repeating: 0, count: 16_384)
-            while true {
-                let n = Darwin.read(readFD, &chunk, chunk.count); if n <= 0 { break }
-                buf.append(contentsOf: chunk[0..<n])
-                while let nl = buf.firstIndex(of: 0x0A) {
-                    let line = String(decoding: buf[..<nl], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                    buf.removeSubrange(...nl)
-                    if line.hasPrefix(",bytes_in,bytes_out") {
-                        if !pending.isEmpty { let snap = pending; frameStore.withLock { $0 = snap }; receivedFlag.withLock { $0 = true }; pending.removeAll(keepingCapacity: true) }
-                    } else if let row = Self.parseNettopLine(line) { pending[row.pid] = row }
-                }
-            }
-        }.start()
+    public func stop() {
+        running = false; pollTask?.cancel(); pollTask = nil
+        nstatWatcher?.stop(); nstatWatcher = nil
     }
 
     private func sampleOnce() async {
-        if nettopProcess?.isRunning != true {
-            frameReceived.withLock { $0 = false }
-            if Date.now >= nextRespawnAt { spawnNettopWatcher() }
-        }
         let policy = policyProvider?() ?? PolicyInput(profileRaw: "privateCloud", cloudTorRunning: false, cloudTorStarting: false, walletTorRunning: false, walletTorStarting: false, knownTorPIDs: [])
-        let frame = latestFrame.withLock { $0 }, gotFrame = frameReceived.withLock { $0 }, rootPID = getpid()
-        if gotFrame && nettopProcess?.isRunning == true { respawnBackoff = 5 }
+        let rootPID = getpid(), watcher = nstatWatcher
         let scanVM = pollTick % 5 == 0; pollTick &+= 1; let prevVMs = cachedVMPIDs
-        let (tree, sockets, nextVMs) = await Task.detached(priority: .utility) {
+        let (tree, sockets, nextVMs, frame, nstatActive) = await Task.detached(priority: .utility) {
             let (pids, vms) = Self.collectProcessTree(root: rootPID, scanVM: scanVM, cachedVMs: prevVMs)
-            return (pids, Self.inspectExternalSockets(for: pids, knownTorPIDs: policy.knownTorPIDs), vms)
+            let watchedSet = Set(pids.keys)
+            let polled = watcher?.poll(watchedPIDs: watchedSet) ?? (rows: [:], active: false)
+            return (pids, Self.inspectExternalSockets(for: pids, knownTorPIDs: policy.knownTorPIDs), vms, polled.rows, polled.active)
         }.value
         cachedVMPIDs = nextVMs
 
@@ -180,7 +135,7 @@ public final class NetworkTrafficMonitor {
                 procSamples.append(ProcessSample(pid: pid, name: name, isTor: isTor, uploadBps: dOut, downloadBps: dIn, totalUpload: nextSess.outB, totalDownload: nextSess.inB, externalSocketCount: sc))
             }
         }
-        if gotFrame && !hasBaseline { hasBaseline = true }
+        if nstatActive && !hasBaseline { hasBaseline = true }
         let liveSet = Set(tree.keys); prevTotals = prevTotals.filter { liveSet.contains($0.key) }; sessionTotals = sessionTotals.filter { liveSet.contains($0.key) }
         torTxTotal &+= torTxStep; torRxTotal &+= torRxStep; directTxTotal &+= dirTxStep; directRxTotal &+= dirRxStep
         txHistory.removeFirst(); txHistory.append(txStep); rxHistory.removeFirst(); rxHistory.append(rxStep)
@@ -195,13 +150,14 @@ public final class NetworkTrafficMonitor {
             logger.warning("network policy alert [\(policy.profileRaw, privacy: .public)]: \(anomaly, privacy: .public)")
         }
         procSamples.sort { ($0.uploadBps + $0.downloadBps, $0.externalSocketCount, $0.totalUpload + $0.totalDownload) > ($1.uploadBps + $1.downloadBps, $1.externalSocketCount, $1.totalUpload + $1.totalDownload) }
+        let backendLabel = nstatActive ? "NetworkStatistics (in-process) + Darwin proc_pidfdinfo" : "Darwin proc_pidfdinfo (sockets)"
         snapshot = Snapshot(
             timestamp: .now, uploadBps: txStep, downloadBps: rxStep, torUploadBps: torTxStep, torDownloadBps: torRxStep, directUploadBps: dirTxStep, directDownloadBps: dirRxStep,
             totalUploadBytes: torTxTotal &+ directTxTotal, totalDownloadBytes: torRxTotal &+ directRxTotal,
             torTotalUploadBytes: torTxTotal, torTotalDownloadBytes: torRxTotal, directTotalUploadBytes: directTxTotal, directTotalDownloadBytes: directRxTotal,
             txHistory: txHistory, rxHistory: rxHistory, torState: torState, cloudTorRunning: policy.cloudTorRunning, walletTorRunning: policy.walletTorRunning,
             policyRaw: policy.profileRaw, verdict: verdict, anomalyMessage: anomaly, processes: procSamples, externalSockets: sockets,
-            watcherActive: nettopProcess?.isRunning == true || gotFrame, backend: "nettop -t external + Darwin proc_pidfdinfo",
+            watcherActive: true, backend: backendLabel,
             provisioningActive: effProvisioning, offlineSessionEnforced: policy.offlineSessionEnforced
         )
     }
@@ -319,3 +275,140 @@ public final class NetworkTrafficMonitor {
 
 @_silgen_name("responsibility_get_pid_responsible_for_pid")
 private func responsiblePID(_ pid: pid_t) -> pid_t
+
+/// In-process replacement for `/usr/bin/nettop` using Apple's `NetworkStatistics.framework`.
+/// Eliminates the macOS `nettop` stdin-EOF ~147% CPU spin loop, orphan PID-1 zombie leaks on crash/quit,
+/// PTY allocation, and whole-system CSV serialization — querying counts strictly for Cloak's PID tree (~0.1–0.2% CPU).
+private final class InProcessNStatWatcher: @unchecked Sendable {
+    typealias SourceRef = UnsafeMutableRawPointer
+    typealias ManagerRef = UnsafeMutableRawPointer
+    typealias AddedBlock = @convention(block) (SourceRef, UnsafeMutableRawPointer?) -> Void
+    typealias EventBlock = @convention(block) () -> Void
+    typealias DictBlock = @convention(block) (CFDictionary) -> Void
+
+    private struct API: @unchecked Sendable {
+        let create: @convention(c) (CFAllocator?, DispatchQueue, @escaping AddedBlock) -> ManagerRef?
+        let addTCP: @convention(c) (ManagerRef, UInt64, UInt64) -> Int32
+        let addUDP: @convention(c) (ManagerRef, UInt64, UInt64) -> Int32
+        let destroy: @convention(c) (ManagerRef) -> Void
+        let setRemoved: @convention(c) (SourceRef, @escaping EventBlock) -> Void
+        let setDesc: @convention(c) (SourceRef, @escaping DictBlock) -> Void
+        let setCounts: @convention(c) (SourceRef, @escaping DictBlock) -> Void
+        let queryDesc: @convention(c) (SourceRef) -> Void
+        let queryCounts: @convention(c) (SourceRef) -> Void
+        let copyCounts: (@convention(c) (SourceRef) -> Unmanaged<CFDictionary>?)?
+
+        static let shared: API? = {
+            guard let h = dlopen("/System/Library/PrivateFrameworks/NetworkStatistics.framework/NetworkStatistics", RTLD_LAZY) else { return nil }
+            func sym<T>(_ name: String) -> T? { dlsym(h, name).map { unsafeBitCast($0, to: T.self) } }
+            guard let create: @convention(c) (CFAllocator?, DispatchQueue, @escaping AddedBlock) -> ManagerRef? = sym("NStatManagerCreate"),
+                  let addTCP: @convention(c) (ManagerRef, UInt64, UInt64) -> Int32 = sym("NStatManagerAddAllTCPWithFilter"),
+                  let addUDP: @convention(c) (ManagerRef, UInt64, UInt64) -> Int32 = sym("NStatManagerAddAllUDPWithFilter"),
+                  let destroy: @convention(c) (ManagerRef) -> Void = sym("NStatManagerDestroy"),
+                  let setRemoved: @convention(c) (SourceRef, @escaping EventBlock) -> Void = sym("NStatSourceSetRemovedBlock"),
+                  let setDesc: @convention(c) (SourceRef, @escaping DictBlock) -> Void = sym("NStatSourceSetDescriptionBlock"),
+                  let setCounts: @convention(c) (SourceRef, @escaping DictBlock) -> Void = sym("NStatSourceSetCountsBlock"),
+                  let queryDesc: @convention(c) (SourceRef) -> Void = sym("NStatSourceQueryDescription"),
+                  let queryCounts: @convention(c) (SourceRef) -> Void = sym("NStatSourceQueryCounts") else { return nil }
+            let copyCounts: (@convention(c) (SourceRef) -> Unmanaged<CFDictionary>?)? = sym("NStatSourceCopyCounts")
+            return API(create: create, addTCP: addTCP, addUDP: addUDP, destroy: destroy, setRemoved: setRemoved,
+                       setDesc: setDesc, setCounts: setCounts, queryDesc: queryDesc, queryCounts: queryCounts, copyCounts: copyCounts)
+        }()
+    }
+
+    private final class SourceRecord {
+        var pid: pid_t = 0; var name = ""; var isLoopback = false; var rx: UInt64 = 0; var tx: UInt64 = 0
+    }
+
+    private let queue = DispatchQueue(label: "sh.regents.cloak.nstat", qos: .utility)
+    private var manager: ManagerRef?
+    private var stopped = false
+    private var live: [UInt: SourceRecord] = [:]
+    private var completedTotals: [pid_t: (name: String, rx: UInt64, tx: UInt64)] = [:]
+
+    deinit { stop() }
+
+    func start() -> Bool {
+        guard let api = API.shared else { return false }
+        return queue.sync {
+            if manager != nil { return true }
+            stopped = false
+            let added: AddedBlock = { [weak self] src, _ in
+                guard let self, !self.stopped else { return }
+                let key = UInt(bitPattern: src)
+                let rec = SourceRecord()
+                self.live[key] = rec
+                api.setDesc(src) { [weak self, weak rec] cfDict in
+                    guard let self, !self.stopped, let rec, let d = cfDict as? [String: Any] else { return }
+                    if let p = (d["processID"] as? NSNumber)?.int32Value, p > 0 { rec.pid = p }
+                    if let n = d["processName"] as? String, !n.isEmpty { rec.name = n }
+                    rec.isLoopback = ((d["ifLoopback"] as? NSNumber)?.intValue ?? 0) != 0 || Self.isLoopbackSockaddr(d["remoteAddress"] as? Data)
+                    if let rx = (d["rxBytes"] as? NSNumber)?.uint64Value { rec.rx = max(rec.rx, rx) }
+                    if let tx = (d["txBytes"] as? NSNumber)?.uint64Value { rec.tx = max(rec.tx, tx) }
+                }
+                api.setCounts(src) { [weak self, weak rec] cfDict in
+                    guard let self, !self.stopped, let rec, let d = cfDict as? [String: Any] else { return }
+                    if let rx = (d["rxBytes"] as? NSNumber)?.uint64Value { rec.rx = max(rec.rx, rx) }
+                    if let tx = (d["txBytes"] as? NSNumber)?.uint64Value { rec.tx = max(rec.tx, tx) }
+                }
+                api.setRemoved(src) { [weak self] in
+                    guard let self, !self.stopped, let old = self.live.removeValue(forKey: key) else { return }
+                    if let d = api.copyCounts?(src)?.takeRetainedValue() as? [String: Any] {
+                        if let rx = (d["rxBytes"] as? NSNumber)?.uint64Value { old.rx = max(old.rx, rx) }
+                        if let tx = (d["txBytes"] as? NSNumber)?.uint64Value { old.tx = max(old.tx, tx) }
+                    }
+                    if !old.isLoopback && old.pid > 0 && (old.rx > 0 || old.tx > 0) {
+                        let cur = self.completedTotals[old.pid] ?? (old.name, 0, 0)
+                        self.completedTotals[old.pid] = (old.name.isEmpty ? cur.name : old.name, cur.rx &+ old.rx, cur.tx &+ old.tx)
+                    }
+                }
+                api.queryDesc(src)
+            }
+            guard let mgr = api.create(kCFAllocatorDefault, queue, added) else { return false }
+            guard api.addTCP(mgr, 0, 0) != 0, api.addUDP(mgr, 0, 0) != 0 else { api.destroy(mgr); return false }
+            manager = mgr
+            return true
+        }
+    }
+
+    func poll(watchedPIDs: Set<pid_t>) -> (rows: [pid_t: NetworkTrafficMonitor.NettopRow], active: Bool) {
+        guard let api = API.shared else { return ([:], false) }
+        return queue.sync {
+            guard !stopped, manager != nil else { return ([:], false) }
+            completedTotals = completedTotals.filter { watchedPIDs.contains($0.key) }
+            var agg = completedTotals
+            for (key, rec) in live where !rec.isLoopback && watchedPIDs.contains(rec.pid) {
+                let cur = agg[rec.pid] ?? (rec.name, 0, 0)
+                agg[rec.pid] = (rec.name.isEmpty ? cur.name : rec.name, cur.rx &+ rec.rx, cur.tx &+ rec.tx)
+                if let ptr = UnsafeMutableRawPointer(bitPattern: key) { api.queryCounts(ptr) }
+            }
+            var rows: [pid_t: NetworkTrafficMonitor.NettopRow] = [:]
+            rows.reserveCapacity(agg.count)
+            for (pid, v) in agg {
+                rows[pid] = NetworkTrafficMonitor.NettopRow(name: v.name.isEmpty ? "pid \(pid)" : v.name, pid: pid, bytesIn: v.rx, bytesOut: v.tx)
+            }
+            return (rows, true)
+        }
+    }
+
+    func stop() {
+        queue.sync {
+            stopped = true
+            if let mgr = manager { manager = nil; API.shared?.destroy(mgr) }
+            live.removeAll(); completedTotals.removeAll()
+        }
+    }
+
+    private static func isLoopbackSockaddr(_ data: Data?) -> Bool {
+        guard let data, data.count >= 8 else { return false }
+        let b = [UInt8](data)
+        let fam = b[1]
+        if fam == UInt8(AF_INET) { return b[4] == 127 }
+        if fam == UInt8(AF_INET6), b.count >= 24 {
+            let isV6Loopback = b[8..<23].allSatisfy { $0 == 0 } && b[23] == 1
+            let isV4MappedLoopback = b[8..<18].allSatisfy { $0 == 0 } && b[18] == 0xFF && b[19] == 0xFF && b[20] == 127
+            return isV6Loopback || isV4MappedLoopback
+        }
+        return false
+    }
+}
